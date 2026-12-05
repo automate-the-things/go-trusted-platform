@@ -16,7 +16,10 @@ package store
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -372,5 +375,64 @@ func TestDAOStore_ListByHostReturnsEveryRecordPastQueryPage(t *testing.T) {
 		if !reflect.DeepEqual(gotE, wantE) {
 			t.Fatalf("ListEvents %s: got %d events, want %d", host, len(gotE), len(wantE))
 		}
+	}
+}
+
+func TestImportFileStore_FailsOnUnreadableOrMalformedFile(t *testing.T) {
+	cases := []struct {
+		name string
+		seed func(t *testing.T, fs *FileStore) string
+	}{
+		{
+			name: "unreadable manifest",
+			seed: func(t *testing.T, fs *FileStore) string {
+				if err := os.MkdirAll(fs.manifests, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(fs.manifests, "unreadable.json")
+				// A dangling symlink cannot be read even by root.
+				if err := os.Symlink(filepath.Join(fs.root, "missing-target"), path); err != nil {
+					t.Fatal(err)
+				}
+				return path
+			},
+		},
+		{
+			name: "malformed event",
+			seed: func(t *testing.T, fs *FileStore) string {
+				if err := os.MkdirAll(fs.events, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(fs.events, "malformed.json")
+				if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return path
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := newTestStore(t)
+			for _, m := range daoTestManifests() {
+				if err := fs.PutManifest(m); err != nil {
+					t.Fatalf("PutManifest: %v", err)
+				}
+			}
+			for _, e := range daoTestEvents() {
+				if err := fs.PutEvent(e); err != nil {
+					t.Fatalf("PutEvent: %v", err)
+				}
+			}
+			bad := tc.seed(t, fs)
+			ds := newDAOTestStore(t, newDAOTestMock(t))
+			_, err := ImportFileStore(context.Background(), fs, ds)
+			if err == nil {
+				t.Fatalf("ImportFileStore succeeded with %s in the source", bad)
+			}
+			if !strings.Contains(err.Error(), bad) {
+				t.Fatalf("ImportFileStore error %q does not name %s", err, bad)
+			}
+		})
 	}
 }
