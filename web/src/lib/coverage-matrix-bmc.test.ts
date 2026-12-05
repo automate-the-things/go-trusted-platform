@@ -69,7 +69,7 @@ describe('coverage matrix: BMCService (#2039 scope, #2430)', () => {
     ).toHaveLength(1)
     const slice = matrix.filter((line) => line.startsWith('3. **BMCService (2/2)'))
     expect(slice).toEqual([
-      '3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert**: 3 operations (3 missing, 0 partial): ReplaceWebCertificate, EnrollBMC, RestoreFactoryCert.',
+      '3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert, User**: 5 operations (5 missing, 0 partial): ReplaceWebCertificate, EnrollBMC, RestoreFactoryCert, EnableUser, DisableUser.',
     ])
   })
 
@@ -79,7 +79,7 @@ describe('coverage matrix: BMCService (#2039 scope, #2430)', () => {
     const partial = rows.filter((line) => line.endsWith('| partial |')).length
     const missing = rows.filter((line) => line.endsWith('| missing |')).length
     const summary = `| BMCService | ${rows.length} | ${covered} | ${partial} | ${missing} | 0 | 0 |`
-    expect(summary).toBe('| BMCService | 23 | 20 | 0 | 3 | 0 | 0 |')
+    expect(summary).toBe('| BMCService | 25 | 20 | 0 | 5 | 0 | 0 |')
     expect(matrix.filter((line) => line === summary)).toHaveLength(1)
   })
 
