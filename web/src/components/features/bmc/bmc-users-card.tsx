@@ -12,7 +12,7 @@
  * never enables an account, so a disabled user is offered no-access only.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Gated } from '@/components/features/capabilities/gated';
@@ -94,9 +94,20 @@ export function BMCUsersCard({ profileID }: BMCUsersCardProps) {
   const [privilege, setPrivilege] = useState<BMCPrivilege>('user');
   const [enabled, setEnabled] = useState(true);
 
+  // mounted is false once the card unmounts, so a write's late reply sets
+  // no state.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
   const reload = useCallback(async () => {
     try {
       const res = await ops.listUsers();
+      if (!mounted.current) return;
       if (res.success && res.data) {
         setUsers(res.data);
         setListError(null);
@@ -105,6 +116,7 @@ export function BMCUsersCard({ profileID }: BMCUsersCardProps) {
         setListError(res.error?.message ?? 'The control plane did not answer');
       }
     } catch (e) {
+      if (!mounted.current) return;
       setUsers(null);
       setListError(errorText(e));
     }
@@ -161,10 +173,13 @@ export function BMCUsersCard({ profileID }: BMCUsersCardProps) {
     } catch (e) {
       toast({ title: failed, description: errorText(e), variant: 'destructive' });
     } finally {
-      if (canList) {
+      // The card may unmount while the write is in flight: set no state then.
+      if (mounted.current && canList) {
         await reload();
       }
-      setBusy(false);
+      if (mounted.current) {
+        setBusy(false);
+      }
     }
   };
 
