@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { useApi } from '@/hooks';
+import { useCapabilities } from '@/hooks/use-capabilities';
 import { pxeStateLabel, usePXEDeviceDetail } from '@/hooks/use-pxe-device-detail';
 import { useToast } from '@/hooks/use-toast';
 import { resolveDynamicId } from '@/utils/dynamic-route';
@@ -36,10 +37,20 @@ export default function PXEDeviceClient() {
   const detail = usePXEDeviceDetail();
   const { toast } = useToast();
 
-  const device = useApi(() => detail.getDeviceByMAC(mac), [detail, mac], { enabled: mac !== '' });
+  // Direct navigation reaches this page whatever the server offers: read the
+  // device and its events only when their routes are offered (#2062).
+  const { loading: capsLoading, capability } = useCapabilities();
+  const lookupCap = capability(PXE_OPS.getByMAC);
+  const eventsCap = capability(PXE_OPS.events);
+  const lookupEnabled = !capsLoading && lookupCap.enabled;
+  const eventsEnabled = !capsLoading && eventsCap.enabled;
+
+  const device = useApi(() => detail.getDeviceByMAC(mac), [detail, mac], {
+    enabled: mac !== '' && lookupEnabled,
+  });
   const info = device.data?.device;
   const id = info?.id ?? '';
-  const events = useApi(() => detail.getEvents(id), [detail, id], { enabled: id !== '' });
+  const events = useApi(() => detail.getEvents(id), [detail, id], { enabled: id !== '' && eventsEnabled });
 
   const [selected, setSelected] = useState<ProvisioningState>(DEFAULT_SETTABLE_STATE);
   const [reason, setReason] = useState('');
@@ -48,8 +59,10 @@ export default function PXEDeviceClient() {
   const [confirming, setConfirming] = useState<Confirming | null>(null);
 
   const refresh = () => {
-    void device.refetch();
-    if (id !== '') {
+    if (lookupEnabled) {
+      void device.refetch();
+    }
+    if (id !== '' && eventsEnabled) {
       void events.refetch();
     }
   };
@@ -132,6 +145,16 @@ export default function PXEDeviceClient() {
           onCancel={() => setConfirming(null)}
           onConfirm={() => void onConfirm()}
         />
+      )}
+
+      {!capsLoading && !lookupCap.enabled && (
+        <p
+          className="text-sm text-muted-foreground"
+          data-testid="pxe-device-unavailable"
+          data-capability-op={PXE_OPS.getByMAC}
+        >
+          The server does not offer the PXE device lookup: {lookupCap.reason}
+        </p>
       )}
 
       {device.isError && <p role="alert">{device.error?.message}</p>}
@@ -244,7 +267,11 @@ export default function PXEDeviceClient() {
               <CardTitle>Events</CardTitle>
             </CardHeader>
             <CardContent>
-              {events.isError ? (
+              {!eventsEnabled ? (
+                <p className="text-sm text-muted-foreground" data-capability-op={PXE_OPS.events}>
+                  {capsLoading ? 'checking server capabilities' : eventsCap.reason}
+                </p>
+              ) : events.isError ? (
                 <p role="alert">{events.error?.message}</p>
               ) : sortedEvents.length === 0 ? (
                 <p className="text-sm text-muted-foreground">No events recorded.</p>
