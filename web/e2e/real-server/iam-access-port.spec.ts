@@ -1,6 +1,7 @@
 import type { Locator, Page, Response } from '@playwright/test';
 import type { PlatformClient } from 'trusted-platform-sdk';
 import { test, expect } from './fixtures';
+import { statusMessage } from './fixtures/wire';
 
 /**
  * IAM roles, groups, permissions and policies (the Roles, Groups,
@@ -180,7 +181,7 @@ test.describe('IAM access, real server', () => {
       await adminPage.getByRole('button', { name: 'Create Role' }).click();
       const res = await answer;
 
-      expect(res.status(), await res.text()).toBeLessThan(300);
+      expect(res.status(), await statusMessage(res, (s) => s < 300)).toBeLessThan(300);
       await expect(adminPage.getByText('Role created', { exact: true }).first()).toBeVisible();
       await expect(adminPage).toHaveURL(/\/iam\/roles\/?$/);
       await search(adminPage, 'Search roles...', name);
@@ -209,7 +210,7 @@ test.describe('IAM access, real server', () => {
       await adminPage.getByRole('button', { name: /save changes/i }).click();
       const res = await answer;
 
-      expect(res.status(), await res.text()).toBeLessThan(300);
+      expect(res.status(), await statusMessage(res, (s) => s < 300)).toBeLessThan(300);
       await expect(adminPage.getByText('Role updated', { exact: true }).first()).toBeVisible();
       // The page re-reads the role after the save and leaves edit mode.
       const got = await sdk.iam.getRole(tenant.id, role.id);
@@ -234,7 +235,7 @@ test.describe('IAM access, real server', () => {
       await adminPage.getByRole('menuitem', { name: /delete/i }).click();
       const res = await answer;
 
-      expect(res.status(), await res.text()).toBeLessThan(300);
+      expect(res.status(), await statusMessage(res, (s) => s < 300)).toBeLessThan(300);
       await expect(adminPage.getByText('Role deleted', { exact: true }).first()).toBeVisible();
       await expect(row).toHaveCount(0);
       const got = await sdk.iam.getRole(tenant.id, role.id);
@@ -268,7 +269,7 @@ test.describe('IAM access, real server', () => {
       await adminPage.getByRole('button', { name: 'Create Group' }).click();
       const res = await answer;
 
-      expect(res.status(), await res.text()).toBeLessThan(300);
+      expect(res.status(), await statusMessage(res, (s) => s < 300)).toBeLessThan(300);
       await expect(adminPage.getByText('Group created', { exact: true }).first()).toBeVisible();
       await expect(adminPage).toHaveURL(/\/iam\/groups\/?$/);
       await search(adminPage, 'Search groups...', name);
@@ -297,7 +298,7 @@ test.describe('IAM access, real server', () => {
       await adminPage.getByRole('menuitem', { name: /delete/i }).click();
       const res = await answer;
 
-      expect(res.status(), await res.text()).toBeLessThan(300);
+      expect(res.status(), await statusMessage(res, (s) => s < 300)).toBeLessThan(300);
       await expect(adminPage.getByText('Group deleted', { exact: true }).first()).toBeVisible();
       await expect(row).toHaveCount(0);
       const got = await sdk.iam.getGroup(tenant.id, group.id);
@@ -369,7 +370,7 @@ test.describe('IAM access, real server', () => {
       await adminPage.getByRole('button', { name: 'Create Policy' }).click();
       const res = await answer;
 
-      expect(res.status(), await res.text()).toBeLessThan(300);
+      expect(res.status(), await statusMessage(res, (s) => s < 300)).toBeLessThan(300);
       await expect(adminPage.getByText('Policy created', { exact: true }).first()).toBeVisible();
       await expect(adminPage).toHaveURL(/\/iam\/policies\/?$/);
       await search(adminPage, 'Search policies...', name);
@@ -392,7 +393,7 @@ test.describe('IAM access, real server', () => {
       await adminPage.getByRole('menuitem', { name: /delete/i }).click();
       const res = await answer;
 
-      expect(res.status(), await res.text()).toBeLessThan(300);
+      expect(res.status(), await statusMessage(res, (s) => s < 300)).toBeLessThan(300);
       await expect(adminPage.getByText('Policy deleted', { exact: true }).first()).toBeVisible();
       await expect(row).toHaveCount(0);
       const got = await sdk.iam.getPolicy(tenant.id, name);
