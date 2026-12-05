@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // The existing test files in this package (ceremony_service_test.go,
@@ -437,6 +439,39 @@ func TestPhase35Provider_CeremonyInitOfficers(t *testing.T) {
 		if cb.lastInit.Officers[i] != want[i] {
 			t.Errorf("officer %d = %+v, want %+v", i, cb.lastInit.Officers[i], want[i])
 		}
+	}
+}
+
+// TestPhase35Provider_CeremonyInitMalformedOfficers checks that a malformed
+// officers list is refused with InvalidArgument (MCP InvalidParams) and never
+// reaches the backend, so it cannot turn into a single-admin init.
+func TestPhase35Provider_CeremonyInitMalformedOfficers(t *testing.T) {
+	cases := map[string]interface{}{
+		"not a list":        "alice",
+		"list of strings":   []interface{}{"alice", "bob"},
+		"one non-object":    []interface{}{map[string]interface{}{"username": "alice", "csr_pem": "CSR-A"}, 42},
+		"object not a list": map[string]interface{}{"username": "alice"},
+		"nil entry in list": []interface{}{nil},
+		"list of numbers":   []interface{}{1, 2},
+	}
+	for name, officers := range cases {
+		t.Run(name, func(t *testing.T) {
+			cb := &recordingCeremonyBackend{inner: &fakeCeremonyBackend{}}
+			p := NewMCPServiceProvider(&MCPServiceProviderConfig{})
+			p.SetPhase35Services(Phase35Services{Ceremony: NewCeremonyService(nil, cb)})
+
+			_, err := p.CeremonyInit(context.Background(), map[string]interface{}{
+				"so_pin":    "1234",
+				"threshold": "2-of-2",
+				"officers":  officers,
+			})
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("CeremonyInit: want InvalidArgument, got %v", err)
+			}
+			if cb.lastInit != nil {
+				t.Fatalf("CeremonyInit: backend called with %+v", cb.lastInit)
+			}
+		})
 	}
 }
 
