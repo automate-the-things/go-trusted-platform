@@ -9,6 +9,7 @@
 package backends
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -192,8 +193,19 @@ func (d *QuicBaaSBackend) CreatePool(ctx context.Context, pool *ipam.Pool) error
 		return &ipam.ErrStorageOperation{Operation: "put", Key: "cidr:" + pool.CIDR.String(), Cause: err}
 	}
 	if err := d.client.Put(ctx, entityTypePool, poolID, data); err != nil {
-		d.undoIndexRows(ctx, pool.ID, nameIndexID, cidrIndexID)
-		return &ipam.ErrStorageOperation{Operation: "put", Key: pool.ID, Cause: err}
+		// A Put error does not prove the write failed: the response of a
+		// committed write can be lost. Undo the index rows only when the
+		// pool record is read back without this write.
+		switch d.poolWriteOutcome(ctx, poolID, data) {
+		case poolWriteCommitted:
+			d.logger.Warn("pool write reported an error but committed",
+				slog.String("id", pool.ID), slog.String("error", err.Error()))
+		case poolWriteNotCommitted:
+			d.undoIndexRows(ctx, pool.ID, nameIndexID, cidrIndexID)
+			return &ipam.ErrStorageOperation{Operation: "put", Key: pool.ID, Cause: err}
+		default:
+			return &ipam.ErrStorageOperation{Operation: "put", Key: pool.ID, Cause: err}
+		}
 	}
 
 	d.logger.Info("pool created",
@@ -411,10 +423,22 @@ func (d *QuicBaaSBackend) UpdatePool(ctx context.Context, pool *ipam.Pool) error
 
 	poolID := stringToID(pool.ID)
 	if err := d.client.Put(ctx, entityTypePool, poolID, data); err != nil {
-		if renamed {
-			d.undoIndexRows(ctx, pool.ID, newNameIndexID)
+		// As in CreatePool: undo the new name index only when the pool
+		// record is read back without this write; when the outcome is
+		// unknown both name rows stay and readers keep the one whose name
+		// the pool carries.
+		switch d.poolWriteOutcome(ctx, poolID, data) {
+		case poolWriteCommitted:
+			d.logger.Warn("pool write reported an error but committed",
+				slog.String("id", pool.ID), slog.String("error", err.Error()))
+		case poolWriteNotCommitted:
+			if renamed {
+				d.undoIndexRows(ctx, pool.ID, newNameIndexID)
+			}
+			return &ipam.ErrStorageOperation{Operation: "put", Key: pool.ID, Cause: err}
+		default:
+			return &ipam.ErrStorageOperation{Operation: "put", Key: pool.ID, Cause: err}
 		}
-		return &ipam.ErrStorageOperation{Operation: "put", Key: pool.ID, Cause: err}
 	}
 
 	if renamed {
@@ -1060,6 +1084,32 @@ func (d *QuicBaaSBackend) checkPoolNameConflict(ctx context.Context, name, exclu
 
 // undoIndexRows deletes ipam_index rows written by a pool write that did not
 // commit, best effort: a row it cannot delete is stale and readers ignore it.
+// poolWriteResult is what a read-back says about a pool write that
+// returned an error.
+type poolWriteResult int
+
+const (
+	poolWriteUnknown poolWriteResult = iota
+	poolWriteCommitted
+	poolWriteNotCommitted
+)
+
+// poolWriteOutcome reads the pool record back after a failed Put. The
+// caller holds poolMu, so no other write of this backend changed the
+// record in between: the stored bytes equal to data mean the write
+// committed, other or no bytes mean it did not, and a read error leaves
+// the outcome unknown.
+func (d *QuicBaaSBackend) poolWriteOutcome(ctx context.Context, poolID uint64, data []byte) poolWriteResult {
+	stored, found, err := d.client.Get(ctx, entityTypePool, poolID)
+	if err != nil {
+		return poolWriteUnknown
+	}
+	if found && bytes.Equal(stored, data) {
+		return poolWriteCommitted
+	}
+	return poolWriteNotCommitted
+}
+
 func (d *QuicBaaSBackend) undoIndexRows(ctx context.Context, poolID string, ids ...uint64) {
 	for _, id := range ids {
 		d.deleteOwnedIndexRow(ctx, poolID, id)
