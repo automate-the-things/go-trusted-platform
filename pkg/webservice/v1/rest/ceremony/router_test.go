@@ -103,6 +103,7 @@ func mount(ceremonyRouter *Router) *mux.Router {
 func mountRouter(server platformv1.CeremonyServiceServer) *mux.Router {
 	ceremonyRouter := newTestRouter(server)
 	ceremonyRouter.SetScopeAuthorizer(everyScope{})
+	ceremonyRouter.SetSystemTenantGuard(allowTenant)
 	return mount(ceremonyRouter)
 }
 
@@ -364,6 +365,7 @@ func (everyScope) RequireScope(string) func(http.Handler) http.Handler {
 func scopedRouter(server platformv1.CeremonyServiceServer, granted string) *mux.Router {
 	ceremonyRouter := newTestRouter(server)
 	ceremonyRouter.SetScopeAuthorizer(grantingAuthorizer{granted: granted})
+	ceremonyRouter.SetSystemTenantGuard(allowTenant)
 	return mount(ceremonyRouter)
 }
 
@@ -434,6 +436,7 @@ func TestCeremonyRouterKeepsSecretsOutOfTheLog(t *testing.T) {
 	logger := logging.NewLogger(slog.LevelDebug, &buf)
 	r := NewRouter(logger, &recordingServer{}, response.NewResponseWriter(logger, nil))
 	r.SetScopeAuthorizer(everyScope{})
+	r.SetSystemTenantGuard(allowTenant)
 	router := mount(r)
 	for _, probe := range ceremonyProbes {
 		if probe.name != "init" && probe.name != "claim share complete" {
