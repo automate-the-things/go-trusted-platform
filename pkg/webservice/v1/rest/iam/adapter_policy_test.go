@@ -224,6 +224,21 @@ func TestQuicBaaSIAMAdapter_CreatePolicyRefusesBothRuleCollections(t *testing.T)
 	assert.Zero(t, up.creates, "no policy may be created")
 }
 
+// A YAML stream with a second document would have only its first document
+// validated and installed: a deny in the later document would vanish while
+// CreatePolicy reports success. The adapter refuses the stream.
+func TestQuicBaaSIAMAdapter_CreatePolicyRefusesMultipleDocuments(t *testing.T) {
+	t.Parallel()
+	spec := "spec:\n  rules:\n    - effect: allow\n      actions: [\"read\"]\n      resources: [\"*\"]\n" +
+		"---\nspec:\n  rules:\n    - effect: deny\n      actions: [\"read\"]\n      resources: [\"secret\"]\n"
+	adapter, up := newRecordingAdapter()
+	_, err := adapter.CreatePolicy(context.Background(), "tenant-a", &CreatePolicyRequest{Name: "p", SpecYAML: spec})
+	require.Error(t, err)
+	assert.ErrorAs(t, err, new(ErrInvalidRequestBody))
+	assert.Contains(t, err.Error(), "one YAML document")
+	assert.Zero(t, up.creates, "no policy may be created")
+}
+
 // TestQuicBaaSIAMAdapter_CreatePolicyRefusesSubjects: the pinned backend
 // stores only the flat rules and drops the subject selector, and an empty
 // selector matches every subject, so a subject-scoped policy would grant its
