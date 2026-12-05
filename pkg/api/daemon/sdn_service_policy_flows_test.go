@@ -120,11 +120,11 @@ func TestFlushFlows_RefusesLivePolicyCookieAfterRestart(t *testing.T) {
 		assert.Zero(t, m.GetCallCount("DeleteAllFlows"))
 	})
 
-	t.Run("non-policy cookie still flushes", func(t *testing.T) {
+	t.Run("ownerless cookie still flushes", func(t *testing.T) {
 		svc, m := newPolicyFlowsService(t)
 		m.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
 			return []*ovs.Flow{
-				{Cookie: fmt.Sprintf("0x%x", uint64(0x1234)<<48|0x77), Table: 0, Priority: 100},
+				{Cookie: "0x77", Table: 0, Priority: 100},
 			}, nil
 		})
 
@@ -133,6 +133,34 @@ func TestFlushFlows_RefusesLivePolicyCookieAfterRestart(t *testing.T) {
 		assert.Equal(t, uint32(1), resp.GetDeletedCount())
 		assert.Equal(t, 1, m.GetCallCount("DeleteAllFlows"))
 	})
+}
+
+// TestFlushFlows_RefusesControllerOwnedFlows: the console flush must not
+// erase flows another controller owns. A gateway firewall flow (0xF1BE
+// family) and a policy-engine port hold carry a non-zero owner in the
+// cookie's high 32 bits, so the flush is refused and nothing is deleted.
+func TestFlushFlows_RefusesControllerOwnedFlows(t *testing.T) {
+	for name, cookie := range map[string]string{
+		"gateway firewall flow":    fmt.Sprintf("0x%x", uint64(0xF1BE000100000000)|0x2a),
+		"policy-engine port hold":  "0x0400000000000000",
+		"policy-engine quarantine": "0xF1BE000900000000",
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, m := newPolicyFlowsService(t)
+			m.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
+				return []*ovs.Flow{
+					{Cookie: "0x0", Table: 0, Priority: 0},
+					{Cookie: cookie, Table: 0, Priority: 100},
+				}, nil
+			})
+
+			_, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+			require.Error(t, err)
+			assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+			assert.Contains(t, err.Error(), cookie)
+			assert.Zero(t, m.GetCallCount("DeleteAllFlows"))
+		})
+	}
 }
 
 // A flush deletes only the flows it observed, by exact cookie: a gateway
