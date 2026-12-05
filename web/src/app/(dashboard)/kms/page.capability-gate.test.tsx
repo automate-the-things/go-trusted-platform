@@ -235,4 +235,11 @@ describe('KMSKeysPage capability gate', () => {
       expect(button(name).disabled).toBe(false);
     }
   });
+
+  it('shows no batch and rewrap card: the console no longer serves those ops', () => {
+    render(<KMSKeysPage />);
+    expect(screen.queryByTestId('kms-batch-card')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Batch encrypt' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Rewrap' })).toBeNull();
+  });
 });

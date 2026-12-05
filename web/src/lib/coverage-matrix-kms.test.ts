@@ -19,6 +19,10 @@ const dataKeysPage = '(dashboard)/kms/data-keys/page.tsx';
 const kmsSpec = 'real-server/kms.spec.ts';
 const keySpec = 'real-server/kms-key-detail.spec.ts';
 
+// F28: HMAC and VerifyHMAC wait on the KMS pin bump.
+const hmacGap =
+  'blocked: integration: KMS pin-bump gap (#2735), the pinned embedded go-quicbaas KMS lacks the HMAC verb';
+
 const row = (op: string, route: string, page: string, spec: string, status: string) =>
   `| \`KeyManagementService.${op}\` | \`${route}\` | ${page} | - | ${spec} | ${status} |`;
 
@@ -28,16 +32,21 @@ const rows: Array<[string, string, string, string, string]> = [
   ['UpdateKeyStatus', 'PUT /keys/{name}/status', `${md(kmsPage)}<br>${md(keyPage)}`, `${md(kmsSpec)}<br>${md(keySpec)}`, 'covered'],
   ['GetKeyVersions', 'GET /keys/{name}/versions', md(keyPage), md(keySpec), 'covered'],
   ['Hash', 'POST /hash', md(kmsPage), md(kmsSpec), 'covered'],
-  ['HMAC', 'POST /hmac/{name}', md(kmsPage), md(kmsSpec), 'covered'],
-  ['VerifyHMAC', 'POST /hmac/{name}/verify', md(kmsPage), md(kmsSpec), 'covered'],
+  ['HMAC', 'POST /hmac/{name}', md(kmsPage), md(kmsSpec), hmacGap],
+  ['VerifyHMAC', 'POST /hmac/{name}/verify', md(kmsPage), md(kmsSpec), hmacGap],
   ['GenerateRandom', 'POST /random', md(kmsPage), md(kmsSpec), 'covered'],
   ['BackendStatus', 'GET /backend/status', md(kmsPage), md(kmsSpec), 'covered'],
   ['GenerateDataKey', 'POST /data-keys', md(dataKeysPage), md(kmsSpec), 'covered'],
   ['GenerateWrappedDataKey', 'POST /data-keys/wrapped', md(dataKeysPage), md(kmsSpec), 'covered'],
-  ['BatchEncrypt', 'POST /batch-encrypt', md(kmsPage), md(kmsSpec), 'covered'],
-  ['BatchDecrypt', 'POST /batch-decrypt', md(kmsPage), md(kmsSpec), 'covered'],
-  ['Rewrap', 'POST /rewrap', md(kmsPage), md(kmsSpec), 'covered'],
 ];
+
+// BatchEncrypt, BatchDecrypt and Rewrap are no longer served on the console:
+// no REST route, the batch card is gone from /kms.
+const batchGated =
+  'gated-off: the console no longer serves batch-encrypt, batch-decrypt or rewrap (no REST route), so the batch card is hidden';
+const gatedRows = ['BatchEncrypt', 'BatchDecrypt', 'Rewrap'].map(
+  (op) => `| \`KeyManagementService.${op}\` | - | ${md(kmsPage)} | - | ${md(kmsSpec)} | ${batchGated} |`,
+);
 
 describe('coverage matrix: KeyManagementService rows (#2057)', () => {
   for (const [op, route, page, spec, status] of rows) {
@@ -47,8 +56,14 @@ describe('coverage matrix: KeyManagementService rows (#2057)', () => {
     });
   }
 
+  for (const want of gatedRows) {
+    it(`lists ${want.split('`')[1]} as gated-off`, () => {
+      expect(lines.filter((l) => l === want)).toHaveLength(1);
+    });
+  }
+
   it('counts the KeyManagementService rows in the summary', () => {
-    expect(lines.filter((l) => l === '| KeyManagementService | 23 | 23 | 0 | 0 | 0 | 0 |')).toHaveLength(1);
+    expect(lines.filter((l) => l === '| KeyManagementService | 23 | 18 | 3 | 0 | 0 | 2 |')).toHaveLength(1);
   });
 
   it('names files that exist', () => {
