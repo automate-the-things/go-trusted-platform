@@ -69,7 +69,8 @@ function isToggle(id: string, toggle: 'disable' | 'enable'): (r: Response) => bo
 async function openDevices(page: Page): Promise<void> {
   const list = page.waitForResponse(isList);
   await page.goto('/devices/');
-  expect((await list).ok()).toBe(true);
+  const res = await list;
+  expect(res.status(), `GET /api/v1/devices: ${await res.text()}`).toBe(200);
   await expect(page.getByText('Loading devices...')).toBeHidden();
 }
 
@@ -478,7 +479,16 @@ test.describe('Devices management, real server', () => {
       // The member is invited by the tenant owner: invitation.create checks ownership.
       test.use({ freshOwner: true });
 
-      test('should allow tenant members to view devices', async ({ sdk, memberPage }) => {
+      // fixme: the server refuses every non-admin session on the device list
+      // by design. GET /api/v1/devices is mounted on the admin role gate,
+      // deviceRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN)) at
+      // pkg/webservice/v1/router.go:561, and the gate checks role names only
+      // (SessionGuard.RequireRoles, pkg/webservice/v1/middleware/iam/guard.go:66),
+      // so no permission on the fixture's `member` role lets a member through.
+      // The route's scope check is device:read
+      // (pkg/webservice/v1/router/device.go:283). Re-enable once members get a
+      // read-only device route.
+      test.fixme('should allow tenant members to view devices', async ({ sdk, memberPage }) => {
         const dev = await seed(sdk);
         await openDevices(memberPage);
         await expect(rowOf(memberPage, dev.serial)).toBeVisible();
