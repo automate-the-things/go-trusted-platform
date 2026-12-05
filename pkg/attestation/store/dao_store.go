@@ -274,7 +274,9 @@ func ImportFileStore(ctx context.Context, src *FileStore, dst *DAOStore) (Import
 	if dst == nil {
 		return res, errInvalidStoreConfig{Field: "destination", Reason: "nil"}
 	}
-	manifests, err := src.ListManifests(ListFilter{})
+	// Strict readers: an unreadable or malformed source file fails the
+	// import with its path instead of being skipped.
+	manifests, err := src.readAllManifestsStrict()
 	if err != nil {
 		return res, err
 	}
@@ -287,7 +289,7 @@ func ImportFileStore(ctx context.Context, src *FileStore, dst *DAOStore) (Import
 		}
 		res.Manifests++
 	}
-	events, err := src.ListEvents(EventFilter{})
+	events, err := src.readAllEventsStrict()
 	if err != nil {
 		return res, err
 	}
