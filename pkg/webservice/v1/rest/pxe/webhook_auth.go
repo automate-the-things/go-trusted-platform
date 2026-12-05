@@ -19,12 +19,14 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"net/http"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	pxecfg "github.com/jeremyhahn/go-trusted-platform/pkg/compute/pxe"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/internal/protorest"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -48,6 +50,19 @@ type ErrWebhookSecretUnset struct{}
 
 func (ErrWebhookSecretUnset) Error() string {
 	return "pxe webhook: no WebhookSecret is configured, so no install-completion report is accepted"
+}
+
+// ErrWebhookSecretShort is the answer to every report while the configured
+// WebhookSecret is shorter than pxecfg.MinWebhookSecretLen: such a key is
+// below the FIPS 140-3 HMAC floor and is never used.
+type ErrWebhookSecretShort struct {
+	// Len is the configured secret's length in bytes.
+	Len int
+}
+
+func (e ErrWebhookSecretShort) Error() string {
+	return fmt.Sprintf("pxe webhook: the configured WebhookSecret is %d bytes, under the %d-byte (112 bits) "+
+		"HMAC key floor, so no install-completion report is accepted", e.Len, pxecfg.MinWebhookSecretLen)
 }
 
 // ErrWebhookSignature is the answer to a report whose signature header is
@@ -78,7 +93,14 @@ func (e ErrWebhookBody) Unwrap() error { return e.Err }
 
 // SignWebhookBody returns the WebhookSignatureHeader value for body under
 // secret. A booting node computes the same value over the bytes it sends.
+//
+// A secret shorter than pxecfg.MinWebhookSecretLen (112 bits) signs nothing:
+// SignWebhookBody returns "" and never hands it to crypto/hmac, which panics
+// on such a key in FIPS 140-only mode.
 func SignWebhookBody(secret, body []byte) string {
+	if len(secret) < pxecfg.MinWebhookSecretLen {
+		return ""
+	}
 	mac := hmac.New(sha256.New, secret)
 	mac.Write(body)
 	return webhookSignaturePrefix + hex.EncodeToString(mac.Sum(nil))
@@ -98,6 +120,10 @@ func (r *PXERouter) verifyWebhook(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		if len(r.webhookSecret) == 0 {
 			r.respWriter.Error401(w, req, ErrWebhookSecretUnset{})
+			return
+		}
+		if len(r.webhookSecret) < pxecfg.MinWebhookSecretLen {
+			r.respWriter.Error401(w, req, ErrWebhookSecretShort{Len: len(r.webhookSecret)})
 			return
 		}
 		got := req.Header.Get(WebhookSignatureHeader)
