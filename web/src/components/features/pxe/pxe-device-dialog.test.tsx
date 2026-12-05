@@ -38,11 +38,11 @@ function count(sent: SentRequest[], method: string, path: string): number {
   return sent.filter((r) => r.method === method && r.path === path).length;
 }
 
-async function renderDialog(props: { deviceId?: string; mac?: string }) {
+async function renderDialog(props: { deviceId?: string; mac?: string }, settled = 'INSTALL_FAILED') {
   const onChanged = vi.fn();
   render(withControlPlane(<PXEDeviceDialog {...props} open onOpenChange={() => {}} onChanged={onChanged} />));
   const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
-  await within(dialog).findByText('INSTALL_FAILED', {}, { timeout: 5000 });
+  await within(dialog).findByText(settled, { exact: false }, { timeout: 5000 });
   await waitFor(() => expect(screen.queryAllByTitle('checking server capabilities')).toHaveLength(0), {
     timeout: 5000,
   });
@@ -75,11 +75,11 @@ describe('PXEDeviceDialog', () => {
   it('shows a refused events read as an error, not as no events', async () => {
     stubControlPlane({
       ...shared(),
-      'GET /api/v1/pxe/devices/d1/events': refused(503, 'pxe: event store unavailable'),
+      'GET /api/v1/pxe/devices/d1/events': refused(409, 'pxe: event store unavailable'),
     });
-    const { dialog } = await renderDialog({ deviceId: 'd1' });
+    const { dialog } = await renderDialog({ deviceId: 'd1' }, 'pxe: event store unavailable');
 
-    await waitFor(() => expect(dialog.getByText(/pxe: event store unavailable/)).toBeTruthy());
+    expect(dialog.getByText(/Could not read events: pxe: event store unavailable/)).toBeTruthy();
     expect(dialog.queryByText('No events recorded.')).toBeNull();
   });
 
@@ -88,9 +88,9 @@ describe('PXEDeviceDialog', () => {
       ...shared(),
       'GET /api/v1/pxe/devices/d1/events': ok({ events: [] }),
     });
-    const { dialog } = await renderDialog({ deviceId: 'd1' });
+    const { dialog } = await renderDialog({ deviceId: 'd1' }, 'No events recorded.');
 
-    await waitFor(() => expect(dialog.getByText('No events recorded.')).toBeTruthy());
+    expect(dialog.queryByText(/Could not read events/)).toBeNull();
   });
 
   it('finds a device by MAC', async () => {
