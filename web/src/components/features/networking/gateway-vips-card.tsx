@@ -41,6 +41,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { useGateway, useOptionalAuth } from '@/hooks';
 import type { LBBackend, LBVIP } from 'trusted-platform-sdk';
 import { Gated } from '@/components/features/capabilities/gated';
+import { useCapabilities } from '@/hooks/use-capabilities';
 
 const BACKEND_LINE = /^(\S+):(\d+)(?:\s+(\d+))?$/;
 
@@ -49,6 +50,7 @@ const ADD_OP = 'POST /api/v1/sdn/gateway/lb/vips';
 const BACKENDS_OP = 'PUT /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}/backends';
 const REMOVE_OP = 'DELETE /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}';
 const GET_OP = 'GET /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}';
+const LIST_OP = 'GET /api/v1/sdn/gateway/lb/vips';
 
 /**
  * Parse one backend per line as `address:port [weight]` (weight defaults to
@@ -99,6 +101,9 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
   const gateway = useGateway();
   const auth = useOptionalAuth();
   const isAdmin = auth?.user?.roles.includes('admin') ?? false;
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability(LIST_OP);
+  const listEnabled = listCap.enabled;
 
   const [vips, setVIPs] = useState<LBVIP[]>([]);
   // listed: a list read has succeeded at least once. listError: the newest
@@ -157,6 +162,10 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
   // Reads and applies the list; returns false when this read failed and was
   // applied, true otherwise (applied ok, or superseded by a newer read).
   const load = useCallback(async (): Promise<boolean> => {
+    // The list is read only when the server offers its GET route.
+    if (!listEnabled) {
+      return true;
+    }
     const gen = ++generation.current;
     const list = await readList();
     if (mounted.current && gen === generation.current) {
@@ -164,7 +173,7 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
       return !('error' in list);
     }
     return true;
-  }, [readList, applyList]);
+  }, [readList, applyList, listEnabled]);
 
   useEffect(() => {
     mounted.current = true;
@@ -336,6 +345,12 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
               </AlertDescription>
             </Alert>
           ))}
+
+        {!capsLoading && !listEnabled && (
+          <p className="text-sm text-muted-foreground" data-testid="vips-list-unavailable">
+            {`VIPs cannot be listed: ${listCap.reason ?? 'the server does not offer the list'}`}
+          </p>
+        )}
 
         {listed && listError === null && vips.length === 0 && (
           <p className="text-sm text-muted-foreground" data-testid="vips-empty">
