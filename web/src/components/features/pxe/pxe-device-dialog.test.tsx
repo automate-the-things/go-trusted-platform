@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { ok, stubControlPlane, withControlPlane, type Answer, type SentRequest } from '@/test/control-plane-fetch';
+import { ok, refused, stubControlPlane, withControlPlane, type Answer, type SentRequest } from '@/test/control-plane-fetch';
 import { PXEDeviceDialog } from './pxe-device-dialog';
 import { PXE_OPS } from './ops';
 import { toWireState } from '@/hooks/use-pxe-device-detail';
@@ -70,6 +70,27 @@ describe('PXEDeviceDialog', () => {
     expect(dialog.getByText('INSTALLING → FAILED')).toBeTruthy();
     expect(count(sent, 'GET', '/api/v1/pxe/devices/d1')).toBe(1);
     expect(count(sent, 'GET', '/api/v1/pxe/devices/d1/events')).toBe(1);
+  });
+
+  it('shows a refused events read as an error, not as no events', async () => {
+    stubControlPlane({
+      ...shared(),
+      'GET /api/v1/pxe/devices/d1/events': refused(503, 'pxe: event store unavailable'),
+    });
+    const { dialog } = await renderDialog({ deviceId: 'd1' });
+
+    await waitFor(() => expect(dialog.getByText(/pxe: event store unavailable/)).toBeTruthy());
+    expect(dialog.queryByText('No events recorded.')).toBeNull();
+  });
+
+  it('says no events recorded only after a successful empty read', async () => {
+    stubControlPlane({
+      ...shared(),
+      'GET /api/v1/pxe/devices/d1/events': ok({ events: [] }),
+    });
+    const { dialog } = await renderDialog({ deviceId: 'd1' });
+
+    await waitFor(() => expect(dialog.getByText('No events recorded.')).toBeTruthy());
   });
 
   it('finds a device by MAC', async () => {
