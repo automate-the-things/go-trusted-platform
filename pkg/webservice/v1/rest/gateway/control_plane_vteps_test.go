@@ -15,6 +15,7 @@ package gateway
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
@@ -46,12 +47,14 @@ func newVTEPStore(t *testing.T) *gwstate.FileStore {
 // /admitted-vteps route, even for a gateway whose snapshot carries an
 // overlay with admitted VTEPs (F10).
 func TestAdmittedVTEPRoutes_AreNotServed(t *testing.T) {
+	router := controlPlaneRouter(newControlPlane(newVTEPStore(t), nil))
 	for _, path := range []string{
 		"/api/v1/gateway/state/gw-overlay/admitted-vteps",
 		"/api/v1/gateway/state/gw-overlay/admitted-vteps/192.0.2.10",
 	} {
 		t.Run(path, func(t *testing.T) {
-			rec, _ := serveState(t, newVTEPStore(t), http.MethodGet, path)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 			if rec.Code != http.StatusNotFound {
 				t.Fatalf("status = %d, want 404 (body=%s)", rec.Code, rec.Body.String())
 			}
