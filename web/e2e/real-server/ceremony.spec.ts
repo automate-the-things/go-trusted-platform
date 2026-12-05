@@ -93,19 +93,20 @@ test.describe('Bootstrap ceremony against the real platformd', () => {
     await expect(claim.getByRole('alert')).toContainText('Claim refused:');
   });
 
-  test('a claim-share request for an unknown officer is refused by the server', async ({
+  test('claim-share is gated off: no TLS identity on the console route', async ({
     adminPage,
   }) => {
+    // The console route carries no TLS identity until go-quicbaas re-exports
+    // WithTLSState, so the server lists claim-share as off and the card holds
+    // Request challenge off with that reason.
     await adminPage.goto('/platform/ceremony');
     const claim = card(adminPage, 'Claim key share');
     await claim.locator('#claim-share-username').fill('nobody@example.com');
 
-    const answered = apiResponse(adminPage, 'POST', '/api/v1/ceremony/claim-share/begin');
-    await claim.getByRole('button', { name: 'Request challenge' }).click();
-    const r = await answered;
-
-    expect(r.ok(), `claim-share begin answered ${r.status()}`).toBeFalsy();
-    await expect(claim.getByRole('alert')).toContainText('Claim share refused:');
+    const request = claim.getByRole('button', { name: 'Request challenge' });
+    await expect(request).toBeDisabled();
+    await expect(request).toHaveAttribute('data-integration-gap', 'true');
+    await expect(request).toHaveAttribute('title', /WithTLSState/);
   });
 
   test('Sign CSR with a malformed CSR is refused by the server', async ({ adminPage }) => {

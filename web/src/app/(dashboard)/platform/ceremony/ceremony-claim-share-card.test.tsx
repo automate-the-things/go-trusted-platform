@@ -9,7 +9,7 @@ import {
   type Answer,
   type SentRequest,
 } from '@/test/control-plane-fetch';
-import { CeremonyClaimShareCard } from './ceremony-claim-share-card';
+import { CLAIM_SHARE_UNAVAILABLE_REASON, CeremonyClaimShareCard } from './ceremony-claim-share-card';
 
 // #2042: an officer claims their key share through
 // CeremonyService.ClaimShareBegin/ClaimShareComplete on useCeremony(); the
@@ -84,7 +84,7 @@ describe('CeremonyClaimShareCard', () => {
 
   it('keeps Request challenge disabled until a username is set', async () => {
     stubControlPlane({ [CAPS_PATH]: caps() });
-    render(withControlPlane(<CeremonyClaimShareCard />));
+    render(withControlPlane(<CeremonyClaimShareCard unavailableReason={null} />));
     await offered(button('Request challenge'));
 
     expect(button('Request challenge').disabled).toBe(true);
@@ -94,9 +94,21 @@ describe('CeremonyClaimShareCard', () => {
     expect(button('Request challenge').disabled).toBe(false);
   });
 
+  it('holds Request challenge off with the TLS identity reason although the server offers it', async () => {
+    stubControlPlane({ [CAPS_PATH]: caps() });
+    render(withControlPlane(<CeremonyClaimShareCard />));
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'officer1' } });
+
+    const btn = button('Request challenge');
+    await waitFor(() => expect(btn.getAttribute('data-integration-gap')).toBe('true'));
+    expect(btn.disabled).toBe(true);
+    expect(btn.title).toBe(CLAIM_SHARE_UNAVAILABLE_REASON);
+    expect(CLAIM_SHARE_UNAVAILABLE_REASON).toContain('WithTLSState');
+  });
+
   it('requests a share challenge', async () => {
     const sent = stubControlPlane({ [CAPS_PATH]: caps(), [BEGIN_PATH]: ok({ nonce: 'nonce-2' }) });
-    render(withControlPlane(<CeremonyClaimShareCard />));
+    render(withControlPlane(<CeremonyClaimShareCard unavailableReason={null} />));
 
     await requestChallenge();
     expect(writes(sent)).toEqual([
@@ -108,7 +120,7 @@ describe('CeremonyClaimShareCard', () => {
 
   it('keeps Complete claim disabled until a signature is set', async () => {
     stubControlPlane({ [CAPS_PATH]: caps(), [BEGIN_PATH]: ok({ nonce: 'nonce-2' }) });
-    render(withControlPlane(<CeremonyClaimShareCard />));
+    render(withControlPlane(<CeremonyClaimShareCard unavailableReason={null} />));
 
     await requestChallenge();
     expect(button('Complete claim').disabled).toBe(true);
@@ -124,7 +136,7 @@ describe('CeremonyClaimShareCard', () => {
       [BEGIN_PATH]: ok({ nonce: 'nonce-2' }),
       [COMPLETE_PATH]: ok({ share: 'share-test', index: 2 }),
     });
-    render(withControlPlane(<CeremonyClaimShareCard />));
+    render(withControlPlane(<CeremonyClaimShareCard unavailableReason={null} />));
 
     await requestChallenge();
     fireEvent.change(screen.getByLabelText('Signature (base64)'), { target: { value: ' c2lnLXRlc3Q= ' } });
@@ -150,7 +162,7 @@ describe('CeremonyClaimShareCard', () => {
       [COMPLETE_PATH]: ok({ share: 'share-test', index: 2 }),
     });
     const onClaimed = vi.fn();
-    render(withControlPlane(<CeremonyClaimShareCard onClaimed={onClaimed} />));
+    render(withControlPlane(<CeremonyClaimShareCard onClaimed={onClaimed} unavailableReason={null} />));
 
     await requestChallenge();
     fireEvent.change(screen.getByLabelText('Signature (base64)'), { target: { value: 'c2lnLXRlc3Q=' } });
@@ -168,7 +180,7 @@ describe('CeremonyClaimShareCard', () => {
       [COMPLETE_PATH]: refused(403, 'ceremony: bad signature'),
     });
     const onClaimed = vi.fn();
-    render(withControlPlane(<CeremonyClaimShareCard onClaimed={onClaimed} />));
+    render(withControlPlane(<CeremonyClaimShareCard onClaimed={onClaimed} unavailableReason={null} />));
 
     await requestChallenge();
     fireEvent.change(screen.getByLabelText('Signature (base64)'), { target: { value: 'c2lnLXRlc3Q=' } });
@@ -182,7 +194,7 @@ describe('CeremonyClaimShareCard', () => {
 
   it('shows a refusal verbatim', async () => {
     stubControlPlane({ [CAPS_PATH]: caps(), [BEGIN_PATH]: refused(409, 'ceremony: not initialized') });
-    render(withControlPlane(<CeremonyClaimShareCard />));
+    render(withControlPlane(<CeremonyClaimShareCard unavailableReason={null} />));
 
     fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'officer1' } });
     await click('Request challenge');
