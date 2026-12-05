@@ -30,8 +30,46 @@ const OPS = {
 } as const;
 
 const DEVICES_PATH = '/api/v1/pxe/devices';
-// A locally administered MAC, so it names no real machine.
-const TEST_MAC = '02:00:00:00:20:62';
+/**
+ * A locally administered MAC (02: prefix, so it names no real machine) that
+ * is fresh for each test, so a run never collides with a device another run
+ * left, and its cleanup removes only what it registered itself.
+ */
+function testMAC(): string {
+  const bytes = Array.from({ length: 5 }, () =>
+    Math.floor(Math.random() * 256)
+      .toString(16)
+      .padStart(2, '0'),
+  );
+  return ['02', ...bytes].join(':');
+}
+
+/**
+ * The server's legal path from DISCOVERED to AUTHORIZING
+ * (pkg/compute/pxe ValidTransitions); authorize is legal only from there.
+ */
+const TO_AUTHORIZING = ['BOOTING', 'INSTALLING', 'INSTALL_COMPLETE', 'ENROLLING', 'ENROLLED', 'AUTHORIZING'] as const;
+
+/** Registers the device through the UI and returns the ID the server gave it. */
+async function registerThroughUI(page: Page, mac: string): Promise<string> {
+  await page.getByRole('button', { name: 'Register Device' }).click();
+  await page.getByLabel('MAC Address *').fill(mac);
+  const registered = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === DEVICES_PATH,
+  );
+  await page.getByRole('button', { name: 'Register', exact: true }).click();
+  const res = await registered;
+  expect(res.ok()).toBe(true);
+  const body = unwrapPayload<{ device?: { id?: string } }>(await res.json());
+  const id = body.device?.id ?? '';
+  expect(id).not.toBe('');
+  return id;
+}
+
+/** Removes the device this test registered, by its ID, and nothing else. */
+async function removeCreated(sdk: PlatformClient, id: string): Promise<void> {
+  if (id) await sdk.pxe.removeDevice(id).catch(() => null);
+}
 const NOT_OFFERED = 'not offered by this server';
 
 interface Capability {
@@ -122,6 +160,7 @@ test.describe('PXE page (real server)', () => {
     const flowOps = [
       OPS.register,
       OPS.getDevice,
+      OPS.updateState,
       OPS.authorize,
       OPS.quarantine,
       OPS.retry,
@@ -135,67 +174,108 @@ test.describe('PXE page (real server)', () => {
     );
     test.skip(!(await openPXEPage(adminPage)), 'the node answers that PXE is not configured');
 
+    const mac = testMAC();
+    let id = '';
     try {
-      // Register through the UI.
-      await adminPage.getByRole('button', { name: 'Register Device' }).click();
-      await adminPage.getByLabel('MAC Address *').fill(TEST_MAC);
-      const registered = adminPage.waitForResponse(
-        (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === DEVICES_PATH,
-      );
-      await adminPage.getByRole('button', { name: 'Register', exact: true }).click();
-      expect((await registered).ok()).toBe(true);
-      const authorize = adminPage.getByRole('button', { name: `Authorize ${TEST_MAC}` });
-      await expect(authorize).toBeVisible();
+      id = await registerThroughUI(adminPage, mac);
 
-      // Retry answers at once; authorize waits for a target VLAN and quarantine
-      // for a reason, each typed into the confirmation dialog.
+      // Walk the device along the server's legal transitions to AUTHORIZING,
+      // the one state authorize is allowed from, then reload the list.
+      for (const state of TO_AUTHORIZING) {
+        const moved = await sdk.pxe.updateState({ deviceId: id, state, reason: `e2e ${state}` });
+        expect(moved.success, `DISCOVERED..${state}: ${JSON.stringify(moved.error)}`).toBe(true);
+      }
+      await adminPage.reload();
+
+      // Authorize waits for a target VLAN typed into the confirmation dialog.
+      const authorize = adminPage.getByRole('button', { name: `Authorize ${mac}` });
+      await expect(authorize).toBeVisible();
       await authorize.click();
       const authorizeDialog = adminPage.getByRole('dialog');
-      await expect(authorizeDialog).toContainText(`Authorize device ${TEST_MAC}?`);
+      await expect(authorizeDialog).toContainText(`Authorize device ${mac}?`);
       await authorizeDialog.getByLabel('Target VLAN *').fill('100');
       const authorized = writeResponse(adminPage, 'POST', '/authorize');
       await authorizeDialog.getByRole('button', { name: 'Authorize', exact: true }).click();
-      await expectAnswered(adminPage, await authorized);
-      // A refused authorize leaves the dialog open; close it before going on.
-      if (await authorizeDialog.isVisible()) await adminPage.keyboard.press('Escape');
+      expect((await authorized).ok()).toBe(true);
+      await expect(authorizeDialog).toBeHidden();
 
-      await adminPage.getByRole('button', { name: `Quarantine ${TEST_MAC}` }).click();
+      // AUTHORIZED -> QUARANTINED, with the reason typed into the dialog.
+      await adminPage.getByRole('button', { name: `Quarantine ${mac}` }).click();
       const confirm = adminPage.getByRole('dialog');
-      await expect(confirm).toContainText(`Quarantine device ${TEST_MAC}?`);
+      await expect(confirm).toContainText(`Quarantine device ${mac}?`);
       await confirm.getByLabel('Reason *').fill('e2e quarantine');
       const quarantined = writeResponse(adminPage, 'POST', '/quarantine');
       await confirm.getByRole('button', { name: 'Quarantine' }).click();
-      await expectAnswered(adminPage, await quarantined);
+      expect((await quarantined).ok()).toBe(true);
 
+      // QUARANTINED -> DISCOVERED.
       const retried = writeResponse(adminPage, 'POST', '/retry');
-      await adminPage.getByRole('button', { name: `Retry ${TEST_MAC}` }).click();
-      await expectAnswered(adminPage, await retried);
+      await adminPage.getByRole('button', { name: `Retry ${mac}` }).click();
+      expect((await retried).ok()).toBe(true);
 
       // Details: the device and its events.
       const events = writeResponse(adminPage, 'GET', '/events');
-      await adminPage.getByRole('button', { name: `Details ${TEST_MAC}` }).click();
+      await adminPage.getByRole('button', { name: `Details ${mac}` }).click();
       const details = adminPage.getByRole('dialog');
-      await expect(details.getByTestId('pxe-device-fields')).toContainText(TEST_MAC);
+      await expect(details.getByTestId('pxe-device-fields')).toContainText(mac);
       expect((await events).ok()).toBe(true);
       await expect(details.getByTestId('pxe-device-events')).toBeVisible();
       await adminPage.keyboard.press('Escape');
 
       // Remove after the confirm; the row leaves the list.
-      await adminPage.getByRole('button', { name: `Remove ${TEST_MAC}` }).click();
+      await adminPage.getByRole('button', { name: `Remove ${mac}` }).click();
       const removeDialog = adminPage.getByRole('dialog');
-      await expect(removeDialog).toContainText(`Remove device ${TEST_MAC}?`);
+      await expect(removeDialog).toContainText(`Remove device ${mac}?`);
       const removed = adminPage.waitForResponse(
-        (r) => r.request().method() === 'DELETE' && new URL(r.url()).pathname.startsWith(`${DEVICES_PATH}/`),
+        (r) => r.request().method() === 'DELETE' && new URL(r.url()).pathname === `${DEVICES_PATH}/${id}`,
       );
       await removeDialog.getByRole('button', { name: 'Remove' }).click();
       expect((await removed).ok()).toBe(true);
-      await expect(adminPage.getByRole('button', { name: `Authorize ${TEST_MAC}` })).toHaveCount(0);
+      id = '';
+      await expect(adminPage.getByRole('button', { name: `Authorize ${mac}` })).toHaveCount(0);
     } finally {
       // Leave no test device behind when a step failed before Remove.
-      const left = await sdk.pxe.getDeviceByMAC(TEST_MAC).catch(() => null);
-      if (left?.success && left.data?.device?.id) {
-        await sdk.pxe.removeDevice(left.data.device.id).catch(() => null);
-      }
+      await removeCreated(sdk, id);
+    }
+  });
+
+  test('shows the server refusing an illegal authorize and retry', async ({ adminPage, sdk }) => {
+    const caps = await pxeCapabilities(sdk);
+    const flowOps = [OPS.register, OPS.authorize, OPS.retry, OPS.remove];
+    const withheld = flowOps.filter((op) => !caps[op].enabled);
+    test.skip(
+      withheld.length > 0,
+      `the server does not offer PXE (${withheld.join(', ')}): the real-server test daemon has no PXE section (plan Q2)`,
+    );
+    test.skip(!(await openPXEPage(adminPage)), 'the node answers that PXE is not configured');
+
+    const mac = testMAC();
+    let id = '';
+    try {
+      id = await registerThroughUI(adminPage, mac);
+
+      // DISCOVERED -> AUTHORIZED is not a legal transition: the server
+      // refuses, the dialog stays open and the page shows the server's message.
+      await adminPage.getByRole('button', { name: `Authorize ${mac}` }).click();
+      const authorizeDialog = adminPage.getByRole('dialog');
+      await expect(authorizeDialog).toContainText(`Authorize device ${mac}?`);
+      await authorizeDialog.getByLabel('Target VLAN *').fill('100');
+      const authorized = writeResponse(adminPage, 'POST', '/authorize');
+      await authorizeDialog.getByRole('button', { name: 'Authorize', exact: true }).click();
+      const refusedAuthorize = await authorized;
+      expect(refusedAuthorize.ok()).toBe(false);
+      await expectAnswered(adminPage, refusedAuthorize);
+      await expect(authorizeDialog).toBeVisible();
+      await adminPage.keyboard.press('Escape');
+
+      // DISCOVERED -> DISCOVERED (retry) is refused too, and shown.
+      const retried = writeResponse(adminPage, 'POST', '/retry');
+      await adminPage.getByRole('button', { name: `Retry ${mac}` }).click();
+      const refusedRetry = await retried;
+      expect(refusedRetry.ok()).toBe(false);
+      await expectAnswered(adminPage, refusedRetry);
+    } finally {
+      await removeCreated(sdk, id);
     }
   });
 });
