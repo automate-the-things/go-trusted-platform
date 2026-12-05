@@ -17,15 +17,12 @@ const ipamPage = '(dashboard)/networking/ipam/page.tsx';
 const flowsPage = '(dashboard)/networking/flows/page.tsx';
 const policiesPage = '(dashboard)/networking/policies/page.tsx';
 
-const vtepsSpec = 'real-server/gateway-admitted-vteps.spec.ts';
 const ipamSpec = 'real-server/ipam-pools.spec.ts';
 const flowsSpec = 'real-server/sdn-flows.spec.ts';
 const policiesSpec = 'real-server/sdn-policies.spec.ts';
 
 // [operation, REST, Web page, Playwright spec]
 const rows: Array<[string, string, string, string]> = [
-  ['GatewayService.GetGatewayAdmittedVTEP', 'GET /state/{id}/admitted-vteps/{vtep}', gatewayPage, vtepsSpec],
-  ['GatewayService.ListGatewayAdmittedVTEPs', 'GET /state/{id}/admitted-vteps', gatewayPage, vtepsSpec],
   ['GatewayService.CreateIPAMPool', 'POST /sdn/gateway/ipam/pools', ipamPage, ipamSpec],
   ['GatewayService.GetIPAMPool', 'GET /sdn/gateway/ipam/pools/{id}', ipamPage, ipamSpec],
   ['GatewayService.UpdateIPAMPool', 'PUT /sdn/gateway/ipam/pools/{id}', ipamPage, ipamSpec],
@@ -47,12 +44,25 @@ describe('coverage matrix: GatewayService and SDNService rows (#2051, #2064)', (
 
   it('counts the GatewayService and SDNService rows and the total in the summary', () => {
     for (const want of [
-      '| GatewayService | 29 | 19 | 0 | 10 | 0 | 0 |',
+      '| GatewayService | 29 | 17 | 2 | 10 | 0 | 0 |',
       '| SDNService | 30 | 28 | 0 | 1 | 1 | 0 |',
-      '| **Total** | **530** | **349** | **30** | **61** | **54** | **36** |',
+      '| **Total** | **530** | **347** | **32** | **61** | **54** | **36** |',
     ]) {
       expect(lines.filter((l) => l === want), want).toHaveLength(1);
     }
+  });
+
+  // F10: the admitted-VTEP reads are outside owner Q17, so the console serves
+  // no admitted-VTEP route and the gateway page has no admitted-VTEP card.
+  it('marks the two admitted-VTEP rows gated-off with no REST route', () => {
+    for (const op of ['GatewayService.GetGatewayAdmittedVTEP', 'GatewayService.ListGatewayAdmittedVTEPs']) {
+      const row = lines.filter((l) => l.startsWith(`| \`${op}\` |`));
+      expect(row, op).toHaveLength(1);
+      expect(row[0].startsWith(`| \`${op}\` | - | ${md(gatewayPage)} | - | - | gated-off: `), row[0]).toBe(true);
+      expect(row[0]).toContain('owner Q17');
+    }
+    const gateway = lines.filter((l) => l.startsWith('14. **GatewayService (1/2):'));
+    expect(gateway[0]).toContain('GetGatewayAdmittedVTEP and ListGatewayAdmittedVTEPs are gated-off');
   });
 
   it('marks the Gateway slice note done and leaves ApplyPolicy as the SDN remainder', () => {
@@ -72,7 +82,6 @@ describe('coverage matrix: GatewayService and SDNService rows (#2051, #2064)', (
       path.resolve(process.cwd(), '..', 'web', 'src/app/(dashboard)/networking/ipam/page.tsx'),
       path.resolve(process.cwd(), '..', 'web', 'src/app/(dashboard)/networking/flows/page.tsx'),
       path.resolve(process.cwd(), '..', 'web', 'src/app/(dashboard)/networking/policies/page.tsx'),
-      path.resolve(process.cwd(), '..', 'web', 'e2e/real-server/gateway-admitted-vteps.spec.ts'),
       path.resolve(process.cwd(), '..', 'web', 'e2e/real-server/ipam-pools.spec.ts'),
       path.resolve(process.cwd(), '..', 'web', 'e2e/real-server/sdn-flows.spec.ts'),
       path.resolve(process.cwd(), '..', 'web', 'e2e/real-server/sdn-policies.spec.ts'),

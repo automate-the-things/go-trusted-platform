@@ -140,11 +140,9 @@ func TestRegisterRoutes_OperatorHalfIsExactlyTheStateSurface(t *testing.T) {
 	cp := newControlPlane(nil, nil)
 
 	assert.Equal(t, map[string]bool{
-		"GET /api/v1/gateway/state":                            true,
-		"GET /api/v1/gateway/state/{id}":                       true,
-		"DELETE /api/v1/gateway/state/{id}":                    true,
-		"GET /api/v1/gateway/state/{id}/admitted-vteps":        true,
-		"GET /api/v1/gateway/state/{id}/admitted-vteps/{vtep}": true,
+		"GET /api/v1/gateway/state":         true,
+		"GET /api/v1/gateway/state/{id}":    true,
+		"DELETE /api/v1/gateway/state/{id}": true,
 	}, registeredControlPlanePaths(cp.RegisterRoutes))
 }
 
