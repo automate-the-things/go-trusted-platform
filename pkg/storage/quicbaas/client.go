@@ -58,7 +58,10 @@ type Client struct {
 // facadeEntityTypes are the entity types the factory serves from the qrdb
 // facade after the one-time raw-KV key rewrite: Put, Get, Delete, Query and
 // List all use the facade for them.
-var facadeEntityTypes = []string{entityTypeRegistration, entityTypeUser, entityTypeWebAuthn}
+var facadeEntityTypes = []string{
+	entityTypeRegistration, entityTypeUser, entityTypeWebAuthn,
+	entityTypeDevice, entityTypeDeviceProfile, entityTypeDeviceTemplate,
+}
 
 // setFacadeStore points Put, Get, Delete, Query, List and ListEntityTypes at the qrdb data store for
 // the migrated entity types.
