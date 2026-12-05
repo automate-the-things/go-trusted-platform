@@ -341,11 +341,25 @@ func requireEABQUICPermissionDenied(t *testing.T, what string, resp *quicwire.Re
 	}
 }
 
+// eabQUICCaller is a QUIC platform-token caller bound to tenantID that
+// holds every EAB scope, so a refusal it meets is the tenant check and
+// not the scope gate. It sets the QUIC context key, not the gRPC one.
+func eabQUICCaller(tenantID string) context.Context {
+	return quicTokenCtx(tenantID, "eab:read", "eab:write", "eab:delete")
+}
+
+func requireEABQUICOK(t *testing.T, what string, resp *quicwire.Response) {
+	t.Helper()
+	if resp.Status != quicwire.StatusOK {
+		t.Fatalf("%s: status = 0x%02x (payload: %s), want StatusOK", what, resp.Status, resp.Payload)
+	}
+}
+
 func TestEABQUIC_CreateOtherTenant_PermissionDenied(t *testing.T) {
 	handler, svc, credB := seedEABQUICTenantB(t)
 	before := len(svc.byID)
 
-	resp := handler.HandleRequest(tokenCallerContext("tenant-a"),
+	resp := handler.HandleRequest(eabQUICCaller("tenant-a"),
 		eabQUICRequest(t, quicwire.EABSubCreateCredential,
 			&platformv1.CreateEABCredentialRequest{ProfileId: 1, TenantId: "tenant-b"}))
 	requireEABQUICPermissionDenied(t, "create tenant-b", resp)
@@ -358,7 +372,7 @@ func TestEABQUIC_CreateOtherTenant_PermissionDenied(t *testing.T) {
 func TestEABQUIC_ListOtherTenant_PermissionDenied(t *testing.T) {
 	handler, svc, credB := seedEABQUICTenantB(t)
 
-	resp := handler.HandleRequest(tokenCallerContext("tenant-a"),
+	resp := handler.HandleRequest(eabQUICCaller("tenant-a"),
 		eabQUICRequest(t, quicwire.EABSubListCredentials,
 			&platformv1.ListEABCredentialsRequest{TenantId: "tenant-b"}))
 	requireEABQUICPermissionDenied(t, "list tenant-b", resp)
@@ -368,31 +382,64 @@ func TestEABQUIC_ListOtherTenant_PermissionDenied(t *testing.T) {
 func TestEABQUIC_CleanupOtherTenant_PermissionDenied(t *testing.T) {
 	handler, svc, credB := seedEABQUICTenantB(t)
 
-	resp := handler.HandleRequest(tokenCallerContext("tenant-a"),
+	resp := handler.HandleRequest(eabQUICCaller("tenant-a"),
 		eabQUICRequest(t, quicwire.EABSubCleanupExpiredCredentials,
 			&platformv1.CleanupExpiredEABCredentialsRequest{TenantId: "tenant-b"}))
 	requireEABQUICPermissionDenied(t, "cleanup tenant-b", resp)
 	requireEABUntouched(t, svc, credB.ID)
 }
 
-// A tenant-bound caller's cleanup with no tenant never runs the store-wide
-// cleanup. What it does instead is the owner's question Q2 (plan line 144),
-// so only the store-wide sentinel and tenant-b's credential are pinned.
-func TestEABQUIC_CleanupNoTenant_TenantBoundNeverStoreWide(t *testing.T) {
+// TestEABQUIC_OwnTenant_Succeeds is the control for the refusals above:
+// the same caller and context naming its own tenant is served, so the
+// refusals come from the tenant check and not from the context or scopes.
+func TestEABQUIC_OwnTenant_Succeeds(t *testing.T) {
 	handler, svc, credB := seedEABQUICTenantB(t)
-	svc.cleanupCount = 99
+	ctx := eabQUICCaller("tenant-a")
 
-	resp := handler.HandleRequest(tokenCallerContext("tenant-a"),
-		eabQUICRequest(t, quicwire.EABSubCleanupExpiredCredentials,
-			&platformv1.CleanupExpiredEABCredentialsRequest{}))
-	if resp.Status == quicwire.StatusOK {
-		var cleanupResp platformv1.CleanupExpiredEABCredentialsResponse
-		decodeEABOK(t, resp, &cleanupResp)
-		if cleanupResp.GetDeletedCount() == 99 {
-			t.Fatal("a tenant-bound cleanup ran the store-wide cleanup")
+	resp := handler.HandleRequest(ctx, eabQUICRequest(t, quicwire.EABSubCreateCredential,
+		&platformv1.CreateEABCredentialRequest{ProfileId: 1, TenantId: "tenant-a"}))
+	requireEABQUICOK(t, "create tenant-a", resp)
+	if got := svc.lastGenerate.TenantID; got != "tenant-a" {
+		t.Fatalf("created for tenant %q, want tenant-a", got)
+	}
+
+	resp = handler.HandleRequest(ctx, eabQUICRequest(t, quicwire.EABSubListCredentials,
+		&platformv1.ListEABCredentialsRequest{TenantId: "tenant-a"}))
+	requireEABQUICOK(t, "list tenant-a", resp)
+	var listResp platformv1.ListEABCredentialsResponse
+	decodeEABOK(t, resp, &listResp)
+	for _, c := range listResp.GetCredentials() {
+		if c.GetTenantId() != "tenant-a" {
+			t.Fatalf("list tenant-a returned a %q credential", c.GetTenantId())
 		}
 	}
+
+	resp = handler.HandleRequest(ctx, eabQUICRequest(t, quicwire.EABSubCleanupExpiredCredentials,
+		&platformv1.CleanupExpiredEABCredentialsRequest{TenantId: "tenant-a"}))
+	requireEABQUICOK(t, "cleanup tenant-a", resp)
+	if svc.storeWideCleanupCalls != 0 {
+		t.Fatal("a tenant-a cleanup ran the store-wide cleanup")
+	}
 	requireEABUntouched(t, svc, credB.ID)
+}
+
+// A tenant-bound caller's cleanup with no tenant never runs the store-wide
+// cleanup. What it does instead is the owner's question Q2 (plan line 144),
+// so only the store-wide call count and tenant-b's expired credential are
+// pinned.
+func TestEABQUIC_CleanupNoTenant_TenantBoundNeverStoreWide(t *testing.T) {
+	handler, svc, credB := seedEABQUICTenantB(t)
+	credB.Status, credB.ExpiresAt = eab.StatusExpired, time.Now().Add(-time.Hour)
+
+	_ = handler.HandleRequest(eabQUICCaller("tenant-a"),
+		eabQUICRequest(t, quicwire.EABSubCleanupExpiredCredentials,
+			&platformv1.CleanupExpiredEABCredentialsRequest{}))
+	if svc.storeWideCleanupCalls != 0 {
+		t.Fatalf("a tenant-bound cleanup ran the store-wide cleanup %d time(s)", svc.storeWideCleanupCalls)
+	}
+	if _, kept := svc.byID[credB.ID]; !kept {
+		t.Fatalf("tenant-b's expired credential %d was deleted", credB.ID)
+	}
 }
 
 // TestEABQUIC_TimestampRoundTrip pins that pb Timestamp messages survive
