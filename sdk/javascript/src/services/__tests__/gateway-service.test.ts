@@ -140,25 +140,50 @@ describe('GatewayService', () => {
     };
 
     it('addVIP POSTs /v1/sdn/gateway/lb/vips with the wire body and maps the created VIP', async () => {
-      vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: wireVIP });
+      // AddVIPRequest takes IPv4 VIPs only (types/gateway.ts); IPv6 appears
+      // in this file only where a key is path-encoded.
+      const v4Backend = { address: '192.0.2.21', port: 8443, weight: 2 };
+      vi.mocked(mockClient.post).mockResolvedValue({
+        success: true,
+        data: {
+          address: '192.0.2.10',
+          port: 443,
+          protocol: 'tcp',
+          algorithm: 'maglev',
+          ct_zone: 7,
+          group_id: 42,
+          backends: [{ backend: v4Backend, healthy: true }],
+        },
+      });
 
       const result = await service.addVIP({
-        address: '2001:db8::10',
+        address: '192.0.2.10',
         port: 443,
         protocol: 'tcp',
         algorithm: 'maglev',
-        backends: [{ address: '2001:db8::21', port: 8443, weight: 2 }],
+        backends: [v4Backend],
       });
 
       expectOnly('post');
       expect(mockClient.post).toHaveBeenCalledWith('/v1/sdn/gateway/lb/vips', {
-        address: '2001:db8::10',
+        address: '192.0.2.10',
         port: 443,
         protocol: 'tcp',
         algorithm: 'maglev',
-        backends: [{ address: '2001:db8::21', port: 8443, weight: 2 }],
+        backends: [v4Backend],
       }, NO_RETRY);
-      expect(result).toEqual({ success: true, data: mappedVIP });
+      expect(result).toEqual({
+        success: true,
+        data: {
+          address: '192.0.2.10',
+          port: 443,
+          protocol: 'tcp',
+          algorithm: 'maglev',
+          ctZone: 7,
+          groupId: 42,
+          backends: [{ backend: v4Backend, healthy: true }],
+        },
+      });
     });
 
     it('addVIP leaves out an unset algorithm and weight', async () => {
