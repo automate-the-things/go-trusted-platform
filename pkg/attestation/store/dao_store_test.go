@@ -439,6 +439,49 @@ func TestImportFileStore_FailsOnUnreadableOrMalformedFile(t *testing.T) {
 	}
 }
 
+// TestImportFileStore_RejectsIncompleteEvent: a source event that decodes
+// but lacks an ID or a timestamp ({} or null, or an ID with no time) fails
+// the import with its path, and repeating the import never adds an event.
+func TestImportFileStore_RejectsIncompleteEvent(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{name: "empty object", body: "{}"},
+		{name: "null", body: "null"},
+		{name: "id without timestamp", body: `{"id":"evt-no-time"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := newTestStore(t)
+			if err := os.MkdirAll(fs.events, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			bad := filepath.Join(fs.events, "incomplete.json")
+			if err := os.WriteFile(bad, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ds := newDAOTestStore(t, newDAOTestMock(t))
+			for i := 0; i < 2; i++ {
+				_, err := ImportFileStore(context.Background(), fs, ds)
+				if err == nil {
+					t.Fatalf("import %d succeeded with incomplete event %s", i+1, tc.body)
+				}
+				if !strings.Contains(err.Error(), bad) {
+					t.Fatalf("import %d error %q does not name %s", i+1, err, bad)
+				}
+				got, err := ds.ListEvents(EventFilter{})
+				if err != nil {
+					t.Fatalf("ListEvents: %v", err)
+				}
+				if len(got) != 0 {
+					t.Fatalf("import %d stored %d events from an incomplete source", i+1, len(got))
+				}
+			}
+		})
+	}
+}
+
 // mutatingListStorage runs mutate once, right after the first List call
 // returns, so a list that re-reads storage sees a changed record set.
 type mutatingListStorage struct {
