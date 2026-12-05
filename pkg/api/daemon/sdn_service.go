@@ -812,10 +812,21 @@ func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsR
 
 	// s.policies is empty after a daemon restart, so the check above alone
 	// would let a flush remove a live policy's flows: refuse on the policy
-	// cookie the flows themselves carry (F3).
+	// cookie the flows themselves carry (F3). Every other controller's flows
+	// carry a non-zero owner in the cookie's high 32 bits too: the gateway
+	// services (0xF1BE family), the policy engine's port holds and
+	// quarantine. The console caller owns none of them, so a flush that
+	// would erase any of them is refused.
 	for _, f := range flows {
-		if c, ok := parseFlowCookie(f.Cookie); ok && c&(0xFFFF<<48) == policyFlowCookieOwner {
+		c, ok := parseFlowCookie(f.Cookie)
+		if !ok {
+			continue
+		}
+		if c&(0xFFFF<<48) == policyFlowCookieOwner {
 			return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries flows a policy still owns (cookie %s): remove it with DeletePolicy", bridgeName, f.Cookie)
+		}
+		if c&ovs.OwnerCookieMask != 0 {
+			return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries flows another controller owns (cookie %s): stop that controller's service instead of flushing", bridgeName, f.Cookie)
 		}
 	}
 
