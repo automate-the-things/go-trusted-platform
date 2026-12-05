@@ -35,6 +35,9 @@ func TestGetPCRs_RejectsAnUnreadableSelection(t *testing.T) {
 		{"index above 23", `{"indices":[24]}`},
 		{"index at uint32 max", `{"indices":[0,4294967295]}`},
 		{"unknown numeric bank", `{"bank":99}`},
+		// An unknown bank name must not decode to UNSPECIFIED (every bank).
+		{"unknown bank name", `{"bank":"PCR_BANK_SHA999"}`},
+		{"short bank name", `{"indices":[0],"bank":"SHA256"}`},
 	}
 	for _, tc := range rejected {
 		t.Run(tc.name, func(t *testing.T) {
