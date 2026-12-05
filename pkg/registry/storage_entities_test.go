@@ -16,6 +16,8 @@ package registry
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -305,5 +307,125 @@ func TestEntityStorage_NoOptionUnchanged(t *testing.T) {
 	}
 	if s2.manifests != nil {
 		t.Fatal("nil storage set the entity DAO")
+	}
+}
+
+// listRefs lists every manifest reference opts selects on s, following
+// NextCursor to the end; it fails on a duplicate or a runaway cursor.
+func listRefs(t *testing.T, s *QuicBaaSStorage, opts ListOptions) (refs []string, pages int) {
+	t.Helper()
+	seen := make(map[string]bool)
+	for {
+		res, err := s.ListManifests(context.Background(), opts)
+		if err != nil {
+			t.Fatalf("ListManifests(%+v): %v", opts, err)
+		}
+		pages++
+		for _, m := range res.Manifests {
+			if seen[m.Reference] {
+				t.Fatalf("listed %q twice", m.Reference)
+			}
+			seen[m.Reference] = true
+			refs = append(refs, m.Reference)
+		}
+		if !res.HasMore {
+			if res.NextCursor != "" {
+				t.Fatalf("HasMore false with NextCursor %q", res.NextCursor)
+			}
+			break
+		}
+		if res.NextCursor == "" || pages > 20 {
+			t.Fatalf("HasMore with cursor %q after %d pages", res.NextCursor, pages)
+		}
+		opts.Cursor = res.NextCursor
+	}
+	slices.Sort(refs)
+	return refs, pages
+}
+
+func TestEntityStorage_NamespacesShareBackend(t *testing.T) {
+	mock := quicbaas.NewMockStorage()
+	if err := mock.Start(context.Background()); err != nil {
+		t.Fatalf("start mock storage: %v", err)
+	}
+	newNS := func(ns string) *QuicBaaSStorage {
+		s, err := NewQuicBaaSStorage(newMockStorageClient(), WithStorageNamespace(ns),
+			WithMetadataDAO(mock, logging.DefaultLogger()))
+		if err != nil {
+			t.Fatalf("NewQuicBaaSStorage(%s): %v", ns, err)
+		}
+		return s
+	}
+	a, b := newNS("tenant-a"), newNS("tenant-b")
+	storeRefs(t, a, "apps/web:v1", "apps/web:v2", "apps/api:v1")
+	storeRefs(t, b, "apps/web:v1", "apps/db:v1")
+
+	for _, tc := range []struct {
+		name string
+		s    *QuicBaaSStorage
+		opts ListOptions
+		want []string
+	}{
+		{"a unfiltered", a, ListOptions{}, []string{"apps/api:v1", "apps/web:v1", "apps/web:v2"}},
+		{"a repository", a, ListOptions{Repository: "apps/web"}, []string{"apps/web:v1", "apps/web:v2"}},
+		{"b unfiltered", b, ListOptions{}, []string{"apps/db:v1", "apps/web:v1"}},
+		{"b repository", b, ListOptions{Repository: "apps/web"}, []string{"apps/web:v1"}},
+		{"b other repository", b, ListOptions{Repository: "apps/api"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _ := listRefs(t, tc.s, tc.opts)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("listed %v; want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// truncatingStorage answers Query with the first backend page only, as
+// quicbaas.Client.Query does (one PageSize 1000 request, NextPageToken
+// dropped). List pages through every record with a NextPageToken.
+type truncatingStorage struct {
+	*quicbaas.MockStorage
+	queryPage int
+}
+
+func (c *truncatingStorage) Query(ctx context.Context, entityType, indexField string, value []byte, shardID uint64) ([]*service.Entity, error) {
+	rows, err := c.MockStorage.Query(ctx, entityType, indexField, value, shardID)
+	if err != nil || len(rows) <= c.queryPage {
+		return rows, err
+	}
+	return rows[:c.queryPage], nil
+}
+
+func TestEntityStorage_ListRepository_PastFirstBackendPage(t *testing.T) {
+	mock := quicbaas.NewMockStorage()
+	if err := mock.Start(context.Background()); err != nil {
+		t.Fatalf("start mock storage: %v", err)
+	}
+	trunc := &truncatingStorage{MockStorage: mock, queryPage: 1000}
+	s, err := NewQuicBaaSStorage(newMockStorageClient(), WithMetadataDAO(trunc, logging.DefaultLogger()))
+	if err != nil {
+		t.Fatalf("NewQuicBaaSStorage: %v", err)
+	}
+
+	const n = 1201
+	want := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		want = append(want, fmt.Sprintf("apps/web:v%04d", i))
+	}
+	storeRefs(t, s, want...)
+	storeRefs(t, s, "apps/api:v1")
+
+	got, pages := listRefs(t, s, ListOptions{Repository: "apps/web", Limit: 500})
+	if !slices.Equal(got, want) {
+		t.Fatalf("listed %d manifests of apps/web; want %d", len(got), n)
+	}
+	if pages != 3 {
+		t.Fatalf("listing took %d pages of 500; want 3", pages)
+	}
+
+	all, _ := listRefs(t, s, ListOptions{Limit: 1000})
+	if len(all) != n+1 {
+		t.Fatalf("unfiltered listing = %d manifests; want %d", len(all), n+1)
 	}
 }
