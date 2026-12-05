@@ -33,7 +33,7 @@ func (h *SDNHandlers) FlushFlows(w http.ResponseWriter, r *http.Request) {
 	// the flush of every flow on the bridge.
 	var body []byte
 	if r.Body != nil {
-		data, err := io.ReadAll(r.Body)
+		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, flushBodyLimit))
 		_ = r.Body.Close()
 		if err != nil {
 			h.respWriter.Error400(w, r, ErrInvalidRequestBody{Reason: err.Error()})
@@ -59,6 +59,18 @@ func (h *SDNHandlers) FlushFlows(w http.ResponseWriter, r *http.Request) {
 // FlowTable's values, by name or number. decoded is the table the protojson
 // decode produced from the same body. An absent or null table is
 // FLOW_TABLE_UNSPECIFIED.
+// flushBodyLimit caps the flush request body: the selector is two short
+// fields.
+const flushBodyLimit = 4 << 10
+
+// flushRequestFields are the JSON names of FlushFlowsRequest's fields, in
+// proto and camel case: every other key is refused.
+var flushRequestFields = map[string]struct{}{
+	"bridge_id": {},
+	"bridgeId":  {},
+	"table":     {},
+}
+
 func strictFlowTable(body []byte, decoded platformv1.FlowTable) error {
 	if _, known := platformv1.FlowTable_name[int32(decoded)]; !known {
 		return ErrInvalidRequestBody{Reason: fmt.Sprintf("unknown flow table %d", int32(decoded))}
@@ -69,6 +81,14 @@ func strictFlowTable(body []byte, decoded platformv1.FlowTable) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(body, &fields); err != nil {
 		return ErrInvalidRequestBody{Reason: err.Error()}
+	}
+	// Strict selector: a field the request does not define (table_id, a
+	// misspelling) would otherwise be dropped, leaving no selector, which
+	// is the flush of the whole bridge.
+	for key := range fields {
+		if _, known := flushRequestFields[key]; !known {
+			return ErrInvalidRequestBody{Reason: fmt.Sprintf("unknown field %q", key)}
+		}
 	}
 	raw, present := fields["table"]
 	if !present || string(bytes.TrimSpace(raw)) == "null" {
