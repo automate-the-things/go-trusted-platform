@@ -407,9 +407,30 @@ func TestEABQUIC_OwnTenant_Succeeds(t *testing.T) {
 	requireEABQUICOK(t, "list tenant-a", resp)
 	var listResp platformv1.ListEABCredentialsResponse
 	decodeEABOK(t, resp, &listResp)
+	// The seeded tenant-a credential and the one just created must both be
+	// listed: an empty answer would hide a filter that drops the caller's own.
+	want := map[uint64]bool{}
+	for id, cred := range spy.byID {
+		if cred.TenantID == "tenant-a" {
+			want[id] = true
+		}
+	}
+	if len(want) != 2 {
+		t.Fatalf("fixture: tenant-a has %d stored credentials, want 2", len(want))
+	}
+	got := map[uint64]bool{}
 	for _, c := range listResp.GetCredentials() {
 		if c.GetTenantId() != "tenant-a" {
 			t.Fatalf("list tenant-a returned a %q credential", c.GetTenantId())
+		}
+		got[c.GetId()] = true
+	}
+	if len(got) != len(want) {
+		t.Fatalf("list tenant-a ids = %v, want %v", got, want)
+	}
+	for id := range want {
+		if !got[id] {
+			t.Fatalf("list tenant-a ids = %v, missing own credential %d", got, id)
 		}
 	}
 
