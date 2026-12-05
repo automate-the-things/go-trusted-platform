@@ -106,6 +106,9 @@ type testHandlerRegistry struct {
 	platformRouter  *platform.PlatformRouter
 	computeService  platformv1.ComputeServiceServer
 	ceremonyService platformv1.CeremonyServiceServer
+	// withoutCeremony keeps newGatedTestRouter from wiring the ceremony
+	// service, for the 503 branch.
+	withoutCeremony bool
 	dnsService      dns.DNSService
 	dnsServer       platformv1.DNSServiceServer
 	eabService      platformv1.EABServiceServer
