@@ -127,7 +127,7 @@ func TestEntityStorage_ManifestRoundTrip(t *testing.T) {
 	if ok, err := s.ManifestExists(ctx, "apps/web:v1"); err != nil || ok {
 		t.Fatalf("ManifestExists after delete = %v, %v; want false", ok, err)
 	}
-	if n := counting.MockStorage.Count(entityTypeRegistryTag); n != 0 {
+	if n := counting.Count(entityTypeRegistryTag); n != 0 {
 		t.Fatalf("RegistryTag entities after delete = %d; want 0", n)
 	}
 }
@@ -142,10 +142,10 @@ func TestEntityStorage_TagEntityPerRepositoryTag(t *testing.T) {
 			t.Fatalf("StoreManifest: %v", err)
 		}
 	}
-	if n := counting.MockStorage.Count(entityTypeRegistryManifest); n != 1 {
+	if n := counting.Count(entityTypeRegistryManifest); n != 1 {
 		t.Fatalf("RegistryManifest entities = %d; want 1", n)
 	}
-	if n := counting.MockStorage.Count(entityTypeRegistryTag); n != 1 {
+	if n := counting.Count(entityTypeRegistryTag); n != 1 {
 		t.Fatalf("RegistryTag entities = %d; want 1", n)
 	}
 	data, found, err := counting.MockStorage.Get(ctx, entityTypeRegistryTag, registryEntityID(s.tagKey("apps/web:v1")), 0)
@@ -268,10 +268,10 @@ func TestEntityStorage_BlobsStayOnClient(t *testing.T) {
 	if !ok {
 		t.Fatal("blob not on the KV client")
 	}
-	if n := counting.MockStorage.Count(entityTypeBlob); n != 0 {
+	if n := counting.Count(entityTypeBlob); n != 0 {
 		t.Fatalf("DAO storage holds %d blobs; want 0", n)
 	}
-	if n := counting.MockStorage.Count(entityTypeRegistryManifest); n != 0 {
+	if n := counting.Count(entityTypeRegistryManifest); n != 0 {
 		t.Fatalf("DAO storage holds %d manifests; want 0", n)
 	}
 }
