@@ -119,6 +119,7 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
 
   const [editKey, setEditKey] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
   const [removing, setRemoving] = useState<LBVIP | null>(null);
   // pending: the add or backend replacement the confirmation dialog shows.
   const [pending, setPending] = useState<PendingWrite | null>(null);
@@ -181,9 +182,18 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
     setBusy(true);
     setError(null);
     try {
-      const res = await send();
+      let res: { error?: { message?: string } | null };
+      try {
+        res = await send();
+      } catch (err) {
+        res = { error: { message: errorText(err) } };
+      }
       if (res.error) {
+        // An error answer or a lost response does not prove the switch was
+        // left alone: re-read the list before a retry is offered (busy stays
+        // set until the re-read lands).
         setError(res.error.message || 'The gateway refused the change');
+        await load();
         return false;
       }
       // The switch has changed; a failed re-read is reported as such, never
@@ -220,9 +230,10 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
   const handleSave = (vip: LBVIP) => {
     const backends = parseBackends(editText);
     if (typeof backends === 'string') {
-      setError(backends);
+      setEditError(backends);
       return;
     }
+    setEditError(null);
     setPending({ kind: 'save', vip, backends });
   };
 
@@ -299,9 +310,12 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
         )}
         {error !== null && (
           <Alert variant="destructive">
-            <AlertTitle>VIP change not made</AlertTitle>
+            <AlertTitle>VIP change outcome unknown</AlertTitle>
             <AlertDescription data-testid="vips-error" className="whitespace-pre-wrap break-words">
               {error}
+            </AlertDescription>
+            <AlertDescription className="text-sm">
+              The VIP list below was re-read after the error; check it before retrying.
             </AlertDescription>
           </Alert>
         )}
@@ -392,6 +406,11 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
                       value={editText}
                       onChange={(e) => setEditText(e.target.value)}
                     />
+                    {editError !== null && (
+                      <p className="text-sm text-destructive" data-testid={`vip-edit-error-${key}`}>
+                        {editError}
+                      </p>
+                    )}
                     <div className="flex gap-2">
                       <Gated op={BACKENDS_OP}>
                         <Button
