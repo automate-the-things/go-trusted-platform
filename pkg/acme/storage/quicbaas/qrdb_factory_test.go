@@ -240,8 +240,8 @@ func TestQRDBFactory_AccountCreateUsesSaveIfAbsent(t *testing.T) {
 	}
 	ctx := context.Background()
 	acct := &trustedca.ACMEAccountEntity{ID: 41, Key: "jwk", Status: "valid", Contact: []string{"mailto:a@example.com"}}
-	if err := dao.Save(ctx, acct); err != nil {
-		t.Fatalf("Save: %v", err)
+	if err := creatorOf(t, dao).Create(ctx, acct); err != nil {
+		t.Fatalf("Create: %v", err)
 	}
 	if store.putIfAbsentCalls != 1 || store.putCount("acme_accounts/41") != 0 {
 		t.Fatalf("PutIfAbsent=%d Put=%d, want 1 and 0", store.putIfAbsentCalls, store.putCount("acme_accounts/41"))
@@ -262,7 +262,7 @@ func TestQRDBFactory_AccountCreateWithZeroIDAssignsID(t *testing.T) {
 		t.Fatalf("AccountDAO: %v", err)
 	}
 	acct := &trustedca.ACMEAccountEntity{Key: "jwk"}
-	if err := dao.Save(context.Background(), acct); err != nil {
+	if err := creatorOf(t, dao).Create(context.Background(), acct); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 	if acct.ID == 0 || store.putIfAbsentCalls != 1 {
@@ -278,7 +278,7 @@ func TestQRDBFactory_OrderCreateUsesSaveIfAbsent(t *testing.T) {
 	}
 	ctx := context.Background()
 	order := &trustedca.ACMEOrderEntity{ID: 9, Status: "pending", Finalize: "https://ca/finalize/9"}
-	if err := dao.Save(ctx, order); err != nil {
+	if err := creatorOf(t, dao).Create(ctx, order); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 	if store.putIfAbsentCalls != 1 || store.putCount("acme_orders_7/9") != 0 {
@@ -301,7 +301,7 @@ func TestQRDBFactory_AuthorizationCreateUsesSaveIfAbsent(t *testing.T) {
 	}
 	ctx := context.Background()
 	authz := &trustedca.ACMEAuthorizationEntity{ID: 3, Status: "pending", Expires: "2027-01-01T00:00:00Z", AccountID: 7}
-	if err := dao.Save(ctx, authz); err != nil {
+	if err := creatorOf(t, dao).Create(ctx, authz); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 	if store.putIfAbsentCalls != 1 || store.putCount("acme_authorizations_7/3") != 0 {
@@ -323,7 +323,7 @@ func TestQRDBFactory_CreateRaceIsConflict(t *testing.T) {
 		t.Fatalf("AccountDAO: %v", err)
 	}
 	store.loseNext = true
-	err = dao.Save(context.Background(), &trustedca.ACMEAccountEntity{ID: 5})
+	err = creatorOf(t, dao).Create(context.Background(), &trustedca.ACMEAccountEntity{ID: 5})
 	var conflict ACMECreateConflictError
 	if !errors.As(err, &conflict) {
 		t.Fatalf("err = %v, want ACMECreateConflictError", err)
@@ -336,6 +336,71 @@ func TestQRDBFactory_CreateRaceIsConflict(t *testing.T) {
 	}
 }
 
+// creatorOf returns the explicit create path of a factory DAO.
+func creatorOf[E trustedca.DAOEntity](t *testing.T, dao trustedca.GenericDAO[E]) ACMECreator[E] {
+	t.Helper()
+	c, ok := dao.(ACMECreator[E])
+	if !ok {
+		t.Fatalf("%T does not implement ACMECreator", dao)
+	}
+	return c
+}
+
+// TestQRDBFactory_CreateAfterWinnerStoredIsConflict covers the race where the
+// winner is already stored when the second creator writes: the second create
+// must not overwrite it.
+func TestQRDBFactory_CreateAfterWinnerStoredIsConflict(t *testing.T) {
+	ctx := context.Background()
+	f, _ := newTestQRDBFactory(t)
+
+	accounts, err := f.AccountDAO()
+	if err != nil {
+		t.Fatalf("AccountDAO: %v", err)
+	}
+	ac := creatorOf(t, accounts)
+	if err := ac.Create(ctx, &trustedca.ACMEAccountEntity{ID: 9, Key: "winner"}); err != nil {
+		t.Fatalf("winner Create: %v", err)
+	}
+	err = ac.Create(ctx, &trustedca.ACMEAccountEntity{ID: 9, Key: "loser"})
+	var conflict ACMECreateConflictError
+	if !errors.As(err, &conflict) || conflict.ID != 9 || conflict.EntityType != "account" {
+		t.Fatalf("second account Create err = %v, want ACMECreateConflictError account 9", err)
+	}
+	if got, err := accounts.Get(ctx, 9); err != nil || got.Key != "winner" {
+		t.Fatalf("stored account = %+v, %v; want the winner's", got, err)
+	}
+
+	orders, err := f.OrderDAO(1)
+	if err != nil {
+		t.Fatalf("OrderDAO: %v", err)
+	}
+	oc := creatorOf(t, orders)
+	if err := oc.Create(ctx, &trustedca.ACMEOrderEntity{ID: 9, Status: "winner"}); err != nil {
+		t.Fatalf("winner order Create: %v", err)
+	}
+	if err := oc.Create(ctx, &trustedca.ACMEOrderEntity{ID: 9, Status: "loser"}); !errors.As(err, &conflict) || conflict.EntityType != "order" {
+		t.Fatalf("second order Create err = %v, want ACMECreateConflictError order", err)
+	}
+	if got, err := orders.Get(ctx, 9); err != nil || got.Status != "winner" {
+		t.Fatalf("stored order = %+v, %v; want the winner's", got, err)
+	}
+
+	authzs, err := f.AuthorizationDAO(1)
+	if err != nil {
+		t.Fatalf("AuthorizationDAO: %v", err)
+	}
+	zc := creatorOf(t, authzs)
+	if err := zc.Create(ctx, &trustedca.ACMEAuthorizationEntity{ID: 9, Status: "winner"}); err != nil {
+		t.Fatalf("winner authorization Create: %v", err)
+	}
+	if err := zc.Create(ctx, &trustedca.ACMEAuthorizationEntity{ID: 9, Status: "loser"}); !errors.As(err, &conflict) || conflict.EntityType != "authorization" {
+		t.Fatalf("second authorization Create err = %v, want ACMECreateConflictError authorization", err)
+	}
+	if got, err := authzs.Get(ctx, 9); err != nil || got.Status != "winner" {
+		t.Fatalf("stored authorization = %+v, %v; want the winner's", got, err)
+	}
+}
+
 func TestQRDBFactory_UpdateOfStoredEntityUsesSave(t *testing.T) {
 	f, store := newTestQRDBFactory(t)
 	dao, err := f.AccountDAO()
@@ -344,7 +409,7 @@ func TestQRDBFactory_UpdateOfStoredEntityUsesSave(t *testing.T) {
 	}
 	ctx := context.Background()
 	acct := &trustedca.ACMEAccountEntity{ID: 8, Status: "valid"}
-	if err := dao.Save(ctx, acct); err != nil {
+	if err := creatorOf(t, dao).Create(ctx, acct); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	acct.Status = "deactivated"
