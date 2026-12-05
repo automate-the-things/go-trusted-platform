@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/manifest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
@@ -306,5 +308,69 @@ func TestDAOStore_PutEventContext_CancelledWritesNothing(t *testing.T) {
 	}
 	if n := len(mock.GetAllData(entityTypeAttestationEvent)); n != 0 {
 		t.Fatalf("cancelled put wrote %d events", n)
+	}
+}
+
+// partialQueryStorage mimics Client.Query: it answers an index query with a
+// truncated, unfiltered first page instead of every matching record.
+type partialQueryStorage struct {
+	quicbaas.Storage
+	queries int
+}
+
+func (p *partialQueryStorage) Query(ctx context.Context, entityType, indexField string, value []byte, shardID uint64) ([]*service.Entity, error) {
+	p.queries++
+	all, err := p.Storage.Query(ctx, entityType, indexField, value, shardID)
+	if err != nil || len(all) <= 1 {
+		return all, err
+	}
+	return all[:1], nil
+}
+
+func TestDAOStore_ListByHostReturnsEveryRecordPastQueryPage(t *testing.T) {
+	mock := newDAOTestMock(t)
+	wrapped := &partialQueryStorage{Storage: mock}
+	s, err := NewDAOStore(wrapped, logging.DefaultLogger())
+	if err != nil {
+		t.Fatalf("NewDAOStore: %v", err)
+	}
+	for _, m := range daoTestManifests() {
+		if err := s.PutManifest(m); err != nil {
+			t.Fatalf("PutManifest: %v", err)
+		}
+	}
+	for _, e := range daoTestEvents() {
+		if err := s.PutEvent(e); err != nil {
+			t.Fatalf("PutEvent: %v", err)
+		}
+	}
+	fs := newTestStore(t)
+	for _, m := range daoTestManifests() {
+		if err := fs.PutManifest(m); err != nil {
+			t.Fatalf("file PutManifest: %v", err)
+		}
+	}
+	for _, e := range daoTestEvents() {
+		if err := fs.PutEvent(e); err != nil {
+			t.Fatalf("file PutEvent: %v", err)
+		}
+	}
+	for _, host := range []string{"h1", "h2"} {
+		wantM, _ := fs.ListManifests(ListFilter{HostID: host})
+		gotM, err := s.ListManifests(ListFilter{HostID: host})
+		if err != nil {
+			t.Fatalf("ListManifests %s: %v", host, err)
+		}
+		if len(wantM) < 2 || !reflect.DeepEqual(gotM, wantM) {
+			t.Fatalf("ListManifests %s: got %d manifests, want %d", host, len(gotM), len(wantM))
+		}
+		wantE, _ := fs.ListEvents(EventFilter{HostID: host})
+		gotE, err := s.ListEvents(EventFilter{HostID: host})
+		if err != nil {
+			t.Fatalf("ListEvents %s: %v", host, err)
+		}
+		if !reflect.DeepEqual(gotE, wantE) {
+			t.Fatalf("ListEvents %s: got %d events, want %d", host, len(gotE), len(wantE))
+		}
 	}
 }
