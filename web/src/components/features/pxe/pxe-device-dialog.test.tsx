@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ok, refused, stubControlPlane, withControlPlane, type Answer, type SentRequest } from '@/test/control-plane-fetch';
 import { PXEDeviceDialog } from './pxe-device-dialog';
 import { PXE_OPS } from './ops';
-import { toWireState } from '@/hooks/use-pxe-device-detail';
 
 // #2062: the device dialog reaches GetDevice, GetDeviceByMAC, GetEvents,
 // UpdateState and SetDeviceEnrolled through the SDK client; both writes wait
@@ -148,8 +147,7 @@ describe('PXEDeviceDialog', () => {
 
     await waitFor(() => expect(count(sent, 'PUT', '/api/v1/pxe/devices/d1/state')).toBe(1));
     const put = sent.find((r) => r.method === 'PUT' && r.path === '/api/v1/pxe/devices/d1/state');
-    expect((put?.body as { state?: string } | undefined)?.state).toBe(toWireState('FAILED'));
-    expect(toWireState('FAILED')).toBe('PROVISIONING_STATE_FAILED');
+    expect((put?.body as { state?: string } | undefined)?.state).toBe('PROVISIONING_STATE_FAILED');
   });
 
   it('marks the device enrolled only after the confirm', async () => {
