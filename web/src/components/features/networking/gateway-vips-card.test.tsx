@@ -278,7 +278,49 @@ describe("GatewayVIPsCard", () => {
     await click("vip-write-confirm");
 
     expect((await screen.findByTestId("vips-error")).textContent).toContain("exists");
-    expect((screen.getByTestId("vip-add") as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByText("VIP change outcome unknown")).toBeTruthy();
+    expect(screen.queryByText("VIP change not made")).toBeNull();
+    await waitFor(() => expect((screen.getByTestId("vip-add") as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  it("a failed write re-reads the VIP list before a retry is offered", async () => {
+    let resolveReread!: (r: Response) => void;
+    const reread = new Promise<Response>((r) => (resolveReread = r));
+    const addedVIP = { ...listedVIP, address: "192.0.2.11", port: 80 };
+    let listReads = 0;
+    fetchMock.mockImplementation(async (url, init) => {
+      if (methodOf(init) === "GET" && String(url) === LIST_URL) {
+        listReads += 1;
+        if (listReads === 2) {
+          return reread;
+        }
+        return jsonResponse(200, { code: 200, success: true, payload: { vips: [listedVIP] } });
+      }
+      throw new TypeError("network connection lost");
+    });
+    await renderCard();
+    await screen.findByTestId(`vip-${KEY}`);
+
+    fireEvent.change(screen.getByTestId("vip-address"), { target: { value: "192.0.2.11" } });
+    fireEvent.change(screen.getByTestId("vip-port"), { target: { value: "80" } });
+    fireEvent.change(screen.getByTestId("vip-backends"), { target: { value: "192.0.2.21:8443" } });
+    await click("vip-add");
+    await click("vip-write-confirm");
+
+    await waitFor(() => expect(calls("GET", LIST_URL).length).toBe(2));
+    expect(calls("POST", LIST_URL)).toHaveLength(1);
+    expect(screen.getByText("VIP change outcome unknown")).toBeTruthy();
+    // No retry while the list that shows the outcome is still being read.
+    expect((screen.getByTestId("vip-add") as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => {
+      resolveReread(jsonResponse(200, { code: 200, success: true, payload: { vips: [listedVIP, addedVIP] } }));
+    });
+
+    await waitFor(() => expect((screen.getByTestId("vip-add") as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.getByTestId("vip-tcp-192.0.2.11-80")).toBeTruthy();
+    expect(screen.getByText("VIP change outcome unknown")).toBeTruthy();
+    expect(calls("POST", LIST_URL)).toHaveLength(1);
   });
 
   it("a successful add followed by a refused list refresh says the change was made and shows no empty state", async () => {
