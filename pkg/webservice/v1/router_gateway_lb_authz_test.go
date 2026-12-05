@@ -78,9 +78,18 @@ func TestGatewayLBRoutes_RejectAnonymousCallers(t *testing.T) {
 	}
 }
 
+// allSDNScopes is every scope a gateway LB route checks, so a test that
+// grants it varies only the caller's role or tenant.
+var allSDNScopes = []string{"sdn:read", "sdn:write", "sdn:delete"}
+
 func TestGatewayLBRoutes_RejectCallersWithoutTheAdminRole(t *testing.T) {
 	router := newGatedTestRouter(t, &testHandlerRegistry{
-		tokenHandler:   &sessionAuth{roles: []string{"user"}, tenantID: "system"},
+		// Every SDN scope is granted, so only the missing admin role can
+		// refuse the call.
+		tokenHandler: &scopedSessionAuth{
+			sessionAuth: sessionAuth{roles: []string{"user"}, tenantID: "system"},
+			scopes:      allSDNScopes,
+		},
 		tenantID:       "system",
 		gatewayService: &platformv1.UnimplementedGatewayServiceServer{},
 	})
@@ -93,7 +102,12 @@ func TestGatewayLBRoutes_RejectCallersWithoutTheAdminRole(t *testing.T) {
 
 func TestGatewayLBRoutes_RejectAnAdminOfAnotherTenant(t *testing.T) {
 	router := newGatedTestRouter(t, &testHandlerRegistry{
-		tokenHandler:   &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "tenant-a"},
+		// Every SDN scope is granted, so only the foreign tenant can
+		// refuse the call.
+		tokenHandler: &scopedSessionAuth{
+			sessionAuth: sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "tenant-a"},
+			scopes:      allSDNScopes,
+		},
 		tenantID:       "system",
 		gatewayService: &platformv1.UnimplementedGatewayServiceServer{},
 	})
@@ -109,7 +123,7 @@ func TestGatewayLBRoutes_AdmitTheSystemTenantAdmin(t *testing.T) {
 	router := newGatedTestRouter(t, &testHandlerRegistry{
 		tokenHandler: &scopedSessionAuth{
 			sessionAuth: sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
-			scopes:      []string{"sdn:read", "sdn:write", "sdn:delete"},
+			scopes:      allSDNScopes,
 		},
 		tenantID:       "system",
 		gatewayService: &platformv1.UnimplementedGatewayServiceServer{},
