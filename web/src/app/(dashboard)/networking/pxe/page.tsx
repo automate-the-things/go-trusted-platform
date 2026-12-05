@@ -59,6 +59,7 @@ export default function PXEBootPage() {
   const pxe = usePXE();
   const [createOpen, setCreateOpen] = useState(false);
   const [createMac, setCreateMac] = useState('');
+  const [createPort, setCreatePort] = useState('');
   const [createSubmitting, setCreateSubmitting] = useState(false);
   const [pendingAction, setPendingAction] = useState<PendingDeviceAction | null>(null);
   const [actionValue, setActionValue] = useState('');
@@ -510,23 +511,43 @@ export default function PXEBootPage() {
                 placeholder="aa:bb:cc:11:22:33"
               />
             </div>
+            <div className="space-y-2">
+              <Label htmlFor="pxe-port">Port ID *</Label>
+              <Input
+                id="pxe-port"
+                value={createPort}
+                onChange={(e) => setCreatePort(e.target.value)}
+                placeholder="switch port the device boots from"
+              />
+            </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button>
             <Button
-              disabled={!createMac || createSubmitting}
+              disabled={!createMac.trim() || !createPort.trim() || createSubmitting}
               onClick={async () => {
                 setCreateSubmitting(true);
                 try {
-                  await pxe.registerDevice({ macAddress: createMac });
+                  // RegisterDevice answers InvalidArgument without a port ID; the
+                  // SDK resolves that refusal as success:false, not a throw.
+                  const res = await pxe.registerDevice({ macAddress: createMac.trim(), portId: createPort.trim() });
+                  if (res.success === false) {
+                    toast({
+                      title: 'Failed to register device',
+                      description: pxeErrorMessage(res),
+                      variant: 'destructive',
+                    });
+                    return;
+                  }
                   toast({ title: 'Device registered', variant: 'success' });
                   setCreateOpen(false);
                   setCreateMac('');
+                  setCreatePort('');
                   refetchDevices();
                 } catch (err) {
                   toast({
                     title: 'Failed to register device',
-                    description: err instanceof Error ? err.message : 'Unknown error',
+                    description: pxeErrorMessage(err),
                     variant: 'destructive',
                   });
                 } finally {
