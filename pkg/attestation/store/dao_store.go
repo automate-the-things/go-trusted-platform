@@ -34,7 +34,8 @@ const (
 	entityTypeAttestationEvent    = "AttestationEvent"
 )
 
-// daoStorePageSize bounds one ForEachPage page; the whole set is walked.
+// daoStorePageSize bounds one storage List call; the whole set is walked
+// by following List continuation tokens.
 const daoStorePageSize = 500
 
 // AttestationManifestEntity is a persisted host manifest. The lookup
@@ -93,6 +94,8 @@ func attestationEntityID(id string) uint64 {
 // platform's quicbaas GenericDAO seam, so every HA node reads the same
 // records. It is safe for concurrent use (the storage serialises).
 type DAOStore struct {
+	storage   quicbaas.Storage
+	logger    *logging.Logger
 	manifests *quicbaas.GenericDAO[*AttestationManifestEntity]
 	events    *quicbaas.GenericDAO[*AttestationEventEntity]
 }
@@ -109,6 +112,8 @@ func NewDAOStore(storage quicbaas.Storage, logger *logging.Logger, opts ...quicb
 	events := quicbaas.NewGenericDAO[*AttestationEventEntity](storage, entityTypeAttestationEvent,
 		func() *AttestationEventEntity { return &AttestationEventEntity{} }, logger, opts...)
 	return &DAOStore{
+		storage:   storage,
+		logger:    logger,
 		manifests: manifests,
 		events:    events,
 	}, nil
@@ -212,15 +217,11 @@ func (s *DAOStore) ListManifests(filter ListFilter) ([]*manifest.HostManifest, e
 		}
 		out = append(out, e.Manifest)
 	}
-	// Storage.Query returns only its first page and does not filter, so
-	// always page through every record and filter here.
-	err := s.manifests.ForEachPage(ctx, datastore.PageQuery{Page: 1, PageSize: daoStorePageSize},
-		func(page datastore.PageResult[*AttestationManifestEntity]) error {
-			for _, e := range page.Entities {
-				add(e)
-			}
-			return nil
-		})
+	// Storage.Query returns only its first page and does not filter, and
+	// offset pages re-read storage per page, so a write between pages
+	// repeats or drops records. Walk storage once and filter here.
+	err := daoSnapshot(ctx, s, s.manifests.EntityType(), s.manifests.ShardID(),
+		func() *AttestationManifestEntity { return &AttestationManifestEntity{} }, add)
 	if err != nil {
 		return nil, err
 	}
@@ -242,19 +243,65 @@ func (s *DAOStore) ListEvents(filter EventFilter) ([]*Event, error) {
 		}
 		out = append(out, e.Event)
 	}
-	// Storage.Query returns only its first page and does not filter, so
-	// always page through every record and filter here.
-	err := s.events.ForEachPage(ctx, datastore.PageQuery{Page: 1, PageSize: daoStorePageSize},
-		func(page datastore.PageResult[*AttestationEventEntity]) error {
-			for _, e := range page.Entities {
-				add(e)
-			}
-			return nil
-		})
+	// Storage.Query returns only its first page and does not filter, and
+	// offset pages re-read storage per page, so a write between pages
+	// repeats or drops records. Walk storage once and filter here.
+	err := daoSnapshot(ctx, s, s.events.EntityType(), s.events.ShardID(),
+		func() *AttestationEventEntity { return &AttestationEventEntity{} }, add)
 	if err != nil {
 		return nil, err
 	}
 	return sortLimitEvents(out, filter.Limit), nil
+}
+
+// errDAOListToken reports a storage List continuation token that did not
+// advance, which would otherwise loop forever.
+type errDAOListToken struct {
+	EntityType string
+	Token      string
+}
+
+func (e errDAOListToken) Error() string {
+	return fmt.Sprintf("attestation store: list %s: continuation token %q repeated", e.EntityType, e.Token)
+}
+
+// daoSnapshot walks every stored entity of entityType once, following
+// storage List continuation tokens, and passes each decoded entity to fn.
+// It is one traversal, unlike GenericDAO.ForEachPage, whose every page
+// re-reads the whole set and applies an offset to it. An entity that does
+// not decode is logged and skipped, as GenericDAO.Page does.
+func daoSnapshot[E any](ctx context.Context, s *DAOStore, entityType string, shardID uint64, newEntity func() E, fn func(E)) error {
+	token := ""
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		batch, next, err := s.storage.List(ctx, entityType, daoStorePageSize, token, shardID)
+		if err != nil {
+			return err
+		}
+		for _, raw := range batch {
+			if raw == nil {
+				continue
+			}
+			entity := newEntity()
+			if err := datastore.DecodeEntity(raw.Data, entity); err != nil {
+				if s.logger != nil {
+					s.logger.Warn("attestation store: skipping undecodable entity",
+						"type", entityType, "id", raw.ID, "error", err)
+				}
+				continue
+			}
+			fn(entity)
+		}
+		if next == "" {
+			return nil
+		}
+		if next == token {
+			return errDAOListToken{EntityType: entityType, Token: next}
+		}
+		token = next
+	}
 }
 
 // ImportResult counts the records ImportFileStore copied.
