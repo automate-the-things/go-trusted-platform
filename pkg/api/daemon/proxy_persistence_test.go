@@ -326,6 +326,107 @@ func TestProxyEntityID_IsDeterministicAndNeverZero(t *testing.T) {
 	assert.Equal(t, uint64(9), pe.EntityID())
 }
 
+func TestQuicBaaSProxyPersistence_LegacyRecordReloads(t *testing.T) {
+	ctx := context.Background()
+	p, _ := newQuicBaaSPersistenceForTest(t)
+
+	// Records saved before the natural-key fields existed carry no
+	// RouteID/PoolID; they must reload unchanged and resolve their key from
+	// the embedded config.
+	r := testRoute("console", "api")
+	pool := testPool("api")
+	require.NoError(t, p.routes.Save(ctx, &ProxyRouteEntity{ID: proxyEntityID("console"), Route: r}))
+	require.NoError(t, p.pools.Save(ctx, &ProxyPoolEntity{ID: proxyEntityID("api"), Pool: pool}))
+
+	routes, pools, err := p.Load(ctx)
+	require.NoError(t, err)
+	require.Len(t, routes, 1)
+	require.Len(t, pools, 1)
+	assert.Equal(t, r, routes[0])
+	assert.Equal(t, pool, pools[0])
+
+	re, err := p.routes.Get(ctx, proxyEntityID("console"))
+	require.NoError(t, err)
+	assert.Empty(t, re.RouteID)
+	assert.Equal(t, "console", re.naturalKey())
+	pe, err := p.pools.Get(ctx, proxyEntityID("api"))
+	require.NoError(t, err)
+	assert.Empty(t, pe.PoolID)
+	assert.Equal(t, "api", pe.naturalKey())
+
+	// A legacy record is its own key: saving and deleting it again works,
+	// and a save stamps the natural key.
+	require.NoError(t, p.SaveRoute(ctx, r))
+	require.NoError(t, p.SavePool(ctx, pool))
+	re, err = p.routes.Get(ctx, proxyEntityID("console"))
+	require.NoError(t, err)
+	assert.Equal(t, "console", re.RouteID)
+	pe, err = p.pools.Get(ctx, proxyEntityID("api"))
+	require.NoError(t, err)
+	assert.Equal(t, "api", pe.PoolID)
+	require.NoError(t, p.DeleteRoute(ctx, "console"))
+	require.NoError(t, p.DeletePool(ctx, "api"))
+}
+
+func TestQuicBaaSProxyPersistence_ForgedRouteIDCollisionRefused(t *testing.T) {
+	ctx := context.Background()
+	p, storage := newQuicBaaSPersistenceForTest(t)
+
+	// Plant route "b" under the entity ID of route "a", as an FNV collision
+	// between the two names would.
+	planted := &ProxyRouteEntity{ID: proxyEntityID("a"), RouteID: "b", Route: testRoute("b", "p")}
+	require.NoError(t, p.routes.Save(ctx, planted))
+
+	var collision ErrNaturalKeyCollision
+	err := p.SaveRoute(ctx, testRoute("a", "p"))
+	require.ErrorAs(t, err, &collision)
+	assert.Equal(t, entityTypeProxyRoute, collision.EntityType)
+	assert.Equal(t, "a", collision.RequestedID)
+	assert.Equal(t, "b", collision.StoredID)
+	require.ErrorAs(t, p.DeleteRoute(ctx, "a"), &collision)
+
+	stored, err := p.routes.Get(ctx, proxyEntityID("a"))
+	require.NoError(t, err)
+	assert.Equal(t, "b", stored.RouteID)
+	assert.Equal(t, testRoute("b", "p"), stored.Route)
+	assert.Equal(t, 1, storage.Count(entityTypeProxyRoute))
+}
+
+func TestQuicBaaSProxyPersistence_ForgedPoolIDCollisionRefused(t *testing.T) {
+	ctx := context.Background()
+	p, storage := newQuicBaaSPersistenceForTest(t)
+
+	planted := &ProxyPoolEntity{ID: proxyEntityID("a"), PoolID: "b", Pool: testPool("b")}
+	require.NoError(t, p.pools.Save(ctx, planted))
+
+	var collision ErrNaturalKeyCollision
+	err := p.SavePool(ctx, testPool("a"))
+	require.ErrorAs(t, err, &collision)
+	assert.Equal(t, entityTypeProxyPool, collision.EntityType)
+	assert.Equal(t, "a", collision.RequestedID)
+	assert.Equal(t, "b", collision.StoredID)
+	require.ErrorAs(t, p.DeletePool(ctx, "a"), &collision)
+
+	stored, err := p.pools.Get(ctx, proxyEntityID("a"))
+	require.NoError(t, err)
+	assert.Equal(t, "b", stored.PoolID)
+	assert.Equal(t, testPool("b"), stored.Pool)
+	assert.Equal(t, 1, storage.Count(entityTypeProxyPool))
+
+	// A legacy record (no PoolID) whose pool name differs collides too.
+	legacy := &ProxyPoolEntity{ID: proxyEntityID("c"), Pool: testPool("d")}
+	require.NoError(t, p.pools.Save(ctx, legacy))
+	require.ErrorAs(t, p.SavePool(ctx, testPool("c")), &collision)
+	assert.Equal(t, "d", collision.StoredID)
+}
+
+func TestErrNaturalKeyCollision_Message(t *testing.T) {
+	err := ErrNaturalKeyCollision{EntityType: entityTypeProxyRoute, RequestedID: "a", StoredID: "b"}
+	assert.Contains(t, err.Error(), "ProxyRoute")
+	assert.Contains(t, err.Error(), `"a"`)
+	assert.Contains(t, err.Error(), `"b"`)
+}
+
 func TestBuildProxyStore_InMemoryWithoutAFactory(t *testing.T) {
 	logger := logging.DefaultLogger()
 	store, err := buildProxyStore(nil, logger)
