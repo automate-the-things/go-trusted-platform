@@ -187,6 +187,51 @@ describe('PXEBootPage device and service actions', () => {
     expect(count(sent, 'POST', '/api/v1/pxe/stop')).toBe(1);
   });
 
+  it('registers a device with its MAC and port ID and closes the form on success', async () => {
+    const sent = stubControlPlane({
+      ...shared(),
+      'POST /api/v1/pxe/devices': ok({ device: { id: 'd2', macAddress: '02:00:00:00:20:63', state: 'DISCOVERED' } }),
+    });
+    await renderLoaded();
+
+    await click('Register Device');
+    await typeInDialog('MAC Address *', '02:00:00:00:20:63');
+    expect(dialogButton('Register').hasAttribute('disabled')).toBe(true);
+    await typeInDialog('Port ID *', 'port-7');
+    await confirm('Register');
+
+    await toastContains('Device registered');
+    expect(sent.find((r) => r.method === 'POST' && r.path === '/api/v1/pxe/devices')?.body).toEqual({
+      macAddress: '02:00:00:00:20:63',
+      portId: 'port-7',
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(count(sent, 'GET', '/api/v1/pxe/devices')).toBe(2));
+  });
+
+  it('keeps the register form open and shows the refusal', async () => {
+    const sent = stubControlPlane({
+      ...shared(),
+      'POST /api/v1/pxe/devices': refused(400, 'port_id is required'),
+    });
+    await renderLoaded();
+
+    await click('Register Device');
+    await typeInDialog('MAC Address *', '02:00:00:00:20:63');
+    await typeInDialog('Port ID *', 'port-7');
+    await confirm('Register');
+
+    await waitFor(() => {
+      const destructive = screen
+        .getAllByTestId('toast')
+        .filter((t) => t.getAttribute('data-variant') === 'destructive');
+      expect(destructive.map((t) => t.textContent).join('\n')).toContain('port_id is required');
+    });
+    expect(screen.queryAllByText('Device registered')).toHaveLength(0);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(count(sent, 'GET', '/api/v1/pxe/devices')).toBe(1);
+  });
+
   it('withholds the controls the server does not offer, with its reason', async () => {
     stubControlPlane({
       ...shared(),
