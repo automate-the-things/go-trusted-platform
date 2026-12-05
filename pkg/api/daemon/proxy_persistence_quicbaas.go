@@ -15,6 +15,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"hash/fnv"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -36,10 +38,15 @@ const proxyPersistencePageSize = 500
 
 // ProxyRouteEntity is a persisted proxy route. The entity ID is derived
 // from the route's string ID so the same route always lands on the same
-// record; the route itself is stored with its json tags.
+// record; the route itself is stored with its json tags. RouteID is the
+// route's natural key, stamped on every save; records written before it
+// existed carry it only inside Route, so read it through naturalKey.
+//
+// TODO(#2735, #2412): declare RouteID/PoolID index:"unique" and list with Find().OrderBy("ID") once go-quicbaas is bumped; drop the in-memory sort in proxy_store.go then.
 type ProxyRouteEntity struct {
-	ID    uint64            `json:"id"`
-	Route proxy.RouteConfig `json:"route"`
+	ID      uint64            `json:"id"`
+	RouteID string            `json:"route_id"`
+	Route   proxy.RouteConfig `json:"route"`
 
 	entities.KeyValueEntity `json:"-"`
 }
@@ -50,10 +57,23 @@ func (e *ProxyRouteEntity) EntityID() uint64 { return e.ID }
 // SetEntityID sets the entity's unique identifier.
 func (e *ProxyRouteEntity) SetEntityID(id uint64) { e.ID = id }
 
-// ProxyPoolEntity is a persisted backend pool.
+// naturalKey returns the route ID the record belongs to, falling back to
+// the embedded route for legacy records saved without RouteID.
+func (e *ProxyRouteEntity) naturalKey() string {
+	if e.RouteID != "" {
+		return e.RouteID
+	}
+	return e.Route.ID
+}
+
+// ProxyPoolEntity is a persisted backend pool. PoolID is the pool's natural
+// key, stamped on every save (see ProxyRouteEntity).
+//
+// TODO(#2735, #2412): declare RouteID/PoolID index:"unique" and list with Find().OrderBy("ID") once go-quicbaas is bumped; drop the in-memory sort in proxy_store.go then.
 type ProxyPoolEntity struct {
-	ID   uint64                  `json:"id"`
-	Pool proxy.BackendPoolConfig `json:"pool"`
+	ID     uint64                  `json:"id"`
+	PoolID string                  `json:"pool_id"`
+	Pool   proxy.BackendPoolConfig `json:"pool"`
 
 	entities.KeyValueEntity `json:"-"`
 }
@@ -63,6 +83,49 @@ func (e *ProxyPoolEntity) EntityID() uint64 { return e.ID }
 
 // SetEntityID sets the entity's unique identifier.
 func (e *ProxyPoolEntity) SetEntityID(id uint64) { e.ID = id }
+
+// naturalKey returns the pool ID the record belongs to, falling back to the
+// embedded pool for legacy records saved without PoolID.
+func (e *ProxyPoolEntity) naturalKey() string {
+	if e.PoolID != "" {
+		return e.PoolID
+	}
+	return e.Pool.ID
+}
+
+// ErrNaturalKeyCollision is returned when the entity ID derived from a
+// route or pool ID already holds a record for a different ID: two names
+// whose FNV-1a hashes collide. The write or delete is refused, so neither
+// record is overwritten.
+type ErrNaturalKeyCollision struct {
+	EntityType  string
+	RequestedID string
+	StoredID    string
+}
+
+func (e ErrNaturalKeyCollision) Error() string {
+	return fmt.Sprintf("%s %q collides with stored %q on the same entity ID", e.EntityType, e.RequestedID, e.StoredID)
+}
+
+// checkProxyNaturalKey loads the record under id and refuses when it
+// belongs to a natural key other than requested. A missing record is no
+// collision.
+func checkProxyNaturalKey[E interface{ naturalKey() string }](ctx context.Context, get func(context.Context, uint64) (E, error), entityType string, id uint64, requested string) error {
+	stored, err := get(ctx, id)
+	if err != nil {
+		// GenericDAO.Get reports a missing record as its own ErrNotFound,
+		// which quicbaas.IsNotFound (storage-layer codes) does not match.
+		var notFound quicbaas.ErrNotFound
+		if errors.As(err, &notFound) || quicbaas.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if key := stored.naturalKey(); key != requested {
+		return ErrNaturalKeyCollision{EntityType: entityType, RequestedID: requested, StoredID: key}
+	}
+	return nil
+}
 
 // proxyEntityID maps a route or pool string ID onto the entity keyspace
 // deterministically (FNV-1a 64), so Save is an upsert and Delete needs no
@@ -104,7 +167,10 @@ func (p *QuicBaaSProxyPersistence) Load(ctx context.Context) ([]proxy.RouteConfi
 	err := p.routes.ForEachPage(ctx, datastore.PageQuery{Page: 1, PageSize: proxyPersistencePageSize},
 		func(page datastore.PageResult[*ProxyRouteEntity]) error {
 			for _, e := range page.Entities {
-				routes = append(routes, e.Route)
+				// Legacy records carry the key only inside Route.
+				route := e.Route
+				route.ID = e.naturalKey()
+				routes = append(routes, route)
 			}
 			return nil
 		})
@@ -115,7 +181,9 @@ func (p *QuicBaaSProxyPersistence) Load(ctx context.Context) ([]proxy.RouteConfi
 	err = p.pools.ForEachPage(ctx, datastore.PageQuery{Page: 1, PageSize: proxyPersistencePageSize},
 		func(page datastore.PageResult[*ProxyPoolEntity]) error {
 			for _, e := range page.Entities {
-				pools = append(pools, e.Pool)
+				pool := e.Pool
+				pool.ID = e.naturalKey()
+				pools = append(pools, pool)
 			}
 			return nil
 		})
@@ -125,24 +193,40 @@ func (p *QuicBaaSProxyPersistence) Load(ctx context.Context) ([]proxy.RouteConfi
 	return routes, pools, nil
 }
 
-// SaveRoute upserts the route's record.
+// SaveRoute upserts the route's record, refusing an entity ID collision.
 func (p *QuicBaaSProxyPersistence) SaveRoute(ctx context.Context, route proxy.RouteConfig) error {
-	return p.routes.Save(ctx, &ProxyRouteEntity{ID: proxyEntityID(route.ID), Route: route})
+	id := proxyEntityID(route.ID)
+	if err := checkProxyNaturalKey(ctx, p.routes.Get, entityTypeProxyRoute, id, route.ID); err != nil {
+		return err
+	}
+	return p.routes.Save(ctx, &ProxyRouteEntity{ID: id, RouteID: route.ID, Route: route})
 }
 
-// DeleteRoute removes the route's record.
-func (p *QuicBaaSProxyPersistence) DeleteRoute(ctx context.Context, id string) error {
-	return p.routes.Delete(ctx, &ProxyRouteEntity{ID: proxyEntityID(id)})
+// DeleteRoute removes the route's record, refusing an entity ID collision.
+func (p *QuicBaaSProxyPersistence) DeleteRoute(ctx context.Context, routeID string) error {
+	id := proxyEntityID(routeID)
+	if err := checkProxyNaturalKey(ctx, p.routes.Get, entityTypeProxyRoute, id, routeID); err != nil {
+		return err
+	}
+	return p.routes.Delete(ctx, &ProxyRouteEntity{ID: id})
 }
 
-// SavePool upserts the pool's record.
+// SavePool upserts the pool's record, refusing an entity ID collision.
 func (p *QuicBaaSProxyPersistence) SavePool(ctx context.Context, pool proxy.BackendPoolConfig) error {
-	return p.pools.Save(ctx, &ProxyPoolEntity{ID: proxyEntityID(pool.ID), Pool: pool})
+	id := proxyEntityID(pool.ID)
+	if err := checkProxyNaturalKey(ctx, p.pools.Get, entityTypeProxyPool, id, pool.ID); err != nil {
+		return err
+	}
+	return p.pools.Save(ctx, &ProxyPoolEntity{ID: id, PoolID: pool.ID, Pool: pool})
 }
 
-// DeletePool removes the pool's record.
-func (p *QuicBaaSProxyPersistence) DeletePool(ctx context.Context, id string) error {
-	return p.pools.Delete(ctx, &ProxyPoolEntity{ID: proxyEntityID(id)})
+// DeletePool removes the pool's record, refusing an entity ID collision.
+func (p *QuicBaaSProxyPersistence) DeletePool(ctx context.Context, poolID string) error {
+	id := proxyEntityID(poolID)
+	if err := checkProxyNaturalKey(ctx, p.pools.Get, entityTypeProxyPool, id, poolID); err != nil {
+		return err
+	}
+	return p.pools.Delete(ctx, &ProxyPoolEntity{ID: id})
 }
 
 // Compile-time check that the backend satisfies the seam.
