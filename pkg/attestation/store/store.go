@@ -423,7 +423,7 @@ func sortLimitEvents(out []*Event, limit int) []*Event {
 func (s *FileStore) readAllManifestsStrict() ([]*manifest.HostManifest, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out, err := readJSONDirStrict[manifest.HostManifest](s.manifests)
+	out, err := readJSONDirStrict[manifest.HostManifest](s.manifests, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -434,7 +434,7 @@ func (s *FileStore) readAllManifestsStrict() ([]*manifest.HostManifest, error) {
 func (s *FileStore) readAllEventsStrict() ([]*Event, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out, err := readJSONDirStrict[Event](s.events)
+	out, err := readJSONDirStrict[Event](s.events, checkImportedEvent)
 	if err != nil {
 		return nil, err
 	}
@@ -443,7 +443,10 @@ func (s *FileStore) readAllEventsStrict() ([]*Event, error) {
 
 // readJSONDirStrict decodes every *.json file in dir. A missing dir is
 // empty; any file that cannot be read or decoded fails with its path.
-func readJSONDirStrict[T any](dir string) ([]*T, error) {
+//
+// check, when not nil, vets each decoded record; its error fails the read
+// with the record's path.
+func readJSONDirStrict[T any](dir string, check func(*T) error) ([]*T, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -465,9 +468,27 @@ func readJSONDirStrict[T any](dir string) ([]*T, error) {
 		if err := json.Unmarshal(data, &v); err != nil {
 			return nil, &WrappedError{Msg: fmt.Sprintf("attestation/store: decode %s", path), Err: err}
 		}
+		if check != nil {
+			if err := check(&v); err != nil {
+				return nil, &WrappedError{Msg: fmt.Sprintf("attestation/store: invalid %s", path), Err: err}
+			}
+		}
 		out = append(out, &v)
 	}
 	return out, nil
+}
+
+// checkImportedEvent refuses a stored event that lacks an ID or a
+// timestamp ({} or null decode to one). PutEvent would give it a fresh ID
+// and time, so each import would add another audit event.
+func checkImportedEvent(e *Event) error {
+	if e.ID == "" {
+		return errors.New("event has no id")
+	}
+	if e.Timestamp.IsZero() {
+		return fmt.Errorf("event %s has no timestamp", e.ID)
+	}
+	return nil
 }
 
 func matchesManifest(f ListFilter, m *manifest.HostManifest) bool {
