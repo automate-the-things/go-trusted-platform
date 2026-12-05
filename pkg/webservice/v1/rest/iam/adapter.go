@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"sort"
@@ -114,8 +115,16 @@ func policyRulesStrict(specYAML string) error {
 		} `yaml:"spec"`
 		Rules []yaml.Node `yaml:"rules"`
 	}
-	if err := yaml.Unmarshal([]byte(specYAML), &doc); err != nil {
+	// yaml.Unmarshal reads only the first document of a stream: decode the
+	// first and require the stream to end, so a later document (a deny
+	// among its rules) is never validated and then silently dropped.
+	stream := yaml.NewDecoder(strings.NewReader(specYAML))
+	if err := stream.Decode(&doc); err != nil {
 		return fmt.Errorf("policy spec_yaml: %w", err)
+	}
+	var extra yaml.Node
+	if err := stream.Decode(&extra); !errors.Is(err, io.EOF) {
+		return errors.New("policy spec_yaml must be one YAML document; remove the documents after the first")
 	}
 	// A supplied document with no rules under spec.rules or rules would
 	// reach the backend as a policy with no rule, which it stores as a
