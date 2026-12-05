@@ -1,0 +1,113 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package v1
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+)
+
+// partialGatewayServer is a GatewayService whose load balancer, NAT64
+// translator and perf service are each wired or not.
+type partialGatewayServer struct {
+	platformv1.UnimplementedGatewayServiceServer
+	lb, nat64, perf bool
+}
+
+func (s *partialGatewayServer) LoadBalancerConfigured() bool { return s.lb }
+func (s *partialGatewayServer) NAT64Configured() bool        { return s.nat64 }
+func (s *partialGatewayServer) PerfConfigured() bool         { return s.perf }
+
+// gatewayBackendOf names the service registry entry a gateway LB probe's
+// route belongs to.
+func gatewayBackendOf(path string) string {
+	switch {
+	case strings.Contains(path, "/sdn/gateway/lb/"):
+		return "gateway-lb"
+	case strings.Contains(path, "/sdn/gateway/nat64/"):
+		return "gateway-nat64"
+	default:
+		return "gateway-perf"
+	}
+}
+
+func newBackendTestRouter(t *testing.T, server platformv1.GatewayServiceServer) http.Handler {
+	t.Helper()
+	return newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler: &scopedSessionAuth{
+			sessionAuth: sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
+			scopes:      allSDNScopes,
+		},
+		tenantID:       "system",
+		gatewayService: server,
+	})
+}
+
+// TestGatewayBackends_NilBackendsAreNotConfigured proves a GatewayService
+// with no load balancer, NAT64 translator or perf service advertises every
+// route of each surface as not configured, and each route answers the
+// SERVICE_NOT_CONFIGURED 503 to the system-tenant admin (#2703 Codex).
+func TestGatewayBackends_NilBackendsAreNotConfigured(t *testing.T) {
+	router := newBackendTestRouter(t, &partialGatewayServer{})
+	caps := getCapabilities(t, router)
+
+	for _, tc := range gatewayLBProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			name := gatewayBackendOf(tc.path)
+			op := tc.method + " " + tc.path
+			c, found := caps[op]
+			require.Truef(t, found, "%s is missing from the capabilities", op)
+			require.Falsef(t, c.Enabled, "%s is listed enabled with no backend", op)
+			require.Equal(t, CapabilityReasonNotConfigured+name, c.Reason)
+
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(tc.method, testutil.ConcreteFor(tc.path), nil))
+			require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+			var body map[string]any
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), rec.Body.String())
+			require.Equal(t, ReasonServiceNotConfigured, body["reason"])
+			require.Equal(t, name, body["service"])
+		})
+	}
+}
+
+// TestGatewayBackends_OnlyTheMissingBackendIsNotConfigured proves the
+// availability is per backend: a gateway with a load balancer but no NAT64
+// translator or perf service keeps the LB routes enabled.
+func TestGatewayBackends_OnlyTheMissingBackendIsNotConfigured(t *testing.T) {
+	router := newBackendTestRouter(t, &partialGatewayServer{lb: true})
+	caps := getCapabilities(t, router)
+
+	for _, tc := range gatewayLBProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			op := tc.method + " " + tc.path
+			c, found := caps[op]
+			require.Truef(t, found, "%s is missing from the capabilities", op)
+			if gatewayBackendOf(tc.path) == "gateway-lb" {
+				require.Truef(t, c.Enabled, "%s must be enabled (reason %q)", op, c.Reason)
+				return
+			}
+			require.Falsef(t, c.Enabled, "%s is listed enabled with no backend", op)
+		})
+	}
+}
