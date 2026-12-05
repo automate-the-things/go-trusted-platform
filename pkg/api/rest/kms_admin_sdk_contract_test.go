@@ -207,6 +207,44 @@ func TestKMSUpdateKeyStatus_NeedsKMSWriteScope(t *testing.T) {
 	}
 }
 
+// TestKMSImportAndVersions_NeedScopes: POST /keys/import needs kms:write and
+// GET /keys/{id}/versions needs kms:read, as the status route does; a token
+// without the scope gets 403 before the KMS service is reached.
+func TestKMSImportAndVersions_NeedScopes(t *testing.T) {
+	const noneToken, readToken, writeToken = "none", "kms-read", "kms-write"
+	guard := NewScopeGuard(&scopedAuthorizer{scopes: map[string][]string{
+		noneToken:  {"ca:read"},
+		readToken:  {kmsScopeRead},
+		writeToken: {kmsScopeWrite},
+	}}, nil, nil)
+	importBody := `{"name":"kek","key_spec":{"algorithm":"AES_256"},"key_material":"bWF0ZXJpYWw="}`
+
+	for _, tc := range []struct {
+		name, method, path, body, token string
+		refused                         bool
+	}{
+		{"import without kms:write", http.MethodPost, "/api/v1/kms/keys/import", importBody, readToken, true},
+		{"import with kms:write", http.MethodPost, "/api/v1/kms/keys/import", importBody, writeToken, false},
+		{"versions without kms:read", http.MethodGet, "/api/v1/kms/keys/kek/versions", "", noneToken, true},
+		{"versions with kms:read", http.MethodGet, "/api/v1/kms/keys/kek/versions", "", readToken, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			router := mux.NewRouter()
+			NewKMSHandlers(newMockKMSService(), slog.Default()).WithScopeGuard(guard).RegisterRoutes(router)
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if tc.refused {
+				require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+				return
+			}
+			require.NotEqual(t, http.StatusForbidden, rec.Code, rec.Body.String())
+			require.NotEqual(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+		})
+	}
+}
+
 // TestKMSBackendStatus_SDKRoundTripAgainstDaemon: the SDK's claimed
 // /api/v1/kms/backend/status is served by the daemon.
 func TestKMSBackendStatus_SDKRoundTripAgainstDaemon(t *testing.T) {
