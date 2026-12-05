@@ -47,6 +47,7 @@ export function PXEDeviceDialog({ deviceId, mac, open, onOpenChange, onChanged }
   const [device, setDevice] = useState<PXEDeviceInfo | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [events, setEvents] = useState<ProvisioningEvent[] | null>(null);
+  const [eventsError, setEventsError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [newState, setNewState] = useState<ProvisioningState>(DEFAULT_SETTABLE_STATE);
   const [serial, setSerial] = useState('');
@@ -84,9 +85,15 @@ export function PXEDeviceDialog({ deviceId, mac, open, onOpenChange, onChanged }
     const read = async () => {
       try {
         const res = await pxe.getEvents(id);
-        if (live) setEvents(res.success === false ? [] : (res.data?.events ?? []));
-      } catch {
-        if (live) setEvents([]);
+        if (!live) return;
+        if (res.success === false) {
+          setEventsError(pxeErrorMessage(res));
+          return;
+        }
+        setEventsError(null);
+        setEvents(res.data?.events ?? []);
+      } catch (err) {
+        if (live) setEventsError(pxeErrorMessage(err));
       }
     };
     void read();
@@ -104,6 +111,7 @@ export function PXEDeviceDialog({ deviceId, mac, open, onOpenChange, onChanged }
       setDevice(null);
       setLoadError(null);
       setEvents(null);
+      setEventsError(null);
       setPending(null);
       setSerial('');
     }
@@ -231,6 +239,8 @@ export function PXEDeviceDialog({ deviceId, mac, open, onOpenChange, onChanged }
               <h3 className="text-sm font-medium">Events</h3>
               {!eventsEnabled ? (
                 <p className="text-sm text-muted-foreground">{capsLoading ? 'checking server capabilities' : eventsCap.reason}</p>
+              ) : eventsError !== null ? (
+                <p className="text-sm text-destructive" role="alert">{`Could not read events: ${eventsError}`}</p>
               ) : events === null ? (
                 <p className="text-sm text-muted-foreground">Loading events…</p>
               ) : events.length === 0 ? (
