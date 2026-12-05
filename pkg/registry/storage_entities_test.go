@@ -186,8 +186,13 @@ func TestEntityStorage_ListRepository_NoPerItemGet(t *testing.T) {
 	if n := counting.gets.Load(); n != 0 {
 		t.Fatalf("Get calls = %d; want 0", n)
 	}
-	if n := counting.queries.Load(); n != 1 {
-		t.Fatalf("Query calls = %d; want 1", n)
+	// Storage.Query returns only the first backend page, so the listing
+	// walks every page with List instead.
+	if n := counting.queries.Load(); n != 0 {
+		t.Fatalf("Query calls = %d; want 0", n)
+	}
+	if n := counting.lists.Load(); n == 0 {
+		t.Fatalf("List calls = 0; want a paged walk")
 	}
 }
 
