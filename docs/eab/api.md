@@ -163,8 +163,9 @@ The URL is built from the configured base
 
 ### Cleanup
 
-`CleanupExpiredEABCredentialsRequest`: `tenant_id` (optional; empty = all
-tenants). `CleanupExpiredEABCredentialsResponse`: `deleted_count` (`int32`),
+`CleanupExpiredEABCredentialsRequest`: `tenant_id` (optional; which
+callers may name a tenant, or none, is set by §5).
+`CleanupExpiredEABCredentialsResponse`: `deleted_count` (`int32`),
 `status`, `timestamp`. A named tenant deletes only that tenant's expired
 credentials (`cleanupExpiredEABCredentials`) on gRPC and MCP alike; before #304
 the MCP tool ignored `tenant_id` and swept every tenant.
