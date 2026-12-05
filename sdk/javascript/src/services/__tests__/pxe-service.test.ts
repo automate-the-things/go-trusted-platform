@@ -86,7 +86,7 @@ describe('PXEService device routes', () => {
   describe('updateState', () => {
     const request: UpdatePXEStateRequest = {
       deviceId: 'node-3',
-      state: 'INSTALLING',
+      state: 'PROVISIONING_STATE_INSTALLING',
       reason: 'operator retry',
     };
 
@@ -98,7 +98,7 @@ describe('PXEService device routes', () => {
       expect(result.success).toBe(true);
       expect(mockClient.put).toHaveBeenCalledTimes(1);
       expect(mockClient.put).toHaveBeenCalledWith('/v1/pxe/devices/node-3/state', {
-        state: 'INSTALLING',
+        state: 'PROVISIONING_STATE_INSTALLING',
         reason: 'operator retry',
       });
       expect(mockClient.post).not.toHaveBeenCalled();
