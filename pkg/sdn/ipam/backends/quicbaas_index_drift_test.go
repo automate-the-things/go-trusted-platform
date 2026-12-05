@@ -23,6 +23,9 @@ type indexWriteFailClient struct {
 	*MockQuicBaaSClient
 	failIndex atomic.Uint64
 	failPool  atomic.Bool
+	// lostAck persists a pool write and then returns an error, as a
+	// remote KV call whose response is lost after the commit does.
+	lostAck atomic.Bool
 }
 
 func (c *indexWriteFailClient) Put(ctx context.Context, entityType string, id uint64, data []byte) error {
@@ -30,6 +33,12 @@ func (c *indexWriteFailClient) Put(ctx context.Context, entityType string, id ui
 		return errIndexWrite
 	}
 	if entityType == entityTypePool && c.failPool.Load() {
+		return errPoolWrite
+	}
+	if entityType == entityTypePool && c.lostAck.Load() {
+		if err := c.MockQuicBaaSClient.Put(ctx, entityType, id, data); err != nil {
+			return err
+		}
 		return errPoolWrite
 	}
 	return c.MockQuicBaaSClient.Put(ctx, entityType, id, data)
@@ -241,6 +250,51 @@ func TestQuicBaaSBackend_UpdatePool_RenamePoolWriteFailureKeepsOldName(t *testin
 	_, err = backend.GetPoolByName(ctx, "after")
 	assert.Equal(t, ipam.ErrPoolNotFound, err)
 	assertNoIndexRow(t, client, driftNameKey("after"))
+}
+
+// A pool write that commits but loses its response must not take the
+// index rows with it: the pool stays reachable by name and by CIDR.
+func TestQuicBaaSBackend_CreatePool_CommittedWriteErrorKeepsIndexes(t *testing.T) {
+	ctx := context.Background()
+	backend, client := newIndexDriftBackend(t)
+	client.lostAck.Store(true)
+	_ = backend.CreatePool(ctx, &ipam.Pool{
+		ID:   "p-ack",
+		Name: "acked",
+		CIDR: netip.MustParsePrefix("10.42.0.0/24"),
+	})
+	client.lostAck.Store(false)
+
+	got, err := backend.GetPoolByName(ctx, "acked")
+	require.NoError(t, err)
+	assert.Equal(t, "p-ack", got.ID)
+	got, err = backend.GetPoolByCIDR(ctx, netip.MustParsePrefix("10.42.0.0/24"))
+	require.NoError(t, err)
+	assert.Equal(t, "p-ack", got.ID)
+}
+
+// A rename whose pool write commits but loses its response keeps the new
+// name index, so the pool stays reachable under the name it carries.
+func TestQuicBaaSBackend_UpdatePool_RenameCommittedWriteErrorKeepsNewName(t *testing.T) {
+	ctx := context.Background()
+	backend, client := newIndexDriftBackend(t)
+	require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
+		ID:   "p-ack-ren",
+		Name: "before-ack",
+		CIDR: netip.MustParsePrefix("10.43.0.0/24"),
+	}))
+
+	pool, err := backend.GetPool(ctx, "p-ack-ren")
+	require.NoError(t, err)
+	pool.Name = "after-ack"
+	client.lostAck.Store(true)
+	_ = backend.UpdatePool(ctx, pool)
+	client.lostAck.Store(false)
+
+	got, err := backend.GetPoolByName(ctx, "after-ack")
+	require.NoError(t, err)
+	assert.Equal(t, "p-ack-ren", got.ID)
+	assert.Equal(t, "after-ack", got.Name)
 }
 
 // pausingClient parks the first client call that matches pause until
