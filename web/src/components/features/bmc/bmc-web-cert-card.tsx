@@ -78,16 +78,24 @@ export function BMCWebCertCard({ profileID }: BMCWebCertCardProps) {
   useEffect(() => {
     // State is set only in the read's callback, and not after unmount.
     let live = true;
-    void getWebCertificate().then((res) => {
-      if (!live) return;
-      if (res.success && res.data) {
-        setCert(res.data);
-        setError(null);
-      } else {
+    void getWebCertificate().then(
+      (res) => {
+        if (!live) return;
+        if (res.success && res.data) {
+          setCert(res.data);
+          setError(null);
+        } else {
+          setCert(null);
+          setError(res.error?.message ?? 'request failed');
+        }
+      },
+      // A rejected read shows its error rather than escaping unhandled.
+      (e: unknown) => {
+        if (!live) return;
         setCert(null);
-        setError(res.error?.message ?? 'request failed');
-      }
-    });
+        setError(e instanceof Error ? e.message : 'request failed');
+      },
+    );
     return () => {
       live = false;
     };
