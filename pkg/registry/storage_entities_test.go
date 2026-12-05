@@ -434,3 +434,73 @@ func TestEntityStorage_ListRepository_PastFirstBackendPage(t *testing.T) {
 		t.Fatalf("unfiltered listing = %d manifests; want %d", len(all), n+1)
 	}
 }
+
+// deletingStorage deletes the lowest-ID manifest record once, right after
+// the first backend List call returns: a garbage-collection run that
+// removes an image while another listing is mid-walk.
+type deletingStorage struct {
+	*quicbaas.MockStorage
+	t          *testing.T
+	shardID    uint64
+	deleted    bool
+	deletedRef string
+}
+
+func (d *deletingStorage) List(ctx context.Context, entityType string, pageSize uint64, pageToken string, shardID uint64) ([]*service.Entity, string, error) {
+	entities, next, err := d.MockStorage.List(ctx, entityType, pageSize, pageToken, shardID)
+	if err != nil || d.deleted || entityType != entityTypeRegistryManifest {
+		return entities, next, err
+	}
+	d.deleted = true
+	first, _, ferr := d.MockStorage.List(ctx, entityType, 1, "", d.shardID)
+	if ferr != nil || len(first) != 1 {
+		d.t.Fatalf("read lowest manifest record: %v (%d records)", ferr, len(first))
+	}
+	var m RegistryManifest
+	if derr := datastore.DecodeEntity(first[0].Data, &m); derr != nil {
+		d.t.Fatalf("decode lowest manifest record: %v", derr)
+	}
+	d.deletedRef = m.Reference
+	if derr := d.MockStorage.Delete(ctx, entityType, first[0].ID, d.shardID); derr != nil {
+		d.t.Fatalf("delete lowest manifest record: %v", derr)
+	}
+	return entities, next, err
+}
+
+// TestEntityStorage_ListSurvivesDeleteMidWalk: a manifest deleted from the
+// first backend page while the listing walks must not shift a surviving
+// manifest out of the result (Codex 6206708902 P1: offset re-scans skipped
+// the 501st manifest, and garbage collection reads this listing).
+func TestEntityStorage_ListSurvivesDeleteMidWalk(t *testing.T) {
+	mock := quicbaas.NewMockStorage()
+	if err := mock.Start(context.Background()); err != nil {
+		t.Fatalf("start mock storage: %v", err)
+	}
+	del := &deletingStorage{MockStorage: mock, t: t, deleted: true}
+	s, err := NewQuicBaaSStorage(newMockStorageClient(), WithMetadataDAO(del, logging.DefaultLogger()))
+	if err != nil {
+		t.Fatalf("NewQuicBaaSStorage: %v", err)
+	}
+	del.shardID = s.manifests.ShardID()
+
+	const n = registryEntityPageSize + 1
+	refs := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		refs = append(refs, fmt.Sprintf("apps/web:v%04d", i))
+	}
+	storeRefs(t, s, refs...)
+
+	del.deleted = false
+	got, _ := listRefs(t, s, ListOptions{Limit: 1000})
+	if del.deletedRef == "" {
+		t.Fatal("no manifest was deleted during the walk")
+	}
+	for _, ref := range refs {
+		if ref == del.deletedRef {
+			continue
+		}
+		if !slices.Contains(got, ref) {
+			t.Fatalf("surviving manifest %s missing from the listing (%d listed, %s deleted mid-walk)", ref, len(got), del.deletedRef)
+		}
+	}
+}
