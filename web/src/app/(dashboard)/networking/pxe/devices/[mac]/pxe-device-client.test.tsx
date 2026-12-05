@@ -206,15 +206,28 @@ describe('PXEDeviceClient', () => {
     expect(count(sent, ENROLLED_PATH)).toBe(0);
   });
 
-  it('toasts a refused state change', async () => {
-    stub({ [STATE_PATH]: refused(409, 'pxe: transition INSTALLING -> ENROLLED not allowed') });
+  it('offers only states UpdateState accepts, with a legal default', async () => {
+    stub({});
     await renderPage();
 
-    fireEvent.change(screen.getByLabelText('State'), { target: { value: 'ENROLLED' } });
+    const picker = (await screen.findByLabelText('State')) as HTMLSelectElement;
+    const offered = Array.from(picker.options).map((o) => o.value);
+    for (const reserved of ['DISCOVERED', 'ENROLLED', 'AUTHORIZED']) {
+      expect(offered).not.toContain(reserved);
+    }
+    expect(picker.value).toBe('BOOTING');
+    expect(screen.getByText(/Retry, Set enrolled and Authorize/)).toBeTruthy();
+  });
+
+  it('toasts a refused state change', async () => {
+    stub({ [STATE_PATH]: refused(409, 'pxe: transition INSTALLING -> AUTHORIZING not allowed') });
+    await renderPage();
+
+    fireEvent.change(screen.getByLabelText('State'), { target: { value: 'AUTHORIZING' } });
     fireEvent.click(screen.getByRole('button', { name: 'Set state' }));
     fireEvent.click(within(await screen.findByTestId('pxe-device-confirm')).getByRole('button', { name: 'Confirm' }));
 
-    const toast = await screen.findByText(/pxe: transition INSTALLING -> ENROLLED not allowed/);
+    const toast = await screen.findByText(/pxe: transition INSTALLING -> AUTHORIZING not allowed/);
     expect(toast.getAttribute('data-variant')).toBe('destructive');
   });
 

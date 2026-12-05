@@ -90,19 +90,27 @@ describe('PXEDeviceDialog', () => {
   it('sets the state only after the confirm', async () => {
     const sent = stubControlPlane({
       ...shared(),
-      'PUT /api/v1/pxe/devices/d1/state': ok({ device: { ...DEVICE, state: 'DISCOVERED' } }),
+      'PUT /api/v1/pxe/devices/d1/state': ok({ device: { ...DEVICE, state: 'BOOTING' } }),
     });
     const { onChanged } = await renderDialog({ deviceId: 'd1' });
 
-    fireEvent.change(screen.getByLabelText('New state'), { target: { value: 'DISCOVERED' } });
+    // The picker offers no state UpdateDeviceState reserves, and its default
+    // is a legal target.
+    const picker = screen.getByLabelText('New state') as HTMLSelectElement;
+    const offered = Array.from(picker.options).map((o) => o.value);
+    for (const reserved of ['DISCOVERED', 'ENROLLED', 'AUTHORIZED']) {
+      expect(offered).not.toContain(reserved);
+    }
+    expect(picker.value).toBe('BOOTING');
+
     await click('Set state');
     expect(count(sent, 'PUT', '/api/v1/pxe/devices/d1/state')).toBe(0);
-    await screen.findByText('Set device d1 to DISCOVERED?', { exact: false });
+    await screen.findByText('Set device d1 to BOOTING?', { exact: false });
     await click('Confirm');
 
     await waitFor(() => expect(count(sent, 'PUT', '/api/v1/pxe/devices/d1/state')).toBe(1));
     const put = sent.find((r) => r.method === 'PUT' && r.path === '/api/v1/pxe/devices/d1/state');
-    expect(put?.body).toMatchObject({ state: 'PROVISIONING_STATE_DISCOVERED' });
+    expect(put?.body).toMatchObject({ state: 'PROVISIONING_STATE_BOOTING' });
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
   });
 
