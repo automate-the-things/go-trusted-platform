@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
@@ -18,6 +19,21 @@ import (
 )
 
 // The tests in this file answer the Codex review of #2082 (Refs #2016).
+
+// checkCertificateSubject resolves a certificate subject (an email when it
+// holds an '@', as the test fixtures' SAN emails do, else a CN username) to
+// its stored user's ID, as mtlsPeerAuthenticator does at the handshake, and
+// asks CheckPeerPermission with that ID as the peer's Subject.
+func checkCertificateSubject(authz *iamTokenAuthorizer, peer *platformtoken.AuthorizedContext, resource, action string) (bool, error) {
+	user, ok := lookupCertificateUser(context.Background(), authz.iam, peer.TenantID,
+		certificateUserMatcher(peer.Subject, strings.Contains(peer.Subject, "@")))
+	if !ok {
+		return false, nil
+	}
+	resolved := *peer
+	resolved.Subject = user.ID
+	return authz.CheckPeerPermission(context.Background(), &resolved, resource, action)
+}
 
 // TestCertificateSubjectIsEmail: a subject is looked up by email only when it
 // came from the certificate's SAN email, never because a CN holds an '@'.
