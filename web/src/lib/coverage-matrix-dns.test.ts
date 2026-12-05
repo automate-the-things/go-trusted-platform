@@ -102,7 +102,8 @@ function countRows(area: string): Counts {
     counts[0]++;
     // A status may carry a reason after it (`partial: ...`, `not-UI: ...`).
     if (status.startsWith('covered')) counts[1]++;
-    else if (status.startsWith('partial')) counts[2]++;
+    // gated-off counts as partial (the matrix legend).
+    else if (status.startsWith('partial') || status.startsWith('gated-off')) counts[2]++;
     else if (status.startsWith('missing')) counts[3]++;
     else if (status.startsWith('not-UI')) counts[4]++;
     else if (status.startsWith('blocked')) counts[5]++;

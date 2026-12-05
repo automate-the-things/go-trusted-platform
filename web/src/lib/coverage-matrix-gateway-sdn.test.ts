@@ -49,7 +49,7 @@ describe('coverage matrix: GatewayService and SDNService rows (#2051, #2064)', (
     for (const want of [
       '| GatewayService | 29 | 19 | 0 | 10 | 0 | 0 |',
       '| SDNService | 30 | 28 | 0 | 1 | 1 | 0 |',
-      '| **Total** | **530** | **354** | **27** | **61** | **54** | **34** |',
+      '| **Total** | **530** | **349** | **30** | **61** | **54** | **36** |',
     ]) {
       expect(lines.filter((l) => l === want), want).toHaveLength(1);
     }
