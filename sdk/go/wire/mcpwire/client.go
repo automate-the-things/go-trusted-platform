@@ -22,6 +22,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -134,11 +135,18 @@ const maxRedirects = 10
 // refuseDowngradeRedirect is the client's CheckRedirect. A 307 or 308
 // replays the POST body, so following a redirect from https to a
 // non-https URL would resend the request, secrets such as owner_password
-// included, in plaintext: such a redirect is refused before it is sent.
-// Other redirects keep Go's default limit of 10.
+// included, in plaintext: such a redirect is refused before it is sent, and
+// so is one to another origin (host or port), which would hand the same
+// secrets to a host the caller did not select. Redirects within the origin
+// keep Go's default limit of 10.
 func refuseDowngradeRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) > 0 && via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
 		return &MessageError{Msg: "refusing redirect from https to " + req.URL.Scheme}
+	}
+	// A 307 or 308 replays the body, which can carry a TPM seal's
+	// plaintext and password: never follow one to another origin.
+	if len(via) > 0 && !strings.EqualFold(via[0].URL.Host, req.URL.Host) {
+		return &MessageError{Msg: "refusing redirect from " + via[0].URL.Host + " to another origin " + req.URL.Host}
 	}
 	if len(via) >= maxRedirects {
 		return &MessageError{Msg: "stopped after 10 redirects"}
