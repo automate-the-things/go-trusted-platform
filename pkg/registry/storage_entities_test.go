@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -502,5 +503,20 @@ func TestEntityStorage_ListSurvivesDeleteMidWalk(t *testing.T) {
 		if !slices.Contains(got, ref) {
 			t.Fatalf("surviving manifest %s missing from the listing (%d listed, %s deleted mid-walk)", ref, len(got), del.deletedRef)
 		}
+	}
+}
+
+// TestEntityStorage_ListLimitOverflow: a huge Limit past a cursor must not
+// overflow offset+limit into a negative slice bound (Codex 6206708902 P1).
+func TestEntityStorage_ListLimitOverflow(t *testing.T) {
+	s, _, _ := newEntityStorage(t)
+	storeRefs(t, s, "apps/web:v1", "apps/web:v2")
+
+	res, err := s.ListManifests(context.Background(), ListOptions{Cursor: "1", Limit: math.MaxInt})
+	if err != nil {
+		t.Fatalf("ListManifests: %v", err)
+	}
+	if len(res.Manifests) != 1 || res.Manifests[0].Reference != "apps/web:v2" || res.HasMore {
+		t.Fatalf("page = %d manifests, HasMore %v; want [apps/web:v2], false", len(res.Manifests), res.HasMore)
 	}
 }
