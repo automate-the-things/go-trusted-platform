@@ -11,13 +11,14 @@
  * section only.
  */
 
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Network, RefreshCw } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Gated } from '@/components/features/capabilities/gated';
 import { useGateway } from '@/hooks';
+import { useCapabilities } from '@/hooks/use-capabilities';
 import type { NAT64Status, LBStatus } from 'trusted-platform-sdk';
 
 type Read<T> = () => Promise<{ data?: T | null; error?: { message?: string } | null }>;
@@ -29,6 +30,10 @@ interface Section<S> {
 }
 
 const EMPTY = { loading: false, status: null, error: null };
+
+// The server's op strings for the two status reads (routes.golden).
+const LB_STATUS_OP = 'GET /api/v1/sdn/gateway/lb/status';
+const NAT64_STATUS_OP = 'GET /api/v1/sdn/gateway/nat64/status';
 
 /** useStatusRead keeps one status read's result, its error and its loading flag. */
 function useStatusRead<S>(read: Read<S>) {
@@ -67,13 +72,28 @@ export function GatewayLBNAT64StatusCard() {
   const nat64 = useStatusRead<NAT64Status>(readNAT64);
   const loadLB = lb.load;
   const loadNAT64 = nat64.load;
+  const { loading: capsLoading, capability } = useCapabilities();
+  const lbCap = capability(LB_STATUS_OP);
+  const nat64Cap = capability(NAT64_STATUS_OP);
+  const lbRead = useRef(false);
+  const nat64Read = useRef(false);
 
+  // Each status is read once, when the server offers its GET route; each
+  // Refresh re-reads its own status.
   useEffect(() => {
-    void loadLB();
-    void loadNAT64();
-    // Read once on mount; each Refresh re-reads its own status.
+    if (lbCap.enabled && !lbRead.current) {
+      lbRead.current = true;
+      void loadLB();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [lbCap.enabled]);
+  useEffect(() => {
+    if (nat64Cap.enabled && !nat64Read.current) {
+      nat64Read.current = true;
+      void loadNAT64();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nat64Cap.enabled]);
 
   return (
     <Card data-testid="lb-nat64-status-card">
@@ -88,7 +108,7 @@ export function GatewayLBNAT64StatusCard() {
         <section className="space-y-2">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-medium">Load balancer</h3>
-            <Gated op="GET /api/v1/sdn/gateway/lb/status">
+            <Gated op={LB_STATUS_OP}>
               <Button
                 variant="outline"
                 size="sm"
@@ -101,6 +121,11 @@ export function GatewayLBNAT64StatusCard() {
               </Button>
             </Gated>
           </div>
+          {!capsLoading && !lbCap.enabled && (
+            <p className="text-sm text-muted-foreground" data-testid="lb-status-unavailable">
+              {`Not read: ${lbCap.reason ?? 'the server does not offer this read'}`}
+            </p>
+          )}
           {lb.error !== null && (
             <Alert variant="destructive">
               <AlertTitle>Read refused</AlertTitle>
@@ -124,7 +149,7 @@ export function GatewayLBNAT64StatusCard() {
         <section className="space-y-2">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-medium">NAT64</h3>
-            <Gated op="GET /api/v1/sdn/gateway/nat64/status">
+            <Gated op={NAT64_STATUS_OP}>
               <Button
                 variant="outline"
                 size="sm"
@@ -137,6 +162,11 @@ export function GatewayLBNAT64StatusCard() {
               </Button>
             </Gated>
           </div>
+          {!capsLoading && !nat64Cap.enabled && (
+            <p className="text-sm text-muted-foreground" data-testid="nat64-status-unavailable">
+              {`Not read: ${nat64Cap.reason ?? 'the server does not offer this read'}`}
+            </p>
+          )}
           {nat64.error !== null && (
             <Alert variant="destructive">
               <AlertTitle>Read refused</AlertTitle>
