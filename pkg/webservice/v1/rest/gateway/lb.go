@@ -23,6 +23,7 @@ import (
 
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/internal/protorest"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -54,22 +55,38 @@ type sharedGateway struct {
 	server       platformv1.GatewayServiceServer
 	respWriter   response.HttpWriter
 	systemTenant func(http.Handler) http.Handler
+	// scopeAuthorizer enforces each route's sdn: scope; nil fails closed.
+	scopeAuthorizer middleware.ScopeAuthorizer
 }
+
+// The sdn: scopes the gateway routes take, as the MCP gateway tools do.
+const (
+	scopeSDNRead   = "sdn:read"
+	scopeSDNWrite  = "sdn:write"
+	scopeSDNDelete = "sdn:delete"
+)
 
 // SetSystemTenantGuard sets the guard that admits only the system tenant.
 func (g *sharedGateway) SetSystemTenantGuard(guard func(http.Handler) http.Handler) {
 	g.systemTenant = guard
 }
 
-// systemOnly wraps h in the system tenant guard, failing closed when no
-// guard is set.
-func (g *sharedGateway) systemOnly(h http.HandlerFunc) http.Handler {
-	if g.systemTenant == nil {
+// SetScopeAuthorizer sets the authorizer that enforces each route's sdn:
+// scope, as on gRPC, QUIC and MCP.
+func (g *sharedGateway) SetScopeAuthorizer(authorizer middleware.ScopeAuthorizer) {
+	g.scopeAuthorizer = authorizer
+}
+
+// scoped wraps h in the system tenant guard and the route's scope, failing
+// closed with 403 when either is missing: the legacy JWT handler carries no
+// scopes, so it reaches no route (#2703 Codex).
+func (g *sharedGateway) scoped(scope string, h http.HandlerFunc) http.Handler {
+	if g.systemTenant == nil || g.scopeAuthorizer == nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 		})
 	}
-	return g.systemTenant(h)
+	return g.systemTenant(g.scopeAuthorizer.RequireScope(scope)(h))
 }
 
 // ensure answers 503 when no gateway service is wired.
@@ -106,12 +123,12 @@ func NewLBRouter(
 //	GET    /sdn/gateway/lb/status                                   - GetLBStatus
 func (r *LBRouter) RegisterRoutes(parent *mux.Router) {
 	sr := prefixed{router: parent, base: lbBasePath}
-	sr.Handle("/vips", r.systemOnly(r.addVIP)).Methods(http.MethodPost)
-	sr.Handle("/vips", r.systemOnly(r.listVIPs)).Methods(http.MethodGet)
-	sr.Handle("/vips/{protocol}/{address}/{port}", r.systemOnly(r.getVIP)).Methods(http.MethodGet)
-	sr.Handle("/vips/{protocol}/{address}/{port}", r.systemOnly(r.removeVIP)).Methods(http.MethodDelete)
-	sr.Handle("/vips/{protocol}/{address}/{port}/backends", r.systemOnly(r.setVIPBackends)).Methods(http.MethodPut)
-	sr.Handle("/status", r.systemOnly(r.getLBStatus)).Methods(http.MethodGet)
+	sr.Handle("/vips", r.scoped(scopeSDNWrite, r.addVIP)).Methods(http.MethodPost)
+	sr.Handle("/vips", r.scoped(scopeSDNRead, r.listVIPs)).Methods(http.MethodGet)
+	sr.Handle("/vips/{protocol}/{address}/{port}", r.scoped(scopeSDNRead, r.getVIP)).Methods(http.MethodGet)
+	sr.Handle("/vips/{protocol}/{address}/{port}", r.scoped(scopeSDNDelete, r.removeVIP)).Methods(http.MethodDelete)
+	sr.Handle("/vips/{protocol}/{address}/{port}/backends", r.scoped(scopeSDNWrite, r.setVIPBackends)).Methods(http.MethodPut)
+	sr.Handle("/status", r.scoped(scopeSDNRead, r.getLBStatus)).Methods(http.MethodGet)
 }
 
 // vipKey reads a VIP key from the route, as the daemon's vipVars does: the

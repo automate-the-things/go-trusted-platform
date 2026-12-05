@@ -54,9 +54,9 @@ func NewPerfRouter(
 func (r *PerfRouter) RegisterRoutes(parent *mux.Router) {
 	sr := prefixed{router: parent, base: perfBasePath}
 	// POST: the measurement writes to a live bridge's flow table.
-	sr.Handle("/flows", r.systemOnly(r.getPerfFlows)).Methods(http.MethodPost)
-	sr.Handle("/datapath", r.systemOnly(r.getPerfDatapath)).Methods(http.MethodGet)
-	sr.Handle("/conntrack", r.systemOnly(r.getPerfConntrack)).Methods(http.MethodGet)
+	sr.Handle("/flows", r.scoped(scopeSDNWrite, r.getPerfFlows)).Methods(http.MethodPost)
+	sr.Handle("/datapath", r.scoped(scopeSDNRead, r.getPerfDatapath)).Methods(http.MethodGet)
+	sr.Handle("/conntrack", r.scoped(scopeSDNRead, r.getPerfConntrack)).Methods(http.MethodGet)
 }
 
 // getPerfFlows runs one flow-programming measurement. The service checks

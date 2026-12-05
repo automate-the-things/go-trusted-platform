@@ -47,7 +47,7 @@ func NewNAT64Router(
 // RegisterRoutes mounts GET /sdn/gateway/nat64/status (GetNAT64Status).
 func (r *NAT64Router) RegisterRoutes(parent *mux.Router) {
 	sr := prefixed{router: parent, base: nat64BasePath}
-	sr.Handle("/status", r.systemOnly(r.getNAT64Status)).Methods(http.MethodGet)
+	sr.Handle("/status", r.scoped(scopeSDNRead, r.getNAT64Status)).Methods(http.MethodGet)
 }
 
 // getNAT64Status reads the translator status. The service answers
