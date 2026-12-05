@@ -15,6 +15,7 @@ package gateway
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
@@ -51,7 +52,9 @@ func TestAdmittedVTEPRoutes_AreNotServed(t *testing.T) {
 		"/api/v1/gateway/state/gw-overlay/admitted-vteps/192.0.2.10",
 	} {
 		t.Run(path, func(t *testing.T) {
-			rec, _ := serveState(t, newVTEPStore(t), http.MethodGet, path)
+			rec := httptest.NewRecorder()
+			controlPlaneRouter(newControlPlane(newVTEPStore(t), nil)).
+				ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 			if rec.Code != http.StatusNotFound {
 				t.Fatalf("status = %d, want 404 (body=%s)", rec.Code, rec.Body.String())
 			}
