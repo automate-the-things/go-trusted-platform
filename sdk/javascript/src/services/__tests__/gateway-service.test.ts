@@ -148,7 +148,7 @@ describe('GatewayService', () => {
         protocol: 'tcp',
         algorithm: 'maglev',
         backends: [{ address: '2001:db8::21', port: 8443, weight: 2 }],
-      }, NO_RETRY);
+      });
 
       expectOnly('post');
       expect(mockClient.post).toHaveBeenCalledWith('/v1/sdn/gateway/lb/vips', {
@@ -167,7 +167,7 @@ describe('GatewayService', () => {
         port: 80,
         protocol: 'udp',
         backends: [{ address: '192.0.2.21', port: 8080 }],
-      }, NO_RETRY);
+      });
 
       expect(mockClient.post).toHaveBeenCalledWith('/v1/sdn/gateway/lb/vips', {
         address: '192.0.2.10',
