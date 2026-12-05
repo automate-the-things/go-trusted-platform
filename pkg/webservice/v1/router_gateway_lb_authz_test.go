@@ -107,7 +107,10 @@ func TestGatewayLBRoutes_RejectAnAdminOfAnotherTenant(t *testing.T) {
 
 func TestGatewayLBRoutes_AdmitTheSystemTenantAdmin(t *testing.T) {
 	router := newGatedTestRouter(t, &testHandlerRegistry{
-		tokenHandler:   &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
+		tokenHandler: &scopedSessionAuth{
+			sessionAuth: sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
+			scopes:      []string{"sdn:read", "sdn:write", "sdn:delete"},
+		},
 		tenantID:       "system",
 		gatewayService: &platformv1.UnimplementedGatewayServiceServer{},
 	})
@@ -116,6 +119,46 @@ func TestGatewayLBRoutes_AdmitTheSystemTenantAdmin(t *testing.T) {
 			code := probe(router, tc.method, tc.path)
 			assert.NotEqual(t, http.StatusUnauthorized, code)
 			assert.NotEqual(t, http.StatusForbidden, code)
+		})
+	}
+}
+
+// TestGatewayLBRoutes_ReadScopeRefusesEveryWrite pins the per-route scope
+// (#2703 Codex): a system-tenant admin whose token carries only sdn:read
+// gets 403 on every route that changes the gateway, and reaches the reads.
+func TestGatewayLBRoutes_ReadScopeRefusesEveryWrite(t *testing.T) {
+	router := newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler: &scopedSessionAuth{
+			sessionAuth: sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
+			scopes:      []string{"sdn:read"},
+		},
+		tenantID:       "system",
+		gatewayService: &platformv1.UnimplementedGatewayServiceServer{},
+	})
+	for _, tc := range gatewayLBProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			code := probe(router, tc.method, tc.path)
+			if tc.method == http.MethodGet {
+				assert.NotEqual(t, http.StatusForbidden, code)
+				return
+			}
+			assert.Equal(t, http.StatusForbidden, code)
+		})
+	}
+}
+
+// TestGatewayLBRoutes_RefuseARoleOnlyToken pins the fail-closed branch: under
+// a token handler with no ScopeAuthorizer (the legacy JWT handler) the system
+// tenant admin reaches no route.
+func TestGatewayLBRoutes_RefuseARoleOnlyToken(t *testing.T) {
+	router := newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler:   &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
+		tenantID:       "system",
+		gatewayService: &platformv1.UnimplementedGatewayServiceServer{},
+	})
+	for _, tc := range gatewayLBProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, http.StatusForbidden, probe(router, tc.method, tc.path))
 		})
 	}
 }

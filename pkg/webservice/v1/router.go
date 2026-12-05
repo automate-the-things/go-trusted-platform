@@ -775,7 +775,9 @@ func (v1Router *Router) gatewayRoutes() {
 		// /sdn/gateway/{lb,nat64,perf}, the daemon transport's paths and
 		// wire types (#2052). They act on one shared gateway whose keys
 		// carry no tenant: the admin gate first, then the system tenant,
-		// as proxyRoutes does. Without the guard they answer 403.
+		// then sdn:read, sdn:write or sdn:delete per route (the MCP gateway
+		// tools' scopes), as proxyRoutes does. Without the guard or a scope
+		// authorizer every route answers 403.
 		lbRouter := restgateway.NewLBRouter(v1Router.logger, server, v1Router.responseWriter)
 		nat64Router := restgateway.NewNAT64Router(v1Router.logger, server, v1Router.responseWriter)
 		perfRouter := restgateway.NewPerfRouter(v1Router.logger, server, v1Router.responseWriter)
@@ -788,9 +790,26 @@ func (v1Router *Router) gatewayRoutes() {
 			nat64Router.SetSystemTenantGuard(systemTenant)
 			perfRouter.SetSystemTenantGuard(systemTenant)
 		}
-		lbRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
-		nat64Router.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
-		perfRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+		scoped, hasScopes := v1Router.authMiddleware().(middleware.ScopeAuthorizer)
+		if hasScopes {
+			lbRouter.SetScopeAuthorizer(scoped)
+			nat64Router.SetScopeAuthorizer(scoped)
+			perfRouter.SetScopeAuthorizer(scoped)
+		}
+		group := v1Router.gated(common.ROLE_ADMIN)
+		routes := recordNewRoutes(group, func() {
+			lbRouter.RegisterRoutes(group)
+			nat64Router.RegisterRoutes(group)
+			perfRouter.RegisterRoutes(group)
+		})
+		// Without the platform token middleware no scope authorizer is set
+		// and every route fails closed with 403, so the capabilities listing
+		// must not offer them as enabled (#2703 Codex).
+		if !hasScopes && v1Router.serviceRegistry != nil {
+			for route := range routes {
+				v1Router.serviceRegistry.recordUnavailable("platform-token", route)
+			}
+		}
 	} else {
 		v1Router.logger.Debug("Gateway service server is nil - gateway service routes not registered")
 	}
