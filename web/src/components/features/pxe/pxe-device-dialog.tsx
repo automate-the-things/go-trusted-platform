@@ -11,7 +11,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Gated } from '@/components/features/capabilities/gated';
 import { useCapabilities } from '@/hooks/use-capabilities';
 import { usePXE, useToast } from '@/hooks';
-import { toWireState } from '@/hooks/use-pxe-device-detail';
 import { PXE_OPS, pxeErrorMessage } from './ops';
 import { PXEConfirm } from './pxe-confirm';
 import { DEFAULT_SETTABLE_STATE, RESERVED_STATES_HINT, SETTABLE_STATES } from './pxe-states';
@@ -140,7 +139,7 @@ export function PXEDeviceDialog({ deviceId, mac, open, onOpenChange, onChanged }
     if (!pending || !id) return;
     if (pending.kind === 'state') {
       const state = pending.state;
-      void write('Device state updated', () => pxe.updateState({ deviceId: id, state: toWireState(state) }));
+      void write('Device state updated', () => pxe.updateState({ deviceId: id, state }));
     } else {
       const certificateSerial = pending.serial;
       void write('Device marked enrolled', () => pxe.setDeviceEnrolled({ deviceId: id, certificateSerial }));

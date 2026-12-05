@@ -154,9 +154,14 @@ export class PXEService extends BaseService {
    * @returns Updated device
    */
   async updateState(request: UpdatePXEStateRequest): Promise<ApiResponse<UpdatePXEStateResponse>> {
+    // The server's JSON decoder takes the full proto enum name; callers pass
+    // the short ProvisioningState, and a plain JS caller may already pass the
+    // full name.
+    const state: string = request.state;
+    const wire = state.startsWith('PROVISIONING_STATE_') ? state : `PROVISIONING_STATE_${state}`;
     return this.client.put<UpdatePXEStateResponse>(
       this.buildUrl(`/devices/${this.encodePathSegment(request.deviceId)}/state`),
-      { state: request.state, reason: request.reason }
+      { state: wire, reason: request.reason }
     );
   }
 
