@@ -28,6 +28,9 @@ export type ProvisioningState =
   | 'FAILED'
   | 'QUARANTINED';
 
+/** ProvisioningStateWire is the full proto enum name of a provisioning state. */
+export type ProvisioningStateWire = `PROVISIONING_STATE_${ProvisioningState}`;
+
 /**
  * Provisioning event type
  */
@@ -191,8 +194,8 @@ export interface RemovePXEDeviceRequest {
 export interface UpdatePXEStateRequest {
   /** Device ID */
   deviceId: string;
-  /** New state */
-  state: ProvisioningState;
+  /** New state, as the proto enum name the server's JSON decoder accepts */
+  state: ProvisioningStateWire;
   /** Reason */
   reason?: string;
 }

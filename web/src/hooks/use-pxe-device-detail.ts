@@ -24,14 +24,17 @@
  */
 
 import { useMemo } from 'react';
-import { usePXE, type ProvisioningState } from 'trusted-platform-sdk';
+import { usePXE, type ProvisioningStateWire } from 'trusted-platform-sdk';
 
 export const PROVISIONING_STATE_PREFIX = 'PROVISIONING_STATE_';
 
 /** toWireState gives the full proto enum name for a short or full state name. */
-export function toWireState(state: string): string {
+export function toWireState(state: string): ProvisioningStateWire {
   const upper = state.trim().toUpperCase();
-  return upper.startsWith(PROVISIONING_STATE_PREFIX) ? upper : PROVISIONING_STATE_PREFIX + upper;
+  const full = upper.startsWith(PROVISIONING_STATE_PREFIX) ? upper : PROVISIONING_STATE_PREFIX + upper;
+  // The one place a free-form name becomes the wire enum: the server refuses
+  // a name outside it with InvalidArgument.
+  return full as ProvisioningStateWire;
 }
 
 /** pxeStateLabel renders a short or full state name for an operator. */
@@ -54,7 +57,7 @@ export function usePXEDeviceDetail() {
       getDeviceByMAC: (mac: string) => pxe.getDeviceByMAC(mac.trim().toLowerCase()),
       getEvents: (deviceId: string) => pxe.getEvents(deviceId),
       updateState: (deviceId: string, state: string, reason?: string) =>
-        pxe.updateState({ deviceId, state: toWireState(state) as ProvisioningState, reason }),
+        pxe.updateState({ deviceId, state: toWireState(state), reason }),
       setEnrolled: (deviceId: string, certificateSerial: string) =>
         pxe.setDeviceEnrolled({ deviceId, certificateSerial }),
       startService: () => pxe.startService(),
