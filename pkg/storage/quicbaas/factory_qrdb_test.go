@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -391,4 +392,79 @@ func TestFactory_NoGuardedCreate_KeepsRawKeyDAOs(t *testing.T) {
 	assert.True(t, ok, "raw key moved without a guarded create")
 	_, ok = store.data["User/42"]
 	assert.False(t, ok, "a facade record was written without a migration")
+}
+
+// The device, device profile and device template getters keep the raw DAOs
+// until the one-time migration has completed and serve the indexed qrdb DAOs
+// after it. While the store cannot register indexes (the pinned-SDK blocker)
+// they keep the raw DAOs after the migration too.
+func TestFactory_DeviceGettersServeQRDBAfterMigration(t *testing.T) {
+	ctx := context.Background()
+	for _, typ := range []string{entityTypeDevice, entityTypeDeviceProfile, entityTypeDeviceTemplate} {
+		assert.Contains(t, facadeEntityTypes, typ)
+	}
+
+	// Before migration: a store with no guarded create never migrates.
+	storage := NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
+	before := &Factory{storage: storage, logger: logging.DefaultLogger()}
+	require.NoError(t, before.adoptQRDBStore(ctx, newCountingKVStore()))
+	dev, err := before.DeviceDAO()
+	require.NoError(t, err)
+	assert.IsType(t, &DeviceDAO{}, dev)
+	prof, err := before.DeviceProfileDAO()
+	require.NoError(t, err)
+	assert.IsType(t, &DeviceProfileDAO{}, prof)
+	tmpl, err := before.DeviceTemplateDAO()
+	require.NoError(t, err)
+	assert.IsType(t, &DeviceTemplateDAO{}, tmpl)
+
+	// After migration: the raw device record moves to its facade key.
+	store := newGuardedKVStore()
+	devKey := rawKVKey(t, entityTypeDevice, 7)
+	store.data[devKey] = []byte(`{"id":7}`)
+	after := &Factory{storage: NewMockStorage(), logger: logging.DefaultLogger()}
+	require.NoError(t, after.adoptQRDBStore(ctx, store))
+
+	_, buildErr := NewQRDBDeviceDAO(store)
+	dev, err = after.DeviceDAO()
+	require.NoError(t, err)
+	prof, err = after.DeviceProfileDAO()
+	require.NoError(t, err)
+	tmpl, err = after.DeviceTemplateDAO()
+	require.NoError(t, err)
+	if devKey != "Device/7" {
+		_, ok := store.data[devKey]
+		assert.False(t, ok, "raw device key left after the migration")
+	}
+	_, ok := store.data["Device/7"]
+	assert.True(t, ok, "facade key Device/7 missing")
+
+	if buildErr != nil {
+		deviceSkipWithoutIndexServicer(t, buildErr)
+	}
+	assert.IsType(t, &QRDBDeviceDAO{}, dev)
+	assert.IsType(t, &QRDBDeviceProfileDAO{}, prof)
+	assert.IsType(t, &QRDBDeviceTemplateDAO{}, tmpl)
+	dev2, err := after.DeviceDAO()
+	require.NoError(t, err)
+	assert.Same(t, dev, dev2)
+}
+
+// The store-has-no-index-servicer error keeps the raw DAO; any other build
+// error is returned.
+func TestQRDBIndexedDAO_FallsBackOnlyOnIndexServicerError(t *testing.T) {
+	f := &Factory{logger: logging.DefaultLogger()}
+	blocked := func(quicbaassdk.QRDBKVStore) (*QRDBDeviceDAO, error) {
+		return nil, errors.New("qrdb generic dao \"Device\": " + qrdbNoIndexServicer)
+	}
+	dao, ok, err := qrdbIndexedDAO(f, entityTypeDevice, blocked)
+	require.NoError(t, err)
+	assert.False(t, ok)
+	assert.Nil(t, dao)
+
+	broken := func(quicbaassdk.QRDBKVStore) (*QRDBDeviceDAO, error) { return nil, errors.New("boom") }
+	_, ok, err = qrdbIndexedDAO(f, entityTypeDevice, broken)
+	require.EqualError(t, err, "boom")
+	assert.False(t, ok)
 }
