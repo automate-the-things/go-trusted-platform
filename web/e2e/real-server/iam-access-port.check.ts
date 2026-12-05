@@ -57,4 +57,8 @@ for (const t of MOCKED) {
   assert.ok(port.includes(t), `iam-access-port.spec.ts ports or lists: ${t}`);
 }
 
+// CI #2706 (devices-port): an assertion message that awaits res.text() reads
+// the body even on a success the page has moved past; Chromium may have dropped it.
+assert.ok(!port.includes('await res.text()'), 'iam-access-port.spec.ts reads no response body in an assertion message');
+
 console.log('iam-access-port.check: ok');
