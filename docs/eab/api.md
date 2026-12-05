@@ -180,7 +180,7 @@ the MCP tool ignored `tenant_id` and swept every tenant.
 | `0x02` | `StatusNotFound` | `NotFound` | 404 | `ErrCredentialNotFound` |
 | `0x03` | `StatusUnauthorized` | `Unauthenticated` | 401 | Token invalid |
 | `0x04` | `StatusInternalError` | `Internal` | 500 | `ErrKeyGenerationFailed`, `ErrQRCodeGenerationFailed`, `ErrFileExportFailed`, any unmatched error |
-| `0x07` | `StatusPermissionDenied` | `PermissionDenied` | 403 | Missing `eab:*` scope (§5) |
+| `0x07` | `StatusPermissionDenied` | `PermissionDenied` | 403 | Missing `eab:*` scope; a caller bound to a tenant naming another tenant's `tenant_id` on create, list or cleanup (§5) |
 | `0x09` | `StatusInvalidArgument` | `InvalidArgument` | 400 | `ErrInvalidCredential`, `ErrInvalidProfileID`, `ErrInvalidTenantID`, `ErrInvalidExpiresAt` |
 | `0x0A` | `StatusUnavailable` | `Unavailable` | 503 | `ErrEABNotConfigured`, `ErrEABDeliveryNotConfigured` |
 
@@ -234,9 +234,9 @@ MCP errors carry the gRPC class of §4 (`ErrEABToolFailure`,
 argument is `InvalidArgument` on both transports, not `Internal`.
 
 **Create, list and cleanup are bound to the caller's tenant.** gRPC (TCP, Unix
-socket and embedded) and the MCP `platform_eab_create_credential`,
-`platform_eab_list_credentials` and `platform_eab_cleanup_expired_credentials`
-tools pass the requested `tenant_id` through one decision, `scopeEABTenant`
+socket and embedded), the QUIC EAB sub-opcodes, REST `/api/v1/eab/**` and the
+MCP `platform_eab_create_credential`, `platform_eab_list_credentials` and
+`platform_eab_cleanup_expired_credentials` tools pass the requested `tenant_id` through one decision, `scopeEABTenant`
 (`pkg/api/daemon/eab_tenant_authz.go`). A caller bound to a tenant that names
 another tenant's `tenant_id` is refused with `PermissionDenied`, and one that
 names no tenant never receives or removes another tenant's credentials.
