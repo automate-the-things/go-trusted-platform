@@ -168,6 +168,9 @@ describe("APIGatewayPage", () => {
     expect(await screen.findByText(/This node does not run gatewayd/)).toBeTruthy();
     expect(screen.queryByText("Error loading local gateway service")).toBeNull();
     expect(screen.queryByText("BGP Peers")).toBeNull();
+    for (const id of ["perf-flows-card", "vips-card", "lb-nat64-status-card", "perf-counters-card"]) {
+      expect(screen.queryByTestId(id)).toBeNull();
+    }
     expect(toast).not.toHaveBeenCalled();
   });
 
