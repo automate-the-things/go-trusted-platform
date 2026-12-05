@@ -16,9 +16,11 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -433,6 +435,166 @@ func TestImportFileStore_FailsOnUnreadableOrMalformedFile(t *testing.T) {
 			if !strings.Contains(err.Error(), bad) {
 				t.Fatalf("ImportFileStore error %q does not name %s", err, bad)
 			}
+		})
+	}
+}
+
+// mutatingListStorage runs mutate once, right after the first List call
+// returns, so a list that re-reads storage sees a changed record set.
+type mutatingListStorage struct {
+	quicbaas.Storage
+	lists  int
+	mutate func()
+}
+
+func (m *mutatingListStorage) List(ctx context.Context, entityType string, pageSize uint64, pageToken string, shardID uint64) ([]*service.Entity, string, error) {
+	out, next, err := m.Storage.List(ctx, entityType, pageSize, pageToken, shardID)
+	m.lists++
+	if m.lists == 1 && m.mutate != nil {
+		m.mutate()
+	}
+	return out, next, err
+}
+
+// pagingMutationRecords is more than one daoStorePageSize page.
+const pagingMutationRecords = daoStorePageSize + 1
+
+// lowerKeyedID returns an ID with prefix whose entity key sorts below
+// every key in keys but the first, so inserting it shifts the offsets of
+// every record after it.
+func lowerKeyedID(t *testing.T, prefix string, keys []uint64) string {
+	t.Helper()
+	sorted := slices.Clone(keys)
+	slices.Sort(sorted)
+	for i := 0; i < 100000; i++ {
+		id := fmt.Sprintf("%s-%d", prefix, i)
+		if attestationEntityID(id) < sorted[1] {
+			return id
+		}
+	}
+	t.Fatalf("no lower-keyed %s ID found", prefix)
+	return ""
+}
+
+// assertEachOnce fails unless every ID in want appears exactly once in got.
+func assertEachOnce(t *testing.T, what string, got []string, want map[string]bool) {
+	t.Helper()
+	seen := make(map[string]int, len(got))
+	for _, id := range got {
+		seen[id]++
+	}
+	for id := range want {
+		if seen[id] != 1 {
+			t.Fatalf("%s: record %s returned %d times, want once (got %d records)", what, id, seen[id], len(got))
+		}
+	}
+	for id, n := range seen {
+		if n > 1 {
+			t.Fatalf("%s: record %s returned %d times", what, id, n)
+		}
+	}
+}
+
+func TestDAOStore_ListManifestsSnapshotAcrossMutation(t *testing.T) {
+	for _, mode := range []string{"delete", "insert"} {
+		t.Run(mode, func(t *testing.T) {
+			mock := newDAOTestMock(t)
+			wrapped := &mutatingListStorage{Storage: mock}
+			s, err := NewDAOStore(wrapped, logging.DefaultLogger())
+			if err != nil {
+				t.Fatalf("NewDAOStore: %v", err)
+			}
+			want := make(map[string]bool, pagingMutationRecords)
+			keys := make([]uint64, 0, pagingMutationRecords)
+			byKey := make(map[uint64]string, pagingMutationRecords)
+			for i := 0; i < pagingMutationRecords; i++ {
+				id := fmt.Sprintf("m%04d", i)
+				if err := s.PutManifest(testManifest(id, "h1", daoTestHour(i))); err != nil {
+					t.Fatalf("PutManifest: %v", err)
+				}
+				want[id] = true
+				keys = append(keys, attestationEntityID(id))
+				byKey[attestationEntityID(id)] = id
+			}
+			switch mode {
+			case "delete":
+				first := slices.Min(keys)
+				delete(want, byKey[first])
+				wrapped.mutate = func() {
+					if err := mock.Delete(context.Background(), entityTypeAttestationManifest, first, 0); err != nil {
+						t.Errorf("Delete: %v", err)
+					}
+				}
+			case "insert":
+				id := lowerKeyedID(t, "mins", keys)
+				wrapped.mutate = func() {
+					if err := s.PutManifest(testManifest(id, "h1", daoTestHour(0))); err != nil {
+						t.Errorf("PutManifest: %v", err)
+					}
+				}
+			}
+			got, err := s.ListManifests(ListFilter{})
+			if err != nil {
+				t.Fatalf("ListManifests: %v", err)
+			}
+			ids := make([]string, 0, len(got))
+			for _, m := range got {
+				ids = append(ids, m.ID)
+			}
+			assertEachOnce(t, "ListManifests", ids, want)
+		})
+	}
+}
+
+func TestDAOStore_ListEventsSnapshotAcrossMutation(t *testing.T) {
+	for _, mode := range []string{"delete", "insert"} {
+		t.Run(mode, func(t *testing.T) {
+			mock := newDAOTestMock(t)
+			wrapped := &mutatingListStorage{Storage: mock}
+			s, err := NewDAOStore(wrapped, logging.DefaultLogger())
+			if err != nil {
+				t.Fatalf("NewDAOStore: %v", err)
+			}
+			want := make(map[string]bool, pagingMutationRecords)
+			keys := make([]uint64, 0, pagingMutationRecords)
+			byKey := make(map[uint64]string, pagingMutationRecords)
+			for i := 0; i < pagingMutationRecords; i++ {
+				id := fmt.Sprintf("e%04d", i)
+				e := &Event{ID: id, Kind: EventKindEnrollSuccess, HostID: "h1", ManifestID: "m1", Timestamp: daoTestHour(i)}
+				if err := s.PutEvent(e); err != nil {
+					t.Fatalf("PutEvent: %v", err)
+				}
+				want[id] = true
+				keys = append(keys, attestationEntityID(id))
+				byKey[attestationEntityID(id)] = id
+			}
+			switch mode {
+			case "delete":
+				first := slices.Min(keys)
+				delete(want, byKey[first])
+				wrapped.mutate = func() {
+					if err := mock.Delete(context.Background(), entityTypeAttestationEvent, first, 0); err != nil {
+						t.Errorf("Delete: %v", err)
+					}
+				}
+			case "insert":
+				id := lowerKeyedID(t, "eins", keys)
+				wrapped.mutate = func() {
+					e := &Event{ID: id, Kind: EventKindEnrollSuccess, HostID: "h1", ManifestID: "m1", Timestamp: daoTestHour(0)}
+					if err := s.PutEvent(e); err != nil {
+						t.Errorf("PutEvent: %v", err)
+					}
+				}
+			}
+			got, err := s.ListEvents(EventFilter{})
+			if err != nil {
+				t.Fatalf("ListEvents: %v", err)
+			}
+			ids := make([]string, 0, len(got))
+			for _, e := range got {
+				ids = append(ids, e.ID)
+			}
+			assertEachOnce(t, "ListEvents", ids, want)
 		})
 	}
 }
