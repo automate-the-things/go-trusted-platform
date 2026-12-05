@@ -538,13 +538,13 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
-| `PXEService.RegisterDevice` | `POST /devices` | `(dashboard)/networking/pxe/page.tsx` | - | `networking.spec.ts` | covered |
+| `PXEService.RegisterDevice` | `POST /devices` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no PXE section in the real-server test daemon (`networking.spec.ts` only displays devices) |
 | `PXEService.GetDevice` | `GET /devices/{id}` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no PXE section in the real-server test daemon |
 | `PXEService.GetDeviceByMAC` | `GET /devices/mac/{mac}` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no PXE section in the real-server test daemon |
 | `PXEService.ListDevices` | `GET /devices` | `(dashboard)/networking/pxe/page.tsx` | - | `networking.spec.ts` | covered |
 | `PXEService.RemoveDevice` | `DELETE /devices/{id}` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no PXE section in the real-server test daemon |
-| `PXEService.UpdateState` | `PUT /devices/{id}/state` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no PXE section in the real-server test daemon |
-| `PXEService.SetDeviceEnrolled` | `POST /devices/{id}/enrolled` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no PXE section in the real-server test daemon |
+| `PXEService.UpdateState` | `PUT /devices/{id}/state` | `(dashboard)/networking/pxe/page.tsx` (device dialog)<br>`(dashboard)/networking/pxe/devices/[mac]/page.tsx` | - | - | partial: no spec drives the set-state control (`real-server/pxe.spec.ts` moves state through the SDK only) |
+| `PXEService.SetDeviceEnrolled` | `POST /devices/{id}/enrolled` | `(dashboard)/networking/pxe/page.tsx` (device dialog)<br>`(dashboard)/networking/pxe/devices/[mac]/page.tsx` | - | - | partial: no spec drives the mark-enrolled control |
 | `PXEService.Authorize` | `POST /devices/{id}/authorize` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no PXE section in the real-server test daemon |
 | `PXEService.Quarantine` | `POST /devices/{id}/quarantine` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no PXE section in the real-server test daemon |
 | `PXEService.Retry` | `POST /devices/{id}/retry` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no PXE section in the real-server test daemon |
@@ -758,7 +758,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | DNSService | 13 | 12 | 1 | 0 | 0 | 0 |
 | ProvisioningGateway | 4 | 0 | 0 | 0 | 4 | 0 |
 | ProxyService | 14 | 14 | 0 | 0 | 0 | 0 |
-| PXEService | 15 | 3 | 11 | 0 | 1 | 0 |
+| PXEService | 15 | 2 | 12 | 0 | 1 | 0 |
 | RegistryService | 6 | 4 | 0 | 0 | 2 | 0 |
 | SchedulerService | 11 | 0 | 0 | 0 | 0 | 11 |
 | SDNService | 30 | 26 | 0 | 3 | 1 | 0 |
@@ -767,7 +767,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TPMService | 31 | 23 | 7 | 1 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 13 | 9 | 0 | 1 | 0 |
-| **Total** | **530** | **307** | **52** | **83** | **54** | **34** |
+| **Total** | **530** | **306** | **53** | **83** | **54** | **34** |
 
 ## Proposed slices
 
