@@ -142,7 +142,7 @@ for (const call of registry.matchAll(/browser\.newContext\(([^)]*)\)/g)) {
 assert.match(registry, /registry-inspect-panel/, 'registry-seeded.spec.ts asserts the registry-inspect-panel');
 assert.match(
   registry,
-  /startsWith\('\/api\/v1\/compute\/images\/'\)/,
+  /=== `\/api\/v1\/compute\/images\/\$\{name\}:/,
   'registry-seeded.spec.ts waits for the page\'s own /api/v1/compute/images/ response',
 );
 assert.match(registry, /data-capability-op/, 'registry-seeded.spec.ts asserts data-capability-op');
