@@ -343,8 +343,8 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_ResolvesStoredRoles(t *testing.T
 	// CN: never the stored user's numeric ID.
 	emailPeer := &platformtoken.AuthorizedContext{Subject: "ops@acme.example", TenantID: "acme"}
 	cnPeer := &platformtoken.AuthorizedContext{Subject: "admin", TenantID: "acme"}
-	operator := &sdkiam.User{ID: "7301", TenantID: "acme", Email: "ops@acme.example", Roles: []string{"kms-operator"}}
-	admin := &sdkiam.User{ID: "7302", TenantID: "acme", Username: "admin", Roles: []string{"kms-operator"}}
+	operator := &sdkiam.User{ID: "7301", TenantID: "acme", Email: "ops@acme.example", Lifecycle: "active", Roles: []string{"kms-operator"}}
+	admin := &sdkiam.User{ID: "7302", TenantID: "acme", Username: "admin", Lifecycle: "active", Roles: []string{"kms-operator"}}
 
 	t.Run("email SAN resolves to the stored user and its roles", func(t *testing.T) {
 		var asked []*sdkiam.CheckRequest
@@ -352,7 +352,7 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_ResolvesStoredRoles(t *testing.T
 			pep: pepGrantingRole("kms-operator", "kms", "delete", &asked),
 			iam: &storedUsersIAM{users: []*sdkiam.User{operator, admin}},
 		}
-		allowed, err := authz.CheckPeerPermission(context.Background(), emailPeer, "kms", "delete")
+		allowed, err := checkCertificateSubject(authz, emailPeer, "kms", "delete")
 		require.NoError(t, err)
 		assert.True(t, allowed)
 		require.Len(t, asked, 1)
@@ -367,7 +367,7 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_ResolvesStoredRoles(t *testing.T
 			pep: pepGrantingRole("kms-operator", "kms", "delete", &asked),
 			iam: &storedUsersIAM{users: []*sdkiam.User{operator, admin}},
 		}
-		allowed, err := authz.CheckPeerPermission(context.Background(), cnPeer, "kms", "delete")
+		allowed, err := checkCertificateSubject(authz, cnPeer, "kms", "delete")
 		require.NoError(t, err)
 		assert.True(t, allowed)
 		require.Len(t, asked, 1)
@@ -397,7 +397,7 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_ResolvesStoredRoles(t *testing.T
 		authz := &iamTokenAuthorizer{
 			pep: pepGrantingRole("kms-operator", "kms", "delete", &asked),
 			iam: &storedUsersIAM{users: []*sdkiam.User{
-				{ID: "7301", TenantID: "acme", Email: "ops@acme.example"},
+				{ID: "7301", TenantID: "acme", Email: "ops@acme.example", Lifecycle: "active"},
 			}},
 		}
 		allowed, err := authz.CheckPeerPermission(context.Background(), emailPeer, "kms", "delete")
@@ -421,8 +421,8 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_ResolvesStoredRoles(t *testing.T
 		authz := &iamTokenAuthorizer{
 			pep: pepGrantingRole("kms-operator", "kms", "delete", &asked),
 			iam: &storedUsersIAM{users: []*sdkiam.User{
-				{ID: "7301", TenantID: "other", Email: "ops@acme.example", Roles: []string{"kms-operator"}},
-				{ID: "7302", TenantID: "other", Username: "admin", Roles: []string{"kms-operator"}},
+				{ID: "7301", TenantID: "other", Email: "ops@acme.example", Lifecycle: "active", Roles: []string{"kms-operator"}},
+				{ID: "7302", TenantID: "other", Username: "admin", Lifecycle: "active", Roles: []string{"kms-operator"}},
 			}},
 		}
 		for _, peer := range []*platformtoken.AuthorizedContext{emailPeer, cnPeer} {
@@ -437,7 +437,7 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_ResolvesStoredRoles(t *testing.T
 		authz := &iamTokenAuthorizer{
 			pep: pepGrantingRole("kms-operator", "kms", "delete", &asked),
 			iam: &storedUsersIAM{listIgnoresTenant: true, users: []*sdkiam.User{
-				{ID: "7301", TenantID: "other", Email: "ops@acme.example", Roles: []string{"kms-operator"}},
+				{ID: "7301", TenantID: "other", Email: "ops@acme.example", Lifecycle: "active", Roles: []string{"kms-operator"}},
 			}},
 		}
 		allowed, err := authz.CheckPeerPermission(context.Background(), emailPeer, "kms", "delete")
@@ -450,8 +450,8 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_ResolvesStoredRoles(t *testing.T
 		authz := &iamTokenAuthorizer{
 			pep: pepGrantingRole("kms-operator", "kms", "delete", &asked),
 			iam: &storedUsersIAM{users: []*sdkiam.User{
-				{ID: "7302", TenantID: "acme", Username: "admin", Roles: []string{"kms-operator"}},
-				{ID: "7303", TenantID: "acme", Username: "admin", Roles: []string{"kms-operator"}},
+				{ID: "7302", TenantID: "acme", Username: "admin", Lifecycle: "active", Roles: []string{"kms-operator"}},
+				{ID: "7303", TenantID: "acme", Username: "admin", Lifecycle: "active", Roles: []string{"kms-operator"}},
 			}},
 		}
 		allowed, err := authz.CheckPeerPermission(context.Background(), cnPeer, "kms", "delete")
@@ -493,8 +493,8 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_ResolvesThroughPinnedRESTTranspo
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"users":[`+
-			`{"id":"7301","tenant_id":"acme","email":"ops@acme.example","username":"ops","roles":["kms-operator"]},`+
-			`{"id":"7302","tenant_id":"acme","email":"admin@acme.example","username":"admin","roles":["kms-operator"]}`+
+			`{"id":"7301","tenant_id":"acme","email":"ops@acme.example","username":"ops","lifecycle":"active","roles":["kms-operator"]},`+
+			`{"id":"7302","tenant_id":"acme","email":"admin@acme.example","username":"admin","lifecycle":"active","roles":["kms-operator"]}`+
 			`],"limit":100,"offset":0}`)
 	}))
 	t.Cleanup(srv.Close)
