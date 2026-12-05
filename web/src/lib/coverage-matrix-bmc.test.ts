@@ -44,6 +44,19 @@ describe('coverage matrix: BMCService (#2039 scope, #2430)', () => {
     }
   })
 
+  it.each([
+    ['ReplaceWebCertificate', `PUT ${base}/cert`],
+    ['EnrollBMC', `POST ${base}/enroll`],
+    ['RestoreFactoryCert', `POST ${base}/cert/restore`],
+  ])('records the served %s route while console coverage is missing', (operation, route) => {
+    const routes = fs.readFileSync(
+      path.resolve(process.cwd(), '..', 'pkg', 'webservice', 'v1', 'testdata', 'routes.golden'),
+      'utf8',
+    ).split('\n')
+    expect(routes).toContain(route.replace(' /bmc/', ' /api/v1/bmc/'))
+    expect(matrix).toContain(`| \`BMCService.${operation}\` | \`${route}\` | - | - | - | missing |`)
+  })
+
   it('counts the BMCService rows in the status summary', () => {
     const rows = matrix.filter((line) => line.startsWith('| `BMCService.'))
     const covered = rows.filter((line) => line.endsWith('| covered |')).length
