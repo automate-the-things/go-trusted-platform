@@ -260,9 +260,11 @@ func (s *QuicBaaSStorage) listManifestEntities(ctx context.Context, opts ListOpt
 	if offset >= len(matched) {
 		return result, nil
 	}
-	end := offset + limit
-	if end > len(matched) {
-		end = len(matched)
+	// Compare limit against what remains before adding: offset + limit
+	// overflows int for a huge Limit and would panic the slice below.
+	end := len(matched)
+	if limit < len(matched)-offset {
+		end = offset + limit
 	}
 	for _, e := range matched[offset:end] {
 		result.Manifests = append(result.Manifests, e.Manifest)
