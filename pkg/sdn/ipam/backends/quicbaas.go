@@ -15,6 +15,7 @@ import (
 	"hash/fnv"
 	"log/slog"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -69,6 +70,15 @@ type QuicBaaSBackend struct {
 	logger     *slog.Logger
 	maxRetries int
 	closed     atomic.Bool
+
+	// poolMu serializes CreatePool, UpdatePool and DeletePool on this
+	// backend instance, so each one's conflict check and its index and pool
+	// writes are atomic with respect to the others: an index row whose pool
+	// record is missing is never an in-progress write, and a clean-up never
+	// races a recreate. The store has no compare-and-swap yet, so this
+	// backend is single-writer: two instances on one store may still race
+	// (qrdb CAS, #2735, lifts that).
+	poolMu sync.Mutex
 }
 
 // QuicBaaSBackendConfig holds configuration for the QuicBaaS backend.
@@ -114,6 +124,9 @@ func (d *QuicBaaSBackend) CreatePool(ctx context.Context, pool *ipam.Pool) error
 	if d.closed.Load() {
 		return ipam.ErrBackendUnavailable
 	}
+
+	d.poolMu.Lock()
+	defer d.poolMu.Unlock()
 
 	if pool == nil {
 		return ipam.ErrInvalidPoolID
@@ -342,6 +355,9 @@ func (d *QuicBaaSBackend) UpdatePool(ctx context.Context, pool *ipam.Pool) error
 		return ipam.ErrBackendUnavailable
 	}
 
+	d.poolMu.Lock()
+	defer d.poolMu.Unlock()
+
 	if pool == nil || pool.ID == "" {
 		return ipam.ErrInvalidPoolID
 	}
@@ -403,9 +419,7 @@ func (d *QuicBaaSBackend) UpdatePool(ctx context.Context, pool *ipam.Pool) error
 
 	if renamed {
 		// A row left behind here is stale and ignored by every reader.
-		if err := d.client.Delete(ctx, entityTypeIndex, nameIndexKey(existing.Name)); err != nil {
-			d.logger.Warn("failed to delete old name index", slog.String("pool", pool.ID), slog.Any("error", err))
-		}
+		d.deleteOwnedIndexRow(ctx, pool.ID, nameIndexKey(existing.Name))
 	}
 
 	return nil
@@ -416,6 +430,9 @@ func (d *QuicBaaSBackend) DeletePool(ctx context.Context, poolID string) error {
 	if d.closed.Load() {
 		return ipam.ErrBackendUnavailable
 	}
+
+	d.poolMu.Lock()
+	defer d.poolMu.Unlock()
 
 	if poolID == "" {
 		return ipam.ErrInvalidPoolID
@@ -456,12 +473,8 @@ func (d *QuicBaaSBackend) DeletePool(ctx context.Context, poolID string) error {
 	if err := d.client.Delete(ctx, entityTypePool, id); err != nil {
 		return &ipam.ErrStorageOperation{Operation: "delete", Key: poolID, Cause: err}
 	}
-	if err := d.client.Delete(ctx, entityTypeIndex, nameIndexKey(pool.Name)); err != nil {
-		d.logger.Warn("failed to delete name index", slog.String("pool", poolID), slog.Any("error", err))
-	}
-	if err := d.client.Delete(ctx, entityTypeIndex, cidrIndexKey(pool.CIDR)); err != nil {
-		d.logger.Warn("failed to delete CIDR index", slog.String("pool", poolID), slog.Any("error", err))
-	}
+	d.deleteOwnedIndexRow(ctx, poolID, nameIndexKey(pool.Name))
+	d.deleteOwnedIndexRow(ctx, poolID, cidrIndexKey(pool.CIDR))
 
 	d.logger.Info("pool deleted", slog.String("id", poolID))
 	return nil
@@ -1029,7 +1042,9 @@ func (d *QuicBaaSBackend) checkPoolNameConflict(ctx context.Context, name, exclu
 		return nil
 	}
 	// Only a live pool that still carries the name is a conflict; a stale
-	// row (pool gone or renamed) is overwritten by the caller.
+	// row (pool gone or renamed) is overwritten by the caller. The caller
+	// holds poolMu, so no create or rename of this backend is in progress:
+	// a row whose pool record is missing is not a pending write.
 	other, err := d.GetPool(ctx, string(data))
 	if err != nil {
 		if errors.Is(err, ipam.ErrPoolNotFound) {
@@ -1047,9 +1062,26 @@ func (d *QuicBaaSBackend) checkPoolNameConflict(ctx context.Context, name, exclu
 // commit, best effort: a row it cannot delete is stale and readers ignore it.
 func (d *QuicBaaSBackend) undoIndexRows(ctx context.Context, poolID string, ids ...uint64) {
 	for _, id := range ids {
-		if err := d.client.Delete(ctx, entityTypeIndex, id); err != nil {
-			d.logger.Warn("failed to undo index row", slog.String("pool", poolID), slog.Any("error", err))
-		}
+		d.deleteOwnedIndexRow(ctx, poolID, id)
+	}
+}
+
+// deleteOwnedIndexRow deletes the ipam_index row id only while it still
+// names poolID, so a row another pool has since taken over is kept. The
+// caller holds poolMu, which makes the read and the delete atomic within
+// this backend. A failure is logged: a row left behind is stale and every
+// reader verifies it against the pool record.
+func (d *QuicBaaSBackend) deleteOwnedIndexRow(ctx context.Context, poolID string, id uint64) {
+	data, found, err := d.client.Get(ctx, entityTypeIndex, id)
+	if err != nil {
+		d.logger.Warn("failed to read index row", slog.String("pool", poolID), slog.Any("error", err))
+		return
+	}
+	if !found || string(data) != poolID {
+		return
+	}
+	if err := d.client.Delete(ctx, entityTypeIndex, id); err != nil {
+		d.logger.Warn("failed to delete index row", slog.String("pool", poolID), slog.Any("error", err))
 	}
 }
 
