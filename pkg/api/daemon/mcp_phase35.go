@@ -21,6 +21,8 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // Phase35Services bundles the four Phase 3.5 service pointers the MCP
@@ -76,6 +78,10 @@ func (p *MCPServiceProvider) CeremonyInit(ctx context.Context, args map[string]i
 	if svc == nil {
 		return nil, ErrCeremonyNotConfigured
 	}
+	officers, err := mapGetCeremonyOfficers(args, "officers")
+	if err != nil {
+		return nil, err
+	}
 	req := &CeremonyInitRequest{
 		SOPIN:                  mapGetString(args, "so_pin"),
 		UserPIN:                mapGetString(args, "user_pin"),
@@ -83,7 +89,7 @@ func (p *MCPServiceProvider) CeremonyInit(ctx context.Context, args map[string]i
 		Hostname:               mapGetString(args, "hostname"),
 		SANs:                   mapGetStringSlice(args, "sans"),
 		CredentialSealStrategy: mapGetString(args, "credential_seal_strategy"),
-		Officers:               mapGetCeremonyOfficers(args, "officers"),
+		Officers:               officers,
 	}
 	out, err := svc.Init(ctx, req)
 	if err != nil {
@@ -657,29 +663,38 @@ func mapGetStringSlice(args map[string]interface{}, key string) []string {
 }
 
 // mapGetCeremonyOfficers reads an MCP officers list (objects carrying
-// username and csr_pem) into the service-layer officers. Entries that are not
-// objects are skipped; the backend's officer-count check then rejects a
-// threshold init whose list falls short.
-func mapGetCeremonyOfficers(args map[string]interface{}, key string) []CeremonyOfficer {
+// username and csr_pem) into the service-layer officers. An absent or empty
+// list is no officers. A value that is not a list, or a list holding any
+// entry that is not an object, is refused with InvalidArgument (MCP
+// InvalidParams): skipping it would turn a malformed M-of-N request into a
+// single-admin init.
+func mapGetCeremonyOfficers(args map[string]interface{}, key string) ([]CeremonyOfficer, error) {
 	if args == nil {
-		return nil
+		return nil, nil
 	}
-	raw, ok := args[key].([]interface{})
-	if !ok || len(raw) == 0 {
-		return nil
+	v, present := args[key]
+	if !present || v == nil {
+		return nil, nil
+	}
+	raw, ok := v.([]interface{})
+	if !ok {
+		return nil, status.Errorf(codes.InvalidArgument, "%s must be a list of officer objects", key)
 	}
 	out := make([]CeremonyOfficer, 0, len(raw))
-	for _, v := range raw {
-		m, ok := v.(map[string]interface{})
+	for i, e := range raw {
+		m, ok := e.(map[string]interface{})
 		if !ok {
-			continue
+			return nil, status.Errorf(codes.InvalidArgument, "%s[%d] must be an object with username and csr_pem", key, i)
 		}
 		out = append(out, CeremonyOfficer{
 			Username: mapGetString(m, "username"),
 			CSRPEM:   mapGetString(m, "csr_pem"),
 		})
 	}
-	return out
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
 }
 
 func mapGetInt32(args map[string]interface{}, key string) int32 {
