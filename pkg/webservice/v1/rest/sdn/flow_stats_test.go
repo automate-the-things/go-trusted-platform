@@ -3,6 +3,7 @@ package sdn
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -90,6 +91,28 @@ func TestFlushFlows_KnownTableSelectorsPass(t *testing.T) {
 
 		assert.Equal(t, http.StatusOK, rec.Code, "%s: %s", body, rec.Body.String())
 		assert.True(t, proto.Equal(&platformv1.FlushFlowsRequest{BridgeId: "br0", Table: want}, server.got), "%s: got %v", body, server.got)
+	}
+}
+
+// TestFlushFlows_UnknownFieldOrOversizeBodyIsRefused: the selector is
+// decoded strictly, so a misspelt selector such as table_id is refused
+// rather than read as no selector (the flush of the whole bridge), and the
+// body is size-capped.
+func TestFlushFlows_UnknownFieldOrOversizeBodyIsRefused(t *testing.T) {
+	for name, body := range map[string]string{
+		"table_id":      `{"table_id":"FLOW_TABLE_1"}`,
+		"unknown field": `{"cookie":"0x1"}`,
+		"not an object": `[]`,
+		"oversize":      `{"table":"FLOW_TABLE_1","bridge_id":"` + strings.Repeat("a", flushBodyLimit) + `"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := &scriptedSDNServer{resp: &platformv1.FlushFlowsResponse{DeletedCount: 3}}
+
+			rec := serve(server, http.MethodPost, "/api/v1/sdn/bridges/br0/flows/flush", body)
+
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			assert.Nil(t, server.got, "the service was called: %v", server.got)
+		})
 	}
 }
 
