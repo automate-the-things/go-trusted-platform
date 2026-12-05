@@ -95,8 +95,6 @@ func attestationEntityID(id string) uint64 {
 type DAOStore struct {
 	manifests *quicbaas.GenericDAO[*AttestationManifestEntity]
 	events    *quicbaas.GenericDAO[*AttestationEventEntity]
-	storage   quicbaas.Storage
-	shardID   uint64
 }
 
 var _ Store = (*DAOStore)(nil)
@@ -113,8 +111,6 @@ func NewDAOStore(storage quicbaas.Storage, logger *logging.Logger, opts ...quicb
 	return &DAOStore{
 		manifests: manifests,
 		events:    events,
-		storage:   storage,
-		shardID:   manifests.ShardID(),
 	}, nil
 }
 
@@ -216,31 +212,17 @@ func (s *DAOStore) ListManifests(filter ListFilter) ([]*manifest.HostManifest, e
 		}
 		out = append(out, e.Manifest)
 	}
-	queried := false
-	if filter.HostID != "" {
-		results, err := s.storage.Query(ctx, entityTypeAttestationManifest, "HostID", []byte(filter.HostID), s.shardID)
-		if err == nil {
-			queried = true
-			for _, r := range results {
-				var e AttestationManifestEntity
-				if err := datastore.DecodeEntity(r.Data, &e); err != nil {
-					return nil, &WrappedError{Msg: fmt.Sprintf("attestation/store: decode manifest entity %d", r.ID), Err: err}
-				}
-				add(&e)
+	// Storage.Query returns only its first page and does not filter, so
+	// always page through every record and filter here.
+	err := s.manifests.ForEachPage(ctx, datastore.PageQuery{Page: 1, PageSize: daoStorePageSize},
+		func(page datastore.PageResult[*AttestationManifestEntity]) error {
+			for _, e := range page.Entities {
+				add(e)
 			}
-		}
-	}
-	if !queried {
-		err := s.manifests.ForEachPage(ctx, datastore.PageQuery{Page: 1, PageSize: daoStorePageSize},
-			func(page datastore.PageResult[*AttestationManifestEntity]) error {
-				for _, e := range page.Entities {
-					add(e)
-				}
-				return nil
-			})
-		if err != nil {
-			return nil, err
-		}
+			return nil
+		})
+	if err != nil {
+		return nil, err
 	}
 	return sortLimitManifests(out, filter.Limit), nil
 }
@@ -260,31 +242,17 @@ func (s *DAOStore) ListEvents(filter EventFilter) ([]*Event, error) {
 		}
 		out = append(out, e.Event)
 	}
-	queried := false
-	if filter.HostID != "" {
-		results, err := s.storage.Query(ctx, entityTypeAttestationEvent, "HostID", []byte(filter.HostID), s.shardID)
-		if err == nil {
-			queried = true
-			for _, r := range results {
-				var e AttestationEventEntity
-				if err := datastore.DecodeEntity(r.Data, &e); err != nil {
-					return nil, &WrappedError{Msg: fmt.Sprintf("attestation/store: decode event entity %d", r.ID), Err: err}
-				}
-				add(&e)
+	// Storage.Query returns only its first page and does not filter, so
+	// always page through every record and filter here.
+	err := s.events.ForEachPage(ctx, datastore.PageQuery{Page: 1, PageSize: daoStorePageSize},
+		func(page datastore.PageResult[*AttestationEventEntity]) error {
+			for _, e := range page.Entities {
+				add(e)
 			}
-		}
-	}
-	if !queried {
-		err := s.events.ForEachPage(ctx, datastore.PageQuery{Page: 1, PageSize: daoStorePageSize},
-			func(page datastore.PageResult[*AttestationEventEntity]) error {
-				for _, e := range page.Entities {
-					add(e)
-				}
-				return nil
-			})
-		if err != nil {
-			return nil, err
-		}
+			return nil
+		})
+	if err != nil {
+		return nil, err
 	}
 	return sortLimitEvents(out, filter.Limit), nil
 }
