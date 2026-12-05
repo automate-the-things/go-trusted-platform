@@ -16,6 +16,7 @@ package quicbaas
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
@@ -59,13 +60,14 @@ type Factory struct {
 	kvStore quicbaas.QRDBKVStore
 
 	// Lazy-initialized DAOs
-	userDAO          datastore.UserDAO
-	registrationDAO  datastore.RegistrationDAO
-	invitationDAO    *InvitationDAO
-	webAuthnDAO      datastore.WebAuthnDAO
-	deviceDAO        *DeviceDAO
-	deviceProfileDAO *DeviceProfileDAO
-	zoneDAO          *ZoneDAO
+	userDAO           datastore.UserDAO
+	registrationDAO   datastore.RegistrationDAO
+	invitationDAO     *InvitationDAO
+	webAuthnDAO       datastore.WebAuthnDAO
+	deviceDAO         devicedao.DeviceDAO
+	deviceProfileDAO  devicedao.DeviceProfileDAO
+	deviceTemplateDAO devicedao.DeviceTemplateDAO
+	zoneDAO           *ZoneDAO
 
 	mu     sync.RWMutex
 	closed bool
@@ -231,22 +233,23 @@ func (f *Factory) Start(ctx context.Context) error {
 }
 
 // adoptQRDBStore wraps the qrdb data store with the one-time raw-KV to facade
-// key migration for the user, registration and WebAuthn types. Nothing is
-// moved or served from it here: the store stays sealed until the barrier gate
-// unseals it after Start, so the migration runs on the first call of one of
-// the three getters (qrdbFacadeReady). Until it has completed, with a guarded
-// create, those types stay on main's raw-key DAOs and the client does not
-// serve them from the facade: no record is ever read from two keys (owner
-// ruling 1844 (1)).
+// key migration for the user, registration, WebAuthn, device, device profile
+// and device template types. Nothing is moved or served from it here: the
+// store stays sealed until the barrier gate unseals it after Start, so the
+// migration runs on the first call of one of the facade getters
+// (qrdbFacadeReady). Until it has completed, with a guarded create, those
+// types stay on main's raw-key DAOs and the client does not serve them from
+// the facade: no record is ever read from two keys (owner ruling 1844 (1)).
 func (f *Factory) adoptQRDBStore(_ context.Context, store quicbaas.QRDBKVStore) error {
 	if store == nil {
 		return fmt.Errorf("adopt qrdb store: store cannot be nil")
 	}
-	f.kvStore = newMigratingKVStore(store, f.logger, entityTypeUser, entityTypeRegistration, entityTypeWebAuthn)
+	f.kvStore = newMigratingKVStore(store, f.logger, entityTypeUser, entityTypeRegistration, entityTypeWebAuthn,
+		entityTypeDevice, entityTypeDeviceProfile, entityTypeDeviceTemplate)
 	return nil
 }
 
-// qrdbFacadeReady reports whether the user, registration and WebAuthn types
+// qrdbFacadeReady reports whether the facade types (facadeEntityTypes)
 // are served from the qrdb facade: true only once the one-time migration has
 // completed. The migration runs on the first call and is not retried in this
 // process. When it completes the client's facade is pointed at the store.
@@ -414,42 +417,120 @@ func (f *Factory) WebAuthnDAO() (datastore.WebAuthnDAO, error) {
 	return f.webAuthnDAO, nil
 }
 
-// DeviceDAO returns the device DAO, creating it lazily if needed.
+// qrdbNoIndexServicer is the error the pinned go-quicbaas embedded data store
+// returns when an indexed qrdb DAO is built on it.
+const qrdbNoIndexServicer = "IndexServicer must not be nil"
+
+// deviceGetterReady runs the checks every device getter makes and reports
+// whether the device types are served from the qrdb facade. Called with f.mu
+// held.
+func (f *Factory) deviceGetterReady() (bool, error) {
+	if f.closed {
+		return false, ErrFactoryClosed{}
+	}
+	if f.storage == nil || f.kvStore == nil {
+		return false, ErrStorageNotStarted{}
+	}
+	return f.qrdbFacadeReady(), nil
+}
+
+// qrdbIndexedDAO builds an indexed qrdb DAO on the facade store. When the
+// store cannot register indexes it returns ok false and no error: the caller
+// then keeps the raw DAO, whose client routes the facade types to their
+// facade keys (setFacadeStore), so no record is read from two keys.
+// TODO(#2735): drop the fallback once the go-quicbaas bump wires an index
+// servicer into the embedded data store.
+func qrdbIndexedDAO[D any](f *Factory, entityType string, build func(quicbaas.QRDBKVStore) (D, error)) (D, bool, error) {
+	dao, err := build(f.kvStore)
+	if err == nil {
+		return dao, true, nil
+	}
+	var zero D
+	if strings.Contains(err.Error(), qrdbNoIndexServicer) {
+		f.logger.Warn("qrdb store has no index servicer; keeping the raw DAO on the facade keys", "entityType", entityType)
+		return zero, false, nil
+	}
+	return zero, false, err
+}
+
+// DeviceDAO returns the device DAO, creating it lazily if needed: the raw DAO
+// until the one-time migration has completed, the indexed qrdb DAO after it.
 func (f *Factory) DeviceDAO() (devicedao.DeviceDAO, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if f.closed {
-		return nil, ErrFactoryClosed{}
+	ready, err := f.deviceGetterReady()
+	if err != nil {
+		return nil, err
 	}
-
-	if f.storage == nil {
-		return nil, ErrStorageNotStarted{}
-	}
-
 	if f.deviceDAO == nil {
+		if ready {
+			dao, ok, err := qrdbIndexedDAO(f, entityTypeDevice, NewQRDBDeviceDAO)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				f.deviceDAO = dao
+				return f.deviceDAO, nil
+			}
+		}
 		f.deviceDAO = NewDeviceDAO(f.storage, f.logger)
 	}
 	return f.deviceDAO, nil
 }
 
-// DeviceProfileDAO returns the device profile DAO, creating it lazily if needed.
+// DeviceProfileDAO returns the device profile DAO, creating it lazily if
+// needed: the raw DAO until the one-time migration has completed, the indexed
+// qrdb DAO after it.
 func (f *Factory) DeviceProfileDAO() (devicedao.DeviceProfileDAO, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if f.closed {
-		return nil, ErrFactoryClosed{}
+	ready, err := f.deviceGetterReady()
+	if err != nil {
+		return nil, err
 	}
-
-	if f.storage == nil {
-		return nil, ErrStorageNotStarted{}
-	}
-
 	if f.deviceProfileDAO == nil {
+		if ready {
+			dao, ok, err := qrdbIndexedDAO(f, entityTypeDeviceProfile, NewQRDBDeviceProfileDAO)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				f.deviceProfileDAO = dao
+				return f.deviceProfileDAO, nil
+			}
+		}
 		f.deviceProfileDAO = NewDeviceProfileDAO(f.storage, f.logger)
 	}
 	return f.deviceProfileDAO, nil
+}
+
+// DeviceTemplateDAO returns the device template DAO, creating it lazily if
+// needed: the raw DAO until the one-time migration has completed, the indexed
+// qrdb DAO after it.
+func (f *Factory) DeviceTemplateDAO() (devicedao.DeviceTemplateDAO, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	ready, err := f.deviceGetterReady()
+	if err != nil {
+		return nil, err
+	}
+	if f.deviceTemplateDAO == nil {
+		if ready {
+			dao, ok, err := qrdbIndexedDAO(f, entityTypeDeviceTemplate, NewQRDBDeviceTemplateDAO)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				f.deviceTemplateDAO = dao
+				return f.deviceTemplateDAO, nil
+			}
+		}
+		f.deviceTemplateDAO = NewDeviceTemplateDAO(f.storage, f.logger)
+	}
+	return f.deviceTemplateDAO, nil
 }
 
 // ZoneDAO returns the zone DAO, creating it lazily if needed.
