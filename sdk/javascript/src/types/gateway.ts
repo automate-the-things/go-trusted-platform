@@ -572,7 +572,14 @@ export interface LBBackend {
   weight?: number;
 }
 
-/** Request to create a VIP (wire: LBVIPRequest). */
+/**
+ * Request to create a VIP (wire: LBVIPRequest).
+ *
+ * The gateway load balancer takes IPv4 only: `address` and every backend
+ * address must be IPv4, and the server refuses an IPv6 VIP or backend
+ * (loadbalancer VIP.Validate, Backend.Validate). IPv6 keys appear only
+ * where an existing key is path-encoded (getVIP, removeVIP, setBackends).
+ */
 export interface AddVIPRequest extends LBVIPKey {
   /** Selection algorithm; absent means the server default. */
   algorithm?: string;
