@@ -321,7 +321,9 @@ func newGatedTestRouter(t *testing.T, registry *testHandlerRegistry) *mux.Router
 	registry.kmsSecrets = &stubSecretsClient{}
 	registry.platformRouter = restplatform.NewPlatformRouter(logger, respWriter)
 	registry.computeService = &stubComputeServer{}
-	registry.ceremonyService = &stubCeremonyServer{}
+	if !registry.withoutCeremony {
+		registry.ceremonyService = &stubCeremonyServer{}
+	}
 	registry.registryService = &stubRegistryService{}
 	registry.dnsService = &stubDNSService{}
 	registry.eabService = &stubEABServer{}
