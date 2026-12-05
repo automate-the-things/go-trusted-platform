@@ -38,8 +38,9 @@ type guardedCreator interface {
 //
 // Account, order, authorization and certificate DAOs are qrdb GenericDAOs
 // (quicbaassdk.NewDAO), so Page, Count and the index queries are the qrdb
-// DAO's own: this path does no in-memory paging. Every create of an account,
-// order or authorization goes through SaveIfAbsent (see createOnceDAO).
+// DAO's own: this path does no in-memory paging. The account, order and
+// authorization DAOs implement ACMECreator: Create goes through SaveIfAbsent
+// and is the create path; Save is a plain update (see createOnceDAO).
 // Challenges, nonces and external account bindings stay on the object-store
 // Factory.
 //
@@ -65,7 +66,8 @@ func NewQRDBFactory(store quicbaassdk.QRDBKVStore, objects *Factory) (*QRDBFacto
 	return &QRDBFactory{store: store, objects: objects}, nil
 }
 
-// AccountDAO returns the ACME account DAO; creates go through SaveIfAbsent.
+// AccountDAO returns the ACME account DAO; its
+// Create (ACMECreator) goes through SaveIfAbsent.
 func (f *QRDBFactory) AccountDAO() (trustedca.GenericDAO[*trustedca.ACMEAccountEntity], error) {
 	inner, err := quicbaassdk.NewDAO(f.store, "acme_accounts",
 		func() *trustedca.ACMEAccountEntity { return &trustedca.ACMEAccountEntity{} })
@@ -75,8 +77,8 @@ func (f *QRDBFactory) AccountDAO() (trustedca.GenericDAO[*trustedca.ACMEAccountE
 	return newCreateOnceDAO(inner, "account"), nil
 }
 
-// OrderDAO returns the ACME order DAO of one account; creates go through
-// SaveIfAbsent.
+// OrderDAO returns the ACME order DAO of one account; its
+// Create (ACMECreator) goes through SaveIfAbsent.
 func (f *QRDBFactory) OrderDAO(accountID uint64) (trustedca.GenericDAO[*trustedca.ACMEOrderEntity], error) {
 	if accountID == 0 {
 		return nil, trustedca.DAOInvalidEntityIDError{
@@ -92,8 +94,8 @@ func (f *QRDBFactory) OrderDAO(accountID uint64) (trustedca.GenericDAO[*trustedc
 	return newCreateOnceDAO(inner, "order"), nil
 }
 
-// AuthorizationDAO returns the ACME authorization DAO of one account; creates
-// go through SaveIfAbsent.
+// AuthorizationDAO returns the ACME authorization DAO of one account; its
+// Create (ACMECreator) goes through SaveIfAbsent.
 func (f *QRDBFactory) AuthorizationDAO(accountID uint64) (trustedca.GenericDAO[*trustedca.ACMEAuthorizationEntity], error) {
 	if accountID == 0 {
 		return nil, trustedca.DAOInvalidEntityIDError{

@@ -16,7 +16,6 @@ package quicbaas
 import (
 	"context"
 
-	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
 )
 
@@ -26,34 +25,35 @@ import (
 // refusal is recognised by its text.
 const atomicWriteUnsupportedText = "dao: underlying store does not support atomic conditional writes"
 
-// createOnceDAO wraps a qrdb GenericDAO so that a Save of an entity whose ID
-// is not stored yet is a SaveIfAbsent: the ACME handlers upstream call Save
-// for creates, and this turns each create into the guarded write. A Save of
-// an entity already stored stays a plain (non-atomic) update.
+// ACMECreator is the explicit create path of the account, order and
+// authorization DAOs the QRDB factory returns. Create stores the entity only
+// when its ID is not stored yet and returns ACMECreateConflictError when it
+// is, so a second creator never overwrites the first. Save on the same DAO is
+// a plain update and must only be used for entities the caller has read back.
+type ACMECreator[E trustedca.DAOEntity] interface {
+	Create(ctx context.Context, entity E) error
+}
+
+// createOnceDAO wraps a qrdb GenericDAO with an explicit Create that only
+// writes through SaveIfAbsent. Save, Get and the rest pass through to the
+// qrdb DAO unchanged: the create intent is carried by the call, never guessed
+// from whether the ID happens to be stored.
 type createOnceDAO[E trustedca.DAOEntity] struct {
 	trustedca.GenericDAO[E]
 	entityType string
 }
 
+var _ ACMECreator[*trustedca.ACMEAccountEntity] = (*createOnceDAO[*trustedca.ACMEAccountEntity])(nil)
+
 func newCreateOnceDAO[E trustedca.DAOEntity](inner trustedca.GenericDAO[E], entityType string) *createOnceDAO[E] {
 	return &createOnceDAO[E]{GenericDAO: inner, entityType: entityType}
 }
 
-// Save creates the entity through SaveIfAbsent when its ID is not stored, and
-// returns ACMECreateConflictError when another writer created that ID first.
-// An entity already stored is updated through the inner Save.
-func (d *createOnceDAO[E]) Save(ctx context.Context, entity E) error {
-	if entity.EntityID() != 0 {
-		_, err := d.GenericDAO.Get(ctx, entity.EntityID())
-		switch {
-		case err == nil:
-			return d.GenericDAO.Save(ctx, entity)
-		case !quicbaassdk.IsDAONotFound(err):
-			return err
-		}
-	}
-	// ID 0 is never stored: the qrdb DAO's SaveIfAbsent assigns the ID
-	// with the DAO's own generator, exactly as its Save does.
+// Create stores the entity through SaveIfAbsent and returns
+// ACMECreateConflictError when an entity with its ID is already stored.
+// ID 0 is never stored: the qrdb DAO's SaveIfAbsent assigns the ID with the
+// DAO's own generator, exactly as its Save does.
+func (d *createOnceDAO[E]) Create(ctx context.Context, entity E) error {
 	stored, err := d.SaveIfAbsent(ctx, entity)
 	if err != nil {
 		return err
