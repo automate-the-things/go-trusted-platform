@@ -208,8 +208,8 @@ func (s *QuicBaaSStorage) manifestEntityExists(ctx context.Context, ref string) 
 }
 
 // listManifestEntities lists manifests without a per-item Get: one
-// Storage.Query on Repository when a repository is named, otherwise one
-// paged walk over every manifest entity. The Cursor is a decimal offset.
+// complete paged walk over every manifest entity, filtered by namespace,
+// repository and tag prefix. The Cursor is a decimal offset.
 //
 // TODO(#2735, #2412): page through PageByIndex(Repository) and declare the
 // Repository index and the (Repository, Tag) unique index once the
@@ -228,13 +228,13 @@ func (s *QuicBaaSStorage) listManifestEntities(ctx context.Context, opts ListOpt
 		limit = 100
 	}
 
-	all, err := s.collectManifestEntities(ctx, opts.Repository)
+	all, err := s.collectManifestEntities(ctx)
 	if err != nil {
 		return nil, ErrStorageError{Operation: "list_manifests", Cause: err}
 	}
 
-	// Query on an unindexed server (and the mock) returns every entity of
-	// the type, so the repository and prefix filter is always applied.
+	// The walk returns every entity of the type, so the repository and
+	// prefix filter is applied here.
 	// Registries with different WithStorageNamespace values may share one
 	// backend: a record of another namespace is never listed.
 	matched := make([]*RegistryManifest, 0, len(all))
@@ -273,27 +273,12 @@ func (s *QuicBaaSStorage) listManifestEntities(ctx context.Context, opts ListOpt
 	return result, nil
 }
 
-// collectManifestEntities returns the manifest entities of repo (one Query,
-// falling back to a paged walk on a Query error) or of every repository.
-func (s *QuicBaaSStorage) collectManifestEntities(ctx context.Context, repo string) ([]*RegistryManifest, error) {
-	if repo != "" {
-		rows, err := s.entityStorage.Query(ctx, entityTypeRegistryManifest, "Repository", []byte(repo), s.manifests.ShardID())
-		if err == nil {
-			out := make([]*RegistryManifest, 0, len(rows))
-			for _, row := range rows {
-				if row == nil {
-					continue
-				}
-				e := &RegistryManifest{}
-				if err := datastore.DecodeEntity(row.Data, e); err != nil {
-					continue
-				}
-				out = append(out, e)
-			}
-			return out, nil
-		}
-	}
-
+// collectManifestEntities returns every manifest entity through a complete
+// paged walk (ForEachPage follows each page to the last). It never uses
+// Storage.Query: quicbaas.Client.Query returns only the first backend page
+// (PageSize 1000, NextPageToken dropped), so a repository with more
+// manifests would list short.
+func (s *QuicBaaSStorage) collectManifestEntities(ctx context.Context) ([]*RegistryManifest, error) {
 	var out []*RegistryManifest
 	err := s.manifests.ForEachPage(ctx, datastore.PageQuery{Page: 1, PageSize: registryEntityPageSize},
 		func(page datastore.PageResult[*RegistryManifest]) error {
