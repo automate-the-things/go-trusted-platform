@@ -14,20 +14,10 @@ import { usePXE, useToast } from '@/hooks';
 import { toWireState } from '@/hooks/use-pxe-device-detail';
 import { PXE_OPS, pxeErrorMessage } from './ops';
 import { PXEConfirm } from './pxe-confirm';
+import { DEFAULT_SETTABLE_STATE, RESERVED_STATES_HINT, SETTABLE_STATES } from './pxe-states';
 
-/** The provisioning states an operator can set (UpdateState). */
-export const PROVISIONING_STATES: ProvisioningState[] = [
-  'DISCOVERED',
-  'BOOTING',
-  'INSTALLING',
-  'INSTALL_COMPLETE',
-  'ENROLLING',
-  'ENROLLED',
-  'AUTHORIZING',
-  'AUTHORIZED',
-  'FAILED',
-  'QUARANTINED',
-];
+/** The provisioning states an operator can set (UpdateState); see pxe-states. */
+export const PROVISIONING_STATES: ProvisioningState[] = SETTABLE_STATES;
 
 export interface PXEDeviceDialogProps {
   /** The device to show, by id (GetDevice). */
@@ -58,7 +48,7 @@ export function PXEDeviceDialog({ deviceId, mac, open, onOpenChange, onChanged }
   const [loadError, setLoadError] = useState<string | null>(null);
   const [events, setEvents] = useState<ProvisioningEvent[] | null>(null);
   const [reload, setReload] = useState(0);
-  const [newState, setNewState] = useState<ProvisioningState>('DISCOVERED');
+  const [newState, setNewState] = useState<ProvisioningState>(DEFAULT_SETTABLE_STATE);
   const [serial, setSerial] = useState('');
   const [pending, setPending] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false);
@@ -142,7 +132,7 @@ export function PXEDeviceDialog({ deviceId, mac, open, onOpenChange, onChanged }
     if (!pending || !id) return;
     if (pending.kind === 'state') {
       const state = pending.state;
-      void write('Device state updated', () => pxe.updateState({ deviceId: id, state: toWireState(state) as ProvisioningState }));
+      void write('Device state updated', () => pxe.updateState({ deviceId: id, state: toWireState(state) }));
     } else {
       const certificateSerial = pending.serial;
       void write('Device marked enrolled', () => pxe.setDeviceEnrolled({ deviceId: id, certificateSerial }));
@@ -196,6 +186,7 @@ export function PXEDeviceDialog({ deviceId, mac, open, onOpenChange, onChanged }
                     </option>
                   ))}
                 </select>
+                <p className="text-xs text-muted-foreground">{RESERVED_STATES_HINT}</p>
                 <Gated op={PXE_OPS.updateState}>
                   <Button
                     variant="outline"

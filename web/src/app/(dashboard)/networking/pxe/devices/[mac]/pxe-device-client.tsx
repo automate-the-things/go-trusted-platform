@@ -5,6 +5,7 @@ import { useParams, usePathname } from 'next/navigation';
 
 import { Gated } from '@/components/features/capabilities/gated';
 import { PXE_OPS, PXEConfirm } from '@/components/features/pxe';
+import { DEFAULT_SETTABLE_STATE, RESERVED_STATES_HINT, SETTABLE_STATES } from '@/components/features/pxe/pxe-states';
 import { PageHeader } from '@/components/layout';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -15,18 +16,7 @@ import { pxeStateLabel, usePXEDeviceDetail } from '@/hooks/use-pxe-device-detail
 import { useToast } from '@/hooks/use-toast';
 import { resolveDynamicId } from '@/utils/dynamic-route';
 
-const STATES = [
-  'DISCOVERED',
-  'BOOTING',
-  'INSTALLING',
-  'INSTALL_COMPLETE',
-  'ENROLLING',
-  'ENROLLED',
-  'AUTHORIZING',
-  'AUTHORIZED',
-  'FAILED',
-  'QUARANTINED',
-];
+const STATES = SETTABLE_STATES;
 
 type WriteResult = { success: boolean; error?: { message?: string } };
 type Pending = 'state' | 'enrolled' | 'start' | 'stop' | null;
@@ -50,7 +40,7 @@ export default function PXEDeviceClient() {
   const id = info?.id ?? '';
   const events = useApi(() => detail.getEvents(id), [detail, id], { enabled: id !== '' });
 
-  const [selected, setSelected] = useState(STATES[0]);
+  const [selected, setSelected] = useState<string>(DEFAULT_SETTABLE_STATE);
   const [reason, setReason] = useState('');
   const [serial, setSerial] = useState('');
   const [pending, setPending] = useState<Pending>(null);
@@ -214,6 +204,7 @@ export default function PXEDeviceClient() {
                   Set state
                 </Button>
               </Gated>
+              <p className="w-full text-xs text-muted-foreground">{RESERVED_STATES_HINT}</p>
             </CardContent>
           </Card>
 
