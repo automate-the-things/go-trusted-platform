@@ -36,6 +36,7 @@ const ADD_OP = "POST /api/v1/sdn/gateway/lb/vips";
 const BACKENDS_OP = "PUT /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}/backends";
 const REMOVE_OP = "DELETE /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}";
 const GET_OP = "GET /api/v1/sdn/gateway/lb/vips/{protocol}/{address}/{port}";
+const LIST_OP = "GET /api/v1/sdn/gateway/lb/vips";
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -468,6 +469,18 @@ describe("GatewayVIPsCard", () => {
     const err = await screen.findByTestId(`vip-detail-error-${KEY}`);
     expect(err.textContent).toContain("vip not found");
     expect(screen.queryByTestId("vips-error")).toBeNull();
+  });
+
+  it("a VIP list the server does not offer is never read, on mount or on refresh", async () => {
+    capsOff.current = { [LIST_OP]: "not-configured: gateway lb" };
+    const { rerender } = render(<GatewayVIPsCard refreshKey={0} />);
+
+    expect((await screen.findByTestId("vips-list-unavailable")).textContent).toContain("not-configured: gateway lb");
+    rerender(<GatewayVIPsCard refreshKey={1} />);
+    await act(async () => {});
+
+    expect(fetchMock).toHaveBeenCalledTimes(0);
+    expect(screen.queryByTestId("vips-empty")).toBeNull();
   });
 
   it("Details the server does not offer is disabled with its reason and reads nothing", async () => {

@@ -106,6 +106,17 @@ describe('GatewayLBNAT64StatusCard', () => {
     await waitFor(() => expect(screen.getByTestId('lb-status').textContent).toContain('2 VIPs'));
   });
 
+  it('sends no status read the server does not offer', async () => {
+    const sent = stubControlPlane(routes({ 'GET /api/v1/capabilities': caps(['GET /api/v1/sdn/gateway/nat64/status']) }));
+    render(withControlPlane(<GatewayLBNAT64StatusCard />));
+
+    await waitFor(() => expect(screen.getByTestId('lb-status').textContent).toContain('VIPs'));
+    const reads = (path: string) => sent.filter((r) => r.method === 'GET' && r.path === path);
+    expect(reads('/api/v1/sdn/gateway/lb/status')).toHaveLength(1);
+    expect(reads('/api/v1/sdn/gateway/nat64/status')).toHaveLength(0);
+    expect(screen.getByTestId('nat64-status-unavailable').textContent).toContain('not-configured: nat64');
+  });
+
   it('withholds the refresh the server does not offer', async () => {
     stubControlPlane(routes({ 'GET /api/v1/capabilities': caps(['GET /api/v1/sdn/gateway/nat64/status']) }));
     render(withControlPlane(<GatewayLBNAT64StatusCard />));
