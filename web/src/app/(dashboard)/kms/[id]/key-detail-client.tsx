@@ -164,6 +164,7 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
             version: v.version ?? 0,
             createdAt: toIso(v.created_at),
             status: String(v.status ?? '').toUpperCase() === 'ENABLED' ? 'active' as const : 'inactive' as const,
+            wireStatus: String(v.status ?? '').toUpperCase(),
           }))
           .sort((a, b) => b.version - a.version)
       : [
@@ -171,6 +172,7 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
             version: currentVersion || 1,
             createdAt: toIso(createdRaw),
             status: status === 'ENABLED' ? 'active' as const : 'inactive' as const,
+            wireStatus: status,
           }
         ];
     return {
@@ -479,6 +481,10 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
                         </Badge>
                       </TableCell>
                       <TableCell>
+                        {/* UpdateKeyStatus moves a version between ENABLED and DISABLED
+                            only: a COMPROMISED, PENDING_DELETION, DELETED or unknown
+                            version gets no control (F8). */}
+                        {(version.status === "active" || version.wireStatus === "DISABLED") && (
                         <Gated op="PUT /api/v1/kms/keys/{name}/status">
                         <Button
                           variant="outline"
@@ -492,6 +498,7 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
                           {version.status === "active" ? "Disable" : "Enable"}
                         </Button>
                         </Gated>
+                        )}
                       </TableCell>
                     </TableRow>
                   ))}
