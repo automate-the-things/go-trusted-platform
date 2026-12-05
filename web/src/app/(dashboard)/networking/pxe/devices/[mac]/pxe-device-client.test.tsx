@@ -250,6 +250,33 @@ describe('PXEDeviceClient', () => {
     expect(alert.textContent).toContain('pxe: read scope required');
   });
 
+  it('reads no device on direct navigation when the server does not offer the MAC lookup', async () => {
+    const sent = stub({ 'GET /api/v1/capabilities': caps(['GET /api/v1/pxe/devices/mac/{mac}']) });
+    render(withControlPlane(<PXEDeviceClient />));
+
+    const notice = await screen.findByTestId('pxe-device-unavailable');
+    expect(notice.textContent).toContain('not-configured: pxe');
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(count(sent, MAC_PATH)).toBe(0);
+    expect(count(sent, EVENTS_PATH)).toBe(0);
+    expect(screen.queryByTestId('pxe-device')).toBeNull();
+  });
+
+  it('reads no events on direct navigation when the server does not offer the events read', async () => {
+    const sent = stub({ 'GET /api/v1/capabilities': caps(['GET /api/v1/pxe/devices/{id}/events']) });
+    await renderPage();
+
+    const card = screen.getByTestId('pxe-events');
+    await waitFor(() => expect(card.textContent).toContain('not-configured: pxe'));
+    expect(card.textContent).not.toContain('No events recorded.');
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(count(sent, MAC_PATH)).toBe(2));
+
+    expect(count(sent, EVENTS_PATH)).toBe(0);
+  });
+
   it('withholds the device controls the server does not offer', async () => {
     stub({
       'GET /api/v1/capabilities': caps([
