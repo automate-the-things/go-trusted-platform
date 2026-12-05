@@ -155,6 +155,7 @@ describe("GatewayVIPsCard", () => {
       target: { value: "192.0.2.21:8080\n192.0.2.22:8080 3" },
     });
     await click("vip-add");
+    await click("vip-write-confirm");
 
     await waitFor(() => expect(calls("GET", LIST_URL).length).toBe(2));
     const posts = calls("POST", LIST_URL);
@@ -168,6 +169,49 @@ describe("GatewayVIPsCard", () => {
         { address: "192.0.2.22", port: 8080, weight: 3 },
       ],
     });
+  });
+
+  it("Add VIP shows the VIP and its backends before sending, and Cancel sends nothing", async () => {
+    await renderCard();
+
+    fireEvent.change(screen.getByTestId("vip-address"), { target: { value: "192.0.2.11" } });
+    fireEvent.change(screen.getByTestId("vip-port"), { target: { value: "80" } });
+    fireEvent.change(screen.getByTestId("vip-backends"), {
+      target: { value: "192.0.2.21:8080\n192.0.2.22:8080 3" },
+    });
+    await click("vip-add");
+
+    expect(writeCalls()).toHaveLength(0);
+    expect(screen.getByText("Add this VIP?")).toBeTruthy();
+    expect(screen.getByTestId("vip-write-target").textContent).toBe("tcp 192.0.2.11:80");
+    const backends = screen.getByTestId("vip-write-backends").textContent ?? "";
+    expect(backends).toContain("192.0.2.21:8080");
+    expect(backends).toContain("192.0.2.22:8080 weight 3");
+    expect(screen.getByTestId("vip-write-confirm").getAttribute("data-capability-op")).toBe(ADD_OP);
+
+    await click("vip-write-cancel");
+    expect(screen.queryByTestId("vip-write-dialog")).toBeNull();
+    expect(writeCalls()).toHaveLength(0);
+    expect(calls("GET", LIST_URL)).toHaveLength(1);
+  });
+
+  it("Save backends shows the VIP and the proposed backends before sending, and Cancel sends nothing", async () => {
+    await renderCard();
+    await screen.findByTestId(`vip-${KEY}`);
+
+    await click(`vip-edit-${KEY}`);
+    fireEvent.change(screen.getByTestId(`vip-edit-backends-${KEY}`), { target: { value: "192.0.2.23:8443 2" } });
+    await click(`vip-save-${KEY}`);
+
+    expect(writeCalls()).toHaveLength(0);
+    expect(screen.getByText("Replace these backends?")).toBeTruthy();
+    expect(screen.getByTestId("vip-write-target").textContent).toBe("tcp 192.0.2.10:443");
+    expect(screen.getByTestId("vip-write-backends").textContent).toBe("192.0.2.23:8443 weight 2");
+    expect(screen.getByTestId("vip-write-confirm").getAttribute("data-capability-op")).toBe(BACKENDS_OP);
+
+    await click("vip-write-cancel");
+    expect(screen.queryByTestId("vip-write-dialog")).toBeNull();
+    expect(writeCalls()).toHaveLength(0);
   });
 
   it("a bad backend line sends nothing", async () => {
@@ -191,6 +235,7 @@ describe("GatewayVIPsCard", () => {
     expect(textarea.value).toBe("192.0.2.21:8443\n192.0.2.22:8443");
     fireEvent.change(textarea, { target: { value: "192.0.2.23:8443" } });
     await click(`vip-save-${KEY}`);
+    await click("vip-write-confirm");
 
     await waitFor(() => expect(calls("GET", LIST_URL).length).toBe(2));
     const puts = calls("PUT", `${VIP_URL}/backends`);
@@ -230,6 +275,7 @@ describe("GatewayVIPsCard", () => {
     fireEvent.change(screen.getByTestId("vip-port"), { target: { value: "80" } });
     fireEvent.change(screen.getByTestId("vip-backends"), { target: { value: "192.0.2.21:8080" } });
     await click("vip-add");
+    await click("vip-write-confirm");
 
     expect((await screen.findByTestId("vips-error")).textContent).toContain("exists");
     expect((screen.getByTestId("vip-add") as HTMLButtonElement).disabled).toBe(false);
@@ -255,6 +301,7 @@ describe("GatewayVIPsCard", () => {
     fireEvent.change(screen.getByTestId("vip-port"), { target: { value: "80" } });
     fireEvent.change(screen.getByTestId("vip-backends"), { target: { value: "192.0.2.21:8080" } });
     await click("vip-add");
+    await click("vip-write-confirm");
 
     await waitFor(() => expect(calls("GET", LIST_URL).length).toBe(2));
     expect((await screen.findByTestId("vips-refresh-error")).textContent).toContain("lb: list denied");
@@ -430,6 +477,7 @@ describe("GatewayVIPsCard", () => {
     fireEvent.change(screen.getByTestId("vip-port"), { target: { value: "80" } });
     fireEvent.change(screen.getByTestId("vip-backends"), { target: { value: "192.0.2.21:8080" } });
     await click("vip-add");
+    await click("vip-write-confirm");
 
     await waitFor(() => expect(calls("GET", LIST_URL).length).toBe(2));
     await screen.findByTestId("vip-tcp-192.0.2.11-80");
