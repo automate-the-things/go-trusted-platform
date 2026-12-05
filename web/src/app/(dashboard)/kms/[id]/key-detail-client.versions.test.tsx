@@ -87,6 +87,31 @@ describe('KeyDetailPage key versions', () => {
     expect(screen.queryByTestId('key-versions-partial')).toBeNull();
   });
 
+  it('offers Enable only on a DISABLED version and Disable only on an ENABLED one', async () => {
+    const mixed = ok({
+      versions: [
+        { version: 1, status: 'DISABLED', algorithm: 'AES_256_GCM', created_at: '2026-10-01T00:00:00Z' },
+        { version: 2, status: 'COMPROMISED', algorithm: 'AES_256_GCM', created_at: '2026-10-02T00:00:00Z' },
+        { version: 3, status: 'PENDING_DELETION', algorithm: 'AES_256_GCM', created_at: '2026-10-03T00:00:00Z' },
+        { version: 4, status: 'DELETED', algorithm: 'AES_256_GCM', created_at: '2026-10-04T00:00:00Z' },
+        { version: 5, algorithm: 'AES_256_GCM', created_at: '2026-10-05T00:00:00Z' },
+        { version: 6, status: 'ENABLED', algorithm: 'AES_256_GCM', created_at: '2026-10-06T00:00:00Z' },
+      ],
+    });
+    stubControlPlane(routes(mixed, 6));
+    await renderPage();
+
+    await screen.findByRole('cell', { name: '6' });
+    expect(screen.getByRole('button', { name: 'Enable version 1' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Disable version 6' })).toBeTruthy();
+    for (const v of [2, 3, 4, 5]) {
+      expect(screen.queryByRole('button', { name: `Enable version ${v}` })).toBeNull();
+      expect(screen.queryByRole('button', { name: `Disable version ${v}` })).toBeNull();
+    }
+    expect(screen.queryByRole('button', { name: 'Disable version 1' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Enable version 6' })).toBeNull();
+  });
+
   it('says so when the versions read is refused, and still shows the key', async () => {
     stubControlPlane(routes(refused(403, 'kms: permission denied')));
     await renderPage();
