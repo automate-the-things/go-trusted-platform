@@ -51,6 +51,14 @@ func gatewayBackendOf(path string) string {
 	}
 }
 
+// gatewayLBOp is the capabilities key of a gateway LB probe: the method and
+// the route TEMPLATE, since the listing keys routes by template, not by the
+// concrete path a probe requests.
+func gatewayLBOp(method, path string) string {
+	template := strings.Replace(path, "/vips/tcp/192.0.2.10/443", "/vips/{protocol}/{address}/{port}", 1)
+	return method + " " + template
+}
+
 func newBackendTestRouter(t *testing.T, server platformv1.GatewayServiceServer) http.Handler {
 	t.Helper()
 	return newGatedTestRouter(t, &testHandlerRegistry{
@@ -74,7 +82,7 @@ func TestGatewayBackends_NilBackendsAreNotConfigured(t *testing.T) {
 	for _, tc := range gatewayLBProbes {
 		t.Run(tc.name, func(t *testing.T) {
 			name := gatewayBackendOf(tc.path)
-			op := tc.method + " " + tc.path
+			op := gatewayLBOp(tc.method, tc.path)
 			c, found := caps[op]
 			require.Truef(t, found, "%s is missing from the capabilities", op)
 			require.Falsef(t, c.Enabled, "%s is listed enabled with no backend", op)
@@ -100,7 +108,7 @@ func TestGatewayBackends_OnlyTheMissingBackendIsNotConfigured(t *testing.T) {
 
 	for _, tc := range gatewayLBProbes {
 		t.Run(tc.name, func(t *testing.T) {
-			op := tc.method + " " + tc.path
+			op := gatewayLBOp(tc.method, tc.path)
 			c, found := caps[op]
 			require.Truef(t, found, "%s is missing from the capabilities", op)
 			if gatewayBackendOf(tc.path) == "gateway-lb" {
