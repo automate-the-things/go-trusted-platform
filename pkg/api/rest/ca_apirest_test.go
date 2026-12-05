@@ -144,8 +144,12 @@ func (o *revocationObjects) HeadObject(_ context.Context, req *objectstorage.Hea
 // caRevocationKey is the full object key of serial's revocation record in
 // the per-CA store of the CA named issuerCN, for a handler with no platform
 // directory set: the adapter namespace plus ca/<issuerCN>/revocations/.
+// caTestPlatformDir roots the per-CA object stores in the verify tests; the
+// adapter drops its leading slash from the key.
+const caTestPlatformDir = "/platform"
+
 func caRevocationKey(issuerCN string, serial *big.Int) string {
-	return object.DefaultNamespace + ":ca/" + issuerCN + "/revocations/" + serial.Text(10) + ".json"
+	return object.DefaultNamespace + ":platform/ca/" + issuerCN + "/revocations/" + serial.Text(10) + ".json"
 }
 
 // failWriteRecorder records the status but fails every body write.
@@ -314,7 +318,7 @@ func TestCAAPIRest_VerifyCertificate(t *testing.T) {
 	verify := func(t *testing.T, ca CAServiceInterface, objects objectstorage.Client, req CertificateVerifyRequest) CAVerifyCertificateResponse {
 		t.Helper()
 		router := mux.NewRouter()
-		NewCAHandlers(ca, nil, objects).RegisterRoutes(router)
+		NewCAHandlers(ca, nil, objects).WithPlatformDir(caTestPlatformDir).RegisterRoutes(router)
 		body, err := json.Marshal(req)
 		require.NoError(t, err)
 		rec := caServe(router, http.MethodPost, "/api/v1/ca/certificates/verify", body)
