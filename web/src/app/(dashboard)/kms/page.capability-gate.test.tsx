@@ -25,12 +25,25 @@ const h = vi.hoisted(() => ({
   toast: vi.fn(),
   kms: {
     listKeys: vi.fn(),
+    getBackendStatus: vi.fn(),
     generateKey: vi.fn(),
     rotateKey: vi.fn(),
     exportKey: vi.fn(),
     deleteKey: vi.fn(),
   },
 }));
+// The branch's backend, random, digest and batch cards read the platform
+// client; the gate tests only need it present.
+vi.mock('trusted-platform-sdk', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('trusted-platform-sdk')>()),
+  usePlatformClient: () => ({
+    getApiClient: () => ({
+      get: vi.fn(() => Promise.resolve({ data: {} })),
+      post: vi.fn(() => Promise.resolve({ data: {} })),
+    }),
+  }),
+}));
+
 vi.mock('@/hooks', () => ({
   useKMS: () => h.kms,
   useToast: () => ({ toast: h.toast }),
@@ -221,5 +234,12 @@ describe('KMSKeysPage capability gate', () => {
     for (const name of ['Refresh', 'Generate Key', 'Rotate Key', 'Export Key', 'Delete Key']) {
       expect(button(name).disabled).toBe(false);
     }
+  });
+
+  it('shows no batch and rewrap card: the console no longer serves those ops', () => {
+    render(<KMSKeysPage />);
+    expect(screen.queryByTestId('kms-batch-card')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Batch encrypt' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Rewrap' })).toBeNull();
   });
 });

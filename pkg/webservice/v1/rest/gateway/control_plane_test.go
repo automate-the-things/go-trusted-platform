@@ -173,7 +173,7 @@ func TestControlPlaneHalvesAreDisjointAndCoverTheSurface(t *testing.T) {
 	for route := range operator {
 		assert.False(t, gateway[route], "route is in both halves: %s", route)
 	}
-	assert.Len(t, operator, 3)
+	assert.Len(t, operator, 5)
 	assert.Len(t, gateway, 4)
 }
 
