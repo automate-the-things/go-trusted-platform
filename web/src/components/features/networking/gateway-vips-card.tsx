@@ -81,6 +81,15 @@ function keyOf(vip: LBVIP): string {
   return `${vip.protocol ?? ''}-${vip.address ?? ''}-${vip.port ?? 0}`;
 }
 
+// A write waiting on its confirmation: a new VIP, or a VIP's new backends.
+type PendingWrite =
+  | { kind: 'add'; protocol: string; address: string; port: number; backends: LBBackend[] }
+  | { kind: 'save'; vip: LBVIP; backends: LBBackend[] };
+
+function pendingTarget(p: PendingWrite): string {
+  return p.kind === 'add' ? `${p.protocol} ${p.address}:${p.port}` : `${p.vip.protocol} ${p.vip.address}:${p.vip.port}`;
+}
+
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -111,6 +120,8 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
   const [editKey, setEditKey] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
   const [removing, setRemoving] = useState<LBVIP | null>(null);
+  // pending: the add or backend replacement the confirmation dialog shows.
+  const [pending, setPending] = useState<PendingWrite | null>(null);
   const [detail, setDetail] = useState<{ key: string; vip: LBVIP | null; error: string | null } | null>(null);
   const [detailBusy, setDetailBusy] = useState(false);
   // Each list read takes the next generation; only the newest one applies.
@@ -202,27 +213,37 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
       return;
     }
     setFormError(null);
-    const ok = await write(() =>
-      gateway.addVIP({ protocol, address: address.trim(), port: portNum, backends })
-    );
-    if (ok) {
-      setAddress('');
-      setPort('');
-      setBackendsText('');
-    }
+    // Nothing is sent until the confirmation shows the VIP and its backends.
+    setPending({ kind: 'add', protocol, address: address.trim(), port: portNum, backends });
   };
 
-  const handleSave = async (vip: LBVIP) => {
+  const handleSave = (vip: LBVIP) => {
     const backends = parseBackends(editText);
     if (typeof backends === 'string') {
       setError(backends);
       return;
     }
-    const cfg: LBVIP | undefined = vip;
-    if (!cfg) {
+    setPending({ kind: 'save', vip, backends });
+  };
+
+  // Sends the write the confirmation showed.
+  const handleConfirm = async () => {
+    const p = pending;
+    setPending(null);
+    if (!p) {
       return;
     }
-    const ok = await write(() => gateway.setVIPBackends(cfg, backends));
+    if (p.kind === 'add') {
+      const { protocol: proto, address: addr, port: portNum, backends } = p;
+      const ok = await write(() => gateway.addVIP({ protocol: proto, address: addr, port: portNum, backends }));
+      if (ok) {
+        setAddress('');
+        setPort('');
+        setBackendsText('');
+      }
+      return;
+    }
+    const ok = await write(() => gateway.setVIPBackends(p.vip, p.backends));
     if (ok) {
       setEditKey(null);
     }
@@ -377,7 +398,7 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
                           size="sm"
                           data-testid={`vip-save-${key}`}
                           disabled={writesDisabled}
-                          onClick={() => void handleSave(vip)}
+                          onClick={() => handleSave(vip)}
                         >
                           Save backends
                         </Button>
@@ -470,6 +491,45 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
           </Gated>
         </div>
       </CardContent>
+
+      <Dialog open={pending !== null} onOpenChange={(open) => !open && setPending(null)}>
+        <DialogContent className="sm:max-w-[480px]" data-testid="vip-write-dialog">
+          <DialogHeader>
+            <DialogTitle>{pending?.kind === 'save' ? 'Replace these backends?' : 'Add this VIP?'}</DialogTitle>
+            <DialogDescription>
+              The gateway&apos;s switch is reprogrammed to balance this VIP across the backends below.
+            </DialogDescription>
+          </DialogHeader>
+          {pending && (
+            <div className="space-y-2 text-sm">
+              <p className="font-mono" data-testid="vip-write-target">
+                {pendingTarget(pending)}
+              </p>
+              <ul className="font-mono" data-testid="vip-write-backends">
+                {pending.backends.length === 0 ? (
+                  <li>No backends</li>
+                ) : (
+                  pending.backends.map((b, i) => (
+                    <li key={`${b.address}:${b.port}:${i}`}>
+                      {`${b.address}:${b.port}${b.weight ? ` weight ${b.weight}` : ''}`}
+                    </li>
+                  ))
+                )}
+              </ul>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" data-testid="vip-write-cancel" onClick={() => setPending(null)}>
+              Cancel
+            </Button>
+            <Gated op={pending?.kind === 'save' ? BACKENDS_OP : ADD_OP}>
+              <Button data-testid="vip-write-confirm" disabled={writesDisabled} onClick={() => void handleConfirm()}>
+                {pending?.kind === 'save' ? 'Save backends' : 'Add VIP'}
+              </Button>
+            </Gated>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={removing !== null} onOpenChange={(open) => !open && setRemoving(null)}>
         <DialogContent className="sm:max-w-[480px]" data-testid="vip-remove-dialog">
