@@ -75,9 +75,29 @@ const (
 // signPXEWebhookBody is the signature the PXE router verifies: "sha256="
 // followed by the hex HMAC-SHA256 of the request body under the key.
 func signPXEWebhookBody(key, body []byte) string {
+	if len(key) < MinPXEWebhookKeyLen {
+		return ""
+	}
 	mac := hmac.New(sha256.New, key)
 	mac.Write(body)
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+// MinPXEWebhookKeyLen is the shortest PXE webhook key Connect accepts: 14
+// bytes, 112 bits, the HMAC key floor of FIPS 140-3 (NIST SP 800-131A).
+// crypto/hmac panics on a shorter key in FIPS 140-only mode.
+const MinPXEWebhookKeyLen = 14
+
+// ErrPXEWebhookKeyShort is Connect's answer to a PXE webhook key of 1 to
+// MinPXEWebhookKeyLen-1 bytes. No key at all still means no webhook signing.
+type ErrPXEWebhookKeyShort struct {
+	// Len is the key's length in bytes.
+	Len int
+}
+
+func (e ErrPXEWebhookKeyShort) Error() string {
+	return fmt.Sprintf("rest: the PXE webhook key is %d bytes, under the %d-byte (112 bits) HMAC key floor",
+		e.Len, MinPXEWebhookKeyLen)
 }
 
 // Connect establishes a REST connection to the platform daemon.
@@ -88,6 +108,10 @@ func Connect(ctx context.Context, opts *platform.Options) (transport.Adapter, er
 
 	if opts.RESTAddr == "" {
 		return nil, platform.ErrEmptyAddress
+	}
+
+	if n := len(opts.PXEWebhookKey); n > 0 && n < MinPXEWebhookKeyLen {
+		return nil, ErrPXEWebhookKeyShort{Len: n}
 	}
 
 	// The daemon's REST server only listens on TLS (#32), so a plaintext

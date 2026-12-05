@@ -191,6 +191,11 @@ func NewServiceConfig(plan *netplan.Plan) (*ServiceConfig, error) {
 	}, nil
 }
 
+// MinWebhookSecretLen is the shortest WebhookSecret Validate admits: 14
+// bytes, 112 bits, the HMAC key floor of FIPS 140-3 (NIST SP 800-131A).
+// crypto/hmac panics on a shorter key in FIPS 140-only mode.
+const MinWebhookSecretLen = 14
+
 // DaemonConfig is the daemon's optional `pxe:` section (#1694). It is off
 // by default: with no section, or with enabled: false, the daemon builds no
 // PXE backend and every PXE RPC answers SERVICE_NOT_CONFIGURED. Fields left
@@ -402,6 +407,11 @@ func (c *ServiceConfig) Validate() error {
 		return &SentinelCauseError{Sentinel: ErrInvalidConfig, Cause: &MessageError{
 			Msg: "WebhookSecret is required when WebhookEnabled is true: it is the " +
 				"HMAC-SHA256 key every install-completion report is signed with"}}
+	}
+	if c.WebhookEnabled && len(c.WebhookSecret) < MinWebhookSecretLen {
+		return &SentinelCauseError{Sentinel: ErrInvalidConfig, Cause: &MessageError{
+			Msg: "WebhookSecret must be at least 14 bytes (112 bits): it is an " +
+				"HMAC-SHA256 key, and FIPS 140-3 (SP 800-131A) refuses shorter HMAC keys"}}
 	}
 
 	return nil
