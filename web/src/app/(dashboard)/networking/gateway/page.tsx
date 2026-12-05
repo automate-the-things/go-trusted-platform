@@ -838,14 +838,14 @@ export default function APIGatewayPage() {
             </CardContent>
           </Card>
         </div>
+
+        <GatewayPerfFlowsCard />
+
+        <GatewayVIPsCard refreshKey={vipsRefresh} />
+        <GatewayLBNAT64StatusCard />
+        <GatewayPerfCountersCard />
         </>
       )}
-
-      <GatewayPerfFlowsCard />
-
-      <GatewayVIPsCard refreshKey={vipsRefresh} />
-      <GatewayLBNAT64StatusCard />
-      <GatewayPerfCountersCard />
     </div>
   );
 }
