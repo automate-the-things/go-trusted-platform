@@ -91,7 +91,8 @@ describe('ceremony write controls are capability-gated', () => {
       withControlPlane(
         <>
           <CeremonyClaimCertCard />
-          <CeremonyClaimShareCard />
+          {/* null: test the server's gate, not the card's TLS-identity hold. */}
+          <CeremonyClaimShareCard unavailableReason={null} />
         </>,
       ),
     );

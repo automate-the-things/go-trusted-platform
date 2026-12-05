@@ -24,12 +24,27 @@ import {
   type CeremonyClaimShareCompleteResponse,
 } from "@/hooks/use-ceremony";
 
+/**
+ * Why the share claim is gated off: the console route hands the ceremony
+ * service no TLS identity, which a share claim needs, until go-quicbaas
+ * re-exports WithTLSState.
+ */
+export const CLAIM_SHARE_UNAVAILABLE_REASON =
+  "No TLS identity on the console route until go-quicbaas re-exports WithTLSState";
+
 export function CeremonyClaimShareCard({
   onClaimed,
+  unavailableReason = CLAIM_SHARE_UNAVAILABLE_REASON,
 }: {
   /** Called once a claim completes, so the page can refresh the ceremony status. */
   onClaimed?: () => void;
+  /**
+   * Holds the claim controls off with this reason. Defaults to the missing
+   * TLS identity; null offers them (tests of the claim flow).
+   */
+  unavailableReason?: string | null;
 } = {}) {
+  const heldOff = unavailableReason ?? undefined;
   const ceremony = useCeremony();
   const [username, setUsername] = React.useState("");
   const [challenge, setChallenge] = React.useState<CeremonyClaimShareBeginResponse>();
@@ -92,7 +107,7 @@ export function CeremonyClaimShareCard({
             onChange={(e) => setUsername(e.target.value)}
           />
         </div>
-        <Gated op="POST /api/v1/ceremony/claim-share/begin">
+        <Gated op="POST /api/v1/ceremony/claim-share/begin" unavailableReason={heldOff}>
           <Button onClick={begin} disabled={busy || username.trim() === ""}>
             Request challenge
           </Button>
@@ -118,7 +133,7 @@ export function CeremonyClaimShareCard({
                 onChange={(e) => setSignature(e.target.value)}
               />
             </div>
-            <Gated op="POST /api/v1/ceremony/claim-share/complete">
+            <Gated op="POST /api/v1/ceremony/claim-share/complete" unavailableReason={heldOff}>
               <Button onClick={complete} disabled={busy || signature.trim() === ""}>
                 Complete claim
               </Button>
