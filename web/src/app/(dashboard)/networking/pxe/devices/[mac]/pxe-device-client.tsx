@@ -14,15 +14,15 @@ import { pxeStateLabel, toWireState, usePXEDeviceDetail } from '@/hooks/use-pxe-
 import { useToast } from '@/hooks/use-toast';
 import { resolveDynamicId } from '@/utils/dynamic-route';
 
+// The states UpdateState sets. DISCOVERED, ENROLLED and AUTHORIZED are left
+// out: the server reserves them to RetryDevice, SetDeviceEnrolled and
+// AuthorizeDevice (pkg/compute/pxe/service.go reservedStateOperations).
 const STATES = [
-  'DISCOVERED',
   'BOOTING',
   'INSTALLING',
   'INSTALL_COMPLETE',
   'ENROLLING',
-  'ENROLLED',
   'AUTHORIZING',
-  'AUTHORIZED',
   'FAILED',
   'QUARANTINED',
 ];
