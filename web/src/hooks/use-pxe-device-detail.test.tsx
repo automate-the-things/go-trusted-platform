@@ -2,7 +2,7 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ok, refused, stubControlPlane, withControlPlane } from '@/test/control-plane-fetch';
-import { pxeStateLabel, toWireState, usePXEDeviceDetail } from './use-pxe-device-detail';
+import { pxeStateLabel, usePXEDeviceDetail } from './use-pxe-device-detail';
 
 // #2062: the PXE device detail hook reaches GetDevice, GetDeviceByMAC,
 // GetEvents, UpdateState, SetDeviceEnrolled, StartService and StopService
@@ -86,7 +86,7 @@ describe('usePXEDeviceDetail', () => {
     const { result } = renderDetail();
     let res: Awaited<ReturnType<typeof result.current.updateState>> | undefined;
     await act(async () => {
-      res = await result.current.updateState('dev-1', 'failed', 'disk error');
+      res = await result.current.updateState('dev-1', 'FAILED', 'disk error');
     });
     expect(res?.success).toBe(true);
     expect(sent).toEqual([
@@ -134,9 +134,6 @@ describe('usePXEDeviceDetail', () => {
   });
 
   it('maps state names both ways', () => {
-    expect(toWireState('FAILED')).toBe('PROVISIONING_STATE_FAILED');
-    expect(toWireState(' failed ')).toBe('PROVISIONING_STATE_FAILED');
-    expect(toWireState('PROVISIONING_STATE_ENROLLED')).toBe('PROVISIONING_STATE_ENROLLED');
     expect(pxeStateLabel('INSTALL_COMPLETE')).toBe('Install complete');
     expect(pxeStateLabel('PROVISIONING_STATE_INSTALL_COMPLETE')).toBe('Install complete');
     expect(pxeStateLabel(undefined)).toBe('Unknown');

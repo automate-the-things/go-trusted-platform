@@ -956,7 +956,6 @@ export type {
 // PXE types
 export type {
   ProvisioningState,
-  ProvisioningStateWire,
   ProvisioningEventType,
   ProvisioningEvent,
   PXEDeviceInfo,

@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { useParams, usePathname } from 'next/navigation';
+import type { ProvisioningState } from 'trusted-platform-sdk';
 
 import { Gated } from '@/components/features/capabilities/gated';
 import { PXE_OPS, PXEConfirm } from '@/components/features/pxe';
@@ -40,7 +41,7 @@ export default function PXEDeviceClient() {
   const id = info?.id ?? '';
   const events = useApi(() => detail.getEvents(id), [detail, id], { enabled: id !== '' });
 
-  const [selected, setSelected] = useState<string>(DEFAULT_SETTABLE_STATE);
+  const [selected, setSelected] = useState<ProvisioningState>(DEFAULT_SETTABLE_STATE);
   const [reason, setReason] = useState('');
   const [serial, setSerial] = useState('');
   const [pending, setPending] = useState<Pending>(null);
@@ -173,7 +174,7 @@ export default function PXEDeviceClient() {
               <select
                 aria-label="State"
                 value={selected}
-                onChange={(e) => setSelected(e.target.value)}
+                onChange={(e) => setSelected(e.target.value as ProvisioningState)}
                 className="h-9 rounded-md border px-2 text-sm"
               >
                 {STATES.map((s) => (
