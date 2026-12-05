@@ -14,6 +14,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 )
 
 // tcgEKCertificate is the TCG EK certificate key purpose (2.23.133.8.1).
@@ -198,5 +200,54 @@ func TestParseTrustedRoots(t *testing.T) {
 		if _, err := ParseTrustedRoots([][]byte{bad}); err == nil {
 			t.Errorf("%s: no error, want a malformed-root error", name)
 		}
+	}
+}
+
+// stubObjectClient is a non-nil objectstorage.Client; CAStores must not reach
+// any of its methods when it has no platform directory to scope the store to.
+type stubObjectClient struct{ objectstorage.Client }
+
+func TestCAStores_EmptyPlatformDirIsNil(t *testing.T) {
+	if got := CAStores(&stubObjectClient{}, ""); got != nil {
+		t.Fatalf("CAStores(client, \"\") = non-nil; an unscoped /ca/<cn> store would answer \"not revoked\" from nothing")
+	}
+	if got := CAStores(&stubObjectClient{}, "/var/lib/platform"); got == nil {
+		t.Fatalf("CAStores(client, dir) = nil, want a store factory")
+	}
+}
+
+// crlCA is a fakeCA that also publishes a CRL.
+type crlCA struct {
+	*fakeCA
+	der []byte
+}
+
+func (c *crlCA) CRL(context.Context) ([]byte, error) { return c.der, nil }
+
+func TestIssuingCASource_StaleCRLIsUndetermined(t *testing.T) {
+	root := issue(t, "CRL Root", nil, true, nil, nil)
+	leaf := issue(t, "crl.example.com", root, false, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, nil)
+	crlWith := func(thisUpdate, nextUpdate time.Time) []byte {
+		t.Helper()
+		der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+			Number: big.NewInt(1), ThisUpdate: thisUpdate, NextUpdate: nextUpdate,
+		}, root.cert, root.key)
+		if err != nil {
+			t.Fatalf("CreateRevocationList: %v", err)
+		}
+		return der
+	}
+	base := &fakeCA{root: root.cert, issuing: root.cert}
+	now := time.Now()
+
+	fresh := &crlCA{fakeCA: base, der: crlWith(now.Add(-time.Hour), now.Add(time.Hour))}
+	if revoked, err := issuingCASource(fresh, nil, root.cert)(context.Background(), leaf.cert); err != nil || revoked {
+		t.Fatalf("fresh CRL: revoked=%v err=%v, want not revoked", revoked, err)
+	}
+
+	stale := &crlCA{fakeCA: base, der: crlWith(now.Add(-2*time.Hour), now.Add(-time.Hour))}
+	revoked, err := issuingCASource(stale, nil, root.cert)(context.Background(), leaf.cert)
+	if err == nil || revoked {
+		t.Fatalf("stale CRL: revoked=%v err=%v, want undetermined (an error)", revoked, err)
 	}
 }

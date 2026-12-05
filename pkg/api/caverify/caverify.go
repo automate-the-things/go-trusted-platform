@@ -123,9 +123,12 @@ func CARoot(platformDir, cn string) string {
 
 // CAStores returns the locator for the per-CA object stores CAStoreFactory
 // builds over client: the same adapter, path prefix and namespace the CA
-// writes its revocation records through. It returns nil for a nil client.
+// writes its revocation records through. It returns nil for a nil client or
+// an empty platformDir.
 func CAStores(client objectstorage.Client, platformDir string) StoreFor {
-	if client == nil {
+	// Without a platform directory the store would be rooted at "/ca/<cn>",
+	// which no CA writes, and would answer "not revoked" from an empty store.
+	if client == nil || platformDir == "" {
 		return nil
 	}
 	return func(cn string) RecordStore {
@@ -282,7 +285,8 @@ func issuingCASource(ca PlatformCA, stores StoreFor, issuer *x509.Certificate) S
 }
 
 // crlLists reports whether the CA's published CRL lists serial. published is
-// false when the CA has no CRL yet (an empty answer).
+// false when the CA has no CRL yet (an empty answer). A CRL past its
+// NextUpdate is an error: it cannot say the certificate is not revoked.
 func crlLists(ctx context.Context, c crlPublisher, issuer *x509.Certificate, serial *big.Int) (revoked, published bool, err error) {
 	der, err := c.CRL(ctx)
 	if err != nil {
@@ -297,6 +301,11 @@ func crlLists(ctx context.Context, c crlPublisher, issuer *x509.Certificate, ser
 	}
 	if err := crl.CheckSignatureFrom(issuer); err != nil {
 		return false, false, fmt.Errorf("signature: %w", err)
+	}
+	// A CRL past its NextUpdate no longer speaks for the issuer: a
+	// revocation since then would not be on it.
+	if !crl.NextUpdate.IsZero() && time.Now().After(crl.NextUpdate) {
+		return false, false, fmt.Errorf("stale: next update was %s", crl.NextUpdate.UTC().Format(time.RFC3339))
 	}
 	for _, entry := range crl.RevokedCertificateEntries {
 		if entry.SerialNumber != nil && entry.SerialNumber.Cmp(serial) == 0 {
@@ -436,12 +445,6 @@ type Result struct {
 	RevocationErr error
 }
 
-// Verify verifies req.Cert against the platform CA's root and intermediate
-// plus req.TrustedRoots. A chain counts only when the leaf's usages are
-// permitted by every issuer on it (TCG usages included) and, when
-// revocation is requested, when none of its certificates below the anchor
-// is revoked by an authoritative source (resolve; nil uses
-// PlatformResolver(ca, nil)).
 // Chains returns cert's verified chains to the platform CA's root (through
 // its intermediate) or to one of extraRoots, keeping only chains on which
 // every issuer permits a usage the leaf names. crypto/x509 is asked for any
@@ -482,6 +485,12 @@ func Chains(ca PlatformCA, extraRoots []*x509.Certificate, cert *x509.Certificat
 	return chains, nil
 }
 
+// Verify verifies req.Cert against the platform CA's root and intermediate
+// plus req.TrustedRoots. A chain counts only when the leaf's usages are
+// permitted by every issuer on it (TCG usages included) and, when
+// revocation is requested, when none of its certificates below the anchor
+// is revoked by an authoritative source (resolve; nil uses
+// PlatformResolver(ca, nil)).
 func Verify(ctx context.Context, ca PlatformCA, resolve Resolver, req Request) Result {
 	var res Result
 	if resolve == nil {
