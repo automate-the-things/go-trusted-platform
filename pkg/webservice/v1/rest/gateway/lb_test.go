@@ -30,6 +30,7 @@ import (
 
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -132,6 +133,7 @@ func passGuard(h http.Handler) http.Handler { return h }
 type sharedTestRouter interface {
 	RegisterRoutes(*mux.Router)
 	SetSystemTenantGuard(func(http.Handler) http.Handler)
+	SetScopeAuthorizer(middleware.ScopeAuthorizer)
 }
 
 func newSharedTestMux(t *testing.T, build func(*logging.Logger, platformv1.GatewayServiceServer, response.HttpWriter) sharedTestRouter, svc platformv1.GatewayServiceServer, guard bool) *mux.Router {
@@ -141,6 +143,7 @@ func newSharedTestMux(t *testing.T, build func(*logging.Logger, platformv1.Gatew
 	r := build(logger, svc, writer)
 	if guard {
 		r.SetSystemTenantGuard(passGuard)
+		r.SetScopeAuthorizer(grantingScopes{"sdn:read", "sdn:write", "sdn:delete"})
 	}
 	mr := mux.NewRouter()
 	r.RegisterRoutes(mr)
@@ -348,6 +351,106 @@ func TestLBRouter_NotConfiguredAnswers503(t *testing.T) {
 
 func TestLBRouter_WithoutTheSystemTenantGuardAnswers403(t *testing.T) {
 	mr := newSharedTestMux(t, buildLB, newFakeSharedGateway(), false)
+	for _, route := range lbRoutes {
+		t.Run(route.method+" "+route.path, func(t *testing.T) {
+			rec := serveJSON(mr, route.method, route.path, addVIPBody)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want 403", rec.Code)
+			}
+		})
+	}
+}
+
+// grantingScopes stands in for the token middleware's ScopeAuthorizer: it
+// admits a route only when its scope is one of the granted ones.
+type grantingScopes []string
+
+func (g grantingScopes) RequireScope(scope string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			for _, granted := range g {
+				if granted == scope {
+					next.ServeHTTP(w, req)
+					return
+				}
+			}
+			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		})
+	}
+}
+
+// gatewayWriteRoutes are the /sdn/gateway lb and perf routes that change the
+// shared gateway: each takes sdn:write (sdn:delete for the VIP removal), as
+// on gRPC, QUIC and MCP.
+var gatewayWriteRoutes = []struct {
+	build        func(*logging.Logger, platformv1.GatewayServiceServer, response.HttpWriter) sharedTestRouter
+	method, path string
+}{
+	{buildLB, http.MethodPost, "/sdn/gateway/lb/vips"},
+	{buildLB, http.MethodDelete, "/sdn/gateway/lb/vips/tcp/192.0.2.10/443"},
+	{buildLB, http.MethodPut, "/sdn/gateway/lb/vips/tcp/192.0.2.10/443/backends"},
+	{buildPerf, http.MethodPost, "/sdn/gateway/perf/flows"},
+}
+
+// newScopedTestMux mounts a router behind the system tenant guard with an
+// authorizer that grants only the given scopes.
+func newScopedTestMux(t *testing.T, build func(*logging.Logger, platformv1.GatewayServiceServer, response.HttpWriter) sharedTestRouter, svc platformv1.GatewayServiceServer, scopes grantingScopes) *mux.Router {
+	t.Helper()
+	logger := logging.NewLogger(slog.LevelError, io.Discard)
+	r := build(logger, svc, response.NewResponseWriter(logger, nil))
+	r.SetSystemTenantGuard(passGuard)
+	r.SetScopeAuthorizer(scopes)
+	mr := mux.NewRouter()
+	r.RegisterRoutes(mr)
+	return mr
+}
+
+// TestGatewayRoutes_ReadScopeAnswers403OnEveryWrite pins the per-route scope
+// (#2703 Codex): a system-tenant admin whose token carries only sdn:read
+// reaches no route that changes the gateway.
+func TestGatewayRoutes_ReadScopeAnswers403OnEveryWrite(t *testing.T) {
+	for _, route := range gatewayWriteRoutes {
+		t.Run(route.method+" "+route.path, func(t *testing.T) {
+			mr := newScopedTestMux(t, route.build, newFakeSharedGateway(), grantingScopes{"sdn:read"})
+			rec := serveJSON(mr, route.method, route.path, addVIPBody)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want 403", rec.Code)
+			}
+		})
+	}
+}
+
+// TestGatewayRoutes_ReadScopeReachesTheReads pins the other half: sdn:read
+// alone answers every read route.
+func TestGatewayRoutes_ReadScopeReachesTheReads(t *testing.T) {
+	reads := []struct {
+		build        func(*logging.Logger, platformv1.GatewayServiceServer, response.HttpWriter) sharedTestRouter
+		method, path string
+	}{
+		{buildLB, http.MethodGet, "/sdn/gateway/lb/vips"},
+		{buildLB, http.MethodGet, "/sdn/gateway/lb/status"},
+		{buildNAT64, http.MethodGet, "/sdn/gateway/nat64/status"},
+	}
+	for _, route := range reads {
+		t.Run(route.method+" "+route.path, func(t *testing.T) {
+			mr := newScopedTestMux(t, route.build, newFakeSharedGateway(), grantingScopes{"sdn:read"})
+			rec := serveJSON(mr, route.method, route.path, "")
+			if rec.Code == http.StatusForbidden {
+				t.Fatalf("status = 403, want the read to pass the scope check")
+			}
+		})
+	}
+}
+
+// TestGatewayRoutes_WithoutAScopeAuthorizerAnswers403 pins the fail-closed
+// branch: the system tenant guard alone, with no ScopeAuthorizer (the legacy
+// JWT handler), admits no route.
+func TestGatewayRoutes_WithoutAScopeAuthorizerAnswers403(t *testing.T) {
+	logger := logging.NewLogger(slog.LevelError, io.Discard)
+	r := buildLB(logger, newFakeSharedGateway(), response.NewResponseWriter(logger, nil))
+	r.SetSystemTenantGuard(passGuard)
+	mr := mux.NewRouter()
+	r.RegisterRoutes(mr)
 	for _, route := range lbRoutes {
 		t.Run(route.method+" "+route.path, func(t *testing.T) {
 			rec := serveJSON(mr, route.method, route.path, addVIPBody)
