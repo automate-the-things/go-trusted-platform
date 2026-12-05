@@ -102,15 +102,17 @@ func init() {
 func encodeKMSImportKey(req *platformv1.ImportKeyRequest) (map[string]interface{}, error) {
 	body := map[string]interface{}{"name": req.GetName()}
 	spec := req.GetKeySpec()
-	// The import route has no field for these: refuse them rather than
-	// import a key without the requested protection or size.
+	// The import route has no field for these, and no other transport
+	// honours them either: the platform KMS backend's ImportKey forwards
+	// only the algorithm and usage upstream. Refuse them rather than import
+	// a key without the requested protection, exportability or size.
 	switch {
 	case spec.GetDeletionProtection():
-		return nil, fmt.Errorf("REST ImportKey request cannot carry key_spec.deletion_protection; import the key over gRPC, which sets it at import")
+		return nil, fmt.Errorf("ImportKey cannot set key_spec.deletion_protection: the platform KMS backend does not apply it at import on any transport")
 	case spec.GetExportable():
-		return nil, fmt.Errorf("REST ImportKey request cannot carry key_spec.exportable; use gRPC")
+		return nil, fmt.Errorf("ImportKey cannot set key_spec.exportable: the platform KMS backend does not apply it at import on any transport")
 	case spec.GetKeySize() != 0:
-		return nil, fmt.Errorf("REST ImportKey request cannot carry key_spec.key_size (%d); the algorithm fixes the size, or use gRPC", spec.GetKeySize())
+		return nil, fmt.Errorf("ImportKey cannot set key_spec.key_size (%d): the platform KMS backend does not apply it at import on any transport; the algorithm fixes the size", spec.GetKeySize())
 	}
 	// The webservice reads algorithm and usage at the top level
 	// (pkg/webservice/v1/rest/kms ImportKeyRequest); the daemon listener

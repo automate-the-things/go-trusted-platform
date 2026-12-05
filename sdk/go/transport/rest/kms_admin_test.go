@@ -270,10 +270,11 @@ func TestKMSAdmin_ImportKeyRefusesUnsupportedSpec(t *testing.T) {
 			if captured.method != "" {
 				t.Fatalf("request reached the server: %s %s", captured.method, captured.path)
 			}
-			// The advice must never be to import the key unprotected: that
-			// leaves a window in which the key can be deleted.
-			if msg := status.Convert(err).Message(); strings.Contains(msg, "without it") || !strings.Contains(msg, "gRPC") {
-				t.Fatalf("message = %q, want advice to import over gRPC, not to drop the property", msg)
+			// The advice must never be to import the key unprotected (that
+			// leaves a window in which the key can be deleted), nor to use
+			// gRPC, whose backend drops the property as well.
+			if msg := status.Convert(err).Message(); strings.Contains(msg, "without it") || strings.Contains(msg, "gRPC") || !strings.Contains(msg, "any transport") {
+				t.Fatalf("message = %q, want the limitation named, with no gRPC fallback and no advice to drop the property", msg)
 			}
 		})
 	}
