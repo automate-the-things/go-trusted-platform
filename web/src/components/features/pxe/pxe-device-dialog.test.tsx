@@ -98,7 +98,7 @@ describe('PXEDeviceDialog', () => {
     // is a legal target.
     const picker = screen.getByLabelText('New state') as HTMLSelectElement;
     const offered = Array.from(picker.options).map((o) => o.value);
-    for (const reserved of ['DISCOVERED', 'ENROLLED', 'AUTHORIZED']) {
+    for (const reserved of ['DISCOVERED', 'ENROLLED', 'AUTHORIZED', 'QUARANTINED']) {
       expect(offered).not.toContain(reserved);
     }
     expect(picker.value).toBe('BOOTING');

@@ -212,11 +212,11 @@ describe('PXEDeviceClient', () => {
 
     const picker = (await screen.findByLabelText('State')) as HTMLSelectElement;
     const offered = Array.from(picker.options).map((o) => o.value);
-    for (const reserved of ['DISCOVERED', 'ENROLLED', 'AUTHORIZED']) {
+    for (const reserved of ['DISCOVERED', 'ENROLLED', 'AUTHORIZED', 'QUARANTINED']) {
       expect(offered).not.toContain(reserved);
     }
     expect(picker.value).toBe('BOOTING');
-    expect(screen.getByText(/Retry, Set enrolled and Authorize/)).toBeTruthy();
+    expect(screen.getByText(/Retry, Set enrolled, Authorize and Quarantine/)).toBeTruthy();
   });
 
   it('toasts a refused state change', async () => {
