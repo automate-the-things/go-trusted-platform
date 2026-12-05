@@ -61,3 +61,71 @@ func TestClient_RefusesHTTPSToHTTPRedirect(t *testing.T) {
 		})
 	}
 }
+
+// TestClient_RefusesCrossOriginRedirect checks that a 307 or 308 to another
+// HTTPS origin is refused: the replayed body would carry a TPM seal's
+// plaintext and password to a host the caller did not select.
+func TestClient_RefusesCrossOriginRedirect(t *testing.T) {
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var otherHits atomic.Int32
+			other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				otherHits.Add(1)
+				initializeOK(w, r)
+			}))
+			defer other.Close()
+
+			secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Location", other.URL+"/mcp")
+				w.WriteHeader(status)
+			}))
+			defer secure.Close()
+
+			config := DefaultClientConfig(secure.URL)
+			config.TLSConfig = secure.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+			config.MaxRetries = 0
+
+			client, err := NewClient(config)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			defer client.Close()
+
+			_, err = client.CallTool(context.Background(), "platform_tpm_seal",
+				map[string]interface{}{"data": "c2VjcmV0", "password": "pw"})
+			if err == nil {
+				t.Error("expected an error for a cross-origin redirect")
+			}
+			if got := otherHits.Load(); got != 0 {
+				t.Errorf("other origin saw %d requests after the redirect, want 0", got)
+			}
+		})
+	}
+}
+
+// TestClient_FollowsSameOriginRedirect checks that a redirect within the
+// configured origin is still followed.
+func TestClient_FollowsSameOriginRedirect(t *testing.T) {
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/moved" {
+			w.Header().Set("Location", "/moved")
+			w.WriteHeader(http.StatusTemporaryRedirect)
+			return
+		}
+		initializeOK(w, r)
+	}))
+	defer secure.Close()
+
+	config := DefaultClientConfig(secure.URL)
+	config.TLSConfig = secure.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	config.MaxRetries = 0
+
+	client, err := NewClient(config)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	defer client.Close()
+	if _, err := client.Initialize(context.Background()); err != nil {
+		t.Fatalf("same-origin redirect not followed: %v", err)
+	}
+}
