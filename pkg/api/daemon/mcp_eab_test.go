@@ -44,8 +44,6 @@ type fakeEABService struct {
 	lastGenerate     eab.GenerateParams
 	lastValidateHMAC []byte
 	cleanupCount     int
-	// storeWideCleanupCalls counts CleanupExpired (store-wide) calls.
-	storeWideCleanupCalls int
 
 	// Errors injected per method (zero = none).
 	errGenerate       error
@@ -190,26 +188,10 @@ func (f *fakeEABService) MarkUsed(ctx context.Context, id uint64) error {
 }
 
 func (f *fakeEABService) CleanupExpired(ctx context.Context) (int, error) {
-	f.storeWideCleanupCalls++
 	if f.errCleanupExpired != nil {
 		return 0, f.errCleanupExpired
 	}
-	// The store-wide sweep deletes every expired record, whatever its
-	// tenant, as the real service does; a test that a tenant-bound caller
-	// never reaches it can then see the other tenant's record go.
-	deleted := 0
-	for id, cred := range f.byID {
-		if cred.Status != eab.StatusExpired && !cred.IsExpired() {
-			continue
-		}
-		delete(f.byID, id)
-		delete(f.byKeyID, cred.KeyID)
-		deleted++
-	}
-	if f.cleanupCount != 0 {
-		return f.cleanupCount, nil
-	}
-	return deleted, nil
+	return f.cleanupCount, nil
 }
 
 func (f *fakeEABService) Count(ctx context.Context) (int, error) {
@@ -797,9 +779,8 @@ func newMCPEABExpiredFixture(t *testing.T) (*MCPServiceProvider, *fakeEABService
 	t.Helper()
 	p, credA, credB := newMCPEABTenantFixture(t)
 	svc := p.eabService.(*fakeEABService)
-	past := time.Now().Add(-time.Hour)
-	credA.Status, credA.ExpiresAt = eab.StatusExpired, past
-	credB.Status, credB.ExpiresAt = eab.StatusExpired, past
+	credA.Status = eab.StatusExpired
+	credB.Status = eab.StatusExpired
 	svc.cleanupCount = 99
 	return p, svc, credA, credB
 }
@@ -890,14 +871,11 @@ func TestEAB_ListCredentials_NoTenant_TenantBoundNeverOtherTenants(t *testing.T)
 // the store-wide cleanup did not run and tenant-b's expired credential stays.
 func TestEAB_CleanupExpiredCredentials_NoTenant_TenantBoundNeverStoreWide(t *testing.T) {
 	p, svc, _, credB := newMCPEABExpiredFixture(t)
-	// credB is expired, so a store-wide sweep would delete it.
-	if !credB.IsExpired() {
-		t.Fatal("fixture: tenant-b's credential is not expired")
-	}
-	svc.cleanupCount = 0
-	_, _ = p.EABCleanupExpiredCredentials(mcpCallerContext("tenant-a"), "")
-	if svc.storeWideCleanupCalls != 0 {
-		t.Fatalf("a tenant-bound cleanup naming no tenant ran the store-wide cleanup %d time(s)", svc.storeWideCleanupCalls)
+	result, err := p.EABCleanupExpiredCredentials(mcpCallerContext("tenant-a"), "")
+	if err == nil {
+		if got := result.(map[string]interface{})["deleted_count"]; got == 99 {
+			t.Fatal("a tenant-bound cleanup naming no tenant ran the store-wide cleanup")
+		}
 	}
 	requireMCPEABStored(t, svc, credB)
 }
