@@ -28,7 +28,6 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -205,7 +204,7 @@ func selectQUICAuth(config *Config, shared *platformTokenValidator, pep quicbaas
 		}
 		logger.Info("QUIC server: mTLS authentication enabled")
 		opts := []quic.AuthMiddlewareOption{
-			quic.WithQUICPeerAuthenticator(mtlsPeerAuthenticator{authenticator: mtlsAuth}),
+			quic.WithQUICPeerAuthenticator(mtlsPeerAuthenticator{authenticator: mtlsAuth, users: iam}),
 			quic.WithQUICRequireAuth(true),
 		}
 		switch {
@@ -269,9 +268,12 @@ func selectQUICAuth(config *Config, shared *platformTokenValidator, pep quicbaas
 // certificate authenticator the gRPC mTLS interceptor uses.
 type mtlsPeerAuthenticator struct {
 	authenticator auth.Authenticator
+	// users resolves the certificate's stored IAM user, whose ID becomes
+	// the peer's Subject and whose roles its Roles. Nil leaves the peer
+	// with the certificate subject and no role.
+	users quicbaassdk.IAMClient
 }
 
-// AuthenticatePeer implements quic.PeerAuthenticator.
 func (a mtlsPeerAuthenticator) AuthenticatePeer(ctx context.Context, chain []*x509.Certificate) (*platformtoken.AuthorizedContext, error) {
 	if len(chain) == 0 {
 		return nil, quic.ErrMissingClientCertificate{}
@@ -280,15 +282,33 @@ func (a mtlsPeerAuthenticator) AuthenticatePeer(ctx context.Context, chain []*x5
 	if err != nil {
 		return nil, err
 	}
+	if a.users == nil {
+		// No IAM: the certificate is authenticated but holds no role, so
+		// admin-gated routes refuse it and the PEP (which needs IAM)
+		// decides nothing for it (#2082 review).
+		return &platformtoken.AuthorizedContext{
+			Subject:  identity.ID,
+			Username: identity.Name,
+			TenantID: identity.TenantID,
+		}, nil
+	}
+	// The subject is looked up by email only when it came from the SAN
+	// email; a CN is a username even when it holds an '@'.
+	user, ok := lookupCertificateUser(ctx, a.users, identity.TenantID,
+		certificateUserMatcher(identity.ID, certificateSubjectIsEmail(identity)))
+	if !ok {
+		return nil, ErrCertificateUserNotResolved{}
+	}
+	// Subject is the IAM user ID: the PEP (CheckPeerPermission) and the
+	// handlers (resolveCallerUserID) act on this one subject. Roles are the
+	// stored user's; a certificate is no longer the platform admin by
+	// itself. The certificate carries no scopes: the IAM PEP decides every
+	// operation (#2016).
 	return &platformtoken.AuthorizedContext{
-		Subject:  identity.ID,
+		Subject:  user.ID,
 		Username: identity.Name,
 		TenantID: identity.TenantID,
-		// The operator certificate holds the admin role, so admin-gated
-		// routes (the registry image routes SetRegistryHandlers mounts) admit
-		// it as they admit the /init admin on the web listener. It carries no
-		// scopes: the IAM PEP decides every other operation (#2016).
-		Roles: []string{common.ROLE_ADMIN},
+		Roles:    append([]string(nil), user.Roles...),
 	}, nil
 }
 
@@ -316,7 +336,7 @@ func newRESTScopeGuard(config *Config, shared *platformTokenValidator, pep quicb
 		if authErr != nil {
 			return nil, ErrTLSConfigFailed{Reason: "REST mTLS auth: " + authErr.Error()}
 		}
-		peers = mtlsPeerAuthenticator{authenticator: mtlsAuth}
+		peers = mtlsPeerAuthenticator{authenticator: mtlsAuth, users: iam}
 	}
 	var opts []restapi.ScopeGuardOption
 	if peers != nil {

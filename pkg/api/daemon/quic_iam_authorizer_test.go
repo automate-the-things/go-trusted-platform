@@ -268,7 +268,12 @@ func (u storedUsers) List(_ context.Context, tenantID string, req *sdkiam.ListUs
 	var all []sdkiam.User
 	for _, user := range u.client.users {
 		if u.client.listIgnoresTenant || user.TenantID == tenantID {
-			all = append(all, *user)
+			stored := *user
+			if stored.Lifecycle == "" && stored.Status == sdkiam.UserStatusUnspecified {
+				// A fixture that names no state is an active user.
+				stored.Lifecycle = "active"
+			}
+			all = append(all, stored)
 		}
 	}
 	size := u.client.pageSize
@@ -379,7 +384,7 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_ResolvesStoredRoles(t *testing.T
 			iam: &storedUsersIAM{users: []*sdkiam.User{operator, admin}},
 		}
 		peer := &platformtoken.AuthorizedContext{Subject: "Ops@ACME.Example", TenantID: "acme"}
-		allowed, err := authz.CheckPeerPermission(context.Background(), peer, "kms", "delete")
+		allowed, err := checkCertificateSubject(authz, peer, "kms", "delete")
 		require.NoError(t, err)
 		assert.True(t, allowed, "a mixed-case email SAN resolves its stored user")
 		require.Len(t, asked, 1)
@@ -406,7 +411,7 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_ResolvesStoredRoles(t *testing.T
 			iam: &storedUsersIAM{users: []*sdkiam.User{operator, admin}},
 		}
 		peer := &platformtoken.AuthorizedContext{Subject: "stranger@acme.example", TenantID: "acme"}
-		allowed, err := authz.CheckPeerPermission(context.Background(), peer, "kms", "delete")
+		allowed, err := checkCertificateSubject(authz, peer, "kms", "delete")
 		require.NoError(t, err)
 		assert.False(t, allowed)
 		assert.Empty(t, asked)
@@ -421,7 +426,7 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_ResolvesStoredRoles(t *testing.T
 			}},
 		}
 		for _, peer := range []*platformtoken.AuthorizedContext{emailPeer, cnPeer} {
-			allowed, err := authz.CheckPeerPermission(context.Background(), peer, "kms", "delete")
+			allowed, err := checkCertificateSubject(authz, peer, "kms", "delete")
 			require.NoError(t, err)
 			assert.False(t, allowed)
 		}
@@ -509,7 +514,7 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_ResolvesThroughPinnedRESTTranspo
 			iam: sdkiam.NewClient(tr),
 		}
 		peer := &platformtoken.AuthorizedContext{Subject: tc.subject, TenantID: "acme"}
-		allowed, err := authz.CheckPeerPermission(context.Background(), peer, "kms", "delete")
+		allowed, err := checkCertificateSubject(authz, peer, "kms", "delete")
 		require.NoError(t, err, tc.subject)
 		assert.True(t, allowed, "%s resolves through the pinned REST transport", tc.subject)
 		require.Len(t, asked, 1, tc.subject)
@@ -557,7 +562,7 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_PagesThroughTheUserList(t *testi
 			var asked []*sdkiam.CheckRequest
 			authz := &iamTokenAuthorizer{pep: pepGrantingRole("kms-operator", "kms", "delete", &asked), iam: iam}
 			peer := &platformtoken.AuthorizedContext{Subject: tc.subject, TenantID: "acme"}
-			allowed, err := authz.CheckPeerPermission(context.Background(), peer, "kms", "delete")
+			allowed, err := checkCertificateSubject(authz, peer, "kms", "delete")
 			require.NoError(t, err, tc.subject)
 			assert.True(t, allowed, "%s on page %d is found", tc.subject, 4)
 			require.Len(t, asked, 1, tc.subject)
@@ -573,7 +578,7 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_PagesThroughTheUserList(t *testi
 			iam: &storedUsersIAM{pageSize: 2, users: append(append([]*sdkiam.User{admin}, filler(3)...), dup)},
 		}
 		peer := &platformtoken.AuthorizedContext{Subject: "admin", TenantID: "acme"}
-		allowed, err := authz.CheckPeerPermission(context.Background(), peer, "kms", "delete")
+		allowed, err := checkCertificateSubject(authz, peer, "kms", "delete")
 		require.NoError(t, err)
 		assert.False(t, allowed)
 		assert.Empty(t, asked)
@@ -583,7 +588,7 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_PagesThroughTheUserList(t *testi
 		iam := &storedUsersIAM{pageSize: 2, repeatToken: "0", users: []*sdkiam.User{operator}}
 		authz := &iamTokenAuthorizer{pep: pepGrantingRole("kms-operator", "kms", "delete", &asked), iam: iam}
 		peer := &platformtoken.AuthorizedContext{Subject: "ops@acme.example", TenantID: "acme"}
-		allowed, err := authz.CheckPeerPermission(context.Background(), peer, "kms", "delete")
+		allowed, err := checkCertificateSubject(authz, peer, "kms", "delete")
 		require.NoError(t, err)
 		assert.False(t, allowed)
 		assert.Empty(t, asked)
@@ -605,7 +610,7 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_OnePageWithThePinnedSDK(t *testi
 		iam := &storedUsersIAM{pageSize: 1, omitToken: true, users: []*sdkiam.User{first, operator}}
 		authz := &iamTokenAuthorizer{pep: pepGrantingRole("kms-operator", "kms", "delete", &asked), iam: iam}
 		peer := &platformtoken.AuthorizedContext{Subject: "ops@acme.example", TenantID: "acme"}
-		allowed, err := authz.CheckPeerPermission(context.Background(), peer, "kms", "delete")
+		allowed, err := checkCertificateSubject(authz, peer, "kms", "delete")
 		require.NoError(t, err)
 		assert.False(t, allowed, "a caller past the first page is denied")
 		assert.Empty(t, asked, "the PEP is not asked")
@@ -617,12 +622,13 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_OnePageWithThePinnedSDK(t *testi
 		iam := &storedUsersIAM{pageSize: 1, users: []*sdkiam.User{first, operator}}
 		authz := &iamTokenAuthorizer{pep: pepGrantingRole("kms-operator", "kms", "delete", &asked), iam: iam}
 		peer := &platformtoken.AuthorizedContext{Subject: "ops@acme.example", TenantID: "acme"}
-		allowed, err := authz.CheckPeerPermission(context.Background(), peer, "kms", "delete")
+		allowed, err := checkCertificateSubject(authz, peer, "kms", "delete")
 		require.NoError(t, err)
 		assert.True(t, allowed, "the caller on the second page is found")
 		require.Len(t, asked, 1)
 		assert.Equal(t, "7402", asked[0].Subject.ID)
-		assert.Equal(t, []string{"", "1"}, iam.tokensSent, "the returned token is sent back")
+		require.GreaterOrEqual(t, len(iam.tokensSent), 2)
+		assert.Equal(t, []string{"", "1"}, iam.tokensSent[:2], "the returned token is sent back")
 	})
 }
 
@@ -658,7 +664,7 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_CarriesGroupsAndAttributes(t *te
 	check := func(subject string) bool {
 		t.Helper()
 		peer := &platformtoken.AuthorizedContext{Subject: subject, TenantID: "acme"}
-		allowed, err := authz.CheckPeerPermission(context.Background(), peer, "kms", "delete")
+		allowed, err := checkCertificateSubject(authz, peer, "kms", "delete")
 		require.NoError(t, err, subject)
 		return allowed
 	}

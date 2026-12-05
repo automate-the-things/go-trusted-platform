@@ -21,6 +21,8 @@ import (
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
 )
 
 // tokenPrincipal is the caller a validated token names — the IAM subject a
@@ -108,12 +110,17 @@ func (a *iamTokenAuthorizer) CheckPeerPermission(ctx context.Context, authCtx *p
 	if authCtx == nil || authCtx.Subject == "" || authCtx.TenantID == "" {
 		return false, nil
 	}
+	// The peer's Subject is the IAM user ID mtlsPeerAuthenticator resolved
+	// from the certificate; the handlers read the same Subject
+	// (resolveCallerUserID), so the PEP decides on the subject they act as.
+	// The user is read again here so a user disabled since the handshake
+	// loses access at once.
 	user, ok := a.certificateUser(ctx, authCtx.TenantID, authCtx.Subject)
 	if !ok {
 		return false, nil
 	}
 	return checkPrincipalPermission(ctx, a.pep, &tokenPrincipal{
-		Subject:    user.ID,
+		Subject:    authCtx.Subject,
 		TenantID:   authCtx.TenantID,
 		Roles:      user.Roles,
 		Groups:     user.Groups,
@@ -146,27 +153,59 @@ const certificateUserMaxPages = 1000
 // the lookup fails, no user or more than one user matches, the matched user
 // has no ID or belongs to another tenant: the caller denies, and the cause
 // is not passed on.
-func (a *iamTokenAuthorizer) certificateUser(ctx context.Context, tenantID, subject string) (*sdkiam.User, bool) {
-	if a.iam == nil {
+func (a *iamTokenAuthorizer) certificateUser(ctx context.Context, tenantID, userID string) (*sdkiam.User, bool) {
+	return lookupCertificateUser(ctx, a.iam, tenantID, func(candidate *sdkiam.User) bool {
+		return candidate.ID == userID
+	})
+}
+
+// certificateSubjectIsEmail reports whether the certificate identity's
+// subject came from its SAN email. Only then is the subject looked up by
+// email: a CN that holds an '@' is a username (#2082 review).
+func certificateSubjectIsEmail(identity *auth.Identity) bool {
+	return identity != nil && identity.Email != "" && identity.ID == identity.Email
+}
+
+// certificateUserMatcher matches a stored user to a certificate subject: by
+// normalized email for a SAN email subject, else by exact username.
+func certificateUserMatcher(subject string, fromEmail bool) func(*sdkiam.User) bool {
+	if fromEmail {
+		normalized := normalizeCertificateEmail(subject)
+		return func(candidate *sdkiam.User) bool {
+			return normalizeCertificateEmail(candidate.Email) == normalized
+		}
+	}
+	return func(candidate *sdkiam.User) bool { return candidate.Username == subject }
+}
+
+// certificateUserActive reports whether the stored user may act: its
+// lifecycle is active (or, from a transport that fills only the SDK status,
+// the status is active). Any other or unknown state is refused.
+func certificateUserActive(user *sdkiam.User) bool {
+	if user.Lifecycle != "" {
+		return user.Lifecycle == "active"
+	}
+	return user.Status == sdkiam.UserStatusActive
+}
+
+// lookupCertificateUser lists the tenant's users to the last page (the
+// pinned SDK serves no lookup by email, username or ID over every transport;
+// go-quicbaas #2709 pages ListUsers) and returns the one match. It fails
+// closed: no IAM client, a list error, a page that says HasMore but names no
+// next page, a repeated token, more than certificateUserMaxPages pages, no
+// match, more than one match, a match in another tenant, or a user that is
+// not active.
+func lookupCertificateUser(ctx context.Context, iam quicbaassdk.IAMClient, tenantID string, match func(*sdkiam.User) bool) (*sdkiam.User, bool) {
+	if iam == nil {
 		return nil, false
 	}
-	users := a.iam.User()
+	users := iam.User()
 	if users == nil {
 		return nil, false
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
-	byEmail := strings.Contains(subject, "@")
-	var normalized string
-	if byEmail {
-		normalized = normalizeCertificateEmail(subject)
-	}
-	// Pages are read while the server returns a next-page token: with a
-	// token, a principal on a later page is found and a second user with
-	// the same name on a later page makes the subject ambiguous (denied).
-	// The pinned SDK returns no token, so in practice one page is read and
-	// a principal not on it is denied.
-	var match *sdkiam.User
+	var found *sdkiam.User
 	seenTokens := map[string]bool{}
 	pageToken := ""
 	for {
@@ -179,22 +218,22 @@ func (a *iamTokenAuthorizer) certificateUser(ctx context.Context, tenantID, subj
 		}
 		for i := range resp.Users {
 			candidate := &resp.Users[i]
-			if byEmail {
-				if normalizeCertificateEmail(candidate.Email) != normalized {
-					continue
-				}
-			} else if candidate.Username != subject {
+			if !match(candidate) {
 				continue
 			}
-			if match != nil {
+			if found != nil {
+				// An ambiguous subject is refused.
 				return nil, false
 			}
-			match = candidate
+			found = candidate
 		}
 		next := resp.Pagination.NextPageToken
 		if next == "" {
-			// A server that says it has more but names no next page
-			// cannot be paged further; the pages read decide.
+			if resp.Pagination.HasMore {
+				// More users exist but cannot be read: a later
+				// duplicate could not be ruled out.
+				return nil, false
+			}
 			break
 		}
 		if seenTokens[next] || len(seenTokens) >= certificateUserMaxPages {
@@ -204,10 +243,18 @@ func (a *iamTokenAuthorizer) certificateUser(ctx context.Context, tenantID, subj
 		seenTokens[next] = true
 		pageToken = next
 	}
-	if match == nil || match.ID == "" || match.TenantID != tenantID {
+	if found == nil || found.ID == "" || found.TenantID != tenantID || !certificateUserActive(found) {
 		return nil, false
 	}
-	return match, true
+	return found, true
+}
+
+// ErrCertificateUserNotResolved is returned when a verified client
+// certificate maps to no single active IAM user in its tenant.
+type ErrCertificateUserNotResolved struct{}
+
+func (ErrCertificateUserNotResolved) Error() string {
+	return "the client certificate maps to no single active IAM user"
 }
 
 // normalizeCertificateEmail mirrors the IAM store's NormalizeEmail
