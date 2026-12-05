@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 	"github.com/stretchr/testify/assert"
@@ -49,7 +51,7 @@ func driftCIDRKey(cidr string) uint64 {
 
 func assertNoIndexRow(t *testing.T, c *indexWriteFailClient, id uint64) {
 	t.Helper()
-	_, found, err := c.MockQuicBaaSClient.Get(context.Background(), entityTypeIndex, id)
+	_, found, err := c.Get(context.Background(), entityTypeIndex, id)
 	require.NoError(t, err)
 	assert.False(t, found, "index row left behind")
 }
@@ -239,4 +241,131 @@ func TestQuicBaaSBackend_UpdatePool_RenamePoolWriteFailureKeepsOldName(t *testin
 	_, err = backend.GetPoolByName(ctx, "after")
 	assert.Equal(t, ipam.ErrPoolNotFound, err)
 	assertNoIndexRow(t, client, driftNameKey("after"))
+}
+
+// pausingClient parks the first client call that matches pause until
+// release is closed, and signals paused when it gets there, so a test can
+// run a second backend call in the middle of the first one.
+type pausingClient struct {
+	*MockQuicBaaSClient
+	pause   func(op, entityType string) bool
+	once    sync.Once
+	paused  chan struct{}
+	release chan struct{}
+}
+
+func newPausingClient(pause func(op, entityType string) bool) *pausingClient {
+	return &pausingClient{
+		MockQuicBaaSClient: NewMockQuicBaaSClient(),
+		pause:              pause,
+		paused:             make(chan struct{}),
+		release:            make(chan struct{}),
+	}
+}
+
+func (c *pausingClient) park(op, entityType string) {
+	if !c.pause(op, entityType) {
+		return
+	}
+	first := false
+	c.once.Do(func() { first = true })
+	if first {
+		close(c.paused)
+		<-c.release
+	}
+}
+
+func (c *pausingClient) Put(ctx context.Context, entityType string, id uint64, data []byte) error {
+	c.park("put", entityType)
+	return c.MockQuicBaaSClient.Put(ctx, entityType, id, data)
+}
+
+func (c *pausingClient) Delete(ctx context.Context, entityType string, id uint64) error {
+	c.park("delete", entityType)
+	return c.MockQuicBaaSClient.Delete(ctx, entityType, id)
+}
+
+// runDuringPause starts second while the first call is parked, gives it the
+// chance to finish (it does when nothing serializes the two), then lets the
+// first call go on and waits for both.
+func runDuringPause(t *testing.T, c *pausingClient, first, second func() error) (error, error) {
+	t.Helper()
+	firstErr := make(chan error, 1)
+	go func() { firstErr <- first() }()
+	select {
+	case <-c.paused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first call never reached the pause point")
+	}
+	secondErr := make(chan error, 1)
+	go func() { secondErr <- second() }()
+	select {
+	case err := <-secondErr:
+		close(c.release)
+		return <-firstErr, err
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(c.release)
+	return <-firstErr, <-secondErr
+}
+
+func TestQuicBaaSBackend_DeletePool_CleanupAfterRecreateKeepsReplacement(t *testing.T) {
+	ctx := context.Background()
+	var armed atomic.Bool
+	client := newPausingClient(func(op, entityType string) bool {
+		return armed.Load() && op == "delete" && entityType == entityTypeIndex
+	})
+	backend, err := NewQuicBaaSBackend(client, nil)
+	require.NoError(t, err)
+	cidr := netip.MustParsePrefix("10.42.0.0/24")
+	require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{ID: "p-old", Name: "reuse", CIDR: cidr}))
+
+	// DeletePool parks after the pool record is gone, before its index
+	// clean-up; a CreatePool reusing the name and CIDR runs meanwhile.
+	armed.Store(true)
+	delErr, createErr := runDuringPause(t, client,
+		func() error { return backend.DeletePool(ctx, "p-old") },
+		func() error { return backend.CreatePool(ctx, &ipam.Pool{ID: "p-new", Name: "reuse", CIDR: cidr}) })
+	require.NoError(t, delErr)
+	require.NoError(t, createErr)
+
+	byName, err := backend.GetPoolByName(ctx, "reuse")
+	require.NoError(t, err)
+	assert.Equal(t, "p-new", byName.ID)
+	byCIDR, err := backend.GetPoolByCIDR(ctx, cidr)
+	require.NoError(t, err)
+	assert.Equal(t, "p-new", byCIDR.ID)
+}
+
+func TestQuicBaaSBackend_CreatePool_ConcurrentSameNameOneWins(t *testing.T) {
+	ctx := context.Background()
+	client := newPausingClient(func(op, entityType string) bool {
+		return op == "put" && entityType == entityTypeIndex
+	})
+	backend, err := NewQuicBaaSBackend(client, nil)
+	require.NoError(t, err)
+
+	// The first CreatePool parks after its checks, before its name index
+	// row is written; a second one with the same name and a disjoint CIDR
+	// runs meanwhile.
+	errA, errB := runDuringPause(t, client,
+		func() error {
+			return backend.CreatePool(ctx, &ipam.Pool{ID: "p-a", Name: "same", CIDR: netip.MustParsePrefix("10.43.0.0/24")})
+		},
+		func() error {
+			return backend.CreatePool(ctx, &ipam.Pool{ID: "p-b", Name: "same", CIDR: netip.MustParsePrefix("10.44.0.0/24")})
+		})
+
+	wins := 0
+	for _, err := range []error{errA, errB} {
+		if err == nil {
+			wins++
+		} else {
+			assert.Equal(t, ipam.ErrPoolNameExists, err)
+		}
+	}
+	assert.Equal(t, 1, wins, "exactly one CreatePool may take the name")
+	pools, err := backend.ListPools(ctx)
+	require.NoError(t, err)
+	assert.Len(t, pools, 1)
 }
