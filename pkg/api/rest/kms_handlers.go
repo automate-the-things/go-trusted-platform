@@ -518,12 +518,12 @@ func (h *KMSHandlers) RegisterRoutes(router *mux.Router) {
 	// Key management operations
 	router.HandleFunc("/api/v1/kms/keys", h.handleGenerateKey).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/kms/keys", h.handleListKeys).Methods(http.MethodGet)
-	router.HandleFunc("/api/v1/kms/keys/import", h.handleImportKey).Methods(http.MethodPost)
+	router.HandleFunc("/api/v1/kms/keys/import", h.guard.Require(kmsScopeWrite, h.handleImportKey)).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/kms/keys/{id}", h.handleGetKey).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/kms/keys/{id}", h.handleDeleteKey).Methods(http.MethodDelete)
 	router.HandleFunc("/api/v1/kms/keys/{id}/rotate", h.handleRotateKey).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/kms/keys/{id}/export", h.handleExportKey).Methods(http.MethodGet)
-	router.HandleFunc("/api/v1/kms/keys/{id}/versions", h.handleGetKeyVersions).Methods(http.MethodGet)
+	router.HandleFunc("/api/v1/kms/keys/{id}/versions", h.guard.Require(kmsScopeRead, h.handleGetKeyVersions)).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/kms/keys/{id}/status", h.guard.Require(kmsScopeWrite, h.handleUpdateKeyStatus)).Methods(http.MethodPut)
 
 	// Cryptographic operations

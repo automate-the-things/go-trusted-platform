@@ -16,6 +16,9 @@ package rest
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -527,9 +530,24 @@ var _ KMSService = (*mockKMSService)(nil)
 // =============================================================================
 
 func setupKMSTestHandler(svc *mockKMSService) (*KMSHandlers, *mux.Router) {
-	logger := slog.Default()
-	handlers := NewKMSHandlers(svc, logger)
+	return kmsGrantedRouter(NewKMSHandlers(svc, slog.Default()))
+}
+
+// kmsGrantedRouter registers handlers' routes so that the scoped ones
+// (import, versions, status) have a caller: a request with no credential
+// arrives as a verified peer granted the KMS read and write scopes.
+func kmsGrantedRouter(handlers *KMSHandlers) (*KMSHandlers, *mux.Router) {
+	guard := NewScopeGuard(nil, grantingPeers{scopes: []string{kmsScopeRead, kmsScopeWrite}}, nil)
+	handlers = handlers.WithScopeGuard(guard)
 	router := mux.NewRouter()
+	router.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.TLS == nil && r.Header.Get("Authorization") == "" {
+				r.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{{Subject: pkix.Name{CommonName: "operator"}}}}}
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
 	handlers.RegisterRoutes(router)
 	return handlers, router
 }
@@ -1333,9 +1351,7 @@ func TestHandleGetKeyVersions(t *testing.T) {
 	})
 
 	t.Run("returns error when service not available", func(t *testing.T) {
-		handlers := NewKMSHandlers(nil, slog.Default())
-		router := mux.NewRouter()
-		handlers.RegisterRoutes(router)
+		_, router := kmsGrantedRouter(NewKMSHandlers(nil, slog.Default()))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/kms/keys/test-key/versions", nil)
 		w := httptest.NewRecorder()
@@ -1468,9 +1484,7 @@ func TestHandleImportKey(t *testing.T) {
 	})
 
 	t.Run("returns error when service not available", func(t *testing.T) {
-		handlers := NewKMSHandlers(nil, slog.Default())
-		router := mux.NewRouter()
-		handlers.RegisterRoutes(router)
+		_, router := kmsGrantedRouter(NewKMSHandlers(nil, slog.Default()))
 
 		reqBody := KMSImportKeyRequest{
 			Name:        "key",
@@ -3034,8 +3048,7 @@ func TestKMSKeySpecNamesAtTheRoutes(t *testing.T) {
 		},
 	}
 	post := func(t *testing.T, svc KMSService, path string, body any) *http.Response {
-		router := mux.NewRouter()
-		NewKMSHandlers(svc, slog.Default()).RegisterRoutes(router)
+		_, router := kmsGrantedRouter(NewKMSHandlers(svc, slog.Default()))
 		encoded, err := json.Marshal(body)
 		require.NoError(t, err)
 		w := httptest.NewRecorder()
