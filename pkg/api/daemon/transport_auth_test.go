@@ -413,9 +413,11 @@ func TestSelectQUICAuth_EmbeddedPEP_RefusesLocalTokenListener(t *testing.T) {
 			var want ErrEmbeddedPEPUnavailable
 			require.True(t, errors.As(err, &want), "error is %T (%v), want ErrEmbeddedPEPUnavailable", err, err)
 			assert.Equal(t, transportQUIC, want.Transport)
-			for _, remedy := range []string{"platform-token", "--enable-mtls"} {
+			for _, remedy := range []string{"platform-token", "remote quicbaas"} {
 				assert.Contains(t, err.Error(), remedy)
 			}
+			assert.NotContains(t, err.Error(), "--enable-mtls",
+				"QUIC refuses mTLS on the embedded PEP too; the remedy must not name it (#2082 review)")
 			assert.Nil(t, mw)
 			assert.Nil(t, validator)
 		})
