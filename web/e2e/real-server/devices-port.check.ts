@@ -86,4 +86,9 @@ assert.ok(port.includes("from './fixtures/wire'"), "devices-port.spec.ts imports
 assert.ok(!port.includes('deviceOf(await res.json())'), 'devices-port.spec.ts reads no device from the raw envelope');
 assert.ok(!port.includes('deviceOf(body)'), 'devices-port.spec.ts reads no created device from the raw envelope');
 
+// CI #2706: an assertion message that awaits res.text() reads the body even on
+// a 200 the page has moved past, and Chromium has dropped it by then.
+assert.ok(!port.includes('await res.text()'), 'devices-port.spec.ts reads no response body in an assertion message');
+assert.ok(port.includes('statusMessage('), 'devices-port.spec.ts reads a refused body through statusMessage');
+
 console.log('devices-port.check: ok');
