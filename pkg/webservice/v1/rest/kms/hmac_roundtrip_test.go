@@ -122,7 +122,7 @@ func (freshDataKeyKMS) GenerateDataKey(_ context.Context, _ *xkmssdk.KeyAttribut
 func TestUpstreamCryptoManagerHMACRoundTrip(t *testing.T) {
 	t.Skip("upstream gap in go-quicbaas v0.12.0-alpha: MemoryCryptoManager.GenerateHMAC keys the MAC " +
 		"with a fresh random data key per call (KMSService.GenerateDataKey), so VerifyHMAC never matches; " +
-		"fixed upstream by go-quicbaas#1782; unskip with the go-quicbaas pin bump #906/#937")
+		"fixed upstream by go-quicbaas#1782; unskip with the go-quicbaas pin bump #2735")
 
 	m := quicbaascrypto.NewMemoryCryptoManager(freshDataKeyKMS{})
 	ctx := context.Background()

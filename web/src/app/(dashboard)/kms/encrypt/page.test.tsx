@@ -118,7 +118,7 @@ describe('KMSCryptoToolsPage', () => {
 
   // The pinned go-quicbaas (v0.12.0-alpha) keys each MAC with a fresh random
   // data key (go-quicbaas#1782), so a verify of a just-computed MAC answers
-  // Invalid. HMAC compute and verify stay withheld until the pin bump (#906, #937).
+  // Invalid. HMAC compute and verify stay withheld until the pin bump (#2735).
   it('withholds HMAC compute and verify with the pin bump reason and sends nothing', async () => {
     const sent = stubControlPlane(routes());
     renderPage();
@@ -128,10 +128,10 @@ describe('KMSCryptoToolsPage', () => {
     for (const name of ['Compute HMAC', 'Verify HMAC']) {
       const button = screen.getByRole('button', { name }) as HTMLButtonElement;
       expect(button.disabled).toBe(true);
-      expect(button.getAttribute('title')).toBe('HMAC waits on the go-quicbaas pin bump (#906)');
+      expect(button.getAttribute('title')).toBe('HMAC waits on the go-quicbaas pin bump (#2735)');
       fireEvent.click(button);
     }
-    expect(screen.getByTestId('hmac-withheld').textContent).toBe('HMAC waits on the go-quicbaas pin bump (#906)');
+    expect(screen.getByTestId('hmac-withheld').textContent).toBe('HMAC waits on the go-quicbaas pin bump (#2735)');
     expect(screen.queryByTestId('hmac-verdict')).toBeNull();
     expect(sent.filter((r) => r.path.startsWith('/api/v1/kms/hmac'))).toEqual([]);
   });
