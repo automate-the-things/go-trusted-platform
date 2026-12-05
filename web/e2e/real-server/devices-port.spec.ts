@@ -1,7 +1,7 @@
 import type { Page, Response } from '@playwright/test';
 import type { PlatformClient } from 'trusted-platform-sdk';
 import { test, expect } from './fixtures';
-import { unwrapPayload } from './fixtures/wire';
+import { statusMessage, unwrapPayload } from './fixtures/wire';
 
 /**
  * The Devices Management cases of the mocked web/e2e/devices.spec.ts, against
@@ -70,7 +70,7 @@ async function openDevices(page: Page): Promise<void> {
   const list = page.waitForResponse(isList);
   await page.goto('/devices/');
   const res = await list;
-  expect(res.status(), `GET /api/v1/devices: ${await res.text()}`).toBe(200);
+  expect(res.status(), await statusMessage(res, (s) => s === 200, 'GET /api/v1/devices')).toBe(200);
   await expect(page.getByText('Loading devices...')).toBeHidden();
 }
 
