@@ -13,7 +13,18 @@
 
 package deployer
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
+
+// TestMain runs this package's tests, whose fixtures deploy over SSH, with
+// the non-FIPS transport default under `make test-fips` too.
+// TestDeployConfigApplyDefaultsTransportForMode tests both modes.
+func TestMain(m *testing.M) {
+	fipsProcess = func() bool { return false }
+	os.Exit(m.Run())
+}
 
 // TestDeployConfigApplyDefaultsTransportForMode: in a FIPS process an empty
 // transport means the QUIC deploy agent; outside FIPS it still means SSH.

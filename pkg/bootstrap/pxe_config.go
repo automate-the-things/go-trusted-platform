@@ -14,6 +14,7 @@
 package bootstrap
 
 import (
+	"crypto/fips140"
 	"net"
 	"os"
 	"path/filepath"
@@ -273,9 +274,10 @@ type DeployerConfig struct {
 	KnownHostsPath string `yaml:"known_hosts_path"`
 
 	// Transport selects how the orchestrator reaches the deployer host:
-	// "ssh" (the default when empty: user, ssh_key and known_hosts_path)
-	// or "quic", the QUIC deploy agent (cmd/deploy-agent) with no SSH on
-	// the host (agent_cert, agent_key and agent_ca).
+	// "ssh" (user, ssh_key and known_hosts_path) or "quic", the QUIC
+	// deploy agent (cmd/deploy-agent) with no SSH on the host (agent_cert,
+	// agent_key and agent_ca). Empty means "ssh", except in a FIPS process
+	// (crypto/fips140 enabled), where it means "quic" and "ssh" is refused.
 	Transport string `yaml:"transport,omitempty"`
 
 	// AgentPort is the deploy agent's UDP port. Empty means 7443.
@@ -586,14 +588,33 @@ func (d *DeployerConfig) validateRouter() error {
 
 // validateTransport checks the deploy transport at config-load time:
 // transport is "ssh" (or empty) or "quic", and quic names the agent's
-// client certificate, key and CA bundle. The SSH fields are checked when
-// the deployer is built (NewLinuxDeployerAdapter).
+// client certificate, key and CA bundle. In a FIPS process empty means
+// "quic" and "ssh" is refused (validateTransportForMode). The SSH fields
+// are checked when the deployer is built (NewLinuxDeployerAdapter).
 func (d *DeployerConfig) validateTransport() error {
+	return d.validateTransportForMode(fipsProcess())
+}
+
+// validateTransportForMode is validateTransport with the FIPS mode as a
+// parameter, so both modes are tested in one process. In a FIPS process an
+// empty transport means quic and ssh is refused; outside FIPS an empty
+// transport means ssh.
+// fipsProcess reports whether this process runs in FIPS 140-3 mode; it is
+// crypto/fips140.Enabled. It is a variable only so this package's TestMain
+// can run the tests whose fixtures deploy over SSH with the non-FIPS rule
+// under `make test-fips`; the FIPS rule itself is tested with the mode as a
+// parameter (validateTransportForMode).
+var fipsProcess = fips140.Enabled
+
+func (d *DeployerConfig) validateTransportForMode(fips bool) error {
 	if err := validateExplicitPort("deployer.agent_port", d.AgentPort); err != nil {
 		return err
 	}
-	switch d.Transport {
-	case "", deployer.TransportSSH:
+	switch d.effectiveTransportForMode(fips) {
+	case deployer.TransportSSH:
+		if fips {
+			return ErrInvalidConfig{Field: "deployer.transport", Reason: "\"" + deployer.TransportSSH + "\" is not a FIPS 140-3 transport: a FIPS build deploys over \"" + deployer.TransportQUIC + "\" (set deployer.agent_cert, agent_key and agent_ca)"}
+		}
 		return nil
 	case deployer.TransportQUIC:
 		for _, f := range []struct{ name, value string }{
@@ -611,10 +632,25 @@ func (d *DeployerConfig) validateTransport() error {
 	}
 }
 
+// effectiveTransport is the transport this process deploys over: the
+// configured one, or for an empty one deployer.DefaultTransportForMode.
+func (d *DeployerConfig) effectiveTransport() string {
+	return d.effectiveTransportForMode(fipsProcess())
+}
+
+// effectiveTransportForMode is effectiveTransport with the FIPS mode as a
+// parameter.
+func (d *DeployerConfig) effectiveTransportForMode(fips bool) string {
+	if d.Transport == "" {
+		return deployer.DefaultTransportForMode(fips)
+	}
+	return d.Transport
+}
+
 // IsQUIC reports whether the deployer host is reached over the QUIC
 // deploy agent rather than SSH.
 func (d *DeployerConfig) IsQUIC() bool {
-	return d.Transport == deployer.TransportQUIC
+	return d.effectiveTransport() == deployer.TransportQUIC
 }
 
 // remoteConfig is the deployer.DeployConfig connection part of this
@@ -625,7 +661,7 @@ func (d *DeployerConfig) remoteConfig() deployer.DeployConfig {
 		User:            d.User,
 		SSHKeyPath:      expandUserHome(d.SSHKey),
 		KnownHostsPath:  expandUserHome(d.KnownHostsPath),
-		Transport:       d.Transport,
+		Transport:       d.effectiveTransport(),
 		AgentPort:       d.AgentPort,
 		AgentCertPath:   expandUserHome(d.AgentCert),
 		AgentKeyPath:    expandUserHome(d.AgentKey),
