@@ -48,6 +48,7 @@ const (
 // go-quicbaas bump (#2735) and the qrdb-backed GenericDAO (row 1, #2412) land.
 type RegistryManifest struct {
 	ID         uint64        `json:"id"`
+	Namespace  string        `json:"namespace"`
 	Repository string        `json:"repository"`
 	Reference  string        `json:"reference"`
 	Digest     string        `json:"digest"`
@@ -70,6 +71,7 @@ func (e *RegistryManifest) SetEntityID(id uint64) { e.ID = id }
 // go-quicbaas bump (#2735) and the qrdb-backed GenericDAO (row 1, #2412) land.
 type RegistryTag struct {
 	ID         uint64 `json:"id"`
+	Namespace  string `json:"namespace"`
 	Repository string `json:"repository"`
 	Tag        string `json:"tag"`
 	Digest     string `json:"digest"`
@@ -141,6 +143,7 @@ func (s *QuicBaaSStorage) storeManifestEntity(ctx context.Context, ref string, m
 	}
 	entity := &RegistryManifest{
 		ID:         registryEntityID(s.manifestKey(ref)),
+		Namespace:  s.namespace,
 		Repository: repo,
 		Reference:  ref,
 		Digest:     digest,
@@ -153,6 +156,7 @@ func (s *QuicBaaSStorage) storeManifestEntity(ctx context.Context, ref string, m
 	if !isDigestReference(ref) {
 		tag := &RegistryTag{
 			ID:         registryEntityID(s.tagKey(ref)),
+			Namespace:  s.namespace,
 			Repository: repo,
 			Tag:        tagOrDigest,
 			Digest:     manifest.Config.Digest,
@@ -231,8 +235,13 @@ func (s *QuicBaaSStorage) listManifestEntities(ctx context.Context, opts ListOpt
 
 	// Query on an unindexed server (and the mock) returns every entity of
 	// the type, so the repository and prefix filter is always applied.
+	// Registries with different WithStorageNamespace values may share one
+	// backend: a record of another namespace is never listed.
 	matched := make([]*RegistryManifest, 0, len(all))
 	for _, e := range all {
+		if e.Namespace != s.namespace {
+			continue
+		}
 		if opts.Repository != "" {
 			if e.Repository != opts.Repository {
 				continue
