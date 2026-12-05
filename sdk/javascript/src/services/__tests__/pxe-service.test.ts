@@ -86,11 +86,25 @@ describe('PXEService device routes', () => {
   describe('updateState', () => {
     const request: UpdatePXEStateRequest = {
       deviceId: 'node-3',
-      state: 'PROVISIONING_STATE_INSTALLING',
+      state: 'INSTALLING',
       reason: 'operator retry',
     };
 
-    it('PUTs the state update — the server registers PUT, and a POST would 404', async () => {
+    it('sends a full proto enum name unchanged (a plain JS caller may already pass one)', async () => {
+      vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: { device: { id: 'node-3' } } });
+
+      await service.updateState({
+        ...request,
+        state: 'PROVISIONING_STATE_FAILED' as unknown as UpdatePXEStateRequest['state'],
+      });
+
+      expect(mockClient.put).toHaveBeenCalledWith('/v1/pxe/devices/node-3/state', {
+        state: 'PROVISIONING_STATE_FAILED',
+        reason: 'operator retry',
+      });
+    });
+
+    it('PUTs the short state as the proto enum name — the server registers PUT, and a POST would 404', async () => {
       vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: { device: { id: 'node-3' } } });
 
       const result = await service.updateState(request);
