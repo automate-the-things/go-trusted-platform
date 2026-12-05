@@ -16,6 +16,7 @@ package registry
 import (
 	"context"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"sort"
 	"strconv"
@@ -279,14 +280,32 @@ func (s *QuicBaaSStorage) listManifestEntities(ctx context.Context, opts ListOpt
 // (PageSize 1000, NextPageToken dropped), so a repository with more
 // manifests would list short.
 func (s *QuicBaaSStorage) collectManifestEntities(ctx context.Context) ([]*RegistryManifest, error) {
+	// One walk over the backend's continuation tokens: the token is an ID
+	// cursor, so a record deleted behind it never shifts a later record out
+	// of the walk. GenericDAO.ForEachPage re-lists the backend per page and
+	// slices by offset, which skips a survivor when an earlier record is
+	// deleted between pages, and garbage collection reads this listing.
 	var out []*RegistryManifest
-	err := s.manifests.ForEachPage(ctx, datastore.PageQuery{Page: 1, PageSize: registryEntityPageSize},
-		func(page datastore.PageResult[*RegistryManifest]) error {
-			out = append(out, page.Entities...)
-			return nil
-		})
-	if err != nil {
-		return nil, err
+	shardID := s.manifests.ShardID()
+	token := ""
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		records, next, err := s.entityStorage.List(ctx, entityTypeRegistryManifest, registryEntityPageSize, token, shardID)
+		if err != nil {
+			return nil, err
+		}
+		for _, rec := range records {
+			e := &RegistryManifest{}
+			if err := datastore.DecodeEntity(rec.Data, e); err != nil {
+				return nil, fmt.Errorf("decode manifest record %d: %w", rec.ID, err)
+			}
+			out = append(out, e)
+		}
+		if next == "" || next == token {
+			return out, nil
+		}
+		token = next
 	}
-	return out, nil
 }
