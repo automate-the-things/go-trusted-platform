@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/gorilla/mux"
@@ -55,7 +56,40 @@ type Router struct {
 	server          platformv1.CeremonyServiceServer
 	respWriter      response.HttpWriter
 	scopeAuthorizer middleware.ScopeAuthorizer
+	systemTenant    func(http.Handler) http.Handler
 	router.WebServiceRouter
+}
+
+// maxCeremonyBody caps a ceremony request body at the platform-config
+// handler's 1 MiB: every ceremony request is a few PINs, names and PEMs.
+const maxCeremonyBody = 1 << 20
+
+// ErrMalformedBody is the 400 a ceremony body that does not decode answers.
+// It names the offending field only: protojson quotes the offending value
+// in its error, and a ceremony body carries the SO and user PINs, so the
+// decoder's error never reaches the answer or the log (#2158 round 32a).
+type ErrMalformedBody struct {
+	Field string
+}
+
+func (e ErrMalformedBody) Error() string {
+	if e.Field == "" {
+		return "ceremony: malformed request body"
+	}
+	return "ceremony: malformed request body: invalid field " + e.Field
+}
+
+// protojsonField finds the field name in a protojson error ("invalid value
+// for string field soPin: 1234", "unknown field \"x\""). Only an identifier
+// is kept, so no part of a value can pass.
+var protojsonField = regexp.MustCompile(`field "?([A-Za-z_][A-Za-z0-9_]{0,63})\b`)
+
+// malformedBody maps a decode error to ErrMalformedBody.
+func malformedBody(err error) ErrMalformedBody {
+	if m := protojsonField.FindStringSubmatch(err.Error()); m != nil {
+		return ErrMalformedBody{Field: m[1]}
+	}
+	return ErrMalformedBody{}
 }
 
 // NewRouter creates a new ceremony REST router.
@@ -72,6 +106,13 @@ func NewRouter(
 // not scopes) every route fails closed with 403 (#1990, #2158 Codex).
 func (r *Router) SetScopeAuthorizer(authorizer middleware.ScopeAuthorizer) {
 	r.scopeAuthorizer = authorizer
+}
+
+// SetSystemTenantGuard sets the guard that admits only callers in the
+// system tenant. Without one every route answers 403: the ceremony
+// initialises the one platform CA, which no other tenant may touch.
+func (r *Router) SetSystemTenantGuard(guard func(http.Handler) http.Handler) {
+	r.systemTenant = guard
 }
 
 // RegisterRoutes mounts the ceremony routes, the same paths the daemon REST
@@ -114,12 +155,13 @@ func (r *Router) route(scope string, handler http.HandlerFunc) http.Handler {
 // configured the route fails closed: it answers 403 and never calls handler,
 // as scopeRouteGuard.Require does (#1990, #2158 Codex).
 func (r *Router) requireScope(scope string, handler http.HandlerFunc) http.Handler {
-	if r.scopeAuthorizer == nil {
+	if r.scopeAuthorizer == nil || r.systemTenant == nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 		})
 	}
-	return r.scopeAuthorizer.RequireScope(scope)(handler)
+	// Only the system tenant may reach the ceremony (#2158 round 32a).
+	return r.systemTenant(r.scopeAuthorizer.RequireScope(scope)(handler))
 }
 
 // ensure reports whether the backing service is configured, writing a 503
@@ -135,12 +177,12 @@ func (r *Router) ensure(w http.ResponseWriter, req *http.Request) bool {
 // decode reads the request body into msg, writing a 400 when it is not
 // valid JSON for msg or when the body cannot be read in full.
 func (r *Router) decode(w http.ResponseWriter, req *http.Request, msg proto.Message) bool {
-	if err := acceptWireEnums(req); err != nil {
+	if err := acceptWireEnums(w, req); err != nil {
 		r.respWriter.Error400(w, req, &protorest.ErrReadBodyFailed{Cause: err})
 		return false
 	}
 	if err := protorest.DecodeRequest(req, msg); err != nil {
-		r.respWriter.Error400(w, req, err)
+		r.respWriter.Error400(w, req, malformedBody(err))
 		return false
 	}
 	return true
@@ -162,11 +204,11 @@ var wireEnumPrefixes = map[string]string{
 // cannot be read in full is reported to the caller, never replaced by the
 // partial bytes, so the request is refused rather than decoded from a
 // truncated body.
-func acceptWireEnums(req *http.Request) error {
+func acceptWireEnums(w http.ResponseWriter, req *http.Request) error {
 	if req.Body == nil {
 		return nil
 	}
-	raw, err := io.ReadAll(req.Body)
+	raw, err := io.ReadAll(http.MaxBytesReader(w, req.Body, maxCeremonyBody))
 	_ = req.Body.Close()
 	if err != nil {
 		return err
