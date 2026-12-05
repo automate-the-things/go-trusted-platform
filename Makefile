@@ -2387,8 +2387,8 @@ DEVCONTAINER_BUILD_ARGS = --build-arg GO_IMAGE=$(GO_IMAGE) \
 
 # The BuildKit builder the devcontainer images build on. Empty builds on the
 # daemon's own builder. CI names this project's docker-container builder, so
-# its build cache is this project's alone and can be pruned without touching
-# another project's; --load copies the image into the daemon.
+# its build cache is this project's alone; --load copies the image into the
+# daemon. No target clears the daemon's cache (#2749).
 BUILDX_BUILDER ?=
 # BUILDX_CLIENT_LOAD=1 makes docker-build-it stream the image to this shell's
 # `docker load` in place of --load, so it lands in the daemon `docker` here
