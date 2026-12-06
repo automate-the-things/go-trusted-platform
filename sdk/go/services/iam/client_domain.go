@@ -386,14 +386,15 @@ func (c *Client) ValidatePolicyDomain(ctx context.Context, tenantID string, spec
 // TestPolicyDomain tests a policy and returns domain types.
 func (c *Client) TestPolicyDomain(ctx context.Context, tenantID, subjectID string, roles, groups []string, action, resource string, contextAttrs map[string]string) (*TestPolicyResult, error) {
 	resp, err := c.grpc.TestPolicy(ctx, &platformv1.TestIAMPolicyRequest{
-		TenantId:   tenantID,
-		SubjectId:  subjectID,
-		Roles:      roles,
-		Groups:     groups,
-		Action:     action,
-		Resource:   resource,
-		Context:    contextAttrs,
-		Attributes: contextAttrs,
+		TenantId:  tenantID,
+		SubjectId: subjectID,
+		Roles:     roles,
+		Groups:    groups,
+		Action:    action,
+		Resource:  resource,
+		// Request context only: the daemon builds the simulated subject
+		// from Attributes, so context must not be copied there.
+		Context: contextAttrs,
 	})
 	if err != nil {
 		return nil, &ErrTestPolicyFailed{Cause: err}
