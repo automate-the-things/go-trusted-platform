@@ -59,6 +59,13 @@ import (
 // Router mounts the versioned API and the host-root surfaces.
 var _ router.RootRouter = (*Router)(nil)
 
+// canonicalSystemTenantID is the firstboot system tenant's id, the value of
+// app.SystemTenantID (pkg/app cannot be imported here: import cycle). Guards
+// over state shared by every tenant bind to it rather than to the
+// configured operating tenant, which a lean build may leave naming an
+// ordinary tenant.
+const canonicalSystemTenantID = "system"
+
 type Router struct {
 	ca                  trustedca.CACertificateAuthority
 	caConfig            *trustedca.CAConfig
@@ -785,7 +792,11 @@ func (v1Router *Router) gatewayRoutes() {
 			v1Router.logger.Error(err,
 				"Gateway load balancer, NAT64 and perf routes fail closed: the RBAC guard could not be built")
 		} else {
-			systemTenant := guard.RequireTenant(v1Router.restHandlerRegistry.TenantID())
+			// Bound to the canonical system tenant, not the configured
+			// operating tenant: a lean build without IAM keeps a
+			// configured App.TenantID that may name an ordinary tenant,
+			// whose admins must not reach the shared gateway (#2703 Codex).
+			systemTenant := guard.RequireTenant(canonicalSystemTenantID)
 			lbRouter.SetSystemTenantGuard(systemTenant)
 			nat64Router.SetSystemTenantGuard(systemTenant)
 			perfRouter.SetSystemTenantGuard(systemTenant)
