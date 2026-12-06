@@ -632,8 +632,25 @@ func TestManager_DeleteTenantWhenBarrierClientUnresolvable(t *testing.T) {
 	if _, err := m.TenantBarrierStatus(ctx, entity.ID); !errors.Is(err, ErrBarrierClientUnavailable) {
 		t.Fatalf("TenantBarrierStatus err = %v, want ErrBarrierClientUnavailable", err)
 	}
-	if err := m.DeleteTenant(ctx, entity.ID); err != nil {
-		t.Fatalf("DeleteTenant: %v", err)
+	iamDeleted := false
+	iamClient.onDelete = func(string) error {
+		iamDeleted = true
+		return nil
+	}
+	// The barrier state is unknown: the delete refuses before any change
+	// rather than deprovisioning IAM next to a possibly sealed barrier.
+	if err := m.DeleteTenant(ctx, entity.ID); !errors.Is(err, ErrBarrierClientUnavailable) {
+		t.Fatalf("DeleteTenant err = %v, want ErrBarrierClientUnavailable", err)
+	}
+	if iamDeleted {
+		t.Fatal("IAM Delete called although the configured barrier backend failed")
+	}
+	got, err := m.GetTenant(ctx, entity.ID)
+	if err != nil {
+		t.Fatalf("GetTenant after refused delete: %v", err)
+	}
+	if got.State == StateDeleting {
+		t.Fatalf("tenant state = %v after refused delete, want unchanged", got.State)
 	}
 }
 
