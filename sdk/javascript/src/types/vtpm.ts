@@ -467,6 +467,15 @@ export interface CreateBundleResponse {
 }
 
 /**
+ * Import bundle response: POST /bundles/import answers with the imported
+ * bundle in the same shape GET /bundles/{id} uses.
+ */
+export interface ImportBundleResponse {
+  /** The imported bundle */
+  bundle: VTPMBundle;
+}
+
+/**
  * Get bundle response
  */
 export interface GetBundleResponse {
