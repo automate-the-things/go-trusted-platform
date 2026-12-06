@@ -55,6 +55,11 @@ domain: cp.example.com
 hostmaster: hostmaster@cp.example.com
 tenant-id: platform
 pin-seal-policy: true
+# Public addresses (docs/daemon/configuration.md#public-addresses). platformd
+# sends no outside request for them unless public-ip-lookup is true.
+# public-ipv4: 203.0.113.10
+# public-ipv6: 2001:db8::10
+# public-ip-lookup: false  # opt-in outside lookup
 
 secrets:
   enabled: true
