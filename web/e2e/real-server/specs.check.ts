@@ -170,4 +170,16 @@ assert.ok(templates.includes('toMatchObject(MATCH_RULES)'), 'device-templates.sp
 assert.ok(templates.includes('toBe(200)'), 'device-templates.spec.ts requires a 200 for an enabled read');
 assert.doesNotMatch(templates, /page\.route\(/, 'device-templates.spec.ts mocks no route with page.route(');
 
+// #2049 slice 4: the find-config card resolves a profile the seed assigned
+// through the SDK, and an unknown EK serial shows the miss text.
+const findConfig = fs.readFileSync(path.join(import.meta.dirname, 'device-find-config.spec.ts'), 'utf8');
+assert.ok(findConfig.includes('sdk.device.createProfile('), 'device-find-config.spec.ts seeds a profile');
+assert.ok(findConfig.includes('sdk.device.assignProfileToDevice('), 'device-find-config.spec.ts assigns through the SDK');
+assert.ok(
+  findConfig.includes("test('an unknown EK serial shows the miss text'"),
+  'device-find-config.spec.ts checks the miss text'
+);
+assert.ok(findConfig.includes('toBe(200)'), 'device-find-config.spec.ts requires a 200 for a resolved profile');
+assert.doesNotMatch(findConfig, /page\.route\(/, 'device-find-config.spec.ts mocks no route with page.route(');
+
 console.log('specs.check: ok');
