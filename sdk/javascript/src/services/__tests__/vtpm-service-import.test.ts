@@ -7,7 +7,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { VTPMService } from '../vtpm-service.js';
-import { ApiClient } from '../../client/api-client.js';
+import type { ApiClient } from '../../client/api-client.js';
 import { ApiError } from '../../errors/api-error.js';
 import type { VTPMBundle } from '../../types/vtpm.js';
 
