@@ -136,7 +136,13 @@ export default function PXEDeviceClient() {
     }
   };
 
-  const sortedEvents = [...(events.data?.events ?? [])].sort(
+  // The events read has answered for this device only when useApi holds data
+  // and none of it is another device's (useApi keeps its last data while the
+  // next read is pending): until then the card says loading, not "No events
+  // recorded." (Codex review 6207678459).
+  const eventsAnswered =
+    events.data !== undefined && (events.data.events ?? []).every((e) => !e.deviceId || e.deviceId === id);
+  const sortedEvents = [...(eventsAnswered ? (events.data?.events ?? []) : [])].sort(
     (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
   );
 
@@ -324,6 +330,8 @@ export default function PXEDeviceClient() {
                 </p>
               ) : events.isError ? (
                 <p role="alert">{events.error?.message}</p>
+              ) : !eventsAnswered ? (
+                <p className="text-sm text-muted-foreground">Loading events…</p>
               ) : sortedEvents.length === 0 ? (
                 <p className="text-sm text-muted-foreground">No events recorded.</p>
               ) : (
