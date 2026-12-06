@@ -62,3 +62,40 @@ func (c *CLIAdapter) Flush(ctx context.Context) (*FlushResult, error) {
 	}
 	return &result, nil
 }
+
+// IAKInfo runs `tpm iak info` (GetIAKInfo).
+func (c *CLIAdapter) IAKInfo(ctx context.Context) (*IdentityKeyInfoResult, error) {
+	var result IdentityKeyInfoResult
+	if err := c.runJSON(ctx, "tpm iak info", &result, "tpm", "iak", "info"); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// IAKCSR runs `tpm iak csr --common-name <cn>` (CreateIAKCSR).
+func (c *CLIAdapter) IAKCSR(ctx context.Context, commonName string) (*CSRResult, error) {
+	var result CSRResult
+	if err := c.runJSON(ctx, "tpm iak csr", &result, "tpm", "iak", "csr", "--common-name", commonName); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// IAKCert runs `tpm iak certificate` (GetIAKCertificate).
+func (c *CLIAdapter) IAKCert(ctx context.Context) (*IdentityCertResult, error) {
+	var result IdentityCertResult
+	if err := c.runJSON(ctx, "tpm iak certificate", &result, "tpm", "iak", "certificate"); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// IAKDelete runs `tpm iak delete` (DeleteIAK). The daemon refuses, so the
+// returned error carries the CLI's refusal text.
+func (c *CLIAdapter) IAKDelete(ctx context.Context) (*IdentityDeleteResult, error) {
+	var result IdentityDeleteResult
+	if err := c.runJSON(ctx, "tpm iak delete", &result, "tpm", "iak", "delete"); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
