@@ -83,4 +83,56 @@ describe('IAMService policy write wire', () => {
       priority: 2,
     });
   });
+
+  // The REST handler answers a policy write with the bare snake_case
+  // PolicyResponse (pkg/webservice/v1/rest/iam/types.go); callers read
+  // IAMPolicyResponse.policy.
+  const restPolicy = {
+    name: 'p1',
+    tenant_id: 't1',
+    description: 'd',
+    priority: 5,
+    spec_yaml: 'rules: []',
+    labels: { a: 'b' },
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-02T00:00:00Z',
+  };
+  const wantPolicy = {
+    name: 'p1',
+    tenantId: 't1',
+    description: 'd',
+    priority: 5,
+    specYaml: 'rules: []',
+    labels: { a: 'b' },
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-02T00:00:00Z',
+  };
+
+  it('createPolicy returns the REST reply as IAMPolicyResponse.policy', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: restPolicy });
+
+    const res = await service.createPolicy({ tenantId: 't1', name: 'p1', specYaml: 'rules: []' });
+
+    expect(res.success).toBe(true);
+    expect(res.data?.policy).toEqual(wantPolicy);
+    expect(res.data?.policy.name).toBe('p1');
+  });
+
+  it('updatePolicy returns the REST reply as IAMPolicyResponse.policy', async () => {
+    vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: restPolicy });
+
+    const res = await service.updatePolicy({ tenantId: 't1', policyName: 'p1', priority: 5 });
+
+    expect(res.success).toBe(true);
+    expect(res.data?.policy).toEqual(wantPolicy);
+  });
+
+  it('policy writes pass a failed reply through unchanged', async () => {
+    const failed = { success: false, error: { code: 'X', message: 'no' } };
+    vi.mocked(mockClient.post).mockResolvedValue(failed);
+    vi.mocked(mockClient.put).mockResolvedValue(failed);
+
+    expect(await service.createPolicy({ tenantId: 't1', name: 'p1', specYaml: 'x' })).toBe(failed);
+    expect(await service.updatePolicy({ tenantId: 't1', policyName: 'p1' })).toBe(failed);
+  });
 });

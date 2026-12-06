@@ -95,8 +95,18 @@ describe('IAMService policy validate/test wire', () => {
   });
 
   it('testPolicy answers a response without a decision with an ApiResponse error, never allowed:false', async () => {
+    // JSON null and an empty body (no data) are as missing as {}.
+    const replies: Array<{ success: true; data?: unknown }> = [
+      { success: true, data: null },
+      { success: true },
+      { success: true, data: undefined },
+      { success: true, data: '' },
+    ];
     for (const data of [{}, { matched_policy: 'read-only' }, { allowed: 'yes' }, { allowed: null }]) {
-      vi.mocked(mockClient.post).mockResolvedValue({ success: true, data });
+      replies.push({ success: true, data });
+    }
+    for (const reply of replies) {
+      vi.mocked(mockClient.post).mockResolvedValue(reply);
       const res = await service.testPolicy({
         tenantId: 't1', policyName: 'read-only', subjectId: 'u1', action: 'read', resource: '/x',
       });
@@ -104,6 +114,15 @@ describe('IAMService policy validate/test wire', () => {
       expect(res.data).toBeUndefined();
       expect(res.error?.code).toBe(MISSING_POLICY_DECISION);
     }
+  });
+
+  it('testPolicy passes a failed reply through unchanged', async () => {
+    const failed = { success: false, error: { code: 'X', message: 'no' } };
+    vi.mocked(mockClient.post).mockResolvedValue(failed);
+    const res = await service.testPolicy({
+      tenantId: 't1', policyName: 'read-only', subjectId: 'u1', action: 'read', resource: '/x',
+    });
+    expect(res).toBe(failed);
   });
 
   it('testPolicy keeps an explicit deny', async () => {
