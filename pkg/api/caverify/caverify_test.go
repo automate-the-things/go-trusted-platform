@@ -402,3 +402,28 @@ func TestVerify_SelfAnchoredSubordinateCAKeepsRevocation(t *testing.T) {
 		t.Fatalf("in-memory revocation: Valid=%v Revoked=%v errors=%v, want revoked", res.Valid, res.Revoked, res.Errors)
 	}
 }
+
+// TestVerify_SuppliedIntermediateKeepsItsRevocation covers a caller that
+// supplies the platform intermediate as a trust anchor: the leaf then
+// verifies on a chain ending at the intermediate, but the root's record
+// revoking the intermediate still applies.
+func TestVerify_SuppliedIntermediateKeepsItsRevocation(t *testing.T) {
+	root := issue(t, "Platform Root", nil, true, nil, nil)
+	inter := issue(t, "Platform Intermediate", root, true, nil, nil)
+	leaf := issue(t, "leaf.example.com", inter, false, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, nil)
+	ca := &fakeCA{root: root.cert, inter: inter.cert, issuing: inter.cert}
+	req := Request{Cert: leaf.cert, TrustedRoots: []*x509.Certificate{inter.cert}, VerifyRevocation: true}
+
+	clean := Verify(context.Background(), ca, PlatformResolver(ca, storesOf(nil)), req)
+	if !clean.Valid || clean.Revoked {
+		t.Fatalf("no revocation: Valid=%v Revoked=%v errors=%v, want valid", clean.Valid, clean.Revoked, clean.Errors)
+	}
+
+	stores := storesOf(map[string]fakeStore{
+		"Platform Root": {RevocationRecordKey(inter.cert.SerialNumber): true},
+	})
+	res := Verify(context.Background(), ca, PlatformResolver(ca, stores), req)
+	if res.Valid || !res.Revoked {
+		t.Fatalf("revoked supplied intermediate: Valid=%v Revoked=%v errors=%v, want revoked", res.Valid, res.Revoked, res.Errors)
+	}
+}
