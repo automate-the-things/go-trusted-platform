@@ -8,6 +8,7 @@ import type {
   DeleteEKRequest,
   CreateSRKRequest,
   DeleteSRKRequest,
+  ImportEKCertificateRequest,
   ExtendPCRRequest,
   GetRandomRequest,
   TPMActivateCredentialRequest,
@@ -46,7 +47,9 @@ export function useTPMOps() {
   const deleteEK = useMutation((req: DeleteEKRequest) => tpm.deleteEK(req));
   const createSRK = useMutation((req: CreateSRKRequest) => tpm.createSRK(req));
   const deleteSRK = useMutation((req: DeleteSRKRequest) => tpm.deleteSRK(req));
+  const importEKCertificate = useMutation((req: ImportEKCertificateRequest) => tpm.importEKCertificate(req));
   return {
+    importEKCertificate,
     createSRK,
     deleteSRK,
     createEK,
