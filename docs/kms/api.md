@@ -153,7 +153,10 @@ daemon (`pkg/api/daemon/kms_platform_service.go`), `ROTATING` reads as
 `ENABLED` and `COMPROMISED` as `DISABLED`: their distinct states are lost over
 REST. An unknown name reads as `UNSPECIFIED`. `PENDING_IMPORT` and
 `UNSPECIFIED` have no server name and are refused before sending with
-`key status <status> has no REST name`.
+`key status <status> has no REST name`. The daemon serves this route only to
+the system tenant holding `kms:write`: it changes the key through the daemon's
+shared KMS client, so a tenant-scoped caller is refused with 403 whatever key
+it names.
 
 **What the pinned go-quicbaas backend drops (#1948).** With go-quicbaas
 `sdk/go` v0.12.0-alpha (the `go.mod` pin), the embedded KMS transport accepts

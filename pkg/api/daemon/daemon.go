@@ -1653,7 +1653,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// the same QuicBaaS SDK clients as the gRPC and embedded transports so
 	// all transports return identical results.
 	if daemon.concreteRestServer != nil && kmsPlatformBackend != nil {
-		daemon.concreteRestServer.SetKMSHandlers(NewPlatformKMSRESTFacade(kmsPlatformBackend), restGuard)
+		daemon.concreteRestServer.SetKMSHandlers(NewPlatformKMSRESTFacade(kmsPlatformBackend), restGuard, config.PlatformTenantID)
 	}
 
 	// Wire platform tenant manager into REST handlers + gRPC server when
