@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"math/big"
@@ -603,5 +604,32 @@ func TestVerify_EndEntityAnchorIsRejected(t *testing.T) {
 	})
 	if res.Valid {
 		t.Fatalf("end-entity trusted as itself: Valid=%v chain=%v, want invalid", res.Valid, res.Chain)
+	}
+}
+
+// TestVerify_ReportedChainIsTheVerifiedTrustPath: the platform issuers
+// above a supplied anchor decide revocation, but are not reported as
+// the trust path, since their usage was never checked against the leaf.
+func TestVerify_ReportedChainIsTheVerifiedTrustPath(t *testing.T) {
+	root := issue(t, "Platform Root", nil, true, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, nil)
+	inter := issue(t, "Platform Intermediate", root, true, nil, nil)
+	leaf := issue(t, "leaf.example.com", inter, false, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, nil)
+	ca := &fakeCA{root: root.cert, inter: inter.cert, issuing: inter.cert}
+	req := Request{Cert: leaf.cert, TrustedRoots: []*x509.Certificate{inter.cert}, VerifyRevocation: true}
+
+	res := Verify(context.Background(), ca, PlatformResolver(ca, storesOf(nil)), req)
+	want := []string{
+		hex.EncodeToString(leaf.cert.SerialNumber.Bytes()),
+		hex.EncodeToString(inter.cert.SerialNumber.Bytes()),
+	}
+	if !res.Valid || !slices.Equal(res.Chain, want) {
+		t.Fatalf("Valid=%v chain=%v errors=%v, want valid with chain %v", res.Valid, res.Chain, res.Errors, want)
+	}
+
+	stores := storesOf(map[string]fakeStore{
+		"Platform Root": {RevocationRecordKey(inter.cert.SerialNumber): true},
+	})
+	if rev := Verify(context.Background(), ca, PlatformResolver(ca, stores), req); rev.Valid || !rev.Revoked {
+		t.Fatalf("root revoked the anchor: Valid=%v Revoked=%v errors=%v, want revoked", rev.Valid, rev.Revoked, rev.Errors)
 	}
 }
