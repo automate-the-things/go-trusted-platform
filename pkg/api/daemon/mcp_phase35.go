@@ -84,8 +84,9 @@ func (p *MCPServiceProvider) CeremonyInit(ctx context.Context, args map[string]i
 		return nil, err
 	}
 	// A present non-string threshold must not collapse to "" (the
-	// single-admin request) through mapGetString.
-	if raw, ok := args["threshold"]; ok && raw != nil {
+	// single-admin request) through mapGetString. An explicit JSON null is
+	// present input too: only an omitted key selects the default.
+	if raw, ok := args["threshold"]; ok {
 		if _, isString := raw.(string); !isString {
 			return nil, status.Errorf(codes.InvalidArgument, "threshold must be a string, got %T", raw)
 		}
