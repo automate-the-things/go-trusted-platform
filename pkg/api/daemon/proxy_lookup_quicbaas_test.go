@@ -110,3 +110,28 @@ func TestQuicBaaSProxyPersistence_NilLookupReplyRefusesSave(t *testing.T) {
 	require.NoError(t, p.SaveRoute(ctx, proxy.RouteConfig{ID: "r1"}))
 	assert.Equal(t, 1, kv.puts)
 }
+
+// wrappedStorage embeds the Storage interface, so it exposes Get but hides
+// the wrapped storage's strict lookup.
+type wrappedStorage struct {
+	quicbaas.Storage
+}
+
+// A storage without a strict lookup cannot confirm an empty slot: the
+// guarded save and delete are refused rather than trusting a Get that folds
+// a missing shard into found=false.
+func TestQuicBaaSProxyPersistence_NoStrictLookupRefusesMutation(t *testing.T) {
+	ctx := context.Background()
+	kv := &proxyFakeKV{getErr: baaserrors.NewNotFound("kv.Get", "shard not found")}
+	s, err := quicbaas.NewSDKStorage(proxyFakeSDK{kv: kv})
+	require.NoError(t, err)
+	require.NoError(t, s.Start(ctx))
+	p := NewQuicBaaSProxyPersistence(wrappedStorage{s}, logging.DefaultLogger())
+
+	require.Error(t, p.SaveRoute(ctx, proxy.RouteConfig{ID: "r1"}))
+	require.Error(t, p.DeleteRoute(ctx, "r1"))
+	require.Error(t, p.SavePool(ctx, proxy.BackendPoolConfig{ID: "p1"}))
+	require.Error(t, p.DeletePool(ctx, "p1"))
+	assert.Zero(t, kv.puts)
+	assert.Zero(t, kv.deletes)
+}
