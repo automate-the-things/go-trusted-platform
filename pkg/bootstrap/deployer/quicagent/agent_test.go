@@ -39,6 +39,10 @@ import (
 // ServerName the client verifies against.
 const testServerName = "deploy-agent"
 
+// testDeployerName is the deployer name the test agents serve and the DNS
+// SAN of the test clients' certificates.
+const testDeployerName = "deployer"
+
 // testCA is an in-memory certificate authority for the tests: the agent's
 // server certificate and the deployer's client certificate are both issued
 // from it. Certificate issuance from the platform CA is out of scope.
@@ -109,7 +113,7 @@ func startAgent(t *testing.T, serverCA, clientCA *testCA) string {
 	srv, err := NewServer(&tls.Config{
 		Certificates: []tls.Certificate{serverCA.issue(t, testServerName, x509.ExtKeyUsageServerAuth, testServerName)},
 		ClientCAs:    clientCA.pool,
-	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}, []string{testDeployerName}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -134,7 +138,7 @@ func startAgent(t *testing.T, serverCA, clientCA *testCA) string {
 func newTestClient(t *testing.T, addr string, serverCA, clientCA *testCA) *Client {
 	t.Helper()
 	c, err := NewClient(addr, &tls.Config{
-		Certificates: []tls.Certificate{clientCA.issue(t, "deployer", x509.ExtKeyUsageClientAuth)},
+		Certificates: []tls.Certificate{clientCA.issue(t, testDeployerName, x509.ExtKeyUsageClientAuth, testDeployerName)},
 		RootCAs:      serverCA.pool,
 		ServerName:   testServerName,
 	})
@@ -316,7 +320,7 @@ func TestNewServerRequiresClientCAs(t *testing.T) {
 	ca := newTestCA(t, "test-ca")
 	_, err := NewServer(&tls.Config{
 		Certificates: []tls.Certificate{ca.issue(t, testServerName, x509.ExtKeyUsageServerAuth, testServerName)},
-	}, nil)
+	}, []string{testDeployerName}, nil)
 	var cfgErr ErrInvalidTLSConfig
 	if !errors.As(err, &cfgErr) {
 		t.Fatalf("NewServer without ClientCAs error = %v, want ErrInvalidTLSConfig", err)
