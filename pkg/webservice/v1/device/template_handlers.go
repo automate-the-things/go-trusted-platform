@@ -192,12 +192,16 @@ func (h *TemplateHandler) UpdateTemplate(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	var wantUpdatedAt time.Time
-	if present("updated_at") {
-		if wantUpdatedAt, err = time.Parse(time.RFC3339, req.UpdatedAt); err != nil {
-			h.responseWriter.Error400(w, r, ErrInvalidRequestBody{Reason: "updated_at must be RFC3339"})
-			return
-		}
+	// A PUT must name the updated_at it read, so a write over a stale read
+	// is refused (409 below) rather than silently overwriting (F16).
+	if !present("updated_at") {
+		h.responseWriter.Error400(w, r, ErrInvalidRequestBody{Reason: "updated_at is required: send the template's updated_at as read"})
+		return
+	}
+	wantUpdatedAt, err := time.Parse(time.RFC3339, req.UpdatedAt)
+	if err != nil {
+		h.responseWriter.Error400(w, r, ErrInvalidRequestBody{Reason: "updated_at must be RFC3339"})
+		return
 	}
 
 	// Serialize the read-merge-write so two concurrent PUTs cannot lose
@@ -211,7 +215,7 @@ func (h *TemplateHandler) UpdateTemplate(w http.ResponseWriter, r *http.Request)
 		handleServiceErr(h.responseWriter, w, r, err)
 		return
 	}
-	if present("updated_at") && !wantUpdatedAt.Equal(stored.UpdatedAt) {
+	if !wantUpdatedAt.Equal(stored.UpdatedAt) {
 		h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{
 			Code:    http.StatusConflict,
 			Error:   fmt.Sprintf("template %d was updated at %s, not %s: reload and retry", id, stored.UpdatedAt.Format(time.RFC3339Nano), req.UpdatedAt),
