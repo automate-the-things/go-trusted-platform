@@ -20,6 +20,9 @@ import type {
   WithdrawPrefixResponse,
   ListAnnouncedPrefixesResponse,
   ListIPAMPoolsResponse,
+  IPAMPoolWriteRequest,
+  IPAMPoolRecord,
+  IPAMPoolActionResponse,
   AllocateIPRequest,
   AllocateIPResponse,
   ReleaseIPRequest,
@@ -30,6 +33,9 @@ import type {
   ListGatewayStateResponse,
   GetNAT64StatusResponse,
 } from '../types/gateway.js';
+
+/** The web service's IPAM pool route (pkg/webservice/v1/rest/gateway/ipam.go). */
+const IPAM_POOLS_PATH = '/v1/sdn/gateway/ipam/pools';
 
 /**
  * Gateway Service class
@@ -222,6 +228,54 @@ export class GatewayService extends BaseService {
    */
   async listIPAMPools(): Promise<ApiResponse<ListIPAMPoolsResponse>> {
     return this.client.get<ListIPAMPoolsResponse>(this.buildUrl('/ipam/pools'));
+  }
+
+  // Pool create, get, update and delete are served only by the web
+  // service's IPAMRouter (pkg/webservice/v1/rest/gateway/ipam.go) under
+  // /api/v1/sdn/gateway/ipam/pools, so these paths are absolute rather than
+  // built from basePath, and they speak that router's JSON
+  // (IPAMPoolWriteRequest / IPAMPoolRecord), not the proto JSON of IPAMPool.
+
+  /**
+   * Create an IPAM pool
+   *
+   * @param request - The pool to create
+   * @returns The created pool
+   */
+  async createIPAMPool(request: IPAMPoolWriteRequest): Promise<ApiResponse<IPAMPoolRecord>> {
+    return this.client.post<IPAMPoolRecord>(IPAM_POOLS_PATH, request);
+  }
+
+  /**
+   * Get one IPAM pool
+   *
+   * @param id - The pool id
+   * @returns The pool
+   */
+  async getIPAMPool(id: string): Promise<ApiResponse<IPAMPoolRecord>> {
+    return this.client.get<IPAMPoolRecord>(`${IPAM_POOLS_PATH}/${encodeURIComponent(id)}`);
+  }
+
+  /**
+   * Update an IPAM pool
+   *
+   * @param id - The pool id
+   * @param request - The fields to change; an omitted reserved or range
+   *   field keeps the pool's value
+   * @returns The updated pool
+   */
+  async updateIPAMPool(id: string, request: IPAMPoolWriteRequest): Promise<ApiResponse<IPAMPoolRecord>> {
+    return this.client.put<IPAMPoolRecord>(`${IPAM_POOLS_PATH}/${encodeURIComponent(id)}`, request);
+  }
+
+  /**
+   * Delete an IPAM pool
+   *
+   * @param id - The pool id
+   * @returns The delete result
+   */
+  async deleteIPAMPool(id: string): Promise<ApiResponse<IPAMPoolActionResponse>> {
+    return this.client.delete<IPAMPoolActionResponse>(`${IPAM_POOLS_PATH}/${encodeURIComponent(id)}`);
   }
 
   /**

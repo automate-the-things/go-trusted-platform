@@ -34,7 +34,7 @@ describe('GatewayService', () => {
     service = new GatewayService(mockClient);
   });
 
-  function expectOnly(verb: 'get' | 'post' | 'delete'): void {
+  function expectOnly(verb: 'get' | 'post' | 'put' | 'delete'): void {
     for (const other of ['get', 'post', 'put', 'patch', 'delete'] as const) {
       if (other !== verb) {
         expect(mockClient[other]).not.toHaveBeenCalled();
@@ -249,7 +249,7 @@ describe('GatewayService', () => {
   });
 
   describe('errors', () => {
-    const cases: Array<[string, 'get' | 'post' | 'delete', (s: GatewayService) => Promise<unknown>]> = [
+    const cases: Array<[string, 'get' | 'post' | 'put' | 'delete', (s: GatewayService) => Promise<unknown>]> = [
       ['getStatus', 'get', (s) => s.getStatus()],
       ['setMode', 'post', (s) => s.setMode({ modes: 1 })],
       ['listState', 'get', (s) => s.listState()],
@@ -262,6 +262,10 @@ describe('GatewayService', () => {
       ['withdrawPrefix', 'delete', (s) => s.withdrawPrefix({ prefix: '198.51.100.0/24' })],
       ['listAnnouncedPrefixes', 'get', (s) => s.listAnnouncedPrefixes()],
       ['listIPAMPools', 'get', (s) => s.listIPAMPools()],
+      ['createIPAMPool', 'post', (s) => s.createIPAMPool({ name: 'lab', cidr: '10.10.0.0/24' })],
+      ['getIPAMPool', 'get', (s) => s.getIPAMPool('p1')],
+      ['updateIPAMPool', 'put', (s) => s.updateIPAMPool('p1', { description: 'x' })],
+      ['deleteIPAMPool', 'delete', (s) => s.deleteIPAMPool('p1')],
       ['allocateIP', 'post', (s) => s.allocateIP({ poolId: 'p1' })],
       ['releaseIP', 'delete', (s) => s.releaseIP({ ip: '198.51.100.5' })],
       ['listAllocations', 'get', (s) => s.listAllocations({ poolId: 'p1' })],
