@@ -241,6 +241,30 @@ describe('PXEDeviceClient', () => {
     expect(count(sent, EVENTS_PATH)).toBe(0);
   });
 
+  // platformd registers the PXE routes with no backend, so the capability
+  // listing offers Start and Stop while every PXE call answers the
+  // structured SERVICE_NOT_CONFIGURED 503 (Codex review 6207037960).
+  it('withholds Start and Stop and shows PXE unavailable when the lookup answers SERVICE_NOT_CONFIGURED', async () => {
+    const notConfigured: Answer = {
+      status: 503,
+      body: {
+        code: 503,
+        success: false,
+        error: 'pxe service not configured',
+        service: 'pxe',
+        reason: 'SERVICE_NOT_CONFIGURED',
+      },
+    };
+    const sent = stub({ [MAC_PATH]: notConfigured });
+    render(withControlPlane(<PXEDeviceClient />));
+
+    await screen.findByTestId('pxe-not-configured');
+    expect(screen.queryByRole('button', { name: 'Start PXE service' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Stop PXE service' })).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(count(sent, EVENTS_PATH)).toBe(0);
+  });
+
   it('shows a refused events read', async () => {
     stub({ [EVENTS_PATH]: refused(403, 'pxe: read scope required') });
     await renderPage();
