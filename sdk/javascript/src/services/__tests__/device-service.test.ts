@@ -252,6 +252,28 @@ describe('DeviceService route table', () => {
  * the wire, and a server rejection must reach the caller. Both would fail
  * against a client-side fake.
  */
+describe('DeviceService updateTemplate', () => {
+  let service: DeviceService;
+  let mockClient: ApiClient;
+
+  beforeEach(() => {
+    mockClient = createMockApiClient();
+    service = new DeviceService(mockClient);
+    vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: {} });
+  });
+
+  it('sends updatedAt as updated_at, which the server requires on every PUT (F16)', async () => {
+    await service.updateTemplate({ id: '7', name: 'n2', updatedAt: '2026-12-01T10:00:00.123Z' });
+
+    expect(mockClient.put).toHaveBeenCalledTimes(1);
+    const [path, body] = vi.mocked(mockClient.put).mock.calls[0] as [string, Record<string, unknown>];
+    expect(path).toBe('/v1/device/templates/7');
+    expect(body.updated_at).toBe('2026-12-01T10:00:00.123Z');
+    expect(body).not.toHaveProperty('updatedAt');
+    expect(body.name).toBe('n2');
+  });
+});
+
 describe('DeviceService updateDevice', () => {
   let service: DeviceService;
   let mockClient: ApiClient;
