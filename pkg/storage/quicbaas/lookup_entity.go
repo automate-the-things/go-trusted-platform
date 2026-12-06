@@ -43,6 +43,16 @@ func (e errNilLookupReply) Error() string {
 	return fmt.Sprintf("lookup %s %d: no reply from the KV service", e.entityType, e.id)
 }
 
+// errNoStrictLookup reports storage that cannot tell a confirmed miss from a
+// failed lookup.
+type errNoStrictLookup struct {
+	entityType string
+}
+
+func (e errNoStrictLookup) Error() string {
+	return fmt.Sprintf("lookup %s: storage has no strict entity lookup", e.entityType)
+}
+
 type EntityLookup interface {
 	LookupEntity(ctx context.Context, entityType string, id uint64, shardID uint64) ([]byte, bool, error)
 }
@@ -148,7 +158,8 @@ var (
 
 // Lookup reads an entity by ID through the storage's strict lookup when it
 // has one (EntityLookup), so found=false is a confirmed miss and every
-// failed lookup is an error. Storage without one falls back to Get.
+// failed lookup is an error. Storage without one cannot confirm a miss, so
+// Lookup refuses rather than trusting Get, which folds failures into misses.
 func (d *GenericDAO[E]) Lookup(ctx context.Context, id uint64) (E, bool, error) {
 	var zero E
 	if err := d.checkContext(ctx, "Lookup"); err != nil {
@@ -157,16 +168,11 @@ func (d *GenericDAO[E]) Lookup(ctx context.Context, id uint64) (E, bool, error) 
 	ctx, cancel := context.WithTimeout(ctx, d.requestTimeout)
 	defer cancel()
 
-	var (
-		data  []byte
-		found bool
-		err   error
-	)
-	if l, ok := d.storage.(EntityLookup); ok {
-		data, found, err = l.LookupEntity(ctx, d.entityType, id, d.shardID)
-	} else {
-		data, found, err = d.storage.Get(ctx, d.entityType, id, d.shardID)
+	l, ok := d.storage.(EntityLookup)
+	if !ok {
+		return zero, false, errNoStrictLookup{entityType: d.entityType}
 	}
+	data, found, err := l.LookupEntity(ctx, d.entityType, id, d.shardID)
 	if err != nil || !found {
 		return zero, false, err
 	}
