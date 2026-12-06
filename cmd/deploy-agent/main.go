@@ -28,6 +28,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/deployer"
@@ -40,6 +41,9 @@ type config struct {
 	certPath string
 	keyPath  string
 	clientCA string
+	// deployers are the DNS SANs a deployer's client leaf must carry
+	// one of.
+	deployers []string
 }
 
 // errUsage is a command line the agent cannot run with.
@@ -53,6 +57,14 @@ func parseArgs(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&c.certPath, "cert", "", "PEM certificate the agent presents (required)")
 	fs.StringVar(&c.keyPath, "key", "", "PEM private key of the agent certificate (required)")
 	fs.StringVar(&c.clientCA, "client-ca", "", "PEM CA bundle a deployer's client certificate must chain to (required)")
+	fs.Func("deployer", "deployer name a client certificate must carry as a DNS SAN (required; repeatable or comma-separated)", func(v string) error {
+		for _, name := range strings.Split(v, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				c.deployers = append(c.deployers, name)
+			}
+		}
+		return nil
+	})
 	if err := fs.Parse(args); err != nil {
 		return c, fmt.Errorf("%w: %v", errUsage, err)
 	}
@@ -65,6 +77,9 @@ func parseArgs(args []string, stderr io.Writer) (config, error) {
 		if f.value == "" {
 			return c, fmt.Errorf("%w: -%s is required", errUsage, f.name)
 		}
+	}
+	if len(c.deployers) == 0 {
+		return c, fmt.Errorf("%w: -deployer is required", errUsage)
 	}
 	return c, nil
 }
@@ -81,7 +96,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, ready func(net.Ad
 		return err
 	}
 	logger := slog.New(slog.NewTextHandler(stderr, nil))
-	return quicagent.ListenAndServe(ctx, c.listen, tlsConf, logger, ready)
+	return quicagent.ListenAndServe(ctx, c.listen, tlsConf, c.deployers, logger, ready)
 }
 
 func main() {
