@@ -425,16 +425,62 @@ func TestQuicBaaSProxyPersistence_InvalidUTF8IDRefused(t *testing.T) {
 	p, storage := newQuicBaaSPersistenceForTest(t)
 	bad := "r\xff"
 
-	var invalid ErrProxyIDNotUTF8
-	require.ErrorAs(t, p.SaveRoute(ctx, testRoute(bad, "p")), &invalid)
-	assert.Equal(t, entityTypeProxyRoute, invalid.EntityType)
-	require.ErrorAs(t, p.SavePool(ctx, testPool(bad)), &invalid)
-	assert.Equal(t, entityTypeProxyPool, invalid.EntityType)
-	require.ErrorAs(t, p.DeleteRoute(ctx, bad), &invalid)
-	require.ErrorAs(t, p.DeletePool(ctx, bad), &invalid)
+	err := p.SaveRoute(ctx, testRoute(bad, "p"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "UTF-8")
+	require.Error(t, p.SavePool(ctx, testPool(bad)))
 	assert.Equal(t, 0, storage.Count(entityTypeProxyRoute))
 	assert.Equal(t, 0, storage.Count(entityTypeProxyPool))
-	assert.Contains(t, invalid.Error(), "UTF-8")
+
+	// Deleting an ID that was never stored is a no-op, not an error.
+	require.NoError(t, p.DeleteRoute(ctx, bad))
+	require.NoError(t, p.DeletePool(ctx, bad))
+}
+
+// A record saved before the UTF-8 guard sits under the hash of its original
+// bytes, while JSON replaced the invalid bytes in its stored ID. The caller's
+// original bytes still delete it, after the ownership check.
+func TestQuicBaaSProxyPersistence_LegacyNonUTF8DeletedByOriginalID(t *testing.T) {
+	ctx := context.Background()
+	p, storage := newQuicBaaSPersistenceForTest(t)
+	bad := "r\xff"
+	require.NoError(t, p.routes.Save(ctx, &ProxyRouteEntity{ID: proxyEntityID(bad), RouteID: bad, Route: testRoute(bad, "p")}))
+	require.NoError(t, p.pools.Save(ctx, &ProxyPoolEntity{ID: proxyEntityID(bad), Pool: testPool(bad)}))
+
+	require.NoError(t, p.DeleteRoute(ctx, bad))
+	require.NoError(t, p.DeletePool(ctx, bad))
+	assert.Equal(t, 0, storage.Count(entityTypeProxyRoute))
+	assert.Equal(t, 0, storage.Count(entityTypeProxyPool))
+}
+
+// The ID Load returns for such a record (invalid bytes replaced) deletes the
+// record under its original hash, and a save under that ID migrates it to
+// its own slot instead of leaving a duplicate.
+func TestQuicBaaSProxyPersistence_LegacyNonUTF8DeletedByLoadedID(t *testing.T) {
+	ctx := context.Background()
+	p, storage := newQuicBaaSPersistenceForTest(t)
+	bad := "r\xff"
+	require.NoError(t, p.routes.Save(ctx, &ProxyRouteEntity{ID: proxyEntityID(bad), RouteID: bad, Route: testRoute(bad, "p")}))
+	require.NoError(t, p.pools.Save(ctx, &ProxyPoolEntity{ID: proxyEntityID(bad), PoolID: bad, Pool: testPool(bad)}))
+
+	routes, pools, err := p.Load(ctx)
+	require.NoError(t, err)
+	require.Len(t, routes, 1)
+	require.Len(t, pools, 1)
+	loaded := routes[0].ID
+	require.NotEqual(t, bad, loaded)
+	require.Equal(t, loaded, pools[0].ID)
+
+	require.NoError(t, p.DeleteRoute(ctx, loaded))
+	assert.Equal(t, 0, storage.Count(entityTypeProxyRoute))
+
+	require.NoError(t, p.SavePool(ctx, testPool(loaded)))
+	_, pools, err = p.Load(ctx)
+	require.NoError(t, err)
+	require.Len(t, pools, 1)
+	assert.Equal(t, loaded, pools[0].ID)
+	require.NoError(t, p.DeletePool(ctx, loaded))
+	assert.Equal(t, 0, storage.Count(entityTypeProxyPool))
 }
 
 func TestProxyEntityID_IsDeterministicAndNeverZero(t *testing.T) {
