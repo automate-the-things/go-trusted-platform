@@ -459,3 +459,59 @@ func TestChainsRevocation_FailedLookupKeepsLaterRevocation(t *testing.T) {
 		t.Fatalf("leaf lookup failed, intermediate revoked: revoked=%v err=%v, want revoked", revoked, err)
 	}
 }
+
+// TestVerify_RevokedLeafOutlivingExpiredIssuerStaysRevoked covers an expired
+// leaf whose intermediate expired before the leaf did: the chain was valid
+// while both were, and the recorded revocation must still be reported.
+func TestVerify_RevokedLeafOutlivingExpiredIssuerStaysRevoked(t *testing.T) {
+	root := issue(t, "Platform Root", nil, true, nil, nil)
+	create := func(cn string, parent *testCert, isCA bool, notBefore, notAfter time.Time) *testCert {
+		t.Helper()
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatalf("GenerateKey: %v", err)
+		}
+		serialCounter++
+		tmpl := &x509.Certificate{
+			SerialNumber:          big.NewInt(serialCounter),
+			Subject:               pkix.Name{CommonName: cn},
+			NotBefore:             notBefore,
+			NotAfter:              notAfter,
+			BasicConstraintsValid: true,
+			IsCA:                  isCA,
+			KeyUsage:              x509.KeyUsageDigitalSignature,
+		}
+		if isCA {
+			tmpl.KeyUsage = x509.KeyUsageCertSign | x509.KeyUsageCRLSign
+		} else {
+			tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, parent.cert, &key.PublicKey, parent.key)
+		if err != nil {
+			t.Fatalf("CreateCertificate %s: %v", cn, err)
+		}
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatalf("ParseCertificate %s: %v", cn, err)
+		}
+		return &testCert{cert: cert, key: key}
+	}
+	now := time.Now()
+	inter := create("Platform Intermediate", root, true, now.Add(-55*time.Minute), now.Add(-30*time.Minute))
+	leaf := create("outlived.example.com", inter, false, now.Add(-50*time.Minute), now.Add(-10*time.Minute))
+	ca := &fakeCA{root: root.cert, inter: inter.cert, issuing: inter.cert}
+	req := Request{Cert: leaf.cert, VerifyExpiration: true, VerifyRevocation: true}
+
+	clean := Verify(context.Background(), ca, PlatformResolver(ca, storesOf(nil)), req)
+	if clean.Valid || clean.Revoked {
+		t.Fatalf("expired, not revoked: Valid=%v Revoked=%v errors=%v, want invalid, not revoked", clean.Valid, clean.Revoked, clean.Errors)
+	}
+
+	stores := storesOf(map[string]fakeStore{
+		"Platform Intermediate": {RevocationRecordKey(leaf.cert.SerialNumber): true},
+	})
+	res := Verify(context.Background(), ca, PlatformResolver(ca, stores), req)
+	if res.Valid || !res.Revoked || !slices.Contains(res.Errors, "certificate has been revoked") {
+		t.Fatalf("outlived issuer, revoked: Valid=%v Revoked=%v errors=%v, want invalid and revoked", res.Valid, res.Revoked, res.Errors)
+	}
+}
