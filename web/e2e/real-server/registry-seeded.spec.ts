@@ -68,7 +68,9 @@ async function listTags(page: Page, name: string): Promise<Response> {
   const listed = page.waitForResponse(
     (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === `/v2/${name}/tags/list`,
   );
-  await page.getByRole('button', { name: /list tags/i }).click();
+  const listButton = page.getByRole('button', { name: /list tags/i });
+  await expect(listButton).toHaveAttribute('data-capability-op', 'GET /v2/{name:.+}/tags/list');
+  await listButton.click();
   return listed;
 }
 
@@ -103,6 +105,23 @@ test.describe('Registry with a seeded image', () => {
     await expect(detail).not.toContainText('Inspect failed');
   });
 
+  test('Inspect in the Tags card shows the selected tag detail', async ({ adminPage, baseURL }) => {
+    const name = await seed(adminPage, baseURL);
+    const listed = await listTags(adminPage, name);
+    expect(listed.ok()).toBe(true);
+
+    const inspected = adminPage.waitForResponse(
+      (r) => r.request().method() === 'GET' && decodeURIComponent(new URL(r.url()).pathname) === `/api/v1/compute/images/${name}:v2`,
+    );
+    const tags = adminPage.getByTestId('registry-tags');
+    await tags.getByRole('button', { name: 'Inspect v2', exact: true }).click();
+    expect((await inspected).ok()).toBe(true);
+
+    const detail = tags.getByTestId('registry-inspect-panel');
+    await expect(detail.getByRole('heading')).toHaveText(`${name}:v2`);
+    await expect(detail.getByTestId('registry-inspect-digest')).toHaveText(/^sha256:/);
+  });
+
   test('every op the page gates is in GET /api/v1/capabilities', async ({ sdk }) => {
     const res = await sdk.capabilities.list();
     expect(res.success, `capabilities.list: ${JSON.stringify(res.error)}`).toBeTruthy();
@@ -126,7 +145,9 @@ test.describe('Registry with a seeded image', () => {
     const name = await seed(adminPage, baseURL);
     await listTags(adminPage, name);
 
-    await adminPage.getByRole('button', { name: 'Delete v1' }).click();
+    const deleteTag = adminPage.getByRole('button', { name: 'Delete v1' });
+    await expect(deleteTag).toHaveAttribute('data-capability-op', 'DELETE /v2/{name:.+}/manifests/{reference}');
+    await deleteTag.click();
     const dialog = adminPage.getByRole('dialog', { name: 'Delete manifest' });
     await expect(dialog).toBeVisible();
     await expect(dialog).toContainText(`${name}:v1`);

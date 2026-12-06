@@ -61,15 +61,25 @@ describe('coverage matrix: BMCService (#2039 scope, #2430)', () => {
     }
   })
 
-  it('keeps the factory certificate restore missing', () => {
-    expect(
-      matrix.filter(
-        (line) => line === `| \`BMCService.RestoreFactoryCert\` | \`POST ${base}/cert/restore\` | - | - | - | missing |`,
-      ),
-    ).toHaveLength(1)
+  it.each([
+    ['ReplaceWebCertificate', `PUT ${base}/cert`],
+    ['EnrollBMC', `POST ${base}/enroll`],
+    ['RestoreFactoryCert', `POST ${base}/cert/restore`],
+    ['EnableUser', `POST ${base}/users/{slot}/enable`],
+    ['DisableUser', `POST ${base}/users/{slot}/disable`],
+  ])('records the served %s route while console coverage is missing', (operation, route) => {
+    const routes = fs.readFileSync(
+      path.resolve(process.cwd(), '..', 'pkg', 'webservice', 'v1', 'testdata', 'routes.golden'),
+      'utf8',
+    ).split('\n')
+    expect(routes).toContain(route.replace(' /bmc/', ' /api/v1/bmc/'))
+    expect(matrix).toContain(`| \`BMCService.${operation}\` | \`${route}\` | - | - | - | missing |`)
+  })
+
+  it('lists the five remaining BMC operations in the proposed slice', () => {
     const slice = matrix.filter((line) => line.startsWith('3. **BMCService (2/2)'))
     expect(slice).toEqual([
-      '3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert, User**: 5 operations (5 missing, 0 partial): ReplaceWebCertificate, EnrollBMC, RestoreFactoryCert, EnableUser, DisableUser.',
+      '3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert, User**: 5 operations (5 missing, 0 partial): ReplaceWebCertificate, EnrollBMC, RestoreFactoryCert, EnableUser, DisableUser. Certificate replacement needs a server-side pin transition so subsequent operations can authenticate the BMC after its certificate changes.',
     ])
   })
 
