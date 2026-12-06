@@ -201,6 +201,39 @@ test.describe('TPM credential and random', () => {
     // The page shows the bytes as hex: 16 bytes are 32 hex digits.
     await expect(adminPage.getByTestId('random-bytes')).toHaveText(/^[0-9a-f]{32}$/);
   });
+
+  // #2068: Certify has the IAK certify the platform SRK at its persistent
+  // handle. The page shows the signed TPMS_ATTEST when the server certifies
+  // it, and the server's reason when it refuses (a harness TPM with no IAK).
+  test('certifies the platform SRK by its handle', async ({ adminPage, sdk }) => {
+    const sent = tpmRequests(adminPage);
+    await adminPage.goto('/tpm/credential');
+
+    const srk = await sdk.tpm.getSRK();
+    expect(srk.success, `getSRK failed: ${JSON.stringify(srk.error)}`).toBeTruthy();
+    const handle = srk.data?.handle;
+    expect(handle, 'GetSRK carries the SRK handle').toBeTruthy();
+    await adminPage.getByLabel('Key handle').fill(`0x${(handle as number).toString(16)}`);
+    await adminPage.getByLabel('Nonce (optional)').fill('e2e-certify');
+
+    const certify = adminPage.getByRole('button', { name: 'Certify', exact: true });
+    if (!(await assertGate(sdk, certify, 'POST /api/v1/tpm/certify'))) {
+      await assertWithheld(adminPage, certify, sent, 'POST /api/v1/tpm/certify');
+      return;
+    }
+
+    const answered = apiResponse(adminPage, 'POST', /^\/api\/v1\/tpm\/certify$/);
+    await certify.click();
+    const resp = await answered;
+    expect(resp.request().postDataJSON()).toMatchObject({ keyHandle: handle });
+    if (resp.ok()) {
+      await expect(adminPage.getByTestId('certify-info')).toHaveText(/^[0-9a-f]+$/);
+      await expect(adminPage.getByTestId('certify-signature')).toHaveText(/^[0-9a-f]+$/);
+    } else {
+      await expect(adminPage.getByText('Certify failed').first()).toBeVisible();
+      await expect(adminPage.getByTestId('certify-info')).toHaveCount(0);
+    }
+  });
 });
 
 test.describe('TPM quote', () => {
