@@ -17,6 +17,10 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"slices"
+	"strings"
+
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -24,6 +28,7 @@ import (
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
+	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
@@ -47,6 +52,44 @@ type MTLSInterceptorConfig struct {
 	// SkipMethods lists gRPC method names that bypass mTLS authentication.
 	// Health check endpoints are typically skipped.
 	SkipMethods []string
+
+	// PEP decides the catalog permission of mtlsPermissionCheckedMethods for
+	// the certificate's principal. A nil PEP denies those methods.
+	PEP quicbaassdk.IAMPEPClient
+}
+
+// mtlsPermissionCheckedMethods are the RPCs the mTLS interceptor authorizes
+// against the method catalog (grpcapi.ScopeForMethod) before dispatch: the
+// tenant barrier mutations, whose handlers check only the tenant binding
+// (docs/SPEC.md, IAM clean-up: mTLS interceptors run no per-method check).
+var mtlsPermissionCheckedMethods = []string{
+	"/platform.v1.TenantService/SealTenantBarrier",
+	"/platform.v1.TenantService/UnsealTenantBarrier",
+	"/platform.v1.TenantService/RotateTenantDEK",
+}
+
+// authorizeMTLSMethod enforces the catalog permission of a checked method for
+// the authenticated certificate principal.
+func authorizeMTLSMethod(ctx context.Context, cfg *MTLSInterceptorConfig, fullMethod string) error {
+	if !slices.Contains(mtlsPermissionCheckedMethods, fullMethod) {
+		return nil
+	}
+	resource, action, _ := strings.Cut(grpcapi.ScopeForMethod(fullMethod), ":")
+	identity := IdentityFromContext(ctx)
+	if identity == nil {
+		return status.Error(codes.PermissionDenied, "mtls: no authenticated principal")
+	}
+	allowed, err := checkPrincipalPermission(ctx, cfg.PEP, &tokenPrincipal{
+		Subject:  identity.ID,
+		TenantID: identity.TenantID,
+	}, resource, action)
+	if err != nil {
+		return status.Errorf(codes.PermissionDenied, "mtls: %s:%s not authorized: %v", resource, action, err)
+	}
+	if !allowed {
+		return status.Errorf(codes.PermissionDenied, "mtls: principal lacks %s:%s", resource, action)
+	}
+	return nil
 }
 
 // ErrMTLSNoPeerInfo indicates no peer info was found in the gRPC context.
@@ -89,6 +132,9 @@ func MTLSUnaryInterceptor(cfg *MTLSInterceptorConfig) grpc.UnaryServerIntercepto
 		// Extract and validate client certificate
 		enrichedCtx, err := authenticateFromPeer(ctx, cfg)
 		if err != nil {
+			return nil, err
+		}
+		if err := authorizeMTLSMethod(enrichedCtx, cfg, info.FullMethod); err != nil {
 			return nil, err
 		}
 
