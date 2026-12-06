@@ -6,7 +6,7 @@
  * on a throwaway tenant it creates, and a `finally` deletes that tenant if the
  * flow stopped before its own delete.
  */
-import type { Page, Response } from '@playwright/test';
+import type { APIRequestContext, Page, Response } from '@playwright/test';
 import { expect, test } from './fixtures';
 import { unwrapPayload } from './fixtures/wire';
 
@@ -42,6 +42,13 @@ async function listCapabilities(sdk: {
   const res = await sdk.capabilities.list();
   expect(res.success).toBeTruthy();
   return res.data?.capabilities ?? [];
+}
+
+/** The capabilities GET /api/v1/capabilities lists for a request context. */
+async function systemCapabilities(request: APIRequestContext): Promise<Capability[]> {
+  const res = await request.get('/api/v1/capabilities');
+  expect(res.ok(), `GET /api/v1/capabilities answered ${res.status()}`).toBeTruthy();
+  return unwrapPayload<{ capabilities?: Capability[] }>(await res.json()).capabilities ?? [];
 }
 
 function capabilityOf(caps: Capability[], op: string): Capability {
@@ -168,8 +175,30 @@ test.describe('Tenant directory (real server)', () => {
     }
   });
 
-  test('creates, renames, suspends, resumes and deletes a throwaway tenant', async ({ adminPage, sdk, tenant }) => {
+  test('refuses CreateTenant to a non-system tenant admin', async ({ adminPage, sdk, tenant }) => {
     const caps = await listCapabilities(sdk);
+    await adminPage.goto('/tenant/directory');
+    const createCap = capabilityOf(caps, CREATE_OP);
+    if (!createCap.enabled) {
+      await expectWithheld(adminPage, 'Create tenant', createCap);
+      test.skip(true, createCap.reason ?? 'the server does not offer CreateTenant');
+      return;
+    }
+    // The harness admin registers a tenant of its own, never the system one.
+    expect(tenant.id).not.toBe(SYSTEM_TENANT_ID);
+    await adminPage.getByLabel('Tenant name').fill(`e2e-dir-denied-${Date.now()}`);
+    const createRes = responseOf(adminPage, 'POST', '/api/v1/tenants');
+    await adminPage.getByRole('button', { name: 'Create tenant', exact: true }).click();
+    // CreateTenant is the system tenant's: any other tenant gets exactly a 403
+    // (a 500 or 503 is a failure), and the refusal is shown.
+    expect((await createRes).status(), 'CreateTenant for a non-system tenant').toBe(403);
+    await expect(adminPage.getByRole('alert').filter({ hasText: /\S/ })).toBeVisible();
+  });
+
+  test('creates, renames, suspends, resumes and deletes a throwaway tenant', async ({ systemPage, systemRequest }) => {
+    // The lifecycle is the system tenant's: it runs on the system session.
+    const adminPage = systemPage;
+    const caps = await systemCapabilities(systemRequest);
     await adminPage.goto('/tenant/directory');
     const createCap = capabilityOf(caps, CREATE_OP);
     if (!createCap.enabled) {
@@ -190,21 +219,11 @@ test.describe('Tenant directory (real server)', () => {
       const createRes = responseOf(adminPage, 'POST', '/api/v1/tenants');
       await adminPage.getByRole('button', { name: 'Create tenant', exact: true }).click();
       const created = await createRes;
-      if (tenant.id !== SYSTEM_TENANT_ID) {
-        // CreateTenant is the system tenant's: any other tenant gets exactly
-        // a 403 (a 500 or 503 is a failure), and the refusal is shown.
-        expect(created.status(), 'CreateTenant for a non-system tenant').toBe(403);
-        await expect(adminPage.getByRole('alert').filter({ hasText: /\S/ })).toBeVisible();
-        // The rest of the lifecycle needs a system-tenant session, which the
-        // harness does not mint yet.
-        test.skip(true, 'create-through-delete needs a system-tenant fixture');
-        return;
-      }
       expect(created.ok(), `CreateTenant for the system tenant answered ${created.status()}`).toBeTruthy();
       const { tenant: made } = unwrapPayload<{ tenant?: TenantRecord }>(await created.json());
       createdId = made?.id;
       expect(createdId).toBeTruthy();
-      expect(createdId).not.toBe(tenant.id);
+      expect(createdId).not.toBe(SYSTEM_TENANT_ID);
       const id = createdId as string;
       const row = adminPage.getByTestId(`tenant-row-${id}`);
       await expect(row).toContainText(name);
@@ -261,8 +280,9 @@ test.describe('Tenant directory (real server)', () => {
     }
   });
 
-  test('pages GET /api/v1/tenants with limit and offset', async ({ adminPage, sdk, tenant }) => {
-    const caps = await listCapabilities(sdk);
+  test('pages GET /api/v1/tenants with limit and offset', async ({ systemRequest }) => {
+    // A second tenant comes from CreateTenant, the system tenant's.
+    const caps = await systemCapabilities(systemRequest);
     const createCap = capabilityOf(caps, CREATE_OP);
     const listCap = capabilityOf(caps, LIST_OP);
     if (!createCap.enabled || !listCap.enabled) {
@@ -273,18 +293,13 @@ test.describe('Tenant directory (real server)', () => {
     let createdId: string | undefined;
     try {
       // A throwaway tenant so the directory has at least two tenants.
-      const created = await adminPage.request.post('/api/v1/tenants', { data: { name: `e2e-page-${Date.now()}` } });
-      if (tenant.id !== SYSTEM_TENANT_ID) {
-        expect(created.status(), 'CreateTenant for a non-system tenant').toBe(403);
-        test.skip(true, 'paging needs a system-tenant fixture to create a second tenant');
-        return;
-      }
+      const created = await systemRequest.post('/api/v1/tenants', { data: { name: `e2e-page-${Date.now()}` } });
       expect(created.ok(), `CreateTenant for the system tenant answered ${created.status()}`).toBeTruthy();
       createdId = unwrapPayload<{ tenant?: TenantRecord }>(await created.json()).tenant?.id;
       expect(createdId).toBeTruthy();
 
       const pageAt = async (offset: number) => {
-        const res = await adminPage.request.get(`/api/v1/tenants?limit=1&offset=${offset}`);
+        const res = await systemRequest.get(`/api/v1/tenants?limit=1&offset=${offset}`);
         expect(res.ok()).toBeTruthy();
         return unwrapPayload<{ tenants?: TenantRecord[]; total?: number | string }>(await res.json());
       };
@@ -297,7 +312,7 @@ test.describe('Tenant directory (real server)', () => {
       expect(Number(first.total ?? 0)).toBeGreaterThanOrEqual(2);
     } finally {
       if (createdId) {
-        const cleanup = await adminPage.request.delete(`/api/v1/tenants/${createdId}`);
+        const cleanup = await systemRequest.delete(`/api/v1/tenants/${createdId}`);
         expect(cleanup.ok()).toBeTruthy();
       }
     }
