@@ -148,7 +148,10 @@ export function PXEDeviceDialog({ deviceId, mac, open, onOpenChange, onChanged }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl">
+      {/* GetEvents returns the full history: the panel stays inside the
+          viewport and scrolls, so its controls and last events stay reachable
+          while the modal locks background scrolling. */}
+      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>PXE device</DialogTitle>
           <DialogDescription>{`Provisioning record and events of device ${device?.macAddress ?? mac ?? deviceId ?? ''}`}</DialogDescription>
