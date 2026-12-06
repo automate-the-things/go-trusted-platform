@@ -217,6 +217,22 @@ func TestQuicBaaSIAMAdapter_PolicyDocumentMetadata(t *testing.T) {
 	require.ErrorAs(t, err, &bad, "a document naming another policy is refused on update")
 }
 
+// An explicit zero priority in a create body is a priority the caller
+// chose, not an omitted field: it must not be silently replaced by the
+// document's.
+func TestQuicBaaSIAMAdapter_CreatePolicyExplicitZeroPriorityConflicts(t *testing.T) {
+	const doc = "name: admin-access\npriority: 100\nspec:\n  rules:\n    - effect: allow\n      actions: [\"*\"]\n      resources: [\"*\"]\n"
+	body, err := json.Marshal(map[string]any{"name": "admin-access", "priority": 0, "spec_yaml": doc})
+	require.NoError(t, err)
+	var req CreatePolicyRequest
+	require.NoError(t, json.Unmarshal(body, &req))
+	adapter, up := newRecordingAdapter()
+	_, err = adapter.CreatePolicy(context.Background(), "tenant-a", &req)
+	var bad ErrInvalidRequestBody
+	require.ErrorAs(t, err, &bad, "an explicit zero priority conflicts with the document's 100")
+	assert.Zero(t, up.creates)
+}
+
 // TestQuicBaaSIAMAdapter_UpdatePolicyRefusesWhatCreateRefuses: an update's
 // spec_yaml passes the create checks, so a conditional rule is still a 400
 // and never reaches the upstream.
