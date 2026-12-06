@@ -67,6 +67,7 @@ import type {
   TestIAMPolicyResponse,
   IAMPolicyResponse,
   IAMPolicyRecord,
+  IAMPolicy,
   ListIAMPoliciesResponse,
   DeleteIAMPolicyResponse,
   // Application types
@@ -79,19 +80,48 @@ import type {
   DeleteIAMAppResponse,
 } from '../types/iam.js';
 
+/** Maps the bare snake_case policy record onto the public IAMPolicy. */
+function policyFromRecord(record: IAMPolicyRecord): IAMPolicy {
+  return {
+    name: record.name,
+    tenantId: record.tenant_id,
+    description: record.description,
+    priority: record.priority,
+    specYaml: record.spec_yaml ?? '',
+    labels: record.labels,
+    createdAt: record.created_at ?? '',
+    updatedAt: record.updated_at ?? '',
+  } as IAMPolicy;
+}
+
 /**
- * The REST create and update policy handlers answer with the bare policy
- * record; a {policy} envelope, if a transport adds one, is unwrapped so
- * callers always read the record itself.
+ * The REST create and update policy handlers answer with the bare
+ * snake_case policy record; the SDK keeps its public IAMPolicyResponse
+ * shape by wrapping it as {policy, timestamp}. A reply that already carries
+ * a {policy} envelope keeps it (its record mapped when snake_case).
  */
-function unwrapPolicyRecord(
-  response: ApiResponse<IAMPolicyRecord | { policy: IAMPolicyRecord }>
-): ApiResponse<IAMPolicyRecord> {
-  const data = response.data;
-  if (data && typeof data === 'object' && 'policy' in data && data.policy && typeof data.policy === 'object') {
-    return { ...response, data: data.policy };
+function toPolicyResponse(
+  response: ApiResponse<IAMPolicyRecord | IAMPolicyResponse | { policy: IAMPolicyRecord }>
+): ApiResponse<IAMPolicyResponse> {
+  const data = response.data as unknown;
+  if (!data || typeof data !== 'object') {
+    return response as ApiResponse<IAMPolicyResponse>;
   }
-  return response as ApiResponse<IAMPolicyRecord>;
+  if ('policy' in data) {
+    const envelope = data as { policy: unknown; timestamp?: string };
+    const inner = envelope.policy as Record<string, unknown> | undefined;
+    if (inner && typeof inner === 'object' && 'tenant_id' in inner) {
+      return {
+        ...response,
+        data: { ...envelope, policy: policyFromRecord(inner as unknown as IAMPolicyRecord), timestamp: envelope.timestamp ?? '' },
+      } as ApiResponse<IAMPolicyResponse>;
+    }
+    return response as ApiResponse<IAMPolicyResponse>;
+  }
+  return {
+    ...response,
+    data: { policy: policyFromRecord(data as IAMPolicyRecord), timestamp: '' },
+  };
 }
 
 /** The snake_case RotateSecretResponse the REST handler writes. */
@@ -523,10 +553,10 @@ export class IAMService extends BaseService {
   /**
    * Create a policy
    */
-  async createPolicy(request: CreateIAMPolicyRequest): Promise<ApiResponse<IAMPolicyRecord>> {
+  async createPolicy(request: CreateIAMPolicyRequest): Promise<ApiResponse<IAMPolicyResponse>> {
     // POST /v1/iam/tenants/{tenantId}/policies: the body is the snake_case
     // CreatePolicyRequest the server decodes (spec_yaml is required).
-    const response = await this.client.post<IAMPolicyRecord | { policy: IAMPolicyRecord }>(
+    const response = await this.client.post<IAMPolicyRecord | IAMPolicyResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies`),
       {
         tenant_id: request.tenantId,
@@ -537,7 +567,7 @@ export class IAMService extends BaseService {
         labels: request.labels,
       }
     );
-    return unwrapPolicyRecord(response);
+    return toPolicyResponse(response);
   }
 
   /**
@@ -564,11 +594,11 @@ export class IAMService extends BaseService {
   /**
    * Update a policy
    */
-  async updatePolicy(request: UpdateIAMPolicyRequest): Promise<ApiResponse<IAMPolicyRecord>> {
+  async updatePolicy(request: UpdateIAMPolicyRequest): Promise<ApiResponse<IAMPolicyResponse>> {
     // PUT /v1/iam/tenants/{tenantId}/policies/{policyName}: the body is the
     // snake_case UpdatePolicyRequest the server decodes; the policy name
     // travels in the path only.
-    const response = await this.client.put<IAMPolicyRecord | { policy: IAMPolicyRecord }>(
+    const response = await this.client.put<IAMPolicyRecord | IAMPolicyResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies/${this.encodePathSegment(request.policyName)}`),
       {
         tenant_id: request.tenantId,
@@ -578,7 +608,7 @@ export class IAMService extends BaseService {
         labels: request.labels,
       }
     );
-    return unwrapPolicyRecord(response);
+    return toPolicyResponse(response);
   }
 
   /**
