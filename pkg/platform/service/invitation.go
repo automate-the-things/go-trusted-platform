@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 )
@@ -230,7 +231,9 @@ func (s *InvitationService) verifyRevoker(ctx context.Context, invitation *entit
 		return ErrInvalidInvitation{Reason: "revoker cannot be verified"}
 	}
 	if _, err := s.userDAO.Get(ctx, revokerID); err != nil {
-		if errors.Is(err, datastore.ErrRecordNotFound) {
+		// The datastore DAO and the QuicBaaS DAO the registry supplies
+		// without an IAM verifier report a miss differently.
+		if errors.Is(err, datastore.ErrRecordNotFound) || errors.As(err, new(quicbaas.ErrNotFound)) {
 			s.logger.Debug("unknown revoker", "invitation_id", invitation.ID, "revoker_id", revokerID)
 			return ErrInvalidInvitation{Reason: "revoker is not a known user"}
 		}
