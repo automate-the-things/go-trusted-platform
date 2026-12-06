@@ -314,6 +314,33 @@ func TestQuicBaaSProxyPersistence_PropagatesStorageErrors(t *testing.T) {
 	assert.Error(t, p.DeletePool(ctx, "p"))
 }
 
+// A failed ownership lookup must stop the mutation: every save and delete
+// returns the lookup error and the stored record survives unchanged.
+func TestQuicBaaSProxyPersistence_FailedOwnershipLookupRefused(t *testing.T) {
+	ctx := context.Background()
+	p, storage := newQuicBaaSPersistenceForTest(t)
+	require.NoError(t, p.SaveRoute(ctx, testRoute("r", "p")))
+	require.NoError(t, p.SavePool(ctx, testPool("p")))
+
+	lookupErr := errors.New("get failed")
+	storage.GetError = lookupErr
+	changed := testRoute("r", "other")
+	assert.ErrorIs(t, p.SaveRoute(ctx, changed), lookupErr)
+	assert.ErrorIs(t, p.DeleteRoute(ctx, "r"), lookupErr)
+	changedPool := testPool("p")
+	changedPool.Backends = []proxy.BackendConfig{{URL: "https://10.0.0.99:8443", Weight: 2}}
+	assert.ErrorIs(t, p.SavePool(ctx, changedPool), lookupErr)
+	assert.ErrorIs(t, p.DeletePool(ctx, "p"), lookupErr)
+	storage.GetError = nil
+
+	route, err := p.routes.Get(ctx, proxyEntityID("r"))
+	require.NoError(t, err)
+	assert.Equal(t, testRoute("r", "p"), route.Route)
+	pool, err := p.pools.Get(ctx, proxyEntityID("p"))
+	require.NoError(t, err)
+	assert.Equal(t, testPool("p"), pool.Pool)
+}
+
 func TestProxyEntityID_IsDeterministicAndNeverZero(t *testing.T) {
 	assert.Equal(t, proxyEntityID("console"), proxyEntityID("console"))
 	assert.NotEqual(t, proxyEntityID("console"), proxyEntityID("registry"))
