@@ -330,6 +330,21 @@ test.describe('PXE device page', () => {
     const listed = new Map((res.data?.capabilities ?? []).map((c) => [c.op, c]));
 
     await adminPage.goto('/networking/pxe/devices/02:00:00:00:00:01');
+    // Start and Stop stay pending until the MAC lookup settles; the SDK
+    // retries a 503 for several seconds first. Assert the settled page, not
+    // the transient buttons (Codex review 6207453965).
+    const notConfigured = adminPage.getByTestId('pxe-not-configured');
+    const settled = notConfigured
+      .or(adminPage.locator('p[role="alert"]'))
+      .or(adminPage.getByTestId('pxe-device'))
+      .or(adminPage.getByTestId('pxe-device-unavailable'));
+    await expect(settled.first()).toBeVisible({ timeout: 20000 });
+    if (await notConfigured.isVisible()) {
+      // The structured SERVICE_NOT_CONFIGURED 503: no PXE control at all.
+      await expect(adminPage.getByRole('button', { name: 'Start PXE service', exact: true })).toHaveCount(0);
+      await expect(adminPage.getByRole('button', { name: 'Stop PXE service', exact: true })).toHaveCount(0);
+      return;
+    }
     for (const [name, op] of [
       ['Start PXE service', 'POST /api/v1/pxe/start'],
       ['Stop PXE service', 'POST /api/v1/pxe/stop'],
@@ -342,6 +357,8 @@ test.describe('PXE device page', () => {
       if (!enabled) {
         await expect(button).toBeDisabled();
         await expect(button).toHaveAttribute('title', cap ? (cap.reason ?? '') : NOT_OFFERED);
+      } else {
+        await expect(button).toBeEnabled();
       }
     }
   });
