@@ -1169,13 +1169,18 @@ func TestCAHandlers_VerifyCertificate_WithTrustedRoots(t *testing.T) {
 // TestCAHandlers_VerifyCertificate_TrustedRootEncodings: a PEM trusted root is
 // decoded, not dropped, and a malformed root is a 400.
 func TestCAHandlers_VerifyCertificate_TrustedRootEncodings(t *testing.T) {
+	// The leaf chains to a root the CA does not know, so only the PEM root
+	// supplied in the request can make it verify.
+	root, leaf := separateCALeaf(t)
 	ca := newMockCAService()
 	_, router := setupCAHandlers(ca)
-	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.rootCert.Raw}))
+	leafPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw}))
+	rootPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw})
 
 	post := func(roots [][]byte) *httptest.ResponseRecorder {
 		t.Helper()
-		body, _ := json.Marshal(CertificateVerifyRequest{CertificatePEM: certPEM, TrustedRoots: roots})
+		body, err := json.Marshal(CertificateVerifyRequest{CertificatePEM: leafPEM, TrustedRoots: roots})
+		require.NoError(t, err)
 		req, _ := http.NewRequest(http.MethodPost, "/api/v1/ca/certificates/verify", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		rr := httptest.NewRecorder()
@@ -1183,7 +1188,20 @@ func TestCAHandlers_VerifyCertificate_TrustedRootEncodings(t *testing.T) {
 		return rr
 	}
 
-	assert.Equal(t, http.StatusOK, post([][]byte{[]byte(certPEM)}).Code, "PEM root")
+	without := post(nil)
+	require.Equal(t, http.StatusOK, without.Code, "body: %s", without.Body.String())
+	resp := decodeVerifyResponse(t, without.Body.Bytes())
+	assert.False(t, resp.GetValid(), "leaf of an unknown root must not verify without the PEM root")
+	assert.False(t, resp.GetStatus().GetSuccess())
+	assert.NotEmpty(t, resp.GetStatus().GetMessage())
+
+	with := post([][]byte{rootPEM})
+	require.Equal(t, http.StatusOK, with.Code, "body: %s", with.Body.String())
+	resp = decodeVerifyResponse(t, with.Body.Bytes())
+	assert.True(t, resp.GetValid(), "errors: %v", resp.GetErrors())
+	assert.True(t, resp.GetStatus().GetSuccess(), "message: %s", resp.GetStatus().GetMessage())
+	assert.Empty(t, resp.GetErrors())
+
 	assert.Equal(t, http.StatusBadRequest, post([][]byte{[]byte("not a certificate")}).Code, "malformed root")
 }
 
