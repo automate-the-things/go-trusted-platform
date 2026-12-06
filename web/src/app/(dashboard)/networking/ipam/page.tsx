@@ -37,6 +37,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { useToast } from '@/hooks/use-toast';
+import { useGateway } from '@/hooks';
 import { useCapabilities } from '@/hooks/use-capabilities';
 import type { CapabilityAnswer } from '@/hooks/use-capabilities';
 import { Gated } from '@/components/features/capabilities/gated';
@@ -109,6 +110,38 @@ function emptyPoolForm(): PoolFormState {
   };
 }
 
+/** The dialog's fields for a listed pool or for what getIPAMPool answers. */
+function poolForm(pool: {
+  id: string;
+  name: string;
+  cidr: string;
+  gateway?: string;
+  zone?: string;
+  description?: string;
+  reserved?: string[];
+  range_start?: string;
+  range_end?: string;
+}): PoolFormState {
+  return {
+    id: pool.id,
+    name: pool.name,
+    cidr: pool.cidr, // shown disabled — immutable
+    gateway: pool.gateway ?? '',
+    zone: pool.zone ?? '',
+    description: pool.description ?? '',
+    reserved: (pool.reserved ?? []).join(', '),
+    rangeStart: pool.range_start ?? '',
+    rangeEnd: pool.range_end ?? '',
+  };
+}
+
+/** The server's message from an SDK answer, else its HTTP status. */
+function sdkErrorMessage(error?: { message?: string; status?: number }): string {
+  if (error?.message) return error.message;
+  if (error?.status) return `HTTP ${error.status}`;
+  return 'Unknown error';
+}
+
 /** splitReserved turns the comma-separated form field into a prefix list. */
 function splitReserved(value: string): string[] {
   return value
@@ -134,6 +167,9 @@ function utilization(pool: IPAMPoolResponse): number {
 
 export default function IPAMPage() {
   const { toast } = useToast();
+  // Pool create, get, update and delete go through the SDK (#2051); the
+  // list (with its zone filter) and the allocations read stay on fetch.
+  const gateway = useGateway();
   const { loading: capsLoading, capability } = useCapabilities();
   const listCap = capability('GET /api/v1/sdn/gateway/ipam/pools');
   const createCap = capability('POST /api/v1/sdn/gateway/ipam/pools');
@@ -236,7 +272,12 @@ export default function IPAMPage() {
     }
   }, [toast]);
 
+  // Counts the edit reads so an answer for a pool the dialog no longer
+  // shows is dropped.
+  const editRead = React.useRef(0);
+
   const openCreate = React.useCallback(() => {
+    editRead.current++; // an edit read still in flight must not fill this form
     setEditTarget(null);
     setForm(emptyPoolForm());
     setFormOpen(true);
@@ -244,19 +285,34 @@ export default function IPAMPage() {
 
   const openEdit = React.useCallback((pool: IPAMPoolResponse) => {
     setEditTarget(pool);
-    setForm({
-      id: pool.id,
-      name: pool.name,
-      cidr: pool.cidr, // shown disabled — immutable
-      gateway: pool.gateway ?? '',
-      zone: pool.zone ?? '',
-      description: pool.description ?? '',
-      reserved: (pool.reserved ?? []).join(', '),
-      rangeStart: pool.range_start ?? '',
-      rangeEnd: pool.range_end ?? '',
-    });
+    setForm(poolForm(pool));
     setFormOpen(true);
-  }, []);
+    // The dialog shows the server's copy of the pool: the row is filled in
+    // at once, then replaced by what getIPAMPool answers.
+    const seq = ++editRead.current;
+    void gateway.getIPAMPool(pool.id).then(
+      (res) => {
+        if (seq !== editRead.current) return;
+        if (res.data) {
+          setForm(poolForm(res.data));
+          return;
+        }
+        toast({
+          title: 'Failed to read pool',
+          description: sdkErrorMessage(res.error),
+          variant: 'destructive',
+        });
+      },
+      (err: unknown) => {
+        if (seq !== editRead.current) return;
+        toast({
+          title: 'Failed to read pool',
+          description: err instanceof Error ? err.message : 'Unknown error',
+          variant: 'destructive',
+        });
+      }
+    );
+  }, [gateway, toast]);
 
   const handleSubmit = React.useCallback(async () => {
     if (!editTarget && (!form.name.trim() || !form.cidr.trim())) return;
@@ -275,19 +331,8 @@ export default function IPAMPage() {
           range_start: form.rangeStart.trim(),
           range_end: form.rangeEnd.trim(),
         };
-        const res = await fetch(
-          `/api/v1/sdn/gateway/ipam/pools/${encodeURIComponent(editTarget.id)}`,
-          {
-            method: 'PUT',
-            credentials: 'include',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
-          }
-        );
-        if (!res.ok) {
-          const b = await res.json().catch(() => ({}));
-          throw new Error(b.error || `HTTP ${res.status}`);
-        }
+        const res = await gateway.updateIPAMPool(editTarget.id, body);
+        if (res.error) throw new Error(sdkErrorMessage(res.error));
         toast({ title: 'Pool updated', variant: 'success' });
       } else {
         const body = {
@@ -301,16 +346,8 @@ export default function IPAMPage() {
           range_start: form.rangeStart.trim() || undefined,
           range_end: form.rangeEnd.trim() || undefined,
         };
-        const res = await fetch('/api/v1/sdn/gateway/ipam/pools', {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        });
-        if (!res.ok) {
-          const b = await res.json().catch(() => ({}));
-          throw new Error(b.error || `HTTP ${res.status}`);
-        }
+        const res = await gateway.createIPAMPool(body);
+        if (res.error) throw new Error(sdkErrorMessage(res.error));
         toast({ title: 'Pool created', variant: 'success' });
       }
       setFormOpen(false);
@@ -324,7 +361,7 @@ export default function IPAMPage() {
     } finally {
       setSubmitting(false);
     }
-  }, [form, editTarget, refreshPools, toast]);
+  }, [form, editTarget, gateway, refreshPools, toast]);
 
   const openDeleteConfirm = React.useCallback((pool: IPAMPoolResponse) => {
     setDeleteTarget(pool);
@@ -337,14 +374,8 @@ export default function IPAMPage() {
     setDeleting(true);
     setDeleteError(null);
     try {
-      const res = await fetch(
-        `/api/v1/sdn/gateway/ipam/pools/${encodeURIComponent(deleteTarget.id)}`,
-        { method: 'DELETE', credentials: 'include' }
-      );
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.error || `HTTP ${res.status}`);
-      }
+      const res = await gateway.deleteIPAMPool(deleteTarget.id);
+      if (res.error) throw new Error(sdkErrorMessage(res.error));
       toast({ title: 'Pool deleted', variant: 'success' });
       setDeleteConfirmOpen(false);
       setDeleteTarget(null);
@@ -354,7 +385,7 @@ export default function IPAMPage() {
     } finally {
       setDeleting(false);
     }
-  }, [deleteTarget, refreshPools, toast]);
+  }, [deleteTarget, gateway, refreshPools, toast]);
 
   const columns: ColumnDef<IPAMPoolResponse>[] = React.useMemo(
     () => [
