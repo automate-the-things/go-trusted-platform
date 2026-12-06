@@ -124,6 +124,15 @@ function toPolicyResponse(
   };
 }
 
+/** The snake_case TestPolicyResponse the REST handler writes. */
+interface TestPolicyWire {
+  allowed?: boolean;
+  matched_policy?: string;
+  matched_rule?: string;
+  evaluation_time_ns?: number;
+  timestamp?: string;
+}
+
 /** The snake_case RotateSecretResponse the REST handler writes. */
 interface RotateSecretWire {
   client_id?: string;
@@ -638,7 +647,7 @@ export class IAMService extends BaseService {
    * undefined and drop out of the JSON.
    */
   async testPolicy(request: TestIAMPolicyRequest): Promise<ApiResponse<TestIAMPolicyResponse>> {
-    return this.client.post<TestIAMPolicyResponse>(
+    const response = await this.client.post<TestIAMPolicyResponse | TestPolicyWire>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies/test`),
       {
         tenant_id: request.tenantId,
@@ -651,6 +660,22 @@ export class IAMService extends BaseService {
         attributes: request.attributes,
       }
     );
+    // The server writes the snake_case TestPolicyResponse (matched_policy,
+    // matched_rule, evaluation_time_ns); the SDK type is camelCase.
+    const data = response.data as (Partial<TestIAMPolicyResponse> & TestPolicyWire) | undefined;
+    if (!response.success || !data || typeof data !== 'object') {
+      return response as ApiResponse<TestIAMPolicyResponse>;
+    }
+    return {
+      ...response,
+      data: {
+        allowed: Boolean(data.allowed),
+        matchedPolicy: data.matchedPolicy ?? data.matched_policy,
+        matchedRule: data.matchedRule ?? data.matched_rule,
+        evaluationTimeNs: data.evaluationTimeNs ?? data.evaluation_time_ns,
+        timestamp: data.timestamp ?? '',
+      },
+    };
   }
 
   // =========================================================================
