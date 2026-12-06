@@ -8,6 +8,7 @@
 import type { ApiClient } from '../client/api-client.js';
 import type { Transport } from '../transport/transport.js';
 import type { ApiResponse } from '../types/api.js';
+import { ApiError } from '../errors/api-error.js';
 import { BaseService } from './base-service.js';
 import type {
   GenerateKeyRequest,
@@ -242,6 +243,16 @@ const WIRE_HASH_NAMES: Readonly<Record<string, HashAlgorithm>> = {
   SHA512: 'SHA512',
 };
 
+/**
+ * throwsOnError reports whether the client rejects failed answers. Only an
+ * ApiClient has that setting; it stays private there, so it is read
+ * structurally rather than through a new public accessor.
+ */
+function throwsOnError(client: unknown): boolean {
+  const config = (client as { config?: { throwOnError?: unknown } } | undefined)?.config;
+  return config?.throwOnError === true;
+}
+
 /** refusal is a failed answer the SDK gives without a request. */
 function refusal<T>(code: string, message: string): ApiResponse<T> {
   return { success: false, error: { code, message } };
@@ -302,6 +313,30 @@ export class KMSService extends BaseService {
    */
   constructor(client: Transport | ApiClient) {
     super(client, '/v1/kms');
+  }
+
+  /**
+   * refuse answers a failure the SDK finds itself (a refused input or an
+   * unusable reply) under the client's error policy: an ApiClient built
+   * with throwOnError rejects with an ApiError, as it does for a failed
+   * request; any other client gets the failed answer.
+   */
+  private refuse<T>(code: string, message: string): ApiResponse<T> {
+    if (throwsOnError(this.client)) {
+      throw ApiError.fromResponse({ code, message });
+    }
+    return refusal(code, message);
+  }
+
+  /** settle is refuse for a failed answer built before the call. */
+  private settle<T>(resp: ApiResponse<T>): Promise<ApiResponse<T>> {
+    try {
+      return Promise.resolve(
+        resp.success || resp.error === undefined ? resp : this.refuse<T>(resp.error.code, resp.error.message),
+      );
+    } catch (err) {
+      return Promise.reject(err);
+    }
   }
 
   // =========================================================================
@@ -513,7 +548,7 @@ export class KMSService extends BaseService {
       input.algorithm === 'UNSPECIFIED' ? { ...input, algorithm: 'SHA256' } : input;
     // The server hashes every other name with SHA256, so it is refused here.
     if (!DIGEST_HASHES.has(request.algorithm)) {
-      return refusal(
+      return this.refuse(
         'UNSUPPORTED_HASH_ALGORITHM',
         `the server hashes only with SHA256, SHA384 or SHA512, not ${request.algorithm}`,
       );
@@ -533,7 +568,7 @@ export class KMSService extends BaseService {
       if (w.digest !== undefined) {
         named = w.hash === undefined ? request.algorithm : WIRE_HASH_NAMES[w.hash];
         if (named === undefined) {
-          return refusal('UNEXPECTED_HASH_ALGORITHM', `the server answered an unknown hash algorithm ${w.hash}`);
+          return this.refuse('UNEXPECTED_HASH_ALGORITHM', `the server answered an unknown hash algorithm ${w.hash}`);
         }
         digest = w.digest;
       } else if (typeof w.algorithm === 'number') {
@@ -541,20 +576,20 @@ export class KMSService extends BaseService {
           | HashAlgorithm
           | undefined;
         if (named === undefined) {
-          return refusal('UNEXPECTED_HASH_ALGORITHM', `the server answered an unknown hash algorithm ${w.algorithm}`);
+          return this.refuse('UNEXPECTED_HASH_ALGORITHM', `the server answered an unknown hash algorithm ${w.algorithm}`);
         }
         digest = w.hash ?? '';
       } else {
-        return refusal('UNEXPECTED_HASH_ALGORITHM', 'the server hash reply carries neither digest nor algorithm');
+        return this.refuse('UNEXPECTED_HASH_ALGORITHM', 'the server hash reply carries neither digest nor algorithm');
       }
       if (named !== request.algorithm) {
-        return refusal(
+        return this.refuse(
           'UNEXPECTED_HASH_ALGORITHM',
           `the server answered a ${named} digest for a ${request.algorithm} request`,
         );
       }
       if (base64ByteLength(digest) !== DIGEST_BYTES[named]) {
-        return refusal(
+        return this.refuse(
           'MALFORMED_DIGEST',
           `the server answered no base64 ${named} digest of ${DIGEST_BYTES[named]} bytes`,
         );
@@ -576,7 +611,7 @@ export class KMSService extends BaseService {
    * @returns HMAC value
    */
   hmac(_request: HMACRequest): Promise<ApiResponse<HMACResponse>> {
-    return Promise.resolve(hmacUnsupported<HMACResponse>());
+    return this.settle(hmacUnsupported<HMACResponse>());
   }
 
   /**
@@ -586,7 +621,7 @@ export class KMSService extends BaseService {
    * @returns Verification result
    */
   verifyHMAC(_request: VerifyHMACRequest): Promise<ApiResponse<VerifyHMACResponse>> {
-    return Promise.resolve(hmacUnsupported<VerifyHMACResponse>());
+    return this.settle(hmacUnsupported<VerifyHMACResponse>());
   }
 
   // =========================================================================
@@ -606,13 +641,13 @@ export class KMSService extends BaseService {
     if (resp.success && resp.data !== undefined) {
       const drawn = resp.data.bytes ?? resp.data.random_bytes;
       if (drawn === undefined) {
-        return refusal('MISSING_RANDOM_BYTES', 'the server answered no random bytes');
+        return this.refuse('MISSING_RANDOM_BYTES', 'the server answered no random bytes');
       }
       // A draw shorter than asked would carry less entropy than the caller
       // counts on, so only exactly request.numBytes bytes are a success.
       const got = base64ByteLength(drawn);
       if (got !== request.numBytes) {
-        return refusal(
+        return this.refuse(
           'SHORT_RANDOM_BYTES',
           got === undefined
             ? 'the server answered random bytes that are not base64'
@@ -635,7 +670,7 @@ export class KMSService extends BaseService {
    */
   async generateDataKey(request: GenerateDataKeyRequest): Promise<ApiResponse<GenerateDataKeyResponse>> {
     if (hasContext(request.context)) {
-      return refusal(UNSUPPORTED_CONTEXT, CONTEXT_REFUSAL);
+      return this.refuse(UNSUPPORTED_CONTEXT, CONTEXT_REFUSAL);
     }
     const body: Record<string, unknown> = { key_id: request.keyId };
     if (request.algorithm !== undefined) {
@@ -648,7 +683,7 @@ export class KMSService extends BaseService {
     // A plaintext key without its wrapped copy cannot be recovered later,
     // so an answer missing either key is no data key at all.
     if (resp.success && resp.data !== undefined && (!resp.data.plaintext_key || !resp.data.encrypted_key)) {
-      return refusal('MISSING_DATA_KEY', 'the server answered no plaintext or no encrypted data key');
+      return this.refuse('MISSING_DATA_KEY', 'the server answered no plaintext or no encrypted data key');
     }
     return mapAnswer(resp, (w) => ({
       status: OK_STATUS,
@@ -670,16 +705,13 @@ export class KMSService extends BaseService {
    */
   async generateWrappedDataKey(request: GenerateWrappedDataKeyRequest): Promise<ApiResponse<GenerateWrappedDataKeyResponse>> {
     if (request.wrappingAlgorithm !== undefined) {
-      return {
-        success: false,
-        error: {
-          code: 'UNSUPPORTED_WRAPPING_ALGORITHM',
-          message: 'the server takes no wrapping algorithm; leave wrappingAlgorithm unset',
-        },
-      };
+      return this.refuse(
+        'UNSUPPORTED_WRAPPING_ALGORITHM',
+        'the server takes no wrapping algorithm; leave wrappingAlgorithm unset',
+      );
     }
     if (hasContext(request.context)) {
-      return refusal(UNSUPPORTED_CONTEXT, CONTEXT_REFUSAL);
+      return this.refuse(UNSUPPORTED_CONTEXT, CONTEXT_REFUSAL);
     }
     const body: Record<string, unknown> = { wrapping_key_id: request.wrappingKeyId };
     if (request.keyAlgorithm !== undefined) {
@@ -693,7 +725,7 @@ export class KMSService extends BaseService {
       body,
     );
     if (resp.success && resp.data !== undefined && !resp.data.wrapped_key) {
-      return refusal('MISSING_WRAPPED_KEY', 'the server answered no wrapped data key');
+      return this.refuse('MISSING_WRAPPED_KEY', 'the server answered no wrapped data key');
     }
     return mapAnswer(resp, (w) => ({
       status: OK_STATUS,
