@@ -2,7 +2,8 @@
 
 import { useState } from 'react';
 import { useParams, usePathname } from 'next/navigation';
-import type { ProvisioningState } from 'trusted-platform-sdk';
+import { isServiceNotConfigured, type ProvisioningState } from 'trusted-platform-sdk';
+import { ServiceUnavailableState } from '@/components/features/platform';
 
 import { Gated } from '@/components/features/capabilities/gated';
 import { PXE_OPS, PXEConfirm } from '@/components/features/pxe';
@@ -48,7 +49,12 @@ export default function PXEDeviceClient() {
   const device = useApi(() => detail.getDeviceByMAC(mac), [detail, mac], {
     enabled: mac !== '' && lookupEnabled,
   });
-  const info = device.data?.device;
+  // The capability listing offers every registered PXE route, but platformd
+  // registers them with no backend: the lookup then answers the structured
+  // SERVICE_NOT_CONFIGURED 503, and the page offers no PXE control, as the
+  // overview does (Codex review 6207037960).
+  const pxeUnavailable = isServiceNotConfigured(device.error);
+  const info = pxeUnavailable ? undefined : device.data?.device;
   const id = info?.id ?? '';
   const events = useApi(() => detail.getEvents(id), [detail, id], { enabled: id !== '' && eventsEnabled });
 
@@ -108,6 +114,7 @@ export default function PXEDeviceClient() {
         title={mac || 'PXE device'}
         description="PXE provisioning device"
         actions={
+          pxeUnavailable ? undefined : (
           <>
             <Button variant="outline" onClick={refresh}>
               Refresh
@@ -135,8 +142,18 @@ export default function PXEDeviceClient() {
               </Button>
             </Gated>
           </>
+          )
         }
       />
+
+      {pxeUnavailable && (
+        <div data-testid="pxe-not-configured">
+          <ServiceUnavailableState
+            service="PXE"
+            description="The PXE service is not configured on this node: it has no PXE backend, so it can neither read this device nor start or stop the PXE service."
+          />
+        </div>
+      )}
 
       {confirming && (
         <PXEConfirm
@@ -157,7 +174,7 @@ export default function PXEDeviceClient() {
         </p>
       )}
 
-      {device.isError && <p role="alert">{device.error?.message}</p>}
+      {device.isError && !pxeUnavailable && <p role="alert">{device.error?.message}</p>}
 
       {info && (
         <>
