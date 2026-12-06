@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -33,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	restattestation "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/attestation"
 	restca "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/ca"
+	restceremony "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/ceremony"
 	restcompute "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/compute"
 	restdevice "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/device"
 	restdns "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/dns"
@@ -209,6 +211,7 @@ func (v1Router *Router) RegisterRoutes(router *mux.Router) {
 	v1Router.acmeRoutes()
 	v1Router.attestationRoutes()
 	v1Router.caRoutes()
+	v1Router.ceremonyRoutes()
 	// computeImagesRoutes MUST register before computeRoutes: mux matches
 	// in registration order, and when compute is unconfigured its
 	// catch-all 503 stub on /compute would otherwise shadow the
@@ -858,6 +861,76 @@ func (v1Router *Router) overlayRoutes() {
 			r.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
 		},
 	)
+}
+
+func (v1Router *Router) ceremonyRoutes() {
+	server := v1Router.restHandlerRegistry.CeremonyServiceServer()
+	_, guard, err := v1Router.authorization()
+	if err != nil {
+		v1Router.logger.Error(err,
+			"Ceremony routes not registered: the RBAC guard could not be built")
+		return
+	}
+	// Every ceremony answer is no-store, the admin gate's 401 and 403 and
+	// the registry's 503 included: those answer before any leaf handler,
+	// so the header is set by an outer group that wraps the gate (#2158).
+	outer := v1Router.router.NewRoute().Subrouter()
+	outer.Use(noStore)
+	group := outer.NewRoute().Subrouter()
+	group.Use(v1Router.roleGate([]string{common.ROLE_ADMIN})...)
+	// A daemon without the ceremony service answers 503 on every ceremony
+	// route, not 404, so the console can say why (#2158 round 32a).
+	v1Router.serviceRegistry.requireService(group, "ceremony", "/ceremony", server, func() {
+		r := restceremony.NewRouter(
+			v1Router.logger,
+			server,
+			v1Router.responseWriter)
+		scoped, hasScopes := v1Router.authMiddleware().(middleware.ScopeAuthorizer)
+		if hasScopes {
+			r.SetScopeAuthorizer(scoped)
+		}
+		// The ceremony initialises the one platform CA, hands out officer
+		// certificates and Shamir shares and signs CSRs: operator work
+		// behind the admin gate, then the system tenant, then the ceremony
+		// scope of each route, as on gRPC.
+		r.SetSystemTenantGuard(guard.RequireTenant(v1Router.restHandlerRegistry.TenantID()))
+		routes := recordNewRoutes(group, func() { r.RegisterRoutes(group) })
+		if v1Router.serviceRegistry == nil {
+			return
+		}
+		for route := range routes {
+			switch {
+			case !hasScopes:
+				// Without the platform token middleware no scope authorizer
+				// is set and every ceremony route fails closed with 403, so
+				// the capabilities listing must not offer them as enabled.
+				v1Router.serviceRegistry.recordUnavailable("platform-token", route)
+			case isClaimShareRoute(route):
+				v1Router.serviceRegistry.recordUnavailable(ceremonyTLSIdentity, route)
+			}
+		}
+	})
+}
+
+// ceremonyTLSIdentity is the capability reason the claim-share routes carry:
+// a share claim binds to the caller's TLS identity, and the console route
+// passes none until go-quicbaas re-exports WithTLSState (#2158 round 32a).
+const ceremonyTLSIdentity = "ceremony-tls-identity"
+
+// isClaimShareRoute reports whether route is one of the two claim-share
+// routes.
+func isClaimShareRoute(route *mux.Route) bool {
+	tpl, err := route.GetPathTemplate()
+	return err == nil && strings.Contains(tpl, "/ceremony/claim-share/")
+}
+
+// noStore marks every response of the routes it wraps Cache-Control:
+// no-store before the next handler can answer.
+func noStore(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, req)
+	})
 }
 
 func (v1Router *Router) ntpRoutes() {

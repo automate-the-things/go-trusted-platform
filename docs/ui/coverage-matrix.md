@@ -109,13 +109,13 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
-| `CeremonyService.Init` | - | - | - | - | missing |
-| `CeremonyService.Status` | - | - | - | - | missing |
-| `CeremonyService.ClaimCertBegin` | - | - | - | - | missing |
-| `CeremonyService.ClaimCertComplete` | - | - | - | - | missing |
-| `CeremonyService.ClaimShareBegin` | - | - | - | - | missing |
-| `CeremonyService.ClaimShareComplete` | - | - | - | - | missing |
-| `CeremonyService.SignCSR` | - | - | - | - | missing |
+| `CeremonyService.Init` | `POST /init` | `(dashboard)/platform/ceremony/page.tsx` | - | `real-server/ceremony.spec.ts` | gated-off: console login carries no ceremony scopes (local JWT is not a ScopeAuthorizer) |
+| `CeremonyService.Status` | `GET /status` | `(dashboard)/platform/ceremony/page.tsx` | - | `real-server/ceremony.spec.ts` | gated-off: console login carries no ceremony scopes (local JWT is not a ScopeAuthorizer) |
+| `CeremonyService.ClaimCertBegin` | `POST /claim-cert/begin` | `(dashboard)/platform/ceremony/page.tsx` | - | `real-server/ceremony.spec.ts` | gated-off: console login carries no ceremony scopes (local JWT is not a ScopeAuthorizer) |
+| `CeremonyService.ClaimCertComplete` | `POST /claim-cert/complete` | `(dashboard)/platform/ceremony/page.tsx` | - | `real-server/ceremony.spec.ts` | gated-off: console login carries no ceremony scopes (local JWT is not a ScopeAuthorizer) |
+| `CeremonyService.ClaimShareBegin` | `POST /claim-share/begin` | `(dashboard)/platform/ceremony/page.tsx` | - | `real-server/ceremony.spec.ts` | gated-off: no TLS identity on the console route until go-quicbaas re-exports WithTLSState |
+| `CeremonyService.ClaimShareComplete` | `POST /claim-share/complete` | `(dashboard)/platform/ceremony/page.tsx` | - | `real-server/ceremony.spec.ts` | gated-off: no TLS identity on the console route until go-quicbaas re-exports WithTLSState |
+| `CeremonyService.SignCSR` | `POST /sign-csr` | `(dashboard)/platform/ceremony/page.tsx` | - | `real-server/ceremony.spec.ts` | gated-off: console login carries no ceremony scopes (local JWT is not a ScopeAuthorizer) |
 
 ## ClusterService (`cluster.proto`)
 
@@ -738,7 +738,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | BMCService | 25 | 20 | 0 | 5 | 0 | 0 |
 | CAService | 13 | 7 | 0 | 6 | 0 | 0 |
 | CacheService | 4 | 0 | 0 | 0 | 0 | 4 |
-| CeremonyService | 7 | 0 | 0 | 7 | 0 | 0 |
+| CeremonyService | 7 | 0 | 7 | 0 | 0 | 0 |
 | ClusterService | 5 | 0 | 0 | 5 | 0 | 0 |
 | ComputeService | 37 | 32 | 0 | 0 | 5 | 0 |
 | ConfigDeliveryService | 7 | 3 | 0 | 0 | 4 | 0 |
@@ -769,7 +769,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TPMService | 31 | 23 | 7 | 1 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 13 | 9 | 0 | 1 | 0 |
-| **Total** | **532** | **312** | **42** | **91** | **53** | **34** |
+| **Total** | **532** | **312** | **49** | **84** | **53** | **34** |
 
 ## Proposed slices
 
@@ -779,7 +779,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 2. **BMCService (1/2): On, Off, Reset, Cycle, Status, BootDevice…**: 0 operations left: all 15 operations of #2039 are covered (PowerOn, PowerOff, PowerReset, PowerCycle, PowerStatus, ProvisionStatus, SetBootDevice, GetBootDevice, MountISO, UnmountISO, VirtualMediaStatus, GetSensors, GetSystemInfo, Provision, GetWebCertificate) by (dashboard)/devices/bmc/page.tsx through the SDK BMCService, visited by real-server/bmc.spec.ts.
 3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert, User**: 5 operations (5 missing, 0 partial): ReplaceWebCertificate, EnrollBMC, RestoreFactoryCert, EnableUser, DisableUser.
 4. **CAService: CAInfo, CA, CACertificate, CSR, Certificate**: 6 operations (6 missing, 0 partial): GetCAInfo, InitCA, InstallCACertificates, UninstallCACertificates, SignCSR, VerifyCertificate.
-5. **CeremonyService: Init, Status, Cert, Share, CSR**: 7 operations (7 missing, 0 partial): Init, Status, ClaimCertBegin, ClaimCertComplete, ClaimShareBegin, ClaimShareComplete, SignCSR.
+5. **CeremonyService: Init, Status, Cert, Share, CSR**: 7 operations left, all gated-off: (dashboard)/platform/ceremony/page.tsx performs every operation and real-server/ceremony.spec.ts visits it, but Init, Status, ClaimCertBegin, ClaimCertComplete and SignCSR are gated-off because the console login carries no ceremony scopes (the local JWT is not a ScopeAuthorizer, so the capabilities listing marks every ceremony route off and the spec asserts each control disabled with that reason; the browser credential path is the in-repo gap named in PR #2158); ClaimShareBegin and ClaimShareComplete are gated-off (no TLS identity on the console route until go-quicbaas re-exports WithTLSState), so the capabilities listing marks them off and the share card is disabled.
 6. **ClusterService: Bootstrap, Join, Leave, Status, Node**: 5 operations (5 missing, 0 partial): Bootstrap, Join, Leave, GetStatus, ListNodes.
 7. **ComputeService (1/2): VM, VMMetric, Disk, Snapshot, Migration**: 0 operations left: all 13 operations of #2044 are covered (SuspendVM, ResumeVM, GetVM, MigrateVM, AttestVM, GetVMMetrics, AttachDisk, DetachDisk, ResizeDisk, CreateSnapshot, GetSnapshot, PrepareMigration, FinalizeMigration) by (dashboard)/compute/vms/[id]/page.tsx, (dashboard)/compute/snapshots pages and (dashboard)/compute/migrations/page.tsx through the SDK ComputeService, visited by real-server/compute.spec.ts, compute-vm-detail.spec.ts and compute-migrations.spec.ts.
 8. **ComputeService (2/2): Container, ContainerMetric, VMAttestation**: 0 operations left: all 5 operations of #2045 are covered (GetContainer, ExecContainer, AttestContainer, GetContainerMetrics, VerifyVMAttestation) by (dashboard)/compute/containers/[id]/page.tsx and (dashboard)/compute/vms/[id]/page.tsx through the SDK ComputeService, visited by real-server/compute-containers.spec.ts and compute-vm-detail.spec.ts.
