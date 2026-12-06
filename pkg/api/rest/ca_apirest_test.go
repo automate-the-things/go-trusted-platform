@@ -331,7 +331,7 @@ func TestCAAPIRest_VerifyCertificate(t *testing.T) {
 	t.Run("chain to the CA root is valid", func(t *testing.T) {
 		resp := verify(t, newCA(), nil, CertificateVerifyRequest{CertificateDER: leaf.cert.Raw, VerifyExpiration: true})
 		assert.True(t, resp.Valid)
-		assert.Equal(t, "certificate verification successful", resp.Message)
+		assert.Equal(t, "certificate verification successful", resp.Status.Message)
 		assert.Equal(t, []string{caSerial(leaf.cert), caSerial(root.cert)}, resp.Chain)
 	})
 
@@ -339,7 +339,7 @@ func TestCAAPIRest_VerifyCertificate(t *testing.T) {
 		resp := verify(t, newCA(), nil, CertificateVerifyRequest{CertificateDER: expired.cert.Raw, VerifyExpiration: true})
 		assert.False(t, resp.Valid)
 		assert.Contains(t, resp.Errors, "certificate has expired")
-		assert.True(t, strings.HasPrefix(resp.Message, "certificate verification failed: "))
+		assert.True(t, strings.HasPrefix(resp.Status.Message, "certificate verification failed: "))
 	})
 
 	t.Run("not yet valid certificate warns", func(t *testing.T) {
@@ -385,7 +385,7 @@ func TestCAAPIRest_VerifyCertificate(t *testing.T) {
 		resp := verify(t, newCA(), nil, CertificateVerifyRequest{CertificateDER: stranger.cert.Raw})
 		assert.False(t, resp.Valid)
 		require.Len(t, resp.Errors, 1)
-		assert.Equal(t, "certificate verification failed: "+resp.Errors[0], resp.Message)
+		assert.Equal(t, "certificate verification failed: "+resp.Errors[0], resp.Status.Message)
 		assert.Empty(t, resp.Chain)
 	})
 

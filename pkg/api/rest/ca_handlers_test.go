@@ -1069,7 +1069,7 @@ func TestCAHandlers_VerifyCertificate_Success_PEM(t *testing.T) {
 	require.NoError(t, err)
 
 	// Note: verification may fail due to mock chain, but handler should work
-	assert.NotEmpty(t, resp.Message)
+	assert.NotEmpty(t, resp.Status.Message)
 }
 
 func TestCAHandlers_VerifyCertificate_Success_DER(t *testing.T) {
