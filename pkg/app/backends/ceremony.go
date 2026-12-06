@@ -110,6 +110,29 @@ func (e *ErrCeremonyOfficerCount) Error() string {
 	return fmt.Sprintf("ceremony backend: officer count %d does not match the threshold's N = %d", e.Got, e.Want)
 }
 
+// MaxCeremonyOfficers is the largest officer count (the N of an "M-of-N"
+// threshold) the ceremony supports. Each officer is one share and one
+// certificate minted in a single Initialize call, so the count is bounded:
+// the web console enforces the same maximum.
+const MaxCeremonyOfficers = 16
+
+// ErrCeremonyTooManyOfficers is returned by Initialize when the threshold's N
+// or the officer list exceeds MaxCeremonyOfficers. It is refused before any
+// credential is minted.
+type ErrCeremonyTooManyOfficers struct {
+	Max int
+	Got int
+}
+
+// Is reports that too many officers is an invalid Initialize request.
+func (e *ErrCeremonyTooManyOfficers) Is(target error) bool {
+	return target == daemon.ErrCeremonyInvalidInit
+}
+
+func (e *ErrCeremonyTooManyOfficers) Error() string {
+	return fmt.Sprintf("ceremony backend: %d officers exceeds the supported maximum of %d", e.Got, e.Max)
+}
+
 // AdminBundle is the one-shot admin client credential returned by init.
 type AdminBundle struct {
 	// CertPEM is the admin client certificate, signed by the platform CA.
@@ -195,7 +218,8 @@ func parseExpiresAt(s string) time.Time {
 // ceremony's Threshold field means, and N is the officer count the request
 // must carry. The empty spec is the explicit single-admin request and yields
 // zero for both. Any other spec must be
-// "M-of-N" with decimal M and N and 2 <= M <= N, else ErrInvalidCeremonyThreshold:
+// "M-of-N" with decimal M and N and 2 <= M <= N, else ErrInvalidCeremonyThreshold,
+// and N at most MaxCeremonyOfficers, else ErrCeremonyTooManyOfficers:
 // a typo must never fall back to single-admin, which has no quorum, and upstream
 // go-qrdb runs single-admin for any threshold below two, so 1-of-N is refused.
 func thresholdQuorum(spec string) (quorum, total int, err error) {
@@ -210,6 +234,9 @@ func thresholdQuorum(spec string) (quorum, total int, err error) {
 	n, okN := unsignedDecimal(nSpec)
 	if !okM || !okN || m < 2 || m > n {
 		return 0, 0, &ErrInvalidCeremonyThreshold{Spec: spec}
+	}
+	if n > MaxCeremonyOfficers {
+		return 0, 0, &ErrCeremonyTooManyOfficers{Max: MaxCeremonyOfficers, Got: n}
 	}
 	return m, n, nil
 }
@@ -283,6 +310,9 @@ func (b *CeremonyBackend) Initialize(ctx context.Context, req *daemon.CeremonyIn
 	quorum, total, err := thresholdQuorum(req.Threshold)
 	if err != nil {
 		return nil, err
+	}
+	if len(req.Officers) > MaxCeremonyOfficers {
+		return nil, &ErrCeremonyTooManyOfficers{Max: MaxCeremonyOfficers, Got: len(req.Officers)}
 	}
 	// The officer list must hold exactly N officers (none for single-admin):
 	// upstream splits into len(Officers) shares, so a mismatch would silently

@@ -46,12 +46,25 @@ export function parseSANs(text: string): string[] {
 // checkbox, which sends no threshold at all.
 const THRESHOLD_RE = /^(\d+)-of-(\d+)$/;
 
+// MAX_CEREMONY_OFFICERS is the largest N the ceremony supports, the same
+// bound the backend enforces (MaxCeremonyOfficers in
+// pkg/app/backends/ceremony.go): a larger N is refused, so the card never
+// allocates more officer rows than this.
+export const MAX_CEREMONY_OFFICERS = 16;
+
 export function thresholdValid(spec: string): boolean {
   const match = THRESHOLD_RE.exec(spec);
   if (!match) return false;
   const m = Number(match[1]);
   const n = Number(match[2]);
-  return m >= 2 && m <= n;
+  return m >= 2 && m <= n && n <= MAX_CEREMONY_OFFICERS;
+}
+
+// thresholdTooManyOfficers reports a well-formed "M-of-N" whose N is past the
+// supported maximum, so the card can say why it is refused.
+function thresholdTooManyOfficers(spec: string): boolean {
+  const match = THRESHOLD_RE.exec(spec);
+  return match !== null && Number(match[2]) > MAX_CEREMONY_OFFICERS;
 }
 
 // officerCount is N of a valid "M-of-N" threshold, one officer per share, and
@@ -62,7 +75,9 @@ export function officerCount(spec: string): number {
 }
 
 // sizeOfficers resizes the officer list to n, keeping the entries already typed.
-function sizeOfficers(officers: CeremonyInitOfficer[], n: number): CeremonyInitOfficer[] {
+// It never allocates past MAX_CEREMONY_OFFICERS.
+function sizeOfficers(officers: CeremonyInitOfficer[], size: number): CeremonyInitOfficer[] {
+  const n = Math.min(size, MAX_CEREMONY_OFFICERS);
   if (officers.length === n) return officers;
   if (officers.length > n) return officers.slice(0, n);
   return [
@@ -178,7 +193,9 @@ export function CeremonyInitCard({ onInitialized }: { onInitialized?: () => void
           />
           {!singleAdmin && threshold !== "" && !thresholdOk && (
             <p className="text-sm text-destructive">
-              Threshold must be M-of-N with M at least 2, for example 3-of-5
+              {thresholdTooManyOfficers(threshold)
+                ? `At most ${MAX_CEREMONY_OFFICERS} officers are supported`
+                : "Threshold must be M-of-N with M at least 2, for example 3-of-5"}
             </p>
           )}
         </div>
