@@ -149,6 +149,13 @@ export interface CeremonySignCSRResponse {
   chainPem: string;
 }
 
+// ONE_SHOT turns off the ApiClient network-error retry for the ceremony's
+// one-shot writes (Init, ClaimCertComplete, ClaimShareComplete, SignCSR): the
+// server may have committed before the response was lost, and a retry would
+// discard the only copy of the result (Init's admin key) and report the
+// retry's refusal instead.
+const ONE_SHOT = { enabled: false } as const;
+
 /**
  * Service for the platform bootstrap ceremony.
  */
@@ -164,7 +171,7 @@ export class CeremonyService extends BaseService {
 
   /** Initialise the ceremony. The reply carries the admin private key. */
   async init(request: CeremonyInitRequest): Promise<ApiResponse<CeremonyInitResponse>> {
-    return this.client.post<CeremonyInitResponse>(this.buildUrl('/init'), request, { sensitive: true });
+    return this.client.post<CeremonyInitResponse>(this.buildUrl('/init'), request, { sensitive: true, retry: ONE_SHOT });
   }
 
   /** Report the ceremony state. */
@@ -183,7 +190,7 @@ export class CeremonyService extends BaseService {
   async claimCertComplete(
     request: CeremonyClaimCertCompleteRequest
   ): Promise<ApiResponse<CeremonyClaimCertCompleteResponse>> {
-    return this.client.post<CeremonyClaimCertCompleteResponse>(this.buildUrl('/claim-cert/complete'), request);
+    return this.client.post<CeremonyClaimCertCompleteResponse>(this.buildUrl('/claim-cert/complete'), request, { retry: ONE_SHOT });
   }
 
   /** Request a claim-share challenge for an officer. */
@@ -197,11 +204,11 @@ export class CeremonyService extends BaseService {
   async claimShareComplete(
     request: CeremonyClaimShareCompleteRequest
   ): Promise<ApiResponse<CeremonyClaimShareCompleteResponse>> {
-    return this.client.post<CeremonyClaimShareCompleteResponse>(this.buildUrl('/claim-share/complete'), request);
+    return this.client.post<CeremonyClaimShareCompleteResponse>(this.buildUrl('/claim-share/complete'), request, { retry: ONE_SHOT });
   }
 
   /** Sign a CSR with the ceremony CA. */
   async signCSR(request: CeremonySignCSRRequest): Promise<ApiResponse<CeremonySignCSRResponse>> {
-    return this.client.post<CeremonySignCSRResponse>(this.buildUrl('/sign-csr'), request, { sensitive: true });
+    return this.client.post<CeremonySignCSRResponse>(this.buildUrl('/sign-csr'), request, { sensitive: true, retry: ONE_SHOT });
   }
 }
