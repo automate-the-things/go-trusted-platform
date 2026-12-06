@@ -624,6 +624,7 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 				if !gone {
 					return ErrStorageFailed{Operation: "DeleteTenant", Err: fmt.Errorf("tenant %s still present in IAM", id)}
 				}
+				m.forgetDeletedTenant(id)
 				return m.cleanupTenantDEK(ctx, id)
 			}
 		}
@@ -700,14 +701,7 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 
 	// The IAM record is gone: drop the cached entry whatever the key
 	// cleanup does.
-	m.cache.Delete(id)
-	if m.usageTracker != nil {
-		m.usageTracker.Invalidate(id)
-	}
-	// The QRDB client bound to the tenant goes with it.
-	if f, ok := m.tenantBarrierClient.(interface{ forget(string) }); ok {
-		f.forget(id)
-	}
+	m.forgetDeletedTenant(id)
 
 	// Step 5: Delete the DEK only once IAM has deprovisioned the tenant: a
 	// refused IAM delete leaves a live tenant, which still needs its key. A
@@ -1598,4 +1592,19 @@ func (m *Manager) requireDeletableBarrier(ctx context.Context, tenantID string) 
 		return ErrInvalidRequest{Reason: fmt.Sprintf("tenant %s has a sealed barrier: unseal it before deleting the tenant", tenantID)}
 	}
 	return nil
+}
+
+// forgetDeletedTenant drops every per-tenant cache once IAM confirms the
+// tenant deleted: the entity, its usage and its bound QRDB barrier client.
+// A delete whose IAM outcome was unknown left them in place; the retry that
+// confirms the delete (DeleteTenant by ID or RetryPendingDEKCleanup) calls
+// this so the lookups stop returning the deleted tenant.
+func (m *Manager) forgetDeletedTenant(id string) {
+	m.cache.Delete(id)
+	if m.usageTracker != nil {
+		m.usageTracker.Invalidate(id)
+	}
+	if f, ok := m.tenantBarrierClient.(interface{ forget(string) }); ok {
+		f.forget(id)
+	}
 }
