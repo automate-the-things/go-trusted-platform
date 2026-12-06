@@ -16,6 +16,7 @@ package ipc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net/netip"
 	"os"
@@ -335,6 +336,16 @@ func TestRefusal_EveryClassRoundTrips(t *testing.T) {
 	var count *perf.ErrInvalidFlowCount
 	if !errors.As(errorForRefusal(refusalFor(cases["flow count"])), &count) || count.Max != perf.MaxFlowCount {
 		t.Errorf("flow count refusal rebuilt as %+v", count)
+	}
+	// A backend another VIP of the same protocol owns is a configuration
+	// conflict the web routes answer 409, so the sentinel must survive the
+	// wire rather than arrive as an untyped remote error (#2703 Codex).
+	inUse := fmt.Errorf("add vip: %w", loadbalancer.ErrBackendInUse)
+	if r := refusalFor(inUse); r.GetClass() == ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_UNSPECIFIED {
+		t.Errorf("ErrBackendInUse encoded without a refusal class")
+	}
+	if !errors.Is(errorForRefusal(refusalFor(inUse)), loadbalancer.ErrBackendInUse) {
+		t.Errorf("ErrBackendInUse did not survive the wire")
 	}
 	for _, s := range sentinelRefusals {
 		if !errors.Is(errorForRefusal(refusalFor(s.err)), s.err) {

@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
 	"testing"
 	"time"
@@ -343,4 +344,28 @@ func TestGRPCLBServiceNotActive(t *testing.T) {
 
 	_, err = svc.ListVIPs(ctx, &platformv1.ListVIPsRequest{})
 	wantCode(t, err, codes.Unavailable)
+}
+
+// TestGRPCBackendInUseIsFailedPrecondition pins that a backend another VIP
+// of the same protocol already serves is a configuration conflict on both
+// writes, which the web routes answer 409, not an internal error (#2703
+// Codex).
+func TestGRPCBackendInUseIsFailedPrecondition(t *testing.T) {
+	svc, lb := newLBGatewayService()
+	ctx := context.Background()
+	if _, err := svc.AddVIP(ctx, &platformv1.AddVIPRequest{Vip: testVIPProto()}); err != nil {
+		t.Fatalf("AddVIP: %v", err)
+	}
+	lb.err = fmt.Errorf("lb: %w", loadbalancer.ErrBackendInUse)
+
+	other := testVIPProto()
+	other.Address = "10.100.0.11"
+	_, err := svc.AddVIP(ctx, &platformv1.AddVIPRequest{Vip: other})
+	wantCode(t, err, codes.FailedPrecondition)
+
+	_, err = svc.SetVIPBackends(ctx, &platformv1.SetVIPBackendsRequest{
+		Protocol: "tcp", Address: "10.100.0.10", Port: 443,
+		Backends: []*platformv1.VIPBackend{{Address: "10.0.1.9", Port: 9000}},
+	})
+	wantCode(t, err, codes.FailedPrecondition)
 }
