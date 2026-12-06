@@ -73,6 +73,12 @@ const WIRE_HASH_NUMBERS: Readonly<Record<string, number>> = {
   SHA384: 3,
   SHA512: 4,
 };
+// The byte length of each digest the /hash route answers.
+const DIGEST_BYTES: Readonly<Record<string, number>> = {
+  SHA256: 32,
+  SHA384: 48,
+  SHA512: 64,
+};
 interface WireHMACResponse {
   key_id?: string;
   hmac?: string;
@@ -549,6 +555,12 @@ export class KMSService extends BaseService {
         return refusal(
           'UNEXPECTED_HASH_ALGORITHM',
           `the server answered a ${named} digest for a ${request.algorithm} request`,
+        );
+      }
+      if (base64ByteLength(digest) !== DIGEST_BYTES[named]) {
+        return refusal(
+          'MALFORMED_DIGEST',
+          `the server answered no base64 ${named} digest of ${DIGEST_BYTES[named]} bytes`,
         );
       }
       algorithm = named;
