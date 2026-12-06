@@ -369,6 +369,54 @@ func TestQuicBaaSProxyPersistence_AmbiguousNotFoundLookupRefused(t *testing.T) {
 	assert.Equal(t, "b", pool.PoolID)
 }
 
+// foldingStorage behaves like the production quicbaas.Client: its Get folds
+// every not-found-shaped error (a missing shard or route as well as a missing
+// entity) into found=false, while LookupEntity reports the failed lookup.
+type foldingStorage struct {
+	*quicbaas.MockStorage
+}
+
+func (s foldingStorage) Get(ctx context.Context, entityType string, id uint64, shardID uint64) ([]byte, bool, error) {
+	data, found, err := s.MockStorage.Get(ctx, entityType, id, shardID)
+	if err != nil && quicbaas.IsNotFound(err) {
+		return nil, false, nil
+	}
+	return data, found, err
+}
+
+func (s foldingStorage) LookupEntity(ctx context.Context, entityType string, id uint64, shardID uint64) ([]byte, bool, error) {
+	return s.MockStorage.Get(ctx, entityType, id, shardID)
+}
+
+// The ownership lookup goes through the storage's strict lookup, so a
+// "shard not found" that the production Get folds into an empty slot still
+// refuses the mutation.
+func TestQuicBaaSProxyPersistence_FoldedNotFoundLookupRefused(t *testing.T) {
+	ctx := context.Background()
+	mock := quicbaas.NewMockStorage()
+	require.NoError(t, mock.Start(ctx))
+	p := NewQuicBaaSProxyPersistence(foldingStorage{mock}, logging.DefaultLogger())
+	require.NoError(t, p.routes.Save(ctx, &ProxyRouteEntity{ID: proxyEntityID("a"), RouteID: "b", Route: testRoute("b", "p")}))
+	require.NoError(t, p.pools.Save(ctx, &ProxyPoolEntity{ID: proxyEntityID("a"), PoolID: "b", Pool: testPool("b")}))
+
+	mock.GetError = quicbaassdk.NewDatabaseError(quicbaassdk.ErrNotFound, "service.Get", "shard not found")
+	assert.Error(t, p.SaveRoute(ctx, testRoute("a", "p")))
+	assert.Error(t, p.DeleteRoute(ctx, "a"))
+	assert.Error(t, p.SavePool(ctx, testPool("a")))
+	assert.Error(t, p.DeletePool(ctx, "a"))
+	mock.GetError = nil
+
+	route, err := p.routes.Get(ctx, proxyEntityID("a"))
+	require.NoError(t, err)
+	assert.Equal(t, "b", route.RouteID)
+	pool, err := p.pools.Get(ctx, proxyEntityID("a"))
+	require.NoError(t, err)
+	assert.Equal(t, "b", pool.PoolID)
+
+	// A confirmed miss still lets a new name in.
+	require.NoError(t, p.SaveRoute(ctx, testRoute("c", "p")))
+}
+
 // A route or pool ID that is not valid UTF-8 cannot be persisted
 // losslessly (encoding/json replaces the bad bytes), so it would collide
 // with itself on the next mutation: it is refused before anything is stored.
