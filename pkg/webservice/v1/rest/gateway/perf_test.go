@@ -16,6 +16,7 @@ package gateway
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -78,6 +79,22 @@ func TestPerfRouter_FlowsPassesTheRequestAndAnswersTheDaemonShape(t *testing.T) 
 	decodePayload(t, rec, &got)
 	if got.Installed != 1000 || got.DurationNs != 2_000_000 || got.FlowsPerSecond != 500000 || !got.Batched || got.Bridge != "br-int" {
 		t.Fatalf("flows = %+v", got)
+	}
+}
+
+// TestPerfRouter_FlowsRefusesAnOversizedBody: a flows request whose body is
+// over the size limit (here padded by an unknown field) is a client error
+// and never reaches GetPerfFlows (#2703 Codex P1).
+func TestPerfRouter_FlowsRefusesAnOversizedBody(t *testing.T) {
+	svc := newFakeSharedGateway()
+	mr := newSharedTestMux(t, buildPerf, svc, true)
+	body := `{"count":1,"pad":"` + strings.Repeat("x", 2<<20) + `"}`
+	rec := serveJSON(mr, http.MethodPost, "/sdn/gateway/perf/flows", body)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+	if svc.flowsReq != nil {
+		t.Fatalf("an oversized request reached GetPerfFlows: %+v", svc.flowsReq)
 	}
 }
 
