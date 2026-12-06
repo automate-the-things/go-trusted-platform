@@ -232,3 +232,29 @@ func TestCeremony_InitValidationErrorIsInvalidArgument(t *testing.T) {
 		}
 	})
 }
+
+// TestCeremonyREST_InitRefusesANullThreshold: encoding/json leaves a string
+// untouched on JSON null, so `"threshold": null` would reach the backend as
+// "" (single-admin). The MCP path refuses it; daemon REST must too, without
+// calling the backend.
+func TestCeremonyREST_InitRefusesANullThreshold(t *testing.T) {
+	called := false
+	backend := &fakeCeremonyBackend{
+		initFn: func(context.Context, *CeremonyInitRequest) (*CeremonyInitResult, error) {
+			called = true
+			return &CeremonyInitResult{CeremonyID: "cid", State: CeremonyStateInProgress}, nil
+		},
+	}
+	router := mux.NewRouter()
+	newCeremonyRESTHandlers(NewCeremonyService(logging.DefaultLogger(), backend)).registerCeremonyRoutes(router)
+	req := httptest.NewRequest(http.MethodPost, "/ceremony/init",
+		strings.NewReader(`{"so_pin":"1234","user_pin":"5678","threshold":null}`))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("HTTP status = %d (%s), want 400", rec.Code, rec.Body.String())
+	}
+	if called {
+		t.Error("the backend was called on a null threshold")
+	}
+}
