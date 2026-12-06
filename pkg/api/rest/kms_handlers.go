@@ -492,7 +492,9 @@ type KMSHandlers struct {
 	guard *ScopeGuard
 	// systemTenantID is the platform's system tenant. The key-status route
 	// acts through the daemon's shared KMS client, which no key tenant
-	// bounds, so only this tenant may call it; empty refuses everyone.
+	// bounds, so only this tenant may call it; empty refuses everyone. Key
+	// import and key versions act through the same client with only a key
+	// ID, so they serve this tenant alone too.
 	systemTenantID string
 }
 
@@ -546,12 +548,12 @@ func (h *KMSHandlers) RegisterRoutes(router *mux.Router) {
 	// Key management operations
 	router.HandleFunc("/api/v1/kms/keys", h.handleGenerateKey).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/kms/keys", h.handleListKeys).Methods(http.MethodGet)
-	router.HandleFunc("/api/v1/kms/keys/import", h.guard.Require(kmsScopeWrite, h.handleImportKey)).Methods(http.MethodPost)
+	router.HandleFunc("/api/v1/kms/keys/import", h.guard.RequireCaller(kmsScopeWrite, h.systemTenantOnly("ImportKey", h.handleImportKey))).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/kms/keys/{id}", h.handleGetKey).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/kms/keys/{id}", h.handleDeleteKey).Methods(http.MethodDelete)
 	router.HandleFunc("/api/v1/kms/keys/{id}/rotate", h.handleRotateKey).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/kms/keys/{id}/export", h.handleExportKey).Methods(http.MethodGet)
-	router.HandleFunc("/api/v1/kms/keys/{id}/versions", h.guard.Require(kmsScopeRead, h.handleGetKeyVersions)).Methods(http.MethodGet)
+	router.HandleFunc("/api/v1/kms/keys/{id}/versions", h.guard.RequireCaller(kmsScopeRead, h.systemTenantOnly("GetKeyVersions", h.handleGetKeyVersions))).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/kms/keys/{id}/status", h.guard.RequireCaller(kmsScopeWrite, h.systemTenantOnly("UpdateKeyStatus", h.handleUpdateKeyStatus))).Methods(http.MethodPut)
 
 	// Cryptographic operations

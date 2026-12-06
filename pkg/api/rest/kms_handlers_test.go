@@ -535,10 +535,11 @@ func setupKMSTestHandler(svc *mockKMSService) (*KMSHandlers, *mux.Router) {
 
 // kmsGrantedRouter registers handlers' routes so that the scoped ones
 // (import, versions, status) have a caller: a request with no credential
-// arrives as a verified peer granted the KMS read and write scopes.
+// arrives as a verified system-tenant peer granted the KMS read and write
+// scopes.
 func kmsGrantedRouter(handlers *KMSHandlers) (*KMSHandlers, *mux.Router) {
-	guard := NewScopeGuard(nil, grantingPeers{scopes: []string{kmsScopeRead, kmsScopeWrite}}, nil)
-	handlers = handlers.WithScopeGuard(guard)
+	guard := NewScopeGuard(nil, grantingPeers{scopes: []string{kmsScopeRead, kmsScopeWrite}, tenant: kmsSystemTenant}, nil)
+	handlers = handlers.WithScopeGuard(guard).WithSystemTenant(kmsSystemTenant)
 	router := mux.NewRouter()
 	router.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
