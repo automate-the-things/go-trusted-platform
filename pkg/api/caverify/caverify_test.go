@@ -203,6 +203,30 @@ func TestParseTrustedRoots(t *testing.T) {
 	}
 }
 
+// A caller-supplied end-entity certificate is no anchor: as its own
+// one-certificate chain it would skip every revocation lookup. The
+// platform's own root, verified as itself, stays a clean one-link chain.
+func TestParseTrustedRoots_RejectsEndEntity(t *testing.T) {
+	root := issue(t, "Platform Root", nil, true, nil, nil)
+	leaf := issue(t, "revoked.example.com", root, false, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, nil)
+
+	for name, entry := range map[string][]byte{
+		"DER": leaf.cert.Raw,
+		"PEM": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.cert.Raw}),
+	} {
+		if _, err := ParseTrustedRoots([][]byte{entry}); err == nil {
+			t.Errorf("%s end-entity root: no error, want a not-a-CA error", name)
+		}
+	}
+
+	ca := &fakeCA{root: root.cert, issuing: root.cert}
+	res := Verify(context.Background(), ca, PlatformResolver(ca, storesOf(nil)),
+		Request{Cert: root.cert, VerifyRevocation: true})
+	if !res.Valid || res.Revoked {
+		t.Fatalf("platform root: Valid=%v Revoked=%v errors=%v, want valid", res.Valid, res.Revoked, res.Errors)
+	}
+}
+
 // stubObjectClient is a non-nil objectstorage.Client; CAStores must not reach
 // any of its methods when it has no platform directory to scope the store to.
 type stubObjectClient struct{ objectstorage.Client }
