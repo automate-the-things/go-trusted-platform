@@ -161,4 +161,13 @@ assert.ok(lookup.includes('toBe(404)'), 'device-lookup.spec.ts requires a 404 fo
 assert.ok(lookup.includes('toBe(200)'), 'device-lookup.spec.ts requires a 200 for an enabled read');
 assert.doesNotMatch(lookup, /page\.route\(/, 'device-lookup.spec.ts mocks no route with page.route(');
 
+// The device templates spec (#2049) drives the five template ops against the
+// server's own answers, and the edit keeps the seeded match rules.
+const templates = fs.readFileSync(path.join(import.meta.dirname, 'device-templates.spec.ts'), 'utf8');
+assert.ok(templates.includes('sdk.device.createTemplate('), 'device-templates.spec.ts seeds a template');
+assert.ok(templates.includes("test('an edited template keeps its match rules'"), 'device-templates.spec.ts edits a template');
+assert.ok(templates.includes('toMatchObject(MATCH_RULES)'), 'device-templates.spec.ts checks the match rules survive the edit');
+assert.ok(templates.includes('toBe(200)'), 'device-templates.spec.ts requires a 200 for an enabled read');
+assert.doesNotMatch(templates, /page\.route\(/, 'device-templates.spec.ts mocks no route with page.route(');
+
 console.log('specs.check: ok');
