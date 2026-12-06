@@ -489,6 +489,8 @@ func TestPhase35Provider_CeremonyInitMalformedThreshold(t *testing.T) {
 		"bool":   true,
 		"list":   []interface{}{"2-of-3"},
 		"object": map[string]interface{}{"m": 2, "n": 3},
+		// An explicit JSON null is present input, not an omitted key.
+		"null": nil,
 	}
 	for name, threshold := range cases {
 		t.Run(name, func(t *testing.T) {
