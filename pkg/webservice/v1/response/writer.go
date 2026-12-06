@@ -96,7 +96,7 @@ func (writer *ResponseWriter) WriteYaml(w http.ResponseWriter, status int, respo
 	w.WriteHeader(status)
 	w.Write(yamlResponse)
 
-	writer.logResponse(w, status, string(yamlResponse))
+	writer.logResponse(w, status, loggedBody(response, yamlResponse))
 }
 
 // Writes a response to the http client using an application/json content-type header and JSON serializer
@@ -118,7 +118,7 @@ func (writer *ResponseWriter) WriteJson(w http.ResponseWriter, status int, respo
 	w.WriteHeader(status)
 	w.Write(jsonResponse)
 
-	writer.logResponse(w, status, string(jsonResponse))
+	writer.logResponse(w, status, loggedBody(response, jsonResponse))
 }
 
 func (writer *ResponseWriter) Success200(w http.ResponseWriter, r *http.Request, payload interface{}) {
@@ -213,6 +213,44 @@ func (writer *ResponseWriter) Error503(w http.ResponseWriter, r *http.Request, e
 func (writer *ResponseWriter) logResponse(w http.ResponseWriter, status int, response interface{}) {
 	writer.logger.Debugf("header: %s, status: %d, response: %s",
 		w.Header(), status, response)
+}
+
+// keyMaterial marks a response payload that carries key material (a
+// plaintext or wrapped data key, or a random draw, for instance). The writer
+// still sends it to the client but never copies its body into the debug log,
+// where any reader of the logs could recover the key without access to the
+// KMS. It stays package-internal: a payload type in any package opts in by
+// declaring the exported CarriesKeyMaterial method, matched structurally.
+type keyMaterial interface {
+	CarriesKeyMaterial()
+}
+
+// redactedResponse is what the debug log shows in place of a body that
+// carries key material.
+const redactedResponse = "[redacted: response carries key material]"
+
+// loggedBody returns the body to log for response: the encoded body, or the
+// redaction marker when the response or its envelope payload is keyMaterial.
+func loggedBody(response interface{}, encoded []byte) string {
+	if carriesKeyMaterial(response) {
+		return redactedResponse
+	}
+	switch envelope := response.(type) {
+	case restwire.WebServiceResponse:
+		if carriesKeyMaterial(envelope.Payload) {
+			return redactedResponse
+		}
+	case *restwire.WebServiceResponse:
+		if envelope != nil && carriesKeyMaterial(envelope.Payload) {
+			return redactedResponse
+		}
+	}
+	return string(encoded)
+}
+
+func carriesKeyMaterial(v interface{}) bool {
+	_, ok := v.(keyMaterial)
+	return ok
 }
 
 func (writer *ResponseWriter) logRequest(r *http.Request) {
