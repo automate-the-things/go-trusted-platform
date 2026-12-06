@@ -241,6 +241,12 @@ func TestParseTrustedRoots(t *testing.T) {
 		"garbage":       []byte("not a certificate"),
 		"truncated DER": a.cert.Raw[:len(a.cert.Raw)/2],
 		"bad PEM body":  pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte{1, 2, 3}}),
+		// pem.Decode skips forward to the next decodable block; neither
+		// the broken block nor the stray text may vanish from the bundle.
+		"malformed block then valid": append([]byte("-----BEGIN CERTIFICATE-----\n!!not base64!!\n-----END CERTIFICATE-----\n"),
+			pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: b.cert.Raw})...),
+		"stray text between blocks": append(append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: a.cert.Raw}),
+			[]byte("stray text\n")...), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: b.cert.Raw})...),
 	} {
 		if _, err := ParseTrustedRoots([][]byte{bad}); err == nil {
 			t.Errorf("%s: no error, want a malformed-root error", name)
