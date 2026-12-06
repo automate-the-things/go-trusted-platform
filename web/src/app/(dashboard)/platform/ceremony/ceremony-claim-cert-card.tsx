@@ -51,17 +51,27 @@ export function CeremonyClaimCertCard() {
     React.useState<CeremonyAuthenticatorType>("CEREMONY_AUTHENTICATOR_TYPE_PIV");
   const [slot, setSlot] = React.useState("");
   const [credentialId, setCredentialId] = React.useState("");
-  const [challenge, setChallenge] = React.useState<CeremonyClaimCertBeginResponse>();
+  // The challenge is bound to the username it was issued to at Begin:
+  // Complete sends that username with the nonce, never the current input.
+  const [challenge, setChallenge] = React.useState<{
+    begin: CeremonyClaimCertBeginResponse;
+    username: string;
+  }>();
   const [signature, setSignature] = React.useState("");
   const [claimed, setClaimed] = React.useState<CeremonyClaimCertCompleteResponse>();
   const [error, setError] = React.useState<string>();
   const [busy, setBusy] = React.useState(false);
 
+  const challengeOpen = challenge !== undefined && claimed === undefined;
+
   const begin = async () => {
+    const beginUsername = username.trim();
     setBusy(true);
     setError(undefined);
+    setClaimed(undefined);
+    setSignature("");
     const res = await ceremony.claimCertBegin({
-      username: username.trim(),
+      username: beginUsername,
       authenticatorType,
       slot: slot || undefined,
       credentialId: credentialId || undefined,
@@ -71,7 +81,7 @@ export function CeremonyClaimCertCard() {
       setError(res.error?.message ?? "");
       return;
     }
-    setChallenge(res.data);
+    setChallenge({ begin: res.data, username: beginUsername });
   };
 
   const complete = async () => {
@@ -79,8 +89,8 @@ export function CeremonyClaimCertCard() {
     setBusy(true);
     setError(undefined);
     const res = await ceremony.claimCertComplete({
-      username: username.trim(),
-      nonce: challenge.nonce,
+      username: challenge.username,
+      nonce: challenge.begin.nonce,
       signature: signature.trim(),
     });
     setBusy(false);
@@ -114,6 +124,7 @@ export function CeremonyClaimCertCard() {
           <Input
             id="claim-cert-username"
             value={username}
+            disabled={challengeOpen}
             onChange={(e) => setUsername(e.target.value)}
           />
         </div>
@@ -150,20 +161,20 @@ export function CeremonyClaimCertCard() {
           </Button>
         </Gated>
 
-        {challenge && !claimed && (
+        {challengeOpen && challenge && (
           <div className="space-y-4">
             <div className="grid gap-2">
               <Label htmlFor="claim-cert-nonce">Nonce</Label>
-              <Input id="claim-cert-nonce" value={challenge.nonce} readOnly />
+              <Input id="claim-cert-nonce" value={challenge.begin.nonce} readOnly />
             </div>
             <div className="grid gap-2">
               <Label htmlFor="claim-cert-challenge-id">Challenge ID</Label>
-              <Input id="claim-cert-challenge-id" value={challenge.challengeId} readOnly />
+              <Input id="claim-cert-challenge-id" value={challenge.begin.challengeId} readOnly />
             </div>
-            {challenge.expiresAt && (
+            {challenge.begin.expiresAt && (
               <div className="grid gap-2">
                 <Label htmlFor="claim-cert-expires-at">Expires at</Label>
-                <Input id="claim-cert-expires-at" value={challenge.expiresAt} readOnly />
+                <Input id="claim-cert-expires-at" value={challenge.begin.expiresAt} readOnly />
               </div>
             )}
             <div className="grid gap-2">

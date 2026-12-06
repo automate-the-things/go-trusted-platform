@@ -177,4 +177,62 @@ describe('CeremonyClaimCertCard', () => {
     await waitFor(() => expect(value('Nonce')).toBe('nonce-1'));
     expect(screen.queryByLabelText('Certificate')).toBeNull();
   });
+
+
+  it('completes with the username used at Begin, not the current input', async () => {
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      [BEGIN_PATH]: beginOk(),
+      [COMPLETE_PATH]: ok({ certificatePem: '<cert>', chainPem: '<chain>' }),
+    });
+    render(withControlPlane(<CeremonyClaimCertCard />));
+
+    await requestChallenge();
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'officer2' } });
+    fireEvent.change(screen.getByLabelText('Signature'), { target: { value: 'sig-test' } });
+    await click('Complete claim');
+
+    await screen.findByLabelText('Certificate');
+    expect(writes(sent)[1]?.body).toEqual({ username: 'officer1', nonce: 'nonce-1', signature: 'sig-test' });
+  });
+
+  it('disables Username while a challenge is open', async () => {
+    stubControlPlane({
+      [CAPS_PATH]: caps(),
+      [BEGIN_PATH]: beginOk(),
+      [COMPLETE_PATH]: ok({ certificatePem: '<cert>', chainPem: '<chain>' }),
+    });
+    render(withControlPlane(<CeremonyClaimCertCard />));
+
+    const username = screen.getByLabelText('Username') as HTMLInputElement;
+    expect(username.disabled).toBe(false);
+    await requestChallenge();
+    expect(username.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Signature'), { target: { value: 'sig-test' } });
+    await click('Complete claim');
+    await screen.findByLabelText('Certificate');
+    expect(username.disabled).toBe(false);
+  });
+
+  it('a second Begin after a claim clears the claim and the signature', async () => {
+    stubControlPlane({
+      [CAPS_PATH]: caps(),
+      [BEGIN_PATH]: beginOk(),
+      [COMPLETE_PATH]: ok({ certificatePem: '<cert>', chainPem: '<chain>' }),
+    });
+    render(withControlPlane(<CeremonyClaimCertCard />));
+
+    await requestChallenge();
+    fireEvent.change(screen.getByLabelText('Signature'), { target: { value: 'sig-test' } });
+    await click('Complete claim');
+    await screen.findByLabelText('Certificate');
+
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'officer2' } });
+    await click('Request challenge');
+
+    await screen.findByLabelText('Nonce');
+    expect(screen.queryByLabelText('Certificate')).toBeNull();
+    expect(value('Signature')).toBe('');
+    expect(screen.getByRole('button', { name: 'Complete claim' })).toBeTruthy();
+  });
 });
