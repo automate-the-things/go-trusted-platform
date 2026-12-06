@@ -271,6 +271,46 @@ func TestKMSUpdateKeyStatus_RefusesTenantWriters(t *testing.T) {
 	}
 }
 
+// TestKMSImportAndVersions_RefuseTenantCallers: key import and key versions
+// act through the daemon's shared KMS client with only a key ID, which no
+// key tenant bounds, so (docs/SPEC.md tenant isolation) they serve the
+// system tenant alone; a tenant holding kms:read and kms:write gets 403 on
+// its own key and on another tenant's, before the KMS service is reached.
+func TestKMSImportAndVersions_RefuseTenantCallers(t *testing.T) {
+	const systemTenant, tenantA, tenantB = "tenant-system", "tenant-a", "tenant-b"
+	guard := NewScopeGuard(tenantTokens{
+		tenants: map[string]string{"sys": systemTenant, "a": tenantA, "b": tenantB},
+		scopes:  []string{kmsScopeRead, kmsScopeWrite},
+	}, nil, nil)
+	importBody := `{"name":"kek","key_spec":{"algorithm":"AES-256-GCM"},"key_material":"bWF0ZXJpYWw="}`
+
+	for _, tc := range []struct {
+		name, method, path, body, token string
+		want                            int
+	}{
+		{"tenant A imports", http.MethodPost, "/api/v1/kms/keys/import", importBody, "a", http.StatusForbidden},
+		{"tenant B imports", http.MethodPost, "/api/v1/kms/keys/import", importBody, "b", http.StatusForbidden},
+		{"system tenant imports", http.MethodPost, "/api/v1/kms/keys/import", importBody, "sys", http.StatusCreated},
+		{"tenant A reads its key's versions", http.MethodGet, "/api/v1/kms/keys/key-a/versions", "", "a", http.StatusForbidden},
+		{"tenant A reads tenant B's key's versions", http.MethodGet, "/api/v1/kms/keys/key-b/versions", "", "a", http.StatusForbidden},
+		{"system tenant reads versions", http.MethodGet, "/api/v1/kms/keys/key-b/versions", "", "sys", http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newMockKMSService()
+			router := mux.NewRouter()
+			NewKMSHandlers(svc, slog.Default()).WithScopeGuard(guard).WithSystemTenant(systemTenant).RegisterRoutes(router)
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			require.Equal(t, tc.want, rec.Code, rec.Body.String())
+			if tc.want == http.StatusForbidden {
+				require.Nil(t, svc.lastImportKeyReq, "a refused import must not reach the KMS service")
+			}
+		})
+	}
+}
+
 // TestKMSImportAndVersions_NeedScopes: POST /keys/import needs kms:write and
 // GET /keys/{id}/versions needs kms:read, as the status route does; a token
 // without the scope gets 403 before the KMS service is reached.
@@ -280,7 +320,7 @@ func TestKMSImportAndVersions_NeedScopes(t *testing.T) {
 		noneToken:  {"ca:read"},
 		readToken:  {kmsScopeRead},
 		writeToken: {kmsScopeWrite},
-	}}, nil, nil)
+	}, tenant: kmsSystemTenant}, nil, nil)
 	importBody := `{"name":"kek","key_spec":{"algorithm":"AES_256"},"key_material":"bWF0ZXJpYWw="}`
 
 	for _, tc := range []struct {
@@ -294,7 +334,7 @@ func TestKMSImportAndVersions_NeedScopes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			router := mux.NewRouter()
-			NewKMSHandlers(newMockKMSService(), slog.Default()).WithScopeGuard(guard).RegisterRoutes(router)
+			NewKMSHandlers(newMockKMSService(), slog.Default()).WithScopeGuard(guard).WithSystemTenant(kmsSystemTenant).RegisterRoutes(router)
 			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 			req.Header.Set("Authorization", "Bearer "+tc.token)
 			rec := httptest.NewRecorder()
