@@ -434,9 +434,26 @@ func TestEABQUIC_OwnTenant_Succeeds(t *testing.T) {
 		}
 	}
 
+	// Expire one tenant-a credential so a cleanup that returns StatusOK
+	// without cleaning the named tenant is caught.
+	var expiredA uint64
+	for id := range want {
+		expiredA = id
+		break
+	}
+	expireEABCredential(t, spy.byID[expiredA])
+
 	resp = handler.HandleRequest(ctx, eabQUICRequest(t, quicwire.EABSubCleanupExpiredCredentials,
 		&platformv1.CleanupExpiredEABCredentialsRequest{TenantId: "tenant-a"}))
 	requireEABQUICOK(t, "cleanup tenant-a", resp)
+	var cleanupResp platformv1.CleanupExpiredEABCredentialsResponse
+	decodeEABOK(t, resp, &cleanupResp)
+	if got := cleanupResp.GetDeletedCount(); got != 1 {
+		t.Fatalf("cleanup tenant-a deleted_count = %d, want 1", got)
+	}
+	if _, ok := spy.byID[expiredA]; ok {
+		t.Fatalf("tenant-a's expired credential %d survived the cleanup", expiredA)
+	}
 	requireEABStoredNoSweep(t, spy, credB.ID)
 }
 
