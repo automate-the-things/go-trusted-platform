@@ -6,12 +6,13 @@ import { unwrapPayload } from './fixtures/wire';
 /**
  * The IDevID identity page at /devices/idevid/identity against the real
  * platformd (#2055, epic #1665): HasIDevID, GetDeviceAttributes,
- * InstallIDevIDCertificate, FlushTransientContexts and ActivateCredential.
+ * InstallIDevIDCertificate, FlushTransientContexts, ActivateCredential and
+ * CreateLDevID.
  *
  * No page.route mocks: every assertion compares the page with what the
  * server answered the page itself, or with the server's capabilities
  * listing read through the SDK. The spec never clicks Install certificate,
- * Flush transient contexts or Activate credential.
+ * Flush transient contexts, Activate credential or Create LDevID.
  *
  * The SDK client retries 5xx answers, so a refusal is asserted on what the
  * page shows after its last answer, not on the first 5xx.
@@ -25,6 +26,7 @@ const OPS = [
   'POST /api/v1/idevid/certificate',
   'POST /api/v1/idevid/flush',
   'POST /api/v1/idevid/activate-credential',
+  'POST /api/v1/idevid/ldevid',
 ] as const;
 
 /** The buttons the page gates, each with the op its Gated wrapper names. */
@@ -33,6 +35,7 @@ const CONTROLS: ReadonlyArray<{ name: string; op: (typeof OPS)[number] }> = [
   { name: 'Install certificate', op: 'POST /api/v1/idevid/certificate' },
   { name: 'Flush transient contexts', op: 'POST /api/v1/idevid/flush' },
   { name: 'Activate credential', op: 'POST /api/v1/idevid/activate-credential' },
+  { name: 'Create LDevID', op: 'POST /api/v1/idevid/ldevid' },
 ];
 
 /** The TCG device attributes the page lists, by their wire names. */
