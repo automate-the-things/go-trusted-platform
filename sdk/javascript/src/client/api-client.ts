@@ -53,6 +53,11 @@ export interface RequestOptions {
    * mounted outside the API prefix such as OCI `/v2`.
    */
   rootRelative?: boolean;
+  /**
+   * The body carries secrets (PINs, keys): built-in logging interceptors
+   * must not write it.
+   */
+  sensitive?: boolean;
 }
 
 /**
@@ -342,6 +347,7 @@ export class ApiClient implements Transport {
         body,
         attempt,
         metadata: { ...options?.metadata },
+        sensitive: options?.sensitive === true,
       };
 
       try {

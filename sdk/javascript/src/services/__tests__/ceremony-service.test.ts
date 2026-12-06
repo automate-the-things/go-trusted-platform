@@ -77,7 +77,7 @@ describe('CeremonyService', () => {
 
     expect(result).toBe(response);
     expect(mockClient.post).toHaveBeenCalledTimes(1);
-    expect(mockClient.post).toHaveBeenCalledWith('/v1/ceremony/init', request);
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/ceremony/init', request, { sensitive: true });
   });
 
   it('status gets /v1/ceremony/status', async () => {
@@ -134,7 +134,11 @@ describe('CeremonyService', () => {
 
       expect(result).toBe(response);
       expect(mockClient.post).toHaveBeenCalledTimes(1);
-      expect(mockClient.post).toHaveBeenCalledWith(probe.path, probe.body);
+      if (probe.name === 'signCSR') {
+        expect(mockClient.post).toHaveBeenCalledWith(probe.path, probe.body, { sensitive: true });
+      } else {
+        expect(mockClient.post).toHaveBeenCalledWith(probe.path, probe.body);
+      }
     });
   }
 });

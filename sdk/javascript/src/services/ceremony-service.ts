@@ -164,7 +164,7 @@ export class CeremonyService extends BaseService {
 
   /** Initialise the ceremony. The reply carries the admin private key. */
   async init(request: CeremonyInitRequest): Promise<ApiResponse<CeremonyInitResponse>> {
-    return this.client.post<CeremonyInitResponse>(this.buildUrl('/init'), request);
+    return this.client.post<CeremonyInitResponse>(this.buildUrl('/init'), request, { sensitive: true });
   }
 
   /** Report the ceremony state. */
@@ -202,6 +202,6 @@ export class CeremonyService extends BaseService {
 
   /** Sign a CSR with the ceremony CA. */
   async signCSR(request: CeremonySignCSRRequest): Promise<ApiResponse<CeremonySignCSRResponse>> {
-    return this.client.post<CeremonySignCSRResponse>(this.buildUrl('/sign-csr'), request);
+    return this.client.post<CeremonySignCSRResponse>(this.buildUrl('/sign-csr'), request, { sensitive: true });
   }
 }
