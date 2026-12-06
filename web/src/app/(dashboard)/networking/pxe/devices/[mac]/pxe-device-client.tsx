@@ -68,6 +68,11 @@ export default function PXEDeviceClient() {
   // SERVICE_NOT_CONFIGURED 503, and the page offers no PXE control, as the
   // overview does (Codex review 6207037960).
   const pxeUnavailable = isServiceNotConfigured(device.error);
+  // The SDK retries a 503 for several seconds before it reports it: until the
+  // lookup has answered, the page does not know whether PXE is available, and
+  // Start and Stop stay pending (Codex review 6207453965).
+  const lookupRuns = mac !== '' && lookupEnabled;
+  const lookupSettled = !capsLoading && (!lookupRuns || device.data !== undefined || device.isError);
   // useApi keeps its last data when a later request fails or while the
   // lookup of a new MAC is pending: the page shows, and writes to, only a
   // record of the requested MAC whose current lookup has not failed (Codex
@@ -150,7 +155,7 @@ export default function PXEDeviceClient() {
             </Button>
             <Gated op={PXE_OPS.start}>
               <Button
-                disabled={pending === 'start'}
+                disabled={!lookupSettled || pending === 'start'}
                 onClick={() => write('start', () => detail.startService(), 'PXE service started', false)}
               >
                 Start PXE service
@@ -159,7 +164,7 @@ export default function PXEDeviceClient() {
             <Gated op={PXE_OPS.stop}>
               <Button
                 variant="outline"
-                disabled={pending === 'stop'}
+                disabled={!lookupSettled || pending === 'stop'}
                 onClick={() =>
                   setConfirming({
                     message: 'Stop the PXE service? Devices cannot network-boot until it is started again.',
