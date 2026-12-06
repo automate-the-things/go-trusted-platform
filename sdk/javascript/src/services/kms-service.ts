@@ -514,7 +514,12 @@ export class KMSService extends BaseService {
    * @param request - Hash request
    * @returns Hash value
    */
-  async hash(request: HashRequest): Promise<ApiResponse<HashResponse>> {
+  async hash(input: HashRequest): Promise<ApiResponse<HashResponse>> {
+    // Both listeners resolve an unspecified algorithm to their SHA256 default
+    // (the Go REST SDK's HashUnspecifiedLeavesServerDefault), so the sentinel
+    // is sent and reported as SHA256.
+    const request: HashRequest =
+      input.algorithm === 'UNSPECIFIED' ? { ...input, algorithm: 'SHA256' } : input;
     // The server hashes every other name with SHA256, so it is refused here.
     if (!DIGEST_HASHES.has(request.algorithm)) {
       return refusal(
