@@ -70,14 +70,14 @@ describe('coverage matrix: IDevIDService', () => {
   })
 
   it('names files that exist', () => {
-    for (const file of [
-      'src/app/(dashboard)/devices/idevid/iak/page.tsx',
-      'src/app/(dashboard)/devices/idevid/identity/page.tsx',
-      'e2e/real-server/idevid-iak.spec.ts',
-      'e2e/real-server/idevid-identity.spec.ts',
-    ]) {
-      expect(fs.existsSync(path.resolve(process.cwd(), file)), file).toBe(true)
-    }
+    const iakPageFile = path.resolve(process.cwd(), 'src/app/(dashboard)/devices/idevid/iak/page.tsx')
+    expect(fs.existsSync(iakPageFile), 'src/app/(dashboard)/devices/idevid/iak/page.tsx').toBe(true)
+    const identityPageFile = path.resolve(process.cwd(), 'src/app/(dashboard)/devices/idevid/identity/page.tsx')
+    expect(fs.existsSync(identityPageFile), 'src/app/(dashboard)/devices/idevid/identity/page.tsx').toBe(true)
+    const iakSpecFile = path.resolve(process.cwd(), 'e2e/real-server/idevid-iak.spec.ts')
+    expect(fs.existsSync(iakSpecFile), 'e2e/real-server/idevid-iak.spec.ts').toBe(true)
+    const identitySpecFile = path.resolve(process.cwd(), 'e2e/real-server/idevid-identity.spec.ts')
+    expect(fs.existsSync(identitySpecFile), 'e2e/real-server/idevid-identity.spec.ts').toBe(true)
   })
 
   it('says slice 18 has no operations left', () => {
