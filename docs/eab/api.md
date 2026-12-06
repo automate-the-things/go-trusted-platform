@@ -242,9 +242,13 @@ MCP `platform_eab_create_credential`, `platform_eab_list_credentials` and
 names another tenant's `tenant_id` is refused with `PermissionDenied`, and one
 that names no tenant never receives or removes another tenant's credentials.
 These two are the only guarantees this section makes. Whether any caller may
-act across tenants, and whether a request naming no tenant is answered or
-refused, are open questions of #2008 (Q1 and Q2 in `docs/plans/2008.md`);
-clients must not rely on either until the owner decides them.
+act across tenants, and whether a request that reaches the tenant decision
+naming no tenant is answered or refused, are open questions of #2008 (Q1 and
+Q2 in `docs/plans/2008.md`); clients must not rely on either until the owner
+decides them. The second question does not cover MCP
+`platform_eab_create_credential`: its schema requires `tenant_id`, and its
+handler refuses a call without one (`ErrEABTenantIDRequired`) before the
+tenant decision runs. That requirement stands until the planned schema change.
 
 **`eab:read` does reach the HMAC secret.** `get_credential`, `get_by_key_id`
 and `list` omit `hmac_key` (`eabCredentialToPb(..., false)` and the MCP
