@@ -14,7 +14,6 @@
 package gateway
 
 import (
-	"encoding/json"
 	"net/http"
 	"strconv"
 	"time"
@@ -190,8 +189,9 @@ const (
 // dst and refuses one whose backends list exceeds maxVIPBackends, writing the
 // 400 itself. It reports whether the caller should go on.
 func (g *sharedGateway) decodeVIPWrite(w http.ResponseWriter, req *http.Request, dst any, backends func() int) bool {
-	req.Body = http.MaxBytesReader(w, req.Body, maxVIPRequestBytes)
-	if err := json.NewDecoder(req.Body).Decode(dst); err != nil {
+	// One document only, through the limited reader: a valid VIP followed
+	// by a second document or excess bytes is refused (#2703 Codex P1).
+	if err := decodeOneJSON(w, req, dst, maxVIPRequestBytes); err != nil {
 		g.respWriter.Error400(w, req, restapi.ErrInvalidRequestBody{Reason: err.Error()})
 		return false
 	}
