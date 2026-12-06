@@ -70,6 +70,8 @@ export interface KeyVersion {
   version: number;
   createdAt: string;
   status: 'active' | 'inactive';
+  /** The KMS status as served (ENABLED, DISABLED, COMPROMISED, ...); empty when absent. */
+  wireStatus?: string;
 }
 
 export interface KeyUsageEntry {

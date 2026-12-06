@@ -140,4 +140,15 @@ describe('GatewaySnapshotDetail', () => {
 
     expect(screen.getByText('Last error: netlink: device busy')).toBeDefined();
   });
+
+  it('keeps admitted VTEPs out of the snapshot detail', () => {
+    const withOverlay: GatewaySnapshot = {
+      ...snapshot(),
+      overlay: { running: true, admitted_vteps: [{ vtep: '192.0.2.10' }] },
+    };
+    render(<GatewaySnapshotDetail snapshot={withOverlay} />);
+    expect(screen.getByTestId('gateway-snapshot-detail')).toBeDefined();
+    expect(screen.queryByTestId('gateway-overlay-summary')).toBeNull();
+    expect(screen.queryByText('192.0.2.10')).toBeNull();
+  });
 });

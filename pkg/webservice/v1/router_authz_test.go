@@ -1507,6 +1507,8 @@ var networkProbes = []struct {
 	path   string
 }{
 	{"sdn add flow", http.MethodPost, "/api/v1/sdn/bridges/br0/flows"},
+	{"sdn flush flows", http.MethodPost, "/api/v1/sdn/bridges/br0/flows/flush"},
+	{"sdn flow stats", http.MethodGet, "/api/v1/sdn/bridges/br0/flows/f1/stats"},
 	{"sdn delete bridge", http.MethodDelete, "/api/v1/sdn/bridges/br0"},
 	{"sdn delete port", http.MethodDelete, "/api/v1/sdn/bridges/br0/ports/p1"},
 	{"sdn add port", http.MethodPost, "/api/v1/sdn/bridges/br0/ports"},
@@ -1549,6 +1551,8 @@ func TestNetworkRoutes_AreRegisteredAndGated(t *testing.T) {
 		"DELETE /api/v1/sdn/vlans/{vlan_id}",
 		"POST /api/v1/sdn/bridges/{name}/ports/{port}/auth",
 		"DELETE /api/v1/sdn/bridges/{name}/ports/{port}/auth",
+		"POST /api/v1/sdn/bridges/{name}/flows/flush",
+		"GET /api/v1/sdn/bridges/{name}/flows/{flow}/stats",
 		"POST /api/v1/switches/{switch}/ports/{port}/vlan",
 		"POST /api/v1/pxe/devices/{id}/authorize",
 		"POST /api/v1/overlay/vnis",
@@ -1589,6 +1593,13 @@ func TestGatewayOperatorRoutes_AreRegisteredAndGated(t *testing.T) {
 	} {
 		require.True(t, registered[want],
 			"%s did not register; the gate assertion below would be vacuous", want)
+	}
+	// The admitted-VTEP reads are outside owner Q17 (F10).
+	for _, gone := range []string{
+		"GET /api/v1/gateway/state/{id}/admitted-vteps",
+		"GET /api/v1/gateway/state/{id}/admitted-vteps/{vtep}",
+	} {
+		require.False(t, registered[gone], "%s is still registered", gone)
 	}
 
 	for _, tc := range []struct{ name, method, path string }{

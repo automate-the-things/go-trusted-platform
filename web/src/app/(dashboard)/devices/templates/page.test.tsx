@@ -373,14 +373,15 @@ describe('DeviceTemplatesPage', () => {
   });
 
   describe('row actions', () => {
-    it('View Details and Edit Template navigate to the template routes', () => {
+    it('View Details and Edit Template both navigate to the detail route', () => {
       hookState({ templates: [tpl({ id: 42, name: 'Nav' })] });
       render(<DeviceTemplatesPage />);
       const row = within(rowFor('Nav'));
       fireEvent.click(row.getByText('View Details'));
-      expect(h.push).toHaveBeenLastCalledWith('/devices/templates/42');
+      expect(h.push).toHaveBeenCalledExactlyOnceWith('/devices/templates/42');
+      h.push.mockClear();
       fireEvent.click(row.getByText('Edit Template'));
-      expect(h.push).toHaveBeenLastCalledWith('/devices/templates/42/edit');
+      expect(h.push).toHaveBeenCalledExactlyOnceWith('/devices/templates/42');
     });
 
     it('Duplicate creates a copy, toasts success and refetches', async () => {

@@ -32,6 +32,17 @@ const coveredRows: Array<[string, string]> = [
   ['GetWebCertificate', `GET ${base}/cert`],
 ]
 
+// #2039 slice 2: the five IPMI user operations the BMC page adds. The
+// certificate writes (ReplaceWebCertificate, EnrollBMC, RestoreFactoryCert)
+// stay missing until the certificate trust transition lands.
+const userRows: Array<[string, string]> = [
+  ['ListUsers', `GET ${base}/users`],
+  ['CreateUser', `POST ${base}/users`],
+  ['DeleteUser', `DELETE ${base}/users/{slot:[0-9]+}`],
+  ['SetUserPassword', `PUT ${base}/users/{slot:[0-9]+}/password`],
+  ['SetUserPrivilege', `PUT ${base}/users/{slot:[0-9]+}/privilege`],
+]
+
 function rowFor(op: string, route: string): string {
   return `| \`BMCService.${op}\` | \`${route}\` | ${page} | - | ${spec} | covered |`
 }
@@ -44,10 +55,18 @@ describe('coverage matrix: BMCService (#2039 scope, #2430)', () => {
     }
   })
 
+  it('lists the five BMC user operations as covered by the real-server BMC spec', () => {
+    for (const [op, route] of userRows) {
+      expect(matrix.filter((line) => line === rowFor(op, route)), op).toHaveLength(1)
+    }
+  })
+
   it.each([
     ['ReplaceWebCertificate', `PUT ${base}/cert`],
     ['EnrollBMC', `POST ${base}/enroll`],
     ['RestoreFactoryCert', `POST ${base}/cert/restore`],
+    ['EnableUser', `POST ${base}/users/{slot}/enable`],
+    ['DisableUser', `POST ${base}/users/{slot}/disable`],
   ])('records the served %s route while console coverage is missing', (operation, route) => {
     const routes = fs.readFileSync(
       path.resolve(process.cwd(), '..', 'pkg', 'webservice', 'v1', 'testdata', 'routes.golden'),
@@ -57,13 +76,20 @@ describe('coverage matrix: BMCService (#2039 scope, #2430)', () => {
     expect(matrix).toContain(`| \`BMCService.${operation}\` | \`${route}\` | - | - | - | missing |`)
   })
 
+  it('lists the five remaining BMC operations in the proposed slice', () => {
+    const slice = matrix.filter((line) => line.startsWith('3. **BMCService (2/2)'))
+    expect(slice).toEqual([
+      '3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert, User**: 5 operations (5 missing, 0 partial): ReplaceWebCertificate, EnrollBMC, RestoreFactoryCert, EnableUser, DisableUser. Certificate replacement needs a server-side pin transition so subsequent operations can authenticate the BMC after its certificate changes.',
+    ])
+  })
+
   it('counts the BMCService rows in the status summary', () => {
     const rows = matrix.filter((line) => line.startsWith('| `BMCService.'))
     const covered = rows.filter((line) => line.endsWith('| covered |')).length
     const partial = rows.filter((line) => line.endsWith('| partial |')).length
     const missing = rows.filter((line) => line.endsWith('| missing |')).length
     const summary = `| BMCService | ${rows.length} | ${covered} | ${partial} | ${missing} | 0 | 0 |`
-    expect(summary).toBe('| BMCService | 23 | 15 | 0 | 8 | 0 | 0 |')
+    expect(summary).toBe('| BMCService | 25 | 20 | 0 | 5 | 0 | 0 |')
     expect(matrix.filter((line) => line === summary)).toHaveLength(1)
   })
 

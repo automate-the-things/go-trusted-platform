@@ -43,6 +43,9 @@ export type {
   BMCSensorReading,
   BMCSystemInfo,
   BMCWebCertificate,
+  BMCUser,
+  BMCCreateUserRequest,
+  BMCPrivilegeName,
   BMCProvisionRequest,
   BMCProvisionResult,
 } from './bmc-service.js';
@@ -61,6 +64,7 @@ export {
   type RegistryComponentHealth,
   type RegistryImageSummary,
   type RegistryImageList,
+  type ListImagesRequest,
   type ListImagesOptions,
   type RegistryArtifact,
   type RegistryArtifactSignature,
