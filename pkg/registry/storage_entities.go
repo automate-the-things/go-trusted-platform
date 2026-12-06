@@ -15,11 +15,11 @@ package registry
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"hash/fnv"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -210,19 +210,18 @@ func (s *QuicBaaSStorage) manifestEntityExists(ctx context.Context, ref string) 
 
 // listManifestEntities lists manifests without a per-item Get: one
 // complete paged walk over every manifest entity, filtered by namespace,
-// repository and tag prefix. The Cursor is a decimal offset.
+// repository and tag prefix. The Cursor names the last reference of the
+// previous page (a keyset cursor, not an offset): a manifest deleted
+// between two pages never shifts a survivor out of the next page, and
+// garbage collection follows these cursors.
 //
 // TODO(#2735, #2412): page through PageByIndex(Repository) and declare the
 // Repository index and the (Repository, Tag) unique index once the
 // go-quicbaas bump (#2735) and the qrdb-backed GenericDAO (row 1, #2412) land.
 func (s *QuicBaaSStorage) listManifestEntities(ctx context.Context, opts ListOptions) (*ListResult, error) {
-	offset := 0
-	if opts.Cursor != "" {
-		n, err := strconv.Atoi(opts.Cursor)
-		if err != nil || n < 0 {
-			return nil, ErrStorageError{Operation: "list_manifests", Cause: errors.New("invalid cursor: " + opts.Cursor)}
-		}
-		offset = n
+	after, err := decodeManifestCursor(opts.Cursor)
+	if err != nil {
+		return nil, ErrStorageError{Operation: "list_manifests", Cause: err}
 	}
 	limit := opts.Limit
 	if limit <= 0 {
@@ -256,6 +255,11 @@ func (s *QuicBaaSStorage) listManifestEntities(ctx context.Context, opts ListOpt
 	}
 	sort.Slice(matched, func(i, j int) bool { return matched[i].Reference < matched[j].Reference })
 
+	offset := 0
+	if opts.Cursor != "" {
+		offset = sort.Search(len(matched), func(i int) bool { return matched[i].Reference > after })
+	}
+
 	result := &ListResult{Manifests: make([]ImageManifest, 0)}
 	if offset >= len(matched) {
 		return result, nil
@@ -271,7 +275,7 @@ func (s *QuicBaaSStorage) listManifestEntities(ctx context.Context, opts ListOpt
 	}
 	if end < len(matched) {
 		result.HasMore = true
-		result.NextCursor = strconv.Itoa(end)
+		result.NextCursor = encodeManifestCursor(matched[end-1].Reference)
 	}
 	return result, nil
 }
@@ -281,6 +285,30 @@ func (s *QuicBaaSStorage) listManifestEntities(ctx context.Context, opts ListOpt
 // Storage.Query: quicbaas.Client.Query returns only the first backend page
 // (PageSize 1000, NextPageToken dropped), so a repository with more
 // manifests would list short.
+// manifestCursorPrefix marks a ListManifests keyset cursor; the rest is the
+// base64url (unpadded) encoding of the last listed reference.
+const manifestCursorPrefix = "ref:"
+
+func encodeManifestCursor(reference string) string {
+	return manifestCursorPrefix + base64.RawURLEncoding.EncodeToString([]byte(reference))
+}
+
+// decodeManifestCursor returns the reference a cursor names, "" for no cursor.
+func decodeManifestCursor(cursor string) (string, error) {
+	if cursor == "" {
+		return "", nil
+	}
+	encoded, ok := strings.CutPrefix(cursor, manifestCursorPrefix)
+	if !ok {
+		return "", errors.New("invalid cursor: " + cursor)
+	}
+	ref, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil || len(ref) == 0 {
+		return "", errors.New("invalid cursor: " + cursor)
+	}
+	return string(ref), nil
+}
+
 func (s *QuicBaaSStorage) collectManifestEntities(ctx context.Context) ([]*RegistryManifest, error) {
 	// One walk over the backend's continuation tokens: the token is an ID
 	// cursor, so a record deleted behind it never shifts a later record out

@@ -512,7 +512,11 @@ func TestEntityStorage_ListLimitOverflow(t *testing.T) {
 	s, _, _ := newEntityStorage(t)
 	storeRefs(t, s, "apps/web:v1", "apps/web:v2")
 
-	res, err := s.ListManifests(context.Background(), ListOptions{Cursor: "1", Limit: math.MaxInt})
+	first, err := s.ListManifests(context.Background(), ListOptions{Limit: 1})
+	if err != nil || !first.HasMore {
+		t.Fatalf("ListManifests page 1: HasMore %v, err %v", first != nil && first.HasMore, err)
+	}
+	res, err := s.ListManifests(context.Background(), ListOptions{Cursor: first.NextCursor, Limit: math.MaxInt})
 	if err != nil {
 		t.Fatalf("ListManifests: %v", err)
 	}
