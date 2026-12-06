@@ -11,6 +11,7 @@ import type {
   ImportEKCertificateRequest,
   ExtendPCRRequest,
   GetRandomRequest,
+  CertifyRequest,
   TPMActivateCredentialRequest,
   TPMClearRequest,
   TPMMakeCredentialRequest,
@@ -33,6 +34,8 @@ export function useTPMOps() {
     tpm.activateCredential(req)
   );
   const getRandom = useMutation((req: GetRandomRequest) => tpm.getRandom(req));
+  // certify has the IAK certify a key at its persistent handle (#2068).
+  const certify = useMutation((req: CertifyRequest) => tpm.certify(req));
   // getAK reads the platform AK; its name fills the credential page (#2069).
   const getAK = useMutation(() => tpm.getAK());
   // A refused capabilities read (no TPM) is the server's answer: show it at
@@ -58,6 +61,7 @@ export function useTPMOps() {
     makeCredential,
     activateCredential,
     getRandom,
+    certify,
     getAK,
     getCapabilities,
     getPlatformAttributes,
