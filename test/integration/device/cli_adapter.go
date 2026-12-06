@@ -830,6 +830,15 @@ func (a *CLIAdapter) AssignProfileToDevice(ctx context.Context, opts AssignProfi
 	return &AssignProfileToDeviceResult{Profile: profile}, nil
 }
 
+var _ ProfileUnassigner = (*CLIAdapter)(nil)
+
+// UnassignProfileFromDevice clears a profile's device binding via
+// `platformctl device profile unassign <profile-id>`.
+func (a *CLIAdapter) UnassignProfileFromDevice(ctx context.Context, profileID string) error {
+	_, err := a.runCommand(ctx, "device", "profile", "unassign", profileID)
+	return err
+}
+
 // cliLifecycleOutput is the JSON platformctl device disable/enable prints.
 type cliLifecycleOutput struct {
 	ID                     uint64 `json:"id"`
