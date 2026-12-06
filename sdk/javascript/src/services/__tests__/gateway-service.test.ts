@@ -94,6 +94,20 @@ describe('GatewayService', () => {
 
       expect(mockClient.delete).toHaveBeenCalledWith('/v1/gateway/state/a%2Fb');
     });
+
+    it('listAdmittedVTEPs GETs /v1/gateway/state/{id}/admitted-vteps with the id encoded', async () => {
+      await service.listAdmittedVTEPs('gw/1');
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/gateway/state/gw%2F1/admitted-vteps');
+    });
+
+    it('getAdmittedVTEP GETs /v1/gateway/state/{id}/admitted-vteps/{vtep} with both encoded', async () => {
+      await service.getAdmittedVTEP('gw-1', '2001:db8::1');
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/gateway/state/gw-1/admitted-vteps/2001%3Adb8%3A%3A1');
+    });
   });
 
   describe('NAT64', () => {
@@ -169,17 +183,44 @@ describe('GatewayService', () => {
       await service.allocateIP(request);
 
       expectOnly('post');
-      expect(mockClient.post).toHaveBeenCalledWith('/v1/gateway/ipam/allocations', {
-        poolId: 'pool a',
-        deviceId: 'dev-1',
-        hostname: 'node-1',
-      });
+      expect(mockClient.post).toHaveBeenCalledWith(
+        '/v1/gateway/ipam/allocations',
+        {
+          poolId: 'pool a',
+          deviceId: 'dev-1',
+          hostname: 'node-1',
+        },
+        { retry: { enabled: false } }
+      );
     });
 
     it('allocateIP sends the poolId alone when the optional fields are not given', async () => {
       await service.allocateIP({ poolId: 'p1' });
 
-      expect(mockClient.post).toHaveBeenCalledWith('/v1/gateway/ipam/allocations', { poolId: 'p1' });
+      expect(mockClient.post).toHaveBeenCalledWith(
+        '/v1/gateway/ipam/allocations',
+        { poolId: 'p1' },
+        { retry: { enabled: false } }
+      );
+    });
+
+    // Each allocation takes an address from the pool, so a retried POST
+    // after a lost response would allocate a second one.
+    // The lease is named by address alone: a retry after a lost response
+    // could release a lease reallocated to another device (Codex P1 #2180).
+    it('releaseIP turns the client retry off', async () => {
+      vi.mocked(mockClient.delete).mockResolvedValue({ success: true, data: {} });
+      await service.releaseIP({ ip: '10.0.0.5' });
+
+      const calls = vi.mocked(mockClient.delete).mock.calls;
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.[1]).toEqual({ retry: { enabled: false } });
+    });
+
+    it('allocateIP turns the client retry off', async () => {
+      await service.allocateIP({ poolId: 'p1' });
+
+      expect(vi.mocked(mockClient.post).mock.calls[0]?.[2]).toEqual({ retry: { enabled: false } });
     });
 
     // The router registers DELETE /gateway/ipam/allocations and reads the
@@ -188,7 +229,9 @@ describe('GatewayService', () => {
       await service.releaseIP({ ip: 'fd00::1' });
 
       expectOnly('delete');
-      expect(mockClient.delete).toHaveBeenCalledWith('/v1/gateway/ipam/allocations?ip=fd00%3A%3A1');
+      expect(mockClient.delete).toHaveBeenCalledWith('/v1/gateway/ipam/allocations?ip=fd00%3A%3A1', {
+        retry: { enabled: false },
+      });
     });
 
     it('listAllocations with no request GETs every allocation', async () => {
@@ -222,6 +265,8 @@ describe('GatewayService', () => {
       ['listState', 'get', (s) => s.listState()],
       ['getState', 'get', (s) => s.getState('example-gateway')],
       ['deleteState', 'delete', (s) => s.deleteState('example-gateway')],
+      ['listAdmittedVTEPs', 'get', (s) => s.listAdmittedVTEPs('example-gateway')],
+      ['getAdmittedVTEP', 'get', (s) => s.getAdmittedVTEP('example-gateway', '192.0.2.10')],
       ['getNAT64Status', 'get', (s) => s.getNAT64Status()],
       ['getBGPStatus', 'get', (s) => s.getBGPStatus()],
       ['listBGPPeers', 'get', (s) => s.listBGPPeers()],

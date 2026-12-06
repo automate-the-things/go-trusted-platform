@@ -363,6 +363,66 @@ func TestSDNService_DeleteFlow_WaitsForPolicyApply(t *testing.T) {
 // A FlushFlows started while an ApplyPolicy holds policyMu must wait for the
 // apply to publish its record and then refuse the bridge, not flush the
 // flows the apply is about to report as enforced.
+func TestSDNService_FlushFlows_WaitsForPolicyApply(t *testing.T) {
+	mock := NewConfigurableMockOVSClient()
+	fs := newFakeSwitch(mock)
+	installed := make(chan struct{}, 1)
+	release := make(chan struct{})
+	mock.OnAddFlow(func(ctx context.Context, bridgeName string, flow *ovs.FlowMod) error {
+		fs.add(t, bridgeName, flow)
+		select {
+		case installed <- struct{}{}:
+		default:
+		}
+		// Hold the apply after its install, before it publishes.
+		waitBounded(release)
+		return nil
+	})
+	mock.OnDeleteAllFlows(func(ctx context.Context, bridgeName string) error {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		fs.rules = make(map[string]uint64)
+		return nil
+	})
+	svc := newDeleteCleanupSDNService(t, mock)
+	ctx := context.Background()
+
+	applyDone := make(chan struct{})
+	var applyErr error
+	go func() {
+		defer close(applyDone)
+		_, applyErr = svc.ApplyPolicy(ctx, &platformv1.ApplyPolicyRequest{PolicyId: "a", Config: vlanPolicyConfig("pa", 10)})
+	}()
+
+	select {
+	case <-installed:
+	case <-time.After(raceBound):
+		close(release)
+		t.Fatal("the apply installed no flow")
+	}
+
+	flushDone := make(chan struct{})
+	var flushErr error
+	go func() {
+		defer close(flushDone)
+		_, flushErr = svc.FlushFlows(withRootPeer(ctx), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+	}()
+	// Give an unserialized FlushFlows the time to finish first.
+	select {
+	case <-flushDone:
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	waitBounded(applyDone)
+	waitBounded(flushDone)
+
+	require.NoError(t, applyErr)
+	require.Error(t, flushErr)
+	assert.Equal(t, codes.FailedPrecondition, status.Code(flushErr))
+	assert.Zero(t, mock.GetCallCount("DeleteAllFlows"))
+	assert.Len(t, fs.snapshot(), 1, "the policy's flow must stay installed")
+}
+
 // Each rule of a policy gets its own flow ID, and GetFlowStats on it
 // returns that rule's counters, not another rule's (#1955).
 func TestSDNService_GetFlowStats_TwoRuleFlowsKeepTheirOwnCounters(t *testing.T) {
@@ -426,7 +486,7 @@ func TestSDNService_GetFlowStats_TwoRuleFlowsKeepTheirOwnCounters(t *testing.T) 
 	require.Len(t, list.GetFlows(), 2)
 	assert.NotEqual(t, list.GetFlows()[0].GetId(), list.GetFlows()[1].GetId(), "each rule needs its own flow ID")
 	for _, flow := range list.GetFlows() {
-		stats, err := svc.GetFlowStats(ctx, &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: flow.GetId()})
+		stats, err := svc.GetFlowStats(withRootPeer(ctx), &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: flow.GetId()})
 		require.NoError(t, err)
 		priority := int(flow.GetConfig().GetPriority())
 		assert.Equal(t, uint64(packets(priority)), stats.GetStats().GetPacketCount(), "flow %s (priority %d) returned another rule's counters", flow.GetId(), priority)
@@ -461,12 +521,12 @@ func TestSDNService_GetFlowStats_SharedCookieIsAmbiguous(t *testing.T) {
 	svc := newDeleteCleanupSDNService(t, mock)
 	ctx := context.Background()
 
-	_, err := svc.GetFlowStats(ctx, &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: ovs.FlowID(0xf1be000000000001)})
+	_, err := svc.GetFlowStats(withRootPeer(ctx), &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: ovs.FlowID(0xf1be000000000001)})
 	require.Error(t, err)
 	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
 	assert.Contains(t, status.Convert(err).Message(), "ambiguous")
 
-	stats, err := svc.GetFlowStats(ctx, &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: ovs.FlowID(0xf1be000000000002)})
+	stats, err := svc.GetFlowStats(withRootPeer(ctx), &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: ovs.FlowID(0xf1be000000000002)})
 	require.NoError(t, err)
 	assert.Equal(t, uint64(33), stats.GetStats().GetPacketCount())
 }

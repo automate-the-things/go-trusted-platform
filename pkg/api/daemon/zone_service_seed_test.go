@@ -65,3 +65,22 @@ func TestZoneServiceSeed_DisabledOrAbsent(t *testing.T) {
 		}
 	}
 }
+
+// zoneEnforcementBridge names the bridge initSDNPolicy hands ZoneFlowManager:
+// the configured OVS bridge of an enabled SDN config, else none.
+func TestZoneEnforcementBridge(t *testing.T) {
+	for _, a := range []*app.App{
+		nil, {},
+		{SDNConfig: &sdn.Config{Enabled: false, OVS: &sdn.OVSConfig{Bridge: "br-int"}}},
+		{SDNConfig: &sdn.Config{Enabled: true}},
+		{SDNConfig: &sdn.Config{Enabled: true, OVS: &sdn.OVSConfig{}}},
+	} {
+		if got := zoneEnforcementBridge(a); got != "" {
+			t.Fatalf("want no bridge, got %q", got)
+		}
+	}
+	a := &app.App{SDNConfig: &sdn.Config{Enabled: true, OVS: &sdn.OVSConfig{Bridge: "br-int"}}}
+	if got := zoneEnforcementBridge(a); got != "br-int" {
+		t.Fatalf("want br-int, got %q", got)
+	}
+}

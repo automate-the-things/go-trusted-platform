@@ -755,7 +755,7 @@ func TestSDNServiceUnit_SetPortState_AppliesIngressPolicing(t *testing.T) {
 	mockClient := NewConfigurableMockOVSClient()
 	svc := newSetPortStateTestService(mockClient)
 
-	resp, err := svc.SetPortState(context.Background(), &platformv1.SetPortStateRequest{
+	resp, err := svc.SetPortState(withRootPeer(context.Background()), &platformv1.SetPortStateRequest{
 		BridgeId: "br0", PortId: "port0", AdminState: "up",
 		IngressRate: 10_000_000, IngressBurst: 1_000_000,
 	})
@@ -771,7 +771,7 @@ func TestSDNServiceUnit_SetPortState_ZeroRateLeavesPolicing(t *testing.T) {
 	mockClient := NewConfigurableMockOVSClient()
 	svc := newSetPortStateTestService(mockClient)
 
-	_, err := svc.SetPortState(context.Background(), &platformv1.SetPortStateRequest{
+	_, err := svc.SetPortState(withRootPeer(context.Background()), &platformv1.SetPortStateRequest{
 		BridgeId: "br0", PortId: "port0", AdminState: "down",
 	})
 	require.NoError(t, err)
@@ -795,7 +795,7 @@ func TestSDNServiceUnit_SetPortState_InvalidIngressPolicing(t *testing.T) {
 			mockClient := NewConfigurableMockOVSClient()
 			svc := newSetPortStateTestService(mockClient)
 
-			_, err := svc.SetPortState(context.Background(), &platformv1.SetPortStateRequest{
+			_, err := svc.SetPortState(withRootPeer(context.Background()), &platformv1.SetPortStateRequest{
 				BridgeId: "br0", PortId: "port0", AdminState: "up",
 				IngressRate: tt.rate, IngressBurst: tt.burst,
 			})
@@ -825,7 +825,7 @@ func TestSDNServiceUnit_SetPortState_IngressPolicingErrors(t *testing.T) {
 			})
 			svc := newSetPortStateTestService(mockClient)
 
-			_, err := svc.SetPortState(context.Background(), &platformv1.SetPortStateRequest{
+			_, err := svc.SetPortState(withRootPeer(context.Background()), &platformv1.SetPortStateRequest{
 				BridgeId: "br0", PortId: "port0", AdminState: "up", IngressRate: 1000,
 			})
 			assert.Equal(t, tt.wantCode, status.Code(err))
@@ -842,7 +842,7 @@ func TestSDNServiceUnit_SetPortState_BondNotUpdatedRefused(t *testing.T) {
 	})
 	svc := newSetPortStateTestService(mockClient)
 
-	_, err := svc.SetPortState(context.Background(), &platformv1.SetPortStateRequest{
+	_, err := svc.SetPortState(withRootPeer(context.Background()), &platformv1.SetPortStateRequest{
 		BridgeId: "br0", PortId: "port0", AdminState: "down",
 	})
 	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
@@ -853,7 +853,7 @@ func TestSDNServiceUnit_SetPortState_AppliesEgressShaping(t *testing.T) {
 	mockClient := NewConfigurableMockOVSClient()
 	svc := newSetPortStateTestService(mockClient)
 
-	resp, err := svc.SetPortState(context.Background(), &platformv1.SetPortStateRequest{
+	resp, err := svc.SetPortState(withRootPeer(context.Background()), &platformv1.SetPortStateRequest{
 		BridgeId: "br0", PortId: "port0", AdminState: "up",
 		EgressRate: 20_000_000, EgressBurst: 2_000_000,
 	})
@@ -870,7 +870,7 @@ func TestSDNServiceUnit_SetPortState_InvalidEgressShaping(t *testing.T) {
 	mockClient := NewConfigurableMockOVSClient()
 	svc := newSetPortStateTestService(mockClient)
 
-	_, err := svc.SetPortState(context.Background(), &platformv1.SetPortStateRequest{
+	_, err := svc.SetPortState(withRootPeer(context.Background()), &platformv1.SetPortStateRequest{
 		BridgeId: "br0", PortId: "port0", AdminState: "up", EgressBurst: 1000,
 	})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
@@ -897,7 +897,7 @@ func TestSDNServiceUnit_SetPortState_EgressShapingErrors(t *testing.T) {
 			})
 			svc := newSetPortStateTestService(mockClient)
 
-			_, err := svc.SetPortState(context.Background(), &platformv1.SetPortStateRequest{
+			_, err := svc.SetPortState(withRootPeer(context.Background()), &platformv1.SetPortStateRequest{
 				BridgeId: "br0", PortId: "port0", AdminState: "up", EgressRate: 1000,
 			})
 			assert.Equal(t, tt.wantCode, status.Code(err))
@@ -1286,10 +1286,10 @@ func TestSDNServiceUnit_ListFlows_OVSError(t *testing.T) {
 
 func TestSDNServiceUnit_FlushFlows_Success(t *testing.T) {
 	mockClient := NewConfigurableMockOVSClient()
-	mockClient.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
-		return []*ovs.Flow{{}, {}, {}}, nil // 3 flows
+	mockClient.OnGetFlowStats(func(ctx context.Context, bridgeName, _ string) ([]*ovs.Flow, error) {
+		return []*ovs.Flow{{Cookie: "0x1"}, {Cookie: "0x2"}, {Cookie: "0x3"}}, nil // 3 flows
 	})
-	mockClient.OnDeleteAllFlows(func(ctx context.Context, bridgeName string) error {
+	mockClient.OnDeleteFlowsByCookie(func(ctx context.Context, bridgeName string, cookie, cookieMask uint64) error {
 		return nil
 	})
 
@@ -1299,7 +1299,7 @@ func TestSDNServiceUnit_FlushFlows_Success(t *testing.T) {
 	ctx := context.Background()
 	req := &platformv1.FlushFlowsRequest{BridgeId: "br0"}
 
-	resp, err := svc.FlushFlows(ctx, req)
+	resp, err := svc.FlushFlows(withRootPeer(ctx), req)
 
 	require.NoError(t, err)
 	require.NotNil(t, resp)
@@ -1309,7 +1309,7 @@ func TestSDNServiceUnit_FlushFlows_Success(t *testing.T) {
 
 func TestSDNServiceUnit_FlushFlows_ListError(t *testing.T) {
 	mockClient := NewConfigurableMockOVSClient()
-	mockClient.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
+	mockClient.OnGetFlowStats(func(ctx context.Context, bridgeName, _ string) ([]*ovs.Flow, error) {
 		return nil, errors.New("list failed")
 	})
 
@@ -1319,7 +1319,7 @@ func TestSDNServiceUnit_FlushFlows_ListError(t *testing.T) {
 	ctx := context.Background()
 	req := &platformv1.FlushFlowsRequest{BridgeId: "br0"}
 
-	resp, err := svc.FlushFlows(ctx, req)
+	resp, err := svc.FlushFlows(withRootPeer(ctx), req)
 
 	assert.Error(t, err)
 	assert.Nil(t, resp)
@@ -1327,10 +1327,10 @@ func TestSDNServiceUnit_FlushFlows_ListError(t *testing.T) {
 
 func TestSDNServiceUnit_FlushFlows_DeleteError(t *testing.T) {
 	mockClient := NewConfigurableMockOVSClient()
-	mockClient.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
-		return []*ovs.Flow{{}}, nil
+	mockClient.OnGetFlowStats(func(ctx context.Context, bridgeName, _ string) ([]*ovs.Flow, error) {
+		return []*ovs.Flow{{Cookie: "0x1"}}, nil
 	})
-	mockClient.OnDeleteAllFlows(func(ctx context.Context, bridgeName string) error {
+	mockClient.OnDeleteFlowsByCookie(func(ctx context.Context, bridgeName string, cookie, cookieMask uint64) error {
 		return errors.New("delete failed")
 	})
 
@@ -1340,7 +1340,7 @@ func TestSDNServiceUnit_FlushFlows_DeleteError(t *testing.T) {
 	ctx := context.Background()
 	req := &platformv1.FlushFlowsRequest{BridgeId: "br0"}
 
-	resp, err := svc.FlushFlows(ctx, req)
+	resp, err := svc.FlushFlows(withRootPeer(ctx), req)
 
 	assert.Error(t, err)
 	assert.Nil(t, resp)
@@ -1504,7 +1504,7 @@ func TestSDNServiceUnit_GetFlowStats_Success(t *testing.T) {
 	ctx := context.Background()
 	req := &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: "flow-123"}
 
-	resp, err := svc.GetFlowStats(ctx, req)
+	resp, err := svc.GetFlowStats(withRootPeer(ctx), req)
 
 	require.NoError(t, err)
 	require.NotNil(t, resp)
@@ -1520,7 +1520,7 @@ func TestSDNServiceUnit_GetFlowStats_RefusesAnIDThatNamesNoFlow(t *testing.T) {
 	svc := newTestSDNService(mockClient)
 	svc.bridges["br0"] = &bridgeResource{id: "uuid-br0", name: "br0"}
 
-	resp, err := svc.GetFlowStats(context.Background(), &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: "in_port=1"})
+	resp, err := svc.GetFlowStats(withRootPeer(context.Background()), &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: "in_port=1"})
 	assert.Nil(t, resp)
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 	assert.Empty(t, mockClient.calls["GetFlowStats"])
@@ -1538,7 +1538,7 @@ func TestSDNServiceUnit_GetFlowStats_NotFound(t *testing.T) {
 	ctx := context.Background()
 	req := &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: "flow-0x99"}
 
-	resp, err := svc.GetFlowStats(ctx, req)
+	resp, err := svc.GetFlowStats(withRootPeer(ctx), req)
 
 	assert.Error(t, err)
 	assert.Nil(t, resp)
@@ -1557,7 +1557,7 @@ func TestSDNServiceUnit_GetFlowStats_OVSError(t *testing.T) {
 	ctx := context.Background()
 	req := &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: "flow-123"}
 
-	resp, err := svc.GetFlowStats(ctx, req)
+	resp, err := svc.GetFlowStats(withRootPeer(ctx), req)
 
 	assert.Error(t, err)
 	assert.Nil(t, resp)

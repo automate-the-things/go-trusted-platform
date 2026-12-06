@@ -463,7 +463,7 @@ func TestMCPServiceProvider_SDNSetPortState_ReturnsTheUpdatedPort(t *testing.T) 
 	sdnService.ports["port1"] = &portResource{id: "port-uuid-123", name: "port1", bridgeID: "br0"}
 	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{SDNService: sdnService, Logger: slog.Default()})
 
-	result, err := provider.SDNSetPortState(context.Background(), "br0", "port1", "down", mcp.PortRates{})
+	result, err := provider.SDNSetPortState(withRootPeer(context.Background()), "br0", "port1", "down", mcp.PortRates{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

@@ -16,6 +16,7 @@ package rest
 import (
 	"encoding/json"
 	"net/http"
+	"time"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/services/provision"
@@ -60,7 +61,17 @@ func encodeUpdateTemplate(args interface{}) (interface{}, error) {
 	if !ok {
 		return nil, ErrUnexpectedRequestType{Method: platformv1.DeviceService_UpdateTemplate_FullMethodName}
 	}
-	return templateRequestJSON(req.GetTemplate())
+	body, err := templateRequestJSON(req.GetTemplate())
+	if err != nil {
+		return nil, err
+	}
+	// The handler requires the updated_at the caller read and refuses a
+	// stale one with 409, so a read-modify-write cannot overwrite a newer
+	// write (F16). Send it at full precision: the handler compares exactly.
+	if ts := req.GetTemplate().GetUpdatedAt(); ts != nil {
+		body["updated_at"] = ts.AsTime().UTC().Format(time.RFC3339Nano)
+	}
+	return body, nil
 }
 
 // templateRequestJSON is the TemplateRequest body both write verbs send.

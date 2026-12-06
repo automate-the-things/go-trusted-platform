@@ -55,6 +55,10 @@ type SDNService struct {
 	// while holding it.
 	policyMu sync.Mutex
 
+	// zoneBridges are the bridges ZoneFlowManager enforces on
+	// (WithZoneEnforcementBridge): FlushFlows refuses them.
+	zoneBridges map[string]struct{}
+
 	// Track created resources for cleanup
 	bridges  map[string]*bridgeResource
 	ports    map[string]*portResource
@@ -147,19 +151,38 @@ func WithSDNSystemTenant(tenantID string) SDNServiceOption {
 	}
 }
 
+// WithZoneEnforcementBridge names a bridge the zone flow manager enforces
+// on. Its template and inter-zone rules carry a zero cookie and live
+// outside s.policies, so FlushFlows refuses the bridge outright: a flush
+// would remove enforcement the zone manager still records as installed.
+// An empty name is ignored.
+func WithZoneEnforcementBridge(name string) SDNServiceOption {
+	return func(s *SDNService) {
+		if name == "" {
+			return
+		}
+		if s.zoneBridges == nil {
+			s.zoneBridges = make(map[string]struct{})
+		}
+		s.zoneBridges[name] = struct{}{}
+	}
+}
+
 // requireSystemTenantCaller refuses an authenticated caller outside the
 // system tenant. A caller with no bound identity (the in-process CLI and
 // the local socket) is admitted, as before.
-func (s *SDNService) requireSystemTenantCaller(ctx context.Context) error {
+func (s *SDNService) requireSystemTenantCaller(ctx context.Context, what string) error {
 	caller, bound := callerTenant(ctx)
 	if !bound {
-		return nil
+		// An unbound caller has no tenant to check: admit it only when its
+		// peer UID is root or the daemon's own account (Codex P1 #2180).
+		return admitUnboundCaller(ctx)
 	}
 	if tenant.IsSystemTenant(s.systemTenantID, caller) {
 		return nil
 	}
-	return status.Error(codes.PermissionDenied,
-		"host port state is managed by the system tenant only")
+	return status.Errorf(codes.PermissionDenied,
+		"%s managed by the system tenant only", what)
 }
 
 // NewSDNService creates a new SDN service
@@ -733,6 +756,19 @@ func (s *SDNService) policyOwningCookie(bridgeName string, cookie uint64) (strin
 
 // policyOwningBridge returns the ID of a recorded policy with a flow on
 // bridgeName. The caller holds policyMu so no apply publishes meanwhile.
+func (s *SDNService) policyOwningBridge(bridgeName string) (string, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for id, p := range s.policies {
+		for _, flow := range s.recordFlows(*p) {
+			if flow.bridge == bridgeName {
+				return id, true
+			}
+		}
+	}
+	return "", false
+}
+
 // ListFlows lists flows on a bridge
 func (s *SDNService) ListFlows(ctx context.Context, req *platformv1.ListFlowsRequest) (*platformv1.ListFlowsResponse, error) {
 	if req.GetBridgeId() == "" {
@@ -764,6 +800,12 @@ func (s *SDNService) ListFlows(ctx context.Context, req *platformv1.ListFlowsReq
 
 // FlushFlows removes all flows from a table
 func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsRequest) (*platformv1.FlushFlowsResponse, error) {
+	// A bridge is host state no tenant owns, and the console route admits
+	// any admin, a tenant administrator too: only the system tenant (or an
+	// unbound in-process caller) flushes one (Codex P0 on #2180).
+	if err := s.requireSystemTenantCaller(ctx, "bridge flows are"); err != nil {
+		return nil, err
+	}
 	if req.GetBridgeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "bridge_id is required")
 	}
@@ -773,18 +815,95 @@ func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsR
 		return nil, status.Error(codes.NotFound, "bridge not found")
 	}
 
+	// The OVS client has no table-scoped delete: refuse rather than flush
+	// every table when the caller asked for one.
+	if req.GetTable() != platformv1.FlowTable_FLOW_TABLE_UNSPECIFIED {
+		return nil, status.Error(codes.InvalidArgument, "flushing one table is not supported; omit table to flush every flow of the bridge")
+	}
+
+	// The zone flow manager enforces on this bridge and installs its
+	// zero-cookie rules there on any port assignment: never flush it.
+	if _, zoned := s.zoneBridges[bridgeName]; zoned {
+		return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries zone enforcement: its flows are managed by the zone flow manager", bridgeName)
+	}
+
+	// A flush removes every flow of the bridge, an ACTIVE policy's too,
+	// which would leave it unenforced (#1955). Serialize with ApplyPolicy
+	// and DeletePolicy, and refuse while a policy has flows here.
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	if policyID, owned := s.policyOwningBridge(bridgeName); owned {
+		return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries flows of policy %s: remove it with DeletePolicy", bridgeName, policyID)
+	}
+
 	client := s.getOVSClient()
 
-	// Get current flow count before deletion (without holding the lock)
-	flows, err := client.ListFlows(ctx, bridgeName)
+	// Read every flow with its match and actions: ListFlows renders
+	// neither, so a DROP or table handoff could pass for the default
+	// NORMAL flow (Codex P1 on #2180).
+	flows, err := client.GetFlowStats(ctx, bridgeName, "")
 	if err != nil {
 		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to list flows: %v", err))
 	}
-	deletedCount := uint32(len(flows))
 
-	// Delete all flows via OVS
-	if err := client.DeleteAllFlows(ctx, bridgeName); err != nil {
-		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to flush flows: %v", err))
+	// s.policies is empty after a daemon restart, so the check above alone
+	// would let a flush remove a live policy's flows: refuse on the policy
+	// cookie the flows themselves carry (F3). Every other controller's flows
+	// carry a non-zero owner in the cookie's high 32 bits too: the gateway
+	// services (0xF1BE family), the policy engine's port holds and
+	// quarantine. The console caller owns none of them, so a flush that
+	// would erase any of them is refused.
+	for _, f := range flows {
+		c, ok := parseFlowCookie(f.Cookie)
+		if !ok {
+			continue
+		}
+		if c&(0xFFFF<<48) == policyFlowCookieOwner {
+			return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries flows a policy still owns (cookie %s): remove it with DeletePolicy", bridgeName, f.Cookie)
+		}
+		// AddFlow's own flows carry the API owner prefix: they are the
+		// console's, deleted below by exact cookie (Codex P1 #2180).
+		if c&ovs.OwnerCookieMask != 0 && c&(0xFFFF<<48) != ovs.APIFlowCookieOwner {
+			return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries flows another controller owns (cookie %s): stop that controller's service instead of flushing", bridgeName, f.Cookie)
+		}
+	}
+	// The zone flow manager's template and inter-zone rules carry a zero
+	// cookie and are in no s.policies record: the checks above pass them.
+	// Any zero-cookie rule but the bridge's own priority-0 NORMAL flow is
+	// enforcement nobody here owns, so the flush is refused (Codex P0 on
+	// #2180).
+	for _, f := range flows {
+		if c, ok := parseFlowCookie(f.Cookie); !ok || c != 0 || bridgeDefaultFlow(f) {
+			continue
+		}
+		return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries unmarked rules (table %d priority %d match %q), such as zone enforcement: flushing would remove them", bridgeName, f.Table, f.Priority, f.Match)
+	}
+
+	// Delete exactly the checked flows, each by its full cookie. A wildcard
+	// delete would also erase rules another writer (gatewayd's pipeline or
+	// firewall) installs between the read above and the delete, while that
+	// writer still records them as installed (Codex P0 on #2180). Cookie 0
+	// is never deleted: an all-ones mask on it would select every unmarked
+	// rule, the bridge's default flow included.
+	var deletedCount uint32
+	cookies := make([]uint64, 0, len(flows))
+	seen := make(map[uint64]struct{}, len(flows))
+	for _, f := range flows {
+		c, ok := parseFlowCookie(f.Cookie)
+		if !ok || c == 0 {
+			continue
+		}
+		deletedCount++
+		if _, dup := seen[c]; dup {
+			continue
+		}
+		seen[c] = struct{}{}
+		cookies = append(cookies, c)
+	}
+	for _, c := range cookies {
+		if err := client.DeleteFlowsByCookie(ctx, bridgeName, c, ^uint64(0)); err != nil {
+			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to flush flows: %v", err))
+		}
 	}
 
 	return &platformv1.FlushFlowsResponse{
@@ -1080,6 +1199,11 @@ func (s *SDNService) GetPortStats(ctx context.Context, req *platformv1.GetPortSt
 
 // GetFlowStats retrieves flow statistics
 func (s *SDNService) GetFlowStats(ctx context.Context, req *platformv1.GetFlowStatsRequest) (*platformv1.GetFlowStatsResponse, error) {
+	// The counters of a host bridge's flows cross the same tenant boundary
+	// as FlushFlows: the system tenant only.
+	if err := s.requireSystemTenantCaller(ctx, "bridge flows are"); err != nil {
+		return nil, err
+	}
 	if req.GetBridgeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "bridge_id is required")
 	}
@@ -1203,7 +1327,7 @@ func (s *SDNService) SetPortState(ctx context.Context, req *platformv1.SetPortSt
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	// Ownership before OVS: no port is looked up for a tenant caller.
-	if err := s.requireSystemTenantCaller(ctx); err != nil {
+	if err := s.requireSystemTenantCaller(ctx, "host port state is"); err != nil {
 		return nil, err
 	}
 
@@ -2248,6 +2372,19 @@ func zeroFlowCookie(cookie string) bool {
 	}
 	n, err := strconv.ParseUint(v, 16, 64)
 	return err == nil && n == 0
+}
+
+// bridgeDefaultFlow reports whether f is the bridge's own default flow: the
+// table-0 priority-0 match-all NORMAL flow OVS installs on a new bridge.
+func bridgeDefaultFlow(f *ovs.Flow) bool {
+	if f.Table != 0 || f.Priority != 0 || strings.TrimSpace(f.Match) != "" {
+		return false
+	}
+	// Only a positively identified NORMAL action: GetFlowStats renders an
+	// undecodable action as "" and no action as "drop", neither of which
+	// is the bridge's default flow. No zone or policy rule is installed at
+	// priority 0.
+	return strings.EqualFold(strings.TrimSpace(f.Actions), "normal")
 }
 
 // storePolicy writes the policy record under the write lock and returns
