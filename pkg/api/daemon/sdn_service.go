@@ -55,6 +55,10 @@ type SDNService struct {
 	// while holding it.
 	policyMu sync.Mutex
 
+	// zoneBridges are the bridges ZoneFlowManager enforces on
+	// (WithZoneEnforcementBridge): FlushFlows refuses them.
+	zoneBridges map[string]struct{}
+
 	// Track created resources for cleanup
 	bridges  map[string]*bridgeResource
 	ports    map[string]*portResource
@@ -144,6 +148,23 @@ type unoccupiedBridgeDeleter interface {
 func WithSDNSystemTenant(tenantID string) SDNServiceOption {
 	return func(s *SDNService) {
 		s.systemTenantID = tenantID
+	}
+}
+
+// WithZoneEnforcementBridge names a bridge the zone flow manager enforces
+// on. Its template and inter-zone rules carry a zero cookie and live
+// outside s.policies, so FlushFlows refuses the bridge outright: a flush
+// would remove enforcement the zone manager still records as installed.
+// An empty name is ignored.
+func WithZoneEnforcementBridge(name string) SDNServiceOption {
+	return func(s *SDNService) {
+		if name == "" {
+			return
+		}
+		if s.zoneBridges == nil {
+			s.zoneBridges = make(map[string]struct{})
+		}
+		s.zoneBridges[name] = struct{}{}
 	}
 }
 
@@ -798,6 +819,12 @@ func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsR
 		return nil, status.Error(codes.InvalidArgument, "flushing one table is not supported; omit table to flush every flow of the bridge")
 	}
 
+	// The zone flow manager enforces on this bridge and installs its
+	// zero-cookie rules there on any port assignment: never flush it.
+	if _, zoned := s.zoneBridges[bridgeName]; zoned {
+		return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries zone enforcement: its flows are managed by the zone flow manager", bridgeName)
+	}
+
 	// A flush removes every flow of the bridge, an ACTIVE policy's too,
 	// which would leave it unenforced (#1955). Serialize with ApplyPolicy
 	// and DeletePolicy, and refuse while a policy has flows here.
@@ -834,6 +861,17 @@ func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsR
 		if c&ovs.OwnerCookieMask != 0 {
 			return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries flows another controller owns (cookie %s): stop that controller's service instead of flushing", bridgeName, f.Cookie)
 		}
+	}
+	// The zone flow manager's template and inter-zone rules carry a zero
+	// cookie and are in no s.policies record: the checks above pass them.
+	// Any zero-cookie rule but the bridge's own priority-0 NORMAL flow is
+	// enforcement nobody here owns, so the flush is refused (Codex P0 on
+	// #2180).
+	for _, f := range flows {
+		if c, ok := parseFlowCookie(f.Cookie); !ok || c != 0 || bridgeDefaultFlow(f) {
+			continue
+		}
+		return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries unmarked rules (table %d priority %d match %q), such as zone enforcement: flushing would remove them", bridgeName, f.Table, f.Priority, f.Match)
 	}
 
 	// Delete all flows via OVS
@@ -2307,6 +2345,18 @@ func zeroFlowCookie(cookie string) bool {
 	}
 	n, err := strconv.ParseUint(v, 16, 64)
 	return err == nil && n == 0
+}
+
+// bridgeDefaultFlow reports whether f is the bridge's own default flow: the
+// table-0 priority-0 match-all NORMAL flow OVS installs on a new bridge.
+func bridgeDefaultFlow(f *ovs.Flow) bool {
+	if f.Table != 0 || f.Priority != 0 || strings.TrimSpace(f.Match) != "" {
+		return false
+	}
+	// ListFlows renders no actions; a rendered one must be NORMAL. No zone
+	// or policy rule is installed at priority 0.
+	actions := strings.TrimSpace(f.Actions)
+	return actions == "" || strings.EqualFold(actions, "normal")
 }
 
 // storePolicy writes the policy record under the write lock and returns
