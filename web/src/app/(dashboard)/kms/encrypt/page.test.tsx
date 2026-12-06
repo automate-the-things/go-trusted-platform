@@ -34,7 +34,8 @@ function caps(off: string[] = []): Answer {
 const routes = (): Record<string, Answer> => ({
   [CAPS_PATH]: caps(),
   [STATUS_OP]: ok({ backend_type: 'software', status: 'ready' }),
-  [HASH_OP]: ok({ hash: 'SHA-256', digest: 'ZGlnZXN0' }),
+  // SHA-256 of "hello": the SDK refuses a digest of any other length.
+  [HASH_OP]: ok({ hash: 'SHA-256', digest: 'LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=' }),
   [RANDOM_OP]: ok({ bytes: 'AAEC' }),
   'POST /api/v1/kms/hmac/mac-key': ok({ key_id: 'mac-key', hmac: 'bWFj' }),
   'POST /api/v1/kms/hmac/mac-key/verify': ok({ valid: true }),
@@ -96,8 +97,14 @@ describe('KMSCryptoToolsPage', () => {
     renderPage();
     change('Data to hash', 'hello');
     await click('Hash');
-    expect(sent).toContainEqual({ method: 'POST', path: '/api/v1/kms/hash', body: { data: 'aGVsbG8=', hash: 'SHA256' } });
-    expect((await screen.findByTestId('hash-digest')).textContent).toBe('646967657374');
+    expect(sent).toContainEqual({
+      method: 'POST',
+      path: '/api/v1/kms/hash',
+      body: { data: 'aGVsbG8=', hash: 'SHA256', algorithm: 2 },
+    });
+    expect((await screen.findByTestId('hash-digest')).textContent).toBe(
+      '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824',
+    );
   });
 
   it('offers only the hash algorithms the server honours', async () => {
