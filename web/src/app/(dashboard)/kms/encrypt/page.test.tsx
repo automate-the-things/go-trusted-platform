@@ -72,6 +72,18 @@ describe('KMSCryptoToolsPage', () => {
     expect(sent.some((r) => r.method === 'GET' && r.path === '/api/v1/kms/backend/status')).toBe(true);
   });
 
+  it('hides the last backend status when a refresh fails', async () => {
+    const r = routes();
+    stubControlPlane(r);
+    renderPage();
+    expect(await screen.findByText('ready')).toBeTruthy();
+    r[STATUS_OP] = refused(400, 'backend offline');
+    await click('Refresh');
+    expect(await screen.findByText(/backend offline/)).toBeTruthy();
+    expect(screen.queryByText('ready')).toBeNull();
+    expect(screen.queryByText('software')).toBeNull();
+  });
+
   it('hashes the text through POST /kms/hash and shows the digest in hex', async () => {
     const sent = stubControlPlane(routes());
     renderPage();
