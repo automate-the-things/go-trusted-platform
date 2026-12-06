@@ -8,7 +8,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { IAMService } from '../iam-service.js';
+import { IAMService, MISSING_ROTATED_SECRET } from '../iam-service.js';
 import type { ApiClient } from '../../client/api-client.js';
 
 function createMockApiClient(): ApiClient {
@@ -61,6 +61,26 @@ describe('IAMService.rotateAppSecret', () => {
     const res = await service.rotateAppSecret('t1', 'c1');
     expect(res.success).toBe(true);
     expect(res.data).toEqual({ clientId: 'c1', name: 'app', clientSecret: 's3cr3t', timestamp: 'now' });
+  });
+
+  it('answers a success without a usable client_secret with an error, never an empty secret', async () => {
+    for (const data of [
+      { client_id: 'c1', name: 'app' },
+      { client_id: 'c1', client_secret: '' },
+      { client_id: 'c1', client_secret: 42 },
+      { client_id: 'c1', client_secret: null },
+      null,
+    ]) {
+      vi.mocked(mockClient.post).mockClear();
+      vi.mocked(mockClient.post).mockResolvedValue({ success: true, data });
+      const res = await service.rotateAppSecret('t1', 'c1');
+      expect(res.success).toBe(false);
+      expect(res.data).toBeUndefined();
+      expect(res.error?.code).toBe(MISSING_ROTATED_SECRET);
+      expect(res.error?.message).toMatch(/may have (been )?rotated|may have completed/i);
+      // Still one POST: the SDK never retries a rotation.
+      expect(mockClient.post).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('passes a failed reply through unchanged', async () => {
