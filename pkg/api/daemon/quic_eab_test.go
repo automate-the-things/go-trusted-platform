@@ -14,6 +14,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"reflect"
@@ -387,7 +388,11 @@ func TestEABQUIC_ListOtherTenant_PermissionDenied(t *testing.T) {
 func snapshotEABStore(svc *fakeEABService) map[uint64]eab.Credential {
 	out := make(map[uint64]eab.Credential, len(svc.byID))
 	for id, cred := range svc.byID {
-		out[id] = *cred
+		snap := *cred
+		// Clone the key: a struct copy shares the slice, so an in-place
+		// change to the stored key would show in both snapshots.
+		snap.HMACKey = bytes.Clone(cred.HMACKey)
+		out[id] = snap
 	}
 	return out
 }
