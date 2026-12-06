@@ -905,6 +905,11 @@ export interface UpdateDeviceTemplateRequest {
   config?: Record<string, unknown>;
   /** Profile match rules */
   matchRules?: ProfileMatchRules;
+  /**
+   * The template's updated_at as read (RFC 3339). The server requires it
+   * and answers 409 when the template changed since (F16).
+   */
+  updatedAt: string;
 }
 
 /**
