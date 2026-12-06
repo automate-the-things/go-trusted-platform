@@ -9,7 +9,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { KMSService } from '../kms-service.js';
-import type { ApiClient } from '../../client/api-client.js';
+import { ApiClient } from '../../client/api-client.js';
 
 function createMockApiClient(): ApiClient {
   return {
@@ -529,5 +529,32 @@ describe('KMSService crypto wire shapes', () => {
     expect(resp.success).toBe(false);
     expect(resp.error?.message).toBe('no such key');
     expect(resp.data).toBeUndefined();
+  });
+});
+
+describe('KMSService local refusals follow throwOnError', () => {
+  type Call = (s: KMSService) => Promise<unknown>;
+  const cases: Array<[string, Call, string]> = [
+    ['an unsupported hash algorithm', (s) => s.hash({ data: 'aGVsbG8=', algorithm: 'MD5' as never }), 'UNSUPPORTED_HASH_ALGORITHM'],
+    ['a data-key context', (s) => s.generateDataKey({ keyId: 'k1', context: 'tenant' } as never), 'UNSUPPORTED_CONTEXT'],
+    ['a wrapping algorithm', (s) => s.generateWrappedDataKey({ wrappingAlgorithm: 'RSA_OAEP' } as never), 'UNSUPPORTED_WRAPPING_ALGORITHM'],
+    ['an HMAC', (s) => s.hmac({ keyId: 'k1', data: 'aGVsbG8=' } as never), 'UNSUPPORTED'],
+    ['a short random draw', (s) => s.generateRandom({ numBytes: 4 }), 'SHORT_RANDOM_BYTES'],
+  ];
+
+  function serviceOn(throwOnError: boolean): KMSService {
+    const client = new ApiClient({ throwOnError });
+    vi.spyOn(client, 'post').mockResolvedValue({ success: true, data: { bytes: 'AAEC' } } as never);
+    return new KMSService(client);
+  }
+
+  it.each(cases)('rejects %s when the client throws on error', async (_name, call, code) => {
+    await expect(call(serviceOn(true))).rejects.toMatchObject({ code });
+  });
+
+  it.each(cases)('resolves %s as a failed answer by default', async (_name, call, code) => {
+    const resp = (await call(serviceOn(false))) as { success: boolean; error?: { code: string } };
+    expect(resp.success).toBe(false);
+    expect(resp.error?.code).toBe(code);
   });
 });
