@@ -71,6 +71,19 @@ describe('PXEDeviceDialog', () => {
     expect(count(sent, 'GET', '/api/v1/pxe/devices/d1/events')).toBe(1);
   });
 
+
+  // Codex review 6207678459: GetEvents returns the full history, and an
+  // unbounded, vertically centred panel pushed its controls and last events
+  // out of the viewport while the modal locks background scrolling.
+  it('caps the panel to the viewport and scrolls inside it', async () => {
+    stubControlPlane(shared());
+    await renderDialog({ deviceId: 'd1' });
+
+    const panel = screen.getByRole('dialog');
+    expect(panel.className).toMatch(/\bmax-h-\[90vh\]/);
+    expect(panel.className).toMatch(/\boverflow-y-auto\b/);
+  });
+
   it('shows a refused events read as an error, not as no events', async () => {
     stubControlPlane({
       ...shared(),
