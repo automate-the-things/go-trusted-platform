@@ -39,6 +39,7 @@ const CLEAR_OP = "POST /api/v1/tpm/clear";
 const GET_AK_OP = "GET /api/v1/tpm/ak";
 const CREATE_AK_OP = "POST /api/v1/tpm/ak";
 const CREATE_EK_OP = "POST /api/v1/tpm/ek";
+const DELETE_EK_OP = "DELETE /api/v1/tpm/ek";
 
 /**
  * failureMessage reads the server's reason from a refused mutation:
@@ -86,7 +87,7 @@ export default function TPMAdminPage() {
   const { toast } = useToast();
   const { capability } = useCapabilities();
   const ops = useTPMOps();
-  const { provision, clear, createAK, createEK } = ops;
+  const { provision, clear, createAK, createEK, deleteEK } = ops;
   const [createdEKHandle, setCreatedEKHandle] = React.useState<number | undefined>(undefined);
 
   const [ownerPassword, setOwnerPassword] = React.useState("");
@@ -190,6 +191,24 @@ export default function TPMAdminPage() {
   const currentAK = getAK.error !== undefined ? undefined : getAK.data;
   const tpmCaps = getCapabilities.data;
   const platform = getPlatformAttributes.error !== undefined ? undefined : getPlatformAttributes.data;
+  // Delete EK names the EK the platform read last reported, or the one just created.
+  const ekHandle = createdEKHandle ?? platform?.ek?.handle;
+
+  const onDeleteEK = async () => {
+    if (ekHandle === undefined) return;
+    if (!window.confirm(`Delete the EK at ${handleHex(ekHandle)}? It is evicted from the TPM.`)) {
+      return;
+    }
+    try {
+      await deleteEK.mutateAsync({ handle: ekHandle });
+      toast({ title: "EK deleted", variant: "success" });
+      setCreatedEKHandle(undefined);
+      getPlatformAttributes.invalidate();
+      readPlatform();
+    } catch (err) {
+      fail("Delete EK failed", err);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -309,7 +328,7 @@ export default function TPMAdminPage() {
       <Card>
         <CardHeader>
           <CardTitle>Endorsement Key</CardTitle>
-          <CardDescription>Create EK makes the EK in the endorsement hierarchy and persists it at its configured handle</CardDescription>
+          <CardDescription>Create EK makes the EK in the endorsement hierarchy and persists it at its configured handle; Delete EK evicts the EK at the platform&apos;s EK handle</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           {createdEKHandle !== undefined && (
@@ -323,6 +342,12 @@ export default function TPMAdminPage() {
               <Button onClick={onCreateEK} disabled={createEK.isLoading}>
                 {createEK.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Create EK
+              </Button>
+            </Gated>
+            <Gated op={DELETE_EK_OP}>
+              <Button variant="destructive" onClick={onDeleteEK} disabled={deleteEK.isLoading || ekHandle === undefined}>
+                {deleteEK.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Delete EK
               </Button>
             </Gated>
           </div>

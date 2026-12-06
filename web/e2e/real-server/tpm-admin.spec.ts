@@ -6,7 +6,8 @@ import { unwrapPayload } from './fixtures/wire';
 /**
  * The TPM admin page against the real platformd on the TPM simulator (#2068,
  * epic #1665): GetCapabilities, GetPlatformAttributes, Provision, Clear,
- * CreateAK and DeleteAK.
+ * CreateAK, DeleteAK, CreateEK and DeleteEK. Create EK and Delete EK are
+ * checked gated and confirmed only: the spec dismisses their confirm.
  *
  * No page.route mocks: each control first asserts its capability gate
  * against the server's own GET /api/v1/capabilities listing; a control the
@@ -28,6 +29,7 @@ const CLEAR_OP = 'POST /api/v1/tpm/clear';
 const CREATE_AK_OP = 'POST /api/v1/tpm/ak';
 const DELETE_AK_OP = 'DELETE /api/v1/tpm/ak';
 const CREATE_EK_OP = 'POST /api/v1/tpm/ek';
+const DELETE_EK_OP = 'DELETE /api/v1/tpm/ek';
 
 interface ServerCapability {
   enabled: boolean;
@@ -214,6 +216,34 @@ test.describe('TPM admin writes', () => {
     await adminPage.waitForLoadState('networkidle');
     expect(asked).toContain('Create the EK?');
     expect(sent).not.toContain(CREATE_EK_OP);
+  });
+
+  test('Delete EK asks first, and a dismissed confirm sends nothing', async ({ adminPage, sdk }) => {
+    const sent = tpmRequests(adminPage);
+    await adminPage.goto('/tpm/admin');
+
+    const del = button(adminPage, 'Delete EK');
+    if (!(await assertGate(sdk, del, DELETE_EK_OP))) {
+      await assertWithheld(adminPage, del, sent, DELETE_EK_OP);
+      return;
+    }
+    // Delete EK names the platform's EK handle: with no EK reported it stays
+    // disabled. The other TPM specs read the EK, so the confirm is dismissed.
+    const platform = await sdk.tpm.getPlatformAttributes();
+    if (platform.data?.ek?.handle === undefined) {
+      await expect(del).toBeDisabled();
+      return;
+    }
+    await expect(del).toBeEnabled();
+    let asked = '';
+    adminPage.once('dialog', (d) => {
+      asked = d.message();
+      void d.dismiss();
+    });
+    await del.click();
+    await adminPage.waitForLoadState('networkidle');
+    expect(asked).toContain('Delete the EK at');
+    expect(sent).not.toContain(DELETE_EK_OP);
   });
 
   test('offers no Delete AK, and the server refuses DeleteAK', async ({ adminPage, sdk }) => {

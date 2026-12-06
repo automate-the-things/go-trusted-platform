@@ -5,6 +5,7 @@ import type {
   CreateAKRequest,
   CreateEKRequest,
   DeleteAKRequest,
+  DeleteEKRequest,
   ExtendPCRRequest,
   GetRandomRequest,
   TPMActivateCredentialRequest,
@@ -40,8 +41,10 @@ export function useTPMOps() {
   const createAK = useMutation((req: CreateAKRequest) => tpm.createAK(req));
   const deleteAK = useMutation((req: DeleteAKRequest) => tpm.deleteAK(req));
   const createEK = useMutation((req: CreateEKRequest) => tpm.createEK(req));
+  const deleteEK = useMutation((req: DeleteEKRequest) => tpm.deleteEK(req));
   return {
     createEK,
+    deleteEK,
     extendPCR,
     makeCredential,
     activateCredential,
