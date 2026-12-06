@@ -398,11 +398,11 @@ type GenerateWrappedDataKeyResponse struct {
 }
 
 // CarriesKeyMaterial keeps the plaintext and wrapped data key out of the
-// response writer's debug log (response.KeyMaterial).
+// response writer's debug log (the response package's keyMaterial marker).
 func (*GenerateDataKeyResponse) CarriesKeyMaterial() {}
 
 // CarriesKeyMaterial keeps the wrapped data key out of the response
-// writer's debug log (response.KeyMaterial).
+// writer's debug log (the response package's keyMaterial marker).
 func (*GenerateWrappedDataKeyResponse) CarriesKeyMaterial() {}
 
 // CarriesKeyMaterial keeps the random draw out of the response writer's
