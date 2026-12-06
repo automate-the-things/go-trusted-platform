@@ -21,6 +21,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/proxy"
@@ -339,6 +341,32 @@ func TestQuicBaaSProxyPersistence_FailedOwnershipLookupRefused(t *testing.T) {
 	pool, err := p.pools.Get(ctx, proxyEntityID("p"))
 	require.NoError(t, err)
 	assert.Equal(t, testPool("p"), pool.Pool)
+}
+
+// Only the DAO's confirmed entity miss (found=false) authorises a write
+// into an empty slot. A storage-layer "not found" error code from the
+// lookup (a missing shard or route, not the entity) is ambiguous: the
+// mutation is refused and another owner's record survives.
+func TestQuicBaaSProxyPersistence_AmbiguousNotFoundLookupRefused(t *testing.T) {
+	ctx := context.Background()
+	p, storage := newQuicBaaSPersistenceForTest(t)
+	require.NoError(t, p.routes.Save(ctx, &ProxyRouteEntity{ID: proxyEntityID("a"), RouteID: "b", Route: testRoute("b", "p")}))
+	require.NoError(t, p.pools.Save(ctx, &ProxyPoolEntity{ID: proxyEntityID("a"), PoolID: "b", Pool: testPool("b")}))
+
+	storage.GetError = quicbaassdk.NewDatabaseError(quicbaassdk.ErrNotFound, "service.Get", "shard not found")
+	require.True(t, quicbaas.IsNotFound(storage.GetError))
+	assert.Error(t, p.SaveRoute(ctx, testRoute("a", "p")))
+	assert.Error(t, p.DeleteRoute(ctx, "a"))
+	assert.Error(t, p.SavePool(ctx, testPool("a")))
+	assert.Error(t, p.DeletePool(ctx, "a"))
+	storage.GetError = nil
+
+	route, err := p.routes.Get(ctx, proxyEntityID("a"))
+	require.NoError(t, err)
+	assert.Equal(t, "b", route.RouteID)
+	pool, err := p.pools.Get(ctx, proxyEntityID("a"))
+	require.NoError(t, err)
+	assert.Equal(t, "b", pool.PoolID)
 }
 
 func TestProxyEntityID_IsDeterministicAndNeverZero(t *testing.T) {
