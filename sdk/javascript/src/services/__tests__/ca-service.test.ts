@@ -49,6 +49,47 @@ describe('CAService request bodies', () => {
         { retry: { enabled: false } }
       );
     });
+
+    it('returns the signed certificate in its declared type, not the protobuf JSON', async () => {
+      const certPem = '-----BEGIN CERTIFICATE-----\nMIIBcert\n-----END CERTIFICATE-----\n';
+      // The body POST /api/v1/ca/sign-csr answers with: protobuf JSON.
+      vi.mocked(mockClient.post).mockResolvedValue({
+        success: true,
+        data: {
+          status: { success: true, message: 'certificate issued successfully' },
+          certificate: {
+            serial: '0a1b',
+            subject: { commonName: 'signer.example' },
+            issuer: 'Test CA',
+            notBefore: '2026-12-01T00:00:00Z',
+            notAfter: '2027-12-01T00:00:00Z',
+            status: 'CERTIFICATE_STATUS_VALID',
+            keyAlgorithm: 'KEY_ALGORITHM_ECDSA_P256',
+            signatureAlgorithm: 'ECDSA-SHA256',
+            isCa: false,
+            maxPathLen: 0,
+            keyUsage: ['digital_signature'],
+            extKeyUsage: ['code_signing'],
+            pem: btoa(certPem),
+            der: '',
+            fingerprintSha256: 'ab',
+          },
+          timestamp: '2026-12-06T00:00:00Z',
+        },
+      });
+
+      const res = await service.signCSR({ csrPem: 'csr' });
+
+      expect(res.success).toBe(true);
+      const cert = res.data?.certificate;
+      expect(cert?.status).toBe('VALID');
+      expect(cert?.keyAlgorithm).toBe('ECDSA_P256');
+      expect(cert?.isCA).toBe(false);
+      expect(cert).not.toHaveProperty('isCa');
+      expect(cert?.pem).toBe(certPem);
+      expect(cert?.serial).toBe('0a1b');
+      expect(res.data?.status.success).toBe(true);
+    });
   });
 
   describe('issueCertificate', () => {
