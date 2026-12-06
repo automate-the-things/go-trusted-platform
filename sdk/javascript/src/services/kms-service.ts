@@ -188,6 +188,16 @@ function receivedAt(): number {
  * epochSeconds reads an RFC 3339 time from the wire as unix seconds; a
  * missing or unparsable time, or Go's zero time (0001-01-01T00:00:00Z), is 0.
  */
+// base64ByteLength is the number of bytes a standard base64 string decodes
+// to, or undefined when it is not standard base64.
+function base64ByteLength(s: string): number | undefined {
+  if (s.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(s)) {
+    return undefined;
+  }
+  const padding = s.endsWith('==') ? 2 : s.endsWith('=') ? 1 : 0;
+  return (s.length / 4) * 3 - padding;
+}
+
 function epochSeconds(s?: string | number): number {
   if (s === undefined) {
     return 0;
@@ -623,8 +633,22 @@ export class KMSService extends BaseService {
     const resp = await this.client.post<WireGenerateRandomResponse>(this.buildUrl('/random'), {
       num_bytes: request.numBytes,
     });
-    if (resp.success && resp.data !== undefined && (resp.data.bytes ?? resp.data.random_bytes) === undefined) {
-      return refusal('MISSING_RANDOM_BYTES', 'the server answered no random bytes');
+    if (resp.success && resp.data !== undefined) {
+      const drawn = resp.data.bytes ?? resp.data.random_bytes;
+      if (drawn === undefined) {
+        return refusal('MISSING_RANDOM_BYTES', 'the server answered no random bytes');
+      }
+      // A draw shorter than asked would carry less entropy than the caller
+      // counts on, so only exactly request.numBytes bytes are a success.
+      const got = base64ByteLength(drawn);
+      if (got !== request.numBytes) {
+        return refusal(
+          'SHORT_RANDOM_BYTES',
+          got === undefined
+            ? 'the server answered random bytes that are not base64'
+            : `the server answered ${got} random bytes for ${request.numBytes} asked`,
+        );
+      }
     }
     return mapAnswer(resp, (w) => ({
       status: OK_STATUS,
