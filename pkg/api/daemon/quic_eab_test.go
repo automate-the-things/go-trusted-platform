@@ -16,6 +16,7 @@ package daemon
 import (
 	"context"
 	"encoding/base64"
+	"reflect"
 	"testing"
 	"time"
 
@@ -370,12 +371,43 @@ func TestEABQUIC_CreateOtherTenant_PermissionDenied(t *testing.T) {
 
 func TestEABQUIC_ListOtherTenant_PermissionDenied(t *testing.T) {
 	handler, spy, credB := seedEABQUICTenantB(t)
+	before := snapshotEABStore(spy.fakeEABService)
 
 	resp := handler.HandleRequest(eabQUICCaller("tenant-a"),
 		eabQUICRequest(t, quicwire.EABSubListCredentials,
 			&platformv1.ListEABCredentialsRequest{TenantId: "tenant-b"}))
 	requireEABQUICPermissionDenied(t, "list tenant-b", resp)
 	requireEABStoredNoSweep(t, spy, credB.ID)
+	requireEABStoreUnchanged(t, "list tenant-b", before, snapshotEABStore(spy.fakeEABService))
+}
+
+// snapshotEABStore copies every stored credential by value, so an
+// in-place mutation of a stored credential after the snapshot shows up as
+// a difference (slice 3 of #2008: a refused list leaves the store as it was).
+func snapshotEABStore(svc *fakeEABService) map[uint64]eab.Credential {
+	out := make(map[uint64]eab.Credential, len(svc.byID))
+	for id, cred := range svc.byID {
+		out[id] = *cred
+	}
+	return out
+}
+
+// requireEABStoreUnchanged fails when the store size or any stored
+// credential differs between the two snapshots.
+func requireEABStoreUnchanged(t *testing.T, what string, before, after map[uint64]eab.Credential) {
+	t.Helper()
+	if len(after) != len(before) {
+		t.Fatalf("%s: store holds %d credentials, want %d", what, len(after), len(before))
+	}
+	for id, want := range before {
+		got, ok := after[id]
+		if !ok {
+			t.Fatalf("%s: credential %d was removed", what, id)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: credential %d changed: %+v, want %+v", what, id, got, want)
+		}
+	}
 }
 
 func TestEABQUIC_CleanupOtherTenant_PermissionDenied(t *testing.T) {
