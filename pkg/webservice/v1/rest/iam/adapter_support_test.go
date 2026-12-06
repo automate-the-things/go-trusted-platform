@@ -152,7 +152,6 @@ func capabilityGates(t *testing.T, adapter *QuicBaaSIAMAdapter) map[string]bool 
 // are (the app's secret is not rotated), over the real embedded backend
 // and over a client the adapter cannot classify.
 func TestCapabilitiesRead_IssuesNoBackendWrite(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	client, _ := embeddedIAM(t)
 	_, err := client.Policy().Create(ctx, supportTenant, &iamsdk.CreatePolicyRequest{
@@ -184,7 +183,6 @@ func TestCapabilitiesRead_IssuesNoBackendWrite(t *testing.T) {
 // transport: every operation it reports unsupported is unknown to the
 // transport's dispatch (which answers before any handler runs).
 func TestSupportsOperation_EmbeddedTableMatchesTransport(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	client, f := embeddedIAM(t)
 	adapter := NewQuicBaaSIAMAdapter(client)
@@ -221,7 +219,6 @@ func (c *scriptedSupportClient) SupportsMethod(_ context.Context, _, _ string) (
 // Finding 3: a transient failure is not cached; the next definitive
 // answer is, for the adapter's lifetime.
 func TestSupportsOperation_CachesOnlyDefinitiveAnswers(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	client, _ := embeddedIAM(t)
 	scripted := &scriptedSupportClient{Client: client, answers: []scriptedAnswer{
@@ -239,7 +236,6 @@ func TestSupportsOperation_CachesOnlyDefinitiveAnswers(t *testing.T) {
 // tenant-explicit routes; over the embedded backend, which lacks all four
 // operations, every one is reported unimplemented.
 func TestRouter_GatesFlatAndTenantRoutes(t *testing.T) {
-	t.Parallel()
 	client, _ := embeddedIAM(t)
 	assert.Equal(t, map[string]bool{
 		"POST /policies/validate":                  true,
@@ -271,7 +267,6 @@ func TestBackendOp_CapabilityFollowsSupport(t *testing.T) {
 // written is refused rather than read as allow. (A rule with no effect
 // keeps its documented allow default; see TestCov964ParsePolicyRulesFromYAML.)
 func TestCreatePolicy_EffectIsStrict(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	client, _ := embeddedIAM(t)
 	capture := &createCapturingClient{Client: client}
