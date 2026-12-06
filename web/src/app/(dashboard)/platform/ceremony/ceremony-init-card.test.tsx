@@ -9,7 +9,13 @@ import {
   type Answer,
   type SentRequest,
 } from '@/test/control-plane-fetch';
-import { CeremonyInitCard, parseSANs } from './ceremony-init-card';
+import {
+  CeremonyInitCard,
+  MAX_CEREMONY_OFFICERS,
+  officerCount,
+  parseSANs,
+  thresholdValid,
+} from './ceremony-init-card';
 
 // #2042: the ceremony page initializes the ceremony through
 // useCeremony().init (CeremonyService.Init) after a confirm dialog, and shows
@@ -90,6 +96,15 @@ describe('ceremony init helpers', () => {
     expect(parseSANs(' a.example, b.example\n\n')).toEqual(['a.example', 'b.example']);
     expect(parseSANs('')).toEqual([]);
   });
+
+  it('accepts N up to the supported officer maximum and refuses one more', () => {
+    expect(MAX_CEREMONY_OFFICERS).toBe(16);
+    expect(thresholdValid(`2-of-${MAX_CEREMONY_OFFICERS}`)).toBe(true);
+    expect(officerCount(`2-of-${MAX_CEREMONY_OFFICERS}`)).toBe(MAX_CEREMONY_OFFICERS);
+    expect(thresholdValid(`2-of-${MAX_CEREMONY_OFFICERS + 1}`)).toBe(false);
+    expect(officerCount(`2-of-${MAX_CEREMONY_OFFICERS + 1}`)).toBe(0);
+    expect(officerCount('2-of-100000000')).toBe(0);
+  });
 });
 
 describe('CeremonyInitCard', () => {
@@ -168,6 +183,23 @@ describe('CeremonyInitCard', () => {
     fillOfficers(5);
     expect(button.disabled).toBe(false);
     expect(screen.queryByText(hint)).toBeNull();
+  });
+
+  it('allocates officer rows up to the maximum and none past it', async () => {
+    stubControlPlane({ [CAPS_PATH]: caps() });
+    render(withControlPlane(<CeremonyInitCard />));
+
+    const button = screen.getByRole('button', { name: 'Initialize' }) as HTMLButtonElement;
+    await offered(button);
+    fill('SO PIN', 'so-pin-test');
+    fill('Threshold', `2-of-${MAX_CEREMONY_OFFICERS}`);
+    expect(screen.getAllByLabelText(/^Officer \d+ username$/)).toHaveLength(MAX_CEREMONY_OFFICERS);
+    fill('Threshold', `2-of-${MAX_CEREMONY_OFFICERS + 1}`);
+    expect(screen.queryAllByLabelText(/^Officer \d+ username$/)).toHaveLength(0);
+    expect(button.disabled).toBe(true);
+    expect(screen.getByText(`At most ${MAX_CEREMONY_OFFICERS} officers are supported`)).toBeDefined();
+    fill('Threshold', '2-of-100000000');
+    expect(screen.queryAllByLabelText(/^Officer \d+ username$/)).toHaveLength(0);
   });
 
   it('initializes a single-admin ceremony only through the explicit checkbox', async () => {
