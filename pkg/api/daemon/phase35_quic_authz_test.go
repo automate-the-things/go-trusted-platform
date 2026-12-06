@@ -172,6 +172,7 @@ func TestCeremonyQUICInitReturnsAdminBundle(t *testing.T) {
 }
 
 func TestCeremonyQUICInitForwardsOfficers(t *testing.T) {
+	csrA, csrB := ceremonyTestCSRPEM(t, "alice"), ceremonyTestCSRPEM(t, "bob")
 	var got *CeremonyInitRequest
 	backend := &fakeCeremonyBackend{initFn: func(_ context.Context, req *CeremonyInitRequest) (*CeremonyInitResult, error) {
 		got = req
@@ -181,8 +182,8 @@ func TestCeremonyQUICInitForwardsOfficers(t *testing.T) {
 	body, err := quicwire.EncodePayload(&quicwire.CeremonyInitReq{
 		SOPIN: "so", Threshold: "2-of-2",
 		Officers: []quicwire.CeremonyInitOfficerReq{
-			{Username: "alice", CSRPEM: "CSR-A"},
-			{Username: "bob", CSRPEM: "CSR-B"},
+			{Username: "alice", CSRPEM: csrA},
+			{Username: "bob", CSRPEM: csrB},
 		},
 	})
 	if err != nil {
@@ -198,7 +199,7 @@ func TestCeremonyQUICInitForwardsOfficers(t *testing.T) {
 	if got == nil {
 		t.Fatal("the init request did not reach the backend")
 	}
-	want := []CeremonyOfficer{{Username: "alice", CSRPEM: "CSR-A"}, {Username: "bob", CSRPEM: "CSR-B"}}
+	want := []CeremonyOfficer{{Username: "alice", CSRPEM: csrA}, {Username: "bob", CSRPEM: csrB}}
 	if len(got.Officers) != len(want) {
 		t.Fatalf("backend officers = %+v, want %+v", got.Officers, want)
 	}
@@ -223,15 +224,15 @@ func TestCeremonyQUICInitInvalidInitIsInvalidArgument(t *testing.T) {
 		{
 			name:      "malformed threshold",
 			threshold: "two-of-x",
-			officers:  []quicwire.CeremonyInitOfficerReq{{Username: "alice", CSRPEM: "CSR-A"}},
+			officers:  []quicwire.CeremonyInitOfficerReq{{Username: "alice", CSRPEM: ceremonyTestCSRPEM(t, "officer-A")}},
 			backend:   fmt.Errorf("threshold %q: %w", "two-of-x", ErrCeremonyInvalidInit),
 		},
 		{
 			name:      "officer count mismatch",
 			threshold: "2-of-3",
 			officers: []quicwire.CeremonyInitOfficerReq{
-				{Username: "alice", CSRPEM: "CSR-A"},
-				{Username: "bob", CSRPEM: "CSR-B"},
+				{Username: "alice", CSRPEM: ceremonyTestCSRPEM(t, "officer-A")},
+				{Username: "bob", CSRPEM: ceremonyTestCSRPEM(t, "officer-B")},
 			},
 			backend: fmt.Errorf("threshold %q wants 3 officers, got 2: %w", "2-of-3", ErrCeremonyInvalidInit),
 		},

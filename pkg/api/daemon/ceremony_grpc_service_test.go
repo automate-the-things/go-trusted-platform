@@ -142,6 +142,7 @@ func TestCeremonyGRPC_Success(t *testing.T) {
 // An M-of-N init names one officer per share; the gRPC Init carries each
 // officer's username and CSR on to the backend, which forwards them upstream.
 func TestCeremonyGRPC_InitForwardsOfficers(t *testing.T) {
+	csrA, csrB := ceremonyTestCSRPEM(t, "alice"), ceremonyTestCSRPEM(t, "bob")
 	var got *CeremonyInitRequest
 	backend := &fakeCeremonyBackend{}
 	backend.initFn = func(_ context.Context, req *CeremonyInitRequest) (*CeremonyInitResult, error) {
@@ -154,8 +155,8 @@ func TestCeremonyGRPC_InitForwardsOfficers(t *testing.T) {
 		SoPin:     "x",
 		Threshold: "2-of-2",
 		Officers: []*platformv1.CeremonyInitOfficer{
-			{Username: "alice", CsrPem: "CSR-A"},
-			{Username: "bob", CsrPem: "CSR-B"},
+			{Username: "alice", CsrPem: csrA},
+			{Username: "bob", CsrPem: csrB},
 		},
 	})
 	if err != nil {
@@ -164,7 +165,7 @@ func TestCeremonyGRPC_InitForwardsOfficers(t *testing.T) {
 	if got == nil {
 		t.Fatal("backend Init was not called")
 	}
-	want := []CeremonyOfficer{{Username: "alice", CSRPEM: "CSR-A"}, {Username: "bob", CSRPEM: "CSR-B"}}
+	want := []CeremonyOfficer{{Username: "alice", CSRPEM: csrA}, {Username: "bob", CSRPEM: csrB}}
 	if !reflect.DeepEqual(got.Officers, want) {
 		t.Errorf("Officers = %+v, want %+v", got.Officers, want)
 	}
