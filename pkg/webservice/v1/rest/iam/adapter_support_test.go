@@ -244,13 +244,38 @@ func TestSupportsOperation_CachesOnlyDefinitiveAnswers(t *testing.T) {
 	client, _ := embeddedIAM(t)
 	scripted := &scriptedSupportClient{Client: client, answers: []scriptedAnswer{
 		{err: errors.New("transient: connection reset")},
-		{supported: false},
+		{supported: true},
 	}}
 	adapter := NewQuicBaaSIAMAdapter(scripted)
-	assert.True(t, adapter.SupportsOperation(ctx, OpRotateAppSecret), "an unknown answer leaves the route enabled")
-	assert.False(t, adapter.SupportsOperation(ctx, OpRotateAppSecret), "the definitive answer after a transient error is taken")
-	assert.False(t, adapter.SupportsOperation(ctx, OpRotateAppSecret))
+	assert.False(t, adapter.SupportsOperation(ctx, OpRotateAppSecret), "an inconclusive answer leaves the route disabled")
+	assert.True(t, adapter.SupportsOperation(ctx, OpRotateAppSecret), "the definitive answer after a transient error is taken")
+	assert.True(t, adapter.SupportsOperation(ctx, OpRotateAppSecret))
 	assert.Equal(t, 2, scripted.calls, "only the definitive answer is cached")
+}
+
+// A client the adapter cannot place (a wrapper hiding the SDK client's
+// transport) gets no backend-dependent operation unless the constructor is
+// told the transport's support; operations outside the table stay served.
+func TestSupportsOperation_UnrecognizedClientNeedsExplicitSupport(t *testing.T) {
+	ctx := context.Background()
+	client, _ := embeddedIAM(t)
+	wrapped := &createCapturingClient{Client: client}
+
+	unknown := NewQuicBaaSIAMAdapter(wrapped)
+	for _, op := range []string{OpValidatePolicy, OpUpdatePolicy, OpUpdateApp, OpRotateAppSecret, OpTestPolicy} {
+		assert.False(t, unknown.SupportsOperation(ctx, op), "unknown support disables %s", op)
+	}
+	assert.True(t, unknown.SupportsOperation(ctx, "GetApp"), "an operation outside the table is served")
+
+	embeddedAdapter := NewQuicBaaSIAMAdapter(wrapped, WithEmbeddedTransport(true))
+	full := NewQuicBaaSIAMAdapter(wrapped, WithEmbeddedTransport(false))
+	for op, dispatched := range embeddedDispatches {
+		assert.Equal(t, dispatched, embeddedAdapter.SupportsOperation(ctx, op), "embedded %s", op)
+		assert.True(t, full.SupportsOperation(ctx, op), "a full IAM service serves %s", op)
+	}
+
+	assert.Equal(t, embeddedDispatches[OpRotateAppSecret], NewQuicBaaSIAMAdapter(client).SupportsOperation(ctx, OpRotateAppSecret),
+		"the SDK client's own embedded transport is recognised at construction")
 }
 
 // Finding 4: the flat alias routes carry the same capability gate as the
