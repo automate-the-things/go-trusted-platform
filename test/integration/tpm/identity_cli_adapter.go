@@ -1,0 +1,64 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build integration
+
+package tpm
+
+import (
+	"context"
+	"encoding/json"
+)
+
+var _ IdentityCommands = (*CLIAdapter)(nil)
+
+// runJSON runs one platformctl command with `-o json` and decodes its output.
+func (c *CLIAdapter) runJSON(ctx context.Context, method string, out any, args ...string) error {
+	args = append(args, "-o", "json")
+	output, err := c.runCommand(ctx, args...)
+	if err != nil {
+		return ErrCallFailed{Protocol: "CLI", Method: method, Err: err}
+	}
+	if err := json.Unmarshal(output, out); err != nil {
+		return ErrCallFailed{Protocol: "CLI", Method: method, Err: err}
+	}
+	return nil
+}
+
+// Status runs `tpm status`, whose IAK and IDevID rows call HasIAK and
+// HasIDevID.
+func (c *CLIAdapter) Status(ctx context.Context) (*IdentityStatusResult, error) {
+	var result IdentityStatusResult
+	if err := c.runJSON(ctx, "tpm status", &result, "tpm", "status"); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// DeviceAttributes runs `tpm device attributes` (GetDeviceAttributes).
+func (c *CLIAdapter) DeviceAttributes(ctx context.Context) (*DeviceAttributesResult, error) {
+	var result DeviceAttributesResult
+	if err := c.runJSON(ctx, "tpm device attributes", &result, "tpm", "device", "attributes"); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// Flush runs `tpm flush` (FlushTransientContexts).
+func (c *CLIAdapter) Flush(ctx context.Context) (*FlushResult, error) {
+	var result FlushResult
+	if err := c.runJSON(ctx, "tpm flush", &result, "tpm", "flush"); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
