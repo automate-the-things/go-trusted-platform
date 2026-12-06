@@ -109,16 +109,32 @@ func policyRulesStrict(specYAML string) error {
 	if specYAML == "" {
 		return nil
 	}
-	var doc struct {
-		Spec struct {
-			Rules []yaml.Node `yaml:"rules"`
-		} `yaml:"spec"`
-		Rules []yaml.Node `yaml:"rules"`
+	// Every key the document may carry, at the policy level and in each
+	// rule: an unknown one (a misspelled subject selector, a condition
+	// field) would otherwise be dropped before the backend stores the
+	// rules, widening them. The whole document is decoded at once so an
+	// alias in one rule resolves to an anchor an earlier rule defines.
+	// Subjects is decoded in any shape; policySubjects judges it.
+	type policySpec struct {
+		Description string           `yaml:"description"`
+		Subjects    interface{}      `yaml:"subjects"`
+		Rules       []policyYAMLRule `yaml:"rules"`
 	}
+	type policyDocument struct {
+		APIVersion  string           `yaml:"apiVersion"`
+		Kind        string           `yaml:"kind"`
+		Metadata    yaml.Node        `yaml:"metadata"`
+		Description string           `yaml:"description"`
+		Subjects    interface{}      `yaml:"subjects"`
+		Spec        policySpec       `yaml:"spec"`
+		Rules       []policyYAMLRule `yaml:"rules"`
+	}
+	var doc policyDocument
 	// yaml.Unmarshal reads only the first document of a stream: decode the
 	// first and require the stream to end, so a later document (a deny
 	// among its rules) is never validated and then silently dropped.
 	stream := yaml.NewDecoder(strings.NewReader(specYAML))
+	stream.KnownFields(true)
 	if err := stream.Decode(&doc); err != nil {
 		return fmt.Errorf("policy spec_yaml: %w", err)
 	}
@@ -137,18 +153,6 @@ func policyRulesStrict(specYAML string) error {
 	// dropped, so it is refused before the backend sees it.
 	if len(doc.Spec.Rules) > 0 && len(doc.Rules) > 0 {
 		return errors.New("policy spec_yaml has rules under both spec.rules and rules; use one")
-	}
-	for i, n := range slices.Concat(doc.Spec.Rules, doc.Rules) {
-		raw, err := yaml.Marshal(&n)
-		if err != nil {
-			return fmt.Errorf("policy rule %d: %w", i, err)
-		}
-		dec := yaml.NewDecoder(strings.NewReader(string(raw)))
-		dec.KnownFields(true)
-		var r policyYAMLRule
-		if err := dec.Decode(&r); err != nil {
-			return fmt.Errorf("policy rule %d: %w", i, err)
-		}
 	}
 	return nil
 }

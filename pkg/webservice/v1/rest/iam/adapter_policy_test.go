@@ -195,7 +195,6 @@ func TestQuicBaaSIAMAdapter_CreatePolicyRefusesADocumentWithNoRules(t *testing.T
 		"metadata only":    "metadata:\n  name: p\n",
 		"empty rules":      "rules: []\n",
 		"empty spec rules": "spec:\n  rules: []\n",
-		"misspelled key":   "rule:\n  - effect: allow\n    actions: [\"read\"]\n    resources: [\"*\"]\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -319,6 +318,7 @@ func TestQuicBaaSIAMAdapter_CreatePolicyRefusesUnknownPolicyKeys(t *testing.T) {
 	for name, spec := range map[string]string{
 		"spec subject":      "spec:\n  subject:\n    users: [u1]\n" + rule,
 		"spec Subjects":     "spec:\n  Subjects:\n    users: [u1]\n" + rule,
+		"misspelled rules":  "rule:\n  - effect: allow\n    actions: [\"read\"]\n    resources: [\"*\"]\n",
 		"top-level subject": "subject:\n  users: [u1]\nrules:\n  - name: r\n    effect: allow\n    actions: [read]\n    resources: [\"*\"]\n",
 	} {
 		t.Run(name, func(t *testing.T) {
