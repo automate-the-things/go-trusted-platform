@@ -122,6 +122,50 @@ func TestVerify_RevokedIntermediateRevokesLeaf(t *testing.T) {
 	}
 }
 
+// An expired platform-issued certificate keeps its recorded revocation:
+// the verdict stays invalid and reports Revoked, as the daemon gRPC and
+// REST handlers did before chain validation gated the lookup.
+func TestVerify_ExpiredRevokedLeafStaysRevoked(t *testing.T) {
+	root := issue(t, "Platform Root", nil, true, nil, nil)
+	inter := issue(t, "Platform Intermediate", root, true, nil, nil)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	serialCounter++
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber:          big.NewInt(serialCounter),
+		Subject:               pkix.Name{CommonName: "expired.example.com"},
+		NotBefore:             time.Now().Add(-50 * time.Minute),
+		NotAfter:              time.Now().Add(-10 * time.Minute),
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}, inter.cert, &key.PublicKey, inter.key)
+	if err != nil {
+		t.Fatalf("CreateCertificate: %v", err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("ParseCertificate: %v", err)
+	}
+	ca := &fakeCA{root: root.cert, inter: inter.cert, issuing: inter.cert}
+	req := Request{Cert: leaf, VerifyExpiration: true, VerifyRevocation: true}
+
+	clean := Verify(context.Background(), ca, PlatformResolver(ca, storesOf(nil)), req)
+	if clean.Valid || clean.Revoked {
+		t.Fatalf("expired, not revoked: Valid=%v Revoked=%v errors=%v, want invalid, not revoked", clean.Valid, clean.Revoked, clean.Errors)
+	}
+
+	stores := storesOf(map[string]fakeStore{
+		"Platform Intermediate": {RevocationRecordKey(leaf.SerialNumber): true},
+	})
+	res := Verify(context.Background(), ca, PlatformResolver(ca, stores), req)
+	if res.Valid || !res.Revoked || !slices.Contains(res.Errors, "certificate has been revoked") {
+		t.Fatalf("expired and revoked: Valid=%v Revoked=%v errors=%v, want invalid and revoked", res.Valid, res.Revoked, res.Errors)
+	}
+}
+
 func TestVerify_ExternalRootRevocationIsUndetermined(t *testing.T) {
 	platformRoot := issue(t, "Platform Root", nil, true, nil, nil)
 	extRoot := issue(t, "External Root", nil, true, nil, nil)
