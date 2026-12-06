@@ -132,7 +132,25 @@ describe("GatewayPerfFlowsCard", () => {
 
     const error = await screen.findByTestId("perf-flows-error");
     expect(error.textContent).toContain("perf service not configured");
+    expect(screen.getByTestId("perf-flows-error-title").textContent).toBe("Benchmark not run");
     expect((screen.getByTestId("perf-flows-run") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("a lost response reports the result unknown and offers no run until acknowledged", async () => {
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    render(<GatewayPerfFlowsCard />);
+    await openDialog();
+
+    await act(async () => screen.getByTestId("perf-flows-confirm").click());
+
+    await screen.findByTestId("perf-flows-error");
+    expect(screen.getByTestId("perf-flows-error-title").textContent).toBe("Benchmark result unknown");
+    const run = screen.getByTestId("perf-flows-run") as HTMLButtonElement;
+    expect(run.disabled).toBe(true);
+
+    await act(async () => screen.getByTestId("perf-flows-acknowledge").click());
+    expect((screen.getByTestId("perf-flows-run") as HTMLButtonElement).disabled).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("a failed teardown shows the server message and where leftovers stay", async () => {
@@ -154,6 +172,10 @@ describe("GatewayPerfFlowsCard", () => {
     expect(text).toContain("flow teardown on br-int failed");
     expect(text).toContain("stay in table 250");
     expect(text).not.toContain("expires");
+    // The flows were installed: the run is not reported as never run
+    // (#2703 Codex).
+    expect(screen.getByTestId("perf-flows-error-title").textContent).toBe("Benchmark did not complete");
+    expect((screen.getByTestId("perf-flows-run") as HTMLButtonElement).disabled).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
