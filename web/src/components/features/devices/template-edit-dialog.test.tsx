@@ -64,8 +64,31 @@ describe('TemplateEditDialog', () => {
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
     const put = sent.find((r) => r.method === 'PUT');
     expect(put?.path).toBe('/api/v1/device/templates/7101');
-    expect(put?.body).toEqual({ id: '7101', name: 'workers-v2', description: 'd', role: 'worker' });
+    expect(put?.body).toEqual({
+      id: '7101',
+      name: 'workers-v2',
+      description: 'd',
+      role: 'worker',
+      updated_at: '2026-11-01T00:00:00Z',
+    });
     expect(await screen.findByText(/Template saved/)).toBeTruthy();
+  });
+
+  it('shows a stale-edit 409 so the editor reloads, and keeps the dialog open (F16)', async () => {
+    stubControlPlane({
+      'PUT /api/v1/device/templates/7101': refused(
+        409,
+        'template 7101 was updated at 2026-11-02T00:00:00Z, not 2026-11-01T00:00:00Z: reload and retry'
+      ),
+    });
+    const onSaved = mount();
+
+    fireEvent.click(save());
+
+    const toast = await screen.findByText(/reload and retry/);
+    expect(toast.closest('[data-testid="toast"]')?.getAttribute('data-variant')).toBe('destructive');
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(screen.getByText('Edit template')).toBeTruthy();
   });
 
   it('keeps Save disabled while the name is blank', () => {
