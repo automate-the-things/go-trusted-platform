@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"os"
 	"slices"
 	"strconv"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	webiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 
 	"google.golang.org/grpc/codes"
@@ -17,12 +19,17 @@ import (
 
 // callerTenant reports the tenant the authenticated caller is bound to. The
 // second result is false when the caller carries no tenant-bound identity:
-// the Unix-socket operator, authenticated by peer credentials, and a daemon
-// run with SkipIAMValidation.
+// the Unix-socket operator, authenticated by peer credentials, and a caller of
+// a daemon run with SkipIAMValidation. Only the first is admitted, and only
+// when its peer UID is the daemon's service account or root, see
+// admitUnboundCaller.
 //
 // The sources mirror the REST session: a validated platform token (gRPC,
-// QUIC or MCP) carries its tenant_id claim, and an mTLS client certificate carries
-// the tenant the certificate authenticator extracted from it.
+// QUIC or MCP) carries its tenant_id claim, an mTLS client certificate carries
+// the tenant the certificate authenticator extracted from it, and a REST
+// caller that reaches these servers with its request context carries the
+// verified platform token or IAM session the webservice middleware stored,
+// in the order callerPrincipal reads them.
 func callerTenant(ctx context.Context) (string, bool) {
 	if authCtx, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
 		return authCtx.TenantID, true
@@ -36,7 +43,83 @@ func callerTenant(ctx context.Context) (string, bool) {
 	if identity := IdentityFromContext(ctx); identity != nil {
 		return identity.TenantID, true
 	}
+	if authCtx, ok := webiam.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return authCtx.TenantID, true
+	}
+	if session, ok := webiam.GetSessionFromContext(ctx); ok && session != nil {
+		return session.TenantID(), true
+	}
 	return "", false
+}
+
+// tokenCallerTenant returns the tenant of a platform-token caller (gRPC,
+// QUIC, MCP or web session). Unlike callerTenant it ignores an mTLS
+// identity: callers authenticated by the transport alone (an operator
+// client certificate, the Unix-socket operator, the embedded host) carry
+// no token and report false.
+// tokenCaller classifies a caller for a rule that binds platform-token
+// callers only (the BMC account toggles' system-tenant rule). isToken is
+// true for a caller that presented a platform bearer token on any
+// transport; tenantKnown reports whether that token's tenant was verified
+// and carried on ctx. A token caller on a legacy (bool-only) validation
+// path has no verified tenant: it reports isToken true and tenantKnown
+// false, and the rule refuses it. A caller authenticated by its transport
+// alone (an operator client certificate on QUIC, MCP or gRPC, the
+// Unix-socket operator, the embedded host) carries no token and reports
+// isToken false, even when a peer grant with the certificate's tenant is on
+// ctx.
+func tokenCaller(ctx context.Context) (tenantID string, isToken, tenantKnown bool) {
+	if token, _ := grpcapi.TokenFromContext(ctx); token != "" {
+		if authCtx, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+			return authCtx.TenantID, true, true
+		}
+		return "", true, false
+	}
+	if token, _ := quic.TokenFromContext(ctx); token != "" {
+		if authCtx, ok := quic.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+			return authCtx.TenantID, true, true
+		}
+		return "", true, false
+	}
+	if mcp.TokenFromContext(ctx) != "" {
+		if authCtx, ok := mcp.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+			return authCtx.TenantID, true, true
+		}
+		if tenantID, ok := mcp.PEPTenantFromContext(ctx); ok {
+			return tenantID, true, true
+		}
+		return "", true, false
+	}
+	// A gRPC grant with no token on ctx: the interceptor binds a grant only
+	// for a token, so it is treated as one.
+	if authCtx, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return authCtx.TenantID, true, true
+	}
+	if authCtx, ok := webiam.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return authCtx.TenantID, true, true
+	}
+	if session, ok := webiam.GetSessionFromContext(ctx); ok && session != nil {
+		return session.TenantID(), true, true
+	}
+	return "", false, false
+}
+
+// admitUnboundCaller decides a caller with no tenant-bound identity. It is
+// admitted only with kernel-verified Unix peer credentials whose UID is the
+// daemon's service account (its own effective UID, as the embedded host
+// presents) or root; a peer with any other UID is refused with
+// codes.PermissionDenied and ErrUnboundCallerUID, so the socket file mode is
+// not the only gate. Any other unbound caller, such as one of a daemon run
+// with SkipIAMValidation, is refused with codes.PermissionDenied.
+func admitUnboundCaller(ctx context.Context) error {
+	if creds, ok := peercred.UnixCredentialsFromContext(ctx); ok {
+		// Effective UIDs are 32-bit kernel values, so the conversion is exact.
+		if creds.UID == 0 || creds.UID == uint32(os.Geteuid()) {
+			return nil
+		}
+		return status.Error(codes.PermissionDenied, ErrUnboundCallerUID{UID: creds.UID}.Error())
+	}
+	return status.Error(codes.PermissionDenied, ErrUnboundCaller{}.Error())
 }
 
 // callerUserID returns the authenticated caller's numeric user id: the
@@ -101,7 +184,7 @@ func callerEmails(ctx context.Context) []string {
 func authorizeIAMTenant(ctx context.Context, requested string) error {
 	caller, bound := callerTenant(ctx)
 	if !bound {
-		return nil
+		return admitUnboundCaller(ctx)
 	}
 	if err := iamTenantDecision(caller, requested); err != nil {
 		return status.Error(codes.PermissionDenied, err.Error())
@@ -112,8 +195,12 @@ func authorizeIAMTenant(ctx context.Context, requested string) error {
 // iamTenantDecision is the own-tenant rule every transport applies to a
 // bound caller: the request may name only the caller's tenant. gRPC, QUIC
 // and MCP reach it through authorizeIAMTenant; REST calls it directly with
-// the tenant of the authenticated caller.
+// the tenant of the authenticated caller. A bound caller with no tenant is
+// never admitted, even when the request names no tenant either.
 func iamTenantDecision(caller, requested string) error {
+	if caller == "" {
+		return ErrIAMTenantForbidden{Requested: requested}
+	}
 	if caller == requested {
 		return nil
 	}
@@ -124,12 +211,14 @@ func iamTenantDecision(caller, requested string) error {
 // tenants — from any tenant-bound caller but the system tenant
 // (tenant.AuthorizeCrossTenant), with codes.PermissionDenied. It is the rule
 // the REST trees enforce with RequireSystemTenant; a caller with no
-// tenant-bound identity is admitted, as callerTenant documents, and an unset
+// tenant-bound identity is admitted only with Unix peer credentials (a
+// SkipIAMValidation caller without them is refused, see admitUnboundCaller),
+// and an unset
 // systemTenantID admits no tenant-bound caller.
 func authorizeSystemCaller(ctx context.Context, systemTenantID, method string) error {
 	caller, bound := callerTenant(ctx)
 	if !bound {
-		return nil
+		return admitUnboundCaller(ctx)
 	}
 	if err := systemCallerDecision(systemTenantID, caller, method); err != nil {
 		return status.Error(codes.PermissionDenied, err.Error())
