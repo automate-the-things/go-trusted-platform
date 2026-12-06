@@ -77,7 +77,10 @@ describe('CeremonyService', () => {
 
     expect(result).toBe(response);
     expect(mockClient.post).toHaveBeenCalledTimes(1);
-    expect(mockClient.post).toHaveBeenCalledWith('/v1/ceremony/init', request, { sensitive: true });
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/ceremony/init', request, {
+      sensitive: true,
+      retry: { enabled: false },
+    });
   });
 
   it('status gets /v1/ceremony/status', async () => {
@@ -134,8 +137,13 @@ describe('CeremonyService', () => {
 
       expect(result).toBe(response);
       expect(mockClient.post).toHaveBeenCalledTimes(1);
+      // The one-shot writes never ride the network-error retry; SignCSR is
+      // also sensitive. The Begin calls keep the client's default options.
+      const oneShot = { retry: { enabled: false } };
       if (probe.name === 'signCSR') {
-        expect(mockClient.post).toHaveBeenCalledWith(probe.path, probe.body, { sensitive: true });
+        expect(mockClient.post).toHaveBeenCalledWith(probe.path, probe.body, { sensitive: true, ...oneShot });
+      } else if (probe.name === 'claimCertComplete' || probe.name === 'claimShareComplete') {
+        expect(mockClient.post).toHaveBeenCalledWith(probe.path, probe.body, oneShot);
       } else {
         expect(mockClient.post).toHaveBeenCalledWith(probe.path, probe.body);
       }
