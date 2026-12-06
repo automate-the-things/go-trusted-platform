@@ -161,23 +161,24 @@ test.describe('KMS Crypto tools (real server)', () => {
     await expect(page).toHaveURL(/\/auth\/webauthn/);
   });
 
-  test('Backend status shows what the server answers, or is withheld', async ({ adminPage, sdk }) => {
+  test('Backend status is withheld when the server does not offer it', async ({ adminPage, sdk }) => {
     const caps = await kmsCapabilities(sdk);
-    if (!caps[STATUS_OP].enabled) {
-      await expectWithheld(adminPage, 'Refresh', caps[STATUS_OP], 'GET', STATUS_PATH);
-      return;
-    }
+    test.skip(caps[STATUS_OP].enabled, 'the server offers backend status');
+    await expectWithheld(adminPage, 'Refresh', caps[STATUS_OP], 'GET', STATUS_PATH);
+  });
+
+  test('Backend status shows the backend type and status the server answers', async ({ adminPage, sdk }) => {
+    const caps = await kmsCapabilities(sdk);
+    test.skip(!caps[STATUS_OP].enabled, 'the server does not offer backend status');
     const res = answerTo(adminPage, 'GET', STATUS_PATH);
     await openTools(adminPage);
     const r = await res;
-    if (!r.ok()) {
-      const text = await refusalText(r);
-      if (text) await expect(adminPage.getByText(text).first()).toBeVisible();
-      return;
-    }
+    expect(r.ok(), `Backend status answered ${r.status()}: ${await refusalText(r)}`).toBe(true);
     const answer = unwrapPayload<{ backend_type?: string; status?: string }>(await r.json());
-    if (answer.backend_type) await expect(adminPage.getByText(answer.backend_type, { exact: true }).first()).toBeVisible();
-    if (answer.status) await expect(adminPage.getByText(answer.status, { exact: true }).first()).toBeVisible();
+    expect(answer.backend_type, 'backend status answered no backend_type').toBeTruthy();
+    expect(answer.status, 'backend status answered no status').toBeTruthy();
+    await expect(adminPage.getByText(answer.backend_type ?? '', { exact: true }).first()).toBeVisible();
+    await expect(adminPage.getByText(answer.status ?? '', { exact: true }).first()).toBeVisible();
   });
 
   test('Hash shows the digest the server answers, or is withheld', async ({ adminPage, sdk }) => {
