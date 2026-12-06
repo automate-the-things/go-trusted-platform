@@ -239,6 +239,9 @@ describe('TenantDEKCard', () => {
 
     const alert = await screen.findByRole('alert');
     await waitFor(() => expect(alert.textContent).toContain('dek backend not configured'));
-    expect(statusReads(sent)).toBe(1);
+    // The card reconciles with a fresh read and keeps the refusal on screen.
+    await waitFor(() => expect(statusReads(sent)).toBe(2));
+    await waitFor(() => expect(screen.getByTestId('tenant-dek-status').textContent).toContain('version 3'));
+    expect(screen.getByRole('alert').textContent).toContain('dek backend not configured');
   });
 });

@@ -84,11 +84,13 @@ export function TenantDEKCard({ tenantId }: { tenantId: string }) {
     setError(null);
     // A status read still in flight answers for the pre-rotation key: drop it.
     loadGeneration.current += 1;
-    let succeeded = false;
+    // The loaded status names the pre-rotation version, which stops being
+    // current the moment the rotation may commit: clear it, so a failed
+    // re-read leaves no stale version on screen beside the confirmation.
+    setStatus(null);
     try {
       const res = await tenant.rotateDEK({ tenantId });
       if (res.success) {
-        succeeded = true;
         setRotation((res.data ?? null) as Rotation | null);
       } else {
         setError(res.error?.message ?? 'request failed');
@@ -98,9 +100,9 @@ export function TenantDEKCard({ tenantId }: { tenantId: string }) {
     } finally {
       setBusy(false);
     }
-    if (succeeded) {
-      await load();
-    }
+    // Reconcile with the server after either outcome: a refused or lost
+    // answer does not prove the rotation did not commit.
+    await load();
   };
 
   return (
