@@ -563,33 +563,42 @@ func timeFailedPlatformChains(ca PlatformCA, cert *x509.Certificate, verifyErr e
 	return chains
 }
 
-// selfAnchoredPlatformChains returns the chains the platform CA alone builds
-// for cert when one of the verified chains is cert by itself (a caller-supplied
-// anchor that is the target) and the platform issued it. A chain that is cert
-// alone again (the platform root verified as itself) has no issuer, so it is
-// left out; nil means there is nothing more to look up.
-func selfAnchoredPlatformChains(ca PlatformCA, cert *x509.Certificate, chains [][]*x509.Certificate) [][]*x509.Certificate {
+// platformAnchoredChains extends every chain that ends at a platform-issued
+// CA certificate (a caller-supplied anchor such as the platform
+// intermediate, or the target itself) with the chain the platform CA alone
+// builds for that anchor, so the anchor's issuer is asked about it too: a
+// supplied trust anchor never hides the platform's revocation of it. A
+// chain whose anchor the platform CA does not issue is kept as it is.
+func platformAnchoredChains(ca PlatformCA, chains [][]*x509.Certificate) [][]*x509.Certificate {
 	if ca == nil {
-		return nil
+		return chains
 	}
-	selfAnchored := false
+	above := make(map[*x509.Certificate][][]*x509.Certificate)
+	out := make([][]*x509.Certificate, 0, len(chains))
 	for _, c := range chains {
-		if len(c) == 1 {
-			selfAnchored = true
-			break
+		if len(c) == 0 {
+			continue
 		}
-	}
-	if !selfAnchored {
-		return nil
-	}
-	platformChains, err := chainsAt(ca, nil, cert, time.Now())
-	if err != nil {
-		return nil
-	}
-	var out [][]*x509.Certificate
-	for _, c := range platformChains {
-		if len(c) > 1 {
+		anchor := c[len(c)-1]
+		ext, seen := above[anchor]
+		if !seen {
+			if platformChains, err := chainsAt(ca, nil, anchor, time.Now()); err == nil {
+				for _, p := range platformChains {
+					if len(p) > 1 {
+						ext = append(ext, p)
+					}
+				}
+			}
+			above[anchor] = ext
+		}
+		if len(ext) == 0 {
 			out = append(out, c)
+			continue
+		}
+		for _, p := range ext {
+			extended := make([]*x509.Certificate, 0, len(c)-1+len(p))
+			extended = append(extended, c[:len(c)-1]...)
+			out = append(out, append(extended, p...))
 		}
 	}
 	return out
@@ -629,16 +638,11 @@ func Verify(ctx context.Context, ca PlatformCA, resolve Resolver, req Request) R
 		}
 	}
 	if req.VerifyRevocation && verifyErr == nil {
-		revoked, passing, err := ChainsRevocation(ctx, chains, resolve)
-		if !revoked && err == nil {
-			// A caller-supplied anchor that is the target itself verifies
-			// as a one-certificate chain, which has no issuer to ask. When
-			// the platform issued the target, its issuer's verdict still
-			// applies: a recorded revocation, or a lookup that fails.
-			if platformChains := selfAnchoredPlatformChains(ca, req.Cert, chains); len(platformChains) > 0 {
-				revoked, _, err = ChainsRevocation(ctx, platformChains, resolve)
-			}
-		}
+		// A chain ending at a caller-supplied anchor the platform issued
+		// (the target itself, or a CA above it such as the platform
+		// intermediate) still carries the anchor's issuer verdict: a
+		// recorded revocation, or a lookup that fails.
+		revoked, passing, err := ChainsRevocation(ctx, platformAnchoredChains(ca, chains), resolve)
 		switch {
 		case revoked:
 			res.Revoked = true
