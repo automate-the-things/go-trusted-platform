@@ -520,3 +520,37 @@ func TestEntityStorage_ListLimitOverflow(t *testing.T) {
 		t.Fatalf("page = %d manifests, HasMore %v; want [apps/web:v2], false", len(res.Manifests), res.HasMore)
 	}
 }
+
+// A manifest deleted between two public ListManifests pages does not shift
+// a survivor out of the next page: garbage collection follows these cursors
+// and must see every manifest that still references a blob.
+func TestEntityStorage_ListSurvivesDeleteBetweenPages(t *testing.T) {
+	s, _, _ := newEntityStorage(t)
+	ctx := context.Background()
+
+	const n = 501
+	refs := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		refs = append(refs, fmt.Sprintf("apps/web:v%04d", i))
+	}
+	storeRefs(t, s, refs...)
+
+	first, err := s.ListManifests(ctx, ListOptions{Limit: 500})
+	if err != nil {
+		t.Fatalf("ListManifests page 1: %v", err)
+	}
+	if len(first.Manifests) != 500 || !first.HasMore {
+		t.Fatalf("page 1 = %d manifests, HasMore %v; want 500, true", len(first.Manifests), first.HasMore)
+	}
+	if err := s.DeleteManifest(ctx, refs[0]); err != nil {
+		t.Fatalf("DeleteManifest(%s): %v", refs[0], err)
+	}
+
+	second, err := s.ListManifests(ctx, ListOptions{Limit: 500, Cursor: first.NextCursor})
+	if err != nil {
+		t.Fatalf("ListManifests page 2: %v", err)
+	}
+	if len(second.Manifests) != 1 || second.Manifests[0].Reference != refs[n-1] || second.HasMore {
+		t.Fatalf("page 2 = %d manifests, HasMore %v; want [%s], false", len(second.Manifests), second.HasMore, refs[n-1])
+	}
+}
