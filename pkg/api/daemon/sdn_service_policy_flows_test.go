@@ -89,7 +89,7 @@ func TestSDNService_FlushFlows_FlushesNonPolicyFlows(t *testing.T) {
 	svc, m := newPolicyFlowsService(t)
 	m.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
 		return []*ovs.Flow{
-			{Cookie: "0x0", Table: 0, Priority: 0},
+			{Cookie: "0x0", Table: 0, Priority: 0, Actions: "NORMAL"},
 			{Cookie: "0x1234", Table: 1, Priority: 10},
 		}, nil
 	})
@@ -161,6 +161,45 @@ func TestFlushFlows_RefusesControllerOwnedFlows(t *testing.T) {
 			assert.Zero(t, m.GetCallCount("DeleteAllFlows"))
 		})
 	}
+}
+
+// TestFlushFlows_RefusesUnmarkedRules: ZoneFlowManager installs its template
+// and inter-zone rules with a zero cookie (the provisioning default drop in
+// pkg/sdn/policy/zoneflows/generators.go), outside s.policies, so the
+// owner-cookie checks pass them. A flush would remove zone enforcement while
+// the zone manager still records the port as assigned: any zero-cookie rule
+// but the bridge's own priority-0 NORMAL flow refuses it (Codex P0 on #2180).
+func TestFlushFlows_RefusesUnmarkedRules(t *testing.T) {
+	svc, m := newPolicyFlowsService(t)
+	m.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
+		return []*ovs.Flow{
+			{Cookie: "0x0", Table: 0, Priority: 0, Actions: "NORMAL"},
+			{Cookie: "0x0", Table: 0, Priority: 100, Match: "in_port=3", Actions: "drop"},
+		}, nil
+	})
+
+	_, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	assert.Zero(t, m.GetCallCount("DeleteAllFlows"))
+}
+
+// TestFlushFlows_RefusesZoneEnforcementBridge: the bridge the zone flow
+// manager enforces on is refused whatever it carries now: the manager
+// installs its rules there on the next port assignment.
+func TestFlushFlows_RefusesZoneEnforcementBridge(t *testing.T) {
+	mockClient := NewConfigurableMockOVSClient()
+	svc := newTestSDNService(mockClient)
+	WithZoneEnforcementBridge("br0")(svc)
+	svc.bridges["br0"] = &bridgeResource{id: "uuid-br0", name: "br0"}
+	mockClient.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
+		return []*ovs.Flow{{Cookie: "0x0", Table: 0, Priority: 0, Actions: "NORMAL"}}, nil
+	})
+
+	_, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	assert.Zero(t, mockClient.GetCallCount("DeleteAllFlows"))
 }
 
 // A flush deletes only the flows it observed, by exact cookie: a gateway
