@@ -206,6 +206,17 @@ describe('GatewayService', () => {
 
     // Each allocation takes an address from the pool, so a retried POST
     // after a lost response would allocate a second one.
+    // The lease is named by address alone: a retry after a lost response
+    // could release a lease reallocated to another device (Codex P1 #2180).
+    it('releaseIP turns the client retry off', async () => {
+      vi.mocked(mockClient.delete).mockResolvedValue({ success: true, data: {} });
+      await service.releaseIP({ ip: '10.0.0.5' });
+
+      const calls = vi.mocked(mockClient.delete).mock.calls;
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.[1]).toEqual({ retry: { enabled: false } });
+    });
+
     it('allocateIP turns the client retry off', async () => {
       await service.allocateIP({ poolId: 'p1' });
 
