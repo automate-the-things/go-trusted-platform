@@ -109,6 +109,11 @@ export default function KMSCryptoToolsPage() {
   const [hashData, setHashData] = React.useState("");
   const [hashAlgorithm, setHashAlgorithm] = React.useState<HashAlgorithm>("SHA256");
   const [numBytes, setNumBytes] = React.useState("32");
+  // Random bytes keep the byte count they were drawn for: every attempt
+  // drops them, a refusal leaves none, and an edit of the count hides them,
+  // so stale bytes are never offered as a fresh draw.
+  const [randomResult, setRandomResult] = React.useState<{ count: string; bytes: string } | undefined>(undefined);
+  const shownRandom = randomResult?.count === numBytes ? randomResult : undefined;
   const [hmacKey, setHmacKey] = React.useState("");
   const [hmacMessage, setHmacMessage] = React.useState("");
   const [hmacValue, setHmacValue] = React.useState("");
@@ -159,8 +164,12 @@ export default function KMSCryptoToolsPage() {
     if (resp) setHashResult({ inputs, digest: resp.hash });
   };
 
-  const onRandom = () =>
-    run("Random failed", () => random.mutateAsync({ numBytes: Number(numBytes) || 0 }));
+  const onRandom = async () => {
+    const count = numBytes;
+    setRandomResult(undefined);
+    const resp = await run("Random failed", () => random.mutateAsync({ numBytes: Number(count) || 0 }));
+    if (resp) setRandomResult({ count, bytes: resp.randomBytes });
+  };
 
   const onHMAC = async () => {
     setVerdict(undefined);
@@ -305,9 +314,9 @@ export default function KMSCryptoToolsPage() {
               Generate Random
             </Button>
           </Gated>
-          {random.data && (
+          {shownRandom && (
             <code data-testid="kms-random-bytes" className="block text-xs break-all">
-              {base64ToHex(random.data.randomBytes)}
+              {base64ToHex(shownRandom.bytes)}
             </code>
           )}
         </CardContent>
