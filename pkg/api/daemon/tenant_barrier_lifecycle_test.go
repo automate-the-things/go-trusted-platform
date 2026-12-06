@@ -185,5 +185,8 @@ func TestTenantBarrierLifecycleThroughGRPCServer(t *testing.T) {
 	require.NoError(t, err)
 	mu.Lock()
 	defer mu.Unlock()
-	require.Equal(t, 2, closed, "the probe client and the deleted tenant's client are closed")
+	// A factory client wraps the go-qrdb client's shared transport, so
+	// neither the probe nor the delete's eviction closes it: closing one
+	// would close the daemon's only QRDB connection.
+	require.Equal(t, 0, closed, "no factory client is closed: they share the QRDB transport")
 }
