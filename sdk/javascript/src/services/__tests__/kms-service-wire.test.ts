@@ -237,6 +237,28 @@ describe('KMSService crypto wire shapes', () => {
     expect(resp.data?.randomBytes).toBe('AAECAw==');
   });
 
+  it('hash, generateRandom and getKeyVersions keep the daemon wire timestamp', async () => {
+    answer(mockClient, 'post', { algorithm: 2, hash: HELLO_DIGESTS.SHA256, timestamp: 1700000000 });
+    expect((await service.hash({ data: 'aGVsbG8=', algorithm: 'SHA256' })).data?.timestamp).toBe(1700000000);
+    answer(mockClient, 'post', { random_bytes: 'AAEC', timestamp: 1700000001 });
+    expect((await service.generateRandom({ numBytes: 3 })).data?.timestamp).toBe(1700000001);
+    answer(mockClient, 'get', { versions: [], has_more: false, timestamp: 1700000002 });
+    expect((await service.getKeyVersions({ keyId: 'k1' })).data?.timestamp).toBe(1700000002);
+  });
+
+  it('hash and generateRandom fall back to receipt time when the reply has no timestamp', async () => {
+    const before = Math.floor(Date.now() / 1000);
+    answer(mockClient, 'post', { hash: 'SHA256', digest: HELLO_DIGESTS.SHA256 });
+    const hashed = (await service.hash({ data: 'aGVsbG8=', algorithm: 'SHA256' })).data?.timestamp ?? 0;
+    answer(mockClient, 'post', { bytes: 'AAEC' });
+    const drawn = (await service.generateRandom({ numBytes: 3 })).data?.timestamp ?? 0;
+    const after = Math.floor(Date.now() / 1000);
+    for (const t of [hashed, drawn]) {
+      expect(t).toBeGreaterThanOrEqual(before);
+      expect(t).toBeLessThanOrEqual(after);
+    }
+  });
+
   it('generateDataKey posts { key_id } to /v1/kms/data-keys and maps both keys', async () => {
     answer(mockClient, 'post', { key_id: 'kek', plaintext_key: 'cGxhaW4=', encrypted_key: 'ZW5j' });
     const resp = await service.generateDataKey({ keyId: 'kek' });
