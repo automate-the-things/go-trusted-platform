@@ -310,6 +310,51 @@ func TestQuicBaaSIAMAdapter_CreatePolicyRefusesMalformedSubjects(t *testing.T) {
 	}
 }
 
+// A misspelled policy-level selector decodes into nothing the subject guard
+// sees, while the rules stay valid: the backend would then store them for
+// every subject. Every key the translation does not know is refused.
+func TestQuicBaaSIAMAdapter_CreatePolicyRefusesUnknownPolicyKeys(t *testing.T) {
+	t.Parallel()
+	const rule = "  rules:\n    - name: r\n      effect: allow\n      actions: [read]\n      resources: [\"*\"]\n"
+	for name, spec := range map[string]string{
+		"spec subject":      "spec:\n  subject:\n    users: [u1]\n" + rule,
+		"spec Subjects":     "spec:\n  Subjects:\n    users: [u1]\n" + rule,
+		"top-level subject": "subject:\n  users: [u1]\nrules:\n  - name: r\n    effect: allow\n    actions: [read]\n    resources: [\"*\"]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			adapter, up := newRecordingAdapter()
+			_, err := adapter.CreatePolicy(context.Background(), "tenant-a", &CreatePolicyRequest{Name: "p", SpecYAML: spec})
+			require.Error(t, err)
+			assert.ErrorAs(t, err, new(ErrInvalidRequestBody))
+			assert.Zero(t, up.creates, "no create may reach the upstream")
+		})
+	}
+
+	// The keys a policy document carries besides its rules still pass.
+	adapter, up := newRecordingAdapter()
+	_, err := adapter.CreatePolicy(context.Background(), "tenant-a", &CreatePolicyRequest{Name: "p", SpecYAML: "apiVersion: iam/v1\nkind: Policy\nmetadata:\n  name: p\nspec:\n  description: d\n" + rule})
+	require.NoError(t, err)
+	assert.Equal(t, 1, up.creates)
+}
+
+// A rule may reuse an anchor an earlier rule defines; the whole-document
+// parser resolves it, so validation must too.
+func TestQuicBaaSIAMAdapter_CreatePolicyAcceptsAliasSharedByRules(t *testing.T) {
+	t.Parallel()
+	spec := "spec:\n  rules:\n" +
+		"    - name: a\n      effect: allow\n      actions: &acts [read, list]\n      resources: &res [\"docs/*\"]\n" +
+		"    - name: b\n      effect: deny\n      actions: *acts\n      resources: *res\n"
+	adapter, up := newRecordingAdapter()
+	_, err := adapter.CreatePolicy(context.Background(), "tenant-a", &CreatePolicyRequest{Name: "p", SpecYAML: spec})
+	require.NoError(t, err)
+	assert.Equal(t, 1, up.creates)
+	rules := parsePolicyRulesFromYAML(spec)
+	require.Len(t, rules, 2)
+	assert.Len(t, rules[1].Actions, 2)
+	assert.Len(t, rules[1].Resources, 1)
+}
+
 // Paging is done over the whole collection: the upstream supplies no cursor
 // and no total, so the adapter asks for everything and slices it.
 func TestQuicBaaSIAMAdapter_ListPoliciesWithoutCursor(t *testing.T) {
