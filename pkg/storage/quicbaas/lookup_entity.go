@@ -1,0 +1,152 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package quicbaas
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
+)
+
+// EntityLookup is implemented by storage that can tell a confirmed entity
+// miss from a failed lookup. Storage.Get folds every not-found-shaped error
+// (a missing shard, route or partition as well as a missing entity) into
+// found=false; LookupEntity reports found=false only when the backend
+// answered that this entity is absent, and returns any other failure as an
+// error. Callers that authorise a write on an empty slot use it.
+type EntityLookup interface {
+	LookupEntity(ctx context.Context, entityType string, id uint64, shardID uint64) ([]byte, bool, error)
+}
+
+// IsEntityMiss reports whether err is the server's answer that the entity
+// entityType/id does not exist. The QuicBaaS KV service answers a missing key
+// with a not-found error naming the entity ("<type> not found: <id>"), which
+// survives wrapping through the transports; a not-found shard or route does
+// not name the entity.
+func IsEntityMiss(err error, entityType string, id uint64) bool {
+	if err == nil {
+		return false
+	}
+	want := fmt.Sprintf("%s not found: %d", entityType, id)
+	msg := err.Error()
+	for i := strings.Index(msg, want); i >= 0; {
+		end := i + len(want)
+		if end == len(msg) || msg[end] < '0' || msg[end] > '9' {
+			return true
+		}
+		next := strings.Index(msg[end:], want)
+		if next < 0 {
+			break
+		}
+		i = end + next
+	}
+	return false
+}
+
+// LookupEntity reads an entity with linearizable consistency and reports
+// found=false only for a confirmed miss of this entity (see EntityLookup).
+func (c *Client) LookupEntity(ctx context.Context, entityType string, id uint64, shardID uint64) ([]byte, bool, error) {
+	sdk := c.SDK()
+	if sdk == nil {
+		return nil, false, ErrServerNotStarted{}
+	}
+	ctx = c.ensureDeadline(ctx)
+	resp, err := sdk.KV().Get(ctx, &service.GetRequest{
+		EntityType:  entityType,
+		ID:          id,
+		Consistency: service.ConsistencyLevelLinearizable,
+		ShardID:     shardID,
+	})
+	if err != nil {
+		if IsEntityMiss(err, entityType, id) {
+			return nil, false, nil
+		}
+		return nil, false, ErrOperationFailed{Operation: "lookup", Cause: err}
+	}
+	if resp == nil || !resp.Found {
+		return nil, false, nil
+	}
+	return resp.Data, true, nil
+}
+
+// LookupEntity reads an entity and reports found=false only for a confirmed
+// miss of this entity (see EntityLookup).
+func (s *SDKStorage) LookupEntity(ctx context.Context, entityType string, id uint64, shardID uint64) ([]byte, bool, error) {
+	if !s.IsStarted() {
+		return nil, false, ErrStorageNotStarted{}
+	}
+	resp, err := s.sdk.KV().Get(ctx, &service.GetRequest{
+		EntityType:  entityType,
+		ID:          id,
+		ShardID:     shardID,
+		Consistency: service.ConsistencyLevelLinearizable,
+	})
+	if err != nil {
+		if IsEntityMiss(err, entityType, id) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if resp == nil || !resp.Found {
+		return nil, false, nil
+	}
+	return resp.Data, true, nil
+}
+
+// LookupEntity is Get without error folding: MockStorage reports an injected
+// GetError as is.
+func (m *MockStorage) LookupEntity(ctx context.Context, entityType string, id uint64, shardID uint64) ([]byte, bool, error) {
+	return m.Get(ctx, entityType, id, shardID)
+}
+
+var (
+	_ EntityLookup = (*Client)(nil)
+	_ EntityLookup = (*SDKStorage)(nil)
+	_ EntityLookup = (*MockStorage)(nil)
+)
+
+// Lookup reads an entity by ID through the storage's strict lookup when it
+// has one (EntityLookup), so found=false is a confirmed miss and every
+// failed lookup is an error. Storage without one falls back to Get.
+func (d *GenericDAO[E]) Lookup(ctx context.Context, id uint64) (E, bool, error) {
+	var zero E
+	if err := d.checkContext(ctx, "Lookup"); err != nil {
+		return zero, false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, d.requestTimeout)
+	defer cancel()
+
+	var (
+		data  []byte
+		found bool
+		err   error
+	)
+	if l, ok := d.storage.(EntityLookup); ok {
+		data, found, err = l.LookupEntity(ctx, d.entityType, id, d.shardID)
+	} else {
+		data, found, err = d.storage.Get(ctx, d.entityType, id, d.shardID)
+	}
+	if err != nil || !found {
+		return zero, false, err
+	}
+	entity := d.newEntity()
+	if err := datastore.DecodeEntity(data, entity); err != nil {
+		return zero, false, ErrDeserializationFailed{EntityType: d.entityType, Cause: err}
+	}
+	return entity, true, nil
+}

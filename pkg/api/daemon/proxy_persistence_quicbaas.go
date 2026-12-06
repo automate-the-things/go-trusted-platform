@@ -15,7 +15,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"hash/fnv"
 	"unicode/utf8"
@@ -132,19 +131,17 @@ func proxySlot(entityType, id string) (uint64, error) {
 	return proxyEntityID(id), nil
 }
 
-func checkProxyNaturalKey[E interface{ naturalKey() string }](ctx context.Context, get func(context.Context, uint64) (E, error), entityType string, id uint64, requested string) error {
-	stored, err := get(ctx, id)
+func checkProxyNaturalKey[E interface{ naturalKey() string }](ctx context.Context, lookup func(context.Context, uint64) (E, bool, error), entityType string, id uint64, requested string) error {
+	// GenericDAO.Lookup goes through the storage's strict lookup: found=false
+	// is the backend's answer that this entity is absent. A failed lookup,
+	// including a not-found shard or route that Storage.Get would fold into
+	// found=false, leaves the owner unknown, so the mutation is refused.
+	stored, found, err := lookup(ctx, id)
 	if err != nil {
-		// Only GenericDAO.Get's own ErrNotFound — the storage answered
-		// found=false for this entity — is a confirmed empty slot. Any
-		// other error, including a storage-layer "not found" code (a
-		// missing shard or route), leaves the owner unknown, so the
-		// mutation is refused with it.
-		var notFound quicbaas.ErrNotFound
-		if errors.As(err, &notFound) {
-			return nil
-		}
 		return err
+	}
+	if !found {
+		return nil
 	}
 	if key := stored.naturalKey(); key != requested {
 		return ErrNaturalKeyCollision{EntityType: entityType, RequestedID: requested, StoredID: key}
@@ -224,7 +221,7 @@ func (p *QuicBaaSProxyPersistence) SaveRoute(ctx context.Context, route proxy.Ro
 	if err != nil {
 		return err
 	}
-	if err := checkProxyNaturalKey(ctx, p.routes.Get, entityTypeProxyRoute, id, route.ID); err != nil {
+	if err := checkProxyNaturalKey(ctx, p.routes.Lookup, entityTypeProxyRoute, id, route.ID); err != nil {
 		return err
 	}
 	return p.routes.Save(ctx, &ProxyRouteEntity{ID: id, RouteID: route.ID, Route: route})
@@ -236,7 +233,7 @@ func (p *QuicBaaSProxyPersistence) DeleteRoute(ctx context.Context, routeID stri
 	if err != nil {
 		return err
 	}
-	if err := checkProxyNaturalKey(ctx, p.routes.Get, entityTypeProxyRoute, id, routeID); err != nil {
+	if err := checkProxyNaturalKey(ctx, p.routes.Lookup, entityTypeProxyRoute, id, routeID); err != nil {
 		return err
 	}
 	return p.routes.Delete(ctx, &ProxyRouteEntity{ID: id})
@@ -248,7 +245,7 @@ func (p *QuicBaaSProxyPersistence) SavePool(ctx context.Context, pool proxy.Back
 	if err != nil {
 		return err
 	}
-	if err := checkProxyNaturalKey(ctx, p.pools.Get, entityTypeProxyPool, id, pool.ID); err != nil {
+	if err := checkProxyNaturalKey(ctx, p.pools.Lookup, entityTypeProxyPool, id, pool.ID); err != nil {
 		return err
 	}
 	return p.pools.Save(ctx, &ProxyPoolEntity{ID: id, PoolID: pool.ID, Pool: pool})
@@ -260,7 +257,7 @@ func (p *QuicBaaSProxyPersistence) DeletePool(ctx context.Context, poolID string
 	if err != nil {
 		return err
 	}
-	if err := checkProxyNaturalKey(ctx, p.pools.Get, entityTypeProxyPool, id, poolID); err != nil {
+	if err := checkProxyNaturalKey(ctx, p.pools.Lookup, entityTypeProxyPool, id, poolID); err != nil {
 		return err
 	}
 	return p.pools.Delete(ctx, &ProxyPoolEntity{ID: id})
