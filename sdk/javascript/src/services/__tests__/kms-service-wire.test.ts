@@ -237,6 +237,30 @@ describe('KMSService crypto wire shapes', () => {
     expect(resp.error?.code).toBe('MISSING_RANDOM_BYTES');
   });
 
+  it.each([
+    ['bytes', '', 'empty'],
+    ['random_bytes', '', 'empty'],
+    ['bytes', 'AAE=', 'short'],
+    ['random_bytes', 'AAE=', 'short'],
+    ['bytes', 'AAECAw==', 'long'],
+    ['random_bytes', 'AAECAw==', 'long'],
+    ['bytes', 'AA!C', 'not base64'],
+    ['random_bytes', 'AA!C', 'not base64'],
+  ])('generateRandom refuses a %s draw of %j (%s) for 3 bytes', async (field, value) => {
+    answer(mockClient, 'post', { [field]: value });
+    const resp = await service.generateRandom({ numBytes: 3 });
+    expect(resp.success).toBe(false);
+    expect(resp.data).toBeUndefined();
+    expect(resp.error?.code).toBe('SHORT_RANDOM_BYTES');
+  });
+
+  it.each(['bytes', 'random_bytes'])('generateRandom accepts a padded %s draw of exactly the count', async (field) => {
+    answer(mockClient, 'post', { [field]: 'AAECAw==' });
+    const resp = await service.generateRandom({ numBytes: 4 });
+    expect(resp.success).toBe(true);
+    expect(resp.data?.randomBytes).toBe('AAECAw==');
+  });
+
   it('generateDataKey posts { key_id } to /v1/kms/data-keys and maps both keys', async () => {
     answer(mockClient, 'post', { key_id: 'kek', plaintext_key: 'cGxhaW4=', encrypted_key: 'ZW5j' });
     const resp = await service.generateDataKey({ keyId: 'kek' });
