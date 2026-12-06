@@ -118,6 +118,28 @@ test.describe('IAM policies and apps (real server)', () => {
       await expect(adminPage.getByText('Policy is valid', { exact: true })).toBeVisible({ timeout: 15_000 });
     }
 
+    // TestPolicy: the card submits one case against the stored policy. A
+    // transport that does not serve TestPolicy advertises it unimplemented
+    // in /capabilities and the console disables Run test; otherwise the
+    // POST must answer 200 (#2551: the embedded server never runs it).
+    await adminPage.getByLabel('Subject', { exact: true }).fill('user:e2e');
+    await adminPage.getByLabel('Action', { exact: true }).fill('read');
+    await adminPage.getByLabel('Resource', { exact: true }).fill('kv://e2e/item');
+    const runTest = adminPage.getByRole('button', { name: 'Run test', exact: true });
+    if (!(await capabilityEnabled(runTest))) {
+      await expect(runTest).toBeDisabled();
+    } else {
+      const tested = adminPage.waitForResponse(
+        (r) =>
+          r.request().method() === 'POST' &&
+          new URL(r.url()).pathname === `/api/v1/iam/tenants/${tenant.id}/policies/test`,
+        { timeout: 15_000 },
+      );
+      await runTest.click();
+      const testResponse = await tested;
+      expect(testResponse.status(), await testResponse.text()).toBe(200);
+    }
+
     // UpdatePolicy: the edit must answer 200 and persist (page text and SDK
     // read), unless the transport advertises it unimplemented: then Save is
     // disabled and the policy keeps its description.
