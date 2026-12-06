@@ -16,6 +16,7 @@ package daemon
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"sync"
 	"time"
 
@@ -100,6 +101,13 @@ func (p *MCPServiceProvider) CeremonyInit(ctx context.Context, args map[string]i
 	}
 	out, err := svc.Init(ctx, req)
 	if err != nil {
+		// Classify input refusals as gRPC does (ceremony_grpc_service.go),
+		// so MCP clients get InvalidParams, not InternalError.
+		if errors.Is(err, ErrCeremonyOfficerRequired) ||
+			errors.Is(err, ErrCeremonyCSRRequired) ||
+			errors.Is(err, ErrCeremonyInvalidInit) {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
 		return nil, err
 	}
 	return map[string]interface{}{
