@@ -112,6 +112,41 @@ function normalizePolicySpec(policy: IAMPolicy): IAMPolicy {
 }
 
 /**
+ * The REST handler answers a policy write with the bare snake_case
+ * PolicyResponse (name, tenant_id, spec_yaml, created_at, ...); callers read
+ * IAMPolicyResponse.policy in camelCase. A reply already wrapped in `policy`
+ * keeps its wrapper. A failed reply passes through unchanged.
+ */
+function toPolicyResponse(res: ApiResponse<IAMPolicyResponse>): ApiResponse<IAMPolicyResponse> {
+  if (!res.success || !res.data || typeof res.data !== 'object') {
+    return res;
+  }
+  const outer = res.data as unknown as Record<string, unknown>;
+  const wrapped = outer.policy !== null && typeof outer.policy === 'object';
+  const raw = (wrapped ? outer.policy : outer) as Record<string, unknown>;
+  const str = (camel: string, snake: string): string => {
+    const v = raw[camel] ?? raw[snake];
+    return typeof v === 'string' ? v : '';
+  };
+  const policy: IAMPolicy = {
+    name: str('name', 'name'),
+    tenantId: str('tenantId', 'tenant_id'),
+    priority: typeof raw.priority === 'number' ? raw.priority : 0,
+    specYaml: str('specYaml', 'spec_yaml'),
+    createdAt: str('createdAt', 'created_at'),
+    updatedAt: str('updatedAt', 'updated_at'),
+  };
+  if (typeof raw.description === 'string') {
+    policy.description = raw.description;
+  }
+  if (raw.labels !== null && typeof raw.labels === 'object') {
+    policy.labels = raw.labels as Record<string, string>;
+  }
+  const timestamp = typeof outer.timestamp === 'string' ? outer.timestamp : '';
+  return { ...res, data: { policy: normalizePolicySpec(policy), timestamp } };
+}
+
+/**
  * IAM Service class
  *
  * @example
@@ -555,7 +590,7 @@ export class IAMService extends BaseService {
   async createPolicy(request: CreateIAMPolicyRequest): Promise<ApiResponse<IAMPolicyResponse>> {
     // POST /v1/iam/tenants/{tenantId}/policies: the body is the snake_case
     // CreatePolicyRequest the server decodes (spec_yaml is required).
-    return this.client.post<IAMPolicyResponse>(
+    const res = await this.client.post<IAMPolicyResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies`),
       {
         tenant_id: request.tenantId,
@@ -566,6 +601,7 @@ export class IAMService extends BaseService {
         labels: request.labels,
       }
     );
+    return toPolicyResponse(res);
   }
 
   /**
@@ -604,7 +640,7 @@ export class IAMService extends BaseService {
     // PUT /v1/iam/tenants/{tenantId}/policies/{policyName}: the body is the
     // snake_case UpdatePolicyRequest the server decodes; the policy name
     // travels in the path only.
-    return this.client.put<IAMPolicyResponse>(
+    const res = await this.client.put<IAMPolicyResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies/${this.encodePathSegment(request.policyName)}`),
       {
         tenant_id: request.tenantId,
@@ -614,6 +650,7 @@ export class IAMService extends BaseService {
         labels: request.labels,
       }
     );
+    return toPolicyResponse(res);
   }
 
   /**
