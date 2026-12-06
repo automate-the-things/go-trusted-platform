@@ -614,7 +614,13 @@ func (m *Manager) DeleteTenant(ctx context.Context, id string) error {
 		// tenant ID finishes it.
 		var nf ErrTenantNotFound
 		if errors.As(err, &nf) {
-			if pending, perr := m.pendingDEK.Has(ctx, id); perr == nil && pending {
+			pending, perr := m.pendingDEK.Has(ctx, id)
+			if perr != nil {
+				// The key may still exist: an unreadable record is a
+				// storage failure, never a finished delete.
+				return ErrStorageFailed{Operation: "DeleteTenant lookup pending DEK cleanup", Err: perr}
+			}
+			if pending {
 				// GetTenant reports any IAM failure as not found; only
 				// IAM's own not-found authorizes the key deletion.
 				gone, gerr := m.tenantGone(ctx, id)
