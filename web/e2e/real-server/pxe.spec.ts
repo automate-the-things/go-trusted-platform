@@ -48,7 +48,7 @@ function testMAC(): string {
  * The server's legal path from DISCOVERED to AUTHORIZING
  * (pkg/compute/pxe ValidTransitions); authorize is legal only from there.
  */
-const TO_AUTHORIZING = ['BOOTING', 'INSTALLING', 'INSTALL_COMPLETE', 'ENROLLING', 'ENROLLED', 'AUTHORIZING'] as const;
+const TO_ENROLLING = ['BOOTING', 'INSTALLING', 'INSTALL_COMPLETE', 'ENROLLING'] as const;
 
 /** Registers the device through the UI and returns the ID the server gave it. */
 /** The switch port the lifecycle tests register their devices on. */
@@ -167,6 +167,7 @@ test.describe('PXE page (real server)', () => {
       OPS.register,
       OPS.getDevice,
       OPS.updateState,
+      OPS.setEnrolled,
       OPS.authorize,
       OPS.quarantine,
       OPS.retry,
@@ -185,12 +186,29 @@ test.describe('PXE page (real server)', () => {
     try {
       id = await registerThroughUI(adminPage, mac);
 
-      // Walk the device along the server's legal transitions to AUTHORIZING,
-      // the one state authorize is allowed from, then reload the list.
-      for (const state of TO_AUTHORIZING) {
+      // Walk the device along the server's legal transitions to ENROLLING.
+      // The server reserves ENROLLED for SetDeviceEnrolled, which records the
+      // certificate serial, so the device is enrolled through the dialog's
+      // Mark enrolled control and only then moved on to AUTHORIZING, the one
+      // state authorize is allowed from.
+      for (const state of TO_ENROLLING) {
         const moved = await sdk.pxe.updateState({ deviceId: id, state, reason: `e2e ${state}` });
         expect(moved.success, `DISCOVERED..${state}: ${JSON.stringify(moved.error)}`).toBe(true);
       }
+      await adminPage.reload();
+      await adminPage.getByRole('button', { name: `Details ${mac}` }).click();
+      const enrollDialog = adminPage.getByRole('dialog');
+      await expect(enrollDialog.getByTestId('pxe-device-fields')).toContainText('ENROLLING');
+      await enrollDialog.getByLabel('Certificate serial').fill('0e2e');
+      await enrollDialog.getByRole('button', { name: 'Mark enrolled' }).click();
+      const enrolled = writeResponse(adminPage, 'POST', '/enrolled');
+      await enrollDialog.getByRole('button', { name: 'Confirm' }).click();
+      expect((await enrolled).ok()).toBe(true);
+      await expect(enrollDialog.getByTestId('pxe-device-fields')).toContainText('ENROLLED');
+      await adminPage.keyboard.press('Escape');
+
+      const toAuthorizing = await sdk.pxe.updateState({ deviceId: id, state: 'AUTHORIZING', reason: 'e2e AUTHORIZING' });
+      expect(toAuthorizing.success, `ENROLLED..AUTHORIZING: ${JSON.stringify(toAuthorizing.error)}`).toBe(true);
       await adminPage.reload();
 
       // Authorize waits for a target VLAN typed into the confirmation dialog.
