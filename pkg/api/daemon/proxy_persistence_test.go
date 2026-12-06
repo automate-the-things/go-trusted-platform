@@ -537,6 +537,57 @@ func TestQuicBaaSProxyPersistence_LegacyRecordReloads(t *testing.T) {
 	require.NoError(t, p.DeletePool(ctx, "api"))
 }
 
+// A save of a record Load found in a legacy slot updates that slot in place:
+// a failed cleanup (or a stop between two writes) cannot leave the same ID in
+// two slots, which would refuse the next startup.
+func TestQuicBaaSProxyPersistence_LegacySaveSurvivesCleanupFailureAndRestart(t *testing.T) {
+	ctx := context.Background()
+	p, storage := newQuicBaaSPersistenceForTest(t)
+	pool := testPool("p")
+	route := testRoute("r", "p")
+	require.NoError(t, p.pools.Save(ctx, &ProxyPoolEntity{ID: 777, PoolID: "p", Pool: pool}))
+	require.NoError(t, p.routes.Save(ctx, &ProxyRouteEntity{ID: 778, RouteID: "r", Route: route}))
+	_, _, err := p.Load(ctx)
+	require.NoError(t, err)
+
+	storage.DeleteError = errors.New("delete refused")
+	pool.Backends = append(pool.Backends, proxy.BackendConfig{URL: "https://10.0.0.9:8443", Weight: 1})
+	route.Hosts = []string{"changed.example"}
+	assert.NoError(t, p.SavePool(ctx, pool))
+	assert.NoError(t, p.SaveRoute(ctx, route))
+	storage.DeleteError = nil
+
+	assert.Equal(t, 1, storage.Count(entityTypeProxyPool))
+	assert.Equal(t, 1, storage.Count(entityTypeProxyRoute))
+	restarted, err := NewPersistentProxyStore(ctx, NewQuicBaaSProxyPersistence(storage, logging.DefaultLogger()))
+	require.NoError(t, err)
+	got, err := restarted.Route(ctx, "r")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"changed.example"}, got.Hosts)
+	gotPool, err := restarted.Pool(ctx, "p")
+	require.NoError(t, err)
+	assert.Len(t, gotPool.Backends, len(pool.Backends))
+}
+
+// The legacy slot Load noted for a decoded ID is reachable by that decoded ID
+// only: an invalid UTF-8 ID that JSON would decode to the same string (r\xfe
+// and r\xff both become r�) addresses only the hash of its own bytes.
+func TestQuicBaaSProxyPersistence_InvalidUTF8DeleteSparesOtherLegacyRecord(t *testing.T) {
+	ctx := context.Background()
+	p, storage := newQuicBaaSPersistenceForTest(t)
+	stored := "r\xff"
+	require.NoError(t, p.routes.Save(ctx, &ProxyRouteEntity{ID: proxyEntityID(stored), RouteID: stored, Route: testRoute(stored, "p")}))
+	require.NoError(t, p.pools.Save(ctx, &ProxyPoolEntity{ID: proxyEntityID(stored), PoolID: stored, Pool: testPool(stored)}))
+	_, _, err := p.Load(ctx)
+	require.NoError(t, err)
+
+	other := "r\xfe"
+	_ = p.DeleteRoute(ctx, other)
+	_ = p.DeletePool(ctx, other)
+	assert.Equal(t, 1, storage.Count(entityTypeProxyRoute))
+	assert.Equal(t, 1, storage.Count(entityTypeProxyPool))
+}
+
 func TestQuicBaaSProxyPersistence_ForgedRouteIDCollisionRefused(t *testing.T) {
 	ctx := context.Background()
 	p, storage := newQuicBaaSPersistenceForTest(t)
