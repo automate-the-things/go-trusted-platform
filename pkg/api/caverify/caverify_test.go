@@ -427,3 +427,35 @@ func TestVerify_SuppliedIntermediateKeepsItsRevocation(t *testing.T) {
 		t.Fatalf("revoked supplied intermediate: Valid=%v Revoked=%v errors=%v, want revoked", res.Valid, res.Revoked, res.Errors)
 	}
 }
+
+// TestChainsRevocation_FailedLookupKeepsLaterRevocation covers a chain whose
+// leaf lookup fails (for example a stale issuing CRL) while the root's
+// record revokes the intermediate: the definitive revocation wins.
+func TestChainsRevocation_FailedLookupKeepsLaterRevocation(t *testing.T) {
+	root := issue(t, "Platform Root", nil, true, nil, nil)
+	inter := issue(t, "Platform Intermediate", root, true, nil, nil)
+	leaf := issue(t, "leaf.example.com", inter, false, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, nil)
+	chain := []*x509.Certificate{leaf.cert, inter.cert, root.cert}
+	interRevoked := false
+	resolve := func(issuer *x509.Certificate) Source {
+		if issuer.Equal(inter.cert) {
+			return func(context.Context, *x509.Certificate) (bool, error) {
+				return false, errors.New("issuing CRL is stale")
+			}
+		}
+		return func(_ context.Context, c *x509.Certificate) (bool, error) {
+			return interRevoked && c.Equal(inter.cert), nil
+		}
+	}
+
+	revoked, _, err := ChainsRevocation(context.Background(), [][]*x509.Certificate{chain}, resolve)
+	if revoked || !errors.Is(err, ErrRevocationUndetermined) {
+		t.Fatalf("leaf lookup failed, nothing recorded: revoked=%v err=%v, want undetermined", revoked, err)
+	}
+
+	interRevoked = true
+	revoked, _, err = ChainsRevocation(context.Background(), [][]*x509.Certificate{chain}, resolve)
+	if !revoked || err != nil {
+		t.Fatalf("leaf lookup failed, intermediate revoked: revoked=%v err=%v, want revoked", revoked, err)
+	}
+}
