@@ -178,3 +178,12 @@ func TestQuicBaaSProxyPersistence_EntityMissNeedsTypedExactDetail(t *testing.T) 
 		})
 	}
 }
+
+func TestIsProxyEntityMiss(t *testing.T) {
+	assert.False(t, isProxyEntityMiss(nil, "ProxyRoute", 1))
+	assert.True(t, isProxyEntityMiss(quicbaassdk.NewDatabaseError(quicbaassdk.ErrNotFound, "service.Get", "ProxyRoute not found: 1"), "ProxyRoute", 1))
+	assert.False(t, isProxyEntityMiss(quicbaassdk.NewDatabaseError(quicbaassdk.ErrNotFound, "service.Get", "ProxyRoute not found: 12"), "ProxyRoute", 1))
+	assert.False(t, isProxyEntityMiss(quicbaassdk.NewDatabaseError(quicbaassdk.ErrNotFound, "service.Get", "ProxyPool not found: 1"), "ProxyRoute", 1))
+	assert.True(t, isProxyEntityMiss(baaserrors.NewNotFound("kv.Get", "ProxyRoute not found"), "ProxyRoute", 1))
+	assert.False(t, isProxyEntityMiss(baaserrors.NewNotFound("kv.Get", "shard not found"), "ProxyRoute", 1))
+}
