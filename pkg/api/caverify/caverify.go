@@ -473,6 +473,11 @@ type Result struct {
 // usage and the usages are checked here, per chain, so the TCG OIDs it
 // cannot request (tcg-kp-EKCertificate and the like) are counted too.
 func Chains(ca PlatformCA, extraRoots []*x509.Certificate, cert *x509.Certificate) ([][]*x509.Certificate, error) {
+	return chainsAt(ca, extraRoots, cert, time.Now())
+}
+
+// chainsAt is Chains with the validation time given.
+func chainsAt(ca PlatformCA, extraRoots []*x509.Certificate, cert *x509.Certificate, at time.Time) ([][]*x509.Certificate, error) {
 	roots := x509.NewCertPool()
 	intermediates := x509.NewCertPool()
 	if ca != nil {
@@ -489,7 +494,7 @@ func Chains(ca PlatformCA, extraRoots []*x509.Certificate, cert *x509.Certificat
 	all, err := cert.Verify(x509.VerifyOptions{
 		Roots:         roots,
 		Intermediates: intermediates,
-		CurrentTime:   time.Now(),
+		CurrentTime:   at,
 		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	})
 	if err != nil {
@@ -513,6 +518,28 @@ func Chains(ca PlatformCA, extraRoots []*x509.Certificate, cert *x509.Certificat
 // revocation is requested, when none of its certificates below the anchor
 // is revoked by an authoritative source (resolve; nil uses
 // PlatformResolver(ca, nil)).
+// timeFailedPlatformChains returns the chains of cert to the platform CA
+// (no caller-supplied roots) at a time inside cert's validity window, when
+// chain validation failed only on time. Any other failure returns nil.
+func timeFailedPlatformChains(ca PlatformCA, cert *x509.Certificate, verifyErr error) [][]*x509.Certificate {
+	var invalid x509.CertificateInvalidError
+	if ca == nil || !errors.As(verifyErr, &invalid) || invalid.Reason != x509.Expired {
+		return nil
+	}
+	at := time.Now()
+	if at.After(cert.NotAfter) {
+		at = cert.NotAfter
+	}
+	if at.Before(cert.NotBefore) {
+		at = cert.NotBefore
+	}
+	chains, err := chainsAt(ca, nil, cert, at)
+	if err != nil {
+		return nil
+	}
+	return chains
+}
+
 func Verify(ctx context.Context, ca PlatformCA, resolve Resolver, req Request) Result {
 	var res Result
 	if resolve == nil {
@@ -533,6 +560,19 @@ func Verify(ctx context.Context, ca PlatformCA, resolve Resolver, req Request) R
 	}
 
 	reported := chains
+	if req.VerifyRevocation && verifyErr != nil {
+		// The verdict is already invalid, but a revocation the platform
+		// recorded still belongs in it. Only the time failed: authenticate
+		// the issuer against the platform CA alone, inside the
+		// certificate's validity window, and report a revocation found
+		// there. A lookup that clears or fails adds nothing.
+		if platformChains := timeFailedPlatformChains(ca, req.Cert, verifyErr); len(platformChains) > 0 {
+			if revoked, _, _ := ChainsRevocation(ctx, platformChains, resolve); revoked {
+				res.Revoked = true
+				res.Errors = append(res.Errors, "certificate has been revoked")
+			}
+		}
+	}
 	if req.VerifyRevocation && verifyErr == nil {
 		revoked, passing, err := ChainsRevocation(ctx, chains, resolve)
 		switch {
