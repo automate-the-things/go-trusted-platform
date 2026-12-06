@@ -22,10 +22,29 @@ const served = new Set(
     .filter((l) => l !== ''),
 )
 
-// Ops a page gates on that the server does not serve; each reads "not
-// offered by this server" through useCapabilities. Slice 6 adds the time
-// series ops here.
-const NOT_SERVED: string[] = []
+// Ops a page gates on that the server does not serve: each is the route its
+// SDK method requests, and reads "not offered by this server" through
+// useCapabilities until the server serves it. Slice 6 adds the time series
+// ops here.
+const NOT_SERVED: string[] = [
+  // kms/page.tsx: kms.exportKey
+  'POST /api/v1/kms/keys/{name}/export',
+  // storage/backup/page.tsx
+  'POST /api/v1/quicbaas/backups/{backup_id}/restore',
+  'DELETE /api/v1/quicbaas/backups/{backup_id}',
+  // storage/objects/page.tsx: object upload
+  'POST /api/v1/quicbaas/storage/buckets/{name}/objects',
+  // storage/vector/page.tsx
+  'POST /api/v1/quicbaas/vector/search',
+  'DELETE /api/v1/quicbaas/vector/namespaces/{name}',
+  // tenant/invitations/page.tsx
+  'POST /api/v1/invitations/{id:[0-9]+}/resend',
+  // components/security/factor-list.tsx: auth-factors-api
+  'POST /api/v1/users/{id}/factors',
+  'PATCH /api/v1/users/{id}/factors/{factor_id}/label',
+  'PUT /api/v1/users/{id}/factors/{factor_id}/rotate',
+  'DELETE /api/v1/users/{id}/factors/{factor_id}',
+]
 
 // Pages under web/src/app that are not gated, each with its reason. Paths are
 // relative to web/src/app.
@@ -98,10 +117,17 @@ const sourceFiles = walk(srcDir).filter((f) => /\.tsx?$/.test(f) && !isTest(f))
 // double or back quotes (a template with a substitution is not an op).
 const OP_LITERAL = /(['"`])((?:GET|POST|PUT|PATCH|DELETE) \/api\/v1\/[^'"`\s$]*)\1/g
 
+// Comments name routes in prose (`POST /api/v1/bmc/{profileID}/power`); only
+// code is checked. A block comment is dropped only where it opens a line, so
+// a string such as 'image/*' cannot start one.
+function withoutComments(source: string): string {
+  return source.replace(/^\s*\/\*[\s\S]*?\*\//gm, '').replace(/^\s*\/\/.*$/gm, '')
+}
+
 function opLiterals(): { file: string; op: string }[] {
   const out: { file: string; op: string }[] = []
   for (const file of sourceFiles) {
-    const source = fs.readFileSync(file, 'utf8')
+    const source = withoutComments(fs.readFileSync(file, 'utf8'))
     for (const m of source.matchAll(OP_LITERAL)) {
       out.push({ file: path.relative(srcDir, file), op: m[2] })
     }
