@@ -535,33 +535,8 @@ func (a *QuicBaaSIAMAdapter) CreatePolicy(ctx context.Context, tenantID string, 
 		SpecYAML:    []byte(req.SpecYAML),
 		Labels:      req.Labels,
 	}
-	// The pinned upstream persists only the flat Rules and drops the subject
-	// selector; its evaluator treats an empty selector as every subject, so
-	// a subject-scoped policy would apply to everyone. Refuse it first.
-	hasSubjects, err := policySubjects(req.SpecYAML)
-	if err != nil {
-		return nil, ErrInvalidRequestBody{Reason: err.Error()}
-	}
-	if hasSubjects {
-		return nil, ErrInvalidRequestBody{Reason: "policy subjects (spec.subjects) are not persisted by the IAM backend, which would apply the rules to every subject; remove them"}
-	}
-	// A rule field the translation does not know would be dropped, and a
-	// rule that does not decode would be replaced by the default rule:
-	// refuse both before anything is created.
-	if err := policyRulesStrict(req.SpecYAML); err != nil {
-		return nil, ErrInvalidRequestBody{Reason: err.Error()}
-	}
-	// The flat Rules translation maps every effect but "deny" to allow, and
-	// the pinned upstream never sees the original value: refuse any other
-	// effect before anything is created.
-	if rule, effect, bad := policyRuleBadEffect(req.SpecYAML); bad {
-		return nil, ErrInvalidRequestBody{Reason: fmt.Sprintf("policy rule %q has effect %q; it must be allow or deny", rule, effect)}
-	}
-	// The pinned upstream persists only the flat Rules, which carry no
-	// conditions, and ignores SpecYAML: a conditional rule would be stored
-	// as an unconditional one. Refuse it before anything is created.
-	if rule, kind := policyRuleCondition(req.SpecYAML); kind != "" {
-		return nil, ErrInvalidRequestBody{Reason: fmt.Sprintf("policy rule %q has a %q condition, which the IAM backend does not support; remove it", rule, kind)}
+	if err := validatePolicySpecYAML(req.SpecYAML); err != nil {
+		return nil, err
 	}
 	// The IAM SDK validates `req.Rules` length at create time even when
 	// SpecYAML carries the canonical document. The REST contract only
@@ -634,17 +609,20 @@ func (a *QuicBaaSIAMAdapter) UpdatePolicy(ctx context.Context, tenantID, policyN
 	if req == nil {
 		return nil, errors.New("update policy request is required")
 	}
-	// The SDK's UpdatePolicyRequest carries no SpecYAML: reapplying YAML
-	// means deleting and re-creating the policy. Refuse it as a bad request
-	// (400, InvalidArgument over the SDK) before the upstream is called.
-	if req.SpecYAML != "" {
-		return nil, ErrInvalidRequestBody{Reason: "spec_yaml cannot be updated in place; delete and re-create the policy"}
-	}
 	desc, prio := req.updateFields()
 	sdkReq := &iamsdk.UpdatePolicyRequest{
 		Description: desc,
 		Priority:    prio,
 		Labels:      req.Labels,
+	}
+	// The SDK's UpdatePolicyRequest carries no SpecYAML but replaces the
+	// flat Rules: a spec_yaml passes the create checks and its rules
+	// replace the policy's (a 400 for one the translation cannot carry).
+	if req.SpecYAML != "" {
+		if err := validatePolicySpecYAML(req.SpecYAML); err != nil {
+			return nil, err
+		}
+		sdkReq.Rules = parsePolicyRulesFromYAML(req.SpecYAML)
 	}
 	p, err := a.client.Policy().Update(ctx, tenantID, policyName, sdkReq)
 	if err != nil {
@@ -873,6 +851,41 @@ func decodeTenant(t *iamsdk.Tenant) *TenantResponse {
 	return resp
 }
 
+// validatePolicySpecYAML refuses, as ErrInvalidRequestBody, a spec_yaml the
+// flat Rules translation cannot carry without widening it. Create and update
+// share it, so both install exactly the rules the document states.
+func validatePolicySpecYAML(specYAML string) error {
+	// The pinned upstream persists only the flat Rules and drops the subject
+	// selector; its evaluator treats an empty selector as every subject, so
+	// a subject-scoped policy would apply to everyone. Refuse it first.
+	hasSubjects, err := policySubjects(specYAML)
+	if err != nil {
+		return ErrInvalidRequestBody{Reason: err.Error()}
+	}
+	if hasSubjects {
+		return ErrInvalidRequestBody{Reason: "policy subjects (spec.subjects) are not persisted by the IAM backend, which would apply the rules to every subject; remove them"}
+	}
+	// A rule field the translation does not know would be dropped, and a
+	// rule that does not decode would be replaced by the default rule:
+	// refuse both before anything is written.
+	if err := policyRulesStrict(specYAML); err != nil {
+		return ErrInvalidRequestBody{Reason: err.Error()}
+	}
+	// The flat Rules translation maps every effect but "deny" to allow, and
+	// the pinned upstream never sees the original value: refuse any other
+	// effect before anything is written.
+	if rule, effect, bad := policyRuleBadEffect(specYAML); bad {
+		return ErrInvalidRequestBody{Reason: fmt.Sprintf("policy rule %q has effect %q; it must be allow or deny", rule, effect)}
+	}
+	// The pinned upstream persists only the flat Rules, which carry no
+	// conditions, and ignores SpecYAML: a conditional rule would be stored
+	// as an unconditional one. Refuse it before anything is written.
+	if rule, kind := policyRuleCondition(specYAML); kind != "" {
+		return ErrInvalidRequestBody{Reason: fmt.Sprintf("policy rule %q has a %q condition, which the IAM backend does not support; remove it", rule, kind)}
+	}
+	return nil
+}
+
 func decodePolicy(tenantID string, p *iamsdk.Policy) *PolicyResponse {
 	if p == nil {
 		return nil
@@ -882,7 +895,7 @@ func decodePolicy(tenantID string, p *iamsdk.Policy) *PolicyResponse {
 		TenantID:    tenantID,
 		Description: p.Description,
 		Priority:    int32(p.Priority),
-		SpecYAML:    string(p.SpecYAML),
+		SpecYAML:    policySpecYAML(p),
 		Labels:      maps.Clone(p.Labels),
 	}
 	if !p.CreatedAt.IsZero() {
@@ -894,6 +907,70 @@ func decodePolicy(tenantID string, p *iamsdk.Policy) *PolicyResponse {
 		resp.UpdatedAt = &ts
 	}
 	return resp
+}
+
+// policyYAMLOutRule is one rule of the document policySpecYAML writes, in
+// the fields policyYAMLRule reads back.
+type policyYAMLOutRule struct {
+	Name      string   `yaml:"name,omitempty"`
+	Effect    string   `yaml:"effect"`
+	Priority  int      `yaml:"priority,omitempty"`
+	Actions   []string `yaml:"actions,omitempty"`
+	Resources []string `yaml:"resources,omitempty"`
+}
+
+// policySpecYAML is p's spec_yaml: the backend's own document when it keeps
+// one, else one written from its flat Rules (the pinned go-quicbaas
+// backend stores only those), which create and update accept back. A rule
+// carrying what the document cannot state (subjects, conditions, a negated
+// or typed matcher), or policy-level targets or conditions, gives "" rather
+// than a document wider than the stored policy.
+func policySpecYAML(p *iamsdk.Policy) string {
+	if len(p.SpecYAML) > 0 {
+		return string(p.SpecYAML)
+	}
+	if len(p.Rules) == 0 || len(p.Targets) > 0 || len(p.Conditions) > 0 {
+		return ""
+	}
+	rules := make([]policyYAMLOutRule, 0, len(p.Rules))
+	for _, r := range p.Rules {
+		if len(r.Subjects) > 0 || len(r.Conditions) > 0 {
+			return ""
+		}
+		out := policyYAMLOutRule{Name: r.Name, Effect: "allow", Priority: r.Priority}
+		if r.Effect == iamsdk.EffectDeny {
+			out.Effect = "deny"
+		}
+		for _, a := range r.Actions {
+			if a.Negate {
+				return ""
+			}
+			out.Actions = append(out.Actions, a.Pattern)
+		}
+		for _, res := range r.Resources {
+			if res.Negate || res.Type != "" || len(res.Attributes) > 0 {
+				return ""
+			}
+			out.Resources = append(out.Resources, res.Pattern)
+		}
+		rules = append(rules, out)
+	}
+	var doc struct {
+		Spec struct {
+			Rules []policyYAMLOutRule `yaml:"rules"`
+		} `yaml:"spec"`
+	}
+	doc.Spec.Rules = rules
+	var buf strings.Builder
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(&doc); err != nil {
+		return ""
+	}
+	if err := enc.Close(); err != nil {
+		return ""
+	}
+	return buf.String()
 }
 
 func decodeApp(tenantID string, app *iamsdk.Application) *AppResponse {

@@ -1018,7 +1018,7 @@ func TestCov964Adapter_UpdatePolicyRefusesBeforeTheSDK(t *testing.T) {
 		req  *UpdatePolicyRequest
 	}{
 		{name: "nil request", req: nil},
-		{name: "spec yaml cannot be updated in place", req: &UpdatePolicyRequest{SpecYAML: "rules: []"}},
+		{name: "spec yaml with no rules", req: &UpdatePolicyRequest{SpecYAML: "rules: []"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
