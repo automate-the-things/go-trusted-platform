@@ -339,29 +339,22 @@ export default function KMSCryptoToolsPage() {
           <p data-testid="hmac-withheld" className="text-sm text-muted-foreground">
             {HMAC_WITHHELD}
           </p>
-          <Button
-            data-capability-op={HMAC_OP}
-            onClick={() => void onHMAC()}
-            disabled
-            title={HMAC_WITHHELD}
-          >
-            {hmac.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            Compute HMAC
-          </Button>
+          <Gated op={HMAC_OP} unavailableReason={HMAC_WITHHELD}>
+            <Button onClick={() => void onHMAC()}>
+              {hmac.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Compute HMAC
+            </Button>
+          </Gated>
           <div className="space-y-2">
             <Label htmlFor="hmac-value">HMAC (base64)</Label>
             <Input id="hmac-value" value={hmacValue} onChange={(e) => setHmacValue(e.target.value)} />
           </div>
-          <Button
-            data-capability-op={VERIFY_OP}
-            variant="outline"
-            onClick={() => void onVerify()}
-            disabled
-            title={HMAC_WITHHELD}
-          >
-            {verify.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            Verify HMAC
-          </Button>
+          <Gated op={VERIFY_OP} unavailableReason={HMAC_WITHHELD}>
+            <Button variant="outline" onClick={() => void onVerify()}>
+              {verify.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Verify HMAC
+            </Button>
+          </Gated>
           {shownVerdict !== undefined && (
             <p data-testid="hmac-verdict" className={shownVerdict ? "text-sm text-green-600" : "text-sm text-destructive"}>
               {shownVerdict ? "Valid" : "Invalid"}
