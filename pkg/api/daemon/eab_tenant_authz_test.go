@@ -232,13 +232,41 @@ func requireEABStoredNoSweep(t *testing.T, spy *eabCleanupSpy, id uint64) {
 	}
 }
 
+// expireEABTenantCredential expires the seeded credential of tenant and
+// returns it, so a refusal test can prove the refused request deleted
+// nothing, not even the caller's own expired credential.
+func expireEABTenantCredential(t *testing.T, spy *eabCleanupSpy, tenant string) *eab.Credential {
+	t.Helper()
+	for _, cred := range spy.byID {
+		if cred.TenantID == tenant {
+			expireEABCredential(t, cred)
+			return cred
+		}
+	}
+	t.Fatalf("fixture: no %s credential", tenant)
+	return nil
+}
+
+// requireEABRefusedCleanupUntouched asserts a refused cross-tenant cleanup
+// left the store untouched: no store-wide sweep, and both tenants' expired
+// credentials survive (a tenant-scoped cleanup for the caller before the
+// refusal would delete credA).
+func requireEABRefusedCleanupUntouched(t *testing.T, spy *eabCleanupSpy, credA, credB *eab.Credential) {
+	t.Helper()
+	requireEABStoredNoSweep(t, spy, credB.ID)
+	if _, ok := spy.byID[credA.ID]; !ok {
+		t.Fatalf("the refused request deleted tenant-a's expired credential %d", credA.ID)
+	}
+}
+
 func TestEABGRPCService_RESTSession_CleanupOtherTenantPermissionDenied(t *testing.T) {
 	service, spy, credB := newEABCleanupSpyFixture(t)
+	credA := expireEABTenantCredential(t, spy, "tenant-a")
 
 	_, err := service.CleanupExpiredCredentials(restSessionContext("tenant-a"),
 		&platformv1.CleanupExpiredEABCredentialsRequest{TenantId: "tenant-b"})
 	requireEABCode(t, "cleanup tenant-b", err, codes.PermissionDenied)
-	requireEABStoredNoSweep(t, spy, credB.ID)
+	requireEABRefusedCleanupUntouched(t, spy, credA, credB)
 }
 
 // TestEABGRPCService_RESTSession_CreateOwnTenantSucceeds is the success
@@ -275,16 +303,7 @@ func TestEABGRPCService_RESTSession_CleanupOwnTenantSucceeds(t *testing.T) {
 	// (never a store-wide sweep) is
 	// TestEABGRPCService_RESTSession_CleanupNoTenantNeverStoreWide.
 	service, spy, credB := newEABCleanupSpyFixture(t)
-	var credA *eab.Credential
-	for _, cred := range spy.byID {
-		if cred.TenantID == "tenant-a" {
-			credA = cred
-		}
-	}
-	if credA == nil {
-		t.Fatal("fixture: no tenant-a credential")
-	}
-	expireEABCredential(t, credA)
+	credA := expireEABTenantCredential(t, spy, "tenant-a")
 
 	resp, err := service.CleanupExpiredCredentials(restSessionContext("tenant-a"),
 		&platformv1.CleanupExpiredEABCredentialsRequest{TenantId: "tenant-a"})

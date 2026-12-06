@@ -380,12 +380,13 @@ func TestEABQUIC_ListOtherTenant_PermissionDenied(t *testing.T) {
 
 func TestEABQUIC_CleanupOtherTenant_PermissionDenied(t *testing.T) {
 	handler, spy, credB := seedEABQUICTenantB(t)
+	credA := expireEABTenantCredential(t, spy, "tenant-a")
 
 	resp := handler.HandleRequest(eabQUICCaller("tenant-a"),
 		eabQUICRequest(t, quicwire.EABSubCleanupExpiredCredentials,
 			&platformv1.CleanupExpiredEABCredentialsRequest{TenantId: "tenant-b"}))
 	requireEABQUICPermissionDenied(t, "cleanup tenant-b", resp)
-	requireEABStoredNoSweep(t, spy, credB.ID)
+	requireEABRefusedCleanupUntouched(t, spy, credA, credB)
 }
 
 // TestEABQUIC_OwnTenant_Succeeds is the control for the refusals above:
