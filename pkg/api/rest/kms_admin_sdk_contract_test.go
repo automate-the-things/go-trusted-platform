@@ -17,6 +17,8 @@ import (
 	"context"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -198,6 +200,61 @@ func TestKMSUpdateKeyStatus_NeedsKMSWriteScope(t *testing.T) {
 			router := mux.NewRouter()
 			NewKMSHandlers(svc, slog.Default()).WithScopeGuard(tc.guard).RegisterRoutes(router)
 			req := httptest.NewRequest(http.MethodPut, "/api/v1/kms/keys/kek/status", strings.NewReader(`{"status":"DISABLED"}`))
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			require.Equal(t, tc.want, rec.Code, rec.Body.String())
+			require.Equal(t, tc.calls, svc.calls)
+		})
+	}
+}
+
+// tenantTokens authorizes each token as a caller of one tenant holding
+// scopes.
+type tenantTokens struct {
+	tenants map[string]string
+	scopes  []string
+}
+
+func (a tenantTokens) AuthorizeToken(_ context.Context, token, _, _, _, _ string) (*platformtoken.AuthorizedContext, error) {
+	tenantID, ok := a.tenants[token]
+	if !ok {
+		return nil, errors.New("token invalid")
+	}
+	return &platformtoken.AuthorizedContext{Subject: token, TenantID: tenantID, Scopes: a.scopes}, nil
+}
+
+// TestKMSUpdateKeyStatus_RefusesTenantWriters: the status route changes a
+// key through the daemon's shared KMS client, so it is platform-wide. Two
+// tenants both holding kms:write are refused with 403 before the service is
+// called, on their own key and on the other's; only the system tenant
+// reaches the service. With no system tenant configured nobody does.
+func TestKMSUpdateKeyStatus_RefusesTenantWriters(t *testing.T) {
+	const systemTenant, tenantA, tenantB = "tenant-system", "tenant-a", "tenant-b"
+	guard := NewScopeGuard(tenantTokens{
+		tenants: map[string]string{"sys": systemTenant, "a": tenantA, "b": tenantB},
+		scopes:  []string{kmsScopeWrite},
+	}, nil, nil)
+
+	for _, tc := range []struct {
+		name   string
+		system string
+		token  string
+		key    string
+		want   int
+		calls  int
+	}{
+		{"tenant A on its own key", systemTenant, "a", "key-a", http.StatusForbidden, 0},
+		{"tenant A on tenant B's key", systemTenant, "a", "key-b", http.StatusForbidden, 0},
+		{"tenant B on tenant A's key", systemTenant, "b", "key-a", http.StatusForbidden, 0},
+		{"system tenant", systemTenant, "sys", "key-a", http.StatusOK, 1},
+		{"no system tenant configured", "", "sys", "key-a", http.StatusForbidden, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &statusCountingKMS{mockKMSService: newMockKMSService()}
+			router := mux.NewRouter()
+			NewKMSHandlers(svc, slog.Default()).WithScopeGuard(guard).WithSystemTenant(tc.system).RegisterRoutes(router)
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/kms/keys/"+tc.key+"/status", strings.NewReader(`{"status":"DISABLED"}`))
 			req.Header.Set("Authorization", "Bearer "+tc.token)
 			rec := httptest.NewRecorder()
 			router.ServeHTTP(rec, req)
