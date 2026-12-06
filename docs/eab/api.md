@@ -275,11 +275,14 @@ positions described above are unchanged. See
 `PaginationRequest` and returns `PaginationResponse` plus `total`. The tenant
 decision of §5 runs first: `ListCredentials` resolves the caller's tenant and
 filters the credentials, then pages the filtered set. A request with no
-pagination collects that set in pages of 100 (`eabPageCollectSize`) and
-returns the full authorized, filtered result — every credential the caller
-may see, never another tenant's credentials for a caller restricted to its
-own tenant. That is acceptable for fleet-sized credential counts, not for
-unbounded ones.
+pagination returns the full authorized, filtered result — every credential
+the caller may see, never another tenant's credentials for a caller
+restricted to its own tenant. How the server gathers that set depends on the
+resolved filters: a tenant- or profile-filtered list reads one full slice from
+`ListByTenant` or `ListByProfile`, whatever the client's pagination; only
+when both the resolved tenant and the profile are empty does the server read
+the whole store in pages of 100 (`eabPageCollectSize`). That is acceptable for
+fleet-sized credential counts, not for unbounded ones.
 
 `ListByProfile` and `ListByTenant` on the Go `Service` interface are
 **unpaginated** and return a full slice. They are backed by full store scans
