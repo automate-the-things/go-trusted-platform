@@ -17,6 +17,8 @@ package tpm
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"testing"
 	"time"
 
@@ -29,9 +31,9 @@ import (
 // before multiprotocol_test.go, so it runs before TestTPMMultiProtocol's
 // lifecycle clears the TPM.
 //
-// These subtests are the read-only ones: they change no identity key and no
-// certificate on the shared daemon. The stateful subtests (IAK generate, CSR,
-// install, delete refusal, IDevID install, LDevID create) wait until the
+// These subtests change no identity key and no certificate on the shared
+// daemon: the reads, a CSR, and the DeleteIAK refusal. The writing subtests
+// (IAK generate, IAK install, IDevID install, LDevID create) wait until the
 // daemon's identity state at start is pinned (docs/plans/2055.md, Risks).
 func TestIdentityCLI(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -73,5 +75,72 @@ func TestIdentityCLI(t *testing.T) {
 		// The daemon answers a second flush too: nothing is left to break.
 		_, err = adapter.Flush(ctx)
 		require.NoError(t, err)
+	})
+
+	// The IAK subtests below change nothing on the daemon. Each one's
+	// outcome follows the IAK row tpm status reports: present key, present
+	// certificate, or the refusal when they are absent.
+	status, err := adapter.Status(ctx)
+	require.NoError(t, err)
+	iak, ok := status.Object("IAK")
+	require.True(t, ok, "tpm status lists the IAK row")
+
+	t.Run("IAKInfo", func(t *testing.T) {
+		info, err := adapter.IAKInfo(ctx)
+		if !iak.HandlePresent {
+			require.Error(t, err, "GetIAKInfo fails when tpm status reports no IAK")
+			return
+		}
+		require.NoError(t, err)
+		assert.True(t, info.Exists)
+		assert.NotEmpty(t, info.Algorithm)
+		assert.Contains(t, info.PublicKeyPEM, "PUBLIC KEY")
+		assert.Equal(t, iak.CertPresent, info.HasCertificate,
+			"GetIAKInfo and tpm status agree on the IAK certificate")
+	})
+
+	t.Run("IAKCSR", func(t *testing.T) {
+		const commonName = "identity-cli-iak"
+		csr, err := adapter.IAKCSR(ctx, commonName)
+		if !iak.HandlePresent {
+			require.Error(t, err, "CreateIAKCSR fails when tpm status reports no IAK")
+			return
+		}
+		require.NoError(t, err)
+		block, _ := pem.Decode(csr.CSRPEM)
+		require.NotNil(t, block, "CreateIAKCSR returns a PEM block")
+		assert.Equal(t, "CERTIFICATE REQUEST", block.Type)
+		req, err := x509.ParseCertificateRequest(block.Bytes)
+		require.NoError(t, err)
+		assert.Equal(t, commonName, req.Subject.CommonName)
+		assert.NoError(t, req.CheckSignature(), "the IAK signed the CSR")
+	})
+
+	t.Run("IAKCert", func(t *testing.T) {
+		cert, err := adapter.IAKCert(ctx)
+		if !iak.CertPresent {
+			require.Error(t, err, "GetIAKCertificate fails when tpm status reports no IAK certificate")
+			return
+		}
+		require.NoError(t, err)
+		block, _ := pem.Decode([]byte(cert.CertificatePEM))
+		require.NotNil(t, block, "GetIAKCertificate returns a PEM block")
+		_, err = x509.ParseCertificate(block.Bytes)
+		require.NoError(t, err)
+	})
+
+	t.Run("IAKDeleteRefused", func(t *testing.T) {
+		// DeleteIAK refuses on every transport and changes nothing, whatever
+		// the daemon holds.
+		_, err := adapter.IAKDelete(ctx)
+		require.Error(t, err, "tpm iak delete exits non-zero")
+		assert.Contains(t, err.Error(), "key delete refused")
+
+		after, err := adapter.Status(ctx)
+		require.NoError(t, err)
+		row, ok := after.Object("IAK")
+		require.True(t, ok)
+		assert.Equal(t, iak.HandlePresent, row.HandlePresent, "the refused delete left the IAK in place")
+		assert.Equal(t, iak.CertPresent, row.CertPresent, "the refused delete left the IAK certificate in place")
 	})
 }
