@@ -495,9 +495,17 @@ export class DeviceService extends BaseService {
    * @returns Updated template
    */
   async updateTemplate(request: UpdateDeviceTemplateRequest): Promise<ApiResponse<DeviceTemplate>> {
+    // The client sends bodies as-is: map the camelCase fields to the
+    // snake_case keys the server reads. A missing updated_at, or one that
+    // no longer matches, is refused (409 on a stale edit, F16).
+    const { matchRules, updatedAt, ...rest } = request;
+    const body: Record<string, unknown> = { ...rest, updated_at: updatedAt };
+    if (matchRules !== undefined) {
+      body.match_rules = matchRules;
+    }
     return this.client.put<DeviceTemplate>(
       this.singularUrl(`/templates/${request.id}`),
-      request
+      body
     );
   }
 
