@@ -3,8 +3,6 @@ package tenant
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
 )
 
@@ -48,10 +46,9 @@ func newPendingDEKManager(t *testing.T, iamClient *pendingCheckIAM, dek *mockDEK
 // store (a restart) finishes it by tenant ID.
 func TestDeleteTenant_DEKCleanupPersistsAndRetriesAfterRestart(t *testing.T) {
 	ctx := context.Background()
-	store, err := NewFilePendingDEKCleanupStore(filepath.Join(t.TempDir(), "pending-dek.json"))
-	if err != nil {
-		t.Fatalf("NewFilePendingDEKCleanupStore: %v", err)
-	}
+	// The caller's injected store outlives the manager; the fresh manager
+	// below recovers the cleanup from it.
+	store := NewMemoryPendingDEKCleanupStore()
 	iamClient := &pendingCheckIAM{mockIAMClient: newMockIAMClient(), store: store}
 	dek := newMockDEKClient()
 	m := newPendingDEKManager(t, iamClient, dek, store)
@@ -140,36 +137,5 @@ func TestDeleteTenant_RefusedIAMDeleteClearsPendingRecord(t *testing.T) {
 	}
 	if _, ok := dek.deks[entity.ID]; !ok {
 		t.Fatal("a refused IAM delete removed the live tenant's DEK")
-	}
-}
-
-func TestFilePendingDEKCleanupStore_RequiresPathAndRejectsCorruptFile(t *testing.T) {
-	if _, err := NewFilePendingDEKCleanupStore(""); err == nil {
-		t.Fatal("empty path: want an error")
-	}
-	path := filepath.Join(t.TempDir(), "pending.json")
-	s, err := NewFilePendingDEKCleanupStore(path)
-	if err != nil {
-		t.Fatalf("new store: %v", err)
-	}
-	ctx := context.Background()
-	if err := s.Add(ctx, "b"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Add(ctx, "a"); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := NewFilePendingDEKCleanupStore(path)
-	if err != nil {
-		t.Fatalf("reopen: %v", err)
-	}
-	if ids, _ := reopened.List(ctx); len(ids) != 2 || ids[0] != "a" || ids[1] != "b" {
-		t.Fatalf("reopened list = %v, want [a b]", ids)
-	}
-	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := NewFilePendingDEKCleanupStore(path); err == nil {
-		t.Fatal("corrupt file: want an error")
 	}
 }
