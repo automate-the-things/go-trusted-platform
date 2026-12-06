@@ -215,11 +215,13 @@ func (writer *ResponseWriter) logResponse(w http.ResponseWriter, status int, res
 		w.Header(), status, response)
 }
 
-// KeyMaterial marks a response payload that carries key material (a
-// plaintext or wrapped data key, for instance). The writer still sends it to
-// the client but never copies its body into the debug log, where any reader
-// of the logs could recover the key without access to the KMS.
-type KeyMaterial interface {
+// keyMaterial marks a response payload that carries key material (a
+// plaintext or wrapped data key, or a random draw, for instance). The writer
+// still sends it to the client but never copies its body into the debug log,
+// where any reader of the logs could recover the key without access to the
+// KMS. It stays package-internal: a payload type in any package opts in by
+// declaring the exported CarriesKeyMaterial method, matched structurally.
+type keyMaterial interface {
 	CarriesKeyMaterial()
 }
 
@@ -228,7 +230,7 @@ type KeyMaterial interface {
 const redactedResponse = "[redacted: response carries key material]"
 
 // loggedBody returns the body to log for response: the encoded body, or the
-// redaction marker when the response or its envelope payload is KeyMaterial.
+// redaction marker when the response or its envelope payload is keyMaterial.
 func loggedBody(response interface{}, encoded []byte) string {
 	if carriesKeyMaterial(response) {
 		return redactedResponse
@@ -247,7 +249,7 @@ func loggedBody(response interface{}, encoded []byte) string {
 }
 
 func carriesKeyMaterial(v interface{}) bool {
-	_, ok := v.(KeyMaterial)
+	_, ok := v.(keyMaterial)
 	return ok
 }
 
