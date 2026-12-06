@@ -429,11 +429,6 @@ func TestRunPolicyTest_ValidationErrors(t *testing.T) {
 			args:       []string{"--tenant", "test-tenant", "--subject", "user-1", "--action", "read"},
 			wantErrMsg: "resource is required",
 		},
-		{
-			name:       "missing policy name",
-			args:       []string{"--tenant", "test-tenant", "--subject", "user-1", "--action", "read", "--resource", "/api/users"},
-			wantErrMsg: "policy name is required",
-		},
 	}
 
 	for _, tt := range tests {
@@ -461,7 +456,6 @@ func TestRunPolicyTest_ContextError(t *testing.T) {
 	cmd := newPolicyTestCommand(getFlags)
 	cmd.SetArgs([]string{
 		"--tenant", "test-tenant",
-		"--policy", "readers",
 		"--subject", "user-123",
 		"--action", "read",
 		"--resource", "/api/users",
