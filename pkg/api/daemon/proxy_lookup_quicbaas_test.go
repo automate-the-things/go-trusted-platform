@@ -15,6 +15,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
@@ -134,4 +136,45 @@ func TestQuicBaaSProxyPersistence_NoStrictLookupRefusesMutation(t *testing.T) {
 	require.Error(t, p.DeletePool(ctx, "p1"))
 	assert.Zero(t, kv.puts)
 	assert.Zero(t, kv.deletes)
+}
+
+// Only a typed not-found whose detail is exactly this entity's miss is an
+// empty slot; text quoting a miss inside another error category, or a miss
+// of a longer entity type, leaves the owner unknown.
+func TestQuicBaaSProxyPersistence_EntityMissNeedsTypedExactDetail(t *testing.T) {
+	ctx := context.Background()
+	id := proxyEntityID("r1")
+	miss := fmt.Sprintf("%s not found: %d", entityTypeProxyRoute, id)
+	embeddedMiss := quicbaassdk.NewDatabaseError(quicbaassdk.ErrNotFound, "service.Get", miss)
+
+	refused := map[string]error{
+		"internal quoting a miss":   baaserrors.NewInternal("kv.Get", "replay failed: "+miss),
+		"longer entity type":        quicbaassdk.NewDatabaseError(quicbaassdk.ErrNotFound, "service.Get", "My"+miss),
+		"miss text inside detail":   quicbaassdk.NewDatabaseError(quicbaassdk.ErrNotFound, "service.Get", "index for "+miss),
+		"untyped text":              errors.New(miss),
+		"internal wrapping a miss":  &baaserrors.QBError{Code: baaserrors.CodeInternal, Op: "kv.Get", Message: "replay failed", Err: embeddedMiss},
+		"embedded internal quoting": quicbaassdk.NewDatabaseError(quicbaassdk.ErrInternal, "service.Get", miss),
+	}
+	for name, err := range refused {
+		t.Run(name, func(t *testing.T) {
+			kv := &proxyFakeKV{getErr: err}
+			p := newRemoteProxyPersistence(t, kv)
+			require.Error(t, p.SaveRoute(ctx, proxy.RouteConfig{ID: "r1"}))
+			assert.Zero(t, kv.puts)
+		})
+	}
+
+	allowed := map[string]error{
+		"embedded miss":         embeddedMiss,
+		"remote miss":           baaserrors.NewNotFound("kv.Get", entityTypeProxyRoute+" not found"),
+		"wrapped embedded miss": fmt.Errorf("transport: %w", embeddedMiss),
+	}
+	for name, err := range allowed {
+		t.Run(name, func(t *testing.T) {
+			kv := &proxyFakeKV{getErr: err}
+			p := newRemoteProxyPersistence(t, kv)
+			require.NoError(t, p.SaveRoute(ctx, proxy.RouteConfig{ID: "r1"}))
+			assert.Equal(t, 1, kv.puts)
+		})
+	}
 }
