@@ -662,6 +662,8 @@ func userToResponse(u *iamsdk.User) UserResponse {
 		// published on REST, QUIC, MCP and the web console types, and it is
 		// informational — nothing gates on it.
 		MFAVerified: len(u.AuthMethods) > 0,
+		Lifecycle:   userLifecycle(u),
+		Status:      userStatus(u),
 	}
 	if !u.CreatedAt.IsZero() {
 		t := u.CreatedAt
@@ -675,6 +677,37 @@ func userToResponse(u *iamsdk.User) UserResponse {
 		resp.LastAuth = u.LastLoginAt
 	}
 	return resp
+}
+
+// userLifecycle is the stored user's lifecycle; a user whose store reports
+// only the SDK's coarser status gets the lifecycle that status names. A user
+// with neither keeps it empty, and a certificate peer for it is refused as
+// not active (#2016).
+func userLifecycle(u *iamsdk.User) string {
+	if u.Lifecycle != "" {
+		return u.Lifecycle
+	}
+	switch u.Status {
+	case iamsdk.UserStatusActive:
+		return "active"
+	case iamsdk.UserStatusSuspended:
+		return "suspended"
+	case iamsdk.UserStatusPendingVerification:
+		return "pending"
+	case iamsdk.UserStatusDeleted:
+		return "deleting"
+	default:
+		return ""
+	}
+}
+
+// userStatus is the SDK status name in lower case ("active", "suspended",
+// "pending_verification", "deleted"); an unspecified status is empty.
+func userStatus(u *iamsdk.User) string {
+	if u.Status == iamsdk.UserStatusUnspecified {
+		return ""
+	}
+	return strings.ToLower(u.Status.String())
 }
 
 // Group Handlers
