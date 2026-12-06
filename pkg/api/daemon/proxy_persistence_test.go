@@ -371,7 +371,8 @@ func TestQuicBaaSProxyPersistence_AmbiguousNotFoundLookupRefused(t *testing.T) {
 
 // foldingStorage behaves like the production quicbaas.Client: its Get folds
 // every not-found-shaped error (a missing shard or route as well as a missing
-// entity) into found=false, while LookupEntity reports the failed lookup.
+// entity) into found=false, while the strict lookup it inherits from
+// MockStorage reports the failed lookup.
 type foldingStorage struct {
 	*quicbaas.MockStorage
 }
@@ -382,10 +383,6 @@ func (s foldingStorage) Get(ctx context.Context, entityType string, id uint64, s
 		return nil, false, nil
 	}
 	return data, found, err
-}
-
-func (s foldingStorage) LookupEntity(ctx context.Context, entityType string, id uint64, shardID uint64) ([]byte, bool, error) {
-	return s.MockStorage.Get(ctx, entityType, id, shardID)
 }
 
 // The ownership lookup goes through the storage's strict lookup, so a

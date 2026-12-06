@@ -48,7 +48,7 @@ func newLookupClient(kv lookupFakeKV) *Client {
 	return c
 }
 
-// Get folds every not-found-shaped error into found=false; LookupEntity
+// Get folds every not-found-shaped error into found=false; lookupEntity
 // reports found=false only when the server answered that this entity is
 // absent, and returns every other not-found (a shard, a route) as an error.
 func TestClient_LookupEntity_TellsEntityMissFromFailedLookup(t *testing.T) {
@@ -59,43 +59,43 @@ func TestClient_LookupEntity_TellsEntityMissFromFailedLookup(t *testing.T) {
 	_, found, err := c.Get(ctx, "ProxyRoute", 42, 0)
 	require.NoError(t, err, "Get keeps folding not-found errors")
 	assert.False(t, found)
-	_, found, err = c.LookupEntity(ctx, "ProxyRoute", 42, 0)
+	_, found, err = c.lookupEntity(ctx, "ProxyRoute", 42, 0)
 	require.Error(t, err)
 	assert.False(t, found)
 
 	c = newLookupClient(lookupFakeKV{err: errors.New("route not found")})
-	_, _, err = c.LookupEntity(ctx, "ProxyRoute", 42, 0)
+	_, _, err = c.lookupEntity(ctx, "ProxyRoute", 42, 0)
 	require.Error(t, err)
 
 	// Another entity's miss is not this entity's miss.
 	c = newLookupClient(lookupFakeKV{err: quicbaassdk.NewDatabaseError(quicbaassdk.ErrNotFound, "service.Get", "ProxyRoute not found: 4")})
-	_, _, err = c.LookupEntity(ctx, "ProxyRoute", 42, 0)
+	_, _, err = c.lookupEntity(ctx, "ProxyRoute", 42, 0)
 	require.Error(t, err)
 
 	entityMiss := quicbaassdk.NewDatabaseError(quicbaassdk.ErrNotFound, "service.Get", "ProxyRoute not found: 42")
 	c = newLookupClient(lookupFakeKV{err: entityMiss})
-	data, found, err := c.LookupEntity(ctx, "ProxyRoute", 42, 0)
+	data, found, err := c.lookupEntity(ctx, "ProxyRoute", 42, 0)
 	require.NoError(t, err)
 	assert.False(t, found)
 	assert.Nil(t, data)
 
 	c = newLookupClient(lookupFakeKV{resp: &service.GetResponse{Found: false}})
-	_, found, err = c.LookupEntity(ctx, "ProxyRoute", 42, 0)
+	_, found, err = c.lookupEntity(ctx, "ProxyRoute", 42, 0)
 	require.NoError(t, err)
 	assert.False(t, found)
 
 	c = newLookupClient(lookupFakeKV{resp: &service.GetResponse{Found: true, Data: []byte("x")}})
-	data, found, err = c.LookupEntity(ctx, "ProxyRoute", 42, 0)
+	data, found, err = c.lookupEntity(ctx, "ProxyRoute", 42, 0)
 	require.NoError(t, err)
 	assert.True(t, found)
 	assert.Equal(t, []byte("x"), data)
 }
 
 func TestIsEntityMiss(t *testing.T) {
-	assert.False(t, IsEntityMiss(nil, "ProxyRoute", 1))
-	assert.True(t, IsEntityMiss(quicbaassdk.NewDatabaseError(quicbaassdk.ErrNotFound, "service.Get", "ProxyRoute not found: 1"), "ProxyRoute", 1))
-	assert.False(t, IsEntityMiss(errors.New("service.Get: ProxyRoute not found: 1"), "ProxyRoute", 1))
-	assert.False(t, IsEntityMiss(quicbaassdk.NewDatabaseError(quicbaassdk.ErrNotFound, "service.Get", "ProxyRoute not found: 12"), "ProxyRoute", 1))
-	assert.False(t, IsEntityMiss(errors.New("ProxyPool not found: 1"), "ProxyRoute", 1))
-	assert.False(t, IsEntityMiss(errors.New("shard not found"), "ProxyRoute", 1))
+	assert.False(t, isEntityMiss(nil, "ProxyRoute", 1))
+	assert.True(t, isEntityMiss(quicbaassdk.NewDatabaseError(quicbaassdk.ErrNotFound, "service.Get", "ProxyRoute not found: 1"), "ProxyRoute", 1))
+	assert.False(t, isEntityMiss(errors.New("service.Get: ProxyRoute not found: 1"), "ProxyRoute", 1))
+	assert.False(t, isEntityMiss(quicbaassdk.NewDatabaseError(quicbaassdk.ErrNotFound, "service.Get", "ProxyRoute not found: 12"), "ProxyRoute", 1))
+	assert.False(t, isEntityMiss(errors.New("ProxyPool not found: 1"), "ProxyRoute", 1))
+	assert.False(t, isEntityMiss(errors.New("shard not found"), "ProxyRoute", 1))
 }
