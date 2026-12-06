@@ -148,7 +148,7 @@ type racingAtomicKVStore struct {
 func (s *racingAtomicKVStore) Exists(ctx context.Context, key string) (bool, error) {
 	if key == s.raceKey && !s.raced {
 		s.raced = true
-		if err := s.countingKVStore.Put(ctx, key, s.raceValue); err != nil {
+		if err := s.Put(ctx, key, s.raceValue); err != nil {
 			return false, err
 		}
 		return false, nil
