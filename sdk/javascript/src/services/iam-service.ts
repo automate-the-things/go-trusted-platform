@@ -181,6 +181,13 @@ export const MISSING_POLICY_NAME = 'MISSING_POLICY_NAME';
 /** ApiResponse error code testPolicy returns when the server's answer carries no boolean decision. */
 export const MISSING_POLICY_DECISION = 'MISSING_POLICY_DECISION';
 
+/**
+ * ApiResponse error code rotateAppSecret returns when the server answered
+ * success but delivered no usable replacement secret. The rotation may still
+ * have happened server-side, so the caller must not retry blindly.
+ */
+export const MISSING_ROTATED_SECRET = 'MISSING_ROTATED_SECRET';
+
 /** Carries the message of testPolicy's MISSING_POLICY_NAME error. */
 export class MissingPolicyNameError extends Error {
   constructor() {
@@ -811,22 +818,33 @@ export class IAMService extends BaseService {
       {},
       { retry: { enabled: false } }
     );
-    if (!res.success || !res.data) {
+    if (!res.success) {
       return res;
     }
     // The server answers in snake_case (client_id, client_secret); callers
     // read the camelCase RotateIAMAppSecretResponse fields.
-    const raw = res.data as unknown as Record<string, unknown>;
+    const raw = (res.data !== null && typeof res.data === 'object' ? res.data : {}) as Record<string, unknown>;
     const str = (camel: string, snake: string): string => {
       const v = raw[camel] ?? raw[snake];
       return typeof v === 'string' ? v : '';
     };
+    // A success without a usable secret is not a rotation the caller can use:
+    // the old secret may already be invalid. Report it, and never retry.
+    const secret = raw.clientSecret ?? raw.client_secret;
+    if (typeof secret !== 'string' || secret === '') {
+      return errorResponse({
+        code: MISSING_ROTATED_SECRET,
+        message:
+          'the server reported the secret rotation as successful but delivered no replacement secret; ' +
+          'the rotation may have completed and invalidated the old secret. Check the application before rotating again',
+      });
+    }
     return {
       ...res,
       data: {
         clientId: str('clientId', 'client_id'),
         name: str('name', 'name'),
-        clientSecret: str('clientSecret', 'client_secret'),
+        clientSecret: secret,
         timestamp: str('timestamp', 'timestamp'),
       },
     };
