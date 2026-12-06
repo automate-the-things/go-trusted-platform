@@ -302,15 +302,23 @@ func crlLists(ctx context.Context, c crlPublisher, issuer *x509.Certificate, ser
 	if err := crl.CheckSignatureFrom(issuer); err != nil {
 		return false, false, fmt.Errorf("signature: %w", err)
 	}
-	// A CRL past its NextUpdate no longer speaks for the issuer: a
-	// revocation since then would not be on it.
-	if !crl.NextUpdate.IsZero() && time.Now().After(crl.NextUpdate) {
-		return false, false, fmt.Errorf("stale: next update was %s", crl.NextUpdate.UTC().Format(time.RFC3339))
-	}
 	for _, entry := range crl.RevokedCertificateEntries {
 		if entry.SerialNumber != nil && entry.SerialNumber.Cmp(serial) == 0 {
 			return true, true, nil
 		}
+	}
+	// Absence from the list is evidence of good standing only while the
+	// CRL is in force: from ThisUpdate up to a NextUpdate it must carry.
+	// Past NextUpdate a revocation since then would not be on it; with no
+	// NextUpdate it never goes stale; before ThisUpdate it is not yet issued.
+	now := time.Now()
+	switch {
+	case crl.NextUpdate.IsZero():
+		return false, false, errors.New("no next update: the CRL has no freshness bound")
+	case now.Before(crl.ThisUpdate):
+		return false, false, fmt.Errorf("not yet in force: this update is %s", crl.ThisUpdate.UTC().Format(time.RFC3339))
+	case now.After(crl.NextUpdate):
+		return false, false, fmt.Errorf("stale: next update was %s", crl.NextUpdate.UTC().Format(time.RFC3339))
 	}
 	return false, true, nil
 }
