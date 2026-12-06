@@ -586,3 +586,22 @@ func TestVerify_SuppliedIntermediateOutlivingExpiredRootKeepsItsRevocation(t *te
 		t.Fatalf("unauthenticated platform issuer: Valid=%v Revoked=%v errors=%v, want undetermined", und.Valid, und.Revoked, und.Errors)
 	}
 }
+
+// TestVerify_EndEntityAnchorIsRejected: an end-entity certificate passed
+// straight to Verify or Chains as a trust anchor anchors nothing, not
+// even itself.
+func TestVerify_EndEntityAnchorIsRejected(t *testing.T) {
+	root := issue(t, "Platform Root", nil, true, nil, nil)
+	selfSigned := issue(t, "self.example.com", nil, false, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, nil)
+	ca := &fakeCA{root: root.cert, issuing: root.cert}
+
+	if chains, err := Chains(ca, []*x509.Certificate{selfSigned.cert}, selfSigned.cert); err == nil {
+		t.Fatalf("Chains with an end-entity anchor: chains=%d, want an error", len(chains))
+	}
+	res := Verify(context.Background(), ca, PlatformResolver(ca, storesOf(nil)), Request{
+		Cert: selfSigned.cert, TrustedRoots: []*x509.Certificate{selfSigned.cert},
+	})
+	if res.Valid {
+		t.Fatalf("end-entity trusted as itself: Valid=%v chain=%v, want invalid", res.Valid, res.Chain)
+	}
+}
