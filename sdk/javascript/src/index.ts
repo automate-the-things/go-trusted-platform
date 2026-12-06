@@ -859,7 +859,8 @@ export type {
 } from './types/dns.js';
 
 // Gateway types: the telemetry snapshot the control plane caches for each
-// reporting gatewayd (#594), and the fleet read that returns them.
+// reporting gatewayd (#594), and the fleet read that returns them; the
+// load-balancer VIP, NAT64 status and perf types (#2052).
 export type {
   GatewaySnapshot,
   GatewaySnapshotHealth,
@@ -875,6 +876,19 @@ export type {
   GatewaySnapshotNATUplink,
   GatewaySnapshotPipeline,
   ListGatewayStateResponse,
+  LBVIPKey,
+  LBBackend,
+  LBBackendStatus,
+  AddVIPRequest,
+  LBVIP,
+  ListVIPsResponse,
+  GatewayActionResult,
+  LBStatus,
+  PerfFlowsRequest,
+  PerfFlowsResult,
+  PerfDatapath,
+  PerfConntrack,
+  NAT64Status,
 } from './types/gateway.js';
 
 // SDN types

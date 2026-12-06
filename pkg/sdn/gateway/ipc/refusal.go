@@ -44,6 +44,7 @@ var sentinelRefusals = []struct {
 	{ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_LB_TOO_MANY_BACKENDS, loadbalancer.ErrTooManyBackends},
 	{ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_LB_INVALID_BACKEND, loadbalancer.ErrInvalidBackend},
 	{ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_LB_DUPLICATE_BACKEND, loadbalancer.ErrDuplicateBackend},
+	{ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_LB_BACKEND_IN_USE, loadbalancer.ErrBackendInUse},
 	{ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_NAT64_NOT_STARTED, nat64.ErrNotStarted},
 	{ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_PERF_NO_BRIDGE_AVAILABLE, perf.ErrNoBridgeAvailable},
 	{ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_PERF_APPCTL_UNAVAILABLE, perf.ErrAppCtlUnavailable},
