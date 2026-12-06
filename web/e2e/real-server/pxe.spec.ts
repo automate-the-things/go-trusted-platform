@@ -51,9 +51,15 @@ function testMAC(): string {
 const TO_AUTHORIZING = ['BOOTING', 'INSTALLING', 'INSTALL_COMPLETE', 'ENROLLING', 'ENROLLED', 'AUTHORIZING'] as const;
 
 /** Registers the device through the UI and returns the ID the server gave it. */
+/** The switch port the lifecycle tests register their devices on. */
+const E2E_PORT_ID = 'e2e-pxe-port';
+
 async function registerThroughUI(page: Page, mac: string): Promise<string> {
   await page.getByRole('button', { name: 'Register Device' }).click();
   await page.getByLabel('MAC Address *').fill(mac);
+  // Register stays disabled until both the MAC and the Port ID are set
+  // (Codex review 6207453965).
+  await page.getByLabel('Port ID *').fill(E2E_PORT_ID);
   const registered = page.waitForResponse(
     (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === DEVICES_PATH,
   );
