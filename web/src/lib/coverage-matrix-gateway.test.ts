@@ -98,7 +98,7 @@ describe('coverage matrix: GatewayService (#2051)', () => {
   });
 
   it('names files that exist', () => {
-    expect(fs.existsSync(path.resolve(process.cwd(), 'src/app', ipamPage))).toBe(true);
-    expect(fs.existsSync(path.resolve(process.cwd(), 'e2e', ipamSpec))).toBe(true);
+    expect(fs.existsSync(path.resolve(process.cwd(), 'src/app/(dashboard)/networking/ipam/page.tsx')), ipamPage).toBe(true);
+    expect(fs.existsSync(path.resolve(process.cwd(), 'e2e/real-server/ipam.spec.ts')), ipamSpec).toBe(true);
   });
 });
