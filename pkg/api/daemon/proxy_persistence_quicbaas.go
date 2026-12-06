@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 	"hash/fnv"
+	"reflect"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -254,6 +255,10 @@ type QuicBaaSProxyPersistence struct {
 	pools  *quicbaas.GenericDAO[*ProxyPoolEntity]
 	legacy legacySlots
 
+	// mu is shared by every persistence over the same Storage; each save
+	// and delete holds it from its ownership check through its write.
+	mu *sync.Mutex
+
 	// afterOwnershipCheck, when set by a test, runs between a save's
 	// ownership check and its write.
 	afterOwnershipCheck func()
@@ -266,7 +271,26 @@ func NewQuicBaaSProxyPersistence(storage quicbaas.Storage, logger *logging.Logge
 			func() *ProxyRouteEntity { return &ProxyRouteEntity{} }, logger, opts...),
 		pools: quicbaas.NewGenericDAO[*ProxyPoolEntity](storage, entityTypeProxyPool,
 			func() *ProxyPoolEntity { return &ProxyPoolEntity{} }, logger, opts...),
+		mu: proxyStorageLock(storage),
 	}
+}
+
+// proxyStorageLocks holds one mutex per backing Storage, so every proxy
+// persistence over the same backend in this process serialises its
+// ownership check and the write it guards.
+var proxyStorageLocks sync.Map
+
+// proxyStorageLock returns the mutex shared by every proxy persistence
+// over storage. The entity KV of the pinned go-quicbaas has no conditional
+// put or delete, and its transaction client is a declared gap
+// (go-quicbaas #1319), so the check and the write cannot be one datastore
+// operation: writers in different processes are not serialised here.
+func proxyStorageLock(storage quicbaas.Storage) *sync.Mutex {
+	if storage == nil || !reflect.TypeOf(storage).Comparable() {
+		return &sync.Mutex{}
+	}
+	mu, _ := proxyStorageLocks.LoadOrStore(storage, &sync.Mutex{})
+	return mu.(*sync.Mutex)
 }
 
 // lookupRoute reads a route record through the storage's strict lookup.
@@ -325,6 +349,8 @@ func (p *QuicBaaSProxyPersistence) SaveRoute(ctx context.Context, route proxy.Ro
 
 // saveRoute checks the owner of slot id and saves route there.
 func (p *QuicBaaSProxyPersistence) saveRoute(ctx context.Context, id uint64, route proxy.RouteConfig) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if err := checkProxyNaturalKey(ctx, p.lookupRoute, entityTypeProxyRoute, id, route.ID); err != nil {
 		return err
 	}
@@ -337,6 +363,8 @@ func (p *QuicBaaSProxyPersistence) saveRoute(ctx context.Context, id uint64, rou
 // DeleteRoute removes a route by ID: the legacy record Load found for it,
 // else the record under the hash of the ID's bytes.
 func (p *QuicBaaSProxyPersistence) DeleteRoute(ctx context.Context, routeID string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	id := p.legacy.slot(entityTypeProxyRoute, routeID)
 	if err := checkProxyNaturalKey(ctx, p.lookupRoute, entityTypeProxyRoute, id, routeID); err != nil {
 		return err
@@ -353,6 +381,8 @@ func (p *QuicBaaSProxyPersistence) SavePool(ctx context.Context, pool proxy.Back
 	if err := checkProxyWriteID(entityTypeProxyPool, pool.ID); err != nil {
 		return err
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	id := p.legacy.slot(entityTypeProxyPool, pool.ID)
 	if err := checkProxyNaturalKey(ctx, p.lookupPool, entityTypeProxyPool, id, pool.ID); err != nil {
 		return err
@@ -362,6 +392,8 @@ func (p *QuicBaaSProxyPersistence) SavePool(ctx context.Context, pool proxy.Back
 
 // DeletePool removes a backend pool by ID, as DeleteRoute does a route.
 func (p *QuicBaaSProxyPersistence) DeletePool(ctx context.Context, poolID string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	id := p.legacy.slot(entityTypeProxyPool, poolID)
 	if err := checkProxyNaturalKey(ctx, p.lookupPool, entityTypeProxyPool, id, poolID); err != nil {
 		return err
