@@ -397,6 +397,14 @@ type GenerateWrappedDataKeyResponse struct {
 	WrappedKey    []byte `json:"wrapped_key"`
 }
 
+// CarriesKeyMaterial keeps the plaintext and wrapped data key out of the
+// response writer's debug log (response.KeyMaterial).
+func (*GenerateDataKeyResponse) CarriesKeyMaterial() {}
+
+// CarriesKeyMaterial keeps the wrapped data key out of the response
+// writer's debug log (response.KeyMaterial).
+func (*GenerateWrappedDataKeyResponse) CarriesKeyMaterial() {}
+
 // =============================================================================
 // DEK requests / responses (SDK dek.Client)
 // =============================================================================
