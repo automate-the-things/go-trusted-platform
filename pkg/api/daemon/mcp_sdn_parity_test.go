@@ -193,7 +193,7 @@ func TestSDNMCPSuccessMatchesGRPC(t *testing.T) {
 
 	t.Run("flush_flows", func(t *testing.T) {
 		sdnService, mockOVS, registry := newSDNParityFixture(t)
-		mockOVS.OnListFlows(func(context.Context, string) ([]*ovs.Flow, error) {
+		mockOVS.OnGetFlowStats(func(context.Context, string, string) ([]*ovs.Flow, error) {
 			return []*ovs.Flow{{Cookie: "0x1"}, {Cookie: "0x2"}}, nil
 		})
 

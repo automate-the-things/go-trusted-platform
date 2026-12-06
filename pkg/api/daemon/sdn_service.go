@@ -836,8 +836,10 @@ func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsR
 
 	client := s.getOVSClient()
 
-	// Get current flow count before deletion
-	flows, err := client.ListFlows(ctx, bridgeName)
+	// Read every flow with its match and actions: ListFlows renders
+	// neither, so a DROP or table handoff could pass for the default
+	// NORMAL flow (Codex P1 on #2180).
+	flows, err := client.GetFlowStats(ctx, bridgeName, "")
 	if err != nil {
 		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to list flows: %v", err))
 	}
@@ -2374,10 +2376,11 @@ func bridgeDefaultFlow(f *ovs.Flow) bool {
 	if f.Table != 0 || f.Priority != 0 || strings.TrimSpace(f.Match) != "" {
 		return false
 	}
-	// ListFlows renders no actions; a rendered one must be NORMAL. No zone
-	// or policy rule is installed at priority 0.
-	actions := strings.TrimSpace(f.Actions)
-	return actions == "" || strings.EqualFold(actions, "normal")
+	// Only a positively identified NORMAL action: GetFlowStats renders an
+	// undecodable action as "" and no action as "drop", neither of which
+	// is the bridge's default flow. No zone or policy rule is installed at
+	// priority 0.
+	return strings.EqualFold(strings.TrimSpace(f.Actions), "normal")
 }
 
 // storePolicy writes the policy record under the write lock and returns

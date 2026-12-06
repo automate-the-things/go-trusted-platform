@@ -29,6 +29,9 @@ import (
 func newPolicyFlowsService(t *testing.T) (*SDNService, *ConfigurableMockOVSClient) {
 	t.Helper()
 	mockClient := NewConfigurableMockOVSClient()
+	// An empty bridge unless a test installs flows: the mock's default
+	// GetFlowStats row is no flow a switch renders.
+	mockClient.OnGetFlowStats(func(context.Context, string, string) ([]*ovs.Flow, error) { return nil, nil })
 	svc := newTestSDNService(mockClient)
 	svc.bridges["br0"] = &bridgeResource{id: "uuid-br0", name: "br0"}
 	return svc, mockClient
@@ -87,7 +90,7 @@ func applyACLPolicy(t *testing.T, svc *SDNService) string {
 // carries the policy cookie namespace (Codex round 1 on #2553).
 func TestSDNService_FlushFlows_FlushesNonPolicyFlows(t *testing.T) {
 	svc, m := newPolicyFlowsService(t)
-	m.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
+	m.OnGetFlowStats(func(ctx context.Context, bridgeName, _ string) ([]*ovs.Flow, error) {
 		return []*ovs.Flow{
 			{Cookie: "0x0", Table: 0, Priority: 0, Actions: "NORMAL"},
 			{Cookie: "0x1234", Table: 1, Priority: 10},
@@ -117,7 +120,7 @@ func TestSDNService_FlushFlows_FlushesNonPolicyFlows(t *testing.T) {
 func TestFlushFlows_RefusesLivePolicyCookieAfterRestart(t *testing.T) {
 	t.Run("live policy cookie refuses", func(t *testing.T) {
 		svc, m := newPolicyFlowsService(t)
-		m.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
+		m.OnGetFlowStats(func(ctx context.Context, bridgeName, _ string) ([]*ovs.Flow, error) {
 			return []*ovs.Flow{
 				{Cookie: "0x0", Table: 0, Priority: 0},
 				{Cookie: fmt.Sprintf("0x%x", policyFlowCookie("p1", 0)), Table: 0, Priority: 100},
@@ -133,7 +136,7 @@ func TestFlushFlows_RefusesLivePolicyCookieAfterRestart(t *testing.T) {
 
 	t.Run("ownerless cookie still flushes", func(t *testing.T) {
 		svc, m := newPolicyFlowsService(t)
-		m.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
+		m.OnGetFlowStats(func(ctx context.Context, bridgeName, _ string) ([]*ovs.Flow, error) {
 			return []*ovs.Flow{
 				{Cookie: "0x77", Table: 0, Priority: 100},
 			}, nil
@@ -159,7 +162,7 @@ func TestFlushFlows_RefusesControllerOwnedFlows(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			svc, m := newPolicyFlowsService(t)
-			m.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
+			m.OnGetFlowStats(func(ctx context.Context, bridgeName, _ string) ([]*ovs.Flow, error) {
 				return []*ovs.Flow{
 					{Cookie: "0x0", Table: 0, Priority: 0},
 					{Cookie: cookie, Table: 0, Priority: 100},
@@ -183,7 +186,7 @@ func TestFlushFlows_RefusesControllerOwnedFlows(t *testing.T) {
 // but the bridge's own priority-0 NORMAL flow refuses it (Codex P0 on #2180).
 func TestFlushFlows_RefusesUnmarkedRules(t *testing.T) {
 	svc, m := newPolicyFlowsService(t)
-	m.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
+	m.OnGetFlowStats(func(ctx context.Context, bridgeName, _ string) ([]*ovs.Flow, error) {
 		return []*ovs.Flow{
 			{Cookie: "0x0", Table: 0, Priority: 0, Actions: "NORMAL"},
 			{Cookie: "0x0", Table: 0, Priority: 100, Match: "in_port=3", Actions: "drop"},
@@ -244,7 +247,7 @@ func TestFlushFlows_RefusesZoneEnforcementBridge(t *testing.T) {
 	svc := newTestSDNService(mockClient)
 	WithZoneEnforcementBridge("br0")(svc)
 	svc.bridges["br0"] = &bridgeResource{id: "uuid-br0", name: "br0"}
-	mockClient.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
+	mockClient.OnGetFlowStats(func(ctx context.Context, bridgeName, _ string) ([]*ovs.Flow, error) {
 		return []*ovs.Flow{{Cookie: "0x0", Table: 0, Priority: 0, Actions: "NORMAL"}}, nil
 	})
 
@@ -268,7 +271,7 @@ func TestSDNServiceUnit_FlushFlowsRejectsTable(t *testing.T) {
 	_, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0", Table: platformv1.FlowTable_FLOW_TABLE_1})
 	require.Error(t, err)
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
-	assert.Zero(t, m.GetCallCount("ListFlows"))
+	assert.Zero(t, m.GetCallCount("GetFlowStats"))
 	assert.Zero(t, m.GetCallCount("DeleteAllFlows"))
 
 	resp, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0", Table: platformv1.FlowTable_FLOW_TABLE_UNSPECIFIED})
@@ -292,6 +295,7 @@ func TestSDNService_FlushFlows_RefusesPolicyOwnedBridge(t *testing.T) {
 		fs.rules = make(map[string]uint64)
 		return nil
 	})
+	m.OnGetFlowStats(func(context.Context, string, string) ([]*ovs.Flow, error) { return nil, nil })
 	svc := newDeleteCleanupSDNService(t, m)
 	ctx := context.Background()
 	const id = "a"

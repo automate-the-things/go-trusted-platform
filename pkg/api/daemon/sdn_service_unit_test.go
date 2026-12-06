@@ -1286,7 +1286,7 @@ func TestSDNServiceUnit_ListFlows_OVSError(t *testing.T) {
 
 func TestSDNServiceUnit_FlushFlows_Success(t *testing.T) {
 	mockClient := NewConfigurableMockOVSClient()
-	mockClient.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
+	mockClient.OnGetFlowStats(func(ctx context.Context, bridgeName, _ string) ([]*ovs.Flow, error) {
 		return []*ovs.Flow{{Cookie: "0x1"}, {Cookie: "0x2"}, {Cookie: "0x3"}}, nil // 3 flows
 	})
 	mockClient.OnDeleteFlowsByCookie(func(ctx context.Context, bridgeName string, cookie, cookieMask uint64) error {
@@ -1309,7 +1309,7 @@ func TestSDNServiceUnit_FlushFlows_Success(t *testing.T) {
 
 func TestSDNServiceUnit_FlushFlows_ListError(t *testing.T) {
 	mockClient := NewConfigurableMockOVSClient()
-	mockClient.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
+	mockClient.OnGetFlowStats(func(ctx context.Context, bridgeName, _ string) ([]*ovs.Flow, error) {
 		return nil, errors.New("list failed")
 	})
 
@@ -1327,7 +1327,7 @@ func TestSDNServiceUnit_FlushFlows_ListError(t *testing.T) {
 
 func TestSDNServiceUnit_FlushFlows_DeleteError(t *testing.T) {
 	mockClient := NewConfigurableMockOVSClient()
-	mockClient.OnListFlows(func(ctx context.Context, bridgeName string) ([]*ovs.Flow, error) {
+	mockClient.OnGetFlowStats(func(ctx context.Context, bridgeName, _ string) ([]*ovs.Flow, error) {
 		return []*ovs.Flow{{Cookie: "0x1"}}, nil
 	})
 	mockClient.OnDeleteFlowsByCookie(func(ctx context.Context, bridgeName string, cookie, cookieMask uint64) error {
