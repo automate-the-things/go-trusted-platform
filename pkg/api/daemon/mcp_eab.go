@@ -403,6 +403,11 @@ func (p *MCPServiceProvider) EABValidateCredential(
 			"error_message": err.Error(),
 		}, nil
 	}
+	// The gRPC twin refuses another tenant's credential after Validate;
+	// MCP answers the same (#2714).
+	if err := p.authorizeEABCredential(ctx, cred); err != nil {
+		return nil, err
+	}
 	return map[string]interface{}{
 		"valid":      true,
 		"credential": eabCredentialJSON(cred, false),
