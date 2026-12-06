@@ -360,14 +360,17 @@ func (a *CLIAdapter) InitTenantBarrier(ctx context.Context, opts InitTenantBarri
 }
 
 // UnsealTenantBarrier unseals a per-tenant barrier via
-// `platformctl tenant barrier unseal <name>`.
+// `platformctl tenant barrier unseal <name> --key-file -`. The key bytes go
+// on stdin, exactly as given, never in argv.
 func (a *CLIAdapter) UnsealTenantBarrier(ctx context.Context, opts UnsealTenantBarrierOptions) (*UnsealTenantBarrierResult, error) {
 	name, err := a.nameForID(ctx, opts.TenantID)
 	if err != nil {
 		return nil, err
 	}
 
-	args := []string{"tenant", "barrier", "unseal", name, "--passphrase-file", "-"}
+	// Key is bytes: --key-file - sends them exactly, where --passphrase-file
+	// would trim a trailing LF or CR and change a legacy key.
+	args := []string{"tenant", "barrier", "unseal", name, "--key-file", "-"}
 
 	var resp struct {
 		TenantName string `json:"tenant_name"`

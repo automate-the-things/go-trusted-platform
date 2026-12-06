@@ -495,6 +495,9 @@ func (h *TenantHandlers) RegisterRoutes(router *mux.Router) {
 	router.HandleFunc("/api/v1/tenants/{id}/quotas", h.ownOrSystem(scopeTenantWrite, h.handleUpdateQuotas)).Methods(http.MethodPut)
 	router.HandleFunc("/api/v1/tenants/{id}/usage", h.ownOrSystem(scopeTenantRead, h.handleGetUsage)).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/tenants/{id}/check-quota", h.ownOrSystem(scopeTenantRead, h.handleCheckQuota)).Methods(http.MethodPost)
+	// The SDK path the webservice router serves, answered in the SDK's
+	// response shape (#2067); /check-quota above keeps its own shape.
+	router.HandleFunc("/api/v1/tenants/{id}/quota-check", h.ownOrSystem(scopeTenantRead, h.handleSDKCheckQuota)).Methods(http.MethodPost)
 
 	// DEK operations
 	router.HandleFunc("/api/v1/tenants/{id}/dek/rotate", h.ownOrSystem(scopeTenantWrite, h.handleRotateTenantDEK)).Methods(http.MethodPost)
@@ -1038,35 +1041,71 @@ func (h *TenantHandlers) handleGetUsage(w http.ResponseWriter, r *http.Request) 
 
 // handleCheckQuota handles POST /api/v1/tenants/{id}/check-quota
 func (h *TenantHandlers) handleCheckQuota(w http.ResponseWriter, r *http.Request) {
+	resp, ok := h.checkQuota(w, r)
+	if !ok {
+		return
+	}
+	h.writeJSON(w, http.StatusOK, resp)
+}
+
+// SDKCheckQuotaResponse is the quota decision in the shape of the
+// webservice router's /quota-check answer, which the JavaScript SDK reads.
+type SDKCheckQuotaResponse struct {
+	TenantID  string `json:"tenantId"`
+	Resource  string `json:"resource"`
+	Amount    int64  `json:"amount"`
+	Available bool   `json:"available"`
+	Message   string `json:"message,omitempty"`
+}
+
+// handleSDKCheckQuota handles POST /api/v1/tenants/{id}/quota-check: the
+// same decision as /check-quota, with the decision in `available`.
+func (h *TenantHandlers) handleSDKCheckQuota(w http.ResponseWriter, r *http.Request) {
+	resp, ok := h.checkQuota(w, r)
+	if !ok {
+		return
+	}
+	h.writeJSON(w, http.StatusOK, SDKCheckQuotaResponse{
+		TenantID:  resp.TenantID,
+		Resource:  resp.Resource,
+		Amount:    resp.Amount,
+		Available: resp.Allowed,
+		Message:   resp.Message,
+	})
+}
+
+// checkQuota decodes a quota check and asks the manager. On a failure it has
+// written the error and returns false.
+func (h *TenantHandlers) checkQuota(w http.ResponseWriter, r *http.Request) (CheckQuotaResponse, bool) {
 	ctx := r.Context()
 
 	if h.manager == nil {
 		h.writeError(w, http.StatusServiceUnavailable, ErrTenantManagerNotAvailable{})
-		return
+		return CheckQuotaResponse{}, false
 	}
 
 	vars := mux.Vars(r)
 	tenantID := vars["id"]
 	if tenantID == "" {
 		h.writeError(w, http.StatusBadRequest, ErrInvalidTenantID{})
-		return
+		return CheckQuotaResponse{}, false
 	}
 
 	var req CheckQuotaRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.writeError(w, http.StatusBadRequest, ErrInvalidRequestBody{Reason: err.Error()})
-		return
+		return CheckQuotaResponse{}, false
 	}
 
 	if req.Resource == "" {
 		h.writeError(w, http.StatusBadRequest, ErrMissingRequiredField{Field: "resource"})
-		return
+		return CheckQuotaResponse{}, false
 	}
 
 	resourceType := quota.ResourceType(req.Resource)
 	if !resourceType.IsValid() {
 		h.writeError(w, http.StatusBadRequest, ErrInvalidResourceType{Resource: req.Resource})
-		return
+		return CheckQuotaResponse{}, false
 	}
 
 	err := h.manager.CheckQuota(ctx, tenantID, resourceType, req.Amount)
@@ -1074,7 +1113,7 @@ func (h *TenantHandlers) handleCheckQuota(w http.ResponseWriter, r *http.Request
 	// unknown tenant, is an error the caller must see.
 	if err != nil && !tenant.IsQuotaExceeded(err) {
 		h.writeTenantError(w, "check_quota", err)
-		return
+		return CheckQuotaResponse{}, false
 	}
 
 	resp := CheckQuotaResponse{
@@ -1090,8 +1129,7 @@ func (h *TenantHandlers) handleCheckQuota(w http.ResponseWriter, r *http.Request
 	} else {
 		resp.Message = "quota available"
 	}
-
-	h.writeJSON(w, http.StatusOK, resp)
+	return resp, true
 }
 
 // =============================================================================
