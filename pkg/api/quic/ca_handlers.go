@@ -305,7 +305,12 @@ type CARenewResponse struct {
 type CAVerifyRequest struct {
 	CertificatePem string `codec:"certificate_pem"`
 	CertificateDer []byte `codec:"certificate_der"`
-	CheckRevoked   bool   `codec:"check_revoked"`
+	// CheckRevoked is the legacy name of VerifyRevocation; either asks for
+	// the revocation check.
+	CheckRevoked     bool     `codec:"check_revoked"`
+	VerifyRevocation bool     `codec:"verify_revocation"`
+	VerifyExpiration bool     `codec:"verify_expiration"`
+	TrustedRoots     [][]byte `codec:"trusted_roots"`
 }
 
 // CAVerifyResponse represents a certificate verification response
@@ -316,6 +321,10 @@ type CAVerifyResponse struct {
 	Errors    []string              `codec:"errors"`
 	Revoked   bool                  `codec:"revoked"`
 	Timestamp int64                 `codec:"timestamp"`
+	// Warnings and ChainSerials carry the rest of the shared verdict
+	// (caverify.Result) the gRPC service returns.
+	Warnings     []string `codec:"warnings"`
+	ChainSerials []string `codec:"chain_serials"`
 }
 
 // CACRLRequest represents a CRL retrieval request
@@ -746,71 +755,59 @@ func (h *CAHandler) handleVerify(ctx context.Context, req *quicwire.Request) *qu
 		return h.errorResponse(quicwire.StatusInvalidArgument, ErrCAParseFailed{Cause: err})
 	}
 
-	chains, err := caverify.Chains(h.ca, nil, cert)
+	roots, err := caverify.ParseTrustedRoots(verifyReq.TrustedRoots)
 	if err != nil {
-		resp := &CAVerifyResponse{
-			Valid:     false,
-			Status:    "INVALID",
-			Errors:    []string{err.Error()},
-			Timestamp: time.Now().Unix(),
-		}
-		payload, encErr := quicwire.EncodePayload(resp)
-		if encErr != nil {
-			return h.errorResponse(quicwire.StatusInternalError, ErrCAEncodingFailed{Cause: encErr})
-		}
-		return &quicwire.Response{
-			Status:  quicwire.StatusOK,
-			Payload: payload,
-		}
+		return h.errorResponse(quicwire.StatusInvalidArgument, ErrCAParseFailed{Cause: err})
+	}
+
+	// The shared decision every transport returns (docs/SPEC.md parity):
+	// supplied roots anchor chains, and a revocation the platform recorded
+	// is reported even when the chain fails on time alone.
+	result := caverify.Verify(ctx, h.ca, caverify.PlatformResolver(h.ca, caverify.CAStores(h.objStorage, h.platformDir)), caverify.Request{
+		Cert:             cert,
+		TrustedRoots:     roots,
+		VerifyExpiration: verifyReq.VerifyExpiration,
+		VerifyRevocation: verifyReq.VerifyRevocation || verifyReq.CheckRevoked,
+	})
+	if result.RevocationErr != nil && h.logger != nil {
+		h.logger.Warn("CA verify: revocation status could not be determined",
+			"serial", cert.SerialNumber.Text(10),
+			"error", result.RevocationErr)
 	}
 
 	now := time.Now()
-	certStatus := "VALID"
-	if now.Before(cert.NotBefore) {
+	var certStatus string
+	switch {
+	case result.Revoked:
+		certStatus = "REVOKED"
+	case result.RevocationErr != nil:
+		certStatus = "REVOCATION_UNKNOWN"
+	case now.Before(cert.NotBefore):
 		certStatus = "NOT_YET_VALID"
-	} else if now.After(cert.NotAfter) {
+	case now.After(cert.NotAfter):
 		certStatus = "EXPIRED"
-	}
-
-	// Check CRL revocation status if requested
-	var revoked bool
-	var verifyErrors []string
-	if verifyReq.CheckRevoked {
-		// Every certificate below the anchor is checked against its own
-		// issuer's authoritative source; one chain must pass.
-		var revErr error
-		var passing []*x509.Certificate
-		revoked, passing, revErr = caverify.ChainsRevocation(ctx, chains, caverify.PlatformResolver(h.ca, caverify.CAStores(h.objStorage, h.platformDir)))
-		switch {
-		case revoked:
-			certStatus = "REVOKED"
-		case revErr == nil:
-			chains = [][]*x509.Certificate{passing}
-		default:
-			if h.logger != nil {
-				h.logger.Warn("CA verify: revocation status could not be determined",
-					"serial", cert.SerialNumber.Text(10),
-					"error", revErr)
-			}
-			certStatus = "REVOCATION_UNKNOWN"
-			verifyErrors = append(verifyErrors, caverify.ErrRevocationUndetermined.Error())
-		}
+	case !result.Valid:
+		certStatus = "INVALID"
+	default:
+		certStatus = "VALID"
 	}
 
 	var chainSummaries []*CertificateSummary
-	if len(chains) > 0 {
-		for _, c := range chains[0] {
+	if chains, chainErr := caverify.Chains(h.ca, roots, cert); chainErr == nil {
+		for _, c := range reportedChain(chains, result.Chain) {
 			chainSummaries = append(chainSummaries, h.certToSummary(c))
 		}
 	}
 
 	resp := &CAVerifyResponse{
-		Valid:     certStatus == "VALID",
-		Status:    certStatus,
-		Chain:     chainSummaries,
-		Errors:    verifyErrors,
-		Timestamp: time.Now().Unix(),
-		Revoked:   revoked,
+		Valid:        result.Valid,
+		Status:       certStatus,
+		Chain:        chainSummaries,
+		Errors:       result.Errors,
+		Warnings:     result.Warnings,
+		ChainSerials: result.Chain,
+		Timestamp:    now.Unix(),
+		Revoked:      result.Revoked,
 	}
 
 	payload, err := quicwire.EncodePayload(resp)
@@ -822,6 +819,30 @@ func (h *CAHandler) handleVerify(ctx context.Context, req *quicwire.Request) *qu
 		Status:  quicwire.StatusOK,
 		Payload: payload,
 	}
+}
+
+// reportedChain returns the chain whose serials (hex, as caverify.Result
+// reports them) are serials, or the first chain when none matches.
+func reportedChain(chains [][]*x509.Certificate, serials []string) []*x509.Certificate {
+	if len(chains) == 0 {
+		return nil
+	}
+	for _, chain := range chains {
+		if len(chain) != len(serials) {
+			continue
+		}
+		match := true
+		for i, c := range chain {
+			if hex.EncodeToString(c.SerialNumber.Bytes()) != serials[i] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return chain
+		}
+	}
+	return chains[0]
 }
 
 // handleCRL returns the Certificate Revocation List
