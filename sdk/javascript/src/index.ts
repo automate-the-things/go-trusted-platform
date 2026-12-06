@@ -1114,6 +1114,7 @@ export type {
   ExtendBundlePCRResponse,
   ReadBundlePCRResponse,
   GetBundleStateResponse,
+  ImportBundleResponse,
 } from './types/vtpm.js';
 
 // VPN types
