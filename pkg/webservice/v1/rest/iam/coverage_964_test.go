@@ -886,6 +886,35 @@ func TestCov964ParsePolicyRulesFromYAML_RefusesWhatItCannotCarry(t *testing.T) {
 	}
 }
 
+// A rule key the parser does not know is refused: yaml.Unmarshal would
+// drop it, so a misspelled subject restriction would vanish and a
+// misspelled effect would fall back to allow.
+func TestCov964ParsePolicyRulesFromYAML_RefusesUnknownRuleFields(t *testing.T) {
+	for name, doc := range map[string]string{
+		"misspelled subjects": "rules:\n  - name: office\n    actions: [\"iam:get\"]\n    subjcts: [\"user:bob\"]\n",
+		"misspelled effect":   "spec:\n  rules:\n    - name: office\n      efect: deny\n      actions: [\"iam:get\"]\n",
+		"unknown key":         "spec:\n  rules:\n    - name: office\n      actions: [\"iam:get\"]\n      condition: weekdays\n",
+		"rule not a mapping":  "rules:\n  - office\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := parsePolicyRulesFromYAML(doc)
+			var spec ErrInvalidPolicySpec
+			require.ErrorAs(t, err, &spec)
+		})
+	}
+}
+
+// The document's own metadata (apiVersion, kind, metadata, spec fields
+// beside rules) stays accepted; only rule keys are strict.
+func TestCov964ParsePolicyRulesFromYAML_KeepsDocumentMetadata(t *testing.T) {
+	doc := "apiVersion: iam/v1\nkind: Policy\nmetadata:\n  name: office\n  labels: {team: ops}\nspec:\n  description: office hours\n  rules:\n    - name: office\n      effect: deny\n      priority: 3\n      actions: [\"iam:get\"]\n      resources: [\"*\"]\n"
+	rules, err := parsePolicyRulesFromYAML(doc)
+	require.NoError(t, err)
+	require.Len(t, rules, 1)
+	assert.Equal(t, iamsdk.EffectDeny, rules[0].Effect)
+	assert.Equal(t, 3, rules[0].Priority)
+}
+
 // Creating a policy whose rule carries a condition never reaches IAM as an
 // unconditional rule: the adapter refuses it as an invalid spec (HTTP 400).
 func TestCov964Adapter_CreatePolicyRefusesConditionalRule(t *testing.T) {
