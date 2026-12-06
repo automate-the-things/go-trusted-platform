@@ -6,17 +6,21 @@ import { PageHeader } from '@/components/layout/page-header';
 import { useAuth } from '@/contexts/AuthContext';
 
 export default function TenantBarrierPage() {
-  const { tenantId } = useAuth();
+  const { tenantId, user } = useAuth();
+  // The session identity: a tenant switch or a user switch within the same
+  // tenant both change it.
+  const session = `${tenantId}:${user?.id ?? ''}`;
 
   return (
     <div className="space-y-6">
       <PageHeader title="Tenant keys" description="The tenant's key barrier and data encryption key" />
       {tenantId ? (
         <>
-          {/* Keyed by tenant: a tenant switch remounts the cards, so no open
-              dialog or form state from the previous tenant survives. */}
-          <TenantBarrierCard key={`barrier-${tenantId}`} tenantId={tenantId} />
-          <TenantDEKCard key={`dek-${tenantId}`} tenantId={tenantId} />
+          {/* Keyed by tenant and user: a tenant switch or a user switch remounts
+              the cards, so no open dialog or form state (a typed passphrase)
+              from the previous session survives. */}
+          <TenantBarrierCard key={`barrier-${session}`} tenantId={tenantId} />
+          <TenantDEKCard key={`dek-${session}`} tenantId={tenantId} />
         </>
       ) : (
         <p className="text-sm text-muted-foreground">No tenant selected</p>

@@ -136,6 +136,76 @@ describe('TenantDEKCard', () => {
     expect(status.textContent).not.toContain('version 3');
   });
 
+  // Wraps the stubbed fetch: once the rotate POST has gone out, later status
+  // reads fail; with loseRotateAnswer the POST commits but its answer is lost.
+  function afterRotate({ loseRotateAnswer = false, failReads = false }) {
+    const inner = globalThis.fetch;
+    let rotated = false;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'POST' && url.pathname === '/api/v1/tenants/t1/dek/rotate') {
+        const res = await inner(input, init);
+        rotated = true;
+        if (loseRotateAnswer) {
+          throw new TypeError('Failed to fetch');
+        }
+        return res;
+      }
+      if (rotated && failReads && method === 'GET' && url.pathname === '/api/v1/tenants/t1/dek') {
+        await inner(input, init);
+        return new Response(JSON.stringify({ success: false, error: 'dek status unavailable' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return inner(input, init);
+    });
+  }
+
+  it('never shows the pre-rotation version once a rotation committed and the re-read failed', async () => {
+    const sent = stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      'GET /api/v1/tenants/t1/dek': dekStatus,
+      'POST /api/v1/tenants/t1/dek/rotate': ok({ tenantId: 't1', oldVersion: 3, newVersion: 4 }),
+    });
+    afterRotate({ failReads: true });
+    renderCard();
+
+    const status = await screen.findByTestId('tenant-dek-status');
+    await waitFor(() => expect(status.textContent).toContain('version 3'));
+    fireEvent.click(await enabledButton('Rotate DEK'));
+    await screen.findByText('Rotate the tenant DEK?');
+    fireEvent.click(await enabledButton('Rotate'));
+
+    const rotated = await screen.findByTestId('tenant-dek-rotated');
+    await waitFor(() => expect(rotated.textContent).toContain('version 4'));
+    await waitFor(() => expect(statusReads(sent)).toBe(2));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByTestId('tenant-dek-status').textContent).not.toContain('version 3');
+  });
+
+  it('re-reads the status when the rotate answer is lost', async () => {
+    const sent = stubControlPlane({
+      'GET /api/v1/capabilities': caps(),
+      'GET /api/v1/tenants/t1/dek': dekStatus,
+      'POST /api/v1/tenants/t1/dek/rotate': ok({ tenantId: 't1', oldVersion: 3, newVersion: 4 }),
+    });
+    afterRotate({ loseRotateAnswer: true });
+    renderCard();
+
+    await waitFor(() => expect(statusReads(sent)).toBe(1));
+    fireEvent.click(await enabledButton('Rotate DEK'));
+    await screen.findByText('Rotate the tenant DEK?');
+    fireEvent.click(await enabledButton('Rotate'));
+
+    await waitFor(() =>
+      expect(sent).toContainEqual(expect.objectContaining({ method: 'POST', path: '/api/v1/tenants/t1/dek/rotate' }))
+    );
+    // The rotation may have committed: the card reads the status again.
+    await waitFor(() => expect(statusReads(sent)).toBe(2));
+  });
+
   it('withholds the status read and rotate the server does not offer', async () => {
     const sent = stubControlPlane({
       'GET /api/v1/capabilities': caps([STATUS, ROTATE]),
@@ -169,6 +239,9 @@ describe('TenantDEKCard', () => {
 
     const alert = await screen.findByRole('alert');
     await waitFor(() => expect(alert.textContent).toContain('dek backend not configured'));
-    expect(statusReads(sent)).toBe(1);
+    // The card reconciles with a fresh read and keeps the refusal on screen.
+    await waitFor(() => expect(statusReads(sent)).toBe(2));
+    await waitFor(() => expect(screen.getByTestId('tenant-dek-status').textContent).toContain('version 3'));
+    expect(screen.getByRole('alert').textContent).toContain('dek backend not configured');
   });
 });
