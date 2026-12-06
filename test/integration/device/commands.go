@@ -554,3 +554,11 @@ type AssignProfileToDeviceOptions struct {
 type AssignProfileToDeviceResult struct {
 	Profile *entities.DeviceProfile `json:"profile"`
 }
+
+// ProfileUnassigner is implemented by adapters that can clear a profile's
+// device binding. It sits outside DeviceCommands so the adapters that do
+// not drive unassign yet are untouched; the CLI adapter must implement it.
+type ProfileUnassigner interface {
+	// UnassignProfileFromDevice clears the device binding of the profile.
+	UnassignProfileFromDevice(ctx context.Context, profileID string) error
+}
