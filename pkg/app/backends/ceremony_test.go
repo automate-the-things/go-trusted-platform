@@ -296,7 +296,7 @@ func TestThresholdQuorum(t *testing.T) {
 		{"3-of-5", 3, 5},
 		{"2-of-3", 2, 3},
 		{"2-of-2", 2, 2},
-		{"10-of-25", 10, 25},
+		{"10-of-16", 10, 16},
 	}
 	for _, tc := range cases {
 		if got, total, err := thresholdQuorum(tc.in); got != tc.want || total != tc.total || err != nil {
