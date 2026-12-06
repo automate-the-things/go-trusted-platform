@@ -69,6 +69,20 @@ describe('KMSService crypto wire shapes', () => {
     expect(resp.data?.algorithm).toBe(sdk);
   });
 
+  // Both listeners resolve an unspecified algorithm to SHA-256 (the Go REST
+  // SDK's HashUnspecifiedLeavesServerDefault), so the sentinel is the default.
+  it.each([
+    ['the webservice', { hash: 'SHA-256', digest: HELLO_DIGESTS.SHA256 }],
+    ['the daemon', { algorithm: 2, hash: HELLO_DIGESTS.SHA256, timestamp: 1700000000 }],
+  ])('hash sends UNSPECIFIED as the SHA256 default and reports SHA256 from %s', async (_name, wire) => {
+    answer(mockClient, 'post', wire);
+    const resp = await service.hash({ data: 'aGVsbG8=', algorithm: 'UNSPECIFIED' as never });
+    expect(posted(mockClient).body).toEqual({ data: 'aGVsbG8=', hash: 'SHA256', algorithm: 2 });
+    expect(resp.success).toBe(true);
+    expect(resp.data?.algorithm).toBe('SHA256');
+    expect(resp.data?.hash).toBe(HELLO_DIGESTS.SHA256);
+  });
+
   it('hash refuses an answer naming an unknown hash algorithm', async () => {
     answer(mockClient, 'post', { hash: 'MD5', digest: 'ZGlnZXN0' });
     const resp = await service.hash({ data: 'aGVsbG8=', algorithm: 'SHA256' as never });
