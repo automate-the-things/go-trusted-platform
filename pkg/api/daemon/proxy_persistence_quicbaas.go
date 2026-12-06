@@ -152,7 +152,8 @@ func jsonStoredID(id string) string {
 
 // legacySlots records, from Load, the records stored under a slot other
 // than the hash of their stored ID (saved before the UTF-8 guard under the
-// hash of their original bytes), keyed by entity type and stored ID.
+// hash of their original bytes), keyed by entity type and the decoded ID
+// Load returned.
 type legacySlots struct {
 	mu    sync.Mutex
 	slots map[string]uint64
@@ -195,8 +196,13 @@ func (l *legacySlots) drop(entityType, id string) {
 // else the hash of id's bytes. A save updates a legacy record in place
 // rather than moving it, so no failure between two writes can leave the
 // same ID in two slots (which would refuse the next startup).
+//
+// Only the decoded ID Load returned reaches the legacy slot. An invalid
+// UTF-8 ID addresses the hash of its own bytes alone: JSON decodes many
+// byte strings (r\xfe, r\xff) to the same ID, so resolving one through the
+// decoded form would reach another's record.
 func (l *legacySlots) slot(entityType, id string) uint64 {
-	if slot, ok := l.get(entityType, jsonStoredID(id)); ok {
+	if slot, ok := l.get(entityType, id); ok {
 		return slot
 	}
 	return proxyEntityID(id)
@@ -314,7 +320,7 @@ func (p *QuicBaaSProxyPersistence) DeleteRoute(ctx context.Context, routeID stri
 	if err := p.routes.Delete(ctx, &ProxyRouteEntity{ID: id}); err != nil {
 		return err
 	}
-	p.legacy.drop(entityTypeProxyRoute, jsonStoredID(routeID))
+	p.legacy.drop(entityTypeProxyRoute, routeID)
 	return nil
 }
 
@@ -339,6 +345,6 @@ func (p *QuicBaaSProxyPersistence) DeletePool(ctx context.Context, poolID string
 	if err := p.pools.Delete(ctx, &ProxyPoolEntity{ID: id}); err != nil {
 		return err
 	}
-	p.legacy.drop(entityTypeProxyPool, jsonStoredID(poolID))
+	p.legacy.drop(entityTypeProxyPool, poolID)
 	return nil
 }
