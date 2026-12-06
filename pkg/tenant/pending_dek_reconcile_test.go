@@ -105,6 +105,14 @@ func TestDeleteTenant_AmbiguousIAMDeleteKeepsPendingRecord(t *testing.T) {
 	if pending, _ := store.Has(ctx, entity.ID); pending {
 		t.Fatal("the pending record survived the finished cleanup")
 	}
+	// IAM confirmed the delete: the cached deleting entity goes with it.
+	var nf ErrTenantNotFound
+	if got, err := m.GetTenant(ctx, entity.ID); !errors.As(err, &nf) {
+		t.Fatalf("GetTenant after recovery = %+v, %v; want ErrTenantNotFound", got, err)
+	}
+	if got, err := m.GetTenantByName(ctx, "lost-response"); !errors.As(err, &nf) {
+		t.Fatalf("GetTenantByName after recovery = %+v, %v; want ErrTenantNotFound", got, err)
+	}
 }
 
 func TestDeleteTenant_LostIAMDeleteResponseFinishesWhenIAMConfirmsGone(t *testing.T) {
