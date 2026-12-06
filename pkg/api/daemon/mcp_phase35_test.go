@@ -417,6 +417,7 @@ func TestPhase35Provider_CeremonyDelegation(t *testing.T) {
 // TestPhase35Provider_CeremonyInitOfficers checks that the MCP officers list
 // reaches the backend request: an M-of-N init needs exactly N officers.
 func TestPhase35Provider_CeremonyInitOfficers(t *testing.T) {
+	csrA, csrB := ceremonyTestCSRPEM(t, "alice"), ceremonyTestCSRPEM(t, "bob")
 	cb := &recordingCeremonyBackend{inner: &fakeCeremonyBackend{}}
 	p := NewMCPServiceProvider(&MCPServiceProviderConfig{})
 	p.SetPhase35Services(Phase35Services{Ceremony: NewCeremonyService(nil, cb)})
@@ -425,8 +426,8 @@ func TestPhase35Provider_CeremonyInitOfficers(t *testing.T) {
 		"so_pin":    "1234",
 		"threshold": "2-of-2",
 		"officers": []interface{}{
-			map[string]interface{}{"username": "alice", "csr_pem": "CSR-A"},
-			map[string]interface{}{"username": "bob", "csr_pem": "CSR-B"},
+			map[string]interface{}{"username": "alice", "csr_pem": csrA},
+			map[string]interface{}{"username": "bob", "csr_pem": csrB},
 		},
 	}); err != nil {
 		t.Fatalf("CeremonyInit: %v", err)
@@ -434,7 +435,7 @@ func TestPhase35Provider_CeremonyInitOfficers(t *testing.T) {
 	if cb.lastInit == nil {
 		t.Fatal("CeremonyInit: backend not called")
 	}
-	want := []CeremonyOfficer{{Username: "alice", CSRPEM: "CSR-A"}, {Username: "bob", CSRPEM: "CSR-B"}}
+	want := []CeremonyOfficer{{Username: "alice", CSRPEM: csrA}, {Username: "bob", CSRPEM: csrB}}
 	if len(cb.lastInit.Officers) != len(want) {
 		t.Fatalf("CeremonyInit: officers = %+v, want %+v", cb.lastInit.Officers, want)
 	}
