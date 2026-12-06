@@ -563,6 +563,38 @@ func timeFailedPlatformChains(ca PlatformCA, cert *x509.Certificate, verifyErr e
 	return chains
 }
 
+// selfAnchoredPlatformChains returns the chains the platform CA alone builds
+// for cert when one of the verified chains is cert by itself (a caller-supplied
+// anchor that is the target) and the platform issued it. A chain that is cert
+// alone again (the platform root verified as itself) has no issuer, so it is
+// left out; nil means there is nothing more to look up.
+func selfAnchoredPlatformChains(ca PlatformCA, cert *x509.Certificate, chains [][]*x509.Certificate) [][]*x509.Certificate {
+	if ca == nil {
+		return nil
+	}
+	selfAnchored := false
+	for _, c := range chains {
+		if len(c) == 1 {
+			selfAnchored = true
+			break
+		}
+	}
+	if !selfAnchored {
+		return nil
+	}
+	platformChains, err := chainsAt(ca, nil, cert, time.Now())
+	if err != nil {
+		return nil
+	}
+	var out [][]*x509.Certificate
+	for _, c := range platformChains {
+		if len(c) > 1 {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 func Verify(ctx context.Context, ca PlatformCA, resolve Resolver, req Request) Result {
 	var res Result
 	if resolve == nil {
@@ -598,6 +630,15 @@ func Verify(ctx context.Context, ca PlatformCA, resolve Resolver, req Request) R
 	}
 	if req.VerifyRevocation && verifyErr == nil {
 		revoked, passing, err := ChainsRevocation(ctx, chains, resolve)
+		if !revoked && err == nil {
+			// A caller-supplied anchor that is the target itself verifies
+			// as a one-certificate chain, which has no issuer to ask. When
+			// the platform issued the target, its issuer's verdict still
+			// applies: a recorded revocation, or a lookup that fails.
+			if platformChains := selfAnchoredPlatformChains(ca, req.Cert, chains); len(platformChains) > 0 {
+				revoked, _, err = ChainsRevocation(ctx, platformChains, resolve)
+			}
+		}
 		switch {
 		case revoked:
 			res.Revoked = true
