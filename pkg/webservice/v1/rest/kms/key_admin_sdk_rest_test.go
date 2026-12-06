@@ -161,6 +161,36 @@ func TestSDKREST_GetKeyVersions(t *testing.T) {
 	}
 }
 
+// TestSDKREST_GetKeyVersionsPages: the webservice honours the limit and
+// cursor the SDK forwards, as the daemon does: a one-version page reports
+// more and a cursor, and that cursor reaches the last page. A cursor the
+// listener did not issue is refused.
+func TestSDKREST_GetKeyVersionsPages(t *testing.T) {
+	kms := &keyAdminKMS{}
+	client := kmsOverSDK(t, kms, nil)
+	ctx := context.Background()
+
+	first, err := client.GetKeyVersions(ctx, &platformv1.GetKeyVersionsRequest{KeyId: "kek", Limit: 1})
+	if err != nil {
+		t.Fatalf("GetKeyVersions page 1: %v", err)
+	}
+	if len(first.GetVersions()) != 1 || first.GetVersions()[0].GetVersion() != 1 || !first.GetHasMore() || first.GetNextCursor() == "" {
+		t.Fatalf("page 1 = %v", first)
+	}
+
+	second, err := client.GetKeyVersions(ctx, &platformv1.GetKeyVersionsRequest{KeyId: "kek", Limit: 1, Cursor: first.GetNextCursor()})
+	if err != nil {
+		t.Fatalf("GetKeyVersions page 2: %v", err)
+	}
+	if len(second.GetVersions()) != 1 || second.GetVersions()[0].GetVersion() != 2 || second.GetHasMore() || second.GetNextCursor() != "" {
+		t.Fatalf("page 2 = %v", second)
+	}
+
+	if _, err := client.GetKeyVersions(ctx, &platformv1.GetKeyVersionsRequest{KeyId: "kek", Cursor: "not-a-cursor"}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("foreign cursor: err = %v, want InvalidArgument", err)
+	}
+}
+
 // TestSDKREST_BackendStatus: the backend's health and capabilities reach the
 // SDK caller.
 func TestSDKREST_BackendStatus(t *testing.T) {
