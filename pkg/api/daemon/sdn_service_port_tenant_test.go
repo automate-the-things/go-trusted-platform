@@ -78,3 +78,35 @@ func TestSDNServiceUnit_SetPortState_SystemTenantAdmitted(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, wrote)
 }
+
+// A tenant administrator holds the admin role the console flush route
+// requires, but a bridge is host state no tenant owns: FlushFlows refuses
+// an authenticated caller outside the system tenant before it reads or
+// deletes anything (Codex P0 on #2180).
+func TestSDNServiceUnit_FlushFlows_TenantAdminRefused(t *testing.T) {
+	svc, m := newPolicyFlowsService(t)
+	svc.systemTenantID = "system"
+
+	_, err := svc.FlushFlows(tenantCallerCtx("tenant-a"), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.Zero(t, m.GetCallCount("ListFlows"), "no flow read for a tenant caller")
+	assert.Zero(t, m.GetCallCount("DeleteAllFlows"), "no flush for a tenant caller")
+
+	resp, err := svc.FlushFlows(tenantCallerCtx("system"), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+	require.NoError(t, err)
+	assert.True(t, resp.GetStatus().GetSuccess())
+	assert.Equal(t, 1, m.GetCallCount("DeleteAllFlows"))
+}
+
+// The flow-statistics read crosses the same boundary: a tenant caller gets
+// no counters of a host bridge's flows.
+func TestSDNServiceUnit_GetFlowStats_TenantAdminRefused(t *testing.T) {
+	svc, m := newPolicyFlowsService(t)
+	svc.systemTenantID = "system"
+
+	_, err := svc.GetFlowStats(tenantCallerCtx("tenant-a"), &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: "0x2a"})
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.Zero(t, m.GetCallCount("GetFlowStats"), "no flow read for a tenant caller")
+}
