@@ -510,10 +510,13 @@ export class KMSService extends BaseService {
     if (refused !== undefined) {
       return refused;
     }
-    if (request.keyVersion !== undefined) {
+    // 0 is the current-version sentinel hmac() reports when the route omits
+    // the version, as in the Go SDK's encodeKMSVerifyHMAC; only a nonzero
+    // version asks for something the route cannot honour.
+    if (request.keyVersion !== undefined && request.keyVersion !== 0) {
       return refusal(
         'UNSUPPORTED_KEY_VERSION',
-        'the server verifies with the current key version only; leave keyVersion unset',
+        'the server verifies with the current key version only; leave keyVersion unset or 0',
       );
     }
     const resp = await this.client.post<WireVerifyHMACResponse>(
