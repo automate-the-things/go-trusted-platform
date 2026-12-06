@@ -20,6 +20,7 @@ type recordingPolicies struct {
 	iamsdk.PolicyClient
 	policies  []iamsdk.Policy
 	creates   int
+	created   []*iamsdk.CreatePolicyRequest
 	updates   []*iamsdk.UpdatePolicyRequest
 	listLimit []int
 	tested    []*iamsdk.TestPolicyRequest
@@ -32,6 +33,7 @@ type recordingPolicies struct {
 
 func (p *recordingPolicies) Create(_ context.Context, _ string, req *iamsdk.CreatePolicyRequest) (*iamsdk.Policy, error) {
 	p.creates++
+	p.created = append(p.created, req)
 	return &iamsdk.Policy{Name: req.Name}, nil
 }
 
@@ -171,7 +173,48 @@ func TestQuicBaaSIAMAdapter_UpdatePolicySpecYAMLReplacesRules(t *testing.T) {
 		Actions:   []iamsdk.ActionMatcher{{Pattern: "write"}},
 		Resources: []iamsdk.ResourceMatcher{{Pattern: "devices/*"}},
 	}}, up.updates[0].Rules)
-	assert.Equal(t, spec, resp.SpecYAML)
+	assert.Equal(t, "name: p\n"+spec, resp.SpecYAML, "the read-back document names its policy")
+}
+
+// TestQuicBaaSIAMAdapter_PolicyDocumentMetadata: the top-level name,
+// description and priority of docs/iam/configuration.md are accepted with
+// a supported rule. A document priority fills an omitted request priority;
+// a document name or priority that contradicts the request is a 400, and a
+// rule constraint the backend cannot hold is still refused.
+func TestQuicBaaSIAMAdapter_PolicyDocumentMetadata(t *testing.T) {
+	const rule = "spec:\n  rules:\n    - effect: allow\n      actions: [\"*\"]\n      resources: [\"*\"]\n"
+	const doc = "name: admin-access\ndescription: Allow admins full access\npriority: 100\n" + rule
+
+	adapter, up := newRecordingAdapter()
+	_, err := adapter.CreatePolicy(context.Background(), "tenant-a", &CreatePolicyRequest{Name: "admin-access", SpecYAML: doc})
+	require.NoError(t, err, "documented top-level metadata must be accepted")
+	require.Len(t, up.created, 1)
+	assert.Equal(t, 100, up.created[0].Priority, "the document's priority fills the omitted request field")
+
+	_, err = adapter.CreatePolicy(context.Background(), "tenant-a", &CreatePolicyRequest{Name: "admin-access", Priority: 100, SpecYAML: doc})
+	require.NoError(t, err, "a matching request priority is accepted")
+
+	for name, req := range map[string]*CreatePolicyRequest{
+		"name differs":     {Name: "other", SpecYAML: doc},
+		"priority differs": {Name: "admin-access", Priority: 5, SpecYAML: doc},
+		"conditional rule": {Name: "admin-access", SpecYAML: doc + "      when: {ip: 10.0.0.0/8}\n"},
+	} {
+		adapter, up := newRecordingAdapter()
+		_, err := adapter.CreatePolicy(context.Background(), "tenant-a", req)
+		var bad ErrInvalidRequestBody
+		require.ErrorAs(t, err, &bad, name)
+		assert.Zero(t, up.creates, name)
+	}
+
+	adapter, up = newRecordingAdapter()
+	_, err = adapter.UpdatePolicy(context.Background(), "tenant-a", "admin-access", &UpdatePolicyRequest{SpecYAML: doc})
+	require.NoError(t, err)
+	require.Len(t, up.updates, 1)
+	require.NotNil(t, up.updates[0].Priority)
+	assert.Equal(t, 100, *up.updates[0].Priority, "an update takes the document's priority when the request omits it")
+	_, err = adapter.UpdatePolicy(context.Background(), "tenant-a", "other", &UpdatePolicyRequest{SpecYAML: doc})
+	var bad ErrInvalidRequestBody
+	require.ErrorAs(t, err, &bad, "a document naming another policy is refused on update")
 }
 
 // TestQuicBaaSIAMAdapter_UpdatePolicyRefusesWhatCreateRefuses: an update's
