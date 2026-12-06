@@ -103,6 +103,24 @@ describe("PXE page device actions", () => {
     await waitFor(() => expect(pxe.removeDevice).toHaveBeenCalledWith("dev-1"));
   });
 
+  it("refuses to remove an authorized device until it is quarantined", async () => {
+    // RemoveDevice only unregisters the record: the production VLAN flows
+    // AuthorizeDevice installed would stay on the switch with no row left
+    // to quarantine them from.
+    pxe.listDevices.mockResolvedValue({
+      data: { devices: [{ id: "dev-1", macAddress: MAC, state: "AUTHORIZED", targetVlan: 100 }] },
+    });
+    render(<PXEBootPage />);
+    const remove = (await screen.findByRole("button", { name: `Remove ${MAC}` })) as HTMLButtonElement;
+    expect(remove.disabled).toBe(true);
+    expect(remove.getAttribute("title")).toMatch(/Quarantine the device before removing it/);
+    fireEvent.click(remove);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(pxe.removeDevice).not.toHaveBeenCalled();
+    const quarantine = screen.getByRole("button", { name: `Quarantine ${MAC}` }) as HTMLButtonElement;
+    expect(quarantine.disabled).toBe(false);
+  });
+
   it("withholds the device actions the server does not offer", async () => {
     for (const op of [
       "POST /api/v1/pxe/devices/{id}/authorize",
