@@ -17,7 +17,9 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/mocks"
@@ -2131,6 +2133,99 @@ func TestService_CreateZone_SetsTenantID(t *testing.T) {
 	err := svc.CreateZone(ctx, "newzone.com.")
 	require.NoError(t, err)
 	assert.Equal(t, "platform-tenant", savedZone.TenantID)
+}
+
+// TestService_CreateZone_RefusesExisting verifies a second create of one
+// name answers ErrZoneAlreadyExists and leaves the first zone's records as
+// they were (#2419).
+func TestService_CreateZone_RefusesExisting(t *testing.T) {
+	mockDAO := mocks.NewMockZoneDAO()
+	svc := &Service{
+		params:  &Params{TenantID: "platform-tenant", Config: &Config{}},
+		zoneDAO: mockDAO,
+	}
+	ctx := context.Background()
+
+	require.NoError(t, svc.CreateZone(ctx, "keep.example.com."))
+	zone, err := svc.Zone(ctx, "keep.example.com.")
+	require.NoError(t, err)
+	zone.RecordSet.ARecords = append(zone.RecordSet.ARecords, &entities.ARecord{Name: "www", Value: "192.0.2.1", TTL: 300})
+	require.NoError(t, svc.Save(ctx, zone))
+
+	err = svc.CreateZone(ctx, "keep.example.com")
+	assert.ErrorIs(t, err, ErrZoneAlreadyExists)
+
+	got, err := svc.Zone(ctx, "keep.example.com.")
+	require.NoError(t, err)
+	require.Len(t, got.RecordSet.ARecords, 1)
+	assert.Equal(t, "192.0.2.1", got.RecordSet.ARecords[0].Value)
+}
+
+// TestService_CreateZone_RefusesOtherTenantsZone verifies a zone stored
+// under another tenant is refused, not replaced.
+func TestService_CreateZone_RefusesOtherTenantsZone(t *testing.T) {
+	mockDAO := mocks.NewMockZoneDAO()
+	owner := &Service{
+		params:  &Params{TenantID: "tenant-a", Config: &Config{}},
+		zoneDAO: mockDAO,
+	}
+	other := &Service{
+		params:  &Params{TenantID: "tenant-b", Config: &Config{}},
+		zoneDAO: mockDAO,
+	}
+	ctx := context.Background()
+
+	require.NoError(t, owner.CreateZone(ctx, "owned.example.com."))
+	err := other.CreateZone(ctx, "owned.example.com.")
+	assert.ErrorIs(t, err, ErrZoneAlreadyExists)
+
+	got, err := owner.Zone(ctx, "owned.example.com.")
+	require.NoError(t, err)
+	assert.Equal(t, "tenant-a", got.TenantID)
+}
+
+// slowGetZoneDAO widens the check-then-save window so a create without
+// the service lock lets two callers both pass the existence check.
+type slowGetZoneDAO struct {
+	*mocks.MockZoneDAO
+}
+
+func (d slowGetZoneDAO) Get(ctx context.Context, id uint64) (*entities.Zone, error) {
+	z, err := d.MockZoneDAO.Get(ctx, id)
+	time.Sleep(5 * time.Millisecond)
+	return z, err
+}
+
+// TestService_CreateZoneFrom_Concurrent verifies parallel creates of one
+// name let exactly one succeed.
+func TestService_CreateZoneFrom_Concurrent(t *testing.T) {
+	svc := &Service{
+		params:  &Params{TenantID: "platform-tenant", Config: &Config{}},
+		zoneDAO: slowGetZoneDAO{mocks.NewMockZoneDAO()},
+	}
+	ctx := context.Background()
+
+	const n = 8
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = svc.CreateZone(ctx, "race.example.com.")
+		}(i)
+	}
+	wg.Wait()
+
+	ok := 0
+	for _, err := range errs {
+		if err == nil {
+			ok++
+			continue
+		}
+		assert.ErrorIs(t, err, ErrZoneAlreadyExists)
+	}
+	assert.Equal(t, 1, ok)
 }
 
 // TestService_DeleteZone_ChecksAuthorization verifies DeleteZone checks zone ownership.
