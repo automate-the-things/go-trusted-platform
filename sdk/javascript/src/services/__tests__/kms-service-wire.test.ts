@@ -114,6 +114,26 @@ describe('KMSService crypto wire shapes', () => {
     expect(mockClient.post).not.toHaveBeenCalled();
   });
 
+  it('verifyHMAC takes back the keyVersion 0 that hmac() reports as the current version', async () => {
+    answer(mockClient, 'post', { key_id: 'k1', hmac: 'bWFj' });
+    const mac = await service.hmac({ keyId: 'k1', message: 'bXNn' });
+    expect(mac.data?.keyVersion).toBe(0);
+
+    answer(mockClient, 'post', { valid: true });
+    const resp = await service.verifyHMAC({
+      keyId: 'k1',
+      message: 'bXNn',
+      hmac: mac.data!.hmac,
+      keyVersion: mac.data!.keyVersion,
+    });
+    expect(resp.success).toBe(true);
+    expect(resp.data?.valid).toBe(true);
+    expect(mockClient.post).toHaveBeenLastCalledWith(
+      expect.stringContaining('/hmac/k1/verify'),
+      expect.objectContaining({ data: 'bXNn', hmac: 'bWFj' }),
+    );
+  });
+
   it('verifyHMAC reports key version 0', async () => {
     answer(mockClient, 'post', { valid: true });
     const resp = await service.verifyHMAC({ keyId: 'k1', message: 'bXNn', hmac: 'bWFj' });
