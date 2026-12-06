@@ -369,6 +369,26 @@ func TestQuicBaaSProxyPersistence_AmbiguousNotFoundLookupRefused(t *testing.T) {
 	assert.Equal(t, "b", pool.PoolID)
 }
 
+// A route or pool ID that is not valid UTF-8 cannot be persisted
+// losslessly (encoding/json replaces the bad bytes), so it would collide
+// with itself on the next mutation: it is refused before anything is stored.
+func TestQuicBaaSProxyPersistence_InvalidUTF8IDRefused(t *testing.T) {
+	ctx := context.Background()
+	p, storage := newQuicBaaSPersistenceForTest(t)
+	bad := "r\xff"
+
+	var invalid ErrProxyIDNotUTF8
+	require.ErrorAs(t, p.SaveRoute(ctx, testRoute(bad, "p")), &invalid)
+	assert.Equal(t, entityTypeProxyRoute, invalid.EntityType)
+	require.ErrorAs(t, p.SavePool(ctx, testPool(bad)), &invalid)
+	assert.Equal(t, entityTypeProxyPool, invalid.EntityType)
+	require.ErrorAs(t, p.DeleteRoute(ctx, bad), &invalid)
+	require.ErrorAs(t, p.DeletePool(ctx, bad), &invalid)
+	assert.Equal(t, 0, storage.Count(entityTypeProxyRoute))
+	assert.Equal(t, 0, storage.Count(entityTypeProxyPool))
+	assert.Contains(t, invalid.Error(), "UTF-8")
+}
+
 func TestProxyEntityID_IsDeterministicAndNeverZero(t *testing.T) {
 	assert.Equal(t, proxyEntityID("console"), proxyEntityID("console"))
 	assert.NotEqual(t, proxyEntityID("console"), proxyEntityID("registry"))
