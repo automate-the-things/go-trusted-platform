@@ -116,7 +116,8 @@ export class PXEService extends BaseService {
         filters.state = request.filter.state;
       }
       if (request.filter.macAddress !== undefined) {
-        filters.mac_address = request.filter.macAddress;
+        // The server's MAC strings are lowercase.
+        filters.mac_address = request.filter.macAddress.toLowerCase();
       }
       if (request.filter.vlan !== undefined) {
         filters.vlan = request.filter.vlan;

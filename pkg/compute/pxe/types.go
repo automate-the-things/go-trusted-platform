@@ -16,6 +16,7 @@ package pxe
 import (
 	"context"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
@@ -184,8 +185,10 @@ func (f *DeviceFilter) Matches(device *DeviceInfo) bool {
 	}
 
 	if f.MACAddress != "" {
+		// net.HardwareAddr.String() is lowercase; the filter may not be.
 		macStr := device.MACAddress.String()
-		if macStr != f.MACAddress && !hasPrefix(macStr, f.MACAddress) {
+		want := strings.ToLower(f.MACAddress)
+		if macStr != want && !hasPrefix(macStr, want) {
 			return false
 		}
 	}
