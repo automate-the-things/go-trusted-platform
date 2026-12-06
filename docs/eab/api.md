@@ -241,10 +241,10 @@ MCP `platform_eab_create_credential`, `platform_eab_list_credentials` and
 (`pkg/api/daemon/eab_tenant_authz.go`). A caller restricted to its own tenant that
 names another tenant's `tenant_id` is refused with `PermissionDenied`, and one
 that names no tenant never receives or removes another tenant's credentials.
-Not every caller with a tenant binding is so restricted: which callers may act
-across tenants (the configured system tenant's among them) is an open question
-of #2008 (Q1 and Q2 in `docs/plans/2008.md`), and this rule does not describe
-them.
+These two are the only guarantees this section makes. Whether any caller may
+act across tenants, and whether a request naming no tenant is answered or
+refused, are open questions of #2008 (Q1 and Q2 in `docs/plans/2008.md`);
+clients must not rely on either until the owner decides them.
 
 **`eab:read` does reach the HMAC secret.** `get_credential`, `get_by_key_id`
 and `list` omit `hmac_key` (`eabCredentialToPb(..., false)` and the MCP
