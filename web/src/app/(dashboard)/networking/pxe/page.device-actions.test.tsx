@@ -103,6 +103,32 @@ describe("PXE page device actions", () => {
     await waitFor(() => expect(pxe.removeDevice).toHaveBeenCalledWith("dev-1"));
   });
 
+  it("re-reads the service status after a removal so its device count follows", async () => {
+    render(<PXEBootPage />);
+    fireEvent.click(await screen.findByRole("button", { name: `Remove ${MAC}` }));
+    const dialog = within(await screen.findByRole("dialog"));
+    const statusCalls = pxe.getStatus.mock.calls.length;
+    fireEvent.click(dialog.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(pxe.removeDevice).toHaveBeenCalledWith("dev-1"));
+    await waitFor(() => expect(pxe.getStatus.mock.calls.length).toBeGreaterThan(statusCalls));
+  });
+
+  it("re-reads the service status after a registration so its device count follows", async () => {
+    pxe.registerDevice.mockResolvedValue({ data: {} });
+    render(<PXEBootPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Register Device" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.change(dialog.getByLabelText(/MAC Address/), { target: { value: "00:11:22:33:44:66" } });
+    fireEvent.change(dialog.getByLabelText(/Port ID/), { target: { value: "ge-0/0/7" } });
+    const statusCalls = pxe.getStatus.mock.calls.length;
+    const buttons = dialog.getAllByRole("button").filter((b) => /^Register/.test(b.textContent ?? ""));
+    fireEvent.click(buttons[buttons.length - 1]);
+    await waitFor(() =>
+      expect(pxe.registerDevice).toHaveBeenCalledWith({ macAddress: "00:11:22:33:44:66", portId: "ge-0/0/7" }),
+    );
+    await waitFor(() => expect(pxe.getStatus.mock.calls.length).toBeGreaterThan(statusCalls));
+  });
+
   it("refuses to remove an authorized device until it is quarantined", async () => {
     // RemoveDevice only unregisters the record: the production VLAN flows
     // AuthorizeDevice installed would stay on the switch with no row left
