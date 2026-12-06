@@ -139,3 +139,10 @@ func TestSDNServiceUnit_FlushFlows_UnboundOtherUIDRefused(t *testing.T) {
 		&platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: "0x2a"})
 	assert.NotEqual(t, codes.PermissionDenied, status.Code(err), "the daemon's own UID is admitted")
 }
+
+// withRootPeer gives an unbound test context the daemon's own peer
+// credentials, as the local Unix socket does for the daemon's account, so
+// the system-only SDN operations admit it.
+func withRootPeer(ctx context.Context) context.Context {
+	return peercred.ContextWithProcessCredentials(ctx)
+}

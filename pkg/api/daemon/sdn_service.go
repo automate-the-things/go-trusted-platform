@@ -174,7 +174,9 @@ func WithZoneEnforcementBridge(name string) SDNServiceOption {
 func (s *SDNService) requireSystemTenantCaller(ctx context.Context, what string) error {
 	caller, bound := callerTenant(ctx)
 	if !bound {
-		return nil
+		// An unbound caller has no tenant to check: admit it only when its
+		// peer UID is root or the daemon's own account (Codex P1 #2180).
+		return admitUnboundCaller(ctx)
 	}
 	if tenant.IsSystemTenant(s.systemTenantID, caller) {
 		return nil

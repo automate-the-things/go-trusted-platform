@@ -105,7 +105,7 @@ func TestSDNService_FlushFlows_FlushesNonPolicyFlows(t *testing.T) {
 		return nil
 	})
 
-	resp, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+	resp, err := svc.FlushFlows(withRootPeer(context.Background()), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
 	require.NoError(t, err)
 	assert.Equal(t, uint32(2), resp.GetDeletedCount())
 	// A wildcard delete would also erase rules another writer (gatewayd)
@@ -127,7 +127,7 @@ func TestFlushFlows_RefusesLivePolicyCookieAfterRestart(t *testing.T) {
 			}, nil
 		})
 
-		_, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+		_, err := svc.FlushFlows(withRootPeer(context.Background()), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
 		require.Error(t, err)
 		assert.Equal(t, codes.FailedPrecondition, status.Code(err))
 		assert.Contains(t, err.Error(), "br0")
@@ -142,7 +142,7 @@ func TestFlushFlows_RefusesLivePolicyCookieAfterRestart(t *testing.T) {
 			}, nil
 		})
 
-		resp, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+		resp, err := svc.FlushFlows(withRootPeer(context.Background()), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
 		require.NoError(t, err)
 		assert.Equal(t, uint32(1), resp.GetDeletedCount())
 		assert.Zero(t, m.GetCallCount("DeleteAllFlows"), "no wildcard delete")
@@ -169,7 +169,7 @@ func TestFlushFlows_RefusesControllerOwnedFlows(t *testing.T) {
 				}, nil
 			})
 
-			_, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+			_, err := svc.FlushFlows(withRootPeer(context.Background()), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
 			require.Error(t, err)
 			assert.Equal(t, codes.FailedPrecondition, status.Code(err))
 			assert.Contains(t, err.Error(), cookie)
@@ -193,7 +193,7 @@ func TestFlushFlows_RefusesUnmarkedRules(t *testing.T) {
 		}, nil
 	})
 
-	_, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+	_, err := svc.FlushFlows(withRootPeer(context.Background()), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
 	require.Error(t, err)
 	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
 	assert.Zero(t, m.GetCallCount("DeleteAllFlows"))
@@ -226,7 +226,7 @@ func TestFlushFlows_DefaultFlowNeedsReadableNormal(t *testing.T) {
 				}, nil
 			})
 
-			_, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+			_, err := svc.FlushFlows(withRootPeer(context.Background()), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
 			assert.Equal(t, 1, m.GetCallCount("GetFlowStats"), "flows are read with their match and actions")
 			if tc.ok {
 				require.NoError(t, err)
@@ -251,7 +251,7 @@ func TestFlushFlows_RefusesZoneEnforcementBridge(t *testing.T) {
 		return []*ovs.Flow{{Cookie: "0x0", Table: 0, Priority: 0, Actions: "NORMAL"}}, nil
 	})
 
-	_, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+	_, err := svc.FlushFlows(withRootPeer(context.Background()), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
 	require.Error(t, err)
 	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
 	assert.Zero(t, mockClient.GetCallCount("DeleteAllFlows"))
@@ -268,13 +268,13 @@ func TestFlushFlows_RefusesZoneEnforcementBridge(t *testing.T) {
 // bridge with the same flows is flushed.
 func TestSDNServiceUnit_FlushFlowsRejectsTable(t *testing.T) {
 	svc, m := newPolicyFlowsService(t)
-	_, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0", Table: platformv1.FlowTable_FLOW_TABLE_1})
+	_, err := svc.FlushFlows(withRootPeer(context.Background()), &platformv1.FlushFlowsRequest{BridgeId: "br0", Table: platformv1.FlowTable_FLOW_TABLE_1})
 	require.Error(t, err)
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 	assert.Zero(t, m.GetCallCount("GetFlowStats"))
 	assert.Zero(t, m.GetCallCount("DeleteAllFlows"))
 
-	resp, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0", Table: platformv1.FlowTable_FLOW_TABLE_UNSPECIFIED})
+	resp, err := svc.FlushFlows(withRootPeer(context.Background()), &platformv1.FlushFlowsRequest{BridgeId: "br0", Table: platformv1.FlowTable_FLOW_TABLE_UNSPECIFIED})
 	require.NoError(t, err)
 	assert.True(t, resp.GetStatus().GetSuccess())
 	assert.Zero(t, m.GetCallCount("DeleteAllFlows"), "no wildcard delete")
@@ -304,7 +304,7 @@ func TestSDNService_FlushFlows_RefusesPolicyOwnedBridge(t *testing.T) {
 	installed := len(fs.snapshot())
 	require.NotZero(t, installed)
 
-	_, err = svc.FlushFlows(ctx, &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+	_, err = svc.FlushFlows(withRootPeer(ctx), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
 	require.Error(t, err)
 	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
 	assert.Contains(t, err.Error(), "DeletePolicy")
@@ -317,7 +317,7 @@ func TestSDNService_FlushFlows_RefusesPolicyOwnedBridge(t *testing.T) {
 
 	_, err = svc.DeletePolicy(ctx, &platformv1.DeletePolicyRequest{PolicyId: id})
 	require.NoError(t, err)
-	resp, err := svc.FlushFlows(ctx, &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+	resp, err := svc.FlushFlows(withRootPeer(ctx), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
 	require.NoError(t, err)
 	assert.True(t, resp.GetStatus().GetSuccess())
 	assert.Zero(t, m.GetCallCount("DeleteAllFlows"), "no wildcard delete")
