@@ -26,6 +26,7 @@ import (
 
 	"github.com/gorilla/mux"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
@@ -181,8 +182,24 @@ func (r *Router) decode(w http.ResponseWriter, req *http.Request, msg proto.Mess
 		r.respWriter.Error400(w, req, &protorest.ErrReadBodyFailed{Cause: err})
 		return false
 	}
+	var raw []byte
+	if req.Body != nil {
+		var err error
+		if raw, err = io.ReadAll(req.Body); err != nil {
+			r.respWriter.Error400(w, req, &protorest.ErrReadBodyFailed{Cause: err})
+			return false
+		}
+		req.Body = io.NopCloser(bytes.NewReader(raw))
+	}
 	if err := protorest.DecodeRequest(req, msg); err != nil {
 		r.respWriter.Error400(w, req, malformedBody(err))
+		return false
+	}
+	// The shared decoder discards unknown enum names to UNSPECIFIED and
+	// keeps undefined numbers, so a supplied enum is checked against its
+	// definition here, before the service sees a changed request.
+	if field := undefinedEnum(raw, msg); field != "" {
+		r.respWriter.Error400(w, req, ErrMalformedBody{Field: field})
 		return false
 	}
 	return true
@@ -245,6 +262,45 @@ func acceptWireEnums(w http.ResponseWriter, req *http.Request) error {
 	req.Body = io.NopCloser(bytes.NewReader(out))
 	req.ContentLength = int64(len(out))
 	return nil
+}
+
+// undefinedEnum returns the JSON name of the first top-level enum field of
+// msg whose supplied value in raw names no defined value of its enum, by
+// name or by number, or "" when every supplied enum is defined. A JSON null
+// is left to the decoder (the field's default).
+func undefinedEnum(raw []byte, msg proto.Message) string {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return ""
+	}
+	fds := msg.ProtoReflect().Descriptor().Fields()
+	for i := 0; i < fds.Len(); i++ {
+		fd := fds.Get(i)
+		if fd.Kind() != protoreflect.EnumKind || fd.IsList() || fd.IsMap() {
+			continue
+		}
+		value, ok := fields[fd.JSONName()]
+		if !ok {
+			value, ok = fields[string(fd.Name())]
+		}
+		if !ok || string(bytes.TrimSpace(value)) == "null" {
+			continue
+		}
+		values := fd.Enum().Values()
+		var name string
+		if json.Unmarshal(value, &name) == nil {
+			if values.ByName(protoreflect.Name(name)) == nil {
+				return fd.JSONName()
+			}
+			continue
+		}
+		var number int32
+		if json.Unmarshal(value, &number) != nil ||
+			values.ByNumber(protoreflect.EnumNumber(number)) == nil {
+			return fd.JSONName()
+		}
+	}
+	return ""
 }
 
 // write answers 200 with resp, or the HTTP status matching err.
