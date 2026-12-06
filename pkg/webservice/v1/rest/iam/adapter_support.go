@@ -29,6 +29,7 @@ const (
 	OpUpdatePolicy    = "UpdatePolicy"
 	OpUpdateApp       = "UpdateApp"
 	OpRotateAppSecret = "RotateAppSecret"
+	OpTestPolicy      = "TestPolicy"
 )
 
 // OperationSupport is implemented by an IAM client that can tell whether
@@ -52,11 +53,12 @@ var backendMethods = map[string]backendMethod{
 	OpUpdatePolicy:    {service: "quicbaas.IAM.Policy", method: "Update"},
 	OpUpdateApp:       {service: "quicbaas.IAM.App", method: "Update"},
 	OpRotateAppSecret: {service: "quicbaas.IAM.App", method: "RotateSecret"},
+	OpTestPolicy:      {service: "quicbaas.IAM.Policy", method: "Test"},
 }
 
 // embeddedDispatches is the part of the pinned embedded transport's method
 // table that covers backendMethods: true for a method it dispatches. The
-// pinned go-quicbaas embedded transport dispatches none of the four;
+// pinned go-quicbaas embedded transport dispatches none of the five;
 // TestSupportsOperation_EmbeddedTableMatchesTransport checks this table
 // against the real transport so an SDK bump cannot leave it stale.
 var embeddedDispatches = map[string]bool{
@@ -64,6 +66,7 @@ var embeddedDispatches = map[string]bool{
 	OpUpdatePolicy:    false,
 	OpUpdateApp:       false,
 	OpRotateAppSecret: false,
+	OpTestPolicy:      false,
 }
 
 // MethodSupport is the typed capability call: an IAM client that can tell
