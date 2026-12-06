@@ -9,11 +9,13 @@ import { CeremonyService } from '../ceremony-service.js';
 
 function clientWithLogger(): { service: CeremonyService; logs: unknown[] } {
   const fetchImpl = vi.fn(
-    async () =>
-      new Response(JSON.stringify({}), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
+    () =>
+      Promise.resolve(
+        new Response(JSON.stringify({}), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
   );
   const client = new ApiClient({
     baseUrl: 'https://platform.test',
