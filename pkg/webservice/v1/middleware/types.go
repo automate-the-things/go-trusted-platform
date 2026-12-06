@@ -36,3 +36,11 @@ type AuthMiddleware interface {
 type ScopeAuthorizer interface {
 	RequireScope(scope string) func(http.Handler) http.Handler
 }
+
+// RoleAuthorizer is an AuthMiddleware whose verified requests carry a roles
+// claim apart from their scopes. RequireRole returns a route guard that
+// answers 403 unless the claim grants role; unlike the IAMSession role set,
+// a scope of the same name does not satisfy it.
+type RoleAuthorizer interface {
+	RequireRole(role string) func(http.Handler) http.Handler
+}

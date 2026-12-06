@@ -22,6 +22,7 @@ import (
 	"github.com/gorilla/mux"
 
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
@@ -57,6 +58,10 @@ type sharedGateway struct {
 	systemTenant func(http.Handler) http.Handler
 	// scopeAuthorizer enforces each route's sdn: scope; nil fails closed.
 	scopeAuthorizer middleware.ScopeAuthorizer
+	// roleAuthorizer enforces the admin role against the token's roles
+	// claim, so a scope named admin cannot stand in for it; nil fails
+	// closed.
+	roleAuthorizer middleware.RoleAuthorizer
 	// unavailable, when set, answers every route in place of its handler
 	// (the backend is not configured on this gateway), still behind the
 	// tenant and scope guards.
@@ -88,11 +93,23 @@ func (g *sharedGateway) SetScopeAuthorizer(authorizer middleware.ScopeAuthorizer
 	g.scopeAuthorizer = authorizer
 }
 
+// adminRole is the role every shared gateway route requires in the token's
+// roles claim.
+var adminRole = common.ROLE_ADMIN
+
+// SetRoleAuthorizer sets the authorizer that enforces the admin role against
+// the token's roles claim (#2703 Codex). The gated() role gate in front of
+// these routes reads the IAMSession role set, which on the platform-token
+// path also holds the token's scopes; this check does not.
+func (g *sharedGateway) SetRoleAuthorizer(authorizer middleware.RoleAuthorizer) {
+	g.roleAuthorizer = authorizer
+}
+
 // scoped wraps h in the system tenant guard and the route's scope, failing
 // closed with 403 when either is missing: the legacy JWT handler carries no
 // scopes, so it reaches no route (#2703 Codex).
 func (g *sharedGateway) scoped(scope string, h http.HandlerFunc) http.Handler {
-	if g.systemTenant == nil || g.scopeAuthorizer == nil {
+	if g.systemTenant == nil || g.scopeAuthorizer == nil || g.roleAuthorizer == nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 		})
@@ -101,7 +118,8 @@ func (g *sharedGateway) scoped(scope string, h http.HandlerFunc) http.Handler {
 	if g.unavailable != nil {
 		inner = g.unavailable
 	}
-	return g.systemTenant(g.scopeAuthorizer.RequireScope(scope)(inner))
+	return g.roleAuthorizer.RequireRole(adminRole)(
+		g.systemTenant(g.scopeAuthorizer.RequireScope(scope)(inner)))
 }
 
 // ensure answers 503 when no gateway service is wired.

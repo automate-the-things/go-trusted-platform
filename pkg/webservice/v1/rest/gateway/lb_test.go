@@ -134,7 +134,14 @@ type sharedTestRouter interface {
 	RegisterRoutes(*mux.Router)
 	SetSystemTenantGuard(func(http.Handler) http.Handler)
 	SetScopeAuthorizer(middleware.ScopeAuthorizer)
+	SetRoleAuthorizer(middleware.RoleAuthorizer)
 }
+
+// grantingRole admits every request: these tests exercise the tenant and
+// scope guards, and lb_role_test.go the role check.
+type grantingRole struct{}
+
+func (grantingRole) RequireRole(string) func(http.Handler) http.Handler { return passGuard }
 
 func newSharedTestMux(t *testing.T, build func(*logging.Logger, platformv1.GatewayServiceServer, response.HttpWriter) sharedTestRouter, svc platformv1.GatewayServiceServer, guard bool) *mux.Router {
 	t.Helper()
@@ -144,6 +151,7 @@ func newSharedTestMux(t *testing.T, build func(*logging.Logger, platformv1.Gatew
 	if guard {
 		r.SetSystemTenantGuard(passGuard)
 		r.SetScopeAuthorizer(grantingScopes{"sdn:read", "sdn:write", "sdn:delete"})
+		r.SetRoleAuthorizer(grantingRole{})
 	}
 	mr := mux.NewRouter()
 	r.RegisterRoutes(mr)
@@ -400,6 +408,7 @@ func newScopedTestMux(t *testing.T, build func(*logging.Logger, platformv1.Gatew
 	r := build(logger, svc, response.NewResponseWriter(logger, nil))
 	r.SetSystemTenantGuard(passGuard)
 	r.SetScopeAuthorizer(scopes)
+	r.SetRoleAuthorizer(grantingRole{})
 	mr := mux.NewRouter()
 	r.RegisterRoutes(mr)
 	return mr
