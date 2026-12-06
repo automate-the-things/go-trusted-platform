@@ -34,6 +34,35 @@ function definition(scope: Locator, term: string): Locator {
   return scope.locator(`dt:text-is("${term}") + dd`);
 }
 
+/**
+ * Clicks a Gated ceremony button and asserts the server refused the request,
+ * or, when the capabilities listing holds the route off (a daemon without the
+ * CeremonyService answers 503 on it, and without a scope authorizer every
+ * route fails closed), asserts the button is disabled with the server's reason.
+ */
+async function expectRefusedOrGatedOff(
+  page: Page,
+  scope: Locator,
+  button: Locator,
+  path: string,
+  refusal: string,
+): Promise<void> {
+  await expect(button).toHaveAttribute('data-capability-op', `POST ${path}`);
+  // Wait out the listing read: until it settles every Gated control is held
+  // off with the loading reason (use-capabilities.ts).
+  await expect(button).not.toHaveAttribute('title', 'checking server capabilities');
+  if ((await button.getAttribute('data-capability-enabled')) !== 'true') {
+    await expect(button).toBeDisabled();
+    await expect(button).toHaveAttribute('title', /\S/);
+    return;
+  }
+  const answered = apiResponse(page, 'POST', path);
+  await button.click();
+  const r = await answered;
+  expect(r.ok(), `${path} answered ${r.status()}`).toBeFalsy();
+  await expect(scope.getByRole('alert')).toContainText(refusal);
+}
+
 /** The ceremony status fields the card shows. */
 interface WireCeremonyStatus {
   ceremonyId?: string;
@@ -85,12 +114,13 @@ test.describe('Bootstrap ceremony against the real platformd', () => {
     const claim = card(adminPage, 'Claim officer certificate');
     await claim.locator('#claim-cert-username').fill('nobody@example.com');
 
-    const answered = apiResponse(adminPage, 'POST', '/api/v1/ceremony/claim-cert/begin');
-    await claim.getByRole('button', { name: 'Request challenge' }).click();
-    const r = await answered;
-
-    expect(r.ok(), `claim-cert begin answered ${r.status()}`).toBeFalsy();
-    await expect(claim.getByRole('alert')).toContainText('Claim refused:');
+    await expectRefusedOrGatedOff(
+      adminPage,
+      claim,
+      claim.getByRole('button', { name: 'Request challenge' }),
+      '/api/v1/ceremony/claim-cert/begin',
+      'Claim refused:',
+    );
   });
 
   test('claim-share is gated off: no TLS identity on the console route', async ({
@@ -116,11 +146,12 @@ test.describe('Bootstrap ceremony against the real platformd', () => {
     await sign.locator('#ceremony-sign-so-pin').fill('00000000');
     await sign.locator('#ceremony-sign-csr').fill(placeholderCsr);
 
-    const answered = apiResponse(adminPage, 'POST', '/api/v1/ceremony/sign-csr');
-    await sign.getByRole('button', { name: 'Sign CSR' }).click();
-    const r = await answered;
-
-    expect(r.ok(), `sign-csr answered ${r.status()}`).toBeFalsy();
-    await expect(sign.getByRole('alert')).toContainText('Sign CSR refused:');
+    await expectRefusedOrGatedOff(
+      adminPage,
+      sign,
+      sign.getByRole('button', { name: 'Sign CSR' }),
+      '/api/v1/ceremony/sign-csr',
+      'Sign CSR refused:',
+    );
   });
 });
