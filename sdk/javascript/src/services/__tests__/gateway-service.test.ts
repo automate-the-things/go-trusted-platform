@@ -162,6 +162,39 @@ describe('GatewayService', () => {
       expect(mockClient.get).toHaveBeenCalledWith('/v1/gateway/ipam/pools');
     });
 
+    // Pool writes and single-pool reads are served only by the web service's
+    // IPAMRouter (pkg/webservice/v1/rest/gateway/ipam.go) under
+    // /api/v1/sdn/gateway/ipam/pools, with its own JSON (not the proto JSON).
+    it('createIPAMPool posts the pool', async () => {
+      const request = { name: 'lab', cidr: '10.10.0.0/24', zone: 'z1', description: 'lab pool' };
+      await service.createIPAMPool(request);
+
+      expectOnly('post');
+      expect(mockClient.post).toHaveBeenCalledWith('/v1/sdn/gateway/ipam/pools', request);
+    });
+
+    it('getIPAMPool reads one pool by id', async () => {
+      await service.getIPAMPool('pool/1 a');
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/ipam/pools/pool%2F1%20a');
+    });
+
+    it('updateIPAMPool puts the pool by id', async () => {
+      const request = { description: 'renamed', reserved: [], range_start: '' };
+      await service.updateIPAMPool('pool/1', request);
+
+      expectOnly('put');
+      expect(mockClient.put).toHaveBeenCalledWith('/v1/sdn/gateway/ipam/pools/pool%2F1', request);
+    });
+
+    it('deleteIPAMPool deletes by id', async () => {
+      await service.deleteIPAMPool('pool/1');
+
+      expectOnly('delete');
+      expect(mockClient.delete).toHaveBeenCalledWith('/v1/sdn/gateway/ipam/pools/pool%2F1');
+    });
+
     // The router registers POST /gateway/ipam/allocations and decodes an
     // AllocateIPRequest (pool_id, device_id, hostname) from the body.
     it('allocateIP POSTs /ipam/allocations with poolId, deviceId and hostname in the body', async () => {
