@@ -200,7 +200,8 @@ export default function PXEBootPage() {
         refetchDevices,
       );
     } else {
-      void write('Device removed', device.macAddress, () => pxe.removeDevice(device.id), refetchDevices);
+      // The service card's Device Count comes from GetStatus: re-read both.
+      void write('Device removed', device.macAddress, () => pxe.removeDevice(device.id), fetchData);
     }
   };
 
@@ -543,7 +544,8 @@ export default function PXEBootPage() {
                   setCreateOpen(false);
                   setCreateMac('');
                   setCreatePort('');
-                  refetchDevices();
+                  // Re-read GetStatus too: the service card's Device Count.
+                  fetchData();
                 } catch (err) {
                   toast({
                     title: 'Failed to register device',
