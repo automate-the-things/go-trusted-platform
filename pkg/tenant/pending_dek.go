@@ -249,6 +249,9 @@ func (m *Manager) RetryPendingDEKCleanup(ctx context.Context) error {
 			m.logger.Warn("pending DEK cleanup skipped: tenant still live", "tenant_id", id)
 			continue
 		}
+		// IAM confirms the delete: a delete whose outcome was unknown
+		// left the deleting entity cached; it goes now.
+		m.forgetDeletedTenant(id)
 		if err := m.cleanupTenantDEK(ctx, id); err != nil && first == nil {
 			first = err
 		}
