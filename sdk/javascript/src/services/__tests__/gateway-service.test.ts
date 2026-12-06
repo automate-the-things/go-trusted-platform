@@ -34,7 +34,7 @@ describe('GatewayService', () => {
     service = new GatewayService(mockClient);
   });
 
-  function expectOnly(verb: 'get' | 'post' | 'delete'): void {
+  function expectOnly(verb: 'get' | 'post' | 'put' | 'delete'): void {
     for (const other of ['get', 'post', 'put', 'patch', 'delete'] as const) {
       if (other !== verb) {
         expect(mockClient[other]).not.toHaveBeenCalled();
@@ -162,6 +162,39 @@ describe('GatewayService', () => {
       expect(mockClient.get).toHaveBeenCalledWith('/v1/gateway/ipam/pools');
     });
 
+    // Pool writes and single-pool reads are served only by the web service's
+    // IPAMRouter (pkg/webservice/v1/rest/gateway/ipam.go) under
+    // /api/v1/sdn/gateway/ipam/pools, with its own JSON (not the proto JSON).
+    it('createIPAMPool posts the pool', async () => {
+      const request = { name: 'lab', cidr: '10.10.0.0/24', zone: 'z1', description: 'lab pool' };
+      await service.createIPAMPool(request);
+
+      expectOnly('post');
+      expect(mockClient.post).toHaveBeenCalledWith('/v1/sdn/gateway/ipam/pools', request);
+    });
+
+    it('getIPAMPool reads one pool by id', async () => {
+      await service.getIPAMPool('pool/1 a');
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/ipam/pools/pool%2F1%20a');
+    });
+
+    it('updateIPAMPool puts the pool by id', async () => {
+      const request = { description: 'renamed', reserved: [], range_start: '' };
+      await service.updateIPAMPool('pool/1', request);
+
+      expectOnly('put');
+      expect(mockClient.put).toHaveBeenCalledWith('/v1/sdn/gateway/ipam/pools/pool%2F1', request);
+    });
+
+    it('deleteIPAMPool deletes by id', async () => {
+      await service.deleteIPAMPool('pool/1');
+
+      expectOnly('delete');
+      expect(mockClient.delete).toHaveBeenCalledWith('/v1/sdn/gateway/ipam/pools/pool%2F1');
+    });
+
     // The router registers POST /gateway/ipam/allocations and decodes an
     // AllocateIPRequest (pool_id, device_id, hostname) from the body.
     it('allocateIP POSTs /ipam/allocations with poolId, deviceId and hostname in the body', async () => {
@@ -216,7 +249,7 @@ describe('GatewayService', () => {
   });
 
   describe('errors', () => {
-    const cases: Array<[string, 'get' | 'post' | 'delete', (s: GatewayService) => Promise<unknown>]> = [
+    const cases: Array<[string, 'get' | 'post' | 'put' | 'delete', (s: GatewayService) => Promise<unknown>]> = [
       ['getStatus', 'get', (s) => s.getStatus()],
       ['setMode', 'post', (s) => s.setMode({ modes: 1 })],
       ['listState', 'get', (s) => s.listState()],
@@ -229,6 +262,10 @@ describe('GatewayService', () => {
       ['withdrawPrefix', 'delete', (s) => s.withdrawPrefix({ prefix: '198.51.100.0/24' })],
       ['listAnnouncedPrefixes', 'get', (s) => s.listAnnouncedPrefixes()],
       ['listIPAMPools', 'get', (s) => s.listIPAMPools()],
+      ['createIPAMPool', 'post', (s) => s.createIPAMPool({ name: 'lab', cidr: '10.10.0.0/24' })],
+      ['getIPAMPool', 'get', (s) => s.getIPAMPool('p1')],
+      ['updateIPAMPool', 'put', (s) => s.updateIPAMPool('p1', { description: 'x' })],
+      ['deleteIPAMPool', 'delete', (s) => s.deleteIPAMPool('p1')],
       ['allocateIP', 'post', (s) => s.allocateIP({ poolId: 'p1' })],
       ['releaseIP', 'delete', (s) => s.releaseIP({ ip: '198.51.100.5' })],
       ['listAllocations', 'get', (s) => s.listAllocations({ poolId: 'p1' })],

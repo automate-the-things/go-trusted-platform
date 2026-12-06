@@ -306,6 +306,65 @@ export interface ListIPAMPoolsResponse {
 }
 
 /**
+ * Body of a pool create or update on the web service's IPAM router
+ * (`IPAMPoolRequest` in pkg/webservice/v1/rest/gateway/ipam.go). This is the
+ * router's own snake_case JSON, not the proto JSON `IPAMPool` mirrors.
+ *
+ * On update, an omitted `reserved`, `range_start` or `range_end` keeps the
+ * pool's value; an empty list or `''` clears it.
+ */
+export interface IPAMPoolWriteRequest {
+  id?: string;
+  name?: string;
+  cidr?: string;
+  gateway?: string;
+  zone?: string;
+  description?: string;
+  default_lease_duration_nanos?: number;
+  inactivity_timeout_nanos?: number;
+  reserved?: string[];
+  range_start?: string;
+  range_end?: string;
+}
+
+/**
+ * One pool as the web service's IPAM router returns it (`IPAMPoolResponse`
+ * in pkg/webservice/v1/rest/gateway/ipam.go).
+ */
+export interface IPAMPoolRecord {
+  id: string;
+  name: string;
+  cidr: string;
+  gateway?: string;
+  zone?: string;
+  description?: string;
+  total: number;
+  allocated: number;
+  available: number;
+  default_lease_duration_nanos?: number;
+  inactivity_timeout_nanos?: number;
+  reserved?: string[];
+  range_start?: string;
+  range_end?: string;
+  /** RFC 3339 timestamp */
+  created_at?: string;
+  /** RFC 3339 timestamp */
+  updated_at?: string;
+}
+
+/**
+ * Result of a pool delete on the web service's IPAM router
+ * (`IPAMActionResponse` in pkg/webservice/v1/rest/gateway/ipam.go).
+ */
+export interface IPAMPoolActionResponse {
+  resource_id: string;
+  resource_type: string;
+  action: string;
+  success: boolean;
+  message?: string;
+}
+
+/**
  * Allocate IP response
  */
 export interface AllocateIPResponse {
