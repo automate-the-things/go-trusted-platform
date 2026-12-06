@@ -449,13 +449,13 @@ func TestChainsRevocation_FailedLookupKeepsLaterRevocation(t *testing.T) {
 		}
 	}
 
-	revoked, _, err := ChainsRevocation(context.Background(), [][]*x509.Certificate{chain}, resolve)
+	revoked, _, err := chainsRevocation(context.Background(), [][]*x509.Certificate{chain}, resolve)
 	if revoked || !errors.Is(err, ErrRevocationUndetermined) {
 		t.Fatalf("leaf lookup failed, nothing recorded: revoked=%v err=%v, want undetermined", revoked, err)
 	}
 
 	interRevoked = true
-	revoked, _, err = ChainsRevocation(context.Background(), [][]*x509.Certificate{chain}, resolve)
+	revoked, _, err = chainsRevocation(context.Background(), [][]*x509.Certificate{chain}, resolve)
 	if !revoked || err != nil {
 		t.Fatalf("leaf lookup failed, intermediate revoked: revoked=%v err=%v, want revoked", revoked, err)
 	}

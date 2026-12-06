@@ -374,12 +374,12 @@ func chainRevocation(ctx context.Context, chain []*x509.Certificate, resolve Res
 	return false, errors.Join(failures...)
 }
 
-// ChainsRevocation decides revocation over the verified chains: not revoked
+// chainsRevocation decides revocation over the verified chains: not revoked
 // when at least one chain has no revoked certificate and every answer on it
 // was determined; revoked when no chain passes and one has a revoked
 // certificate; otherwise ErrRevocationUndetermined. passing is the index
 // of the chain that passed, -1 when none did.
-func ChainsRevocation(ctx context.Context, chains [][]*x509.Certificate, resolve Resolver) (revoked bool, passing int, err error) {
+func chainsRevocation(ctx context.Context, chains [][]*x509.Certificate, resolve Resolver) (revoked bool, passing int, err error) {
 	if len(chains) == 0 {
 		return false, -1, fmt.Errorf("%w: no verified chain", ErrRevocationUndetermined)
 	}
@@ -771,7 +771,7 @@ func Verify(ctx context.Context, ca PlatformCA, resolve Resolver, req Request) R
 		// certificate's validity window, and report a revocation found
 		// there. A lookup that clears or fails adds nothing.
 		if platformChains := timeFailedPlatformChains(ca, req.Cert, verifyErr); len(platformChains) > 0 {
-			if revoked, _, _ := ChainsRevocation(ctx, platformChains, resolve); revoked {
+			if revoked, _, _ := chainsRevocation(ctx, platformChains, resolve); revoked {
 				res.Revoked = true
 				res.Errors = append(res.Errors, "certificate has been revoked")
 			}
@@ -795,7 +795,7 @@ func Verify(ctx context.Context, ca PlatformCA, resolve Resolver, req Request) R
 			revocationPaths = append(revocationPaths, a.revocation)
 			trustPaths = append(trustPaths, a.trust)
 		}
-		revoked, passing, err := ChainsRevocation(ctx, revocationPaths, resolve)
+		revoked, passing, err := chainsRevocation(ctx, revocationPaths, resolve)
 		if err != nil && len(anchorErrs) > 0 {
 			err = fmt.Errorf("%w: %w", err, errors.Join(anchorErrs...))
 		}
