@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useParams, usePathname } from 'next/navigation';
 import { isServiceNotConfigured, type ProvisioningState } from 'trusted-platform-sdk';
 import { ServiceUnavailableState } from '@/components/features/platform';
@@ -23,8 +23,22 @@ const STATES = SETTABLE_STATES;
 
 type WriteResult = { success: boolean; error?: { message?: string } };
 type Pending = 'state' | 'enrolled' | 'start' | 'stop' | null;
-/** A write waiting on the operator's confirm click. */
-type Confirming = { message: string; run: () => Promise<void> };
+/**
+ * A write waiting on the operator's confirm click; deviceId binds a device
+ * write to the record it was opened on.
+ */
+type Confirming = { message: string; run: () => Promise<void>; deviceId?: string };
+
+/** The 12 hex digits of a MAC, whatever its separators, case or encoding. */
+function macDigits(mac: string): string {
+  let decoded = mac;
+  try {
+    decoded = decodeURIComponent(mac);
+  } catch {
+    // Keep the raw value: it was not URI-encoded.
+  }
+  return decoded.toLowerCase().replace(/[^0-9a-f]/g, '');
+}
 
 /**
  * PXE device detail page (#2062): reads one device by MAC (GetDeviceByMAC)
@@ -54,7 +68,15 @@ export default function PXEDeviceClient() {
   // SERVICE_NOT_CONFIGURED 503, and the page offers no PXE control, as the
   // overview does (Codex review 6207037960).
   const pxeUnavailable = isServiceNotConfigured(device.error);
-  const info = pxeUnavailable ? undefined : device.data?.device;
+  // useApi keeps its last data when a later request fails or while the
+  // lookup of a new MAC is pending: the page shows, and writes to, only a
+  // record of the requested MAC whose current lookup has not failed (Codex
+  // review 6207453965).
+  const cached = device.data?.device;
+  const info =
+    pxeUnavailable || device.isError || cached === undefined || macDigits(cached.macAddress ?? '') !== macDigits(mac)
+      ? undefined
+      : cached;
   const id = info?.id ?? '';
   const events = useApi(() => detail.getEvents(id), [detail, id], { enabled: id !== '' && eventsEnabled });
 
@@ -63,6 +85,13 @@ export default function PXEDeviceClient() {
   const [serial, setSerial] = useState('');
   const [pending, setPending] = useState<Pending>(null);
   const [confirming, setConfirming] = useState<Confirming | null>(null);
+  // A device write's confirm goes when its record does.
+  const confirmStale = confirming?.deviceId !== undefined && confirming.deviceId !== id;
+  useEffect(() => {
+    if (confirmStale) {
+      setConfirming(null);
+    }
+  }, [confirmStale]);
 
   const refresh = () => {
     if (lookupEnabled) {
@@ -96,7 +125,7 @@ export default function PXEDeviceClient() {
   };
 
   const onConfirm = async () => {
-    if (confirming === null) return;
+    if (confirming === null || confirmStale) return;
     try {
       await confirming.run();
     } finally {
@@ -155,7 +184,7 @@ export default function PXEDeviceClient() {
         </div>
       )}
 
-      {confirming && (
+      {confirming && !confirmStale && (
         <PXEConfirm
           message={confirming.message}
           busy={pending !== null}
@@ -238,6 +267,7 @@ export default function PXEDeviceClient() {
                     const why = reason.trim() || undefined;
                     setConfirming({
                       message: `Set device ${id} to ${state}? The server records the change as a provisioning event.`,
+                      deviceId: id,
                       run: () => write('state', () => detail.updateState(id, state, why), 'State updated', true),
                     });
                   }}
@@ -269,6 +299,7 @@ export default function PXEDeviceClient() {
                     const cert = serial.trim();
                     setConfirming({
                       message: `Mark device ${id} enrolled with certificate ${cert}?`,
+                      deviceId: id,
                       run: () => write('enrolled', () => detail.setEnrolled(id, cert), 'Device enrolled', true),
                     });
                   }}
