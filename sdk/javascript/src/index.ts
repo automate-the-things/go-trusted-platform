@@ -101,6 +101,13 @@ export {
   type RegistryStatus,
   type RegistryTagList,
   type RegistryComponentHealth,
+  type RegistryImageSummary,
+  type RegistryImageList,
+  type ListImagesOptions,
+  type RegistryArtifact,
+  type RegistryArtifactSignature,
+  type RegistryScanResult,
+  type RegistryArtifactDetail,
   SDNService,
   SwitchService,
   TenantService,
@@ -110,10 +117,9 @@ export {
   ProxyService,
   InvitationService,
   EABService,
-  // QuicBaaS Services (28 services)
-  // Core Data Services (6)
+  // QuicBaaS Services (27 services)
+  // Core Data Services (5)
   KVService,
-  BatchService,
   TransactionService,
   QueryService,
   TimeSeriesService,
@@ -167,6 +173,9 @@ export type {
   BMCSensorReading,
   BMCSystemInfo,
   BMCWebCertificate,
+  BMCUser,
+  BMCCreateUserRequest,
+  BMCPrivilegeName,
   BMCProvisionRequest,
   BMCProvisionResult,
 } from './services/bmc-service.js';
@@ -400,6 +409,7 @@ export type {
   GetDeviceAttributesRequest,
   FlushTransientContextsRequest,
   ActivateCredentialRequest,
+  CreateLDevIDRequest,
   IDevIDStatus,
   GenerateIDevIDResponse,
   GetIDevIDInfoResponse,
@@ -420,6 +430,7 @@ export type {
   GetDeviceAttributesResponse,
   FlushTransientContextsResponse,
   ActivateCredentialResponse,
+  CreateLDevIDResponse,
 } from './types/idevid.js';
 
 // TPM types
@@ -460,6 +471,9 @@ export type {
   GetRandomRequest,
   TPMStatus,
   TPMInfoResponse,
+  TPMCapabilitiesResponse,
+  TPMKeyRef,
+  TPMPlatformAttributesResponse,
   TPMProvisionResponse,
   TPMClearResponse,
   CreateEKResponse,
@@ -532,6 +546,7 @@ export type {
   FindMatchingProfileRequest,
   ActivateDeviceRequest,
   DeviceAttestRequest,
+  DeviceAttestChallengeResponse,
   DeviceAttestResponse,
   DisableDeviceRequest,
   DeviceLifecycleResponse,
@@ -716,6 +731,8 @@ export type {
   ExecContainerResponse,
   AttestVMResponse,
   VerifyVMAttestationResponse,
+  AttestContainerRequest,
+  AttestContainerResponse,
 } from './types/compute.js';
 
 // IAM types
@@ -927,6 +944,16 @@ export type {
   RevokePortAuthResponse,
   GetPortStatsResponse,
   GetFlowStatsResponse,
+  NetworkZonePath,
+  NetworkZonePrivilegedAccess,
+  NetworkZoneSpec,
+  NetworkZoneNumbering,
+  NetworkZone,
+  CreateNetworkZoneRequest,
+  UpdateNetworkZoneRequest,
+  ListNetworkZonesRequest,
+  ListNetworkZonesResponse,
+  DeleteNetworkZoneResponse,
 } from './types/sdn.js';
 
 // PXE types
@@ -1111,7 +1138,7 @@ export type {
 } from './types/vpn.js';
 
 // =============================================================================
-// QuicBaaS Type Exports (28 services)
+// QuicBaaS Type Exports (27 services)
 // =============================================================================
 
 // QuicBaaS types are exported from the quicbaas types index
