@@ -272,9 +272,8 @@ test.describe('KMS Crypto tools (real server)', () => {
   // Upstream gap in go-quicbaas v0.12.0-alpha: MemoryCryptoManager keys
   // each HMAC with a fresh random data key (KMSService.GenerateDataKey), so
   // the server answers valid=false for the MAC it just computed. Fixed by
-  // go-quicbaas#1782; unfix this together with
-  // TestUpstreamCryptoManagerHMACRoundTrip
-  // (pkg/webservice/v1/rest/kms/hmac_roundtrip_test.go) in the pin bump #2735.
+  // go-quicbaas#1782, whose regression test lives upstream; unfix this in
+  // the pin bump #2735.
   test.fixme('HMAC verifies the MAC it computed with a created key (go-quicbaas#1782, pin bump #2735)', async ({ adminPage, sdk }) => {
     const caps = await kmsCapabilities(sdk);
     test.skip(!caps[HMAC_OP].enabled || !caps[VERIFY_OP].enabled || !caps[CREATE_KEY_OP].enabled, 'HMAC or key create not offered');
