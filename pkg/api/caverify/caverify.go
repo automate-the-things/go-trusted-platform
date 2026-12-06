@@ -394,9 +394,9 @@ func ParseTrustedRoots(entries [][]byte) ([]*x509.Certificate, error) {
 	for i, entry := range entries {
 		trimmed := bytes.TrimSpace(entry)
 		if !bytes.HasPrefix(trimmed, []byte("-----BEGIN")) {
-			cert, err := x509.ParseCertificate(entry)
+			cert, err := parseTrustedRoot(i, entry)
 			if err != nil {
-				return nil, fmt.Errorf("trusted root %d: %w", i, err)
+				return nil, err
 			}
 			roots = append(roots, cert)
 			continue
@@ -412,9 +412,9 @@ func ParseTrustedRoots(entries [][]byte) ([]*x509.Certificate, error) {
 			if block.Type != "CERTIFICATE" {
 				return nil, fmt.Errorf("trusted root %d: PEM block %q is not a CERTIFICATE", i, block.Type)
 			}
-			cert, err := x509.ParseCertificate(block.Bytes)
+			cert, err := parseTrustedRoot(i, block.Bytes)
 			if err != nil {
-				return nil, fmt.Errorf("trusted root %d: %w", i, err)
+				return nil, err
 			}
 			roots = append(roots, cert)
 			found++
@@ -424,6 +424,20 @@ func ParseTrustedRoots(entries [][]byte) ([]*x509.Certificate, error) {
 		}
 	}
 	return roots, nil
+}
+
+// parseTrustedRoot parses one DER anchor and refuses an end-entity
+// certificate: a leaf that anchors itself verifies as a one-certificate
+// chain, which carries no issuer to ask about its revocation.
+func parseTrustedRoot(i int, der []byte) (*x509.Certificate, error) {
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, fmt.Errorf("trusted root %d: %w", i, err)
+	}
+	if !cert.BasicConstraintsValid || !cert.IsCA {
+		return nil, fmt.Errorf("trusted root %d: %q is not a CA certificate", i, cert.Subject.CommonName)
+	}
+	return cert, nil
 }
 
 // Request is one certificate verification.
