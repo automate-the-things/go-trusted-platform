@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -360,6 +361,16 @@ func TestLUKS2OnAArch64(t *testing.T) {
 	info, err := luks2.GetVolumeInfo(loop)
 	require.NoError(t, err)
 	assert.NotEmpty(t, info.UUID, "the formatted volume has a UUID")
+
+	// go-luks2 hands the volume key to dm-crypt only through the kernel
+	// keyring and has no option to do otherwise. An arm64 container run
+	// under emulation can lack the keyring syscalls (add_key, keyctl,
+	// request_key: ENOSYS); then the Unlock/Lock half cannot run here.
+	// Format and GetVolumeInfo above stay checked, and any other keyring
+	// or Unlock error still fails the test.
+	if err := luks2.CheckKeyringAvailable(); errors.Is(err, luks2.ErrKeyringUnsupported) {
+		t.Skipf("Unlock/Lock skipped: this kernel does not implement the keyring syscalls add_key, keyctl, request_key: %v", err)
+	}
 
 	const name = "userspace-suite-root"
 	require.NoError(t, luks2.Unlock(loop, passphrase, name), "luks2.Unlock through device-mapper")
