@@ -110,7 +110,8 @@ func TestQuicBaaSIAMAdapter_CreatePolicyRefusesConditions(t *testing.T) {
 
 func (p *recordingPolicies) Update(_ context.Context, _ string, name string, req *iamsdk.UpdatePolicyRequest) (*iamsdk.Policy, error) {
 	p.updates = append(p.updates, req)
-	return &iamsdk.Policy{Name: name}, nil
+	// A backend that keeps the flat Rules replies with the ones it stored.
+	return &iamsdk.Policy{Name: name, Rules: req.Rules}, nil
 }
 
 // A rule field the flat translation does not know (a conditions mapping)
@@ -153,6 +154,36 @@ func TestQuicBaaSIAMAdapter_UpdatePolicyKeepsOmittedPriority(t *testing.T) {
 	assert.Nil(t, up.updates[1].Description, "an omitted description must not be sent")
 	require.NotNil(t, up.updates[1].Priority)
 	assert.Equal(t, 0, *up.updates[1].Priority)
+}
+
+// TestQuicBaaSIAMAdapter_UpdatePolicySpecYAMLReplacesRules: an update
+// carrying spec_yaml is no longer a 400. Its rules replace the policy's
+// through the SDK's Rules, and the reply's spec_yaml is written from the
+// stored rules, so it reads back as the document that was sent.
+func TestQuicBaaSIAMAdapter_UpdatePolicySpecYAMLReplacesRules(t *testing.T) {
+	adapter, up := newRecordingAdapter()
+	spec := "spec:\n  rules:\n    - name: no-writes\n      effect: deny\n      actions:\n        - write\n      resources:\n        - devices/*\n"
+	resp, err := adapter.UpdatePolicy(context.Background(), "tenant-a", "p", &UpdatePolicyRequest{SpecYAML: spec})
+	require.NoError(t, err)
+	require.Len(t, up.updates, 1)
+	assert.Equal(t, []iamsdk.Rule{{
+		Name: "no-writes", Effect: iamsdk.EffectDeny,
+		Actions:   []iamsdk.ActionMatcher{{Pattern: "write"}},
+		Resources: []iamsdk.ResourceMatcher{{Pattern: "devices/*"}},
+	}}, up.updates[0].Rules)
+	assert.Equal(t, spec, resp.SpecYAML)
+}
+
+// TestQuicBaaSIAMAdapter_UpdatePolicyRefusesWhatCreateRefuses: an update's
+// spec_yaml passes the create checks, so a conditional rule is still a 400
+// and never reaches the upstream.
+func TestQuicBaaSIAMAdapter_UpdatePolicyRefusesWhatCreateRefuses(t *testing.T) {
+	adapter, up := newRecordingAdapter()
+	spec := "spec:\n  rules:\n    - name: r\n      effect: allow\n      actions: [read]\n      resources: [\"*\"]\n      when: {ip: 10.0.0.0/8}\n"
+	_, err := adapter.UpdatePolicy(context.Background(), "tenant-a", "p", &UpdatePolicyRequest{SpecYAML: spec})
+	var bad ErrInvalidRequestBody
+	require.ErrorAs(t, err, &bad)
+	assert.Empty(t, up.updates)
 }
 
 // TestQuicBaaSIAMAdapter_CreatePolicyRefusesUnknownEffect pins that a rule
