@@ -19,12 +19,13 @@ const CLEAR_PATH = 'POST /api/v1/tpm/clear';
 const GET_AK_PATH = 'GET /api/v1/tpm/ak';
 const CREATE_AK_PATH = 'POST /api/v1/tpm/ak';
 const DELETE_AK_PATH = 'DELETE /api/v1/tpm/ak';
+const CREATE_EK_PATH = 'POST /api/v1/tpm/ek';
 const CAPS_PATH = 'GET /api/v1/capabilities';
 const FIXTURE = 'fixture';
 const OWNER_VALUE = [FIXTURE, 'owner'].join('-');
 const LOCKOUT_VALUE = [FIXTURE, 'lockout'].join('-');
 
-const TPM_OPS = [TPM_CAPS_PATH, PLATFORM_PATH, PROVISION_PATH, CLEAR_PATH, GET_AK_PATH, CREATE_AK_PATH, DELETE_AK_PATH];
+const TPM_OPS = [TPM_CAPS_PATH, PLATFORM_PATH, PROVISION_PATH, CLEAR_PATH, GET_AK_PATH, CREATE_AK_PATH, DELETE_AK_PATH, CREATE_EK_PATH];
 
 // The server's capabilities listing: every admin op enabled except those in off.
 function caps(off: string[] = []): Answer {
@@ -182,6 +183,23 @@ describe('TPMAdminPage', () => {
     expect(body).not.toHaveProperty('persistent');
   });
 
+  it('creates the EK through POST /tpm/ek only after the confirm dialog, and shows its handle', async () => {
+    const sent = stubControlPlane(allRoutes({ [CREATE_EK_PATH]: ok({ status: 'TPM_STATUS_SUCCESS', handle: 2164326401 }) }));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    renderPage();
+
+    await waitEnabled('Create EK');
+    await click('Create EK');
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(sent.some((r) => r.method === 'POST' && r.path === '/api/v1/tpm/ek')).toBe(false);
+
+    await click('Create EK');
+    await waitFor(() =>
+      expect(sent).toContainEqual(expect.objectContaining({ method: 'POST', path: '/api/v1/tpm/ek' })),
+    );
+    expect((await screen.findByTestId('ek-created-handle')).textContent).toBe('0x81010001');
+  });
+
   it('offers no Delete AK and says the IAK is not deletable', async () => {
     const sent = stubControlPlane(allRoutes());
     renderPage();
@@ -281,7 +299,7 @@ describe('TPMAdminPage', () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     renderPage();
 
-    for (const name of ['Refresh', 'Provision', 'Clear', 'Create AK']) {
+    for (const name of ['Refresh', 'Provision', 'Clear', 'Create AK', 'Create EK']) {
       await waitFor(() => {
         const button = screen.getByRole('button', { name }) as HTMLButtonElement;
         expect(button.getAttribute('data-capability-enabled')).toBe('false');
