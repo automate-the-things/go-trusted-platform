@@ -373,3 +373,32 @@ func crlWithoutNextUpdate(t *testing.T, issuer *testCert, thisUpdate time.Time) 
 	}
 	return der
 }
+
+// A subordinate CA the platform issued, supplied as its own anchor, verifies
+// as a one-certificate chain; its platform issuer's recorded revocation must
+// still be looked up and reported.
+func TestVerify_SelfAnchoredSubordinateCAKeepsRevocation(t *testing.T) {
+	root := issue(t, "Platform Root", nil, true, nil, nil)
+	sub := issue(t, "Subordinate CA", root, true, nil, nil)
+	ca := &fakeCA{root: root.cert, issuing: root.cert}
+	req := Request{Cert: sub.cert, TrustedRoots: []*x509.Certificate{sub.cert}, VerifyRevocation: true}
+
+	clean := Verify(context.Background(), ca, PlatformResolver(ca, storesOf(nil)), req)
+	if !clean.Valid || clean.Revoked {
+		t.Fatalf("not revoked: Valid=%v Revoked=%v errors=%v, want valid", clean.Valid, clean.Revoked, clean.Errors)
+	}
+
+	stores := storesOf(map[string]fakeStore{
+		"Platform Root": {RevocationRecordKey(sub.cert.SerialNumber): true},
+	})
+	res := Verify(context.Background(), ca, PlatformResolver(ca, stores), req)
+	if res.Valid || !res.Revoked {
+		t.Fatalf("recorded revocation: Valid=%v Revoked=%v errors=%v, want revoked", res.Valid, res.Revoked, res.Errors)
+	}
+
+	byLookup := &fakeCA{root: root.cert, issuing: root.cert, revoked: map[string]bool{sub.cert.SerialNumber.String(): true}}
+	res = Verify(context.Background(), byLookup, PlatformResolver(byLookup, storesOf(nil)), req)
+	if res.Valid || !res.Revoked {
+		t.Fatalf("in-memory revocation: Valid=%v Revoked=%v errors=%v, want revoked", res.Valid, res.Revoked, res.Errors)
+	}
+}
