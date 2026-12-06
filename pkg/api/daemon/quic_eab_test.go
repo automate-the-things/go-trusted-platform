@@ -410,6 +410,26 @@ func requireEABStoreUnchanged(t *testing.T, what string, before, after map[uint6
 	}
 }
 
+// TestSnapshotEABStore_IndependentOfStore proves a snapshot does not
+// share mutable state with the stored credentials: an in-place change
+// to a stored HMAC key after the snapshot must show up as a difference,
+// or requireEABStoreUnchanged could miss a refused request that clears
+// or overwrites key bytes (docs/plans/2008.md slice 3).
+func TestSnapshotEABStore_IndependentOfStore(t *testing.T) {
+	_, spy, credB := seedEABQUICTenantB(t)
+	if len(credB.HMACKey) == 0 {
+		t.Fatalf("fixture: tenant-b credential %d has no HMAC key", credB.ID)
+	}
+	before := snapshotEABStore(spy.fakeEABService)
+
+	for i := range spy.byID[credB.ID].HMACKey {
+		spy.byID[credB.ID].HMACKey[i] ^= 0xFF
+	}
+	if reflect.DeepEqual(before[credB.ID], *spy.byID[credB.ID]) {
+		t.Fatalf("snapshot of credential %d followed an in-place HMAC key change", credB.ID)
+	}
+}
+
 func TestEABQUIC_CleanupOtherTenant_PermissionDenied(t *testing.T) {
 	handler, spy, credB := seedEABQUICTenantB(t)
 	credA := expireEABTenantCredential(t, spy, "tenant-a")
