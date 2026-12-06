@@ -84,6 +84,7 @@ interface WireGenerateRandomResponse {
   bytes?: string;
   /** The daemon listener's field (pkg/api/rest). */
   random_bytes?: string;
+  timestamp?: number;
 }
 interface WireGenerateDataKeyResponse {
   key_id?: string;
@@ -173,13 +174,19 @@ interface WireListKeyVersionsResponse {
   versions?: WireKeyVersion[];
   next_cursor?: string;
   has_more?: boolean;
+  timestamp?: number;
 }
 
 /** The server's answers carry no operation status; a 2xx answer is a success. */
 const OK_STATUS: KMSStatus = { success: true, message: 'ok' };
 
 /** The server's answers carry no timestamp: the time the SDK received it. */
-function receivedAt(): number {
+function receivedAt(wire?: number): number {
+  // The daemon stamps its replies (Unix seconds); only a reply without a
+  // stamp (the webservice listener) is dated by its receipt here.
+  if (typeof wire === 'number' && Number.isFinite(wire) && wire > 0) {
+    return Math.floor(wire);
+  }
   return Math.floor(Date.now() / 1000);
 }
 
@@ -444,7 +451,7 @@ export class KMSService extends BaseService {
       }),
       ...(w.next_cursor ? { nextCursor: w.next_cursor } : {}),
       hasMore: w.has_more === true,
-      timestamp: receivedAt(),
+      timestamp: receivedAt(w.timestamp),
     }));
   }
 
@@ -554,11 +561,11 @@ export class KMSService extends BaseService {
       }
       algorithm = named;
     }
-    return mapAnswer(resp, () => ({
+    return mapAnswer(resp, (w) => ({
       status: OK_STATUS,
       algorithm,
       hash: digest,
-      timestamp: receivedAt(),
+      timestamp: receivedAt(w.timestamp),
     }));
   }
 
@@ -616,7 +623,7 @@ export class KMSService extends BaseService {
     return mapAnswer(resp, (w) => ({
       status: OK_STATUS,
       randomBytes: w.bytes ?? w.random_bytes ?? '',
-      timestamp: receivedAt(),
+      timestamp: receivedAt(w.timestamp),
     }));
   }
 
