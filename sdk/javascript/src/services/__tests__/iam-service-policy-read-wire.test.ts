@@ -90,7 +90,7 @@ describe('IAMService policy read wire', () => {
     expect(listed.data?.policies[1]?.specYaml).toBe('');
     expect(listed.data?.total).toBe(2);
 
-    await service.updatePolicy({ tenantId: 't1', policyName: 'readers', specYaml: first?.specYaml });
+    await service.updatePolicy({ tenantId: 't1', policyName: 'readers', specYaml: first?.specYaml ?? '' });
     const [, body] = vi.mocked(mockClient.put).mock.calls[0] ?? [];
     expect((body as { spec_yaml?: string }).spec_yaml).toBe(yaml);
   });

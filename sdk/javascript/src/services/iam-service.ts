@@ -124,6 +124,30 @@ function toPolicyResponse(
   };
 }
 
+/**
+ * Decodes a protojson bytes field (standard base64) to UTF-8 text. A value
+ * that is not base64, such as YAML a transport already sent as text, is
+ * returned unchanged.
+ */
+function yamlFromWireBytes(value: string | undefined): string {
+  if (!value) {
+    return '';
+  }
+  if (value.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) {
+    return value;
+  }
+  try {
+    const binary = atob(value);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return value;
+  }
+}
+
 /** The snake_case TestPolicyResponse the REST handler writes. */
 interface TestPolicyWire {
   allowed?: boolean;
@@ -592,12 +616,26 @@ export class IAMService extends BaseService {
    * List policies
    */
   async listPolicies(request: ListIAMPoliciesRequest): Promise<ApiResponse<ListIAMPoliciesResponse>> {
-    return this.client.get<ListIAMPoliciesResponse>(
+    const response = await this.client.get<ListIAMPoliciesResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies`, {
         page: request.page,
         limit: request.pageSize,
       })
     );
+    // The list route writes platform.v1 IAMPolicy through protojson, where
+    // spec_yaml is bytes and so base64; the SDK promises YAML text, the
+    // same a write call sends.
+    const policies = response.data?.policies;
+    if (!response.success || !Array.isArray(policies)) {
+      return response;
+    }
+    return {
+      ...response,
+      data: {
+        ...response.data!,
+        policies: policies.map((p) => ({ ...p, specYaml: yamlFromWireBytes(p.specYaml) })),
+      },
+    };
   }
 
   /**
@@ -666,16 +704,14 @@ export class IAMService extends BaseService {
     if (!response.success || !data || typeof data !== 'object') {
       return response as ApiResponse<TestIAMPolicyResponse>;
     }
-    return {
-      ...response,
-      data: {
-        allowed: Boolean(data.allowed),
-        matchedPolicy: data.matchedPolicy ?? data.matched_policy,
-        matchedRule: data.matchedRule ?? data.matched_rule,
-        evaluationTimeNs: data.evaluationTimeNs ?? data.evaluation_time_ns,
-        timestamp: data.timestamp ?? '',
-      },
-    };
+    const out: TestIAMPolicyResponse = { allowed: Boolean(data.allowed), timestamp: data.timestamp ?? '' };
+    const matchedPolicy = data.matchedPolicy ?? data.matched_policy;
+    const matchedRule = data.matchedRule ?? data.matched_rule;
+    const evaluationTimeNs = data.evaluationTimeNs ?? data.evaluation_time_ns;
+    if (matchedPolicy !== undefined) out.matchedPolicy = matchedPolicy;
+    if (matchedRule !== undefined) out.matchedRule = matchedRule;
+    if (evaluationTimeNs !== undefined) out.evaluationTimeNs = evaluationTimeNs;
+    return { ...response, data: out };
   }
 
   // =========================================================================
