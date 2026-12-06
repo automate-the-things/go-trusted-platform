@@ -15,8 +15,11 @@ package daemon
 
 import (
 	"context"
+	"fmt"
+
 	"encoding/base64"
 	"errors"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 	"testing"
 	"time"
 
@@ -503,6 +506,28 @@ func TestPhase35Provider_CeremonyInitMalformedThreshold(t *testing.T) {
 				t.Fatalf("threshold %v: backend Initialize called, want refusal before Init", threshold)
 			}
 		})
+	}
+}
+
+// TestPhase35Provider_CeremonyInitInvalidInitIsInvalidParams pins that a
+// backend refusal matching ErrCeremonyInvalidInit reaches MCP clients through
+// tools/call with the InvalidArgument JSON-RPC code, as REST and gRPC classify
+// it, not as InternalError.
+func TestPhase35Provider_CeremonyInitInvalidInitIsInvalidParams(t *testing.T) {
+	cb := &fakeCeremonyBackend{
+		initFn: func(context.Context, *CeremonyInitRequest) (*CeremonyInitResult, error) {
+			return nil, fmt.Errorf("threshold 3-of-2 exceeds officer count: %w", ErrCeremonyInvalidInit)
+		},
+	}
+	p := NewMCPServiceProvider(&MCPServiceProviderConfig{})
+	p.SetPhase35Services(Phase35Services{Ceremony: NewCeremonyService(nil, cb)})
+	resp := callMCPTool(t, p, "ceremony:write", "platform_ceremony_init", map[string]interface{}{
+		"so_pin":    "so",
+		"user_pin":  "user",
+		"threshold": "3-of-2",
+	})
+	if got, want := mcpToolErrorCode(t, resp), mcpwire.CodeForClass(codes.InvalidArgument); got != want {
+		t.Fatalf("tools/call error code = %d, want %d (InvalidArgument)", got, want)
 	}
 }
 
