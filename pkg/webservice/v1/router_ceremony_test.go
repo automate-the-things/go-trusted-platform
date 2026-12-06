@@ -68,6 +68,36 @@ func TestCeremonyRoutes_WithoutAServiceAnswer503(t *testing.T) {
 	}
 }
 
+// TestCeremonyRoutes_EveryRefusalIsNoStore pins that the no-store header
+// covers the whole ceremony prefix: the admin gate's 401 and 403 and the
+// registry's 503 for a missing service answer before any leaf handler runs,
+// and each must still carry Cache-Control: no-store.
+func TestCeremonyRoutes_EveryRefusalIsNoStore(t *testing.T) {
+	withoutService := scopedAdmin("system")
+	withoutService.withoutCeremony = true
+	cases := []struct {
+		name     string
+		registry *testHandlerRegistry
+		want     int
+	}{
+		{"anonymous", &testHandlerRegistry{tokenHandler: &anonymousAuth{}}, http.StatusUnauthorized},
+		{"non-admin", &testHandlerRegistry{
+			tokenHandler: &sessionAuth{roles: []string{"user"}, tenantID: "system"},
+		}, http.StatusForbidden},
+		{"no service", withoutService, http.StatusServiceUnavailable},
+	}
+	for _, tc := range cases {
+		for _, route := range ceremonyRouteTable {
+			rec := httptest.NewRecorder()
+			newGatedTestRouter(t, tc.registry).ServeHTTP(rec,
+				httptest.NewRequest(route.verb, route.path, strings.NewReader(`{}`)))
+			assert.Equal(t, tc.want, rec.Code, "%s: %s %s", tc.name, route.verb, route.path)
+			assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"),
+				"%s: %s %s", tc.name, route.verb, route.path)
+		}
+	}
+}
+
 func ceremonyOps() []string {
 	ops := make([]string, 0, len(ceremonyRouteTable))
 	for _, route := range ceremonyRouteTable {
