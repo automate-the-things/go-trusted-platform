@@ -119,6 +119,27 @@ func TestGatewayLBRoutes_RejectAnAdminOfAnotherTenant(t *testing.T) {
 	}
 }
 
+// The guard is bound to the canonical system tenant, not to the configured
+// operating tenant: a lean build without IAM leaves App.TenantID as
+// configured, so an admin of that tenant must not reach the shared gateway
+// (#2703 Codex).
+func TestGatewayLBRoutes_RejectAnAdminOfAConfiguredNonSystemOperatingTenant(t *testing.T) {
+	router := newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler: &scopedSessionAuth{
+			sessionAuth: sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "tenant-a"},
+			scopes:      allSDNScopes,
+		},
+		tenantID:       "tenant-a",
+		gatewayService: &platformv1.UnimplementedGatewayServiceServer{},
+	})
+	for _, tc := range gatewayLBProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, http.StatusForbidden, probe(router, tc.method, tc.path),
+				"an admin of the configured operating tenant tenant-a reached the shared gateway")
+		})
+	}
+}
+
 func TestGatewayLBRoutes_AdmitTheSystemTenantAdmin(t *testing.T) {
 	router := newGatedTestRouter(t, &testHandlerRegistry{
 		tokenHandler: &scopedSessionAuth{
