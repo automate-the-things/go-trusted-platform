@@ -40,6 +40,8 @@ const GET_AK_OP = "GET /api/v1/tpm/ak";
 const CREATE_AK_OP = "POST /api/v1/tpm/ak";
 const CREATE_EK_OP = "POST /api/v1/tpm/ek";
 const DELETE_EK_OP = "DELETE /api/v1/tpm/ek";
+const CREATE_SRK_OP = "POST /api/v1/tpm/srk";
+const DELETE_SRK_OP = "DELETE /api/v1/tpm/srk";
 
 /**
  * failureMessage reads the server's reason from a refused mutation:
@@ -87,8 +89,9 @@ export default function TPMAdminPage() {
   const { toast } = useToast();
   const { capability } = useCapabilities();
   const ops = useTPMOps();
-  const { provision, clear, createAK, createEK, deleteEK } = ops;
+  const { provision, clear, createAK, createEK, deleteEK, createSRK, deleteSRK } = ops;
   const [createdEKHandle, setCreatedEKHandle] = React.useState<number | undefined>(undefined);
+  const [createdSRKHandle, setCreatedSRKHandle] = React.useState<number | undefined>(undefined);
 
   const [ownerPassword, setOwnerPassword] = React.useState("");
   const [lockoutPassword, setLockoutPassword] = React.useState("");
@@ -156,6 +159,7 @@ export default function TPMAdminPage() {
       getPlatformAttributes.invalidate();
       getAK.invalidate();
       setCreatedEKHandle(undefined);
+      setCreatedSRKHandle(undefined);
       refresh();
     } catch (err) {
       fail("Clear failed", err);
@@ -207,6 +211,39 @@ export default function TPMAdminPage() {
       readPlatform();
     } catch (err) {
       fail("Delete EK failed", err);
+    }
+  };
+
+  const onCreateSRK = async () => {
+    if (!window.confirm("Create the SRK? The TPM derives it from the storage hierarchy and persists it at its configured handle.")) {
+      return;
+    }
+    try {
+      const res = await createSRK.mutateAsync({});
+      setCreatedSRKHandle(res.handle);
+      toast({ title: "SRK created", variant: "success" });
+      readPlatform();
+    } catch (err) {
+      fail("Create SRK failed", err);
+    }
+  };
+
+  // Delete SRK names the SRK the platform read last reported, or the one just created.
+  const srkHandle = createdSRKHandle ?? platform?.srk?.handle;
+
+  const onDeleteSRK = async () => {
+    if (srkHandle === undefined) return;
+    if (!window.confirm(`Delete the SRK at ${handleHex(srkHandle)}? It is evicted from the TPM, with every key sealed under it.`)) {
+      return;
+    }
+    try {
+      await deleteSRK.mutateAsync({ handle: srkHandle });
+      toast({ title: "SRK deleted", variant: "success" });
+      setCreatedSRKHandle(undefined);
+      getPlatformAttributes.invalidate();
+      readPlatform();
+    } catch (err) {
+      fail("Delete SRK failed", err);
     }
   };
 
@@ -348,6 +385,35 @@ export default function TPMAdminPage() {
               <Button variant="destructive" onClick={onDeleteEK} disabled={deleteEK.isLoading || ekHandle === undefined}>
                 {deleteEK.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Delete EK
+              </Button>
+            </Gated>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Storage Root Key</CardTitle>
+          <CardDescription>Create SRK makes the SRK in the storage hierarchy and persists it at its configured handle; Delete SRK evicts the SRK at the platform&apos;s SRK handle</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {createdSRKHandle !== undefined && (
+            <dl className="grid grid-cols-2 gap-2 text-sm">
+              <dt className="font-medium">Created SRK handle</dt>
+              <dd data-testid="srk-created-handle">{handleHex(createdSRKHandle)}</dd>
+            </dl>
+          )}
+          <div className="flex gap-2">
+            <Gated op={CREATE_SRK_OP}>
+              <Button onClick={onCreateSRK} disabled={createSRK.isLoading}>
+                {createSRK.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Create SRK
+              </Button>
+            </Gated>
+            <Gated op={DELETE_SRK_OP}>
+              <Button variant="destructive" onClick={onDeleteSRK} disabled={deleteSRK.isLoading || srkHandle === undefined}>
+                {deleteSRK.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Delete SRK
               </Button>
             </Gated>
           </div>
