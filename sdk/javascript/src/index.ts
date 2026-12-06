@@ -173,6 +173,9 @@ export type {
   BMCSensorReading,
   BMCSystemInfo,
   BMCWebCertificate,
+  BMCUser,
+  BMCCreateUserRequest,
+  BMCPrivilegeName,
   BMCProvisionRequest,
   BMCProvisionResult,
 } from './services/bmc-service.js';
@@ -941,6 +944,16 @@ export type {
   RevokePortAuthResponse,
   GetPortStatsResponse,
   GetFlowStatsResponse,
+  NetworkZonePath,
+  NetworkZonePrivilegedAccess,
+  NetworkZoneSpec,
+  NetworkZoneNumbering,
+  NetworkZone,
+  CreateNetworkZoneRequest,
+  UpdateNetworkZoneRequest,
+  ListNetworkZonesRequest,
+  ListNetworkZonesResponse,
+  DeleteNetworkZoneResponse,
 } from './types/sdn.js';
 
 // PXE types
