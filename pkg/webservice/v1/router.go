@@ -807,6 +807,16 @@ func (v1Router *Router) gatewayRoutes() {
 			nat64Router.SetScopeAuthorizer(scoped)
 			perfRouter.SetScopeAuthorizer(scoped)
 		}
+		// gated(ROLE_ADMIN) checks the IAMSession role set, which on the
+		// platform-token path also carries the token's scopes; these routes
+		// also check the admin role against the roles claim alone, so a
+		// scope named admin is not the role (#2703 Codex). Without a role
+		// authorizer every route fails closed with 403.
+		if roles, ok := v1Router.authMiddleware().(middleware.RoleAuthorizer); ok {
+			lbRouter.SetRoleAuthorizer(roles)
+			nat64Router.SetRoleAuthorizer(roles)
+			perfRouter.SetRoleAuthorizer(roles)
+		}
 		// A gateway node can run without the load balancer, the NAT64
 		// translator or the perf probes. Each missing backend's routes
 		// answer the SERVICE_NOT_CONFIGURED 503 and the capabilities
