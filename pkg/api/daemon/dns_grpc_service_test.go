@@ -154,6 +154,13 @@ func (m *mockDNSService) DeleteRecord(ctx context.Context, name string, recordTy
 	return nil
 }
 
+func (m *mockDNSService) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error {
+	if _, ok := m.zones[zone.Name]; ok {
+		return dns.ErrZoneAlreadyExists
+	}
+	return m.Save(ctx, zone)
+}
+
 func (m *mockDNSService) CreateZone(ctx context.Context, zoneName string) error {
 	if m.saveErr != nil {
 		return m.saveErr

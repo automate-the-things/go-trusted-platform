@@ -22,6 +22,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/coredns/caddy"
 	"github.com/coredns/coredns/core/dnsserver"
@@ -90,6 +91,11 @@ type Service struct {
 	params    *Params
 	zoneDAO   dao.ZoneDAO
 	dnssecSvc *DNSSECService
+
+	// createMu holds the existence check and the save of CreateZoneFrom
+	// together, so two creates of one name cannot both pass the check.
+	// The lock is per process; a cluster relies on the datastore.
+	createMu sync.Mutex
 }
 
 // NewService creates a new DNSService instance.
@@ -1162,6 +1168,30 @@ func (s *Service) CreateZone(ctx context.Context, zoneName string) error {
 		Name:     zoneName,
 		TenantID: s.params.TenantID,
 		TTL:      s.params.Config.RecordTTL(),
+	}
+	return s.CreateZoneFrom(ctx, zone)
+}
+
+// CreateZoneFrom saves zone as a new zone. It answers ErrZoneAlreadyExists
+// when a zone of that name is already stored, whichever tenant owns it, and
+// leaves the stored zone as it was. The check reads by the name-derived ID
+// straight from the DAO (not through Zone, which refuses another tenant's
+// zone as unauthorized), and runs under one lock with the save.
+func (s *Service) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error {
+	if zone == nil {
+		return ErrZoneNotFound
+	}
+	name := zone.Name
+	if !strings.HasSuffix(name, ".") {
+		name += "."
+	}
+	id := util.NewID([]byte(name))
+
+	s.createMu.Lock()
+	defer s.createMu.Unlock()
+
+	if existing, err := s.zoneDAO.Get(ctx, id); err == nil && existing != nil {
+		return ErrZoneAlreadyExists
 	}
 	return s.Save(ctx, zone)
 }
