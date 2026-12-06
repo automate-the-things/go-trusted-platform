@@ -571,6 +571,11 @@ export class KMSService extends BaseService {
       body.key_size = request.keySize;
     }
     const resp = await this.client.post<WireGenerateDataKeyResponse>(this.buildUrl('/data-keys'), body);
+    // A plaintext key without its wrapped copy cannot be recovered later,
+    // so an answer missing either key is no data key at all.
+    if (resp.success && resp.data !== undefined && (!resp.data.plaintext_key || !resp.data.encrypted_key)) {
+      return refusal('MISSING_DATA_KEY', 'the server answered no plaintext or no encrypted data key');
+    }
     return mapAnswer(resp, (w) => ({
       status: OK_STATUS,
       plaintextKey: w.plaintext_key ?? '',
@@ -613,6 +618,9 @@ export class KMSService extends BaseService {
       this.buildUrl('/data-keys/wrapped'),
       body,
     );
+    if (resp.success && resp.data !== undefined && !resp.data.wrapped_key) {
+      return refusal('MISSING_WRAPPED_KEY', 'the server answered no wrapped data key');
+    }
     return mapAnswer(resp, (w) => ({
       status: OK_STATUS,
       wrappedKey: w.wrapped_key ?? '',
