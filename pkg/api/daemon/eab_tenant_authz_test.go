@@ -176,6 +176,21 @@ func TestEABGRPCService_RESTSession_CreateOtherTenantPermissionDenied(t *testing
 	requireEABUntouched(t, svc, credB.ID)
 }
 
+// A REST session bound to tenant-a that names tenant-b explicitly on a
+// list is refused by the real service, not only by the REST handler's
+// fake server (docs/eab/api.md, slice 3 of #2008).
+func TestEABGRPCService_RESTSession_ListOtherTenantPermissionDenied(t *testing.T) {
+	service, svc, _, credB := newEABTwoTenantFixture(t)
+
+	resp, err := service.ListCredentials(restSessionContext("tenant-a"),
+		&platformv1.ListEABCredentialsRequest{TenantId: "tenant-b"})
+	requireEABCode(t, "list tenant-b", err, codes.PermissionDenied)
+	if resp != nil {
+		t.Fatalf("refused list returned %v, want nil", resp)
+	}
+	requireEABUntouched(t, svc, credB.ID)
+}
+
 // eabCleanupSpy wraps the shared fake for the slice 3 tenant tests. It
 // counts store-wide CleanupExpired calls, and each call sweeps every
 // expired record whatever its tenant, as the real store does, so a test
