@@ -129,3 +129,35 @@ func TestClient_FollowsSameOriginRedirect(t *testing.T) {
 		t.Fatalf("same-origin redirect not followed: %v", err)
 	}
 }
+
+// The origin is scheme, hostname and effective port: an http to https
+// redirect on the same hostname moves from port 80 to 443, another
+// listener, and a 307 or 308 would replay the RPC body to it.
+func TestRefuseDowngradeRedirect_ComparesSchemeHostAndEffectivePort(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		from, to string
+		refused  bool
+	}{
+		{"http://mcp.example/rpc", "https://mcp.example/rpc", true},
+		{"http://mcp.example:8080/rpc", "https://mcp.example:8080/rpc", true},
+		{"https://mcp.example/rpc", "https://mcp.example:8443/rpc", true},
+		{"https://mcp.example/rpc", "https://other.example/rpc", true},
+		{"https://mcp.example/rpc", "https://mcp.example:443/v2", false},
+		{"https://MCP.example:443/rpc", "https://mcp.example/v2", false},
+		{"http://mcp.example/rpc", "http://mcp.example:80/v2", false},
+	} {
+		from, err := http.NewRequest(http.MethodPost, tc.from, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		to, err := http.NewRequest(http.MethodPost, tc.to, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = refuseDowngradeRedirect(to, []*http.Request{from})
+		if refused := err != nil; refused != tc.refused {
+			t.Errorf("%s -> %s: refused=%v (err %v), want refused=%v", tc.from, tc.to, refused, err, tc.refused)
+		}
+	}
+}
