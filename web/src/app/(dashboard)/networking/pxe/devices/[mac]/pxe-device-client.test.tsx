@@ -258,12 +258,14 @@ describe('PXEDeviceClient', () => {
     const sent = stub({ [MAC_PATH]: notConfigured });
     render(withControlPlane(<PXEDeviceClient />));
 
-    await screen.findByTestId('pxe-not-configured');
+    // The SDK retries a 503 three times with backoff (1 s, 2 s, 4 s) before
+    // it hands the refusal to the page.
+    await screen.findByTestId('pxe-not-configured', {}, { timeout: 15000 });
     expect(screen.queryByRole('button', { name: 'Start PXE service' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Stop PXE service' })).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(count(sent, EVENTS_PATH)).toBe(0);
-  });
+  }, 20000);
 
   it('shows a refused events read', async () => {
     stub({ [EVENTS_PATH]: refused(403, 'pxe: read scope required') });
