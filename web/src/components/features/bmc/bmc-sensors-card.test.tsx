@@ -4,6 +4,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
 import { BMCSensorsCard, formatSensorValue } from './bmc-sensors-card';
 
+// #2033: every op served; the gate itself is bmc-cards.capability-gate.test.tsx.
+vi.mock('@/hooks/use-capabilities', () => ({
+  useCapabilities: () => ({ loading: false, error: undefined, capability: () => ({ enabled: true }) }),
+}));
+
 // #2039: the BMC sensors card reads GetSensors through the useBMCStatus hook
 // on the SDK API client, lists the readings, and puts the ones whose status is
 // not ok in a warning line and marks their rows.
