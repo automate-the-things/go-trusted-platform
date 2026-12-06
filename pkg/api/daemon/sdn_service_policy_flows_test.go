@@ -16,6 +16,8 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
@@ -112,6 +114,38 @@ func TestSDNService_FlushFlows_FlushesNonPolicyFlows(t *testing.T) {
 	// installs between the check and the delete (Codex P0 on #2180).
 	assert.Zero(t, m.GetCallCount("DeleteAllFlows"), "no wildcard delete")
 	assert.Equal(t, []uint64{0x1234}, deleted, "each checked cookie once, never cookie 0")
+}
+
+// AddFlow stamps its flows with the API owner prefix (0xA9F1); those are
+// the console's own flows, so a flush after AddFlow deletes them by exact
+// cookie instead of refusing them as another controller's (Codex P1 #2180).
+func TestFlushFlows_FlushesFlowsAddFlowCreated(t *testing.T) {
+	svc, m := newPolicyFlowsService(t)
+	var added uint64
+	m.OnAddFlow(func(_ context.Context, _ string, flow *ovs.FlowMod) error {
+		v, perr := strconv.ParseUint(strings.TrimPrefix(flow.Cookie, "0x"), 16, 64)
+		added = v
+		return perr
+	})
+	_, err := svc.AddFlow(withRootPeer(context.Background()), &platformv1.AddFlowRequest{
+		Config: &platformv1.FlowConfig{BridgeId: "br0", Priority: 10},
+	})
+	require.NoError(t, err)
+	require.Equal(t, ovs.APIFlowCookieOwner, added&(0xFFFF<<48), "AddFlow cookie carries the API owner prefix")
+
+	m.OnGetFlowStats(func(context.Context, string, string) ([]*ovs.Flow, error) {
+		return []*ovs.Flow{{Cookie: fmt.Sprintf("0x%x", added), Table: 0, Priority: 10}}, nil
+	})
+	var deleted []uint64
+	m.OnDeleteFlowsByCookie(func(_ context.Context, _ string, cookie, mask uint64) error {
+		assert.Equal(t, ^uint64(0), mask)
+		deleted = append(deleted, cookie)
+		return nil
+	})
+	resp, err := svc.FlushFlows(withRootPeer(context.Background()), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+	require.NoError(t, err)
+	assert.Equal(t, uint32(1), resp.GetDeletedCount())
+	assert.Equal(t, []uint64{added}, deleted)
 }
 
 // TestFlushFlows_RefusesLivePolicyCookieAfterRestart covers F3: after a
