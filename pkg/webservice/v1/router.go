@@ -796,18 +796,59 @@ func (v1Router *Router) gatewayRoutes() {
 			nat64Router.SetScopeAuthorizer(scoped)
 			perfRouter.SetScopeAuthorizer(scoped)
 		}
+		// A gateway node can run without the load balancer, the NAT64
+		// translator or the perf probes. Each missing backend's routes
+		// answer the SERVICE_NOT_CONFIGURED 503 and the capabilities
+		// listing marks them not configured, rather than offering routes
+		// that can only fail (#2703 Codex). A server that does not report
+		// its backends is taken to have all three.
+		lbOn, nat64On, perfOn := true, true, true
+		if availability, ok := server.(restgateway.BackendAvailability); ok {
+			lbOn = availability.LoadBalancerConfigured()
+			nat64On = availability.NAT64Configured()
+			perfOn = availability.PerfConfigured()
+		}
 		group := v1Router.gated(common.ROLE_ADMIN)
-		routes := recordNewRoutes(group, func() {
-			lbRouter.RegisterRoutes(group)
-			nat64Router.RegisterRoutes(group)
-			perfRouter.RegisterRoutes(group)
-		})
+		backends := []struct {
+			name, base string
+			configured bool
+			register   func(*mux.Router)
+		}{
+			{"gateway-lb", restgateway.LBBasePath, lbOn, lbRouter.RegisterRoutes},
+			{"gateway-nat64", restgateway.NAT64BasePath, nat64On, nat64Router.RegisterRoutes},
+			{"gateway-perf", restgateway.PerfBasePath, perfOn, perfRouter.RegisterRoutes},
+		}
+		routes := map[*mux.Route]struct{}{}
+		missing := map[string]map[*mux.Route]struct{}{}
+		for _, b := range backends {
+			added := recordNewRoutes(group, func() { b.register(group) })
+			for route := range added {
+				routes[route] = struct{}{}
+			}
+			if b.configured || v1Router.serviceRegistry == nil {
+				continue
+			}
+			reason := b.name + " backend not configured on this gateway — " + b.base + "/... routes return 503"
+			unavailable := v1Router.serviceRegistry.serviceUnavailableHandler(b.name, reason)
+			for route := range added {
+				route.Handler(unavailable)
+			}
+			v1Router.serviceRegistry.markUnconfigured(b.name, b.base, reason)
+			missing[b.name] = added
+		}
 		// Without the platform token middleware no scope authorizer is set
 		// and every route fails closed with 403, so the capabilities listing
 		// must not offer them as enabled (#2703 Codex).
 		if !hasScopes && v1Router.serviceRegistry != nil {
 			for route := range routes {
 				v1Router.serviceRegistry.recordUnavailable("platform-token", route)
+			}
+		}
+		// A missing backend is the more specific reason, so it is recorded
+		// last and wins over platform-token.
+		for name, added := range missing {
+			for route := range added {
+				v1Router.serviceRegistry.recordUnavailable(name, route)
 			}
 		}
 	} else {
