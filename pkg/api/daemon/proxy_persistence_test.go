@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -635,6 +636,41 @@ func TestQuicBaaSProxyPersistence_ForgedPoolIDCollisionRefused(t *testing.T) {
 	require.NoError(t, p.pools.Save(ctx, legacy))
 	require.ErrorAs(t, p.SavePool(ctx, testPool("c")), &collision)
 	assert.Equal(t, "d", collision.StoredID)
+}
+
+// Two persistences over one backend, as two daemon instances sharing a
+// datastore: the second writer reaches the same slot after the first has
+// found it empty but before the first has written. Exactly one claim wins,
+// and the slot holds the winner's record.
+func TestQuicBaaSProxyPersistence_TwoWritersSharingABackendCannotBothClaimASlot(t *testing.T) {
+	ctx := context.Background()
+	first, storage := newQuicBaaSPersistenceForTest(t)
+	second := NewQuicBaaSProxyPersistence(storage, logging.DefaultLogger())
+	id := proxyEntityID("a")
+
+	var secondErr error
+	secondDone := make(chan struct{})
+	first.afterOwnershipCheck = func() {
+		first.afterOwnershipCheck = nil
+		go func() {
+			secondErr = second.saveRoute(ctx, id, testRoute("b", "p"))
+			close(secondDone)
+		}()
+		select {
+		case <-secondDone:
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	require.NoError(t, first.saveRoute(ctx, id, testRoute("a", "p")))
+	<-secondDone
+
+	var collision ErrNaturalKeyCollision
+	require.ErrorAs(t, secondErr, &collision)
+	assert.Equal(t, "a", collision.StoredID)
+	stored, found, err := first.lookupRoute(ctx, id)
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, "a", stored.RouteID)
 }
 
 func TestErrNaturalKeyCollision_Message(t *testing.T) {

@@ -253,6 +253,10 @@ type QuicBaaSProxyPersistence struct {
 	routes *quicbaas.GenericDAO[*ProxyRouteEntity]
 	pools  *quicbaas.GenericDAO[*ProxyPoolEntity]
 	legacy legacySlots
+
+	// afterOwnershipCheck, when set by a test, runs between a save's
+	// ownership check and its write.
+	afterOwnershipCheck func()
 }
 
 // NewQuicBaaSProxyPersistence builds the backend over a quicbaas Storage.
@@ -316,9 +320,16 @@ func (p *QuicBaaSProxyPersistence) SaveRoute(ctx context.Context, route proxy.Ro
 	if err := checkProxyWriteID(entityTypeProxyRoute, route.ID); err != nil {
 		return err
 	}
-	id := p.legacy.slot(entityTypeProxyRoute, route.ID)
+	return p.saveRoute(ctx, p.legacy.slot(entityTypeProxyRoute, route.ID), route)
+}
+
+// saveRoute checks the owner of slot id and saves route there.
+func (p *QuicBaaSProxyPersistence) saveRoute(ctx context.Context, id uint64, route proxy.RouteConfig) error {
 	if err := checkProxyNaturalKey(ctx, p.lookupRoute, entityTypeProxyRoute, id, route.ID); err != nil {
 		return err
+	}
+	if p.afterOwnershipCheck != nil {
+		p.afterOwnershipCheck()
 	}
 	return p.routes.Save(ctx, &ProxyRouteEntity{ID: id, RouteID: route.ID, Route: route})
 }
