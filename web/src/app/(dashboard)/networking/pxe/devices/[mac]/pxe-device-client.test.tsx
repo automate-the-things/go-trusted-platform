@@ -267,6 +267,31 @@ describe('PXEDeviceClient', () => {
     expect(count(sent, EVENTS_PATH)).toBe(0);
   }, 20000);
 
+  // The SDK's useApi keeps its last data when a later request fails: a
+  // refused refresh withdraws the record, its writes and a pending confirm
+  // (Codex review 6207453965).
+  it('withdraws the device, its writes and a pending confirm when a refresh of the lookup fails', async () => {
+    const routes: Record<string, Answer> = {
+      'GET /api/v1/capabilities': caps(),
+      [MAC_PATH]: DEVICE,
+      [EVENTS_PATH]: EVENTS,
+    };
+    const sent = stubControlPlane(routes);
+    await renderPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Set state' }));
+    await screen.findByTestId('pxe-device-confirm');
+
+    routes[MAC_PATH] = refused(404, 'pxe: device not found');
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+
+    await screen.findByText('pxe: device not found');
+    expect(screen.queryByTestId('pxe-device')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Set state' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Mark enrolled' })).toBeNull();
+    expect(screen.queryByTestId('pxe-device-confirm')).toBeNull();
+    expect(count(sent, STATE_PATH)).toBe(0);
+  });
+
   it('shows a refused events read', async () => {
     stub({ [EVENTS_PATH]: refused(403, 'pxe: read scope required') });
     await renderPage();
