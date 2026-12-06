@@ -92,3 +92,21 @@ func TestQuicBaaSProxyPersistence_RemoteShardMissRefusesSave(t *testing.T) {
 	require.Error(t, p.SaveRoute(context.Background(), proxy.RouteConfig{ID: "r1"}))
 	assert.Zero(t, kv.puts)
 }
+
+// A nil reply with no error carries no ownership answer: the save is
+// refused. A reply with Found=false is the backend's answer that the slot
+// is empty.
+func TestQuicBaaSProxyPersistence_NilLookupReplyRefusesSave(t *testing.T) {
+	ctx := context.Background()
+
+	kv := &proxyFakeKV{}
+	p := newRemoteProxyPersistence(t, kv)
+	require.Error(t, p.SaveRoute(ctx, proxy.RouteConfig{ID: "r1"}))
+	require.Error(t, p.SavePool(ctx, proxy.BackendPoolConfig{ID: "p1"}))
+	assert.Zero(t, kv.puts)
+
+	kv = &proxyFakeKV{getResp: &service.GetResponse{Found: false}}
+	p = newRemoteProxyPersistence(t, kv)
+	require.NoError(t, p.SaveRoute(ctx, proxy.RouteConfig{ID: "r1"}))
+	assert.Equal(t, 1, kv.puts)
+}
