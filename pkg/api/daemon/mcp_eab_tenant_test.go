@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/base64"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
@@ -69,6 +70,31 @@ func TestMCPEAB_PerCredentialToolsRefuseAnotherTenant(t *testing.T) {
 	}
 	if _, err := p.EABGetCredentialByKeyID(ctx, credA.KeyID); err != nil {
 		t.Fatalf("get by key tenant-a: %v", err)
+	}
+}
+
+// TestMCPEAB_ValidateRefusesAnotherTenant pins #2714: a tenant-a caller
+// holding tenant-b's key id and HMAC key gets PermissionDenied and no
+// credential, as EABGRPCService.ValidateCredential answers.
+func TestMCPEAB_ValidateRefusesAnotherTenant(t *testing.T) {
+	p, credA, credB := newMCPEABTenantFixture(t)
+	ctx := mcpCallerContext("tenant-a")
+	hmacB := base64.RawURLEncoding.EncodeToString(credB.HMACKey)
+
+	res, err := p.EABValidateCredential(ctx, credB.KeyID, hmacB)
+	requireEABCode(t, "validate tenant-b", err, codes.PermissionDenied)
+	if res != nil {
+		t.Fatalf("validate tenant-b returned %v", res)
+	}
+
+	// The owning tenant still validates its own credential.
+	hmacA := base64.RawURLEncoding.EncodeToString(credA.HMACKey)
+	res, err = p.EABValidateCredential(ctx, credA.KeyID, hmacA)
+	if err != nil {
+		t.Fatalf("validate tenant-a: %v", err)
+	}
+	if m, ok := res.(map[string]interface{}); !ok || m["valid"] != true {
+		t.Fatalf("validate tenant-a = %v, want valid", res)
 	}
 }
 

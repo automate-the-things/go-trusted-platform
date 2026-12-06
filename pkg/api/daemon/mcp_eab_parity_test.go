@@ -494,6 +494,36 @@ func TestEABParity_TenantBinding_Create(t *testing.T) {
 	}
 }
 
+// TestEABParity_TenantBinding_Validate pins #2714: MCP and gRPC answer a
+// validate of another tenant's (key id, HMAC key) with the same class.
+func TestEABParity_TenantBinding_Validate(t *testing.T) {
+	cases := []struct {
+		name   string
+		owner  string
+		caller string
+	}{
+		{name: "own tenant", owner: "tenant-a", caller: "tenant-a"},
+		{name: "another tenant", owner: "tenant-b", caller: "tenant-a"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newEABParityFixture()
+			cred := seedEABCredential(t, f.svc, tc.owner, eab.StatusActive)
+			hmacKey := base64.StdEncoding.EncodeToString(cred.HMACKey)
+			_, grpcErr := f.grpc.ValidateCredential(tokenCallerContext(tc.caller), &platformv1.ValidateEABCredentialRequest{
+				KeyId: cred.KeyID, HmacKey: hmacKey,
+			})
+			_, mcpErr := f.mcp.EABValidateCredential(mcpCallerContext(tc.caller), cred.KeyID, hmacKey)
+			if g, m := status.Code(grpcErr), status.Code(mcpErr); g != m {
+				t.Fatalf("gRPC class = %v (err %v), MCP class = %v (err %v)", g, grpcErr, m, mcpErr)
+			}
+			if tc.owner != tc.caller && status.Code(grpcErr) != codes.PermissionDenied {
+				t.Fatalf("gRPC class = %v, want PermissionDenied", status.Code(grpcErr))
+			}
+		})
+	}
+}
+
 // TestEABParity_TenantBinding_ListCleanup pins that gRPC and MCP list and
 // cleanup decide the same for a tenant-bound caller (and an unbound one
 // without peer credentials): the same gRPC class and the same store state.
