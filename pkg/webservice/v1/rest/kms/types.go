@@ -405,6 +405,10 @@ func (*GenerateDataKeyResponse) CarriesKeyMaterial() {}
 // writer's debug log (response.KeyMaterial).
 func (*GenerateWrappedDataKeyResponse) CarriesKeyMaterial() {}
 
+// CarriesKeyMaterial keeps the random draw out of the response writer's
+// debug log: a token or key made from it must not be recoverable there.
+func (*GenerateRandomResponse) CarriesKeyMaterial() {}
+
 // =============================================================================
 // DEK requests / responses (SDK dek.Client)
 // =============================================================================
