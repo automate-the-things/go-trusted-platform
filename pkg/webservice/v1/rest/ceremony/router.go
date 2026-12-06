@@ -234,7 +234,9 @@ var wireEnumPrefixes = map[string]string{
 
 // acceptWireEnums rewrites the Go SDK REST adapter's lowercase enum strings
 // ("admin", "piv") to their protojson names (CEREMONY_OFFICER_ROLE_ADMIN,
-// CEREMONY_AUTHENTICATOR_TYPE_PIV) so protojson decodes them. Values already
+// CEREMONY_AUTHENTICATOR_TYPE_PIV) so protojson decodes them, and drops an
+// empty string, the adapter's form of UNSPECIFIED, so the field decodes to its
+// zero value instead of a 400. Values already
 // in protojson form, numeric values and bodies that are not a JSON object
 // pass through unchanged, so the web console is unaffected. A body that
 // cannot be read in full is reported to the caller, never replaced by the
@@ -261,7 +263,14 @@ func acceptWireEnums(w http.ResponseWriter, req *http.Request) error {
 			continue
 		}
 		var name string
-		if json.Unmarshal(value, &name) != nil || name == "" || strings.HasPrefix(name, prefix) {
+		if json.Unmarshal(value, &name) != nil || strings.HasPrefix(name, prefix) {
+			continue
+		}
+		if name == "" {
+			// "" is the wire form of UNSPECIFIED (the Go SDK always sends
+			// both enums); an omitted field decodes to the same zero value.
+			delete(fields, key)
+			changed = true
 			continue
 		}
 		rewritten, err := json.Marshal(prefix + strings.ToUpper(name))
