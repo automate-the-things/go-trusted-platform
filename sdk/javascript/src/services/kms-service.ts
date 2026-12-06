@@ -58,10 +58,21 @@ import type {
 // snake_case and the API client does no case conversion, so the crypto
 // helpers below build the server's bodies and map its answers. Bytes fields
 // are base64 strings on the wire (Go []byte).
+// The webservice replies {hash: name, digest}; the daemon replies
+// {algorithm: proto enum number, hash: base64 digest, timestamp}.
 interface WireHashResponse {
   hash?: string;
   digest?: string;
+  algorithm?: number;
+  timestamp?: number;
 }
+
+// The proto HashAlgorithm numbers the daemon reads and answers.
+const WIRE_HASH_NUMBERS: Readonly<Record<string, number>> = {
+  SHA256: 2,
+  SHA384: 3,
+  SHA512: 4,
+};
 interface WireHMACResponse {
   key_id?: string;
   hmac?: string;
@@ -448,15 +459,34 @@ export class KMSService extends BaseService {
         `the server hashes only with SHA256, SHA384 or SHA512, not ${request.algorithm}`,
       );
     }
+    // Both listeners serve this route (sdk/go/transport/rest/kms_mac.go): the
+    // webservice reads the name in hash, the daemon the number in algorithm.
     const resp = await this.client.post<WireHashResponse>(this.buildUrl('/hash'), {
       data: request.data,
       hash: request.algorithm,
+      algorithm: WIRE_HASH_NUMBERS[request.algorithm],
     });
     let algorithm: HashAlgorithm = request.algorithm;
-    if (resp.success && resp.data?.hash !== undefined) {
-      const named = WIRE_HASH_NAMES[resp.data.hash];
-      if (named === undefined) {
-        return refusal('UNEXPECTED_HASH_ALGORITHM', `the server answered an unknown hash algorithm ${resp.data.hash}`);
+    let digest = '';
+    if (resp.success && resp.data) {
+      const w = resp.data;
+      let named: HashAlgorithm | undefined;
+      if (w.digest !== undefined) {
+        named = w.hash === undefined ? request.algorithm : WIRE_HASH_NAMES[w.hash];
+        if (named === undefined) {
+          return refusal('UNEXPECTED_HASH_ALGORITHM', `the server answered an unknown hash algorithm ${w.hash}`);
+        }
+        digest = w.digest;
+      } else if (typeof w.algorithm === 'number') {
+        named = Object.keys(WIRE_HASH_NUMBERS).find((k) => WIRE_HASH_NUMBERS[k] === w.algorithm) as
+          | HashAlgorithm
+          | undefined;
+        if (named === undefined) {
+          return refusal('UNEXPECTED_HASH_ALGORITHM', `the server answered an unknown hash algorithm ${w.algorithm}`);
+        }
+        digest = w.hash ?? '';
+      } else {
+        return refusal('UNEXPECTED_HASH_ALGORITHM', 'the server hash reply carries neither digest nor algorithm');
       }
       if (named !== request.algorithm) {
         return refusal(
@@ -466,10 +496,10 @@ export class KMSService extends BaseService {
       }
       algorithm = named;
     }
-    return mapAnswer(resp, (w) => ({
+    return mapAnswer(resp, () => ({
       status: OK_STATUS,
       algorithm,
-      hash: w.digest ?? '',
+      hash: digest,
       timestamp: receivedAt(),
     }));
   }
