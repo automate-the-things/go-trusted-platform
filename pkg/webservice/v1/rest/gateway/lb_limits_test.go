@@ -78,6 +78,33 @@ func TestLBRouter_VIPWritesRefuseOversizedRequests(t *testing.T) {
 	}
 }
 
+// TestLBRouter_VIPWritesRefuseTrailingData: a valid VIP document followed by
+// a second document or excess bytes, even past the byte limit, is refused
+// before AddVIP or SetVIPBackends is reached (#2703 Codex P1).
+func TestLBRouter_VIPWritesRefuseTrailingData(t *testing.T) {
+	const vipPath = "/sdn/gateway/lb/vips"
+	const backendsPath = "/sdn/gateway/lb/vips/tcp/192.0.2.10/443/backends"
+	const vip = `{"address":"192.0.2.10","port":443,"protocol":"tcp"}`
+	const backends = `{"backends":[]}`
+	huge := strings.Repeat("x", 2<<20)
+	for _, tc := range []struct{ name, method, path, body string }{
+		{"add: a second document", http.MethodPost, vipPath, vip + vip},
+		{"add: trailing bytes", http.MethodPost, vipPath, vip + " garbage"},
+		{"add: trailing bytes over the byte limit", http.MethodPost, vipPath, vip + huge},
+		{"set: a second document", http.MethodPut, backendsPath, backends + backends},
+		{"set: trailing bytes over the byte limit", http.MethodPut, backendsPath, backends + huge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &refusingGateway{fakeSharedGateway: *newFakeSharedGateway(), t: t}
+			mr := newLBTestMux(t, svc)
+			rec := serveJSON(mr, tc.method, tc.path, tc.body)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400", rec.Code)
+			}
+		})
+	}
+}
+
 // The limit admits a full backend list.
 func TestLBRouter_VIPWritesAdmitTheBackendLimit(t *testing.T) {
 	mr := newLBTestMux(t, newFakeSharedGateway())
