@@ -475,6 +475,37 @@ func TestPhase35Provider_CeremonyInitMalformedOfficers(t *testing.T) {
 	}
 }
 
+// TestPhase35Provider_CeremonyInitMalformedThreshold pins that a present but
+// non-string threshold is refused as InvalidArgument before Init runs: it
+// must never fall through to the empty-threshold single-admin path.
+func TestPhase35Provider_CeremonyInitMalformedThreshold(t *testing.T) {
+	cases := map[string]interface{}{
+		"number": 2,
+		"float":  2.0,
+		"bool":   true,
+		"list":   []interface{}{"2-of-3"},
+		"object": map[string]interface{}{"m": 2, "n": 3},
+	}
+	for name, threshold := range cases {
+		t.Run(name, func(t *testing.T) {
+			cb := &recordingCeremonyBackend{inner: &fakeCeremonyBackend{}}
+			p := NewMCPServiceProvider(&MCPServiceProviderConfig{})
+			p.SetPhase35Services(Phase35Services{Ceremony: NewCeremonyService(nil, cb)})
+			_, err := p.CeremonyInit(context.Background(), map[string]interface{}{
+				"so_pin":    "so",
+				"user_pin":  "user",
+				"threshold": threshold,
+			})
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("threshold %v: code = %v (err %v), want InvalidArgument", threshold, status.Code(err), err)
+			}
+			if cb.lastInit != nil {
+				t.Fatalf("threshold %v: backend Initialize called, want refusal before Init", threshold)
+			}
+		})
+	}
+}
+
 func TestPhase35Provider_PIVDelegation(t *testing.T) {
 	pb := &recordingPIVBackend{inner: &fakePIVBackend{
 		devices: []PIVDevice{{ID: "yk5"}},
