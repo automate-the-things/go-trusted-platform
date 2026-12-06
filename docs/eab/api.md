@@ -268,10 +268,14 @@ positions described above are unchanged. See
 ## 6. Pagination
 
 `ListCredentials` is the only unbounded result set. It takes
-`PaginationRequest` and returns `PaginationResponse` plus `total`. A request
-with no pagination walks the whole store in pages of 100
-(`eabPageCollectSize`) and returns everything — acceptable for fleet-sized
-credential counts, not for unbounded ones.
+`PaginationRequest` and returns `PaginationResponse` plus `total`. The tenant
+decision of §5 runs first: `ListCredentials` resolves the caller's tenant and
+filters the credentials, then pages the filtered set. A request with no
+pagination collects that set in pages of 100 (`eabPageCollectSize`) and
+returns the full authorized, filtered result — every credential the caller
+may see, never another tenant's credentials for a caller restricted to its
+own tenant. That is acceptable for fleet-sized credential counts, not for
+unbounded ones.
 
 `ListByProfile` and `ListByTenant` on the Go `Service` interface are
 **unpaginated** and return a full slice. They are backed by full store scans
