@@ -98,6 +98,9 @@ func TestCAVerifyCertificate_QUICMatchesGRPC(t *testing.T) {
 			assert.Equal(t, want.GetRevoked(), got.GetRevoked(), "Revoked")
 			assert.Equal(t, want.GetErrors(), got.GetErrors(), "Errors")
 			assert.Equal(t, want.GetChain(), got.GetChain(), "Chain")
+			require.NotNil(t, got.GetStatus(), "QUIC must return the verification status")
+			assert.Equal(t, want.GetStatus().GetSuccess(), got.GetStatus().GetSuccess(), "Status.Success")
+			assert.Equal(t, want.GetStatus().GetMessage(), got.GetStatus().GetMessage(), "Status.Message")
 		})
 	}
 	// The gRPC verdicts the QUIC transport must match.
