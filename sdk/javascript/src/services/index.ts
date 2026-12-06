@@ -63,6 +63,9 @@ export type {
   BMCSensorReading,
   BMCSystemInfo,
   BMCWebCertificate,
+  BMCUser,
+  BMCCreateUserRequest,
+  BMCPrivilegeName,
   BMCProvisionRequest,
   BMCProvisionResult,
 } from './bmc-service.js';
