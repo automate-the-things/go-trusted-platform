@@ -113,10 +113,13 @@ func (e ErrNaturalKeyCollision) Error() string {
 func checkProxyNaturalKey[E interface{ naturalKey() string }](ctx context.Context, get func(context.Context, uint64) (E, error), entityType string, id uint64, requested string) error {
 	stored, err := get(ctx, id)
 	if err != nil {
-		// GenericDAO.Get reports a missing record as its own ErrNotFound,
-		// which quicbaas.IsNotFound (storage-layer codes) does not match.
+		// Only GenericDAO.Get's own ErrNotFound — the storage answered
+		// found=false for this entity — is a confirmed empty slot. Any
+		// other error, including a storage-layer "not found" code (a
+		// missing shard or route), leaves the owner unknown, so the
+		// mutation is refused with it.
 		var notFound quicbaas.ErrNotFound
-		if errors.As(err, &notFound) || quicbaas.IsNotFound(err) {
+		if errors.As(err, &notFound) {
 			return nil
 		}
 		return err
