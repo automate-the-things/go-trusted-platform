@@ -258,6 +258,12 @@ describe('PXEDeviceClient', () => {
     const sent = stub({ [MAC_PATH]: notConfigured });
     render(withControlPlane(<PXEDeviceClient />));
 
+    // While the SDK retries the 503, Start and Stop stay pending: the page
+    // does not yet know whether PXE is available (Codex review 6207453965).
+    const start = await screen.findByRole('button', { name: 'Start PXE service' });
+    expect((start as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Stop PXE service' }) as HTMLButtonElement).disabled).toBe(true);
+
     // The SDK retries a 503 three times with backoff (1 s, 2 s, 4 s) before
     // it hands the refusal to the page.
     await screen.findByTestId('pxe-not-configured', {}, { timeout: 15000 });
