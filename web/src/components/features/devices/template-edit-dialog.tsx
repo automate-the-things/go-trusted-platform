@@ -72,6 +72,10 @@ export function TemplateEditDialog({ template, open, onOpenChange, onSaved }: Te
         name: name.trim(),
         description,
         role,
+        // The server refuses the PUT with 409 when the template changed
+        // since this dialog read it, so two editors cannot overwrite each
+        // other (F16); the 409 message shows in the error toast.
+        updatedAt: template.updated_at,
       });
       if (res.success === false) {
         fail(res.error?.message ?? 'Unknown error');
