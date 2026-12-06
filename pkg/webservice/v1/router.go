@@ -857,6 +857,12 @@ func (v1Router *Router) gatewayRoutes() {
 				routes[route] = struct{}{}
 			}
 			if !notConfigured {
+				// Record the wired backend too, so the status endpoint
+				// lists it and its routes are attributed to it rather
+				// than to the broader sdn service (#2703 Codex).
+				if v1Router.serviceRegistry != nil {
+					v1Router.serviceRegistry.markConfigured(b.name, b.base)
+				}
 				continue
 			}
 			v1Router.serviceRegistry.markUnconfigured(b.name, b.base, reason)
