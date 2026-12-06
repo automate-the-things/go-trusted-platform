@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -274,4 +275,51 @@ func TestIssuingCASource_StaleCRLIsUndetermined(t *testing.T) {
 	if err == nil || revoked {
 		t.Fatalf("stale CRL: revoked=%v err=%v, want undetermined (an error)", revoked, err)
 	}
+
+	// Absence from a CRL with no freshness bound, or one not yet in
+	// force, is no evidence of good standing.
+	for name, der := range map[string][]byte{
+		"no NextUpdate":     crlWithoutNextUpdate(t, root, now.Add(-time.Hour)),
+		"future ThisUpdate": crlWith(now.Add(time.Hour), now.Add(2*time.Hour)),
+	} {
+		unbound := &crlCA{fakeCA: base, der: der}
+		revoked, err := issuingCASource(unbound, nil, root.cert)(context.Background(), leaf.cert)
+		if err == nil || revoked {
+			t.Errorf("%s: revoked=%v err=%v, want undetermined (an error)", name, revoked, err)
+		}
+	}
+}
+
+// crlWithoutNextUpdate signs an empty v2 CRL that omits the optional
+// nextUpdate field (RFC 5280 5.1.2.5), which x509.CreateRevocationList
+// cannot produce.
+func crlWithoutNextUpdate(t *testing.T, issuer *testCert, thisUpdate time.Time) []byte {
+	t.Helper()
+	alg := pkix.AlgorithmIdentifier{Algorithm: asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 2}}
+	tbs, err := asn1.Marshal(struct {
+		Version    int
+		Signature  pkix.AlgorithmIdentifier
+		Issuer     asn1.RawValue
+		ThisUpdate time.Time `asn1:"utc"`
+	}{1, alg, asn1.RawValue{FullBytes: issuer.cert.RawSubject}, thisUpdate.UTC()})
+	if err != nil {
+		t.Fatalf("marshal tbs: %v", err)
+	}
+	digest := sha256.Sum256(tbs)
+	sig, err := ecdsa.SignASN1(rand.Reader, issuer.key, digest[:])
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	der, err := asn1.Marshal(struct {
+		TBS       asn1.RawValue
+		Algorithm pkix.AlgorithmIdentifier
+		Signature asn1.BitString
+	}{asn1.RawValue{FullBytes: tbs}, alg, asn1.BitString{Bytes: sig, BitLength: 8 * len(sig)}})
+	if err != nil {
+		t.Fatalf("marshal crl: %v", err)
+	}
+	if crl, err := x509.ParseRevocationList(der); err != nil || !crl.NextUpdate.IsZero() {
+		t.Fatalf("ParseRevocationList: %v (want a CRL without NextUpdate)", err)
+	}
+	return der
 }
