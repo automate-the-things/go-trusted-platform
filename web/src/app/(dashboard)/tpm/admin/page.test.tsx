@@ -21,12 +21,14 @@ const CREATE_AK_PATH = 'POST /api/v1/tpm/ak';
 const DELETE_AK_PATH = 'DELETE /api/v1/tpm/ak';
 const CREATE_EK_PATH = 'POST /api/v1/tpm/ek';
 const DELETE_EK_PATH = 'DELETE /api/v1/tpm/ek';
+const CREATE_SRK_PATH = 'POST /api/v1/tpm/srk';
+const DELETE_SRK_PATH = 'DELETE /api/v1/tpm/srk';
 const CAPS_PATH = 'GET /api/v1/capabilities';
 const FIXTURE = 'fixture';
 const OWNER_VALUE = [FIXTURE, 'owner'].join('-');
 const LOCKOUT_VALUE = [FIXTURE, 'lockout'].join('-');
 
-const TPM_OPS = [TPM_CAPS_PATH, PLATFORM_PATH, PROVISION_PATH, CLEAR_PATH, GET_AK_PATH, CREATE_AK_PATH, DELETE_AK_PATH, CREATE_EK_PATH, DELETE_EK_PATH];
+const TPM_OPS = [TPM_CAPS_PATH, PLATFORM_PATH, PROVISION_PATH, CLEAR_PATH, GET_AK_PATH, CREATE_AK_PATH, DELETE_AK_PATH, CREATE_EK_PATH, DELETE_EK_PATH, CREATE_SRK_PATH, DELETE_SRK_PATH];
 
 // The server's capabilities listing: every admin op enabled except those in off.
 function caps(off: string[] = []): Answer {
@@ -220,6 +222,51 @@ describe('TPMAdminPage', () => {
     );
   });
 
+  it('creates the SRK through POST /tpm/srk only after the confirm dialog, and shows its handle', async () => {
+    const sent = stubControlPlane(allRoutes({ [CREATE_SRK_PATH]: ok({ status: 'TPM_STATUS_SUCCESS', handle: 2164260865 }) }));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    renderPage();
+
+    await waitEnabled('Create SRK');
+    await click('Create SRK');
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(sent.some((r) => r.method === 'POST' && r.path === '/api/v1/tpm/srk')).toBe(false);
+
+    await click('Create SRK');
+    await waitFor(() =>
+      expect(sent).toContainEqual(expect.objectContaining({ method: 'POST', path: '/api/v1/tpm/srk' })),
+    );
+    expect((await screen.findByTestId('srk-created-handle')).textContent).toBe('0x81000001');
+  });
+
+  it('deletes the platform SRK by its handle through DELETE /tpm/srk only after the confirm dialog', async () => {
+    const withSRK = ok({ ...(platform.body as { payload: Record<string, unknown> }).payload, srk: { handle: 2164260865, algorithm: 'RSA' } });
+    const sent = stubControlPlane(allRoutes({ [PLATFORM_PATH]: withSRK, [DELETE_SRK_PATH]: ok({ status: 'TPM_STATUS_SUCCESS' }) }));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    renderPage();
+
+    expect((await screen.findByTestId('platform-srk-handle')).textContent).toBe('0x81000001');
+    await waitEnabled('Delete SRK');
+    await click('Delete SRK');
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(sent.some((r) => r.method === 'DELETE' && r.path === '/api/v1/tpm/srk')).toBe(false);
+
+    await click('Delete SRK');
+    await waitFor(() =>
+      expect(sent).toContainEqual(
+        expect.objectContaining({ method: 'DELETE', path: '/api/v1/tpm/srk', body: expect.objectContaining({ handle: 2164260865 }) }),
+      ),
+    );
+  });
+
+  it('keeps Delete SRK disabled while the platform reports no SRK', async () => {
+    stubControlPlane(allRoutes());
+    renderPage();
+
+    await waitEnabled('Create SRK');
+    expect((screen.getByRole('button', { name: 'Delete SRK' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('offers no Delete AK and says the IAK is not deletable', async () => {
     const sent = stubControlPlane(allRoutes());
     renderPage();
@@ -319,7 +366,7 @@ describe('TPMAdminPage', () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     renderPage();
 
-    for (const name of ['Refresh', 'Provision', 'Clear', 'Create AK', 'Create EK', 'Delete EK']) {
+    for (const name of ['Refresh', 'Provision', 'Clear', 'Create AK', 'Create EK', 'Delete EK', 'Create SRK', 'Delete SRK']) {
       await waitFor(() => {
         const button = screen.getByRole('button', { name }) as HTMLButtonElement;
         expect(button.getAttribute('data-capability-enabled')).toBe('false');
