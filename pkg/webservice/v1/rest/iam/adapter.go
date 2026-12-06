@@ -999,11 +999,15 @@ func policySpecYAML(p *iamsdk.Policy) string {
 		}
 		rules = append(rules, out)
 	}
+	// The top-level name keeps the document's identity, so a client can
+	// check which policy it belongs to (and send it back on an update).
 	var doc struct {
+		Name string `yaml:"name,omitempty"`
 		Spec struct {
 			Rules []policyYAMLOutRule `yaml:"rules"`
 		} `yaml:"spec"`
 	}
+	doc.Name = p.Name
 	doc.Spec.Rules = rules
 	var buf strings.Builder
 	enc := yaml.NewEncoder(&buf)
