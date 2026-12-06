@@ -249,18 +249,19 @@ func TestEABGRPCService_RESTSession_CreateOwnTenantSucceeds(t *testing.T) {
 	service, svc, _, _ := newEABTwoTenantFixture(t)
 	before := len(svc.byID)
 
-	for _, requested := range []string{"tenant-a", ""} {
-		resp, err := service.CreateCredential(restSessionContext("tenant-a"),
-			&platformv1.CreateEABCredentialRequest{ProfileId: 1, TenantId: requested})
-		if err != nil {
-			t.Fatalf("create %q with a tenant-a REST session: %v", requested, err)
-		}
-		if got := resp.GetCredential().GetTenantId(); got != "tenant-a" {
-			t.Fatalf("create %q: credential tenant = %q, want tenant-a", requested, got)
-		}
+	// Only the explicit tenant-a request: whether an omitted tenant ID
+	// selects the caller's tenant or is refused is the owner's open Q2
+	// (docs/plans/2008.md), so it is not asserted here.
+	resp, err := service.CreateCredential(restSessionContext("tenant-a"),
+		&platformv1.CreateEABCredentialRequest{ProfileId: 1, TenantId: "tenant-a"})
+	if err != nil {
+		t.Fatalf("create tenant-a with a tenant-a REST session: %v", err)
 	}
-	if got := len(svc.byID); got != before+2 {
-		t.Fatalf("credentials = %d after two creates, want %d", got, before+2)
+	if got := resp.GetCredential().GetTenantId(); got != "tenant-a" {
+		t.Fatalf("create tenant-a: credential tenant = %q, want tenant-a", got)
+	}
+	if got := len(svc.byID); got != before+1 {
+		t.Fatalf("credentials = %d after one create, want %d", got, before+1)
 	}
 }
 
@@ -269,34 +270,34 @@ func TestEABGRPCService_RESTSession_CreateOwnTenantSucceeds(t *testing.T) {
 // deletes tenant-a's expired credential, leaves tenant-b's expired one and
 // never runs the store-wide sweep.
 func TestEABGRPCService_RESTSession_CleanupOwnTenantSucceeds(t *testing.T) {
-	for _, requested := range []string{"tenant-a", ""} {
-		t.Run("tenant="+requested, func(t *testing.T) {
-			service, spy, credB := newEABCleanupSpyFixture(t)
-			var credA *eab.Credential
-			for _, cred := range spy.byID {
-				if cred.TenantID == "tenant-a" {
-					credA = cred
-				}
-			}
-			if credA == nil {
-				t.Fatal("fixture: no tenant-a credential")
-			}
-			expireEABCredential(t, credA)
-
-			resp, err := service.CleanupExpiredCredentials(restSessionContext("tenant-a"),
-				&platformv1.CleanupExpiredEABCredentialsRequest{TenantId: requested})
-			if err != nil {
-				t.Fatalf("cleanup with a tenant-a REST session: %v", err)
-			}
-			if got := resp.GetDeletedCount(); got != 1 {
-				t.Fatalf("deleted = %d, want 1", got)
-			}
-			if _, ok := spy.byID[credA.ID]; ok {
-				t.Fatalf("tenant-a's expired credential %d survived the cleanup", credA.ID)
-			}
-			requireEABStoredNoSweep(t, spy, credB.ID)
-		})
+	// Only the explicit tenant-a request: an omitted tenant ID may be
+	// refused pending the owner's Q2 (docs/plans/2008.md); its guarantee
+	// (never a store-wide sweep) is
+	// TestEABGRPCService_RESTSession_CleanupNoTenantNeverStoreWide.
+	service, spy, credB := newEABCleanupSpyFixture(t)
+	var credA *eab.Credential
+	for _, cred := range spy.byID {
+		if cred.TenantID == "tenant-a" {
+			credA = cred
+		}
 	}
+	if credA == nil {
+		t.Fatal("fixture: no tenant-a credential")
+	}
+	expireEABCredential(t, credA)
+
+	resp, err := service.CleanupExpiredCredentials(restSessionContext("tenant-a"),
+		&platformv1.CleanupExpiredEABCredentialsRequest{TenantId: "tenant-a"})
+	if err != nil {
+		t.Fatalf("cleanup with a tenant-a REST session: %v", err)
+	}
+	if got := resp.GetDeletedCount(); got != 1 {
+		t.Fatalf("deleted = %d, want 1", got)
+	}
+	if _, ok := spy.byID[credA.ID]; ok {
+		t.Fatalf("tenant-a's expired credential %d survived the cleanup", credA.ID)
+	}
+	requireEABStoredNoSweep(t, spy, credB.ID)
 }
 
 // A tenant-bound REST cleanup naming no tenant never runs the store-wide
