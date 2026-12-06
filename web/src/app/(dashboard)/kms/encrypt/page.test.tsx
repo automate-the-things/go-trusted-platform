@@ -153,6 +153,9 @@ describe('KMSCryptoToolsPage', () => {
       const button = screen.getByRole('button', { name }) as HTMLButtonElement;
       expect(button.disabled).toBe(true);
       expect(button.getAttribute('title')).toBe('HMAC waits on the go-quicbaas pin bump (#2735)');
+      // The shared capability-gate contract, as for every withheld operation.
+      expect(button.getAttribute('data-capability-enabled')).toBe('false');
+      expect(button.getAttribute('data-integration-gap')).toBe('true');
       fireEvent.click(button);
     }
     expect(screen.getByTestId('hmac-withheld').textContent).toBe('HMAC waits on the go-quicbaas pin bump (#2735)');
