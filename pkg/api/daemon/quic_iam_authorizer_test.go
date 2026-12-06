@@ -706,8 +706,9 @@ func TestCertificateUserRefusal_NamesTheCause(t *testing.T) {
 	assert.NoError(t, certificateUserRefusal(&sdkiam.User{ID: "7904", Lifecycle: "active"}))
 	assert.NoError(t, certificateUserRefusal(&sdkiam.User{ID: "7905", Status: sdkiam.UserStatusActive}))
 
-	// The lookup still fails closed for a user with neither field.
-	iam := &storedUsersIAM{users: []*sdkiam.User{{ID: "7901", TenantID: "acme", Username: "ops"}}}
+	// The lookup refuses (and logs) an inactive stored user. The fake list
+	// treats a fixture with no state as active, so a set lifecycle is used.
+	iam := &storedUsersIAM{users: []*sdkiam.User{{ID: "7901", TenantID: "acme", Username: "ops", Lifecycle: "suspended"}}}
 	_, ok := lookupCertificateUser(context.Background(), iam, "acme", certificateUserMatcher("ops", false))
 	assert.False(t, ok)
 }

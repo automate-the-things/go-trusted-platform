@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
 	"strconv"
 	"strings"
 
@@ -188,6 +189,52 @@ func certificateUserActive(user *sdkiam.User) bool {
 	return user.Status == sdkiam.UserStatusActive
 }
 
+// ErrCertificateUserNoLifecycle refuses a certificate peer whose stored
+// user carries neither a lifecycle nor a status: it is not active (fail
+// closed), and the error names the missing fields so an operator can see
+// why (#2016).
+type ErrCertificateUserNoLifecycle struct {
+	User string
+}
+
+func (e ErrCertificateUserNoLifecycle) Error() string {
+	return "iam user " + strconv.Quote(e.User) + " has no lifecycle or status: refused as not active"
+}
+
+// ErrCertificateUserInactive refuses a certificate peer whose stored user's
+// lifecycle (or, without one, status) is set but not active.
+type ErrCertificateUserInactive struct {
+	User      string
+	Lifecycle string
+}
+
+func (e ErrCertificateUserInactive) Error() string {
+	return "iam user " + strconv.Quote(e.User) + " is " + e.Lifecycle + ": refused as not active"
+}
+
+// certificateUserRefusal is nil for an active stored user and otherwise the
+// error naming why it is refused. It decides as certificateUserActive does.
+func certificateUserRefusal(user *sdkiam.User) error {
+	if certificateUserActive(user) {
+		return nil
+	}
+	name := user.Username
+	if name == "" {
+		name = user.Email
+	}
+	if name == "" {
+		name = user.ID
+	}
+	state := user.Lifecycle
+	if state == "" && user.Status != sdkiam.UserStatusUnspecified {
+		state = strings.ToLower(user.Status.String())
+	}
+	if state == "" {
+		return ErrCertificateUserNoLifecycle{User: name}
+	}
+	return ErrCertificateUserInactive{User: name, Lifecycle: state}
+}
+
 // lookupCertificateUser lists the tenant's users to the last page (the
 // pinned SDK serves no lookup by email, username or ID over every transport;
 // go-quicbaas #2709 pages ListUsers) and returns the one match. It fails
@@ -243,7 +290,12 @@ func lookupCertificateUser(ctx context.Context, iam quicbaassdk.IAMClient, tenan
 		seenTokens[next] = true
 		pageToken = next
 	}
-	if found == nil || found.ID == "" || found.TenantID != tenantID || !certificateUserActive(found) {
+	if found == nil || found.ID == "" || found.TenantID != tenantID {
+		return nil, false
+	}
+	if err := certificateUserRefusal(found); err != nil {
+		// Logged so an operator can see why the peer was refused (#2016).
+		slog.Warn("certificate peer refused", "tenant", tenantID, "user_id", found.ID, "error", err)
 		return nil, false
 	}
 	return found, true
