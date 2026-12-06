@@ -790,6 +790,48 @@ func testImportBundle(t *testing.T, ctx context.Context, cmd VTPMCommands, prefi
 		requireSurface(t, "ImportBundle", err)
 		require.Error(t, err, "ImportBundle should fail with invalid path")
 	})
+
+	t.Run("ImportExistingBundleFails", func(t *testing.T) {
+		// An archive whose bundle still exists is refused and leaves the
+		// existing bundle as the only one with that ID.
+		dupResult, err := cmd.CreateBundle(testCtx, CreateBundleOptions{
+			Mode:              vtpm.BundleModePreAssigned,
+			Hostname:          fmt.Sprintf("%s-import-dup", prefix),
+			EKAlgorithm:       vtpm.EKAlgorithmRSA,
+			SecureBootEnabled: false,
+		})
+		requireSurface(t, "CreateBundle", err)
+		require.NoError(t, err, "Setup: CreateBundle should succeed")
+		require.NotNil(t, dupResult, "Create result should not be nil")
+		require.NotNil(t, dupResult.Bundle, "Bundle should not be nil")
+		dupID := dupResult.Bundle.ID
+		defer func() {
+			_, _ = cmd.DeleteBundle(testCtx, DeleteBundleOptions{ID: dupID})
+		}()
+
+		dupExport, err := cmd.ExportBundle(testCtx, ExportBundleOptions{ID: dupID})
+		requireSurface(t, "ExportBundle", err)
+		require.NoError(t, err, "Setup: ExportBundle should succeed")
+
+		_, err = cmd.ImportBundle(testCtx, ImportBundleOptions{ArchivePath: dupExport.ArchivePath})
+		requireSurface(t, "ImportBundle", err)
+		require.Error(t, err, "ImportBundle should fail while the bundle still exists")
+
+		listResult, err := cmd.ListBundles(testCtx, ListBundlesOptions{
+			Mode:  vtpm.BundleModePreAssigned,
+			Limit: 100,
+		})
+		requireSurface(t, "ListBundles", err)
+		require.NoError(t, err, "ListBundles should succeed after the refused import")
+		require.NotNil(t, listResult, "List result should not be nil")
+		seen := 0
+		for _, b := range listResult.Bundles {
+			if b != nil && b.ID == dupID {
+				seen++
+			}
+		}
+		assert.Equal(t, 1, seen, "the existing bundle should be listed exactly once")
+	})
 }
 
 // =============================================================================
