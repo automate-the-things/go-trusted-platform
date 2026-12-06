@@ -120,6 +120,31 @@ func TestGatewayBackends_OnlyTheMissingBackendIsNotConfigured(t *testing.T) {
 	}
 }
 
+// A wired backend is recorded configured in the service registry, so the
+// status endpoint lists it and its routes name it as their owner rather than
+// the broader sdn service (#2703 Codex, docs/SPEC.md web row).
+func TestGatewayBackends_WiredBackendIsConfiguredAndOwnsItsRoutes(t *testing.T) {
+	router := newBackendTestRouter(t, &partialGatewayServer{lb: true})
+	caps := getCapabilities(t, router)
+
+	svc, found := caps["gateway-lb"]
+	require.True(t, found, "gateway-lb is missing from the service registry")
+	require.Equal(t, "service", svc.Kind)
+	require.Truef(t, svc.Enabled, "gateway-lb listed not configured (%s)", svc.Reason)
+
+	for _, tc := range gatewayLBProbes {
+		if gatewayBackendOf(tc.path) != "gateway-lb" {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			op := gatewayLBOp(tc.method, tc.path)
+			c, found := caps[op]
+			require.Truef(t, found, "%s is missing from the capabilities", op)
+			require.Equalf(t, "gateway-lb", c.Service, "%s is attributed to %q", op, c.Service)
+		})
+	}
+}
+
 // A missing backend's 503 sits inside the same tenant and scope guards as
 // the route it replaces: an admin of another tenant, or a system admin
 // without the route's scope, is refused 403, and only an authorized caller
