@@ -17,12 +17,18 @@ import { BMCProvisionCard } from '@/components/features/bmc/bmc-provision-card';
 import { BMCSensorsCard } from '@/components/features/bmc/bmc-sensors-card';
 import { BMCWebCertCard } from '@/components/features/bmc/bmc-web-cert-card';
 import { BMCUsersCard } from '@/components/features/bmc/bmc-users-card';
+import { NotEnabled } from '@/components/features/capabilities/not-enabled';
+import { useCapabilities } from '@/hooks/use-capabilities';
 
 export default function BMCPage() {
   const [profileID, setProfileID] = useState('');
   const id = profileID.trim();
   // Bumped after each successful power action so the system card re-reads power.
   const [powerChanges, setPowerChanges] = useState(0);
+  // #2033 slice 3: the page reads the system-info op for its own
+  // not-enabled state; no card renders, so none requests, while it is off.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const systemCap = capability('GET /api/v1/bmc/{profileID:[0-9]+}/system-info');
 
   return (
     <div className="space-y-6">
@@ -31,27 +37,33 @@ export default function BMCPage() {
         <p className="text-muted-foreground">Out-of-band management of a device through its BMC profile</p>
       </div>
 
-      <div className="flex max-w-sm flex-col gap-2">
-        <Label htmlFor="bmc-profile-id">BMC profile ID</Label>
-        <Input
-          id="bmc-profile-id"
-          inputMode="numeric"
-          placeholder="1"
-          value={profileID}
-          onChange={(e) => setProfileID(e.target.value)}
-        />
-      </div>
+      {capsLoading ? null : !systemCap.enabled ? (
+        <NotEnabled testId="bmc-not-enabled" title="BMC" reason={systemCap.reason} />
+      ) : (
+        <>
+          <div className="flex max-w-sm flex-col gap-2">
+            <Label htmlFor="bmc-profile-id">BMC profile ID</Label>
+            <Input
+              id="bmc-profile-id"
+              inputMode="numeric"
+              placeholder="1"
+              value={profileID}
+              onChange={(e) => setProfileID(e.target.value)}
+            />
+          </div>
 
-      {id !== '' && (
-        <div key={id} className="grid gap-6 lg:grid-cols-2">
-          <BMCSystemCard profileID={id} refreshKey={powerChanges} />
-          <BMCPowerCard profileID={id} onChanged={() => setPowerChanges((n) => n + 1)} />
-          <BMCBootMediaCard profileID={id} />
-          <BMCProvisionCard profileID={id} />
-          <BMCSensorsCard profileID={id} />
-          <BMCWebCertCard profileID={id} />
-          <BMCUsersCard profileID={id} />
-        </div>
+          {id !== '' && (
+            <div key={id} className="grid gap-6 lg:grid-cols-2">
+              <BMCSystemCard profileID={id} refreshKey={powerChanges} />
+              <BMCPowerCard profileID={id} onChanged={() => setPowerChanges((n) => n + 1)} />
+              <BMCBootMediaCard profileID={id} />
+              <BMCProvisionCard profileID={id} />
+              <BMCSensorsCard profileID={id} />
+              <BMCWebCertCard profileID={id} />
+              <BMCUsersCard profileID={id} />
+            </div>
+          )}
+        </>
       )}
     </div>
   );
