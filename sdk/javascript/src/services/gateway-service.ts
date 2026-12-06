@@ -277,9 +277,12 @@ export class GatewayService extends BaseService {
    */
   async releaseIP(request: ReleaseIPRequest): Promise<ApiResponse<ReleaseIPResponse>> {
     // DELETE /gateway/ipam/allocations reads the address from the `ip` query
-    // parameter (router.go releaseIP).
+    // parameter (router.go releaseIP). Never retried: the lease is named by
+    // address alone, so a retry after a lost response could release a lease
+    // reallocated to another device in between.
     return this.client.delete<ReleaseIPResponse>(
-      this.buildUrl(`/ipam/allocations?ip=${encodeURIComponent(request.ip)}`)
+      this.buildUrl(`/ipam/allocations?ip=${encodeURIComponent(request.ip)}`),
+      { retry: { enabled: false } }
     );
   }
 

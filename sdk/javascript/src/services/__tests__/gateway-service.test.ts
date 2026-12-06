@@ -229,7 +229,9 @@ describe('GatewayService', () => {
       await service.releaseIP({ ip: 'fd00::1' });
 
       expectOnly('delete');
-      expect(mockClient.delete).toHaveBeenCalledWith('/v1/gateway/ipam/allocations?ip=fd00%3A%3A1');
+      expect(mockClient.delete).toHaveBeenCalledWith('/v1/gateway/ipam/allocations?ip=fd00%3A%3A1', {
+        retry: { enabled: false },
+      });
     });
 
     it('listAllocations with no request GETs every allocation', async () => {
