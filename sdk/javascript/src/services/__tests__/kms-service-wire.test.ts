@@ -433,6 +433,74 @@ describe('KMSService crypto wire shapes', () => {
     expect(versions.slice(algorithms.length).map((v) => v.status)).toEqual(statuses.map(([, want]) => want));
   });
 
+  it('getKeyVersions keeps the daemon page: cursor sent, has_more and next_cursor kept', async () => {
+    answer(mockClient, 'get', {
+      key_id: 'k1',
+      versions: [{ version: 2, status: 1, algorithm: 22, created_at: 1700000000 }],
+      next_cursor: 'c2',
+      has_more: true,
+      timestamp: 1700000100,
+    });
+    const resp = await service.getKeyVersions({ keyId: 'k1', limit: 1, cursor: 'c1' });
+    const url = new URL(String(vi.mocked(mockClient.get).mock.calls[0]?.[0]), 'http://x');
+    expect(url.searchParams.get('limit')).toBe('1');
+    expect(url.searchParams.get('cursor')).toBe('c1');
+    expect(resp.success).toBe(true);
+    expect(resp.data?.hasMore).toBe(true);
+    expect(resp.data?.nextCursor).toBe('c2');
+    expect(resp.data?.versions).toEqual([
+      { version: 2, status: 'ENABLED', algorithm: 'AES_256', createdAt: 1700000000 },
+    ]);
+  });
+
+  it('getKeyVersions maps the daemon enum numbers and Unix timestamps', async () => {
+    const statuses: Array<[number, string]> = [
+      [1, 'ENABLED'],
+      [2, 'DISABLED'],
+      [3, 'PENDING_DELETION'],
+      [4, 'DESTROYED'],
+      [5, 'PENDING_IMPORT'],
+    ];
+    const algorithms: Array<[number, string]> = [
+      [1, 'RSA_2048'],
+      [2, 'RSA_3072'],
+      [3, 'RSA_4096'],
+      [4, 'ECDSA_P256'],
+      [5, 'ECDSA_P384'],
+      [6, 'ECDSA_P521'],
+      [7, 'ED25519'],
+      [8, 'DILITHIUM2'],
+      [9, 'DILITHIUM3'],
+      [10, 'DILITHIUM5'],
+      [20, 'AES_128'],
+      [21, 'AES_192'],
+      [22, 'AES_256'],
+      [23, 'CHACHA20_POLY1305'],
+      [30, 'HMAC_SHA256'],
+      [31, 'HMAC_SHA384'],
+      [32, 'HMAC_SHA512'],
+    ];
+    answer(mockClient, 'get', {
+      key_id: 'k1',
+      versions: [
+        ...statuses.map(([status], i) => ({ version: i + 1, status, algorithm: 22, created_at: 1700000000 })),
+        ...algorithms.map(([algorithm], i) => ({ version: i + 10, status: 1, algorithm, created_at: 1700000000 })),
+        { version: 99, status: 2, algorithm: 22, created_at: 1700000000, disabled_at: 1700000500 },
+      ],
+      has_more: false,
+      timestamp: 1700000100,
+    });
+    const resp = await service.getKeyVersions({ keyId: 'k1' });
+    const versions = resp.data?.versions ?? [];
+    expect(versions.slice(0, statuses.length).map((v) => v.status)).toEqual(statuses.map(([, want]) => want));
+    expect(versions.slice(statuses.length, statuses.length + algorithms.length).map((v) => v.algorithm)).toEqual(
+      algorithms.map(([, want]) => want),
+    );
+    expect(versions[0]?.createdAt).toBe(1700000000);
+    expect(versions[versions.length - 1]?.disabledAt).toBe(1700000500);
+    expect(resp.data?.hasMore).toBe(false);
+  });
+
   it('getKeyVersions passes a refusal through unchanged', async () => {
     vi.mocked(mockClient.get).mockResolvedValue({ success: false, error: { code: 'x', message: 'no such key' } } as never);
     const resp = await service.getKeyVersions({ keyId: 'k1' });
