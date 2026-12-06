@@ -93,8 +93,9 @@ func TestClient_LookupEntity_TellsEntityMissFromFailedLookup(t *testing.T) {
 
 func TestIsEntityMiss(t *testing.T) {
 	assert.False(t, IsEntityMiss(nil, "ProxyRoute", 1))
-	assert.True(t, IsEntityMiss(errors.New("service.Get: ProxyRoute not found: 1"), "ProxyRoute", 1))
-	assert.False(t, IsEntityMiss(errors.New("ProxyRoute not found: 12"), "ProxyRoute", 1))
+	assert.True(t, IsEntityMiss(quicbaassdk.NewDatabaseError(quicbaassdk.ErrNotFound, "service.Get", "ProxyRoute not found: 1"), "ProxyRoute", 1))
+	assert.False(t, IsEntityMiss(errors.New("service.Get: ProxyRoute not found: 1"), "ProxyRoute", 1))
+	assert.False(t, IsEntityMiss(quicbaassdk.NewDatabaseError(quicbaassdk.ErrNotFound, "service.Get", "ProxyRoute not found: 12"), "ProxyRoute", 1))
 	assert.False(t, IsEntityMiss(errors.New("ProxyPool not found: 1"), "ProxyRoute", 1))
 	assert.False(t, IsEntityMiss(errors.New("shard not found"), "ProxyRoute", 1))
 }
