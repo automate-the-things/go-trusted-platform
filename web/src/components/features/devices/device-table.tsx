@@ -33,6 +33,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { Gated } from '@/components/features/capabilities/gated';
 import { useToast } from '@/hooks/use-toast';
 import { useAttestation, useDevice, useMutation } from '@/hooks';
 import type { DeviceReport } from 'trusted-platform-sdk';
@@ -296,13 +297,15 @@ export function DeviceTable({ devices, onDeviceChange, reports, reportsState = '
                         onSelect={(toggle) => handleToggle(device, toggle)}
                       />
                       <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        onClick={() => handleDelete(device)}
-                        className="text-destructive"
-                      >
-                        <Trash2 className="mr-2 h-4 w-4" />
-                        Delete
-                      </DropdownMenuItem>
+                      <Gated op="DELETE /api/v1/devices/{id:[0-9]+}">
+                        <DropdownMenuItem
+                          onClick={() => handleDelete(device)}
+                          className="text-destructive"
+                        >
+                          <Trash2 className="mr-2 h-4 w-4" />
+                          Delete
+                        </DropdownMenuItem>
+                      </Gated>
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </TableCell>
@@ -334,20 +337,29 @@ function DeviceToggleItem({
       </DropdownMenuItem>
     );
   }
+  // #2033 slice 2: the item follows the lifecycle op it sends.
   return (
-    <DropdownMenuItem onClick={() => onSelect(toggle)}>
-      {toggle === 'enable' ? (
-        <>
-          <Power className="mr-2 h-4 w-4" />
-          Enable Device
-        </>
-      ) : (
-        <>
-          <BanIcon className="mr-2 h-4 w-4" />
-          Disable Device
-        </>
-      )}
-    </DropdownMenuItem>
+    <Gated
+      op={
+        toggle === 'enable'
+          ? 'POST /api/v1/devices/{id:[0-9]+}/enable'
+          : 'POST /api/v1/devices/{id:[0-9]+}/disable'
+      }
+    >
+      <DropdownMenuItem onClick={() => onSelect(toggle)}>
+        {toggle === 'enable' ? (
+          <>
+            <Power className="mr-2 h-4 w-4" />
+            Enable Device
+          </>
+        ) : (
+          <>
+            <BanIcon className="mr-2 h-4 w-4" />
+            Disable Device
+          </>
+        )}
+      </DropdownMenuItem>
+    </Gated>
   );
 }
 
