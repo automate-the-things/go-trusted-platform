@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 	"github.com/stretchr/testify/assert"
@@ -1059,6 +1060,20 @@ func TestInvitationService_Revoke_SaveFails(t *testing.T) {
 // TestInvitationService_Revoke_UnknownRevoker verifies that a revoker ID the
 // user store does not hold is refused and the invitation stays pending.
 func TestInvitationService_Revoke_UnknownRevoker(t *testing.T) {
+	// The datastore DAO and the QuicBaaS DAO the registry supplies without
+	// an IAM verifier report a missing record with different errors; both
+	// are an unknown revoker, not a lookup failure.
+	for name, miss := range map[string]error{
+		"datastore": datastore.ErrRecordNotFound,
+		"quicbaas":  quicbaas.ErrNotFound{EntityType: "user", ID: 99},
+	} {
+		t.Run(name, func(t *testing.T) {
+			testRevokeUnknownRevoker(t, miss)
+		})
+	}
+}
+
+func testRevokeUnknownRevoker(t *testing.T, miss error) {
 	ctx := context.Background()
 	logger := logging.NewLogger(slog.LevelWarn, os.Stderr)
 	mockInvDAO := new(MockInvitationDAO)
@@ -1076,7 +1091,7 @@ func TestInvitationService_Revoke_UnknownRevoker(t *testing.T) {
 	}
 
 	mockInvDAO.On("Get", ctx, invitationID).Return(pendingInvitation, nil)
-	mockUserDAO.On("Get", ctx, revokerID).Return(nil, datastore.ErrRecordNotFound)
+	mockUserDAO.On("Get", ctx, revokerID).Return(nil, miss)
 
 	service := NewInvitationService(logger, mockInvDAO, mockUserDAO)
 	err := service.Revoke(ctx, invitationID, revokerID)
