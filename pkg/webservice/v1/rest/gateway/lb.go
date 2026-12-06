@@ -176,6 +176,34 @@ func vipKey(req *http.Request) (protocol, address string, port uint32, err error
 	return vars["protocol"], vars["address"], uint32(p), nil
 }
 
+// maxVIPRequestBytes bounds a VIP write's HTTP body before it is decoded,
+// and maxVIPBackends the backends list before the protobuf request is built
+// (#2703 Codex). The load balancer still enforces its own configured
+// MaxBackends (default 64); these REST ceilings only keep an oversized
+// request from reaching it.
+const (
+	maxVIPRequestBytes = 1 << 20
+	maxVIPBackends     = 1024
+)
+
+// decodeVIPWrite decodes a VIP write body of at most maxVIPRequestBytes into
+// dst and refuses one whose backends list exceeds maxVIPBackends, writing the
+// 400 itself. It reports whether the caller should go on.
+func (g *sharedGateway) decodeVIPWrite(w http.ResponseWriter, req *http.Request, dst any, backends func() int) bool {
+	req.Body = http.MaxBytesReader(w, req.Body, maxVIPRequestBytes)
+	if err := json.NewDecoder(req.Body).Decode(dst); err != nil {
+		g.respWriter.Error400(w, req, restapi.ErrInvalidRequestBody{Reason: err.Error()})
+		return false
+	}
+	if n := backends(); n > maxVIPBackends {
+		g.respWriter.Error400(w, req, restapi.ErrInvalidRequestBody{
+			Reason: "backends: " + strconv.Itoa(n) + " exceeds the limit of " + strconv.Itoa(maxVIPBackends),
+		})
+		return false
+	}
+	return true
+}
+
 func lbBackendsToProto(in []restapi.LBBackend) []*platformv1.VIPBackend {
 	out := make([]*platformv1.VIPBackend, 0, len(in))
 	for _, b := range in {
@@ -222,8 +250,7 @@ func (r *LBRouter) addVIP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	var body restapi.LBVIPRequest
-	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-		r.respWriter.Error400(w, req, restapi.ErrInvalidRequestBody{Reason: err.Error()})
+	if !r.decodeVIPWrite(w, req, &body, func() int { return len(body.Backends) }) {
 		return
 	}
 	resp, err := r.server.AddVIP(req.Context(), &platformv1.AddVIPRequest{Vip: &platformv1.VIPConfig{
@@ -313,8 +340,7 @@ func (r *LBRouter) setVIPBackends(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	var body restapi.LBSetBackendsRequest
-	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-		r.respWriter.Error400(w, req, restapi.ErrInvalidRequestBody{Reason: err.Error()})
+	if !r.decodeVIPWrite(w, req, &body, func() int { return len(body.Backends) }) {
 		return
 	}
 	resp, err := r.server.SetVIPBackends(req.Context(), &platformv1.SetVIPBackendsRequest{
