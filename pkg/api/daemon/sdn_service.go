@@ -150,7 +150,7 @@ func WithSDNSystemTenant(tenantID string) SDNServiceOption {
 // requireSystemTenantCaller refuses an authenticated caller outside the
 // system tenant. A caller with no bound identity (the in-process CLI and
 // the local socket) is admitted, as before.
-func (s *SDNService) requireSystemTenantCaller(ctx context.Context) error {
+func (s *SDNService) requireSystemTenantCaller(ctx context.Context, what string) error {
 	caller, bound := callerTenant(ctx)
 	if !bound {
 		return nil
@@ -158,8 +158,8 @@ func (s *SDNService) requireSystemTenantCaller(ctx context.Context) error {
 	if tenant.IsSystemTenant(s.systemTenantID, caller) {
 		return nil
 	}
-	return status.Error(codes.PermissionDenied,
-		"host port state is managed by the system tenant only")
+	return status.Errorf(codes.PermissionDenied,
+		"%s managed by the system tenant only", what)
 }
 
 // NewSDNService creates a new SDN service
@@ -777,6 +777,12 @@ func (s *SDNService) ListFlows(ctx context.Context, req *platformv1.ListFlowsReq
 
 // FlushFlows removes all flows from a table
 func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsRequest) (*platformv1.FlushFlowsResponse, error) {
+	// A bridge is host state no tenant owns, and the console route admits
+	// any admin, a tenant administrator too: only the system tenant (or an
+	// unbound in-process caller) flushes one (Codex P0 on #2180).
+	if err := s.requireSystemTenantCaller(ctx, "bridge flows are"); err != nil {
+		return nil, err
+	}
 	if req.GetBridgeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "bridge_id is required")
 	}
@@ -1128,6 +1134,11 @@ func (s *SDNService) GetPortStats(ctx context.Context, req *platformv1.GetPortSt
 
 // GetFlowStats retrieves flow statistics
 func (s *SDNService) GetFlowStats(ctx context.Context, req *platformv1.GetFlowStatsRequest) (*platformv1.GetFlowStatsResponse, error) {
+	// The counters of a host bridge's flows cross the same tenant boundary
+	// as FlushFlows: the system tenant only.
+	if err := s.requireSystemTenantCaller(ctx, "bridge flows are"); err != nil {
+		return nil, err
+	}
 	if req.GetBridgeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "bridge_id is required")
 	}
@@ -1251,7 +1262,7 @@ func (s *SDNService) SetPortState(ctx context.Context, req *platformv1.SetPortSt
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	// Ownership before OVS: no port is looked up for a tenant caller.
-	if err := s.requireSystemTenantCaller(ctx); err != nil {
+	if err := s.requireSystemTenantCaller(ctx, "host port state is"); err != nil {
 		return nil, err
 	}
 
