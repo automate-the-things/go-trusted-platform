@@ -119,3 +119,35 @@ func TestGatewayBackends_OnlyTheMissingBackendIsNotConfigured(t *testing.T) {
 		})
 	}
 }
+
+// A missing backend's 503 sits inside the same tenant and scope guards as
+// the route it replaces: an admin of another tenant, or a system admin
+// without the route's scope, is refused 403, and only an authorized caller
+// learns the backend is missing (#2703 Codex P1).
+func TestGatewayBackends_MissingBackendKeepsTheAuthorizationChain(t *testing.T) {
+	callers := []struct {
+		name   string
+		tenant string
+		scopes []string
+		want   int
+	}{
+		{"admin of another tenant", "tenant-a", allSDNScopes, http.StatusForbidden},
+		{"system admin without sdn scopes", "system", []string{"compute:read"}, http.StatusForbidden},
+		{"authorized system admin", "system", allSDNScopes, http.StatusServiceUnavailable},
+	}
+	for _, caller := range callers {
+		router := newGatedTestRouter(t, &testHandlerRegistry{
+			tokenHandler: &scopedSessionAuth{
+				sessionAuth: sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: caller.tenant},
+				scopes:      caller.scopes,
+			},
+			tenantID:       "system",
+			gatewayService: &partialGatewayServer{},
+		})
+		for _, tc := range gatewayLBProbes {
+			t.Run(caller.name+"/"+tc.name, func(t *testing.T) {
+				require.Equal(t, caller.want, probe(router, tc.method, tc.path))
+			})
+		}
+	}
+}
