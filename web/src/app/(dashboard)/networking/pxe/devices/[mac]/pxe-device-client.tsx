@@ -22,7 +22,6 @@ import { resolveDynamicId } from '@/utils/dynamic-route';
 const STATES = SETTABLE_STATES;
 
 type WriteResult = { success: boolean; error?: { message?: string } };
-type Pending = 'state' | 'enrolled' | 'start' | 'stop' | null;
 /**
  * A write waiting on the operator's confirm click; deviceId binds a device
  * write to the record it was opened on.
@@ -88,7 +87,11 @@ export default function PXEDeviceClient() {
   const [selected, setSelected] = useState<ProvisioningState>(DEFAULT_SETTABLE_STATE);
   const [reason, setReason] = useState('');
   const [serial, setSerial] = useState('');
-  const [pending, setPending] = useState<Pending>(null);
+  // Writes in flight. Every write entry point and the confirm stay disabled
+  // while any write runs: one write's completion must not unlock another's
+  // confirm (Codex review 6207678459).
+  const [inFlight, setInFlight] = useState(0);
+  const busy = inFlight > 0;
   const [confirming, setConfirming] = useState<Confirming | null>(null);
   // A device write's confirm goes when its record does.
   const confirmStale = confirming?.deviceId !== undefined && confirming.deviceId !== id;
@@ -107,13 +110,8 @@ export default function PXEDeviceClient() {
     }
   };
 
-  const write = async (
-    kind: Exclude<Pending, null>,
-    call: () => Promise<WriteResult>,
-    title: string,
-    reread: boolean
-  ) => {
-    setPending(kind);
+  const write = async (call: () => Promise<WriteResult>, title: string, reread: boolean) => {
+    setInFlight((n) => n + 1);
     try {
       const res = await call();
       if (res.success === false) {
@@ -125,7 +123,7 @@ export default function PXEDeviceClient() {
         refresh();
       }
     } finally {
-      setPending(null);
+      setInFlight((n) => n - 1);
     }
   };
 
@@ -155,8 +153,8 @@ export default function PXEDeviceClient() {
             </Button>
             <Gated op={PXE_OPS.start}>
               <Button
-                disabled={!lookupSettled || pending === 'start'}
-                onClick={() => write('start', () => detail.startService(), 'PXE service started', false)}
+                disabled={!lookupSettled || busy}
+                onClick={() => write(() => detail.startService(), 'PXE service started', false)}
               >
                 Start PXE service
               </Button>
@@ -164,11 +162,11 @@ export default function PXEDeviceClient() {
             <Gated op={PXE_OPS.stop}>
               <Button
                 variant="outline"
-                disabled={!lookupSettled || pending === 'stop'}
+                disabled={!lookupSettled || busy}
                 onClick={() =>
                   setConfirming({
                     message: 'Stop the PXE service? Devices cannot network-boot until it is started again.',
-                    run: () => write('stop', () => detail.stopService(), 'PXE service stopped', false),
+                    run: () => write(() => detail.stopService(), 'PXE service stopped', false),
                   })
                 }
               >
@@ -192,7 +190,7 @@ export default function PXEDeviceClient() {
       {confirming && !confirmStale && (
         <PXEConfirm
           message={confirming.message}
-          busy={pending !== null}
+          busy={busy}
           onCancel={() => setConfirming(null)}
           onConfirm={() => void onConfirm()}
         />
@@ -266,14 +264,14 @@ export default function PXEDeviceClient() {
               />
               <Gated op={PXE_OPS.updateState}>
                 <Button
-                  disabled={pending === 'state'}
+                  disabled={busy}
                   onClick={() => {
                     const state = selected;
                     const why = reason.trim() || undefined;
                     setConfirming({
                       message: `Set device ${id} to ${state}? The server records the change as a provisioning event.`,
                       deviceId: id,
-                      run: () => write('state', () => detail.updateState(id, state, why), 'State updated', true),
+                      run: () => write(() => detail.updateState(id, state, why), 'State updated', true),
                     });
                   }}
                 >
@@ -299,13 +297,13 @@ export default function PXEDeviceClient() {
               />
               <Gated op={PXE_OPS.setEnrolled}>
                 <Button
-                  disabled={serial.trim() === '' || pending === 'enrolled'}
+                  disabled={serial.trim() === '' || busy}
                   onClick={() => {
                     const cert = serial.trim();
                     setConfirming({
                       message: `Mark device ${id} enrolled with certificate ${cert}?`,
                       deviceId: id,
-                      run: () => write('enrolled', () => detail.setEnrolled(id, cert), 'Device enrolled', true),
+                      run: () => write(() => detail.setEnrolled(id, cert), 'Device enrolled', true),
                     });
                   }}
                 >
