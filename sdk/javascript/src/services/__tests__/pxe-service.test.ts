@@ -81,6 +81,21 @@ describe('PXEService device routes', () => {
       expect(params.has('page')).toBe(false);
       expect(params.has('macAddress')).toBe(false);
     });
+
+    // The server's MAC strings are lowercase (net.HardwareAddr.String());
+    // a mixed-case full address or prefix still has to find the device.
+    it.each([
+      ['AA:BB:CC:DD:EE:0F', 'aa:bb:cc:dd:ee:0f'],
+      ['Aa:bB:Cc', 'aa:bb:cc'],
+    ])('sends the MAC filter %s lower-cased', async (given, sent) => {
+      vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: { devices: [] } });
+
+      await service.listDevices({ filter: { macAddress: given } });
+
+      const url = vi.mocked(mockClient.get).mock.calls[0]?.[0] ?? '';
+      const params = new URLSearchParams(url.split('?')[1] ?? '');
+      expect(params.get('mac_address')).toBe(sent);
+    });
   });
 
   describe('updateState', () => {
