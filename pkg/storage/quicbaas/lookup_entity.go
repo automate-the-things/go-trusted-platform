@@ -15,9 +15,11 @@ package quicbaas
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
+	baaserrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
@@ -41,6 +43,12 @@ type EntityLookup interface {
 func IsEntityMiss(err error, entityType string, id uint64) bool {
 	if err == nil {
 		return false
+	}
+	// The remote transport answers with a typed kv.Get not-found naming only
+	// the entity type.
+	var qb *baaserrors.QBError
+	if errors.As(err, &qb) && qb.Code == baaserrors.CodeNotFound && qb.Message == entityType+" not found" {
+		return true
 	}
 	want := fmt.Sprintf("%s not found: %d", entityType, id)
 	msg := err.Error()
