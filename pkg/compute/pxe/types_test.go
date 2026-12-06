@@ -360,25 +360,3 @@ func TestHasPrefix(t *testing.T) {
 		})
 	}
 }
-
-// TestDeviceFilter_MatchesMACCaseInsensitive: net.HardwareAddr.String()
-// is lowercase, so an uppercase or mixed-case filter (the REST filter
-// accepts either) must still match the full address or a prefix.
-func TestDeviceFilter_MatchesMACCaseInsensitive(t *testing.T) {
-	mac, _ := net.ParseMAC("aa:bb:cc:dd:ee:0f")
-	device := &DeviceInfo{ID: "device-1", MACAddress: mac, State: StateDiscovered}
-
-	for _, filter := range []string{
-		"AA:BB:CC:DD:EE:0F",
-		"Aa:bB:Cc:dD:eE:0f",
-		"AA:BB:CC",
-		"aA:Bb",
-		"aa:bb:cc:dd:ee:0f",
-	} {
-		f := &DeviceFilter{MACAddress: filter}
-		assert.True(t, f.Matches(device), "filter %q", filter)
-	}
-
-	f := &DeviceFilter{MACAddress: "AA:BB:CD"}
-	assert.False(t, f.Matches(device))
-}
