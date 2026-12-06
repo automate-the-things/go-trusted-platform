@@ -60,7 +60,7 @@ func newGuardedKVStore() *guardedKVStore {
 }
 
 func (s *guardedKVStore) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
-	return s.countingKVStore.putIfAbsent(key, value), nil
+	return s.putIfAbsent(key, value), nil
 }
 
 func (s *countingKVStore) putIfAbsent(key string, value []byte) bool {
