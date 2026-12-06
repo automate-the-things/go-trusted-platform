@@ -37,16 +37,16 @@ const FLOWS_OP = 'POST /api/v1/sdn/gateway/perf/flows';
 export const PERF_FLOW_COUNT = 1000;
 /** The OpenFlow table the benchmark writes; no pipeline table resubmits to it. */
 export const PERF_FLOW_TABLE = 250;
-/** OVS removes each benchmark flow this long after install (the server's FlowHardTimeout). */
-export const PERF_FLOW_HARD_TIMEOUT_SECONDS = 60;
-
-const EXPIRY_TEXT = `The switch expires any left behind within ${PERF_FLOW_HARD_TIMEOUT_SECONDS} seconds.`;
+/**
+ * What a failed delete leaves. The perf flows carry no hard timeout (the
+ * perf datapath is outside #2052), so the console promises no expiry.
+ */
+const LEFTOVER_TEXT = `Any flows a failed delete leaves stay in table ${PERF_FLOW_TABLE}, which carries no production traffic, until they are removed.`;
 
 const CONFIRM_TEXT =
   `This installs ${PERF_FLOW_COUNT} temporary drop flows in OpenFlow table ${PERF_FLOW_TABLE} ` +
   `on the gateway's default bridge and times the install. The server deletes them when the run ends, ` +
-  `also when it fails, and the switch expires any left behind within ${PERF_FLOW_HARD_TIMEOUT_SECONDS} ` +
-  `seconds. Table ${PERF_FLOW_TABLE} carries no production traffic.`;
+  `also when it fails, and reports a delete that fails. Table ${PERF_FLOW_TABLE} carries no production traffic.`;
 
 export function GatewayPerfFlowsCard() {
   const gateway = useGateway();
@@ -112,7 +112,7 @@ export function GatewayPerfFlowsCard() {
             <AlertDescription data-testid="perf-flows-error" className="whitespace-pre-wrap break-words">
               {error}
               {"\n"}
-              {EXPIRY_TEXT}
+              {LEFTOVER_TEXT}
             </AlertDescription>
           </Alert>
         )}

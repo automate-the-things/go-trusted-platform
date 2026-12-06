@@ -64,7 +64,7 @@ describe("GatewayPerfFlowsCard", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("the dialog states the temporary flows and when they expire", async () => {
+  it("the dialog states the temporary flows and promises no expiry", async () => {
     render(<GatewayPerfFlowsCard />);
     await openDialog();
 
@@ -75,13 +75,14 @@ describe("GatewayPerfFlowsCard", () => {
       "1000 temporary drop flows",
       "table 250",
       "deletes them when the run ends",
-      "expires any left behind within 60 seconds",
+      "reports a delete that fails",
     ]) {
       expect(text).toContain(want);
     }
-    // The server bounds only its delete attempt; the hard timeout is what
-    // guarantees expiry (#2179 Codex).
-    expect(text).not.toContain("within 30 seconds");
+    // The perf flows carry no hard timeout: the perf datapath is outside
+    // #2052, so the console promises no expiry (#2703 Codex).
+    expect(text).not.toContain("expires");
+    expect(text).not.toContain("seconds");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -134,7 +135,7 @@ describe("GatewayPerfFlowsCard", () => {
     expect((screen.getByTestId("perf-flows-run") as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it("a failed teardown shows the server message and the hard timeout", async () => {
+  it("a failed teardown shows the server message and where leftovers stay", async () => {
     fetchMock.mockResolvedValue(
       jsonResponse(500, {
         code: 500,
@@ -151,7 +152,8 @@ describe("GatewayPerfFlowsCard", () => {
     const error = await screen.findByTestId("perf-flows-error");
     const text = error.textContent ?? "";
     expect(text).toContain("flow teardown on br-int failed");
-    expect(text).toContain("expires any left behind within 60 seconds");
+    expect(text).toContain("stay in table 250");
+    expect(text).not.toContain("expires");
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
