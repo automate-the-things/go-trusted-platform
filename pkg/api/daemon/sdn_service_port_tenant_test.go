@@ -96,7 +96,7 @@ func TestSDNServiceUnit_FlushFlows_TenantAdminRefused(t *testing.T) {
 	resp, err := svc.FlushFlows(tenantCallerCtx("system"), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
 	require.NoError(t, err)
 	assert.True(t, resp.GetStatus().GetSuccess())
-	assert.Equal(t, 1, m.GetCallCount("DeleteAllFlows"))
+	assert.Zero(t, m.GetCallCount("DeleteAllFlows"), "no wildcard delete")
 }
 
 // The flow-statistics read crosses the same boundary: a tenant caller gets

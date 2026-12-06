@@ -142,7 +142,8 @@ func TestFlushFlows_RefusesLivePolicyCookieAfterRestart(t *testing.T) {
 		resp, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
 		require.NoError(t, err)
 		assert.Equal(t, uint32(1), resp.GetDeletedCount())
-		assert.Equal(t, 1, m.GetCallCount("DeleteAllFlows"))
+		assert.Zero(t, m.GetCallCount("DeleteAllFlows"), "no wildcard delete")
+		assert.Equal(t, 1, m.GetCallCount("DeleteFlowsByCookie"))
 	})
 }
 
@@ -233,7 +234,7 @@ func TestSDNServiceUnit_FlushFlowsRejectsTable(t *testing.T) {
 	resp, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0", Table: platformv1.FlowTable_FLOW_TABLE_UNSPECIFIED})
 	require.NoError(t, err)
 	assert.True(t, resp.GetStatus().GetSuccess())
-	assert.Equal(t, 1, m.GetCallCount("DeleteAllFlows"))
+	assert.Zero(t, m.GetCallCount("DeleteAllFlows"), "no wildcard delete")
 }
 
 // FlushFlows refuses a bridge that carries an ACTIVE policy's flows until
@@ -275,7 +276,7 @@ func TestSDNService_FlushFlows_RefusesPolicyOwnedBridge(t *testing.T) {
 	resp, err := svc.FlushFlows(ctx, &platformv1.FlushFlowsRequest{BridgeId: "br0"})
 	require.NoError(t, err)
 	assert.True(t, resp.GetStatus().GetSuccess())
-	assert.Equal(t, 1, m.GetCallCount("DeleteAllFlows"))
+	assert.Zero(t, m.GetCallCount("DeleteAllFlows"), "no wildcard delete")
 }
 
 func TestSDNServiceUnit_ListPoliciesTypeFilterAcceptsEnumName(t *testing.T) {

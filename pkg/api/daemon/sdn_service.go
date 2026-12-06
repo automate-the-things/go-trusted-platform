@@ -841,7 +841,6 @@ func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsR
 	if err != nil {
 		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to list flows: %v", err))
 	}
-	deletedCount := uint32(len(flows))
 
 	// s.policies is empty after a daemon restart, so the check above alone
 	// would let a flush remove a live policy's flows: refuse on the policy
@@ -874,9 +873,31 @@ func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsR
 		return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries unmarked rules (table %d priority %d match %q), such as zone enforcement: flushing would remove them", bridgeName, f.Table, f.Priority, f.Match)
 	}
 
-	// Delete all flows via OVS
-	if err := client.DeleteAllFlows(ctx, bridgeName); err != nil {
-		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to flush flows: %v", err))
+	// Delete exactly the checked flows, each by its full cookie. A wildcard
+	// delete would also erase rules another writer (gatewayd's pipeline or
+	// firewall) installs between the read above and the delete, while that
+	// writer still records them as installed (Codex P0 on #2180). Cookie 0
+	// is never deleted: an all-ones mask on it would select every unmarked
+	// rule, the bridge's default flow included.
+	var deletedCount uint32
+	cookies := make([]uint64, 0, len(flows))
+	seen := make(map[uint64]struct{}, len(flows))
+	for _, f := range flows {
+		c, ok := parseFlowCookie(f.Cookie)
+		if !ok || c == 0 {
+			continue
+		}
+		deletedCount++
+		if _, dup := seen[c]; dup {
+			continue
+		}
+		seen[c] = struct{}{}
+		cookies = append(cookies, c)
+	}
+	for _, c := range cookies {
+		if err := client.DeleteFlowsByCookie(ctx, bridgeName, c, ^uint64(0)); err != nil {
+			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to flush flows: %v", err))
+		}
 	}
 
 	return &platformv1.FlushFlowsResponse{
