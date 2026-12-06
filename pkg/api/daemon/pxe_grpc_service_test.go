@@ -632,11 +632,13 @@ func TestPXEGRPCService_UpdateState(t *testing.T) {
 		assert.Equal(t, codes.InvalidArgument, st.Code())
 	})
 
-	t.Run("refuses an unspecified or UNKNOWN target state", func(t *testing.T) {
+	t.Run("refuses an unspecified, UNKNOWN or undefined target state", func(t *testing.T) {
 		before := mockService.devices[deviceID].State
 		for _, state := range []platformv1.ProvisioningState{
 			platformv1.ProvisioningState_PROVISIONING_STATE_UNSPECIFIED,
 			platformv1.ProvisioningState_PROVISIONING_STATE_UNKNOWN,
+			// Protobuf carries enum numbers outside the declared set.
+			platformv1.ProvisioningState(999),
 		} {
 			req := &platformv1.UpdatePXEStateRequest{
 				DeviceId: deviceID,
