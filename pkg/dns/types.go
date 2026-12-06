@@ -81,6 +81,11 @@ type DNSService interface {
 	// CreateZone creates a new zone with the specified name.
 	CreateZone(ctx context.Context, zoneName string) error
 
+	// CreateZoneFrom saves zone as a new zone. It returns
+	// ErrZoneAlreadyExists when a zone of that name is already stored,
+	// whichever tenant owns it, and leaves the stored zone unchanged.
+	CreateZoneFrom(ctx context.Context, zone *entities.Zone) error
+
 	// DeleteZone deletes a zone by name.
 	DeleteZone(ctx context.Context, zoneName string) error
 
