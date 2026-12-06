@@ -377,13 +377,14 @@ func chainRevocation(ctx context.Context, chain []*x509.Certificate, resolve Res
 // ChainsRevocation decides revocation over the verified chains: not revoked
 // when at least one chain has no revoked certificate and every answer on it
 // was determined; revoked when no chain passes and one has a revoked
-// certificate; otherwise ErrRevocationUndetermined.
-func ChainsRevocation(ctx context.Context, chains [][]*x509.Certificate, resolve Resolver) (revoked bool, passing []*x509.Certificate, err error) {
+// certificate; otherwise ErrRevocationUndetermined. passing is the index
+// of the chain that passed, -1 when none did.
+func ChainsRevocation(ctx context.Context, chains [][]*x509.Certificate, resolve Resolver) (revoked bool, passing int, err error) {
 	if len(chains) == 0 {
-		return false, nil, fmt.Errorf("%w: no verified chain", ErrRevocationUndetermined)
+		return false, -1, fmt.Errorf("%w: no verified chain", ErrRevocationUndetermined)
 	}
 	var failures []error
-	for _, chain := range chains {
+	for i, chain := range chains {
 		r, cerr := chainRevocation(ctx, chain, resolve)
 		switch {
 		case cerr != nil:
@@ -391,13 +392,13 @@ func ChainsRevocation(ctx context.Context, chains [][]*x509.Certificate, resolve
 		case r:
 			revoked = true
 		default:
-			return false, chain, nil
+			return false, i, nil
 		}
 	}
 	if revoked {
-		return true, nil, nil
+		return true, -1, nil
 	}
-	return false, nil, fmt.Errorf("%w: %w", ErrRevocationUndetermined, errors.Join(failures...))
+	return false, -1, fmt.Errorf("%w: %w", ErrRevocationUndetermined, errors.Join(failures...))
 }
 
 // ParseTrustedRoots parses caller-supplied trust anchors. Each entry is a
@@ -781,7 +782,10 @@ func Verify(ctx context.Context, ca PlatformCA, resolve Resolver, req Request) R
 		// (the target itself, or a CA above it such as the platform
 		// intermediate) still carries the anchor's issuer verdict: a
 		// recorded revocation, or a lookup that fails.
-		var revocationPaths [][]*x509.Certificate
+		// The issuers above the anchor are revocation-only links: their
+		// usage was never checked against the leaf, so the reported
+		// chain is the verified trust path.
+		var revocationPaths, trustPaths [][]*x509.Certificate
 		var anchorErrs []error
 		for _, a := range platformAnchoredChains(ca, chains) {
 			if a.err != nil {
@@ -789,6 +793,7 @@ func Verify(ctx context.Context, ca PlatformCA, resolve Resolver, req Request) R
 				continue
 			}
 			revocationPaths = append(revocationPaths, a.revocation)
+			trustPaths = append(trustPaths, a.trust)
 		}
 		revoked, passing, err := ChainsRevocation(ctx, revocationPaths, resolve)
 		if err != nil && len(anchorErrs) > 0 {
@@ -802,7 +807,7 @@ func Verify(ctx context.Context, ca PlatformCA, resolve Resolver, req Request) R
 			res.RevocationErr = err
 			res.Errors = append(res.Errors, ErrRevocationUndetermined.Error())
 		default:
-			reported = [][]*x509.Certificate{passing}
+			reported = [][]*x509.Certificate{trustPaths[passing]}
 		}
 	}
 
