@@ -149,3 +149,33 @@ func TestCeremonyRouterRefusesAnOversizedBody(t *testing.T) {
 		t.Errorf("oversized body: code = %d, service called = %v; want 400 and no call", rec.Code, server.last != nil)
 	}
 }
+
+// TestCeremonyRouterRefusesAnUndefinedRole pins that a supplied role which
+// names no defined CeremonyOfficerRole, by name or by number, is a 400
+// before SignCSR runs: the decoder must not drop it to UNSPECIFIED.
+func TestCeremonyRouterRefusesAnUndefinedRole(t *testing.T) {
+	for name, role := range map[string]string{
+		"short name": `"ROOT"`,
+		"full name":  `"CEREMONY_OFFICER_ROLE_ROOT"`,
+		"number":     `99`,
+		"neg number": `-1`,
+		"lower name": `"bogus"`,
+	} {
+		server := &recordingServer{}
+		body := `{"username":"alice","soPin":"1234","csrPem":"CSR","role":` + role + `}`
+		rec := httptest.NewRecorder()
+		mountRouter(server).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/ceremony/sign-csr", strings.NewReader(body)))
+		if rec.Code != http.StatusBadRequest || server.last != nil {
+			t.Errorf("%s role %s: code = %d, service called = %v; want 400 and no call",
+				name, role, rec.Code, server.last != nil)
+		}
+	}
+	// A defined short name still reaches the service.
+	server := &recordingServer{}
+	rec := httptest.NewRecorder()
+	mountRouter(server).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/ceremony/sign-csr",
+		strings.NewReader(`{"username":"alice","soPin":"1234","csrPem":"CSR","role":"admin"}`)))
+	if server.last == nil {
+		t.Fatalf("defined role: code = %d, service not called", rec.Code)
+	}
+}
