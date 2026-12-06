@@ -1,6 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+// #2033: every op served; the gate itself is device-form.capability-gate.test.tsx.
+vi.mock('@/hooks/use-capabilities', () => ({
+  useCapabilities: () => ({ loading: false, error: undefined, capability: () => ({ enabled: true }) }),
+}));
+
 import { ok, refused, stubControlPlane, withControlPlane } from '@/test/control-plane-fetch';
 import { DeviceForm } from './device-form';
 

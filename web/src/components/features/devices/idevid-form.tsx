@@ -30,6 +30,11 @@ import {
 } from '@/components/ui/select';
 import { useToast } from '@/hooks/use-toast';
 import { useIDevID, useDevice, useMutation } from '@/hooks';
+import { useCapabilities } from '@/hooks/use-capabilities';
+import { Gated } from '@/components/features/capabilities/gated';
+
+// #2033 slice 3: the issue flow requests POST /api/v1/idevid/generate first.
+const issueOp = 'POST /api/v1/idevid/generate';
 
 const idevidFormSchema = z.object({
   deviceId: z.string().min(1, 'Device is required'),
@@ -126,7 +131,11 @@ export function IDevIDForm({ onSuccess, onCancel }: IDevIDFormProps) {
     }
   );
 
+  // Enter in a field submits too, so the handler checks the op as well as
+  // the gated button.
+  const { capability } = useCapabilities();
   const onSubmit = async (values: IDevIDFormValues) => {
+    if (!capability(issueOp).enabled) return;
     issueMutation.mutate(values);
   };
 
@@ -304,9 +313,11 @@ export function IDevIDForm({ onSuccess, onCancel }: IDevIDFormProps) {
               Cancel
             </Button>
           )}
-          <Button type="submit" disabled={issueMutation.isLoading}>
-            {issueMutation.isLoading ? 'Issuing...' : 'Issue Certificate'}
-          </Button>
+          <Gated op={issueOp}>
+            <Button type="submit" disabled={issueMutation.isLoading}>
+              {issueMutation.isLoading ? 'Issuing...' : 'Issue Certificate'}
+            </Button>
+          </Gated>
         </div>
       </form>
     </Form>
