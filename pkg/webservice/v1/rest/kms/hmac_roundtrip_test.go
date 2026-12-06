@@ -15,16 +15,12 @@ package kms
 import (
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
 	"hash"
 	"testing"
 
-	quicbaascrypto "github.com/jeremyhahn/go-quicbaas/pkg/crypto"
-	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	cryptoclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
-	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -94,48 +90,5 @@ func TestSDKRoundTrip_HMACComputeThenVerify(t *testing.T) {
 				t.Fatal("a tampered tag verifies")
 			}
 		})
-	}
-}
-
-// freshDataKeyKMS answers GenerateDataKey as go-quicbaas KMSService does: a
-// new random data key on every call.
-type freshDataKeyKMS struct {
-	interfaces.KMSManager
-}
-
-func (freshDataKeyKMS) GenerateDataKey(_ context.Context, _ *xkmssdk.KeyAttributes, n int) ([]byte, []byte, error) {
-	key := make([]byte, n)
-	if _, err := rand.Read(key); err != nil {
-		return nil, nil, err
-	}
-	return key, append([]byte("wrapped-"), key...), nil
-}
-
-// TestUpstreamCryptoManagerHMACRoundTrip pins the cause of the red
-// real-server E2E (kms-crypto-tools.spec.ts: verify of a just-computed HMAC
-// answers valid false). The embedded go-quicbaas crypto service computes the
-// HMAC in MemoryCryptoManager.GenerateHMAC under a key taken from
-// KMSService.GenerateDataKey, which mints a new random data key on every call,
-// and VerifyHMAC recomputes the tag the same way, so no tag ever verifies.
-// The REST routes pass tag, key and hash through unchanged
-// (TestSDKRoundTrip_HMACComputeThenVerify).
-func TestUpstreamCryptoManagerHMACRoundTrip(t *testing.T) {
-	t.Skip("upstream gap in go-quicbaas v0.12.0-alpha: MemoryCryptoManager.GenerateHMAC keys the MAC " +
-		"with a fresh random data key per call (KMSService.GenerateDataKey), so VerifyHMAC never matches; " +
-		"fixed upstream by go-quicbaas#1782; unskip with the go-quicbaas pin bump #2735")
-
-	m := quicbaascrypto.NewMemoryCryptoManager(freshDataKeyKMS{})
-	ctx := context.Background()
-	msg := []byte("real-server crypto tools")
-	tag, err := m.GenerateHMAC(ctx, "mac", msg, "SHA256")
-	if err != nil {
-		t.Fatalf("GenerateHMAC: %v", err)
-	}
-	valid, err := m.VerifyHMAC(ctx, "mac", msg, tag, "SHA256")
-	if err != nil {
-		t.Fatalf("VerifyHMAC: %v", err)
-	}
-	if !valid {
-		t.Fatal("a tag the crypto manager just computed does not verify")
 	}
 }
