@@ -147,12 +147,20 @@ type QuicBaaSIAMAdapter struct {
 	client iamsdk.Client
 	// support caches SupportsOperation's per-operation answers.
 	support sync.Map
+	// transport is what the adapter knows of its client's transport for
+	// the backend-dependent operations: set by WithEmbeddedTransport or
+	// read once from the SDK client at construction.
+	transport transportSupport
 }
 
 // NewQuicBaaSIAMAdapter wraps the supplied SDK client. Callers should
 // pass quicbaassdk.IAMClient (which is a type alias for iamsdk.Client).
-func NewQuicBaaSIAMAdapter(client quicbaassdk.IAMClient) *QuicBaaSIAMAdapter {
-	return &QuicBaaSIAMAdapter{client: client}
+func NewQuicBaaSIAMAdapter(client quicbaassdk.IAMClient, opts ...AdapterOption) *QuicBaaSIAMAdapter {
+	a := &QuicBaaSIAMAdapter{client: client, transport: detectTransport(client)}
+	for _, opt := range opts {
+		opt(a)
+	}
+	return a
 }
 
 // -----------------------------------------------------------------------------

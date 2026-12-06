@@ -80,30 +80,67 @@ type MethodSupport interface {
 // embeddedTransportType is the type of the SDK's in-process transport.
 var embeddedTransportType = reflect.TypeOf((*embedded.Transport)(nil))
 
-// usesEmbeddedTransport reports whether client is the IAM SDK's client
-// over the in-process embedded transport. It inspects only the dynamic
-// type of the client's transport field; it calls nothing.
-func usesEmbeddedTransport(client iamsdk.Client) bool {
+// transportSupport is what an adapter knows of its client's transport.
+type transportSupport int
+
+const (
+	// transportUnknown: the client could not be placed; backend-dependent
+	// operations are reported unsupported.
+	transportUnknown transportSupport = iota
+	// transportEmbedded: the pinned in-process transport (embeddedDispatches).
+	transportEmbedded
+	// transportFullService: a full IAM service, which serves every operation.
+	transportFullService
+)
+
+// AdapterOption configures a QuicBaaSIAMAdapter.
+type AdapterOption func(*QuicBaaSIAMAdapter)
+
+// WithEmbeddedTransport states the client's transport explicitly: true for
+// the pinned in-process embedded transport, false for a full IAM service.
+// A caller that wraps the SDK client passes it, because the adapter can
+// only read the transport of the SDK's own client.
+func WithEmbeddedTransport(embedded bool) AdapterOption {
+	return func(a *QuicBaaSIAMAdapter) {
+		if embedded {
+			a.transport = transportEmbedded
+		} else {
+			a.transport = transportFullService
+		}
+	}
+}
+
+// detectTransport places the IAM SDK's own client by the dynamic type of
+// its transport field; it calls nothing. Any other client (a wrapper, a
+// mock) is transportUnknown.
+func detectTransport(client iamsdk.Client) transportSupport {
+	if client == nil {
+		return transportUnknown
+	}
 	v := reflect.ValueOf(client)
 	if v.Kind() != reflect.Pointer || v.IsNil() || v.Elem().Kind() != reflect.Struct {
-		return false
+		return transportUnknown
 	}
 	field := v.Elem().FieldByName("transport")
 	if !field.IsValid() || field.Kind() != reflect.Interface || field.IsNil() {
-		return false
+		return transportUnknown
 	}
-	return field.Elem().Type() == embeddedTransportType
+	if field.Elem().Type() == embeddedTransportType {
+		return transportEmbedded
+	}
+	return transportFullService
 }
 
 // SupportsOperation reports whether the IAM backend dispatches op. It
 // never issues the operation, or any other IAM call that could change
 // state: the answer comes from read-only information only, in this order:
-// the client's typed capability call (MethodSupport), the pinned embedded
-// transport's method table when the client runs over that transport, or
-// served for any other backend (a full IAM service serves all four). Only
-// a definitive answer is cached; an unknown one reports the operation
-// served (the handler maps a real unimplemented reply to 501) and is asked
-// again next time. An operation outside backendMethods is served.
+// the client's typed capability call (MethodSupport), then the transport
+// the adapter was constructed with (WithEmbeddedTransport, or read from the
+// SDK client): the pinned embedded transport's method table, or served for
+// a full IAM service. Without an affirmative answer the operation is
+// reported unsupported: a SupportsMethod error or a client the adapter
+// cannot place is not cached and is asked again next time. An operation
+// outside backendMethods is served.
 func (a *QuicBaaSIAMAdapter) SupportsOperation(ctx context.Context, op string) bool {
 	if cached, ok := a.support.Load(op); ok {
 		return cached.(bool)
@@ -115,17 +152,19 @@ func (a *QuicBaaSIAMAdapter) SupportsOperation(ctx context.Context, op string) b
 	var supported bool
 	switch {
 	case a.client == nil:
-		return true
+		return false
 	case isMethodSupport(a.client):
 		var err error
 		supported, err = a.client.(MethodSupport).SupportsMethod(ctx, method.service, method.method)
 		if err != nil {
-			return true
+			return false
 		}
-	case usesEmbeddedTransport(a.client):
+	case a.transport == transportEmbedded:
 		supported = embeddedDispatches[op]
-	default:
+	case a.transport == transportFullService:
 		supported = true
+	default:
+		return false
 	}
 	a.support.Store(op, supported)
 	return supported
