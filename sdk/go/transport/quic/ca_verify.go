@@ -59,6 +59,9 @@ func decodeVerifyCertificateReply(payload []byte, reply interface{}) error {
 	if err := quicwire.DecodePayload(payload, &wire); err != nil {
 		return ErrDecodingFailed{Err: err}
 	}
+	// The QUIC wire status is the certificate's status; the protobuf
+	// status is the verdict's, as the gRPC service builds it.
+	out.Status = &platformv1.Status{Success: wire.Valid, Message: verifyStatusMessage(wire.Valid, wire.Errors)}
 	out.Valid = wire.Valid
 	out.Revoked = wire.Revoked
 	out.Errors = wire.Errors
@@ -66,4 +69,16 @@ func decodeVerifyCertificateReply(payload []byte, reply interface{}) error {
 	out.Chain = wire.ChainSerials
 	out.Timestamp = cawire.Time(wire.Timestamp)
 	return nil
+}
+
+// verifyStatusMessage is the status message the gRPC CA service returns
+// for a verdict.
+func verifyStatusMessage(valid bool, errors []string) string {
+	if valid {
+		return "certificate verification successful"
+	}
+	if len(errors) > 0 {
+		return "certificate verification failed: " + errors[0]
+	}
+	return "certificate verification failed"
 }
