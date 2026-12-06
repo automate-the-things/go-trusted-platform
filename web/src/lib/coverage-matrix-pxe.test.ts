@@ -19,8 +19,6 @@ const gatedRows: Array<[string, string]> = [
   ['GetDevice', 'GET /devices/{id}'],
   ['GetDeviceByMAC', 'GET /devices/mac/{mac}'],
   ['RemoveDevice', 'DELETE /devices/{id}'],
-  ['UpdateState', 'PUT /devices/{id}/state'],
-  ['SetDeviceEnrolled', 'POST /devices/{id}/enrolled'],
   ['Authorize', 'POST /devices/{id}/authorize'],
   ['Quarantine', 'POST /devices/{id}/quarantine'],
   ['Retry', 'POST /devices/{id}/retry'],
@@ -29,8 +27,17 @@ const gatedRows: Array<[string, string]> = [
   ['StopService', 'POST /stop'],
 ]
 
+const detailPage = '`(dashboard)/networking/pxe/devices/[mac]/page.tsx`'
+const partialRows: Array<[string, string, string]> = [
+  [
+    'UpdateState',
+    'PUT /devices/{id}/state',
+    'partial: no spec drives the set-state control (`real-server/pxe.spec.ts` moves state through the SDK only)',
+  ],
+  ['SetDeviceEnrolled', 'POST /devices/{id}/enrolled', 'partial: no spec drives the mark-enrolled control'],
+]
+
 const coveredRows: Array<[string, string]> = [
-  ['RegisterDevice', 'POST /devices'],
   ['ListDevices', 'GET /devices'],
   ['GetStatus', 'GET /status'],
 ]
@@ -43,7 +50,19 @@ describe('coverage matrix: PXEService', () => {
     }
   })
 
-  it('keeps register, list and status covered by the networking spec', () => {
+  it('lists register as gated-off: the networking spec only displays devices', () => {
+    const row = `| \`PXEService.RegisterDevice\` | \`POST /devices\` | ${page} | - | ${spec} | ${gatedOff} (\`networking.spec.ts\` only displays devices) |`
+    expect(matrix.filter((line) => line === row)).toHaveLength(1)
+  })
+
+  it('lists the dialog and detail-page state controls as partial', () => {
+    for (const [op, route, status] of partialRows) {
+      const row = `| \`PXEService.${op}\` | \`${route}\` | ${page} (device dialog)<br>${detailPage} | - | - | ${status} |`
+      expect(matrix.filter((line) => line === row), op).toHaveLength(1)
+    }
+  })
+
+  it('keeps list and status covered by the networking spec', () => {
     for (const [op, route] of coveredRows) {
       const row = `| \`PXEService.${op}\` | \`${route}\` | ${page} | - | \`networking.spec.ts\` | covered |`
       expect(matrix.filter((line) => line === row), op).toHaveLength(1)
@@ -64,9 +83,9 @@ describe('coverage matrix: PXEService', () => {
   })
 
   it('counts the gated-off rows as partial in the status summary', () => {
-    expect(matrix.filter((line) => line === '| PXEService | 15 | 3 | 11 | 0 | 1 | 0 |')).toHaveLength(1)
+    expect(matrix.filter((line) => line === '| PXEService | 15 | 2 | 12 | 0 | 1 | 0 |')).toHaveLength(1)
     expect(
-      matrix.filter((line) => line === '| **Total** | **530** | **307** | **52** | **83** | **54** | **34** |'),
+      matrix.filter((line) => line === '| **Total** | **532** | **311** | **53** | **80** | **54** | **34** |'),
     ).toHaveLength(1)
   })
 
