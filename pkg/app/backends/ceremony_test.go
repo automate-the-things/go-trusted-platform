@@ -410,6 +410,76 @@ func TestCeremonyBackend_Initialize_ForwardsOfficersAndQuorum(t *testing.T) {
 	}
 }
 
+// TestCeremonyBackend_Initialize_OfficerMaximum pins the supported officer
+// maximum: exactly MaxCeremonyOfficers officers initialize, one more is
+// refused with *ErrCeremonyTooManyOfficers before any credential is minted.
+func TestCeremonyBackend_Initialize_OfficerMaximum(t *testing.T) {
+	if MaxCeremonyOfficers != 16 {
+		t.Fatalf("MaxCeremonyOfficers = %d, want 16", MaxCeremonyOfficers)
+	}
+	officers := func(n int) []daemon.CeremonyOfficer {
+		out := make([]daemon.CeremonyOfficer, n)
+		for i := range out {
+			out[i] = daemon.CeremonyOfficer{Username: fmt.Sprintf("officer%d", i), CSRPEM: fmt.Sprintf("csr-%d", i)}
+		}
+		return out
+	}
+	newBackend := func(calls *[]string) (*fakeQRDBCeremony, *CeremonyBackend) {
+		ceremony := &fakeQRDBCeremony{
+			calls: calls,
+			resp:  &quicbaassdk.QRDBCeremonyInitializeResponse{SPKIPin: "pin", State: "enrolling"},
+		}
+		issuer := &fakeAdminIssuer{calls: calls, bundle: &AdminBundle{CertPEM: "CERT", KeyPEM: "KEY"}}
+		return ceremony, NewCeremonyBackend(logging.DefaultLogger(), &fakeQuicbaasClient{ceremony: ceremony}, issuer)
+	}
+
+	t.Run("at the maximum", func(t *testing.T) {
+		var calls []string
+		ceremony, b := newBackend(&calls)
+		spec := fmt.Sprintf("2-of-%d", MaxCeremonyOfficers)
+		if _, err := b.Initialize(context.Background(), &daemon.CeremonyInitRequest{
+			SOPIN: "so", UserPIN: "user", Threshold: spec, Officers: officers(MaxCeremonyOfficers),
+		}); err != nil {
+			t.Fatalf("Initialize(%q, %d officers): %v", spec, MaxCeremonyOfficers, err)
+		}
+		if len(ceremony.req.Officers) != MaxCeremonyOfficers {
+			t.Errorf("ceremony Officers = %d, want %d", len(ceremony.req.Officers), MaxCeremonyOfficers)
+		}
+	})
+
+	over := MaxCeremonyOfficers + 1
+	cases := []struct {
+		name      string
+		threshold string
+		officers  int
+	}{
+		{"threshold N over the maximum", fmt.Sprintf("2-of-%d", over), over},
+		{"officer list over the maximum", "2-of-3", over},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			_, b := newBackend(&calls)
+			_, err := b.Initialize(context.Background(), &daemon.CeremonyInitRequest{
+				SOPIN: "so", UserPIN: "user", Threshold: tc.threshold, Officers: officers(tc.officers),
+			})
+			var tooMany *ErrCeremonyTooManyOfficers
+			if !errors.As(err, &tooMany) {
+				t.Fatalf("Initialize(%q, %d officers) error = %v, want *ErrCeremonyTooManyOfficers", tc.threshold, tc.officers, err)
+			}
+			if tooMany.Max != MaxCeremonyOfficers || tooMany.Got != over {
+				t.Errorf("ErrCeremonyTooManyOfficers = %+v, want Max=%d Got=%d", *tooMany, MaxCeremonyOfficers, over)
+			}
+			if !errors.Is(err, daemon.ErrCeremonyInvalidInit) {
+				t.Errorf("error %v is not daemon.ErrCeremonyInvalidInit", err)
+			}
+			if len(calls) != 0 {
+				t.Errorf("calls = %v, want none: too many officers must be refused before any minting or ceremony call", calls)
+			}
+		})
+	}
+}
+
 // TestCeremonyBackend_Initialize_SingleAdminSendsNoOfficers keeps a
 // single-admin init on the ceremony's single-admin path: no threshold and no
 // officer list.
