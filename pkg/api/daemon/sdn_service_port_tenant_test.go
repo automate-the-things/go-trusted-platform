@@ -90,7 +90,7 @@ func TestSDNServiceUnit_FlushFlows_TenantAdminRefused(t *testing.T) {
 	_, err := svc.FlushFlows(tenantCallerCtx("tenant-a"), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
 	require.Error(t, err)
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
-	assert.Zero(t, m.GetCallCount("ListFlows"), "no flow read for a tenant caller")
+	assert.Zero(t, m.GetCallCount("GetFlowStats"), "no flow read for a tenant caller")
 	assert.Zero(t, m.GetCallCount("DeleteAllFlows"), "no flush for a tenant caller")
 
 	resp, err := svc.FlushFlows(tenantCallerCtx("system"), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
