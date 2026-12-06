@@ -82,6 +82,13 @@ func (p *MCPServiceProvider) CeremonyInit(ctx context.Context, args map[string]i
 	if err != nil {
 		return nil, err
 	}
+	// A present non-string threshold must not collapse to "" (the
+	// single-admin request) through mapGetString.
+	if raw, ok := args["threshold"]; ok && raw != nil {
+		if _, isString := raw.(string); !isString {
+			return nil, status.Errorf(codes.InvalidArgument, "threshold must be a string, got %T", raw)
+		}
+	}
 	req := &CeremonyInitRequest{
 		SOPIN:                  mapGetString(args, "so_pin"),
 		UserPIN:                mapGetString(args, "user_pin"),
