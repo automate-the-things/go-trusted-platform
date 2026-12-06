@@ -679,6 +679,39 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_CarriesGroupsAndAttributes(t *te
 	assert.Equal(t, map[string]interface{}{"site": "lab"}, asked[2].Subject.Attributes)
 }
 
+// TestCertificateUserRefusal_NamesTheCause pins the refusal a certificate
+// peer's stored user gets (#2016): a user with neither lifecycle nor status
+// is refused with an error naming the missing fields and the user, and a
+// user whose lifecycle is set but not active keeps its own message. An
+// active user is not refused.
+func TestCertificateUserRefusal_NamesTheCause(t *testing.T) {
+	t.Parallel()
+
+	err := certificateUserRefusal(&sdkiam.User{ID: "7901", TenantID: "acme", Username: "ops"})
+	require.Error(t, err)
+	assert.Equal(t, `iam user "ops" has no lifecycle or status: refused as not active`, err.Error())
+	var missing ErrCertificateUserNoLifecycle
+	assert.True(t, errors.As(err, &missing))
+
+	err = certificateUserRefusal(&sdkiam.User{ID: "7902", TenantID: "acme", Email: "ops@acme.example", Lifecycle: "suspended"})
+	require.Error(t, err)
+	assert.Equal(t, `iam user "ops@acme.example" is suspended: refused as not active`, err.Error())
+	var inactive ErrCertificateUserInactive
+	assert.True(t, errors.As(err, &inactive))
+
+	err = certificateUserRefusal(&sdkiam.User{ID: "7903", TenantID: "acme", Status: sdkiam.UserStatusSuspended})
+	require.Error(t, err)
+	assert.Equal(t, `iam user "7903" is suspended: refused as not active`, err.Error())
+
+	assert.NoError(t, certificateUserRefusal(&sdkiam.User{ID: "7904", Lifecycle: "active"}))
+	assert.NoError(t, certificateUserRefusal(&sdkiam.User{ID: "7905", Status: sdkiam.UserStatusActive}))
+
+	// The lookup still fails closed for a user with neither field.
+	iam := &storedUsersIAM{users: []*sdkiam.User{{ID: "7901", TenantID: "acme", Username: "ops"}}}
+	_, ok := lookupCertificateUser(context.Background(), iam, "acme", certificateUserMatcher("ops", false))
+	assert.False(t, ok)
+}
+
 // mockSDKPEPClient is an sdkiam.PEPClient whose answers the test supplies.
 type mockSDKPEPClient struct {
 	checkFunc      func(ctx context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error)
