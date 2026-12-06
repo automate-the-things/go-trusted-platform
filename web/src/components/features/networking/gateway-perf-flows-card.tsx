@@ -48,6 +48,31 @@ const CONFIRM_TEXT =
   `on the gateway's default bridge and times the install. The server deletes them when the run ends, ` +
   `also when it fails, and reports a delete that fails. Table ${PERF_FLOW_TABLE} carries no production traffic.`;
 
+/**
+ * How a run that returned no result ended. `refused`: the server answered
+ * before installing anything (a 4xx or the 503 of a missing service), so it
+ * never ran and can run again. `incomplete`: the flows were installed and
+ * their teardown failed (ErrFlowTeardownFailed). `unknown`: any other server
+ * error or a lost response, where the switch may have applied the run.
+ */
+type FailureKind = 'refused' | 'incomplete' | 'unknown';
+
+const FAILURE_TITLE: Record<FailureKind, string> = {
+  refused: 'Benchmark not run',
+  incomplete: 'Benchmark did not complete',
+  unknown: 'Benchmark result unknown',
+};
+
+function classifyFailure(status: number | undefined, message: string): FailureKind {
+  if (status !== undefined && (status < 500 || status === 503)) {
+    return 'refused';
+  }
+  if (/flow teardown/i.test(message)) {
+    return 'incomplete';
+  }
+  return 'unknown';
+}
+
 export function GatewayPerfFlowsCard() {
   const gateway = useGateway();
   const auth = useOptionalAuth();
@@ -55,7 +80,10 @@ export function GatewayPerfFlowsCard() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<PerfFlowsResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ kind: FailureKind; message: string } | null>(null);
+  // A run that may have installed flows is not offered again until the
+  // operator acknowledges its outcome (#2703 Codex).
+  const awaitingAck = error !== null && error.kind !== 'refused';
 
   const handleConfirm = async () => {
     setDialogOpen(false);
@@ -65,14 +93,15 @@ export function GatewayPerfFlowsCard() {
     try {
       const res = await gateway.getPerfFlows({ count: PERF_FLOW_COUNT, batch: true });
       if (res.error) {
-        setError(res.error.message || 'The gateway did not run the benchmark');
+        const message = res.error.message || 'The gateway did not run the benchmark';
+        setError({ kind: classifyFailure(res.error.status, message), message });
       } else if (res.data) {
         setResult(res.data);
       } else {
-        setError('The gateway returned no result');
+        setError({ kind: 'unknown', message: 'The gateway returned no result' });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError({ kind: 'unknown', message: err instanceof Error ? err.message : String(err) });
     } finally {
       setRunning(false);
     }
@@ -93,7 +122,7 @@ export function GatewayPerfFlowsCard() {
             variant="outline"
             size="sm"
             data-testid="perf-flows-run"
-            disabled={!isAdmin || running}
+            disabled={!isAdmin || running || awaitingAck}
             onClick={() => setDialogOpen(true)}
           >
             {running ? 'Running…' : 'Run flow benchmark'}
@@ -108,12 +137,25 @@ export function GatewayPerfFlowsCard() {
         )}
         {error !== null && (
           <Alert variant="destructive">
-            <AlertTitle>Benchmark not run</AlertTitle>
+            <AlertTitle data-testid="perf-flows-error-title">{FAILURE_TITLE[error.kind]}</AlertTitle>
             <AlertDescription data-testid="perf-flows-error" className="whitespace-pre-wrap break-words">
-              {error}
+              {error.message}
               {"\n"}
+              {error.kind === 'unknown' && 'The switch may have installed the flows; check table ' +
+                `${PERF_FLOW_TABLE} before running again.\n`}
               {LEFTOVER_TEXT}
             </AlertDescription>
+            {awaitingAck && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="mt-2"
+                data-testid="perf-flows-acknowledge"
+                onClick={() => setError(null)}
+              >
+                Acknowledge
+              </Button>
+            )}
           </Alert>
         )}
         {result && (
