@@ -27,6 +27,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { Loader2 } from "lucide-react";
 import { Gated } from "@/components/features/capabilities/gated";
 import { useCapabilities, useTPMOps, useToast } from "@/hooks";
@@ -42,6 +43,20 @@ const CREATE_EK_OP = "POST /api/v1/tpm/ek";
 const DELETE_EK_OP = "DELETE /api/v1/tpm/ek";
 const CREATE_SRK_OP = "POST /api/v1/tpm/srk";
 const DELETE_SRK_OP = "DELETE /api/v1/tpm/srk";
+const IMPORT_EK_CERT_OP = "POST /api/v1/tpm/ek/certificate";
+
+/**
+ * ekCertificateBody reads the operator's EK certificate text: a PEM block
+ * goes as PEM (its text base64-encoded, the wire's bytes field), anything
+ * else is taken as base64 DER with its whitespace dropped.
+ */
+function ekCertificateBody(text: string): { certificate: string; format: "PEM" | "DER" } {
+  const trimmed = text.trim();
+  if (trimmed.startsWith("-----BEGIN")) {
+    return { certificate: btoa(trimmed), format: "PEM" };
+  }
+  return { certificate: trimmed.replace(/\s+/g, ""), format: "DER" };
+}
 
 /**
  * failureMessage reads the server's reason from a refused mutation:
@@ -89,7 +104,8 @@ export default function TPMAdminPage() {
   const { toast } = useToast();
   const { capability } = useCapabilities();
   const ops = useTPMOps();
-  const { provision, clear, createAK, createEK, deleteEK, createSRK, deleteSRK } = ops;
+  const { provision, clear, createAK, createEK, deleteEK, createSRK, deleteSRK, importEKCertificate } = ops;
+  const [ekCertText, setEKCertText] = React.useState("");
   const [createdEKHandle, setCreatedEKHandle] = React.useState<number | undefined>(undefined);
   const [createdSRKHandle, setCreatedSRKHandle] = React.useState<number | undefined>(undefined);
 
@@ -211,6 +227,20 @@ export default function TPMAdminPage() {
       readPlatform();
     } catch (err) {
       fail("Delete EK failed", err);
+    }
+  };
+
+  const onImportEKCertificate = async () => {
+    if (ekCertText.trim() === "") return;
+    if (!window.confirm("Import this EK certificate? It replaces the certificate stored for the EK.")) {
+      return;
+    }
+    try {
+      await importEKCertificate.mutateAsync(ekCertificateBody(ekCertText));
+      toast({ title: "EK certificate imported", variant: "success" });
+      setEKCertText("");
+    } catch (err) {
+      fail("Import EK certificate failed", err);
     }
   };
 
@@ -365,7 +395,7 @@ export default function TPMAdminPage() {
       <Card>
         <CardHeader>
           <CardTitle>Endorsement Key</CardTitle>
-          <CardDescription>Create EK makes the EK in the endorsement hierarchy and persists it at its configured handle; Delete EK evicts the EK at the platform&apos;s EK handle</CardDescription>
+          <CardDescription>Create EK makes the EK in the endorsement hierarchy and persists it at its configured handle; Delete EK evicts the EK at the platform&apos;s EK handle; Import EK certificate stores the certificate for the EK</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           {createdEKHandle !== undefined && (
@@ -385,6 +415,22 @@ export default function TPMAdminPage() {
               <Button variant="destructive" onClick={onDeleteEK} disabled={deleteEK.isLoading || ekHandle === undefined}>
                 {deleteEK.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Delete EK
+              </Button>
+            </Gated>
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="ek-certificate">EK certificate</Label>
+            <Textarea
+              id="ek-certificate"
+              placeholder="PEM block, or base64 DER"
+              value={ekCertText}
+              onChange={(e) => setEKCertText(e.target.value)}
+              rows={4}
+            />
+            <Gated op={IMPORT_EK_CERT_OP}>
+              <Button onClick={onImportEKCertificate} disabled={importEKCertificate.isLoading || ekCertText.trim() === ""}>
+                {importEKCertificate.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Import EK certificate
               </Button>
             </Gated>
           </div>
