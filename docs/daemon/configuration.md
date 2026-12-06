@@ -208,7 +208,7 @@ addresses are top-level keys:
 |-----|------|---------|---------|
 | `public-ipv4` | string | empty | The node's public IPv4 address. Wins over the lookup. A value that is not an IPv4 address stops platformd with an error naming `public-ipv4`. |
 | `public-ipv6` | string | empty | The node's public IPv6 address. Wins over the lookup. A value that is not an IPv6 address stops platformd with an error naming `public-ipv6`. |
-| `public-ip-lookup` | bool | `false` | Asks the outside lookup service for the families left unconfigured only. One 5 s deadline bounds both requests; a failure leaves the addresses unset and startup continues. |
+| `public-ip-lookup` | bool | `false` | Asks the outside lookup service for the families left unconfigured only. One 5 s deadline bounds both requests. Each family is asked and checked on its own: an answer of the wrong family, or one that is unparsable, unspecified, loopback or multicast, is refused. A failed or refused family stays unset and is logged as a warning naming it; the other family keeps its answer, and startup continues. |
 
 The public address is read by:
 
