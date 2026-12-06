@@ -31,6 +31,18 @@ import (
 // found=false; LookupEntity reports found=false only when the backend
 // answered that this entity is absent, and returns any other failure as an
 // error. Callers that authorise a write on an empty slot use it.
+// errNilLookupReply reports a KV Get that returned neither a reply nor an
+// error: the backend gave no answer about the entity, so absence is not
+// confirmed.
+type errNilLookupReply struct {
+	entityType string
+	id         uint64
+}
+
+func (e errNilLookupReply) Error() string {
+	return fmt.Sprintf("lookup %s %d: no reply from the KV service", e.entityType, e.id)
+}
+
 type EntityLookup interface {
 	LookupEntity(ctx context.Context, entityType string, id uint64, shardID uint64) ([]byte, bool, error)
 }
@@ -86,7 +98,10 @@ func (c *Client) LookupEntity(ctx context.Context, entityType string, id uint64,
 		}
 		return nil, false, ErrOperationFailed{Operation: "lookup", Cause: err}
 	}
-	if resp == nil || !resp.Found {
+	if resp == nil {
+		return nil, false, errNilLookupReply{entityType: entityType, id: id}
+	}
+	if !resp.Found {
 		return nil, false, nil
 	}
 	return resp.Data, true, nil
@@ -110,7 +125,10 @@ func (s *SDKStorage) LookupEntity(ctx context.Context, entityType string, id uin
 		}
 		return nil, false, err
 	}
-	if resp == nil || !resp.Found {
+	if resp == nil {
+		return nil, false, errNilLookupReply{entityType: entityType, id: id}
+	}
+	if !resp.Found {
 		return nil, false, nil
 	}
 	return resp.Data, true, nil
