@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -29,6 +30,12 @@ type recordingPolicies struct {
 	// orders, when set, gives the policy names List returns on each call
 	// (call i answers orders[i]), as a map-backed upstream may reorder them.
 	orders [][]string
+	// pageSize, when set, makes List answer at most pageSize policies a
+	// call with a NextCursor (the index of the next policy) while more
+	// remain, as a cursor-paging upstream does; listCursors records the
+	// cursor each call carried.
+	pageSize    int
+	listCursors []string
 }
 
 func (p *recordingPolicies) Create(_ context.Context, _ string, req *iamsdk.CreatePolicyRequest) (*iamsdk.Policy, error) {
@@ -45,6 +52,23 @@ func (p *recordingPolicies) List(_ context.Context, _ string, req *iamsdk.ListPo
 			out = append(out, iamsdk.Policy{Name: n})
 		}
 		return &iamsdk.ListPoliciesResponse{Policies: out}, nil
+	}
+	p.listCursors = append(p.listCursors, req.Cursor)
+	if p.pageSize > 0 {
+		start := 0
+		if req.Cursor != "" {
+			n, err := strconv.Atoi(req.Cursor)
+			if err != nil {
+				return nil, err
+			}
+			start = n
+		}
+		end := min(start+p.pageSize, len(p.policies))
+		resp := &iamsdk.ListPoliciesResponse{Policies: append([]iamsdk.Policy(nil), p.policies[start:end]...)}
+		if end < len(p.policies) {
+			resp.NextCursor, resp.HasMore = strconv.Itoa(end), true
+		}
+		return resp, nil
 	}
 	end := len(p.policies)
 	if req.Limit > 0 && req.Limit < end {
@@ -490,6 +514,34 @@ func TestQuicBaaSIAMAdapter_ListPoliciesSortsByNameAcrossPages(t *testing.T) {
 		}
 	}
 	assert.Equal(t, []string{"p1", "p2", "p3", "p4", "p5"}, names)
+}
+
+// An upstream that pages with a cursor must have every page consumed
+// before the collection is sorted, counted and sliced: otherwise the
+// policies past its first page vanish and an offset into them is empty.
+func TestQuicBaaSIAMAdapter_ListPoliciesFollowsUpstreamCursor(t *testing.T) {
+	t.Parallel()
+	adapter, up := newRecordingAdapter()
+	up.pageSize = 2
+	for _, n := range []string{"p5", "p3", "p1", "p4", "p2"} {
+		up.policies = append(up.policies, iamsdk.Policy{Name: n})
+	}
+
+	all, err := adapter.ListPolicies(context.Background(), "tenant-a", 0, 0)
+	require.NoError(t, err)
+	assert.Equal(t, int64(5), all.Total)
+	var names []string
+	for _, p := range all.Policies {
+		names = append(names, p.Name)
+	}
+	assert.Equal(t, []string{"p1", "p2", "p3", "p4", "p5"}, names)
+	assert.Equal(t, []string{"", "2", "4"}, up.listCursors, "each returned cursor is followed")
+
+	tail, err := adapter.ListPolicies(context.Background(), "tenant-a", 2, 4)
+	require.NoError(t, err)
+	assert.Equal(t, int64(5), tail.Total)
+	require.Len(t, tail.Policies, 1)
+	assert.Equal(t, "p5", tail.Policies[0].Name)
 }
 
 // TestPolicy evaluates against the named policy; the pinned SDK refuses a
