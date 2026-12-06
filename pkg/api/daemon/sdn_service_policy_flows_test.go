@@ -91,13 +91,24 @@ func TestSDNService_FlushFlows_FlushesNonPolicyFlows(t *testing.T) {
 		return []*ovs.Flow{
 			{Cookie: "0x0", Table: 0, Priority: 0, Actions: "NORMAL"},
 			{Cookie: "0x1234", Table: 1, Priority: 10},
+			{Cookie: "0x1234", Table: 1, Priority: 20},
 		}, nil
+	})
+	var deleted []uint64
+	m.OnDeleteFlowsByCookie(func(ctx context.Context, bridgeName string, cookie, cookieMask uint64) error {
+		assert.Equal(t, "br0", bridgeName)
+		assert.Equal(t, ^uint64(0), cookieMask, "only the exact checked cookie is deleted")
+		deleted = append(deleted, cookie)
+		return nil
 	})
 
 	resp, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
 	require.NoError(t, err)
 	assert.Equal(t, uint32(2), resp.GetDeletedCount())
-	assert.Equal(t, 1, m.GetCallCount("DeleteAllFlows"), "the flush is unconditional (docs/sdn/engineering.md)")
+	// A wildcard delete would also erase rules another writer (gatewayd)
+	// installs between the check and the delete (Codex P0 on #2180).
+	assert.Zero(t, m.GetCallCount("DeleteAllFlows"), "no wildcard delete")
+	assert.Equal(t, []uint64{0x1234}, deleted, "each checked cookie once, never cookie 0")
 }
 
 // TestFlushFlows_RefusesLivePolicyCookieAfterRestart covers F3: after a
