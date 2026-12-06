@@ -551,23 +551,64 @@ func chainsAt(ca PlatformCA, extraRoots []*x509.Certificate, cert *x509.Certific
 // timeFailedPlatformChains returns the chains of cert to the platform CA
 // (no caller-supplied roots) at a time inside cert's validity window, when
 // chain validation failed only on time. Any other failure returns nil.
+//
+// The time is the latest instant, no later than now, at which cert and
+// the platform certificates above it were all valid: a leaf that outlived
+// its issuer is checked while the issuer still was. Each candidate chain
+// shape (issued by the intermediate, issued by the root) has its own
+// overlapping interval; the first that validates wins.
 func timeFailedPlatformChains(ca PlatformCA, cert *x509.Certificate, verifyErr error) [][]*x509.Certificate {
 	var invalid x509.CertificateInvalidError
 	if ca == nil || !errors.As(verifyErr, &invalid) || invalid.Reason != x509.Expired {
 		return nil
 	}
-	at := time.Now()
-	if at.After(cert.NotAfter) {
-		at = cert.NotAfter
+	var root, inter *x509.Certificate
+	if r, err := ca.TrustedRoot(); err == nil {
+		root = r
 	}
-	if at.Before(cert.NotBefore) {
-		at = cert.NotBefore
+	if i, err := ca.TrustedIntermediate(); err == nil {
+		inter = i
 	}
-	chains, err := chainsAt(ca, nil, cert, at)
-	if err != nil {
-		return nil
+	candidates := [][]*x509.Certificate{{cert}, {cert, inter, root}, {cert, root}}
+	tried := make(map[time.Time]bool)
+	for _, certs := range candidates {
+		at, ok := overlapEnd(certs)
+		if !ok || tried[at] {
+			continue
+		}
+		tried[at] = true
+		if chains, err := chainsAt(ca, nil, cert, at); err == nil {
+			return chains
+		}
 	}
-	return chains
+	return nil
+}
+
+// overlapEnd returns the latest instant, no later than now, inside the
+// validity window of every non-nil certificate of certs, and false when
+// the windows do not overlap.
+func overlapEnd(certs []*x509.Certificate) (time.Time, bool) {
+	lo, hi := time.Time{}, time.Now()
+	for _, c := range certs {
+		if c == nil {
+			continue
+		}
+		if c.NotBefore.After(lo) {
+			lo = c.NotBefore
+		}
+		if c.NotAfter.Before(hi) {
+			hi = c.NotAfter
+		}
+	}
+	if hi.Before(lo) {
+		// Only cert's own window: keep the old clamp so a not-yet-valid
+		// certificate is still checked at its NotBefore.
+		if len(certs) == 1 {
+			return lo, true
+		}
+		return time.Time{}, false
+	}
+	return hi, true
 }
 
 // platformAnchoredChains extends every chain that ends at a platform-issued
