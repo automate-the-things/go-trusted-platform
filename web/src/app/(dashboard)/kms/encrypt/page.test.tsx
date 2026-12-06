@@ -116,6 +116,30 @@ describe('KMSCryptoToolsPage', () => {
     expect((await screen.findByTestId('kms-random-bytes')).textContent).toBe('000102');
   });
 
+  it('drops the random bytes when a later draw is refused', async () => {
+    const r = routes();
+    stubControlPlane(r);
+    renderPage();
+    change('Byte count', '3');
+    await click('Generate Random');
+    expect((await screen.findByTestId('kms-random-bytes')).textContent).toBe('000102');
+    r[RANDOM_OP] = refused(503, 'entropy source down');
+    change('Byte count', '4');
+    await click('Generate Random');
+    expect((await screen.findByTestId('toast')).textContent).toContain('Random failed');
+    expect(screen.queryByTestId('kms-random-bytes')).toBeNull();
+  });
+
+  it('hides the random bytes once the byte count changes', async () => {
+    stubControlPlane(routes());
+    renderPage();
+    change('Byte count', '3');
+    await click('Generate Random');
+    expect((await screen.findByTestId('kms-random-bytes')).textContent).toBe('000102');
+    change('Byte count', '16');
+    expect(screen.queryByTestId('kms-random-bytes')).toBeNull();
+  });
+
   // The pinned go-quicbaas (v0.12.0-alpha) keys each MAC with a fresh random
   // data key (go-quicbaas#1782), so a verify of a just-computed MAC answers
   // Invalid. HMAC compute and verify stay withheld until the pin bump (#2735).
