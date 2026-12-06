@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/proxy"
@@ -110,6 +111,27 @@ func (e ErrNaturalKeyCollision) Error() string {
 // checkProxyNaturalKey loads the record under id and refuses when it
 // belongs to a natural key other than requested. A missing record is no
 // collision.
+// ErrProxyIDNotUTF8 is returned when a route or pool ID is not valid UTF-8.
+// The record is JSON-encoded, which replaces invalid bytes, while the
+// entity ID hashes the original bytes: such an ID would collide with its
+// own stored record on the next mutation, so it is refused up front.
+type ErrProxyIDNotUTF8 struct {
+	EntityType string
+	ID         string
+}
+
+func (e ErrProxyIDNotUTF8) Error() string {
+	return fmt.Sprintf("%s ID %q is not valid UTF-8", e.EntityType, e.ID)
+}
+
+// proxySlot validates id and returns its entity ID.
+func proxySlot(entityType, id string) (uint64, error) {
+	if !utf8.ValidString(id) {
+		return 0, ErrProxyIDNotUTF8{EntityType: entityType, ID: id}
+	}
+	return proxyEntityID(id), nil
+}
+
 func checkProxyNaturalKey[E interface{ naturalKey() string }](ctx context.Context, get func(context.Context, uint64) (E, error), entityType string, id uint64, requested string) error {
 	stored, err := get(ctx, id)
 	if err != nil {
@@ -198,7 +220,10 @@ func (p *QuicBaaSProxyPersistence) Load(ctx context.Context) ([]proxy.RouteConfi
 
 // SaveRoute upserts the route's record, refusing an entity ID collision.
 func (p *QuicBaaSProxyPersistence) SaveRoute(ctx context.Context, route proxy.RouteConfig) error {
-	id := proxyEntityID(route.ID)
+	id, err := proxySlot(entityTypeProxyRoute, route.ID)
+	if err != nil {
+		return err
+	}
 	if err := checkProxyNaturalKey(ctx, p.routes.Get, entityTypeProxyRoute, id, route.ID); err != nil {
 		return err
 	}
@@ -207,7 +232,10 @@ func (p *QuicBaaSProxyPersistence) SaveRoute(ctx context.Context, route proxy.Ro
 
 // DeleteRoute removes the route's record, refusing an entity ID collision.
 func (p *QuicBaaSProxyPersistence) DeleteRoute(ctx context.Context, routeID string) error {
-	id := proxyEntityID(routeID)
+	id, err := proxySlot(entityTypeProxyRoute, routeID)
+	if err != nil {
+		return err
+	}
 	if err := checkProxyNaturalKey(ctx, p.routes.Get, entityTypeProxyRoute, id, routeID); err != nil {
 		return err
 	}
@@ -216,7 +244,10 @@ func (p *QuicBaaSProxyPersistence) DeleteRoute(ctx context.Context, routeID stri
 
 // SavePool upserts the pool's record, refusing an entity ID collision.
 func (p *QuicBaaSProxyPersistence) SavePool(ctx context.Context, pool proxy.BackendPoolConfig) error {
-	id := proxyEntityID(pool.ID)
+	id, err := proxySlot(entityTypeProxyPool, pool.ID)
+	if err != nil {
+		return err
+	}
 	if err := checkProxyNaturalKey(ctx, p.pools.Get, entityTypeProxyPool, id, pool.ID); err != nil {
 		return err
 	}
@@ -225,7 +256,10 @@ func (p *QuicBaaSProxyPersistence) SavePool(ctx context.Context, pool proxy.Back
 
 // DeletePool removes the pool's record, refusing an entity ID collision.
 func (p *QuicBaaSProxyPersistence) DeletePool(ctx context.Context, poolID string) error {
-	id := proxyEntityID(poolID)
+	id, err := proxySlot(entityTypeProxyPool, poolID)
+	if err != nil {
+		return err
+	}
 	if err := checkProxyNaturalKey(ctx, p.pools.Get, entityTypeProxyPool, id, poolID); err != nil {
 		return err
 	}
