@@ -65,10 +65,6 @@ const EXEMPT: Record<string, string> = {
 // The 24 files slices 2 to 7 of plan 2033 gate; each slice removes its own,
 // slice 7 empties the list and drops it.
 const PENDING: string[] = [
-  // slice 2: devices
-  '(dashboard)/devices/page.tsx',
-  '(dashboard)/devices/[id]/device-detail-client.tsx',
-  '(dashboard)/devices/profiles/page.tsx',
   // slice 3: IDevID and BMC
   '(dashboard)/devices/idevid/page.tsx',
   '(dashboard)/devices/idevid/[id]/idevid-detail-client.tsx',
