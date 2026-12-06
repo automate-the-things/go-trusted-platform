@@ -73,30 +73,50 @@ describe('IAMService policy write wire', () => {
     });
   });
 
-  // The REST handlers answer with the bare PolicyResponse
-  // (pkg/webservice/v1/rest/iam/types.go), not a {policy} wrapper.
-  const record = { name: 'p1', tenant_id: 't1', priority: 2, spec_yaml: 'spec:\n  rules: []\n' };
+  // The REST handlers answer with the bare snake_case PolicyResponse
+  // (pkg/webservice/v1/rest/iam/types.go); the SDK keeps its public
+  // IAMPolicyResponse shape, {policy: IAMPolicy, timestamp}.
+  const record = {
+    name: 'p1',
+    tenant_id: 't1',
+    description: 'd',
+    priority: 2,
+    spec_yaml: 'spec:\n  rules: []\n',
+    labels: { a: 'b' },
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-02T00:00:00Z',
+  };
+  const policy = {
+    name: 'p1',
+    tenantId: 't1',
+    description: 'd',
+    priority: 2,
+    specYaml: 'spec:\n  rules: []\n',
+    labels: { a: 'b' },
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-02T00:00:00Z',
+  };
 
-  it('createPolicy returns the bare policy record the server sends', async () => {
+  it('createPolicy wraps the bare record in the IAMPolicyResponse envelope', async () => {
     vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: record });
     const r = await service.createPolicy({ tenantId: 't1', name: 'p1', priority: 2, specYaml: 'spec: {}' });
-    expect(r.data).toEqual(record);
-    expect(r.data?.spec_yaml).toBe('spec:\n  rules: []\n');
+    expect(r.data?.policy).toEqual(policy);
+    expect(r.data?.policy.specYaml).toBe('spec:\n  rules: []\n');
   });
 
-  it('updatePolicy returns the bare policy record the server sends', async () => {
+  it('updatePolicy wraps the bare record in the IAMPolicyResponse envelope', async () => {
     vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: record });
     const r = await service.updatePolicy({ tenantId: 't1', policyName: 'p1', priority: 2 });
-    expect(r.data).toEqual(record);
+    expect(r.data?.policy).toEqual(policy);
   });
 
-  it('createPolicy and updatePolicy unwrap a {policy} envelope', async () => {
-    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { policy: record, timestamp: 'x' } });
+  it('createPolicy and updatePolicy keep an existing {policy} envelope', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { policy, timestamp: 'x' } });
     vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: { policy: record } });
     const created = await service.createPolicy({ tenantId: 't1', name: 'p1', priority: 2, specYaml: 'spec: {}' });
     const updated = await service.updatePolicy({ tenantId: 't1', policyName: 'p1', priority: 2 });
-    expect(created.data).toEqual(record);
-    expect(updated.data).toEqual(record);
+    expect(created.data).toEqual({ policy, timestamp: 'x' });
+    expect(updated.data?.policy).toEqual(policy);
   });
 
   it('a failed reply passes through unchanged', async () => {
