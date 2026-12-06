@@ -568,8 +568,8 @@ export class KMSService extends BaseService {
    * @param request - HMAC request
    * @returns HMAC value
    */
-  async hmac(_request: HMACRequest): Promise<ApiResponse<HMACResponse>> {
-    return hmacUnsupported<HMACResponse>();
+  hmac(_request: HMACRequest): Promise<ApiResponse<HMACResponse>> {
+    return Promise.resolve(hmacUnsupported<HMACResponse>());
   }
 
   /**
@@ -578,8 +578,8 @@ export class KMSService extends BaseService {
    * @param request - HMAC verification request
    * @returns Verification result
    */
-  async verifyHMAC(_request: VerifyHMACRequest): Promise<ApiResponse<VerifyHMACResponse>> {
-    return hmacUnsupported<VerifyHMACResponse>();
+  verifyHMAC(_request: VerifyHMACRequest): Promise<ApiResponse<VerifyHMACResponse>> {
+    return Promise.resolve(hmacUnsupported<VerifyHMACResponse>());
   }
 
   // =========================================================================
