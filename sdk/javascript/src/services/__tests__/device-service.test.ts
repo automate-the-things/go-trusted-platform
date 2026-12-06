@@ -272,6 +272,18 @@ describe('DeviceService updateTemplate', () => {
     expect(body).not.toHaveProperty('updatedAt');
     expect(body.name).toBe('n2');
   });
+
+  it('sends matchRules as match_rules, the only key the server reads (F16)', async () => {
+    await service.updateTemplate({
+      id: '7',
+      matchRules: { mac_prefix: 'aa:bb', model: 'pi5' },
+      updatedAt: '2026-12-01T10:00:00Z',
+    });
+
+    const [, body] = vi.mocked(mockClient.put).mock.calls[0] as [string, Record<string, unknown>];
+    expect(body.match_rules).toEqual({ mac_prefix: 'aa:bb', model: 'pi5' });
+    expect(body).not.toHaveProperty('matchRules');
+  });
 });
 
 describe('DeviceService updateDevice', () => {
