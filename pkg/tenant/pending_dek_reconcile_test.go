@@ -218,3 +218,29 @@ func TestRetryPendingDEKCleanup_AbsentKeyCompletesCleanup(t *testing.T) {
 		})
 	}
 }
+
+// failingHasStore fails every lookup.
+type failingHasStore struct{ PendingDEKCleanupStore }
+
+func (failingHasStore) Has(context.Context, string) (bool, error) {
+	return false, errors.New("pending store unreadable")
+}
+
+func TestDeleteTenant_UnreadablePendingStoreIsAStorageFailure(t *testing.T) {
+	ctx := context.Background()
+	iamClient := newMockIAMClient()
+	store := failingHasStore{NewMemoryPendingDEKCleanupStore()}
+	m := newReconcileManager(t, iamClient, iamClient, newMockDEKClient(), store)
+
+	// IAM already removed the tenant; the store cannot say whether its key
+	// still owes a cleanup, so the retry is no "not found".
+	err := m.DeleteTenant(ctx, "gone-tenant")
+	var nf ErrTenantNotFound
+	if errors.As(err, &nf) {
+		t.Fatalf("DeleteTenant = %v; an unreadable pending store must not read as not found", err)
+	}
+	var sf ErrStorageFailed
+	if !errors.As(err, &sf) {
+		t.Fatalf("DeleteTenant = %v, want ErrStorageFailed", err)
+	}
+}
