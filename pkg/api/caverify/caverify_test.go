@@ -515,3 +515,74 @@ func TestVerify_RevokedLeafOutlivingExpiredIssuerStaysRevoked(t *testing.T) {
 		t.Fatalf("outlived issuer, revoked: Valid=%v Revoked=%v errors=%v, want invalid and revoked", res.Valid, res.Revoked, res.Errors)
 	}
 }
+
+// issueAt issues like issue, inside the given validity window.
+func issueAt(t *testing.T, cn string, parent *testCert, isCA bool, eku []x509.ExtKeyUsage, notBefore, notAfter time.Time) *testCert {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	serialCounter++
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(serialCounter),
+		Subject:               pkix.Name{CommonName: cn},
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
+		BasicConstraintsValid: true,
+		IsCA:                  isCA,
+		ExtKeyUsage:           eku,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+	}
+	if isCA {
+		tmpl.KeyUsage = x509.KeyUsageCertSign | x509.KeyUsageCRLSign
+	}
+	signerCert, signerKey := tmpl, key
+	if parent != nil {
+		signerCert, signerKey = parent.cert, parent.key
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, signerCert, &key.PublicKey, signerKey)
+	if err != nil {
+		t.Fatalf("CreateCertificate %s: %v", cn, err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("ParseCertificate %s: %v", cn, err)
+	}
+	return &testCert{cert: cert, key: key}
+}
+
+// TestVerify_SuppliedIntermediateOutlivingExpiredRootKeepsItsRevocation:
+// a still-current platform intermediate supplied as the anchor after its
+// root expired keeps the root's record of it, and an intermediate the
+// platform root cannot authenticate leaves the verdict undetermined.
+func TestVerify_SuppliedIntermediateOutlivingExpiredRootKeepsItsRevocation(t *testing.T) {
+	now := time.Now()
+	root := issueAt(t, "Platform Root", nil, true, nil, now.Add(-2*time.Hour), now.Add(-30*time.Minute))
+	inter := issueAt(t, "Platform Intermediate", root, true, nil, now.Add(-time.Hour), now.Add(time.Hour))
+	leaf := issue(t, "leaf.example.com", inter, false, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, nil)
+	ca := &fakeCA{root: root.cert, inter: inter.cert, issuing: inter.cert}
+	req := Request{Cert: leaf.cert, TrustedRoots: []*x509.Certificate{inter.cert}, VerifyRevocation: true}
+
+	clean := Verify(context.Background(), ca, PlatformResolver(ca, storesOf(nil)), req)
+	if !clean.Valid || clean.Revoked {
+		t.Fatalf("no revocation: Valid=%v Revoked=%v errors=%v, want valid", clean.Valid, clean.Revoked, clean.Errors)
+	}
+
+	stores := storesOf(map[string]fakeStore{
+		"Platform Root": {RevocationRecordKey(inter.cert.SerialNumber): true},
+	})
+	res := Verify(context.Background(), ca, PlatformResolver(ca, stores), req)
+	if res.Valid || !res.Revoked {
+		t.Fatalf("revoked intermediate, expired root: Valid=%v Revoked=%v errors=%v, want revoked", res.Valid, res.Revoked, res.Errors)
+	}
+
+	// A platform root of the same name but another key cannot
+	// authenticate the intermediate: its record cannot be consulted.
+	other := issueAt(t, "Platform Root", nil, true, nil, now.Add(-2*time.Hour), now.Add(-30*time.Minute))
+	otherCA := &fakeCA{root: other.cert, issuing: other.cert}
+	und := Verify(context.Background(), otherCA, PlatformResolver(otherCA, storesOf(nil)), req)
+	if und.Valid || und.Revoked || !slices.Contains(und.Errors, ErrRevocationUndetermined.Error()) {
+		t.Fatalf("unauthenticated platform issuer: Valid=%v Revoked=%v errors=%v, want undetermined", und.Valid, und.Revoked, und.Errors)
+	}
+}
