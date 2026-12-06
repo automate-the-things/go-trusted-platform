@@ -17,10 +17,8 @@ const VERIFY_OP = 'POST /api/v1/kms/hmac/{name}/verify';
 const DATA_KEY_OP = 'POST /api/v1/kms/data-keys';
 const WRAPPED_OP = 'POST /api/v1/kms/data-keys/wrapped';
 const CAPS_PATH = 'GET /api/v1/capabilities';
-const VERSIONS_OP = 'GET /api/v1/kms/keys/{name}/versions';
-const VERSIONS_PATH = 'GET /api/v1/kms/keys/k1/versions';
 
-const KMS_OPS = [STATUS_OP, HASH_OP, RANDOM_OP, HMAC_OP, VERIFY_OP, DATA_KEY_OP, WRAPPED_OP, VERSIONS_OP];
+const KMS_OPS = [STATUS_OP, HASH_OP, RANDOM_OP, HMAC_OP, VERIFY_OP, DATA_KEY_OP, WRAPPED_OP];
 
 function caps(off: string[] = []): Answer {
   const capabilities = KMS_OPS.map((op) =>
@@ -41,24 +39,6 @@ const routes = (): Record<string, Answer> => ({
   'POST /api/v1/kms/hmac/mac-key/verify': ok({ valid: true }),
   [DATA_KEY_OP]: ok({ key_id: 'kek', plaintext_key: 'cGxhaW4=', encrypted_key: 'ZW5j' }),
   [WRAPPED_OP]: ok({ wrapping_key_id: 'wk', wrapped_key: 'd3JhcA==' }),
-  [VERSIONS_PATH]: ok({
-    versions: [
-      {
-        version: 1,
-        status: 'ENABLED',
-        algorithm: 'AES-256-GCM',
-        created_at: '2026-01-02T03:04:05Z',
-        disabled_at: '0001-01-01T00:00:00Z',
-      },
-      {
-        version: 2,
-        status: 'DISABLED',
-        algorithm: 'AES-256-GCM',
-        created_at: '2026-01-02T03:04:05Z',
-        disabled_at: '2026-01-02T03:04:05Z',
-      },
-    ],
-  }),
 });
 
 function renderPage() {
@@ -241,41 +221,6 @@ describe('KMSCryptoToolsPage', () => {
     expect(screen.queryByTestId('wrapped-key')).toBeNull();
   });
 
-  it('lists the key versions through GET /kms/keys/{name}/versions', async () => {
-    const sent = stubControlPlane(routes());
-    renderPage();
-    change('Key name', 'k1');
-    await click('List Versions');
-    expect(sent.some((r) => r.method === 'GET' && r.path === '/api/v1/kms/keys/k1/versions')).toBe(true);
-    await waitFor(() => expect(screen.getAllByTestId('key-version-row')).toHaveLength(2));
-    const first = screen.getAllByTestId('key-version-row')[0]?.textContent ?? '';
-    expect(first).toContain('1');
-    expect(first).toContain('ENABLED');
-    expect(first).toContain('AES_256');
-    expect(first).not.toContain('GCM');
-    expect(first).not.toContain('UNSPECIFIED');
-    expect(first).toContain('2026-01-02T03:04:05.000Z');
-  });
-
-  it('shows No versions when the key has none', async () => {
-    stubControlPlane({ ...routes(), [VERSIONS_PATH]: ok({ versions: [] }) });
-    renderPage();
-    change('Key name', 'k1');
-    await click('List Versions');
-    expect((await screen.findByTestId('key-versions-empty')).textContent).toBe('No versions');
-  });
-
-  it('shows a versions refusal in the failure toast', async () => {
-    stubControlPlane({ ...routes(), [VERSIONS_PATH]: refused(404, 'no such key') });
-    renderPage();
-    change('Key name', 'k1');
-    await click('List Versions');
-    const toast = await screen.findByTestId('toast');
-    expect(toast.textContent).toContain('Key versions failed');
-    expect(toast.textContent).toContain('no such key');
-    expect(screen.queryByTestId('key-versions')).toBeNull();
-  });
-
   it('hides the digest once the data or algorithm changes', async () => {
     stubControlPlane(routes());
     renderPage();
@@ -314,62 +259,12 @@ describe('KMSCryptoToolsPage', () => {
     expect(screen.queryByTestId('hash-digest')).toBeNull();
   });
 
-  it('hides the key versions once the key name changes', async () => {
-    stubControlPlane(routes());
-    renderPage();
-    change('Key name', 'k1');
-    await click('List Versions');
-    expect(await screen.findByTestId('key-versions')).toBeTruthy();
-    change('Key name', 'k2');
-    expect(screen.queryByTestId('key-versions')).toBeNull();
-  });
-
-  it('drops the key versions when a later lookup is refused', async () => {
-    const r = routes();
-    stubControlPlane(r);
-    renderPage();
-    change('Key name', 'k1');
-    await click('List Versions');
-    expect(await screen.findByTestId('key-versions')).toBeTruthy();
-    r[VERSIONS_PATH] = refused(404, 'no such key');
-    await click('List Versions');
-    expect((await screen.findByTestId('toast')).textContent).toContain('Key versions failed');
-    expect(screen.queryByTestId('key-versions')).toBeNull();
-  });
-
-  it('never shows key versions answered late for another key', async () => {
-    stubControlPlane(routes());
-    const answerFetch = globalThis.fetch;
-    let release: () => void = () => undefined;
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/versions')) await held;
-      return answerFetch(input, init);
-    });
-    renderPage();
-    change('Key name', 'k1');
-    await click('List Versions');
-    change('Key name', 'k2');
-    await act(async () => {
-      release();
-      await held;
-    });
-    await waitFor(() =>
-      expect((screen.getByRole('button', { name: 'List Versions' }) as HTMLButtonElement).disabled).toBe(false),
-    );
-    expect(screen.queryByTestId('key-versions')).toBeNull();
-  });
-
   it('withholds the controls the server does not offer and skips the status read', async () => {
     const sent = stubControlPlane({ ...routes(), [CAPS_PATH]: caps(KMS_OPS) });
     renderPage();
     change('Data to hash', 'hello');
     change('Key encryption key name', 'kek');
     change('Wrapping key name', 'wk');
-    change('Key name', 'k1');
 
     // Compute HMAC and Verify HMAC are withheld whatever the server offers
     // (the pin bump test above).
@@ -379,7 +274,6 @@ describe('KMSCryptoToolsPage', () => {
       'Generate Random',
       'Generate Data Key',
       'Generate Wrapped Key',
-      'List Versions',
     ]) {
       await waitFor(() => {
         const button = screen.getByRole('button', { name }) as HTMLButtonElement;

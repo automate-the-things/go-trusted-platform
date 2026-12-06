@@ -8,8 +8,7 @@ import { unwrapPayload } from './fixtures/wire';
  * UI epic #1665). Each card's result is compared with what the server
  * answered to its KMS route, or, when the server does not offer the route,
  * the button is checked to be withheld with the server's reason and a click
- * sends nothing. The Key Versions card lists the versions of a named key
- * as the server answers them. No page.route mocks.
+ * sends nothing. No page.route mocks.
  */
 
 const STATUS_OP = 'GET /api/v1/kms/backend/status';
@@ -19,7 +18,6 @@ const HMAC_OP = 'POST /api/v1/kms/hmac/{name}';
 const VERIFY_OP = 'POST /api/v1/kms/hmac/{name}/verify';
 const DATA_KEY_OP = 'POST /api/v1/kms/data-keys';
 const WRAPPED_OP = 'POST /api/v1/kms/data-keys/wrapped';
-const VERSIONS_OP = 'GET /api/v1/kms/keys/{name}/versions';
 
 const STATUS_PATH = '/api/v1/kms/backend/status';
 const HASH_PATH = '/api/v1/kms/hash';
@@ -31,7 +29,7 @@ const NOT_OFFERED = 'not offered by this server';
 const HMAC_WITHHELD = 'HMAC waits on the go-quicbaas pin bump (#2735)';
 
 const CREATE_KEY_OP = 'POST /api/v1/kms/keys';
-const KMS_OPS = [STATUS_OP, HASH_OP, RANDOM_OP, HMAC_OP, VERIFY_OP, DATA_KEY_OP, WRAPPED_OP, VERSIONS_OP, CREATE_KEY_OP];
+const KMS_OPS = [STATUS_OP, HASH_OP, RANDOM_OP, HMAC_OP, VERIFY_OP, DATA_KEY_OP, WRAPPED_OP, CREATE_KEY_OP];
 
 // Name prefixes of the keys a test creates. When the server offers key
 // create, each test makes its own key under a unique name, requires the
@@ -41,11 +39,9 @@ const KMS_OPS = [STATUS_OP, HASH_OP, RANDOM_OP, HMAC_OP, VERIFY_OP, DATA_KEY_OP,
 const HMAC_KEY = 'e2e-crypto-tools-hmac';
 const KEK = 'e2e-crypto-tools-kek';
 const WRAPPING_KEY = 'e2e-crypto-tools-wrap';
-const VERSIONS_KEY = 'e2e-crypto-tools-versions';
 
 const hmacPath = (name: string): string => `/api/v1/kms/hmac/${name}`;
 const verifyPath = (name: string): string => `/api/v1/kms/hmac/${name}/verify`;
-const versionsPath = (name: string): string => `/api/v1/kms/keys/${name}/versions`;
 
 type Usage = 'ENCRYPT' | 'DECRYPT' | 'SIGN' | 'VERIFY' | 'WRAP' | 'UNWRAP';
 const HMAC_USAGE: Usage[] = ['SIGN', 'VERIFY'];
@@ -378,46 +374,5 @@ test.describe('KMS Crypto tools (real server)', () => {
     const r = await press(adminPage, 'Generate Wrapped Key', 'POST', WRAPPED_PATH);
     expect(r.ok()).toBe(false);
     await expectRefusal(adminPage, r, 'Wrapped data key failed', 'wrapped-key');
-  });
-
-  test('Key versions is withheld when the server does not offer it', async ({ adminPage, sdk }) => {
-    const caps = await kmsCapabilities(sdk);
-    test.skip(caps[VERSIONS_OP].enabled, 'the server offers key versions');
-    await expectWithheld(adminPage, 'List Versions', caps[VERSIONS_OP], 'GET', versionsPath(VERSIONS_KEY));
-  });
-
-  test('Key versions lists the versions of a created key', async ({ adminPage, sdk }) => {
-    const caps = await kmsCapabilities(sdk);
-    test.skip(!caps[VERSIONS_OP].enabled || !caps[CREATE_KEY_OP].enabled, 'key versions or key create not offered');
-    const made: string[] = [];
-    try {
-      const key = await createKey(sdk, VERSIONS_KEY, WRAP_USAGE, made);
-      await openTools(adminPage);
-      await adminPage.getByLabel('Key name', { exact: true }).fill(key);
-      const r = await press(adminPage, 'List Versions', 'GET', versionsPath(key));
-      expect(r.ok(), `Key versions answered ${r.status()}: ${await refusalText(r)}`).toBe(true);
-      const answer = unwrapPayload<{ versions?: { version?: number }[] }>(await r.json());
-      const versions = answer.versions ?? [];
-      // A freshly created key has at least its first version.
-      expect(versions.length).toBeGreaterThan(0);
-      const rows = adminPage.getByTestId('key-version-row');
-      await expect(rows).toHaveCount(versions.length);
-      for (const [i, v] of versions.entries()) {
-        await expect(rows.nth(i).getByRole('cell').first()).toHaveText(String(v.version ?? ''));
-      }
-    } finally {
-      await deleteKeys(sdk, made);
-    }
-  });
-
-  test('Key versions shows the server refusal for a key it does not hold', async ({ adminPage, sdk }) => {
-    const caps = await kmsCapabilities(sdk);
-    test.skip(!caps[VERSIONS_OP].enabled, 'the server does not offer key versions');
-    const key = unknownKey(VERSIONS_KEY);
-    await openTools(adminPage);
-    await adminPage.getByLabel('Key name', { exact: true }).fill(key);
-    const r = await press(adminPage, 'List Versions', 'GET', versionsPath(key));
-    expect(r.ok()).toBe(false);
-    await expectRefusal(adminPage, r, 'Key versions failed', 'key-versions');
   });
 });

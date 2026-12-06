@@ -4,8 +4,7 @@
  * KMS Crypto Tools Page (#2057)
  *
  * One card per KMS crypto route the server serves: backend status, hash,
- * random bytes, HMAC compute and verify, data key, wrapped data key and
- * the versions of a named key.
+ * random bytes, HMAC compute and verify, data key and wrapped data key.
  * Every control is gated on the server's capabilities listing, and the
  * status read is skipped when the server does not offer it.
  *
@@ -23,14 +22,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { Loader2 } from "lucide-react";
 import { Gated } from "@/components/features/capabilities/gated";
 import {
@@ -46,7 +37,6 @@ import type {
   GenerateDataKeyRequest,
   GenerateRandomRequest,
   GenerateWrappedDataKeyRequest,
-  GetKeyVersionsRequest,
   HashAlgorithm,
   HashRequest,
   HMACRequest,
@@ -69,7 +59,6 @@ const VERIFY_OP = "POST /api/v1/kms/hmac/{name}/verify";
 const HMAC_WITHHELD = "HMAC waits on the go-quicbaas pin bump (#2735)";
 const DATA_KEY_OP = "POST /api/v1/kms/data-keys";
 const WRAPPED_OP = "POST /api/v1/kms/data-keys/wrapped";
-const VERSIONS_OP = "GET /api/v1/kms/keys/{name}/versions";
 
 // The REST hash handler honours SHA384 and SHA512 and treats every other
 // name as SHA256, so the page offers only the three it applies.
@@ -104,7 +93,6 @@ export default function KMSCryptoToolsPage() {
   const verify = useMutation((req: VerifyHMACRequest) => kms.verifyHMAC(req));
   const dataKey = useMutation((req: GenerateDataKeyRequest) => kms.generateDataKey(req));
   const wrapped = useMutation((req: GenerateWrappedDataKeyRequest) => kms.generateWrappedDataKey(req));
-  const versions = useMutation((req: GetKeyVersionsRequest) => kms.getKeyVersions(req));
 
   const [hashData, setHashData] = React.useState("");
   const [hashAlgorithm, setHashAlgorithm] = React.useState<HashAlgorithm>("SHA256");
@@ -133,18 +121,13 @@ export default function KMSCryptoToolsPage() {
     undefined,
   );
   const shownDataKey = dataKeyResult?.keyId === kekName.trim() ? dataKeyResult : undefined;
-  // The digest and the version listing keep the inputs they were computed
+  // The digest and the wrapped key keep the inputs they were computed
   // for, so an edit hides them, a refusal clears them and a late answer for
   // old inputs is never shown under new ones.
   const [hashResult, setHashResult] = React.useState<{ inputs: string; digest: string } | undefined>(undefined);
   const hashInputs = [hashAlgorithm, hashData].join("\u0000");
   const shownHash = hashResult?.inputs === hashInputs ? hashResult : undefined;
-  const [versionsResult, setVersionsResult] = React.useState<
-    { keyId: string; versions: NonNullable<typeof versions.data>["versions"] } | undefined
-  >(undefined);
   const shownWrapped = wrappedResult?.keyId === wrappingKeyName.trim() ? wrappedResult : undefined;
-  const [versionsKey, setVersionsKey] = React.useState("");
-  const shownVersions = versionsResult?.keyId === versionsKey.trim() ? versionsResult : undefined;
 
   const run = async <T,>(title: string, call: () => Promise<T>): Promise<T | undefined> => {
     try {
@@ -203,13 +186,6 @@ export default function KMSCryptoToolsPage() {
     setWrappedResult(undefined);
     const resp = await run("Wrapped data key failed", () => wrapped.mutateAsync({ wrappingKeyId: keyId }));
     if (resp) setWrappedResult({ keyId, wrappedKey: resp.wrappedKey });
-  };
-
-  const onVersions = async () => {
-    const keyId = versionsKey.trim();
-    setVersionsResult(undefined);
-    const resp = await run("Key versions failed", () => versions.mutateAsync({ keyId }));
-    if (resp) setVersionsResult({ keyId, versions: resp.versions });
   };
 
   return (
@@ -424,57 +400,6 @@ export default function KMSCryptoToolsPage() {
             <code data-testid="wrapped-key" className="block text-xs break-all">
               {shownWrapped.wrappedKey}
             </code>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Key Versions</CardTitle>
-          <CardDescription>The versions of a named KMS key</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="space-y-2">
-            <Label htmlFor="versions-key">Key name</Label>
-            <Input id="versions-key" value={versionsKey} onChange={(e) => setVersionsKey(e.target.value)} />
-          </div>
-          <Gated op={VERSIONS_OP}>
-            <Button onClick={() => void onVersions()} disabled={!versionsKey.trim() || versions.isLoading}>
-              {versions.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              List Versions
-            </Button>
-          </Gated>
-          {shownVersions && (
-            <div data-testid="key-versions">
-              {shownVersions.versions.length === 0 ? (
-                <p data-testid="key-versions-empty" className="text-sm text-muted-foreground">
-                  No versions
-                </p>
-              ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Version</TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead>Algorithm</TableHead>
-                      <TableHead>Created</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {shownVersions.versions.map((v) => (
-                      <TableRow key={v.version} data-testid="key-version-row">
-                        <TableCell>{v.version}</TableCell>
-                        <TableCell>{v.status}</TableCell>
-                        <TableCell>{v.algorithm}</TableCell>
-                        <TableCell>
-                          {v.createdAt ? new Date(v.createdAt * 1000).toISOString() : "-"}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              )}
-            </div>
           )}
         </CardContent>
       </Card>
