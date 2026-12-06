@@ -181,7 +181,7 @@ func (r *IAMRouter) registerFlatRoutes(router *mux.Router) {
 	// Policies (special action routes registered before {id} to
 	// avoid conflicts).
 	router.Handle("/policies/validate", r.backendOp(OpValidatePolicy, r.tenantScoped(r.handlers.ValidatePolicy))).Methods("POST")
-	router.Handle("/policies/test", r.tenantScoped(r.handlers.TestPolicy)).Methods("POST")
+	router.Handle("/policies/test", r.backendOp(OpTestPolicy, r.tenantScoped(r.handlers.TestPolicy))).Methods("POST")
 	router.Handle("/policies", r.tenantScoped(r.handlers.CreatePolicy)).Methods("POST")
 	router.Handle("/policies", r.tenantScoped(r.handlers.ListPolicies)).Methods("GET")
 	router.Handle("/policies/{id}", r.tenantScoped(r.handlers.GetPolicy)).Methods("GET")
@@ -328,7 +328,7 @@ func (r *IAMRouter) registerRoleRoutes(router *mux.Router) {
 func (r *IAMRouter) registerPolicyRoutes(router *mux.Router) {
 	// Policy special action routes (must be before {id} routes to avoid conflicts)
 	router.Handle("/tenants/{tenant}/policies/validate", r.backendOp(OpValidatePolicy, r.tenantScoped(r.handlers.ValidatePolicy))).Methods("POST")
-	router.Handle("/tenants/{tenant}/policies/test", r.tenantScoped(r.handlers.TestPolicy)).Methods("POST")
+	router.Handle("/tenants/{tenant}/policies/test", r.backendOp(OpTestPolicy, r.tenantScoped(r.handlers.TestPolicy))).Methods("POST")
 
 	// Policy collection routes
 	router.Handle("/tenants/{tenant}/policies", r.tenantScoped(r.handlers.CreatePolicy)).Methods("POST")
