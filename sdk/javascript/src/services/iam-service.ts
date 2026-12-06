@@ -704,12 +704,14 @@ export class IAMService extends BaseService {
         attributes: request.attributes,
       }
     );
-    if (!res.success || !res.data) {
+    // A failed reply carries no decision to check: pass it through.
+    if (!res.success) {
       return res;
     }
     // The server answers in snake_case (matched_policy, matched_rule,
-    // evaluation_time_ns); callers read the camelCase fields.
-    const raw = res.data as unknown as Record<string, unknown>;
+    // evaluation_time_ns); callers read the camelCase fields. JSON null or an
+    // empty body is as missing a decision as {}: every success is checked.
+    const raw = (res.data !== null && typeof res.data === 'object' ? res.data : {}) as Record<string, unknown>;
     const opt = (camel: string, snake: string): string | undefined => {
       const v = raw[camel] ?? raw[snake];
       return typeof v === 'string' && v !== '' ? v : undefined;
