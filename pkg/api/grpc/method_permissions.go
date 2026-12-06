@@ -425,6 +425,7 @@ func buildGRPCMethodPermissions() map[string]string {
 		"/platform.v1.SDNService/AuthenticatePort":  scope(sdn, write),
 		"/platform.v1.SDNService/RevokePortAuth":    scope(sdn, write),
 		"/platform.v1.SDNService/ApplyPolicy":       scope(sdn, write),
+		"/platform.v1.SDNService/CreatePolicy":      scope(sdn, write),
 		"/platform.v1.SDNService/GetPolicy":         scope(sdn, read),
 		"/platform.v1.SDNService/ListPolicies":      scope(sdn, read),
 		"/platform.v1.SDNService/DeletePolicy":      scope(sdn, del),
@@ -705,6 +706,8 @@ func buildGRPCMethodPermissions() map[string]string {
 		"/platform.v1.BMCService/CreateUser":            scope(bmc, admin),
 		"/platform.v1.BMCService/DeleteUser":            scope(bmc, admin),
 		"/platform.v1.BMCService/SetUserPassword":       scope(bmc, admin),
+		"/platform.v1.BMCService/EnableUser":            scope(bmc, admin),
+		"/platform.v1.BMCService/DisableUser":           scope(bmc, admin),
 		"/platform.v1.BMCService/SetUserPrivilege":      scope(bmc, admin),
 		"/platform.v1.BMCService/Provision":             scope(bmc, admin),
 
