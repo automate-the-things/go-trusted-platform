@@ -192,6 +192,36 @@ describe('KMSService crypto wire shapes', () => {
     expect(resp.data?.encryptedKey).toBe('ZW5j');
   });
 
+  // A plaintext data key without its wrapped copy cannot be recovered once
+  // the caller drops it, so an answer missing either key is a refusal.
+  for (const [name, wire] of [
+    ['no encrypted_key', { key_id: 'kek', plaintext_key: 'cGxhaW4=' }],
+    ['an empty encrypted_key', { key_id: 'kek', plaintext_key: 'cGxhaW4=', encrypted_key: '' }],
+    ['no plaintext_key', { key_id: 'kek', encrypted_key: 'ZW5j' }],
+    ['an empty plaintext_key', { key_id: 'kek', plaintext_key: '', encrypted_key: 'ZW5j' }],
+  ] as const) {
+    it(`generateDataKey refuses an answer with ${name}`, async () => {
+      answer(mockClient, 'post', wire);
+      const resp = await service.generateDataKey({ keyId: 'kek' });
+      expect(resp.success).toBe(false);
+      expect(resp.data).toBeUndefined();
+      expect(resp.error?.code).toBe('MISSING_DATA_KEY');
+    });
+  }
+
+  for (const [name, wire] of [
+    ['no wrapped_key', { wrapping_key_id: 'wk' }],
+    ['an empty wrapped_key', { wrapping_key_id: 'wk', wrapped_key: '' }],
+  ] as const) {
+    it(`generateWrappedDataKey refuses an answer with ${name}`, async () => {
+      answer(mockClient, 'post', wire);
+      const resp = await service.generateWrappedDataKey({ wrappingKeyId: 'wk' });
+      expect(resp.success).toBe(false);
+      expect(resp.data).toBeUndefined();
+      expect(resp.error?.code).toBe('MISSING_WRAPPED_KEY');
+    });
+  }
+
   it('generateDataKey sends algorithm and key_size when given', async () => {
     await service.generateDataKey({ keyId: 'kek', algorithm: 'AES256' as never, keySize: 256 });
     expect(posted(mockClient).body).toEqual({ key_id: 'kek', algorithm: 'AES256', key_size: 256 });
