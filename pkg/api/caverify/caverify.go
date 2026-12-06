@@ -412,11 +412,11 @@ func ParseTrustedRoots(entries [][]byte) ([]*x509.Certificate, error) {
 		rest := trimmed
 		found := 0
 		for len(bytes.TrimSpace(rest)) > 0 {
-			var block *pem.Block
-			block, rest = pem.Decode(rest)
-			if block == nil {
-				return nil, fmt.Errorf("trusted root %d: malformed PEM", i)
+			block, next, err := decodePEMAtBoundary(rest)
+			if err != nil {
+				return nil, fmt.Errorf("trusted root %d: %w", i, err)
 			}
+			rest = next
 			if block.Type != "CERTIFICATE" {
 				return nil, fmt.Errorf("trusted root %d: PEM block %q is not a CERTIFICATE", i, block.Type)
 			}
@@ -437,6 +437,29 @@ func ParseTrustedRoots(entries [][]byte) ([]*x509.Certificate, error) {
 // parseTrustedRoot parses one DER anchor and refuses an end-entity
 // certificate: a leaf that anchors itself verifies as a one-certificate
 // chain, which carries no issuer to ask about its revocation.
+// decodePEMAtBoundary decodes the PEM block that starts at data, after
+// leading whitespace only. pem.Decode searches forward for a decodable
+// block, so a malformed block, or stray text, ahead of a valid one would
+// otherwise be skipped without a word.
+func decodePEMAtBoundary(data []byte) (*pem.Block, []byte, error) {
+	data = bytes.TrimLeft(data, " \t\r\n")
+	begin := []byte("-----BEGIN")
+	if !bytes.HasPrefix(data, begin) {
+		return nil, nil, errors.New("malformed PEM: text outside a PEM block")
+	}
+	block, rest := pem.Decode(data)
+	if block == nil {
+		return nil, nil, errors.New("malformed PEM")
+	}
+	consumed := len(data) - len(rest)
+	if later := bytes.Index(data[len(begin):], begin); later >= 0 && len(begin)+later < consumed {
+		// The decoded block began at a later BEGIN line: the one at the
+		// boundary did not decode.
+		return nil, nil, errors.New("malformed PEM block")
+	}
+	return block, rest, nil
+}
+
 func parseTrustedRoot(i int, der []byte) (*x509.Certificate, error) {
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
