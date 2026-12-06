@@ -324,6 +324,49 @@ describe("GatewayVIPsCard", () => {
     expect(calls("POST", LIST_URL)).toHaveLength(1);
   });
 
+  it("a failed write whose re-read also fails labels the list stale and holds writes until a re-read succeeds", async () => {
+    let listReads = 0;
+    let rereadFails = true;
+    fetchMock.mockImplementation(async (url, init) => {
+      if (methodOf(init) === "GET" && String(url) === LIST_URL) {
+        listReads += 1;
+        if (listReads >= 2 && rereadFails) {
+          return jsonResponse(500, { code: 500, success: false, error: "lb: list failed" });
+        }
+        return jsonResponse(200, { code: 200, success: true, payload: { vips: [listedVIP] } });
+      }
+      throw new TypeError("network connection lost");
+    });
+    const { rerender } = render(<GatewayVIPsCard refreshKey={0} />);
+    await screen.findByTestId(`vip-${KEY}`);
+
+    await click(`vip-edit-${KEY}`);
+    fireEvent.change(screen.getByTestId(`vip-edit-backends-${KEY}`), { target: { value: "192.0.2.23:8443" } });
+    await click(`vip-save-${KEY}`);
+    await click("vip-write-confirm");
+
+    await waitFor(() => expect(calls("GET", LIST_URL).length).toBe(2));
+    // The retained rows are labelled stale, the alert does not point at a
+    // list that never refreshed, and no write is offered (#2703 Codex).
+    expect((await screen.findByTestId("vips-stale")).textContent).toContain("lb: list failed");
+    expect(screen.getByTestId("vips-error").parentElement?.textContent ?? "").not.toContain(
+      "was re-read after the error"
+    );
+    expect(screen.getByTestId(`vip-${KEY}`)).toBeTruthy();
+    for (const testId of ["vip-add", `vip-edit-${KEY}`, `vip-remove-${KEY}`]) {
+      expect((screen.getByTestId(testId) as HTMLButtonElement).disabled).toBe(true);
+    }
+    expect(writeCalls()).toHaveLength(1);
+
+    rereadFails = false;
+    rerender(<GatewayVIPsCard refreshKey={1} />);
+    await waitFor(() => expect(calls("GET", LIST_URL).length).toBe(3));
+    await waitFor(() => expect(screen.queryByTestId("vips-stale")).toBeNull());
+    for (const testId of ["vip-add", `vip-edit-${KEY}`, `vip-remove-${KEY}`]) {
+      expect((screen.getByTestId(testId) as HTMLButtonElement).disabled).toBe(false);
+    }
+  });
+
   it("a successful add followed by a refused list refresh says the change was made and shows no empty state", async () => {
     vips = [];
     let listReads = 0;
