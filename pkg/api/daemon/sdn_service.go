@@ -861,7 +861,9 @@ func (s *SDNService) FlushFlows(ctx context.Context, req *platformv1.FlushFlowsR
 		if c&(0xFFFF<<48) == policyFlowCookieOwner {
 			return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries flows a policy still owns (cookie %s): remove it with DeletePolicy", bridgeName, f.Cookie)
 		}
-		if c&ovs.OwnerCookieMask != 0 {
+		// AddFlow's own flows carry the API owner prefix: they are the
+		// console's, deleted below by exact cookie (Codex P1 #2180).
+		if c&ovs.OwnerCookieMask != 0 && c&(0xFFFF<<48) != ovs.APIFlowCookieOwner {
 			return nil, status.Errorf(codes.FailedPrecondition, "bridge %s carries flows another controller owns (cookie %s): stop that controller's service instead of flushing", bridgeName, f.Cookie)
 		}
 	}
