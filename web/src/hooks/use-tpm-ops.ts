@@ -3,9 +3,15 @@
 import { useMutation, useTPM } from "trusted-platform-sdk";
 import type {
   CreateAKRequest,
+  CreateEKRequest,
   DeleteAKRequest,
+  DeleteEKRequest,
+  CreateSRKRequest,
+  DeleteSRKRequest,
+  ImportEKCertificateRequest,
   ExtendPCRRequest,
   GetRandomRequest,
+  CertifyRequest,
   TPMActivateCredentialRequest,
   TPMClearRequest,
   TPMMakeCredentialRequest,
@@ -28,6 +34,8 @@ export function useTPMOps() {
     tpm.activateCredential(req)
   );
   const getRandom = useMutation((req: GetRandomRequest) => tpm.getRandom(req));
+  // certify has the IAK certify a key at its persistent handle (#2068).
+  const certify = useMutation((req: CertifyRequest) => tpm.certify(req));
   // getAK reads the platform AK; its name fills the credential page (#2069).
   const getAK = useMutation(() => tpm.getAK());
   // A refused capabilities read (no TPM) is the server's answer: show it at
@@ -38,11 +46,22 @@ export function useTPMOps() {
   const clear = useMutation((req: TPMClearRequest) => tpm.clear(req));
   const createAK = useMutation((req: CreateAKRequest) => tpm.createAK(req));
   const deleteAK = useMutation((req: DeleteAKRequest) => tpm.deleteAK(req));
+  const createEK = useMutation((req: CreateEKRequest) => tpm.createEK(req));
+  const deleteEK = useMutation((req: DeleteEKRequest) => tpm.deleteEK(req));
+  const createSRK = useMutation((req: CreateSRKRequest) => tpm.createSRK(req));
+  const deleteSRK = useMutation((req: DeleteSRKRequest) => tpm.deleteSRK(req));
+  const importEKCertificate = useMutation((req: ImportEKCertificateRequest) => tpm.importEKCertificate(req));
   return {
+    importEKCertificate,
+    createSRK,
+    deleteSRK,
+    createEK,
+    deleteEK,
     extendPCR,
     makeCredential,
     activateCredential,
     getRandom,
+    certify,
     getAK,
     getCapabilities,
     getPlatformAttributes,

@@ -6,7 +6,9 @@ import { unwrapPayload } from './fixtures/wire';
 /**
  * The TPM admin page against the real platformd on the TPM simulator (#2068,
  * epic #1665): GetCapabilities, GetPlatformAttributes, Provision, Clear,
- * CreateAK and DeleteAK.
+ * CreateAK, DeleteAK, CreateEK, DeleteEK, ImportEKCertificate, CreateSRK and
+ * DeleteSRK. The EK and SRK writes are checked gated and confirmed only: the
+ * spec dismisses their confirm.
  *
  * No page.route mocks: each control first asserts its capability gate
  * against the server's own GET /api/v1/capabilities listing; a control the
@@ -27,6 +29,11 @@ const PROVISION_OP = 'POST /api/v1/tpm/provision';
 const CLEAR_OP = 'POST /api/v1/tpm/clear';
 const CREATE_AK_OP = 'POST /api/v1/tpm/ak';
 const DELETE_AK_OP = 'DELETE /api/v1/tpm/ak';
+const CREATE_EK_OP = 'POST /api/v1/tpm/ek';
+const DELETE_EK_OP = 'DELETE /api/v1/tpm/ek';
+const CREATE_SRK_OP = 'POST /api/v1/tpm/srk';
+const DELETE_SRK_OP = 'DELETE /api/v1/tpm/srk';
+const IMPORT_EK_CERT_OP = 'POST /api/v1/tpm/ek/certificate';
 
 interface ServerCapability {
   enabled: boolean;
@@ -191,6 +198,132 @@ test.describe('TPM admin writes', () => {
     // A new AK would replace the platform AK the other TPM specs read: not clicked.
     await expect(create).toBeEnabled();
     expect(sent).not.toContain(CREATE_AK_OP);
+  });
+
+  test('Create EK asks first, and a dismissed confirm sends nothing', async ({ adminPage, sdk }) => {
+    const sent = tpmRequests(adminPage);
+    await adminPage.goto('/tpm/admin');
+
+    const create = button(adminPage, 'Create EK');
+    if (!(await assertGate(sdk, create, CREATE_EK_OP))) {
+      await assertWithheld(adminPage, create, sent, CREATE_EK_OP);
+      return;
+    }
+    // A new EK would replace the platform EK the other TPM specs read: the
+    // spec dismisses the confirm and checks nothing was sent.
+    let asked = '';
+    adminPage.once('dialog', (d) => {
+      asked = d.message();
+      void d.dismiss();
+    });
+    await create.click();
+    await adminPage.waitForLoadState('networkidle');
+    expect(asked).toContain('Create the EK?');
+    expect(sent).not.toContain(CREATE_EK_OP);
+  });
+
+  test('Delete EK asks first, and a dismissed confirm sends nothing', async ({ adminPage, sdk }) => {
+    const sent = tpmRequests(adminPage);
+    await adminPage.goto('/tpm/admin');
+
+    const del = button(adminPage, 'Delete EK');
+    if (!(await assertGate(sdk, del, DELETE_EK_OP))) {
+      await assertWithheld(adminPage, del, sent, DELETE_EK_OP);
+      return;
+    }
+    // Delete EK names the platform's EK handle: with no EK reported it stays
+    // disabled. The other TPM specs read the EK, so the confirm is dismissed.
+    const platform = await sdk.tpm.getPlatformAttributes();
+    if (platform.data?.ek?.handle === undefined) {
+      await expect(del).toBeDisabled();
+      return;
+    }
+    await expect(del).toBeEnabled();
+    let asked = '';
+    adminPage.once('dialog', (d) => {
+      asked = d.message();
+      void d.dismiss();
+    });
+    await del.click();
+    await adminPage.waitForLoadState('networkidle');
+    expect(asked).toContain('Delete the EK at');
+    expect(sent).not.toContain(DELETE_EK_OP);
+  });
+
+  test('Import EK certificate needs a certificate, asks first, and a dismissed confirm sends nothing', async ({ adminPage, sdk }) => {
+    const sent = tpmRequests(adminPage);
+    await adminPage.goto('/tpm/admin');
+
+    const importCert = button(adminPage, 'Import EK certificate');
+    if (!(await assertGate(sdk, importCert, IMPORT_EK_CERT_OP))) {
+      await assertWithheld(adminPage, importCert, sent, IMPORT_EK_CERT_OP);
+      return;
+    }
+    // Empty, there is nothing to import; with text the confirm is dismissed,
+    // because an import would replace the certificate the other specs read.
+    await expect(importCert).toBeDisabled();
+    await adminPage.getByLabel('EK certificate').fill('AQID');
+    await expect(importCert).toBeEnabled();
+    let asked = '';
+    adminPage.once('dialog', (d) => {
+      asked = d.message();
+      void d.dismiss();
+    });
+    await importCert.click();
+    await adminPage.waitForLoadState('networkidle');
+    expect(asked).toContain('Import this EK certificate?');
+    expect(sent).not.toContain(IMPORT_EK_CERT_OP);
+  });
+
+  test('Create SRK asks first, and a dismissed confirm sends nothing', async ({ adminPage, sdk }) => {
+    const sent = tpmRequests(adminPage);
+    await adminPage.goto('/tpm/admin');
+
+    const create = button(adminPage, 'Create SRK');
+    if (!(await assertGate(sdk, create, CREATE_SRK_OP))) {
+      await assertWithheld(adminPage, create, sent, CREATE_SRK_OP);
+      return;
+    }
+    // A new SRK would replace the parent of the keys the other TPM specs
+    // seal under: the spec dismisses the confirm and checks nothing was sent.
+    let asked = '';
+    adminPage.once('dialog', (d) => {
+      asked = d.message();
+      void d.dismiss();
+    });
+    await create.click();
+    await adminPage.waitForLoadState('networkidle');
+    expect(asked).toContain('Create the SRK?');
+    expect(sent).not.toContain(CREATE_SRK_OP);
+  });
+
+  test('Delete SRK asks first, and a dismissed confirm sends nothing', async ({ adminPage, sdk }) => {
+    const sent = tpmRequests(adminPage);
+    await adminPage.goto('/tpm/admin');
+
+    const del = button(adminPage, 'Delete SRK');
+    if (!(await assertGate(sdk, del, DELETE_SRK_OP))) {
+      await assertWithheld(adminPage, del, sent, DELETE_SRK_OP);
+      return;
+    }
+    // Delete SRK names the platform's SRK handle: with no SRK reported it
+    // stays disabled. The other TPM specs seal under the SRK, so the confirm
+    // is dismissed.
+    const platform = await sdk.tpm.getPlatformAttributes();
+    if (platform.data?.srk?.handle === undefined) {
+      await expect(del).toBeDisabled();
+      return;
+    }
+    await expect(del).toBeEnabled();
+    let asked = '';
+    adminPage.once('dialog', (d) => {
+      asked = d.message();
+      void d.dismiss();
+    });
+    await del.click();
+    await adminPage.waitForLoadState('networkidle');
+    expect(asked).toContain('Delete the SRK at');
+    expect(sent).not.toContain(DELETE_SRK_OP);
   });
 
   test('offers no Delete AK, and the server refuses DeleteAK', async ({ adminPage, sdk }) => {

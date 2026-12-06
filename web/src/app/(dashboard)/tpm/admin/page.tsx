@@ -27,6 +27,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { Loader2 } from "lucide-react";
 import { Gated } from "@/components/features/capabilities/gated";
 import { useCapabilities, useTPMOps, useToast } from "@/hooks";
@@ -38,6 +39,24 @@ const PROVISION_OP = "POST /api/v1/tpm/provision";
 const CLEAR_OP = "POST /api/v1/tpm/clear";
 const GET_AK_OP = "GET /api/v1/tpm/ak";
 const CREATE_AK_OP = "POST /api/v1/tpm/ak";
+const CREATE_EK_OP = "POST /api/v1/tpm/ek";
+const DELETE_EK_OP = "DELETE /api/v1/tpm/ek";
+const CREATE_SRK_OP = "POST /api/v1/tpm/srk";
+const DELETE_SRK_OP = "DELETE /api/v1/tpm/srk";
+const IMPORT_EK_CERT_OP = "POST /api/v1/tpm/ek/certificate";
+
+/**
+ * ekCertificateBody reads the operator's EK certificate text: a PEM block
+ * goes as PEM (its text base64-encoded, the wire's bytes field), anything
+ * else is taken as base64 DER with its whitespace dropped.
+ */
+function ekCertificateBody(text: string): { certificate: string; format: "PEM" | "DER" } {
+  const trimmed = text.trim();
+  if (trimmed.startsWith("-----BEGIN")) {
+    return { certificate: btoa(trimmed), format: "PEM" };
+  }
+  return { certificate: trimmed.replace(/\s+/g, ""), format: "DER" };
+}
 
 /**
  * failureMessage reads the server's reason from a refused mutation:
@@ -85,7 +104,10 @@ export default function TPMAdminPage() {
   const { toast } = useToast();
   const { capability } = useCapabilities();
   const ops = useTPMOps();
-  const { provision, clear, createAK } = ops;
+  const { provision, clear, createAK, createEK, deleteEK, createSRK, deleteSRK, importEKCertificate } = ops;
+  const [ekCertText, setEKCertText] = React.useState("");
+  const [createdEKHandle, setCreatedEKHandle] = React.useState<number | undefined>(undefined);
+  const [createdSRKHandle, setCreatedSRKHandle] = React.useState<number | undefined>(undefined);
 
   const [ownerPassword, setOwnerPassword] = React.useState("");
   const [lockoutPassword, setLockoutPassword] = React.useState("");
@@ -152,6 +174,8 @@ export default function TPMAdminPage() {
       // answer leaves the erased handles on screen.
       getPlatformAttributes.invalidate();
       getAK.invalidate();
+      setCreatedEKHandle(undefined);
+      setCreatedSRKHandle(undefined);
       refresh();
     } catch (err) {
       fail("Clear failed", err);
@@ -168,11 +192,90 @@ export default function TPMAdminPage() {
     }
   };
 
+  const onCreateEK = async () => {
+    if (!window.confirm("Create the EK? The TPM derives it from the endorsement hierarchy and persists it at its configured handle.")) {
+      return;
+    }
+    try {
+      const res = await createEK.mutateAsync({});
+      setCreatedEKHandle(res.handle);
+      toast({ title: "EK created", variant: "success" });
+      readPlatform();
+    } catch (err) {
+      fail("Create EK failed", err);
+    }
+  };
+
   // A failed AK read (the key erased by a Clear) must not keep showing the
   // previous key.
   const currentAK = getAK.error !== undefined ? undefined : getAK.data;
   const tpmCaps = getCapabilities.data;
   const platform = getPlatformAttributes.error !== undefined ? undefined : getPlatformAttributes.data;
+  // Delete EK names the EK the platform read last reported, or the one just created.
+  const ekHandle = createdEKHandle ?? platform?.ek?.handle;
+
+  const onDeleteEK = async () => {
+    if (ekHandle === undefined) return;
+    if (!window.confirm(`Delete the EK at ${handleHex(ekHandle)}? It is evicted from the TPM.`)) {
+      return;
+    }
+    try {
+      await deleteEK.mutateAsync({ handle: ekHandle });
+      toast({ title: "EK deleted", variant: "success" });
+      setCreatedEKHandle(undefined);
+      getPlatformAttributes.invalidate();
+      readPlatform();
+    } catch (err) {
+      fail("Delete EK failed", err);
+    }
+  };
+
+  const onImportEKCertificate = async () => {
+    if (ekCertText.trim() === "") return;
+    if (!window.confirm("Import this EK certificate? It replaces the certificate stored for the EK.")) {
+      return;
+    }
+    try {
+      await importEKCertificate.mutateAsync(ekCertificateBody(ekCertText));
+      toast({ title: "EK certificate imported", variant: "success" });
+      setEKCertText("");
+    } catch (err) {
+      fail("Import EK certificate failed", err);
+    }
+  };
+
+  const onCreateSRK = async () => {
+    if (!window.confirm("Create the SRK? The TPM derives it from the storage hierarchy and persists it at its configured handle.")) {
+      return;
+    }
+    try {
+      const res = await createSRK.mutateAsync({});
+      setCreatedSRKHandle(res.handle);
+      toast({ title: "SRK created", variant: "success" });
+      readPlatform();
+    } catch (err) {
+      fail("Create SRK failed", err);
+    }
+  };
+
+  // Delete SRK names the SRK the platform read last reported, or the one just created.
+  const srkHandle = createdSRKHandle ?? platform?.srk?.handle;
+
+  const onDeleteSRK = async () => {
+    if (srkHandle === undefined) return;
+    if (!window.confirm(`Delete the SRK at ${handleHex(srkHandle)}? It is evicted from the TPM, with every key sealed under it.`)) {
+      return;
+    }
+    try {
+      await deleteSRK.mutateAsync({ handle: srkHandle });
+      toast({ title: "SRK deleted", variant: "success" });
+      setCreatedSRKHandle(undefined);
+      getPlatformAttributes.invalidate();
+      readPlatform();
+    } catch (err) {
+      fail("Delete SRK failed", err);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -283,6 +386,80 @@ export default function TPMAdminPage() {
               <Button variant="destructive" onClick={onClear} disabled={clear.isLoading}>
                 {clear.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Clear
+              </Button>
+            </Gated>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Endorsement Key</CardTitle>
+          <CardDescription>Create EK makes the EK in the endorsement hierarchy and persists it at its configured handle; Delete EK evicts the EK at the platform&apos;s EK handle; Import EK certificate stores the certificate for the EK</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {createdEKHandle !== undefined && (
+            <dl className="grid grid-cols-2 gap-2 text-sm">
+              <dt className="font-medium">Created EK handle</dt>
+              <dd data-testid="ek-created-handle">{handleHex(createdEKHandle)}</dd>
+            </dl>
+          )}
+          <div className="flex gap-2">
+            <Gated op={CREATE_EK_OP}>
+              <Button onClick={onCreateEK} disabled={createEK.isLoading}>
+                {createEK.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Create EK
+              </Button>
+            </Gated>
+            <Gated op={DELETE_EK_OP}>
+              <Button variant="destructive" onClick={onDeleteEK} disabled={deleteEK.isLoading || ekHandle === undefined}>
+                {deleteEK.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Delete EK
+              </Button>
+            </Gated>
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="ek-certificate">EK certificate</Label>
+            <Textarea
+              id="ek-certificate"
+              placeholder="PEM block, or base64 DER"
+              value={ekCertText}
+              onChange={(e) => setEKCertText(e.target.value)}
+              rows={4}
+            />
+            <Gated op={IMPORT_EK_CERT_OP}>
+              <Button onClick={onImportEKCertificate} disabled={importEKCertificate.isLoading || ekCertText.trim() === ""}>
+                {importEKCertificate.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Import EK certificate
+              </Button>
+            </Gated>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Storage Root Key</CardTitle>
+          <CardDescription>Create SRK makes the SRK in the storage hierarchy and persists it at its configured handle; Delete SRK evicts the SRK at the platform&apos;s SRK handle</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {createdSRKHandle !== undefined && (
+            <dl className="grid grid-cols-2 gap-2 text-sm">
+              <dt className="font-medium">Created SRK handle</dt>
+              <dd data-testid="srk-created-handle">{handleHex(createdSRKHandle)}</dd>
+            </dl>
+          )}
+          <div className="flex gap-2">
+            <Gated op={CREATE_SRK_OP}>
+              <Button onClick={onCreateSRK} disabled={createSRK.isLoading}>
+                {createSRK.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Create SRK
+              </Button>
+            </Gated>
+            <Gated op={DELETE_SRK_OP}>
+              <Button variant="destructive" onClick={onDeleteSRK} disabled={deleteSRK.isLoading || srkHandle === undefined}>
+                {deleteSRK.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Delete SRK
               </Button>
             </Gated>
           </div>
