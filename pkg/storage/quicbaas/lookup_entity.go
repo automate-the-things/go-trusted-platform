@@ -17,8 +17,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	baaserrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 
@@ -63,27 +63,18 @@ type EntityLookup interface {
 // survives wrapping through the transports; a not-found shard or route does
 // not name the entity.
 func IsEntityMiss(err error, entityType string, id uint64) bool {
-	if err == nil {
-		return false
-	}
-	// The remote transport answers with a typed kv.Get not-found naming only
-	// the entity type.
-	var qb *baaserrors.QBError
-	if errors.As(err, &qb) && qb.Code == baaserrors.CodeNotFound && qb.Message == entityType+" not found" {
-		return true
-	}
-	want := fmt.Sprintf("%s not found: %d", entityType, id)
-	msg := err.Error()
-	for i := strings.Index(msg, want); i >= 0; {
-		end := i + len(want)
-		if end == len(msg) || msg[end] < '0' || msg[end] > '9' {
-			return true
+	// The first typed SDK error in the chain is the backend's answer; an
+	// error of another category that wraps or quotes a miss is no miss.
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		switch t := e.(type) {
+		case *baaserrors.QBError:
+			// Remote transport: a kv.Get not-found naming only the type.
+			return t.Code == baaserrors.CodeNotFound && t.Message == entityType+" not found"
+		case *quicbaassdk.DatabaseError:
+			// Embedded transport: a not-found naming the type and the ID.
+			return t.Code == quicbaassdk.ErrNotFound && t.Err != nil &&
+				t.Err.Error() == fmt.Sprintf("%s not found: %d", entityType, id)
 		}
-		next := strings.Index(msg[end:], want)
-		if next < 0 {
-			break
-		}
-		i = end + next
 	}
 	return false
 }
