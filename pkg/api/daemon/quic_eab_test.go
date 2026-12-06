@@ -358,16 +358,14 @@ func requireEABQUICOK(t *testing.T, what string, resp *quicwire.Response) {
 
 func TestEABQUIC_CreateOtherTenant_PermissionDenied(t *testing.T) {
 	handler, spy, credB := seedEABQUICTenantB(t)
-	before := len(spy.byID)
+	before := snapshotEABStore(spy.fakeEABService)
 
 	resp := handler.HandleRequest(eabQUICCaller("tenant-a"),
 		eabQUICRequest(t, quicwire.EABSubCreateCredential,
 			&platformv1.CreateEABCredentialRequest{ProfileId: 1, TenantId: "tenant-b"}))
 	requireEABQUICPermissionDenied(t, "create tenant-b", resp)
-	if got := len(spy.byID); got != before {
-		t.Fatalf("credentials = %d after a refused create, want %d", got, before)
-	}
 	requireEABStoredNoSweep(t, spy, credB.ID)
+	requireEABStoreUnchanged(t, "create tenant-b", before, snapshotEABStore(spy.fakeEABService))
 }
 
 func TestEABQUIC_ListOtherTenant_PermissionDenied(t *testing.T) {
@@ -438,12 +436,14 @@ func TestSnapshotEABStore_IndependentOfStore(t *testing.T) {
 func TestEABQUIC_CleanupOtherTenant_PermissionDenied(t *testing.T) {
 	handler, spy, credB := seedEABQUICTenantB(t)
 	credA := expireEABTenantCredential(t, spy, "tenant-a")
+	before := snapshotEABStore(spy.fakeEABService)
 
 	resp := handler.HandleRequest(eabQUICCaller("tenant-a"),
 		eabQUICRequest(t, quicwire.EABSubCleanupExpiredCredentials,
 			&platformv1.CleanupExpiredEABCredentialsRequest{TenantId: "tenant-b"}))
 	requireEABQUICPermissionDenied(t, "cleanup tenant-b", resp)
 	requireEABRefusedCleanupUntouched(t, spy, credA, credB)
+	requireEABStoreUnchanged(t, "cleanup tenant-b", before, snapshotEABStore(spy.fakeEABService))
 }
 
 // TestEABQUIC_OwnTenant_Succeeds is the control for the refusals above:
