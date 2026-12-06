@@ -315,6 +315,27 @@ func TestCeremonyRouterRefusesAFailedBodyRead(t *testing.T) {
 	}
 }
 
+// TestCeremonyRouterRefusesANullThreshold: protojson reads a JSON null on a
+// scalar as unset, so `"threshold": null` would reach the backend as "" and
+// select single-admin initialisation. The MCP path refuses it; REST must too.
+func TestCeremonyRouterRefusesANullThreshold(t *testing.T) {
+	for _, body := range []string{
+		`{"soPin":"1234","userPin":"5678","threshold":null}`,
+		`{"soPin":"1234","userPin":"5678","threshold": null }`,
+	} {
+		server := &recordingServer{}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/ceremony/init", strings.NewReader(body))
+		mountRouter(server).ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: code = %d, want 400, body %s", body, rec.Code, rec.Body)
+		}
+		if server.last != nil {
+			t.Fatalf("%s: the service was called with %v", body, server.last)
+		}
+	}
+}
+
 // TestCeremonyRouterSetsNoStore checks that no ceremony answer is cached:
 // Init carries the admin private key and ClaimShareComplete a Shamir share,
 // and an error answer is no more cacheable than a success.
