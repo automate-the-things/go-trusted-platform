@@ -196,6 +196,46 @@ func TestFlushFlows_RefusesUnmarkedRules(t *testing.T) {
 	assert.Zero(t, m.GetCallCount("DeleteAllFlows"))
 }
 
+// TestFlushFlows_DefaultFlowNeedsReadableNormal: ListFlows renders neither
+// match nor actions, so a zero-cookie table-0 priority-0 DROP or table
+// handoff looked like the default NORMAL flow. FlushFlows reads the flows
+// with GetFlowStats and admits only a positively identified match-all
+// NORMAL rule (Codex P1 on #2180).
+func TestFlushFlows_DefaultFlowNeedsReadableNormal(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		match   string
+		actions string
+		ok      bool
+	}{
+		{name: "normal", actions: "normal", ok: true},
+		{name: "unreadable action", actions: ""},
+		{name: "drop", actions: "drop"},
+		{name: "table handoff", actions: "goto_table:1"},
+		{name: "matching normal", match: "in_port=1", actions: "normal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, m := newPolicyFlowsService(t)
+			m.OnGetFlowStats(func(ctx context.Context, bridgeName string, match string) ([]*ovs.Flow, error) {
+				assert.Empty(t, match, "every flow of the bridge is read")
+				return []*ovs.Flow{
+					{Cookie: "0x0", Table: 0, Priority: 0, Match: tc.match, Actions: tc.actions},
+				}, nil
+			})
+
+			_, err := svc.FlushFlows(context.Background(), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+			assert.Equal(t, 1, m.GetCallCount("GetFlowStats"), "flows are read with their match and actions")
+			if tc.ok {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+			assert.Zero(t, m.GetCallCount("DeleteFlowsByCookie"))
+		})
+	}
+}
+
 // TestFlushFlows_RefusesZoneEnforcementBridge: the bridge the zone flow
 // manager enforces on is refused whatever it carries now: the manager
 // installs its rules there on the next port assignment.
