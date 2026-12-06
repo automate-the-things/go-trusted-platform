@@ -12,6 +12,7 @@ const { vtpm, toast, capability, caps, push } = vi.hoisted(() => ({
     createBundle: vi.fn(),
     deleteBundle: vi.fn(),
     sealData: vi.fn(),
+    importBundle: vi.fn(),
   },
   toast: vi.fn(),
   capability: vi.fn(),
@@ -77,6 +78,7 @@ const LIST_OP = "GET /api/v1/vtpm/bundles";
 const CREATE_OP = "POST /api/v1/vtpm/bundles";
 const DELETE_OP = "DELETE /api/v1/vtpm/bundles/{id}";
 const SEAL_OP = "POST /api/v1/vtpm/bundles/{id}/seal";
+const IMPORT_OP = "POST /api/v1/vtpm/bundles/import";
 const REASON = "blocked: integration";
 
 const bundles = [{ id: "b-1", manifest: { hostname: "vm-alpha" }, createdAt: new Date().toISOString() }];
@@ -161,11 +163,25 @@ describe("VTPMPage capability gate", () => {
     expect(push).not.toHaveBeenCalled();
   });
 
+  it("hides the import control when POST /api/v1/vtpm/bundles/import is not enabled", async () => {
+    offExcept([IMPORT_OP]);
+    render(<VTPMPage />);
+    await screen.findAllByText("vm-alpha");
+
+    expect(capability).toHaveBeenCalledWith(IMPORT_OP);
+    expect(screen.queryByTestId("vtpm-import-trigger")).toBeNull();
+    expect((screen.getByRole("button", { name: /Create vTPM/ }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("leaves every control enabled when the server offers the vTPM ops", async () => {
     render(<VTPMPage />);
     await screen.findAllByText("vm-alpha");
 
-    for (const op of [LIST_OP, CREATE_OP, DELETE_OP, SEAL_OP]) {
+    const importTrigger = screen.getByTestId("vtpm-import-trigger") as HTMLButtonElement;
+    expect(importTrigger.disabled).toBe(false);
+    expect(importTrigger.getAttribute("data-capability-op")).toBe(IMPORT_OP);
+    expect(importTrigger.getAttribute("data-capability-enabled")).toBe("true");
+    for (const op of [LIST_OP, CREATE_OP, DELETE_OP, SEAL_OP, IMPORT_OP]) {
       expect(capability).toHaveBeenCalledWith(op);
     }
     expect(screen.queryByTestId("vtpm-not-enabled")).toBeNull();
