@@ -104,7 +104,11 @@ protobuf JSON projections of the same messages.
 ### Create
 
 `CreateEABCredentialRequest`: `profile_id` (required, non-zero), `tenant_id`
-(required, non-empty), `expires_in_seconds` (`int64`, 0 = no expiry),
+(depends on the transport: the MCP `platform_eab_create_credential` schema
+requires it non-empty and its handler refuses a call without one before the
+tenant decision; gRPC, QUIC and REST forward an omitted `tenant_id` to the
+tenant decision, whose answer to a request naming no tenant is an open
+question — see section 5, Authorization), `expires_in_seconds` (`int64`, 0 = no expiry),
 `hmac_key_length` (`int32`, 0 = 32, minimum 32).
 `CreateEABCredentialResponse`: `credential` (with `hmac_key`), `timestamp`.
 REST returns **201 Created**.
