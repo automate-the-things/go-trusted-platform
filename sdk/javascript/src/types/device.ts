@@ -956,12 +956,17 @@ export interface FindConfigForDeviceRequest {
  * Assign profile to device request
  */
 export interface AssignProfileToDeviceRequest {
-  /** Profile ID */
-  profileId: number;
-  /** Endorsement key serial number */
+  /**
+   * Profile ID (path parameter, not a body field). A string, like every id
+   * the platform emits: ids are minted above 2^53.
+   */
+  profileId: string;
+  /** Endorsement key serial number (wire: ek_serial) */
   ekSerial?: string;
-  /** MAC address */
+  /** MAC address (wire: mac_address) */
   macAddress?: string;
+  /** Device record ID (wire: device_id) */
+  deviceId?: string;
 }
 
 // =============================================================================
