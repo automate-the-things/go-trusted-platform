@@ -112,6 +112,41 @@ function normalizePolicySpec(policy: IAMPolicy): IAMPolicy {
 }
 
 /**
+ * The REST handler answers a policy write with the bare snake_case
+ * PolicyResponse (name, tenant_id, spec_yaml, created_at, ...); callers read
+ * IAMPolicyResponse.policy in camelCase. A reply already wrapped in `policy`
+ * keeps its wrapper. A failed reply passes through unchanged.
+ */
+function toPolicyResponse(res: ApiResponse<IAMPolicyResponse>): ApiResponse<IAMPolicyResponse> {
+  if (!res.success || !res.data || typeof res.data !== 'object') {
+    return res;
+  }
+  const outer = res.data as unknown as Record<string, unknown>;
+  const wrapped = outer.policy !== null && typeof outer.policy === 'object';
+  const raw = (wrapped ? outer.policy : outer) as Record<string, unknown>;
+  const str = (camel: string, snake: string): string => {
+    const v = raw[camel] ?? raw[snake];
+    return typeof v === 'string' ? v : '';
+  };
+  const policy: IAMPolicy = {
+    name: str('name', 'name'),
+    tenantId: str('tenantId', 'tenant_id'),
+    priority: typeof raw.priority === 'number' ? raw.priority : 0,
+    specYaml: str('specYaml', 'spec_yaml'),
+    createdAt: str('createdAt', 'created_at'),
+    updatedAt: str('updatedAt', 'updated_at'),
+  };
+  if (typeof raw.description === 'string') {
+    policy.description = raw.description;
+  }
+  if (raw.labels !== null && typeof raw.labels === 'object') {
+    policy.labels = raw.labels as Record<string, string>;
+  }
+  const timestamp = typeof outer.timestamp === 'string' ? outer.timestamp : '';
+  return { ...res, data: { policy: normalizePolicySpec(policy), timestamp } };
+}
+
+/**
  * IAM Service class
  *
  * @example
@@ -145,6 +180,13 @@ export const MISSING_POLICY_NAME = 'MISSING_POLICY_NAME';
 
 /** ApiResponse error code testPolicy returns when the server's answer carries no boolean decision. */
 export const MISSING_POLICY_DECISION = 'MISSING_POLICY_DECISION';
+
+/**
+ * ApiResponse error code rotateAppSecret returns when the server answered
+ * success but delivered no usable replacement secret. The rotation may still
+ * have happened server-side, so the caller must not retry blindly.
+ */
+export const MISSING_ROTATED_SECRET = 'MISSING_ROTATED_SECRET';
 
 /** Carries the message of testPolicy's MISSING_POLICY_NAME error. */
 export class MissingPolicyNameError extends Error {
@@ -555,7 +597,7 @@ export class IAMService extends BaseService {
   async createPolicy(request: CreateIAMPolicyRequest): Promise<ApiResponse<IAMPolicyResponse>> {
     // POST /v1/iam/tenants/{tenantId}/policies: the body is the snake_case
     // CreatePolicyRequest the server decodes (spec_yaml is required).
-    return this.client.post<IAMPolicyResponse>(
+    const res = await this.client.post<IAMPolicyResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies`),
       {
         tenant_id: request.tenantId,
@@ -566,6 +608,7 @@ export class IAMService extends BaseService {
         labels: request.labels,
       }
     );
+    return toPolicyResponse(res);
   }
 
   /**
@@ -604,7 +647,7 @@ export class IAMService extends BaseService {
     // PUT /v1/iam/tenants/{tenantId}/policies/{policyName}: the body is the
     // snake_case UpdatePolicyRequest the server decodes; the policy name
     // travels in the path only.
-    return this.client.put<IAMPolicyResponse>(
+    const res = await this.client.put<IAMPolicyResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies/${this.encodePathSegment(request.policyName)}`),
       {
         tenant_id: request.tenantId,
@@ -614,6 +657,7 @@ export class IAMService extends BaseService {
         labels: request.labels,
       }
     );
+    return toPolicyResponse(res);
   }
 
   /**
@@ -774,22 +818,33 @@ export class IAMService extends BaseService {
       {},
       { retry: { enabled: false } }
     );
-    if (!res.success || !res.data) {
+    if (!res.success) {
       return res;
     }
     // The server answers in snake_case (client_id, client_secret); callers
     // read the camelCase RotateIAMAppSecretResponse fields.
-    const raw = res.data as unknown as Record<string, unknown>;
+    const raw = (res.data !== null && typeof res.data === 'object' ? res.data : {}) as Record<string, unknown>;
     const str = (camel: string, snake: string): string => {
       const v = raw[camel] ?? raw[snake];
       return typeof v === 'string' ? v : '';
     };
+    // A success without a usable secret is not a rotation the caller can use:
+    // the old secret may already be invalid. Report it, and never retry.
+    const secret = raw.clientSecret ?? raw.client_secret;
+    if (typeof secret !== 'string' || secret === '') {
+      return errorResponse({
+        code: MISSING_ROTATED_SECRET,
+        message:
+          'the server reported the secret rotation as successful but delivered no replacement secret; ' +
+          'the rotation may have completed and invalidated the old secret. Check the application before rotating again',
+      });
+    }
     return {
       ...res,
       data: {
         clientId: str('clientId', 'client_id'),
         name: str('name', 'name'),
-        clientSecret: str('clientSecret', 'client_secret'),
+        clientSecret: secret,
         timestamp: str('timestamp', 'timestamp'),
       },
     };
