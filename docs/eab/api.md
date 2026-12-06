@@ -181,7 +181,7 @@ the MCP tool ignored `tenant_id` and swept every tenant.
 | `0x02` | `StatusNotFound` | `NotFound` | 404 | `ErrCredentialNotFound` |
 | `0x03` | `StatusUnauthorized` | `Unauthenticated` | 401 | Token invalid |
 | `0x04` | `StatusInternalError` | `Internal` | 500 | `ErrKeyGenerationFailed`, `ErrQRCodeGenerationFailed`, `ErrFileExportFailed`, any unmatched error |
-| `0x07` | `StatusPermissionDenied` | `PermissionDenied` | 403 | Missing `eab:*` scope; a caller bound to a tenant naming another tenant's `tenant_id` on create, list or cleanup (§5) |
+| `0x07` | `StatusPermissionDenied` | `PermissionDenied` | 403 | Missing `eab:*` scope; a caller restricted to its own tenant naming another tenant's `tenant_id` on create, list or cleanup (§5) |
 | `0x09` | `StatusInvalidArgument` | `InvalidArgument` | 400 | `ErrInvalidCredential`, `ErrInvalidProfileID`, `ErrInvalidTenantID`, `ErrInvalidExpiresAt` |
 | `0x0A` | `StatusUnavailable` | `Unavailable` | 503 | `ErrEABNotConfigured`, `ErrEABDeliveryNotConfigured` |
 
@@ -238,9 +238,13 @@ argument is `InvalidArgument` on both transports, not `Internal`.
 socket and embedded), the QUIC EAB sub-opcodes, REST `/api/v1/eab/**` and the
 MCP `platform_eab_create_credential`, `platform_eab_list_credentials` and
 `platform_eab_cleanup_expired_credentials` tools pass the requested `tenant_id` through one decision, `scopeEABTenant`
-(`pkg/api/daemon/eab_tenant_authz.go`). A caller bound to a tenant that names
-another tenant's `tenant_id` is refused with `PermissionDenied`, and one that
-names no tenant never receives or removes another tenant's credentials.
+(`pkg/api/daemon/eab_tenant_authz.go`). A caller restricted to its own tenant that
+names another tenant's `tenant_id` is refused with `PermissionDenied`, and one
+that names no tenant never receives or removes another tenant's credentials.
+Not every caller with a tenant binding is so restricted: which callers may act
+across tenants (the configured system tenant's among them) is an open question
+of #2008 (Q1 and Q2 in `docs/plans/2008.md`), and this rule does not describe
+them.
 
 **`eab:read` does reach the HMAC secret.** `get_credential`, `get_by_key_id`
 and `list` omit `hmac_key` (`eabCredentialToPb(..., false)` and the MCP
