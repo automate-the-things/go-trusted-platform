@@ -462,7 +462,7 @@ func (d *deletingStorage) List(ctx context.Context, entityType string, pageSize 
 		d.t.Fatalf("decode lowest manifest record: %v", derr)
 	}
 	d.deletedRef = m.Reference
-	if derr := d.MockStorage.Delete(ctx, entityType, first[0].ID, d.shardID); derr != nil {
+	if derr := d.Delete(ctx, entityType, first[0].ID, d.shardID); derr != nil {
 		d.t.Fatalf("delete lowest manifest record: %v", derr)
 	}
 	return entities, next, err
