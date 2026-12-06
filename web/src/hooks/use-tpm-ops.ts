@@ -3,6 +3,7 @@
 import { useMutation, useTPM } from "trusted-platform-sdk";
 import type {
   CreateAKRequest,
+  CreateEKRequest,
   DeleteAKRequest,
   ExtendPCRRequest,
   GetRandomRequest,
@@ -38,7 +39,9 @@ export function useTPMOps() {
   const clear = useMutation((req: TPMClearRequest) => tpm.clear(req));
   const createAK = useMutation((req: CreateAKRequest) => tpm.createAK(req));
   const deleteAK = useMutation((req: DeleteAKRequest) => tpm.deleteAK(req));
+  const createEK = useMutation((req: CreateEKRequest) => tpm.createEK(req));
   return {
+    createEK,
     extendPCR,
     makeCredential,
     activateCredential,

@@ -38,6 +38,7 @@ const PROVISION_OP = "POST /api/v1/tpm/provision";
 const CLEAR_OP = "POST /api/v1/tpm/clear";
 const GET_AK_OP = "GET /api/v1/tpm/ak";
 const CREATE_AK_OP = "POST /api/v1/tpm/ak";
+const CREATE_EK_OP = "POST /api/v1/tpm/ek";
 
 /**
  * failureMessage reads the server's reason from a refused mutation:
@@ -85,7 +86,8 @@ export default function TPMAdminPage() {
   const { toast } = useToast();
   const { capability } = useCapabilities();
   const ops = useTPMOps();
-  const { provision, clear, createAK } = ops;
+  const { provision, clear, createAK, createEK } = ops;
+  const [createdEKHandle, setCreatedEKHandle] = React.useState<number | undefined>(undefined);
 
   const [ownerPassword, setOwnerPassword] = React.useState("");
   const [lockoutPassword, setLockoutPassword] = React.useState("");
@@ -152,6 +154,7 @@ export default function TPMAdminPage() {
       // answer leaves the erased handles on screen.
       getPlatformAttributes.invalidate();
       getAK.invalidate();
+      setCreatedEKHandle(undefined);
       refresh();
     } catch (err) {
       fail("Clear failed", err);
@@ -165,6 +168,20 @@ export default function TPMAdminPage() {
       readAK();
     } catch (err) {
       fail("Create AK failed", err);
+    }
+  };
+
+  const onCreateEK = async () => {
+    if (!window.confirm("Create the EK? The TPM derives it from the endorsement hierarchy and persists it at its configured handle.")) {
+      return;
+    }
+    try {
+      const res = await createEK.mutateAsync({});
+      setCreatedEKHandle(res.handle);
+      toast({ title: "EK created", variant: "success" });
+      readPlatform();
+    } catch (err) {
+      fail("Create EK failed", err);
     }
   };
 
@@ -283,6 +300,29 @@ export default function TPMAdminPage() {
               <Button variant="destructive" onClick={onClear} disabled={clear.isLoading}>
                 {clear.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Clear
+              </Button>
+            </Gated>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Endorsement Key</CardTitle>
+          <CardDescription>Create EK makes the EK in the endorsement hierarchy and persists it at its configured handle</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {createdEKHandle !== undefined && (
+            <dl className="grid grid-cols-2 gap-2 text-sm">
+              <dt className="font-medium">Created EK handle</dt>
+              <dd data-testid="ek-created-handle">{handleHex(createdEKHandle)}</dd>
+            </dl>
+          )}
+          <div className="flex gap-2">
+            <Gated op={CREATE_EK_OP}>
+              <Button onClick={onCreateEK} disabled={createEK.isLoading}>
+                {createEK.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Create EK
               </Button>
             </Gated>
           </div>

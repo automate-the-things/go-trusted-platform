@@ -27,6 +27,7 @@ const PROVISION_OP = 'POST /api/v1/tpm/provision';
 const CLEAR_OP = 'POST /api/v1/tpm/clear';
 const CREATE_AK_OP = 'POST /api/v1/tpm/ak';
 const DELETE_AK_OP = 'DELETE /api/v1/tpm/ak';
+const CREATE_EK_OP = 'POST /api/v1/tpm/ek';
 
 interface ServerCapability {
   enabled: boolean;
@@ -191,6 +192,28 @@ test.describe('TPM admin writes', () => {
     // A new AK would replace the platform AK the other TPM specs read: not clicked.
     await expect(create).toBeEnabled();
     expect(sent).not.toContain(CREATE_AK_OP);
+  });
+
+  test('Create EK asks first, and a dismissed confirm sends nothing', async ({ adminPage, sdk }) => {
+    const sent = tpmRequests(adminPage);
+    await adminPage.goto('/tpm/admin');
+
+    const create = button(adminPage, 'Create EK');
+    if (!(await assertGate(sdk, create, CREATE_EK_OP))) {
+      await assertWithheld(adminPage, create, sent, CREATE_EK_OP);
+      return;
+    }
+    // A new EK would replace the platform EK the other TPM specs read: the
+    // spec dismisses the confirm and checks nothing was sent.
+    let asked = '';
+    adminPage.once('dialog', (d) => {
+      asked = d.message();
+      void d.dismiss();
+    });
+    await create.click();
+    await adminPage.waitForLoadState('networkidle');
+    expect(asked).toContain('Create the EK?');
+    expect(sent).not.toContain(CREATE_EK_OP);
   });
 
   test('offers no Delete AK, and the server refuses DeleteAK', async ({ adminPage, sdk }) => {
