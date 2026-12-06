@@ -344,27 +344,34 @@ func recordSource(stores StoreFor, issuer *x509.Certificate) Source {
 // chainRevocation checks every certificate of chain but its trust anchor
 // against the source of the certificate that issued it.
 func chainRevocation(ctx context.Context, chain []*x509.Certificate, resolve Resolver) (bool, error) {
+	// A lookup that fails does not end the walk: a later issuer's
+	// definitive record (the root revoking the intermediate) still
+	// decides. The chain is undetermined only when none revokes.
+	var failures []error
 	for i := 0; i+1 < len(chain); i++ {
 		cert, issuer := chain[i], chain[i+1]
 		if cert.SerialNumber == nil {
-			return false, fmt.Errorf("certificate %q has no serial", cert.Subject.CommonName)
+			failures = append(failures, fmt.Errorf("certificate %q has no serial", cert.Subject.CommonName))
+			continue
 		}
 		var source Source
 		if resolve != nil {
 			source = resolve(issuer)
 		}
 		if source == nil {
-			return false, fmt.Errorf("no authoritative revocation source for issuer %q", issuer.Subject.CommonName)
+			failures = append(failures, fmt.Errorf("no authoritative revocation source for issuer %q", issuer.Subject.CommonName))
+			continue
 		}
 		revoked, err := source(ctx, cert)
 		if err != nil {
-			return false, fmt.Errorf("serial %s: %w", cert.SerialNumber.Text(10), err)
+			failures = append(failures, fmt.Errorf("serial %s: %w", cert.SerialNumber.Text(10), err))
+			continue
 		}
 		if revoked {
 			return true, nil
 		}
 	}
-	return false, nil
+	return false, errors.Join(failures...)
 }
 
 // ChainsRevocation decides revocation over the verified chains: not revoked
