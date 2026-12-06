@@ -29,7 +29,10 @@ import (
 
 	"github.com/gorilla/mux"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -487,6 +490,10 @@ type KMSHandlers struct {
 	// gRPC catalog gates (the status route needs kms:write). A nil guard
 	// refuses those routes.
 	guard *ScopeGuard
+	// systemTenantID is the platform's system tenant. The key-status route
+	// acts through the daemon's shared KMS client, which no key tenant
+	// bounds, so only this tenant may call it; empty refuses everyone.
+	systemTenantID string
 }
 
 // kmsScopeWrite is the scope KMSService.UpdateKeyStatus needs over gRPC.
@@ -503,6 +510,27 @@ func (h *KMSHandlers) WithScopeGuard(guard *ScopeGuard) *KMSHandlers {
 }
 
 // NewKMSHandlers creates a new KMSHandlers instance.
+// WithSystemTenant sets the system tenant, the only caller the platform-wide
+// key-status route serves (docs/SPEC.md tenant isolation). Without one,
+// that route answers 403 to every caller.
+func (h *KMSHandlers) WithSystemTenant(tenantID string) *KMSHandlers {
+	h.systemTenantID = tenantID
+	return h
+}
+
+// systemTenantOnly serves next only to the system tenant: a tenant-scoped
+// caller, even one holding the route's scope, is refused with 403 so it
+// cannot act on another tenant's key through the shared KMS client.
+func (h *KMSHandlers) systemTenantOnly(operation string, next http.HandlerFunc) CallerHandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request, caller *platformtoken.AuthorizedContext) {
+		if err := tenant.AuthorizeCrossTenant(tenant.IsSystemTenant(h.systemTenantID, caller.TenantID), operation); err != nil {
+			h.writeError(w, http.StatusForbidden, err)
+			return
+		}
+		next(w, r)
+	}
+}
+
 func NewKMSHandlers(service KMSService, logger *slog.Logger) *KMSHandlers {
 	if logger == nil {
 		logger = slog.Default()
@@ -524,7 +552,7 @@ func (h *KMSHandlers) RegisterRoutes(router *mux.Router) {
 	router.HandleFunc("/api/v1/kms/keys/{id}/rotate", h.handleRotateKey).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/kms/keys/{id}/export", h.handleExportKey).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/kms/keys/{id}/versions", h.guard.Require(kmsScopeRead, h.handleGetKeyVersions)).Methods(http.MethodGet)
-	router.HandleFunc("/api/v1/kms/keys/{id}/status", h.guard.Require(kmsScopeWrite, h.handleUpdateKeyStatus)).Methods(http.MethodPut)
+	router.HandleFunc("/api/v1/kms/keys/{id}/status", h.guard.RequireCaller(kmsScopeWrite, h.systemTenantOnly("UpdateKeyStatus", h.handleUpdateKeyStatus))).Methods(http.MethodPut)
 
 	// Cryptographic operations
 	router.HandleFunc("/api/v1/kms/encrypt", h.handleEncrypt).Methods(http.MethodPost)

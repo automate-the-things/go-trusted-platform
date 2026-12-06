@@ -466,11 +466,12 @@ func (s *RESTServer) SetTenantHandlers(manager restapi.TenantManagerInterface, g
 // QuicBaaS SDK KMS and Crypto clients used by the gRPC, QUIC, MCP, and
 // embedded transports, so keys created via REST are visible everywhere else
 // and vice-versa. Mirrors SetDeviceHandlers / SetTenantHandlers.
-func (s *RESTServer) SetKMSHandlers(service restapi.KMSService, guard *restapi.ScopeGuard) {
+// systemTenantID is the only caller the platform-wide key-status route serves.
+func (s *RESTServer) SetKMSHandlers(service restapi.KMSService, guard *restapi.ScopeGuard, systemTenantID string) {
 	if service == nil {
 		return
 	}
-	handlers := restapi.NewKMSHandlers(service, s.logger).WithScopeGuard(guard)
+	handlers := restapi.NewKMSHandlers(service, s.logger).WithScopeGuard(guard).WithSystemTenant(systemTenantID)
 	handlers.RegisterRoutes(s.router)
 	s.logger.Info("KMS REST routes registered")
 }

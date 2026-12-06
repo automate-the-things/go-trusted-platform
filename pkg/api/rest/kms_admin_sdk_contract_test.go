@@ -18,7 +18,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +27,8 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
+
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	sdkrest "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/rest"
@@ -35,14 +36,19 @@ import (
 
 // kmsDaemonSDKClient serves the daemon's KMS routes and returns an SDK
 // REST client connected to them.
+// kmsSystemTenant is the system tenant the KMS test handlers are built
+// with; only it may change a key's status.
+const kmsSystemTenant = "tenant-system"
+
 func kmsDaemonSDKClient(t *testing.T, svc *mockKMSService) platformv1.KeyManagementServiceClient {
 	t.Helper()
 	router := mux.NewRouter()
 	router.HandleFunc("/health/live", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	// The daemon listener verifies the client certificate; the guard grants
-	// that verified caller the KMS write scope the status route needs.
-	guard := NewScopeGuard(nil, grantingPeers{scopes: []string{kmsScopeRead, kmsScopeWrite}}, nil)
-	NewKMSHandlers(svc, slog.Default()).WithScopeGuard(guard).RegisterRoutes(router)
+	// that verified system-tenant caller the KMS write scope the status
+	// route needs.
+	guard := NewScopeGuard(nil, grantingPeers{scopes: []string{kmsScopeRead, kmsScopeWrite}, tenant: kmsSystemTenant}, nil)
+	NewKMSHandlers(svc, slog.Default()).WithScopeGuard(guard).WithSystemTenant(kmsSystemTenant).RegisterRoutes(router)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.TLS.VerifiedChains = [][]*x509.Certificate{{{Subject: pkix.Name{CommonName: "operator"}}}}
 		router.ServeHTTP(w, r)
@@ -154,7 +160,8 @@ func TestKMSUpdateKeyStatus_SDKRoundTripAgainstDaemon(t *testing.T) {
 // platform.v1 status is a 400, never a default.
 func TestKMSUpdateKeyStatus_DaemonRefusesUnknownStatus(t *testing.T) {
 	router := mux.NewRouter()
-	NewKMSHandlers(newMockKMSService(), slog.Default()).WithScopeGuard(operatorGuard()).RegisterRoutes(router)
+	guard := NewScopeGuard(&scopedAuthorizer{scopes: map[string][]string{operatorToken: {kmsScopeWrite}}, tenant: kmsSystemTenant}, nil, nil)
+	NewKMSHandlers(newMockKMSService(), slog.Default()).WithScopeGuard(guard).WithSystemTenant(kmsSystemTenant).RegisterRoutes(router)
 	for _, body := range []string{`{"status":"BOGUS"}`, `{}`} {
 		req := operatorRequest(http.MethodPut, "/api/v1/kms/keys/kek/status", strings.NewReader(body))
 		rec := httptest.NewRecorder()
@@ -182,7 +189,7 @@ func TestKMSUpdateKeyStatus_NeedsKMSWriteScope(t *testing.T) {
 	guard := NewScopeGuard(&scopedAuthorizer{scopes: map[string][]string{
 		readToken:  {"kms:read"},
 		writeToken: {kmsScopeWrite},
-	}}, nil, nil)
+	}, tenant: kmsSystemTenant}, nil, nil)
 
 	for _, tc := range []struct {
 		name  string
@@ -198,7 +205,7 @@ func TestKMSUpdateKeyStatus_NeedsKMSWriteScope(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := &statusCountingKMS{mockKMSService: newMockKMSService()}
 			router := mux.NewRouter()
-			NewKMSHandlers(svc, slog.Default()).WithScopeGuard(tc.guard).RegisterRoutes(router)
+			NewKMSHandlers(svc, slog.Default()).WithScopeGuard(tc.guard).WithSystemTenant(kmsSystemTenant).RegisterRoutes(router)
 			req := httptest.NewRequest(http.MethodPut, "/api/v1/kms/keys/kek/status", strings.NewReader(`{"status":"DISABLED"}`))
 			req.Header.Set("Authorization", "Bearer "+tc.token)
 			rec := httptest.NewRecorder()
@@ -340,7 +347,7 @@ func TestKMSStatusAliasesRequireKMSRead(t *testing.T) {
 			t.Run(path+" "+tc.name, func(t *testing.T) {
 				svc := newMockKMSService()
 				router := mux.NewRouter()
-				NewKMSHandlers(svc, slog.Default()).WithScopeGuard(tc.guard).RegisterRoutes(router)
+				NewKMSHandlers(svc, slog.Default()).WithScopeGuard(tc.guard).WithSystemTenant(kmsSystemTenant).RegisterRoutes(router)
 				req := httptest.NewRequest(http.MethodGet, path, nil)
 				req.Header.Set("Authorization", "Bearer "+tc.token)
 				rec := httptest.NewRecorder()
