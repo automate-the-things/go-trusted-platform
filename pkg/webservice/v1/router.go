@@ -871,7 +871,13 @@ func (v1Router *Router) ceremonyRoutes() {
 			"Ceremony routes not registered: the RBAC guard could not be built")
 		return
 	}
-	group := v1Router.gated(common.ROLE_ADMIN)
+	// Every ceremony answer is no-store, the admin gate's 401 and 403 and
+	// the registry's 503 included: those answer before any leaf handler,
+	// so the header is set by an outer group that wraps the gate (#2158).
+	outer := v1Router.router.NewRoute().Subrouter()
+	outer.Use(noStore)
+	group := outer.NewRoute().Subrouter()
+	group.Use(v1Router.roleGate([]string{common.ROLE_ADMIN})...)
 	// A daemon without the ceremony service answers 503 on every ceremony
 	// route, not 404, so the console can say why (#2158 round 32a).
 	v1Router.serviceRegistry.requireService(group, "ceremony", "/ceremony", server, func() {
@@ -916,6 +922,15 @@ const ceremonyTLSIdentity = "ceremony-tls-identity"
 func isClaimShareRoute(route *mux.Route) bool {
 	tpl, err := route.GetPathTemplate()
 	return err == nil && strings.Contains(tpl, "/ceremony/claim-share/")
+}
+
+// noStore marks every response of the routes it wraps Cache-Control:
+// no-store before the next handler can answer.
+func noStore(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, req)
+	})
 }
 
 func (v1Router *Router) ntpRoutes() {
