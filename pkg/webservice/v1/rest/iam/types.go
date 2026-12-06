@@ -194,6 +194,38 @@ type CreatePolicyRequest struct {
 	Priority    int32             `json:"priority,omitempty"`
 	SpecYAML    string            `json:"spec_yaml"`
 	Labels      map[string]string `json:"labels,omitempty"`
+
+	// prioritySet records that the JSON body named priority, so an
+	// explicit zero is told apart from an omitted field when it is
+	// reconciled with the spec_yaml document's priority.
+	prioritySet bool
+}
+
+// UnmarshalJSON decodes the body and records whether it named priority.
+func (r *CreatePolicyRequest) UnmarshalJSON(data []byte) error {
+	type plain CreatePolicyRequest
+	var p plain
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return err
+	}
+	*r = CreatePolicyRequest(p)
+	_, r.prioritySet = keys["priority"]
+	return nil
+}
+
+// requestPriority returns the priority the create body chose: a field
+// the body named, or (for a request built in Go) a non-zero one; nil when
+// the request leaves it to the document.
+func (r *CreatePolicyRequest) requestPriority() *int {
+	if r.prioritySet || r.Priority != 0 {
+		p := int(r.Priority)
+		return &p
+	}
+	return nil
 }
 
 // UpdatePolicyRequest is the request body for updating a policy

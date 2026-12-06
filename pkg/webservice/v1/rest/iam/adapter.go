@@ -124,6 +124,8 @@ func policyRulesStrict(specYAML string) error {
 		APIVersion  string           `yaml:"apiVersion"`
 		Kind        string           `yaml:"kind"`
 		Metadata    yaml.Node        `yaml:"metadata"`
+		Name        string           `yaml:"name"`
+		Priority    *int             `yaml:"priority"`
 		Description string           `yaml:"description"`
 		Subjects    interface{}      `yaml:"subjects"`
 		Spec        policySpec       `yaml:"spec"`
@@ -538,6 +540,13 @@ func (a *QuicBaaSIAMAdapter) CreatePolicy(ctx context.Context, tenantID string, 
 	if err := validatePolicySpecYAML(req.SpecYAML); err != nil {
 		return nil, err
 	}
+	prio, err := reconcilePolicyMetadata(req.SpecYAML, req.Name, req.requestPriority())
+	if err != nil {
+		return nil, err
+	}
+	if prio != nil {
+		sdkReq.Priority = *prio
+	}
 	// The IAM SDK validates `req.Rules` length at create time even when
 	// SpecYAML carries the canonical document. The REST contract only
 	// surfaces SpecYAML; parse the YAML's `spec.rules` into the SDK's
@@ -622,6 +631,11 @@ func (a *QuicBaaSIAMAdapter) UpdatePolicy(ctx context.Context, tenantID, policyN
 		if err := validatePolicySpecYAML(req.SpecYAML); err != nil {
 			return nil, err
 		}
+		prio, err := reconcilePolicyMetadata(req.SpecYAML, policyName, sdkReq.Priority)
+		if err != nil {
+			return nil, err
+		}
+		sdkReq.Priority = prio
 		sdkReq.Rules = parsePolicyRulesFromYAML(req.SpecYAML)
 	}
 	p, err := a.client.Policy().Update(ctx, tenantID, policyName, sdkReq)
@@ -884,6 +898,36 @@ func validatePolicySpecYAML(specYAML string) error {
 		return ErrInvalidRequestBody{Reason: fmt.Sprintf("policy rule %q has a %q condition, which the IAM backend does not support; remove it", rule, kind)}
 	}
 	return nil
+}
+
+// reconcilePolicyMetadata checks the document's top-level name and
+// priority (the format in docs/iam/configuration.md) against the policy
+// the request targets and the priority it chose. A document naming
+// another policy, or a priority differing from the request's, is refused;
+// a request that leaves priority out (reqPrio nil) takes the document's.
+// It returns the priority to send, nil when neither sets one.
+func reconcilePolicyMetadata(specYAML, policyName string, reqPrio *int) (*int, error) {
+	if specYAML == "" {
+		return reqPrio, nil
+	}
+	var doc struct {
+		Name     string `yaml:"name"`
+		Priority *int   `yaml:"priority"`
+	}
+	if err := yaml.Unmarshal([]byte(specYAML), &doc); err != nil {
+		return nil, ErrInvalidRequestBody{Reason: fmt.Sprintf("policy spec_yaml: %v", err)}
+	}
+	if doc.Name != "" && doc.Name != policyName {
+		return nil, ErrInvalidRequestBody{Reason: fmt.Sprintf("policy spec_yaml names policy %q, not %q", doc.Name, policyName)}
+	}
+	if doc.Priority == nil {
+		return reqPrio, nil
+	}
+	if reqPrio != nil && *reqPrio != *doc.Priority {
+		return nil, ErrInvalidRequestBody{Reason: fmt.Sprintf("request priority %d differs from the spec_yaml priority %d", *reqPrio, *doc.Priority)}
+	}
+	p := *doc.Priority
+	return &p, nil
 }
 
 func decodePolicy(tenantID string, p *iamsdk.Policy) *PolicyResponse {
