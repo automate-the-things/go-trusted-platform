@@ -519,6 +519,11 @@ func chainsAt(ca PlatformCA, extraRoots []*x509.Certificate, cert *x509.Certific
 		}
 	}
 	for _, root := range extraRoots {
+		// Only a CA anchors a chain: an end-entity certificate trusted
+		// as itself would verify alone, with no issuer to consult.
+		if root == nil || !root.BasicConstraintsValid || !root.IsCA {
+			continue
+		}
 		roots.AddCert(root)
 	}
 	all, err := cert.Verify(x509.VerifyOptions{
