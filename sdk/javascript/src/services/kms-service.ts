@@ -79,13 +79,6 @@ const DIGEST_BYTES: Readonly<Record<string, number>> = {
   SHA384: 48,
   SHA512: 64,
 };
-interface WireHMACResponse {
-  key_id?: string;
-  hmac?: string;
-}
-interface WireVerifyHMACResponse {
-  valid?: boolean;
-}
 interface WireGenerateRandomResponse {
   /** The REST listener's field (pkg/webservice/v1/rest/kms). */
   bytes?: string;
@@ -230,12 +223,6 @@ function mapAnswer<W, T>(resp: ApiResponse<W>, map: (wire: W) => T): ApiResponse
 const DIGEST_HASHES: ReadonlySet<HashAlgorithm> = new Set<HashAlgorithm>(['SHA256', 'SHA384', 'SHA512']);
 
 /**
- * The HMAC hashes the pinned go-quicbaas (v0.12.0-alpha) computes with: it
- * accepts only SHA256 and SHA512, so SHA384 is refused before the wire.
- */
-const HMAC_HASHES: ReadonlySet<HashAlgorithm> = new Set<HashAlgorithm>(['SHA256', 'SHA512']);
-
-/**
  * The server answers a hash with the upstream HashAlgorithm.String spelling
  * (SHA-256); the SDK's own spelling is also accepted.
  */
@@ -261,20 +248,17 @@ function hasContext(context: string | undefined): boolean {
   return typeof context === 'string' && context.length > 0;
 }
 
-/** hmacHashRefusal refuses an HMAC hash the server would replace with SHA256. */
-function hmacHashRefusal<T>(hash?: HashAlgorithm): ApiResponse<T> | undefined {
-  if (hash === undefined || HMAC_HASHES.has(hash)) {
-    return undefined;
-  }
+/**
+ * hmacUnsupported refuses an HMAC call before the wire. The pinned KMS
+ * backend generates a fresh key for each MAC computation, so a tag it
+ * returns never verifies: the SDK fails closed rather than return one as a
+ * success (Tenant ruling on PR #2516).
+ */
+function hmacUnsupported<T>(): ApiResponse<T> {
   return refusal(
-    'UNSUPPORTED_HASH_ALGORITHM',
-    `the server computes HMAC only with SHA256 or SHA512, not ${hash}`,
+    'UNSUPPORTED',
+    'the pinned KMS backend cannot verify HMAC tags: it generates a fresh key for each MAC computation',
   );
-}
-
-/** withHash adds the hash algorithm to an HMAC body when one is named. */
-function withHash<B extends object>(body: B, hash?: HashAlgorithm): B & { hash?: string } {
-  return hash === undefined ? body : { ...body, hash };
 }
 
 /**
@@ -584,23 +568,8 @@ export class KMSService extends BaseService {
    * @param request - HMAC request
    * @returns HMAC value
    */
-  async hmac(request: HMACRequest): Promise<ApiResponse<HMACResponse>> {
-    const refused = hmacHashRefusal<HMACResponse>(request.hashAlgorithm);
-    if (refused !== undefined) {
-      return refused;
-    }
-    const resp = await this.client.post<WireHMACResponse>(
-      this.buildUrl(`/hmac/${this.encodePathSegment(request.keyId)}`),
-      withHash({ data: request.message }, request.hashAlgorithm),
-    );
-    return mapAnswer(resp, (w) => ({
-      status: OK_STATUS,
-      keyId: w.key_id ?? request.keyId,
-      keyVersion: 0,
-      hmac: w.hmac ?? '',
-      hashAlgorithm: request.hashAlgorithm ?? 'SHA256',
-      timestamp: receivedAt(),
-    }));
+  async hmac(_request: HMACRequest): Promise<ApiResponse<HMACResponse>> {
+    return hmacUnsupported<HMACResponse>();
   }
 
   /**
@@ -609,31 +578,8 @@ export class KMSService extends BaseService {
    * @param request - HMAC verification request
    * @returns Verification result
    */
-  async verifyHMAC(request: VerifyHMACRequest): Promise<ApiResponse<VerifyHMACResponse>> {
-    const refused = hmacHashRefusal<VerifyHMACResponse>(request.hashAlgorithm);
-    if (refused !== undefined) {
-      return refused;
-    }
-    // 0 is the current-version sentinel hmac() reports when the route omits
-    // the version, as in the Go SDK's encodeKMSVerifyHMAC; only a nonzero
-    // version asks for something the route cannot honour.
-    if (request.keyVersion !== undefined && request.keyVersion !== 0) {
-      return refusal(
-        'UNSUPPORTED_KEY_VERSION',
-        'the server verifies with the current key version only; leave keyVersion unset or 0',
-      );
-    }
-    const resp = await this.client.post<WireVerifyHMACResponse>(
-      this.buildUrl(`/hmac/${this.encodePathSegment(request.keyId)}/verify`),
-      withHash({ data: request.message, hmac: request.hmac }, request.hashAlgorithm),
-    );
-    return mapAnswer(resp, (w) => ({
-      status: OK_STATUS,
-      keyId: request.keyId,
-      keyVersion: 0,
-      valid: w.valid === true,
-      timestamp: receivedAt(),
-    }));
+  async verifyHMAC(_request: VerifyHMACRequest): Promise<ApiResponse<VerifyHMACResponse>> {
+    return hmacUnsupported<VerifyHMACResponse>();
   }
 
   // =========================================================================
