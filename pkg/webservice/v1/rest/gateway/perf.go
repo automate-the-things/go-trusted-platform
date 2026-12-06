@@ -14,7 +14,6 @@
 package gateway
 
 import (
-	"encoding/json"
 	"net/http"
 	"strconv"
 
@@ -29,6 +28,11 @@ import (
 
 // perfBasePath matches the daemon's /api/v1/sdn/gateway/perf (#2052).
 const perfBasePath = "/sdn/gateway/perf"
+
+// maxPerfFlowsRequestBytes bounds the flows request body before it is
+// decoded (#2703 Codex P1): the request is three small fields, so a body
+// over this is refused 400 without reaching GetPerfFlows.
+const maxPerfFlowsRequestBytes = 64 << 10
 
 // PerfRouter serves the datapath performance probes with the daemon's
 // PerfFlowsRequest, PerfFlowsResponse, PerfDatapathResponse and
@@ -66,7 +70,7 @@ func (r *PerfRouter) getPerfFlows(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	var body restapi.PerfFlowsRequest
-	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+	if err := decodeOneJSON(w, req, &body, maxPerfFlowsRequestBytes); err != nil {
 		r.respWriter.Error400(w, req, restapi.ErrInvalidRequestBody{Reason: err.Error()})
 		return
 	}
