@@ -587,16 +587,32 @@ func (a *QuicBaaSIAMAdapter) ListPolicies(ctx context.Context, tenantID string, 
 		offset = 0
 	}
 	// The pinned upstream transports apply Limit to the head of the
-	// collection and return no cursor and no total, so the whole collection
-	// is listed (no Limit) and the page is cut from it here.
-	resp, err := a.client.Policy().List(ctx, tenantID, &iamsdk.ListPoliciesRequest{})
-	if err != nil {
-		return nil, err
+	// collection and return no total, so the whole collection is listed
+	// (no Limit) and the page is cut from it here. An upstream that pages
+	// with a cursor has every page consumed first, so policies past its
+	// first page are counted and reachable by offset.
+	var collected []iamsdk.Policy
+	seen := map[string]bool{}
+	cursor := ""
+	for {
+		resp, err := a.client.Policy().List(ctx, tenantID, &iamsdk.ListPoliciesRequest{Cursor: cursor})
+		if err != nil {
+			return nil, err
+		}
+		collected = append(collected, resp.Policies...)
+		if resp.NextCursor == "" {
+			break
+		}
+		// A cursor the upstream already returned would loop forever.
+		if seen[resp.NextCursor] {
+			return nil, fmt.Errorf("policy list: upstream repeated cursor %q", resp.NextCursor)
+		}
+		seen[resp.NextCursor] = true
+		cursor = resp.NextCursor
 	}
 	// The upstream's storage ranges over a map, so its order changes from
 	// call to call; pages are cut from a name-sorted copy so consecutive
 	// pages neither repeat nor omit a policy.
-	collected := slices.Clone(resp.Policies)
 	slices.SortStableFunc(collected, func(x, y iamsdk.Policy) int { return strings.Compare(x.Name, y.Name) })
 	start := min(int(offset), len(collected))
 	end := len(collected)
