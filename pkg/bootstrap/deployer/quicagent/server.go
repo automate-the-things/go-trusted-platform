@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -45,11 +46,17 @@ const runWaitDelay = 3 * time.Second
 // reading a body it will not write.
 const streamRefused quic.StreamErrorCode = 2
 
+// deployerRefused is the connection error code the agent closes with when
+// the client leaf names no deployer the agent serves.
+const deployerRefused quic.ApplicationErrorCode = 3
+
 // Server is the deploy-target side of the QUIC deploy agent. It accepts
 // only clients whose certificate verifies against the configured ClientCAs.
 type Server struct {
 	tlsConf *tls.Config
 	logger  *slog.Logger
+	// deployers are the DNS SANs a client leaf must carry one of.
+	deployers map[string]struct{}
 	// outputLimit is the Run output budget in bytes; zero means
 	// maxOutputSize.
 	outputLimit int
@@ -64,10 +71,20 @@ type Server struct {
 // NewServer returns an agent for tlsConf, which must carry the agent's
 // certificate and the CAs that issue deployer client certificates. The
 // agent forces TLS 1.3, a verified client certificate, its ALPN and the
-// FIPS curves.
-func NewServer(tlsConf *tls.Config, logger *slog.Logger) (*Server, error) {
+// FIPS curves. deployers are the names the agent serves: a client leaf
+// must carry one of them as a DNS SAN, and an empty list is an error.
+func NewServer(tlsConf *tls.Config, deployers []string, logger *slog.Logger) (*Server, error) {
 	if tlsConf == nil {
 		return nil, ErrInvalidTLSConfig{Reason: "no TLS configuration"}
+	}
+	allowed := make(map[string]struct{}, len(deployers))
+	for _, name := range deployers {
+		if name = strings.TrimSpace(name); name != "" {
+			allowed[strings.ToLower(name)] = struct{}{}
+		}
+	}
+	if len(allowed) == 0 {
+		return nil, ErrInvalidTLSConfig{Reason: "no deployer names to serve"}
 	}
 	if len(tlsConf.Certificates) == 0 && tlsConf.GetCertificate == nil {
 		return nil, ErrInvalidTLSConfig{Reason: "no agent certificate"}
@@ -101,7 +118,22 @@ func NewServer(tlsConf *tls.Config, logger *slog.Logger) (*Server, error) {
 			return c, nil
 		}
 	}
-	return &Server{tlsConf: conf, logger: logger}, nil
+	return &Server{tlsConf: conf, logger: logger, deployers: allowed}, nil
+}
+
+// checkDeployer returns ErrDeployerNotAllowed unless the client leaf, the
+// first of certs, carries one of the server's deployer names as a DNS SAN.
+// The chain itself was verified against the client CAs in the handshake.
+func (s *Server) checkDeployer(certs []*x509.Certificate) error {
+	if len(certs) == 0 {
+		return ErrDeployerNotAllowed{}
+	}
+	for _, name := range certs[0].DNSNames {
+		if _, ok := s.deployers[strings.ToLower(name)]; ok {
+			return nil
+		}
+	}
+	return ErrDeployerNotAllowed{Names: certs[0].DNSNames}
 }
 
 // hardenServerConfig forces the agent's TLS policy on conf: TLS 1.3 only,
@@ -184,9 +216,13 @@ func (s *Server) handleConn(conn *quic.Conn) {
 		s.mu.Unlock()
 	}()
 	peer := conn.RemoteAddr().String()
-	if certs := conn.ConnectionState().TLS.PeerCertificates; len(certs) > 0 {
-		s.logger.Info("deploy agent: client connected", "peer", peer, "subject", certs[0].Subject.String())
+	certs := conn.ConnectionState().TLS.PeerCertificates
+	if err := s.checkDeployer(certs); err != nil {
+		s.logger.Warn("deploy agent: deployer refused", "peer", peer, "error", err)
+		_ = conn.CloseWithError(deployerRefused, err.Error())
+		return
 	}
+	s.logger.Info("deploy agent: client connected", "peer", peer, "subject", certs[0].Subject.String())
 	for {
 		stream, err := conn.AcceptStream(conn.Context())
 		if err != nil {
