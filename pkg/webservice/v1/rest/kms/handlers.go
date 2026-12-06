@@ -444,6 +444,27 @@ func (h *Handlers) ListKeyVersions(w http.ResponseWriter, r *http.Request) {
 	if !h.ensureKMS(w, r) {
 		return
 	}
+	// The SDK forwards limit and cursor, which the daemon honours; the
+	// upstream lists every version, so the page is cut here. The cursor is
+	// the decimal index of the next version this listener issued.
+	query := r.URL.Query()
+	var limit, start int
+	if l := query.Get("limit"); l != "" {
+		n, err := strconv.Atoi(l)
+		if err != nil || n < 0 {
+			h.respWriter.Error400(w, r, &ErrInvalidRequest{Field: "limit", Reason: "must be a non-negative integer"})
+			return
+		}
+		limit = n
+	}
+	if c := query.Get("cursor"); c != "" {
+		n, err := strconv.Atoi(c)
+		if err != nil || n < 0 {
+			h.respWriter.Error400(w, r, &ErrInvalidRequest{Field: "cursor", Reason: "not a cursor this listener issued"})
+			return
+		}
+		start = n
+	}
 	ctx, cancel := h.ctx(r)
 	defer cancel()
 	resp, err := h.kms.ListKeyVersions(ctx, h.name(r))
@@ -451,8 +472,17 @@ func (h *Handlers) ListKeyVersions(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	out := &ListKeyVersionsResponse{Versions: make([]KeyVersionInfoResponse, 0, len(resp.Versions))}
-	for _, v := range resp.Versions {
+	versions := resp.Versions
+	start = min(start, len(versions))
+	end := len(versions)
+	if limit > 0 {
+		end = min(start+limit, end)
+	}
+	out := &ListKeyVersionsResponse{KeyID: resp.KeyID, Versions: make([]KeyVersionInfoResponse, 0, end-start)}
+	if end < len(versions) {
+		out.NextCursor, out.HasMore = strconv.Itoa(end), true
+	}
+	for _, v := range versions[start:end] {
 		out.Versions = append(out.Versions, KeyVersionInfoResponse{
 			Version:    v.Version,
 			Status:     v.Status.String(),

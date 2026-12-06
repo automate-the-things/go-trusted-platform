@@ -22,6 +22,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -134,16 +136,47 @@ const maxRedirects = 10
 // refuseDowngradeRedirect is the client's CheckRedirect. A 307 or 308
 // replays the POST body, so following a redirect from https to a
 // non-https URL would resend the request, secrets such as owner_password
-// included, in plaintext: such a redirect is refused before it is sent.
-// Other redirects keep Go's default limit of 10.
+// included, in plaintext: such a redirect is refused before it is sent, and
+// so is one to another origin (scheme, host or effective port), which would hand the same
+// secrets to a host the caller did not select. Redirects within the origin
+// keep Go's default limit of 10.
 func refuseDowngradeRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) > 0 && via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
 		return &MessageError{Msg: "refusing redirect from https to " + req.URL.Scheme}
+	}
+	// A 307 or 308 replays the body, which can carry a TPM seal's
+	// plaintext and password: never follow one to another origin.
+	if len(via) > 0 && !sameOrigin(via[0].URL, req.URL) {
+		return &MessageError{Msg: "refusing redirect from " + via[0].URL.Scheme + "://" + via[0].URL.Host + " to another origin " + req.URL.Scheme + "://" + req.URL.Host}
 	}
 	if len(via) >= maxRedirects {
 		return &MessageError{Msg: "stopped after 10 redirects"}
 	}
 	return nil
+}
+
+// sameOrigin reports whether a and b share scheme, hostname and effective
+// port (the scheme's default when the URL names none), so an http to https
+// redirect on one hostname, which moves from port 80 to 443, is another
+// origin.
+func sameOrigin(a, b *url.URL) bool {
+	return strings.EqualFold(a.Scheme, b.Scheme) &&
+		strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		effectivePort(a) == effectivePort(b)
+}
+
+// effectivePort is u's port, or its scheme's default when it names none.
+func effectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	}
+	return ""
 }
 
 // Close closes the MCP client.

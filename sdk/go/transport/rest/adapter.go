@@ -94,8 +94,9 @@ func Connect(ctx context.Context, opts *platform.Options) (transport.Adapter, er
 	tlsConfig := opts.ClientTLSConfig()
 
 	httpClient := &http.Client{
-		Transport: &http.Transport{TLSClientConfig: tlsConfig},
-		Timeout:   timeout,
+		Transport:     &http.Transport{TLSClientConfig: tlsConfig},
+		Timeout:       timeout,
+		CheckRedirect: sameOriginRedirect,
 	}
 
 	a := &Adapter{
@@ -140,6 +141,34 @@ func (ErrNilRoundTripper) Error() string {
 // probe, so it suits an in-process caller that serves the daemon's REST
 // handler directly, such as a test that exercises the real route table
 // against the real handler without a listener.
+// ErrRedirectLeavesOrigin is returned when the server redirects a request to
+// another origin (scheme, host or port). A 307 or 308 replays the request
+// body, which can carry key material or secrets, so such a redirect is
+// never followed.
+type ErrRedirectLeavesOrigin struct {
+	From, To string
+}
+
+func (e ErrRedirectLeavesOrigin) Error() string {
+	return fmt.Sprintf("REST adapter: refusing redirect from %s to %s: it leaves the configured origin", e.From, e.To)
+}
+
+// sameOriginRedirect is the CheckRedirect of every REST adapter client: it
+// follows a redirect only within the origin of the first request.
+func sameOriginRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) == 0 {
+		return nil
+	}
+	if len(via) >= 10 {
+		return errors.New("REST adapter: stopped after 10 redirects")
+	}
+	first := via[0].URL
+	if !strings.EqualFold(req.URL.Scheme, first.Scheme) || !strings.EqualFold(req.URL.Host, first.Host) {
+		return ErrRedirectLeavesOrigin{From: first.Scheme + "://" + first.Host, To: req.URL.Scheme + "://" + req.URL.Host}
+	}
+	return nil
+}
+
 func NewWithRoundTripper(baseURL string, rt http.RoundTripper, token string) (*Adapter, error) {
 	if baseURL == "" {
 		return nil, platform.ErrEmptyAddress
@@ -148,7 +177,7 @@ func NewWithRoundTripper(baseURL string, rt http.RoundTripper, token string) (*A
 		return nil, ErrNilRoundTripper{}
 	}
 	a := &Adapter{
-		httpClient: &http.Client{Transport: rt},
+		httpClient: &http.Client{Transport: rt, CheckRedirect: sameOriginRedirect},
 		baseURL:    strings.TrimSuffix(baseURL, "/"),
 	}
 	a.connected.Store(true)
@@ -756,6 +785,9 @@ type queryParam struct {
 	name   string
 	field  string
 	encode fieldEncoder
+	// check, when set, refuses a value the server cannot take (it returns
+	// a gRPC status error) before anything is sent.
+	check func(protoreflect.Value) error
 }
 
 // render returns the parameter's raw query values; none when it is unset.
@@ -767,6 +799,11 @@ func (q queryParam) render(rm protoreflect.Message) ([]string, error) {
 	if !ok {
 		return nil, status.Errorf(codes.Internal,
 			"REST adapter: query field %q missing on %s", q.field, rm.Descriptor().FullName())
+	}
+	if q.check != nil {
+		if err := q.check(v); err != nil {
+			return nil, err
+		}
 	}
 	if raw := q.encode(v); raw != "" {
 		return []string{raw}, nil
