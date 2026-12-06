@@ -179,9 +179,9 @@ type ManagerConfig struct {
 	QuotaEnforcer       *quota.Enforcer
 	UsageTracker        *quota.Tracker
 	// PendingDEKCleanup records tenants whose DEK deletion is still owed
-	// after their IAM record is gone. Nil selects an in-process store; a
-	// deployment with DEK isolation passes NewFilePendingDEKCleanupStore so
-	// the record survives a restart.
+	// after their IAM record is gone. Nil selects an in-process store. A
+	// durable store belongs in the system tenant (docs/SPEC.md system
+	// records), reached through the SDK; this package ships none.
 	PendingDEKCleanup PendingDEKCleanupStore
 	Config            *Config
 	Logger            *slog.Logger

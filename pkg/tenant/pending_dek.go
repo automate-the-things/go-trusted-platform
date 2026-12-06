@@ -2,11 +2,8 @@ package tenant
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"sync"
 
@@ -23,8 +20,8 @@ var ErrDEKCleanupPending = errors.New("tenant deleted; DEK cleanup pending")
 // PendingDEKCleanupStore records tenants whose DEK must still be deleted.
 // DeleteTenant adds the tenant before it deletes the IAM record and removes
 // it once the key is gone, so a crash between the two leaves a record that a
-// retry can act on. A store that must survive a restart persists the set
-// (see NewFilePendingDEKCleanupStore).
+// retry can act on. A store that must survive a restart or a node change
+// keeps the set in the system tenant; none ships in this package yet.
 type PendingDEKCleanupStore interface {
 	Add(ctx context.Context, tenantID string) error
 	Remove(ctx context.Context, tenantID string) error
@@ -69,116 +66,6 @@ func (s *memoryPendingDEKCleanup) List(_ context.Context) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return sortedIDs(s.ids), nil
-}
-
-// filePendingDEKCleanup persists the pending set as a JSON array, replaced
-// atomically (write to a temp file, fsync, rename) on every change.
-type filePendingDEKCleanup struct {
-	mu   sync.Mutex
-	path string
-}
-
-// NewFilePendingDEKCleanupStore returns a store persisted at path, so a
-// pending DEK cleanup survives a process exit.
-func NewFilePendingDEKCleanupStore(path string) (PendingDEKCleanupStore, error) {
-	if path == "" {
-		return nil, ErrInvalidRequest{Reason: "pending DEK cleanup path is required"}
-	}
-	s := &filePendingDEKCleanup{path: path}
-	if _, err := s.load(); err != nil {
-		return nil, err
-	}
-	return s, nil
-}
-
-func (s *filePendingDEKCleanup) load() (map[string]struct{}, error) {
-	ids := map[string]struct{}{}
-	b, err := os.ReadFile(s.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return ids, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read pending DEK cleanup: %w", err)
-	}
-	var list []string
-	if err := json.Unmarshal(b, &list); err != nil {
-		return nil, fmt.Errorf("decode pending DEK cleanup: %w", err)
-	}
-	for _, id := range list {
-		ids[id] = struct{}{}
-	}
-	return ids, nil
-}
-
-func (s *filePendingDEKCleanup) save(ids map[string]struct{}) error {
-	b, err := json.Marshal(sortedIDs(ids))
-	if err != nil {
-		return err
-	}
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create pending DEK cleanup dir: %w", err)
-	}
-	tmp, err := os.CreateTemp(dir, ".pending-dek-*")
-	if err != nil {
-		return fmt.Errorf("write pending DEK cleanup: %w", err)
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(b); err != nil {
-		tmp.Close()
-		return fmt.Errorf("write pending DEK cleanup: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return fmt.Errorf("sync pending DEK cleanup: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close pending DEK cleanup: %w", err)
-	}
-	if err := os.Rename(tmp.Name(), s.path); err != nil {
-		return fmt.Errorf("replace pending DEK cleanup: %w", err)
-	}
-	return nil
-}
-
-func (s *filePendingDEKCleanup) update(fn func(map[string]struct{})) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ids, err := s.load()
-	if err != nil {
-		return err
-	}
-	fn(ids)
-	return s.save(ids)
-}
-
-func (s *filePendingDEKCleanup) Add(_ context.Context, id string) error {
-	return s.update(func(ids map[string]struct{}) { ids[id] = struct{}{} })
-}
-
-func (s *filePendingDEKCleanup) Remove(_ context.Context, id string) error {
-	return s.update(func(ids map[string]struct{}) { delete(ids, id) })
-}
-
-func (s *filePendingDEKCleanup) Has(_ context.Context, id string) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ids, err := s.load()
-	if err != nil {
-		return false, err
-	}
-	_, ok := ids[id]
-	return ok, nil
-}
-
-func (s *filePendingDEKCleanup) List(_ context.Context) ([]string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ids, err := s.load()
-	if err != nil {
-		return nil, err
-	}
-	return sortedIDs(ids), nil
 }
 
 func sortedIDs(ids map[string]struct{}) []string {
