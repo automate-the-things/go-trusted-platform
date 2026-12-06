@@ -94,6 +94,28 @@ function count(sent: { method: string; path: string }[], key: string) {
   return sent.filter((r) => `${r.method} ${r.path}` === key).length;
 }
 
+// hold keeps the stubbed control plane's answer to one "METHOD /path"
+// request until release() is called, so a test sees the page while that
+// request is in flight. The key matches the decoded path.
+function hold(key: string): () => void {
+  let release!: () => void;
+  const held = new Promise<void>((r) => {
+    release = r;
+  });
+  const answer = globalThis.fetch;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (`${(init?.method ?? 'GET').toUpperCase()} ${url.pathname}` === key) {
+        await held;
+      }
+      return answer(input, init);
+    })
+  );
+  return release;
+}
+
 describe('PXEDeviceClient', () => {
   afterEach(() => {
     cleanup();
@@ -180,6 +202,56 @@ describe('PXEDeviceClient', () => {
 
     expect(count(sent, 'POST /api/v1/pxe/start')).toBe(1);
     expect(count(sent, 'POST /api/v1/pxe/stop')).toBe(1);
+  });
+
+  // Codex review 6207678459: Start stayed enabled while a confirmed Stop ran,
+  // and its completion cleared the shared pending value, so the Stop confirm
+  // became clickable again while its request was still running.
+  it('keeps every write entry point disabled while a write is in flight', async () => {
+    stub({
+      'POST /api/v1/pxe/start': ok({ status: { success: true } }),
+      'POST /api/v1/pxe/stop': ok({ status: { success: true } }),
+    });
+    const release = hold('POST /api/v1/pxe/stop');
+    await renderPage();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop PXE service' }));
+    const confirm = await screen.findByTestId('pxe-device-confirm');
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Confirm' }));
+
+    const start = screen.getByRole('button', { name: 'Start PXE service' }) as HTMLButtonElement;
+    await waitFor(() => expect(start.disabled).toBe(true));
+    for (const name of ['Stop PXE service', 'Set state']) {
+      expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true);
+    }
+    expect((within(confirm).getByRole('button', { name: 'Confirm' }) as HTMLButtonElement).disabled).toBe(true);
+
+    release();
+    await screen.findByText(/PXE service stopped/);
+    await waitFor(() => expect(start.disabled).toBe(false));
+  });
+
+  // Codex review 6207678459: the Events card said "No events recorded."
+  // while the first events read was still pending.
+  it('shows the events as loading, not empty, until the events read answers', async () => {
+    stub();
+    const release = hold('GET /api/v1/pxe/devices/dev-1/events');
+    await renderPage();
+
+    const card = screen.getByTestId('pxe-events');
+    await waitFor(() => expect(card.textContent).toContain('Loading events'));
+    expect(card.textContent).not.toContain('No events recorded.');
+
+    release();
+    await within(card).findByText('INSTALL_STARTED');
+  });
+
+  it('says no events recorded only when the events read answers an empty list', async () => {
+    stub({ [EVENTS_PATH]: ok({ events: [] }) });
+    await renderPage();
+
+    const card = screen.getByTestId('pxe-events');
+    await waitFor(() => expect(card.textContent).toContain('No events recorded.'));
   });
 
   it('sends nothing when a confirm step is cancelled', async () => {
