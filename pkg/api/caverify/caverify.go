@@ -617,39 +617,125 @@ func overlapEnd(certs []*x509.Certificate) (time.Time, bool) {
 // builds for that anchor, so the anchor's issuer is asked about it too: a
 // supplied trust anchor never hides the platform's revocation of it. A
 // chain whose anchor the platform CA does not issue is kept as it is.
-func platformAnchoredChains(ca PlatformCA, chains [][]*x509.Certificate) [][]*x509.Certificate {
+func platformAnchoredChains(ca PlatformCA, chains [][]*x509.Certificate) []anchoredChain {
+	out := make([]anchoredChain, 0, len(chains))
 	if ca == nil {
-		return chains
+		for _, c := range chains {
+			out = append(out, anchoredChain{trust: c, revocation: c})
+		}
+		return out
 	}
-	above := make(map[*x509.Certificate][][]*x509.Certificate)
-	out := make([][]*x509.Certificate, 0, len(chains))
+	type above struct {
+		paths [][]*x509.Certificate
+		err   error
+	}
+	seen := make(map[*x509.Certificate]above)
 	for _, c := range chains {
 		if len(c) == 0 {
 			continue
 		}
 		anchor := c[len(c)-1]
-		ext, seen := above[anchor]
-		if !seen {
-			if platformChains, err := chainsAt(ca, nil, anchor, time.Now()); err == nil {
-				for _, p := range platformChains {
-					if len(p) > 1 {
-						ext = append(ext, p)
-					}
-				}
-			}
-			above[anchor] = ext
+		ext, ok := seen[anchor]
+		if !ok {
+			ext.paths, ext.err = platformPathsAbove(ca, anchor)
+			seen[anchor] = ext
 		}
-		if len(ext) == 0 {
-			out = append(out, c)
+		if ext.err != nil {
+			out = append(out, anchoredChain{trust: c, err: ext.err})
 			continue
 		}
-		for _, p := range ext {
+		if len(ext.paths) == 0 {
+			out = append(out, anchoredChain{trust: c, revocation: c})
+			continue
+		}
+		for _, p := range ext.paths {
 			extended := make([]*x509.Certificate, 0, len(c)-1+len(p))
 			extended = append(extended, c[:len(c)-1]...)
-			out = append(out, append(extended, p...))
+			out = append(out, anchoredChain{trust: c, revocation: append(extended, p...)})
 		}
 	}
 	return out
+}
+
+// anchoredChain is one verified chain to a caller-supplied anchor. trust
+// is the verified trust path; revocation extends it with the platform
+// issuers above the anchor, whose records still decide revocation. err
+// is set when the anchor names a platform issuer that could not be
+// authenticated, so its record cannot be consulted.
+type anchoredChain struct {
+	trust      []*x509.Certificate
+	revocation []*x509.Certificate
+	err        error
+}
+
+// platformPathsAbove returns the platform paths from anchor to the
+// platform root, each longer than the anchor alone, used only to find
+// the revocation records of the issuers above anchor. An anchor that
+// names a platform CA as its issuer is authenticated independently of
+// its issuers' current validity: at now, then at the end of the
+// validity overlap with the platform issuers. When that cannot finish
+// the error says so. Other anchors with no platform path return none.
+func platformPathsAbove(ca PlatformCA, anchor *x509.Certificate) ([][]*x509.Certificate, error) {
+	var root, inter *x509.Certificate
+	if r, err := ca.TrustedRoot(); err == nil {
+		root = r
+	}
+	if i, err := ca.TrustedIntermediate(); err == nil {
+		inter = i
+	}
+	claimsPlatformIssuer := false
+	if !bytes.Equal(anchor.RawIssuer, anchor.RawSubject) {
+		for _, c := range []*x509.Certificate{root, inter} {
+			if c != nil && !c.Equal(anchor) && bytes.Equal(anchor.RawIssuer, c.RawSubject) {
+				claimsPlatformIssuer = true
+			}
+		}
+	}
+	times := []time.Time{time.Now()}
+	if claimsPlatformIssuer {
+		for _, certs := range [][]*x509.Certificate{{anchor, inter, root}, {anchor, root}} {
+			if at, ok := overlapEnd(certs); ok {
+				times = append(times, at)
+			}
+		}
+	}
+	roots := x509.NewCertPool()
+	if root != nil {
+		roots.AddCert(root)
+	}
+	intermediates := x509.NewCertPool()
+	if inter != nil {
+		intermediates.AddCert(inter)
+	}
+	var lastErr error
+	for _, at := range times {
+		all, err := anchor.Verify(x509.VerifyOptions{
+			Roots:         roots,
+			Intermediates: intermediates,
+			CurrentTime:   at,
+			KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+		})
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		var paths [][]*x509.Certificate
+		for _, p := range all {
+			if len(p) > 1 {
+				paths = append(paths, p)
+			}
+		}
+		if len(paths) > 0 {
+			return paths, nil
+		}
+	}
+	if claimsPlatformIssuer {
+		if lastErr == nil {
+			lastErr = errors.New("no platform path above it")
+		}
+		return nil, fmt.Errorf("platform issuer of anchor %q not authenticated: %w", anchor.Subject.CommonName, lastErr)
+	}
+	return nil, nil
 }
 
 func Verify(ctx context.Context, ca PlatformCA, resolve Resolver, req Request) Result {
@@ -690,7 +776,19 @@ func Verify(ctx context.Context, ca PlatformCA, resolve Resolver, req Request) R
 		// (the target itself, or a CA above it such as the platform
 		// intermediate) still carries the anchor's issuer verdict: a
 		// recorded revocation, or a lookup that fails.
-		revoked, passing, err := ChainsRevocation(ctx, platformAnchoredChains(ca, chains), resolve)
+		var revocationPaths [][]*x509.Certificate
+		var anchorErrs []error
+		for _, a := range platformAnchoredChains(ca, chains) {
+			if a.err != nil {
+				anchorErrs = append(anchorErrs, a.err)
+				continue
+			}
+			revocationPaths = append(revocationPaths, a.revocation)
+		}
+		revoked, passing, err := ChainsRevocation(ctx, revocationPaths, resolve)
+		if err != nil && len(anchorErrs) > 0 {
+			err = fmt.Errorf("%w: %w", err, errors.Join(anchorErrs...))
+		}
 		switch {
 		case revoked:
 			res.Revoked = true
