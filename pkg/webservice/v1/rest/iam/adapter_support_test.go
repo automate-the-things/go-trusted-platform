@@ -186,13 +186,34 @@ func TestSupportsOperation_EmbeddedTableMatchesTransport(t *testing.T) {
 	ctx := context.Background()
 	client, f := embeddedIAM(t)
 	adapter := NewQuicBaaSIAMAdapter(client)
-	for _, op := range []string{OpValidatePolicy, OpUpdatePolicy, OpUpdateApp, OpRotateAppSecret} {
+	for _, op := range []string{OpValidatePolicy, OpUpdatePolicy, OpUpdateApp, OpRotateAppSecret, OpTestPolicy} {
 		method, ok := backendMethods[op]
 		require.True(t, ok, op)
 		_, err := f.SDK().Transport().Request(ctx, method.service, method.method, nil)
 		assert.Equal(t, isUnknownMethod(err), !adapter.SupportsOperation(ctx, op), op)
 	}
 	assert.True(t, adapter.SupportsOperation(ctx, "GetApp"), "an operation outside the table is served")
+}
+
+// The embedded server's answer to a real TestPolicy call matches what
+// /capabilities advertises for it: a named, stored policy and a full test
+// case still reach a backend without the method, so Run test must be off.
+func TestTestPolicy_EmbeddedAnswerMatchesCapability(t *testing.T) {
+	ctx := context.Background()
+	client, _ := embeddedIAM(t)
+	adapter := NewQuicBaaSIAMAdapter(client)
+	_, err := adapter.CreatePolicy(ctx, supportTenant, &CreatePolicyRequest{
+		Name:     "test-policy-capability",
+		SpecYAML: "spec:\n  rules:\n    - name: r\n      effect: allow\n      actions: [\"read\"]\n      resources: [\"*\"]\n",
+	})
+	require.NoError(t, err)
+	_, err = adapter.TestPolicy(ctx, supportTenant, &TestPolicyRequest{
+		PolicyName: "test-policy-capability",
+		SubjectID:  "user:bob",
+		Action:     "read",
+		Resource:   "kv://x",
+	})
+	assert.Equal(t, err == nil, adapter.SupportsOperation(ctx, OpTestPolicy), "TestPolicy err: %v", err)
 }
 
 // scriptedSupportClient answers the typed capability call from a script.
@@ -242,6 +263,8 @@ func TestRouter_GatesFlatAndTenantRoutes(t *testing.T) {
 		"PUT /policies/{id}":                       true,
 		"PUT /apps/{id}":                           true,
 		"POST /apps/{id}/rotate":                   true,
+		"POST /policies/test":                      true,
+		"POST /tenants/{tenant}/policies/test":     true,
 		"POST /tenants/{tenant}/policies/validate": true,
 		"PUT /tenants/{tenant}/policies/{id}":      true,
 		"PUT /tenants/{tenant}/apps/{id}":          true,
