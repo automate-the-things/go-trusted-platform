@@ -48,21 +48,47 @@ func parsePolicyRulesFromYAML(specYAML string) ([]iamsdk.Rule, error) {
 		When      []interface{} `yaml:"when"`
 		Unless    []interface{} `yaml:"unless"`
 	}
+	// Rules are decoded as nodes so each rule's keys can be checked:
+	// yaml.Unmarshal drops unknown keys, and a misspelled subjects or
+	// effect key would then broaden the rule. The document's metadata
+	// (apiVersion, kind, metadata, other spec fields) stays free-form.
+	knownRuleKeys := map[string]bool{
+		"name": true, "effect": true, "priority": true, "actions": true,
+		"resources": true, "subjects": true, "when": true, "unless": true,
+	}
 	var doc struct {
 		Spec struct {
-			Rules []yamlRule `yaml:"rules"`
+			Rules []yaml.Node `yaml:"rules"`
 		} `yaml:"spec"`
-		Rules []yamlRule `yaml:"rules"`
+		Rules []yaml.Node `yaml:"rules"`
 	}
 	if err := yaml.Unmarshal([]byte(specYAML), &doc); err != nil {
 		return nil, ErrInvalidPolicySpec{Reason: "spec_yaml is not a YAML policy document: " + err.Error()}
 	}
-	src := doc.Spec.Rules
-	if len(src) == 0 {
-		src = doc.Rules
+	nodes := doc.Spec.Rules
+	if len(nodes) == 0 {
+		nodes = doc.Rules
 	}
-	if len(src) == 0 {
+	if len(nodes) == 0 {
 		return nil, nil
+	}
+	src := make([]yamlRule, 0, len(nodes))
+	for i := range nodes {
+		n := &nodes[i]
+		if n.Kind != yaml.MappingNode {
+			return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf("rule %d is not a mapping", i+1)}
+		}
+		for k := 0; k+1 < len(n.Content); k += 2 {
+			if key := n.Content[k].Value; !knownRuleKeys[key] {
+				return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf(
+					"rule %d has unknown field %q; a rule takes name, effect, priority, actions and resources", i+1, key)}
+			}
+		}
+		var r yamlRule
+		if err := n.Decode(&r); err != nil {
+			return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf("rule %d: %v", i+1, err)}
+		}
+		src = append(src, r)
 	}
 	out := make([]iamsdk.Rule, 0, len(src))
 	for _, r := range src {
