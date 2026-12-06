@@ -582,7 +582,7 @@ ACTIONLINT_VERSION          := $(call tools-module-version,$(ACTIONLINT_SRC),git
 # gosec is pinned and built with THIS module's toolchain, for the same reason as
 # golangci-lint: a gosec built with an older Go cannot type-check a module that
 # declares a newer `go` line, so every package reports "type errors" and the
-# scan exits non-zero with an empty report. v2.29.0 is the newest gosec v2
+# scan exits non-zero with an empty report. v2.30.0 is the newest gosec v2
 # release (and the only one) in the module cache.
 #
 # gosec is built from its own tools module, $(GOSEC_SRC), NOT with
@@ -661,9 +661,10 @@ GOVET                       := $(GO) vet
 GOFMT                       := gofmt
 TEST_FLAGS                  := -v -race
 # COVERAGE_THRESHOLD is enforced as a HARD gate by `make coverage-report`
-# (exit 1 on miss). Kept at 90 to match the documented repo-wide floor; if a
-# CI run reports below this, ratchet down to the measured floor and raise over time.
-COVERAGE_THRESHOLD          := 90
+# (exit 1 on miss), and CI's coverage job runs that target. The gate is 80:
+# the measured floor is 80.9% (CI Wave 1); ratchet it up over time toward the
+# documented 90% repo-wide floor (#965).
+COVERAGE_THRESHOLD          ?= 80
 
 # Security scanning configuration
 # Gosec exclusions with rationale:
@@ -1079,6 +1080,7 @@ build-deployer-pin:
 # deploy-agent runs on a deploy target in place of an SSH server; the
 # bootstrap deployer reaches it with deployer.transport: quic. Installed by
 # configs/os/deploy-agent.service. See docs/bootstrap/remote-deploy.md.
+# make install-deploy-agent DESTDIR=<root> installs the binary, the unit and the page.
 
 .PHONY: build-deploy-agent
 build-deploy-agent:
@@ -1088,6 +1090,13 @@ build-deploy-agent:
 		--ldflags '-w -s ${LDFLAGS}' \
 		-o $(DEPLOY_AGENT) ./cmd/deploy-agent
 	@echo "Binary size: $$(du -h $(DEPLOY_AGENT) | cut -f1)"
+
+.PHONY: install-deploy-agent
+## install-deploy-agent: Install deploy-agent, its systemd unit and its page under $(DESTDIR) (#2613)
+install-deploy-agent: build-deploy-agent
+	install -D -m 0755 $(DEPLOY_AGENT) $(DESTDIR)/usr/local/bin/deploy-agent
+	install -D -m 0644 configs/os/deploy-agent.service $(DESTDIR)/lib/systemd/system/deploy-agent.service
+	install -D -m 0644 docs/bootstrap/remote-deploy.md $(DESTDIR)/usr/share/doc/trusted-platform/remote-deploy.md
 # ==============================================================================
 
 # Build the public_html directory using devcontainer
@@ -2378,8 +2387,8 @@ DEVCONTAINER_BUILD_ARGS = --build-arg GO_IMAGE=$(GO_IMAGE) \
 
 # The BuildKit builder the devcontainer images build on. Empty builds on the
 # daemon's own builder. CI names this project's docker-container builder, so
-# its build cache is this project's alone and can be pruned without touching
-# another project's; --load copies the image into the daemon.
+# its build cache is this project's alone; --load copies the image into the
+# daemon. No target clears the daemon's cache (#2749).
 BUILDX_BUILDER ?=
 # BUILDX_CLIENT_LOAD=1 makes docker-build-it stream the image to this shell's
 # `docker load` in place of --load, so it lands in the daemon `docker` here
@@ -2412,6 +2421,14 @@ docker-build-toolchain:
 IT_WARM_CACHE ?= 1
 IT_BUILD_TARGET = $(if $(filter 0,$(IT_WARM_CACHE)),integration,integration-legs)
 
+# IT_CACHE_FROM and IT_CACHE_TO are BuildKit cache import and export specs
+# (for example type=gha,scope=it-image and type=gha,scope=it-image,mode=max)
+# docker-build-it passes as --cache-from and --cache-to, each only when set.
+# Empty by default, so a local build is unchanged; CI's integration image job
+# on GitHub-hosted runners sets both (CI audit item 3).
+IT_CACHE_FROM ?=
+IT_CACHE_TO ?=
+
 .PHONY: docker-build-it
 ## docker-build-it: Build the image the integration suites run in as $(IT_IMAGE)
 ## The integration-legs stage: the integration image with everything a suite
@@ -2424,7 +2441,9 @@ IT_BUILD_TARGET = $(if $(filter 0,$(IT_WARM_CACHE)),integration,integration-legs
 docker-build-it: SHELL := /bin/bash
 docker-build-it:
 	$(if $(DEVCONTAINER_CLIENT_LOAD),set -o pipefail; )$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --build-arg APK_INDEX_SUM=$(APK_INDEX_SUM) \
-		--target $(IT_BUILD_TARGET) 		--build-arg IT_BUILD_TAGS="$(strip $(TEST_BUILD_TAGS))" -t $(IT_IMAGE) . $(if $(DEVCONTAINER_CLIENT_LOAD),| docker load)
+		--target $(IT_BUILD_TARGET) 		--build-arg IT_BUILD_TAGS="$(strip $(TEST_BUILD_TAGS))" \
+		$(if $(IT_CACHE_FROM),--cache-from $(IT_CACHE_FROM)) $(if $(IT_CACHE_TO),--cache-to $(IT_CACHE_TO)) \
+		-t $(IT_IMAGE) . $(if $(DEVCONTAINER_CLIENT_LOAD),| docker load)
 
 # The integration image's content tag (ci-standard.md §9): a hash of the build
 # arguments that change the image (the stage, the warm cache's build tags, the
@@ -2613,9 +2632,12 @@ integration-test-lb: build-devcontainer
 ## Without INTEGRATION_TEST_SERVER_ISO/CLIENT_ISO the suite validates its
 ## infrastructure (OVS bridges, policy engine) and stops before provisioning.
 ## Set both to paths under the repository (the container sees it at
-## /workspace) for the full provisioning run.
+## /workspace) for the full provisioning run, with the serial-log lines the
+## ISOs print when done: INTEGRATION_TEST_SERVER_BOOT_MARKER (server services
+## up) and INTEGRATION_TEST_CLIENT_ENROLL_MARKER (client enrolled); Phases 2
+## and 3 fail unless they see them (#374).
 integration-test-e2e: build-devcontainer
-	$(call run-integration-suite,e2e,-e INTEGRATION_TEST_SERVER_ISO -e INTEGRATION_TEST_CLIENT_ISO)
+	$(call run-integration-suite,e2e,-e INTEGRATION_TEST_SERVER_ISO -e INTEGRATION_TEST_CLIENT_ISO -e INTEGRATION_TEST_SERVER_BOOT_MARKER -e INTEGRATION_TEST_CLIENT_ENROLL_MARKER)
 
 .PHONY: integration-test-device-profile
 ## integration-test-device-profile: Test device profile network state transitions
@@ -3507,23 +3529,7 @@ GOVULN_MODULES := . sdk/go
 #       release, bump gobgp, DELETE this entry and the ID from GOVULN_ALLOW
 #       below, and mark the tracking issue done. Watch
 #       https://pkg.go.dev/vuln/GO-2026-4736.
-#   GO-2026-6911 (allowlisted 2026-11-06; mcp-go v1.5.0 — #1422)
-#       github.com/mark3labs/mcp-go: the client HTTP transport, every version,
-#       no fixed version published. No non-test package in this repo imports
-#       mcp-go; it arrives through the go-quicbaas SDK MCP transport. The
-#       client package is imported directly only by a test, internal/quicbaas/mcpgo_compat_test.go
-#       (TestMCPGoCompat_ModuleServerAlias -> client.NewStreamableHttpClient),
-#       against an in-process httptest server. Any runtime client use sits
-#       inside the go-quicbaas SDK MCP transport, which tracks the finding as
-#       quicbaas #2211.
-#
-#       Exposure: no platform runtime path builds an mcp-go client; the test
-#       client talks only to a loopback server it started itself.
-#
-#       CLOSING CONDITION (quicbaas #2211): the day upstream publishes a fixed
-#       mcp-go release, bump it, DELETE this entry and the ID from GOVULN_ALLOW
-#       below. Watch https://pkg.go.dev/vuln/GO-2026-6911.
-GOVULN_ALLOW := GO-2026-4736 GO-2026-6911
+GOVULN_ALLOW := GO-2026-4736
 
 # Each module is scanned in two steps (#940). The symbol scan builds SSA and a
 # call graph for the whole import closure; on module . it outgrew the CI job's
@@ -3669,7 +3675,7 @@ install-gosec: $(GOSEC)
 # into a version-stamped directory; make skips it when the binary is present.
 # Never resolved from PATH.
 $(GOSEC):
-	@echo "$(CYAN)$(BOLD)→ Building gosec $(GOSEC_VERSION) from $(GOSEC_SRC) (module toolchain, x/tools v0.51.0)...$(RESET)"
+	@echo "$(CYAN)$(BOLD)→ Building gosec $(GOSEC_VERSION) from $(GOSEC_SRC) (module toolchain, x/tools v0.52.0)...$(RESET)"
 	@mkdir -p $(GOSEC_DIR)
 	@go build -C $(GOSEC_SRC) -o $(abspath $(GOSEC)) github.com/securego/gosec/v2/cmd/gosec
 

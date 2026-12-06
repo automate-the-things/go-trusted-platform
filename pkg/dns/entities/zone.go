@@ -24,8 +24,8 @@ import (
 // When nil, the global DNSSECConfig defaults are used for zone signing.
 type Zone struct {
 	ID          uint64            `json:"id" yaml:"id" mapstructure:"id"`
-	Name        string            `json:"name" yaml:"name" mapstructure:"name"`
-	TenantID    string            `json:"tenant_id" yaml:"tenant_id" mapstructure:"tenant_id"`
+	Name        string            `json:"name" yaml:"name" mapstructure:"name" index:"unique,ci"`
+	TenantID    string            `json:"tenant_id" yaml:"tenant_id" mapstructure:"tenant_id" index:"true"`
 	TTL         uint32            `json:"ttl" yaml:"ttl" mapstructure:"ttl"`
 	KSK         *common.KeyConfig `json:"ksk,omitempty" yaml:"ksk,omitempty" mapstructure:"ksk"`
 	ZSK         *common.KeyConfig `json:"zsk,omitempty" yaml:"zsk,omitempty" mapstructure:"zsk"`
@@ -34,6 +34,12 @@ type Zone struct {
 	Internal    bool              `json:"internal" yaml:"internal" mapstructure:"internal"`
 	CreatedAt   time.Time         `json:"created_at" yaml:"created_at" mapstructure:"created_at"`
 	UpdatedAt   time.Time         `json:"updated_at" yaml:"updated_at" mapstructure:"updated_at"`
+	// PendingAddressRecords lists the template address records held back
+	// because their public address was not configured, as "A/<name>" and
+	// "AAAA/<name>" keys. Only these are restored once an address is set,
+	// so records an operator deleted or replaced stay as the operator left
+	// them.
+	PendingAddressRecords []string `json:"pending_address_records,omitempty" yaml:"pending_address_records,omitempty" mapstructure:"pending_address_records,omitempty"`
 }
 
 func (z *Zone) SetEntityID(id uint64) {
