@@ -203,7 +203,9 @@ export default function KMSCryptoToolsPage() {
           <CardDescription>The KMS backend this server uses</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          {status.data && (
+          {/* useApi keeps the last data when a refresh fails: show it only
+              while the latest read succeeded, never beside its error. */}
+          {status.data && !status.error && (
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
               <dt className="font-medium">Backend</dt>
               <dd>{status.data.backendType}</dd>
