@@ -31,6 +31,13 @@ function answer(mockClient: ApiClient, method: 'get' | 'post', data: unknown): v
   vi.mocked(mockClient[method]).mockResolvedValue({ success: true, data } as never);
 }
 
+/** Known answers: the base64 digests of "hello" (aGVsbG8=). */
+const HELLO_DIGESTS: Readonly<Record<string, string>> = {
+  SHA256: 'LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=',
+  SHA384: 'WeF0h3dEjGnea4ANejO7+5/xtGPkQ1TDVTvNucZm+pASWjx5+QOXvfX2oT3oKGhP',
+  SHA512: 'm3HSJL1i83hdltRq0+o9czGb+8KJDKra4t/3JRlnPKcjI8PZm6XBHXx6zG4UuMXaDEZjR1wuXDre9G9zvN7AQw==',
+};
+
 describe('KMSService crypto wire shapes', () => {
   let service: KMSService;
   let mockClient: ApiClient;
@@ -43,12 +50,12 @@ describe('KMSService crypto wire shapes', () => {
   });
 
   it('hash posts { data, hash } to /v1/kms/hash and maps digest', async () => {
-    answer(mockClient, 'post', { hash: 'SHA-256', digest: 'ZGlnZXN0' });
+    answer(mockClient, 'post', { hash: 'SHA-256', digest: HELLO_DIGESTS.SHA256 });
     const resp = await service.hash({ data: 'aGVsbG8=', algorithm: 'SHA256' as never });
     const { url, body } = posted(mockClient);
     expect(url.endsWith('/v1/kms/hash')).toBe(true);
     expect(body).toEqual({ data: 'aGVsbG8=', hash: 'SHA256', algorithm: 2 });
-    expect(resp.data?.hash).toBe('ZGlnZXN0');
+    expect(resp.data?.hash).toBe(HELLO_DIGESTS.SHA256);
     expect(resp.data?.algorithm).toBe('SHA256');
   });
 
@@ -56,7 +63,7 @@ describe('KMSService crypto wire shapes', () => {
     ['SHA-384', 'SHA384'],
     ['SHA-512', 'SHA512'],
   ])('hash maps the server name %s to %s', async (wire, sdk) => {
-    answer(mockClient, 'post', { hash: wire, digest: 'ZGlnZXN0' });
+    answer(mockClient, 'post', { hash: wire, digest: HELLO_DIGESTS[sdk] });
     const resp = await service.hash({ data: 'aGVsbG8=', algorithm: sdk as never });
     expect(resp.success).toBe(true);
     expect(resp.data?.algorithm).toBe(sdk);
@@ -81,7 +88,7 @@ describe('KMSService crypto wire shapes', () => {
   );
 
   it('hash refuses an answer naming another algorithm than the one asked', async () => {
-    answer(mockClient, 'post', { hash: 'SHA-256', digest: 'ZGlnZXN0' });
+    answer(mockClient, 'post', { hash: 'SHA-256', digest: HELLO_DIGESTS.SHA256 });
     const resp = await service.hash({ data: 'aGVsbG8=', algorithm: 'SHA384' as never });
     expect(resp.success).toBe(false);
     expect(resp.data).toBeUndefined();
@@ -103,11 +110,28 @@ describe('KMSService crypto wire shapes', () => {
     ['SHA384', 3],
     ['SHA512', 4],
   ])('hash maps the daemon reply {algorithm, hash, timestamp} for %s', async (sdk, num) => {
-    answer(mockClient, 'post', { algorithm: num, hash: 'ZGlnZXN0', timestamp: 1700000000 });
+    answer(mockClient, 'post', { algorithm: num, hash: HELLO_DIGESTS[sdk], timestamp: 1700000000 });
     const resp = await service.hash({ data: 'aGVsbG8=', algorithm: sdk as never });
     expect(resp.success).toBe(true);
     expect(resp.data?.algorithm).toBe(sdk);
-    expect(resp.data?.hash).toBe('ZGlnZXN0');
+    expect(resp.data?.hash).toBe(HELLO_DIGESTS[sdk]);
+  });
+
+  it.each([
+    ['a daemon reply with no digest', { algorithm: 2, timestamp: 1700000000 }],
+    ['a daemon reply with an empty digest', { algorithm: 2, hash: '' }],
+    ['a daemon reply with a six-byte digest', { algorithm: 2, hash: 'ZGlnZXN0' }],
+    ['a daemon reply with a SHA-384 length digest', { algorithm: 2, hash: HELLO_DIGESTS.SHA384 }],
+    ['a daemon reply with a digest that is not base64', { algorithm: 2, hash: 'LPJNul!wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=' }],
+    ['a webservice reply with an empty digest', { hash: 'SHA-256', digest: '' }],
+    ['a webservice reply with a six-byte digest', { hash: 'SHA-256', digest: 'ZGlnZXN0' }],
+    ['a webservice reply with a SHA-512 length digest', { hash: 'SHA-256', digest: HELLO_DIGESTS.SHA512 }],
+  ])('hash refuses %s for a SHA256 request', async (_name, wire) => {
+    answer(mockClient, 'post', wire);
+    const resp = await service.hash({ data: 'aGVsbG8=', algorithm: 'SHA256' as never });
+    expect(resp.success).toBe(false);
+    expect(resp.data).toBeUndefined();
+    expect(resp.error?.code).toBe('MALFORMED_DIGEST');
   });
 
   it('hash refuses a daemon reply naming another algorithm number than the one asked', async () => {
