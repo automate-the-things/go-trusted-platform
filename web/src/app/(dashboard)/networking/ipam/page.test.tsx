@@ -2,12 +2,25 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChangeEvent, ReactNode } from "react";
 
-// #1844: the page drives the gateway IPAM REST routes with fetch; these
-// tests stub fetch, the boundary the browser crosses.
+// #1844: the page reads the pools and allocations with fetch; these tests
+// stub fetch, the boundary the browser crosses. #2051: create, get, update
+// and delete go through the SDK's GatewayService (useGateway), mocked here.
 
-const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
+const { toast, gateway } = vi.hoisted(() => ({
+  toast: vi.fn(),
+  gateway: {
+    createIPAMPool: vi.fn(),
+    getIPAMPool: vi.fn(),
+    updateIPAMPool: vi.fn(),
+    deleteIPAMPool: vi.fn(),
+  },
+}));
 
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
+vi.mock("@/hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks")>()),
+  useGateway: () => gateway,
+}));
 
 type Row = Record<string, unknown> & { id: string };
 type Column = { id?: string; accessorKey?: string; cell?: (ctx: { row: { getValue: (k: string) => unknown; original: Row } }) => ReactNode };
@@ -120,6 +133,15 @@ function input(id: string): HTMLInputElement {
 beforeEach(() => {
   calls = [];
   toast.mockReset();
+  for (const fn of Object.values(gateway)) fn.mockReset();
+  gateway.createIPAMPool.mockResolvedValue({ success: true, data: {} });
+  gateway.updateIPAMPool.mockResolvedValue({ success: true, data: {} });
+  gateway.deleteIPAMPool.mockResolvedValue({ success: true, data: {} });
+  // By default the server answers the edit read with the row as listed.
+  gateway.getIPAMPool.mockImplementation(async (id: string) => ({
+    success: true,
+    data: [poolA, poolB].find((p) => p.id === id),
+  }));
 });
 
 afterEach(() => {
@@ -185,8 +207,8 @@ describe("IPAMPage", () => {
     await waitFor(() => expect(calls.some((c) => c.url === "/api/v1/sdn/gateway/ipam/pools?zone=control-plane")).toBe(true));
   });
 
-  it("creates a pool, leaving empty optional fields out", async () => {
-    serve(listing([], (method) => (method === "POST" ? json(200, { payload: {} }) : undefined)));
+  it("creates a pool through createIPAMPool, leaving empty optional fields out", async () => {
+    serve(listing([]));
     render(<IPAMPage />);
     await waitFor(() => expect(calls).toHaveLength(1));
 
@@ -198,12 +220,14 @@ describe("IPAMPage", () => {
     const dialog = screen.getByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Create Pool" }));
 
-    await waitFor(() => expect(calls.find((c) => c.method === "POST")).toBeTruthy());
-    expect(calls.find((c) => c.method === "POST")).toEqual({
-      method: "POST",
-      url: "/api/v1/sdn/gateway/ipam/pools",
-      body: { name: "edge", cidr: "192.0.2.0/24", reserved: ["192.0.2.1/32", "192.0.2.8/30"] },
+    await waitFor(() => expect(gateway.createIPAMPool).toHaveBeenCalledTimes(1));
+    // The SDK posts the object as JSON, so undefined fields never reach the wire.
+    expect(JSON.parse(JSON.stringify(gateway.createIPAMPool.mock.calls[0][0]))).toEqual({
+      name: "edge",
+      cidr: "192.0.2.0/24",
+      reserved: ["192.0.2.1/32", "192.0.2.8/30"],
     });
+    expect(calls.some((c) => c.method !== "GET")).toBe(false);
     await waitFor(() => expect(toast).toHaveBeenCalledWith({ title: "Pool created", variant: "success" }));
     await waitFor(() => expect(calls.filter((c) => c.method === "GET")).toHaveLength(2));
   });
@@ -219,11 +243,12 @@ describe("IPAMPage", () => {
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Create Pool" }));
 
     await new Promise((r) => setTimeout(r, 20));
-    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    expect(gateway.createIPAMPool).not.toHaveBeenCalled();
   });
 
   it("toasts a failed create with the server's error", async () => {
-    serve(listing([], (method) => (method === "POST" ? json(409, { error: "CIDR overlaps pool-a" }) : undefined)));
+    serve(listing([]));
+    gateway.createIPAMPool.mockResolvedValue({ success: false, error: { code: "CONFLICT", message: "CIDR overlaps pool-a", status: 409 } });
     render(<IPAMPage />);
     await waitFor(() => expect(calls).toHaveLength(1));
 
@@ -239,43 +264,63 @@ describe("IPAMPage", () => {
     expect(screen.getByText("Create IPAM Pool")).toBeTruthy();
   });
 
-  it("edits a pool: prefills the form and PUTs every field but the CIDR", async () => {
-    serve(listing([poolA], (method) => (method === "PUT" ? json(200, { payload: {} }) : undefined)));
+  it("edits a pool: shows what getIPAMPool answers and updates every field but the CIDR", async () => {
+    serve(listing([poolA]));
+    // The server's copy differs from the listed row: the dialog shows the server's.
+    gateway.getIPAMPool.mockResolvedValue({
+      success: true,
+      data: { ...poolA, description: "prod pool (server)", range_start: "198.51.100.60" },
+    });
     render(<IPAMPage />);
     const row = await screen.findByTestId("row-pool-a");
 
     fireEvent.click(within(row).getByText("Edit"));
     expect(await screen.findByText("Edit Pool: prod")).toBeTruthy();
+    expect(gateway.getIPAMPool).toHaveBeenCalledWith("pool-a");
+    await waitFor(() => expect(input("pool-description").value).toBe("prod pool (server)"));
+    expect(input("pool-range-start").value).toBe("198.51.100.60");
     expect(input("pool-reserved").value).toBe("198.51.100.1/32, 198.51.100.8/30");
-    expect(input("pool-range-start").value).toBe("198.51.100.50");
     fireEvent.change(input("pool-range-end"), { target: { value: "  " } });
     fireEvent.change(input("pool-range-start"), { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
 
-    await waitFor(() => expect(calls.find((c) => c.method === "PUT")).toBeTruthy());
-    expect(calls.find((c) => c.method === "PUT")).toEqual({
-      method: "PUT",
-      url: "/api/v1/sdn/gateway/ipam/pools/pool-a",
-      body: {
-        name: "prod",
-        gateway: "198.51.100.1",
-        zone: "control-plane",
-        description: "prod pool",
-        reserved: ["198.51.100.1/32", "198.51.100.8/30"],
-        range_start: "",
-        range_end: "",
-      },
+    await waitFor(() => expect(gateway.updateIPAMPool).toHaveBeenCalledTimes(1));
+    expect(gateway.updateIPAMPool).toHaveBeenCalledWith("pool-a", {
+      name: "prod",
+      gateway: "198.51.100.1",
+      zone: "control-plane",
+      description: "prod pool (server)",
+      reserved: ["198.51.100.1/32", "198.51.100.8/30"],
+      range_start: "",
+      range_end: "",
     });
+    expect(calls.some((c) => c.method !== "GET")).toBe(false);
     await waitFor(() => expect(toast).toHaveBeenCalledWith({ title: "Pool updated", variant: "success" }));
   });
 
+  it("keeps the listed row in the edit form and toasts when getIPAMPool fails", async () => {
+    serve(listing([poolA]));
+    gateway.getIPAMPool.mockResolvedValue({ success: false, error: { code: "NOT_FOUND", message: "pool gone", status: 404 } });
+    render(<IPAMPage />);
+    const row = await screen.findByTestId("row-pool-a");
+
+    fireEvent.click(within(row).getByText("Edit"));
+    await screen.findByText("Edit Pool: prod");
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith({ title: "Failed to read pool", description: "pool gone", variant: "destructive" }),
+    );
+    expect(input("pool-description").value).toBe("prod pool");
+  });
+
   it("prefills empty strings for a pool with no optional fields and toasts a failed update", async () => {
-    serve(listing([poolB], (method) => (method === "PUT" ? new Response("", { status: 500 }) : undefined)));
+    serve(listing([poolB]));
+    gateway.updateIPAMPool.mockResolvedValue({ success: false, error: { code: "", message: "", status: 500 } });
     render(<IPAMPage />);
     const row = await screen.findByTestId("row-pool-b");
 
     fireEvent.click(within(row).getByText("Edit"));
     await screen.findByText("Edit Pool: lab");
+    await waitFor(() => expect(gateway.getIPAMPool).toHaveBeenCalledWith("pool-b"));
     expect(input("pool-gateway").value).toBe("");
     expect(input("pool-reserved").value).toBe("");
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
@@ -285,8 +330,8 @@ describe("IPAMPage", () => {
     );
   });
 
-  it("deletes a pool after confirmation", async () => {
-    serve(listing([poolA], (method) => (method === "DELETE" ? json(200, { payload: {} }) : undefined)));
+  it("deletes a pool through deleteIPAMPool after confirmation", async () => {
+    serve(listing([poolA]));
     render(<IPAMPage />);
     const row = await screen.findByTestId("row-pool-a");
 
@@ -295,13 +340,15 @@ describe("IPAMPage", () => {
     expect(within(dialog).getByText("Delete Pool: prod")).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
 
-    await waitFor(() => expect(calls.find((c) => c.method === "DELETE")?.url).toBe("/api/v1/sdn/gateway/ipam/pools/pool-a"));
+    await waitFor(() => expect(gateway.deleteIPAMPool).toHaveBeenCalledWith("pool-a"));
+    expect(calls.some((c) => c.method !== "GET")).toBe(false);
     await waitFor(() => expect(toast).toHaveBeenCalledWith({ title: "Pool deleted", variant: "success" }));
     await waitFor(() => expect(screen.queryByText("Delete Pool: prod")).toBeNull());
   });
 
   it("shows a failed delete inside the dialog and clears it on Cancel", async () => {
-    serve(listing([poolA], (method) => (method === "DELETE" ? json(409, { error: "pool has allocations" }) : undefined)));
+    serve(listing([poolA]));
+    gateway.deleteIPAMPool.mockResolvedValue({ success: false, error: { code: "CONFLICT", message: "pool has allocations", status: 409 } });
     render(<IPAMPage />);
     const row = await screen.findByTestId("row-pool-a");
 

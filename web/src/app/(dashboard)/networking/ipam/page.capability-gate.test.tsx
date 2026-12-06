@@ -9,6 +9,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
 vi.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast }) }));
 
+// #2051: create, get, update and delete go through the SDK's GatewayService.
+const gateway = vi.hoisted(() => ({
+  createIPAMPool: vi.fn(),
+  getIPAMPool: vi.fn(),
+  updateIPAMPool: vi.fn(),
+  deleteIPAMPool: vi.fn(),
+}));
+vi.mock('@/hooks', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks')>()),
+  useGateway: () => gateway,
+}));
+
 const caps = vi.hoisted(() => ({ capability: vi.fn() }));
 vi.mock('@/hooks/use-capabilities', () => ({
   useCapabilities: () => ({
@@ -104,6 +116,8 @@ describe('IPAMPage capability gate', () => {
     caps.capability.mockReset();
     caps.capability.mockImplementation(() => ({ enabled: true }));
     toast.mockReset();
+    for (const fn of Object.values(gateway)) fn.mockReset();
+    gateway.createIPAMPool.mockResolvedValue({ success: true, data: {} });
     fetchMock = vi.fn(
       async () =>
         new Response(JSON.stringify({ payload: { pools: [pool] } }), {
@@ -148,7 +162,8 @@ describe('IPAMPage capability gate', () => {
       expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Pool created' })),
     );
     await new Promise((r) => setTimeout(r, 20));
-    expect(methods()).toEqual(['POST']);
+    expect(gateway.createIPAMPool).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
     expect(screen.getByTestId('ipam-not-enabled')).toBeTruthy();
   });
 
@@ -173,6 +188,7 @@ describe('IPAMPage capability gate', () => {
     expect(edit.getAttribute('title')).toBe(reason);
     fireEvent.click(edit);
     expect(screen.queryByText('Edit Pool: prod')).toBeNull();
+    expect(gateway.getIPAMPool).not.toHaveBeenCalled();
   });
 
   it('withholds View Allocations while the allocations op is off', async () => {
@@ -198,6 +214,7 @@ describe('IPAMPage capability gate', () => {
     fireEvent.click(del);
     expect(screen.queryByText('Delete Pool: prod')).toBeNull();
     expect(methods()).not.toContain('DELETE');
+    expect(gateway.deleteIPAMPool).not.toHaveBeenCalled();
   });
 
   it('offers every control when the server does', async () => {
