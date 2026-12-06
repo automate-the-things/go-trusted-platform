@@ -32,11 +32,12 @@ const rows: Array<[string, string, string]> = [
 ];
 
 describe('coverage matrix: GatewayService VIPs, status and perf', () => {
-  it('lists each slice-15 operation as gated-off for the tenant e2e admin', () => {
-    // The real-server admin is not a system-tenant admin, so every one of
-    // these routes answers the guard's 403 in e2e: none may claim covered.
+  it('lists each slice-15 operation as gated-off for the missing e2e datapath', () => {
+    // The real-server platformd has no gatewayd datapath socket, so the router
+    // lists every one of these routes not configured (#2703 Codex): none may
+    // claim covered.
     for (const [op, route, spec] of rows) {
-      const want = `| \`GatewayService.${op}\` | \`${route}\` | ${page} | - | ${spec} | gated-off: e2e admin is not a system-tenant admin |`;
+      const want = `| \`GatewayService.${op}\` | \`${route}\` | ${page} | - | ${spec} | gated-off: e2e platformd has no gatewayd datapath socket (gateway_datapath_socket) |`;
       expect(
         matrix.filter((line) => line === want),
         `GatewayService.${op} row`,
@@ -71,44 +72,25 @@ describe('coverage matrix: GatewayService VIPs, status and perf', () => {
     }
   });
 
-  it('the gateway specs expect the system-tenant 403 instead of branching on it', () => {
-    // Tenant round 23 on #2703: the 201/200 branches never ran in e2e, so the
-    // specs assert the guard's refusal as the outcome.
+  it('the gateway specs assert the not-configured disabled state and send nothing', () => {
+    // Codex round 2 on #2703: the routes are listed not configured on the
+    // real-server platformd, so the controls are disabled and no request is
+    // sent; the tenant-refusal JSON assertion no longer applies.
     for (const file of ['e2e/real-server/gateway-vips.spec.ts', 'e2e/real-server/gateway-perf-flows.spec.ts']) {
       const text = fs.readFileSync(webPath(file), 'utf8');
-      expect(text, file).toContain('required tenant');
-      expect(text, file).toMatch(/\.toBe\(403\)/);
+      expect(text, file).toContain('not-configured: ');
+      expect(text, file).toContain('gateway-perf');
+      expect(text, file).toContain('toBeDisabled()');
+      expect(text, file).toContain('toHaveLength(0)');
+      expect(text, file).not.toContain('required tenant');
+      expect(text, file).not.toMatch(/\.toBe\(403\)/);
       expect(text, file).not.toContain('res.ok()');
-      expect(text, file).not.toContain('status() === 403');
     }
     const vips = fs.readFileSync(webPath('e2e/real-server/gateway-vips.spec.ts'), 'utf8');
-    for (const want of ["getByTestId('vip-add').click()", 'VIPS_PATH', 'toHaveLength(1)']) {
+    for (const want of ["'gateway-lb'", "'gateway-nat64'", 'vips-list-unavailable', "'vip-add'"]) {
       expect(vips, want).toContain(want);
     }
-  });
-
-  it('the VIP spec counts reads with the page retry policy', () => {
-    // Codex round 5 on #2163: the page's PlatformProvider retries a retryable
-    // read, so a refused read is sent 1 + maxRetries times and reaches the
-    // card only after the backoff. The spec must count reads that way.
-    const providers = fs.readFileSync(path.resolve(process.cwd(), 'src/app/providers.tsx'), 'utf8');
-    const retries = /maxRetries:\s*(\d+)/.exec(providers)?.[1];
-    const statuses = /retryableStatuses:\s*\[([^\]]*)\]/.exec(providers)?.[1];
-    expect(retries, 'providers.tsx maxRetries').toBeDefined();
-    expect(statuses, 'providers.tsx retryableStatuses').toBeDefined();
-    const list = (statuses ?? '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter((s) => s !== '')
-      .join(', ');
-
-    const text = fs.readFileSync(path.resolve(process.cwd(), 'e2e/real-server/gateway-vips.spec.ts'), 'utf8');
-    expect(text).toContain(`const READ_RETRIES = ${retries};`);
-    expect(text).toContain(`const RETRYABLE = [${list}];`);
-    expect(text).toContain('expectedReads(');
-    expect(text).toContain('expect.poll(');
-    expect(text).not.toContain('expect(reads).toHaveLength(1)');
-    expect(text).not.toContain("waitForLoadState('networkidle');\n      expect(reads)");
+    expect(vips).not.toContain("getByTestId('vip-add').click()");
   });
 
   it('the real-server harness starts no e2e datapath', () => {
