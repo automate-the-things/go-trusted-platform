@@ -1328,9 +1328,14 @@ func (s *FirstbootSealStrategy) sealKeyToTPM(ctx context.Context, key []byte, ef
 
 	// Seal with PCR policy on the object
 	fmt.Fprintf(os.Stderr, "[FIRSTBOOT-SEAL] Sealing key to TPM with PCR policy...\n")
-	// TPMPolicy binds the resolved seal-pcrs selection (installer
-	// seal-pcrs first, then the firstboot config) to the sealed object, so
-	// the unseal is refused when those SHA-256 PCRs change (#1695).
+	// TPMPolicy hands the resolved seal-pcrs selection (installer
+	// seal-pcrs first, then the firstboot config) to the seal. go-xkms
+	// v0.17.0-alpha does not bind it yet: with PlatformPolicy set,
+	// sealKeyInternal replaces the object's AuthPolicy with the platform
+	// policy digest (platform PCR + auth value), and the keyed-hash
+	// template keeps UserWithAuth. The PCR 7/11 binding the SPEC asks for
+	// needs the go-xkms named policy (go-xkms #1443) and a matching
+	// initrd unseal; see docs/plans/1695.md (#1695).
 	sealOpts := &xkmssdk.SealOptions{
 		KeyAttributes: pcrAttrs,
 		TPMPolicy:     sealPCRPolicy(pcrSelection),
