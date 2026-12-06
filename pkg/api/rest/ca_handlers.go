@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -381,16 +382,23 @@ type CARenewCertificateResponse struct {
 	Timestamp      int64                  `json:"timestamp"`
 }
 
-// CAVerifyCertificateResponse is the response for verifying a certificate.
+// CAVerifyCertificateResponse is the JSON shape of the verify answer, the
+// protobuf VerifyCertificateResponse: success and message sit under status,
+// and the timestamp is an RFC 3339 string.
 type CAVerifyCertificateResponse struct {
-	Success   bool     `json:"success"`
-	Message   string   `json:"message"`
-	Valid     bool     `json:"valid"`
-	Revoked   bool     `json:"revoked"`
-	Chain     []string `json:"chain,omitempty"`
-	Errors    []string `json:"errors,omitempty"`
-	Warnings  []string `json:"warnings,omitempty"`
-	Timestamp int64    `json:"timestamp"`
+	Status    CAVerifyStatus `json:"status"`
+	Valid     bool           `json:"valid"`
+	Revoked   bool           `json:"revoked"`
+	Chain     []string       `json:"chain,omitempty"`
+	Errors    []string       `json:"errors,omitempty"`
+	Warnings  []string       `json:"warnings,omitempty"`
+	Timestamp string         `json:"timestamp"`
+}
+
+// CAVerifyStatus is the status of a verify answer.
+type CAVerifyStatus struct {
+	Success bool   `json:"success"`
+	Message string `json:"message"`
 }
 
 // CARevokedCertEntry represents a revoked certificate entry.
@@ -994,6 +1002,7 @@ func (h *CAHandlers) handleVerifyCertificate(w http.ResponseWriter, r *http.Requ
 	if req.CertificatePEM == "" && len(req.CertificatePEMProto) > 0 {
 		req.CertificatePEM = string(req.CertificatePEMProto)
 	}
+	req.CertificatePEM = decodeBase64PEM(req.CertificatePEM)
 	if len(req.CertificateDER) == 0 {
 		req.CertificateDER = req.CertificateDERProto
 	}
@@ -1056,18 +1065,32 @@ func (h *CAHandlers) handleVerifyCertificate(w http.ResponseWriter, r *http.Requ
 		message = "certificate verification failed"
 	}
 
-	resp := CAVerifyCertificateResponse{
-		Success:   valid,
-		Message:   message,
+	// The verdict is the protobuf VerifyCertificateResponse, so every SDK
+	// decodes it as it does over gRPC: the status carries success and
+	// message, the timestamp is an RFC 3339 string.
+	h.writeProto(w, http.StatusOK, &platformv1.VerifyCertificateResponse{
+		Status:    &platformv1.Status{Success: valid, Message: message},
 		Valid:     valid,
 		Revoked:   revoked,
 		Chain:     chainSerials,
 		Errors:    errors,
 		Warnings:  warnings,
-		Timestamp: time.Now().Unix(),
-	}
+		Timestamp: timestamppb.Now(),
+	})
+}
 
-	h.writeJSON(w, http.StatusOK, resp)
+// decodeBase64PEM returns the PEM text a client sent base64-encoded, as the
+// Go SDK does for the protobuf bytes field under certificate_pem; raw PEM
+// text, and anything that does not decode to PEM, is returned as sent.
+func decodeBase64PEM(s string) string {
+	if s == "" || strings.Contains(s, "-----BEGIN") {
+		return s
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(s))
+	if err != nil || !strings.Contains(string(raw), "-----BEGIN") {
+		return s
+	}
+	return string(raw)
 }
 
 // handleGetCRL handles GET /api/v1/ca/crl
