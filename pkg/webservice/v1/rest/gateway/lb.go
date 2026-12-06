@@ -57,6 +57,17 @@ type sharedGateway struct {
 	systemTenant func(http.Handler) http.Handler
 	// scopeAuthorizer enforces each route's sdn: scope; nil fails closed.
 	scopeAuthorizer middleware.ScopeAuthorizer
+	// unavailable, when set, answers every route in place of its handler
+	// (the backend is not configured on this gateway), still behind the
+	// tenant and scope guards.
+	unavailable http.Handler
+}
+
+// SetUnavailable makes every route registered after it answer h, behind the
+// same system tenant and scope guards as the route's own handler, so a
+// caller the route would refuse is still refused 403 (#2703 Codex).
+func (g *sharedGateway) SetUnavailable(h http.Handler) {
+	g.unavailable = h
 }
 
 // The sdn: scopes the gateway routes take, as the MCP gateway tools do.
@@ -86,7 +97,11 @@ func (g *sharedGateway) scoped(scope string, h http.HandlerFunc) http.Handler {
 			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 		})
 	}
-	return g.systemTenant(g.scopeAuthorizer.RequireScope(scope)(h))
+	var inner http.Handler = h
+	if g.unavailable != nil {
+		inner = g.unavailable
+	}
+	return g.systemTenant(g.scopeAuthorizer.RequireScope(scope)(inner))
 }
 
 // ensure answers 503 when no gateway service is wired.

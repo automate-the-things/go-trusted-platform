@@ -824,25 +824,30 @@ func (v1Router *Router) gatewayRoutes() {
 			name, base string
 			configured bool
 			register   func(*mux.Router)
+			// setUnavailable swaps every route's handler for the 503
+			// inside the router's tenant and scope guards, so a caller
+			// the route refuses still gets 403 (#2703 Codex).
+			setUnavailable func(http.Handler)
 		}{
-			{"gateway-lb", restgateway.LBBasePath, lbOn, lbRouter.RegisterRoutes},
-			{"gateway-nat64", restgateway.NAT64BasePath, nat64On, nat64Router.RegisterRoutes},
-			{"gateway-perf", restgateway.PerfBasePath, perfOn, perfRouter.RegisterRoutes},
+			{"gateway-lb", restgateway.LBBasePath, lbOn, lbRouter.RegisterRoutes, lbRouter.SetUnavailable},
+			{"gateway-nat64", restgateway.NAT64BasePath, nat64On, nat64Router.RegisterRoutes, nat64Router.SetUnavailable},
+			{"gateway-perf", restgateway.PerfBasePath, perfOn, perfRouter.RegisterRoutes, perfRouter.SetUnavailable},
 		}
 		routes := map[*mux.Route]struct{}{}
 		missing := map[string]map[*mux.Route]struct{}{}
 		for _, b := range backends {
+			var reason string
+			notConfigured := !b.configured && v1Router.serviceRegistry != nil
+			if notConfigured {
+				reason = b.name + " backend not configured on this gateway — " + b.base + "/... routes return 503"
+				b.setUnavailable(v1Router.serviceRegistry.serviceUnavailableHandler(b.name, reason))
+			}
 			added := recordNewRoutes(group, func() { b.register(group) })
 			for route := range added {
 				routes[route] = struct{}{}
 			}
-			if b.configured || v1Router.serviceRegistry == nil {
+			if !notConfigured {
 				continue
-			}
-			reason := b.name + " backend not configured on this gateway — " + b.base + "/... routes return 503"
-			unavailable := v1Router.serviceRegistry.serviceUnavailableHandler(b.name, reason)
-			for route := range added {
-				route.Handler(unavailable)
 			}
 			v1Router.serviceRegistry.markUnconfigured(b.name, b.base, reason)
 			missing[b.name] = added
