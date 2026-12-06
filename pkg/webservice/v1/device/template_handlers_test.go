@@ -313,9 +313,13 @@ func updateTemplateRequest(handler *TemplateHandler, body string) *httptest.Resp
 // only the keys it sends, accepts the {template:{...}} envelope, and a
 // present empty description clears the stored one.
 func TestTemplateHandler_UpdateTemplate_PartialMerge(t *testing.T) {
+	// Every PUT carries the updated_at it read (F16); these cases send
+	// the stored one so only the merge is under test.
+	cur := `"updated_at":"` + storedTemplateUpdatedAt.Format(time.RFC3339Nano) + `"`
+
 	t.Run("name only keeps role and description", func(t *testing.T) {
 		handler, svc := newStoredTemplateHandler()
-		rec := updateTemplateRequest(handler, `{"name":"n2"}`)
+		rec := updateTemplateRequest(handler, `{"name":"n2",`+cur+`}`)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		require.NotNil(t, svc.updated)
 		assert.Equal(t, "n2", svc.updated.Name)
@@ -327,7 +331,7 @@ func TestTemplateHandler_UpdateTemplate_PartialMerge(t *testing.T) {
 
 	t.Run("envelope updates description", func(t *testing.T) {
 		handler, svc := newStoredTemplateHandler()
-		rec := updateTemplateRequest(handler, `{"template":{"description":"d2"}}`)
+		rec := updateTemplateRequest(handler, `{"template":{"description":"d2",`+cur+`}}`)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		require.NotNil(t, svc.updated)
 		assert.Equal(t, "d2", svc.updated.Description)
@@ -337,7 +341,7 @@ func TestTemplateHandler_UpdateTemplate_PartialMerge(t *testing.T) {
 
 	t.Run("present empty description clears it", func(t *testing.T) {
 		handler, svc := newStoredTemplateHandler()
-		rec := updateTemplateRequest(handler, `{"description":""}`)
+		rec := updateTemplateRequest(handler, `{"description":"",`+cur+`}`)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		require.NotNil(t, svc.updated)
 		assert.Empty(t, svc.updated.Description)
@@ -346,7 +350,7 @@ func TestTemplateHandler_UpdateTemplate_PartialMerge(t *testing.T) {
 
 	t.Run("present empty role is refused", func(t *testing.T) {
 		handler, svc := newStoredTemplateHandler()
-		rec := updateTemplateRequest(handler, `{"role":""}`)
+		rec := updateTemplateRequest(handler, `{"role":"",`+cur+`}`)
 		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 		assert.Zero(t, svc.updateCalls)
 	})
@@ -377,6 +381,21 @@ func TestTemplateHandler_UpdateTemplate_StaleUpdatedAt(t *testing.T) {
 		rec := updateTemplateRequest(handler, `{"template":{"name":"n2","updated_at":"`+current+`"}}`)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		assert.Equal(t, 1, svc.updateCalls)
+	})
+
+	t.Run("missing updated_at is refused", func(t *testing.T) {
+		handler, svc := newStoredTemplateHandler()
+		rec := updateTemplateRequest(handler, `{"name":"n2"}`)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "updated_at")
+		assert.Zero(t, svc.updateCalls)
+	})
+
+	t.Run("missing updated_at in an envelope is refused", func(t *testing.T) {
+		handler, svc := newStoredTemplateHandler()
+		rec := updateTemplateRequest(handler, `{"template":{"name":"n2"}}`)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Zero(t, svc.updateCalls)
 	})
 
 	t.Run("malformed updated_at is refused", func(t *testing.T) {
