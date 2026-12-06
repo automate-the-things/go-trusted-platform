@@ -23,12 +23,13 @@ const CREATE_EK_PATH = 'POST /api/v1/tpm/ek';
 const DELETE_EK_PATH = 'DELETE /api/v1/tpm/ek';
 const CREATE_SRK_PATH = 'POST /api/v1/tpm/srk';
 const DELETE_SRK_PATH = 'DELETE /api/v1/tpm/srk';
+const IMPORT_EK_CERT_PATH = 'POST /api/v1/tpm/ek/certificate';
 const CAPS_PATH = 'GET /api/v1/capabilities';
 const FIXTURE = 'fixture';
 const OWNER_VALUE = [FIXTURE, 'owner'].join('-');
 const LOCKOUT_VALUE = [FIXTURE, 'lockout'].join('-');
 
-const TPM_OPS = [TPM_CAPS_PATH, PLATFORM_PATH, PROVISION_PATH, CLEAR_PATH, GET_AK_PATH, CREATE_AK_PATH, DELETE_AK_PATH, CREATE_EK_PATH, DELETE_EK_PATH, CREATE_SRK_PATH, DELETE_SRK_PATH];
+const TPM_OPS = [TPM_CAPS_PATH, PLATFORM_PATH, PROVISION_PATH, CLEAR_PATH, GET_AK_PATH, CREATE_AK_PATH, DELETE_AK_PATH, CREATE_EK_PATH, DELETE_EK_PATH, CREATE_SRK_PATH, DELETE_SRK_PATH, IMPORT_EK_CERT_PATH];
 
 // The server's capabilities listing: every admin op enabled except those in off.
 function caps(off: string[] = []): Answer {
@@ -222,6 +223,52 @@ describe('TPMAdminPage', () => {
     );
   });
 
+  it('imports a PEM EK certificate through POST /tpm/ek/certificate only after the confirm dialog', async () => {
+    const pem = ['-----BEGIN CERTIFICATE-----', 'AQID', '-----END CERTIFICATE-----'].join('\n');
+    const sent = stubControlPlane(allRoutes({ [IMPORT_EK_CERT_PATH]: ok({ status: 'TPM_STATUS_SUCCESS' }) }));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    renderPage();
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Import EK certificate' })).toBeTruthy());
+    expect((screen.getByRole('button', { name: 'Import EK certificate' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('EK certificate'), { target: { value: pem } });
+    await waitEnabled('Import EK certificate');
+    await click('Import EK certificate');
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(sent.some((r) => r.method === 'POST' && r.path === '/api/v1/tpm/ek/certificate')).toBe(false);
+
+    await click('Import EK certificate');
+    await waitFor(() =>
+      expect(sent).toContainEqual(
+        expect.objectContaining({
+          method: 'POST',
+          path: '/api/v1/tpm/ek/certificate',
+          body: { certificate: btoa(pem), format: 'PEM' },
+        }),
+      ),
+    );
+  });
+
+  it('imports a base64 DER EK certificate as DER, whitespace dropped', async () => {
+    const sent = stubControlPlane(allRoutes({ [IMPORT_EK_CERT_PATH]: ok({ status: 'TPM_STATUS_SUCCESS' }) }));
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderPage();
+
+    await waitFor(() => expect(screen.getByLabelText('EK certificate')).toBeTruthy());
+    fireEvent.change(screen.getByLabelText('EK certificate'), { target: { value: ' AQ\nID ' } });
+    await waitEnabled('Import EK certificate');
+    await click('Import EK certificate');
+    await waitFor(() =>
+      expect(sent).toContainEqual(
+        expect.objectContaining({
+          method: 'POST',
+          path: '/api/v1/tpm/ek/certificate',
+          body: { certificate: 'AQID', format: 'DER' },
+        }),
+      ),
+    );
+  });
+
   it('creates the SRK through POST /tpm/srk only after the confirm dialog, and shows its handle', async () => {
     const sent = stubControlPlane(allRoutes({ [CREATE_SRK_PATH]: ok({ status: 'TPM_STATUS_SUCCESS', handle: 2164260865 }) }));
     const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
@@ -366,7 +413,7 @@ describe('TPMAdminPage', () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     renderPage();
 
-    for (const name of ['Refresh', 'Provision', 'Clear', 'Create AK', 'Create EK', 'Delete EK', 'Create SRK', 'Delete SRK']) {
+    for (const name of ['Refresh', 'Provision', 'Clear', 'Create AK', 'Create EK', 'Delete EK', 'Create SRK', 'Delete SRK', 'Import EK certificate']) {
       await waitFor(() => {
         const button = screen.getByRole('button', { name }) as HTMLButtonElement;
         expect(button.getAttribute('data-capability-enabled')).toBe('false');
