@@ -202,7 +202,26 @@ func (r *Router) decode(w http.ResponseWriter, req *http.Request, msg proto.Mess
 		r.respWriter.Error400(w, req, ErrMalformedBody{Field: field})
 		return false
 	}
+	// protojson reads a JSON null on a scalar as unset, so a supplied
+	// `"threshold": null` would reach the service as "" and select
+	// single-admin initialisation. Only an omitted key selects the default,
+	// as on the MCP path.
+	if _, isInit := msg.(*platformv1.CeremonyInitRequest); isInit && explicitNull(raw, "threshold") {
+		r.respWriter.Error400(w, req, ErrMalformedBody{Field: "threshold"})
+		return false
+	}
 	return true
+}
+
+// explicitNull reports whether the JSON object raw carries key with a JSON
+// null value.
+func explicitNull(raw []byte, key string) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return false
+	}
+	value, ok := fields[key]
+	return ok && string(bytes.TrimSpace(value)) == "null"
 }
 
 // wireEnumPrefixes maps each request field that carries a ceremony enum to
