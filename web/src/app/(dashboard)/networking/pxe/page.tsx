@@ -871,7 +871,17 @@ export default function PXEBootPage() {
                             variant="ghost"
                             size="icon"
                             aria-label={`Remove ${device.macAddress}`}
-                            disabled={busy}
+                            // RemoveDevice only drops the record and its port:
+                            // the production VLAN flows AuthorizeDevice
+                            // installed would stay with no row left to
+                            // quarantine them from, so an authorized device
+                            // is quarantined first.
+                            disabled={busy || device.state === 'AUTHORIZED'}
+                            title={
+                              device.state === 'AUTHORIZED'
+                                ? 'Quarantine the device before removing it: removal does not revoke its switch flows'
+                                : undefined
+                            }
                             onClick={() => openDeviceAction('remove', device)}
                           >
                             <Trash2 className="h-4 w-4" />
