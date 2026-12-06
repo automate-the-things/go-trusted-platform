@@ -105,13 +105,46 @@ interface WireBackendStatusResponse {
   pcr_registers?: number[];
   capabilities?: Record<string, boolean>;
 }
+// The webservice names status and algorithm and sends RFC 3339 times; the
+// daemon (pkg/api/rest handleGetKeyVersions) sends the proto enum numbers
+// and Unix seconds.
 interface WireKeyVersion {
   version?: number;
-  status?: string;
-  algorithm?: string;
-  created_at?: string;
-  disabled_at?: string;
+  status?: string | number;
+  algorithm?: string | number;
+  created_at?: string | number;
+  disabled_at?: string | number;
 }
+
+// The proto KeyStatus numbers the daemon answers (kms.proto).
+const WIRE_KEY_STATUS_NUMBERS: ReadonlyMap<number, KeyStatus> = new Map<number, KeyStatus>([
+  [1, 'ENABLED'],
+  [2, 'DISABLED'],
+  [3, 'PENDING_DELETION'],
+  [4, 'DESTROYED'],
+  [5, 'PENDING_IMPORT'],
+]);
+
+// The proto KMSKeyAlgorithm numbers the daemon answers (kms.proto).
+const WIRE_KEY_ALGORITHM_NUMBERS: ReadonlyMap<number, KMSKeyAlgorithm> = new Map<number, KMSKeyAlgorithm>([
+  [1, 'RSA_2048'],
+  [2, 'RSA_3072'],
+  [3, 'RSA_4096'],
+  [4, 'ECDSA_P256'],
+  [5, 'ECDSA_P384'],
+  [6, 'ECDSA_P521'],
+  [7, 'ED25519'],
+  [8, 'DILITHIUM2'],
+  [9, 'DILITHIUM3'],
+  [10, 'DILITHIUM5'],
+  [20, 'AES_128'],
+  [21, 'AES_192'],
+  [22, 'AES_256'],
+  [23, 'CHACHA20_POLY1305'],
+  [30, 'HMAC_SHA256'],
+  [31, 'HMAC_SHA384'],
+  [32, 'HMAC_SHA512'],
+]);
 
 /**
  * The server writes a key version's algorithm and status with the Go KMS
@@ -136,8 +169,11 @@ const WIRE_KEY_STATUS: ReadonlyMap<string, KeyStatus> = new Map<string, KeyStatu
   ['ROTATING', 'ROTATING'],
   ['COMPROMISED', 'COMPROMISED'],
 ]);
+// Only the daemon pages: the webservice lists every version at once.
 interface WireListKeyVersionsResponse {
   versions?: WireKeyVersion[];
+  next_cursor?: string;
+  has_more?: boolean;
 }
 
 /** The server's answers carry no operation status; a 2xx answer is a success. */
@@ -152,9 +188,12 @@ function receivedAt(): number {
  * epochSeconds reads an RFC 3339 time from the wire as unix seconds; a
  * missing or unparsable time, or Go's zero time (0001-01-01T00:00:00Z), is 0.
  */
-function epochSeconds(s?: string): number {
+function epochSeconds(s?: string | number): number {
   if (s === undefined) {
     return 0;
+  }
+  if (typeof s === 'number') {
+    return Number.isFinite(s) && s > 0 ? Math.floor(s) : 0;
   }
   const ms = Date.parse(s);
   return Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : 0;
@@ -382,21 +421,29 @@ export class KMSService extends BaseService {
     const resp = await this.client.get<WireListKeyVersionsResponse>(
       this.buildUrl(`/keys/${this.encodePathSegment(request.keyId)}/versions`, {
         limit: request.limit,
+        filters: { cursor: request.cursor },
       })
     );
     return mapAnswer(resp, (w) => ({
       keyId: request.keyId,
       versions: (w.versions ?? []).map((v) => {
         const disabledAt = epochSeconds(v.disabled_at);
+        const status =
+          typeof v.status === 'number' ? WIRE_KEY_STATUS_NUMBERS.get(v.status) : WIRE_KEY_STATUS.get(v.status ?? '');
+        const algorithm =
+          typeof v.algorithm === 'number'
+            ? WIRE_KEY_ALGORITHM_NUMBERS.get(v.algorithm)
+            : WIRE_KEY_ALGORITHM.get(v.algorithm ?? '');
         return {
           version: v.version ?? 0,
-          status: WIRE_KEY_STATUS.get(v.status ?? '') ?? 'UNSPECIFIED',
-          algorithm: WIRE_KEY_ALGORITHM.get(v.algorithm ?? '') ?? 'UNSPECIFIED',
+          status: status ?? 'UNSPECIFIED',
+          algorithm: algorithm ?? 'UNSPECIFIED',
           createdAt: epochSeconds(v.created_at),
           ...(disabledAt > 0 && { disabledAt }),
         };
       }),
-      hasMore: false,
+      ...(w.next_cursor ? { nextCursor: w.next_cursor } : {}),
+      hasMore: w.has_more === true,
       timestamp: receivedAt(),
     }));
   }
