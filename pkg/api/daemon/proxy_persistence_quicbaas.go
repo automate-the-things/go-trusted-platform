@@ -21,6 +21,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/storagelookup"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/proxy"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
@@ -203,7 +204,7 @@ func (l *legacySlots) slot(entityType, id string) uint64 {
 }
 
 func checkProxyNaturalKey[E interface{ naturalKey() string }](ctx context.Context, lookup func(context.Context, uint64) (E, bool, error), entityType string, id uint64, requested string) error {
-	// GenericDAO.Lookup goes through the storage's strict lookup: found=false
+	// The lookup goes through the storage's strict lookup: found=false
 	// is the backend's answer that this entity is absent. A failed lookup,
 	// including a not-found shard or route that Storage.Get would fold into
 	// found=false, leaves the owner unknown, so the mutation is refused.
@@ -256,6 +257,16 @@ func NewQuicBaaSProxyPersistence(storage quicbaas.Storage, logger *logging.Logge
 	}
 }
 
+// lookupRoute reads a route record through the storage's strict lookup.
+func (p *QuicBaaSProxyPersistence) lookupRoute(ctx context.Context, id uint64) (*ProxyRouteEntity, bool, error) {
+	return storagelookup.Lookup[*ProxyRouteEntity](ctx, p.routes, id)
+}
+
+// lookupPool reads a pool record through the storage's strict lookup.
+func (p *QuicBaaSProxyPersistence) lookupPool(ctx context.Context, id uint64) (*ProxyPoolEntity, bool, error) {
+	return storagelookup.Lookup[*ProxyPoolEntity](ctx, p.pools, id)
+}
+
 // Load walks both entity types and returns every record.
 func (p *QuicBaaSProxyPersistence) Load(ctx context.Context) ([]proxy.RouteConfig, []proxy.BackendPoolConfig, error) {
 	p.legacy.reset()
@@ -298,7 +309,7 @@ func (p *QuicBaaSProxyPersistence) SaveRoute(ctx context.Context, route proxy.Ro
 		return err
 	}
 	id := p.legacy.slot(entityTypeProxyRoute, route.ID)
-	if err := checkProxyNaturalKey(ctx, p.routes.Lookup, entityTypeProxyRoute, id, route.ID); err != nil {
+	if err := checkProxyNaturalKey(ctx, p.lookupRoute, entityTypeProxyRoute, id, route.ID); err != nil {
 		return err
 	}
 	return p.routes.Save(ctx, &ProxyRouteEntity{ID: id, RouteID: route.ID, Route: route})
@@ -308,7 +319,7 @@ func (p *QuicBaaSProxyPersistence) SaveRoute(ctx context.Context, route proxy.Ro
 // else the record under the hash of the ID's bytes.
 func (p *QuicBaaSProxyPersistence) DeleteRoute(ctx context.Context, routeID string) error {
 	id := p.legacy.slot(entityTypeProxyRoute, routeID)
-	if err := checkProxyNaturalKey(ctx, p.routes.Lookup, entityTypeProxyRoute, id, routeID); err != nil {
+	if err := checkProxyNaturalKey(ctx, p.lookupRoute, entityTypeProxyRoute, id, routeID); err != nil {
 		return err
 	}
 	if err := p.routes.Delete(ctx, &ProxyRouteEntity{ID: id}); err != nil {
@@ -324,7 +335,7 @@ func (p *QuicBaaSProxyPersistence) SavePool(ctx context.Context, pool proxy.Back
 		return err
 	}
 	id := p.legacy.slot(entityTypeProxyPool, pool.ID)
-	if err := checkProxyNaturalKey(ctx, p.pools.Lookup, entityTypeProxyPool, id, pool.ID); err != nil {
+	if err := checkProxyNaturalKey(ctx, p.lookupPool, entityTypeProxyPool, id, pool.ID); err != nil {
 		return err
 	}
 	return p.pools.Save(ctx, &ProxyPoolEntity{ID: id, PoolID: pool.ID, Pool: pool})
@@ -333,7 +344,7 @@ func (p *QuicBaaSProxyPersistence) SavePool(ctx context.Context, pool proxy.Back
 // DeletePool removes a backend pool by ID, as DeleteRoute does a route.
 func (p *QuicBaaSProxyPersistence) DeletePool(ctx context.Context, poolID string) error {
 	id := p.legacy.slot(entityTypeProxyPool, poolID)
-	if err := checkProxyNaturalKey(ctx, p.pools.Lookup, entityTypeProxyPool, id, poolID); err != nil {
+	if err := checkProxyNaturalKey(ctx, p.lookupPool, entityTypeProxyPool, id, poolID); err != nil {
 		return err
 	}
 	if err := p.pools.Delete(ctx, &ProxyPoolEntity{ID: id}); err != nil {
