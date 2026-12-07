@@ -18,6 +18,16 @@ function makeBMCBinding() {
     PowerStatus: vi.fn().mockResolvedValue({ state: 'BMC_POWER_STATE_OFF' }),
     GetBootDevice: vi.fn().mockResolvedValue({ device: 'BMC_BOOT_DEVICE_DISK' }),
     SetBootDevice: vi.fn().mockResolvedValue({ device: 'BMC_BOOT_DEVICE_PXE' }),
+    // protojson skips zero values: nothing mounted reads as {}.
+    VirtualMediaStatus: vi.fn().mockResolvedValue({}),
+    MountISO: vi.fn().mockResolvedValue({ mounted: true }),
+    UnmountISO: vi.fn().mockResolvedValue({}),
+    GetSensors: vi.fn().mockResolvedValue({
+      sensors: [
+        { name: 'CPU Temp', value: 41.5, units: 'C', status: 'ok' },
+        { name: 'Fan 1', value: 3200, units: 'RPM', status: 'warning' },
+      ],
+    }),
   };
 }
 
@@ -123,5 +133,103 @@ describe('BMC boot device', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Set boot device' }));
     expect(bmcBinding.SetBootDevice).toHaveBeenCalledWith(4, 'BMC_BOOT_DEVICE_PXE', false);
     expect(await screen.findByText('boot device refused')).toBeTruthy();
+  });
+});
+
+describe('BMC virtual media', () => {
+  it('reads the virtual media status of the loaded profile', async () => {
+    await loadProfile('7');
+    expect(bmcBinding.VirtualMediaStatus).toHaveBeenCalledWith(7);
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('bmc-virtual-media').textContent).toBe('Not mounted'),
+    );
+  });
+
+  it('disables Mount and Unmount until a profile is loaded', () => {
+    render(BMC);
+    for (const name of ['Mount', 'Unmount']) {
+      expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true);
+    }
+  });
+
+  it('mounts the ISO URL and shows the mounted image', async () => {
+    await loadProfile('7');
+    bmcBinding.VirtualMediaStatus.mockResolvedValue({
+      mounted: true,
+      imageUrl: 'http://boot/live.iso',
+      mediaType: 'CD',
+    });
+    await fireEvent.input(screen.getByLabelText('ISO URL'), {
+      target: { value: ' http://boot/live.iso ' },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Mount' }));
+    expect(bmcBinding.MountISO).toHaveBeenCalledWith(7, 'http://boot/live.iso');
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('bmc-virtual-media').textContent).toBe('http://boot/live.iso (CD)'),
+    );
+  });
+
+  it('refuses an empty ISO URL', async () => {
+    await loadProfile('7');
+    await fireEvent.click(screen.getByRole('button', { name: 'Mount' }));
+    expect(await screen.findByText('An ISO URL is required')).toBeTruthy();
+    expect(bmcBinding.MountISO).not.toHaveBeenCalled();
+  });
+
+  it('unmounts the virtual media', async () => {
+    bmcBinding.VirtualMediaStatus.mockResolvedValue({ mounted: true, imageUrl: 'http://boot/a.iso' });
+    await loadProfile('5');
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('bmc-virtual-media').textContent).toBe('http://boot/a.iso'),
+    );
+    bmcBinding.VirtualMediaStatus.mockResolvedValue({});
+    await fireEvent.click(screen.getByRole('button', { name: 'Unmount' }));
+    expect(bmcBinding.UnmountISO).toHaveBeenCalledWith(5);
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('bmc-virtual-media').textContent).toBe('Not mounted'),
+    );
+  });
+
+  it('shows the error when mounting fails', async () => {
+    bmcBinding.MountISO.mockRejectedValue(new Error('virtual media unsupported'));
+    await loadProfile('7');
+    await fireEvent.input(screen.getByLabelText('ISO URL'), { target: { value: 'http://x/y.iso' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Mount' }));
+    expect(await screen.findByText('virtual media unsupported')).toBeTruthy();
+  });
+});
+
+describe('BMC sensors', () => {
+  it('lists the sensor readings of the loaded profile', async () => {
+    await loadProfile('7');
+    expect(bmcBinding.GetSensors).toHaveBeenCalledWith(7);
+    expect(await screen.findByText('CPU Temp')).toBeTruthy();
+    expect(screen.getByText('41.5 C')).toBeTruthy();
+    expect(screen.getByText('Fan 1')).toBeTruthy();
+    expect(screen.getByText('3200 RPM')).toBeTruthy();
+    expect(screen.getByText('warning')).toBeTruthy();
+  });
+
+  it('says so when the BMC reports no sensors', async () => {
+    bmcBinding.GetSensors.mockResolvedValue({});
+    await loadProfile('7');
+    expect(await screen.findByText('No sensor readings')).toBeTruthy();
+  });
+
+  it('refreshes the sensors on demand', async () => {
+    await loadProfile('7');
+    await screen.findByText('CPU Temp');
+    bmcBinding.GetSensors.mockResolvedValue({
+      sensors: [{ name: 'Inlet Temp', value: 22, units: 'C', status: 'ok' }],
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh sensors' }));
+    expect(await screen.findByText('Inlet Temp')).toBeTruthy();
+    expect(bmcBinding.GetSensors).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows the error when the sensors cannot be read', async () => {
+    bmcBinding.GetSensors.mockRejectedValue(new Error('sensors unavailable'));
+    await loadProfile('7');
+    expect(await screen.findByText('sensors unavailable')).toBeTruthy();
   });
 });
