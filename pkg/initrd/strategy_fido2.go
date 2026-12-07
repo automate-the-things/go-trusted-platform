@@ -111,31 +111,39 @@ func (s *FIDO2Strategy) Unlock(ctx context.Context, volume *luks.VolumeConfig) e
 			continue
 		}
 
-		// Authenticate with FIDO2 device
-		key, err := s.platform.FIDO2.UnlockWithKey(authConfig)
-		if err != nil {
-			s.logger.Warnf("FIDO2 authentication failed for slot %d: %v", slot.Index, err)
-			continue
-		}
-
-		// Attempt LUKS unlock
-		openOpts := &luks.OpenOptions{
-			AllowDiscards: volume.AllowDiscards,
-			Timeout:       volume.Timeout,
-			KeySlot:       &slot.Index,
-		}
-
-		err = s.platform.LUKS.Open(ctx, volume.DevicePath, volume.MappingName, key, openOpts)
-		if err == nil {
-			s.logger.Infof("Successfully unlocked %s with FIDO2 slot %d",
-				volume.DevicePath, slot.Index)
+		if s.openSlot(ctx, volume, slot, authConfig) {
 			return nil
 		}
-
-		s.logger.Warnf("LUKS open failed with slot %d: %v", slot.Index, err)
 	}
 
 	return &MessageError{Msg: "all FIDO2 slots failed"}
+}
+
+// openSlot derives the slot's key with the authenticator and opens the volume
+// with it. The derived key is zeroised before it returns, whether Open
+// succeeded or not.
+func (s *FIDO2Strategy) openSlot(ctx context.Context, volume *luks.VolumeConfig, slot luks.KeySlot, authConfig *fido2.AuthenticationConfig) bool {
+	// Authenticate with FIDO2 device
+	key, err := s.platform.FIDO2.UnlockWithKey(authConfig)
+	if err != nil {
+		s.logger.Warnf("FIDO2 authentication failed for slot %d: %v", slot.Index, err)
+		return false
+	}
+	defer clear(key)
+
+	// Attempt LUKS unlock
+	openOpts := &luks.OpenOptions{
+		AllowDiscards: volume.AllowDiscards,
+		Timeout:       volume.Timeout,
+		KeySlot:       &slot.Index,
+	}
+
+	if err := s.platform.LUKS.Open(ctx, volume.DevicePath, volume.MappingName, key, openOpts); err != nil {
+		s.logger.Warnf("LUKS open failed with slot %d: %v", slot.Index, err)
+		return false
+	}
+	s.logger.Infof("Successfully unlocked %s with FIDO2 slot %d", volume.DevicePath, slot.Index)
+	return true
 }
 
 // Install performs installation-time setup for FIDO2 strategy
@@ -219,6 +227,8 @@ func (s *FIDO2Strategy) Install(ctx context.Context, volume *luks.VolumeConfig, 
 
 	s.logger.Info("Adding FIDO2 key to LUKS", "slot", targetSlot.Index, "fips", fips.IsEnabled(), "kdf", addOpts.KDFType)
 	err = s.platform.LUKS.AddKey(ctx, volume.DevicePath, password, key, addOpts)
+	// The keyslot now holds the key; this copy is not needed on either path.
+	clear(key)
 	if err != nil {
 		return &WrappedError{Msg: fmt.Sprintf("failed to add key to LUKS slot %d", targetSlot.Index), Err: err}
 	}
