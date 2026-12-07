@@ -14,6 +14,8 @@ const iakPage = '`(dashboard)/devices/idevid/iak/page.tsx`'
 const iakSpec = '`real-server/idevid-iak.spec.ts`'
 const identityPage = '`(dashboard)/devices/idevid/identity/page.tsx`'
 const identitySpec = '`real-server/idevid-identity.spec.ts`'
+// cmd/platformctl/frontend/src/views/Identity.svelte, over the IDevID binding.
+const desktopView = '`Identity.svelte`'
 
 const sliceRows: Array<[string, string, string, string]> = [
   ['GenerateIAK', 'POST /iak/generate', iakPage, iakSpec],
@@ -52,9 +54,16 @@ describe('coverage matrix: IDevIDService', () => {
       matrix.filter(
         (line) =>
           line ===
-          `| \`IDevIDService.CreateLDevID\` | \`POST /ldevid\` | ${identityPage} | - | ${identitySpec} | covered |`,
+          `| \`IDevIDService.CreateLDevID\` | \`POST /ldevid\` | ${identityPage} | ${desktopView} | ${identitySpec} | covered |`,
       ),
     ).toHaveLength(1)
+  })
+
+  it('names the desktop Identity view in the platformctl column of the twelve #2055 operations', () => {
+    for (const [op] of sliceRows) {
+      const cells = rowsOf(op)[0].split(' | ')
+      expect(cells[3], op).toBe(desktopView)
+    }
   })
 
   it('leaves no IDevIDService operation partial or missing', () => {
