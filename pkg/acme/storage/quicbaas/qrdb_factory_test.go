@@ -488,15 +488,40 @@ func TestQRDBFactory_PageUsesDAOPaging(t *testing.T) {
 	}
 }
 
-func TestQRDBFactory_DelegatesChallengeNonceEAB(t *testing.T) {
-	f, _ := newTestQRDBFactory(t)
-	ch, err := f.ChallengeDAO(1)
+func TestQRDBFactory_ChallengesOnQRDBScopedPerAccount(t *testing.T) {
+	f, store := newTestQRDBFactory(t)
+	ctx := context.Background()
+	if _, err := f.ChallengeDAO(0); err == nil {
+		t.Fatal("ChallengeDAO(0) succeeded, want the zero account refusal")
+	}
+	one, err := f.ChallengeDAO(1)
 	if err != nil {
-		t.Fatalf("ChallengeDAO: %v", err)
+		t.Fatalf("ChallengeDAO(1): %v", err)
 	}
-	if _, ok := ch.(*genericDAO[*trustedca.ACMEChallengeEntity]); !ok {
-		t.Fatalf("ChallengeDAO = %T, want the object-store DAO", ch)
+	if _, ok := one.(*genericDAO[*trustedca.ACMEChallengeEntity]); ok {
+		t.Fatal("ChallengeDAO is the object-store DAO, want qrdb")
 	}
+	two, err := f.ChallengeDAO(2)
+	if err != nil {
+		t.Fatalf("ChallengeDAO(2): %v", err)
+	}
+	if err := creatorOf(t, one).Create(ctx, &trustedca.ACMEChallengeEntity{ID: 5, Status: "pending"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if store.putIfAbsentCalls != 1 || store.putCount("acme_challenges_1/5") != 0 {
+		t.Fatalf("PutIfAbsent=%d Put=%d, want 1 and 0", store.putIfAbsentCalls, store.putCount("acme_challenges_1/5"))
+	}
+	got, err := one.Get(ctx, 5)
+	if err != nil || got.Status != "pending" {
+		t.Fatalf("Get(5) = %+v, %v; want the pending challenge", got, err)
+	}
+	if _, err := two.Get(ctx, 5); !quicbaassdk.IsDAONotFound(err) {
+		t.Fatalf("account 2 Get(5) err = %v, want not found", err)
+	}
+}
+
+func TestQRDBFactory_DelegatesNonceEAB(t *testing.T) {
+	f, _ := newTestQRDBFactory(t)
 	nonce, err := f.NonceDAO()
 	if err != nil {
 		t.Fatalf("NonceDAO: %v", err)
@@ -510,9 +535,6 @@ func TestQRDBFactory_DelegatesChallengeNonceEAB(t *testing.T) {
 	}
 	if _, ok := eab.(*genericDAO[*trustedca.ACMEExternalAccountBinding]); !ok {
 		t.Fatalf("ExternalAccountBindingDAO = %T, want the object-store DAO", eab)
-	}
-	if _, err := f.ChallengeDAO(0); err == nil {
-		t.Fatal("ChallengeDAO(0) succeeded, want the object-store refusal")
 	}
 }
 
