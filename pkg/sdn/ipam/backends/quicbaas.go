@@ -901,10 +901,10 @@ func (d *QuicBaaSBackend) AllocateSpecific(ctx context.Context, req *ipam.Alloca
 				return nil, err
 			}
 		}
-		if err := d.UpdatePool(ctx, pool); err != nil {
-			return nil, &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "allocate", Cause: err}
-		}
-		if err := d.allocs.create(ctx, alloc); err != nil {
+		// As in Allocate: the allocation is saved first and released again
+		// when the pool write fails, so the pool and its allocation change
+		// as one unit and a lost save leaves the pool untouched.
+		if err := d.commitAllocation(ctx, pool, alloc); err != nil {
 			return nil, err
 		}
 		d.logger.Info("specific IP allocated",
