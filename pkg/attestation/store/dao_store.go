@@ -318,6 +318,7 @@ func daoSnapshot[E any](ctx context.Context, s *DAOStore, entityType string, sha
 type ImportResult struct {
 	Manifests int
 	Events    int
+	Reports   int
 }
 
 // ImportFileStore copies every manifest and event of src into dst,
@@ -355,6 +356,19 @@ func ImportFileStore(ctx context.Context, src *FileStore, dst *DAOStore) (Import
 			return res, &WrappedError{Msg: fmt.Sprintf("attestation/store: import event %s", e.ID), Err: err}
 		}
 		res.Events++
+	}
+	reports, err := src.readAllReportsStrict()
+	if err != nil {
+		return res, err
+	}
+	for _, r := range reports {
+		if err := ctx.Err(); err != nil {
+			return res, err
+		}
+		if err := dst.PutReport(r); err != nil {
+			return res, &WrappedError{Msg: fmt.Sprintf("attestation/store: import report %s", r.DeviceID), Err: err}
+		}
+		res.Reports++
 	}
 	return res, nil
 }
