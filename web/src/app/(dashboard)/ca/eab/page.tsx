@@ -38,17 +38,13 @@ import {
 } from "@/components/ui/dialog";
 import { Loader2 } from "lucide-react";
 import { Gated } from "@/components/features/capabilities/gated";
-import { useCapabilities, useEAB, useEABList, useMutation, useToast } from "@/hooks";
+import { useCapabilities, useEAB, useEABList, useToast } from "@/hooks";
 import type {
   CreateEABCredentialRequest,
   EABCredential,
   EABCredentialStatus,
   EABCredentialSummary,
-  GetEABCredentialByKeyIdResponse,
-  GetEABCredentialResponse,
   GetEABQRCodeResponse,
-  GetEnrollmentURLResponse,
-  ValidateEABCredentialRequest,
   ValidateEABCredentialResponse,
 } from "trusted-platform-sdk";
 
@@ -85,28 +81,24 @@ export default function EABCredentialsPage() {
   const { toast } = useToast();
   const { loading: capsLoading, capability } = useCapabilities();
   const listCap = capability(LIST_OP);
-  const { service, create, revoke, deleteCredential } = useEAB();
+  const {
+    create,
+    revoke,
+    deleteCredential,
+    get: getCredential,
+    getByKeyId: getByKey,
+    markUsed,
+    cleanupExpired: cleanup,
+    validate: validateCredential,
+    getQRCode,
+    getEnrollmentURL: getURL,
+  } = useEAB();
 
   const [status, setStatus] = React.useState<EABCredentialStatus | "">("");
   const list = useEABList({
     enabled: !capsLoading && listCap.enabled,
     filters: status ? { status } : undefined,
   });
-
-  const getCredential = useMutation<GetEABCredentialResponse, number>((id: number) => service.get(id));
-  const getByKey = useMutation<GetEABCredentialByKeyIdResponse, string>((keyId: string) =>
-    service.getByKeyId(keyId),
-  );
-  const validateCredential = useMutation<ValidateEABCredentialResponse, ValidateEABCredentialRequest>(
-    (request: ValidateEABCredentialRequest) => service.validate(request),
-  );
-  const getQRCode = useMutation<GetEABQRCodeResponse, number>((id: number) => service.getQRCode(id, QR_SIZE));
-  const getURL = useMutation<GetEnrollmentURLResponse, number>((id: number) => service.getEnrollmentURL(id));
-  // The SDK index does not re-export these two response types; the hook infers them.
-  const markUsed = useMutation((id: number) => service.markUsed(id));
-  const cleanup = useMutation((tenant: string) =>
-    service.cleanupExpired(tenant ? { tenantId: tenant } : undefined),
-  );
 
   const [lookupKey, setLookupKey] = React.useState("");
   const [found, setFound] = React.useState<EABCredentialSummary | undefined>(undefined);
@@ -238,7 +230,7 @@ export default function EABCredentialsPage() {
 
   const onQRCode = async (id: number) => {
     try {
-      setQRCode({ id, code: await getQRCode.mutateAsync(id) });
+      setQRCode({ id, code: await getQRCode.mutateAsync({ id, size: QR_SIZE }) });
     } catch (err) {
       fail("GetCredentialQRCode failed", err);
     }
@@ -294,7 +286,7 @@ export default function EABCredentialsPage() {
       : "Delete the expired EAB credentials of every tenant?";
     if (!window.confirm(question)) return;
     try {
-      const resp = await cleanup.mutateAsync(tenant);
+      const resp = await cleanup.mutateAsync(tenant ? { tenantId: tenant } : undefined);
       // protojson omits a zero count.
       setCleaned(resp.deletedCount ?? 0);
       list.refetch?.();

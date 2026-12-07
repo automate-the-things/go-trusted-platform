@@ -246,17 +246,17 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
-| `EABService.CreateCredential` | `POST /credentials` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
-| `EABService.GetCredential` | `GET /credentials/{id:[0-9]+}` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
-| `EABService.GetCredentialByKeyID` | `GET /credentials/key/{key}` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
-| `EABService.ListCredentials` | `GET /credentials` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
-| `EABService.RevokeCredential` | `POST /credentials/{id:[0-9]+}/revoke` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
-| `EABService.ValidateCredential` | `POST /credentials/validate` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
-| `EABService.DeleteCredential` | `DELETE /credentials/{id:[0-9]+}` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
-| `EABService.GetCredentialQRCode` | `GET /credentials/{id:[0-9]+}/qrcode` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
-| `EABService.GetEnrollmentURL` | `GET /credentials/{id:[0-9]+}/url` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
-| `EABService.MarkCredentialUsed` | `POST /credentials/{id:[0-9]+}/used` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
-| `EABService.CleanupExpiredCredentials` | `POST /credentials/cleanup` | `(dashboard)/ca/eab/page.tsx` | - | `real-server/eab.spec.ts` | covered |
+| `EABService.CreateCredential` | `POST /credentials` | `(dashboard)/ca/eab/page.tsx` | `views/EABCredentials.svelte` | `real-server/eab.spec.ts` | covered |
+| `EABService.GetCredential` | `GET /credentials/{id:[0-9]+}` | `(dashboard)/ca/eab/page.tsx` | `views/EABCredentials.svelte` | `real-server/eab.spec.ts` | covered |
+| `EABService.GetCredentialByKeyID` | `GET /credentials/key/{key}` | `(dashboard)/ca/eab/page.tsx` | `views/EABCredentials.svelte` | `real-server/eab.spec.ts` | covered |
+| `EABService.ListCredentials` | `GET /credentials` | `(dashboard)/ca/eab/page.tsx` | `views/EABCredentials.svelte` | `real-server/eab.spec.ts` | covered |
+| `EABService.RevokeCredential` | `POST /credentials/{id:[0-9]+}/revoke` | `(dashboard)/ca/eab/page.tsx` | `views/EABCredentials.svelte` | `real-server/eab.spec.ts` | covered |
+| `EABService.ValidateCredential` | `POST /credentials/validate` | `(dashboard)/ca/eab/page.tsx` | `views/EABCredentials.svelte` | `real-server/eab.spec.ts` | covered |
+| `EABService.DeleteCredential` | `DELETE /credentials/{id:[0-9]+}` | `(dashboard)/ca/eab/page.tsx` | `views/EABCredentials.svelte` | `real-server/eab.spec.ts` | covered |
+| `EABService.GetCredentialQRCode` | `GET /credentials/{id:[0-9]+}/qrcode` | `(dashboard)/ca/eab/page.tsx` | `views/EABCredentials.svelte` | `real-server/eab.spec.ts` | covered |
+| `EABService.GetEnrollmentURL` | `GET /credentials/{id:[0-9]+}/url` | `(dashboard)/ca/eab/page.tsx` | `views/EABCredentials.svelte` | `real-server/eab.spec.ts` | covered |
+| `EABService.MarkCredentialUsed` | `POST /credentials/{id:[0-9]+}/used` | `(dashboard)/ca/eab/page.tsx` | `views/EABCredentials.svelte` | `real-server/eab.spec.ts` | covered |
+| `EABService.CleanupExpiredCredentials` | `POST /credentials/cleanup` | `(dashboard)/ca/eab/page.tsx` | `views/EABCredentials.svelte` | `real-server/eab.spec.ts` | covered |
 
 ## FIDO2Service (`fido2.proto`)
 
@@ -817,6 +817,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 - REST: route registrations (`HandleFunc` / `Handle` with `Methods`) under `pkg/webservice`, matched to an operation by handler name (exact, `Get` prefix, or containment of at least six characters) within the area's router package. Routes with a differently named handler (for example the VPN router's `enrolPeer`) still match by containment; routes whose handler shares no name with the operation show `-`.
 - Web: a page performs an operation when it, or a feature component, `@/lib` module or sibling file it imports (three levels deep), calls the SDK method for that operation on a service hook (`useIAM()`, `useKMS()`, ...), on `usePlatformClient()`, or through the list hooks `useDeviceTemplates`, `useInvitationList`, `useProvisioningSessions`, `useDeviceToggle`, `useReportedGateways`. SDK methods match by name (with the area noun dropped, so `ca.getBundle` is `CAService.GetCABundle`) or by the SDK method's path ending in the matched REST route.
 - `PlatformDaemon` rows use the web SDK's `platform` service (`/platform/*` pages) and the platformctl `Dashboard.svelte` view (version, status, health, service list and start/stop/restart through the daemon binding).
+- `EABService` rows list the platformctl `EABCredentials.svelte` view (sidebar entry "EAB Credentials"), which performs all eleven operations through the desktop `EABBinding`; its component test is `EABCredentials.test.ts`.
 - Specs: a spec covers a page when it calls `page.goto` on the page's route (dynamic segments match any value). Specs that only mock an API route are not counted.
 - `not-UI` services: `ProvisioningGateway` (gatewayd to platformd), `ConfigDeliveryService` device-side calls (`GetNonce`, `FetchConfig`, `SignDigest`, `PollSession`), `BarrierService` (root unseal on the local socket), `FIDO2Service`, `PIVService` and `LUKSService` (host-local hardware and volumes), and server or bidirectional streams without a page.
 - The `/storage/*` pages call the go-quicbaas stub routes; their operations are `blocked: integration` and the pages are not listed against them.
