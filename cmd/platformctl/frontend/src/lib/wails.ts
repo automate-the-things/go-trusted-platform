@@ -38,6 +38,7 @@ export interface BMCBindingInterface {
   GetSystemInfo(profileID: number): Promise<Record<string, unknown>>;
   Provision(profileID: number, isoURL: string): Promise<Record<string, unknown>>;
   ProvisionStatus(profileID: number): Promise<Record<string, unknown>>;
+  GetWebCertificate(profileID: number): Promise<Record<string, unknown>>;
 }
 
 declare global {

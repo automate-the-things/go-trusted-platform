@@ -1,6 +1,7 @@
 <script lang="ts">
   // BMC view (row #2039): a device profile's baseboard management controller,
-  // its power state and actions, boot device, virtual media, sensors, system info and provisioning.
+  // its power state and actions, boot device, virtual media, sensors, system info, provisioning
+  // and web certificate.
   import { getBMCBinding } from '../lib/wails';
 
   type PowerAction = 'PowerOn' | 'PowerOff' | 'PowerReset' | 'PowerCycle';
@@ -105,6 +106,42 @@
     }
   }
 
+  type WebCertificate = {
+    subject: string;
+    issuer: string;
+    serialNumber: string;
+    notAfter: string;
+    daysRemaining: string;
+    sans: string;
+    fingerprint: string;
+  };
+  let webCertificate = $state<WebCertificate | null>(null);
+
+  // toWebCertificate renders a GetWebCertificate response; protojson omits a
+  // zero days_remaining and an empty SAN list, both shown as a dash.
+  function toWebCertificate(resp: Record<string, unknown> | undefined): WebCertificate {
+    const days = resp?.['daysRemaining'];
+    const sans = resp?.['subjectAlternativeNames'];
+    return {
+      subject: field(resp, 'subject'),
+      issuer: field(resp, 'issuer'),
+      serialNumber: field(resp, 'serialNumber'),
+      notAfter: field(resp, 'notAfter'),
+      daysRemaining: typeof days === 'number' ? String(days) : '-',
+      sans: Array.isArray(sans) && sans.length > 0 ? sans.join(', ') : '-',
+      fingerprint: field(resp, 'fingerprint'),
+    };
+  }
+
+  async function readWebCertificate(id: number) {
+    try {
+      webCertificate = toWebCertificate(await getBMCBinding().GetWebCertificate(id));
+    } catch (e) {
+      webCertificate = null;
+      error = message(e);
+    }
+  }
+
   const bootDevices: Array<{ label: string; value: string }> = [
     { label: 'Network (PXE)', value: 'BMC_BOOT_DEVICE_PXE' },
     { label: 'Disk', value: 'BMC_BOOT_DEVICE_DISK' },
@@ -152,6 +189,7 @@
       systemInfo = null;
       provisioning = null;
       provisionID = null;
+      webCertificate = null;
       error = message(e);
       busy = false;
       return;
@@ -167,6 +205,7 @@
     await readSensors(id);
     await readSystemInfo(id);
     await readProvisioning(id);
+    await readWebCertificate(id);
     busy = false;
   }
 
@@ -378,6 +417,23 @@
       <input id="bmc-installer-url" type="url" bind:value={installerURL} placeholder="server default" />
       <button disabled={busy || profileID === null} onclick={provision}>Provision</button>
     </div>
+  </div>
+
+  <div class="card">
+    <h3>Web certificate</h3>
+    {#if webCertificate !== null}
+      <dl class="info">
+        <dt>Subject</dt><dd>{webCertificate.subject}</dd>
+        <dt>Issuer</dt><dd>{webCertificate.issuer}</dd>
+        <dt>Serial number</dt><dd>{webCertificate.serialNumber}</dd>
+        <dt>Expires</dt><dd>{webCertificate.notAfter}</dd>
+        <dt>Days remaining</dt><dd data-testid="bmc-cert-days">{webCertificate.daysRemaining}</dd>
+        <dt>Names</dt><dd data-testid="bmc-cert-sans">{webCertificate.sans}</dd>
+        <dt>Fingerprint</dt><dd><code>{webCertificate.fingerprint}</code></dd>
+      </dl>
+    {:else}
+      <p>-</p>
+    {/if}
   </div>
 </section>
 
