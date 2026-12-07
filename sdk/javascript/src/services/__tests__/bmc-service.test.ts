@@ -226,8 +226,17 @@ describe('BMCService', () => {
     ]);
   });
 
-  it('has no replaceWebCertificate method (the replace workflow does not update the BMC trust records)', () => {
-    expect('replaceWebCertificate' in service).toBe(false);
+  it('replaceWebCertificate puts the cert and key PEM to /v1/bmc/{id}/cert with retries off', async () => {
+    vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: { status: 'ok' } });
+
+    await service.replaceWebCertificate(7, { cert_pem: 'CERT', key_pem: 'KEY' });
+
+    expect(mockClient.put).toHaveBeenCalledTimes(1);
+    expect(mockClient.put).toHaveBeenCalledWith(
+      '/v1/bmc/7/cert',
+      { cert_pem: 'CERT', key_pem: 'KEY' },
+      noRetry,
+    );
   });
 
   it('has no enrollBMC method until the server enroll path takes a profile ID', () => {
