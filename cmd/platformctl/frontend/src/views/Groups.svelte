@@ -14,12 +14,14 @@
   let groupId = $state('');
   let name = $state('');
   let description = $state('');
+  let userId = $state('');
   let busy = $state(false);
   let error = $state<string | null>(null);
   let group = $state<Group | null>(null);
 
   let canCreate = $derived(!!name.trim());
   let canShow = $derived(!!groupId.trim());
+  let canChangeMember = $derived(!!groupId.trim() && !!userId.trim());
 
   function message(err: unknown): string {
     return err instanceof Error ? err.message : String(err);
@@ -72,6 +74,20 @@
       getIAMBinding().UpdateGroup(tenantId.trim(), groupId.trim(), name.trim(), description.trim()),
     );
   }
+
+  // The member calls return only a status, so the group is read again to
+  // show its members after the change.
+  async function changeMember(add: boolean) {
+    if (!canChangeMember || busy) return;
+    const t = tenantId.trim();
+    const g = groupId.trim();
+    const u = userId.trim();
+    await run(async () => {
+      const iam = getIAMBinding();
+      await (add ? iam.AddGroupMember(t, g, u) : iam.RemoveGroupMember(t, g, u));
+      return iam.GetGroup(t, g);
+    });
+  }
 </script>
 
 <section class="groups">
@@ -99,6 +115,16 @@
     <button type="submit" disabled={busy || !canCreate}>Create group</button>
     <button type="button" disabled={busy || !canShow} onclick={show}>Show group</button>
     <button type="button" disabled={busy || !canShow} onclick={update}>Update group</button>
+    <label>
+      User ID
+      <input bind:value={userId} />
+    </label>
+    <button type="button" disabled={busy || !canChangeMember} onclick={() => changeMember(true)}>
+      Add member
+    </button>
+    <button type="button" disabled={busy || !canChangeMember} onclick={() => changeMember(false)}>
+      Remove member
+    </button>
   </form>
 
   {#if error}

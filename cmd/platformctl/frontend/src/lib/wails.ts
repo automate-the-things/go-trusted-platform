@@ -49,6 +49,12 @@ export interface IAMBindingInterface {
     name: string,
     description: string,
   ): Promise<Record<string, unknown>>;
+  AddGroupMember(tenantId: string, groupId: string, userId: string): Promise<Record<string, unknown>>;
+  RemoveGroupMember(
+    tenantId: string,
+    groupId: string,
+    userId: string,
+  ): Promise<Record<string, unknown>>;
 }
 
 declare global {
