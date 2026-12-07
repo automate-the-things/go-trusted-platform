@@ -81,6 +81,7 @@ describe('TimeSeriesPage capability gate', () => {
     caps.capability.mockReset();
     caps.capability.mockImplementation(() => ({ enabled: true }));
     for (const fn of Object.values(ts)) fn.mockReset();
+    toast.mockReset();
   });
 
   afterEach(() => {
@@ -96,6 +97,18 @@ describe('TimeSeriesPage capability gate', () => {
     expect(card.textContent).toContain(reason);
     expect(screen.queryByText('cpu.usage')).toBeNull();
     expect(screen.queryByRole('button', { name: /Query Data/ })).toBeNull();
+  });
+
+  // Tenant 16:39Z ruling 3: gated off, the page offers nothing that could
+  // report a success, and makes no time series call.
+  it('shows no success toast and calls nothing when the answer lacks its routes', () => {
+    off(queryOp, aggregateOp, deleteOp);
+    render(<TimeSeriesPage />);
+
+    expect(screen.getByTestId('timeseries-not-enabled')).toBeTruthy();
+    expect(screen.queryAllByRole('button')).toEqual([]);
+    expect(toast).not.toHaveBeenCalled();
+    for (const fn of Object.values(ts)) expect(fn).not.toHaveBeenCalled();
   });
 
   it('shows nothing of the page while the capabilities load', () => {
