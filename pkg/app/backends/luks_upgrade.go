@@ -5,7 +5,9 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/authenticode"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
@@ -18,7 +20,8 @@ import (
 // is verified against the release signer, luks-root branch `next` is
 // updated from the image's reference values, the `.tpmpolicy` binding
 // record is rewritten atomically, and the images are swapped. StagedUpgrade
-// holds the first step; the later steps build on it.
+// holds the first step (VerifyStagedImage) and the last (SwapStagedImage);
+// the luks-root and `.tpmpolicy` steps between them build on it.
 
 var (
 	// ErrStagedUpgradeNoSigner is returned when no release signer
@@ -108,6 +111,73 @@ func (u *StagedUpgrade) VerifyStagedImage(path string) error {
 	}
 	if err := uefi.VerifySignedUKI(u.verifier, path, u.releaseSigner, u.logger); err != nil {
 		return fmt.Errorf("%w: %w", ErrStagedImageRejected, err)
+	}
+	return nil
+}
+
+// SwapStagedImage is the swap step of the staged upgrade: it copies the
+// image at stagedPath into a temporary file beside bootPath, verifies that
+// copy with VerifyStagedImage and renames it over bootPath. The bytes that
+// are verified are the bytes installed, so a staged file changed after the
+// check cannot reach the boot path. The new image keeps the mode of the one
+// it replaces (0644 for a new one); the rename and the directory are synced
+// so the swap survives a power cut whole or not at all. On any failure the
+// temporary copy is removed and bootPath is left as it was. Updating
+// luks-root branch `next` and the `.tpmpolicy` record must come first.
+func (u *StagedUpgrade) SwapStagedImage(stagedPath, bootPath string) (err error) {
+	src, err := os.Open(stagedPath)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrStagedImageRejected, err)
+	}
+	defer func() { _ = src.Close() }()
+	if info, statErr := src.Stat(); statErr != nil {
+		return fmt.Errorf("%w: %w", ErrStagedImageRejected, statErr)
+	} else if !info.Mode().IsRegular() {
+		return fmt.Errorf("%w: %s is not a regular file", ErrStagedImageRejected, stagedPath)
+	}
+
+	mode := os.FileMode(0o644)
+	if info, statErr := os.Stat(bootPath); statErr == nil {
+		mode = info.Mode().Perm()
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return fmt.Errorf("luks staged upgrade: boot image %s: %w", bootPath, statErr)
+	}
+
+	dir := filepath.Dir(bootPath)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(bootPath)+".staged-*")
+	if err != nil {
+		return fmt.Errorf("luks staged upgrade: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer func() {
+		if err != nil {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err = io.Copy(tmp, src); err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return fmt.Errorf("luks staged upgrade: copying %s: %w", stagedPath, err)
+	}
+	if err = os.Chmod(tmpPath, mode); err != nil {
+		return fmt.Errorf("luks staged upgrade: %w", err)
+	}
+	if err = u.VerifyStagedImage(tmpPath); err != nil {
+		return err
+	}
+	if err = os.Rename(tmpPath, bootPath); err != nil {
+		return fmt.Errorf("luks staged upgrade: swapping %s: %w", bootPath, err)
+	}
+	if d, openErr := os.Open(dir); openErr == nil {
+		syncErr := d.Sync()
+		_ = d.Close()
+		if syncErr != nil {
+			u.logger.Warnf("luks staged upgrade: syncing %s after the swap: %v", dir, syncErr)
+		}
 	}
 	return nil
 }
