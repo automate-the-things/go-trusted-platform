@@ -341,3 +341,41 @@ func (b *IAMBinding) UpdateGroup(tenantID, groupID, name, description string) (m
 
 	return protoToMap(resp)
 }
+
+// AddGroupMember adds a user to an IAM group.
+func (b *IAMBinding) AddGroupMember(tenantID, groupID, userID string) (map[string]interface{}, error) {
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := cl.IAM().AddGroupMember(b.conn.ctx, &platformv1.AddGroupMemberRequest{
+		TenantId: tenantID,
+		GroupId:  groupID,
+		UserId:   userID,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return protoToMap(resp)
+}
+
+// RemoveGroupMember removes a user from an IAM group.
+func (b *IAMBinding) RemoveGroupMember(tenantID, groupID, userID string) (map[string]interface{}, error) {
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := cl.IAM().RemoveGroupMember(b.conn.ctx, &platformv1.RemoveGroupMemberRequest{
+		TenantId: tenantID,
+		GroupId:  groupID,
+		UserId:   userID,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return protoToMap(resp)
+}
