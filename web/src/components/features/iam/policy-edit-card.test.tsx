@@ -19,7 +19,7 @@ afterEach(() => {
 });
 
 function renderCard(overrides: {
-  save?: (input: { description: string; priority: number }) => Promise<void>;
+  save?: (input: { description: string; priority: number; specYaml?: string }) => Promise<void>;
   onSaved?: () => void;
   onCancel?: () => void;
 } = {}) {
@@ -41,19 +41,40 @@ function renderCard(overrides: {
 
 const description = () => screen.getByLabelText('Description') as HTMLInputElement;
 const priority = () => screen.getByLabelText('Priority') as HTMLInputElement;
-// The server refuses every non-empty spec_yaml on update, so the card offers
-// no spec field to edit.
-const expectNoSpecField = () => expect(screen.queryByLabelText('Spec (YAML)')).toBeNull();
+// The spec is edited in place and sent through updatePolicy as specYaml.
+const spec = () => screen.getByLabelText('Spec (YAML)') as HTMLTextAreaElement;
 const saveButton = () => screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement;
 
 describe('PolicyEditCard', () => {
-  it('starts the fields with the initial values and offers no spec field', () => {
+  it('starts the fields with the initial values, the spec editable', () => {
     renderCard();
     expect(description().value).toBe('old desc');
     expect(priority().type).toBe('number');
     expect(priority().value).toBe('3');
-    expectNoSpecField();
-    expect(screen.getByText('To change the spec, delete and re-create the policy')).toBeTruthy();
+    expect(spec().value).toBe('rules:\n  - allow\n');
+    expect(spec().readOnly).toBe(false);
+    expect(screen.queryByText(/delete and re-create/i)).toBeNull();
+  });
+
+  it('sends an edited spec as specYaml', async () => {
+    const { save, onSaved } = renderCard();
+    fireEvent.change(spec(), { target: { value: 'rules:\n  - deny\n' } });
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(save).toHaveBeenCalledWith({ description: 'old desc', priority: 3, specYaml: 'rules:\n  - deny\n' });
+  });
+
+  it('reports a refused spec change as unsupported, never suggesting a delete', async () => {
+    const save = vi.fn().mockRejectedValue(new Error('spec_yaml update not supported'));
+    const { onSaved } = renderCard({ save });
+    fireEvent.change(spec(), { target: { value: 'rules:\n  - deny\n' } });
+    fireEvent.click(saveButton());
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('spec_yaml update not supported');
+    expect(alert.textContent).toContain('The server did not accept the spec change');
+    expect(alert.textContent).not.toMatch(/delete/i);
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(spec().value).toBe('rules:\n  - deny\n');
   });
 
   it('saves the edited description and priority only, then reports saved', async () => {
