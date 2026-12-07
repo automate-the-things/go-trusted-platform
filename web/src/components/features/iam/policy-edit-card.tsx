@@ -10,6 +10,8 @@ import { Label } from '@/components/ui/label';
 export interface PolicyEditInput {
   description: string;
   priority: number;
+  /** Set only when the spec was edited; an unchanged spec is not sent. */
+  specYaml?: string;
 }
 
 export interface PolicyEditCardProps {
@@ -22,9 +24,11 @@ export interface PolicyEditCardProps {
 }
 
 /**
- * Edits a policy's description and priority; the caller's save reaches the SDK
- * updatePolicy. The server refuses every non-empty spec_yaml on update, so the
- * spec is shown read-only: to change it, delete and re-create the policy.
+ * Edits a policy's description, priority and spec; the caller's save reaches
+ * the SDK updatePolicy, which sends the spec as spec_yaml. The spec goes out
+ * only when it was edited, so a description or priority change never depends
+ * on the server accepting a spec update; a refused spec change is reported in
+ * place as unsupported.
  */
 /** The server's op the Save button performs (#2054). */
 export const UPDATE_POLICY_OP = 'PUT /api/v1/iam/tenants/{tenant}/policies/{id}';
@@ -39,6 +43,7 @@ export function PolicyEditCard({
 }: PolicyEditCardProps) {
   const [description, setDescription] = useState(initialDescription);
   const [priority, setPriority] = useState(String(initialPriority));
+  const [specYaml, setSpecYaml] = useState(initialSpecYaml);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -50,10 +55,16 @@ export function PolicyEditCard({
     setError(null);
     try {
       const parsed = priority.trim() === '' ? 0 : Number(priority);
-      await save({ description, priority: parsed });
+      const specChanged = specYaml !== initialSpecYaml;
+      await save(specChanged ? { description, priority: parsed, specYaml } : { description, priority: parsed });
       onSaved();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update policy');
+      const msg = err instanceof Error ? err.message : 'Failed to update policy';
+      setError(
+        specYaml !== initialSpecYaml
+          ? `${msg}. The server did not accept the spec change; the stored spec is unchanged.`
+          : msg,
+      );
     } finally {
       setPending(false);
     }
@@ -85,18 +96,14 @@ export function PolicyEditCard({
           />
         </div>
         <div className="space-y-2">
-          <p id="policy-edit-spec-label" className="text-sm font-medium">
-            Spec (YAML, read-only)
-          </p>
-          <pre
-            aria-labelledby="policy-edit-spec-label"
-            className="font-mono text-xs whitespace-pre-wrap rounded-md border bg-muted p-3"
-          >
-            {initialSpecYaml}
-          </pre>
-          <p className="text-xs text-muted-foreground">
-            To change the spec, delete and re-create the policy
-          </p>
+          <Label htmlFor="policy-edit-spec">Spec (YAML)</Label>
+          <textarea
+            id="policy-edit-spec"
+            className="w-full min-h-[160px] rounded-md border bg-background p-2 font-mono text-xs"
+            value={specYaml}
+            disabled={pending}
+            onChange={(e) => setSpecYaml(e.target.value)}
+          />
         </div>
         {error && (
           <p role="alert" className="text-sm text-destructive">
