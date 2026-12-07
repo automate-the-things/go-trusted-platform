@@ -28,7 +28,6 @@ const mocked = [
   'iam',
   'invitations',
   'kms',
-  'tpm-ops',
   'vpn',
 ];
 for (const name of mocked) {
@@ -39,7 +38,9 @@ for (const name of mocked) {
 }
 
 // Mocked specs whose every case runs on a port: deleted (ruling 1849).
-const replaced = ['attest-cert-record'];
+// tpm-ops: real-server/tpm-ops.spec.ts runs every mocked case against the
+// TPM simulator, the request bodies the mocked spec pinned included.
+const replaced = ['attest-cert-record', 'tpm-ops'];
 for (const name of replaced) {
   assert.ok(
     !fs.existsSync(path.join(import.meta.dirname, '..', `${name}.spec.ts`)),
