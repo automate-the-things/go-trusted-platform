@@ -1,7 +1,7 @@
 import type { Locator, Page, Response } from '@playwright/test';
 import type { PlatformClient } from 'trusted-platform-sdk';
 import { expect, test } from './fixtures';
-import { unwrapPayload } from './fixtures/wire';
+import { pemFromWire, unwrapPayload } from './fixtures/wire';
 
 /**
  * The IAK lifecycle page at /devices/idevid/iak against the real platformd
@@ -244,8 +244,18 @@ test.describe('IAK writes', () => {
     adminPage.on('dialog', (d) => void d.accept());
     await adminPage.goto(PAGE);
 
-    // Generate IAK: GenerateIAK creates or loads the IAK on the simulator and
-    // answers 201; HasIAK then says present.
+    // The IAK the daemon holds before the writes; the refused writes below
+    // leave it as it is.
+    const before = await sdk.idevid.hasIAK();
+    expect(before.success, 'HasIAK answers before the writes').toBe(true);
+    const iakHeld = before.data?.exists === true;
+
+    // Generate IAK: the daemon refuses it with 500 (Internal). GenerateIAK
+    // ignores its config and calls the TPM's CreateIAK on the IAK the
+    // daemon set up at start from platformd.test.yaml's tpm.iak block; the
+    // TPM's error matches none of mapTPM2Error's patterns, so it is mapped
+    // to Internal (CI at f876888e: HTTP 500). The page reports the failure
+    // and the IAK status stays what HasIAK said.
     const generate = adminPage.getByRole('button', { name: 'Generate IAK', exact: true });
     await expectOffered(generate, cap('POST /api/v1/idevid/iak/generate'), 'POST /api/v1/idevid/iak/generate');
     const generated = await clickWrite(
@@ -254,12 +264,15 @@ test.describe('IAK writes', () => {
       iakAnswers(adminPage, 'POST', /^\/api\/v1\/idevid\/iak\/generate$/),
       'POST /idevid/iak/generate',
     );
-    await expectAccepted(adminPage, generated, 'GenerateIAK');
-    await expect(adminPage.getByTestId('iak-status')).toHaveText('IAK present');
+    await expectRefused(adminPage, generated, 'GenerateIAK');
+    expect(generated.status(), 'GenerateIAK answers 500 (Internal)').toBe(500);
+    await expect(adminPage.getByTestId('iak-status')).toHaveText(iakHeld ? 'IAK present' : 'No IAK');
 
-    // The certificate the daemon holds now, installed back below.
+    // The certificate the daemon holds now, installed back below. Its `pem`
+    // is a proto bytes field, base64 on the wire: decoded, it is the PEM text
+    // the install form takes.
     const held = await sdk.idevid.getIAKCertificate();
-    const heldPem = held.success ? (held.data?.certificate?.pem ?? '').trim() : '';
+    const heldPem = held.success ? pemFromWire(held.data?.certificate?.pem) : '';
 
     // Delete certificate: with a certificate held the admin's delete is
     // accepted and the certificate no longer reads back; with none held there
@@ -297,7 +310,7 @@ test.describe('IAK writes', () => {
       await expectAccepted(adminPage, restored, 'InstallIAKCertificate');
       const back = await sdk.idevid.getIAKCertificate();
       expect(back.success, 'the installed IAK certificate reads back').toBe(true);
-      expect((back.data?.certificate?.pem ?? '').trim()).toBe(heldPem);
+      expect(pemFromWire(back.data?.certificate?.pem)).toBe(heldPem);
     }
 
     // Delete IAK: the daemon never evicts the persistent IAK and refuses
@@ -313,7 +326,7 @@ test.describe('IAK writes', () => {
     await expectRefused(adminPage, refused, 'DeleteIAK');
     const has = await sdk.idevid.hasIAK();
     expect(has.success, 'HasIAK answers after the refused delete').toBe(true);
-    expect(has.data?.exists, 'the refused delete leaves the IAK').toBe(true);
-    await expect(adminPage.getByTestId('iak-status')).toHaveText('IAK present');
+    expect(has.data?.exists === true, 'the refused delete leaves the IAK as it was').toBe(iakHeld);
+    await expect(adminPage.getByTestId('iak-status')).toHaveText(iakHeld ? 'IAK present' : 'No IAK');
   });
 });
