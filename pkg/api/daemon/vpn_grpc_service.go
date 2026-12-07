@@ -118,8 +118,8 @@ func (s *VPNGRPCService) EnrolPeer(ctx context.Context, req *platformv1.EnrolVPN
 	return &platformv1.EnrolVPNPeerResponse{Peer: vpnPeerToPb(peer)}, nil
 }
 
-// ListPeers lists the enrolled peers of one tenant; an empty tenant lists
-// every tenant's, for the unbound local operator only.
+// ListPeers lists the enrolled peers of one tenant. An empty tenant is
+// InvalidArgument for every caller, the unbound local operator included.
 //
 // Permission: vpn:read.
 func (s *VPNGRPCService) ListPeers(ctx context.Context, req *platformv1.ListVPNPeersRequest) (*platformv1.ListVPNPeersResponse, error) {
@@ -240,8 +240,9 @@ func (s *VPNGRPCService) DeletePosturePolicy(ctx context.Context, req *platformv
 	return &platformv1.DeleteVPNPosturePolicyResponse{}, nil
 }
 
-// ListPosturePolicies lists the posture policies of one tenant; an empty
-// tenant lists every tenant's, for the unbound local operator only.
+// ListPosturePolicies lists the posture policies of one tenant. An empty
+// tenant is InvalidArgument for every caller, the unbound local operator
+// included.
 //
 // Permission: vpn:admin.
 func (s *VPNGRPCService) ListPosturePolicies(ctx context.Context, req *platformv1.ListVPNPosturePoliciesRequest) (*platformv1.ListVPNPosturePoliciesResponse, error) {
@@ -301,8 +302,8 @@ func vpnErrToGRPC(err error) error {
 }
 
 // authorizeVPNTenant checks the request tenant against the caller's tenant.
-// A bound caller with no tenant is refused outright: the VPN backend reads an
-// empty tenant as every tenant, so letting "" match "" would list them all.
+// A bound caller with no tenant is refused outright, so "" never matches ""
+// and an unbound tenant never reaches the backend.
 // Every other case defers to authorizeIAMTenant.
 func authorizeVPNTenant(ctx context.Context, requested string) error {
 	if caller, bound := callerTenant(ctx); bound && caller == "" {
