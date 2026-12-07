@@ -458,7 +458,13 @@ func disklessNBDSteps() platforminitrd.NBDOverlaySteps {
 	return platforminitrd.NBDOverlaySteps{
 		Network: &platforminitrd.CommandProvisioningNetwork{},
 		Enroll:  enroll,
-		Config:  &platforminitrd.DeliveredDeviceConfig{Identity: enroll},
+		// The fetcher's server, trust roots and IDevID key are not yet
+		// sourced at boot (as the enroll client is not); until they are, it
+		// refuses and the attach stops before the overlay.
+		Config: &platforminitrd.DeliveredDeviceConfig{
+			Fetcher:  &platforminitrd.HTTPDeviceConfigFetcher{},
+			Identity: enroll,
+		},
 	}
 }
 
