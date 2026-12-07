@@ -26,6 +26,7 @@ import (
 	"math/big"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
@@ -113,6 +114,27 @@ type fakeKeyStoreClient struct {
 	quicbaas.Client
 	security fakeSecurity
 	kv       *fakeKV
+	ds       quicbaas.QRDBKVStore
+}
+
+var errNoDataStore = errors.New("no qrdb data store")
+
+func (f fakeKeyStoreClient) DataStore() (quicbaas.QRDBKVStore, error) {
+	if f.ds == nil {
+		return nil, errNoDataStore
+	}
+	return f.ds, nil
+}
+
+// failingPutStore is a qrdb store whose writes fail.
+type failingPutStore struct {
+	*kvstore.MemoryKVStore
+}
+
+func (failingPutStore) Put(context.Context, string, []byte) error { return errTestPut }
+
+func (failingPutStore) PutIfAbsent(context.Context, string, []byte) (bool, error) {
+	return false, errTestPut
 }
 
 func (f fakeKeyStoreClient) Security() quicbaas.SecurityService { return f.security }
@@ -137,12 +159,37 @@ func newECDSAKMS(t *testing.T) (*fakeKMS, *ecdsa.PublicKey) {
 
 func newTestKeyStore(t *testing.T, k *fakeKMS, kv *fakeKV) *QuicBaaSKMSKeyStore {
 	t.Helper()
+	return newKeyStoreOn(t, k, kv, kvstore.NewMemoryKVStore())
+}
+
+// newKeyStoreOn builds a key store whose metadata DAO sits on ds; a nil ds
+// gives a store with no DataStore, which writes legacy KV records only.
+func newKeyStoreOn(t *testing.T, k *fakeKMS, kv *fakeKV, ds quicbaas.QRDBKVStore) *QuicBaaSKMSKeyStore {
+	t.Helper()
 	store, err := NewQuicBaaSKMSKeyStore(fakeKeyStoreClient{
 		security: fakeSecurity{kms: k},
 		kv:       kv,
+		ds:       ds,
 	})
 	require.NoError(t, err)
 	return store
+}
+
+// newLegacyKeyStore builds a store as it was before #2419: metadata in the
+// KV service under keyIDToEntityID.
+func newLegacyKeyStore(t *testing.T, k *fakeKMS, kv *fakeKV) *QuicBaaSKMSKeyStore {
+	t.Helper()
+	store := newKeyStoreOn(t, k, kv, nil)
+	require.Nil(t, store.meta)
+	return store
+}
+
+// entityCount is the number of metadata entities in the store's DAO.
+func entityCount(t *testing.T, store *QuicBaaSKMSKeyStore) int {
+	t.Helper()
+	n, err := store.meta.Count(context.Background())
+	require.NoError(t, err)
+	return n
 }
 
 // newFailingKeyStore returns a key store whose metadata write fails.
@@ -150,7 +197,7 @@ func newFailingKeyStore(t *testing.T, deleteErr error) (*QuicBaaSKMSKeyStore, *f
 	t.Helper()
 	k, _ := newECDSAKMS(t)
 	k.deleteErr = deleteErr
-	return newTestKeyStore(t, k, &fakeKV{putErr: errTestPut}), k
+	return newKeyStoreOn(t, k, &fakeKV{putErr: errTestPut}, failingPutStore{kvstore.NewMemoryKVStore()}), k
 }
 
 // generations covers both key-generation paths that clean up after a
@@ -219,7 +266,8 @@ func TestQuicBaaSKMSKeyStore_GenerateKSKPublishesTheKMSPublicKey(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, ecdsaPublicKeyToBase64(pub), dnskey.PublicKey, "the DNSKEY must carry the key the KMS signs with")
 	assert.Equal(t, uint16(dns.ZONE|dns.SEP), dnskey.Flags)
-	assert.Len(t, kv.puts, 1, "the key metadata is stored")
+	assert.Empty(t, kv.puts, "no raw KV write")
+	assert.Equal(t, 1, entityCount(t, store), "the key metadata is stored as an entity")
 	assert.Empty(t, k.deleted)
 }
 
@@ -241,17 +289,19 @@ func TestQuicBaaSKMSKeyStore_GetDNSKEYReadsBackItsOwnMetadata(t *testing.T) {
 // seedForeignMetadata generates tenant "a"'s KSK for example.com., then stores
 // its metadata, changed by mutate, under the entity ID of tenant "b"'s KSK for
 // example.com., as a hash collision or an ambiguous key ID would leave it.
-func seedForeignMetadata(t *testing.T, mutate func(*dnssecKeyMetadata)) (*QuicBaaSKMSKeyStore, *fakeKMS, *fakeKV, uint64) {
+// seedForeignMetadata stores, as a legacy KV record under tenant b's hashed
+// ID, metadata that belongs to another key, and returns a DAO-backed store
+// over that KV: its DAO holds nothing, so reads fall back to the record.
+func seedForeignMetadata(t *testing.T, mutate func(*DNSSECKeyMetadata)) (*QuicBaaSKMSKeyStore, *fakeKMS, *fakeKV, uint64) {
 	t.Helper()
 	k, _ := newECDSAKMS(t)
 	kv := &fakeKV{}
-	store := newTestKeyStore(t, k, kv)
 
-	_, err := store.GenerateKSK(context.Background(), "a", "example.com.", dns.ECDSAP256SHA256)
+	_, err := newLegacyKeyStore(t, k, kv).GenerateKSK(context.Background(), "a", "example.com.", dns.ECDSAP256SHA256)
 	require.NoError(t, err)
 	ownID := keyIDToEntityID(makeKeyID("a", "example.com.", KeyTypeKSK))
 
-	var metadata dnssecKeyMetadata
+	var metadata DNSSECKeyMetadata
 	require.NoError(t, json.Unmarshal(kv.records[ownID], &metadata))
 	mutate(&metadata)
 	data, err := json.Marshal(&metadata)
@@ -259,17 +309,18 @@ func seedForeignMetadata(t *testing.T, mutate func(*dnssecKeyMetadata)) (*QuicBa
 
 	foreignID := keyIDToEntityID(makeKeyID("b", "example.com.", KeyTypeKSK))
 	kv.records = map[uint64][]byte{foreignID: data}
-	return store, k, kv, foreignID
+	kv.puts = nil
+	return newTestKeyStore(t, k, kv), k, kv, foreignID
 }
 
 func TestQuicBaaSKMSKeyStore_GetDNSKEYRefusesAnotherKeysMetadata(t *testing.T) {
-	cases := map[string]func(*dnssecKeyMetadata){
-		"another tenant": func(m *dnssecKeyMetadata) {},
-		"another zone": func(m *dnssecKeyMetadata) {
+	cases := map[string]func(*DNSSECKeyMetadata){
+		"another tenant": func(m *DNSSECKeyMetadata) {},
+		"another zone": func(m *DNSSECKeyMetadata) {
 			m.TenantID = "b"
 			m.ZoneName = "other.example."
 		},
-		"another key type": func(m *dnssecKeyMetadata) {
+		"another key type": func(m *DNSSECKeyMetadata) {
 			m.TenantID = "b"
 			m.KeyType = KeyTypeZSK
 		},
@@ -309,19 +360,19 @@ func TestQuicBaaSKMSKeyStore_GetSignerReadsBackItsOwnKey(t *testing.T) {
 
 func TestQuicBaaSKMSKeyStore_GetSignerRefusesAnotherKeysMetadata(t *testing.T) {
 	cases := map[string]struct {
-		mutate func(*dnssecKeyMetadata)
+		mutate func(*DNSSECKeyMetadata)
 		zone   string
 	}{
-		"another tenant": {mutate: func(m *dnssecKeyMetadata) {}, zone: "example.com."},
-		"another zone": {mutate: func(m *dnssecKeyMetadata) {
+		"another tenant": {mutate: func(m *DNSSECKeyMetadata) {}, zone: "example.com."},
+		"another zone": {mutate: func(m *DNSSECKeyMetadata) {
 			m.TenantID = "b"
 			m.ZoneName = "other.example."
 		}, zone: "example.com."},
-		"another key type": {mutate: func(m *dnssecKeyMetadata) {
+		"another key type": {mutate: func(m *DNSSECKeyMetadata) {
 			m.TenantID = "b"
 			m.KeyType = KeyTypeZSK
 		}, zone: "example.com."},
-		"another tenant, trailing-dot zone": {mutate: func(m *dnssecKeyMetadata) {}, zone: "example.com"},
+		"another tenant, trailing-dot zone": {mutate: func(m *DNSSECKeyMetadata) {}, zone: "example.com"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -340,7 +391,7 @@ func TestQuicBaaSKMSKeyStore_GetSignerRefusesAnotherKeysMetadata(t *testing.T) {
 }
 
 func TestQuicBaaSKMSKeyStore_DeleteKeyKeepsAnotherKeysMetadata(t *testing.T) {
-	store, k, kv, foreignID := seedForeignMetadata(t, func(m *dnssecKeyMetadata) {})
+	store, k, kv, foreignID := seedForeignMetadata(t, func(m *DNSSECKeyMetadata) {})
 	ctx := context.Background()
 
 	require.NoError(t, store.DeleteKey(ctx, "b", "example.com.", KeyTypeKSK))
@@ -349,14 +400,19 @@ func TestQuicBaaSKMSKeyStore_DeleteKeyKeepsAnotherKeysMetadata(t *testing.T) {
 	assert.Empty(t, kv.deletes, "another key's metadata is not deleted")
 	assert.Contains(t, kv.records, foreignID)
 
-	_, err := store.GenerateKSK(ctx, "c", "example.com.", dns.ECDSAP256SHA256)
+	// A key's own legacy record is deleted with it.
+	_, err := newLegacyKeyStore(t, k, kv).GenerateKSK(ctx, "c", "example.com.", dns.ECDSAP256SHA256)
 	require.NoError(t, err)
 	ownID := keyIDToEntityID(makeKeyID("c", "example.com.", KeyTypeKSK))
+	_, err = store.GetDNSKEY(ctx, "c", "example.com.", KeyTypeKSK)
+	require.NoError(t, err)
+	require.Equal(t, 1, entityCount(t, store), "the read copies the legacy record")
 
 	require.NoError(t, store.DeleteKey(ctx, "c", "example.com.", KeyTypeKSK))
 
 	assert.Equal(t, []uint64{ownID}, kv.deletes, "a key's own metadata is deleted")
 	assert.NotContains(t, kv.records, ownID)
+	assert.Zero(t, entityCount(t, store), "the entity the read copied is deleted too")
 }
 
 func TestQuicBaaSKMSKeyStore_DeleteKeyKeepsMetadataWhenTheReadFails(t *testing.T) {
@@ -367,7 +423,7 @@ func TestQuicBaaSKMSKeyStore_DeleteKeyKeepsMetadataWhenTheReadFails(t *testing.T
 		k, _ := newECDSAKMS(t)
 		kv := &fakeKV{}
 		store := newTestKeyStore(t, k, kv)
-		_, err := store.GenerateKSK(ctx, "a", "example.com.", dns.ECDSAP256SHA256)
+		_, err := newLegacyKeyStore(t, k, kv).GenerateKSK(ctx, "a", "example.com.", dns.ECDSAP256SHA256)
 		require.NoError(t, err)
 
 		getErr := errors.New("kv get failed")
@@ -385,7 +441,7 @@ func TestQuicBaaSKMSKeyStore_DeleteKeyKeepsMetadataWhenTheReadFails(t *testing.T
 		k, _ := newECDSAKMS(t)
 		kv := &fakeKV{}
 		store := newTestKeyStore(t, k, kv)
-		_, err := store.GenerateKSK(ctx, "a", "example.com.", dns.ECDSAP256SHA256)
+		_, err := newLegacyKeyStore(t, k, kv).GenerateKSK(ctx, "a", "example.com.", dns.ECDSAP256SHA256)
 		require.NoError(t, err)
 
 		kv.records[ownID] = []byte("{")
@@ -436,6 +492,7 @@ func TestQuicBaaSKMSKeyStore_UnavailablePublicKeyDeletesTheKey(t *testing.T) {
 			}
 			assert.Len(t, k.deleted, 1, "the KMS key without a usable public key is deleted")
 			assert.Empty(t, kv.puts, "no metadata is stored for a deleted key")
+			assert.Zero(t, entityCount(t, store), "no metadata is stored for a deleted key")
 		})
 	}
 }
@@ -453,6 +510,7 @@ func TestQuicBaaSKMSKeyStore_FailedDNSKEYBuildDeletesTheKey(t *testing.T) {
 	require.ErrorAs(t, err, &unsupported, "the key parses and fails in buildDNSKEY")
 	assert.Len(t, k.deleted, 1, "the KMS key is deleted when its DNSKEY cannot be built")
 	assert.Empty(t, kv.puts, "the metadata is written only after the DNSKEY is built")
+	assert.Zero(t, entityCount(t, store), "the metadata is written only after the DNSKEY is built")
 }
 
 // dsaPublicKeyDER returns a DSA SubjectPublicKeyInfo (RFC 3279 §2.3.2) with
@@ -477,4 +535,100 @@ func dsaPublicKeyDER(t *testing.T) []byte {
 	})
 	require.NoError(t, err)
 	return der
+}
+
+// Ruling 1372 row 8 (#2419): metadata written before the change, under the
+// hashed keyIDToEntityID KV ID, is still found, and the first read moves it
+// into the DAO.
+func TestQuicBaaSKMSKeyStore_ReadsLegacyMetadata(t *testing.T) {
+	ctx := context.Background()
+	k, pub := newECDSAKMS(t)
+	kv := &fakeKV{}
+	_, err := newLegacyKeyStore(t, k, kv).GenerateKSK(ctx, "a", "example.com.", dns.ECDSAP256SHA256)
+	require.NoError(t, err)
+	require.Len(t, kv.records, 1, "the legacy store writes a KV record")
+
+	store := newTestKeyStore(t, k, kv)
+	require.Zero(t, entityCount(t, store))
+
+	got, err := store.GetDNSKEY(ctx, "a", "example.com.", KeyTypeKSK)
+	require.NoError(t, err)
+	assert.Equal(t, ecdsaPublicKeyToBase64(pub), got.PublicKey)
+	assert.Equal(t, 1, entityCount(t, store), "the first read moves the record into the DAO")
+
+	kv.getErr = errTestGet
+	got, err = store.GetDNSKEY(ctx, "a", "example.com.", KeyTypeKSK)
+	require.NoError(t, err, "later reads take the index, not the KV record")
+	assert.Equal(t, ecdsaPublicKeyToBase64(pub), got.PublicKey)
+
+	signer, err := store.GetSigner(ctx, "a", "example.com.", KeyTypeKSK)
+	require.NoError(t, err)
+	assert.Equal(t, pub, signer.Public())
+}
+
+// A second KSK for the same (tenant, zone) replaces the first, as the KMS
+// key of the same name does; the unique compound index refuses a second
+// entity for the tuple.
+func TestQuicBaaSKMSKeyStore_SecondKSKReplacesTheFirst(t *testing.T) {
+	ctx := context.Background()
+	k, _ := newECDSAKMS(t)
+	store := newTestKeyStore(t, k, &fakeKV{})
+
+	_, err := store.GenerateKSK(ctx, "a", "example.com.", dns.ECDSAP256SHA256)
+	require.NoError(t, err)
+	first, err := store.findKeyMetadata(ctx, "a", "example.com.", KeyTypeKSK)
+	require.NoError(t, err)
+
+	second, pub2 := newECDSAKMS(t)
+	k.publicDER = second.publicDER
+	_, err = store.GenerateKSK(ctx, "a", "example.com.", dns.ECDSAP256SHA256)
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, entityCount(t, store), "one KSK per (tenant, zone)")
+	got, err := store.GetDNSKEY(ctx, "a", "example.com.", KeyTypeKSK)
+	require.NoError(t, err)
+	assert.Equal(t, ecdsaPublicKeyToBase64(pub2), got.PublicKey, "the second KSK replaces the first")
+	stored, err := store.findKeyMetadata(ctx, "a", "example.com", KeyTypeKSK)
+	require.NoError(t, err, "a zone name without its trailing dot names the same zone")
+	assert.Equal(t, first.ID, stored.ID)
+
+	// The in-memory kvstore does not enforce compound unique indexes, so
+	// the replace-on-save path is what keeps one entity per tuple here.
+	assert.Equal(t, 1, entityCount(t, store))
+}
+
+// Tenant A's zone keys are not returned for tenant B's zone of the same
+// name, and deleting B's key leaves A's.
+func TestQuicBaaSKMSKeyStore_TenantsDoNotShareZoneKeys(t *testing.T) {
+	ctx := context.Background()
+	ds := kvstore.NewMemoryKVStore()
+	kA, pubA := newECDSAKMS(t)
+	kB, pubB := newECDSAKMS(t)
+	storeA := newKeyStoreOn(t, kA, &fakeKV{}, ds)
+	storeB := newKeyStoreOn(t, kB, &fakeKV{}, ds)
+
+	_, err := storeA.GenerateKSK(ctx, "tenant-a", "example.com.", dns.ECDSAP256SHA256)
+	require.NoError(t, err)
+
+	_, err = storeB.GetDNSKEY(ctx, "tenant-b", "example.com.", KeyTypeKSK)
+	assert.ErrorIs(t, err, ErrKeyMetadataNotFound, "tenant A's key is not returned for tenant B")
+
+	_, err = storeB.GenerateKSK(ctx, "tenant-b", "example.com.", dns.ECDSAP256SHA256)
+	require.NoError(t, err)
+	assert.Equal(t, 2, entityCount(t, storeA))
+
+	gotA, err := storeB.GetDNSKEY(ctx, "tenant-a", "example.com.", KeyTypeKSK)
+	require.NoError(t, err)
+	assert.Equal(t, ecdsaPublicKeyToBase64(pubA), gotA.PublicKey)
+	gotB, err := storeA.GetDNSKEY(ctx, "tenant-b", "example.com.", KeyTypeKSK)
+	require.NoError(t, err)
+	assert.Equal(t, ecdsaPublicKeyToBase64(pubB), gotB.PublicKey)
+
+	require.NoError(t, storeB.DeleteKey(ctx, "tenant-b", "example.com.", KeyTypeKSK))
+	_, err = storeB.GetDNSKEY(ctx, "tenant-b", "example.com.", KeyTypeKSK)
+	assert.ErrorIs(t, err, ErrKeyMetadataNotFound)
+	gotA, err = storeA.GetDNSKEY(ctx, "tenant-a", "example.com.", KeyTypeKSK)
+	require.NoError(t, err, "deleting tenant B's key leaves tenant A's")
+	assert.Equal(t, ecdsaPublicKeyToBase64(pubA), gotA.PublicKey)
+	assert.Equal(t, 1, entityCount(t, storeA))
 }
