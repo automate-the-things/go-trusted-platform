@@ -1,0 +1,28 @@
+package commands
+
+import (
+	"testing"
+
+	platforminitrd "github.com/jeremyhahn/go-trusted-platform/pkg/initrd"
+)
+
+// TestDisklessNBDSteps_ConfigFetchUsesEnrollIdentity proves boot wires the
+// enroll-01 step and the device configuration step together: the
+// configuration is fetched with the IDevID that same enroll step keeps.
+func TestDisklessNBDSteps_ConfigFetchUsesEnrollIdentity(t *testing.T) {
+	steps := disklessNBDSteps()
+	if _, ok := steps.Network.(*platforminitrd.CommandProvisioningNetwork); !ok {
+		t.Errorf("Network = %T, want *CommandProvisioningNetwork", steps.Network)
+	}
+	enroll, ok := steps.Enroll.(*platforminitrd.ACMEIdentityEnroll)
+	if !ok {
+		t.Fatalf("Enroll = %T, want *ACMEIdentityEnroll", steps.Enroll)
+	}
+	cfg, ok := steps.Config.(*platforminitrd.DeliveredDeviceConfig)
+	if !ok {
+		t.Fatalf("Config = %T, want *DeliveredDeviceConfig", steps.Config)
+	}
+	if cfg.Identity != enroll {
+		t.Errorf("device configuration step does not use the enroll-01 step's identity")
+	}
+}
