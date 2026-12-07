@@ -480,7 +480,7 @@ func authorizeLegacyToken(ctx context.Context, checker AuthorizationChecker, met
 	if checker == nil {
 		return status.Error(codes.PermissionDenied, ErrAuthorizationCheckerRequired{Method: method}.Error())
 	}
-	resource, action, ok := strings.Cut(scope, ":")
+	resource, action, ok := splitPermission(scope)
 	if !ok {
 		return status.Error(codes.PermissionDenied, ErrMethodNotClassified{Method: method}.Error())
 	}
