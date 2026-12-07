@@ -24,7 +24,7 @@
 | Symbol | Purpose |
 |---|---|
 | `LUKSBackend`, `NewLUKSBackend(logger, opts...)` | go-luks2 implementation of `daemon.LUKSBackend`. |
-| `WithLUKSFIDO2Handler`, `WithLUKSTPMHandler`, `WithDefaultLUKSHandlers` | Handler options. The default handlers bind the FIDO2 HID enumerator and `/dev/tpmrm0`; failure to build one is logged at debug and leaves it unset. |
+| `WithLUKSFIDO2Handler`, `WithLUKSTPMHandler`, `WithDefaultLUKSHandlers`, `WithDefaultLUKSFIDO2Handler` | Handler options; the last builds only the default FIDO2 handler. The default handlers bind the FIDO2 HID enumerator and `/dev/tpmrm0`; failure to build one is logged at debug and leaves it unset. |
 | `SetFIDO2Handler`, `SetTPMHandler` | Late handler injection. |
 | `LUKSFIDO2Handler`, `LUKSFIDO2EnrollingHandler`, `LUKSTPMHandler` | Handler seams. The enrolling variant writes its salt into the LUKS2 token. |
 | `DefaultRootChecker()` | `os.Geteuid() == 0`. |
@@ -179,8 +179,10 @@ REST, gRPC (TCP and Unix), QUIC and MCP. `backends.WireSDKBackends`, the path
 `platformd serve` and every embedded host (`WireEmbeddedHost`) take, then
 calls:
 
-- `SetLUKSBackend(NewLUKSBackend(logger))`: the go-luks2 backend, with no
-  FIDO2 or TPM enrolment handler;
+- `SetLUKSBackend(NewLUKSBackend(logger, src.LUKSOptions...,
+  WithDefaultLUKSFIDO2Handler()))`: the go-luks2 backend with the sources'
+  options, then the default FIDO2 handler unless an option set one; a host
+  where it cannot be built logs it at debug and leaves FIDO2 unwired;
 - `SetLUKSRootChecker(DefaultRootChecker())`: root is the process's effective
   UID 0.
 
@@ -191,9 +193,11 @@ The consequences on every server transport:
   volume header through go-luks2;
 - when it does not, mutating operations return `ErrLUKSRootRequired` before
   the backend is consulted;
-- FIDO2 and TPM keyslot enrolment still answer "not wired": `WireSDKBackends`
-  does not use `WithDefaultLUKSHandlers`, whose TPM handler opens its own TPM
-  connection.
+- FIDO2 keyslot enrolment reaches the host's FIDO2 key through the default
+  handler;
+- TPM keyslot enrolment still answers "not wired" unless `LUKSOptions` sets a
+  TPM handler: `WireSDKBackends` does not use `WithDefaultLUKSHandlers`, whose
+  TPM handler opens its own TPM connection.
 
 On the client side, every `platformctl luks` verb reaches the server through
 `platform.Client.LUKS()`, so after its local checks it returns the server's

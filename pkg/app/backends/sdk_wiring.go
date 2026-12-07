@@ -51,6 +51,10 @@ type SDKBackendSources struct {
 	// (PlatformClusterBackend). Nil leaves the daemon's cluster service
 	// unset, so every cluster transport answers "not configured".
 	Cluster daemon.ClusterServicer
+	// LUKSOptions configure the LUKS backend (handlers, lock directory).
+	// They apply before the default FIDO2 handler, so a FIDO2 handler set
+	// here is kept. The TPM handler is set only through these options.
+	LUKSOptions []LUKSBackendOption
 }
 
 // PlatformSDKBackendSources returns the sources for a running platform: its
@@ -93,7 +97,10 @@ func WireSDKBackends(target SDKBackendTarget, src SDKBackendSources, logger *log
 		return ErrCeremonyBackendRequiresSDK{}
 	}
 	target.SetCeremonyBackend(NewCeremonyBackend(logger, src.SDK, src.Admin))
-	target.SetLUKSBackend(NewLUKSBackend(logger))
+	luksOpts := make([]LUKSBackendOption, 0, len(src.LUKSOptions)+1)
+	luksOpts = append(luksOpts, src.LUKSOptions...)
+	luksOpts = append(luksOpts, WithDefaultLUKSFIDO2Handler())
+	target.SetLUKSBackend(NewLUKSBackend(logger, luksOpts...))
 	target.SetLUKSRootChecker(DefaultRootChecker())
 	if src.Cluster != nil {
 		target.SetClusterService(src.Cluster)

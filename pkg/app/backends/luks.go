@@ -319,14 +319,9 @@ func WithLUKSLockDir(dir string) LUKSBackendOption {
 // be constructed the backend is left unwired and the corresponding Enroll
 // method returns ErrLUKSHardwareUnavailable instead of panicking.
 func WithDefaultLUKSHandlers() LUKSBackendOption {
+	withFIDO2 := WithDefaultLUKSFIDO2Handler()
 	return func(b *LUKSBackend) {
-		if b.fido2 == nil {
-			if h, err := defaultLUKSFIDO2Handler(b.logger); err == nil {
-				b.fido2 = h
-			} else if b.logger != nil {
-				b.logger.Debug("default luks fido2 handler unavailable", "err", err.Error())
-			}
-		}
+		withFIDO2(b)
 		if b.tpm == nil {
 			if h, err := defaultLUKSTPMHandler(b.logger); err == nil {
 				b.tpm = h
@@ -334,6 +329,30 @@ func WithDefaultLUKSHandlers() LUKSBackendOption {
 				b.logger.Debug("default luks tpm handler unavailable", "err", err.Error())
 			}
 		}
+	}
+}
+
+// newDefaultLUKSFIDO2Handler builds the default FIDO2 handler; tests swap it
+// so the wiring is exercised without a FIDO2 key on the host.
+var newDefaultLUKSFIDO2Handler = defaultLUKSFIDO2Handler
+
+// WithDefaultLUKSFIDO2Handler builds the default FIDO2 handler from the host
+// when no FIDO2 handler is set yet. It leaves the TPM handler alone. A
+// failure is non-fatal: it is logged at debug and FIDO2 enrolment answers
+// ErrLUKSFIDO2NotWired.
+func WithDefaultLUKSFIDO2Handler() LUKSBackendOption {
+	return func(b *LUKSBackend) {
+		if b.fido2 != nil {
+			return
+		}
+		h, err := newDefaultLUKSFIDO2Handler(b.logger)
+		if err != nil || h == nil {
+			if b.logger != nil && err != nil {
+				b.logger.Debug("default luks fido2 handler unavailable", "err", err.Error())
+			}
+			return
+		}
+		b.fido2 = h
 	}
 }
 
