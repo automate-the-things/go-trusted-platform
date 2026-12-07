@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
-	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 	"github.com/stretchr/testify/assert"
@@ -54,10 +52,6 @@ func newIndexDriftBackend(t *testing.T) (*QuicBaaSBackend, *indexWriteFailClient
 
 func driftNameKey(name string) uint64 { return stringToID("name:" + name) }
 
-func driftCIDRKey(cidr string) uint64 {
-	return stringToID("cidr:" + netip.MustParsePrefix(cidr).String())
-}
-
 func assertNoIndexRow(t *testing.T, c *indexWriteFailClient, id uint64) {
 	t.Helper()
 	_, found, err := c.Get(context.Background(), entityTypeIndex, id)
@@ -65,16 +59,13 @@ func assertNoIndexRow(t *testing.T, c *indexWriteFailClient, id uint64) {
 	assert.False(t, found, "index row left behind")
 }
 
-func seedIndexRow(t *testing.T, c *indexWriteFailClient, id uint64, poolID string) {
-	t.Helper()
-	require.NoError(t, c.MockQuicBaaSClient.Put(context.Background(), entityTypeIndex, id, []byte(poolID)))
-}
-
 // legacyPoolByIndex resolves a pool through a legacy ipam_index row the way
 // the retired raw-KV lookups did: the row names a pool ID, and a row whose
 // pool is gone or no longer matches never resolves. The backend's own
 // by-name and by-CIDR lookups run only on the entity store, so the drift
-// tests check the rows the raw-KV pool writes still leave with this.
+// tests check the rows the raw-KV pool update still leaves with this. Pools
+// are seeded in the legacy format (seedRawPool): only a store-backed
+// backend creates pools.
 func legacyPoolByIndex(ctx context.Context, b *QuicBaaSBackend, key uint64, match func(*ipam.Pool) bool) (*ipam.Pool, error) {
 	data, found, err := b.client.Get(ctx, entityTypeIndex, key)
 	if err != nil {
@@ -97,104 +88,6 @@ func legacyPoolByName(ctx context.Context, b *QuicBaaSBackend, name string) (*ip
 	return legacyPoolByIndex(ctx, b, nameIndexKey(name), func(p *ipam.Pool) bool { return p.Name == name })
 }
 
-func legacyPoolByCIDR(ctx context.Context, b *QuicBaaSBackend, cidr netip.Prefix) (*ipam.Pool, error) {
-	return legacyPoolByIndex(ctx, b, cidrIndexKey(cidr), func(p *ipam.Pool) bool { return p.CIDR == cidr })
-}
-
-func TestQuicBaaSBackend_CreatePool_IndexWriteFailureLeavesNoPool(t *testing.T) {
-	cases := []struct {
-		name    string
-		failKey uint64
-		wantKey string
-	}{
-		{name: "name index", failKey: driftNameKey("drift"), wantKey: "name:drift"},
-		{name: "cidr index", failKey: driftCIDRKey("10.30.0.0/24"), wantKey: "cidr:10.30.0.0/24"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			backend, client := newIndexDriftBackend(t)
-			client.failIndex.Store(tc.failKey)
-
-			err := backend.CreatePool(ctx, &ipam.Pool{
-				ID:   "p-drift",
-				Name: "drift",
-				CIDR: netip.MustParsePrefix("10.30.0.0/24"),
-			})
-			require.Error(t, err)
-			var storageErr *ipam.ErrStorageOperation
-			require.ErrorAs(t, err, &storageErr)
-			assert.Equal(t, "put", storageErr.Operation)
-			assert.Equal(t, tc.wantKey, storageErr.Key)
-			assert.ErrorIs(t, err, errIndexWrite)
-
-			_, err = backend.GetPool(ctx, "p-drift")
-			assert.Equal(t, ipam.ErrPoolNotFound, err)
-			assertNoIndexRow(t, client, driftNameKey("drift"))
-			assertNoIndexRow(t, client, driftCIDRKey("10.30.0.0/24"))
-		})
-	}
-}
-
-func TestQuicBaaSBackend_CreatePool_PoolWriteFailureLeavesNoIndex(t *testing.T) {
-	ctx := context.Background()
-	backend, client := newIndexDriftBackend(t)
-	client.failPool.Store(true)
-
-	err := backend.CreatePool(ctx, &ipam.Pool{
-		ID:   "p-drift",
-		Name: "drift",
-		CIDR: netip.MustParsePrefix("10.31.0.0/24"),
-	})
-	require.Error(t, err)
-	assert.ErrorIs(t, err, errPoolWrite)
-
-	_, err = backend.GetPool(ctx, "p-drift")
-	assert.Equal(t, ipam.ErrPoolNotFound, err)
-	assertNoIndexRow(t, client, driftNameKey("drift"))
-	assertNoIndexRow(t, client, driftCIDRKey("10.31.0.0/24"))
-}
-
-func TestQuicBaaSBackend_CreatePool_StaleNameIndexIsNotAConflict(t *testing.T) {
-	ctx := context.Background()
-	backend, client := newIndexDriftBackend(t)
-	require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
-		ID:   "p-live",
-		Name: "live",
-		CIDR: netip.MustParsePrefix("10.36.0.0/24"),
-	}))
-
-	// The pool behind the row is gone.
-	seedIndexRow(t, client, driftNameKey("ghost"), "p-missing")
-	require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
-		ID:   "p-ghost",
-		Name: "ghost",
-		CIDR: netip.MustParsePrefix("10.37.0.0/24"),
-	}))
-	pool, err := legacyPoolByName(ctx, backend, "ghost")
-	require.NoError(t, err)
-	assert.Equal(t, "p-ghost", pool.ID)
-
-	// The pool behind the row carries another name.
-	seedIndexRow(t, client, driftNameKey("old-name"), "p-live")
-	require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
-		ID:   "p-old",
-		Name: "old-name",
-		CIDR: netip.MustParsePrefix("10.38.0.0/24"),
-	}))
-	pool, err = legacyPoolByName(ctx, backend, "old-name")
-	require.NoError(t, err)
-	assert.Equal(t, "p-old", pool.ID)
-
-	// A live pool with the name is still a conflict.
-	err = backend.CreatePool(ctx, &ipam.Pool{
-		ID:   "p-dup",
-		Name: "live",
-		CIDR: netip.MustParsePrefix("10.39.0.0/24"),
-	})
-	assert.Equal(t, ipam.ErrPoolNameExists, err)
-}
-
 func TestQuicBaaSBackend_GetPool_HashCollisionIsNotFound(t *testing.T) {
 	ctx := context.Background()
 	backend, client := newIndexDriftBackend(t)
@@ -214,11 +107,11 @@ func TestQuicBaaSBackend_GetPool_HashCollisionIsNotFound(t *testing.T) {
 func TestQuicBaaSBackend_UpdatePool_RenamePoolWriteFailureKeepsOldName(t *testing.T) {
 	ctx := context.Background()
 	backend, client := newIndexDriftBackend(t)
-	require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
+	seedRawPool(t, client, &ipam.Pool{
 		ID:   "p-ren",
 		Name: "before",
 		CIDR: netip.MustParsePrefix("10.41.0.0/24"),
-	}))
+	})
 
 	pool, err := backend.GetPool(ctx, "p-ren")
 	require.NoError(t, err)
@@ -237,37 +130,16 @@ func TestQuicBaaSBackend_UpdatePool_RenamePoolWriteFailureKeepsOldName(t *testin
 	assertNoIndexRow(t, client, driftNameKey("after"))
 }
 
-// A pool write that commits but loses its response must not take the
-// index rows with it: the pool stays reachable by name and by CIDR.
-func TestQuicBaaSBackend_CreatePool_CommittedWriteErrorKeepsIndexes(t *testing.T) {
-	ctx := context.Background()
-	backend, client := newIndexDriftBackend(t)
-	client.lostAck.Store(true)
-	_ = backend.CreatePool(ctx, &ipam.Pool{
-		ID:   "p-ack",
-		Name: "acked",
-		CIDR: netip.MustParsePrefix("10.42.0.0/24"),
-	})
-	client.lostAck.Store(false)
-
-	got, err := legacyPoolByName(ctx, backend, "acked")
-	require.NoError(t, err)
-	assert.Equal(t, "p-ack", got.ID)
-	got, err = legacyPoolByCIDR(ctx, backend, netip.MustParsePrefix("10.42.0.0/24"))
-	require.NoError(t, err)
-	assert.Equal(t, "p-ack", got.ID)
-}
-
 // A rename whose pool write commits but loses its response keeps the new
 // name index, so the pool stays reachable under the name it carries.
 func TestQuicBaaSBackend_UpdatePool_RenameCommittedWriteErrorKeepsNewName(t *testing.T) {
 	ctx := context.Background()
 	backend, client := newIndexDriftBackend(t)
-	require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
+	seedRawPool(t, client, &ipam.Pool{
 		ID:   "p-ack-ren",
 		Name: "before-ack",
 		CIDR: netip.MustParsePrefix("10.43.0.0/24"),
-	}))
+	})
 
 	pool, err := backend.GetPool(ctx, "p-ack-ren")
 	require.NoError(t, err)
@@ -280,131 +152,4 @@ func TestQuicBaaSBackend_UpdatePool_RenameCommittedWriteErrorKeepsNewName(t *tes
 	require.NoError(t, err)
 	assert.Equal(t, "p-ack-ren", got.ID)
 	assert.Equal(t, "after-ack", got.Name)
-}
-
-// pausingClient parks the first client call that matches pause until
-// release is closed, and signals paused when it gets there, so a test can
-// run a second backend call in the middle of the first one.
-type pausingClient struct {
-	*MockQuicBaaSClient
-	pause   func(op, entityType string) bool
-	once    sync.Once
-	paused  chan struct{}
-	release chan struct{}
-}
-
-func newPausingClient(pause func(op, entityType string) bool) *pausingClient {
-	return &pausingClient{
-		MockQuicBaaSClient: NewMockQuicBaaSClient(),
-		pause:              pause,
-		paused:             make(chan struct{}),
-		release:            make(chan struct{}),
-	}
-}
-
-func (c *pausingClient) park(op, entityType string) {
-	if !c.pause(op, entityType) {
-		return
-	}
-	first := false
-	c.once.Do(func() { first = true })
-	if first {
-		close(c.paused)
-		<-c.release
-	}
-}
-
-func (c *pausingClient) Put(ctx context.Context, entityType string, id uint64, data []byte) error {
-	c.park("put", entityType)
-	return c.MockQuicBaaSClient.Put(ctx, entityType, id, data)
-}
-
-func (c *pausingClient) Delete(ctx context.Context, entityType string, id uint64) error {
-	c.park("delete", entityType)
-	return c.MockQuicBaaSClient.Delete(ctx, entityType, id)
-}
-
-// runDuringPause starts second while the first call is parked, gives it the
-// chance to finish (it does when nothing serializes the two), then lets the
-// first call go on and waits for both.
-func runDuringPause(t *testing.T, c *pausingClient, first, second func() error) (error, error) {
-	t.Helper()
-	firstErr := make(chan error, 1)
-	go func() { firstErr <- first() }()
-	select {
-	case <-c.paused:
-	case <-time.After(5 * time.Second):
-		t.Fatal("first call never reached the pause point")
-	}
-	secondErr := make(chan error, 1)
-	go func() { secondErr <- second() }()
-	select {
-	case err := <-secondErr:
-		close(c.release)
-		return <-firstErr, err
-	case <-time.After(200 * time.Millisecond):
-	}
-	close(c.release)
-	return <-firstErr, <-secondErr
-}
-
-func TestQuicBaaSBackend_DeletePool_CleanupAfterRecreateKeepsReplacement(t *testing.T) {
-	ctx := context.Background()
-	var armed atomic.Bool
-	client := newPausingClient(func(op, entityType string) bool {
-		return armed.Load() && op == "delete" && entityType == entityTypeIndex
-	})
-	backend, err := NewQuicBaaSBackend(client, nil)
-	require.NoError(t, err)
-	cidr := netip.MustParsePrefix("10.42.0.0/24")
-	require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{ID: "p-old", Name: "reuse", CIDR: cidr}))
-
-	// DeletePool parks after the pool record is gone, before its index
-	// clean-up; a CreatePool reusing the name and CIDR runs meanwhile.
-	armed.Store(true)
-	delErr, createErr := runDuringPause(t, client,
-		func() error { return backend.DeletePool(ctx, "p-old") },
-		func() error { return backend.CreatePool(ctx, &ipam.Pool{ID: "p-new", Name: "reuse", CIDR: cidr}) })
-	require.NoError(t, delErr)
-	require.NoError(t, createErr)
-
-	byName, err := legacyPoolByName(ctx, backend, "reuse")
-	require.NoError(t, err)
-	assert.Equal(t, "p-new", byName.ID)
-	byCIDR, err := legacyPoolByCIDR(ctx, backend, cidr)
-	require.NoError(t, err)
-	assert.Equal(t, "p-new", byCIDR.ID)
-}
-
-func TestQuicBaaSBackend_CreatePool_ConcurrentSameNameOneWins(t *testing.T) {
-	ctx := context.Background()
-	client := newPausingClient(func(op, entityType string) bool {
-		return op == "put" && entityType == entityTypeIndex
-	})
-	backend, err := NewQuicBaaSBackend(client, nil)
-	require.NoError(t, err)
-
-	// The first CreatePool parks after its checks, before its name index
-	// row is written; a second one with the same name and a disjoint CIDR
-	// runs meanwhile.
-	errA, errB := runDuringPause(t, client,
-		func() error {
-			return backend.CreatePool(ctx, &ipam.Pool{ID: "p-a", Name: "same", CIDR: netip.MustParsePrefix("10.43.0.0/24")})
-		},
-		func() error {
-			return backend.CreatePool(ctx, &ipam.Pool{ID: "p-b", Name: "same", CIDR: netip.MustParsePrefix("10.44.0.0/24")})
-		})
-
-	wins := 0
-	for _, err := range []error{errA, errB} {
-		if err == nil {
-			wins++
-		} else {
-			assert.Equal(t, ipam.ErrPoolNameExists, err)
-		}
-	}
-	assert.Equal(t, 1, wins, "exactly one CreatePool may take the name")
-	pools, err := backend.ListPools(ctx)
-	require.NoError(t, err)
-	assert.Len(t, pools, 1)
 }

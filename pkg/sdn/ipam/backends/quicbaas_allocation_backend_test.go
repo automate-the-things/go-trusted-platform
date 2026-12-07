@@ -62,9 +62,10 @@ func TestQuicBaaSBackend_EntityAllocations_ReadsThroughStore(t *testing.T) {
 // MigrateLegacy has not yet moved into the store.
 func TestQuicBaaSBackend_NoStore_ByDeviceRefused(t *testing.T) {
 	ctx := context.Background()
-	backend, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), nil)
+	client := NewMockQuicBaaSClient()
+	backend, err := NewQuicBaaSBackend(client, nil)
 	require.NoError(t, err)
-	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-raw", "raw", "10.52.0.0/24")))
+	seedRawPool(t, client, entityTestPool("pool-raw", "raw", "10.52.0.0/24"))
 	_, err = backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-raw", DeviceID: "dev-raw"})
 	require.NoError(t, err)
 

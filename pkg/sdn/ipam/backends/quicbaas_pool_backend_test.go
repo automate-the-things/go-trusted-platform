@@ -180,9 +180,10 @@ func TestQuicBaaSBackend_EntityPools_DeleteFreesNameAndCIDR(t *testing.T) {
 // not yet moved into the store.
 func TestQuicBaaSBackend_NoStore_PoolLookupsRefused(t *testing.T) {
 	ctx := context.Background()
-	backend, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), nil)
+	client := NewMockQuicBaaSClient()
+	backend, err := NewQuicBaaSBackend(client, nil)
 	require.NoError(t, err)
-	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-raw", "raw", "10.53.0.0/24")))
+	seedRawPool(t, client, entityTestPool("pool-raw", "raw", "10.53.0.0/24"))
 
 	_, err = backend.GetPoolByName(ctx, "raw")
 	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "by-name lookup without a store: %v", err)
@@ -194,4 +195,51 @@ func TestQuicBaaSBackend_NoStore_PoolLookupsRefused(t *testing.T) {
 	require.ErrorIs(t, err, ipam.ErrInvalidPoolName)
 	_, err = backend.GetPoolByCIDR(ctx, netip.Prefix{})
 	require.ErrorIs(t, err, ipam.ErrInvalidCIDR)
+}
+
+// A backend without an entity store creates no pool: the raw-KV create,
+// with its hand-written ipam_index rows, is retired, so no pool record and
+// no index row is written.
+func TestQuicBaaSBackend_NoStore_CreatePoolRefused(t *testing.T) {
+	ctx := context.Background()
+	client := NewMockQuicBaaSClient()
+	backend, err := NewQuicBaaSBackend(client, nil)
+	require.NoError(t, err)
+
+	err = backend.CreatePool(ctx, entityTestPool("pool-raw", "raw", "10.54.0.0/24"))
+	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "create without a store: %v", err)
+	require.Zero(t, countRows(t, client, entityTypePool))
+	require.Zero(t, countRows(t, client, entityTypeIndex))
+
+	// Argument checks still come first.
+	require.ErrorIs(t, backend.CreatePool(ctx, nil), ipam.ErrInvalidPoolID)
+	require.ErrorIs(t, backend.CreatePool(ctx, &ipam.Pool{ID: "p"}), ipam.ErrInvalidPoolName)
+}
+
+// Concurrent creates of one name on the entity store leave exactly one
+// pool: the store's unique Name index decides, with no index row to drift.
+func TestQuicBaaSBackend_EntityPools_ConcurrentSameNameOneWins(t *testing.T) {
+	ctx := context.Background()
+	backend, _ := newEntityPoolBackend(t)
+
+	const n = 8
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		go func(i int) {
+			cidr := netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 55, byte(i), 0}), 24)
+			errs <- backend.CreatePool(ctx, &ipam.Pool{ID: "p-" + string(rune('a'+i)), Name: "same", CIDR: cidr})
+		}(i)
+	}
+	wins := 0
+	for i := 0; i < n; i++ {
+		if err := <-errs; err == nil {
+			wins++
+		} else {
+			require.ErrorIs(t, err, ipam.ErrPoolNameExists)
+		}
+	}
+	require.Equal(t, 1, wins, "exactly one create may take the name")
+	pools, err := backend.ListPools(ctx)
+	require.NoError(t, err)
+	require.Len(t, pools, 1)
 }

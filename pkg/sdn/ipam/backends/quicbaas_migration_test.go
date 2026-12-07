@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/netip"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
@@ -18,16 +19,34 @@ import (
 func seedLegacyIPAM(t *testing.T, client *MockQuicBaaSClient, pools []*ipam.Pool, allocs []*ipam.Allocation) {
 	t.Helper()
 	ctx := context.Background()
-	legacy, err := NewQuicBaaSBackend(client, nil)
-	require.NoError(t, err)
 	for _, p := range pools {
-		require.NoError(t, legacy.CreatePool(ctx, p))
+		seedRawPool(t, client, p)
 	}
 	for _, a := range allocs {
 		data, err := json.Marshal(a)
 		require.NoError(t, err)
 		require.NoError(t, client.Put(ctx, entityTypeAllocation, stringToID(a.IP.String()), data))
 	}
+}
+
+// seedRawPool writes a pool in the legacy raw-KV format, as the retired
+// raw-KV CreatePool did: the name and CIDR ipam_index rows, then the pool
+// record with its statistics set. Only a store-backed backend creates
+// pools now, so legacy rows come from here.
+func seedRawPool(t *testing.T, client QuicBaaSClient, pool *ipam.Pool) {
+	t.Helper()
+	ctx := context.Background()
+	pool.TotalIPs = pool.AllocatableIPs()
+	pool.AvailableIPs = pool.TotalIPs
+	pool.AllocatedIPs = 0
+	now := time.Now()
+	pool.CreatedAt = now
+	pool.UpdatedAt = now
+	data, err := json.Marshal(pool)
+	require.NoError(t, err)
+	require.NoError(t, client.Put(ctx, entityTypeIndex, nameIndexKey(pool.Name), []byte(pool.ID)))
+	require.NoError(t, client.Put(ctx, entityTypeIndex, cidrIndexKey(pool.CIDR), []byte(pool.ID)))
+	require.NoError(t, client.Put(ctx, entityTypePool, stringToID(pool.ID), data))
 }
 
 func newMigrationStores(t *testing.T) (*poolEntityStore, *allocationEntityStore) {

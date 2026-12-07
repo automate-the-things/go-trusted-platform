@@ -35,11 +35,12 @@ func newPoolWriteFailBackend(t *testing.T) (*QuicBaaSBackend, *poolWriteFailClie
 	client := &poolWriteFailClient{MockQuicBaaSClient: NewMockQuicBaaSClient()}
 	backend, err := NewQuicBaaSBackend(client, nil)
 	require.NoError(t, err)
-	require.NoError(t, backend.CreatePool(context.Background(), &ipam.Pool{
+	// The raw-KV pool writes under test run only on legacy pools.
+	seedRawPool(t, client, &ipam.Pool{
 		ID:   "pool-write",
 		Name: "pool-write",
 		CIDR: netip.MustParsePrefix("10.20.0.0/24"),
-	}))
+	})
 	return backend, client
 }
 
