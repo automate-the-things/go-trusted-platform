@@ -11,6 +11,8 @@ import type { EABService } from '../../services/eab-service.js';
 import type {
   CreateEABCredentialRequest,
   CreateEABCredentialResponse,
+  GetEABCredentialResponse,
+  GetEABCredentialByKeyIdResponse,
   ListEABCredentialsRequest,
   ListEABCredentialsResponse,
   RevokeEABCredentialResponse,
@@ -39,6 +41,12 @@ export interface UseEABResult {
 
   /** Mutation for creating EAB credentials */
   create: UseMutationResult<CreateEABCredentialResponse, CreateEABCredentialRequest>;
+
+  /** Mutation for getting one EAB credential by id */
+  get: UseMutationResult<GetEABCredentialResponse, number>;
+
+  /** Mutation for getting one EAB credential by its key id */
+  getByKeyId: UseMutationResult<GetEABCredentialByKeyIdResponse, string>;
 
   /** Mutation for revoking EAB credentials */
   revoke: UseMutationResult<RevokeEABCredentialResponse, number>;
@@ -114,6 +122,15 @@ export function useEAB(): UseEABResult {
       service.create(request)
   );
 
+  const get = useMutation<GetEABCredentialResponse, number>(
+    (id: number): Promise<ApiResponse<GetEABCredentialResponse>> => service.get(id)
+  );
+
+  const getByKeyId = useMutation<GetEABCredentialByKeyIdResponse, string>(
+    (keyId: string): Promise<ApiResponse<GetEABCredentialByKeyIdResponse>> =>
+      service.getByKeyId(keyId)
+  );
+
   const revoke = useMutation<RevokeEABCredentialResponse, number>(
     (id: number): Promise<ApiResponse<RevokeEABCredentialResponse>> =>
       service.revoke(id)
@@ -156,6 +173,8 @@ export function useEAB(): UseEABResult {
   return {
     service,
     create,
+    get,
+    getByKeyId,
     revoke,
     validate,
     deleteCredential,
