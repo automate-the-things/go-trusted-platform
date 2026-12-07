@@ -178,3 +178,31 @@ func (b *BMCBinding) VirtualMediaStatus(profileID uint64) (map[string]interface{
 	}
 	return protoToMap(resp)
 }
+
+// GetSensors reads the sensor readings (name, value, units and status) of a
+// device profile's BMC.
+func (b *BMCBinding) GetSensors(profileID uint64) (map[string]interface{}, error) {
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := cl.BMC().GetSensors(b.conn.ctx, &platformv1.BMCGetSensorsRequest{ProfileId: profileID})
+	if err != nil {
+		return nil, err
+	}
+	return protoToMap(resp)
+}
+
+// GetSystemInfo reads the inventory of a device profile's host: maker,
+// product, serial number, firmware and BIOS versions and power state.
+func (b *BMCBinding) GetSystemInfo(profileID uint64) (map[string]interface{}, error) {
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := cl.BMC().GetSystemInfo(b.conn.ctx, &platformv1.BMCGetSystemInfoRequest{ProfileId: profileID})
+	if err != nil {
+		return nil, err
+	}
+	return protoToMap(resp)
+}
