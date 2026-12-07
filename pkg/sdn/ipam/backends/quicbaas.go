@@ -84,6 +84,10 @@ type QuicBaaSBackend struct {
 
 	// pools is the qrdb pool entity store, nil unless config.Store is set.
 	pools *poolEntityStore
+
+	// allocs is the qrdb allocation entity store, nil unless config.Store
+	// is set.
+	allocs *allocationEntityStore
 }
 
 // QuicBaaSBackendConfig holds configuration for the QuicBaaS backend.
@@ -131,6 +135,11 @@ func NewQuicBaaSBackend(client QuicBaaSClient, config *QuicBaaSBackendConfig) (*
 			return nil, err
 		}
 		backend.pools = pools
+		allocs, err := newAllocationEntityStore(config.Store)
+		if err != nil {
+			return nil, err
+		}
+		backend.allocs = allocs
 	}
 	return backend, nil
 }
@@ -970,6 +979,10 @@ func (d *QuicBaaSBackend) GetAllocation(ctx context.Context, ip netip.Addr) (*ip
 		return nil, ipam.ErrInvalidIP
 	}
 
+	if d.allocs != nil {
+		return d.allocs.get(ctx, ip)
+	}
+
 	allocID := stringToID(ip.String())
 	data, found, err := d.client.Get(ctx, entityTypeAllocation, allocID)
 	if err != nil {
@@ -1034,6 +1047,11 @@ func (d *QuicBaaSBackend) GetAllocationsByPool(ctx context.Context, poolID strin
 
 	if poolID == "" {
 		return nil, ipam.ErrInvalidPoolID
+	}
+
+	if d.allocs != nil {
+		// The PoolID index answers this; no scan of every allocation.
+		return d.allocs.listByPool(ctx, poolID)
 	}
 
 	var allocations []*ipam.Allocation
