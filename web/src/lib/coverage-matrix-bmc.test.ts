@@ -33,9 +33,8 @@ const coveredRows: Array<[string, string]> = [
 ]
 
 // #2039 slice 2: the five IPMI user operations the BMC page adds. The
-// certificate write EnrollBMC stays missing until it has a REST route;
-// ReplaceWebCertificate and RestoreFactoryCert move the BMC trust (#2040)
-// and are covered.
+// certificate writes EnrollBMC, ReplaceWebCertificate and RestoreFactoryCert
+// move the BMC trust (#2040) and are covered.
 const userRows: Array<[string, string]> = [
   ['ListUsers', `GET ${base}/users`],
   ['CreateUser', `POST ${base}/users`],
@@ -70,9 +69,14 @@ describe('coverage matrix: BMCService (#2039 scope, #2430)', () => {
   it('lists RestoreFactoryCert as covered by the real-server BMC spec (#2040)', () => {
     const row = rowFor('RestoreFactoryCert', `POST ${base}/cert/restore`)
     expect(matrix.filter((line) => line === row)).toHaveLength(1)
+  })
+
+  it('lists EnrollBMC as covered by the real-server BMC spec (#2040)', () => {
+    const row = rowFor('EnrollBMC', `POST ${base}/enroll`)
+    expect(matrix.filter((line) => line === row)).toHaveLength(1)
     const slice = matrix.filter((line) => line.startsWith('3. **BMCService (2/2)'))
     expect(slice).toEqual([
-      '3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert, User**: 3 operations (3 missing, 0 partial): EnrollBMC, EnableUser, DisableUser.',
+      '3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert, User**: 2 operations (2 missing, 0 partial): EnableUser, DisableUser.',
     ])
   })
 
@@ -82,7 +86,7 @@ describe('coverage matrix: BMCService (#2039 scope, #2430)', () => {
     const partial = rows.filter((line) => line.endsWith('| partial |')).length
     const missing = rows.filter((line) => line.endsWith('| missing |')).length
     const summary = `| BMCService | ${rows.length} | ${covered} | ${partial} | ${missing} | 0 | 0 |`
-    expect(summary).toBe('| BMCService | 25 | 22 | 0 | 3 | 0 | 0 |')
+    expect(summary).toBe('| BMCService | 25 | 23 | 0 | 2 | 0 | 0 |')
     expect(matrix.filter((line) => line === summary)).toHaveLength(1)
   })
 
