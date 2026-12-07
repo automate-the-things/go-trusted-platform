@@ -269,6 +269,12 @@ func resolveMTLSPrincipal(ctx context.Context, users mtlsUserLookup, identity *a
 		return nil, fmt.Errorf("no IAM user lookup is configured to resolve the certificate user")
 	}
 	notFound := ErrMTLSUserNotFound{Subject: identity.ID, TenantID: identity.TenantID}
+	// IAM users are tenant-scoped and the PEP decides within a tenant: a
+	// certificate naming no tenant names no IAM user, so it is refused
+	// before any lookup runs with an empty tenant.
+	if identity.TenantID == "" {
+		return nil, notFound
+	}
 	var user *sdkiam.User
 	if identity.Email != "" {
 		u, err := users.GetByEmail(ctx, identity.TenantID, identity.Email)
