@@ -42,6 +42,15 @@ type IdentityCommands interface {
 
 	IDevIDCert(ctx context.Context) (*IdentityCertResult, error)
 	IDevIDInstall(ctx context.Context, certPEM string) (*IdentityInstallResult, error)
+	LDevIDCreate(ctx context.Context, commonName, out string) (*LDevIDCreateResult, error)
+}
+
+// LDevIDCreateResult is the JSON `tpm idevid ldevid create` prints.
+type LDevIDCreateResult struct {
+	Status         string `json:"status"`
+	Success        bool   `json:"success"`
+	CSRPEM         string `json:"csr_pem"`
+	CertificatePEM string `json:"certificate_pem"`
 }
 
 // IdentityInstallResult is the parsed `tpm iak install -o json` and

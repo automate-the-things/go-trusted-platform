@@ -101,6 +101,17 @@ func (c *CLIAdapter) IAKDelete(ctx context.Context) (*IdentityDeleteResult, erro
 	return &result, nil
 }
 
+// LDevIDCreate runs `tpm idevid ldevid create` (CreateLDevID), writing the
+// issued certificate to out and the CSR to out+".csr".
+func (c *CLIAdapter) LDevIDCreate(ctx context.Context, commonName, out string) (*LDevIDCreateResult, error) {
+	var result LDevIDCreateResult
+	if err := c.runJSON(ctx, "tpm idevid ldevid create", &result,
+		"tpm", "idevid", "ldevid", "create", "--common-name", commonName, "--out", out); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
 // IAKInstall writes certPEM to a temporary file and runs `tpm iak install
 // --cert-file <file>` (InstallIAKCertificate).
 func (c *CLIAdapter) IAKInstall(ctx context.Context, certPEM string) (*IdentityInstallResult, error) {
