@@ -243,8 +243,9 @@ func TestQRDBFactory_AccountCreateUsesSaveIfAbsent(t *testing.T) {
 	if err := creatorOf(t, dao).Create(ctx, acct); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if store.putIfAbsentCalls != 1 || store.putCount("acme_accounts/41") != 0 {
-		t.Fatalf("PutIfAbsent=%d Put=%d, want 1 and 0", store.putIfAbsentCalls, store.putCount("acme_accounts/41"))
+	// Two guarded creates: the account, then its key thumbprint claim.
+	if store.putIfAbsentCalls != 2 || store.putCount("acme_accounts/41") != 0 {
+		t.Fatalf("PutIfAbsent=%d Put=%d, want 2 and 0", store.putIfAbsentCalls, store.putCount("acme_accounts/41"))
 	}
 	got, err := dao.Get(ctx, 41)
 	if err != nil {
@@ -265,8 +266,8 @@ func TestQRDBFactory_AccountCreateWithZeroIDAssignsID(t *testing.T) {
 	if err := creatorOf(t, dao).Create(context.Background(), acct); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	if acct.ID == 0 || store.putIfAbsentCalls != 1 {
-		t.Fatalf("ID=%d PutIfAbsent=%d, want an assigned ID and 1 guarded create", acct.ID, store.putIfAbsentCalls)
+	if acct.ID == 0 || store.putIfAbsentCalls != 2 {
+		t.Fatalf("ID=%d PutIfAbsent=%d, want an assigned ID and 2 guarded creates (account, key claim)", acct.ID, store.putIfAbsentCalls)
 	}
 }
 
@@ -487,22 +488,40 @@ func TestQRDBFactory_PageUsesDAOPaging(t *testing.T) {
 	}
 }
 
-func TestQRDBFactory_DelegatesChallengeNonceEAB(t *testing.T) {
+func TestQRDBFactory_ChallengesOnQRDBScopedPerAccount(t *testing.T) {
+	f, store := newTestQRDBFactory(t)
+	ctx := context.Background()
+	if _, err := f.ChallengeDAO(0); err == nil {
+		t.Fatal("ChallengeDAO(0) succeeded, want the zero account refusal")
+	}
+	one, err := f.ChallengeDAO(1)
+	if err != nil {
+		t.Fatalf("ChallengeDAO(1): %v", err)
+	}
+	if _, ok := one.(*genericDAO[*trustedca.ACMEChallengeEntity]); ok {
+		t.Fatal("ChallengeDAO is the object-store DAO, want qrdb")
+	}
+	two, err := f.ChallengeDAO(2)
+	if err != nil {
+		t.Fatalf("ChallengeDAO(2): %v", err)
+	}
+	if err := creatorOf(t, one).Create(ctx, &trustedca.ACMEChallengeEntity{ID: 5, Status: "pending"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if store.putIfAbsentCalls != 1 || store.putCount("acme_challenges_1/5") != 0 {
+		t.Fatalf("PutIfAbsent=%d Put=%d, want 1 and 0", store.putIfAbsentCalls, store.putCount("acme_challenges_1/5"))
+	}
+	got, err := one.Get(ctx, 5)
+	if err != nil || got.Status != "pending" {
+		t.Fatalf("Get(5) = %+v, %v; want the pending challenge", got, err)
+	}
+	if _, err := two.Get(ctx, 5); !quicbaassdk.IsDAONotFound(err) {
+		t.Fatalf("account 2 Get(5) err = %v, want not found", err)
+	}
+}
+
+func TestQRDBFactory_DelegatesNonceEAB(t *testing.T) {
 	f, _ := newTestQRDBFactory(t)
-	ch, err := f.ChallengeDAO(1)
-	if err != nil {
-		t.Fatalf("ChallengeDAO: %v", err)
-	}
-	if _, ok := ch.(*genericDAO[*trustedca.ACMEChallengeEntity]); !ok {
-		t.Fatalf("ChallengeDAO = %T, want the object-store DAO", ch)
-	}
-	nonce, err := f.NonceDAO()
-	if err != nil {
-		t.Fatalf("NonceDAO: %v", err)
-	}
-	if _, ok := nonce.(*genericDAO[*trustedca.ACMENonceEntity]); !ok {
-		t.Fatalf("NonceDAO = %T, want the object-store DAO", nonce)
-	}
 	eab, err := f.ExternalAccountBindingDAO()
 	if err != nil {
 		t.Fatalf("ExternalAccountBindingDAO: %v", err)
@@ -510,8 +529,41 @@ func TestQRDBFactory_DelegatesChallengeNonceEAB(t *testing.T) {
 	if _, ok := eab.(*genericDAO[*trustedca.ACMEExternalAccountBinding]); !ok {
 		t.Fatalf("ExternalAccountBindingDAO = %T, want the object-store DAO", eab)
 	}
-	if _, err := f.ChallengeDAO(0); err == nil {
-		t.Fatal("ChallengeDAO(0) succeeded, want the object-store refusal")
+}
+
+// Nonces are short-lived replay guards, so they move to qrdb without a
+// migration; a nonce ID is created once, a second create is a conflict.
+func TestQRDBFactory_NonceOnQRDBCreatesOnce(t *testing.T) {
+	f, store := newTestQRDBFactory(t)
+	dao, err := f.NonceDAO()
+	if err != nil {
+		t.Fatalf("NonceDAO: %v", err)
+	}
+	if _, ok := dao.(*genericDAO[*trustedca.ACMENonceEntity]); ok {
+		t.Fatal("NonceDAO is the object-store DAO, want qrdb")
+	}
+	ctx := context.Background()
+	creator := creatorOf(t, dao)
+	if err := creator.Create(ctx, &trustedca.ACMENonceEntity{ID: 9, Value: []byte("first"), ExpiresAt: 100}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if store.putIfAbsentCalls != 1 || store.putCount("acme_nonces/9") != 0 {
+		t.Fatalf("PutIfAbsent=%d Put=%d, want 1 and 0", store.putIfAbsentCalls, store.putCount("acme_nonces/9"))
+	}
+	err = creator.Create(ctx, &trustedca.ACMENonceEntity{ID: 9, Value: []byte("second")})
+	var conflict ACMECreateConflictError
+	if !errors.As(err, &conflict) || conflict.EntityType != "nonce" {
+		t.Fatalf("second Create = %v, want ACMECreateConflictError for nonce", err)
+	}
+	got, err := dao.Get(ctx, 9)
+	if err != nil || string(got.Value) != "first" || got.ExpiresAt != 100 {
+		t.Fatalf("Get(9) = %+v, %v; want the first nonce", got, err)
+	}
+	if err := dao.Delete(ctx, got); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if _, err := dao.Get(ctx, 9); !quicbaassdk.IsDAONotFound(err) {
+		t.Fatalf("Get after Delete err = %v, want not found", err)
 	}
 }
 
@@ -537,5 +589,36 @@ func TestQRDBFactory_CertificateDAOIsPlainQRDB(t *testing.T) {
 	}
 	if store.putIfAbsentCalls != 0 || store.putCount("acme_certificates/2") != 1 {
 		t.Fatalf("PutIfAbsent=%d Put=%d, want 0 and 1", store.putIfAbsentCalls, store.putCount("acme_certificates/2"))
+	}
+}
+
+// TestQRDBFactory_CertificateCreateUsesSaveIfAbsent: an issued certificate
+// is created once; a second create with the same ID is a conflict and the
+// first certificate stays as stored.
+func TestQRDBFactory_CertificateCreateUsesSaveIfAbsent(t *testing.T) {
+	f, store := newTestQRDBFactory(t)
+	dao, err := f.CertificateDAO()
+	if err != nil {
+		t.Fatalf("CertificateDAO: %v", err)
+	}
+	ctx := context.Background()
+	creator := creatorOf(t, dao)
+	if err := creator.Create(ctx, &trustedca.ACMECertificateEntity{ID: 4, PEM: "first"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if store.putIfAbsentCalls != 1 || store.putCount("acme_certificates/4") != 0 {
+		t.Fatalf("PutIfAbsent=%d Put=%d, want 1 and 0", store.putIfAbsentCalls, store.putCount("acme_certificates/4"))
+	}
+	err = creator.Create(ctx, &trustedca.ACMECertificateEntity{ID: 4, PEM: "second"})
+	var conflict ACMECreateConflictError
+	if !errors.As(err, &conflict) || conflict.EntityType != "certificate" {
+		t.Fatalf("second Create = %v, want ACMECreateConflictError for certificate", err)
+	}
+	got, err := dao.Get(ctx, 4)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.PEM != "first" {
+		t.Fatalf("PEM = %q, want %q (first create kept)", got.PEM, "first")
 	}
 }

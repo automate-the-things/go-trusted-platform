@@ -41,23 +41,23 @@ type guardedCreator interface {
 // DAO's own: this path does no in-memory paging. The account, order and
 // authorization DAOs implement ACMECreator: Create goes through SaveIfAbsent
 // and is the create path; Save is a plain update (see createOnceDAO).
-// Challenges, nonces and external account bindings stay on the object-store
-// Factory.
+// Challenges are qrdb entities scoped per account like orders. Nonces and
+// external account bindings stay on the object-store Factory.
 //
 // System tenant only. A tenant gets its own qrdb database from row 1 (#2412),
 // never a key prefix. No serve.go or app.go caller switches to this factory
 // until the SDK's DataStore() offers PutIfAbsent.
 type QRDBFactory struct {
 	store   quicbaassdk.QRDBKVStore
-	objects *Factory
+	objects trustedca.ACMEStorageFactory
 }
 
-// NewQRDBFactory returns a QRDBFactory over store, delegating challenges,
-// nonces and external account bindings to objects. It refuses a nil store or
+// NewQRDBFactory returns a QRDBFactory over store, delegating nonces and
+// external account bindings to objects. It refuses a nil store or
 // objects factory with NilStorageError, and a store with no guarded create
 // with ErrGuardedCreateUnavailable.
-func NewQRDBFactory(store quicbaassdk.QRDBKVStore, objects *Factory) (*QRDBFactory, error) {
-	if store == nil || objects == nil {
+func NewQRDBFactory(store quicbaassdk.QRDBKVStore, objects trustedca.ACMEStorageFactory) (*QRDBFactory, error) {
+	if store == nil || isNilFactory(objects) {
 		return nil, NilStorageError{}
 	}
 	if _, ok := store.(guardedCreator); !ok {
@@ -67,14 +67,15 @@ func NewQRDBFactory(store quicbaassdk.QRDBKVStore, objects *Factory) (*QRDBFacto
 }
 
 // AccountDAO returns the ACME account DAO; its
-// Create (ACMECreator) goes through SaveIfAbsent.
+// Create (ACMECreator) goes through SaveIfAbsent and refuses a key another
+// account holds (DuplicateAccountKeyError, see accountKeyDAO).
 func (f *QRDBFactory) AccountDAO() (trustedca.GenericDAO[*trustedca.ACMEAccountEntity], error) {
 	inner, err := quicbaassdk.NewDAO(f.store, "acme_accounts",
 		func() *trustedca.ACMEAccountEntity { return &trustedca.ACMEAccountEntity{} })
 	if err != nil {
 		return nil, err
 	}
-	return newCreateOnceDAO(inner, "account"), nil
+	return newAccountKeyDAO(inner, f.store)
 }
 
 // OrderDAO returns the ACME order DAO of one account; its
@@ -111,20 +112,45 @@ func (f *QRDBFactory) AuthorizationDAO(accountID uint64) (trustedca.GenericDAO[*
 	return newCreateOnceDAO(inner, "authorization"), nil
 }
 
-// CertificateDAO returns the plain qrdb DAO for ACME certificates.
+// CertificateDAO returns the qrdb DAO for ACME certificates. Create goes
+// through SaveIfAbsent, so an issued certificate ID is written once; Save
+// (revocation status updates) stays a plain put until CompareAndSwap lands.
 func (f *QRDBFactory) CertificateDAO() (trustedca.GenericDAO[*trustedca.ACMECertificateEntity], error) {
-	return quicbaassdk.NewDAO(f.store, "acme_certificates",
+	inner, err := quicbaassdk.NewDAO(f.store, "acme_certificates",
 		func() *trustedca.ACMECertificateEntity { return &trustedca.ACMECertificateEntity{} })
+	if err != nil {
+		return nil, err
+	}
+	return newCreateOnceDAO(inner, "certificate"), nil
 }
 
-// ChallengeDAO delegates to the object-store Factory.
+// ChallengeDAO returns the qrdb challenge DAO of one account. Creates go
+// through SaveIfAbsent; a zero account ID is refused.
 func (f *QRDBFactory) ChallengeDAO(accountID uint64) (trustedca.GenericDAO[*trustedca.ACMEChallengeEntity], error) {
-	return f.objects.ChallengeDAO(accountID)
+	if accountID == 0 {
+		return nil, trustedca.DAOInvalidEntityIDError{
+			EntityType: "challenge",
+			Reason:     "account ID must be non-zero",
+		}
+	}
+	inner, err := quicbaassdk.NewDAO(f.store, fmt.Sprintf("acme_challenges_%d", accountID),
+		func() *trustedca.ACMEChallengeEntity { return &trustedca.ACMEChallengeEntity{} })
+	if err != nil {
+		return nil, err
+	}
+	return newCreateOnceDAO(inner, "challenge"), nil
 }
 
-// NonceDAO delegates to the object-store Factory.
+// NonceDAO returns the qrdb nonce DAO; creates go through SaveIfAbsent.
+// Nonces are short-lived replay guards, so the object-store migration does
+// not copy them.
 func (f *QRDBFactory) NonceDAO() (trustedca.GenericDAO[*trustedca.ACMENonceEntity], error) {
-	return f.objects.NonceDAO()
+	inner, err := quicbaassdk.NewDAO(f.store, "acme_nonces",
+		func() *trustedca.ACMENonceEntity { return &trustedca.ACMENonceEntity{} })
+	if err != nil {
+		return nil, err
+	}
+	return newCreateOnceDAO(inner, "nonce"), nil
 }
 
 // ExternalAccountBindingDAO delegates to the object-store Factory (row 5, #2416).
