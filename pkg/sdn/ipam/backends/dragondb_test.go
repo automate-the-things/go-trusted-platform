@@ -1134,11 +1134,7 @@ func TestQuicBaaSBackend_GetAllocation(t *testing.T) {
 
 func TestQuicBaaSBackend_GetAllocationsByDevice(t *testing.T) {
 	ctx := context.Background()
-	client := NewMockQuicBaaSClient()
-	backend, err := NewQuicBaaSBackend(client, nil)
-	if err != nil {
-		t.Fatalf("failed to create backend: %v", err)
-	}
+	backend, _ := newEntityPoolBackend(t)
 
 	// Create a pool and allocate IPs
 	pool := &ipam.Pool{
@@ -1246,11 +1242,7 @@ func TestQuicBaaSBackend_GetAllocationsByPool(t *testing.T) {
 
 func TestQuicBaaSBackend_ReleaseByDeviceID(t *testing.T) {
 	ctx := context.Background()
-	client := NewMockQuicBaaSClient()
-	backend, err := NewQuicBaaSBackend(client, nil)
-	if err != nil {
-		t.Fatalf("failed to create backend: %v", err)
-	}
+	backend, _ := newEntityPoolBackend(t)
 
 	// Create a pool and allocate IPs
 	pool := &ipam.Pool{

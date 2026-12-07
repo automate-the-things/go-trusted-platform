@@ -56,6 +56,24 @@ func TestQuicBaaSBackend_EntityAllocations_ReadsThroughStore(t *testing.T) {
 	require.Zero(t, countRows(t, client, entityTypeAllocation))
 }
 
+// TestQuicBaaSBackend_NoStore_ByDeviceRefused: the legacy raw-KV scan of
+// allocation rows is retired for the by-device reads. A backend built
+// without an entity store refuses them rather than reading rows that
+// MigrateLegacy has not yet moved into the store.
+func TestQuicBaaSBackend_NoStore_ByDeviceRefused(t *testing.T) {
+	ctx := context.Background()
+	backend, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), nil)
+	require.NoError(t, err)
+	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-raw", "raw", "10.52.0.0/24")))
+	_, err = backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-raw", DeviceID: "dev-raw"})
+	require.NoError(t, err)
+
+	_, err = backend.GetAllocationsByDevice(ctx, "dev-raw")
+	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "by-device read without a store: %v", err)
+	_, err = backend.ReleaseByDeviceID(ctx, "dev-raw")
+	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "by-device release without a store: %v", err)
+}
+
 func TestQuicBaaSBackend_EntityRelease_FreesAddress(t *testing.T) {
 	ctx := context.Background()
 	backend, client := newEntityPoolBackend(t)
