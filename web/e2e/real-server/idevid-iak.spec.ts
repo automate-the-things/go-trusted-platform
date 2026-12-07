@@ -250,12 +250,11 @@ test.describe('IAK writes', () => {
     expect(before.success, 'HasIAK answers before the writes').toBe(true);
     const iakHeld = before.data?.exists === true;
 
-    // Generate IAK: the daemon refuses it with 500 (Internal). GenerateIAK
-    // ignores its config and calls the TPM's CreateIAK on the IAK the
-    // daemon set up at start from platformd.test.yaml's tpm.iak block; the
-    // TPM's error matches none of mapTPM2Error's patterns, so it is mapped
-    // to Internal (CI at f876888e: HTTP 500). The page reports the failure
-    // and the IAK status stays what HasIAK said.
+    // Generate IAK: the daemon refuses it with 409 (AlreadyExists). The
+    // daemon holds the IAK it set up at start from platformd.test.yaml's
+    // tpm.iak block, and GenerateIAK refuses a held IAK before it asks the
+    // TPM for another (gRPC, REST and QUIC alike). The page reports the
+    // failure and the IAK status stays what HasIAK said.
     const generate = adminPage.getByRole('button', { name: 'Generate IAK', exact: true });
     await expectOffered(generate, cap('POST /api/v1/idevid/iak/generate'), 'POST /api/v1/idevid/iak/generate');
     const generated = await clickWrite(
@@ -265,7 +264,7 @@ test.describe('IAK writes', () => {
       'POST /idevid/iak/generate',
     );
     await expectRefused(adminPage, generated, 'GenerateIAK');
-    expect(generated.status(), 'GenerateIAK answers 500 (Internal)').toBe(500);
+    expect(generated.status(), 'GenerateIAK answers 409 (AlreadyExists): the daemon holds an IAK from start-up').toBe(409);
     await expect(adminPage.getByTestId('iak-status')).toHaveText(iakHeld ? 'IAK present' : 'No IAK');
 
     // The certificate the daemon holds now, installed back below. Its `pem`
