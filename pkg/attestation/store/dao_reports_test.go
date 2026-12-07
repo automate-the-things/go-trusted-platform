@@ -92,6 +92,44 @@ func TestImportFileStore_ImportsReportsIdempotent(t *testing.T) {
 	assert.Equal(t, snap, mock.GetAllData(entityTypeAttestationReport), "second import changed the report records")
 }
 
+// The daemon runs the import at every start on shared storage, and the
+// node-local files are no longer written once the node serves the DAO
+// store. A restart must not put a node's old file report over a newer one
+// another node collected into the shared store.
+func TestImportFileStore_KeepsNewerSharedReport(t *testing.T) {
+	fs := newTestStore(t)
+	require.NoError(t, fs.PutReport(&reporting.Report{DeviceID: "dev-a", Verified: true, Status: "verified", CollectedAt: daoTestHour(1)}))
+	require.NoError(t, fs.PutReport(&reporting.Report{DeviceID: "dev-b", Verified: true, Status: "verified", CollectedAt: daoTestHour(5)}))
+	mock := newDAOTestMock(t)
+	ds := newDAOTestStore(t, mock)
+	// dev-a: the shared store already holds a newer verdict (another node).
+	require.NoError(t, ds.PutReport(&reporting.Report{DeviceID: "dev-a", Status: "failed", CollectedAt: daoTestHour(3)}))
+	// dev-b: the shared store holds an older verdict; the file one is newer.
+	require.NoError(t, ds.PutReport(&reporting.Report{DeviceID: "dev-b", Status: "failed", CollectedAt: daoTestHour(2)}))
+
+	res, err := ImportFileStore(context.Background(), fs, ds)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Reports, "only the newer file report is imported")
+	assert.Equal(t, 1, res.ReportsKept, "the newer shared report is kept")
+
+	got, err := ds.Reports()
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	assert.Equal(t, "dev-a", got[0].DeviceID)
+	assert.Equal(t, "failed", got[0].Status, "an old file report replaced a newer shared one")
+	assert.True(t, got[0].CollectedAt.Equal(daoTestHour(3)))
+	assert.Equal(t, "dev-b", got[1].DeviceID)
+	assert.Equal(t, "verified", got[1].Status)
+	assert.True(t, got[1].CollectedAt.Equal(daoTestHour(5)))
+
+	snap := mock.GetAllData(entityTypeAttestationReport)
+	res2, err := ImportFileStore(context.Background(), fs, ds)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res2.Reports, "an already-imported report still counts as imported")
+	assert.Equal(t, 1, res2.ReportsKept)
+	assert.Equal(t, snap, mock.GetAllData(entityTypeAttestationReport), "second import changed the report records")
+}
+
 // A malformed report file fails the import with its path, like a malformed
 // manifest or event file, instead of silently dropping a device's verdict.
 func TestImportFileStore_FailsOnMalformedReportFile(t *testing.T) {
