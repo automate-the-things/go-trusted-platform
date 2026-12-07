@@ -101,6 +101,38 @@ function toWireProfile(profile: Partial<DeviceProfile>): WireProfile {
 }
 
 /**
+ * The body of `POST /v1/device/profiles/{id}/assign` as the server decodes it
+ * (`AssignProfileToDeviceRequest`, pkg/webservice/v1/device/template_types.go).
+ * The profile id travels in the path only: the server's `profile_id` is a
+ * uint64, which a string id would fail to decode.
+ */
+function toWireAssignProfile(request: AssignProfileToDeviceRequest): Record<string, string> {
+  const wire: Record<string, string> = {};
+  if (request.ekSerial !== undefined) {
+    wire.ek_serial = request.ekSerial;
+  }
+  if (request.macAddress !== undefined) {
+    wire.mac_address = request.macAddress;
+  }
+  if (request.deviceId !== undefined) {
+    wire.device_id = request.deviceId;
+  }
+  return wire;
+}
+
+/**
+ * The body of `PUT /v1/device/templates/{id}`: `matchRules` goes out as the
+ * server's `match_rules`; every other field is sent as it is given.
+ */
+function toWireTemplateUpdate(request: UpdateDeviceTemplateRequest): Record<string, unknown> {
+  const { matchRules, ...rest } = request;
+  if (matchRules === undefined) {
+    return rest;
+  }
+  return { ...rest, match_rules: matchRules };
+}
+
+/**
  * Device Service class
  *
  * @example
@@ -497,7 +529,7 @@ export class DeviceService extends BaseService {
   async updateTemplate(request: UpdateDeviceTemplateRequest): Promise<ApiResponse<DeviceTemplate>> {
     return this.client.put<DeviceTemplate>(
       this.singularUrl(`/templates/${request.id}`),
-      request
+      toWireTemplateUpdate(request)
     );
   }
 
@@ -605,7 +637,18 @@ export class DeviceService extends BaseService {
   ): Promise<ApiResponse<DeviceProfile>> {
     return this.client.post<DeviceProfile>(
       this.singularUrl(`/profiles/${request.profileId}/assign`),
-      request
+      toWireAssignProfile(request)
+    );
+  }
+
+  /**
+   * Unassign a profile from the device it is bound to
+   *
+   * `POST /v1/device/profiles/{id}/unassign`, with no body.
+   */
+  async unassignProfileFromDevice(profileId: string): Promise<ApiResponse<DeviceProfile>> {
+    return this.client.post<DeviceProfile>(
+      this.singularUrl(`/profiles/${profileId}/unassign`)
     );
   }
 

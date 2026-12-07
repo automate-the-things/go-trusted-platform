@@ -29,7 +29,7 @@ describe('coverage matrix: DeviceService profiles', () => {
 
   it('recounts the DeviceService summary', () => {
     // Columns: Operations | covered | partial | missing | not-UI | blocked: integration
-    const want = '| DeviceService | 32 | 21 | 5 | 3 | 3 | 0 |';
+    const want = '| DeviceService | 32 | 29 | 0 | 0 | 3 | 0 |';
     expect(lines.filter((l) => l === want), want).toHaveLength(1);
   });
 

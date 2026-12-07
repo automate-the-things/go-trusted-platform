@@ -23,6 +23,8 @@ import {
   Shield,
   AlertCircle,
   Loader2,
+  Link2,
+  Unlink,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -74,6 +76,11 @@ import { networkPhaseRows } from '@/lib/device-profile-networks';
 import { baselineAge, baselineRegisters, baselineSourceLabel } from '@/lib/pcr-baseline';
 import { DeviceProfileLookup } from '@/components/features/devices/device-profile-lookup';
 import { DeviceProfileEditDialog } from '@/components/features/devices/device-profile-edit-dialog';
+import { DeviceProfileAssignDialog } from '@/components/features/devices/device-profile-assign-dialog';
+import { Gated } from '@/components/features/capabilities/gated';
+
+const PROFILE_ASSIGN_OP = 'POST /api/v1/device/profiles/{id:[0-9]+}/assign';
+const PROFILE_UNASSIGN_OP = 'POST /api/v1/device/profiles/{id:[0-9]+}/unassign';
 
 // ============================================================================
 // Types
@@ -198,6 +205,7 @@ export default function DeviceProfilesPage() {
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [filters, setFilters] = useState<ProfileFilters>({});
   const [editing, setEditing] = useState<DeviceProfile | null>(null);
+  const [assigning, setAssigning] = useState<DeviceProfile | null>(null);
   const deviceService = useDevice();
 
   // Fetch profiles using SDK
@@ -276,6 +284,30 @@ export default function DeviceProfilesPage() {
     }
   );
 
+  // Unassign profile mutation: POST /profiles/{id}/unassign, no body.
+  const unassignProfileMutation = useMutation(
+    async (profileId: string) => {
+      return deviceService.unassignProfileFromDevice(profileId);
+    },
+    {
+      onSuccess: () => {
+        toast({
+          title: 'Profile unassigned',
+          description: 'The profile is no longer assigned to a device',
+          variant: 'success',
+        });
+        refetchProfiles();
+      },
+      onError: (error) => {
+        toast({
+          title: 'Error unassigning profile',
+          description: error.message,
+          variant: 'destructive',
+        });
+      },
+    }
+  );
+
   // Create profile mutation
   const createProfileMutation = useMutation(
     async (data: { name: string; model?: string; role: DeviceRole }) => {
@@ -313,6 +345,13 @@ export default function DeviceProfilesPage() {
 
   const handleEditProfile = (profile: DeviceProfile) => {
     setEditing(profile);
+  };
+
+  const handleUnassignProfile = (profile: DeviceProfile) => {
+    if (!confirm(`Unassign "${profile.name}" from its device?`)) {
+      return;
+    }
+    unassignProfileMutation.mutate(String(profile.id));
   };
 
   const handleDuplicateProfile = async (profile: DeviceProfile) => {
@@ -649,6 +688,23 @@ export default function DeviceProfilesPage() {
                             <Copy className="mr-2 h-4 w-4" />
                             Duplicate
                           </DropdownMenuItem>
+                          <Gated op={PROFILE_ASSIGN_OP}>
+                            <DropdownMenuItem onClick={() => setAssigning(profile)}>
+                              <Link2 className="mr-2 h-4 w-4" />
+                              Assign to device
+                            </DropdownMenuItem>
+                          </Gated>
+                          {profile.assigned && (
+                            <Gated op={PROFILE_UNASSIGN_OP}>
+                              <DropdownMenuItem
+                                onClick={() => handleUnassignProfile(profile)}
+                                disabled={unassignProfileMutation.isLoading}
+                              >
+                                <Unlink className="mr-2 h-4 w-4" />
+                                Unassign from device
+                              </DropdownMenuItem>
+                            </Gated>
+                          )}
                           <DropdownMenuSeparator />
                           <DropdownMenuItem
                             onClick={() => handleDeleteProfile(profile)}
@@ -672,6 +728,13 @@ export default function DeviceProfilesPage() {
         open={editing !== null}
         onOpenChange={(o) => !o && setEditing(null)}
         onSaved={() => refetchProfiles()}
+      />
+      <DeviceProfileAssignDialog
+        key={assigning?.id ?? 'none'}
+        profile={assigning}
+        open={assigning !== null}
+        onOpenChange={(o) => !o && setAssigning(null)}
+        onAssigned={() => refetchProfiles()}
       />
     </div>
   );
