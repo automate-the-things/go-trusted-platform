@@ -65,3 +65,50 @@ describe('Registry view: Status', () => {
     expect(screen.queryByText('2.1.0')).toBeNull();
   });
 });
+
+describe('Registry view: List', () => {
+  const listed = {
+    artifacts: [
+      { repository: 'platform/agent', tag: 'v1.0.0', digest: 'sha256:aaa', size: '2048' },
+      { repository: 'platform/agent', tag: 'latest', digest: 'sha256:bbb', size: '4096' },
+    ],
+    total: 2,
+  };
+
+  async function listRepository(name: string) {
+    render(Registry);
+    await screen.findByText('2.1.0');
+    await fireEvent.input(screen.getByLabelText('Repository'), { target: { value: name } });
+    await fireEvent.click(screen.getByRole('button', { name: 'List' }));
+  }
+
+  it('lists the artifacts of a repository through RegistryBinding.List', async () => {
+    registryBinding.List.mockResolvedValue(listed);
+    await listRepository('platform/agent');
+    expect(await screen.findByText('v1.0.0')).toBeTruthy();
+    expect(registryBinding.List).toHaveBeenCalledWith('platform/agent', 50, 0);
+    expect(screen.getByText('latest')).toBeTruthy();
+    expect(screen.getByText('sha256:bbb')).toBeTruthy();
+    expect(screen.getByText('2 artifacts')).toBeTruthy();
+  });
+
+  it('disables List until a repository is entered', async () => {
+    render(Registry);
+    await screen.findByText('2.1.0');
+    const button = screen.getByRole('button', { name: 'List' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+  });
+
+  it('shows an empty state when the repository has no artifacts', async () => {
+    registryBinding.List.mockResolvedValue({ artifacts: [], total: 0 });
+    await listRepository('empty');
+    expect(await screen.findByText('No artifacts in empty')).toBeTruthy();
+  });
+
+  it('shows the List error and keeps the status card', async () => {
+    registryBinding.List.mockRejectedValue(new Error('repository not found'));
+    await listRepository('missing');
+    expect(await screen.findByText('repository not found')).toBeTruthy();
+    expect(screen.getByText('2.1.0')).toBeTruthy();
+  });
+});
