@@ -269,7 +269,7 @@ describe('GatewayService', () => {
     // IPAMRouter (pkg/webservice/v1/rest/gateway/ipam.go) under
     // /api/v1/sdn/gateway/ipam/pools, with its own JSON (not the proto JSON).
     it('createIPAMPool posts the pool', async () => {
-      const request = { name: 'lab', cidr: '10.10.0.0/24', zone: 'z1', description: 'lab pool' };
+      const request = { name: 'lab', cidr: '198.51.100.0/24', zone: 'z1', description: 'lab pool' };
       await service.createIPAMPool(request);
 
       expectOnly('post');
@@ -369,7 +369,7 @@ describe('GatewayService', () => {
       ['withdrawPrefix', 'delete', (s) => s.withdrawPrefix({ prefix: '198.51.100.0/24' })],
       ['listAnnouncedPrefixes', 'get', (s) => s.listAnnouncedPrefixes()],
       ['listIPAMPools', 'get', (s) => s.listIPAMPools()],
-      ['createIPAMPool', 'post', (s) => s.createIPAMPool({ name: 'lab', cidr: '10.10.0.0/24' })],
+      ['createIPAMPool', 'post', (s) => s.createIPAMPool({ name: 'lab', cidr: '198.51.100.0/24' })],
       ['getIPAMPool', 'get', (s) => s.getIPAMPool('p1')],
       ['updateIPAMPool', 'put', (s) => s.updateIPAMPool('p1', { description: 'x' })],
       ['deleteIPAMPool', 'delete', (s) => s.deleteIPAMPool('p1')],
