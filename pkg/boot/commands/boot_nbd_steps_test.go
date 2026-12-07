@@ -39,3 +39,12 @@ func TestDisklessNBDSteps_OverlayIsKernelWireGuard(t *testing.T) {
 		t.Fatalf("Overlay = %T, want *WireGuardOverlayTunnel", steps.Overlay)
 	}
 }
+
+// TestDisklessNBDSteps_NBDIsKernelDriver proves boot wires the last step,
+// plain kernel NBD inside the overlay, so every step of the attach is set.
+func TestDisklessNBDSteps_NBDIsKernelDriver(t *testing.T) {
+	steps := disklessNBDSteps()
+	if _, ok := steps.NBD.(*platforminitrd.KernelNBDAttacher); !ok {
+		t.Fatalf("NBD = %T, want *KernelNBDAttacher", steps.NBD)
+	}
+}
