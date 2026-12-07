@@ -138,6 +138,73 @@ func TestIsPreAuthMethod(t *testing.T) {
 	}
 }
 
+// TestIsPreAuthMethod_Exported checks the exported form agrees with the
+// unexported one for every pre-auth entry and refuses a scoped method.
+func TestIsPreAuthMethod_Exported(t *testing.T) {
+	for method := range preAuthMethods {
+		if !IsPreAuthMethod(method) {
+			t.Errorf("IsPreAuthMethod(%q) = false, want true", method)
+		}
+	}
+	for method := range grpcMethodPermissions {
+		if IsPreAuthMethod(method) {
+			t.Errorf("IsPreAuthMethod(%q) = true for a scoped method", method)
+		}
+	}
+	if IsPreAuthMethod("/platform.v1.Nope/Nothing") {
+		t.Error("IsPreAuthMethod accepted an unregistered method")
+	}
+}
+
+// TestPermissionForMethod_SplitsEveryCatalogScope proves no classified
+// method can reach the PEP with an empty resource or action.
+func TestPermissionForMethod_SplitsEveryCatalogScope(t *testing.T) {
+	if len(grpcMethodPermissions) == 0 {
+		t.Fatal("grpcMethodPermissions is empty")
+	}
+	for method, scope := range grpcMethodPermissions {
+		resource, action, ok := PermissionForMethod(method)
+		if !ok {
+			t.Errorf("PermissionForMethod(%q) ok = false for scope %q", method, scope)
+			continue
+		}
+		if resource == "" || action == "" {
+			t.Errorf("PermissionForMethod(%q) = (%q, %q), want both non-empty", method, resource, action)
+		}
+		if resource+":"+action != scope {
+			t.Errorf("PermissionForMethod(%q) = %q:%q, want scope %q", method, resource, action, scope)
+		}
+	}
+}
+
+// TestPermissionForMethod_UnknownAndPreAuthAreNotOK checks an unregistered
+// method and every pre-auth method yield no permission.
+func TestPermissionForMethod_UnknownAndPreAuthAreNotOK(t *testing.T) {
+	methods := []string{"", "/platform.v1.Nope/Nothing"}
+	for method := range preAuthMethods {
+		methods = append(methods, method)
+	}
+	for _, method := range methods {
+		if resource, action, ok := PermissionForMethod(method); ok || resource != "" || action != "" {
+			t.Errorf("PermissionForMethod(%q) = (%q, %q, %v), want (\"\", \"\", false)", method, resource, action, ok)
+		}
+	}
+}
+
+// TestSplitPermission_RejectsMalformedScopes covers the scope shapes the
+// catalog must never hold.
+func TestSplitPermission_RejectsMalformedScopes(t *testing.T) {
+	for _, scope := range []string{"", "ca", ":read", "ca:", ":"} {
+		if resource, action, ok := splitPermission(scope); ok {
+			t.Errorf("splitPermission(%q) = (%q, %q, true), want ok false", scope, resource, action)
+		}
+	}
+	resource, action, ok := splitPermission("ca:sign-csr")
+	if !ok || resource != "ca" || action != "sign-csr" {
+		t.Errorf("splitPermission(\"ca:sign-csr\") = (%q, %q, %v)", resource, action, ok)
+	}
+}
+
 // TestScopeForMethod_EveryDeviceServiceMethodIsScoped walks the generated
 // DeviceService descriptor so an RPC added to device.proto cannot ship
 // unscoped (the catalog is default-deny, so it would be refused for every
