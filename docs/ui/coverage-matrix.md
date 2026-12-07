@@ -540,20 +540,20 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
-| `PXEService.RegisterDevice` | `POST /devices` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no PXE section in the real-server test daemon (`networking.spec.ts` only displays devices) |
-| `PXEService.GetDevice` | `GET /devices/{id}` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no PXE section in the real-server test daemon |
-| `PXEService.GetDeviceByMAC` | `GET /devices/mac/{mac}` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no PXE section in the real-server test daemon |
+| `PXEService.RegisterDevice` | `POST /devices` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: blocked, no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section (`networking.spec.ts` only displays devices) |
+| `PXEService.GetDevice` | `GET /devices/{id}` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: blocked, no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section |
+| `PXEService.GetDeviceByMAC` | `GET /devices/mac/{mac}` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: blocked, no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section |
 | `PXEService.ListDevices` | `GET /devices` | `(dashboard)/networking/pxe/page.tsx` | - | `networking.spec.ts` | covered |
-| `PXEService.RemoveDevice` | `DELETE /devices/{id}` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no PXE section in the real-server test daemon |
+| `PXEService.RemoveDevice` | `DELETE /devices/{id}` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: blocked, no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section |
 | `PXEService.UpdateState` | `PUT /devices/{id}/state` | `(dashboard)/networking/pxe/page.tsx` (device dialog)<br>`(dashboard)/networking/pxe/devices/[mac]/page.tsx` | - | - | partial: no spec drives the set-state control (`real-server/pxe.spec.ts` moves state through the SDK only) |
 | `PXEService.SetDeviceEnrolled` | `POST /devices/{id}/enrolled` | `(dashboard)/networking/pxe/page.tsx` (device dialog)<br>`(dashboard)/networking/pxe/devices/[mac]/page.tsx` | - | - | partial: no spec drives the mark-enrolled control |
-| `PXEService.Authorize` | `POST /devices/{id}/authorize` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no PXE section in the real-server test daemon |
-| `PXEService.Quarantine` | `POST /devices/{id}/quarantine` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no PXE section in the real-server test daemon |
-| `PXEService.Retry` | `POST /devices/{id}/retry` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no PXE section in the real-server test daemon |
-| `PXEService.GetEvents` | `GET /devices/{id}/events` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no PXE section in the real-server test daemon |
+| `PXEService.Authorize` | `POST /devices/{id}/authorize` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: blocked, no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section |
+| `PXEService.Quarantine` | `POST /devices/{id}/quarantine` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: blocked, no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section |
+| `PXEService.Retry` | `POST /devices/{id}/retry` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: blocked, no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section |
+| `PXEService.GetEvents` | `GET /devices/{id}/events` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: blocked, no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section |
 | `PXEService.GetStatus` | `GET /status` | `(dashboard)/networking/pxe/page.tsx` | - | `networking.spec.ts` | covered |
-| `PXEService.StartService` | `POST /start` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no PXE section in the real-server test daemon |
-| `PXEService.StopService` | `POST /stop` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no PXE section in the real-server test daemon |
+| `PXEService.StartService` | `POST /start` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: blocked, no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section |
+| `PXEService.StopService` | `POST /stop` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: blocked, no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section |
 | `PXEService.WebhookComplete` | `POST /webhook/complete` | - | - | - | not-UI: called by the booting machine |
 
 ## RegistryService (`registry.proto`)
