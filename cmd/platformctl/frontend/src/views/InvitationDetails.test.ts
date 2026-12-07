@@ -24,7 +24,34 @@ function makeInvitationBinding() {
         expiresAt: '2026-12-31T00:00:00Z',
       },
     }),
+    AcceptInvitation: vi.fn().mockResolvedValue({
+      invitation: {
+        id: '8',
+        tenantId: 'acme',
+        email: 'grace@example.com',
+        role: 'user',
+        status: 'INVITATION_STATUS_ACCEPTED',
+        expiresAt: '2026-12-31T00:00:00Z',
+        acceptedAt: '2026-12-07T10:00:00Z',
+      },
+    }),
   };
+}
+
+const pendingByToken = {
+  invitation: {
+    id: '8',
+    tenantId: 'acme',
+    email: 'grace@example.com',
+    role: 'user',
+    status: 'INVITATION_STATUS_PENDING',
+    expiresAt: '2026-12-31T00:00:00Z',
+  },
+};
+
+async function accept(userId: string) {
+  await fireEvent.input(await screen.findByLabelText('Accepting user ID'), { target: { value: userId } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Accept invitation' }));
 }
 
 let invitationBinding: ReturnType<typeof makeInvitationBinding>;
@@ -95,5 +122,46 @@ describe('InvitationDetails', () => {
     await lookUpByToken('   ');
     expect(await screen.findByText('Enter an invitation token')).toBeTruthy();
     expect(invitationBinding.GetInvitationByToken).not.toHaveBeenCalled();
+  });
+
+  it('accepts a pending invitation by its token through AcceptInvitation', async () => {
+    invitationBinding.GetInvitationByToken.mockResolvedValue(pendingByToken);
+    await lookUpByToken(' tok-123 ');
+    expect(await screen.findByText('Pending')).toBeTruthy();
+    await accept('42');
+    expect(await screen.findByText('2026-12-07T10:00:00Z')).toBeTruthy();
+    expect(invitationBinding.AcceptInvitation).toHaveBeenCalledWith('tok-123', 42);
+    expect(screen.getByText('Accepted')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Accept invitation' })).toBeNull();
+  });
+
+  it('offers no accept control for an invitation that is not pending', async () => {
+    await lookUpByToken('tok-123');
+    expect(await screen.findByText('grace@example.com')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Accept invitation' })).toBeNull();
+  });
+
+  it('offers no accept control for an invitation read by id', async () => {
+    await lookUp('7');
+    expect(await screen.findByText('Pending')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Accept invitation' })).toBeNull();
+  });
+
+  it('asks for a positive user id before accepting', async () => {
+    invitationBinding.GetInvitationByToken.mockResolvedValue(pendingByToken);
+    await lookUpByToken('tok-123');
+    await accept('0');
+    expect(await screen.findByText('Enter a positive user ID')).toBeTruthy();
+    expect(invitationBinding.AcceptInvitation).not.toHaveBeenCalled();
+  });
+
+  it('shows the server refusal of the accept and keeps the invitation', async () => {
+    invitationBinding.GetInvitationByToken.mockResolvedValue(pendingByToken);
+    invitationBinding.AcceptInvitation.mockRejectedValue(new Error('invitation expired'));
+    await lookUpByToken('tok-123');
+    await accept('42');
+    expect(await screen.findByText('invitation expired')).toBeTruthy();
+    expect(screen.getByText('grace@example.com')).toBeTruthy();
+    expect(screen.getByText('Pending')).toBeTruthy();
   });
 });
