@@ -27,6 +27,8 @@ const snapshotRows: Array<[string, string]> = [
   ['ListGatewaySnapshots', 'GET /api/v1/gateway/snapshots'],
   ['GetGatewayAdmittedVTEP', 'GET /api/v1/sdn/gateway/overlay/vteps/{vtep}'],
   ['ListGatewayAdmittedVTEPs', 'GET /api/v1/sdn/gateway/overlay/vteps'],
+  // #2051 PR 3: the Gateway Mode card on the same page.
+  ['SetGatewayMode', 'POST /api/v1/gateway/mode'],
 ];
 
 // The GatewayService section's operation rows only; later tables may name

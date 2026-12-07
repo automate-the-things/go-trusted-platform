@@ -20,6 +20,7 @@ const OP_RELEASE_IP = 'DELETE /api/v1/gateway/ipam/allocations';
 const OP_LIST_SNAPSHOTS = 'GET /api/v1/gateway/snapshots';
 const OP_LIST_ADMITTED_VTEPS = 'GET /api/v1/sdn/gateway/overlay/vteps';
 const OP_GET_ADMITTED_VTEP = 'GET /api/v1/sdn/gateway/overlay/vteps/{vtep}';
+const OP_SET_GATEWAY_MODE = 'POST /api/v1/gateway/mode';
 
 interface ServerCapability {
   op: string;
@@ -205,6 +206,38 @@ test.describe('Gateway BGP peers, IP allocations, snapshots and admitted VTEPs (
     const withdraw = adminPage.getByRole('button', { name: /^Withdraw / });
     if ((await withdraw.count()) > 0) {
       await assertGate(sdk, withdraw.first(), OP_WITHDRAW_PREFIX);
+    }
+  });
+
+  test('Set mode carries the server gate and shows the server answer', async ({ adminPage, sdk }) => {
+    await adminPage.goto('/networking/gateway');
+    await expect(adminPage.getByTestId('gateway-mode-card')).toBeVisible();
+    const button = adminPage.getByRole('button', { name: 'Set mode' });
+    await assertGate(sdk, button, OP_SET_GATEWAY_MODE);
+    const cap = await serverCapability(sdk, OP_SET_GATEWAY_MODE);
+    test.skip(cap?.enabled !== true, `SetGatewayMode withheld: ${cap?.reason ?? 'not listed'}`);
+
+    // The write re-sends the modes the gateway already runs, so the spec
+    // never changes the harness gateway under the other specs. With no
+    // gateway on the harness, the write answers the typed not-configured 503.
+    const status = await sdk.gateway.getStatus().catch(() => undefined);
+    const running = status?.success ? (status.data?.status?.modes ?? 0) : undefined;
+    test.skip(running === 0, 'the harness gateway runs no mode to re-send');
+    const send = running ?? 1;
+    for (const [bit, label] of [[1, 'Overlay'], [2, 'Edge'], [4, 'Transit']] as const) {
+      if ((send & bit) !== 0) await adminPage.getByLabel(label, { exact: true }).check();
+    }
+
+    adminPage.once('dialog', (dialog) => void dialog.accept());
+    const [request] = await Promise.all([
+      adminPage.waitForRequest((r) => r.method() === 'POST' && r.url().includes('/api/v1/gateway/mode')),
+      button.click(),
+    ]);
+    expect(request.postDataJSON()).toEqual({ modes: send });
+    if (running === undefined) {
+      await expect(adminPage.getByTestId('gateway-mode-not-configured')).toBeVisible();
+    } else {
+      await expect(adminPage.getByTestId(/^gateway-mode-(result|error)$/)).toBeVisible();
     }
   });
 
