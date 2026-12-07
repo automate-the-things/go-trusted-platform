@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -112,6 +113,48 @@ func TestQuicBaaSBackend_NoStore_AllocateRefused(t *testing.T) {
 	require.ErrorIs(t, err, ipam.ErrPoolIDRequired)
 	_, err = backend.AllocateSpecific(ctx, &ipam.AllocationRequest{PoolID: "pool-raw", DeviceID: "dev-1"})
 	require.ErrorIs(t, err, ipam.ErrInvalidIP)
+}
+
+// TestQuicBaaSBackend_NoStore_ReleaseRenewExpireRefused: the raw-KV
+// release, renew and expire writes of allocation rows (and the pool counter
+// writes beside them) are retired. A backend built without an entity store
+// refuses all three and leaves the legacy allocation row and the raw pool
+// record for MigrateLegacy as they were.
+func TestQuicBaaSBackend_NoStore_ReleaseRenewExpireRefused(t *testing.T) {
+	ctx := context.Background()
+	client := NewMockQuicBaaSClient()
+	backend, err := NewQuicBaaSBackend(client, nil)
+	require.NoError(t, err)
+	seedRawPool(t, client, entityTestPool("pool-raw", "raw", "10.58.0.0/24"))
+	ip := netip.MustParseAddr("10.58.0.10")
+	lastSeen := time.Now().Add(-365 * 24 * time.Hour)
+	seedLegacyIPAM(t, client, nil, []*ipam.Allocation{{
+		ID: "alloc-raw", PoolID: "pool-raw", DeviceID: "dev-raw", IP: ip,
+		Status: ipam.AllocationStatusActive, LastSeen: lastSeen,
+	}})
+	before, err := backend.GetPool(ctx, "pool-raw")
+	require.NoError(t, err)
+
+	err = backend.Release(ctx, ip)
+	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "release without a store: %v", err)
+	err = backend.Renew(ctx, ip)
+	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "renew without a store: %v", err)
+	expired, err := backend.ExpireInactive(ctx, "pool-raw")
+	require.Empty(t, expired)
+	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "expire without a store: %v", err)
+
+	got, err := backend.GetAllocation(ctx, ip)
+	require.NoError(t, err)
+	require.Equal(t, ipam.AllocationStatusActive, got.Status)
+	require.True(t, got.LastSeen.Equal(lastSeen), "last seen moved: %v", got.LastSeen)
+	after, err := backend.GetPool(ctx, "pool-raw")
+	require.NoError(t, err)
+	require.Equal(t, before.AllocatedIPs, after.AllocatedIPs)
+	require.Equal(t, before.AvailableIPs, after.AvailableIPs)
+
+	// Argument checks still come first.
+	require.ErrorIs(t, backend.Release(ctx, netip.Addr{}), ipam.ErrInvalidIP)
+	require.ErrorIs(t, backend.Renew(ctx, netip.Addr{}), ipam.ErrInvalidIP)
 }
 
 func TestQuicBaaSBackend_EntityRelease_FreesAddress(t *testing.T) {
