@@ -248,6 +248,12 @@ const trimmed: Record<string, string[]> = {
     'should display PXE devices',
     'should display device provisioning state',
   ],
+  vpn: [
+    // A reporting gateway with leases, refusals, rejected peers and posture
+    // policy errors: the harness runs no gateway that reports (a gap for the
+    // route audit). Every other case runs in real-server/vpn.spec.ts.
+    'shows the status card',
+  ],
 };
 for (const [name, kept] of Object.entries(trimmed)) {
   const spec = fs.readFileSync(path.join(import.meta.dirname, '..', `${name}.spec.ts`), 'utf8');
