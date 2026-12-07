@@ -2373,8 +2373,8 @@ jobs:
   # needs the image job skips with it already. pkg/arch/citiers_test.go
   # fails `make test` for a bigdisk job without both.
 
-  # CUSTOMIZE (SDK JavaScript): sdk/javascript's vitest suite and eslint, both
-  # zero-baseline gates (#211, #231). Typecheck is not gated until #246. On
+  # CUSTOMIZE (SDK JavaScript): sdk/javascript's vitest suite, eslint and
+  # typecheck (tsc --noEmit), all zero-baseline gates (#211, #231, #246). On
   # the runner: the toolchain image has no Node.
   #
   # Job id is `sdkjs`, deliberately without a hyphen: ci-gate dereferences it
@@ -2441,6 +2441,14 @@ jobs:
         run: |
           scripts/ci-go-integrity.sh
           make lint-sdk-js
+
+      - name: JavaScript SDK typecheck
+        # InfoSec O-3: as in the sdkjs job.
+        env:
+          npm_config_ignore_scripts: ${{ runner.environment == 'self-hosted' }}
+        run: |
+          scripts/ci-go-integrity.sh
+          make typecheck-sdk-js
 
   # CUSTOMIZE (race): the unit suite under the race detector, minus
   # RACE_EXCLUDE (#37). Race detection is sampling, not proof: a ratchet
