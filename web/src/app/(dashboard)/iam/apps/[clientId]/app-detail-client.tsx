@@ -14,6 +14,9 @@ import {
   CardTitle,
 } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { Gated } from '@/components/features/capabilities/gated';
+import { NotEnabled } from '@/components/features/capabilities/not-enabled';
+import { useCapabilities } from '@/hooks/use-capabilities';
 
 // Application record as the REST API sends it: camelCase or snake_case keys (#445).
 interface AppWire {
@@ -36,12 +39,17 @@ export default function AppDetailClient() {
   // Apps use `clientId` not `id` as the path param.
   const clientId = resolveDynamicId(params, pathname, 'apps', 'clientId');
 
+  const { loading: capsLoading, capability } = useCapabilities();
+  const getCap = capability('GET /api/v1/iam/tenants/{tenant}/apps/{id}');
+  const canGet = !capsLoading && getCap.enabled;
+
   const { data: app, isLoading, error } = useApi(
     () => {
       if (!tenantId) return Promise.reject(new Error('No tenant ID'));
       return iam.getApp(tenantId, clientId);
     },
-    [tenantId, clientId],
+    [tenantId, clientId, canGet],
+    { enabled: canGet },
   );
 
   const deleteMutation = useMutation(
@@ -64,7 +72,11 @@ export default function AppDetailClient() {
     },
   );
 
-  if (isLoading) {
+  if (!capsLoading && !getCap.enabled) {
+    return <NotEnabled testId="app-not-enabled" title="Application" reason={getCap.reason} />;
+  }
+
+  if (capsLoading || isLoading) {
     return (
       <div className="container mx-auto py-6 flex items-center gap-2">
         <Loader2 className="h-5 w-5 animate-spin" />
@@ -102,17 +114,19 @@ export default function AppDetailClient() {
         <Button variant="ghost" size="sm" onClick={() => router.push('/iam/apps')}>
           <ArrowLeft className="h-4 w-4 mr-2" /> Back to Applications
         </Button>
-        <Button
-          variant="destructive"
-          disabled={deleteMutation.isLoading}
-          onClick={() => {
-            if (window.confirm(`Delete application "${a?.name || clientId}"?`)) {
-              deleteMutation.mutate(undefined);
-            }
-          }}
-        >
-          <Trash2 className="h-4 w-4 mr-2" /> Delete
-        </Button>
+        <Gated op="DELETE /api/v1/iam/tenants/{tenant}/apps/{id}">
+          <Button
+            variant="destructive"
+            disabled={deleteMutation.isLoading}
+            onClick={() => {
+              if (window.confirm(`Delete application "${a?.name || clientId}"?`)) {
+                deleteMutation.mutate(undefined);
+              }
+            }}
+          >
+            <Trash2 className="h-4 w-4 mr-2" /> Delete
+          </Button>
+        </Gated>
       </div>
 
       <Card>
