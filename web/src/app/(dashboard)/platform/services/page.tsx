@@ -24,6 +24,9 @@ import { DataTable } from "@/components/ui/data-table";
 import { DataTableColumnHeader } from "@/components/ui/data-table-column-header";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { useApi, usePlatform, useToast } from "@/hooks";
+import { useCapabilities } from "@/hooks/use-capabilities";
+import { Gated } from "@/components/features/capabilities/gated";
+import { NotEnabled } from "@/components/features/capabilities/not-enabled";
 import type { ColumnDef } from "@tanstack/react-table";
 
 /**
@@ -140,20 +143,26 @@ const columns: ColumnDef<PlatformService>[] = [
  * - Service latency metrics
  * - Service statistics overview
  */
+const HEALTH_OP = "GET /api/v1/platform/health";
+
 export default function ServicesPage() {
   const { toast } = useToast();
   const platform = usePlatform();
+  // #2033: the services listing is the health read; read it only when offered.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const healthCap = capability(HEALTH_OP);
 
   // Fetch platform health with service details
   const {
     data: healthData,
-    isLoading,
+    isLoading: healthLoading,
     error,
     refetch,
   } = useApi(
     () => platform.getHealth({ includeServices: true }),
     [],
     {
+      enabled: !capsLoading && healthCap.enabled,
       onError: (err) => {
         toast({
           title: "Error loading services",
@@ -189,6 +198,9 @@ export default function ServicesPage() {
     return { running, stopped, error, total: services.length };
   }, [services]);
 
+  const isLoading = capsLoading || healthLoading;
+  const notEnabled = !capsLoading && !healthCap.enabled;
+
   const handleRefresh = () => {
     refetch();
   };
@@ -206,14 +218,16 @@ export default function ServicesPage() {
           <AlertTitle>Error Loading Services</AlertTitle>
           <AlertDescription>
             {error.message}
-            <Button
-              variant="outline"
-              size="sm"
-              className="ml-4"
-              onClick={handleRefresh}
-            >
-              Retry
-            </Button>
+            <Gated op={HEALTH_OP}>
+              <Button
+                variant="outline"
+                size="sm"
+                className="ml-4"
+                onClick={handleRefresh}
+              >
+                Retry
+              </Button>
+            </Gated>
           </AlertDescription>
         </Alert>
       </div>
@@ -226,18 +240,25 @@ export default function ServicesPage() {
         title="Platform Services"
         description="Manage and monitor platform services"
       >
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={handleRefresh}
-          disabled={isLoading}
-        >
-          <RefreshCw className={`h-4 w-4 mr-2 ${isLoading ? "animate-spin" : ""}`} />
-          Refresh
-        </Button>
+        <Gated op={HEALTH_OP}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleRefresh}
+            disabled={isLoading}
+          >
+            <RefreshCw className={`h-4 w-4 mr-2 ${isLoading ? "animate-spin" : ""}`} />
+            Refresh
+          </Button>
+        </Gated>
       </PageHeader>
 
       <PlatformServiceControlCard />
+
+      {notEnabled ? (
+        <NotEnabled testId="platform-services-not-enabled" title="Platform services" reason={healthCap.reason} />
+      ) : (
+      <>
 
       {/* Statistics Cards */}
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
@@ -337,6 +358,8 @@ export default function ServicesPage() {
           )}
         </CardContent>
       </Card>
+      </>
+      )}
     </div>
   );
 }
