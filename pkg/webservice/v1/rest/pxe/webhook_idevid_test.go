@@ -44,6 +44,15 @@ func (s *webhookPXE) WebhookComplete(ctx context.Context, _ *platformv1.PXEWebho
 	return &platformv1.PXEWebhookCompleteResponse{Status: &platformv1.Status{Success: true}}, nil
 }
 
+// passMTLS stands in for the IDevID mTLS check in tests that drive the
+// webhook's handler and not its authentication: it lets every request
+// through with a fixed device serial.
+type passMTLS struct{}
+
+func (passMTLS) Verify(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
+	next(w, r.WithContext(context.WithValue(r.Context(), middleware.ContextKeyDeviceSerial, "test-device")))
+}
+
 // testCA is a self-signed CA that issues client (IDevID-shaped) leaves.
 type testCA struct {
 	cert *x509.Certificate
