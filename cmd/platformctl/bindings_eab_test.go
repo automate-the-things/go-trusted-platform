@@ -43,12 +43,19 @@ type eabServer struct {
 	qr      *platformv1.GetEABCredentialQRCodeResponse
 	gotUsed *platformv1.MarkEABCredentialUsedRequest
 	used    *platformv1.MarkEABCredentialUsedResponse
+	gotRev  *platformv1.RevokeEABCredentialRequest
+	rev     *platformv1.RevokeEABCredentialResponse
 	err     error
 }
 
 func (s *eabServer) MarkCredentialUsed(_ context.Context, req *platformv1.MarkEABCredentialUsedRequest) (*platformv1.MarkEABCredentialUsedResponse, error) {
 	s.gotUsed = req
 	return s.used, s.err
+}
+
+func (s *eabServer) RevokeCredential(_ context.Context, req *platformv1.RevokeEABCredentialRequest) (*platformv1.RevokeEABCredentialResponse, error) {
+	s.gotRev = req
+	return s.rev, s.err
 }
 
 func (s *eabServer) ListCredentials(_ context.Context, req *platformv1.ListEABCredentialsRequest) (*platformv1.ListEABCredentialsResponse, error) {
@@ -254,6 +261,40 @@ func TestEABBinding_MarkCredentialUsedReturnsTheRefusal(t *testing.T) {
 
 	if err := binding.MarkCredentialUsed(6); err == nil {
 		t.Fatal("MarkCredentialUsed = nil error, want the server's refusal")
+	}
+}
+
+func TestEABBinding_RevokeCredentialRevokesTheCredential(t *testing.T) {
+	server := &eabServer{rev: &platformv1.RevokeEABCredentialResponse{
+		Status: &platformv1.Status{Success: true},
+	}}
+	binding := eabBindingOver(t, server)
+
+	if err := binding.RevokeCredential(7, 99); err != nil {
+		t.Fatalf("RevokeCredential: %v", err)
+	}
+	if server.gotRev.GetCredentialId() != 7 || server.gotRev.GetRevokerId() != 99 {
+		t.Fatalf("request = %v, want credential 7 revoked by 99", server.gotRev)
+	}
+}
+
+func TestEABBinding_RevokeCredentialReturnsAFailedStatus(t *testing.T) {
+	binding := eabBindingOver(t, &eabServer{rev: &platformv1.RevokeEABCredentialResponse{
+		Status: &platformv1.Status{Success: false, Message: "credential already revoked"},
+	}})
+
+	err := binding.RevokeCredential(7, 99)
+	var failed *EABStatusError
+	if !errors.As(err, &failed) || failed.ID != 7 || failed.Message != "credential already revoked" {
+		t.Fatalf("err = %v, want EABStatusError{7, credential already revoked}", err)
+	}
+}
+
+func TestEABBinding_RevokeCredentialReturnsTheRefusal(t *testing.T) {
+	binding := eabBindingOver(t, &eabServer{err: errors.New("not found")})
+
+	if err := binding.RevokeCredential(7, 99); err == nil {
+		t.Fatal("RevokeCredential = nil error, want the server's refusal")
 	}
 }
 
