@@ -94,15 +94,63 @@ func recordFromEntry(e *deviceEntry) *PXEDevice {
 	}
 }
 
+// tenant returns the entry's owning tenant, the system tenant when unset.
+func (e *deviceEntry) tenant() string {
+	if e.tenantID == "" {
+		return pxeSystemTenant
+	}
+	return e.tenantID
+}
+
+// SetTenant assigns deviceID to tenantID (enrolment moves a device off the
+// system tenant). The change is a versioned compare-and-swap like any other
+// device write, so it is durable on a store-backed manager.
+func (sm *StateManager) SetTenant(deviceID, tenantID string) error {
+	if tenantID == "" {
+		return ErrInvalidConfiguration{Field: "tenant", Reason: "tenant ID is empty"}
+	}
+	if deviceID == "" {
+		return ErrDeviceNotFound{DeviceID: deviceID}
+	}
+	const maxRetries = 10
+	for attempt := 0; attempt < maxRetries; attempt++ {
+		entryVal, loaded := sm.devices.Load(deviceID)
+		if !loaded {
+			return ErrDeviceNotFound{DeviceID: deviceID}
+		}
+		entry := entryVal.(*deviceEntry)
+		if entry.tenant() == tenantID {
+			return nil
+		}
+		updated := copyDeviceInfo(entry.device)
+		updated.UpdatedAt = sm.now()
+		next := &deviceEntry{device: updated, version: entry.version + 1, tenantID: tenantID}
+		swapped, err := sm.swapEntry(deviceID, entry, next)
+		if err != nil {
+			return err
+		}
+		if swapped {
+			return nil
+		}
+	}
+	return ErrMaxRetriesExceeded{
+		Operation:  "SetTenant",
+		MaxRetries: maxRetries,
+		Reason:     "concurrent modification prevented update",
+	}
+}
+
 // swapEntry replaces cur with next for deviceID. Without a store it is the
 // in-memory CompareAndSwap. With a store the store's version CAS decides:
 // on a version conflict the cache is refreshed from the store and swapEntry
 // reports false so the caller re-reads and retries.
 func (sm *StateManager) swapEntry(deviceID string, cur, next *deviceEntry) (bool, error) {
+	if next.tenantID == "" {
+		next.tenantID = cur.tenantID
+	}
 	if sm.store == nil {
 		return sm.devices.CompareAndSwap(deviceID, cur, next), nil
 	}
-	next.tenantID = cur.tenantID
 	ctx := context.Background()
 	rec := recordFromEntry(next)
 	err := sm.store.CompareAndSwap(ctx, rec, int64(cur.version))

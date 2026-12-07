@@ -267,8 +267,12 @@ func (sm *StateManager) List(filter *DeviceFilter) []*DeviceInfo {
 	// exactly once.
 	var matched []*DeviceInfo
 	sm.devices.Range(func(key, value interface{}) bool {
-		device := value.(*deviceEntry).device
+		entry := value.(*deviceEntry)
+		device := entry.device
 		if filter != nil && !filter.Matches(device) {
+			return true
+		}
+		if filter != nil && filter.TenantID != "" && entry.tenant() != filter.TenantID {
 			return true
 		}
 		matched = append(matched, device)
