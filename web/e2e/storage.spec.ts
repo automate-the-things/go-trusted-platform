@@ -4,6 +4,7 @@ import {
   createTenantMemberSession,
 } from './fixtures/auth-setup';
 import { mockTenantApi, ApiError } from './fixtures/api-mock';
+import { STORAGE_OPS, mockCapabilities } from './fixtures/capabilities-mock';
 
 /**
  * Storage E2E Tests
@@ -438,6 +439,8 @@ export async function mockKVApi(
   clearEntries: () => void;
   setError: (endpoint: 'fetch' | 'put' | 'delete', error: ApiError | null) => void;
 }> {
+  // The storage pages gate on GET /api/v1/capabilities and fail closed (#2033).
+  await mockCapabilities(page, STORAGE_OPS);
   const state = {
     entries: config.initialEntries || [],
     config: {
@@ -633,6 +636,8 @@ export async function mockObjectStorageApi(
   addBucket: (bucket: StorageBucket) => void;
   addObject: (bucket: string, object: StoredObject) => void;
 }> {
+  // The storage pages gate on GET /api/v1/capabilities and fail closed (#2033).
+  await mockCapabilities(page, STORAGE_OPS);
   const state = {
     buckets: config.initialBuckets || [],
     objects: config.initialObjects || {},
@@ -916,6 +921,8 @@ export async function mockVectorApi(
   getNamespaces: () => VectorNamespace[];
   addNamespace: (ns: VectorNamespace) => void;
 }> {
+  // The storage pages gate on GET /api/v1/capabilities and fail closed (#2033).
+  await mockCapabilities(page, STORAGE_OPS);
   const state = {
     namespaces: config.initialNamespaces || [],
     config: {
@@ -1104,6 +1111,8 @@ export async function mockTimeSeriesApi(
   page: Page,
   config: TimeSeriesApiMockConfig = {}
 ): Promise<void> {
+  // The storage pages gate on GET /api/v1/capabilities and fail closed (#2033).
+  await mockCapabilities(page, STORAGE_OPS);
   // Query time series - POST /api/v1/quicbaas/timeseries/query
   await page.route('**/api/v1/quicbaas/timeseries/query', async (route: Route) => {
     const request = route.request();
@@ -1248,6 +1257,8 @@ export async function mockBackupApi(
   getBackups: () => BackupMetadata[];
   addBackup: (backup: BackupMetadata) => void;
 }> {
+  // The storage pages gate on GET /api/v1/capabilities and fail closed (#2033).
+  await mockCapabilities(page, STORAGE_OPS);
   const state = {
     backups: config.initialBackups || [],
     config: {
