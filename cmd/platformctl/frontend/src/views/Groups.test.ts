@@ -19,6 +19,8 @@ function makeIAMBinding() {
     UpdateGroup: vi.fn().mockResolvedValue({
       group: { id: 'g-1', tenantId: 't-1', name: 'Operators', description: 'nights' },
     }),
+    AddGroupMember: vi.fn().mockResolvedValue({ status: { code: 0 } }),
+    RemoveGroupMember: vi.fn().mockResolvedValue({ status: { code: 0 } }),
   };
 }
 
@@ -122,6 +124,60 @@ describe('Groups', () => {
     await type('Group ID', 'g-9');
     await fireEvent.click(screen.getByRole('button', { name: 'Update group' }));
     expect(await screen.findByText('group not found')).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Group' })).toBeNull();
+  });
+
+  it('adds a member through AddGroupMember and shows the group again', async () => {
+    render(Groups);
+    await type('Tenant ID', 't-1');
+    await type('Group ID', 'g-1');
+    await type('User ID', 'u-2');
+    await fireEvent.click(screen.getByRole('button', { name: 'Add member' }));
+    const group = await screen.findByRole('region', { name: 'Group' });
+    expect(iamBinding.AddGroupMember).toHaveBeenCalledWith('t-1', 'g-1', 'u-2');
+    expect(iamBinding.GetGroup).toHaveBeenCalledWith('t-1', 'g-1');
+    expect(within(group).getByText('u-1, u-2')).toBeTruthy();
+  });
+
+  it('removes a member through RemoveGroupMember and shows the group again', async () => {
+    iamBinding.GetGroup.mockResolvedValue({
+      group: { id: 'g-1', tenantId: 't-1', name: 'Operators', members: ['u-1'] },
+    });
+    render(Groups);
+    await type('Tenant ID', 't-1');
+    await type('Group ID', 'g-1');
+    await type('User ID', 'u-2');
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove member' }));
+    const group = await screen.findByRole('region', { name: 'Group' });
+    expect(iamBinding.RemoveGroupMember).toHaveBeenCalledWith('t-1', 'g-1', 'u-2');
+    expect(within(group).getByText('u-1')).toBeTruthy();
+  });
+
+  it('disables Add member and Remove member until a group ID and a user ID are entered', async () => {
+    render(Groups);
+    const add = screen.getByRole('button', { name: 'Add member' }) as HTMLButtonElement;
+    const remove = screen.getByRole('button', { name: 'Remove member' }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    expect(remove.disabled).toBe(true);
+    await type('Group ID', 'g-1');
+    expect(add.disabled).toBe(true);
+    await fireEvent.click(add);
+    await fireEvent.click(remove);
+    expect(iamBinding.AddGroupMember).not.toHaveBeenCalled();
+    expect(iamBinding.RemoveGroupMember).not.toHaveBeenCalled();
+    await type('User ID', 'u-2');
+    expect(add.disabled).toBe(false);
+    expect(remove.disabled).toBe(false);
+  });
+
+  it('shows the binding error from a failed member change and does not reread the group', async () => {
+    iamBinding.AddGroupMember.mockRejectedValue(new Error('user not found'));
+    render(Groups);
+    await type('Group ID', 'g-1');
+    await type('User ID', 'u-9');
+    await fireEvent.click(screen.getByRole('button', { name: 'Add member' }));
+    expect(await screen.findByText('user not found')).toBeTruthy();
+    expect(iamBinding.GetGroup).not.toHaveBeenCalled();
     expect(screen.queryByRole('region', { name: 'Group' })).toBeNull();
   });
 
