@@ -575,5 +575,16 @@ test.describe('Compute, real server', () => {
       await page.goto('/compute/vms');
       await expect(page).toHaveURL(/\/auth\/webauthn/);
     });
+
+    // A tenant member (memberPage: invited, registered through the link, not
+    // owner) stays on the page and sees what the server answers its own
+    // session: the VMs, the empty or not-available state, or the server's
+    // refusal, never a login redirect.
+    test('lets a tenant member view the VMs page the server answers', async ({ memberPage, sdk }) => {
+      const a = await open(memberPage, sdk, '/compute/vms', '/api/v1/compute/vms');
+      await expect(memberPage).not.toHaveURL(/\/auth\/webauthn/);
+      await expect(memberPage.getByRole('heading', { name: /virtual machines/i })).toBeVisible();
+      await expectListShows(memberPage, a, 'vms', /failed to fetch vms/i, /no virtual machines found/i);
+    });
   });
 });

@@ -188,6 +188,20 @@ const trimmed: Record<string, string[]> = {
     'should display bundle sections with descriptions',
     'should allow tenant owners to view CA Bundle page',
   ],
+  compute: [
+    // Injected 503s and prose the harness cannot answer on demand, a held
+    // spinner and injected 500s. The skipped clone, VM details and images
+    // placeholders stay as gaps for the route audit. Every other case, the
+    // tenant-member one included, runs in real-server/compute-port.spec.ts.
+    'should treat a transient 503 as an error, not as compute-absent',
+    'should treat a transient 503 as an error, not as compute-absent',
+    'should treat the registry prose under a non-503 status as an error',
+    'should treat a 503 with the registry prose but no discriminator as an error',
+    'should show loading state',
+    'should handle fetch VMs error',
+    'should handle VM operation error',
+    'should handle container operation error',
+  ],
 };
 for (const [name, kept] of Object.entries(trimmed)) {
   const spec = fs.readFileSync(path.join(import.meta.dirname, '..', `${name}.spec.ts`), 'utf8');
