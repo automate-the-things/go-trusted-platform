@@ -261,3 +261,92 @@ func TestInvitationBinding_GetInvitationByTokenNeedsAConnection(t *testing.T) {
 		t.Fatalf("err = %v, want NotConnectedError", err)
 	}
 }
+
+// acceptInvitationServer records the AcceptInvitation request it is sent.
+type acceptInvitationServer struct {
+	platformv1.UnimplementedInvitationServiceServer
+	got  *platformv1.AcceptInvitationRequest
+	resp *platformv1.AcceptInvitationResponse
+	err  error
+}
+
+func (s *acceptInvitationServer) AcceptInvitation(_ context.Context, req *platformv1.AcceptInvitationRequest) (*platformv1.AcceptInvitationResponse, error) {
+	s.got = req
+	return s.resp, s.err
+}
+
+// AcceptInvitation sends the trimmed token and the accepting user's id and
+// returns the accepted invitation.
+func TestInvitationBinding_AcceptInvitationReturnsTheAcceptedInvitation(t *testing.T) {
+	server := &acceptInvitationServer{resp: &platformv1.AcceptInvitationResponse{
+		Invitation: &platformv1.Invitation{
+			Id:     7,
+			Email:  "ada@example.com",
+			Status: platformv1.InvitationStatus_INVITATION_STATUS_ACCEPTED,
+		},
+	}}
+	binding := invitationBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, Invitation: server})
+
+	result, err := binding.AcceptInvitation("  tok-123  ", 42)
+	if err != nil {
+		t.Fatalf("AcceptInvitation: %v", err)
+	}
+	if server.got.GetToken() != "tok-123" || server.got.GetUserId() != 42 {
+		t.Fatalf("request = %v, want token tok-123, user 42", server.got)
+	}
+	inv, ok := result["invitation"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("result = %v, want an invitation object", result)
+	}
+	if inv["status"] != "INVITATION_STATUS_ACCEPTED" {
+		t.Fatalf("invitation = %v, want accepted", inv)
+	}
+}
+
+func TestInvitationBinding_AcceptInvitationReturnsTheRefusal(t *testing.T) {
+	server := &acceptInvitationServer{err: status.Error(codes.FailedPrecondition, "invitation expired")}
+	binding := invitationBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, Invitation: server})
+
+	result, err := binding.AcceptInvitation("tok-123", 42)
+	if result != nil {
+		t.Fatalf("result = %v, want nil", result)
+	}
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("err = %v, want FailedPrecondition", err)
+	}
+}
+
+func TestInvitationBinding_AcceptInvitationRefusesMissingInput(t *testing.T) {
+	server := &acceptInvitationServer{}
+	binding := invitationBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, Invitation: server})
+
+	cases := []struct {
+		token string
+		user  uint64
+		field string
+	}{
+		{token: "   ", user: 42, field: "token"},
+		{token: "tok-123", user: 0, field: "userId"},
+	}
+	for _, c := range cases {
+		_, err := binding.AcceptInvitation(c.token, c.user)
+		var invalid *InvalidInputError
+		if !errors.As(err, &invalid) || invalid.Field != c.field {
+			t.Fatalf("AcceptInvitation(%q, %d) err = %v, want InvalidInputError{%s}", c.token, c.user, err, c.field)
+		}
+	}
+	if server.got != nil {
+		t.Fatalf("request = %v, want no call", server.got)
+	}
+}
+
+func TestInvitationBinding_AcceptInvitationNeedsAConnection(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	binding := NewInvitationBinding(logger, NewConnectionBinding(logger))
+
+	_, err := binding.AcceptInvitation("tok-123", 42)
+	var notConnected *NotConnectedError
+	if !errors.As(err, &notConnected) {
+		t.Fatalf("err = %v, want NotConnectedError", err)
+	}
+}
