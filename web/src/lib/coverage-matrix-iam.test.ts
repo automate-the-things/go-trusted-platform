@@ -75,14 +75,22 @@ describe('coverage matrix: PlatformIAMService (1/2)', () => {
     const open = sliceOps.filter((op) => ['missing', 'partial'].includes(statusOf(op)))
     const missing = open.filter((op) => statusOf(op) === 'missing').length
     const partial = open.length - missing
-    expect([missing, partial]).toEqual([2, 2])
+    expect([missing, partial]).toEqual([2, 0])
     expect(slice[0]).toContain(`${open.length} operations (${missing} missing, ${partial} partial): ${open.join(', ')}.`)
   })
 
-  it('lists the ten reclassified operations apart from the open ones', () => {
+  it('names the real-server spec of CreateGroup and GetGroup and marks them covered', () => {
+    for (const op of ['CreateGroup', 'GetGroup']) {
+      const row = matrix.find((line) => line.startsWith(`| \`PlatformIAMService.${op}\` |`))!
+      expect(row.split('|').map((c) => c.trim())[5], op).toBe('`real-server/iam-groups-members.spec.ts`')
+      expect(statusOf(op), op).toBe('covered')
+    }
+  })
+
+  it('lists the twelve reclassified operations apart from the open ones', () => {
     const reclassified = sliceOps.filter((op) => !['missing', 'partial'].includes(statusOf(op)))
-    expect(reclassified).toHaveLength(10)
-    const [open, apart] = slice[0].split('Reclassified by #2053 (10 operations):')
+    expect(reclassified).toHaveLength(12)
+    const [open, apart] = slice[0].split('Reclassified by #2053 (12 operations):')
     expect(apart, 'the slice line names the reclassified operations').toBeDefined()
     for (const op of reclassified) {
       expect(open, op).not.toMatch(new RegExp(`\\b${op}\\b`))

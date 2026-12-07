@@ -3,7 +3,8 @@ import { expect, test } from './fixtures';
 import { createdUserId } from './fixtures/iam-user-id';
 
 /**
- * IAM group members, permission check and tenants gates against the real
+ * IAM group create and read (the new group page and the detail page), group
+ * members, permission check and tenants gates against the real
  * platformd (#2053, epic #1665).
  *
  * Each page reads the capabilities from the daemon itself, and every control
@@ -218,6 +219,58 @@ test.describe('IAM group members, permission check and tenants against the real 
       const g = payloadOf(got.data) as { name?: string; description?: string; group?: { name?: string; description?: string } };
       expect(g.group?.name ?? g.name).toBe(renamed);
       expect(g.group?.description ?? g.description).toBe('edited by the real-server spec');
+    } finally {
+      if (groupCreated) {
+        const deleted = await sdk.iam.deleteGroup(tenant.id, groupId);
+        expect(deleted.success, `deleteGroup ${groupId}: ${JSON.stringify(deleted.error)}`).toBe(true);
+      }
+    }
+  });
+
+  test('the new group page creates a group and its detail page shows it', async ({ adminPage, sdk, tenant }) => {
+    const caps = await capabilityList(sdk);
+    for (const op of [GROUP_CREATE_OP, GROUP_GET_OP, GROUP_DELETE_OP]) {
+      const e = entry(caps, op);
+      expect(e.enabled, `the spec needs ${op}: ${e.reason ?? ''}`).toBe(true);
+    }
+    // The page derives the id from the name (lower case, [a-z0-9-]), so this
+    // name is its own id.
+    const groupId = `e2e-gn-${Date.now().toString(36)}`;
+    let groupCreated = false;
+    try {
+      await adminPage.goto('/iam/groups/new');
+      await adminPage.getByLabel('Name *').fill(groupId);
+      await adminPage.getByLabel('Description').fill('created by the real-server spec');
+      const create = adminPage.getByRole('button', { name: 'Create Group', exact: true });
+      await expect(create).toHaveAttribute('data-capability-op', GROUP_CREATE_OP);
+      await expect(create).toHaveAttribute('data-capability-enabled', 'true');
+
+      const post = adminPage.waitForResponse(
+        (r) => r.request().method() === 'POST' && /\/api\/v1\/iam\/tenants\/[^/]+\/groups$/.test(new URL(r.url()).pathname),
+      );
+      await create.click();
+      const postResponse = await post;
+      groupCreated = postResponse.ok();
+      expect(postResponse.ok(), `create group: HTTP ${postResponse.status()}`).toBe(true);
+      await expect(adminPage).toHaveURL(/\/iam\/groups$/);
+
+      const got = await sdk.iam.getGroup(tenant.id, groupId);
+      expect(got.success, `getGroup ${groupId} after create: ${JSON.stringify(got.error)}`).toBe(true);
+      const g = payloadOf(got.data) as { name?: string; description?: string; group?: { name?: string; description?: string } };
+      expect(g.group?.name ?? g.name).toBe(groupId);
+      expect(g.group?.description ?? g.description).toBe('created by the real-server spec');
+
+      const groupPath = `/groups/${encodeURIComponent(groupId)}`;
+      const get = adminPage.waitForResponse(
+        (r) =>
+          r.request().method() === 'GET' &&
+          new URL(r.url()).pathname.startsWith('/api/') &&
+          new URL(r.url()).pathname.endsWith(groupPath),
+      );
+      await adminPage.goto(`/iam/groups/${encodeURIComponent(groupId)}`);
+      const getResponse = await get;
+      expect(getResponse.ok(), `get group: HTTP ${getResponse.status()}`).toBe(true);
+      await expect(adminPage.getByText('created by the real-server spec', { exact: true })).toBeVisible();
     } finally {
       if (groupCreated) {
         const deleted = await sdk.iam.deleteGroup(tenant.id, groupId);
