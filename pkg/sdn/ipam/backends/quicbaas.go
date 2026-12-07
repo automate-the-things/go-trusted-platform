@@ -386,18 +386,19 @@ func (d *QuicBaaSBackend) UpdatePool(ctx context.Context, pool *ipam.Pool) error
 		return ipam.ErrInvalidPoolID
 	}
 
+	// Pools are updated only on the qrdb entity store, which moves the
+	// unique Name index with the pool in one write. The raw-KV pool record
+	// write (with the hand-written ipam_index rows of a rename) is retired:
+	// a backend built without a store (rows not yet moved by MigrateLegacy)
+	// refuses every update.
+	if d.pools == nil {
+		return ipam.ErrBackendUnavailable
+	}
+
 	// Verify pool exists
 	existing, err := d.GetPool(ctx, pool.ID)
 	if err != nil {
 		return err
-	}
-
-	// A rename runs only on the qrdb entity store, which moves the unique
-	// Name index with the pool in one write. The raw-KV rename with its
-	// hand-written ipam_index name rows is retired: a backend built without
-	// a store (rows not yet moved by MigrateLegacy) refuses it.
-	if d.pools == nil && pool.Name != existing.Name {
-		return ipam.ErrBackendUnavailable
 	}
 
 	if pool.CIDR != existing.CIDR {
@@ -419,22 +420,9 @@ func (d *QuicBaaSBackend) UpdatePool(ctx context.Context, pool *ipam.Pool) error
 
 	pool.UpdatedAt = time.Now()
 
-	if d.pools != nil {
-		// The store checks the new name against its Name index and moves
-		// the index with the pool in one write.
-		return d.pools.update(ctx, pool)
-	}
-
-	// A legacy pool keeps its name, so its ipam_index rows stay as they
-	// are and only the pool record is written.
-	data, err := json.Marshal(pool)
-	if err != nil {
-		return &ipam.ErrSerialization{EntityType: "pool", Operation: "marshal", Cause: err}
-	}
-	if err := d.client.Put(ctx, entityTypePool, stringToID(pool.ID), data); err != nil {
-		return &ipam.ErrStorageOperation{Operation: "put", Key: pool.ID, Cause: err}
-	}
-	return nil
+	// The store checks the new name against its Name index and moves the
+	// index with the pool in one write.
+	return d.pools.update(ctx, pool)
 }
 
 // DeletePool deletes a pool and all its allocations.
