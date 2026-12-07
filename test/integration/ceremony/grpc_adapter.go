@@ -39,6 +39,9 @@ func (g *GRPCAdapter) Name() string { return "gRPC" }
 
 // Setup dials the platformd gRPC endpoint using mTLS credentials from env.
 func (g *GRPCAdapter) Setup(ctx context.Context) error {
+	if err := helpers.GRPCMTLSDropped(); err != nil {
+		return err
+	}
 	endpoint := os.Getenv(EnvPlatformGRPCEndpoint)
 	if endpoint == "" {
 		endpoint = GetServiceEndpoints().PlatformGRPC

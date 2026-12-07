@@ -1111,8 +1111,13 @@ func seedImage(t *testing.T, ctx context.Context, cmd RegistryCommands, ref stri
 
 	pusher := cmd
 	if _, missing := missingSurface(cmd.Name(), opPush); missing {
-		seeder := NewGRPCAdapter()
-		require.NoError(t, seeder.Setup(ctx), "Setup: gRPC seeder for %s", cmd.Name())
+		// mTLS gRPC is dropped on the embedded quicbaas transport (#1989,
+		// until #2431); the Unix socket serves Push too.
+		var seeder RegistryCommands = NewGRPCAdapter()
+		if helpers.GRPCMTLSDropped() != nil {
+			seeder = NewUnixAdapter()
+		}
+		require.NoError(t, seeder.Setup(ctx), "Setup: %s seeder for %s", seeder.Name(), cmd.Name())
 		defer func() {
 			if err := seeder.Teardown(); err != nil {
 				t.Logf("Warning: gRPC seeder teardown: %v", err)

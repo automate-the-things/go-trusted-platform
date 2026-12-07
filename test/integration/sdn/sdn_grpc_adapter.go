@@ -82,6 +82,9 @@ func (g *SDNGRPCAdapter) Name() string {
 // Uses grpc.NewClient for lazy connection establishment, then verifies
 // connectivity with a status call to ensure the backend is reachable.
 func (g *SDNGRPCAdapter) Setup(ctx context.Context) error {
+	if err := helpers.GRPCMTLSDropped(); err != nil {
+		return err
+	}
 	endpoints := GetServiceEndpoints()
 	g.endpoint = endpoints.PlatformdGRPC
 
