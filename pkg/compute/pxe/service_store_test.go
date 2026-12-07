@@ -72,7 +72,7 @@ func TestNewServiceWithStore_NilKV(t *testing.T) {
 // TestNewServiceWithStore_StoreWinsOverStateManagerOption keeps the durable
 // manager when a caller also passes WithStateManager.
 func TestNewServiceWithStore_StoreWinsOverStateManagerOption(t *testing.T) {
-	mem := NewStateManager()
+	mem := NewMemoryStateManager()
 	svc, err := NewServiceWithStore(context.Background(), newMemDeviceKV(), WithStateManager(mem))
 	require.NoError(t, err)
 	impl, ok := svc.(*service)

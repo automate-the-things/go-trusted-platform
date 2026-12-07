@@ -202,7 +202,7 @@ func NewService(opts ...ServiceOption) Service {
 	}
 
 	if svc.stateManager == nil {
-		svc.stateManager = NewStateManager()
+		svc.stateManager = NewMemoryStateManager()
 	}
 
 	return svc

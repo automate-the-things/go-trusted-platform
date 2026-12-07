@@ -69,6 +69,14 @@ type StateManager struct {
 
 // NewStateManager creates a new StateManager instance.
 func NewStateManager() *StateManager {
+	return NewMemoryStateManager()
+}
+
+// NewMemoryStateManager returns a StateManager that keeps its devices in an
+// in-process map only: they are lost on restart and not shared across the
+// cluster. It is for tests; a running service keeps its devices on the
+// durable device store (NewStateManagerWithStore).
+func NewMemoryStateManager() *StateManager {
 	return newStateManager(time.Now)
 }
 
