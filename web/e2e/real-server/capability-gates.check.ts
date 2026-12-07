@@ -27,4 +27,20 @@ for (const pagePath of ['/networking/vlans', '/networking/flows']) {
 }
 assert.match(controlLine('/networking/sdn'), /needsBridge: false/, '/networking/sdn needs no bridge');
 
+// Slice 8: the sweep visits every static dashboard route and compares each
+// gated control with the daemon's own listing, read once (#2033).
+assert.ok(
+  spec.includes("test('every gated control agrees with the server'"),
+  'the spec has the sweep test "every gated control agrees with the server"',
+);
+assert.ok(spec.includes('staticDashboardRoutes('), 'the sweep walks the routes with staticDashboardRoutes()');
+assert.ok(spec.includes('gateMismatch('), 'the sweep compares each control with gateMismatch()');
+assert.ok(spec.includes('[data-capability-op]'), 'the sweep reads every [data-capability-op] element');
+assert.equal(
+  spec.split('capabilityList(sdk)').length - 1,
+  4,
+  'each of the four tests reads the capabilities once',
+);
+assert.doesNotMatch(spec, /page\.route\(/, 'the spec mocks no route with page.route(');
+
 console.log('capability-gates.check: ok');
