@@ -62,6 +62,25 @@ func TestAdapterGate_DroppedGRPCIsNotCounted(t *testing.T) {
 	}
 }
 
+func TestSkipOnGRPCMTLSDropped(t *testing.T) {
+	for _, tc := range []struct {
+		err      error
+		wantSkip bool
+	}{
+		{err: fmt.Errorf("setup: %w", ErrGRPCMTLSDropped), wantSkip: true},
+		{err: errors.New("connection refused"), wantSkip: false},
+	} {
+		var skipped bool
+		t.Run(tc.err.Error(), func(t *testing.T) {
+			defer func() { skipped = t.Skipped() }()
+			SkipOnGRPCMTLSDropped(t, tc.err)
+		})
+		if skipped != tc.wantSkip {
+			t.Errorf("SkipOnGRPCMTLSDropped(%v) skipped = %v, want %v", tc.err, skipped, tc.wantSkip)
+		}
+	}
+}
+
 func TestSkipIfGRPCMTLSDropped(t *testing.T) {
 	t.Setenv(EnvGRPCMTLSDropped, "1")
 	var skipped bool
