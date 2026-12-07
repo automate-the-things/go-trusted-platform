@@ -1080,9 +1080,8 @@ func TestCoverageFinalQUICHandlerIPAMCategory(t *testing.T) {
 // StatusInternalError. Tests must tolerate both so they pass under plain
 // `go test` and under tagged builds like `make test`.
 func expectedHealthHandlerStatus() byte {
-	if len(quicwire.SupportedCodecs()) == 0 {
-		return quicwire.StatusInternalError
-	}
+	// quicwire falls back to encoding/json when go-codec has no codec
+	// compiled in, so the health handler encodes its reply in every build.
 	return quicwire.StatusOK
 }
 

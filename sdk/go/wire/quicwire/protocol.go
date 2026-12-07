@@ -32,11 +32,7 @@ func init() {
 	codecMu.Lock()
 	defer codecMu.Unlock()
 	if protocolCodec == nil {
-		var err error
-		protocolCodec, err = factory.New[any](defaultCodecType)
-		if err != nil {
-			protocolCodec, _ = factory.New[any](codec.JSON)
-		}
+		protocolCodec = newPayloadCodec(defaultCodecType)
 	}
 }
 
@@ -624,11 +620,7 @@ func SetDefaultCodecType(codecType codec.Type) error {
 	defer codecMu.Unlock()
 	defaultCodecType = codecType
 	// Create new codec immediately
-	var err error
-	protocolCodec, err = factory.New[any](codecType)
-	if err != nil {
-		protocolCodec, _ = factory.New[any](codec.JSON)
-	}
+	protocolCodec = newPayloadCodec(codecType)
 	return nil
 }
 
@@ -668,12 +660,9 @@ func getCodec() codec.Codec[any] {
 		return protocolCodec
 	}
 
-	var err error
-	protocolCodec, err = factory.New[any](defaultCodecType)
-	if err != nil {
-		// Fallback to JSON if the configured codec fails (e.g., MsgPack not available)
-		protocolCodec, _ = factory.New[any](codec.JSON)
-	}
+	// Falls back to JSON if the configured codec is not compiled in (e.g.,
+	// MsgPack without codec_msgpack).
+	protocolCodec = newPayloadCodec(defaultCodecType)
 	return protocolCodec
 }
 
