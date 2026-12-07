@@ -202,7 +202,7 @@ describe('GatewayService', () => {
     // could release a lease reallocated to another device (Codex P1 #2180).
     it('releaseIP turns the client retry off', async () => {
       vi.mocked(mockClient.delete).mockResolvedValue({ success: true, data: {} });
-      await service.releaseIP({ ip: '10.0.0.5' });
+      await service.releaseIP({ ip: '192.0.2.5' });
 
       const calls = vi.mocked(mockClient.delete).mock.calls;
       expect(calls).toHaveLength(1);
