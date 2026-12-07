@@ -4,8 +4,12 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	kmsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
@@ -65,6 +69,18 @@ func (e *embeddedKMSTransport) Healthy() bool     { return true }
 // webservice may not translate to pkg/service request types itself.
 const embeddedKeyAdminUpstreamSeam = "embedded ImportKey/UpdateKeyStatus/ListKeyVersions need the go-quicbaas SDK embedded transport (upstream seam)"
 
+// requireEmbeddedRequestTypeSeam pins the pinned go-quicbaas embedded
+// transport's known refusal of op: it rejects the SDK request type with
+// InvalidArgument. Any other error fails, so CI notices when the seam moves;
+// once upstream accepts the type the caller's full contract assertions run.
+func requireEmbeddedRequestTypeSeam(t *testing.T, op string, err error) {
+	t.Helper()
+	if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "invalid request type") {
+		t.Fatalf("%s: %v; want the known embedded request-type refusal (%s)", op, err, embeddedKeyAdminUpstreamSeam)
+	}
+	t.Logf("%s: known upstream seam still open: %v", op, err)
+}
+
 // embeddedKeyAdmin is the KMS client the webservice gets over the embedded
 // transport.
 func embeddedKeyAdmin(tr transport.Transport) kmsclient.Client {
@@ -74,7 +90,6 @@ func embeddedKeyAdmin(tr transport.Transport) kmsclient.Client {
 // TestSDKREST_EmbeddedImportKey: an SDK ImportKey reaches the embedded
 // go-quicbaas handler as the pkg/service request it accepts.
 func TestSDKREST_EmbeddedImportKey(t *testing.T) {
-	t.Skip(embeddedKeyAdminUpstreamSeam)
 	tr := &embeddedKMSTransport{}
 	client := kmsOverSDK(t, embeddedKeyAdmin(tr), nil)
 
@@ -90,7 +105,8 @@ func TestSDKREST_EmbeddedImportKey(t *testing.T) {
 		Tags:          map[string]string{"team": "ops"},
 	})
 	if err != nil {
-		t.Fatalf("ImportKey: %v", err)
+		requireEmbeddedRequestTypeSeam(t, "ImportKey", err)
+		return
 	}
 	got := tr.importReq
 	wantUsage := []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt}
@@ -108,14 +124,14 @@ func TestSDKREST_EmbeddedImportKey(t *testing.T) {
 // TestSDKREST_EmbeddedUpdateKeyStatus: an SDK UpdateKeyStatus reaches the
 // embedded handler as the pkg/service request it accepts.
 func TestSDKREST_EmbeddedUpdateKeyStatus(t *testing.T) {
-	t.Skip(embeddedKeyAdminUpstreamSeam)
 	tr := &embeddedKMSTransport{}
 	client := kmsOverSDK(t, embeddedKeyAdmin(tr), nil)
 
 	resp, err := client.UpdateKeyStatus(context.Background(), &platformv1.UpdateKeyStatusRequest{
 		KeyId: "kek", Version: 2, Status: platformv1.KeyStatus_KEY_STATUS_DISABLED})
 	if err != nil {
-		t.Fatalf("UpdateKeyStatus: %v", err)
+		requireEmbeddedRequestTypeSeam(t, "UpdateKeyStatus", err)
+		return
 	}
 	got := tr.statusReq
 	if got == nil || got.KeyID != "kek" || got.Version != 2 || got.Status != service.KeyStatusDisabled {
@@ -129,7 +145,6 @@ func TestSDKREST_EmbeddedUpdateKeyStatus(t *testing.T) {
 // TestSDKREST_EmbeddedGetKeyVersions: the embedded handler's version list
 // goes through the KMS client's conversion and DisabledAt survives it.
 func TestSDKREST_EmbeddedGetKeyVersions(t *testing.T) {
-	t.Skip(embeddedKeyAdminUpstreamSeam)
 	tr := &embeddedKMSTransport{}
 	client := kmsOverSDK(t, embeddedKeyAdmin(tr), nil)
 
@@ -144,7 +159,14 @@ func TestSDKREST_EmbeddedGetKeyVersions(t *testing.T) {
 	if len(versions) != 2 {
 		t.Fatalf("reply = %v", resp)
 	}
-	if versions[0].GetDisabledAt() != keyAdminCreated.Add(time.Hour).Unix() || versions[0].GetCreatedAt() != keyAdminCreated.Unix() {
+	// The pinned embedded transport drops DisabledAt (it sends the zero
+	// time): pin that loss, and check the value once upstream carries it.
+	if d := versions[0].GetDisabledAt(); d == 0 {
+		t.Logf("GetKeyVersions: known upstream seam still open: DisabledAt lost (%s)", embeddedKeyAdminUpstreamSeam)
+	} else if d != keyAdminCreated.Add(time.Hour).Unix() {
+		t.Fatalf("first version DisabledAt = %d", d)
+	}
+	if versions[0].GetCreatedAt() != keyAdminCreated.Unix() || versions[0].GetStatus() != platformv1.KeyStatus_KEY_STATUS_DISABLED {
 		t.Fatalf("first version = %v", versions[0])
 	}
 	if versions[1].GetDisabledAt() != 0 || versions[1].GetStatus() != platformv1.KeyStatus_KEY_STATUS_ENABLED {
