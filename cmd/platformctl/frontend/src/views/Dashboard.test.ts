@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import Dashboard from './Dashboard.svelte';
+import { nav } from '../stores/nav.svelte';
 
 function makeDaemonBinding() {
   return {
@@ -41,6 +42,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  nav.active = 'Dashboard';
   delete (window as Partial<Window>).go;
 });
 
@@ -87,6 +89,30 @@ describe('Dashboard', () => {
     daemonBinding.ListServices.mockClear();
     await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     expect(daemonBinding.ListServices).toHaveBeenCalledTimes(1);
+  });
+
+  it('the Registry nav item shows the Registry view and calls RegistryBinding.Status', async () => {
+    const registryStatus = vi.fn().mockResolvedValue({
+      health: 'HEALTH_STATUS_HEALTHY',
+      version: '9.9.9',
+      readOnly: false,
+    });
+    (window.go as unknown as { main: Record<string, unknown> }).main.RegistryBinding = {
+      List: vi.fn().mockResolvedValue({}),
+      Inspect: vi.fn().mockResolvedValue({}),
+      Delete: vi.fn().mockResolvedValue({}),
+      Status: registryStatus,
+    };
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole('button', { name: /Registry/ }));
+    expect(screen.getByRole('heading', { name: 'Registry' })).toBeTruthy();
+    expect(await screen.findByText('9.9.9')).toBeTruthy();
+    expect(registryStatus).toHaveBeenCalled();
+    expect(screen.queryByText('Services (2)')).toBeNull();
+
+    await fireEvent.click(screen.getByRole('button', { name: /Dashboard/ }));
+    expect(await screen.findByText('Services (2)')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Registry' })).toBeNull();
   });
 
   it('shows the binding error instead of the cards', async () => {
