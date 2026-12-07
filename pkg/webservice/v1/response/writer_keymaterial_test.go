@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 )
 
 // secretPayload is a response payload that carries key material.
@@ -44,8 +45,8 @@ func TestLoggedBody_KeyMaterialWrapperRedacts(t *testing.T) {
 	if got := loggedBody(wrapped, encoded); got != redactedResponse {
 		t.Fatalf("bare wrapped payload logged as %q, want %q", got, redactedResponse)
 	}
-	if got := loggedBody(&wrapped, encoded); got != redactedResponse {
-		t.Fatalf("pointer to wrapped payload logged as %q, want %q", got, redactedResponse)
+	if got := loggedBody(&restwire.WebServiceResponse{Payload: wrapped}, encoded); got != redactedResponse {
+		t.Fatalf("enveloped wrapped payload logged as %q, want %q", got, redactedResponse)
 	}
 	if got := loggedBody(struct{ A int }{1}, []byte(`{"A":1}`)); got != `{"A":1}` {
 		t.Fatalf("plain payload logged as %q", got)

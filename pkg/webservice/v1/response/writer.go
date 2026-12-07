@@ -217,12 +217,29 @@ func (writer *ResponseWriter) logResponse(w http.ResponseWriter, status int, res
 
 // keyMaterial marks a response payload that carries key material (a
 // plaintext or wrapped data key, or a random draw, for instance). The writer
-// still sends it to the client but never copies its body into the debug log,
-// where any reader of the logs could recover the key without access to the
-// KMS. It stays package-internal: a payload type in any package opts in by
-// declaring the exported CarriesKeyMaterial method, matched structurally.
-type keyMaterial interface {
-	CarriesKeyMaterial()
+// still sends the wrapped payload to the client, encoded exactly as the bare
+// payload, but never copies its body into the debug log, where any reader of
+// the logs could recover the key without access to the KMS. The marker is
+// package-internal: a handler opts a payload in only through KeyMaterial.
+type keyMaterial struct {
+	payload interface{}
+}
+
+// KeyMaterial wraps a response payload that carries key material so the
+// writer keeps its body out of the debug log. The client receives the same
+// JSON or YAML body as for the bare payload.
+func KeyMaterial(payload interface{}) interface{} {
+	return keyMaterial{payload: payload}
+}
+
+// MarshalJSON encodes the wrapped payload as if it were bare.
+func (k keyMaterial) MarshalJSON() ([]byte, error) {
+	return json.Marshal(k.payload)
+}
+
+// MarshalYAML encodes the wrapped payload as if it were bare.
+func (k keyMaterial) MarshalYAML() (interface{}, error) {
+	return k.payload, nil
 }
 
 // redactedResponse is what the debug log shows in place of a body that
@@ -249,8 +266,11 @@ func loggedBody(response interface{}, encoded []byte) string {
 }
 
 func carriesKeyMaterial(v interface{}) bool {
-	_, ok := v.(keyMaterial)
-	return ok
+	switch v.(type) {
+	case keyMaterial, *keyMaterial:
+		return true
+	}
+	return false
 }
 
 func (writer *ResponseWriter) logRequest(r *http.Request) {
