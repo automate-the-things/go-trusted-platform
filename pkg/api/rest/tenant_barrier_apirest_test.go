@@ -71,17 +71,19 @@ func TestTenantBarrierAPIRest_Lifecycle(t *testing.T) {
 }
 
 func TestTenantBarrierAPIRest_InitWithoutBody(t *testing.T) {
-	mgr := newMockTenantManager()
-	mgr.addTenant(createTestTenantEntity("tenant-123", "test-tenant"))
-	router := newBarrierTestRouter(mgr)
-
-	// The barrier passphrase is operator supplied and never defaulted, so an
-	// init with no body (no passphrase) is refused before the manager.
+	// Main's contract: the passphrase is optional, so an init with no body
+	// or an empty passphrase is accepted and initializes the barrier.
 	for _, body := range []interface{}{nil, InitTenantBarrierRequest{}} {
+		mgr := newMockTenantManager()
+		mgr.addTenant(createTestTenantEntity("tenant-123", "test-tenant"))
+		router := newBarrierTestRouter(mgr)
+
 		rr := executeTenantRequest(router, http.MethodPost, "/api/v1/tenants/tenant-123/barrier/init", body)
-		require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		st := barrierStatus(t, router, "tenant-123")
+		assert.True(t, st.Initialized)
+		assert.False(t, st.Sealed)
 	}
-	assert.False(t, mgr.barrierStates["tenant-123"] != nil && mgr.barrierStates["tenant-123"].Initialized)
 }
 
 func TestTenantBarrierAPIRest_ManagerErrors(t *testing.T) {
