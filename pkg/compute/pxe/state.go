@@ -515,6 +515,10 @@ func copyEvent(event *ProvisioningEvent) *ProvisioningEvent {
 
 // Count returns the total number of devices being tracked.
 func (sm *StateManager) Count() int {
+	// A store-backed manager counts the devices on the shared store.
+	if matched, stored := sm.listStored(nil); stored {
+		return len(matched)
+	}
 	var count int64
 	sm.devices.Range(func(key, value interface{}) bool {
 		atomic.AddInt64(&count, 1)
@@ -525,6 +529,10 @@ func (sm *StateManager) Count() int {
 
 // CountByState returns the number of devices in a specific provisioning state.
 func (sm *StateManager) CountByState(state ProvisioningState) int {
+	// A store-backed manager counts through the store's state index.
+	if matched, stored := sm.listStored(&DeviceFilter{State: state}); stored {
+		return len(matched)
+	}
 	var count int64
 	sm.devices.Range(func(key, value interface{}) bool {
 		entry := value.(*deviceEntry)
