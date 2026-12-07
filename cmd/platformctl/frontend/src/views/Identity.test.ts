@@ -7,9 +7,12 @@ import { nav } from '../stores/nav.svelte';
 
 // The Identity view performs IDevIDService operations of row #2055 through
 // the desktop IDevID binding: HasIDevID, HasIAK, GetDeviceAttributes,
-// GenerateIAK, DeleteIAK and InstallIDevIDCertificate.
+// GenerateIAK, DeleteIAK, InstallIDevIDCertificate, CreateIAKCSR,
+// InstallIAKCertificate, DeleteIAKCertificate, CreateLDevID,
+// FlushTransientContexts and ActivateCredential.
 
 const PEM = '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n';
+const CSR = '-----BEGIN CERTIFICATE REQUEST-----\nMIIC\n-----END CERTIFICATE REQUEST-----\n';
 
 function makeIDevIDBinding() {
   return {
@@ -22,6 +25,13 @@ function makeIDevIDBinding() {
     GenerateIAK: vi.fn().mockResolvedValue({}),
     DeleteIAK: vi.fn().mockRejectedValue(new Error('IAK delete refused')),
     InstallIDevIDCertificate: vi.fn().mockResolvedValue({}),
+    // A Go []byte answers as a base64 JSON string.
+    CreateIAKCSR: vi.fn().mockResolvedValue({ csrPem: btoa(CSR) }),
+    InstallIAKCertificate: vi.fn().mockResolvedValue({}),
+    DeleteIAKCertificate: vi.fn().mockRejectedValue(new Error('no IAK certificate')),
+    CreateLDevID: vi.fn().mockResolvedValue({}),
+    FlushTransientContexts: vi.fn().mockResolvedValue({ flushedCount: 3 }),
+    ActivateCredential: vi.fn().mockResolvedValue({ decryptedSecret: 'c2VjcmV0' }),
   };
 }
 
@@ -104,6 +114,71 @@ describe('Identity', () => {
     // A Go []byte parameter is decoded from a base64 JSON string.
     expect(idevid.InstallIDevIDCertificate).toHaveBeenCalledWith(btoa(PEM));
     expect(await screen.findByText('IDevID certificate installed')).toBeTruthy();
+  });
+
+  it('Create IAK CSR sends the common name and shows the decoded CSR', async () => {
+    await renderLoaded();
+    await fireEvent.input(screen.getByLabelText('IAK CSR common name'), {
+      target: { value: 'iak.example' },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Create IAK CSR' }));
+    expect(idevid.CreateIAKCSR).toHaveBeenCalledWith('iak.example');
+    await vi.waitFor(() => expect(screen.getByTestId('iak-csr').textContent).toBe(CSR));
+  });
+
+  it('Install IAK certificate sends the PEM base64-encoded', async () => {
+    await renderLoaded();
+    const button = screen.getByRole('button', { name: 'Install IAK certificate' });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    await fireEvent.input(screen.getByLabelText('IAK certificate (PEM)'), {
+      target: { value: PEM },
+    });
+    await fireEvent.click(button);
+    expect(idevid.InstallIAKCertificate).toHaveBeenCalledWith(btoa(PEM));
+    expect(await screen.findByText('IAK certificate installed')).toBeTruthy();
+  });
+
+  it('Delete IAK certificate shows the daemon refusal', async () => {
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete IAK certificate' }));
+    expect(idevid.DeleteIAKCertificate).toHaveBeenCalledTimes(1);
+    expect((await screen.findByRole('alert')).textContent).toContain('no IAK certificate');
+  });
+
+  it('Create LDevID sends the common name', async () => {
+    await renderLoaded();
+    const button = screen.getByRole('button', { name: 'Create LDevID' });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    await fireEvent.input(screen.getByLabelText('LDevID common name'), {
+      target: { value: 'ldevid.example' },
+    });
+    await fireEvent.click(button);
+    expect(idevid.CreateLDevID).toHaveBeenCalledWith('ldevid.example');
+    expect(await screen.findByText('LDevID created')).toBeTruthy();
+  });
+
+  it('Flush transient contexts reports the flushed count', async () => {
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole('button', { name: 'Flush transient contexts' }));
+    expect(idevid.FlushTransientContexts).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText('Flushed 3 transient contexts')).toBeTruthy();
+  });
+
+  it('Activate credential sends the base64 blob and secret and shows the answer', async () => {
+    await renderLoaded();
+    const button = screen.getByRole('button', { name: 'Activate credential' });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    await fireEvent.input(screen.getByLabelText('Credential blob (base64)'), {
+      target: { value: 'YmxvYg==' },
+    });
+    await fireEvent.input(screen.getByLabelText('Encrypted secret (base64)'), {
+      target: { value: 'c2Vj' },
+    });
+    await fireEvent.click(button);
+    expect(idevid.ActivateCredential).toHaveBeenCalledWith('YmxvYg==', 'c2Vj');
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('activated-secret').textContent).toBe('c2VjcmV0'),
+    );
   });
 
   it('shows a read error instead of the identity cards', async () => {
