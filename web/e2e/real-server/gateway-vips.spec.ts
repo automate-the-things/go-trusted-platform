@@ -15,11 +15,14 @@ import { unwrapPayload } from './fixtures/wire';
  * can also run on a local OVS when SDN is enabled. The real-server platformd
  * (platformd.test.yaml) has neither, so the router lists every
  * /sdn/gateway/{lb,nat64,perf} route as `not-configured: gateway-lb`,
- * `gateway-nat64` or `gateway-perf` and answers it 503 (#2703 Codex). The
- * page must show that state: each read stays unsent with the server's reason
- * on screen, and each write control is disabled with that reason as its
- * title. docs/ui/coverage-matrix.md marks these operations gated-off for
- * that reason.
+ * `gateway-nat64` or `gateway-perf` and answers it 503 (#2703 Codex).
+ *
+ * The routes also admit only a scoped system-tenant admin credential, which
+ * the console's sign-in cannot carry yet (row #1990), so the console holds
+ * every gateway control off with that gap as its reason, whatever the server
+ * lists (#2703 review). Each read stays unsent with the gap on screen, and
+ * each control is disabled with the gap as its title.
+ * docs/ui/coverage-matrix.md marks these operations gated-off for both.
  */
 
 // The gateway routes mount under /sdn/gateway (pkg/webservice/v1/rest/gateway
@@ -42,6 +45,10 @@ const CONNTRACK_OP = `GET ${CONNTRACK_PATH}`;
 
 /** The capability reason of a backend the router found missing (pkg/webservice/v1/capabilities.go). */
 const notConfigured = (service: string) => `not-configured: ${service}`;
+
+/** The console's reason for holding every gateway control off (web/src/components/features/networking/gateway-console-gate.ts). */
+const CONSOLE_GAP =
+  "the console's sign-in cannot yet carry the scoped system-tenant credential this gateway route requires (#1990)";
 
 interface Capability {
   op: string;
@@ -67,21 +74,21 @@ async function capabilitiesOf(res: Response): Promise<Map<string, Capability>> {
 }
 
 /** expectNotConfigured checks the server lists `op` disabled for the missing `service`. */
-function expectNotConfigured(caps: Map<string, Capability>, op: string, service: string): string {
+function expectNotConfigured(caps: Map<string, Capability>, op: string, service: string) {
   const cap = caps.get(op);
   expect(cap, `${op} is in the capabilities`).toBeDefined();
   expect(cap?.enabled, `${op} is listed disabled`).toBe(false);
   expect(cap?.reason).toBe(notConfigured(service));
-  return cap?.reason as string;
 }
 
-/** expectDisabled checks a control carries `op`, is disabled and shows `reason`. */
-async function expectDisabled(page: Page, testId: string, op: string, reason: string) {
+/** expectDisabled checks a control carries `op` and is held off with the console gap. */
+async function expectDisabled(page: Page, testId: string, op: string) {
   const control = page.getByTestId(testId);
   await expect(control).toHaveAttribute('data-capability-op', op);
   await expect(control).toHaveAttribute('data-capability-enabled', 'false');
+  await expect(control).toHaveAttribute('data-integration-gap', 'true');
   await expect(control).toBeDisabled();
-  await expect(control).toHaveAttribute('title', reason);
+  await expect(control).toHaveAttribute('title', CONSOLE_GAP);
 }
 
 /** openGateway loads the gateway page, recording every request, and returns the page's capabilities. */
@@ -100,13 +107,13 @@ test.describe('Gateway VIPs, LB/NAT64 status and perf counters (real server)', (
   test('the VIP card shows the list not configured and sends no LB call', async ({ adminPage }) => {
     const requests: Request[] = [];
     const caps = await openGateway(adminPage, requests);
-    const reason = expectNotConfigured(caps, LIST_OP, 'gateway-lb');
+    expectNotConfigured(caps, LIST_OP, 'gateway-lb');
 
     await expect(adminPage.getByTestId('vips-card')).toBeVisible();
     await expect(adminPage.getByTestId('vips-admin-only')).toHaveCount(0);
     const unavailable = adminPage.getByTestId('vips-list-unavailable');
     await expect(unavailable).toBeVisible();
-    await expect(unavailable).toContainText(reason);
+    await expect(unavailable).toContainText(CONSOLE_GAP);
     await expect(adminPage.getByTestId('vips-list-error')).toHaveCount(0);
 
     await adminPage.waitForLoadState('networkidle');
@@ -123,12 +130,12 @@ test.describe('Gateway VIPs, LB/NAT64 status and perf counters (real server)', (
       [LB_STATUS_OP, 'gateway-lb', 'lb-status'],
       [NAT64_STATUS_OP, 'gateway-nat64', 'nat64-status'],
     ] as const) {
-      const reason = expectNotConfigured(caps, op, service);
+      expectNotConfigured(caps, op, service);
       const unavailable = card.getByTestId(`${name}-unavailable`);
       await expect(unavailable).toBeVisible();
-      await expect(unavailable).toContainText(reason);
+      await expect(unavailable).toContainText(CONSOLE_GAP);
       await expect(card.getByTestId(`${name}-error`)).toHaveCount(0);
-      await expectDisabled(adminPage, `${name}-refresh`, op, reason);
+      await expectDisabled(adminPage, `${name}-refresh`, op);
     }
 
     await adminPage.waitForLoadState('networkidle');
@@ -145,8 +152,8 @@ test.describe('Gateway VIPs, LB/NAT64 status and perf counters (real server)', (
       [DATAPATH_OP, 'perf-datapath-load'],
       [CONNTRACK_OP, 'perf-conntrack-load'],
     ] as const) {
-      const reason = expectNotConfigured(caps, op, 'gateway-perf');
-      await expectDisabled(adminPage, load, op, reason);
+      expectNotConfigured(caps, op, 'gateway-perf');
+      await expectDisabled(adminPage, load, op);
     }
     await expect(adminPage.getByTestId('perf-datapath-result')).toHaveCount(0);
     await expect(adminPage.getByTestId('perf-conntrack-result')).toHaveCount(0);
@@ -158,10 +165,10 @@ test.describe('Gateway VIPs, LB/NAT64 status and perf counters (real server)', (
   test('AddVIP is disabled not configured and no LB write is sent', async ({ adminPage }) => {
     const requests: Request[] = [];
     const caps = await openGateway(adminPage, requests);
-    const reason = expectNotConfigured(caps, ADD_OP, 'gateway-lb');
+    expectNotConfigured(caps, ADD_OP, 'gateway-lb');
 
     await expect(adminPage.getByTestId('vips-card')).toBeVisible();
-    await expectDisabled(adminPage, 'vip-add', ADD_OP, reason);
+    await expectDisabled(adminPage, 'vip-add', ADD_OP);
 
     await adminPage.waitForLoadState('networkidle');
     expect(gatewayCalls(requests)).toHaveLength(0);

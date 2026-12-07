@@ -32,12 +32,14 @@ const rows: Array<[string, string, string]> = [
 ];
 
 describe('coverage matrix: GatewayService VIPs, status and perf', () => {
-  it('lists each slice-15 operation as gated-off for the missing e2e datapath', () => {
-    // The real-server platformd has no gatewayd datapath socket, so the router
-    // lists every one of these routes not configured (#2703 Codex): none may
+  it('lists each slice-15 operation as gated-off for the console credential gap and the missing e2e datapath', () => {
+    // The console's sign-in carries no scoped system-tenant credential, so
+    // the console holds every one of these controls off (#2703 review, row
+    // #1990); and the real-server platformd has no gatewayd datapath socket,
+    // so the router lists every route not configured (#2703 Codex): none may
     // claim covered.
     for (const [op, route, spec] of rows) {
-      const want = `| \`GatewayService.${op}\` | \`${route}\` | ${page} | - | ${spec} | gated-off: e2e platformd has no gatewayd datapath socket (gateway_datapath_socket) |`;
+      const want = `| \`GatewayService.${op}\` | \`${route}\` | ${page} | - | ${spec} | gated-off: console sign-in carries no scoped system-tenant gateway credential (#1990); e2e platformd has no gatewayd datapath socket (gateway_datapath_socket) |`;
       expect(
         matrix.filter((line) => line === want),
         `GatewayService.${op} row`,
@@ -85,6 +87,9 @@ describe('coverage matrix: GatewayService VIPs, status and perf', () => {
       expect(text, file).not.toContain('required tenant');
       expect(text, file).not.toMatch(/\.toBe\(403\)/);
       expect(text, file).not.toContain('res.ok()');
+      // The console holds the controls off for the credential gap (#1990).
+      expect(text, file).toContain("toHaveAttribute('data-integration-gap', 'true')");
+      expect(text, file).toContain('(#1990)');
     }
     const vips = fs.readFileSync(webPath('e2e/real-server/gateway-vips.spec.ts'), 'utf8');
     for (const want of ["'gateway-lb'", "'gateway-nat64'", 'vips-list-unavailable', "'vip-add'"]) {
@@ -142,6 +147,7 @@ describe('coverage matrix: GatewayService VIPs, status and perf', () => {
     expect(text).toContain('10 operations (0 missing, 10 partial)');
     expect(text).toContain('gated-off');
     expect(text).toContain('#2052');
+    expect(text).toContain('#1990');
     for (const [op] of rows) {
       expect(text, op).toContain(op);
     }

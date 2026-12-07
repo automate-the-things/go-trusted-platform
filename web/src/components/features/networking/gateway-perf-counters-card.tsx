@@ -22,6 +22,7 @@ import { Label } from '@/components/ui/label';
 import { useGateway, useOptionalAuth } from '@/hooks';
 import type { PerfConntrack, PerfDatapath } from 'trusted-platform-sdk';
 import { Gated } from '@/components/features/capabilities/gated';
+import { gatewayConsoleGap } from './gateway-console-gate';
 
 /** The server's capability ops for the two reads. */
 const DATAPATH_OP = 'GET /api/v1/sdn/gateway/perf/datapath';
@@ -132,7 +133,7 @@ export function GatewayPerfCountersCard() {
                 onChange={(e) => setBridge(e.target.value)}
               />
             </div>
-            <Gated op={DATAPATH_OP}>
+            <Gated unavailableReason={gatewayConsoleGap()} op={DATAPATH_OP}>
               <Button
                 variant="outline"
                 size="sm"
@@ -178,7 +179,7 @@ export function GatewayPerfCountersCard() {
                 onChange={(e) => setZone(e.target.value)}
               />
             </div>
-            <Gated op={CONNTRACK_OP}>
+            <Gated unavailableReason={gatewayConsoleGap()} op={CONNTRACK_OP}>
               <Button
                 variant="outline"
                 size="sm"

@@ -17,6 +17,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Gated } from '@/components/features/capabilities/gated';
+import { gatewayConsoleCapability, gatewayConsoleGap } from './gateway-console-gate';
 import { useGateway } from '@/hooks';
 import { useCapabilities } from '@/hooks/use-capabilities';
 import type { NAT64Status, LBStatus } from 'trusted-platform-sdk';
@@ -73,8 +74,8 @@ export function GatewayLBNAT64StatusCard() {
   const loadLB = lb.load;
   const loadNAT64 = nat64.load;
   const { loading: capsLoading, capability } = useCapabilities();
-  const lbCap = capability(LB_STATUS_OP);
-  const nat64Cap = capability(NAT64_STATUS_OP);
+  const lbCap = gatewayConsoleCapability(capability(LB_STATUS_OP));
+  const nat64Cap = gatewayConsoleCapability(capability(NAT64_STATUS_OP));
   const lbRead = useRef(false);
   const nat64Read = useRef(false);
 
@@ -108,7 +109,7 @@ export function GatewayLBNAT64StatusCard() {
         <section className="space-y-2">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-medium">Load balancer</h3>
-            <Gated op={LB_STATUS_OP}>
+            <Gated unavailableReason={gatewayConsoleGap()} op={LB_STATUS_OP}>
               <Button
                 variant="outline"
                 size="sm"
@@ -149,7 +150,7 @@ export function GatewayLBNAT64StatusCard() {
         <section className="space-y-2">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-medium">NAT64</h3>
-            <Gated op={NAT64_STATUS_OP}>
+            <Gated unavailableReason={gatewayConsoleGap()} op={NAT64_STATUS_OP}>
               <Button
                 variant="outline"
                 size="sm"

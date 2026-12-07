@@ -15,10 +15,16 @@ import { unwrapPayload } from './fixtures/wire';
  * The perf probes need gatewayd's datapath socket (`gateway_datapath_socket`)
  * or a local OVS with SDN enabled. The real-server platformd
  * (platformd.test.yaml) has neither, so the router lists the route
- * `not-configured: gateway-perf` and answers it 503 (#2703 Codex): the run
- * control must be disabled with that reason, and nothing is ever sent.
- * docs/ui/coverage-matrix.md marks the operation gated-off for that reason.
+ * `not-configured: gateway-perf` and answers it 503 (#2703 Codex). The route
+ * also admits only a scoped system-tenant admin credential the console's
+ * sign-in cannot carry yet (row #1990), so the console holds the run control
+ * off with that gap as its title (#2703 review), and nothing is ever sent.
+ * docs/ui/coverage-matrix.md marks the operation gated-off for both.
  */
+
+/** The console's reason for holding every gateway control off (web/src/components/features/networking/gateway-console-gate.ts). */
+const CONSOLE_GAP =
+  "the console's sign-in cannot yet carry the scoped system-tenant credential this gateway route requires (#1990)";
 
 const PERF_FLOWS_PATH = '/api/v1/sdn/gateway/perf/flows';
 const FLOWS_OP = `POST ${PERF_FLOWS_PATH}`;
@@ -59,8 +65,9 @@ test.describe('Gateway flow benchmark', () => {
     const run = adminPage.getByTestId('perf-flows-run');
     await expect(run).toHaveAttribute('data-capability-op', FLOWS_OP);
     await expect(run).toHaveAttribute('data-capability-enabled', 'false');
+    await expect(run).toHaveAttribute('data-integration-gap', 'true');
     await expect(run).toBeDisabled();
-    await expect(run).toHaveAttribute('title', cap?.reason as string);
+    await expect(run).toHaveAttribute('title', CONSOLE_GAP);
     await expect(adminPage.getByTestId('perf-flows-dialog')).toHaveCount(0);
     await expect(adminPage.getByTestId('perf-flows-result')).toHaveCount(0);
 
