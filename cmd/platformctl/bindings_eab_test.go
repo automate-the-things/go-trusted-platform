@@ -41,7 +41,14 @@ type eabServer struct {
 	get     *platformv1.GetEABCredentialResponse
 	url     *platformv1.GetEABEnrollmentURLResponse
 	qr      *platformv1.GetEABCredentialQRCodeResponse
+	gotUsed *platformv1.MarkEABCredentialUsedRequest
+	used    *platformv1.MarkEABCredentialUsedResponse
 	err     error
+}
+
+func (s *eabServer) MarkCredentialUsed(_ context.Context, req *platformv1.MarkEABCredentialUsedRequest) (*platformv1.MarkEABCredentialUsedResponse, error) {
+	s.gotUsed = req
+	return s.used, s.err
 }
 
 func (s *eabServer) ListCredentials(_ context.Context, req *platformv1.ListEABCredentialsRequest) (*platformv1.ListEABCredentialsResponse, error) {
@@ -213,6 +220,40 @@ func TestEABBinding_GetEnrollmentURLReturnsTheRefusal(t *testing.T) {
 
 	if _, err := binding.GetEnrollmentURL(4, ""); err == nil {
 		t.Fatal("GetEnrollmentURL = nil error, want the server's refusal")
+	}
+}
+
+func TestEABBinding_MarkCredentialUsedMarksTheCredential(t *testing.T) {
+	server := &eabServer{used: &platformv1.MarkEABCredentialUsedResponse{
+		Status: &platformv1.Status{Success: true},
+	}}
+	binding := eabBindingOver(t, server)
+
+	if err := binding.MarkCredentialUsed(6); err != nil {
+		t.Fatalf("MarkCredentialUsed: %v", err)
+	}
+	if server.gotUsed.GetCredentialId() != 6 {
+		t.Fatalf("request = %v, want credential 6", server.gotUsed)
+	}
+}
+
+func TestEABBinding_MarkCredentialUsedReturnsAFailedStatus(t *testing.T) {
+	binding := eabBindingOver(t, &eabServer{used: &platformv1.MarkEABCredentialUsedResponse{
+		Status: &platformv1.Status{Success: false, Message: "credential already used"},
+	}})
+
+	err := binding.MarkCredentialUsed(6)
+	var failed *EABStatusError
+	if !errors.As(err, &failed) || failed.ID != 6 || failed.Message != "credential already used" {
+		t.Fatalf("err = %v, want EABStatusError{6, credential already used}", err)
+	}
+}
+
+func TestEABBinding_MarkCredentialUsedReturnsTheRefusal(t *testing.T) {
+	binding := eabBindingOver(t, &eabServer{err: errors.New("not found")})
+
+	if err := binding.MarkCredentialUsed(6); err == nil {
+		t.Fatal("MarkCredentialUsed = nil error, want the server's refusal")
 	}
 }
 
