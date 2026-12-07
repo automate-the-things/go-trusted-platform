@@ -16,8 +16,8 @@ import { pemFromWire, unwrapPayload } from './fixtures/wire';
  * admin: Flush transient contexts (accepted), Install certificate (a text
  * with no PEM certificate refused; the certificate the SDK read before it
  * accepted and read back), Activate credential (a forged challenge, refused)
- * and Create LDevID (accepted when the SDK read an IDevID certificate,
- * refused as not enrolled when there was none). Each step asserts that one
+ * and Create LDevID (refused with 409 FailedPrecondition: the test daemon
+ * wires no platform key store into its TPM). Each step asserts that one
  * outcome, never "success or refusal".
  *
  * The SDK client retries 5xx answers, so a refusal is asserted on what the
@@ -307,10 +307,13 @@ test.describe('IDevID identity writes', () => {
     await expectRefused(adminPage, activated, 'ActivateCredential');
     await expect(adminPage.getByTestId('decrypted-secret')).toHaveCount(0);
 
-    // Create LDevID: CreateLDevID needs a proven IDevID. With an IDevID
-    // certificate held, the key is created and the platform CA issues its
-    // certificate, shown with the subject and serial the server answered;
-    // with none held the daemon refuses (FailedPrecondition, not enrolled).
+    // Create LDevID: CreateLDevID needs a proven IDevID and a platform key
+    // store on the TPM to create the LDevID key under. The test daemon
+    // (platformd.test.yaml) wires no platform key store into its TPM
+    // simulator, so the daemon refuses with FailedPrecondition (HTTP 409)
+    // whether or not an IDevID certificate is held: "platform key store not
+    // available" with one, "not enrolled" without. That one outcome is
+    // asserted, never a 5xx, and no LDevID certificate is shown.
     const commonName = `e2e-ldevid-${Date.now()}`;
     const create = adminPage.getByRole('button', { name: 'Create LDevID', exact: true });
     await adminPage.getByLabel('LDevID common name').fill(commonName);
@@ -322,17 +325,8 @@ test.describe('IDevID identity writes', () => {
       'POST /idevid/ldevid',
     );
     const issued = adminPage.getByTestId('ldevid-certificate');
-    if (heldPem) {
-      await expectAccepted(adminPage, created, 'CreateLDevID');
-      const body = unwrapPayload<{ certificate?: { subjectCn?: string; serialNumber?: string } }>(
-        await created.json(),
-      );
-      await expect(issued).toBeVisible();
-      await expect(issued).toContainText(body.certificate?.subjectCn ?? '');
-      await expect(issued).toContainText(body.certificate?.serialNumber ?? '');
-    } else {
-      await expectRefused(adminPage, created, 'CreateLDevID');
-      await expect(issued).toHaveCount(0);
-    }
+    expect(created.status(), `CreateLDevID is refused as a precondition (HTTP ${created.status()})`).toBe(409);
+    await expectRefused(adminPage, created, 'CreateLDevID');
+    await expect(issued).toHaveCount(0);
   });
 });
