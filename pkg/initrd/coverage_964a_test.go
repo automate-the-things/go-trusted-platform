@@ -135,6 +135,7 @@ type cov964aFIDO2 struct {
 
 	enrollConfig  *fido2.EnrollmentConfig
 	unlockConfigs []*fido2.AuthenticationConfig
+	issued        [][]byte // every key UnlockWithKey returned
 	closeCalls    int
 }
 
@@ -151,7 +152,11 @@ func (f *cov964aFIDO2) UnlockWithKey(config *fido2.AuthenticationConfig) ([]byte
 	if f.unlockErr != nil {
 		return nil, f.unlockErr
 	}
-	return f.key, nil
+	// Hand out a fresh copy, as a real authenticator does, and keep it so a
+	// test can check the caller zeroised it.
+	key := bytes.Clone(f.key)
+	f.issued = append(f.issued, key)
+	return key, nil
 }
 
 func (f *cov964aFIDO2) Close() error {

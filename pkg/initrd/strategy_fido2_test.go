@@ -14,10 +14,13 @@
 package initrd
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"strconv"
 	"testing"
+
+	"github.com/stretchr/testify/mock"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/luks"
@@ -224,5 +227,83 @@ func TestFIDO2StrategyStoreEnrollmentMetadata(t *testing.T) {
 	if tok == nil || tok.Type != luks.TokenTypeFIDO2 || tok.Keyslots[0] != "3" ||
 		tok.FIDO2Credential != "Y3JlZA==" || tok.FIDO2Salt != "c2FsdA==" {
 		t.Errorf("token = %+v, want a fido2 token for slot 3 with base64 credential and salt", tok)
+	}
+}
+
+// TestFIDO2StrategyZeroisesDerivedKey checks that the hmac-secret key the
+// authenticator derives is zeroised on every path through Unlock and Install
+// once LUKS has used it.
+func TestFIDO2StrategyZeroisesDerivedKey(t *testing.T) {
+	ctx := context.Background()
+	password := []byte("install-password")
+	credentialID := bytes.Repeat([]byte{0x11, 0x22}, 24)
+	key := bytes.Repeat([]byte{0xa5}, 32)
+	openErr := &cov964aError{op: "open"}
+	addErr := &cov964aError{op: "add key"}
+	secondSlot := luks.KeySlot{Index: 4, Type: luks.UnlockFIDO2}
+
+	cases := []struct {
+		name      string
+		wantKeys  int
+		wantError bool
+		run       func(p *Platform, luksMock *MockLUKSHandler, s *FIDO2Strategy) error
+	}{
+		{
+			name:     "Unlock open succeeds",
+			wantKeys: 1,
+			run: func(p *Platform, luksMock *MockLUKSHandler, s *FIDO2Strategy) error {
+				cov964aFIDO2Tokens(p, luksMock, cov964aFIDO2Slot.Index)
+				luksMock.On("Open", mock.Anything, p.Config.RootDevice, "cov964a-root", key, mock.Anything).Return(nil)
+				return s.Unlock(ctx, cov964aVolume(p, cov964aFIDO2Slot))
+			},
+		},
+		{
+			name:      "Unlock open fails on every slot",
+			wantKeys:  2,
+			wantError: true,
+			run: func(p *Platform, luksMock *MockLUKSHandler, s *FIDO2Strategy) error {
+				cov964aFIDO2Tokens(p, luksMock, cov964aFIDO2Slot.Index, secondSlot.Index)
+				luksMock.On("Open", mock.Anything, p.Config.RootDevice, "cov964a-root", key, mock.Anything).Return(openErr)
+				return s.Unlock(ctx, cov964aVolume(p, cov964aFIDO2Slot, secondSlot))
+			},
+		},
+		{
+			name:     "Install AddKey succeeds",
+			wantKeys: 1,
+			run: func(p *Platform, luksMock *MockLUKSHandler, s *FIDO2Strategy) error {
+				cov964aFIDO2Tokens(p, luksMock)
+				luksMock.On("AddKey", mock.Anything, p.Config.RootDevice, password, key, mock.Anything).Return(nil)
+				return s.Install(ctx, cov964aVolume(p, cov964aFIDO2Slot), password)
+			},
+		},
+		{
+			name:      "Install AddKey fails",
+			wantKeys:  1,
+			wantError: true,
+			run: func(p *Platform, luksMock *MockLUKSHandler, s *FIDO2Strategy) error {
+				cov964aFIDO2Tokens(p, luksMock)
+				luksMock.On("AddKey", mock.Anything, p.Config.RootDevice, password, key, mock.Anything).Return(addErr)
+				return s.Install(ctx, cov964aVolume(p, cov964aFIDO2Slot), password)
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fido := &cov964aFIDO2{credentialID: credentialID, key: key}
+			p, luksMock := cov964aPlatform(t, nil, fido)
+			err := tc.run(p, luksMock, NewFIDO2Strategy(p, logging.DefaultLogger()))
+			if (err != nil) != tc.wantError {
+				t.Fatalf("error = %v, want error %v", err, tc.wantError)
+			}
+			luksMock.AssertExpectations(t)
+			if len(fido.issued) != tc.wantKeys {
+				t.Fatalf("keys derived = %d, want %d", len(fido.issued), tc.wantKeys)
+			}
+			for i, derived := range fido.issued {
+				if !bytes.Equal(derived, make([]byte, len(key))) {
+					t.Errorf("derived key %d not zeroised: %x", i, derived)
+				}
+			}
+		})
 	}
 }
