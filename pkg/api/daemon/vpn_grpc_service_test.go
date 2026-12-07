@@ -250,9 +250,9 @@ func TestVPNGRPC_TenantlessCallerCannotListAllTenants(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// The unbound local operator lists every tenant with an empty tenant: the
-// service routes it to the system-scope lists, never to a tenant-scoped list
-// with "". authorizeVPNTenant has refused every tenant-bound caller by then.
+// The unbound local operator cannot list every tenant with an empty tenant:
+// the list routes refuse it (InvalidArgument), and naming a tenant lists that
+// tenant only (#2421).
 func TestVPNGRPCService_OperatorEmptyTenantDoesNotListEveryTenant(t *testing.T) {
 	server, _ := newVPNTestServer(t)
 	ctx := operatorContext()
