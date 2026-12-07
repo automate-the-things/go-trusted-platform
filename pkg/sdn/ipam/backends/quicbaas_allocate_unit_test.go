@@ -74,3 +74,73 @@ func TestQuicBaaSBackend_EntityAllocate_FailedAllocationRollsBackPool(t *testing
 	require.NoError(t, err)
 	require.Equal(t, want.IP, got.IP, "the failed allocation must not have consumed an address")
 }
+
+// failingPoolStore is a memory store whose pool entity writes fail while
+// failPools is set, so a test can break the pool half of an allocation.
+type failingPoolStore struct {
+	*qrdbsdk.MemoryKVStore
+	failPools atomic.Bool
+}
+
+var errInjectedPoolWrite = errors.New("injected pool write failure")
+
+func (s *failingPoolStore) failing(key string) bool {
+	return s.failPools.Load() && strings.Contains(key, entityTypePoolEntity)
+}
+
+func (s *failingPoolStore) Put(ctx context.Context, key string, value []byte) error {
+	if s.failing(key) {
+		return errInjectedPoolWrite
+	}
+	return s.MemoryKVStore.Put(ctx, key, value)
+}
+
+func (s *failingPoolStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if s.failing(key) {
+		return false, errInjectedPoolWrite
+	}
+	return s.MemoryKVStore.PutIfAbsent(ctx, key, value)
+}
+
+// The opposite failure: the allocation is claimed but the pool write fails.
+// The claimed address is released, so no allocation outlives a pool change
+// that did not happen, and the next allocation hands out the same address.
+func TestQuicBaaSBackend_EntityAllocate_FailedPoolWriteReleasesAddress(t *testing.T) {
+	ctx := context.Background()
+	store := &failingPoolStore{MemoryKVStore: qrdbsdk.NewMemoryKVStore()}
+	backend, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), &QuicBaaSBackendConfig{Store: store})
+	require.NoError(t, err)
+	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-p", "poolfail", "10.55.0.0/24")))
+
+	before, err := backend.GetPool(ctx, "pool-p")
+	require.NoError(t, err)
+
+	store.failPools.Store(true)
+	_, err = backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-p", DeviceID: "dev-1"})
+	require.Error(t, err)
+	require.ErrorIs(t, err, errInjectedPoolWrite)
+	var opErr *ipam.ErrPoolOperationFailed
+	require.ErrorAs(t, err, &opErr)
+	store.failPools.Store(false)
+
+	after, err := backend.GetPool(ctx, "pool-p")
+	require.NoError(t, err)
+	require.Equal(t, before, after, "a failed pool write must leave the pool as it was")
+	inPool, err := backend.GetAllocationsByPool(ctx, "pool-p")
+	require.NoError(t, err)
+	require.Empty(t, inPool, "the claimed address must be released")
+	byDevice, err := backend.GetAllocationsByDevice(ctx, "dev-1")
+	require.NoError(t, err)
+	require.Empty(t, byDevice)
+
+	got, err := backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-p", DeviceID: "dev-1"})
+	require.NoError(t, err)
+	ref, _ := newEntityPoolBackend(t)
+	require.NoError(t, ref.CreatePool(ctx, entityTestPool("pool-p", "poolfail", "10.55.0.0/24")))
+	want, err := ref.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-p", DeviceID: "dev-1"})
+	require.NoError(t, err)
+	require.Equal(t, want.IP, got.IP, "the failed allocation must not have kept its address")
+	held, err := backend.GetAllocationsByPool(ctx, "pool-p")
+	require.NoError(t, err)
+	require.Len(t, held, 1)
+}
