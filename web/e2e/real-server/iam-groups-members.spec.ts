@@ -56,6 +56,7 @@ const TENANT_LIST_OP = 'GET /api/v1/iam/tenants';
 const TENANT_CREATE_OP = 'POST /api/v1/iam/tenants';
 const TENANT_DELETE_OP = 'DELETE /api/v1/iam/tenants/{tenant}';
 const TENANT_UPDATE_OP = 'PUT /api/v1/iam/tenants/{tenant}';
+const TENANT_GET_OP = 'GET /api/v1/iam/tenants/{tenant}';
 // The forms the decision point accepts (CheckRequest: "type:operation" and
 // "type://path"), as the daemon's own parity tests ask.
 const CHECK_ACTION = 'device:read';
@@ -340,6 +341,17 @@ test.describe('IAM group members, permission check and tenants against the real 
           { message: `GET /iam/tenants/${id} answers the new name` },
         )
         .toBe(renamed);
+
+      // GetTenant: the row's details dialog reads the tenant from the server.
+      const view = systemPage.getByRole('button', { name: `View tenant ${id}`, exact: true });
+      await expect(view).toHaveAttribute('data-capability-op', TENANT_GET_OP);
+      await expect(view).toHaveAttribute('data-capability-enabled', 'true');
+      await view.click();
+      const details = systemPage.getByTestId('iam-tenant-details');
+      await expect(details).toContainText(id);
+      await expect(details).toContainText(renamed);
+      await systemPage.keyboard.press('Escape');
+      await expect(details).toBeHidden();
 
       const remove = systemPage.getByRole('button', { name: `Delete tenant ${id}`, exact: true });
       await expect(remove).toHaveAttribute('data-capability-op', TENANT_DELETE_OP);

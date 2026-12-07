@@ -20,7 +20,7 @@ vi.mock('@/hooks/use-capabilities', () => ({
 }));
 
 const h = vi.hoisted(() => ({
-  iam: { listTenants: vi.fn(), createTenant: vi.fn(), deleteTenant: vi.fn(), updateTenant: vi.fn() },
+  iam: { listTenants: vi.fn(), createTenant: vi.fn(), deleteTenant: vi.fn(), updateTenant: vi.fn(), getTenant: vi.fn() },
   refetch: vi.fn(),
   toast: vi.fn(),
   // live makes the useApi mock render what the page's fetcher resolves to.
@@ -73,6 +73,7 @@ const listOp = 'GET /api/v1/iam/tenants';
 const createOp = 'POST /api/v1/iam/tenants';
 const deleteOp = 'DELETE /api/v1/iam/tenants/{tenant}';
 const updateOp = 'PUT /api/v1/iam/tenants/{tenant}';
+const getOp = 'GET /api/v1/iam/tenants/{tenant}';
 const reason = 'not-configured: iam';
 
 function off(...ops: string[]) {
@@ -91,6 +92,7 @@ describe('TenantsPage', () => {
     h.iam.createTenant.mockReset();
     h.iam.deleteTenant.mockReset();
     h.iam.updateTenant.mockReset();
+    h.iam.getTenant.mockReset();
     h.refetch.mockReset();
     h.toast.mockReset();
     h.live = false;
@@ -163,6 +165,48 @@ describe('TenantsPage', () => {
     );
     await waitFor(() => expect(h.refetch).toHaveBeenCalled());
     expect(h.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Tenant renamed' }));
+  });
+
+  it('shows a tenant read through GET /iam/tenants/{tenant}', async () => {
+    h.iam.getTenant.mockResolvedValue({
+      success: true,
+      data: {
+        tenant: { id: 'acme', name: 'Acme Corp', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-02-01T00:00:00Z' },
+      },
+    });
+    render(<TenantsPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'View tenant acme' }));
+
+    const details = await screen.findByTestId('iam-tenant-details');
+    expect(h.iam.getTenant).toHaveBeenCalledWith('acme');
+    // The dialog shows the server's answer, not the row it was opened from.
+    await waitFor(() => expect(details.textContent).toContain('Acme Corp'));
+    expect(details.textContent).toContain('acme');
+  });
+
+  it('accepts a tenant answered flat, without the tenant wrapper', async () => {
+    h.iam.getTenant.mockResolvedValue({ success: true, data: { id: 'acme', name: 'Acme Flat', createdAt: '', updatedAt: '' } });
+    render(<TenantsPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'View tenant acme' }));
+    const details = await screen.findByTestId('iam-tenant-details');
+    await waitFor(() => expect(details.textContent).toContain('Acme Flat'));
+  });
+
+  it('reports a get error in the details dialog', async () => {
+    h.iam.getTenant.mockResolvedValue(forbidden);
+    render(<TenantsPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'View tenant acme' }));
+    const details = await screen.findByTestId('iam-tenant-details');
+    await waitFor(() => expect(details.textContent).toContain('tenant write forbidden'));
+  });
+
+  it('gates view on the get op', () => {
+    off(getOp);
+    render(<TenantsPage />);
+    const view = screen.getByRole('button', { name: 'View tenant acme' }) as HTMLButtonElement;
+    expect(view.getAttribute('data-capability-op')).toBe(getOp);
+    expect(view.disabled).toBe(true);
+    expect(h.iam.getTenant).not.toHaveBeenCalled();
   });
 
   it('does not save an unchanged or empty name', async () => {
