@@ -9,9 +9,7 @@
 package backends
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"hash/fnv"
 	"log/slog"
@@ -21,6 +19,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 )
@@ -73,13 +72,20 @@ type QuicBaaSBackend struct {
 	closed     atomic.Bool
 
 	// poolMu serializes CreatePool, UpdatePool and DeletePool on this
-	// backend instance, so each one's conflict check and its index and pool
-	// writes are atomic with respect to the others: an index row whose pool
-	// record is missing is never an in-progress write, and a clean-up never
-	// races a recreate. The store has no compare-and-swap yet, so this
+	// backend instance, so each one's conflict check (the overlap scan the
+	// unique CIDR index cannot do) and its entity write are atomic with
+	// respect to the others, and a delete never races a recreate. The store
+	// has no compare-and-swap yet, so this
 	// backend is single-writer: two instances on one store may still race
 	// (qrdb CAS, #2735, lifts that).
 	poolMu sync.Mutex
+
+	// pools is the qrdb pool entity store, nil unless config.Store is set.
+	pools *poolEntityStore
+
+	// allocs is the qrdb allocation entity store, nil unless config.Store
+	// is set.
+	allocs *allocationEntityStore
 }
 
 // QuicBaaSBackendConfig holds configuration for the QuicBaaS backend.
@@ -88,6 +94,12 @@ type QuicBaaSBackendConfig struct {
 	MaxRetries int
 	// Logger is the logger instance for the backend.
 	Logger *slog.Logger
+	// Store, when set, keeps pools as qrdb entities whose unique Name and
+	// CIDR indexes the store maintains, in place of the raw pool records
+	// and the hand ipam_index rows (#2418); allocations are entities with a
+	// PoolID index and a unique Address index. With a Store, Client is read
+	// only by MigrateLegacy and Ping.
+	Store quicbaassdk.QRDBKVStore
 }
 
 // NewQuicBaaSBackend creates a new QuicBaaS-backed IPAM allocator.
@@ -111,11 +123,45 @@ func NewQuicBaaSBackend(client QuicBaaSClient, config *QuicBaaSBackendConfig) (*
 		logger = slog.Default()
 	}
 
-	return &QuicBaaSBackend{
+	backend := &QuicBaaSBackend{
 		client:     client,
 		logger:     logger.With(slog.String("component", "ipam-quicbaas")),
 		maxRetries: maxRetries,
-	}, nil
+	}
+	if config.Store != nil {
+		pools, err := newPoolEntityStore(config.Store)
+		if err != nil {
+			return nil, err
+		}
+		backend.pools = pools
+		allocs, err := newAllocationEntityStore(config.Store)
+		if err != nil {
+			return nil, err
+		}
+		backend.allocs = allocs
+	}
+	return backend, nil
+}
+
+// MigrateLegacy moves the raw pool and allocation records into the qrdb
+// entity store and deletes the ipam_index rows. It is idempotent: run it
+// once at start-up, before the backend serves requests. It returns
+// ipam.ErrBackendUnavailable when the backend has no Store.
+func (d *QuicBaaSBackend) MigrateLegacy(ctx context.Context) error {
+	if d.closed.Load() {
+		return ipam.ErrBackendUnavailable
+	}
+	res, err := migrateLegacyIPAM(ctx, d.client, d.pools, d.allocs)
+	if err != nil {
+		return err
+	}
+	if res != (ipamMigrationResult{}) {
+		d.logger.Info("legacy IPAM records migrated",
+			slog.Int("pools", res.Pools),
+			slog.Int("allocations", res.Allocations),
+			slog.Int("index_rows_deleted", res.IndexRowsDeleted))
+	}
+	return nil
 }
 
 // Pool Management
@@ -145,67 +191,47 @@ func (d *QuicBaaSBackend) CreatePool(ctx context.Context, pool *ipam.Pool) error
 		return err
 	}
 
-	// Check if pool already exists
-	poolID := stringToID(pool.ID)
-	existing, found, err := d.client.Get(ctx, entityTypePool, poolID)
-	if err != nil {
-		return &ipam.ErrStorageOperation{Operation: "get", Key: pool.ID, Cause: err}
+	// Pools are created only on the qrdb entity store, whose unique Name and
+	// CIDR indexes are written with the pool in one save, so no pool can be
+	// left without its index or an index without its pool. The raw-KV
+	// create with its hand-written ipam_index rows is retired: a backend
+	// built without a store (rows not yet moved by MigrateLegacy) refuses it.
+	if d.pools == nil {
+		return ipam.ErrBackendUnavailable
 	}
-	if found && len(existing) > 0 {
-		return ipam.ErrPoolAlreadyExists
-	}
+	return d.createEntityPool(ctx, pool)
+}
 
-	// Check for name conflict
-	if err := d.checkPoolNameConflict(ctx, pool.Name, pool.ID); err != nil {
+// createEntityPool creates a validated pool in the qrdb entity store. The
+// store writes the pool and its unique Name and CIDR indexes in one
+// SaveIfAbsent, so a failure leaves neither a pool without its index nor an
+// index without its pool. The overlap check stays here: a unique CIDR index
+// refuses only the same prefix, not an overlapping one. The caller holds
+// poolMu.
+func (d *QuicBaaSBackend) createEntityPool(ctx context.Context, pool *ipam.Pool) error {
+	if _, err := d.pools.get(ctx, pool.ID); err == nil {
+		return ipam.ErrPoolAlreadyExists
+	} else if !errors.Is(err, ipam.ErrPoolNotFound) {
 		return err
 	}
-
-	// Check for CIDR overlap
+	if _, err := d.pools.getByName(ctx, pool.Name); err == nil {
+		return ipam.ErrPoolNameExists
+	} else if !errors.Is(err, ipam.ErrPoolNotFound) {
+		return err
+	}
 	if err := d.checkCIDROverlap(ctx, pool.CIDR, pool.ID); err != nil {
 		return err
 	}
 
-	// Initialize pool statistics: what is actually allocatable.
 	pool.TotalIPs = pool.AllocatableIPs()
 	pool.AvailableIPs = pool.TotalIPs
 	pool.AllocatedIPs = 0
-
 	now := time.Now()
 	pool.CreatedAt = now
 	pool.UpdatedAt = now
 
-	// Serialize pool
-	data, err := json.Marshal(pool)
-	if err != nil {
-		return &ipam.ErrSerialization{EntityType: "pool", Operation: "marshal", Cause: err}
-	}
-
-	// The pool record is the commit point: write both index rows first, then
-	// the pool, and undo the index rows written when a later write fails, so
-	// no pool is left without its index and no index without its pool.
-	nameIndexID := nameIndexKey(pool.Name)
-	cidrIndexID := cidrIndexKey(pool.CIDR)
-	if err := d.client.Put(ctx, entityTypeIndex, nameIndexID, []byte(pool.ID)); err != nil {
-		return &ipam.ErrStorageOperation{Operation: "put", Key: "name:" + pool.Name, Cause: err}
-	}
-	if err := d.client.Put(ctx, entityTypeIndex, cidrIndexID, []byte(pool.ID)); err != nil {
-		d.undoIndexRows(ctx, pool.ID, nameIndexID)
-		return &ipam.ErrStorageOperation{Operation: "put", Key: "cidr:" + pool.CIDR.String(), Cause: err}
-	}
-	if err := d.client.Put(ctx, entityTypePool, poolID, data); err != nil {
-		// A Put error does not prove the write failed: the response of a
-		// committed write can be lost. Undo the index rows only when the
-		// pool record is read back without this write.
-		switch d.poolWriteOutcome(ctx, poolID, data) {
-		case poolWriteCommitted:
-			d.logger.Warn("pool write reported an error but committed",
-				slog.String("id", pool.ID), slog.String("error", err.Error()))
-		case poolWriteNotCommitted:
-			d.undoIndexRows(ctx, pool.ID, nameIndexID, cidrIndexID)
-			return &ipam.ErrStorageOperation{Operation: "put", Key: pool.ID, Cause: err}
-		default:
-			return &ipam.ErrStorageOperation{Operation: "put", Key: pool.ID, Cause: err}
-		}
+	if err := d.pools.create(ctx, pool); err != nil {
+		return err
 	}
 
 	d.logger.Info("pool created",
@@ -213,7 +239,6 @@ func (d *QuicBaaSBackend) CreatePool(ctx context.Context, pool *ipam.Pool) error
 		slog.String("name", pool.Name),
 		slog.String("cidr", pool.CIDR.String()),
 		slog.Uint64("total_ips", pool.TotalIPs))
-
 	return nil
 }
 
@@ -227,26 +252,13 @@ func (d *QuicBaaSBackend) GetPool(ctx context.Context, poolID string) (*ipam.Poo
 		return nil, ipam.ErrInvalidPoolID
 	}
 
-	id := stringToID(poolID)
-	data, found, err := d.client.Get(ctx, entityTypePool, id)
-	if err != nil {
-		return nil, &ipam.ErrStorageOperation{Operation: "get", Key: poolID, Cause: err}
+	// The by-ID read runs only on the qrdb entity store: the raw pool row
+	// read is retired, so a backend built without a store (rows not yet
+	// moved by MigrateLegacy) refuses it.
+	if d.pools == nil {
+		return nil, ipam.ErrBackendUnavailable
 	}
-	if !found {
-		return nil, ipam.ErrPoolNotFound
-	}
-
-	var pool ipam.Pool
-	if err := json.Unmarshal(data, &pool); err != nil {
-		return nil, &ipam.ErrSerialization{EntityType: "pool", Operation: "unmarshal", Cause: err}
-	}
-	// The row ID is a hash of the pool ID: a record for another pool under
-	// the same hash is not the pool asked for.
-	if pool.ID != poolID {
-		return nil, ipam.ErrPoolNotFound
-	}
-
-	return &pool, nil
+	return d.pools.get(ctx, poolID)
 }
 
 // GetPoolByName retrieves a pool by name.
@@ -259,24 +271,13 @@ func (d *QuicBaaSBackend) GetPoolByName(ctx context.Context, name string) (*ipam
 		return nil, ipam.ErrInvalidPoolName
 	}
 
-	// Look up pool ID from name index
-	data, found, err := d.client.Get(ctx, entityTypeIndex, nameIndexKey(name))
-	if err != nil {
-		return nil, &ipam.ErrStorageOperation{Operation: "get", Key: "name:" + name, Cause: err}
+	// The by-name lookup runs only on the qrdb entity store's Name index:
+	// the legacy ipam_index read is retired, so a backend built without a
+	// store (rows not yet moved by MigrateLegacy) refuses it.
+	if d.pools == nil {
+		return nil, ipam.ErrBackendUnavailable
 	}
-	if !found {
-		return nil, ipam.ErrPoolNotFound
-	}
-
-	// A stale index row (pool gone or renamed) never resolves.
-	pool, err := d.GetPool(ctx, string(data))
-	if err != nil {
-		return nil, err
-	}
-	if pool.Name != name {
-		return nil, ipam.ErrPoolNotFound
-	}
-	return pool, nil
+	return d.pools.getByName(ctx, name)
 }
 
 // GetPoolByCIDR retrieves a pool by CIDR.
@@ -289,24 +290,13 @@ func (d *QuicBaaSBackend) GetPoolByCIDR(ctx context.Context, cidr netip.Prefix) 
 		return nil, ipam.ErrInvalidCIDR
 	}
 
-	// Look up pool ID from CIDR index
-	data, found, err := d.client.Get(ctx, entityTypeIndex, cidrIndexKey(cidr))
-	if err != nil {
-		return nil, &ipam.ErrStorageOperation{Operation: "get", Key: "cidr:" + cidr.String(), Cause: err}
+	// The by-CIDR lookup runs only on the qrdb entity store's CIDR index:
+	// the legacy ipam_index read is retired, so a backend built without a
+	// store refuses it.
+	if d.pools == nil {
+		return nil, ipam.ErrBackendUnavailable
 	}
-	if !found {
-		return nil, ipam.ErrPoolNotFound
-	}
-
-	// A stale index row (pool gone or CIDR changed) never resolves.
-	pool, err := d.GetPool(ctx, string(data))
-	if err != nil {
-		return nil, err
-	}
-	if pool.CIDR != cidr {
-		return nil, ipam.ErrPoolNotFound
-	}
-	return pool, nil
+	return d.pools.getByCIDR(ctx, cidr)
 }
 
 // ListPools returns all pools.
@@ -315,31 +305,12 @@ func (d *QuicBaaSBackend) ListPools(ctx context.Context) ([]*ipam.Pool, error) {
 		return nil, ipam.ErrBackendUnavailable
 	}
 
-	var pools []*ipam.Pool
-	var pageToken string
-
-	for {
-		entities, nextToken, err := d.client.List(ctx, entityTypePool, 100, pageToken)
-		if err != nil {
-			return nil, &ipam.ErrStorageOperation{Operation: "list", Key: entityTypePool, Cause: err}
-		}
-
-		for _, entity := range entities {
-			var pool ipam.Pool
-			if err := json.Unmarshal(entity.Data, &pool); err != nil {
-				d.logger.Warn("failed to unmarshal pool", slog.Uint64("id", entity.ID), slog.Any("error", err))
-				continue
-			}
-			pools = append(pools, &pool)
-		}
-
-		if nextToken == "" {
-			break
-		}
-		pageToken = nextToken
+	// Listing runs only on the qrdb entity store: the hand-paged raw pool
+	// row scan is retired.
+	if d.pools == nil {
+		return nil, ipam.ErrBackendUnavailable
 	}
-
-	return pools, nil
+	return d.pools.list(ctx)
 }
 
 // ListPoolsByZone returns all pools whose Zone field matches zone.
@@ -374,6 +345,15 @@ func (d *QuicBaaSBackend) UpdatePool(ctx context.Context, pool *ipam.Pool) error
 		return ipam.ErrInvalidPoolID
 	}
 
+	// Pools are updated only on the qrdb entity store, which moves the
+	// unique Name index with the pool in one write. The raw-KV pool record
+	// write (with the hand-written ipam_index rows of a rename) is retired:
+	// a backend built without a store (rows not yet moved by MigrateLegacy)
+	// refuses every update.
+	if d.pools == nil {
+		return ipam.ErrBackendUnavailable
+	}
+
 	// Verify pool exists
 	existing, err := d.GetPool(ctx, pool.ID)
 	if err != nil {
@@ -397,56 +377,11 @@ func (d *QuicBaaSBackend) UpdatePool(ctx context.Context, pool *ipam.Pool) error
 		pool.AvailableIPs = pool.TotalIPs - pool.AllocatedIPs
 	}
 
-	// Check for name conflict if name changed
-	if pool.Name != existing.Name {
-		if err := d.checkPoolNameConflict(ctx, pool.Name, pool.ID); err != nil {
-			return err
-		}
-	}
-
 	pool.UpdatedAt = time.Now()
 
-	data, err := json.Marshal(pool)
-	if err != nil {
-		return &ipam.ErrSerialization{EntityType: "pool", Operation: "marshal", Cause: err}
-	}
-
-	// On a rename the new name index goes first and the pool record is the
-	// commit point; the old name index is dropped only after it.
-	renamed := pool.Name != existing.Name
-	newNameIndexID := nameIndexKey(pool.Name)
-	if renamed {
-		if err := d.client.Put(ctx, entityTypeIndex, newNameIndexID, []byte(pool.ID)); err != nil {
-			return &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "update", Cause: err}
-		}
-	}
-
-	poolID := stringToID(pool.ID)
-	if err := d.client.Put(ctx, entityTypePool, poolID, data); err != nil {
-		// As in CreatePool: undo the new name index only when the pool
-		// record is read back without this write; when the outcome is
-		// unknown both name rows stay and readers keep the one whose name
-		// the pool carries.
-		switch d.poolWriteOutcome(ctx, poolID, data) {
-		case poolWriteCommitted:
-			d.logger.Warn("pool write reported an error but committed",
-				slog.String("id", pool.ID), slog.String("error", err.Error()))
-		case poolWriteNotCommitted:
-			if renamed {
-				d.undoIndexRows(ctx, pool.ID, newNameIndexID)
-			}
-			return &ipam.ErrStorageOperation{Operation: "put", Key: pool.ID, Cause: err}
-		default:
-			return &ipam.ErrStorageOperation{Operation: "put", Key: pool.ID, Cause: err}
-		}
-	}
-
-	if renamed {
-		// A row left behind here is stale and ignored by every reader.
-		d.deleteOwnedIndexRow(ctx, pool.ID, nameIndexKey(existing.Name))
-	}
-
-	return nil
+	// The store checks the new name against its Name index and moves the
+	// index with the pool in one write.
+	return d.pools.update(ctx, pool)
 }
 
 // DeletePool deletes a pool and all its allocations.
@@ -460,6 +395,14 @@ func (d *QuicBaaSBackend) DeletePool(ctx context.Context, poolID string) error {
 
 	if poolID == "" {
 		return ipam.ErrInvalidPoolID
+	}
+
+	// Pools are deleted only on the qrdb entity store, which drops the
+	// unique Name and CIDR indexes with the pool. The raw-KV delete with its
+	// hand cleanup of the ipam_index rows is retired: a backend built
+	// without a store (rows not yet moved by MigrateLegacy) refuses it.
+	if d.pools == nil {
+		return ipam.ErrBackendUnavailable
 	}
 
 	// Get pool to check for allocations
@@ -485,21 +428,19 @@ func (d *QuicBaaSBackend) DeletePool(ctx context.Context, poolID string) error {
 		return ipam.ErrPoolHasAllocations
 	}
 
-	// Delete all allocations
+	// Delete all allocations. On the entity store they go first and a failed
+	// delete stops before the pool, so a retry finds the pool and finishes:
+	// no allocation entity outlives its pool and keeps its address held.
 	for _, alloc := range allocations {
-		allocID := stringToID(alloc.IP.String())
-		d.client.Delete(ctx, entityTypeAllocation, allocID)
+		if err := d.allocs.release(ctx, alloc.IP); err != nil {
+			return &ipam.ErrPoolOperationFailed{PoolID: poolID, Operation: "delete", Cause: err}
+		}
 	}
 
-	// Delete the pool record first: it is the commit point. Index rows left
-	// behind are stale and ignored by every reader.
-	id := stringToID(poolID)
-	if err := d.client.Delete(ctx, entityTypePool, id); err != nil {
-		return &ipam.ErrStorageOperation{Operation: "delete", Key: poolID, Cause: err}
+	// The store drops the Name and CIDR indexes with the pool.
+	if err := d.pools.delete(ctx, pool); err != nil {
+		return err
 	}
-	d.deleteOwnedIndexRow(ctx, poolID, nameIndexKey(pool.Name))
-	d.deleteOwnedIndexRow(ctx, poolID, cidrIndexKey(pool.CIDR))
-
 	d.logger.Info("pool deleted", slog.String("id", poolID))
 	return nil
 }
@@ -562,6 +503,14 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *ipam.AllocationRequ
 		return nil, err
 	}
 
+	// Addresses are allocated only on the qrdb entity store, where
+	// SaveIfAbsent on the unique Address index holds each address once. The
+	// raw-KV path (a pool Put and then an allocation Put, not atomic) is
+	// retired: a backend built without a store refuses it.
+	if d.allocs == nil {
+		return nil, ipam.ErrBackendUnavailable
+	}
+
 	// Get pool
 	pool, err := d.GetPool(ctx, req.PoolID)
 	if err != nil {
@@ -582,8 +531,62 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *ipam.AllocationRequ
 		}
 	}
 
-	// Find the next free, unreserved address in the dynamic window.
+	// Find the next free, unreserved address in the dynamic window. With
+	// the entity store, a save that loses the address to a concurrent
+	// allocation marks it taken and tries the next one: SaveIfAbsent on the
+	// unique Address index never hands one address out twice.
 	_, last, _ := pool.DynamicOffsets()
+	for {
+		alloc, err := d.nextAllocation(pool, req, allocatedIPs, last)
+		if err != nil {
+			return nil, err
+		}
+		err = d.commitAllocation(ctx, pool, alloc)
+		var conflict *ipam.ErrIPConflict
+		if errors.As(err, &conflict) {
+			allocatedIPs[alloc.IP] = true
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		d.logger.Info("IP allocated",
+			slog.String("ip", alloc.IP.String()),
+			slog.String("pool", req.PoolID),
+			slog.String("device", req.DeviceID))
+		return alloc, nil
+	}
+}
+
+// commitAllocation writes a pool and its new allocation as one unit: both
+// land or neither does. The allocation is claimed first with SaveIfAbsent on
+// its unique Address, so a lost race (ErrIPConflict) or a failed save leaves
+// the pool untouched; a failed pool write then releases the claimed address,
+// so no allocation outlives a pool change that did not happen.
+//
+// This is the commit-then-compensate order of a qrdb UnitOfWork, done by
+// hand: at go-qrdb v0.19 RegisterSave queues the raw entity row only (no
+// secondary index entries, no SaveIfAbsent), so the unique Address index
+// cannot ride in a UnitOfWork until the go-quicbaas bump (#906/#937).
+func (d *QuicBaaSBackend) commitAllocation(ctx context.Context, pool *ipam.Pool, alloc *ipam.Allocation) error {
+	if err := d.allocs.create(ctx, alloc); err != nil {
+		return err
+	}
+	if err := d.UpdatePool(ctx, pool); err != nil {
+		if relErr := d.allocs.release(ctx, alloc.IP); relErr != nil {
+			d.logger.Error("allocate: releasing the address after a failed pool write",
+				slog.String("ip", alloc.IP.String()),
+				slog.String("pool", pool.ID),
+				slog.String("error", relErr.Error()))
+		}
+		return &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "allocate", Cause: err}
+	}
+	return nil
+}
+
+// nextAllocation builds the allocation record for the next free, unreserved
+// address of the pool's dynamic window that is not in allocatedIPs.
+func (d *QuicBaaSBackend) nextAllocation(pool *ipam.Pool, req *ipam.AllocationRequest, allocatedIPs map[netip.Addr]bool, last uint64) (*ipam.Allocation, error) {
 	allocatedIP, _, err := pool.NextDynamic(func(from uint64) (uint64, bool) {
 		for off := from; ; off++ {
 			ip, err := ipam.OffsetToIP(pool.CIDR, off)
@@ -626,28 +629,6 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *ipam.AllocationRequ
 		alloc.ExpiresAt = now.Add(pool.DefaultLeaseDuration)
 	}
 
-	// Store allocation
-	allocData, err := json.Marshal(alloc)
-	if err != nil {
-		return nil, &ipam.ErrSerialization{EntityType: "allocation", Operation: "marshal", Cause: err}
-	}
-
-	// The pool write goes first so that a failed one leaves no allocation
-	// holding the address.
-	if err := d.UpdatePool(ctx, pool); err != nil {
-		return nil, &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "allocate", Cause: err}
-	}
-
-	allocID := stringToID(allocatedIP.String())
-	if err := d.client.Put(ctx, entityTypeAllocation, allocID, allocData); err != nil {
-		return nil, &ipam.ErrStorageOperation{Operation: "put", Key: allocatedIP.String(), Cause: err}
-	}
-
-	d.logger.Info("IP allocated",
-		slog.String("ip", allocatedIP.String()),
-		slog.String("pool", req.PoolID),
-		slog.String("device", req.DeviceID))
-
 	return alloc, nil
 }
 
@@ -667,6 +648,11 @@ func (d *QuicBaaSBackend) AllocateSpecific(ctx context.Context, req *ipam.Alloca
 
 	if !req.RequestedIP.IsValid() {
 		return nil, ipam.ErrInvalidIP
+	}
+
+	// As in Allocate: only the qrdb entity store allocates.
+	if d.allocs == nil {
+		return nil, ipam.ErrBackendUnavailable
 	}
 
 	// Get pool
@@ -709,28 +695,23 @@ func (d *QuicBaaSBackend) AllocateSpecific(ctx context.Context, req *ipam.Alloca
 		alloc.ExpiresAt = now.Add(pool.DefaultLeaseDuration)
 	}
 
-	// Store allocation
-	allocData, err := json.Marshal(alloc)
-	if err != nil {
-		return nil, &ipam.ErrSerialization{EntityType: "allocation", Operation: "marshal", Cause: err}
+	// A record that is not active (expired) gives way; SaveIfAbsent on
+	// the unique Address index then lets one request hold the address.
+	if existing != nil && existing.Status != ipam.AllocationStatusActive {
+		if err := d.allocs.release(ctx, req.RequestedIP); err != nil {
+			return nil, err
+		}
 	}
-
-	// The pool write goes first so that a failed one leaves no allocation
-	// holding the address.
-	if err := d.UpdatePool(ctx, pool); err != nil {
-		return nil, &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "allocate", Cause: err}
+	// As in Allocate: the allocation is saved first and released again
+	// when the pool write fails, so the pool and its allocation change
+	// as one unit and a lost save leaves the pool untouched.
+	if err := d.commitAllocation(ctx, pool, alloc); err != nil {
+		return nil, err
 	}
-
-	allocID := stringToID(req.RequestedIP.String())
-	if err := d.client.Put(ctx, entityTypeAllocation, allocID, allocData); err != nil {
-		return nil, &ipam.ErrStorageOperation{Operation: "put", Key: req.RequestedIP.String(), Cause: err}
-	}
-
 	d.logger.Info("specific IP allocated",
 		slog.String("ip", req.RequestedIP.String()),
 		slog.String("pool", req.PoolID),
 		slog.String("device", req.DeviceID))
-
 	return alloc, nil
 }
 
@@ -744,7 +725,12 @@ func (d *QuicBaaSBackend) Release(ctx context.Context, ip netip.Addr) error {
 		return ipam.ErrInvalidIP
 	}
 
-	// Get allocation
+	// Releases run only on the qrdb entity store; the raw-KV path (a pool
+	// counter Put and then an allocation-row Put) is retired.
+	if d.allocs == nil {
+		return ipam.ErrBackendUnavailable
+	}
+
 	alloc, err := d.GetAllocation(ctx, ip)
 	if err != nil {
 		return err
@@ -754,37 +740,17 @@ func (d *QuicBaaSBackend) Release(ctx context.Context, ip netip.Addr) error {
 		return ipam.ErrAllocationReleased
 	}
 
-	// Get pool
-	pool, err := d.GetPool(ctx, alloc.PoolID)
-	if err != nil {
+	// In the entity store a free address keeps no allocation record:
+	// the release deletes the entity, which also drops it from the
+	// PoolID and Address indexes. The pool holds no allocation state,
+	// so there is no pool write to keep in step.
+	if err := d.allocs.release(ctx, ip); err != nil {
 		return err
 	}
-
-	// Update allocation status
-	alloc.Status = ipam.AllocationStatusReleased
-	alloc.ReleasedAt = time.Now()
-
-	allocData, err := json.Marshal(alloc)
-	if err != nil {
-		return &ipam.ErrSerialization{EntityType: "allocation", Operation: "marshal", Cause: err}
-	}
-
-	// The pool write goes first so that a failed one leaves the
-	// allocation active.
-	if err := d.UpdatePool(ctx, pool); err != nil {
-		return &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "release", Cause: err}
-	}
-
-	allocID := stringToID(ip.String())
-	if err := d.client.Put(ctx, entityTypeAllocation, allocID, allocData); err != nil {
-		return &ipam.ErrStorageOperation{Operation: "put", Key: ip.String(), Cause: err}
-	}
-
 	d.logger.Info("IP released",
 		slog.String("ip", ip.String()),
 		slog.String("pool", alloc.PoolID),
 		slog.String("device", alloc.DeviceID))
-
 	return nil
 }
 
@@ -829,6 +795,12 @@ func (d *QuicBaaSBackend) Renew(ctx context.Context, ip netip.Addr) error {
 		return ipam.ErrInvalidIP
 	}
 
+	// Renewals run only on the qrdb entity store; the raw allocation-row
+	// Put is retired.
+	if d.allocs == nil {
+		return ipam.ErrBackendUnavailable
+	}
+
 	alloc, err := d.GetAllocation(ctx, ip)
 	if err != nil {
 		return err
@@ -856,17 +828,7 @@ func (d *QuicBaaSBackend) Renew(ctx context.Context, ip netip.Addr) error {
 		alloc.ExpiresAt = now.Add(pool.DefaultLeaseDuration)
 	}
 
-	allocData, err := json.Marshal(alloc)
-	if err != nil {
-		return &ipam.ErrSerialization{EntityType: "allocation", Operation: "marshal", Cause: err}
-	}
-
-	allocID := stringToID(ip.String())
-	if err := d.client.Put(ctx, entityTypeAllocation, allocID, allocData); err != nil {
-		return &ipam.ErrStorageOperation{Operation: "put", Key: ip.String(), Cause: err}
-	}
-
-	return nil
+	return d.allocs.save(ctx, alloc)
 }
 
 // GetAllocation retrieves an allocation by IP.
@@ -879,21 +841,12 @@ func (d *QuicBaaSBackend) GetAllocation(ctx context.Context, ip netip.Addr) (*ip
 		return nil, ipam.ErrInvalidIP
 	}
 
-	allocID := stringToID(ip.String())
-	data, found, err := d.client.Get(ctx, entityTypeAllocation, allocID)
-	if err != nil {
-		return nil, &ipam.ErrStorageOperation{Operation: "get", Key: ip.String(), Cause: err}
+	// The by-address read runs only on the qrdb entity store: the raw
+	// allocation row read is retired.
+	if d.allocs == nil {
+		return nil, ipam.ErrBackendUnavailable
 	}
-	if !found {
-		return nil, ipam.ErrAllocationNotFound
-	}
-
-	var alloc ipam.Allocation
-	if err := json.Unmarshal(data, &alloc); err != nil {
-		return nil, &ipam.ErrSerialization{EntityType: "allocation", Operation: "unmarshal", Cause: err}
-	}
-
-	return &alloc, nil
+	return d.allocs.get(ctx, ip)
 }
 
 // GetAllocationsByDevice retrieves all allocations for a device.
@@ -906,32 +859,22 @@ func (d *QuicBaaSBackend) GetAllocationsByDevice(ctx context.Context, deviceID s
 		return nil, ipam.ErrDeviceIDRequired
 	}
 
-	// List all allocations and filter by device
-	var allocations []*ipam.Allocation
-	var pageToken string
-
-	for {
-		entities, nextToken, err := d.client.List(ctx, entityTypeAllocation, 100, pageToken)
-		if err != nil {
-			return nil, &ipam.ErrStorageOperation{Operation: "list", Key: entityTypeAllocation, Cause: err}
-		}
-
-		for _, entity := range entities {
-			var alloc ipam.Allocation
-			if err := json.Unmarshal(entity.Data, &alloc); err != nil {
-				continue
-			}
-			if alloc.DeviceID == deviceID {
-				allocations = append(allocations, &alloc)
-			}
-		}
-
-		if nextToken == "" {
-			break
-		}
-		pageToken = nextToken
+	// The by-device reads run only on the qrdb entity store: the legacy
+	// raw-KV scan of allocation rows is retired, so a backend built without
+	// a store (rows not yet moved by MigrateLegacy) refuses them.
+	if d.allocs == nil {
+		return nil, ipam.ErrBackendUnavailable
 	}
-
+	var allocations []*ipam.Allocation
+	err := d.allocs.forEach(ctx, func(alloc *ipam.Allocation) error {
+		if alloc.DeviceID == deviceID {
+			allocations = append(allocations, alloc)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
 	return allocations, nil
 }
 
@@ -945,37 +888,23 @@ func (d *QuicBaaSBackend) GetAllocationsByPool(ctx context.Context, poolID strin
 		return nil, ipam.ErrInvalidPoolID
 	}
 
-	var allocations []*ipam.Allocation
-	var pageToken string
-
-	for {
-		entities, nextToken, err := d.client.List(ctx, entityTypeAllocation, 100, pageToken)
-		if err != nil {
-			return nil, &ipam.ErrStorageOperation{Operation: "list", Key: entityTypeAllocation, Cause: err}
-		}
-
-		for _, entity := range entities {
-			var alloc ipam.Allocation
-			if err := json.Unmarshal(entity.Data, &alloc); err != nil {
-				continue
-			}
-			if alloc.PoolID == poolID {
-				allocations = append(allocations, &alloc)
-			}
-		}
-
-		if nextToken == "" {
-			break
-		}
-		pageToken = nextToken
+	// The by-pool read runs only on the qrdb entity store, where the PoolID
+	// index answers it; the raw scan of every allocation row is retired.
+	if d.allocs == nil {
+		return nil, ipam.ErrBackendUnavailable
 	}
-
-	return allocations, nil
+	return d.allocs.listByPool(ctx, poolID)
 }
 
 // ExpireInactive marks inactive allocations as expired.
 func (d *QuicBaaSBackend) ExpireInactive(ctx context.Context, poolID string) ([]*ipam.Allocation, error) {
 	if d.closed.Load() {
+		return nil, ipam.ErrBackendUnavailable
+	}
+
+	// Expiry runs only on the qrdb entity store; the raw allocation-row
+	// Puts and the pool counter write beside them are retired.
+	if d.allocs == nil {
 		return nil, ipam.ErrBackendUnavailable
 	}
 
@@ -996,7 +925,6 @@ func (d *QuicBaaSBackend) ExpireInactive(ctx context.Context, poolID string) ([]
 
 	now := time.Now()
 	var expired []*ipam.Allocation
-	expiredCount := 0
 
 	for _, alloc := range allocations {
 		if alloc.Status != ipam.AllocationStatusActive {
@@ -1007,29 +935,19 @@ func (d *QuicBaaSBackend) ExpireInactive(ctx context.Context, poolID string) ([]
 		if now.Sub(alloc.LastSeen) > inactivityTimeout {
 			alloc.Status = ipam.AllocationStatusExpired
 
-			allocData, err := json.Marshal(alloc)
-			if err != nil {
-				continue
-			}
-
-			allocID := stringToID(alloc.IP.String())
-			if err := d.client.Put(ctx, entityTypeAllocation, allocID, allocData); err != nil {
-				continue
+			// A failed save is reported, not skipped: the caller would
+			// otherwise take the address for expired while its entity
+			// still says active.
+			if err := d.allocs.save(ctx, alloc); err != nil {
+				return expired, &ipam.ErrPoolOperationFailed{PoolID: poolID, Operation: "expire", Cause: err}
 			}
 
 			expired = append(expired, alloc)
-			expiredCount++
 		}
 	}
 
-	// Update pool stats
-	if expiredCount > 0 {
-		pool.AllocatedIPs -= uint64(expiredCount)
-		pool.AvailableIPs += uint64(expiredCount)
-		pool.UpdatedAt = now
-		d.UpdatePool(ctx, pool)
-	}
-
+	// The pool holds no allocation state on the entity store (GetPoolStats
+	// counts the entities), so there is no pool write to keep in step.
 	return expired, nil
 }
 
@@ -1038,6 +956,13 @@ func (d *QuicBaaSBackend) ExpireInactive(ctx context.Context, poolID string) ([]
 // Ping checks if the backend is healthy.
 func (d *QuicBaaSBackend) Ping(ctx context.Context) error {
 	if d.closed.Load() {
+		return ipam.ErrBackendUnavailable
+	}
+
+	// Every pool and allocation call runs only on the qrdb entity store, so
+	// a backend built without one (rows not yet moved by MigrateLegacy) is
+	// not healthy, whatever its raw client says.
+	if d.pools == nil || d.allocs == nil {
 		return ipam.ErrBackendUnavailable
 	}
 
@@ -1055,85 +980,6 @@ func (d *QuicBaaSBackend) Close() error {
 }
 
 // Helper functions
-
-// checkPoolNameConflict checks if a pool name already exists.
-func (d *QuicBaaSBackend) checkPoolNameConflict(ctx context.Context, name, excludePoolID string) error {
-	data, found, err := d.client.Get(ctx, entityTypeIndex, nameIndexKey(name))
-	if err != nil {
-		return &ipam.ErrStorageOperation{Operation: "get", Key: "name:" + name, Cause: err}
-	}
-	if !found || string(data) == excludePoolID {
-		return nil
-	}
-	// Only a live pool that still carries the name is a conflict; a stale
-	// row (pool gone or renamed) is overwritten by the caller. The caller
-	// holds poolMu, so no create or rename of this backend is in progress:
-	// a row whose pool record is missing is not a pending write.
-	other, err := d.GetPool(ctx, string(data))
-	if err != nil {
-		if errors.Is(err, ipam.ErrPoolNotFound) {
-			return nil
-		}
-		return err
-	}
-	if other.Name == name {
-		return ipam.ErrPoolNameExists
-	}
-	return nil
-}
-
-// undoIndexRows deletes ipam_index rows written by a pool write that did not
-// commit, best effort: a row it cannot delete is stale and readers ignore it.
-// poolWriteResult is what a read-back says about a pool write that
-// returned an error.
-type poolWriteResult int
-
-const (
-	poolWriteUnknown poolWriteResult = iota
-	poolWriteCommitted
-	poolWriteNotCommitted
-)
-
-// poolWriteOutcome reads the pool record back after a failed Put. The
-// caller holds poolMu, so no other write of this backend changed the
-// record in between: the stored bytes equal to data mean the write
-// committed, other or no bytes mean it did not, and a read error leaves
-// the outcome unknown.
-func (d *QuicBaaSBackend) poolWriteOutcome(ctx context.Context, poolID uint64, data []byte) poolWriteResult {
-	stored, found, err := d.client.Get(ctx, entityTypePool, poolID)
-	if err != nil {
-		return poolWriteUnknown
-	}
-	if found && bytes.Equal(stored, data) {
-		return poolWriteCommitted
-	}
-	return poolWriteNotCommitted
-}
-
-func (d *QuicBaaSBackend) undoIndexRows(ctx context.Context, poolID string, ids ...uint64) {
-	for _, id := range ids {
-		d.deleteOwnedIndexRow(ctx, poolID, id)
-	}
-}
-
-// deleteOwnedIndexRow deletes the ipam_index row id only while it still
-// names poolID, so a row another pool has since taken over is kept. The
-// caller holds poolMu, which makes the read and the delete atomic within
-// this backend. A failure is logged: a row left behind is stale and every
-// reader verifies it against the pool record.
-func (d *QuicBaaSBackend) deleteOwnedIndexRow(ctx context.Context, poolID string, id uint64) {
-	data, found, err := d.client.Get(ctx, entityTypeIndex, id)
-	if err != nil {
-		d.logger.Warn("failed to read index row", slog.String("pool", poolID), slog.Any("error", err))
-		return
-	}
-	if !found || string(data) != poolID {
-		return
-	}
-	if err := d.client.Delete(ctx, entityTypeIndex, id); err != nil {
-		d.logger.Warn("failed to delete index row", slog.String("pool", poolID), slog.Any("error", err))
-	}
-}
 
 // checkCIDROverlap checks if a CIDR overlaps with existing pools.
 func (d *QuicBaaSBackend) checkCIDROverlap(ctx context.Context, cidr netip.Prefix, excludePoolID string) error {
@@ -1159,18 +1005,6 @@ func stringToID(s string) uint64 {
 	h := fnv.New64a()
 	h.Write([]byte(s))
 	return h.Sum64()
-}
-
-// TODO(#2735): replace the ipam_index rows with unique qrdb entity indexes in one UnitOfWork once go-quicbaas is bumped (#2418).
-
-// nameIndexKey is the ipam_index row ID of a pool name.
-func nameIndexKey(name string) uint64 {
-	return stringToID("name:" + name)
-}
-
-// cidrIndexKey is the ipam_index row ID of a pool CIDR.
-func cidrIndexKey(cidr netip.Prefix) uint64 {
-	return stringToID("cidr:" + cidr.String())
 }
 
 // Compile-time interface verification
