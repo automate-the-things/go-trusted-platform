@@ -14,6 +14,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"errors"
 	"log/slog"
 	"strconv"
@@ -126,6 +127,42 @@ type NoEnrollmentURLError struct {
 // Error returns a human-readable description.
 func (e *NoEnrollmentURLError) Error() string {
 	return "platformctl: the EAB service returned no enrollment URL for credential " + strconv.FormatUint(e.ID, 10)
+}
+
+// GetCredentialQRCode returns the QR code of credential id as a data URL
+// the frontend shows in an <img>. size is the edge in pixels; 0 leaves the
+// server's default.
+func (b *EABBinding) GetCredentialQRCode(id uint64, size int32) (string, error) {
+	eab, err := b.eabClient()
+	if err != nil {
+		return "", err
+	}
+	resp, err := eab.GetCredentialQRCode(b.conn.ctx, &platformv1.GetEABCredentialQRCodeRequest{
+		CredentialId: id,
+		Size:         size,
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(resp.GetQrCode()) == 0 {
+		return "", &NoQRCodeError{ID: id}
+	}
+	contentType := resp.GetContentType()
+	if contentType == "" {
+		contentType = "image/png"
+	}
+	return "data:" + contentType + ";base64," + base64.StdEncoding.EncodeToString(resp.GetQrCode()), nil
+}
+
+// NoQRCodeError reports that the EAB service answered a QR code request
+// with no image.
+type NoQRCodeError struct {
+	ID uint64
+}
+
+// Error returns a human-readable description.
+func (e *NoQRCodeError) Error() string {
+	return "platformctl: the EAB service returned no QR code for credential " + strconv.FormatUint(e.ID, 10)
 }
 
 // ErrEABKeyIDRequired is returned when an EAB key ID lookup has no key ID.
