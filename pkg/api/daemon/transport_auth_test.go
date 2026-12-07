@@ -37,6 +37,7 @@ import (
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
+	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
@@ -865,4 +866,114 @@ func TestSelectGRPCTCPAuth_MTLS_NilPEP_FailsClosed(t *testing.T) {
 	require.True(t, errors.As(err, &want), "error is %T (%v), want ErrTransportAuthRequired", err, err)
 	assert.Equal(t, transportGRPCTCP, want.Transport)
 	assert.Empty(t, sel.options(), "no interceptor is built without a PEP")
+}
+
+// TestSelectGRPCTCPAuth_MTLS_AuthorizesPerMethod drives the unary and stream
+// interceptors selectGRPCTCPAuth builds (the production wiring) with a real
+// client certificate: the PEP grants the certificate user one method's
+// permission, so that method is served and a method of another scope is
+// refused PermissionDenied, on both interceptor kinds.
+func TestSelectGRPCTCPAuth_MTLS_AuthorizesPerMethod(t *testing.T) {
+	t.Parallel()
+	unaryRes, unaryAct, ok := grpcapi.PermissionForMethod(mtlsPEPTestMethod)
+	require.True(t, ok, "%s has no catalog permission", mtlsPEPTestMethod)
+	streamRes, streamAct, ok := grpcapi.PermissionForMethod(mtlsPEPTestStreamMethod)
+	require.True(t, ok, "%s has no catalog permission", mtlsPEPTestStreamMethod)
+	require.NotEqual(t, unaryRes+":"+unaryAct, streamRes+":"+streamAct,
+		"the two test methods must carry different permissions")
+
+	cases := []struct {
+		name             string
+		resource, action string
+		wantUnary        codes.Code
+		wantStream       codes.Code
+	}{
+		{"unary permission only", unaryRes, unaryAct, codes.OK, codes.PermissionDenied},
+		{"stream permission only", streamRes, streamAct, codes.PermissionDenied, codes.OK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			config := failClosedConfig()
+			config.EnableMTLS = true
+			config.CAService = newMockCAForMCPCoverage()
+			bundle := testutil.GenerateTestTLSBundle(t)
+			config.MTLSClientCAPool = bundle.CAPool
+
+			// testutil's client certificate is CN test-client, O "Test
+			// Platform Client": the username and tenant the lookup resolves.
+			users := &mtlsFakeUsers{byUsername: map[string]*sdkiam.User{
+				"test-client": {ID: "u-client", TenantID: "Test Platform Client", Username: "test-client", Roles: []string{"role-operator"}},
+			}}
+			var seen *sdkiam.CheckRequest
+			calls := 0
+			pep := mtlsRBACPEP("role-operator", tc.resource, tc.action, &seen, &calls)
+
+			sel, err := selectGRPCTCPAuth(config, nil, pep, users, logging.DefaultLogger(), nil)
+			require.NoError(t, err)
+			require.NotNil(t, sel.unary)
+			require.NotNil(t, sel.stream)
+
+			ctx := peer.NewContext(context.Background(), &peer.Peer{
+				AuthInfo: credentials.TLSInfo{State: tls.ConnectionState{
+					VerifiedChains: [][]*x509.Certificate{{leafOf(t, bundle.ClientCert), bundle.CACert}},
+				}},
+			})
+
+			unaryRan := false
+			_, err = sel.unary(ctx, "req", &grpc.UnaryServerInfo{FullMethod: mtlsPEPTestMethod},
+				func(ctx context.Context, req interface{}) (interface{}, error) { unaryRan = true; return "ok", nil })
+			assert.Equal(t, tc.wantUnary, status.Code(err), "unary err = %v", err)
+			assert.Equal(t, tc.wantUnary == codes.OK, unaryRan, "unary handler ran")
+
+			streamRan := false
+			err = sel.stream(nil, &mockServerStream{ctx: ctx}, &grpc.StreamServerInfo{FullMethod: mtlsPEPTestStreamMethod},
+				func(srv interface{}, stream grpc.ServerStream) error { streamRan = true; return nil })
+			assert.Equal(t, tc.wantStream, status.Code(err), "stream err = %v", err)
+			assert.Equal(t, tc.wantStream == codes.OK, streamRan, "stream handler ran")
+
+			assert.Equal(t, 2, calls, "each classified call is one PEP check")
+			require.NotNil(t, seen)
+			assert.Equal(t, "u-client", seen.Subject.ID)
+			assert.Equal(t, "Test Platform Client", seen.Subject.TenantID)
+		})
+	}
+}
+
+// TestResolveMTLSPrincipal_CarriesNoInventedRole: the principal sent to the
+// PEP is the resolved IAM user with exactly its stored roles. Nothing the
+// certificate carries (name, attributes) and no default role is added, and a
+// user with no roles gets none.
+func TestResolveMTLSPrincipal_CarriesNoInventedRole(t *testing.T) {
+	t.Parallel()
+	identity := &auth.Identity{
+		ID:         "operator",
+		TenantID:   "acme-corp",
+		Name:       "admin",
+		Attributes: map[string]string{"role": "admin", "ou": "operators"},
+	}
+	cases := []struct {
+		name  string
+		roles []string
+	}{
+		{"stored roles only", []string{"role-viewer"}},
+		{"no stored roles", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			users := &mtlsFakeUsers{byUsername: map[string]*sdkiam.User{
+				"operator": {ID: "u-7", TenantID: "acme-corp", Username: "operator", Roles: tc.roles},
+			}}
+			principal, err := resolveMTLSPrincipal(context.Background(), users, identity)
+			require.NoError(t, err)
+			require.NotNil(t, principal)
+			assert.Equal(t, "u-7", principal.Subject, "subject is the IAM user, not the certificate ID")
+			assert.Equal(t, "acme-corp", principal.TenantID)
+			assert.ElementsMatch(t, tc.roles, principal.Roles, "roles are the user's stored roles, nothing more")
+			for _, r := range principal.Roles {
+				assert.NotContains(t, []string{string(common.ROLE_ADMIN), "*", "*:*"}, r, "invented role %q", r)
+			}
+		})
+	}
 }
