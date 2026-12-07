@@ -8,7 +8,6 @@ package backends
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -164,7 +163,7 @@ func TestNewQuicBaaSBackend(t *testing.T) {
 
 	t.Run("valid client succeeds", func(t *testing.T) {
 		client := NewMockQuicBaaSClient()
-		backend, err := NewQuicBaaSBackend(client, nil)
+		backend, err := NewQuicBaaSBackend(client, entityStoreConfig())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -191,7 +190,7 @@ func TestNewQuicBaaSBackend(t *testing.T) {
 func TestQuicBaaSBackend_CreatePool(t *testing.T) {
 	ctx := context.Background()
 	client := NewMockQuicBaaSClient()
-	backend, err := NewQuicBaaSBackend(client, nil)
+	backend, err := NewQuicBaaSBackend(client, entityStoreConfig())
 	if err != nil {
 		t.Fatalf("failed to create backend: %v", err)
 	}
@@ -288,7 +287,7 @@ func TestQuicBaaSBackend_CreatePool(t *testing.T) {
 
 	t.Run("backend closed returns error", func(t *testing.T) {
 		closedClient := NewMockQuicBaaSClient()
-		closedBackend, _ := NewQuicBaaSBackend(closedClient, nil)
+		closedBackend, _ := NewQuicBaaSBackend(closedClient, entityStoreConfig())
 		closedBackend.Close()
 
 		pool := &ipam.Pool{
@@ -306,7 +305,7 @@ func TestQuicBaaSBackend_CreatePool(t *testing.T) {
 func TestQuicBaaSBackend_GetPool(t *testing.T) {
 	ctx := context.Background()
 	client := NewMockQuicBaaSClient()
-	backend, err := NewQuicBaaSBackend(client, nil)
+	backend, err := NewQuicBaaSBackend(client, entityStoreConfig())
 	if err != nil {
 		t.Fatalf("failed to create backend: %v", err)
 	}
@@ -347,7 +346,7 @@ func TestQuicBaaSBackend_GetPool(t *testing.T) {
 
 	t.Run("backend closed returns error", func(t *testing.T) {
 		closedClient := NewMockQuicBaaSClient()
-		closedBackend, _ := NewQuicBaaSBackend(closedClient, nil)
+		closedBackend, _ := NewQuicBaaSBackend(closedClient, entityStoreConfig())
 		closedBackend.Close()
 
 		_, err := closedBackend.GetPool(ctx, "any-pool")
@@ -358,7 +357,7 @@ func TestQuicBaaSBackend_GetPool(t *testing.T) {
 
 	t.Run("storage error returns wrapped error", func(t *testing.T) {
 		errClient := NewMockQuicBaaSClient()
-		errBackend, _ := NewQuicBaaSBackend(errClient, nil)
+		errBackend, _ := NewQuicBaaSBackend(errClient, nil) // raw-KV read path
 		errClient.SetGetError(errors.New("storage failure"))
 
 		_, err := errBackend.GetPool(ctx, "any-pool")
@@ -402,7 +401,7 @@ func TestQuicBaaSBackend_GetPoolByName(t *testing.T) {
 
 	t.Run("backend closed returns error", func(t *testing.T) {
 		closedClient := NewMockQuicBaaSClient()
-		closedBackend, _ := NewQuicBaaSBackend(closedClient, nil)
+		closedBackend, _ := NewQuicBaaSBackend(closedClient, entityStoreConfig())
 		closedBackend.Close()
 
 		_, err := closedBackend.GetPoolByName(ctx, "any-name")
@@ -446,7 +445,7 @@ func TestQuicBaaSBackend_GetPoolByCIDR(t *testing.T) {
 
 	t.Run("backend closed returns error", func(t *testing.T) {
 		closedClient := NewMockQuicBaaSClient()
-		closedBackend, _ := NewQuicBaaSBackend(closedClient, nil)
+		closedBackend, _ := NewQuicBaaSBackend(closedClient, entityStoreConfig())
 		closedBackend.Close()
 
 		_, err := closedBackend.GetPoolByCIDR(ctx, netip.MustParsePrefix("10.0.0.0/8"))
@@ -459,7 +458,7 @@ func TestQuicBaaSBackend_GetPoolByCIDR(t *testing.T) {
 func TestQuicBaaSBackend_ListPools(t *testing.T) {
 	ctx := context.Background()
 	client := NewMockQuicBaaSClient()
-	backend, err := NewQuicBaaSBackend(client, nil)
+	backend, err := NewQuicBaaSBackend(client, entityStoreConfig())
 	if err != nil {
 		t.Fatalf("failed to create backend: %v", err)
 	}
@@ -488,7 +487,7 @@ func TestQuicBaaSBackend_ListPools(t *testing.T) {
 
 	t.Run("backend closed returns error", func(t *testing.T) {
 		closedClient := NewMockQuicBaaSClient()
-		closedBackend, _ := NewQuicBaaSBackend(closedClient, nil)
+		closedBackend, _ := NewQuicBaaSBackend(closedClient, entityStoreConfig())
 		closedBackend.Close()
 
 		_, err := closedBackend.ListPools(ctx)
@@ -499,7 +498,7 @@ func TestQuicBaaSBackend_ListPools(t *testing.T) {
 
 	t.Run("storage error returns wrapped error", func(t *testing.T) {
 		errClient := NewMockQuicBaaSClient()
-		errBackend, _ := NewQuicBaaSBackend(errClient, nil)
+		errBackend, _ := NewQuicBaaSBackend(errClient, nil) // raw-KV read path
 		errClient.SetListError(errors.New("list failure"))
 
 		_, err := errBackend.ListPools(ctx)
@@ -513,7 +512,7 @@ func TestQuicBaaSBackend_ListPools(t *testing.T) {
 func TestQuicBaaSBackend_UpdatePool(t *testing.T) {
 	ctx := context.Background()
 	client := NewMockQuicBaaSClient()
-	backend, err := NewQuicBaaSBackend(client, nil)
+	backend, err := NewQuicBaaSBackend(client, entityStoreConfig())
 	if err != nil {
 		t.Fatalf("failed to create backend: %v", err)
 	}
@@ -599,7 +598,7 @@ func TestQuicBaaSBackend_UpdatePool(t *testing.T) {
 
 	t.Run("backend closed returns error", func(t *testing.T) {
 		closedClient := NewMockQuicBaaSClient()
-		closedBackend, _ := NewQuicBaaSBackend(closedClient, nil)
+		closedBackend, _ := NewQuicBaaSBackend(closedClient, entityStoreConfig())
 		closedBackend.Close()
 
 		err := closedBackend.UpdatePool(ctx, &ipam.Pool{ID: "any", Name: "any"})
@@ -612,7 +611,7 @@ func TestQuicBaaSBackend_UpdatePool(t *testing.T) {
 func TestQuicBaaSBackend_DeletePool(t *testing.T) {
 	ctx := context.Background()
 	client := NewMockQuicBaaSClient()
-	backend, err := NewQuicBaaSBackend(client, nil)
+	backend, err := NewQuicBaaSBackend(client, entityStoreConfig())
 	if err != nil {
 		t.Fatalf("failed to create backend: %v", err)
 	}
@@ -681,7 +680,7 @@ func TestQuicBaaSBackend_DeletePool(t *testing.T) {
 
 	t.Run("backend closed returns error", func(t *testing.T) {
 		closedClient := NewMockQuicBaaSClient()
-		closedBackend, _ := NewQuicBaaSBackend(closedClient, nil)
+		closedBackend, _ := NewQuicBaaSBackend(closedClient, entityStoreConfig())
 		closedBackend.Close()
 
 		err := closedBackend.DeletePool(ctx, "any-pool")
@@ -694,7 +693,7 @@ func TestQuicBaaSBackend_DeletePool(t *testing.T) {
 func TestQuicBaaSBackend_Allocate(t *testing.T) {
 	ctx := context.Background()
 	client := NewMockQuicBaaSClient()
-	backend, err := NewQuicBaaSBackend(client, nil)
+	backend, err := NewQuicBaaSBackend(client, entityStoreConfig())
 	if err != nil {
 		t.Fatalf("failed to create backend: %v", err)
 	}
@@ -788,7 +787,7 @@ func TestQuicBaaSBackend_Allocate(t *testing.T) {
 
 	t.Run("backend closed returns error", func(t *testing.T) {
 		closedClient := NewMockQuicBaaSClient()
-		closedBackend, _ := NewQuicBaaSBackend(closedClient, nil)
+		closedBackend, _ := NewQuicBaaSBackend(closedClient, entityStoreConfig())
 		closedBackend.Close()
 
 		req := &ipam.AllocationRequest{
@@ -805,7 +804,7 @@ func TestQuicBaaSBackend_Allocate(t *testing.T) {
 func TestQuicBaaSBackend_AllocateSpecific(t *testing.T) {
 	ctx := context.Background()
 	client := NewMockQuicBaaSClient()
-	backend, err := NewQuicBaaSBackend(client, nil)
+	backend, err := NewQuicBaaSBackend(client, entityStoreConfig())
 	if err != nil {
 		t.Fatalf("failed to create backend: %v", err)
 	}
@@ -900,7 +899,7 @@ func TestQuicBaaSBackend_AllocateSpecific(t *testing.T) {
 
 	t.Run("backend closed returns error", func(t *testing.T) {
 		closedClient := NewMockQuicBaaSClient()
-		closedBackend, _ := NewQuicBaaSBackend(closedClient, nil)
+		closedBackend, _ := NewQuicBaaSBackend(closedClient, entityStoreConfig())
 		closedBackend.Close()
 
 		req := &ipam.AllocationRequest{
@@ -918,7 +917,7 @@ func TestQuicBaaSBackend_AllocateSpecific(t *testing.T) {
 func TestQuicBaaSBackend_Release(t *testing.T) {
 	ctx := context.Background()
 	client := NewMockQuicBaaSClient()
-	backend, err := NewQuicBaaSBackend(client, nil)
+	backend, err := NewQuicBaaSBackend(client, entityStoreConfig())
 	if err != nil {
 		t.Fatalf("failed to create backend: %v", err)
 	}
@@ -948,20 +947,17 @@ func TestQuicBaaSBackend_Release(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		// Verify allocation is marked as released
-		released, err := backend.GetAllocation(ctx, alloc.IP)
-		if err != nil {
-			t.Fatalf("failed to get allocation: %v", err)
-		}
-		if released.Status != ipam.AllocationStatusReleased {
-			t.Errorf("expected status released, got %s", released.Status)
+		// The entity store keeps no record of a free address: the
+		// release deletes the allocation.
+		if _, err := backend.GetAllocation(ctx, alloc.IP); !errors.Is(err, ipam.ErrAllocationNotFound) {
+			t.Fatalf("expected ErrAllocationNotFound after release, got %v", err)
 		}
 	})
 
 	t.Run("already released", func(t *testing.T) {
 		err := backend.Release(ctx, alloc.IP)
-		if err != ipam.ErrAllocationReleased {
-			t.Errorf("expected ErrAllocationReleased, got %v", err)
+		if !errors.Is(err, ipam.ErrAllocationNotFound) {
+			t.Errorf("expected ErrAllocationNotFound, got %v", err)
 		}
 	})
 
@@ -974,7 +970,7 @@ func TestQuicBaaSBackend_Release(t *testing.T) {
 
 	t.Run("backend closed returns error", func(t *testing.T) {
 		closedClient := NewMockQuicBaaSClient()
-		closedBackend, _ := NewQuicBaaSBackend(closedClient, nil)
+		closedBackend, _ := NewQuicBaaSBackend(closedClient, entityStoreConfig())
 		closedBackend.Close()
 
 		err := closedBackend.Release(ctx, netip.MustParseAddr("10.0.0.1"))
@@ -987,7 +983,7 @@ func TestQuicBaaSBackend_Release(t *testing.T) {
 func TestQuicBaaSBackend_Renew(t *testing.T) {
 	ctx := context.Background()
 	client := NewMockQuicBaaSClient()
-	backend, err := NewQuicBaaSBackend(client, nil)
+	backend, err := NewQuicBaaSBackend(client, entityStoreConfig())
 	if err != nil {
 		t.Fatalf("failed to create backend: %v", err)
 	}
@@ -1050,15 +1046,16 @@ func TestQuicBaaSBackend_Renew(t *testing.T) {
 		}
 
 		// Try to renew
+		// A released address has no allocation left to renew.
 		err = backend.Renew(ctx, released.IP)
-		if err != ipam.ErrAllocationReleased {
-			t.Errorf("expected ErrAllocationReleased, got %v", err)
+		if !errors.Is(err, ipam.ErrAllocationNotFound) {
+			t.Errorf("expected ErrAllocationNotFound, got %v", err)
 		}
 	})
 
 	t.Run("backend closed returns error", func(t *testing.T) {
 		closedClient := NewMockQuicBaaSClient()
-		closedBackend, _ := NewQuicBaaSBackend(closedClient, nil)
+		closedBackend, _ := NewQuicBaaSBackend(closedClient, entityStoreConfig())
 		closedBackend.Close()
 
 		err := closedBackend.Renew(ctx, netip.MustParseAddr("10.0.0.1"))
@@ -1071,7 +1068,7 @@ func TestQuicBaaSBackend_Renew(t *testing.T) {
 func TestQuicBaaSBackend_GetAllocation(t *testing.T) {
 	ctx := context.Background()
 	client := NewMockQuicBaaSClient()
-	backend, err := NewQuicBaaSBackend(client, nil)
+	backend, err := NewQuicBaaSBackend(client, entityStoreConfig())
 	if err != nil {
 		t.Fatalf("failed to create backend: %v", err)
 	}
@@ -1114,7 +1111,7 @@ func TestQuicBaaSBackend_GetAllocation(t *testing.T) {
 
 	t.Run("backend closed returns error", func(t *testing.T) {
 		closedClient := NewMockQuicBaaSClient()
-		closedBackend, _ := NewQuicBaaSBackend(closedClient, nil)
+		closedBackend, _ := NewQuicBaaSBackend(closedClient, entityStoreConfig())
 		closedBackend.Close()
 
 		_, err := closedBackend.GetAllocation(ctx, netip.MustParseAddr("10.0.0.1"))
@@ -1171,7 +1168,7 @@ func TestQuicBaaSBackend_GetAllocationsByDevice(t *testing.T) {
 
 	t.Run("backend closed returns error", func(t *testing.T) {
 		closedClient := NewMockQuicBaaSClient()
-		closedBackend, _ := NewQuicBaaSBackend(closedClient, nil)
+		closedBackend, _ := NewQuicBaaSBackend(closedClient, entityStoreConfig())
 		closedBackend.Close()
 
 		_, err := closedBackend.GetAllocationsByDevice(ctx, "any-device")
@@ -1184,7 +1181,7 @@ func TestQuicBaaSBackend_GetAllocationsByDevice(t *testing.T) {
 func TestQuicBaaSBackend_GetAllocationsByPool(t *testing.T) {
 	ctx := context.Background()
 	client := NewMockQuicBaaSClient()
-	backend, err := NewQuicBaaSBackend(client, nil)
+	backend, err := NewQuicBaaSBackend(client, entityStoreConfig())
 	if err != nil {
 		t.Fatalf("failed to create backend: %v", err)
 	}
@@ -1222,7 +1219,7 @@ func TestQuicBaaSBackend_GetAllocationsByPool(t *testing.T) {
 
 	t.Run("backend closed returns error", func(t *testing.T) {
 		closedClient := NewMockQuicBaaSClient()
-		closedBackend, _ := NewQuicBaaSBackend(closedClient, nil)
+		closedBackend, _ := NewQuicBaaSBackend(closedClient, entityStoreConfig())
 		closedBackend.Close()
 
 		_, err := closedBackend.GetAllocationsByPool(ctx, "any-pool")
@@ -1279,7 +1276,7 @@ func TestQuicBaaSBackend_ReleaseByDeviceID(t *testing.T) {
 
 	t.Run("backend closed returns error", func(t *testing.T) {
 		closedClient := NewMockQuicBaaSClient()
-		closedBackend, _ := NewQuicBaaSBackend(closedClient, nil)
+		closedBackend, _ := NewQuicBaaSBackend(closedClient, entityStoreConfig())
 		closedBackend.Close()
 
 		_, err := closedBackend.ReleaseByDeviceID(ctx, "any-device")
@@ -1294,7 +1291,7 @@ func TestQuicBaaSBackend_ExpireInactive(t *testing.T) {
 
 	t.Run("expires inactive allocations", func(t *testing.T) {
 		client := NewMockQuicBaaSClient()
-		backend, err := NewQuicBaaSBackend(client, nil)
+		backend, err := NewQuicBaaSBackend(client, entityStoreConfig())
 		if err != nil {
 			t.Fatalf("failed to create backend: %v", err)
 		}
@@ -1322,9 +1319,9 @@ func TestQuicBaaSBackend_ExpireInactive(t *testing.T) {
 
 		// Manually set LastSeen to past to trigger expiration
 		alloc.LastSeen = time.Now().Add(-1 * time.Hour)
-		allocData, _ := json.Marshal(alloc)
-		allocID := stringToID(alloc.IP.String())
-		client.Put(ctx, entityTypeAllocation, allocID, allocData)
+		if err := backend.allocs.save(ctx, alloc); err != nil {
+			t.Fatalf("failed to save allocation: %v", err)
+		}
 
 		// Run expire
 		expired, err := backend.ExpireInactive(ctx, "expire-pool-1")
@@ -1348,7 +1345,7 @@ func TestQuicBaaSBackend_ExpireInactive(t *testing.T) {
 
 	t.Run("does not expire active allocations", func(t *testing.T) {
 		client := NewMockQuicBaaSClient()
-		backend, err := NewQuicBaaSBackend(client, nil)
+		backend, err := NewQuicBaaSBackend(client, entityStoreConfig())
 		if err != nil {
 			t.Fatalf("failed to create backend: %v", err)
 		}
@@ -1386,7 +1383,7 @@ func TestQuicBaaSBackend_ExpireInactive(t *testing.T) {
 
 	t.Run("skips already expired allocations", func(t *testing.T) {
 		client := NewMockQuicBaaSClient()
-		backend, err := NewQuicBaaSBackend(client, nil)
+		backend, err := NewQuicBaaSBackend(client, entityStoreConfig())
 		if err != nil {
 			t.Fatalf("failed to create backend: %v", err)
 		}
@@ -1415,9 +1412,9 @@ func TestQuicBaaSBackend_ExpireInactive(t *testing.T) {
 		// Manually set status to expired
 		alloc.Status = ipam.AllocationStatusExpired
 		alloc.LastSeen = time.Now().Add(-1 * time.Hour)
-		allocData, _ := json.Marshal(alloc)
-		allocID := stringToID(alloc.IP.String())
-		client.Put(ctx, entityTypeAllocation, allocID, allocData)
+		if err := backend.allocs.save(ctx, alloc); err != nil {
+			t.Fatalf("failed to save allocation: %v", err)
+		}
 
 		// Run expire
 		expired, err := backend.ExpireInactive(ctx, "expire-pool-3")
@@ -1432,7 +1429,7 @@ func TestQuicBaaSBackend_ExpireInactive(t *testing.T) {
 
 	t.Run("skips released allocations", func(t *testing.T) {
 		client := NewMockQuicBaaSClient()
-		backend, err := NewQuicBaaSBackend(client, nil)
+		backend, err := NewQuicBaaSBackend(client, entityStoreConfig())
 		if err != nil {
 			t.Fatalf("failed to create backend: %v", err)
 		}
@@ -1476,7 +1473,7 @@ func TestQuicBaaSBackend_ExpireInactive(t *testing.T) {
 
 	t.Run("non-existent pool returns error", func(t *testing.T) {
 		client := NewMockQuicBaaSClient()
-		backend, _ := NewQuicBaaSBackend(client, nil)
+		backend, _ := NewQuicBaaSBackend(client, entityStoreConfig())
 
 		_, err := backend.ExpireInactive(ctx, "non-existent")
 		if err != ipam.ErrPoolNotFound {
@@ -1486,7 +1483,7 @@ func TestQuicBaaSBackend_ExpireInactive(t *testing.T) {
 
 	t.Run("backend closed returns error", func(t *testing.T) {
 		closedClient := NewMockQuicBaaSClient()
-		closedBackend, _ := NewQuicBaaSBackend(closedClient, nil)
+		closedBackend, _ := NewQuicBaaSBackend(closedClient, entityStoreConfig())
 		closedBackend.Close()
 
 		_, err := closedBackend.ExpireInactive(ctx, "any-pool")
@@ -1497,7 +1494,7 @@ func TestQuicBaaSBackend_ExpireInactive(t *testing.T) {
 
 	t.Run("uses default inactivity timeout when pool timeout is zero", func(t *testing.T) {
 		client := NewMockQuicBaaSClient()
-		backend, err := NewQuicBaaSBackend(client, nil)
+		backend, err := NewQuicBaaSBackend(client, entityStoreConfig())
 		if err != nil {
 			t.Fatalf("failed to create backend: %v", err)
 		}
@@ -1540,7 +1537,7 @@ func TestQuicBaaSBackend_Ping(t *testing.T) {
 
 	t.Run("healthy backend", func(t *testing.T) {
 		client := NewMockQuicBaaSClient()
-		backend, _ := NewQuicBaaSBackend(client, nil)
+		backend, _ := NewQuicBaaSBackend(client, entityStoreConfig())
 
 		err := backend.Ping(ctx)
 		if err != nil {
@@ -1551,7 +1548,7 @@ func TestQuicBaaSBackend_Ping(t *testing.T) {
 	t.Run("client not started", func(t *testing.T) {
 		client := NewMockQuicBaaSClient()
 		client.SetStarted(false)
-		backend, _ := NewQuicBaaSBackend(client, nil)
+		backend, _ := NewQuicBaaSBackend(client, entityStoreConfig())
 
 		err := backend.Ping(ctx)
 		if err != ipam.ErrBackendUnavailable {
@@ -1561,7 +1558,7 @@ func TestQuicBaaSBackend_Ping(t *testing.T) {
 
 	t.Run("closed backend", func(t *testing.T) {
 		client := NewMockQuicBaaSClient()
-		backend, _ := NewQuicBaaSBackend(client, nil)
+		backend, _ := NewQuicBaaSBackend(client, entityStoreConfig())
 		backend.Close()
 
 		err := backend.Ping(ctx)
@@ -1573,7 +1570,7 @@ func TestQuicBaaSBackend_Ping(t *testing.T) {
 
 func TestQuicBaaSBackend_Close(t *testing.T) {
 	client := NewMockQuicBaaSClient()
-	backend, _ := NewQuicBaaSBackend(client, nil)
+	backend, _ := NewQuicBaaSBackend(client, entityStoreConfig())
 
 	err := backend.Close()
 	if err != nil {
@@ -1591,7 +1588,7 @@ func TestQuicBaaSBackend_Close(t *testing.T) {
 func TestQuicBaaSBackend_GetPoolStats(t *testing.T) {
 	ctx := context.Background()
 	client := NewMockQuicBaaSClient()
-	backend, err := NewQuicBaaSBackend(client, nil)
+	backend, err := NewQuicBaaSBackend(client, entityStoreConfig())
 	if err != nil {
 		t.Fatalf("failed to create backend: %v", err)
 	}
@@ -1658,9 +1655,9 @@ func TestQuicBaaSBackend_GetPoolStats(t *testing.T) {
 		// Manually expire
 		alloc.Status = ipam.AllocationStatusExpired
 		alloc.LastSeen = time.Now().Add(-1 * time.Hour)
-		allocData, _ := json.Marshal(alloc)
-		allocID := stringToID(alloc.IP.String())
-		client.Put(ctx, entityTypeAllocation, allocID, allocData)
+		if err := backend.allocs.save(ctx, alloc); err != nil {
+			t.Fatalf("failed to save allocation: %v", err)
+		}
 
 		stats, err := backend.GetPoolStats(ctx, "stats-pool-2")
 		if err != nil {
@@ -1680,7 +1677,7 @@ func TestQuicBaaSBackend_GetPoolStats(t *testing.T) {
 
 	t.Run("backend closed returns error", func(t *testing.T) {
 		closedClient := NewMockQuicBaaSClient()
-		closedBackend, _ := NewQuicBaaSBackend(closedClient, nil)
+		closedBackend, _ := NewQuicBaaSBackend(closedClient, entityStoreConfig())
 		closedBackend.Close()
 
 		_, err := closedBackend.GetPoolStats(ctx, "any-pool")

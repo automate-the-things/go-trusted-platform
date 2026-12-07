@@ -14,6 +14,12 @@ import (
 
 // newEntityPoolBackend returns a backend whose pools live in a qrdb entity
 // store, next to the raw client that still carries the other records.
+// entityStoreConfig returns a backend config on a fresh in-memory qrdb
+// entity store: pools are created only on the store.
+func entityStoreConfig() *QuicBaaSBackendConfig {
+	return &QuicBaaSBackendConfig{Store: qrdbsdk.NewMemoryKVStore()}
+}
+
 func newEntityPoolBackend(t *testing.T) (*QuicBaaSBackend, *MockQuicBaaSClient) {
 	t.Helper()
 	client := NewMockQuicBaaSClient()

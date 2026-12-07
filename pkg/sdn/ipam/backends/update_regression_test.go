@@ -53,7 +53,7 @@ func TestMemoryBackend_UpdatePool_RefusedRenameKeepsIndex(t *testing.T) {
 // caller sends.
 func TestQuicBaaSBackend_UpdatePool_KeepsCountersAndCreation(t *testing.T) {
 	ctx := context.Background()
-	backend, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), nil)
+	backend, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), entityStoreConfig())
 	require.NoError(t, err)
 
 	pool := &ipam.Pool{ID: "p1", Name: "fabric", CIDR: netip.MustParsePrefix("198.18.1.0/24")}
