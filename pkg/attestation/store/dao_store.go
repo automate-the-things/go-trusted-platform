@@ -32,6 +32,7 @@ import (
 const (
 	entityTypeAttestationManifest = "AttestationManifest"
 	entityTypeAttestationEvent    = "AttestationEvent"
+	entityTypeAttestationReport   = "AttestationReport"
 )
 
 // daoStorePageSize bounds one storage List call; the whole set is walked
@@ -98,6 +99,7 @@ type DAOStore struct {
 	logger    *logging.Logger
 	manifests *quicbaas.GenericDAO[*AttestationManifestEntity]
 	events    *quicbaas.GenericDAO[*AttestationEventEntity]
+	reports   *quicbaas.GenericDAO[*AttestationReportEntity]
 }
 
 var _ Store = (*DAOStore)(nil)
@@ -111,11 +113,14 @@ func NewDAOStore(storage quicbaas.Storage, logger *logging.Logger, opts ...quicb
 		func() *AttestationManifestEntity { return &AttestationManifestEntity{} }, logger, opts...)
 	events := quicbaas.NewGenericDAO[*AttestationEventEntity](storage, entityTypeAttestationEvent,
 		func() *AttestationEventEntity { return &AttestationEventEntity{} }, logger, opts...)
+	reports := quicbaas.NewGenericDAO[*AttestationReportEntity](storage, entityTypeAttestationReport,
+		func() *AttestationReportEntity { return &AttestationReportEntity{} }, logger, opts...)
 	return &DAOStore{
 		storage:   storage,
 		logger:    logger,
 		manifests: manifests,
 		events:    events,
+		reports:   reports,
 	}, nil
 }
 

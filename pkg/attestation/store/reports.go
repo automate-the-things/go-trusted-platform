@@ -42,9 +42,18 @@ func (e ErrInvalidReportDeviceID) Error() string {
 	return "attestation store: device id " + e.DeviceID + " is not a valid report key"
 }
 
-func (s *FileStore) reportPath(deviceID string) (string, error) {
+// validReportDeviceID is the report-key rule every Store implementation
+// applies, so a device id the file store refuses is refused everywhere.
+func validReportDeviceID(deviceID string) error {
 	if deviceID == "" || deviceID != filepath.Base(deviceID) || strings.ContainsAny(deviceID, `/\`) || strings.HasPrefix(deviceID, ".") {
-		return "", ErrInvalidReportDeviceID{DeviceID: deviceID}
+		return ErrInvalidReportDeviceID{DeviceID: deviceID}
+	}
+	return nil
+}
+
+func (s *FileStore) reportPath(deviceID string) (string, error) {
+	if err := validReportDeviceID(deviceID); err != nil {
+		return "", err
 	}
 	return filepath.Join(s.root, reportsDir, deviceID+".json"), nil
 }
