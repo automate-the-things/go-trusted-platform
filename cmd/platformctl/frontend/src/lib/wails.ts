@@ -24,6 +24,8 @@ interface InvitationBindingInterface {
   GetInvitation(invitationId: number): Promise<Record<string, unknown>>;
   /** InvitationService.GetInvitationByToken: resolves to { invitation: {...} }. */
   GetInvitationByToken(token: string): Promise<Record<string, unknown>>;
+  /** InvitationService.AcceptInvitation: resolves to { invitation: {...} }. */
+  AcceptInvitation(token: string, userId: number): Promise<Record<string, unknown>>;
 }
 
 declare global {

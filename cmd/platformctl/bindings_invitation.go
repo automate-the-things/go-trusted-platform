@@ -83,3 +83,25 @@ func (b *InvitationBinding) GetInvitationByToken(token string) (map[string]inter
 	}
 	return protoToMap(resp)
 }
+
+// AcceptInvitation has the user with userID take the invitation named by its
+// token (InvitationService.AcceptInvitation, POST /api/v1/invitations/accept)
+// and returns the server's answer, which carries the accepted invitation.
+func (b *InvitationBinding) AcceptInvitation(token string, userID uint64) (map[string]interface{}, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil, &InvalidInputError{Field: "token", Reason: "invitation token is required"}
+	}
+	if userID == 0 {
+		return nil, &InvalidInputError{Field: "userId", Reason: "accepting user id is required"}
+	}
+	svc, err := b.invitationClient()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := svc.AcceptInvitation(b.conn.ctx, &platformv1.AcceptInvitationRequest{Token: token, UserId: userID})
+	if err != nil {
+		return nil, err
+	}
+	return protoToMap(resp)
+}
