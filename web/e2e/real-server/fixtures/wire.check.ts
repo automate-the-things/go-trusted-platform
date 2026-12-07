@@ -46,4 +46,29 @@ assert.throws(() => wire.wireCount(-1), Error, 'negative');
 assert.throws(() => wire.wireCount(1.5), Error, 'not an integer');
 assert.throws(() => wire.wireCount(undefined), Error, 'missing');
 
+// statusMessage: reads the body only when the status is not the one wanted,
+// and never throws when the browser already dropped it (CI #2706: "No
+// resource with given identifier found" on a 200 the page had moved past).
+{
+  let reads = 0;
+  const gone = {
+    status: () => 200,
+    text: async () => {
+      reads += 1;
+      throw new Error('Protocol error (Network.getResponseBody): No resource with given identifier found');
+    },
+  };
+  assert.equal(await wire.statusMessage(gone, (s) => s === 200, 'GET /api/v1/devices'), 'GET /api/v1/devices');
+  assert.equal(reads, 0, 'a wanted status reads no body');
+
+  const refusedGone = { ...gone, status: () => 403 };
+  assert.equal(
+    await wire.statusMessage(refusedGone, (s) => s === 200, 'GET /api/v1/devices'),
+    'GET /api/v1/devices: 403 <body unavailable>',
+  );
+
+  const refused = { status: () => 500, text: async () => '{"error":"boom"}' };
+  assert.equal(await wire.statusMessage(refused, (s) => s < 300), '500 {"error":"boom"}');
+}
+
 console.log('wire check: ok');
