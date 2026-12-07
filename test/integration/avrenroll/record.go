@@ -170,7 +170,17 @@ func (r *RunRecord) check() error {
 // parseChainLeaf returns the first certificate of a PEM chain that holds
 // CERTIFICATE blocks and nothing else.
 func parseChainLeaf(chain []byte) (*x509.Certificate, error) {
-	var leaf *x509.Certificate
+	certs, err := parseChain(chain)
+	if err != nil {
+		return nil, err
+	}
+	return certs[0], nil
+}
+
+// parseChain decodes a PEM chain that holds only CERTIFICATE blocks, leaf
+// first, and refuses an empty chain or any other block.
+func parseChain(chain []byte) ([]*x509.Certificate, error) {
+	var certs []*x509.Certificate
 	rest := chain
 	for {
 		block, next := pem.Decode(rest)
@@ -187,13 +197,11 @@ func parseChainLeaf(chain []byte) (*x509.Certificate, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrChainNotCertificates, err)
 		}
-		if leaf == nil {
-			leaf = cert
-		}
+		certs = append(certs, cert)
 		rest = next
 	}
-	if leaf == nil {
+	if len(certs) == 0 {
 		return nil, fmt.Errorf("%w: no certificate", ErrChainNotCertificates)
 	}
-	return leaf, nil
+	return certs, nil
 }
