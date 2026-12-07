@@ -40,6 +40,15 @@ function makeBMCBinding() {
       status: 'BMC_PROVISIONING_STATUS_PENDING',
     }),
     ProvisionStatus: vi.fn().mockResolvedValue({}),
+    GetWebCertificate: vi.fn().mockResolvedValue({
+      subject: 'CN=bmc-7',
+      issuer: 'CN=Platform CA',
+      serialNumber: '0a1b',
+      notAfter: '2027-03-01T00:00:00Z',
+      daysRemaining: 84,
+      subjectAlternativeNames: ['bmc-7.lan', '10.0.0.7'],
+      fingerprint: 'AB:CD:EF',
+    }),
   };
 }
 
@@ -327,5 +336,33 @@ describe('BMC provisioning', () => {
     await loadProfile('7');
     await fireEvent.click(screen.getByRole('button', { name: 'Provision' }));
     expect(await screen.findByText('baremetal service not configured')).toBeTruthy();
+  });
+});
+
+describe('BMC web certificate', () => {
+  it('shows the web certificate of the loaded profile', async () => {
+    await loadProfile('7');
+    expect(await screen.findByText('CN=bmc-7')).toBeTruthy();
+    expect(bmcBinding.GetWebCertificate).toHaveBeenCalledWith(7);
+    expect(screen.getByText('CN=Platform CA')).toBeTruthy();
+    expect(screen.getByText('0a1b')).toBeTruthy();
+    expect(screen.getByText('2027-03-01T00:00:00Z')).toBeTruthy();
+    expect(screen.getByTestId('bmc-cert-days').textContent).toBe('84');
+    expect(screen.getByText('bmc-7.lan, 10.0.0.7')).toBeTruthy();
+    expect(screen.getByText('AB:CD:EF')).toBeTruthy();
+  });
+
+  it('shows a dash for a field the certificate does not carry', async () => {
+    bmcBinding.GetWebCertificate.mockResolvedValue({ subject: 'CN=only' });
+    await loadProfile('7');
+    await screen.findByText('CN=only');
+    expect(screen.getByTestId('bmc-cert-days').textContent).toBe('-');
+    expect(screen.getByTestId('bmc-cert-sans').textContent).toBe('-');
+  });
+
+  it('shows the error when the certificate cannot be read', async () => {
+    bmcBinding.GetWebCertificate.mockRejectedValue(new Error('certificate unavailable'));
+    await loadProfile('7');
+    expect(await screen.findByText('certificate unavailable')).toBeTruthy();
   });
 });
