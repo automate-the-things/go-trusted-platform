@@ -156,6 +156,9 @@ type RotateDEKRequest struct {
 type InitTenantBarrierRequest struct {
 	Threshold int `json:"threshold,omitempty"`
 	Shares    int `json:"shares,omitempty"`
+	// Passphrase is the operator-supplied barrier passphrase. Required;
+	// passed straight to the barrier, never stored or defaulted.
+	Passphrase string `json:"passphrase,omitempty"`
 }
 
 // UnsealTenantBarrierRequest represents a request to unseal a per-tenant
@@ -318,12 +321,15 @@ type TenantBarrierActionResponse struct {
 // TenantBarrierStatusResponse represents the current sealed/initialized state
 // and active strategy metadata of a per-tenant barrier.
 type TenantBarrierStatusResponse struct {
-	TenantID       string    `json:"tenant_id"`
-	Sealed         bool      `json:"sealed"`
-	Initialized    bool      `json:"initialized"`
-	Strategy       string    `json:"strategy"`
-	HardwareBacked bool      `json:"hardware_backed"`
-	Timestamp      time.Time `json:"timestamp"`
+	TenantID       string `json:"tenant_id"`
+	Sealed         bool   `json:"sealed"`
+	Initialized    bool   `json:"initialized"`
+	Strategy       string `json:"strategy"`
+	HardwareBacked bool   `json:"hardware_backed"`
+	// Isolation is the tenant's isolation type; only barrier, volume and
+	// raft tenants have a per-tenant barrier.
+	Isolation string    `json:"isolation,omitempty"`
+	Timestamp time.Time `json:"timestamp"`
 }
 
 // =============================================================================
@@ -366,7 +372,7 @@ type TenantManagerInterface interface {
 	// GetTenantDEKStatus returns the status of a tenant's DEK.
 	GetTenantDEKStatus(ctx context.Context, tenantID string) (*tenant.DEKStatus, error)
 	// InitTenantBarrier explicitly initializes a per-tenant barrier.
-	InitTenantBarrier(ctx context.Context, tenantID string) error
+	InitTenantBarrier(ctx context.Context, tenantID string, passphrase []byte) error
 	// UnsealTenantBarrier unseals a per-tenant barrier with the supplied key.
 	UnsealTenantBarrier(ctx context.Context, tenantID string, key []byte) error
 	// SealTenantBarrier seals a per-tenant barrier.
@@ -489,6 +495,9 @@ func (h *TenantHandlers) RegisterRoutes(router *mux.Router) {
 	router.HandleFunc("/api/v1/tenants/{id}/quotas", h.ownOrSystem(scopeTenantWrite, h.handleUpdateQuotas)).Methods(http.MethodPut)
 	router.HandleFunc("/api/v1/tenants/{id}/usage", h.ownOrSystem(scopeTenantRead, h.handleGetUsage)).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/tenants/{id}/check-quota", h.ownOrSystem(scopeTenantRead, h.handleCheckQuota)).Methods(http.MethodPost)
+	// The SDK path the webservice router serves, answered in the SDK's
+	// response shape (#2067); /check-quota above keeps its own shape.
+	router.HandleFunc("/api/v1/tenants/{id}/quota-check", h.ownOrSystem(scopeTenantRead, h.handleSDKCheckQuota)).Methods(http.MethodPost)
 
 	// DEK operations
 	router.HandleFunc("/api/v1/tenants/{id}/dek/rotate", h.ownOrSystem(scopeTenantWrite, h.handleRotateTenantDEK)).Methods(http.MethodPost)
@@ -1032,35 +1041,71 @@ func (h *TenantHandlers) handleGetUsage(w http.ResponseWriter, r *http.Request) 
 
 // handleCheckQuota handles POST /api/v1/tenants/{id}/check-quota
 func (h *TenantHandlers) handleCheckQuota(w http.ResponseWriter, r *http.Request) {
+	resp, ok := h.checkQuota(w, r)
+	if !ok {
+		return
+	}
+	h.writeJSON(w, http.StatusOK, resp)
+}
+
+// SDKCheckQuotaResponse is the quota decision in the shape of the
+// webservice router's /quota-check answer, which the JavaScript SDK reads.
+type SDKCheckQuotaResponse struct {
+	TenantID  string `json:"tenantId"`
+	Resource  string `json:"resource"`
+	Amount    int64  `json:"amount"`
+	Available bool   `json:"available"`
+	Message   string `json:"message,omitempty"`
+}
+
+// handleSDKCheckQuota handles POST /api/v1/tenants/{id}/quota-check: the
+// same decision as /check-quota, with the decision in `available`.
+func (h *TenantHandlers) handleSDKCheckQuota(w http.ResponseWriter, r *http.Request) {
+	resp, ok := h.checkQuota(w, r)
+	if !ok {
+		return
+	}
+	h.writeJSON(w, http.StatusOK, SDKCheckQuotaResponse{
+		TenantID:  resp.TenantID,
+		Resource:  resp.Resource,
+		Amount:    resp.Amount,
+		Available: resp.Allowed,
+		Message:   resp.Message,
+	})
+}
+
+// checkQuota decodes a quota check and asks the manager. On a failure it has
+// written the error and returns false.
+func (h *TenantHandlers) checkQuota(w http.ResponseWriter, r *http.Request) (CheckQuotaResponse, bool) {
 	ctx := r.Context()
 
 	if h.manager == nil {
 		h.writeError(w, http.StatusServiceUnavailable, ErrTenantManagerNotAvailable{})
-		return
+		return CheckQuotaResponse{}, false
 	}
 
 	vars := mux.Vars(r)
 	tenantID := vars["id"]
 	if tenantID == "" {
 		h.writeError(w, http.StatusBadRequest, ErrInvalidTenantID{})
-		return
+		return CheckQuotaResponse{}, false
 	}
 
 	var req CheckQuotaRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.writeError(w, http.StatusBadRequest, ErrInvalidRequestBody{Reason: err.Error()})
-		return
+		return CheckQuotaResponse{}, false
 	}
 
 	if req.Resource == "" {
 		h.writeError(w, http.StatusBadRequest, ErrMissingRequiredField{Field: "resource"})
-		return
+		return CheckQuotaResponse{}, false
 	}
 
 	resourceType := quota.ResourceType(req.Resource)
 	if !resourceType.IsValid() {
 		h.writeError(w, http.StatusBadRequest, ErrInvalidResourceType{Resource: req.Resource})
-		return
+		return CheckQuotaResponse{}, false
 	}
 
 	err := h.manager.CheckQuota(ctx, tenantID, resourceType, req.Amount)
@@ -1068,7 +1113,7 @@ func (h *TenantHandlers) handleCheckQuota(w http.ResponseWriter, r *http.Request
 	// unknown tenant, is an error the caller must see.
 	if err != nil && !tenant.IsQuotaExceeded(err) {
 		h.writeTenantError(w, "check_quota", err)
-		return
+		return CheckQuotaResponse{}, false
 	}
 
 	resp := CheckQuotaResponse{
@@ -1084,8 +1129,7 @@ func (h *TenantHandlers) handleCheckQuota(w http.ResponseWriter, r *http.Request
 	} else {
 		resp.Message = "quota available"
 	}
-
-	h.writeJSON(w, http.StatusOK, resp)
+	return resp, true
 }
 
 // =============================================================================
@@ -1211,21 +1255,22 @@ func (h *TenantHandlers) handleInitTenantBarrier(w http.ResponseWriter, r *http.
 		return
 	}
 
-	// Body is optional — accept and ignore decode errors when the body is empty.
+	// The body carries the operator's barrier passphrase, which is required,
+	// passed straight to the barrier and never stored or defaulted.
+	// Threshold/shares are refused as the gRPC TenantBarrierInit refuses
+	// them (docs/tenant/api.md): the per-tenant barrier returns no shares.
+	var req InitTenantBarrierRequest
 	if r.Body != nil && r.ContentLength != 0 {
-		var req InitTenantBarrierRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 			h.writeError(w, http.StatusBadRequest, ErrInvalidRequestBody{Reason: err.Error()})
 			return
 		}
-		// Threshold/shares are accepted for forward compatibility with the
-		// SDK's TenantBarrierInitRequest; the platform Manager currently
-		// performs deterministic init regardless of the values supplied. The
-		// gRPC server exhibits the same behaviour.
-		_ = req
 	}
-
-	if err := h.manager.InitTenantBarrier(ctx, tenantID); err != nil {
+	if req.Threshold != 0 || req.Shares != 0 {
+		h.writeError(w, http.StatusBadRequest, ErrInvalidRequestBody{Reason: fmt.Sprintf("tenant barrier init with Shamir threshold %d of %d shares is not supported: the per-tenant barrier initializes with its deterministic credential and returns no shares; send threshold and shares 0", req.Threshold, req.Shares)})
+		return
+	}
+	if err := h.manager.InitTenantBarrier(ctx, tenantID, []byte(req.Passphrase)); err != nil {
 		h.logger.Error("Failed to init tenant barrier", "error", err, "tenant_id", tenantID)
 		h.writeTenantError(w, "init_tenant_barrier", err)
 		return
@@ -1350,6 +1395,7 @@ func (h *TenantHandlers) handleTenantBarrierStatus(w http.ResponseWriter, r *htt
 		Initialized:    st.Initialized,
 		Strategy:       st.Strategy,
 		HardwareBacked: st.HardwareBacked,
+		Isolation:      st.Isolation,
 		Timestamp:      time.Now().UTC(),
 	}
 

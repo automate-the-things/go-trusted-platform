@@ -16,6 +16,7 @@ package commands
 import (
 	"log/slog"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
@@ -34,8 +35,12 @@ import (
 // answered every call with "tenant manager not initialized", served no
 // /api/v1/tenants route and refused tenant requests on QUIC (#730).
 //
-// The manager is IAM-only: DEK isolation and the VLAN, quota and bridge
-// subsystems stay off until they are constructed at startup too (#721).
+// The per-tenant barrier backend stays dark (platformBarrierClient): the
+// barrier status, init, unseal and seal routes list not-configured and the
+// console offers no barrier controls until the SDK has a tenant-bound tenant
+// client. DEK isolation
+// and the VLAN, quota and bridge subsystems stay off until they are
+// constructed at startup too (#721).
 func platformTenantManager(logger *logging.Logger, a *app.App) *tenant.Manager {
 	if a == nil {
 		return nil
@@ -50,13 +55,30 @@ func platformTenantManager(logger *logging.Logger, a *app.App) *tenant.Manager {
 		logger.Warn("platform tenant manager not wired: QuicBaaS IAM client unavailable")
 		return nil
 	}
-	mgr, err := newIAMOnlyTenantManager(iamClient.Tenant(), iamClient.Role())
+	bc := platformBarrierClient(logger, sdk.TenantMgmtService())
+	mgr, err := newIAMOnlyTenantManager(iamClient.Tenant(), iamClient.Role(), bc)
 	if err != nil {
 		logger.Warn("failed to construct platform tenant manager", "error", err)
 		return nil
 	}
-	logger.Info("platform tenant manager wired (IAM-only)")
+	logger.Info("platform tenant manager wired", "barrier", mgr.BarrierConfigured())
 	return mgr
+}
+
+// platformBarrierClient returns the per-tenant barrier backend the daemon
+// wires, which is none yet. go-quicbaas sdk/go has no tenant-bound tenant
+// client: every client tenant.SDKTenantClientFactory resolves shares the
+// SDK's QRDB transport, and docs/SPEC.md lines 31 and 77 require a client
+// per tenant. Until the SDK tags one, the barrier routes stay dark rather
+// than run on a shared client; svc is taken so the wiring is a one-line
+// change once it exists.
+func platformBarrierClient(logger *logging.Logger, svc quicbaassdk.TenantService) tenant.TenantBarrierClient {
+	if svc == nil {
+		logger.Warn("platform tenant barrier not wired: QuicBaaS tenant service unavailable")
+		return nil
+	}
+	logger.Info("platform tenant barrier dark: the QuicBaaS SDK has no tenant-bound tenant client")
+	return nil
 }
 
 // platformTenantID returns the platform's operating tenant — the firstboot
@@ -74,14 +96,16 @@ func platformTenantID(a *app.App) string {
 // newIAMOnlyTenantManager constructs a tenant.Manager over the IAM tenant
 // client with the subsystems that are not yet constructed at startup turned
 // off, so NewManager does not refuse it for a missing DEK, VLAN or bridge
-// dependency.
-func newIAMOnlyTenantManager(tc iam.TenantClient, rc tenant.RoleReconciler) (*tenant.Manager, error) {
+// dependency. bc is the per-tenant barrier backend; nil leaves the barrier
+// routes dark (BarrierConfigured false).
+func newIAMOnlyTenantManager(tc iam.TenantClient, rc tenant.RoleReconciler, bc tenant.TenantBarrierClient) (*tenant.Manager, error) {
 	cfg := tenant.DefaultConfig()
 	cfg.EnableDEKIsolation = false
 	return tenant.NewManager(&tenant.ManagerConfig{
-		IAMTenantClient: tc,
-		IAMRoleClient:   rc,
-		Config:          cfg,
-		Logger:          slog.Default(),
+		IAMTenantClient:     tc,
+		IAMRoleClient:       rc,
+		TenantBarrierClient: bc,
+		Config:              cfg,
+		Logger:              slog.Default(),
 	})
 }
