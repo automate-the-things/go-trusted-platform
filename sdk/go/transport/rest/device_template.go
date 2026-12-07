@@ -65,7 +65,19 @@ func encodeUpdateTemplate(args interface{}) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The handler requires the updated_at the caller read and refuses a
+	// UpdateTemplate replaces the template, and the handler keeps a stored
+	// field the body omits: send an empty description, config or match
+	// rules as an explicit clear (Codex P1 #2180).
+	if _, ok := body["description"]; !ok {
+		body["description"] = ""
+	}
+	if _, ok := body["config"]; !ok {
+		body["config"] = []byte{}
+	}
+	if _, ok := body["match_rules"]; !ok {
+		body["match_rules"] = nil
+	}
+	// The handler checks the updated_at the caller read and refuses a
 	// stale one with 409, so a read-modify-write cannot overwrite a newer
 	// write (F16). Send it at full precision: the handler compares exactly.
 	if ts := req.GetTemplate().GetUpdatedAt(); ts != nil {
