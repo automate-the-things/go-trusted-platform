@@ -73,23 +73,21 @@ func (sm *StateManager) restore(device *DeviceInfo) error {
 	return nil
 }
 
-// persist writes the current record of deviceID to the store, or deletes
-// it when the device is gone. It reads the record under storeMu, so of two
-// concurrent changes the last write is always the newest state.
-func (sm *StateManager) persist(deviceID string) error {
+// persistStore writes next, the record deviceID is about to publish, to
+// the store, or deletes the record when next is nil. persist calls it under
+// saveMu before memory publishes the change, so a failed write changes
+// nothing and the store's order is memory's order.
+func (sm *StateManager) persistStore(deviceID string, next *DeviceInfo) error {
 	if sm.store == nil {
 		return nil
 	}
-	sm.storeMu.Lock()
-	defer sm.storeMu.Unlock()
-	entryVal, loaded := sm.devices.Load(deviceID)
-	if !loaded {
+	if next == nil {
 		if err := sm.store.DeleteDevice(deviceID); err != nil {
 			return fmt.Errorf("pxe: delete device record %s: %w", deviceID, err)
 		}
 		return nil
 	}
-	if err := sm.store.SaveDevice(copyDeviceInfo(entryVal.(*deviceEntry).device)); err != nil {
+	if err := sm.store.SaveDevice(copyDeviceInfo(next)); err != nil {
 		return fmt.Errorf("pxe: save device record %s: %w", deviceID, err)
 	}
 	return nil
