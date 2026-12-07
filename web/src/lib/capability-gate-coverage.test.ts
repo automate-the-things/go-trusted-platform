@@ -74,8 +74,6 @@ const PENDING: string[] = [
   // slice 6: KMS, CA and storage
   // slice 7: platform and TPM reads
   '(dashboard)/platform/logs/page.tsx',
-  '(dashboard)/tpm/keys/page.tsx',
-  '(dashboard)/tpm/status/page.tsx',
 ]
 
 const srcDir = webPath('src')
