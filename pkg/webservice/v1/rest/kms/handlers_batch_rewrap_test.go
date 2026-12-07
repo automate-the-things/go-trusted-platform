@@ -80,10 +80,11 @@ func serveConsoleKMS(t *testing.T, crypto cryptoclient.Client, path, body string
 	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
 		t.Fatalf("decode %s: %v", rec.Body.String(), err)
 	}
-	if data, ok := env["data"].(map[string]any); ok {
-		return data
+	data, ok := env["payload"].(map[string]any)
+	if !ok {
+		t.Fatalf("POST %s: no payload object in %s", path, rec.Body.String())
 	}
-	return env
+	return data
 }
 
 // The console KMS card's batch and rewrap operations reach the crypto
