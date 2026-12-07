@@ -95,11 +95,11 @@ describe('Identity', () => {
     );
   });
 
-  it('Delete IAK shows the daemon refusal', async () => {
+  it('offers no Delete IAK control: the daemon refuses DeleteIAK on every transport', async () => {
     await renderLoaded();
-    await fireEvent.click(screen.getByRole('button', { name: 'Delete IAK' }));
-    expect(idevid.DeleteIAK).toHaveBeenCalledTimes(1);
-    expect((await screen.findByRole('alert')).textContent).toContain('IAK delete refused');
+    expect(screen.queryByRole('button', { name: 'Delete IAK' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Delete IAK certificate' })).toBeTruthy();
+    expect(idevid.DeleteIAK).not.toHaveBeenCalled();
   });
 
   it('Install IDevID certificate sends the PEM base64-encoded', async () => {
