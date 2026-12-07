@@ -384,6 +384,9 @@ func (s *LUKSService) RemoveKey(ctx context.Context, req *LUKSRemoveKeyRequest) 
 	if req == nil || req.Device == "" {
 		return ErrLUKSDeviceRequired
 	}
+	if !req.Confirm {
+		return ErrLUKSConfirmRequired
+	}
 	b := s.Backend()
 	if b == nil {
 		return ErrLUKSNotConfigured

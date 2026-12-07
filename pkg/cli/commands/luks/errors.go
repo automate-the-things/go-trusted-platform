@@ -72,6 +72,14 @@ type ErrSlotRequired struct{}
 // Error implements the error interface.
 func (ErrSlotRequired) Error() string { return "luks: --slot is required" }
 
+// ErrConfirmRequired indicates remove-key was run without --confirm.
+type ErrConfirmRequired struct{}
+
+// Error implements the error interface.
+func (ErrConfirmRequired) Error() string {
+	return "luks: remove-key is destructive; pass --confirm to proceed"
+}
+
 // ErrInvalidSlot indicates --slot was outside the LUKS2 valid range (0-31).
 type ErrInvalidSlot struct {
 	Slot int32

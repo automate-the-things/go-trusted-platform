@@ -290,6 +290,9 @@ func (c *CLIAdapter) RemoveKey(ctx context.Context, req *lukssdk.RemoveKeyReques
 		"--device", req.Device,
 		"--slot", strconv.Itoa(int(req.Slot)),
 	}
+	if req.Confirm {
+		args = append(args, "--confirm")
+	}
 	out, err := c.runCommand(ctx, args...)
 	if err != nil {
 		return nil, err
