@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sort"
 )
 
 // PXEDevice is the durable record of one PXE device (ruling 1372 data-store
@@ -80,7 +81,33 @@ func (e ErrVersionConflict) Error() string {
 const (
 	pxeDeviceKeyPrefix = "pxe/devices/"
 	pxeMACKeyPrefix    = "pxe/devices_by_mac/"
+	pxeStateKeyPrefix  = "pxe/devices_by_state/"
+	pxeTenantKeyPrefix = "pxe/devices_by_tenant/"
 )
+
+// stateIndexKey and tenantIndexKey are the secondary index entries of the
+// State and TenantID fields: <prefix><value>/<device ID>, valued with the ID.
+func stateIndexKey(state ProvisioningState, id string) string {
+	return pxeStateKeyPrefix + string(state) + "/" + id
+}
+
+func tenantIndexKey(tenant, id string) string {
+	return pxeTenantKeyPrefix + recordTenant(tenant) + "/" + id
+}
+
+// recordTenant is the tenant a record is indexed under: the system tenant
+// when it carries none.
+func recordTenant(tenant string) string {
+	if tenant == "" {
+		return pxeSystemTenant
+	}
+	return tenant
+}
+
+// indexKeys returns the state and tenant index keys of rec.
+func indexKeys(rec *PXEDevice) []string {
+	return []string{stateIndexKey(rec.State, rec.ID), tenantIndexKey(rec.TenantID, rec.ID)}
+}
 
 // deviceStore keeps PXE devices durably on a qrdb KV store.
 type deviceStore struct {
@@ -140,6 +167,16 @@ func (s *deviceStore) Create(ctx context.Context, dev *PXEDevice) error {
 	}
 	if !claimed {
 		return ErrDeviceAlreadyExists{MACAddress: mac}
+	}
+	// Index entries go in before the record, so a writer that stops in
+	// between leaves a stale entry (Query drops it), never a record the
+	// indexes miss. A refused create leaves its entries to that filter too:
+	// another writer of the same ID may own them.
+	if err := s.putIndexes(ctx, &rec); err != nil {
+		if _, relErr := s.kv.CompareAndDelete(ctx, macKey(mac), []byte(rec.ID)); relErr != nil {
+			err = errors.Join(err, fmt.Errorf("pxe: release MAC %s: %w", mac, relErr))
+		}
+		return err
 	}
 	stored, err := s.kv.PutIfAbsent(ctx, deviceKey(rec.ID), body)
 	if err != nil || !stored {
@@ -234,6 +271,9 @@ func (s *deviceStore) CompareAndSwap(ctx context.Context, next *PXEDevice, expec
 	if err != nil {
 		return fmt.Errorf("pxe: encode device %s: %w", rec.ID, err)
 	}
+	if err := s.putIndexes(ctx, &rec); err != nil {
+		return err
+	}
 	swapped, err := s.kv.CompareAndSwap(ctx, deviceKey(rec.ID), curBody, body)
 	if err != nil {
 		return fmt.Errorf("pxe: swap device %s: %w", rec.ID, err)
@@ -244,6 +284,19 @@ func (s *deviceStore) CompareAndSwap(ctx context.Context, next *PXEDevice, expec
 			actual = now.Version
 		}
 		return ErrVersionConflict{DeviceID: rec.ID, Expected: expectedVersion, Actual: actual}
+	}
+	// Re-assert the new entries after the swap: a writer releasing them
+	// for an older version may have removed them in between.
+	if err := s.putIndexes(ctx, &rec); err != nil {
+		return err
+	}
+	newKeys := indexKeys(&rec)
+	for i, old := range indexKeys(cur) {
+		if old != newKeys[i] {
+			if err := s.releaseIndex(ctx, old, rec.ID); err != nil {
+				return err
+			}
+		}
 	}
 	next.MAC = rec.MAC
 	next.Version = rec.Version
@@ -263,7 +316,98 @@ func (s *deviceStore) Delete(ctx context.Context, id string) error {
 	if _, err := s.kv.CompareAndDelete(ctx, macKey(rec.MAC), []byte(id)); err != nil {
 		return fmt.Errorf("pxe: release MAC %s: %w", rec.MAC, err)
 	}
+	for _, key := range indexKeys(rec) {
+		if err := s.releaseIndex(ctx, key, id); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// putIndexes adds rec's state and tenant index entries if absent.
+func (s *deviceStore) putIndexes(ctx context.Context, rec *PXEDevice) error {
+	for _, key := range indexKeys(rec) {
+		if _, err := s.kv.PutIfAbsent(ctx, key, []byte(rec.ID)); err != nil {
+			return fmt.Errorf("pxe: index device %s: %w", rec.ID, err)
+		}
+	}
+	return nil
+}
+
+// releaseIndex removes the index entry key of device id, then re-reads the
+// record: if a concurrent write moved the device back to the value key
+// indexes, the entry is put back, so a live record never loses its entry.
+func (s *deviceStore) releaseIndex(ctx context.Context, key, id string) error {
+	if _, err := s.kv.CompareAndDelete(ctx, key, []byte(id)); err != nil {
+		return fmt.Errorf("pxe: release index %s: %w", key, err)
+	}
+	_, now, err := s.load(ctx, id)
+	if err != nil {
+		var nf ErrDeviceNotFound
+		if errors.As(err, &nf) {
+			return nil
+		}
+		return err
+	}
+	for _, live := range indexKeys(now) {
+		if live == key {
+			return s.putIndexes(ctx, now)
+		}
+	}
+	return nil
+}
+
+// Query returns the stored devices in state and owned by tenant; an empty
+// argument does not filter. It reads the state index when state is set,
+// else the tenant index, and lists every device only with neither. Each
+// index entry is checked against its record, so stale entries are dropped.
+// The result is sorted by device ID.
+func (s *deviceStore) Query(ctx context.Context, state ProvisioningState, tenant string) ([]*PXEDevice, error) {
+	var prefix string
+	switch {
+	case state != "":
+		prefix = pxeStateKeyPrefix + string(state) + "/"
+	case tenant != "":
+		prefix = pxeTenantKeyPrefix + tenant + "/"
+	default:
+		out, err := s.List(ctx)
+		if err != nil {
+			return nil, err
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+		return out, nil
+	}
+	var ids []string
+	err := s.kv.Scan(ctx, prefix, func(_ string, value []byte) error {
+		ids = append(ids, string(value))
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("pxe: query index %s: %w", prefix, err)
+	}
+	sort.Strings(ids)
+	out := make([]*PXEDevice, 0, len(ids))
+	for i, id := range ids {
+		if i > 0 && ids[i-1] == id {
+			continue
+		}
+		_, rec, err := s.load(ctx, id)
+		if err != nil {
+			var nf ErrDeviceNotFound
+			if errors.As(err, &nf) {
+				continue
+			}
+			return nil, err
+		}
+		if state != "" && rec.State != state {
+			continue
+		}
+		if tenant != "" && recordTenant(rec.TenantID) != tenant {
+			continue
+		}
+		out = append(out, rec)
+	}
+	return out, nil
 }
 
 // List returns every stored device.
