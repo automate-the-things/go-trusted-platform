@@ -411,3 +411,69 @@ func TestBMCBinding_InventoryNeedsAConnection(t *testing.T) {
 		t.Fatal("GetSystemInfo without a connection returned no error")
 	}
 }
+
+// provisionServer answers Provision and ProvisionStatus and records what
+// each call asked for.
+type provisionServer struct {
+	platformv1.UnimplementedBMCServiceServer
+	profile uint64
+	isoURL  string
+}
+
+func (s *provisionServer) Provision(_ context.Context, req *platformv1.BMCProvisionRequest) (*platformv1.BMCProvisionResponse, error) {
+	s.profile = req.GetProfileId()
+	s.isoURL = req.GetIsoUrl()
+	return &platformv1.BMCProvisionResponse{
+		ProvisionId: "prov-1",
+		Status:      platformv1.BMCProvisioningStatus_BMC_PROVISIONING_STATUS_PENDING,
+	}, nil
+}
+
+func (s *provisionServer) ProvisionStatus(_ context.Context, req *platformv1.BMCProvisionStatusRequest) (*platformv1.BMCProvisionStatusResponse, error) {
+	s.profile = req.GetProfileId()
+	return &platformv1.BMCProvisionStatusResponse{
+		Status:  platformv1.BMCProvisioningStatus_BMC_PROVISIONING_STATUS_INSTALLING,
+		Message: "installing the OS",
+	}, nil
+}
+
+func TestBMCBinding_ProvisionSendsTheProfileAndURL(t *testing.T) {
+	server := &provisionServer{}
+	binding := bmcBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, BMC: server})
+
+	result, err := binding.Provision(6, "  http://images.lan/alpine.iso ")
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if server.profile != 6 || server.isoURL != "http://images.lan/alpine.iso" {
+		t.Fatalf("server saw profile %d url %q; want 6 and the trimmed URL", server.profile, server.isoURL)
+	}
+	if result["provisionId"] != "prov-1" || result["status"] != "BMC_PROVISIONING_STATUS_PENDING" {
+		t.Fatalf("result %v; want prov-1 PENDING", result)
+	}
+}
+
+func TestBMCBinding_ProvisionStatusReturnsTheProgress(t *testing.T) {
+	server := &provisionServer{}
+	binding := bmcBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, BMC: server})
+
+	result, err := binding.ProvisionStatus(8)
+	if err != nil {
+		t.Fatalf("ProvisionStatus: %v", err)
+	}
+	if server.profile != 8 || result["status"] != "BMC_PROVISIONING_STATUS_INSTALLING" || result["message"] != "installing the OS" {
+		t.Fatalf("profile %d, result %v; want profile 8 INSTALLING", server.profile, result)
+	}
+}
+
+func TestBMCBinding_ProvisionNeedsAConnection(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	binding := NewBMCBinding(logger, NewConnectionBinding(logger))
+
+	if _, err := binding.Provision(1, ""); err == nil {
+		t.Fatal("Provision without a connection returned no error")
+	}
+	if _, err := binding.ProvisionStatus(1); err == nil {
+		t.Fatal("ProvisionStatus without a connection returned no error")
+	}
+}
