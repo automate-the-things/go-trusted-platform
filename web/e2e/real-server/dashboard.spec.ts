@@ -15,8 +15,6 @@ import { unwrapPayload, wireCount } from './fixtures/wire';
  *   - Error Handling "network failure", "loading state", "API error
  *     responses" and Loading States "loading state while fetching": they
  *     only exercised route.abort / delayed / 500 fulfilments.
- *   - Member Access: the harness seeds an admin only; there is no member
- *     session to log in with.
  *   - The fixed counts (42 users, 15 devices, 87 certificates) and metric
  *     values (45.2 %, ...): replaced by the values the server returns.
  */
