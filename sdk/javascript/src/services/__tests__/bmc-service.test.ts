@@ -239,8 +239,44 @@ describe('BMCService', () => {
     );
   });
 
-  it('has no enrollBMC method until the server enroll path takes a profile ID', () => {
-    expect('enrollBMC' in service).toBe(false);
+  it('enrollBMC posts the device and flags to /v1/bmc/{id}/enroll with retries off', async () => {
+    const enrolled = {
+      device_id: '20',
+      endpoint: 'https://bmc.example:443',
+      hostname: 'bmc.example',
+      pin_spki_sha256: 'aa',
+      factory_cert_meta: {
+        subject: 'CN=bmc',
+        issuer: 'CN=bmc',
+        serial_number: '01',
+        not_before: '2026-01-01T00:00:00Z',
+        not_after: '2027-01-01T00:00:00Z',
+        spki_sha256: 'aa',
+        sha256: 'bb',
+        captured_at: '2026-12-07T00:00:00Z',
+      },
+      steps: [{ name: 'trust', ok: true }],
+    };
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: enrolled });
+
+    const res = await service.enrollBMC(7, { device_id: '20', replace_certificate: false });
+
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    expect(mockClient.post).toHaveBeenCalledWith(
+      '/v1/bmc/7/enroll',
+      { device_id: '20', replace_certificate: false },
+      noRetry,
+    );
+    expect(res.data?.device_id).toBe('20');
+    expect(res.data?.steps[0]?.name).toBe('trust');
+  });
+
+  it('enrollBMC with no options posts an empty body (re-enrolls the enrolled device)', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { steps: [] } });
+
+    await service.enrollBMC('7');
+
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/bmc/7/enroll', {}, noRetry);
   });
 
   it('restoreFactoryCert posts to /v1/bmc/{id}/cert/restore with retries off and returns the new cert meta', async () => {
