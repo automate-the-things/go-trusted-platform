@@ -2957,7 +2957,8 @@ coverage-vtpm:
 # - pkg/compute/podman$$: Requires OCI runtime
 # - pkg/cli$$: Config loading depends on system state
 # - pkg/app$$: Platform initialization requires TPM, KMS, DNS, stores
-# - pkg/webservice$$: STALE as of 2026-12-07 (#2796) — the package's tests need\n#   no host TLS or CA setup and pass in about 0.1 s; re-added through
+# - pkg/webservice$$: STALE as of 2026-12-07 (#2796) — the package's tests need
+#   no host TLS or CA setup and pass in about 0.1 s; re-added through
 #   TEST_UNIT_PKGS (see below). While excluded, main carried a red
 #   TestProvisioningSurface_DocumentedExampleLoads that no CI run saw.
 # - pkg/dns$$: DNSSEC requires XKMS/QuicBaaS key stores
