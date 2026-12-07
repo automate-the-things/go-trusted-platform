@@ -88,6 +88,32 @@ const trimmed: Record<string, string[]> = {
     'should handle fetch vTPM error',
     'should handle create vTPM error',
   ],
+  iam: [
+    // Users, roles, groups, permissions: injected 500s, a held spinner, an
+    // empty tenant the signed-in admin always belongs to, and group members
+    // and memberships no page shows (iam-users-port, iam-access-port gaps).
+    'should show empty state when no users',
+    'should show loading state',
+    'should show group memberships',
+    'should add member to group',
+    'should remove member from group',
+    'should show empty state when no permissions',
+    'should handle fetch users error',
+    'should handle fetch roles error',
+    'should handle fetch groups error',
+    // API credentials: the register ClientSecret the server drops
+    // (iam-tokens-port fixmes), injected 500s and a held spinner.
+    'should register a new application and show secret',
+    'should rotate application secret',
+    'should handle API errors gracefully',
+    'should handle register application error',
+    'should display grant types badges',
+    'should show loading state',
+    'should copy secret to clipboard',
+    // Applications: an injected 500 and a held spinner.
+    'should handle API errors gracefully',
+    'should show loading state',
+  ],
 };
 for (const [name, kept] of Object.entries(trimmed)) {
   const spec = fs.readFileSync(path.join(import.meta.dirname, '..', `${name}.spec.ts`), 'utf8');
