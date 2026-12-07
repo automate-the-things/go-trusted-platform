@@ -191,8 +191,12 @@ func (r *IAMRouter) registerFlatRoutes(router *mux.Router) {
 	// Permissions
 	router.Handle("/permissions/check", r.tenantScoped(r.handlers.CheckPermission)).Methods("POST")
 
-	// Token verification
+	// Tokens: verify is served; issue and revoke answer 501 with their
+	// reason (OIDC login issues tokens). /tokens/verify is registered
+	// before /tokens/{id}.
 	router.Handle("/tokens/verify", r.tenantScoped(r.handlers.VerifyToken)).Methods("POST")
+	router.Handle("/tokens", r.tenantScoped(r.handlers.CreateToken)).Methods("POST")
+	router.Handle("/tokens/{id}", r.tenantScoped(r.handlers.RevokeToken)).Methods("DELETE")
 
 	// Applications
 	router.Handle("/apps", r.tenantScoped(r.handlers.RegisterApp)).Methods("POST")
