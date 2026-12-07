@@ -18,6 +18,7 @@ package tpm
 import (
 	"context"
 	"encoding/json"
+	"os"
 )
 
 var _ IdentityCommands = (*CLIAdapter)(nil)
@@ -95,6 +96,50 @@ func (c *CLIAdapter) IAKCert(ctx context.Context) (*IdentityCertResult, error) {
 func (c *CLIAdapter) IAKDelete(ctx context.Context) (*IdentityDeleteResult, error) {
 	var result IdentityDeleteResult
 	if err := c.runJSON(ctx, "tpm iak delete", &result, "tpm", "iak", "delete"); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// IAKInstall writes certPEM to a temporary file and runs `tpm iak install
+// --cert-file <file>` (InstallIAKCertificate).
+func (c *CLIAdapter) IAKInstall(ctx context.Context, certPEM string) (*IdentityInstallResult, error) {
+	return c.installCert(ctx, "iak", certPEM)
+}
+
+// IDevIDCert runs `tpm idevid certificate` (GetIDevIDCertificate).
+func (c *CLIAdapter) IDevIDCert(ctx context.Context) (*IdentityCertResult, error) {
+	var result IdentityCertResult
+	if err := c.runJSON(ctx, "tpm idevid certificate", &result, "tpm", "idevid", "certificate"); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// IDevIDInstall writes certPEM to a temporary file and runs `tpm idevid
+// install --cert-file <file>` (InstallIDevIDCertificate).
+func (c *CLIAdapter) IDevIDInstall(ctx context.Context, certPEM string) (*IdentityInstallResult, error) {
+	return c.installCert(ctx, "idevid", certPEM)
+}
+
+// installCert runs `tpm <key> install --cert-file` on a temporary copy of
+// certPEM.
+func (c *CLIAdapter) installCert(ctx context.Context, key, certPEM string) (*IdentityInstallResult, error) {
+	method := "tpm " + key + " install"
+	f, err := os.CreateTemp("", "identity-cli-"+key+"-*.pem")
+	if err != nil {
+		return nil, ErrCallFailed{Protocol: "CLI", Method: method, Err: err}
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.WriteString(certPEM); err != nil {
+		_ = f.Close()
+		return nil, ErrCallFailed{Protocol: "CLI", Method: method, Err: err}
+	}
+	if err := f.Close(); err != nil {
+		return nil, ErrCallFailed{Protocol: "CLI", Method: method, Err: err}
+	}
+	var result IdentityInstallResult
+	if err := c.runJSON(ctx, method, &result, "tpm", key, "install", "--cert-file", f.Name()); err != nil {
 		return nil, err
 	}
 	return &result, nil
