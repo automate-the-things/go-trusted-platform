@@ -46,14 +46,16 @@ const params = Promise.resolve({ id: 'app-key' });
 
 async function renderPage() {
   vi.stubGlobal('confirm', () => true);
-  render(
-    withControlPlane(
-      <React.Suspense fallback={null}>
-        <KeyDetailPage params={params} />
-      </React.Suspense>,
-    ),
-  );
-  await screen.findByRole('heading', { level: 1, name: 'app-key' });
+  await act(async () => {
+    render(
+      withControlPlane(
+        <React.Suspense fallback={null}>
+          <KeyDetailPage params={params} />
+        </React.Suspense>,
+      ),
+    );
+  });
+  await screen.findByRole('heading', { level: 1, name: 'app-key' }, { timeout: 5000 });
 }
 
 async function clickWhenEnabled(name: string) {

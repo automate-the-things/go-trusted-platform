@@ -1270,6 +1270,32 @@ test.describe('KMS (Key Management System)', () => {
 
       await mockKmsApi(page, { initialKeys: [key] });
       await mockTenantApi(page);
+      // Disable sets the status through UpdateKeyStatus (#2057), gated on
+      // the capabilities listing; it no longer deletes the key.
+      await page.route('**/api/v1/capabilities', (route: Route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            capabilities: [{ op: 'PUT /api/v1/kms/keys/{name}/status', kind: 'route', enabled: true }],
+            total: 1,
+            enabled: 1,
+          }),
+        }),
+      );
+      const statusBodies: unknown[] = [];
+      await page.route('**/api/v1/kms/keys/disable-from-details/status', async (route: Route, request: Request) => {
+        if (request.method() !== 'PUT') {
+          await route.fallback();
+          return;
+        }
+        statusBodies.push(request.postDataJSON());
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ key_id: 'disable-from-details', version: 1, status: 'DISABLED' }),
+        });
+      });
 
       await page.goto('/kms/disable-from-details');
 
@@ -1281,6 +1307,7 @@ test.describe('KMS (Key Management System)', () => {
 
       // Should show success message
       await expect(page.getByText(/disabled|success/i).first()).toBeVisible();
+      expect(statusBodies).toEqual([{ status: 'DISABLED' }]);
     });
 
     test('should delete key from details page', async ({ page }) => {
