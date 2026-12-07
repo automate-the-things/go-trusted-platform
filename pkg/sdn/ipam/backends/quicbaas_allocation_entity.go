@@ -79,6 +79,20 @@ func (s *allocationEntityStore) create(ctx context.Context, alloc *ipam.Allocati
 	return conflict
 }
 
+// save rewrites the allocation that holds alloc.IP (a renewal or a status
+// change); the address and pool keep their index entries.
+func (s *allocationEntityStore) save(ctx context.Context, alloc *ipam.Allocation) error {
+	if alloc == nil || !alloc.IP.IsValid() {
+		return ipam.ErrInvalidIP
+	}
+	addr := alloc.IP.String()
+	e := &allocationEntity{ID: stringToID(addr), PoolID: alloc.PoolID, Address: addr, Allocation: alloc}
+	if err := s.dao.Save(ctx, e); err != nil {
+		return &ipam.ErrStorageOperation{Operation: "put", Key: addr, Cause: err}
+	}
+	return nil
+}
+
 // get returns the allocation holding ip, or ErrAllocationNotFound.
 func (s *allocationEntityStore) get(ctx context.Context, ip netip.Addr) (*ipam.Allocation, error) {
 	addr := ip.String()

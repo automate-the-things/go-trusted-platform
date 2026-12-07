@@ -1033,6 +1033,10 @@ func (d *QuicBaaSBackend) Renew(ctx context.Context, ip netip.Addr) error {
 		alloc.ExpiresAt = now.Add(pool.DefaultLeaseDuration)
 	}
 
+	if d.allocs != nil {
+		return d.allocs.save(ctx, alloc)
+	}
+
 	allocData, err := json.Marshal(alloc)
 	if err != nil {
 		return &ipam.ErrSerialization{EntityType: "allocation", Operation: "marshal", Cause: err}
@@ -1205,14 +1209,20 @@ func (d *QuicBaaSBackend) ExpireInactive(ctx context.Context, poolID string) ([]
 		if now.Sub(alloc.LastSeen) > inactivityTimeout {
 			alloc.Status = ipam.AllocationStatusExpired
 
-			allocData, err := json.Marshal(alloc)
-			if err != nil {
-				continue
-			}
+			if d.allocs != nil {
+				if err := d.allocs.save(ctx, alloc); err != nil {
+					continue
+				}
+			} else {
+				allocData, err := json.Marshal(alloc)
+				if err != nil {
+					continue
+				}
 
-			allocID := stringToID(alloc.IP.String())
-			if err := d.client.Put(ctx, entityTypeAllocation, allocID, allocData); err != nil {
-				continue
+				allocID := stringToID(alloc.IP.String())
+				if err := d.client.Put(ctx, entityTypeAllocation, allocID, allocData); err != nil {
+					continue
+				}
 			}
 
 			expired = append(expired, alloc)
