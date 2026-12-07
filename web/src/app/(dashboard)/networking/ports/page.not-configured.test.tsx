@@ -1,5 +1,10 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+// #2033: every op served; the gates are tested in page.capability-gate.test.tsx.
+vi.mock('@/hooks/use-capabilities', () => ({
+  useCapabilities: () => ({ loading: false, error: undefined, capability: () => ({ enabled: true }) }),
+}));
 import type { ReactNode } from 'react';
 
 import { refused, stubControlPlane, withControlPlane } from '@/test/control-plane-fetch';
