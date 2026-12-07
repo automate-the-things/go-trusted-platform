@@ -39,7 +39,8 @@ import DeviceProfilesPage from './page';
 const OP_ASSIGN = 'POST /api/v1/device/profiles/{id:[0-9]+}/assign';
 const OP_UNASSIGN = 'POST /api/v1/device/profiles/{id:[0-9]+}/unassign';
 
-const PROFILE = { id: '7', name: 'Edge Box', model: 'RPi4', role: 'edge' };
+const PROFILE = { id: '7', name: 'Edge Box', model: 'RPi4', role: 'edge', assigned: true };
+const UNASSIGNED = { id: '8', name: 'Spare Box', model: 'RPi4', role: 'edge' };
 
 function caps(off: string[] = []): Answer {
   const capabilities = [OP_ASSIGN, OP_UNASSIGN].map((op) =>
@@ -96,6 +97,19 @@ describe('DeviceProfilesPage: assign and unassign', () => {
     await waitFor(() => expect(item('Assign to device').getAttribute('data-capability-enabled')).toBe('true'));
     fireEvent.click(item('Assign to device'));
     expect((await screen.findByTestId('assign-dialog')).textContent).toBe('Edge Box');
+  });
+
+  it('offers Unassign only on the row with an assigned device', async () => {
+    stubControlPlane(routes({ 'GET /api/v1/device/profiles': ok({ profiles: [PROFILE, UNASSIGNED], total: 2 }) }));
+    await renderLoaded();
+    await screen.findByText('Spare Box');
+
+    const assignedRow = screen.getByText('Edge Box').closest('tr');
+    const spareRow = screen.getByText('Spare Box').closest('tr');
+    if (!assignedRow || !spareRow) throw new Error('missing profile rows');
+    expect(within(assignedRow).queryByText('Unassign from device')).not.toBeNull();
+    expect(within(spareRow).queryByText('Unassign from device')).toBeNull();
+    expect(within(spareRow).queryByText('Assign to device')).not.toBeNull();
   });
 
   it('unassigns a confirmed profile through its unassign path and refetches', async () => {
