@@ -450,6 +450,14 @@ func (d *QuicBaaSBackend) DeletePool(ctx context.Context, poolID string) error {
 		return ipam.ErrInvalidPoolID
 	}
 
+	// Pools are deleted only on the qrdb entity store, which drops the
+	// unique Name and CIDR indexes with the pool. The raw-KV delete with its
+	// hand cleanup of the ipam_index rows is retired: a backend built
+	// without a store (rows not yet moved by MigrateLegacy) refuses it.
+	if d.pools == nil {
+		return ipam.ErrBackendUnavailable
+	}
+
 	// Get pool to check for allocations
 	pool, err := d.GetPool(ctx, poolID)
 	if err != nil {
@@ -477,34 +485,15 @@ func (d *QuicBaaSBackend) DeletePool(ctx context.Context, poolID string) error {
 	// delete stops before the pool, so a retry finds the pool and finishes:
 	// no allocation entity outlives its pool and keeps its address held.
 	for _, alloc := range allocations {
-		if d.allocs != nil {
-			if err := d.allocs.release(ctx, alloc.IP); err != nil {
-				return &ipam.ErrPoolOperationFailed{PoolID: poolID, Operation: "delete", Cause: err}
-			}
-			continue
+		if err := d.allocs.release(ctx, alloc.IP); err != nil {
+			return &ipam.ErrPoolOperationFailed{PoolID: poolID, Operation: "delete", Cause: err}
 		}
-		allocID := stringToID(alloc.IP.String())
-		d.client.Delete(ctx, entityTypeAllocation, allocID)
 	}
 
-	if d.pools != nil {
-		// The store drops the Name and CIDR indexes with the pool.
-		if err := d.pools.delete(ctx, pool); err != nil {
-			return err
-		}
-		d.logger.Info("pool deleted", slog.String("id", poolID))
-		return nil
+	// The store drops the Name and CIDR indexes with the pool.
+	if err := d.pools.delete(ctx, pool); err != nil {
+		return err
 	}
-
-	// Delete the pool record first: it is the commit point. Index rows left
-	// behind are stale and ignored by every reader.
-	id := stringToID(poolID)
-	if err := d.client.Delete(ctx, entityTypePool, id); err != nil {
-		return &ipam.ErrStorageOperation{Operation: "delete", Key: poolID, Cause: err}
-	}
-	d.deleteOwnedIndexRow(ctx, poolID, nameIndexKey(pool.Name))
-	d.deleteOwnedIndexRow(ctx, poolID, cidrIndexKey(pool.CIDR))
-
 	d.logger.Info("pool deleted", slog.String("id", poolID))
 	return nil
 }
@@ -1172,25 +1161,6 @@ func (d *QuicBaaSBackend) Close() error {
 }
 
 // Helper functions
-
-// deleteOwnedIndexRow deletes the ipam_index row id only while it still
-// names poolID, so a row another pool has since taken over is kept. The
-// caller holds poolMu, which makes the read and the delete atomic within
-// this backend. A failure is logged: a row left behind is stale and every
-// reader verifies it against the pool record.
-func (d *QuicBaaSBackend) deleteOwnedIndexRow(ctx context.Context, poolID string, id uint64) {
-	data, found, err := d.client.Get(ctx, entityTypeIndex, id)
-	if err != nil {
-		d.logger.Warn("failed to read index row", slog.String("pool", poolID), slog.Any("error", err))
-		return
-	}
-	if !found || string(data) != poolID {
-		return
-	}
-	if err := d.client.Delete(ctx, entityTypeIndex, id); err != nil {
-		d.logger.Warn("failed to delete index row", slog.String("pool", poolID), slog.Any("error", err))
-	}
-}
 
 // checkCIDROverlap checks if a CIDR overlaps with existing pools.
 func (d *QuicBaaSBackend) checkCIDROverlap(ctx context.Context, cidr netip.Prefix, excludePoolID string) error {
