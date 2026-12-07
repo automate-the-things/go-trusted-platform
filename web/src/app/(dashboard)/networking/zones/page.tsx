@@ -31,6 +31,7 @@ import {
 import { useToast } from '@/hooks/use-toast';
 import { useSDN } from '@/hooks';
 import { Gated } from '@/components/features/capabilities/gated';
+import { NotEnabled } from '@/components/features/capabilities/not-enabled';
 import { useCapabilities } from '@/hooks/use-capabilities';
 import type { ApiResponse, CreateNetworkZoneRequest, NetworkZoneSpec } from 'trusted-platform-sdk';
 import { zoneChangeToast } from './zone-change';
@@ -638,11 +639,7 @@ export default function ZonesPage() {
             </Button>
           </Gated>
         </div>
-        <Alert data-testid="zones-unavailable">
-          <AlertCircle className="h-4 w-4" />
-          <AlertTitle>Zones unavailable</AlertTitle>
-          <AlertDescription>{listCap.reason}</AlertDescription>
-        </Alert>
+        <NotEnabled testId="zones-not-enabled" title="Network zones" reason={listCap.reason} />
       </div>
     );
   }
