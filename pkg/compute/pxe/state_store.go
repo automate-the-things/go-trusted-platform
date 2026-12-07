@@ -114,11 +114,10 @@ func (sm *StateManager) SetTenant(deviceID, tenantID string) error {
 	}
 	const maxRetries = 10
 	for attempt := 0; attempt < maxRetries; attempt++ {
-		entryVal, loaded := sm.devices.Load(deviceID)
-		if !loaded {
-			return ErrDeviceNotFound{DeviceID: deviceID}
+		entry, err := sm.loadEntry(deviceID)
+		if err != nil {
+			return err
 		}
-		entry := entryVal.(*deviceEntry)
 		if entry.tenant() == tenantID {
 			return nil
 		}
@@ -189,6 +188,35 @@ func (sm *StateManager) refresh(ctx context.Context, deviceID string) error {
 	}
 	sm.cacheNewer(deviceID, entry)
 	return nil
+}
+
+// loadEntry returns the device's current entry for a write. A store-backed
+// manager reads it from the shared store, so a peer manager that never cached
+// the device still finds it (and a device deleted by a peer is not found); the
+// in-memory manager reads its map.
+func (sm *StateManager) loadEntry(deviceID string) (*deviceEntry, error) {
+	if sm.store == nil {
+		val, ok := sm.devices.Load(deviceID)
+		if !ok {
+			return nil, ErrDeviceNotFound{DeviceID: deviceID}
+		}
+		return val.(*deviceEntry), nil
+	}
+	rec, err := sm.store.Get(context.Background(), deviceID)
+	if err != nil {
+		var nf ErrDeviceNotFound
+		if errors.As(err, &nf) {
+			sm.dropCached(deviceID)
+			return nil, ErrDeviceNotFound{DeviceID: deviceID}
+		}
+		return nil, err
+	}
+	entry, err := entryFromRecord(rec)
+	if err != nil {
+		return nil, err
+	}
+	sm.cacheNewer(deviceID, entry)
+	return entry, nil
 }
 
 // listStored answers List from the store's state and tenant indexes, so a

@@ -206,12 +206,10 @@ func (sm *StateManager) Unregister(deviceID string) error {
 		return ErrDeviceNotFound{DeviceID: deviceID}
 	}
 
-	entryVal, loaded := sm.devices.Load(deviceID)
-	if !loaded {
-		return ErrDeviceNotFound{DeviceID: deviceID}
+	entry, err := sm.loadEntry(deviceID)
+	if err != nil {
+		return err
 	}
-
-	entry := entryVal.(*deviceEntry)
 	macKey := entry.device.MACAddress.String()
 
 	if sm.store != nil {
@@ -348,12 +346,10 @@ func (sm *StateManager) transitionWithVLAN(deviceID string, newState Provisionin
 		}
 	}
 
-	entryVal, loaded := sm.devices.Load(deviceID)
-	if !loaded {
-		return ErrDeviceNotFound{DeviceID: deviceID}
+	entry, err := sm.loadEntry(deviceID)
+	if err != nil {
+		return err
 	}
-
-	entry := entryVal.(*deviceEntry)
 	currentState := entry.device.State
 
 	// Validate the transition
@@ -405,11 +401,10 @@ func (sm *StateManager) transitionWithVLAN(deviceID string, newState Provisionin
 		}
 
 		// Reload and retry if CAS failed
-		entryVal, loaded = sm.devices.Load(deviceID)
-		if !loaded {
-			return ErrDeviceNotFound{DeviceID: deviceID}
+		entry, err = sm.loadEntry(deviceID)
+		if err != nil {
+			return err
 		}
-		entry = entryVal.(*deviceEntry)
 
 		// Re-validate transition with new state
 		if entry.device.State != currentState {
@@ -441,12 +436,10 @@ func (sm *StateManager) UpdateDevice(deviceID string, fn func(*DeviceInfo) error
 	const maxRetries = 10
 
 	for attempt := 0; attempt < maxRetries; attempt++ {
-		entryVal, loaded := sm.devices.Load(deviceID)
-		if !loaded {
-			return ErrDeviceNotFound{DeviceID: deviceID}
+		entry, err := sm.loadEntry(deviceID)
+		if err != nil {
+			return err
 		}
-
-		entry := entryVal.(*deviceEntry)
 		currentVersion := entry.version
 
 		// Create a copy for the update function
