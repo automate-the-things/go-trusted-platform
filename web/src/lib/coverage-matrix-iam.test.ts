@@ -33,6 +33,35 @@ function statusOf(op: string): string {
   return cells[cells.length - 2]
 }
 
+function platformctlOf(op: string): string {
+  const rows = matrix.filter((line) => line.startsWith(`| \`PlatformIAMService.${op}\` |`))
+  expect(rows, op).toHaveLength(1)
+  return rows[0].split('|').map((c) => c.trim())[4]
+}
+
+describe('coverage matrix: PlatformIAMService platformctl views', () => {
+  // cmd/platformctl/frontend/src/views: the desktop views on the row branch.
+  const views: Record<string, string> = {
+    CheckPermission: '`Permissions.svelte`',
+    VerifyToken: '`Tokens.svelte`',
+    CreateTenant: '`Tenants.svelte`',
+    GetTenant: '`Tenants.svelte`',
+    ListTenants: '`Tenants.svelte`',
+    UpdateTenant: '`Tenants.svelte`',
+    DeleteTenant: '`Tenants.svelte`',
+  }
+
+  it.each(Object.entries(views))('%s names its platformctl view', (op, view) => {
+    expect(platformctlOf(op)).toBe(view)
+  })
+
+  it('marks VerifyToken and the tenant operations covered', () => {
+    for (const op of ['VerifyToken', 'CreateTenant', 'GetTenant', 'ListTenants', 'UpdateTenant', 'DeleteTenant']) {
+      expect(statusOf(op), op).toBe('covered')
+    }
+  })
+})
+
 describe('coverage matrix: PlatformIAMService (1/2)', () => {
   const slice = matrix.filter((line) => line.startsWith('16. **PlatformIAMService (1/2)'))
 
