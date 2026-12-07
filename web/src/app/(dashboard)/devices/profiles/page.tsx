@@ -694,15 +694,17 @@ export default function DeviceProfilesPage() {
                               Assign to device
                             </DropdownMenuItem>
                           </Gated>
-                          <Gated op={PROFILE_UNASSIGN_OP}>
-                            <DropdownMenuItem
-                              onClick={() => handleUnassignProfile(profile)}
-                              disabled={unassignProfileMutation.isLoading}
-                            >
-                              <Unlink className="mr-2 h-4 w-4" />
-                              Unassign from device
-                            </DropdownMenuItem>
-                          </Gated>
+                          {profile.assigned && (
+                            <Gated op={PROFILE_UNASSIGN_OP}>
+                              <DropdownMenuItem
+                                onClick={() => handleUnassignProfile(profile)}
+                                disabled={unassignProfileMutation.isLoading}
+                              >
+                                <Unlink className="mr-2 h-4 w-4" />
+                                Unassign from device
+                              </DropdownMenuItem>
+                            </Gated>
+                          )}
                           <DropdownMenuSeparator />
                           <DropdownMenuItem
                             onClick={() => handleDeleteProfile(profile)}
