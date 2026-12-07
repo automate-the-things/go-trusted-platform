@@ -158,4 +158,16 @@ describe('coverage matrix: ComputeService proposed slices', () => {
       expect(slice2[0], op).toContain(op)
     }
   })
+
+  it('says which operations the live container flow performs', () => {
+    const slice2 = lines.filter((l) => l.startsWith('8. **ComputeService (2/2)'))
+    expect(slice2).toHaveLength(1)
+    const line = slice2[0]
+    expect(line).toContain(
+      'The live container flow performs GetContainer, GetContainerMetrics, ExecContainer and AttestContainer',
+    )
+    expect(line).toContain('on a container it creates and removes')
+    expect(line).toContain('VerifyVMAttestation is visited and gated but not performed live')
+    expect(line).toContain('skip with the server\'s reason when CreateContainer is refused')
+  })
 })
