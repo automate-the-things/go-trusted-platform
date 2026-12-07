@@ -128,7 +128,8 @@ func nbdStaticCIDR(address, prefix, netmask string) (string, error) {
 	bits := defaultNBDNetPrefix
 	switch {
 	case prefix != "":
-		suffix, hasSuffix = prefix, true
+		// fallthrough enters the next case without testing hasSuffix.
+		suffix = prefix
 		fallthrough
 	case hasSuffix:
 		n, err := strconv.Atoi(suffix)
