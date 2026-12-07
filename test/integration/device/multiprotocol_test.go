@@ -774,6 +774,10 @@ func issueChallengeForAttest(t *testing.T, ctx context.Context, adapter DeviceCo
 	t.Helper()
 	challenge, err := adapter.IssueAttestationChallenge(ctx, opts)
 	if requireQUICChallengeIssueGap(t, adapter, err) {
+		// The issuer must present the same client certificate over mTLS
+		// gRPC, which the embedded quicbaas transport does not serve to
+		// tests (#1989, until #2431).
+		helpers.SkipIfGRPCMTLSDropped(t)
 		issuer := NewGRPCAdapter()
 		if err := issuer.Setup(ctx); err != nil {
 			t.Fatalf("gRPC issuer Setup: %v", err)

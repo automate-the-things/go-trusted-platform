@@ -25,6 +25,8 @@ import (
 	"errors"
 	"os"
 	"testing"
+
+	"google.golang.org/grpc"
 )
 
 // EnvGRPCMTLSDropped is set to "1" by the integration runner when platformd
@@ -44,6 +46,16 @@ func GRPCMTLSDropped() error {
 		return ErrGRPCMTLSDropped
 	}
 	return nil
+}
+
+// AdminGRPCClient dials the gRPC channel a suite seeds its fixtures through:
+// the gRPC TCP endpoint over mTLS, or, when mTLS gRPC is dropped, the
+// daemon's Unix socket, which serves the same services.
+func AdminGRPCClient(tcpEndpoint string, opts ...grpc.DialOption) (*grpc.ClientConn, error) {
+	if GRPCMTLSDropped() != nil {
+		return grpc.NewClient("unix://"+GetSocketPath(), append([]grpc.DialOption{GRPCUnixCredentials()}, opts...)...)
+	}
+	return grpc.NewClient(tcpEndpoint, append([]grpc.DialOption{GRPCTransportCredentials()}, opts...)...)
 }
 
 // SkipIfGRPCMTLSDropped skips t when the run serves no mTLS gRPC transport.

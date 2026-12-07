@@ -50,6 +50,11 @@ func (a *SDKAdapter) Name() string { return a.name }
 // Setup connects the SDK client on the adapter's protocol and wraps its
 // ConfigDelivery client in the provisioning service client.
 func (a *SDKAdapter) Setup(ctx context.Context) error {
+	if a.name == "gRPC" {
+		if err := helpers.GRPCMTLSDropped(); err != nil {
+			return err
+		}
+	}
 	opts, err := a.options()
 	if err != nil {
 		return ErrConnectionFailed{Protocol: a.name, Endpoint: a.endpoint, Err: err}

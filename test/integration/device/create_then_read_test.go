@@ -4,6 +4,8 @@ package device
 
 import (
 	"context"
+
+	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 	"strconv"
 	"strings"
 	"testing"
@@ -193,6 +195,7 @@ func TestDeviceCreateAssignsDistinctIdentities(t *testing.T) {
 	// gRPC is the transport this asserts on because it reaches the same
 	// DeviceGRPCService.CreateDevice that Unix and QUIC OpDeviceRegister
 	// do, and it is reachable today.
+	helpers.SkipIfGRPCMTLSDropped(t) // #1989: no mTLS gRPC on the embedded transport until #2431
 	adapter := NewGRPCAdapter()
 	if err := adapter.Setup(ctx); err != nil {
 		t.Fatalf("gRPC setup failed, so the create path cannot be exercised: %v", err)

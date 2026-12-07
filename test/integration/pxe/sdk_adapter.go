@@ -26,6 +26,7 @@ import (
 
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 
 	// Register the sdk/go transports the SDK adapters select by protocol.
 	_ "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/grpc"
@@ -57,6 +58,11 @@ func (a *SDKAdapter) Name() string { return a.name }
 
 // Setup connects the platform SDK client over the selected transport.
 func (a *SDKAdapter) Setup(ctx context.Context) error {
+	if a.name == "gRPC" {
+		if err := helpers.GRPCMTLSDropped(); err != nil {
+			return err
+		}
+	}
 	client, err := platform.Connect(ctx, a.options())
 	if err != nil {
 		return ErrConnectionFailed{Protocol: a.name, Endpoint: a.endpoint, Err: err}
