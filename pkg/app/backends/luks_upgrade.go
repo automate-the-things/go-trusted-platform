@@ -181,3 +181,74 @@ func (u *StagedUpgrade) SwapStagedImage(stagedPath, bootPath string) (err error)
 	}
 	return nil
 }
+
+// TPMPolicyRecordName is the file name of the `.tpmpolicy` binding record that
+// sits beside the sealed object on the ESP.
+const TPMPolicyRecordName = ".tpmpolicy"
+
+// tpmPolicyRecordRename is the swap step of WriteTPMPolicyRecord; tests
+// replace it to simulate a crash before the swap.
+var tpmPolicyRecordRename = os.Rename
+
+// ReadTPMPolicyRecord returns the bytes of the `.tpmpolicy` binding record at
+// path. The record is opaque here: go-xkms owns its codec. A missing record
+// returns an error that wraps os.ErrNotExist.
+func ReadTPMPolicyRecord(path string) ([]byte, error) {
+	record, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("luks tpmpolicy record: %w", err)
+	}
+	return record, nil
+}
+
+// WriteTPMPolicyRecord replaces the `.tpmpolicy` binding record at path with
+// record atomically: the bytes go to a synced temporary file in the same
+// directory, which is renamed over the old record, and the directory is
+// synced. A crash leaves either the old record or the new one, never a mix.
+// The record is opaque bytes; an empty record is refused.
+func WriteTPMPolicyRecord(path string, record []byte) (err error) {
+	if len(record) == 0 {
+		return errors.New("luks tpmpolicy record: refusing to write an empty record")
+	}
+	mode := os.FileMode(0o600)
+	if info, statErr := os.Stat(path); statErr == nil {
+		mode = info.Mode().Perm()
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return fmt.Errorf("luks tpmpolicy record: %w", statErr)
+	}
+
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".new-*")
+	if err != nil {
+		return fmt.Errorf("luks tpmpolicy record: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer func() {
+		if err != nil {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err = tmp.Write(record); err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return fmt.Errorf("luks tpmpolicy record: writing %s: %w", tmpPath, err)
+	}
+	if err = os.Chmod(tmpPath, mode); err != nil {
+		return fmt.Errorf("luks tpmpolicy record: %w", err)
+	}
+	if err = tpmPolicyRecordRename(tmpPath, path); err != nil {
+		return fmt.Errorf("luks tpmpolicy record: swapping %s: %w", path, err)
+	}
+	if d, openErr := os.Open(dir); openErr == nil {
+		syncErr := d.Sync()
+		_ = d.Close()
+		if syncErr != nil {
+			return fmt.Errorf("luks tpmpolicy record: syncing %s: %w", dir, syncErr)
+		}
+	}
+	return nil
+}
