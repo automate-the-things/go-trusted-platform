@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -398,6 +399,25 @@ func TestFactory_NoGuardedCreate_KeepsRawKeyDAOs(t *testing.T) {
 // until the one-time migration has completed and serve the indexed qrdb DAOs
 // after it. While the store cannot register indexes (the pinned-SDK blocker)
 // they keep the raw DAOs after the migration too.
+// guardedRealKVStore gives the real embedded store the guarded create the
+// facade key rewrite needs, so the migration runs on it; every other call,
+// index registration included, reaches the real store. The create is
+// atomic only within this wrapper, which is all a single-process test needs.
+type guardedRealKVStore struct {
+	quicbaassdk.QRDBKVStore
+	mu sync.Mutex
+}
+
+func (s *guardedRealKVStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ok, err := s.Exists(ctx, key)
+	if err != nil || ok {
+		return false, err
+	}
+	return true, s.Put(ctx, key, value)
+}
+
 func TestFactory_DeviceGettersServeQRDBAfterMigration(t *testing.T) {
 	ctx := context.Background()
 	for _, typ := range []string{entityTypeDevice, entityTypeDeviceProfile, entityTypeDeviceTemplate} {
@@ -419,10 +439,12 @@ func TestFactory_DeviceGettersServeQRDBAfterMigration(t *testing.T) {
 	require.NoError(t, err)
 	assert.IsType(t, &DeviceTemplateDAO{}, tmpl)
 
-	// After migration: the raw device record moves to its facade key.
-	store := newGuardedKVStore()
+	// After migration on the real embedded store: the raw device record
+	// moves to its facade key. The map-backed fakes cannot stand in here:
+	// building an indexed DAO registers indexes, which they do not serve.
+	store := &guardedRealKVStore{QRDBKVStore: startRealQRDBStore(t)}
 	devKey := rawKVKey(t, entityTypeDevice, 7)
-	store.data[devKey] = []byte(`{"id":7}`)
+	require.NoError(t, store.Put(ctx, devKey, []byte(`{"id":7}`)))
 	after := &Factory{storage: NewMockStorage(), logger: logging.DefaultLogger()}
 	require.NoError(t, after.adoptQRDBStore(ctx, store))
 
@@ -434,18 +456,26 @@ func TestFactory_DeviceGettersServeQRDBAfterMigration(t *testing.T) {
 	tmpl, err = after.DeviceTemplateDAO()
 	require.NoError(t, err)
 	if devKey != "Device/7" {
-		_, ok := store.data[devKey]
+		ok, err := store.Exists(ctx, devKey)
+		require.NoError(t, err)
 		assert.False(t, ok, "raw device key left after the migration")
 	}
-	_, ok := store.data["Device/7"]
+	ok, err := store.Exists(ctx, "Device/7")
+	require.NoError(t, err)
 	assert.True(t, ok, "facade key Device/7 missing")
 
 	if buildErr != nil {
-		deviceSkipWithoutIndexServicer(t, buildErr)
+		// The pinned store has no index servicer: the getters keep the
+		// raw-key DAOs, which the client serves from the facade keys.
+		require.ErrorContains(t, buildErr, qrdbNoIndexServicer)
+		assert.IsType(t, &DeviceDAO{}, dev)
+		assert.IsType(t, &DeviceProfileDAO{}, prof)
+		assert.IsType(t, &DeviceTemplateDAO{}, tmpl)
+	} else {
+		assert.IsType(t, &QRDBDeviceDAO{}, dev)
+		assert.IsType(t, &QRDBDeviceProfileDAO{}, prof)
+		assert.IsType(t, &QRDBDeviceTemplateDAO{}, tmpl)
 	}
-	assert.IsType(t, &QRDBDeviceDAO{}, dev)
-	assert.IsType(t, &QRDBDeviceProfileDAO{}, prof)
-	assert.IsType(t, &QRDBDeviceTemplateDAO{}, tmpl)
 	dev2, err := after.DeviceDAO()
 	require.NoError(t, err)
 	assert.Same(t, dev, dev2)
