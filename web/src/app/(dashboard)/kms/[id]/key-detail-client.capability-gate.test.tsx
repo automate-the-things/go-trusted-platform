@@ -1,6 +1,6 @@
 // #2033 slice 6: the KMS key detail page reads GET /api/v1/kms/keys/{name}
 // before it fetches; Rotate follows POST /api/v1/kms/keys/{name}/rotate,
-// Disable (kms.deleteKey) DELETE /api/v1/kms/keys/{name}, and the Encrypt
+// Delete (kms.deleteKey) DELETE /api/v1/kms/keys/{name}, and the Encrypt
 // control of the key operations panel POST /api/v1/kms/encrypt/{name}.
 import * as React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
@@ -121,11 +121,11 @@ describe('KeyDetailPage capability gate', () => {
     expectWithheld('Rotate');
   });
 
-  it('withholds Disable while the key delete op is off', async () => {
+  it('withholds Delete while the key delete op is off', async () => {
     offOnly(deleteOp);
     await renderLoaded();
-    expectWithheld('Disable');
-    fireEvent.click(button('Disable'));
+    expectWithheld('Delete');
+    fireEvent.click(button('Delete'));
     expect(kms.deleteKey).not.toHaveBeenCalled();
   });
 
@@ -136,11 +136,20 @@ describe('KeyDetailPage capability gate', () => {
     expectWithheld('Encrypt');
   });
 
+  it('labels the key delete control Delete and confirms a delete', async () => {
+    await renderLoaded();
+    expect(screen.queryByRole('button', { name: 'Disable' })).toBeNull();
+    vi.mocked(window.confirm).mockReturnValue(false);
+    fireEvent.click(button('Delete'));
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringMatching(/^Delete key /));
+    expect(kms.deleteKey).not.toHaveBeenCalled();
+  });
+
   it('offers every control when the server does', async () => {
     await renderLoaded();
     expect(kms.getKey).toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText('Plaintext to Encrypt'), { target: { value: 'hello' } });
-    for (const name of ['Rotate', 'Disable', 'Encrypt']) {
+    for (const name of ['Rotate', 'Delete', 'Encrypt']) {
       const b = button(name);
       expect(b.disabled).toBe(false);
       expect(b.hasAttribute('title')).toBe(false);
