@@ -212,3 +212,54 @@ func TestRunRecord_WriteRefusesLeafMismatch(t *testing.T) {
 		t.Fatalf("Write error = %v, want ErrLeafMismatch", err)
 	}
 }
+
+// TestRunRecord_SetIssuedFillsLeafFields checks that SetIssued copies the
+// chain and takes the serial, subject and validity from its leaf, so the
+// record Write accepts describes the issued certificate.
+func TestRunRecord_SetIssuedFillsLeafFields(t *testing.T) {
+	chain, leaf := testChainPEM(t)
+	r := completeRecord(t)
+	r.Chain, r.CertificateSerial, r.Subject = nil, "", ""
+	r.NotBefore, r.NotAfter = time.Time{}, time.Time{}
+
+	if err := r.SetIssued(chain); err != nil {
+		t.Fatalf("SetIssued: %v", err)
+	}
+	if r.CertificateSerial != leaf.SerialNumber.String() {
+		t.Errorf("CertificateSerial = %q, want %q", r.CertificateSerial, leaf.SerialNumber.String())
+	}
+	if r.Subject != leaf.Subject.String() {
+		t.Errorf("Subject = %q, want %q", r.Subject, leaf.Subject.String())
+	}
+	if !r.NotBefore.Equal(leaf.NotBefore) || !r.NotAfter.Equal(leaf.NotAfter) {
+		t.Errorf("validity = %v..%v, want %v..%v", r.NotBefore, r.NotAfter, leaf.NotBefore, leaf.NotAfter)
+	}
+	if string(r.Chain) != string(chain) {
+		t.Error("Chain is not the issued chain")
+	}
+	if err := r.Write(t.TempDir()); err != nil {
+		t.Fatalf("Write after SetIssued: %v", err)
+	}
+}
+
+// TestRunRecord_SetIssuedRefusesBadChain checks that SetIssued refuses a
+// chain that is empty or holds a non-certificate block, and leaves the
+// record unchanged.
+func TestRunRecord_SetIssuedRefusesBadChain(t *testing.T) {
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: []byte{1, 2, 3}})
+	for name, chain := range map[string][]byte{
+		"empty":       nil,
+		"private key": keyPEM,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := completeRecord(t)
+			want := *r
+			if err := r.SetIssued(chain); !errors.Is(err, ErrChainNotCertificates) {
+				t.Fatalf("SetIssued error = %v, want ErrChainNotCertificates", err)
+			}
+			if r.CertificateSerial != want.CertificateSerial || string(r.Chain) != string(want.Chain) {
+				t.Error("SetIssued changed the record on error")
+			}
+		})
+	}
+}
