@@ -172,6 +172,10 @@ describe('Registry view: Delete', () => {
     total: 2,
   };
 
+  beforeEach(() => {
+    registryBinding.Status.mockResolvedValue({ health: 'HEALTH_STATUS_HEALTHY', version: '2.1.0', readOnly: false });
+  });
+
   async function listFirst() {
     registryBinding.List.mockResolvedValue(listed);
     render(Registry);
@@ -210,5 +214,16 @@ describe('Registry view: Delete', () => {
     expect(await screen.findByText('registry is read-only')).toBeTruthy();
     expect(screen.getByText('sha256:aaa')).toBeTruthy();
     expect(screen.getByText('2 artifacts')).toBeTruthy();
+  });
+
+  it('disables Delete with the reason when the registry is read-only', async () => {
+    registryBinding.Status.mockResolvedValue({ health: 'HEALTH_STATUS_HEALTHY', version: '2.1.0', readOnly: true });
+    await listFirst();
+    const button = screen.getByRole('button', { name: 'Delete v1.0.0' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(button.title).toBe('The registry is read-only');
+    await fireEvent.click(button);
+    expect(screen.queryByText('Delete platform/agent@sha256:aaa?')).toBeNull();
+    expect(registryBinding.Delete).not.toHaveBeenCalled();
   });
 });
