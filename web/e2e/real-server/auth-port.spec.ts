@@ -1,4 +1,6 @@
-import { test, expect } from './fixtures';
+import { test, expect, sessionClaims } from './fixtures';
+import { SoftAuthenticator } from './fixtures/soft-authenticator';
+import { runAttestation } from './global-setup';
 
 /**
  * Authentication cases from the mocked auth.spec.ts that the harness's
@@ -97,5 +99,43 @@ test.describe('Accessibility', () => {
     await input.click();
     await input.focus();
     await expect(input).toBeFocused();
+  });
+});
+
+test.describe('Invitation registration against the server', () => {
+  test('an invitation link shows the join form with its email field and Register button', async ({ page }) => {
+    await page.goto('/auth/webauthn?invitation=e2e-token&tenant_name=Acme%20Corp');
+    await expect(page.locator('h2')).toContainText('Join Workspace');
+    await expect(page.getByText(/You've been invited to join Acme Corp/i)).toBeVisible();
+    await expect(page.getByPlaceholder('Enter your email')).toBeVisible();
+    await expect(page.getByRole('button', { name: /register/i })).toBeVisible();
+  });
+
+  test('registering with an invitation token the server never issued is refused', async ({ page }) => {
+    // registration/begin validates the token (validateInvitation) and refuses
+    // it: no ceremony, no session, the form stays for a retry.
+    await new SoftAuthenticator(runAttestation()).install(page);
+    await page.goto('/auth/webauthn?invitation=e2e-never-issued-token');
+    await page.getByPlaceholder('Enter your email').fill(`e2e-unissued-${Date.now().toString(36)}@example.com`);
+    await page.getByRole('button', { name: /register/i }).click();
+
+    await expect(page.locator('[class*="errorMessage"]').first()).toBeVisible({ timeout: 30_000 });
+    await expect(page).toHaveURL(/\/auth\/webauthn/);
+    await expect(page.getByPlaceholder('Enter your email')).toBeVisible();
+    expect((await page.context().cookies()).find((c) => c.name === 'jwt')).toBeUndefined();
+  });
+
+  test.describe('an invited user', () => {
+    // The member is invited by the tenant owner: invitation.create checks ownership.
+    test.use({ freshOwner: true });
+
+    // memberPage registered through /auth/webauthn?invitation=<token> with its
+    // own authenticator and landed on /dashboard; its session is the server's.
+    test('registers through the invitation link and joins the inviting tenant', async ({ memberPage, tenant }) => {
+      await expect(memberPage).toHaveURL(/\/dashboard/);
+      const claims = await sessionClaims(memberPage.context());
+      expect(claims.tenant_id, 'the invited user joined the inviting tenant').toBe(tenant.id);
+      expect(claims.is_tenant_owner, 'an invited member is not the tenant owner').toBeFalsy();
+    });
   });
 });
