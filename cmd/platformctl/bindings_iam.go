@@ -282,3 +282,41 @@ func (b *IAMBinding) CheckPermission(tenantID, subjectID, action, resource strin
 
 	return protoToMap(resp)
 }
+
+// CreateGroup creates an IAM group in a tenant.
+func (b *IAMBinding) CreateGroup(tenantID, groupID, name, description string) (map[string]interface{}, error) {
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := cl.IAM().CreateGroup(b.conn.ctx, &platformv1.CreateIAMGroupRequest{
+		TenantId:    tenantID,
+		Id:          groupID,
+		Name:        name,
+		Description: description,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return protoToMap(resp)
+}
+
+// GetGroup returns an IAM group with its member list.
+func (b *IAMBinding) GetGroup(tenantID, groupID string) (map[string]interface{}, error) {
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := cl.IAM().GetGroup(b.conn.ctx, &platformv1.GetIAMGroupRequest{
+		TenantId: tenantID,
+		GroupId:  groupID,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return protoToMap(resp)
+}

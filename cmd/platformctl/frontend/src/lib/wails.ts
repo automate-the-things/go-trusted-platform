@@ -36,6 +36,13 @@ export interface IAMBindingInterface {
     resource: string,
   ): Promise<Record<string, unknown>>;
   VerifyToken(token: string): Promise<Record<string, unknown>>;
+  CreateGroup(
+    tenantId: string,
+    groupId: string,
+    name: string,
+    description: string,
+  ): Promise<Record<string, unknown>>;
+  GetGroup(tenantId: string, groupId: string): Promise<Record<string, unknown>>;
 }
 
 declare global {
