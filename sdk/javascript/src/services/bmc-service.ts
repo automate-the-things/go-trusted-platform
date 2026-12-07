@@ -125,6 +125,37 @@ export interface BMCRestoreFactoryCertResponse {
 }
 
 /**
+ * Body of POST /v1/bmc/{id}/enroll (pkg/webservice/v1/bmc EnrollRequest).
+ * The flags override the profile's enrollment defaults when set.
+ */
+export interface BMCEnrollRequest {
+  /**
+   * The device the enrollment is stamped on (a decimal ID). Omitted, the
+   * device already enrolled at the profile's BMC host is re-enrolled; with
+   * none the server refuses the enrollment.
+   */
+  device_id?: string;
+  replace_certificate?: boolean;
+  rotate_password?: boolean;
+  dns_register?: boolean;
+  dane_publish?: boolean;
+}
+
+/** Response of POST /v1/bmc/{id}/enroll (pkg/webservice/v1/bmc EnrollResponse). */
+export interface BMCEnrollResponse {
+  device_id: string;
+  endpoint: string;
+  hostname: string;
+  dns_name?: string;
+  pin_spki_sha256: string;
+  factory_cert_pem?: string;
+  factory_cert_meta: BMCFactoryCertMeta;
+  new_cert_pem?: string;
+  ca_cert_pem?: string;
+  steps: BMCCeremonyStep[];
+}
+
+/**
  * The privilege names the user routes accept
  * (pkg/webservice/v1/bmc parsePrivilege).
  */
@@ -330,6 +361,18 @@ export class BMCService extends BaseService {
       {},
       NO_RETRY,
     );
+  }
+
+  /**
+   * Runs the BMC enrollment ceremony for the profile and stamps it on the
+   * named device (or the device already enrolled at the BMC host). It
+   * changes the BMC's certificate and credentials, so retries are off.
+   */
+  async enrollBMC(
+    profileID: string | number,
+    request: BMCEnrollRequest = {},
+  ): Promise<ApiResponse<BMCEnrollResponse>> {
+    return this.client.post<BMCEnrollResponse>(this.profilePath(profileID, '/enroll'), request, NO_RETRY);
   }
 
 

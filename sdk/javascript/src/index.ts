@@ -177,6 +177,8 @@ export type {
   BMCFactoryCertMeta,
   BMCCeremonyStep,
   BMCRestoreFactoryCertResponse,
+  BMCEnrollRequest,
+  BMCEnrollResponse,
   BMCUser,
   BMCCreateUserRequest,
   BMCPrivilegeName,
