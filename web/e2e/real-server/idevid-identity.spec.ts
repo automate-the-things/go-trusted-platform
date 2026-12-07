@@ -1,7 +1,7 @@
 import type { Locator, Page, Response } from '@playwright/test';
 import type { PlatformClient } from 'trusted-platform-sdk';
 import { expect, test } from './fixtures';
-import { unwrapPayload } from './fixtures/wire';
+import { pemFromWire, unwrapPayload } from './fixtures/wire';
 
 /**
  * The IDevID identity page at /devices/idevid/identity against the real
@@ -266,7 +266,11 @@ test.describe('IDevID identity writes', () => {
     // The IDevID certificate the daemon holds now: it decides the Install
     // and Create LDevID outcomes below.
     const held = await sdk.idevid.getIDevIDCertificate();
-    const heldPem = held.success ? (held.data?.certificate?.pem ?? '').trim() : '';
+    // GetIDevIDCertificate's `pem` is a proto bytes field, base64 on the wire:
+    // typed into the form undecoded, it reached the daemon as base64 text and
+    // InstallIDevIDCertificate refused it (400, "invalid certificate PEM
+    // format", CI at f876888e). Decoded, it is the PEM the daemon holds.
+    const heldPem = held.success ? pemFromWire(held.data?.certificate?.pem) : '';
 
     // Install certificate, a text with no PEM certificate:
     // InstallIDevIDCertificate refuses it (InvalidArgument) whatever is held.
@@ -285,7 +289,7 @@ test.describe('IDevID identity writes', () => {
       await expectAccepted(adminPage, restored, 'InstallIDevIDCertificate');
       const back = await sdk.idevid.getIDevIDCertificate();
       expect(back.success, 'the installed IDevID certificate reads back').toBe(true);
-      expect((back.data?.certificate?.pem ?? '').trim()).toBe(heldPem);
+      expect(pemFromWire(back.data?.certificate?.pem)).toBe(heldPem);
     }
 
     // Activate credential: a challenge no TPM made cannot be activated, so
