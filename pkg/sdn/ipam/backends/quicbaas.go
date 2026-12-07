@@ -1144,44 +1144,22 @@ func (d *QuicBaaSBackend) GetAllocationsByDevice(ctx context.Context, deviceID s
 		return nil, ipam.ErrDeviceIDRequired
 	}
 
-	// List all allocations and filter by device
+	// The by-device reads run only on the qrdb entity store: the legacy
+	// raw-KV scan of allocation rows is retired, so a backend built without
+	// a store (rows not yet moved by MigrateLegacy) refuses them.
+	if d.allocs == nil {
+		return nil, ipam.ErrBackendUnavailable
+	}
 	var allocations []*ipam.Allocation
-	if d.allocs != nil {
-		err := d.allocs.forEach(ctx, func(alloc *ipam.Allocation) error {
-			if alloc.DeviceID == deviceID {
-				allocations = append(allocations, alloc)
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
+	err := d.allocs.forEach(ctx, func(alloc *ipam.Allocation) error {
+		if alloc.DeviceID == deviceID {
+			allocations = append(allocations, alloc)
 		}
-		return allocations, nil
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	var pageToken string
-
-	for {
-		entities, nextToken, err := d.client.List(ctx, entityTypeAllocation, 100, pageToken)
-		if err != nil {
-			return nil, &ipam.ErrStorageOperation{Operation: "list", Key: entityTypeAllocation, Cause: err}
-		}
-
-		for _, entity := range entities {
-			var alloc ipam.Allocation
-			if err := json.Unmarshal(entity.Data, &alloc); err != nil {
-				continue
-			}
-			if alloc.DeviceID == deviceID {
-				allocations = append(allocations, &alloc)
-			}
-		}
-
-		if nextToken == "" {
-			break
-		}
-		pageToken = nextToken
-	}
-
 	return allocations, nil
 }
 
