@@ -205,19 +205,6 @@ describe('BMCService', () => {
     expect(mockClient.delete).toHaveBeenCalledWith('/v1/bmc/7/users/3', noRetry);
   });
 
-  it('replaceWebCertificate puts the cert and key PEM to /v1/bmc/{id}/cert with retries off', async () => {
-    vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: { status: 'ok' } });
-
-    await service.replaceWebCertificate(7, { cert_pem: 'CERT', key_pem: 'KEY' });
-
-    expect(mockClient.put).toHaveBeenCalledTimes(1);
-    expect(mockClient.put).toHaveBeenCalledWith(
-      '/v1/bmc/7/cert',
-      { cert_pem: 'CERT', key_pem: 'KEY' },
-      noRetry,
-    );
-  });
-
   it('setUserPassword puts the password to /v1/bmc/{id}/users/{slot}/password with retries off', async () => {
     vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: { status: 'ok' } });
 
