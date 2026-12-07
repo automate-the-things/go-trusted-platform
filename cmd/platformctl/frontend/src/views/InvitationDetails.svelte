@@ -25,10 +25,15 @@
   let loading = $state(false);
   let errorMsg = $state<string | null>(null);
   let invitation = $state<Invitation | null>(null);
+  // The token the shown invitation was read by; only a token lookup can be
+  // accepted, since AcceptInvitation names the invitation by its token.
+  let shownToken = $state<string | null>(null);
+  let userIdInput = $state('');
 
   async function lookUp() {
     errorMsg = null;
     invitation = null;
+    shownToken = null;
     const trimmed = idInput.trim();
     if (!/^[0-9]+$/.test(trimmed) || Number(trimmed) === 0) {
       errorMsg = 'Enter a positive invitation ID';
@@ -47,7 +52,34 @@
       errorMsg = 'Enter an invitation token';
       return;
     }
+    shownToken = null;
     await show(() => getInvitationBinding().GetInvitationByToken(trimmed));
+    if (invitation) shownToken = trimmed;
+  }
+
+  // InvitationService.AcceptInvitation: the user with the given id takes the
+  // pending invitation (REST POST /api/v1/invitations/accept). A refusal
+  // leaves the shown invitation in place.
+  async function accept() {
+    if (!shownToken) return;
+    errorMsg = null;
+    const trimmed = userIdInput.trim();
+    if (!/^[0-9]+$/.test(trimmed) || Number(trimmed) === 0) {
+      errorMsg = 'Enter a positive user ID';
+      return;
+    }
+    const token = shownToken;
+    loading = true;
+    try {
+      const resp = await getInvitationBinding().AcceptInvitation(token, Number(trimmed));
+      const accepted = (resp?.invitation ?? null) as Invitation | null;
+      if (accepted) invitation = accepted;
+      else errorMsg = 'The server returned no invitation';
+    } catch (e) {
+      errorMsg = e instanceof Error ? e.message : String(e);
+    } finally {
+      loading = false;
+    }
   }
 
   async function show(read: () => Promise<Record<string, unknown>>) {
@@ -121,6 +153,16 @@
         <dd>{invitation.acceptedAt}</dd>
       {/if}
     </dl>
+
+    {#if shownToken && invitation.status === 'INVITATION_STATUS_PENDING'}
+      <div class="lookup">
+        <label>
+          <span>Accepting user ID</span>
+          <input type="text" inputmode="numeric" bind:value={userIdInput} placeholder="e.g. 42" />
+        </label>
+        <button class="primary" type="button" onclick={accept} disabled={loading}>Accept invitation</button>
+      </div>
+    {/if}
   {/if}
 </section>
 

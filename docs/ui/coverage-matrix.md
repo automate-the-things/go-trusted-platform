@@ -382,7 +382,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `InvitationService.GetInvitationByToken` | `GET /token/{token}` | `auth/webauthn/page.tsx` | `InvitationDetails.svelte` | `real-server/invitation-accept.spec.ts` | covered |
 | `InvitationService.ListInvitations` | - | `(dashboard)/tenant/invitations/page.tsx` | - | `tenant-management.spec.ts` | covered |
 | `InvitationService.RevokeInvitation` | `POST /{id:[0-9]+}/revoke` | `(dashboard)/tenant/invitations/page.tsx` | - | `tenant-management.spec.ts` | covered |
-| `InvitationService.AcceptInvitation` | `POST /accept` | `auth/webauthn/page.tsx` | - | `real-server/invitation-accept.spec.ts` | partial |
+| `InvitationService.AcceptInvitation` | `POST /accept` | `auth/webauthn/page.tsx` | `InvitationDetails.svelte` | `real-server/invitation-accept.spec.ts` | covered |
 | `InvitationService.DeleteInvitation` | `DELETE /{id:[0-9]+}` | `(dashboard)/tenant/invitations/page.tsx` | - | `tenant-management.spec.ts` | covered |
 
 ## KeyManagementService (`kms.proto`)

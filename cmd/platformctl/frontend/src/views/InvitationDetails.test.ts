@@ -131,7 +131,8 @@ describe('InvitationDetails', () => {
     await accept('42');
     expect(await screen.findByText('2026-12-07T10:00:00Z')).toBeTruthy();
     expect(invitationBinding.AcceptInvitation).toHaveBeenCalledWith('tok-123', 42);
-    expect(screen.getByText('Accepted')).toBeTruthy();
+    expect(screen.getByText('Accepted', { selector: 'dd' })).toBeTruthy();
+    expect(screen.queryByText('Pending')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Accept invitation' })).toBeNull();
   });
 
