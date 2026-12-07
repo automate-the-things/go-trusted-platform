@@ -219,8 +219,7 @@ func TestQuicBaaSBackend_NoStore_CreatePoolRefused(t *testing.T) {
 // TestQuicBaaSBackend_NoStore_UpdatePoolRefused checks that the raw-KV
 // rename, with its hand-written ipam_index name rows, is retired: a backend
 // with no qrdb entity store refuses a rename and leaves the pool record and
-// the index rows as they were. A same-name update (the raw allocate and
-// release paths' counter write) still writes the pool record alone.
+// the index rows as they were. A same-name update is refused as well.
 func TestQuicBaaSBackend_NoStore_UpdatePoolRefused(t *testing.T) {
 	ctx := context.Background()
 	client := NewMockQuicBaaSClient()
@@ -238,12 +237,16 @@ func TestQuicBaaSBackend_NoStore_UpdatePoolRefused(t *testing.T) {
 	require.Equal(t, "raw", got.Name)
 	require.Equal(t, indexRows, countRows(t, client, entityTypeIndex))
 
+	// A same-name update is refused too: the raw allocate and release paths
+	// that wrote the pool counters through it are retired, and no raw pool
+	// record is written.
 	same := entityTestPool("pool-raw", "raw", "10.55.0.0/24")
 	same.Description = "kept name"
-	require.NoError(t, backend.UpdatePool(ctx, same))
+	err = backend.UpdatePool(ctx, same)
+	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "same-name update without a store: %v", err)
 	got, err = backend.GetPool(ctx, "pool-raw")
 	require.NoError(t, err)
-	require.Equal(t, "kept name", got.Description)
+	require.Empty(t, got.Description)
 	require.Equal(t, indexRows, countRows(t, client, entityTypeIndex))
 
 	// Argument checks still come first.
