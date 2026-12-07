@@ -66,6 +66,11 @@ const (
 // (sequence, ack sequence, accepted char count, operation/status).
 const solHeaderSize = 4
 
+// maxSOLWriteSize bounds the character data of one SOL packet. The SOL
+// accepted character count is a single byte (IPMI 2.0 Table 15-2), so a
+// packet never carries more than 255 characters.
+const maxSOLWriteSize = 255
+
 // SOLSession manages a Serial Over LAN session over an authenticated RMCP+
 // session. It implements io.ReadWriteCloser for bidirectional character
 // streaming with the BMC serial console.
@@ -339,10 +344,31 @@ func (sol *SOLSession) Read(p []byte) (int, error) {
 // Write sends character data to the BMC serial console. The ACK fields are
 // populated from the last received BMC packet so the BMC knows its data was
 // accepted, enabling bidirectional communication.
+//
+// Data longer than one SOL packet holds is sent as consecutive packets of at
+// most maxSOLWriteSize characters each.
 func (sol *SOLSession) Write(p []byte) (int, error) {
 	if !sol.active.Load() {
 		return 0, ErrSOLSessionClosed{}
 	}
+	written := 0
+	for len(p) > 0 {
+		chunk := p
+		if len(chunk) > maxSOLWriteSize {
+			chunk = chunk[:maxSOLWriteSize]
+		}
+		if err := sol.writePacket(chunk); err != nil {
+			return written, err
+		}
+		written += len(chunk)
+		p = p[len(chunk):]
+	}
+	return written, nil
+}
+
+// writePacket sends one SOL data packet carrying p, refusing data past
+// maxSOLWriteSize.
+func (sol *SOLSession) writePacket(p []byte) error {
 
 	// Build SOL data packet.
 	// byte 0: packet sequence number (console -> BMC)
@@ -350,6 +376,12 @@ func (sol *SOLSession) Write(p []byte) (int, error) {
 	// byte 2: accepted character count
 	// byte 3: operation/status (0 = normal data)
 	// byte 4+: character data
+	// Bound the data before sizing the packet: the SOL character count is
+	// one byte, and an unbounded length would overflow the allocation size.
+	if len(p) > maxSOLWriteSize {
+		return ErrSOLWriteTooLarge{Size: len(p), Max: maxSOLWriteSize}
+	}
+
 	seq := sol.seqNum.Add(1)
 	ackSeq := sol.lastBMCSeqNum.Load()
 	ackCharCount := sol.lastBMCCharCount.Load()
@@ -361,11 +393,7 @@ func (sol *SOLSession) Write(p []byte) (int, error) {
 	solPacket[3] = 0x00                // Normal operation
 	copy(solPacket[solHeaderSize:], p)
 
-	if err := sol.session.sendSOLMessage(solPacket); err != nil {
-		return 0, err
-	}
-
-	return len(p), nil
+	return sol.session.sendSOLMessage(solPacket)
 }
 
 // SendBreak transmits a SOL serial-break to the BMC. The break is encoded by

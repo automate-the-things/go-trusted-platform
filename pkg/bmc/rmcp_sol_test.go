@@ -191,6 +191,38 @@ func TestSOLSession_ReadWrite(t *testing.T) {
 		}
 	})
 
+	t.Run("write_refuses_data_past_the_SOL_bound", func(t *testing.T) {
+		sol := &SOLSession{
+			session: newTestSOLSession(t),
+			logger:  slog.Default(),
+			output:  make(chan []byte, 16),
+			done:    make(chan struct{}),
+		}
+		sol.active.Store(true)
+
+		err := sol.writePacket(make([]byte, maxSOLWriteSize+1))
+		var tooLarge ErrSOLWriteTooLarge
+		if !errors.As(err, &tooLarge) {
+			t.Fatalf("expected ErrSOLWriteTooLarge, got %T: %v", err, err)
+		}
+		if tooLarge.Size != maxSOLWriteSize+1 || tooLarge.Max != maxSOLWriteSize {
+			t.Fatalf("ErrSOLWriteTooLarge = %+v, want Size %d Max %d", tooLarge, maxSOLWriteSize+1, maxSOLWriteSize)
+		}
+
+		// Exactly the bound passes the check and fails only on the missing conn.
+		err = sol.writePacket(make([]byte, maxSOLWriteSize))
+		if err == nil || errors.As(err, &tooLarge) {
+			t.Fatalf("writePacket at the bound: want a send error, got %v", err)
+		}
+
+		// Write splits data past the bound into packets instead of refusing it:
+		// the first packet fails on the missing conn, not on the size.
+		n, err := sol.Write(make([]byte, 3*maxSOLWriteSize))
+		if n != 0 || err == nil || errors.As(err, &tooLarge) {
+			t.Fatalf("Write past the bound = (%d, %v), want (0, send error)", n, err)
+		}
+	})
+
 	t.Run("write_returns_error_when_closed", func(t *testing.T) {
 		sol := &SOLSession{
 			session: newTestSOLSession(t),
