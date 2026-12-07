@@ -356,9 +356,33 @@ test.describe('Invitations management, real server', () => {
   });
 
   test.describe('Non-Owner Access', () => {
-    // covered: should display access denied for non-owners: component tests in web/src/app/admin/invitations/page.test.tsx ("invitations page for a non-owner", a jwt cookie with is_tenant_owner false); the harness signs in only its tenant owner
-    // covered: should not show invitation form to non-owners: component tests in web/src/app/admin/invitations/page.test.tsx ("invitations page for a non-owner", a jwt cookie with is_tenant_owner false); the harness signs in only its tenant owner
-    // covered: should navigate back to dashboard from access denied page: component tests in web/src/app/admin/invitations/page.test.tsx ("invitations page for a non-owner", a jwt cookie with is_tenant_owner false); the harness signs in only its tenant owner
+    // memberPage is a real tenant member, registered through an invitation
+    // the owner created (ruling 1849); its session claims come from the
+    // server, so the page's owner gate reads what the server issued.
+    async function openAsMember(page: Page): Promise<void> {
+      const claims = await sessionClaims(page.context());
+      expect(claims.is_tenant_owner, 'the server issued the member an owner claim').toBeFalsy();
+      expect(await expectedKind(page)).toBe('denied');
+      await openInvitations(page);
+    }
+
+    test('should display access denied for non-owners', async ({ memberPage }) => {
+      await openAsMember(memberPage);
+      await expect(memberPage.getByRole('button', { name: 'Back to Dashboard' })).toBeVisible();
+    });
+
+    test('should not show invitation form to non-owners', async ({ memberPage }) => {
+      await openAsMember(memberPage);
+      await expect(memberPage.getByRole('heading', { name: 'Manage Invitations' })).toBeHidden();
+      await expect(memberPage.locator('label[for="email"]')).toBeHidden();
+      await expect(memberPage.getByRole('button', { name: /create invitation/i })).toBeHidden();
+    });
+
+    test('should navigate back to dashboard from access denied page', async ({ memberPage }) => {
+      await openAsMember(memberPage);
+      await memberPage.getByRole('button', { name: 'Back to Dashboard' }).first().click();
+      await expect(memberPage).toHaveURL(/\/admin\/tenant/);
+    });
   });
 
   test.describe('Unauthenticated Access', () => {
