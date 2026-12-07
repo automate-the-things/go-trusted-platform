@@ -345,6 +345,26 @@ for (const name of ['kms-port', 'networking-port', 'tpm-ops', 'vpn']) {
   );
 }
 
+// Slice 7 (ruling 1849): a case a port runs on memberPage is no longer a
+// gap in the plan, which must not say the harness has no tenant member.
+for (const name of [...allPorts, 'kms-port', 'networking-port']) {
+  const spec = fs.readFileSync(path.join(import.meta.dirname, `${name}.spec.ts`), 'utf8');
+  for (const m of spec.matchAll(/^\s*test\('([^']+)', async \(\{[^}]*\bmemberPage\b[^}]*\}\)/gm)) {
+    const at = plan.indexOf(`- ${m[1]}:`);
+    if (at < 0) continue;
+    const rest = plan.slice(at + 2);
+    const end = rest.search(/\n\s*- /);
+    const entry = end < 0 ? rest : rest.slice(0, end);
+    assert.ok(
+      !/tenant-member\s+session|member\s+account/.test(entry),
+      `plan does not list ${name}.spec.ts "${m[1]}" as a tenant-member gap: it runs on memberPage`,
+    );
+  }
+}
+for (const stale of ['needs a second, member account', "falls under the harness's member-access gap"]) {
+  assert.ok(!plan.includes(stale), `plan no longer says: ${stale}`);
+}
+
 const defectsAt = plan.indexOf('- Likely page defects found while porting');
 assert.ok(defectsAt >= 0, 'plan has the "Likely page defects" section');
 const defects = plan.slice(defectsAt);
