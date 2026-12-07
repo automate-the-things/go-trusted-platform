@@ -337,6 +337,9 @@ type kmsUpdateKeyStatusReply struct {
 	KeyID   string `json:"key_id"`
 	Version uint64 `json:"version"`
 	Status  string `json:"status"`
+	// Timestamp is the daemon's observation time (Unix seconds); the
+	// webservice listener omits it.
+	Timestamp int64 `json:"timestamp"`
 }
 
 func decodeKMSUpdateKeyStatus(raw []byte) (*platformv1.UpdateKeyStatusResponse, error) {
@@ -349,6 +352,7 @@ func decodeKMSUpdateKeyStatus(raw []byte) (*platformv1.UpdateKeyStatusResponse, 
 		KeyId:     reply.KeyID,
 		Version:   reply.Version,
 		KeyStatus: kmsKeyStatusesByName[reply.Status],
+		Timestamp: reply.Timestamp,
 	}, nil
 }
 
@@ -402,6 +406,7 @@ type kmsBackendStatusReply struct {
 	PCRBanks     []string        `json:"pcr_banks"`
 	PCRRegisters []int32         `json:"pcr_registers"`
 	Capabilities map[string]bool `json:"capabilities"`
+	Timestamp    int64           `json:"timestamp"`
 }
 
 func decodeKMSBackendStatus(raw []byte) (*platformv1.BackendStatusResponse, error) {
@@ -419,5 +424,6 @@ func decodeKMSBackendStatus(raw []byte) (*platformv1.BackendStatusResponse, erro
 		PcrBanks:      reply.PCRBanks,
 		PcrRegisters:  reply.PCRRegisters,
 		Capabilities:  reply.Capabilities,
+		Timestamp:     reply.Timestamp,
 	}, nil
 }
