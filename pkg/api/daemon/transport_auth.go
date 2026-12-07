@@ -100,12 +100,20 @@ var grpcTCPSkipMethods = []string{
 	platformv1.DeviceService_BootDelivery_FullMethodName,
 }
 
-func selectGRPCTCPAuth(config *Config, shared *platformTokenValidator, pep quicbaassdk.IAMPEPClient, logger *logging.Logger, skipMethods []string) (grpcAuthSelection, error) {
+func selectGRPCTCPAuth(config *Config, shared *platformTokenValidator, pep quicbaassdk.IAMPEPClient, users mtlsUserLookup, logger *logging.Logger, skipMethods []string) (grpcAuthSelection, error) {
 	if config.EnableMTLS {
 		if config.CAService == nil {
 			return grpcAuthSelection{}, ErrTransportAuthRequired{
 				Transport: transportGRPCTCP,
 				Reason:    "mTLS is enabled but no CA service is available to verify client certificates",
+			}
+		}
+		if pep == nil {
+			// Every classified mTLS call is decided by the PEP (#1989); without
+			// one the listener would refuse every call, so refuse it here.
+			return grpcAuthSelection{}, ErrTransportAuthRequired{
+				Transport: transportGRPCTCP,
+				Reason:    "mTLS calls are authorized per method by the IAM policy enforcement point, and none is available",
 			}
 		}
 		var mtlsOpts []auth.MTLSOption
@@ -120,6 +128,8 @@ func selectGRPCTCPAuth(config *Config, shared *platformTokenValidator, pep quicb
 			Authenticator: mtlsAuth,
 			Logger:        logger,
 			SkipMethods:   skipMethods,
+			PEP:           pep,
+			Users:         users,
 		}
 		logger.Info("gRPC TCP server: mTLS authentication enabled")
 		return grpcAuthSelection{
