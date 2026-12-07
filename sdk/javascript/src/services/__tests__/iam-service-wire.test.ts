@@ -128,6 +128,60 @@ describe('IAMService wire shapes', () => {
     });
   });
 
+  it('verifyToken posts the token to /tokens/verify and maps the snake_case verdict', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({
+      data: {
+        valid: true,
+        subject: 'u-1',
+        tenant_id: 't1',
+        scopes: ['read'],
+        roles: ['admin'],
+        expires_at: 1700000000,
+      },
+      success: true,
+      status: 200,
+    } as never);
+
+    const res = await service.verifyToken({ token: 'tok-1' });
+
+    // Server route: POST /api/v1/iam/tokens/verify (rest/iam/router.go).
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/iam/tokens/verify', { token: 'tok-1' });
+    expect(res.success).toBe(true);
+    expect(res.data).toMatchObject({
+      valid: true,
+      userId: 'u-1',
+      tenantId: 't1',
+      scopes: ['read'],
+      roles: ['admin'],
+      expiresAt: 1700000000,
+    });
+  });
+
+  it('verifyToken returns an invalid verdict with its reason', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({
+      data: { valid: false, reason: 'foreign_tenant' },
+      success: true,
+      status: 200,
+    } as never);
+
+    const res = await service.verifyToken({ token: 'tok-2' });
+
+    expect(res.data).toMatchObject({ valid: false, reason: 'foreign_tenant' });
+    expect(res.data?.userId).toBeUndefined();
+  });
+
+  it('verifyToken refuses a success with no boolean verdict', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({
+      data: {},
+      success: true,
+      status: 200,
+    } as never);
+
+    const res = await service.verifyToken({ token: 'tok-3' });
+
+    expect(res.success).toBe(false);
+  });
+
   it('checkPermission answers an explicit false as a denial', async () => {
     vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { allowed: false } } as never);
 
