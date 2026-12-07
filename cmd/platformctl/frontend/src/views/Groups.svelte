@@ -64,6 +64,14 @@
     if (!canShow || busy) return;
     await run(() => getIAMBinding().GetGroup(tenantId.trim(), groupId.trim()));
   }
+
+  // An empty name or description leaves that field of the group unchanged.
+  async function update() {
+    if (!canShow || busy) return;
+    await run(() =>
+      getIAMBinding().UpdateGroup(tenantId.trim(), groupId.trim(), name.trim(), description.trim()),
+    );
+  }
 </script>
 
 <section class="groups">
@@ -90,6 +98,7 @@
     </label>
     <button type="submit" disabled={busy || !canCreate}>Create group</button>
     <button type="button" disabled={busy || !canShow} onclick={show}>Show group</button>
+    <button type="button" disabled={busy || !canShow} onclick={update}>Update group</button>
   </form>
 
   {#if error}

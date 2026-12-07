@@ -320,3 +320,24 @@ func (b *IAMBinding) GetGroup(tenantID, groupID string) (map[string]interface{},
 
 	return protoToMap(resp)
 }
+
+// UpdateGroup changes an IAM group's name or description; an empty value
+// leaves that field as it is.
+func (b *IAMBinding) UpdateGroup(tenantID, groupID, name, description string) (map[string]interface{}, error) {
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := cl.IAM().UpdateGroup(b.conn.ctx, &platformv1.UpdateIAMGroupRequest{
+		TenantId:    tenantID,
+		GroupId:     groupID,
+		Name:        name,
+		Description: description,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return protoToMap(resp)
+}
