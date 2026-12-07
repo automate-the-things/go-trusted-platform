@@ -16,6 +16,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"strings"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -127,6 +128,51 @@ func (b *BMCBinding) GetBootDevice(profileID uint64) (map[string]interface{}, er
 		return nil, err
 	}
 	resp, err := cl.BMC().GetBootDevice(b.conn.ctx, &platformv1.BMCGetBootDeviceRequest{ProfileId: profileID})
+	if err != nil {
+		return nil, err
+	}
+	return protoToMap(resp)
+}
+
+// MountISO mounts the ISO image at isoURL as virtual media on a device
+// profile's BMC. An empty URL is refused with InvalidArgument before any call.
+func (b *BMCBinding) MountISO(profileID uint64, isoURL string) (map[string]interface{}, error) {
+	isoURL = strings.TrimSpace(isoURL)
+	if isoURL == "" {
+		return nil, status.Error(codes.InvalidArgument, "an ISO URL is required")
+	}
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := cl.BMC().MountISO(b.conn.ctx, &platformv1.BMCMountISORequest{ProfileId: profileID, IsoUrl: isoURL})
+	if err != nil {
+		return nil, err
+	}
+	return protoToMap(resp)
+}
+
+// UnmountISO ejects the virtual media of a device profile's BMC.
+func (b *BMCBinding) UnmountISO(profileID uint64) (map[string]interface{}, error) {
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := cl.BMC().UnmountISO(b.conn.ctx, &platformv1.BMCUnmountISORequest{ProfileId: profileID})
+	if err != nil {
+		return nil, err
+	}
+	return protoToMap(resp)
+}
+
+// VirtualMediaStatus reads whether an image is mounted on a device profile's
+// BMC, its URL and its media type.
+func (b *BMCBinding) VirtualMediaStatus(profileID uint64) (map[string]interface{}, error) {
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := cl.BMC().VirtualMediaStatus(b.conn.ctx, &platformv1.BMCVirtualMediaStatusRequest{ProfileId: profileID})
 	if err != nil {
 		return nil, err
 	}
