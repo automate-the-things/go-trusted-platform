@@ -16,6 +16,7 @@ package cluster
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -186,7 +187,7 @@ func (d *VLANDAO) Update(
 	if current.Version != expectedVersion {
 		return ErrVersionConflict{
 			EntityType:      entityTypeVLAN,
-			EntityID:        string(rune(vlanID)),
+			EntityID:        strconv.FormatUint(uint64(vlanID), 10),
 			ExpectedVersion: expectedVersion,
 			ActualVersion:   current.Version,
 		}
@@ -242,7 +243,7 @@ func (d *VLANDAO) Delete(ctx context.Context, vlanID uint16, expectedVersion uin
 	if current.Version != expectedVersion {
 		return ErrVersionConflict{
 			EntityType:      entityTypeVLAN,
-			EntityID:        string(rune(vlanID)),
+			EntityID:        strconv.FormatUint(uint64(vlanID), 10),
 			ExpectedVersion: expectedVersion,
 			ActualVersion:   current.Version,
 		}
