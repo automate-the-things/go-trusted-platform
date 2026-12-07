@@ -598,8 +598,16 @@ func (d *QuicBaaSBackend) DeletePool(ctx context.Context, poolID string) error {
 		return ipam.ErrPoolHasAllocations
 	}
 
-	// Delete all allocations
+	// Delete all allocations. On the entity store they go first and a failed
+	// delete stops before the pool, so a retry finds the pool and finishes:
+	// no allocation entity outlives its pool and keeps its address held.
 	for _, alloc := range allocations {
+		if d.allocs != nil {
+			if err := d.allocs.release(ctx, alloc.IP); err != nil {
+				return &ipam.ErrPoolOperationFailed{PoolID: poolID, Operation: "delete", Cause: err}
+			}
+			continue
+		}
 		allocID := stringToID(alloc.IP.String())
 		d.client.Delete(ctx, entityTypeAllocation, allocID)
 	}
