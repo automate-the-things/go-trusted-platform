@@ -339,3 +339,75 @@ func TestBMCBinding_VirtualMediaNeedsAConnection(t *testing.T) {
 		t.Fatal("VirtualMediaStatus without a connection returned no error")
 	}
 }
+
+// inventoryServer answers GetSensors and GetSystemInfo and records the
+// profile each call asked for.
+type inventoryServer struct {
+	platformv1.UnimplementedBMCServiceServer
+	profile uint64
+}
+
+func (s *inventoryServer) GetSensors(_ context.Context, req *platformv1.BMCGetSensorsRequest) (*platformv1.BMCGetSensorsResponse, error) {
+	s.profile = req.GetProfileId()
+	return &platformv1.BMCGetSensorsResponse{Sensors: []*platformv1.BMCSensorReading{
+		{Name: "CPU Temp", Value: 42.5, Units: "C", Status: "ok"},
+		{Name: "Fan 1", Value: 3600, Units: "RPM", Status: "ok"},
+	}}, nil
+}
+
+func (s *inventoryServer) GetSystemInfo(_ context.Context, req *platformv1.BMCGetSystemInfoRequest) (*platformv1.BMCGetSystemInfoResponse, error) {
+	s.profile = req.GetProfileId()
+	return &platformv1.BMCGetSystemInfoResponse{
+		Manufacturer:    "Dell",
+		Product:         "R640",
+		SerialNumber:    "SN-1",
+		FirmwareVersion: "7.00",
+		BiosVersion:     "2.19",
+		PowerState:      platformv1.BMCPowerState_BMC_POWER_STATE_ON,
+	}, nil
+}
+
+func TestBMCBinding_GetSensorsReturnsTheReadings(t *testing.T) {
+	server := &inventoryServer{}
+	binding := bmcBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, BMC: server})
+
+	result, err := binding.GetSensors(9)
+	if err != nil {
+		t.Fatalf("GetSensors: %v", err)
+	}
+	sensors, ok := result["sensors"].([]interface{})
+	if server.profile != 9 || !ok || len(sensors) != 2 {
+		t.Fatalf("profile %d, result %v; want profile 9 and two readings", server.profile, result)
+	}
+	first, ok := sensors[0].(map[string]interface{})
+	if !ok || first["name"] != "CPU Temp" || first["value"] != 42.5 || first["units"] != "C" || first["status"] != "ok" {
+		t.Fatalf("first reading %v; want CPU Temp 42.5 C ok", sensors[0])
+	}
+}
+
+func TestBMCBinding_GetSystemInfoReturnsTheInventory(t *testing.T) {
+	server := &inventoryServer{}
+	binding := bmcBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, BMC: server})
+
+	result, err := binding.GetSystemInfo(4)
+	if err != nil {
+		t.Fatalf("GetSystemInfo: %v", err)
+	}
+	if server.profile != 4 || result["manufacturer"] != "Dell" || result["product"] != "R640" ||
+		result["serialNumber"] != "SN-1" || result["firmwareVersion"] != "7.00" ||
+		result["biosVersion"] != "2.19" || result["powerState"] != "BMC_POWER_STATE_ON" {
+		t.Fatalf("profile %d, result %v; want profile 4 and the R640 inventory", server.profile, result)
+	}
+}
+
+func TestBMCBinding_InventoryNeedsAConnection(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	binding := NewBMCBinding(logger, NewConnectionBinding(logger))
+
+	if _, err := binding.GetSensors(1); err == nil {
+		t.Fatal("GetSensors without a connection returned no error")
+	}
+	if _, err := binding.GetSystemInfo(1); err == nil {
+		t.Fatal("GetSystemInfo without a connection returned no error")
+	}
+}
