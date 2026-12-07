@@ -19,7 +19,8 @@ const { pxe, toast, off } = vi.hoisted(() => ({
   off: new Set<string>(),
 }));
 
-vi.mock("@/hooks/use-capabilities", () => ({
+vi.mock("@/hooks/use-capabilities", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/use-capabilities")>()),
   useCapabilities: () => ({
     loading: false,
     error: undefined,

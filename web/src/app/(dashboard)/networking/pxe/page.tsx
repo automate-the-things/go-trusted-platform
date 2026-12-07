@@ -43,7 +43,8 @@ import { Badge } from '@/components/ui/badge';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { ServiceUnavailableState } from '@/components/features/platform';
 import { isServiceNotConfigured } from 'trusted-platform-sdk';
-import { usePXE, useApi, useToast, useReportedGateways } from '@/hooks';
+import { usePXE, useApi, useCapabilities, useToast, useReportedGateways } from '@/hooks';
+import { CAPABILITY_NOT_OFFERED_REASON } from '@/hooks/use-capabilities';
 import type { ApiResponse, PXEDeviceInfo } from 'trusted-platform-sdk';
 import { Gated } from '@/components/features/capabilities/gated';
 import { PXE_OPS, PXEDeviceDialog, pxeErrorMessage } from '@/components/features/pxe';
@@ -117,8 +118,15 @@ export default function PXEBootPage() {
     }
   );
 
+  // Gated off (Tenant 16:39Z, plan 2062): a capability answer that lists no
+  // PXE route means this server serves no PXE, whatever the reads answer.
+  const { loading: capsLoading, error: capsError, capability } = useCapabilities();
+  const pxeNotOffered =
+    !capsLoading &&
+    !capsError &&
+    Object.values(PXE_OPS).every((op) => capability(op).reason === CAPABILITY_NOT_OFFERED_REASON);
   const pxeUnavailable =
-    isServiceNotConfigured(devicesError) || isServiceNotConfigured(statusError);
+    pxeNotOffered || isServiceNotConfigured(devicesError) || isServiceNotConfigured(statusError);
 
   // When PXE is not served by this node, show where it IS served: the
   // control plane's gateway telemetry cache carries each gatewayd's PXE
@@ -256,7 +264,11 @@ export default function PXEBootPage() {
         </div>
         <ServiceUnavailableState
           service="PXE"
-          description="The PXE service is not configured on this node. In this topology, PXE network boot is served by the gateway role (gatewayd's pxe service section); gateways report their PXE state here via telemetry."
+          description={
+            pxeNotOffered
+              ? "This server's capabilities list offers no PXE route, so the PXE controls are gated off. In this topology, PXE network boot is served by the gateway role (gatewayd's pxe service section); gateways report their PXE state here via telemetry."
+              : "The PXE service is not configured on this node. In this topology, PXE network boot is served by the gateway role (gatewayd's pxe service section); gateways report their PXE state here via telemetry."
+          }
         />
         <Card>
           <CardHeader>
