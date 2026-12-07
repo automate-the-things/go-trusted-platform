@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,6 +14,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/pxe"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 // TestPXEDeviceStore_RestartOverSamePlatformDatastore: the daemon's PXE
@@ -62,4 +64,47 @@ func TestPXEDeviceStore_NoPlatformDatastore(t *testing.T) {
 	assert.Nil(t, pxeDeviceStore(nil, logger))
 	assert.Nil(t, pxeDeviceStore(&Config{}, logger))
 	assert.Nil(t, pxeDeviceStoreOver(nil, logger))
+}
+
+// TestDaemonPXEBackendOverPlatformDatastore: with a platform datastore the
+// daemon's PXE backend keeps its device records there, not in the pxe:
+// section's state-file, and a device that was installing before a restart
+// still has its completion report accepted after it (#2028).
+func TestDaemonPXEBackendOverPlatformDatastore(t *testing.T) {
+	ctx := operatorContext()
+	logger := logging.NewLogger(slog.LevelError, io.Discard)
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(context.Background()))
+	t.Cleanup(func() { _ = storage.Stop(context.Background()) })
+	section := pxeEnabledSection(t)
+
+	svc, err := pxeGRPCServiceFromConfigWithStore(ctx, logger, pxeSectionApp(), section,
+		pxeTestFlowManager(t, &pxeRecordingPort{}), pxeDeviceStoreOver(storage, logger))
+	require.NoError(t, err)
+	reg, err := svc.RegisterDevice(ctx, &platformv1.RegisterPXEDeviceRequest{MacAddress: "02:00:00:00:20:28", PortId: "port-1"})
+	require.NoError(t, err)
+	id := reg.GetDevice().GetId()
+	for _, st := range []platformv1.ProvisioningState{
+		platformv1.ProvisioningState_PROVISIONING_STATE_BOOTING,
+		platformv1.ProvisioningState_PROVISIONING_STATE_INSTALLING,
+	} {
+		_, err = svc.UpdateState(ctx, &platformv1.UpdatePXEStateRequest{DeviceId: id, State: st, Reason: "step"})
+		require.NoError(t, err)
+	}
+	require.NoError(t, svc.Close())
+	_, err = os.Stat(section.StatePath())
+	assert.True(t, os.IsNotExist(err), "the device records went to the state-file, not the platform datastore")
+
+	again, err := pxeGRPCServiceFromConfigWithStore(ctx, logger, pxeSectionApp(), section,
+		pxeTestFlowManager(t, &pxeRecordingPort{}), pxeDeviceStoreOver(storage, logger))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = again.Close() })
+	got, err := again.GetDevice(ctx, &platformv1.GetPXEDeviceRequest{DeviceId: id})
+	require.NoError(t, err)
+	assert.Equal(t, platformv1.ProvisioningState_PROVISIONING_STATE_INSTALLING, got.GetDevice().GetState())
+	done, err := again.UpdateState(ctx, &platformv1.UpdatePXEStateRequest{
+		DeviceId: id, State: platformv1.ProvisioningState_PROVISIONING_STATE_INSTALL_COMPLETE, Reason: "completion report",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, platformv1.ProvisioningState_PROVISIONING_STATE_INSTALL_COMPLETE, done.GetDevice().GetState())
 }
