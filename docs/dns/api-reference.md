@@ -28,10 +28,9 @@ The gRPC `DNSService` declares 13 RPCs: `CreateZone`, `GetZone`, `UpdateZone`,
 `ListRecords`, `SignZone`, `GetDNSSECStatus`, `Resolve` and `Register`.
 
 The transports do not carry the same set. Get record exists on REST, QUIC and
-MCP but not gRPC. Update record exists on REST, gRPC and MCP; the daemon serves
-it on QUIC too, but the SDK QUIC adapter does not map it. Signing and DNSSEC
-status exist on REST, gRPC, MCP (`dns_zone_sign`, `dns_zone_dnssec_status`) and
-embedded, not QUIC. The full per-transport matrix is [api.md](api.md) §2.
+MCP but not gRPC. Every gRPC RPC is carried on REST, MCP and QUIC too; on QUIC,
+get zone, update record, sign zone, DNSSEC status and register are sub-opcodes
+under `OpDNSCategory` (`0x61`). The full per-transport matrix is [api.md](api.md) §2.
 
 TLSA records are added through add record with type `TLSA`. The platform's
 own DANE publishing calls `dns.Service.AddTLSARecord` in-process

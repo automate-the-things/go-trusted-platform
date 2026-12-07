@@ -2022,6 +2022,85 @@ func TestProcessZone_DeletedPublicAddressRecordNotRestored(t *testing.T) {
 	assert.Equal(t, 0, a, "operator-deleted A www restored")
 }
 
+// configChangeTemplate is a configured zone with no macro records, at
+// version 1 (app at .10) or version 2 (app moved to .11, api added).
+func configChangeTemplate(v2 bool) entities.Zone {
+	zone := publicAddressWWWTemplate()
+	zone.RecordSet.ARecords = []*entities.ARecord{{Name: "app", Value: "192.0.2.10", TTL: 3600}}
+	zone.RecordSet.AAAARecords = nil
+	zone.RecordSet.TXTRecords = []*entities.TXTRecord{{Name: "info", Value: "v1", TTL: 3600}}
+	if v2 {
+		zone.RecordSet.ARecords = []*entities.ARecord{
+			{Name: "app", Value: "192.0.2.11", TTL: 3600},
+			{Name: "api", Value: "192.0.2.12", TTL: 3600},
+		}
+	}
+	return zone
+}
+
+// aValues lists the A record values of name in zone.
+func aValues(zone *entities.Zone, name string) []string {
+	var values []string
+	for _, r := range zone.RecordSet.ARecords {
+		if r != nil && r.Name == name {
+			values = append(values, r.Value)
+		}
+	}
+	return values
+}
+
+// Release criterion #220: a persisted zone picks up configuration changes
+// at start-up and keeps the records added at run time.
+func TestProcessZone_PersistedZonePicksUpConfigChange(t *testing.T) {
+	setupPublicAddressZoneTest(t)
+	ctx := context.Background()
+	mockDAO := mocks.NewMockZoneDAO()
+
+	require.NoError(t, processZone(configChangeTemplate(false), mockDAO, "public"))
+	saved, err := mockDAO.GetByName(ctx, "newzone.com.")
+	require.NoError(t, err)
+	require.NotNil(t, saved)
+	serial := saved.RecordSet.SOARecord.Serial
+
+	// A record added at run time.
+	saved.RecordSet.ARecords = append(saved.RecordSet.ARecords,
+		&entities.ARecord{Name: "runtime", Value: "192.0.2.99", TTL: 300})
+	require.NoError(t, mockDAO.Save(ctx, saved))
+
+	// Restart with app changed and api added.
+	require.NoError(t, processZone(configChangeTemplate(true), mockDAO, "public"))
+	saved, err = mockDAO.GetByName(ctx, "newzone.com.")
+	require.NoError(t, err)
+	require.NotNil(t, saved)
+
+	assert.Equal(t, []string{"192.0.2.11"}, aValues(saved, "app"), "configured change not picked up")
+	assert.Equal(t, []string{"192.0.2.12"}, aValues(saved, "api"), "configured record not added")
+	assert.Equal(t, []string{"192.0.2.99"}, aValues(saved, "runtime"), "run-time record lost")
+	require.Len(t, saved.RecordSet.TXTRecords, 1, "unchanged configured record")
+	assert.Greater(t, saved.RecordSet.SOARecord.Serial, serial, "serial not bumped")
+	assert.NotEmpty(t, saved.RecordSet.RRSIGRecords, "changed zone not re-signed")
+}
+
+// An unchanged configuration leaves an operator's run-time deletion of a
+// configured record as the operator left it.
+func TestProcessZone_UnchangedConfigKeepsDeletion(t *testing.T) {
+	setupPublicAddressZoneTest(t)
+	ctx := context.Background()
+	mockDAO := mocks.NewMockZoneDAO()
+
+	require.NoError(t, processZone(configChangeTemplate(false), mockDAO, "public"))
+	saved, err := mockDAO.GetByName(ctx, "newzone.com.")
+	require.NoError(t, err)
+	saved.RecordSet.TXTRecords = nil
+	require.NoError(t, mockDAO.Save(ctx, saved))
+
+	require.NoError(t, processZone(configChangeTemplate(false), mockDAO, "public"))
+	saved, err = mockDAO.GetByName(ctx, "newzone.com.")
+	require.NoError(t, err)
+	assert.Empty(t, saved.RecordSet.TXTRecords, "operator-deleted record restored")
+	assert.Equal(t, []string{"192.0.2.10"}, aValues(saved, "app"))
+}
+
 // An operator who adds and then deletes a record the first boot held back
 // owns that name: a later restart with public addresses configured must not
 // bring the template's record back (Codex round 5 P1 on #2573).

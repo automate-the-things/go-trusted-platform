@@ -40,6 +40,10 @@ type Zone struct {
 	// so records an operator deleted or replaced stay as the operator left
 	// them.
 	PendingAddressRecords []string `json:"pending_address_records,omitempty" yaml:"pending_address_records,omitempty" mapstructure:"pending_address_records,omitempty"`
+	// ConfiguredRecords lists the configured records last applied to the
+	// zone at start-up, as "<RecordSet field>/<record JSON>" keys, so a
+	// later start-up applies only what the configuration changed since.
+	ConfiguredRecords []string `json:"configured_records,omitempty" yaml:"configured_records,omitempty" mapstructure:"configured_records,omitempty"`
 }
 
 func (z *Zone) SetEntityID(id uint64) {

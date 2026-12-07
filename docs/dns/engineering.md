@@ -196,11 +196,15 @@ that resolve to nothing.
    nowhere.
 6. **Persistence goes through DAO/entity, not raw KV** (`dao/`, `entities/`),
    per the portfolio data-access convention.
-7. **Zone registration is not idempotent.** A second `Register` of a taken name
-   is `ErrZoneAlreadyExists`, not a no-op update. Create zone is not guarded
-   the same way: `Service.CreateZone` (`service.go:1145`) and the gRPC/REST
-   `CreateZone` (`pkg/api/daemon/dns_grpc_service.go:60`) call `Save` with no
-   existence check and replace the existing zone. That is a code defect.
+7. **Zone registration and zone creation are not idempotent.** A second
+   `Register` of a taken name is `ErrZoneAlreadyExists`, not a no-op update.
+   Create zone is guarded the same way: `Service.CreateZoneFrom` (which
+   `Service.CreateZone` and the gRPC/REST/QUIC `CreateZone` call) reads the
+   name-derived ID straight from the DAO, so a zone owned by another tenant
+   is seen too, and refuses an existing zone with `ErrZoneAlreadyExists`
+   (gRPC `ALREADY_EXISTS`, REST 409, QUIC `0x06`), leaving it unchanged. The
+   check and the save run under one service lock, per process. Changing an
+   existing zone is `UpdateZone`.
 8. **A record answers the name it owns, and no other.** `ownerMatchesQuery`
    (`owner.go`) compares the WHOLE query name against the record's owner,
    resolved from the relative or fully qualified stored form, case- and

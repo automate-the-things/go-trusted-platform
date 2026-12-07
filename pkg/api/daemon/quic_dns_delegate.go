@@ -284,6 +284,14 @@ type dnsAddRecordRequestWire struct {
 	Record   *dnsRecordWire `codec:"Record"`
 }
 
+// dnsUpdateRecordRequestWire mirrors platformv1.UpdateRecordRequest for the
+// same reason: both records carry the oneof.
+type dnsUpdateRecordRequestWire struct {
+	ZoneName  string         `codec:"ZoneName"`
+	OldRecord *dnsRecordWire `codec:"OldRecord"`
+	NewRecord *dnsRecordWire `codec:"NewRecord"`
+}
+
 // dnsListRecordsResponseWire mirrors platformv1.ListRecordsResponse. Records
 // carries the flattened Record mirrors so the response round-trips through the
 // codec without hitting the oneof panic.
@@ -455,7 +463,12 @@ func (h *QUICServiceHandler) handleDNSDeleteZone(ctx context.Context, req *quicw
 // gRPC DNSService method of the same name, so the request, the reply and the
 // error codes are the ones gRPC, REST and MCP carry.
 var dnsQUICHandlers = map[byte]appQUICHandler{
-	quicwire.OpDNSUpdateZone: (*QUICServiceHandler).handleDNSUpdateZone,
+	quicwire.OpDNSUpdateZone:      (*QUICServiceHandler).handleDNSUpdateZone,
+	quicwire.OpDNSGetZoneRPC:      (*QUICServiceHandler).handleDNSGetZoneRPC,
+	quicwire.OpDNSUpdateRecordRPC: (*QUICServiceHandler).handleDNSUpdateRecordRPC,
+	quicwire.OpDNSSignZone:        (*QUICServiceHandler).handleDNSSignZone,
+	quicwire.OpDNSGetDNSSECStatus: (*QUICServiceHandler).handleDNSGetDNSSECStatus,
+	quicwire.OpDNSRegister:        (*QUICServiceHandler).handleDNSRegister,
 }
 
 // handleDNSUpdateZone serves OpDNSUpdateZone: body is a platform.v1
@@ -475,6 +488,66 @@ func (h *QUICServiceHandler) handleDNSUpdateZone(ctx context.Context, body []byt
 		return h.dnsErrorToQUICResponse("DNSUpdateZone", err)
 	}
 	return h.encodeDNSResponse(pbResp)
+}
+
+// dnsCategoryRPC decodes body into req, runs call (the DNSServiceServer
+// method gRPC runs, which validates the request) and encodes its reply.
+// Errors keep their gRPC code through dnsErrorToQUICResponse.
+func dnsCategoryRPC[Req, Resp any](h *QUICServiceHandler, ctx context.Context, op string, body []byte, req Req, call func(context.Context, Req) (Resp, error)) *quicwire.Response {
+	if err := quicwire.DecodePayload(body, req); err != nil {
+		return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICDecodingFailed{Cause: err})
+	}
+	pbResp, err := call(ctx, req)
+	if err != nil {
+		h.logger.Error(err, "DNS operation failed", "op", op)
+		return h.dnsErrorToQUICResponse(op, err)
+	}
+	return h.encodeDNSResponse(pbResp)
+}
+
+// handleDNSGetZoneRPC serves OpDNSGetZoneRPC: body is a platform.v1
+// GetZoneRequest, reply a GetZoneResponse.
+func (h *QUICServiceHandler) handleDNSGetZoneRPC(ctx context.Context, body []byte) *quicwire.Response {
+	return dnsCategoryRPC(h, ctx, "DNSGetZone", body, &platformv1.GetZoneRequest{}, h.dnsGRPC.GetZone)
+}
+
+// handleDNSUpdateRecordRPC serves OpDNSUpdateRecordRPC: body is a
+// platform.v1 UpdateRecordRequest, reply an UpdateRecordResponse. The
+// request carries two oneof-bearing Records, so it decodes through the
+// mirror; the reply carries none and goes out as the pb message.
+func (h *QUICServiceHandler) handleDNSUpdateRecordRPC(ctx context.Context, body []byte) *quicwire.Response {
+	var wire dnsUpdateRecordRequestWire
+	if err := quicwire.DecodePayload(body, &wire); err != nil {
+		return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICDecodingFailed{Cause: err})
+	}
+	pbResp, err := h.dnsGRPC.UpdateRecord(ctx, &platformv1.UpdateRecordRequest{
+		ZoneName:  wire.ZoneName,
+		OldRecord: wire.OldRecord.toProto(),
+		NewRecord: wire.NewRecord.toProto(),
+	})
+	if err != nil {
+		h.logger.Error(err, "failed to update DNS record", "zone", wire.ZoneName)
+		return h.dnsErrorToQUICResponse("DNSUpdateRecord", err)
+	}
+	return h.encodeDNSResponse(pbResp)
+}
+
+// handleDNSSignZone serves OpDNSSignZone: body is a platform.v1
+// SignZoneRequest, reply a SignZoneResponse.
+func (h *QUICServiceHandler) handleDNSSignZone(ctx context.Context, body []byte) *quicwire.Response {
+	return dnsCategoryRPC(h, ctx, "DNSSignZone", body, &platformv1.SignZoneRequest{}, h.dnsGRPC.SignZone)
+}
+
+// handleDNSGetDNSSECStatus serves OpDNSGetDNSSECStatus: body is a
+// platform.v1 GetDNSSECStatusRequest, reply a GetDNSSECStatusResponse.
+func (h *QUICServiceHandler) handleDNSGetDNSSECStatus(ctx context.Context, body []byte) *quicwire.Response {
+	return dnsCategoryRPC(h, ctx, "DNSGetDNSSECStatus", body, &platformv1.GetDNSSECStatusRequest{}, h.dnsGRPC.GetDNSSECStatus)
+}
+
+// handleDNSRegister serves OpDNSRegister: body is a platform.v1
+// RegisterRequest, reply a RegisterResponse.
+func (h *QUICServiceHandler) handleDNSRegister(ctx context.Context, body []byte) *quicwire.Response {
+	return dnsCategoryRPC(h, ctx, "DNSRegister", body, &platformv1.RegisterRequest{}, h.dnsGRPC.Register)
 }
 
 // handleDNSListZones decodes the pb ListZonesRequest (no oneof), delegates,

@@ -635,7 +635,12 @@ var categoryPermissions = map[byte]map[byte]OpcodePermission{
 
 	// DNS operations past the flat block (gRPC DNSService)
 	quicwire.OpDNSCategory: {
-		quicwire.OpDNSUpdateZone: dnsWrite,
+		quicwire.OpDNSUpdateZone:      dnsWrite,
+		quicwire.OpDNSGetZoneRPC:      dnsRead,
+		quicwire.OpDNSUpdateRecordRPC: dnsWrite,
+		quicwire.OpDNSSignZone:        dnsWrite,
+		quicwire.OpDNSGetDNSSECStatus: dnsRead,
+		quicwire.OpDNSRegister:        dnsWrite,
 	},
 
 	// Time synchronization (gRPC NTPService)

@@ -180,6 +180,13 @@ func (m *MockDNSService) ListZones(ctx context.Context) ([]*entities.Zone, error
 }
 
 // Save implements dns.DNSService.Save
+// CreateZoneFrom records the call and saves the zone through Save, so
+// tests that set SaveFunc or read SavedZone see a create as before.
+func (m *MockDNSService) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error {
+	m.trackCall("CreateZoneFrom")
+	return m.Save(ctx, zone)
+}
+
 func (m *MockDNSService) Save(ctx context.Context, zone *entities.Zone) error {
 	m.trackCall("Save")
 	m.mu.Lock()
