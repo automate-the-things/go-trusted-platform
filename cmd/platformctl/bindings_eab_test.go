@@ -426,11 +426,11 @@ func TestEABBinding_ValidateCredentialReturnsAnInvalidVerdict(t *testing.T) {
 	}
 }
 
-func TestEABBinding_ValidateCredentialRefusesAnEmptyAnswer(t *testing.T) {
-	binding := eabBindingOver(t, &eabServer{})
+func TestEABBinding_ValidateCredentialRefusesAValidVerdictWithNoCredential(t *testing.T) {
+	binding := eabBindingOver(t, &eabServer{val: &platformv1.ValidateEABCredentialResponse{Valid: true}})
 
-	if _, err := binding.ValidateCredential("kid-7", "c2VjcmV0"); !errors.Is(err, ErrEABNoValidation) {
-		t.Fatalf("err = %v, want ErrEABNoValidation", err)
+	if _, err := binding.ValidateCredential("kid-7", "c2VjcmV0"); !errors.Is(err, ErrEABValidWithoutCredential) {
+		t.Fatalf("err = %v, want ErrEABValidWithoutCredential", err)
 	}
 }
 
