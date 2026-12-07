@@ -777,6 +777,11 @@ func TestGRPCAdapter_ListBoundsThePage(t *testing.T) {
 		if !resp.HasMore {
 			t.Errorf("List(%+v): HasMore false with a third image left", req)
 		}
+		// While HasMore, Total is a lower bound past this page, never
+		// the page length alone.
+		if resp.Total < 3 {
+			t.Errorf("List(%+v): Total %d, want at least offset+page+1 = 3", req, resp.Total)
+		}
 	}
 
 	last, err := a.List(ctx, &grpcapi.RegistryListRequest{Limit: 2, Offset: 2})
@@ -785,5 +790,8 @@ func TestGRPCAdapter_ListBoundsThePage(t *testing.T) {
 	}
 	if len(last.Artifacts) != 1 || last.HasMore {
 		t.Errorf("last page: %d artifacts HasMore=%v, want 1 and false", len(last.Artifacts), last.HasMore)
+	}
+	if last.Total != 3 {
+		t.Errorf("last page: Total %d, want the exact image count 3", last.Total)
 	}
 }
