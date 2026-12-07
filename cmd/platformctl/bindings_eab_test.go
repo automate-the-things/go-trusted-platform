@@ -45,6 +45,8 @@ type eabServer struct {
 	used    *platformv1.MarkEABCredentialUsedResponse
 	gotRev  *platformv1.RevokeEABCredentialRequest
 	rev     *platformv1.RevokeEABCredentialResponse
+	gotDel  *platformv1.DeleteEABCredentialRequest
+	del     *platformv1.DeleteEABCredentialResponse
 	err     error
 }
 
@@ -56,6 +58,11 @@ func (s *eabServer) MarkCredentialUsed(_ context.Context, req *platformv1.MarkEA
 func (s *eabServer) RevokeCredential(_ context.Context, req *platformv1.RevokeEABCredentialRequest) (*platformv1.RevokeEABCredentialResponse, error) {
 	s.gotRev = req
 	return s.rev, s.err
+}
+
+func (s *eabServer) DeleteCredential(_ context.Context, req *platformv1.DeleteEABCredentialRequest) (*platformv1.DeleteEABCredentialResponse, error) {
+	s.gotDel = req
+	return s.del, s.err
 }
 
 func (s *eabServer) ListCredentials(_ context.Context, req *platformv1.ListEABCredentialsRequest) (*platformv1.ListEABCredentialsResponse, error) {
@@ -295,6 +302,40 @@ func TestEABBinding_RevokeCredentialReturnsTheRefusal(t *testing.T) {
 
 	if err := binding.RevokeCredential(7, 99); err == nil {
 		t.Fatal("RevokeCredential = nil error, want the server's refusal")
+	}
+}
+
+func TestEABBinding_DeleteCredentialDeletesTheCredential(t *testing.T) {
+	server := &eabServer{del: &platformv1.DeleteEABCredentialResponse{
+		Status: &platformv1.Status{Success: true},
+	}}
+	binding := eabBindingOver(t, server)
+
+	if err := binding.DeleteCredential(7); err != nil {
+		t.Fatalf("DeleteCredential: %v", err)
+	}
+	if server.gotDel.GetCredentialId() != 7 {
+		t.Fatalf("request = %v, want credential 7 deleted", server.gotDel)
+	}
+}
+
+func TestEABBinding_DeleteCredentialReturnsAFailedStatus(t *testing.T) {
+	binding := eabBindingOver(t, &eabServer{del: &platformv1.DeleteEABCredentialResponse{
+		Status: &platformv1.Status{Success: false, Message: "credential in use"},
+	}})
+
+	err := binding.DeleteCredential(7)
+	var failed *EABStatusError
+	if !errors.As(err, &failed) || failed.ID != 7 || failed.Message != "credential in use" {
+		t.Fatalf("err = %v, want EABStatusError{7, credential in use}", err)
+	}
+}
+
+func TestEABBinding_DeleteCredentialReturnsTheRefusal(t *testing.T) {
+	binding := eabBindingOver(t, &eabServer{err: errors.New("not found")})
+
+	if err := binding.DeleteCredential(7); err == nil {
+		t.Fatal("DeleteCredential = nil error, want the server's refusal")
 	}
 }
 
