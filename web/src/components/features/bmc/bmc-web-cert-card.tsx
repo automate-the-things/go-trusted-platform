@@ -8,19 +8,30 @@
  * when fewer than 30 days remain or the certificate has expired. A refusal
  * from the control plane is shown verbatim.
  *
- * The card offers no certificate write. Restore factory certificate,
- * Replace certificate and enrollment each change the certificate the
- * platform pins, and none of them yet moves the pin, the TLSA records and
- * the enrollment to the new certificate, so offering them would strand
- * trust in the BMC (Codex P1, #2514). They come back with that transition.
+ * Replace certificate (#2040) sends BMCService.ReplaceWebCertificate
+ * (`PUT /bmc/{profileID}/cert`) with the certificate and private key PEM,
+ * gated on that route's capability. The server runs the BMC trust
+ * transition (pin, DANE-EE record, enrollment) with the replace or refuses
+ * it; a refusal is shown verbatim and the inputs are kept. The private key
+ * lives only in its input until the request is sent, then is cleared.
+ *
+ * The card offers no Restore factory certificate and no enrollment: each
+ * changes the certificate the platform pins without moving the pin, the
+ * TLSA records and the enrollment (Codex P1, #2514).
  */
 
 import { useCallback, useEffect, useState } from 'react';
+import { Gated } from '@/components/features/capabilities/gated';
+import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useBMCStatus, type BMCWebCertificate } from '@/hooks/use-bmc-status';
+
+/** The capability op Replace certificate is gated on. */
+export const BMC_REPLACE_CERT_OP = 'PUT /api/v1/bmc/{profileID:[0-9]+}/cert';
 
 /** Days remaining under which the card warns. */
 export const BMC_CERT_WARN_DAYS = 30;
@@ -57,10 +68,15 @@ function expiryVariant(days: number, expired: boolean): 'destructive' | 'seconda
 }
 
 export function BMCWebCertCard({ profileID }: BMCWebCertCardProps) {
-  const { getWebCertificate } = useBMCStatus(profileID);
+  const { getWebCertificate, replaceWebCertificate } = useBMCStatus(profileID);
   const [cert, setCert] = useState<BMCWebCertificate | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [certPEM, setCertPEM] = useState('');
+  const [keyPEM, setKeyPEM] = useState('');
+  const [replacing, setReplacing] = useState(false);
+  const [replaced, setReplaced] = useState<string | null>(null);
+  const [replaceError, setReplaceError] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -101,6 +117,29 @@ export function BMCWebCertCard({ profileID }: BMCWebCertCardProps) {
     };
   }, [getWebCertificate]);
 
+  const replace = useCallback(async () => {
+    setReplacing(true);
+    setReplaced(null);
+    setReplaceError(null);
+    try {
+      const res = await replaceWebCertificate(certPEM, keyPEM);
+      if (res.success) {
+        // The key leaves the page with the request.
+        setCertPEM('');
+        setKeyPEM('');
+        setReplaced(res.data?.status ?? 'ok');
+        await reload();
+      } else {
+        setReplaceError(res.error?.message ?? 'request failed');
+      }
+    } catch (e: unknown) {
+      setReplaceError(e instanceof Error ? e.message : 'request failed');
+    } finally {
+      setReplacing(false);
+    }
+  }, [replaceWebCertificate, certPEM, keyPEM, reload]);
+
+  const replaceReady = certPEM.trim() !== '' && keyPEM.trim() !== '' && !replacing;
   const expired = cert !== null && certExpired(cert);
 
   return (
@@ -145,6 +184,44 @@ export function BMCWebCertCard({ profileID }: BMCWebCertCardProps) {
         <Button variant="outline" size="sm" disabled={loading} onClick={() => void reload()}>
           Refresh
         </Button>
+        <div className="space-y-2" data-testid="bmc-cert-replace">
+          <div className="space-y-1">
+            <Label htmlFor="bmc-cert-pem">Certificate PEM</Label>
+            <Textarea
+              id="bmc-cert-pem"
+              rows={4}
+              spellCheck={false}
+              value={certPEM}
+              onChange={(e) => setCertPEM(e.target.value)}
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="bmc-key-pem">Private key PEM</Label>
+            <Textarea
+              id="bmc-key-pem"
+              rows={4}
+              spellCheck={false}
+              autoComplete="off"
+              value={keyPEM}
+              onChange={(e) => setKeyPEM(e.target.value)}
+            />
+          </div>
+          <Gated op={BMC_REPLACE_CERT_OP}>
+            <Button size="sm" disabled={!replaceReady} onClick={() => void replace()}>
+              Replace certificate
+            </Button>
+          </Gated>
+          {replaced !== null && (
+            <p role="status" data-testid="bmc-cert-replaced">
+              Web certificate replaced: {replaced}
+            </p>
+          )}
+          {replaceError !== null && (
+            <p role="alert" data-testid="bmc-cert-replace-error">
+              Replace refused: {replaceError}
+            </p>
+          )}
+        </div>
       </CardContent>
     </Card>
   );

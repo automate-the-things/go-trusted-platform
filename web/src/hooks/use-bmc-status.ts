@@ -88,6 +88,10 @@ export function useBMCStatus(profileID: string) {
       getSensors: () => bmc.getSensors(profileID),
       getSystemInfo: () => bmc.getSystemInfo(profileID),
       getWebCertificate: () => bmc.getWebCertificate(profileID),
+      // The server moves the BMC trust (pin, TLSA, enrollment) with the new
+      // certificate or refuses the replace; the SDK sends it with retries off.
+      replaceWebCertificate: (certPEM: string, keyPEM: string) =>
+        bmc.replaceWebCertificate(profileID, { cert_pem: certPEM, key_pem: keyPEM }),
       // A provision reboots the host into the installer: the SDK sends it
       // with retries off, so a dropped reply does not start it twice.
       provision: (isoURL?: string) =>
