@@ -81,13 +81,11 @@ func TestAllocationEntityStore_CreateRefusesActiveHolder(t *testing.T) {
 func TestAllocationEntityStore_ReleasedAddressIsReusable(t *testing.T) {
 	ctx := context.Background()
 	s := newTestAllocationEntityStore(t)
-	old := entityTestAllocation("p1", "10.0.0.10", "d1")
-	old.Status = ipam.AllocationStatusReleased
-	if err := s.create(ctx, old); err != nil {
-		t.Fatal(err)
+	if err := s.release(ctx, netip.MustParseAddr("10.0.0.10")); err != nil {
+		t.Fatalf("release of a free address: %v", err)
 	}
 	if err := s.create(ctx, entityTestAllocation("p1", "10.0.0.10", "d2")); err != nil {
-		t.Fatalf("create over a released record: %v", err)
+		t.Fatal(err)
 	}
 	got, err := s.get(ctx, netip.MustParseAddr("10.0.0.10"))
 	if err != nil || got.DeviceID != "d2" || got.Status != ipam.AllocationStatusActive {
@@ -99,6 +97,9 @@ func TestAllocationEntityStore_ReleasedAddressIsReusable(t *testing.T) {
 	}
 	if _, err := s.get(ctx, netip.MustParseAddr("10.0.0.10")); !errors.Is(err, ipam.ErrAllocationNotFound) {
 		t.Fatalf("get after release = %v", err)
+	}
+	if left, err := s.listByPool(ctx, "p1"); err != nil || len(left) != 0 {
+		t.Fatalf("listByPool after release = %d (%v), want 0", len(left), err)
 	}
 	if err := s.create(ctx, entityTestAllocation("p1", "10.0.0.10", "d3")); err != nil {
 		t.Fatalf("create after release: %v", err)
