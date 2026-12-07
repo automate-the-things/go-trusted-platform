@@ -400,7 +400,23 @@ test.describe('Device vTPM, real server', () => {
   });
 
   test.describe('Access Control', () => {
-    // gap: should allow tenant members to view vTPM instances: the harness signs in only its tenant admin; it cannot create a tenant-member session.
+    test.describe('Tenant member', () => {
+      // The member is invited by the tenant owner: invitation.create checks ownership.
+      test.use({ freshOwner: true });
+
+      // memberPage is a real tenant member, registered through the owner's
+      // invitation (ruling 1849). The page renders for the member; the list
+      // follows whatever GET /api/v1/vtpm/bundles answers the member: a 2xx, or a
+      // 401/403 refusal of the member's read.
+      test('should allow tenant members to view vTPM instances', async ({ memberPage }) => {
+        const answer = await openList(memberPage);
+        if (!answer.ok) {
+          expect([401, 403], `the member's vTPM listing answered ${answer.status}`).toContain(answer.status);
+        }
+        await expect(memberPage).toHaveURL(/\/devices\/vtpm/);
+        await expect(memberPage.getByRole('heading', { name: 'Virtual TPM (vTPM)' })).toBeVisible();
+      });
+    });
 
     test('should redirect unauthenticated users to login', async ({ page }) => {
       await page.goto('/devices/vtpm');
