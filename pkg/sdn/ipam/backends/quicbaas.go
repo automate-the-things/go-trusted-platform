@@ -355,28 +355,13 @@ func (d *QuicBaaSBackend) GetPoolByName(ctx context.Context, name string) (*ipam
 		return nil, ipam.ErrInvalidPoolName
 	}
 
-	if d.pools != nil {
-		return d.pools.getByName(ctx, name)
+	// The by-name lookup runs only on the qrdb entity store's Name index:
+	// the legacy ipam_index read is retired, so a backend built without a
+	// store (rows not yet moved by MigrateLegacy) refuses it.
+	if d.pools == nil {
+		return nil, ipam.ErrBackendUnavailable
 	}
-
-	// Look up pool ID from name index
-	data, found, err := d.client.Get(ctx, entityTypeIndex, nameIndexKey(name))
-	if err != nil {
-		return nil, &ipam.ErrStorageOperation{Operation: "get", Key: "name:" + name, Cause: err}
-	}
-	if !found {
-		return nil, ipam.ErrPoolNotFound
-	}
-
-	// A stale index row (pool gone or renamed) never resolves.
-	pool, err := d.GetPool(ctx, string(data))
-	if err != nil {
-		return nil, err
-	}
-	if pool.Name != name {
-		return nil, ipam.ErrPoolNotFound
-	}
-	return pool, nil
+	return d.pools.getByName(ctx, name)
 }
 
 // GetPoolByCIDR retrieves a pool by CIDR.
@@ -389,28 +374,13 @@ func (d *QuicBaaSBackend) GetPoolByCIDR(ctx context.Context, cidr netip.Prefix) 
 		return nil, ipam.ErrInvalidCIDR
 	}
 
-	if d.pools != nil {
-		return d.pools.getByCIDR(ctx, cidr)
+	// The by-CIDR lookup runs only on the qrdb entity store's CIDR index:
+	// the legacy ipam_index read is retired, so a backend built without a
+	// store refuses it.
+	if d.pools == nil {
+		return nil, ipam.ErrBackendUnavailable
 	}
-
-	// Look up pool ID from CIDR index
-	data, found, err := d.client.Get(ctx, entityTypeIndex, cidrIndexKey(cidr))
-	if err != nil {
-		return nil, &ipam.ErrStorageOperation{Operation: "get", Key: "cidr:" + cidr.String(), Cause: err}
-	}
-	if !found {
-		return nil, ipam.ErrPoolNotFound
-	}
-
-	// A stale index row (pool gone or CIDR changed) never resolves.
-	pool, err := d.GetPool(ctx, string(data))
-	if err != nil {
-		return nil, err
-	}
-	if pool.CIDR != cidr {
-		return nil, ipam.ErrPoolNotFound
-	}
-	return pool, nil
+	return d.pools.getByCIDR(ctx, cidr)
 }
 
 // ListPools returns all pools.
