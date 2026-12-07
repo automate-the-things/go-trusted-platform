@@ -122,3 +122,32 @@ describe('Dashboard', () => {
     expect(screen.queryByText('kms')).toBeNull();
   });
 });
+
+describe('Dashboard sidebar items with no view yet', () => {
+  it.each(['CA', 'Devices', 'TPM', 'IAM', 'KMS', 'SDN', 'Compute'])(
+    'the %s nav item shows the not-available view, not the Dashboard',
+    async (item) => {
+      await renderLoaded();
+      await fireEvent.click(screen.getByRole('button', { name: new RegExp(`^\\S*\\s*${item}$`) }));
+      expect(screen.getByRole('heading', { name: item })).toBeTruthy();
+      expect(screen.getByText(`${item} is not available in this version.`)).toBeTruthy();
+      expect(screen.queryByRole('heading', { name: 'Dashboard' })).toBeNull();
+      expect(screen.queryByText('Services (2)')).toBeNull();
+      expect(daemonBinding.ListServices).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('the Registry nav item shows the Registry view, not the not-available view', async () => {
+    (window.go as unknown as { main: Record<string, unknown> }).main.RegistryBinding = {
+      List: vi.fn().mockResolvedValue({}),
+      Inspect: vi.fn().mockResolvedValue({}),
+      Delete: vi.fn().mockResolvedValue({}),
+      Status: vi.fn().mockResolvedValue({ health: 'HEALTH_STATUS_HEALTHY', version: '9.9.9', readOnly: false }),
+    };
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole('button', { name: /Registry/ }));
+    expect(screen.getByRole('heading', { name: 'Registry' })).toBeTruthy();
+    expect(screen.queryByText(/is not available in this version/)).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Dashboard' })).toBeNull();
+  });
+});
