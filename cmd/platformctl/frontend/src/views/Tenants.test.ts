@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import Tenants from './Tenants.svelte';
 
 function makeTenantBinding() {
@@ -13,6 +13,18 @@ function makeTenantBinding() {
     }),
     CreateTenant: vi.fn().mockResolvedValue({ tenant: { id: 't-3', name: 'initech' } }),
     DeleteTenant: vi.fn().mockResolvedValue({}),
+    GetTenant: vi.fn().mockResolvedValue({
+      tenant: {
+        id: 't-1',
+        name: 'acme',
+        displayName: 'Acme Corp',
+        state: 'TENANT_STATE_ACTIVE',
+        createdAt: '2026-12-01T00:00:00Z',
+      },
+    }),
+    UpdateTenant: vi.fn().mockResolvedValue({
+      tenant: { id: 't-1', name: 'acme', displayName: 'Acme Inc', state: 'TENANT_STATE_ACTIVE' },
+    }),
   };
 }
 
@@ -91,5 +103,46 @@ describe('Tenants', () => {
     render(Tenants);
     expect(await screen.findByText('not connected')).toBeTruthy();
     expect(screen.queryByText('acme')).toBeNull();
+  });
+
+  it('shows a tenant through GetTenant with its id', async () => {
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole('button', { name: 'View acme' }));
+    const detail = await screen.findByRole('region', { name: 'Tenant acme' });
+    expect(tenantBinding.GetTenant).toHaveBeenCalledWith('t-1');
+    expect(within(detail).getByText('t-1')).toBeTruthy();
+    expect(within(detail).getByText('2026-12-01T00:00:00Z')).toBeTruthy();
+  });
+
+  it('shows the binding error from a failed GetTenant', async () => {
+    tenantBinding.GetTenant.mockRejectedValue(new Error('tenant not found'));
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole('button', { name: 'View acme' }));
+    expect(await screen.findByText('tenant not found')).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Tenant acme' })).toBeNull();
+  });
+
+  it('renames the shown tenant through UpdateTenant and reloads the list', async () => {
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole('button', { name: 'View acme' }));
+    const detail = await screen.findByRole('region', { name: 'Tenant acme' });
+    tenantBinding.ListTenants.mockClear();
+    await fireEvent.input(within(detail).getByLabelText('New display name'), {
+      target: { value: 'Acme Inc' },
+    });
+    await fireEvent.click(within(detail).getByRole('button', { name: 'Rename' }));
+    await vi.waitFor(() => expect(tenantBinding.ListTenants).toHaveBeenCalledTimes(1));
+    expect(tenantBinding.UpdateTenant).toHaveBeenCalledWith('t-1', 'Acme Inc');
+    expect(await within(detail).findByText('Acme Inc')).toBeTruthy();
+  });
+
+  it('disables Rename until a new display name is entered', async () => {
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole('button', { name: 'View acme' }));
+    const detail = await screen.findByRole('region', { name: 'Tenant acme' });
+    const rename = within(detail).getByRole('button', { name: 'Rename' }) as HTMLButtonElement;
+    expect(rename.disabled).toBe(true);
+    await fireEvent.click(rename);
+    expect(tenantBinding.UpdateTenant).not.toHaveBeenCalled();
   });
 });
