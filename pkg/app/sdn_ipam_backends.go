@@ -52,16 +52,9 @@ func init() {
 // migrated once, before the backend serves requests; the raw KV adapter is
 // kept only for that migration and for the readiness check.
 func newQuicBaaSIPAMBackend(ctx context.Context, sdk quicbaassdk.Client, logger *slog.Logger) (ipam.Allocator, error) {
-	store, err := sdk.DataStore()
+	backend, err := backends.NewQuicBaaSSDKBackend(sdk, &backends.QuicBaaSBackendConfig{Logger: logger})
 	if err != nil {
-		return nil, fmt.Errorf("ipam quicbaas: data store: %w", err)
-	}
-	backend, err := backends.NewQuicBaaSBackend(
-		&sdkIPAMClient{sdk: sdk},
-		&backends.QuicBaaSBackendConfig{Logger: logger, Store: store},
-	)
-	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("ipam quicbaas: %w", err)
 	}
 	if err := backend.MigrateLegacy(ctx); err != nil {
 		return nil, fmt.Errorf("ipam quicbaas: legacy migration: %w", err)
