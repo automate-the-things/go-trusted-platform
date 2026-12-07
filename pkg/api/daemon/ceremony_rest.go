@@ -14,6 +14,7 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -74,7 +75,8 @@ func ceremonyErrorToHTTP(err error) int {
 		return http.StatusServiceUnavailable
 	case errors.Is(err, ErrCeremonyOfficerRequired),
 		errors.Is(err, ErrCeremonyChallengeRequired),
-		errors.Is(err, ErrCeremonyCSRRequired):
+		errors.Is(err, ErrCeremonyCSRRequired),
+		errors.Is(err, ErrCeremonyInvalidInit):
 		return http.StatusBadRequest
 	}
 	return http.StatusInternalServerError
@@ -82,20 +84,39 @@ func ceremonyErrorToHTTP(err error) int {
 
 func (h *ceremonyRESTHandlers) init(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		SOPIN                  string   `json:"so_pin,omitempty"`
-		UserPIN                string   `json:"user_pin,omitempty"`
-		Threshold              string   `json:"threshold,omitempty"`
-		Hostname               string   `json:"hostname,omitempty"`
-		SANs                   []string `json:"sans,omitempty"`
-		CredentialSealStrategy string   `json:"credential_seal_strategy,omitempty"`
+		SOPIN                  string          `json:"so_pin,omitempty"`
+		UserPIN                string          `json:"user_pin,omitempty"`
+		Threshold              json.RawMessage `json:"threshold,omitempty"`
+		Hostname               string          `json:"hostname,omitempty"`
+		SANs                   []string        `json:"sans,omitempty"`
+		CredentialSealStrategy string          `json:"credential_seal_strategy,omitempty"`
+		Officers               []struct {
+			Username string `json:"username"`
+			CSRPEM   string `json:"csr_pem"`
+		} `json:"officers,omitempty"`
 	}
 	if err := decodeRESTBody(r, &in); err != nil {
 		writeRESTJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	// A supplied threshold must be a string: encoding/json leaves a string
+	// untouched on JSON null, which would select single-admin
+	// initialisation. Only an omitted key selects the default, as on MCP.
+	var threshold string
+	if in.Threshold != nil {
+		if string(bytes.TrimSpace(in.Threshold)) == "null" || json.Unmarshal(in.Threshold, &threshold) != nil {
+			writeRESTJSON(w, http.StatusBadRequest, map[string]string{"error": "threshold must be a string"})
+			return
+		}
+	}
+	var officers []CeremonyOfficer
+	for _, o := range in.Officers {
+		officers = append(officers, CeremonyOfficer{Username: o.Username, CSRPEM: o.CSRPEM})
+	}
 	out, err := h.service.Init(r.Context(), &CeremonyInitRequest{
-		SOPIN: in.SOPIN, UserPIN: in.UserPIN, Threshold: in.Threshold, Hostname: in.Hostname, SANs: in.SANs,
+		SOPIN: in.SOPIN, UserPIN: in.UserPIN, Threshold: threshold, Hostname: in.Hostname, SANs: in.SANs,
 		CredentialSealStrategy: in.CredentialSealStrategy,
+		Officers:               officers,
 	})
 	if err != nil {
 		writeRESTJSON(w, ceremonyErrorToHTTP(err), map[string]string{"error": err.Error()})

@@ -20,6 +20,8 @@ export interface RequestContext {
   attempt: number;
   /** Custom metadata that can be passed between interceptors */
   metadata: Record<string, unknown>;
+  /** The body carries secrets; loggers must not write it */
+  sensitive?: boolean;
 }
 
 /**
@@ -137,7 +139,7 @@ export function createLoggingRequestInterceptor(
   return (config, context) => {
     logger(`[API Request] ${context.method} ${context.url}`, {
       headers: context.headers,
-      body: context.body,
+      body: context.sensitive ? '[REDACTED]' : context.body,
       attempt: context.attempt,
     });
     return config;
