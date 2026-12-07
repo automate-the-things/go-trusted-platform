@@ -344,7 +344,10 @@ func TestRunRestoreCore_UnknownDeviceChangesNothing(t *testing.T) {
 // passes its first step (the device load) in an App harness.
 func seedRestoreDevice(t *testing.T, a *App, id uint64) {
 	t.Helper()
-	if err := a.saveDeviceForEnroll(context.Background(), &entities.Device{ID: id}); err != nil {
+	// The restore finds its device by the BMC host it is enrolled at
+	// (harnessBMCConfig's address), not by the profile ID.
+	dev := &entities.Device{ID: id, BMCEnrollment: &entities.BMCEnrollment{Host: "127.0.0.1"}}
+	if err := a.saveDeviceForEnroll(context.Background(), dev); err != nil {
 		t.Fatalf("seed device %d: %v", id, err)
 	}
 }
