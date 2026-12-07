@@ -1579,6 +1579,12 @@ lint-sdk-js:
 	@echo "Linting JavaScript SDK..."
 	cd sdk/javascript && npm ci && npm run lint
 
+.PHONY: typecheck-sdk-js
+## typecheck-sdk-js: Typecheck the JavaScript SDK (sdk/javascript tsc --noEmit)
+typecheck-sdk-js:
+	@echo "Typechecking JavaScript SDK..."
+	cd sdk/javascript && npm ci && npm run typecheck
+
 .PHONY: test-legacy
 test-legacy: test-crypto test-webservice
 
