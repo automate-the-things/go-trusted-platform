@@ -4,8 +4,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import PolicyDetailClient from "./policy-detail-client";
 
-// QuicBaaSIAMAdapter.UpdatePolicy answers 400 to any non-empty spec_yaml, so
-// the detail page saves a policy's description and priority only (#1965).
+// The edit card sends the spec only when its spec box was edited. These tests
+// check that a save with the spec untouched sends no spec_yaml, specYaml or
+// spec key; an edited spec is covered in policy-edit-card.test.tsx (#1965).
 const iam = {
   getPolicy: vi.fn(),
   deletePolicy: vi.fn(async () => ({ success: true, data: {} })),
