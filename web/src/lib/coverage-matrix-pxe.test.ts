@@ -52,6 +52,8 @@ describe('coverage matrix: PXEService', () => {
     const open = matrix.filter(
       (line) =>
         line.startsWith('| `PXEService.') &&
+        // operation rows only, not the spot-check log at the end of the file
+        /^\| `PXEService\.\w+` \| `(GET|POST|PUT|DELETE) /.test(line) &&
         !line.includes('| gated-off: ') &&
         !line.includes('| not-UI: '),
     )
