@@ -52,6 +52,7 @@ import type {
   VerifyIAMTokenResponse,
   // Tenant types
   CreateIAMTenantRequest,
+  IAMTenantSettings,
   ListIAMTenantsRequest,
   UpdateIAMTenantRequest,
   IAMTenantResponse,
@@ -478,7 +479,22 @@ export class IAMService extends BaseService {
    * Create a tenant
    */
   async createTenant(request: CreateIAMTenantRequest): Promise<ApiResponse<IAMTenantResponse>> {
-    return this.client.post<IAMTenantResponse>(this.buildUrl('/tenants'), request);
+    // rest/iam/types.go CreateTenantRequest reads its settings in snake_case.
+    const { settings, ...rest } = request;
+    const body = settings ? { ...rest, settings: this.tenantSettingsWire(settings) } : rest;
+    return this.client.post<IAMTenantResponse>(this.buildUrl('/tenants'), body);
+  }
+
+  /** Maps tenant settings to the server's TenantSettings JSON (max_users, mfa_required). */
+  private tenantSettingsWire(settings: IAMTenantSettings): Record<string, unknown> {
+    const wire: Record<string, unknown> = {};
+    if (settings.maxUsers !== undefined) {
+      wire.max_users = settings.maxUsers;
+    }
+    if (settings.mfaRequired !== undefined) {
+      wire.mfa_required = settings.mfaRequired;
+    }
+    return wire;
   }
 
   /**
@@ -526,9 +542,13 @@ export class IAMService extends BaseService {
    * Update a tenant
    */
   async updateTenant(request: UpdateIAMTenantRequest): Promise<ApiResponse<IAMTenantResponse>> {
+    // The tenant travels in the path; rest/iam/types.go UpdateTenantRequest
+    // reads only name and snake_case settings.
+    const { tenantId, settings, ...rest } = request;
+    const body = settings ? { ...rest, settings: this.tenantSettingsWire(settings) } : rest;
     return this.client.put<IAMTenantResponse>(
-      this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}`),
-      request
+      this.buildUrl(`/tenants/${this.encodePathSegment(tenantId)}`),
+      body
     );
   }
 
