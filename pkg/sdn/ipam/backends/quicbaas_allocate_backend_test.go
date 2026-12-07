@@ -109,3 +109,44 @@ func TestQuicBaaSBackend_EntityAllocateSpecific_OneHolderPerAddress(t *testing.T
 
 	require.Zero(t, countRows(t, client, entityTypeAllocation))
 }
+
+func TestQuicBaaSBackend_EntityDeviceAllocations_ListAndRelease(t *testing.T) {
+	ctx := context.Background()
+	backend, client := newEntityPoolBackend(t)
+	// Page past one DAO page so the listing must follow the pages.
+	backend.allocs.pageSize = 2
+	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-a", "alpha", "10.56.0.0/24")))
+	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-b", "beta", "10.57.0.0/24")))
+
+	for i, a := range []*ipam.Allocation{
+		{IP: netip.MustParseAddr("10.56.0.10"), PoolID: "pool-a", DeviceID: "dev-1"},
+		{IP: netip.MustParseAddr("10.56.0.11"), PoolID: "pool-a", DeviceID: "dev-2"},
+		{IP: netip.MustParseAddr("10.56.0.12"), PoolID: "pool-a", DeviceID: "dev-1"},
+		{IP: netip.MustParseAddr("10.57.0.10"), PoolID: "pool-b", DeviceID: "dev-1"},
+		{IP: netip.MustParseAddr("10.57.0.11"), PoolID: "pool-b", DeviceID: "dev-3"},
+	} {
+		a.Status = ipam.AllocationStatusActive
+		require.NoError(t, backend.allocs.create(ctx, a), "allocation %d", i)
+	}
+
+	mine, err := backend.GetAllocationsByDevice(ctx, "dev-1")
+	require.NoError(t, err)
+	require.Len(t, mine, 3)
+	for _, a := range mine {
+		require.Equal(t, "dev-1", a.DeviceID)
+	}
+	_, err = backend.GetAllocationsByDevice(ctx, "")
+	require.True(t, errors.Is(err, ipam.ErrDeviceIDRequired), "empty device: %v", err)
+
+	released, err := backend.ReleaseByDeviceID(ctx, "dev-1")
+	require.NoError(t, err)
+	require.Equal(t, 3, released)
+	mine, err = backend.GetAllocationsByDevice(ctx, "dev-1")
+	require.NoError(t, err)
+	require.Empty(t, mine)
+	others, err := backend.GetAllocationsByDevice(ctx, "dev-2")
+	require.NoError(t, err)
+	require.Len(t, others, 1)
+
+	require.Zero(t, countRows(t, client, entityTypeAllocation))
+}
