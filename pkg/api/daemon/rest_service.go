@@ -466,7 +466,7 @@ func (s *RESTServer) SetTenantHandlers(manager restapi.TenantManagerInterface, g
 // QuicBaaS SDK KMS and Crypto clients used by the gRPC, QUIC, MCP, and
 // embedded transports, so keys created via REST are visible everywhere else
 // and vice-versa. Mirrors SetDeviceHandlers / SetTenantHandlers.
-// systemTenantID is the only caller the platform-wide key-status route serves.
+// systemTenantID is the only caller the key import and key versions routes serve.
 func (s *RESTServer) SetKMSHandlers(service restapi.KMSService, guard *restapi.ScopeGuard, systemTenantID string) {
 	if service == nil {
 		return
