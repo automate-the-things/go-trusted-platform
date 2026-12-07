@@ -573,6 +573,15 @@ func (d *QuicBaaSBackend) DeletePool(ctx context.Context, poolID string) error {
 		d.client.Delete(ctx, entityTypeAllocation, allocID)
 	}
 
+	if d.pools != nil {
+		// The store drops the Name and CIDR indexes with the pool.
+		if err := d.pools.delete(ctx, pool); err != nil {
+			return err
+		}
+		d.logger.Info("pool deleted", slog.String("id", poolID))
+		return nil
+	}
+
 	// Delete the pool record first: it is the commit point. Index rows left
 	// behind are stale and ignored by every reader.
 	id := stringToID(poolID)

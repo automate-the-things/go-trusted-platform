@@ -108,6 +108,22 @@ func (s *poolEntityStore) update(ctx context.Context, pool *ipam.Pool) error {
 	return nil
 }
 
+// delete removes the pool entity; the DAO drops its Name and CIDR index
+// entries with it, so no index outlives the pool.
+func (s *poolEntityStore) delete(ctx context.Context, pool *ipam.Pool) error {
+	if pool == nil || pool.ID == "" {
+		return ipam.ErrInvalidPoolID
+	}
+	e := &poolEntity{ID: stringToID(pool.ID), Name: pool.Name, CIDR: pool.CIDR.String(), Pool: pool}
+	if err := s.dao.Delete(ctx, e); err != nil {
+		if quicbaassdk.IsDAONotFound(err) {
+			return ipam.ErrPoolNotFound
+		}
+		return &ipam.ErrStorageOperation{Operation: "delete", Key: pool.ID, Cause: err}
+	}
+	return nil
+}
+
 // uniqueConflict reports the error for a Name or CIDR held by a pool other
 // than e, or nil when neither is.
 func (s *poolEntityStore) uniqueConflict(ctx context.Context, e *poolEntity) error {
