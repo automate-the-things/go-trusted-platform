@@ -905,6 +905,11 @@ export interface UpdateDeviceTemplateRequest {
   config?: Record<string, unknown>;
   /** Profile match rules */
   matchRules?: ProfileMatchRules;
+  /**
+   * The template's updated_at as read (RFC 3339). The server requires it
+   * and answers 409 when the template changed since (F16).
+   */
+  updatedAt: string;
 }
 
 /**
@@ -962,6 +967,10 @@ export interface AssignProfileToDeviceRequest {
   ekSerial?: string;
   /** MAC address */
   macAddress?: string;
+  /** PEM-encoded TPM Endorsement Key certificate to prestage */
+  ekCert?: string;
+  /** An already registered device to bind to */
+  deviceId?: string;
 }
 
 // =============================================================================

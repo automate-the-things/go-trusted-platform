@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	wsdevice "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
@@ -682,7 +683,22 @@ func (a *RESTAdapter) GetTemplate(ctx context.Context, opts GetTemplateOptions) 
 func (a *RESTAdapter) UpdateTemplate(ctx context.Context, opts UpdateTemplateOptions) (*UpdateTemplateResult, error) {
 	path := fmt.Sprintf("/api/v1/device/templates/%s", opts.TemplateID)
 
-	body, err := a.doRequest(ctx, http.MethodPut, path, opts)
+	// The handler requires the updated_at the writer read (F16): read the
+	// template first and send its updated_at with the update.
+	read, err := a.doRequest(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	current, err := decodeTemplate("UpdateTemplate", read)
+	if err != nil {
+		return nil, err
+	}
+	req := struct {
+		UpdateTemplateOptions
+		UpdatedAt string `json:"updated_at"`
+	}{UpdateTemplateOptions: opts, UpdatedAt: current.UpdatedAt.Format(time.RFC3339Nano)}
+
+	body, err := a.doRequest(ctx, http.MethodPut, path, req)
 	if err != nil {
 		return nil, err
 	}

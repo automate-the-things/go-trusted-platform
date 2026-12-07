@@ -14,6 +14,8 @@
 package tpm
 
 import (
+	"bytes"
+	"io"
 	"net/http"
 	"strconv"
 
@@ -502,8 +504,22 @@ func (h *Handlers) GetPCRs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := &platformv1.GetPCRsRequest{}
-	if r.Method == http.MethodPost && r.ContentLength != 0 {
+	if r.Method == http.MethodPost && r.ContentLength != 0 && r.Body != nil {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			h.respWriter.Error400(w, r, err)
+			return
+		}
+		if err := checkPCRBankName(body); err != nil {
+			h.respWriter.Error400(w, r, err)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
 		if err := protorest.DecodeRequest(r, req); err != nil {
+			h.respWriter.Error400(w, r, err)
+			return
+		}
+		if err := validatePCRsRequest(req); err != nil {
 			h.respWriter.Error400(w, r, err)
 			return
 		}

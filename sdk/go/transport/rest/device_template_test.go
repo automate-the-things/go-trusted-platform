@@ -20,9 +20,11 @@ import (
 	"io"
 	"net/http"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -184,6 +186,53 @@ func TestDeviceTemplateCRUD_REST(t *testing.T) {
 			t.Errorf("request = %s %s, want DELETE /api/v1/device/templates/5", captured.method, captured.path)
 		}
 	})
+}
+
+// TestDeviceUpdateTemplate_REST_SendsUpdatedAt checks the PUT carries the
+// updated_at the caller read, which the handler requires so a write over a
+// stale read is refused with 409 (F16).
+func TestDeviceUpdateTemplate_REST_SendsUpdatedAt(t *testing.T) {
+	read := time.Date(2026, 12, 1, 10, 0, 0, 123456789, time.UTC)
+	a, captured := templateServer(t, `{"id": "5", "name": "edge", "role": "load-balancer"}`)
+	if err := a.Connection().Invoke(context.Background(), platformv1.DeviceService_UpdateTemplate_FullMethodName,
+		&platformv1.DeviceTemplateUpdateRequest{Template: &platformv1.DeviceTemplate{
+			Id:        5,
+			Name:      "edge",
+			Role:      platformv1.DeviceRole_DEVICE_ROLE_LOAD_BALANCER,
+			UpdatedAt: timestamppb.New(read),
+		}}, &platformv1.DeviceTemplateUpdateResponse{}); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if got := captured.body["updated_at"]; got != read.Format(time.RFC3339Nano) {
+		t.Errorf("body updated_at = %v, want %s", got, read.Format(time.RFC3339Nano))
+	}
+}
+
+// TestDeviceUpdateTemplate_REST_SendsClears: UpdateTemplate is a
+// replacement, and the handler keeps a stored field the body omits, so an
+// empty description, config or match rules must go on the wire as an
+// explicit clear (Codex P1 #2180).
+func TestDeviceUpdateTemplate_REST_SendsClears(t *testing.T) {
+	a, captured := templateServer(t, `{"id": "5", "name": "edge", "role": "load-balancer"}`)
+	if err := a.Connection().Invoke(context.Background(), platformv1.DeviceService_UpdateTemplate_FullMethodName,
+		&platformv1.DeviceTemplateUpdateRequest{Template: &platformv1.DeviceTemplate{
+			Id:   5,
+			Name: "edge",
+			Role: platformv1.DeviceRole_DEVICE_ROLE_LOAD_BALANCER,
+		}}, &platformv1.DeviceTemplateUpdateResponse{}); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	for _, key := range []string{"description", "config", "match_rules"} {
+		if _, ok := captured.body[key]; !ok {
+			t.Errorf("body has no %q: an empty field must be sent as a clear", key)
+		}
+	}
+	if got := captured.body["description"]; got != "" {
+		t.Errorf("description = %v, want \"\"", got)
+	}
+	if got := captured.body["match_rules"]; got != nil {
+		t.Errorf("match_rules = %v, want null", got)
+	}
 }
 
 func TestDeviceCreateProfileFromTemplate_REST(t *testing.T) {

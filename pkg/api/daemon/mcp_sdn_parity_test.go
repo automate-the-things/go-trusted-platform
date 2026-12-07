@@ -80,7 +80,7 @@ func TestSDNMCPAddFlowCarriesFlowBody(t *testing.T) {
 	_, mockOVS, registry := newSDNParityFixture(t)
 	mods := captureFlowMods(mockOVS)
 
-	result, err := registry.ExecuteTool(context.Background(), "sdn_add_flow", map[string]interface{}{
+	result, err := registry.ExecuteTool(withRootPeer(context.Background()), "sdn_add_flow", map[string]interface{}{
 		"bridge_name": "br0",
 		"priority":    float64(100),
 		"match":       map[string]interface{}{"in_port": "1"},
@@ -117,7 +117,7 @@ func TestSDNMCPAddFlowRefusesUndecodableBody(t *testing.T) {
 			for k, v := range body {
 				args[k] = v
 			}
-			_, err := registry.ExecuteTool(context.Background(), "sdn_add_flow", args)
+			_, err := registry.ExecuteTool(withRootPeer(context.Background()), "sdn_add_flow", args)
 			require.Error(t, err)
 			assert.Equal(t, codes.InvalidArgument, status.Code(err))
 			assert.Zero(t, mockOVS.GetCallCount("AddFlow"), "an undecodable flow must never reach the switch")
@@ -130,7 +130,7 @@ func TestSDNMCPAddFlowRefusesUndecodableBody(t *testing.T) {
 func TestSDNMCPAddFlowMatchesGRPC(t *testing.T) {
 	sdnService, mockOVS, registry := newSDNParityFixture(t)
 	mods := captureFlowMods(mockOVS)
-	ctx := context.Background()
+	ctx := withRootPeer(context.Background())
 
 	grpcConfig := &platformv1.FlowConfig{
 		BridgeId: "br0",
@@ -168,7 +168,7 @@ func TestSDNMCPAddFlowMatchesGRPC(t *testing.T) {
 // TestSDNMCPSuccessMatchesGRPC checks that each read and write tool answers
 // what its gRPC twin answers on the same service.
 func TestSDNMCPSuccessMatchesGRPC(t *testing.T) {
-	ctx := context.Background()
+	ctx := withRootPeer(context.Background())
 
 	t.Run("list_flows", func(t *testing.T) {
 		sdnService, mockOVS, registry := newSDNParityFixture(t)
@@ -193,11 +193,11 @@ func TestSDNMCPSuccessMatchesGRPC(t *testing.T) {
 
 	t.Run("flush_flows", func(t *testing.T) {
 		sdnService, mockOVS, registry := newSDNParityFixture(t)
-		mockOVS.OnListFlows(func(context.Context, string) ([]*ovs.Flow, error) {
+		mockOVS.OnGetFlowStats(func(context.Context, string, string) ([]*ovs.Flow, error) {
 			return []*ovs.Flow{{Cookie: "0x1"}, {Cookie: "0x2"}}, nil
 		})
 
-		grpcResp, err := sdnService.FlushFlows(ctx, &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+		grpcResp, err := sdnService.FlushFlows(withRootPeer(ctx), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
 		require.NoError(t, err)
 		mcpResult, err := registry.ExecuteTool(ctx, "sdn_flush_flows", map[string]interface{}{"bridge_name": "br0"})
 		require.NoError(t, err)
@@ -209,7 +209,7 @@ func TestSDNMCPSuccessMatchesGRPC(t *testing.T) {
 		sdnService, _, registry := newSDNParityFixture(t)
 		flowID := ovs.FlowID(0x2a)
 
-		grpcResp, err := sdnService.GetFlowStats(ctx, &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: flowID})
+		grpcResp, err := sdnService.GetFlowStats(withRootPeer(ctx), &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: flowID})
 		require.NoError(t, err)
 		mcpResult, err := registry.ExecuteTool(ctx, "sdn_get_flow_stats", map[string]interface{}{
 			"bridge_name": "br0",
@@ -335,7 +335,7 @@ func TestSDNMCPErrorsMatchGRPC(t *testing.T) {
 			name: "flush_flows empty bridge", tool: "sdn_flush_flows",
 			args: map[string]interface{}{"bridge_name": ""},
 			grpc: func(ctx context.Context, s *SDNService) error {
-				_, err := s.FlushFlows(ctx, &platformv1.FlushFlowsRequest{})
+				_, err := s.FlushFlows(withRootPeer(ctx), &platformv1.FlushFlowsRequest{})
 				return err
 			},
 			want: codes.InvalidArgument,
@@ -344,7 +344,7 @@ func TestSDNMCPErrorsMatchGRPC(t *testing.T) {
 			name: "flush_flows unknown bridge", tool: "sdn_flush_flows",
 			args: map[string]interface{}{"bridge_name": "nope"},
 			grpc: func(ctx context.Context, s *SDNService) error {
-				_, err := s.FlushFlows(ctx, &platformv1.FlushFlowsRequest{BridgeId: "nope"})
+				_, err := s.FlushFlows(withRootPeer(ctx), &platformv1.FlushFlowsRequest{BridgeId: "nope"})
 				return err
 			},
 			want: codes.NotFound,
@@ -353,7 +353,7 @@ func TestSDNMCPErrorsMatchGRPC(t *testing.T) {
 			name: "get_flow_stats unknown bridge", tool: "sdn_get_flow_stats",
 			args: map[string]interface{}{"bridge_name": "nope", "flow_id": ovs.FlowID(1)},
 			grpc: func(ctx context.Context, s *SDNService) error {
-				_, err := s.GetFlowStats(ctx, &platformv1.GetFlowStatsRequest{BridgeId: "nope", FlowId: ovs.FlowID(1)})
+				_, err := s.GetFlowStats(withRootPeer(ctx), &platformv1.GetFlowStatsRequest{BridgeId: "nope", FlowId: ovs.FlowID(1)})
 				return err
 			},
 			want: codes.NotFound,
@@ -362,7 +362,7 @@ func TestSDNMCPErrorsMatchGRPC(t *testing.T) {
 			name: "get_flow_stats malformed flow id", tool: "sdn_get_flow_stats",
 			args: map[string]interface{}{"bridge_name": "br0", "flow_id": "not-a-flow"},
 			grpc: func(ctx context.Context, s *SDNService) error {
-				_, err := s.GetFlowStats(ctx, &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: "not-a-flow"})
+				_, err := s.GetFlowStats(withRootPeer(ctx), &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: "not-a-flow"})
 				return err
 			},
 			want: codes.InvalidArgument,
@@ -430,7 +430,7 @@ func TestSDNMCPErrorsMatchGRPC(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			sdnService, _, registry := newSDNParityFixture(t)
-			ctx := context.Background()
+			ctx := withRootPeer(context.Background())
 
 			grpcErr := tt.grpc(ctx, sdnService)
 			_, mcpErr := registry.ExecuteTool(ctx, tt.tool, tt.args)
@@ -449,8 +449,8 @@ func TestSDNMCPErrorsMatchGRPC(t *testing.T) {
 // question for the SDN service, not something the MCP layer may invent.
 func TestSDNMCPHasNoTenantScope(t *testing.T) {
 	sdnService, _, registry := newSDNParityFixture(t)
-	tenantA := grpcapi.ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{TenantID: "tenant-a"})
-	tenantB := grpcapi.ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{TenantID: "tenant-b"})
+	tenantA := grpcapi.ContextWithAuthorizedContext(withRootPeer(context.Background()), &platformtoken.AuthorizedContext{TenantID: "tenant-a"})
+	tenantB := grpcapi.ContextWithAuthorizedContext(withRootPeer(context.Background()), &platformtoken.AuthorizedContext{TenantID: "tenant-b"})
 
 	_, err := sdnService.CreateVLAN(tenantA, &platformv1.CreateVLANRequest{
 		Config: &platformv1.VLANConfig{BridgeId: "br0", VlanId: 300, Name: "tenant-a"},

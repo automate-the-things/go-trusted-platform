@@ -154,6 +154,12 @@ const routes: RouteCase[] = [
     path: '/v1/device/profiles/7/assign',
     call: (s) => s.assignProfileToDevice({ profileId: 7 } as never),
   },
+  {
+    method: 'unassignProfileFromDevice',
+    verb: 'post',
+    path: '/v1/device/profiles/7/unassign',
+    call: (s) => s.unassignProfileFromDevice(7),
+  },
   // Templates: singular.
   { method: 'createTemplate', verb: 'post', path: '/v1/device/templates', call: (s) => s.createTemplate({} as never) },
   { method: 'getTemplate', verb: 'get', path: '/v1/device/templates/42', call: (s) => s.getTemplate('42') },
@@ -246,6 +252,55 @@ describe('DeviceService route table', () => {
  * the wire, and a server rejection must reach the caller. Both would fail
  * against a client-side fake.
  */
+describe('DeviceService updateTemplate', () => {
+  let service: DeviceService;
+  let mockClient: ApiClient;
+
+  beforeEach(() => {
+    mockClient = createMockApiClient();
+    service = new DeviceService(mockClient);
+    vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: {} });
+  });
+
+  it('sends updatedAt as updated_at, which the server requires on every PUT (F16)', async () => {
+    await service.updateTemplate({ id: '7', name: 'n2', updatedAt: '2026-12-01T10:00:00.123Z' });
+
+    expect(mockClient.put).toHaveBeenCalledTimes(1);
+    const [path, body] = vi.mocked(mockClient.put).mock.calls[0] as [string, Record<string, unknown>];
+    expect(path).toBe('/v1/device/templates/7');
+    expect(body.updated_at).toBe('2026-12-01T10:00:00.123Z');
+    expect(body).not.toHaveProperty('updatedAt');
+    expect(body.name).toBe('n2');
+  });
+
+  it('sends matchRules as match_rules, the only key the server reads (F16)', async () => {
+    await service.updateTemplate({
+      id: '7',
+      matchRules: { mac_prefix: 'aa:bb', model: 'pi5' },
+      updatedAt: '2026-12-01T10:00:00Z',
+    });
+
+    const [, body] = vi.mocked(mockClient.put).mock.calls[0] as [string, Record<string, unknown>];
+    expect(body.match_rules).toEqual({ mac_prefix: 'aa:bb', model: 'pi5' });
+    expect(body).not.toHaveProperty('matchRules');
+  });
+
+  it('sends config as the base64 JSON bytes the handler decodes into []byte (Codex P1 #2180)', async () => {
+    await service.updateTemplate({
+      id: '7',
+      name: 'n2',
+      config: { hostname: 'edge-ü', ports: [1, 2] },
+      updatedAt: '2026-12-01T10:00:00Z',
+    } as never);
+
+    const [, body] = vi.mocked(mockClient.put).mock.calls[0] as [string, Record<string, unknown>];
+    expect(typeof body.config).toBe('string');
+    const decoded = new TextDecoder().decode(Uint8Array.from(atob(body.config as string), (c) => c.charCodeAt(0)));
+    expect(JSON.parse(decoded)).toEqual({ hostname: 'edge-ü', ports: [1, 2] });
+    expect(body.name).toBe('n2');
+  });
+});
+
 describe('DeviceService updateDevice', () => {
   let service: DeviceService;
   let mockClient: ApiClient;

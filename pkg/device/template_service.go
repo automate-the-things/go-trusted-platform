@@ -15,6 +15,7 @@ package device
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -30,6 +31,10 @@ import (
 var _ DeviceTemplateService = (*TemplateService)(nil)
 
 // TemplateService provides business logic for device templates.
+// templateWriteMu serializes template updates across every TemplateService
+// in the process, which all write the one template store.
+var templateWriteMu sync.Mutex
+
 type TemplateService struct {
 	templateDAO dao.DeviceTemplateDAO
 	profileDAO  dao.DeviceProfileDAO
@@ -120,11 +125,24 @@ func (s *TemplateService) Update(ctx context.Context, template *entities.DeviceT
 		return ErrInvalidTemplateID{}
 	}
 
+	// Every writer (the console and daemon REST handlers, gRPC, MCP) holds
+	// its own TemplateService over the one store: the compare and the save
+	// below run under one process-wide lock, so two writers holding the
+	// same read revision cannot both land (Codex P1 #2180).
+	templateWriteMu.Lock()
+	defer templateWriteMu.Unlock()
+
 	// Verify template exists before updating; an update replaces the
 	// template but never its creation time.
 	stored, err := s.templateDAO.Get(ctx, template.ID)
 	if err != nil {
 		return &WrappedError{Msg: "failed to get template for update", Err: err}
+	}
+	// A template carrying the revision (UpdatedAt) it was read at is
+	// written only over that revision; a zero UpdatedAt is an
+	// unconditional replace.
+	if !template.UpdatedAt.IsZero() && !template.UpdatedAt.Equal(stored.UpdatedAt) {
+		return ErrTemplateStale{ID: template.ID, Expected: template.UpdatedAt, Stored: stored.UpdatedAt}
 	}
 
 	template.CreatedAt = stored.CreatedAt

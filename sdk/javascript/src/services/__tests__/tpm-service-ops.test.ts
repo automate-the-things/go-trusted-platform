@@ -44,6 +44,23 @@ describe('TPMService operations', () => {
     expect(vi.mocked(mockClient.post).mock.calls[0]?.[2]).toEqual({ retry: { enabled: false } });
   });
 
+  // Eviction names the object by persistent handle only: a retry after a
+  // lost response could evict a replacement provisioned at the same handle
+  // (Codex P1 #2180).
+  it('never retries deleteSRK and deleteEK', async () => {
+    vi.mocked(mockClient.delete).mockResolvedValue({ success: true, data: {} });
+
+    await service.deleteSRK({ handle: 0x81000001 });
+    await service.deleteEK({ handle: 0x81010001 });
+
+    const deletes = vi.mocked(mockClient.delete).mock.calls;
+    expect(deletes).toHaveLength(2);
+    expect(deletes[0]?.[0]).toMatch(/\/v1\/tpm\/srk$/);
+    expect(deletes[0]?.[1]).toEqual({ retry: { enabled: false } });
+    expect(deletes[1]?.[0]).toMatch(/\/v1\/tpm\/ek$/);
+    expect(deletes[1]?.[1]).toEqual({ retry: { enabled: false } });
+  });
+
   it('never retries provision, clear, createAK and deleteAK', async () => {
     vi.mocked(mockClient.delete).mockResolvedValue({ success: true, data: {} });
     const noRetry = { retry: { enabled: false } };

@@ -1116,6 +1116,12 @@ func deviceStatusError(err error) error {
 		errors.As(err, &goldenFWHash) {
 		return status.Error(codes.InvalidArgument, errStr)
 	}
+	// Another writer replaced the template revision the update was read
+	// at (Codex P1 #2180): the caller reloads and retries.
+	var templateStale device.ErrTemplateStale
+	if errors.As(err, &templateStale) {
+		return status.Error(codes.Aborted, errStr)
+	}
 	var noConfig device.ErrNoMatchingConfig
 	if errors.As(err, &noConfig) {
 		return status.Error(codes.NotFound, errStr)
