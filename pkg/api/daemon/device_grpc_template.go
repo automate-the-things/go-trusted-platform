@@ -235,7 +235,7 @@ func (s *DeviceGRPCService) CreateProfileFromTemplate(
 // pbToTemplate maps a protobuf DeviceTemplate onto the entity. The
 // timestamps are owned by the template service and are not mapped in.
 func (s *DeviceGRPCService) pbToTemplate(pb *platformv1.DeviceTemplate) *entities.DeviceTemplate {
-	return &entities.DeviceTemplate{
+	t := &entities.DeviceTemplate{
 		ID:          pb.GetId(),
 		TenantID:    pb.GetTenantId(),
 		Name:        pb.GetName(),
@@ -245,6 +245,13 @@ func (s *DeviceGRPCService) pbToTemplate(pb *platformv1.DeviceTemplate) *entitie
 		MatchRules:  s.pbToProfileMatchRules(pb.GetMatchRules()),
 		BMC:         s.pbToBMCConfig(pb.GetBmc()),
 	}
+	// The revision the caller read: TemplateService.Update writes only
+	// over it, so a gRPC update cannot overwrite a REST writer's change
+	// (Codex P1 #2180). An absent updated_at is an unconditional replace.
+	if pb.GetUpdatedAt() != nil {
+		t.UpdatedAt = pb.GetUpdatedAt().AsTime()
+	}
+	return t
 }
 
 // templateToPb maps an entity DeviceTemplate onto its protobuf form.

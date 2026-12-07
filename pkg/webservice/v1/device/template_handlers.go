@@ -249,7 +249,19 @@ func (h *TemplateHandler) UpdateTemplate(w http.ResponseWriter, r *http.Request)
 	}
 	// TemplateRequest carries no BMC field, so the stored config always stays.
 
+	// templateEntity carries the stored revision: the service refuses the
+	// write if another writer (the other listener's handler, gRPC) replaced
+	// it after the read above (Codex P1 #2180).
 	if err := h.templateService.Update(r.Context(), &templateEntity); err != nil {
+		var stale device.ErrTemplateStale
+		if errors.As(err, &stale) {
+			h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{
+				Code:    http.StatusConflict,
+				Error:   stale.Error(),
+				Success: false,
+			})
+			return
+		}
 		h.logger.Errorf("failed to update template: id=%d error=%v", id, err)
 		handleServiceErr(h.responseWriter, w, r, err)
 		return
