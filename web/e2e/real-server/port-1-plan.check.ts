@@ -154,6 +154,40 @@ const trimmed: Record<string, string[]> = {
     'should display error message clearly',
     'should show loading state during authentication',
   ],
+  ca: [
+    // An expired certificate's badge and an empty CA the harness cannot
+    // make, injected issue/revoke failures and an aborted request.
+    'should display certificate status badges correctly',
+    'should show empty state when no certificates',
+    'should handle issue certificate error',
+    'should handle revocation error',
+    'should handle network timeout gracefully',
+    // A pending CSR queue: the server takes no CSR the SDK can seed.
+    'should display pending requests',
+    'should show request status badges',
+    'should show approve and deny actions for pending requests',
+    'should display approve button in CSR dialog',
+    'should display deny button in CSR dialog',
+    // The CRL and bundle placeholders the pages no longer render: no server
+    // behaviour behind them (route audit); ca-port.spec.ts runs the pages
+    // that now read the server. Every other case, the tenant-member ones
+    // included, runs in real-server/ca-port.spec.ts.
+    'should show coming soon message',
+    'should show disabled generate CRL button',
+    'should show disabled download CRL button',
+    'should display Certificate Bundle Management card',
+    'should display Coming Soon placeholder',
+    'should display Root CA Bundle section',
+    'should display Intermediate Bundle section',
+    'should display Full Chain section',
+    'should display three disabled download buttons',
+    'should have Root CA Bundle download button disabled',
+    'should have Intermediate Bundle download button disabled',
+    'should have Full Chain download button disabled',
+    'should display bundle sections in a grid layout',
+    'should display bundle sections with descriptions',
+    'should allow tenant owners to view CA Bundle page',
+  ],
 };
 for (const [name, kept] of Object.entries(trimmed)) {
   const spec = fs.readFileSync(path.join(import.meta.dirname, '..', `${name}.spec.ts`), 'utf8');
