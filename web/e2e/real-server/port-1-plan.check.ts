@@ -4,8 +4,9 @@
  *
  *   node web/e2e/real-server/port-1-plan.check.ts
  *
- * (Node strips the types.) The eleven mocked part-1 specs stay until their
- * ports cover the tenant-member cases (ruling 1849), and
+ * (Node strips the types.) A mocked part-1 spec stays until its ports cover
+ * every case, the tenant-member ones included, and is then deleted (ruling
+ * 1849), and
  * docs/plans/1665-port-1.md lists each of the fifteen port specs as done and
  * every `// gap:` and `// covered:` line of the nine devices/iam/invitations
  * ports for the route audit. All fifteen run on the real-server fixtures
@@ -18,7 +19,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const mocked = [
-  'attest-cert-record',
   'attestation-reports',
   'auth',
   'ca',
@@ -34,6 +34,15 @@ for (const name of mocked) {
   assert.ok(
     fs.existsSync(path.join(import.meta.dirname, '..', `${name}.spec.ts`)),
     `web/e2e/${name}.spec.ts (mocked) stays until its port covers the member cases (ruling 1849)`,
+  );
+}
+
+// Mocked specs whose every case runs on a port: deleted (ruling 1849).
+const replaced = ['attest-cert-record'];
+for (const name of replaced) {
+  assert.ok(
+    !fs.existsSync(path.join(import.meta.dirname, '..', `${name}.spec.ts`)),
+    `web/e2e/${name}.spec.ts (mocked) is deleted: real-server/${name}.spec.ts ports every case`,
   );
 }
 
