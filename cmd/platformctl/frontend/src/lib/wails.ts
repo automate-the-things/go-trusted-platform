@@ -18,12 +18,36 @@ interface DaemonBindingInterface {
   GetServiceStatus(name: string): Promise<Record<string, unknown>>;
 }
 
+/** BMCBinding: a device profile's baseboard management controller (row #2039). */
+export interface BMCBindingInterface {
+  PowerOn(profileID: number): Promise<Record<string, unknown>>;
+  PowerOff(profileID: number): Promise<Record<string, unknown>>;
+  PowerReset(profileID: number): Promise<Record<string, unknown>>;
+  PowerCycle(profileID: number): Promise<Record<string, unknown>>;
+  PowerStatus(profileID: number): Promise<Record<string, unknown>>;
+  GetBootDevice(profileID: number): Promise<Record<string, unknown>>;
+  SetBootDevice(
+    profileID: number,
+    device: string,
+    persistent: boolean,
+  ): Promise<Record<string, unknown>>;
+  MountISO(profileID: number, isoURL: string): Promise<Record<string, unknown>>;
+  UnmountISO(profileID: number): Promise<Record<string, unknown>>;
+  VirtualMediaStatus(profileID: number): Promise<Record<string, unknown>>;
+  GetSensors(profileID: number): Promise<Record<string, unknown>>;
+  GetSystemInfo(profileID: number): Promise<Record<string, unknown>>;
+  Provision(profileID: number, isoURL: string): Promise<Record<string, unknown>>;
+  ProvisionStatus(profileID: number): Promise<Record<string, unknown>>;
+  GetWebCertificate(profileID: number): Promise<Record<string, unknown>>;
+}
+
 declare global {
   interface Window {
     go: {
       main: {
         ConnectionBinding: ConnectionBindingInterface;
         DaemonBinding: DaemonBindingInterface;
+        BMCBinding: BMCBindingInterface;
       };
     };
   }
@@ -35,6 +59,10 @@ export function getConnectionBinding(): ConnectionBindingInterface {
 
 export function getDaemonBinding(): DaemonBindingInterface {
   return window.go.main.DaemonBinding;
+}
+
+export function getBMCBinding(): BMCBindingInterface {
+  return window.go.main.BMCBinding;
 }
 
 export function isWailsReady(): boolean {
