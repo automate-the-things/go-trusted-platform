@@ -67,7 +67,7 @@ func TestSetPosturePolicy_RefusesInvalidPolicies(t *testing.T) {
 		})
 	}
 
-	policies, err := svc.ListAllPosturePolicies(ctx)
+	policies, err := svc.allPosturePolicies(ctx)
 	require.NoError(t, err)
 	assert.Empty(t, policies, "a refused policy is never stored")
 }
@@ -109,7 +109,7 @@ func TestListPosturePolicies_FiltersByTenant(t *testing.T) {
 		_, err := svc.SetPosturePolicy(ctx, p)
 		require.NoError(t, err)
 	}
-	all, err := svc.ListAllPosturePolicies(ctx)
+	all, err := svc.allPosturePolicies(ctx)
 	require.NoError(t, err)
 	require.Len(t, all, 2)
 	assert.Equal(t, "a", all[0].TenantID)

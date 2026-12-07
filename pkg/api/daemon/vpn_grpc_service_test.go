@@ -283,7 +283,7 @@ func TestVPNGRPCService_StoreFailureIsUnavailable(t *testing.T) {
 	server, storage := newVPNTestServer(t)
 	storage.ListError = errors.New("raft leader lost")
 
-	_, err := server.ListPeers(operatorContext(), &platformv1.ListVPNPeersRequest{})
+	_, err := server.ListPeers(operatorContext(), &platformv1.ListVPNPeersRequest{TenantId: "acme"})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 

@@ -151,10 +151,10 @@ func (s *Service) ListPeers(ctx context.Context, tenantID string) ([]*Peer, erro
 	return sortPeers(peers), nil
 }
 
-// ListAllPeers returns every tenant's enrolled peers sorted by tenant and
-// device. It is the system scope for the gateway desired configuration and
-// the unbound local operator, never for a tenant-scoped API.
-func (s *Service) ListAllPeers(ctx context.Context) ([]*Peer, error) {
+// allPeers returns every tenant's enrolled peers sorted by tenant and
+// device. It is the system scope of the gateway desired configuration
+// (DesiredVPN) alone; no tenant-scoped API reaches it (#2421).
+func (s *Service) allPeers(ctx context.Context) ([]*Peer, error) {
 	return s.listPeers(ctx, func(*Peer) bool { return true })
 }
 
@@ -277,11 +277,10 @@ func (s *Service) ListPosturePolicies(ctx context.Context, tenantID string) ([]*
 	return sortPosturePolicies(policies), nil
 }
 
-// ListAllPosturePolicies returns every tenant's posture policies sorted by
-// tenant and name. It is the system scope for the gateway desired
-// configuration and the unbound local operator, never for a tenant-scoped
-// API.
-func (s *Service) ListAllPosturePolicies(ctx context.Context) ([]*PosturePolicy, error) {
+// allPosturePolicies returns every tenant's posture policies sorted by
+// tenant and name. It is the system scope of the gateway desired
+// configuration (DesiredVPN) alone; no tenant-scoped API reaches it (#2421).
+func (s *Service) allPosturePolicies(ctx context.Context) ([]*PosturePolicy, error) {
 	return s.listPosturePolicies(ctx, func(*PosturePolicy) bool { return true })
 }
 
@@ -345,11 +344,11 @@ func (s *Service) DesiredVPN(ctx context.Context, gatewayID string) (*gwstate.De
 	if err != nil {
 		return nil, err
 	}
-	peers, err := s.ListAllPeers(ctx)
+	peers, err := s.allPeers(ctx)
 	if err != nil {
 		return nil, err
 	}
-	policies, err := s.ListAllPosturePolicies(ctx)
+	policies, err := s.allPosturePolicies(ctx)
 	if err != nil {
 		return nil, err
 	}
