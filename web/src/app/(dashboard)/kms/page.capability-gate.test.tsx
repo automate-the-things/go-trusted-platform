@@ -236,10 +236,10 @@ describe('KMSKeysPage capability gate', () => {
     }
   });
 
-  it('shows no batch and rewrap card: the console no longer serves those ops', () => {
+  it('shows the batch and rewrap card: the console listener serves those ops (Codex P1 #2180)', () => {
     render(<KMSKeysPage />);
-    expect(screen.queryByTestId('kms-batch-card')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Batch encrypt' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Rewrap' })).toBeNull();
+    expect(screen.getByTestId('kms-batch-card')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Batch encrypt' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Rewrap' })).toBeTruthy();
   });
 });
