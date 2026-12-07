@@ -1,0 +1,96 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package main
+
+import (
+	"context"
+	"log/slog"
+
+	"google.golang.org/grpc"
+
+	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+)
+
+// BMCBinding exposes a device profile's baseboard management controller to
+// the Wails frontend: the power actions and the power state, the same
+// BMCService operations the web console's BMC page calls (row #2039).
+type BMCBinding struct {
+	logger *slog.Logger
+	conn   *ConnectionBinding
+}
+
+// NewBMCBinding creates a new BMCBinding.
+func NewBMCBinding(logger *slog.Logger, conn *ConnectionBinding) *BMCBinding {
+	return &BMCBinding{logger: logger, conn: conn}
+}
+
+// getClient returns the current platform client or an error.
+func (b *BMCBinding) getClient() (platform.Client, error) {
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		return nil, err
+	}
+	return *cl, nil
+}
+
+// bmcPowerCall is one of BMCService's power actions.
+type bmcPowerCall func(platformv1.BMCServiceClient, context.Context, *platformv1.BMCPowerRequest, ...grpc.CallOption) (*platformv1.BMCPowerResponse, error)
+
+// power runs one power action on the profile's BMC and returns the previous
+// and current power states.
+func (b *BMCBinding) power(profileID uint64, call bmcPowerCall) (map[string]interface{}, error) {
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := call(cl.BMC(), b.conn.ctx, &platformv1.BMCPowerRequest{ProfileId: profileID})
+	if err != nil {
+		return nil, err
+	}
+	return protoToMap(resp)
+}
+
+// PowerOn powers the profile's host on.
+func (b *BMCBinding) PowerOn(profileID uint64) (map[string]interface{}, error) {
+	return b.power(profileID, platformv1.BMCServiceClient.PowerOn)
+}
+
+// PowerOff powers the profile's host off.
+func (b *BMCBinding) PowerOff(profileID uint64) (map[string]interface{}, error) {
+	return b.power(profileID, platformv1.BMCServiceClient.PowerOff)
+}
+
+// PowerReset hard-resets the profile's host.
+func (b *BMCBinding) PowerReset(profileID uint64) (map[string]interface{}, error) {
+	return b.power(profileID, platformv1.BMCServiceClient.PowerReset)
+}
+
+// PowerCycle powers the profile's host off and on again.
+func (b *BMCBinding) PowerCycle(profileID uint64) (map[string]interface{}, error) {
+	return b.power(profileID, platformv1.BMCServiceClient.PowerCycle)
+}
+
+// PowerStatus returns the power state of the profile's host.
+func (b *BMCBinding) PowerStatus(profileID uint64) (map[string]interface{}, error) {
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := cl.BMC().PowerStatus(b.conn.ctx, &platformv1.BMCPowerStatusRequest{ProfileId: profileID})
+	if err != nil {
+		return nil, err
+	}
+	return protoToMap(resp)
+}
