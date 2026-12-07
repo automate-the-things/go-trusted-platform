@@ -251,6 +251,30 @@ func TestQuicBaaSBackend_NoStore_UpdatePoolRefused(t *testing.T) {
 	require.ErrorIs(t, backend.UpdatePool(ctx, &ipam.Pool{}), ipam.ErrInvalidPoolID)
 }
 
+// TestQuicBaaSBackend_NoStore_DeletePoolRefused checks that the raw-KV
+// delete, with its hand cleanup of the ipam_index rows, is retired: a
+// backend with no qrdb entity store refuses it and the pool record and its
+// index rows stay for MigrateLegacy.
+func TestQuicBaaSBackend_NoStore_DeletePoolRefused(t *testing.T) {
+	ctx := context.Background()
+	client := NewMockQuicBaaSClient()
+	backend, err := NewQuicBaaSBackend(client, nil)
+	require.NoError(t, err)
+	seedRawPool(t, client, entityTestPool("pool-raw", "raw", "10.56.0.0/24"))
+	indexRows := countRows(t, client, entityTypeIndex)
+
+	err = backend.DeletePool(ctx, "pool-raw")
+	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "delete without a store: %v", err)
+
+	got, err := backend.GetPool(ctx, "pool-raw")
+	require.NoError(t, err)
+	require.Equal(t, "raw", got.Name)
+	require.Equal(t, indexRows, countRows(t, client, entityTypeIndex))
+
+	// Argument checks still come first.
+	require.ErrorIs(t, backend.DeletePool(ctx, ""), ipam.ErrInvalidPoolID)
+}
+
 // Concurrent creates of one name on the entity store leave exactly one
 // pool: the store's unique Name index decides, with no index row to drift.
 func TestQuicBaaSBackend_EntityPools_ConcurrentSameNameOneWins(t *testing.T) {
