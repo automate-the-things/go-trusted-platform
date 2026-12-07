@@ -1,6 +1,6 @@
 <script lang="ts">
   // BMC view (row #2039): a device profile's baseboard management controller,
-  // starting with its power state and the power actions.
+  // its power state and actions, boot device, virtual media and sensors.
   import { getBMCBinding } from '../lib/wails';
 
   type PowerAction = 'PowerOn' | 'PowerOff' | 'PowerReset' | 'PowerCycle';
@@ -19,6 +19,11 @@
   let nextBootDevice = $state('BMC_BOOT_DEVICE_PXE');
   let bootPersistent = $state(false);
   let busy = $state(false);
+  let virtualMedia = $state<string | null>(null);
+  let isoURL = $state('');
+
+  type Sensor = { name: string; reading: string; status: string };
+  let sensors = $state<Sensor[] | null>(null);
 
   const bootDevices: Array<{ label: string; value: string }> = [
     { label: 'Network (PXE)', value: 'BMC_BOOT_DEVICE_PXE' },
@@ -62,6 +67,8 @@
       profileID = null;
       powerState = null;
       bootDevice = null;
+      virtualMedia = null;
+      sensors = null;
       error = message(e);
       busy = false;
       return;
@@ -71,6 +78,84 @@
       bootDevice = shortDevice(boot?.device);
     } catch (e) {
       bootDevice = null;
+      error = message(e);
+    }
+    await readVirtualMedia(id);
+    await readSensors(id);
+    busy = false;
+  }
+
+  // describeMedia renders a VirtualMediaStatus response; protojson omits
+  // mounted when it is false.
+  function describeMedia(resp: Record<string, unknown> | undefined): string {
+    if (resp?.mounted !== true) return 'Not mounted';
+    const url = typeof resp.imageUrl === 'string' ? resp.imageUrl : '';
+    const type = typeof resp.mediaType === 'string' && resp.mediaType !== '' ? ` (${resp.mediaType})` : '';
+    return `${url}${type}`;
+  }
+
+  async function readVirtualMedia(id: number) {
+    try {
+      virtualMedia = describeMedia(await getBMCBinding().VirtualMediaStatus(id));
+    } catch (e) {
+      virtualMedia = null;
+      error = message(e);
+    }
+  }
+
+  function toSensors(resp: Record<string, unknown> | undefined): Sensor[] {
+    const list = Array.isArray(resp?.sensors) ? (resp.sensors as Array<Record<string, unknown>>) : [];
+    return list.map((s) => ({
+      name: typeof s.name === 'string' ? s.name : '',
+      reading: `${typeof s.value === 'number' ? s.value : 0} ${typeof s.units === 'string' ? s.units : ''}`.trim(),
+      status: typeof s.status === 'string' ? s.status : '',
+    }));
+  }
+
+  async function readSensors(id: number) {
+    try {
+      sensors = toSensors(await getBMCBinding().GetSensors(id));
+    } catch (e) {
+      sensors = null;
+      error = message(e);
+    }
+  }
+
+  async function refreshSensors() {
+    if (profileID === null) return;
+    error = null;
+    busy = true;
+    await readSensors(profileID);
+    busy = false;
+  }
+
+  async function mount() {
+    if (profileID === null) return;
+    error = null;
+    const url = isoURL.trim();
+    if (url === '') {
+      error = 'An ISO URL is required';
+      return;
+    }
+    busy = true;
+    try {
+      await getBMCBinding().MountISO(profileID, url);
+      await readVirtualMedia(profileID);
+    } catch (e) {
+      error = message(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function unmount() {
+    if (profileID === null) return;
+    error = null;
+    busy = true;
+    try {
+      await getBMCBinding().UnmountISO(profileID);
+      await readVirtualMedia(profileID);
+    } catch (e) {
       error = message(e);
     } finally {
       busy = false;
@@ -147,6 +232,36 @@
       </label>
       <button disabled={busy || profileID === null} onclick={setBootDevice}>Set boot device</button>
     </div>
+  </div>
+
+  <div class="card">
+    <h3>Virtual media</h3>
+    <p>Media: <strong data-testid="bmc-virtual-media">{virtualMedia ?? '-'}</strong></p>
+    <div class="actions">
+      <label for="bmc-iso-url">ISO URL</label>
+      <input id="bmc-iso-url" type="url" bind:value={isoURL} />
+      <button disabled={busy || profileID === null} onclick={mount}>Mount</button>
+      <button disabled={busy || profileID === null} onclick={unmount}>Unmount</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Sensors</h3>
+    {#if sensors !== null && sensors.length === 0}
+      <p>No sensor readings</p>
+    {:else if sensors !== null}
+      <table>
+        <thead>
+          <tr><th>Sensor</th><th>Reading</th><th>Status</th></tr>
+        </thead>
+        <tbody>
+          {#each sensors as sensor, i (i)}
+            <tr><td>{sensor.name}</td><td>{sensor.reading}</td><td>{sensor.status}</td></tr>
+          {/each}
+        </tbody>
+      </table>
+    {/if}
+    <button disabled={busy || profileID === null} onclick={refreshSensors}>Refresh sensors</button>
   </div>
 </section>
 
