@@ -46,6 +46,9 @@ export function PolicyValidateCard({ specYaml, starterYaml = '', validate }: Pol
   }, [initial]);
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<PolicyValidateResult | null>(null);
+  // The text the verdict was given for: the verdict shows only while the box
+  // still holds it.
+  const [validatedText, setValidatedText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const onValidate = async () => {
@@ -53,7 +56,10 @@ export function PolicyValidateCard({ specYaml, starterYaml = '', validate }: Pol
     setResult(null);
     setError(null);
     try {
-      setResult(await validate(text));
+      const submitted = text;
+      const verdict = await validate(submitted);
+      setValidatedText(submitted);
+      setResult(verdict);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unknown error');
     } finally {
@@ -61,7 +67,8 @@ export function PolicyValidateCard({ specYaml, starterYaml = '', validate }: Pol
     }
   };
 
-  const errors = result?.errors ?? [];
+  const shown = result !== null && validatedText === text ? result : null;
+  const errors = shown?.errors ?? [];
 
   return (
     <Card>
@@ -89,12 +96,12 @@ export function PolicyValidateCard({ specYaml, starterYaml = '', validate }: Pol
             {pending ? 'Validating' : 'Validate'}
           </Button>
         </Gated>
-        {result && (
+        {shown && (
           <div className="space-y-2">
-            <p role="status" className={result.valid ? 'text-sm' : 'text-sm text-destructive'}>
-              {result.valid ? 'Policy is valid' : 'Policy is not valid'}
+            <p role="status" className={shown.valid ? 'text-sm' : 'text-sm text-destructive'}>
+              {shown.valid ? 'Policy is valid' : 'Policy is not valid'}
             </p>
-            {!result.valid && errors.length > 0 && (
+            {!shown.valid && errors.length > 0 && (
               <ul className="list-disc pl-5 text-sm text-destructive">
                 {errors.map((e, i) => (
                   <li key={i}>{e}</li>
