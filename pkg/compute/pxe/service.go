@@ -73,7 +73,15 @@ type service struct {
 
 	stateManager *StateManager
 	vlanManager  VLANIntegration
-	logger       *logging.Logger
+
+	// deviceStore, when set by WithDeviceStore, holds the device records
+	// the state manager reloads at construction and writes through to.
+	// storeErr is the error of that reload; Initialize refuses to start
+	// with it, so a backend never starts empty over records it could not
+	// read.
+	deviceStore DeviceStore
+	storeErr    error
+	logger      *logging.Logger
 
 	running     atomic.Bool
 	initialized atomic.Bool
@@ -182,6 +190,17 @@ func WithVLANIntegration(vi VLANIntegration) ServiceOption {
 	}
 }
 
+// WithDeviceStore keeps the service's device records in store (the
+// deployment datastore in the daemon, see DatastoreDeviceStore): NewService
+// reloads every device from it and the state manager writes each change
+// through to it, so a restart finds every device in its state. If the
+// records cannot be read, Initialize fails. WithStateManager wins over it.
+func WithDeviceStore(store DeviceStore) ServiceOption {
+	return func(s *service) {
+		s.deviceStore = store
+	}
+}
+
 // WithIPXEServer sets a pre-configured iPXE server for the service.
 func WithIPXEServer(server *ipxe.Server) ServiceOption {
 	return func(s *service) {
@@ -199,6 +218,15 @@ func NewService(opts ...ServiceOption) Service {
 
 	if svc.logger == nil {
 		svc.logger = logging.DefaultLogger()
+	}
+
+	if svc.stateManager == nil && svc.deviceStore != nil {
+		sm, err := NewStateManagerWithStore(svc.deviceStore)
+		if err != nil {
+			svc.storeErr = err
+		} else {
+			svc.stateManager = sm
+		}
 	}
 
 	if svc.stateManager == nil {
@@ -224,6 +252,13 @@ func (s *service) Initialize(ctx context.Context, config *ServiceConfig) error {
 	if err := config.Validate(); err != nil {
 		return ErrInvalidConfiguration{
 			Reason: err.Error(),
+		}
+	}
+
+	if s.storeErr != nil {
+		return ErrProvisioningFailed{
+			Reason: "failed to load PXE device records",
+			Cause:  s.storeErr,
 		}
 	}
 
