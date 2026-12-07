@@ -321,7 +321,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `PlatformIAMService.CreateGroup` | `POST /groups` | `(dashboard)/iam/groups/new/page.tsx` | `Groups.svelte` | `real-server/iam-groups-members.spec.ts` | covered |
 | `PlatformIAMService.GetGroup` | `GET /groups/{id}` | `(dashboard)/iam/groups/[id]/page.tsx` | `Groups.svelte` | `real-server/iam-groups-members.spec.ts` | covered |
 | `PlatformIAMService.ListGroups` | `GET /groups` | `(dashboard)/iam/groups/page.tsx`<br>`(dashboard)/iam/permissions/page.tsx` | - | `iam.spec.ts` | covered |
-| `PlatformIAMService.UpdateGroup` | `PUT /groups/{id}` | `(dashboard)/iam/groups/[id]/group-detail-client.tsx` | - | `real-server/iam-groups-members.spec.ts` | covered |
+| `PlatformIAMService.UpdateGroup` | `PUT /groups/{id}` | `(dashboard)/iam/groups/[id]/group-detail-client.tsx` | `Groups.svelte` | `real-server/iam-groups-members.spec.ts` | covered |
 | `PlatformIAMService.DeleteGroup` | `DELETE /groups/{id}` | `(dashboard)/iam/groups/[id]/page.tsx`<br>`(dashboard)/iam/groups/page.tsx` | - | `iam.spec.ts` | covered |
 | `PlatformIAMService.AddGroupMember` | `POST /groups/{id}/members/{user}` | `(dashboard)/iam/groups/[id]/group-detail-client.tsx` | - | `real-server/iam-groups-members.spec.ts` | blocked: integration |
 | `PlatformIAMService.RemoveGroupMember` | `DELETE /groups/{id}/members/{user}` | `(dashboard)/iam/groups/[id]/group-detail-client.tsx` | - | `real-server/iam-groups-members.spec.ts` | blocked: integration |
