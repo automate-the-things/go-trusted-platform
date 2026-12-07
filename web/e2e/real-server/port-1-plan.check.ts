@@ -46,6 +46,25 @@ for (const name of replaced) {
   );
 }
 
+// Mocked specs trimmed case by case: each case a port now runs is deleted,
+// and only the cases no real server can produce stay (an injected 500, a
+// spinner, a delayed answer).
+const trimmed: Record<string, string[]> = {
+  invitations: [
+    'should handle API error when fetching invitations',
+    'should disable button during submission',
+  ],
+};
+for (const [name, kept] of Object.entries(trimmed)) {
+  const spec = fs.readFileSync(path.join(import.meta.dirname, '..', `${name}.spec.ts`), 'utf8');
+  const titles = [...spec.matchAll(/^\s*test\(\s*'([^']+)'/gm)].map((m) => m[1]);
+  assert.deepEqual(
+    titles.sort(),
+    [...kept].sort(),
+    `web/e2e/${name}.spec.ts (mocked) keeps only the cases no port runs`,
+  );
+}
+
 const plan = fs.readFileSync(
   path.join(import.meta.dirname, '..', '..', '..', 'docs', 'plans', '1665-port-1.md'),
   'utf8',
