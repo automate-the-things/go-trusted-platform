@@ -49,6 +49,8 @@ type eabServer struct {
 	del     *platformv1.DeleteEABCredentialResponse
 	gotCln  *platformv1.CleanupExpiredEABCredentialsRequest
 	cln     *platformv1.CleanupExpiredEABCredentialsResponse
+	gotVal  *platformv1.ValidateEABCredentialRequest
+	val     *platformv1.ValidateEABCredentialResponse
 	err     error
 }
 
@@ -382,6 +384,76 @@ func TestEABBinding_DeleteCredentialReturnsTheRefusal(t *testing.T) {
 
 	if err := binding.DeleteCredential(7); err == nil {
 		t.Fatal("DeleteCredential = nil error, want the server's refusal")
+	}
+}
+
+func (s *eabServer) ValidateCredential(_ context.Context, req *platformv1.ValidateEABCredentialRequest) (*platformv1.ValidateEABCredentialResponse, error) {
+	s.gotVal = req
+	return s.val, s.err
+}
+
+func TestEABBinding_ValidateCredentialReturnsTheVerdict(t *testing.T) {
+	server := &eabServer{val: &platformv1.ValidateEABCredentialResponse{
+		Valid:      true,
+		Credential: &platformv1.EABCredential{Id: 7, KeyId: "kid-7"},
+	}}
+	binding := eabBindingOver(t, server)
+
+	resp, err := binding.ValidateCredential("kid-7", "c2VjcmV0")
+	if err != nil {
+		t.Fatalf("ValidateCredential: %v", err)
+	}
+	if !resp.GetValid() || resp.GetCredential().GetId() != 7 {
+		t.Fatalf("response = %v, want valid credential 7", resp)
+	}
+	if server.gotVal.GetKeyId() != "kid-7" || server.gotVal.GetHmacKey() != "c2VjcmV0" {
+		t.Fatalf("request = %v, want key kid-7 with its HMAC key", server.gotVal)
+	}
+}
+
+func TestEABBinding_ValidateCredentialReturnsAnInvalidVerdict(t *testing.T) {
+	binding := eabBindingOver(t, &eabServer{val: &platformv1.ValidateEABCredentialResponse{
+		Valid:        false,
+		ErrorMessage: "HMAC mismatch",
+	}})
+
+	resp, err := binding.ValidateCredential("kid-7", "d3Jvbmc=")
+	if err != nil {
+		t.Fatalf("ValidateCredential: %v", err)
+	}
+	if resp.GetValid() || resp.GetErrorMessage() != "HMAC mismatch" {
+		t.Fatalf("response = %v, want invalid with the server's reason", resp)
+	}
+}
+
+func TestEABBinding_ValidateCredentialRefusesAnEmptyAnswer(t *testing.T) {
+	binding := eabBindingOver(t, &eabServer{})
+
+	if _, err := binding.ValidateCredential("kid-7", "c2VjcmV0"); !errors.Is(err, ErrEABNoValidation) {
+		t.Fatalf("err = %v, want ErrEABNoValidation", err)
+	}
+}
+
+func TestEABBinding_ValidateCredentialNeedsAKeyIDAndHMACKey(t *testing.T) {
+	server := &eabServer{}
+	binding := eabBindingOver(t, server)
+
+	if _, err := binding.ValidateCredential("", "c2VjcmV0"); !errors.Is(err, ErrEABKeyIDRequired) {
+		t.Fatalf("empty key ID: err = %v, want ErrEABKeyIDRequired", err)
+	}
+	if _, err := binding.ValidateCredential("kid-7", ""); !errors.Is(err, ErrEABHMACKeyRequired) {
+		t.Fatalf("empty HMAC key: err = %v, want ErrEABHMACKeyRequired", err)
+	}
+	if server.gotVal != nil {
+		t.Fatalf("request = %v, want none sent", server.gotVal)
+	}
+}
+
+func TestEABBinding_ValidateCredentialReturnsTheRefusal(t *testing.T) {
+	binding := eabBindingOver(t, &eabServer{err: errors.New("unavailable")})
+
+	if _, err := binding.ValidateCredential("kid-7", "c2VjcmV0"); err == nil {
+		t.Fatal("ValidateCredential = nil error, want the server's refusal")
 	}
 }
 
