@@ -29,6 +29,7 @@ package dns
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -36,6 +37,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	pb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 )
 
@@ -113,6 +115,101 @@ func testDNSProtocol(t *testing.T, ctx context.Context, cmd DNSCommands) {
 	t.Run("TLSA", func(t *testing.T) {
 		testTLSARecord(t, ctx, cmd, prefix)
 	})
+
+	if q, ok := cmd.(*QUICAdapter); ok {
+		t.Run("QUICCategoryRPCs", func(t *testing.T) {
+			testQUICCategoryRPCs(t, ctx, q, prefix)
+		})
+	}
+}
+
+// requireQUICStatus requires err to be a daemon answer over QUIC with the
+// given status, which proves the sub-opcode reached its handler.
+func requireQUICStatus(t *testing.T, err error, want byte, msg string) {
+	t.Helper()
+	require.Error(t, err, msg)
+	var qerr ErrQUICRequestFailed
+	require.True(t, errors.As(err, &qerr), "%s: want a QUIC status answer, got %v", msg, err)
+	assert.Equal(t, want, qerr.Status, "%s: %v", msg, err)
+}
+
+// testQUICCategoryRPCs drives the verbs only QUIC carries as 0x61
+// sub-opcodes and that DNSCommands has no method for: sign zone (0x33),
+// DNSSEC status (0x34) and register (0x35). Get zone (0x31) and update
+// record (0x32) run in the shared zone and record tests.
+func testQUICCategoryRPCs(t *testing.T, ctx context.Context, q *QUICAdapter, prefix string) {
+	testCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+
+	zoneName := fmt.Sprintf("%s-category.test.", prefix)
+	_, err := q.CreateZone(testCtx, CreateZoneOptions{Name: zoneName, TTL: 3600})
+	require.NoError(t, err, "Setup: CreateZone should succeed")
+	_, err = q.AddRecord(testCtx, AddRecordOptions{
+		ZoneName: zoneName, Name: "www." + zoneName, RecordType: "A", Value: "10.1.2.3", TTL: 3600,
+	})
+	require.NoError(t, err, "Setup: AddRecord should succeed")
+
+	t.Run("GetDNSSECStatus", func(t *testing.T) {
+		resp, err := q.GetDNSSECStatus(testCtx, &pb.GetDNSSECStatusRequest{ZoneName: zoneName})
+		require.NoError(t, err, "GetDNSSECStatus should succeed")
+		require.NotNil(t, resp.GetStatus(), "status should be set")
+	})
+
+	t.Run("GetDNSSECStatusNonexistentZone", func(t *testing.T) {
+		_, err := q.GetDNSSECStatus(testCtx, &pb.GetDNSSECStatusRequest{ZoneName: prefix + "-nonexistent.test."})
+		requireQUICStatus(t, err, QUICStatusNotFound, "GetDNSSECStatus of a missing zone")
+	})
+
+	t.Run("SignZone", func(t *testing.T) {
+		before, err := q.GetDNSSECStatus(testCtx, &pb.GetDNSSECStatusRequest{ZoneName: zoneName})
+		require.NoError(t, err, "GetDNSSECStatus should succeed")
+
+		resp, err := q.SignZone(testCtx, &pb.SignZoneRequest{ZoneName: zoneName})
+		if !before.GetStatus().GetEnabled() {
+			// DNSSEC off in this daemon: the handler answers, and the signer
+			// either does nothing or refuses; either way the sub-opcode is
+			// carried, never left unclassified.
+			if err != nil {
+				var qerr ErrQUICRequestFailed
+				require.True(t, errors.As(err, &qerr), "SignZone with DNSSEC off: want a QUIC status answer, got %v", err)
+				assert.NotEqual(t, byte(QUICStatusNotImplemented), qerr.Status, "SignZone sub-opcode should be classified")
+			}
+			return
+		}
+		require.NoError(t, err, "SignZone should succeed")
+		assert.Equal(t, zoneName, resp.GetZone().GetName(), "signed zone name should match")
+
+		after, err := q.GetDNSSECStatus(testCtx, &pb.GetDNSSECStatusRequest{ZoneName: zoneName})
+		require.NoError(t, err, "GetDNSSECStatus after signing should succeed")
+		assert.True(t, after.GetStatus().GetZoneSigned(), "zone should be signed")
+		assert.NotEmpty(t, after.GetStatus().GetKeys(), "signed zone should carry DNSKEYs")
+	})
+
+	t.Run("SignZoneNonexistentZone", func(t *testing.T) {
+		_, err := q.SignZone(testCtx, &pb.SignZoneRequest{ZoneName: prefix + "-nonexistent.test."})
+		requireQUICStatus(t, err, QUICStatusNotFound, "SignZone of a missing zone")
+	})
+
+	t.Run("SignZoneEmptyName", func(t *testing.T) {
+		_, err := q.SignZone(testCtx, &pb.SignZoneRequest{})
+		requireQUICStatus(t, err, QUICStatusInvalidArgument, "SignZone without a zone name")
+	})
+
+	t.Run("RegisterEmptyFQDN", func(t *testing.T) {
+		_, err := q.Register(testCtx, &pb.RegisterRequest{Ip: "10.1.2.4"})
+		requireQUICStatus(t, err, QUICStatusInvalidArgument, "Register without an FQDN")
+	})
+
+	t.Run("RegisterEmptyIP", func(t *testing.T) {
+		_, err := q.Register(testCtx, &pb.RegisterRequest{Fqdn: "host." + zoneName})
+		requireQUICStatus(t, err, QUICStatusInvalidArgument, "Register without an IP")
+	})
+
+	t.Run("GetZoneAfterCategoryRPCs", func(t *testing.T) {
+		got, err := q.GetZone(testCtx, zoneName)
+		require.NoError(t, err, "GetZone should succeed")
+		assert.Equal(t, zoneName, got.Name, "zone name should match")
+	})
 }
 
 // =============================================================================
@@ -189,6 +286,26 @@ func testZoneCreate(t *testing.T, ctx context.Context, cmd DNSCommands, prefix s
 
 		_, err := cmd.CreateZone(testCtx, opts)
 		require.Error(t, err, "CreateZone should fail with empty name")
+	})
+
+	t.Run("CreateExistingZoneFails", func(t *testing.T) {
+		zoneName := fmt.Sprintf("%s-create-twice.test.", prefix)
+		first := CreateZoneOptions{Name: zoneName, TTL: 3600, Description: "first create"}
+		_, err := cmd.CreateZone(testCtx, first)
+		require.NoError(t, err, "first CreateZone should succeed")
+
+		second := CreateZoneOptions{Name: zoneName, TTL: 7200, Description: "second create"}
+		_, err = cmd.CreateZone(testCtx, second)
+		require.Error(t, err, "CreateZone should refuse a zone that exists")
+		var qerr ErrQUICRequestFailed
+		if errors.As(err, &qerr) {
+			assert.Equal(t, byte(QUICStatusAlreadyExists), qerr.Status, "QUIC answers already-exists")
+		}
+
+		got, err := cmd.GetZone(testCtx, zoneName)
+		require.NoError(t, err, "GetZone should succeed")
+		assert.Equal(t, uint32(3600), got.TTL, "the refused create leaves the first zone as it was")
+		assert.Equal(t, "first create", got.Description, "the refused create leaves the first zone as it was")
 	})
 }
 
