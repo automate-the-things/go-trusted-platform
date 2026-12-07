@@ -10,8 +10,11 @@ import { unwrapPayload } from './fixtures/wire';
  *
  * No page.route mocks: every assertion compares the page with what the
  * server answered the page itself, or with the server's capabilities
- * listing read through the SDK. The spec never clicks Delete IAK or Delete
- * certificate, and never generates a key.
+ * listing read through the SDK. "IAK writes" performs the writes on the
+ * test daemon's TPM simulator (Tenant ruling 16:35Z on #2055): Generate IAK,
+ * Delete certificate, Install certificate (the certificate read before the
+ * delete, so the daemon keeps it; a text with no PEM certificate when there
+ * was none) and Delete IAK, each asserted on the server's last answer.
  *
  * The SDK client retries 5xx answers, so a refusal is asserted on what the
  * page shows after its last answer, not on the first 5xx.
@@ -189,6 +192,106 @@ test.describe('IAK CSR', () => {
       expect(await pem.inputValue()).not.toContain('BEGIN CERTIFICATE REQUEST');
     } else {
       await expect(refusal).toHaveText(/.+/);
+    }
+  });
+});
+
+// clickWrite clicks a write control, waits until the page settles and returns
+// the server's last answer to it (the SDK retries 5xx answers).
+async function clickWrite(page: Page, control: Locator, answers: Response[], what: string): Promise<Response> {
+  const before = answers.length;
+  await control.click();
+  await expect.poll(() => answers.length, { message: `the page sent ${what}`, timeout: 60_000 }).toBeGreaterThan(before);
+  await page.waitForLoadState('networkidle');
+  const last = answers.at(-1);
+  if (!last) throw new Error(`no answer to ${what}`);
+  return last;
+}
+
+// expectOutcome checks the page against the server's answer: no action error
+// on a 2xx, the operation's own "<title> failed" line otherwise.
+async function expectOutcome(page: Page, answer: Response, title: string): Promise<void> {
+  const refusal = page.getByTestId('iak-action-error');
+  if (answer.ok()) {
+    await expect(refusal).toHaveCount(0);
+  } else {
+    await expect(refusal).toContainText(`${title} failed`);
+  }
+}
+
+test.describe('IAK writes', () => {
+  test('Generate IAK, Delete certificate, Install certificate and Delete IAK follow the server', async ({
+    adminPage,
+    sdk,
+  }) => {
+    test.setTimeout(240_000);
+    const caps = await serverCapabilities(sdk);
+    const enabled = (op: string) => caps.find((c) => c.op === op);
+    adminPage.on('dialog', (d) => void d.accept());
+    const sent = iakRequests(adminPage);
+    await adminPage.goto(PAGE);
+
+    // Generate IAK: GenerateIAK creates or loads the IAK; HasIAK then says present.
+    const generate = adminPage.getByRole('button', { name: 'Generate IAK', exact: true });
+    if (await assertGate(generate, enabled('POST /api/v1/idevid/iak/generate'))) {
+      const answers = iakAnswers(adminPage, 'POST', /^\/api\/v1\/idevid\/iak\/generate$/);
+      const answer = await clickWrite(adminPage, generate, answers, 'POST /idevid/iak/generate');
+      await expectOutcome(adminPage, answer, 'GenerateIAK');
+      if (answer.ok() && enabled('GET /api/v1/idevid/iak/exists')?.enabled) {
+        await expect(adminPage.getByTestId('iak-status')).toHaveText('IAK present');
+      }
+    } else {
+      await assertWithheld(adminPage, generate, sent, 'POST /api/v1/idevid/iak/generate');
+    }
+
+    // The certificate the daemon holds now, installed back below.
+    const held = await sdk.idevid.getIAKCertificate();
+    const heldPem = held.success ? (held.data?.certificate?.pem ?? '').trim() : '';
+
+    // Delete certificate: DeleteIAKCertificate, after the confirm dialog.
+    const removeCert = adminPage.getByRole('button', { name: 'Delete certificate', exact: true });
+    if (await assertGate(removeCert, enabled('DELETE /api/v1/idevid/iak/certificate'))) {
+      const answers = iakAnswers(adminPage, 'DELETE', /^\/api\/v1\/idevid\/iak\/certificate$/);
+      const answer = await clickWrite(adminPage, removeCert, answers, 'DELETE /idevid/iak/certificate');
+      await expectOutcome(adminPage, answer, 'DeleteIAKCertificate');
+    } else {
+      await assertWithheld(adminPage, removeCert, sent, 'DELETE /api/v1/idevid/iak/certificate');
+    }
+
+    // Install certificate: the held certificate goes back; with none held, a
+    // text with no PEM certificate must be refused.
+    const install = adminPage.getByRole('button', { name: 'Install certificate', exact: true });
+    await adminPage.getByLabel('IAK certificate (PEM)').fill(heldPem || 'not a PEM certificate');
+    if (await assertGate(install, enabled('POST /api/v1/idevid/iak/certificate'))) {
+      const answers = iakAnswers(adminPage, 'POST', /^\/api\/v1\/idevid\/iak\/certificate$/);
+      const answer = await clickWrite(adminPage, install, answers, 'POST /idevid/iak/certificate');
+      await expectOutcome(adminPage, answer, 'InstallIAKCertificate');
+      if (!heldPem) expect(answer.ok(), 'a text with no PEM certificate is refused').toBeFalsy();
+      if (heldPem && answer.ok()) {
+        const back = await sdk.idevid.getIAKCertificate();
+        expect(back.success, 'the installed IAK certificate reads back').toBeTruthy();
+        expect((back.data?.certificate?.pem ?? '').trim()).toBe(heldPem);
+      }
+    } else {
+      await assertWithheld(adminPage, install, sent, 'POST /api/v1/idevid/iak/certificate');
+    }
+
+    // Delete IAK: DeleteIAK, after the confirm dialog; a refusal leaves the IAK.
+    const remove = adminPage.getByRole('button', { name: 'Delete IAK', exact: true });
+    if (await assertGate(remove, enabled('DELETE /api/v1/idevid/iak'))) {
+      const answers = iakAnswers(adminPage, 'DELETE', /^\/api\/v1\/idevid\/iak$/);
+      const answer = await clickWrite(adminPage, remove, answers, 'DELETE /idevid/iak');
+      await expectOutcome(adminPage, answer, 'DeleteIAK');
+      if (enabled('GET /api/v1/idevid/iak/exists')?.enabled) {
+        const has = await sdk.idevid.hasIAK();
+        if (has.success) {
+          await expect(adminPage.getByTestId('iak-status')).toHaveText(
+            has.data?.exists === true ? 'IAK present' : 'No IAK',
+          );
+        }
+      }
+    } else {
+      await assertWithheld(adminPage, remove, sent, 'DELETE /api/v1/idevid/iak');
     }
   });
 });
