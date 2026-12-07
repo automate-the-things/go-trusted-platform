@@ -169,6 +169,65 @@ func Attach(ctx context.Context, conn net.Conn, cfg ClientConfig) (*Export, erro
 	return export, nil
 }
 
+// maxPlainExportName bounds the export name AttachPlain sends (the NBD
+// protocol's 4096-byte limit on a name).
+const maxPlainExportName = 4096
+
+// AttachPlain negotiates the named export over conn as plain NBD: fixed
+// newstyle and NBD_OPT_GO with no NBD_OPT_STARTTLS. It is for a
+// diskless-nbd node's root inside the WireGuard overlay (row #1695), where
+// the tunnel, not TLS, protects the session; conn must run inside that
+// tunnel. A zero timeout means DefaultHandshakeTimeout. On failure conn is
+// closed; on success the returned Export holds conn, ready for transmission
+// or for the kernel nbd driver.
+func AttachPlain(ctx context.Context, conn net.Conn, export string, timeout time.Duration) (*Export, error) {
+	if export == "" || len(export) > maxPlainExportName {
+		return nil, closeAfterFailure(conn, ErrProtocol{Reason: "plain NBD export name must be 1 to 4096 bytes"})
+	}
+	if timeout == 0 {
+		timeout = DefaultHandshakeTimeout
+	}
+	deadline := time.Now().Add(timeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		return nil, closeAfterFailure(conn, ErrProtocol{Reason: "set negotiation deadline", Cause: err})
+	}
+
+	interrupted := make(chan error, 1)
+	stop := context.AfterFunc(ctx, func() {
+		interrupted <- conn.Close()
+	})
+	result, err := negotiatePlain(conn, export)
+	if !stop() {
+		return nil, cancelled(ctx, <-interrupted)
+	}
+	if err != nil {
+		return nil, closeAfterFailure(conn, err)
+	}
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		return nil, closeAfterFailure(conn, ErrProtocol{Reason: "clear negotiation deadline", Cause: err})
+	}
+	return result, nil
+}
+
+// negotiatePlain is negotiate without NBD_OPT_STARTTLS, for a named export.
+func negotiatePlain(conn net.Conn, export string) (*Export, error) {
+	serverFlags, err := readGreeting(conn)
+	if err != nil {
+		return nil, err
+	}
+	clientFlags := clientFlagFixedNewstyle
+	if serverFlags&flagNoZeroes != 0 {
+		clientFlags |= clientFlagNoZeroes
+	}
+	if _, err := conn.Write(binary.BigEndian.AppendUint32(nil, clientFlags)); err != nil {
+		return nil, wireError("write client flags", err)
+	}
+	return goExport(conn, export)
+}
+
 func negotiate(ctx context.Context, conn net.Conn, cfg *ClientConfig) (*Export, error) {
 	serverFlags, err := readGreeting(conn)
 	if err != nil {
@@ -193,7 +252,7 @@ func negotiate(ctx context.Context, conn net.Conn, cfg *ClientConfig) (*Export, 
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		return nil, ErrTLSHandshake{Cause: err}
 	}
-	return goExport(tlsConn)
+	return goExport(tlsConn, "")
 }
 
 // readGreeting reads the server greeting and returns its handshake flags.
@@ -248,8 +307,9 @@ func readOptionReply(r io.Reader, option uint32) (serverReply, error) {
 
 // goExport sends NBD_OPT_GO for the empty export name, asking for the block
 // size constraints, and collects the information up to the final ACK.
-func goExport(conn net.Conn) (*Export, error) {
-	request := binary.BigEndian.AppendUint32(nil, 0) // empty export name
+func goExport(conn net.Conn, name string) (*Export, error) {
+	request := binary.BigEndian.AppendUint32(nil, uint32(len(name))) // #nosec G115 -- name length is bounded by the caller
+	request = append(request, name...)
 	request = binary.BigEndian.AppendUint16(request, 1)
 	request = binary.BigEndian.AppendUint16(request, infoBlockSize)
 
