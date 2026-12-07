@@ -152,6 +152,31 @@ describe('APIGatewayPage gateway snapshots and admitted VTEPs', () => {
     expect(screen.queryByTestId('admitted-vteps-error')).toBeNull();
   });
 
+  it('says the gateway service is not configured when the snapshot list answers the typed 503', async () => {
+    stubControlPlane({ ...routes(), 'GET /api/v1/gateway/snapshots': notConfigured });
+    renderPage();
+
+    expect((await screen.findByTestId('reported-gateways-not-configured')).textContent).toContain(
+      'gateway not configured',
+    );
+    expect(screen.queryByTestId('reported-gateways-error')).toBeNull();
+    expect(screen.queryByTestId('reported-gateways-table')).toBeNull();
+  });
+
+  it('marks the empty and failed snapshot reads for the real-server spec', async () => {
+    stubControlPlane({ ...routes(), 'GET /api/v1/gateway/snapshots': ok({ snapshots: [] }) });
+    renderPage();
+    expect(await screen.findByTestId('reported-gateways-empty')).toBeTruthy();
+    cleanup();
+
+    stubControlPlane({
+      ...routes(),
+      'GET /api/v1/gateway/snapshots': { status: 500, body: { code: 500, success: false, error: 'store down' } },
+    });
+    renderPage();
+    expect((await screen.findByTestId('reported-gateways-error')).textContent).toContain('store down');
+  });
+
   it('withholds every read the server does not offer and sends none of them', async () => {
     stubControlPlane(routes(OPS));
     renderPage();
