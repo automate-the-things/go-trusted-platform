@@ -15,6 +15,7 @@ package main
 
 import (
 	"log/slog"
+	"strings"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -58,6 +59,25 @@ func (b *InvitationBinding) GetInvitation(invitationID uint64) (map[string]inter
 		return nil, err
 	}
 	resp, err := svc.GetInvitation(b.conn.ctx, &platformv1.GetInvitationRequest{InvitationId: invitationID})
+	if err != nil {
+		return nil, err
+	}
+	return protoToMap(resp)
+}
+
+// GetInvitationByToken returns the invitation the secure token names
+// (InvitationService.GetInvitationByToken, REST GET
+// /api/v1/invitations/token/{token}) as { invitation: {...} }.
+func (b *InvitationBinding) GetInvitationByToken(token string) (map[string]interface{}, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil, &InvalidInputError{Field: "token", Reason: "invitation token is required"}
+	}
+	svc, err := b.invitationClient()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := svc.GetInvitationByToken(b.conn.ctx, &platformv1.GetInvitationByTokenRequest{Token: token})
 	if err != nil {
 		return nil, err
 	}
