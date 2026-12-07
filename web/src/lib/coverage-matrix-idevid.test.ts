@@ -59,10 +59,12 @@ describe('coverage matrix: IDevIDService', () => {
     ).toHaveLength(1)
   })
 
-  it('names the desktop Identity view in the platformctl column of the twelve #2055 operations', () => {
+  it('names the desktop Identity view in the platformctl column of the #2055 operations it offers', () => {
     for (const [op] of sliceRows) {
       const cells = rowsOf(op)[0].split(' | ')
-      expect(cells[3], op).toBe(desktopView)
+      // The daemon refuses DeleteIAK on every transport, so the desktop
+      // view ships no control for it.
+      expect(cells[3], op).toBe(op === 'DeleteIAK' ? '-' : desktopView)
     }
   })
 
