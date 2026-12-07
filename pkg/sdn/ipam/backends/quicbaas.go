@@ -505,8 +505,10 @@ func (d *QuicBaaSBackend) UpdatePool(ctx context.Context, pool *ipam.Pool) error
 		pool.AvailableIPs = pool.TotalIPs - pool.AllocatedIPs
 	}
 
-	// Check for name conflict if name changed
-	if pool.Name != existing.Name {
+	// Check for name conflict if name changed. The entity store checks the
+	// name through its own Name index in update, so only the legacy path
+	// reads an ipam_index row here.
+	if d.pools == nil && pool.Name != existing.Name {
 		if err := d.checkPoolNameConflict(ctx, pool.Name, pool.ID); err != nil {
 			return err
 		}
