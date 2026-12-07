@@ -11,12 +11,17 @@ import (
 // no tenant field, so the store reads it through this function.
 type HostTenantFunc func(hostID string) (string, error)
 
+// EventLister is the read side ListTenantEvents needs; every Store is one.
+type EventLister interface {
+	ListEvents(filter EventFilter) ([]*Event, error)
+}
+
 // ListTenantEvents returns the events filter selects on hosts owned by
 // tenantID, newest first. filter.Limit counts only the tenant's events. A
 // platform host's events reach no tenant; a platform-wide read uses
 // Store.ListEvents. It works on any Store, so the FileStore and the DAOStore
 // scope reads alike.
-func ListTenantEvents(s Store, tenantID string, tenantOf HostTenantFunc, filter EventFilter) ([]*Event, error) {
+func ListTenantEvents(s EventLister, tenantID string, tenantOf HostTenantFunc, filter EventFilter) ([]*Event, error) {
 	if tenantID == "" {
 		return nil, errors.New("attestation store: tenant events read needs a tenant ID")
 	}
