@@ -45,6 +45,8 @@ describe('coverage matrix: PlatformIAMService platformctl views', () => {
     CreateGroup: '`Groups.svelte`',
     GetGroup: '`Groups.svelte`',
     UpdateGroup: '`Groups.svelte`',
+    AddGroupMember: '`Groups.svelte`',
+    RemoveGroupMember: '`Groups.svelte`',
     CheckPermission: '`Permissions.svelte`',
     VerifyToken: '`Tokens.svelte`',
     CreateTenant: '`Tenants.svelte`',
