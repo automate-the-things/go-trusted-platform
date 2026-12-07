@@ -95,7 +95,8 @@ zone's internal port on `br-fabric`, VLAN 401) and `sdn.overlay.vtep-address`
 the gateway's fabric address `10.4.1.2`. Nothing falls back to loopback: an
 overlay without IPsec that lacks the underlay interface refuses to start
 with `OverlayVTEPSettingError` (#93), and an unset `vtep-address` falls back
-only to the node's detected public IPv4. A node that enables the overlay
+only to the platform `public-ipv4` key (see
+[public addresses](../../../../docs/daemon/configuration.md#public-addresses)). A node that enables the overlay
 uses its own fabric address. The control-plane and compute templates leave
 the overlay disabled. See `docs/sdn/overlay/configuration.md`.
 

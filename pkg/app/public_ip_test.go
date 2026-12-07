@@ -1,11 +1,15 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -287,5 +291,193 @@ func TestConfiguredPublicIPRefusesBadValue(t *testing.T) {
 				t.Fatalf("lookup requests v4=%d v6=%d, want none", n4, n6)
 			}
 		})
+	}
+}
+
+// answer writes a public IP lookup JSON answer.
+func answer(ip string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ip":"` + ip + `"}`))
+	}
+}
+
+// statusAnswer answers with the HTTP status code and no body.
+func statusAnswer(code int) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
+}
+
+// rawAnswer answers 200 with the body as given.
+func rawAnswer(body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}
+}
+
+// lookupServer points the lookup endpoints at a test server whose /v4 and
+// /v6 paths answer with the given handlers.
+func lookupServer(t *testing.T, v4, v6 http.HandlerFunc) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v4" {
+			v4(w, r)
+			return
+		}
+		v6(w, r)
+	}))
+	oldV4, oldV6 := publicIPv4URL, publicIPv6URL
+	publicIPv4URL = srv.URL + "/v4"
+	publicIPv6URL = srv.URL + "/v6"
+	t.Cleanup(func() {
+		publicIPv4URL, publicIPv6URL = oldV4, oldV6
+		srv.Close()
+	})
+}
+
+// recordingHandler keeps every slog record at Warn or above.
+type recordingHandler struct {
+	mu      sync.Mutex
+	records []slog.Record
+}
+
+func (h *recordingHandler) Enabled(_ context.Context, l slog.Level) bool { return l >= slog.LevelWarn }
+
+func (h *recordingHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.records = append(h.records, r.Clone())
+	return nil
+}
+
+func (h *recordingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *recordingHandler) WithGroup(string) slog.Handler      { return h }
+
+// text renders a record's message and attributes as one string.
+func recordText(r slog.Record) string {
+	var b strings.Builder
+	b.WriteString(r.Message)
+	r.Attrs(func(a slog.Attr) bool {
+		b.WriteString(" " + a.Key + "=" + a.Value.String())
+		return true
+	})
+	return b.String()
+}
+
+func TestPublicIPLookupRefusesWrongFamily(t *testing.T) {
+	lookupServer(t, answer("2001:db8::10"), answer("192.0.2.10"))
+	app := publicIPTestApp()
+	app.PublicIPLookup = true
+	if err := app.parsePrivateAndPublicIPs(); err != nil {
+		t.Fatalf("parsePrivateAndPublicIPs: %v (start-up must continue)", err)
+	}
+	if app.PublicIPv4 != nil {
+		t.Fatalf("PublicIPv4 = %s, want unset (IPv4 endpoint answered an IPv6 address)", app.PublicIPv4)
+	}
+	if app.PublicIPv6 != nil {
+		t.Fatalf("PublicIPv6 = %s, want unset (IPv6 endpoint answered an IPv4 address)", app.PublicIPv6)
+	}
+}
+
+func TestPublicIPLookupKeepsTheFamilyThatAnswered(t *testing.T) {
+	t.Run("ipv4 only node", func(t *testing.T) {
+		lookupServer(t, answer("198.51.100.1"), answer("198.51.100.1"))
+		app := publicIPTestApp()
+		app.PublicIPLookup = true
+		if err := app.parsePrivateAndPublicIPs(); err != nil {
+			t.Fatalf("parsePrivateAndPublicIPs: %v", err)
+		}
+		if got := app.PublicIPv4.String(); got != "198.51.100.1" {
+			t.Fatalf("PublicIPv4 = %s, want 198.51.100.1", got)
+		}
+		if app.PublicIPv6 != nil {
+			t.Fatalf("PublicIPv6 = %s, want unset", app.PublicIPv6)
+		}
+	})
+	t.Run("ipv4 fails", func(t *testing.T) {
+		lookupServer(t, statusAnswer(http.StatusInternalServerError), answer("2001:db8::20"))
+		app := publicIPTestApp()
+		app.PublicIPLookup = true
+		if err := app.parsePrivateAndPublicIPs(); err != nil {
+			t.Fatalf("parsePrivateAndPublicIPs: %v", err)
+		}
+		if app.PublicIPv4 != nil {
+			t.Fatalf("PublicIPv4 = %s, want unset", app.PublicIPv4)
+		}
+		if got := app.PublicIPv6.String(); got != "2001:db8::20" {
+			t.Fatalf("PublicIPv6 = %s, want 2001:db8::20", got)
+		}
+	})
+}
+
+func TestPublicIPLookupRefusesBadAnswer(t *testing.T) {
+	tests := []struct {
+		name    string
+		handler http.HandlerFunc
+	}{
+		{"status 500", statusAnswer(http.StatusInternalServerError)},
+		{"not json", rawAnswer("198.51.100.1")},
+		{"empty ip", answer("")},
+		{"not an ip", answer("not-an-ip")},
+		{"unspecified", answer("0.0.0.0")},
+		{"loopback", answer("127.0.0.1")},
+		{"multicast", answer("224.0.0.1")},
+		{"body over 4 KiB", rawAnswer(`{"pad":"` + strings.Repeat("x", 5000) + `","ip":"198.51.100.1"}`)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lookupServer(t, tt.handler, answer("2001:db8::20"))
+			ipv4, ipv6, err := parsePublicIPs(true, false)
+			if ipv4 != nil {
+				t.Fatalf("ipv4 = %s, want unset", ipv4)
+			}
+			if ipv6 != nil {
+				t.Fatalf("ipv6 = %s, want unset (not asked)", ipv6)
+			}
+			var lookupErr *PublicIPLookupError
+			if !errors.As(err, &lookupErr) {
+				t.Fatalf("err = %v, want a *PublicIPLookupError", err)
+			}
+			if lookupErr.Family != "ipv4" {
+				t.Fatalf("Family = %q, want ipv4", lookupErr.Family)
+			}
+		})
+	}
+}
+
+func TestPublicIPLookupFailureIsLoggedPerFamily(t *testing.T) {
+	lookupServer(t, answer("198.51.100.1"), statusAnswer(http.StatusInternalServerError))
+	rec := &recordingHandler{}
+	app := &App{Logger: logging.NewFromSlog(slog.New(rec))}
+	app.PublicIPLookup = true
+	if err := app.parsePrivateAndPublicIPs(); err != nil {
+		t.Fatalf("parsePrivateAndPublicIPs: %v", err)
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if len(rec.records) != 1 {
+		t.Fatalf("got %d warnings, want 1: %v", len(rec.records), rec.records)
+	}
+	text := recordText(rec.records[0])
+	if !strings.Contains(text, "ipv6") {
+		t.Fatalf("warning %q does not name ipv6", text)
+	}
+	if strings.Contains(text, "ipv4") {
+		t.Fatalf("warning %q names ipv4, which answered", text)
+	}
+	if got := app.PublicIPv4.String(); got != "198.51.100.1" {
+		t.Fatalf("PublicIPv4 = %s, want 198.51.100.1", got)
+	}
+}
+
+func TestPublicIPLookupAnswerIsFourBytesForIPv4(t *testing.T) {
+	lookupServer(t, answer("198.51.100.1"), answer("2001:db8::20"))
+	app := publicIPTestApp()
+	app.PublicIPLookup = true
+	if err := app.parsePrivateAndPublicIPs(); err != nil {
+		t.Fatalf("parsePrivateAndPublicIPs: %v", err)
+	}
+	if len(app.PublicIPv4) != net.IPv4len {
+		t.Fatalf("PublicIPv4 is %d bytes, want %d", len(app.PublicIPv4), net.IPv4len)
 	}
 }
