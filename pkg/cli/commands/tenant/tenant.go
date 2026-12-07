@@ -75,6 +75,7 @@ Examples:
 	cmd.AddCommand(NewUsageCommand(getFlags))
 	cmd.AddCommand(NewBarrierCommand(getFlags))
 	cmd.AddCommand(NewSyncCommand(getFlags))
+	cmd.AddCommand(NewInviteOwnerCommand(getFlags))
 
 	return cmd
 }
