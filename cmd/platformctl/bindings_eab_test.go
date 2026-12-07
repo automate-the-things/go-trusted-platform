@@ -47,7 +47,14 @@ type eabServer struct {
 	rev     *platformv1.RevokeEABCredentialResponse
 	gotDel  *platformv1.DeleteEABCredentialRequest
 	del     *platformv1.DeleteEABCredentialResponse
+	gotCln  *platformv1.CleanupExpiredEABCredentialsRequest
+	cln     *platformv1.CleanupExpiredEABCredentialsResponse
 	err     error
+}
+
+func (s *eabServer) CleanupExpiredCredentials(_ context.Context, req *platformv1.CleanupExpiredEABCredentialsRequest) (*platformv1.CleanupExpiredEABCredentialsResponse, error) {
+	s.gotCln = req
+	return s.cln, s.err
 }
 
 func (s *eabServer) MarkCredentialUsed(_ context.Context, req *platformv1.MarkEABCredentialUsedRequest) (*platformv1.MarkEABCredentialUsedResponse, error) {
@@ -302,6 +309,45 @@ func TestEABBinding_RevokeCredentialReturnsTheRefusal(t *testing.T) {
 
 	if err := binding.RevokeCredential(7, 99); err == nil {
 		t.Fatal("RevokeCredential = nil error, want the server's refusal")
+	}
+}
+
+func TestEABBinding_CleanupExpiredCredentialsReturnsTheDeletedCount(t *testing.T) {
+	server := &eabServer{cln: &platformv1.CleanupExpiredEABCredentialsResponse{
+		DeletedCount: 3,
+		Status:       &platformv1.Status{Success: true},
+	}}
+	binding := eabBindingOver(t, server)
+
+	n, err := binding.CleanupExpiredCredentials("tenant-a")
+	if err != nil {
+		t.Fatalf("CleanupExpiredCredentials: %v", err)
+	}
+	if n != 3 {
+		t.Fatalf("deleted = %d, want 3", n)
+	}
+	if server.gotCln.GetTenantId() != "tenant-a" {
+		t.Fatalf("request = %v, want tenant-a", server.gotCln)
+	}
+}
+
+func TestEABBinding_CleanupExpiredCredentialsReturnsAFailedStatus(t *testing.T) {
+	binding := eabBindingOver(t, &eabServer{cln: &platformv1.CleanupExpiredEABCredentialsResponse{
+		Status: &platformv1.Status{Success: false, Message: "store unavailable"},
+	}})
+
+	_, err := binding.CleanupExpiredCredentials("")
+	var failed *EABCleanupError
+	if !errors.As(err, &failed) || failed.Message != "store unavailable" {
+		t.Fatalf("err = %v, want EABCleanupError{store unavailable}", err)
+	}
+}
+
+func TestEABBinding_CleanupExpiredCredentialsReturnsTheRefusal(t *testing.T) {
+	binding := eabBindingOver(t, &eabServer{err: errors.New("permission denied")})
+
+	if _, err := binding.CleanupExpiredCredentials(""); err == nil {
+		t.Fatal("CleanupExpiredCredentials = nil error, want the server's refusal")
 	}
 }
 
