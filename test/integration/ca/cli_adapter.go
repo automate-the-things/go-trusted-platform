@@ -947,12 +947,30 @@ func (c *CLIAdapter) InstallCACertificates(ctx context.Context) (*InstallCACerti
 		return nil, ErrCallFailed{Protocol: "CLI", Method: "ca install-ca-certificates", Err: err}
 	}
 
-	var raw json.RawMessage
-	if jsonErr := json.Unmarshal(output, &raw); jsonErr != nil {
-		return &InstallCACertificatesResult{Success: true}, nil
-	}
+	return parseInstallCACertificates(output)
+}
 
-	return &InstallCACertificatesResult{Success: true}, nil
+// cliInstallResult is the JSON `ca install-ca-certificates --output json`
+// prints: the SDK's InstallResult, which carries no json tags.
+type cliInstallResult struct {
+	CertificatesInstalled int32
+	InstallPath           string
+	Message               string
+}
+
+// parseInstallCACertificates decodes the JSON the install command printed.
+// Output that is not JSON is an error naming the command.
+func parseInstallCACertificates(output []byte) (*InstallCACertificatesResult, error) {
+	var raw cliInstallResult
+	if err := json.Unmarshal(output, &raw); err != nil {
+		return nil, ErrCallFailed{Protocol: "CLI", Method: "ca install-ca-certificates", Err: fmt.Errorf("parse output: %w", err)}
+	}
+	return &InstallCACertificatesResult{
+		Success:     true,
+		Message:     raw.Message,
+		Count:       int(raw.CertificatesInstalled),
+		InstallPath: raw.InstallPath,
+	}, nil
 }
 
 // UninstallCACertificates uninstalls CA certificates via CLI.
@@ -962,12 +980,28 @@ func (c *CLIAdapter) UninstallCACertificates(ctx context.Context) (*UninstallCAC
 		return nil, ErrCallFailed{Protocol: "CLI", Method: "ca uninstall-ca-certificates", Err: err}
 	}
 
-	var raw json.RawMessage
-	if jsonErr := json.Unmarshal(output, &raw); jsonErr != nil {
-		return &UninstallCACertificatesResult{Success: true}, nil
-	}
+	return parseUninstallCACertificates(output)
+}
 
-	return &UninstallCACertificatesResult{Success: true}, nil
+// cliUninstallResult is the JSON `ca uninstall-ca-certificates --output json`
+// prints: the SDK's UninstallResult, which carries no json tags.
+type cliUninstallResult struct {
+	CertificatesRemoved int32
+	Message             string
+}
+
+// parseUninstallCACertificates decodes the JSON the uninstall command
+// printed. Output that is not JSON is an error naming the command.
+func parseUninstallCACertificates(output []byte) (*UninstallCACertificatesResult, error) {
+	var raw cliUninstallResult
+	if err := json.Unmarshal(output, &raw); err != nil {
+		return nil, ErrCallFailed{Protocol: "CLI", Method: "ca uninstall-ca-certificates", Err: fmt.Errorf("parse output: %w", err)}
+	}
+	return &UninstallCACertificatesResult{
+		Success: true,
+		Message: raw.Message,
+		Count:   int(raw.CertificatesRemoved),
+	}, nil
 }
 
 // =============================================================================
