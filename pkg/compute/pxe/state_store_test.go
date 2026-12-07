@@ -32,9 +32,9 @@ func newStoreTestDeviceInfo(t *testing.T, id, mac string) *DeviceInfo {
 
 func newStoreBackedManager(t *testing.T, kv DeviceKV) *StateManager {
 	t.Helper()
-	sm, err := NewStateManagerWithStore(context.Background(), kv)
+	sm, err := NewStateManager(context.Background(), kv)
 	if err != nil {
-		t.Fatalf("NewStateManagerWithStore: %v", err)
+		t.Fatalf("NewStateManager: %v", err)
 	}
 	return sm
 }
@@ -165,9 +165,38 @@ func TestStateManagerStore_UnregisterIsDurable(t *testing.T) {
 	}
 }
 
-func TestNewStateManagerWithStore_NilKV(t *testing.T) {
-	if _, err := NewStateManagerWithStore(context.Background(), nil); err == nil {
-		t.Fatal("NewStateManagerWithStore(nil) returned no error")
+func TestNewStateManager_NilKV(t *testing.T) {
+	if _, err := NewStateManager(context.Background(), nil); err == nil {
+		t.Fatal("NewStateManager(nil) returned no error")
+	}
+}
+
+// TestNewStateManager_TakesTheDAO expects the state manager constructor to
+// keep its devices on the DAO it is given: a device registered through it is
+// on the store, so a second manager on the same store sees it.
+func TestNewStateManager_TakesTheDAO(t *testing.T) {
+	ctx := context.Background()
+	kv := newMemDeviceKV()
+	sm, err := NewStateManager(ctx, kv)
+	if err != nil {
+		t.Fatalf("NewStateManager: %v", err)
+	}
+	if err := sm.Register(newStoreTestDeviceInfo(t, "dev-dao", "aa:bb:cc:00:0d:a0")); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	stored := 0
+	if err := kv.Scan(ctx, "", func(string, []byte) error { stored++; return nil }); err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if stored == 0 {
+		t.Fatal("Register through NewStateManager wrote nothing to the DAO")
+	}
+	other, err := NewStateManager(ctx, kv)
+	if err != nil {
+		t.Fatalf("NewStateManager (restart): %v", err)
+	}
+	if _, err := other.Get("dev-dao"); err != nil {
+		t.Fatalf("Get through a second manager on the same DAO: %v", err)
 	}
 }
 
