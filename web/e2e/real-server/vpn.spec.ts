@@ -310,4 +310,37 @@ test.describe('VPN state seeded through the SDK', () => {
       await sdk.vpn.deletePosturePolicy(tenant.id, name);
     }
   });
+
+  test('the new-policy dialog stores the module it was given', async ({ adminPage: page, sdk, tenant }) => {
+    const name = `e2e-vpn-new-${Date.now()}`;
+    const regoModule = 'package vpn.posture\n\ndeny contains "os" if input.os_version < 14\n';
+    await openVPNPage(page);
+    const policyPath = `/api/v1/vpn/posture-policies/${encodeURIComponent(name)}`;
+
+    await page.getByRole('button', { name: 'New Policy' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('heading', { name: 'New Posture Policy' })).toBeVisible();
+    await dialog.locator('#vpn-policy-tenant').fill(tenant.id);
+    await dialog.locator('#vpn-policy-name').fill(name);
+    await dialog.locator('#vpn-policy-module').fill(regoModule);
+    const written = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === policyPath && r.request().method() === 'PUT'
+    );
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    const resp = await written;
+    try {
+      expect(resp.ok(), `SetPosturePolicy answered ${resp.status()}`).toBeTruthy();
+      expect(resp.request().postDataJSON()).toMatchObject({ tenantId: tenant.id, module: regoModule });
+      await expect(dialog).toBeHidden();
+      await expect(
+        page.getByTestId('vpn-policies-card').getByRole('cell', { name, exact: true })
+      ).toBeVisible();
+
+      const stored = await sdk.vpn.getPosturePolicy(tenant.id, name);
+      expect(stored.success, `getPosturePolicy failed: ${JSON.stringify(stored.error)}`).toBeTruthy();
+      expect(stored.data?.policy.module).toBe(regoModule);
+    } finally {
+      await sdk.vpn.deletePosturePolicy(tenant.id, name);
+    }
+  });
 });
