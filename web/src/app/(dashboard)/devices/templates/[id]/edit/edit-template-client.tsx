@@ -28,8 +28,10 @@ import {
 } from '@/components/ui/select';
 import { Gated } from '@/components/features/capabilities/gated';
 import { useToast, useApi, useDevice, useMutation } from '@/hooks';
+import { useCapabilities } from '@/hooks/use-capabilities';
 import { ASSIGNABLE_DEVICE_ROLES, deviceRoleLabel } from '@/lib/device-role';
 
+export const OP_GET_TEMPLATE = 'GET /api/v1/device/templates/{id:[0-9]+}';
 export const OP_UPDATE_TEMPLATE = 'PUT /api/v1/device/templates/{id:[0-9]+}';
 
 export default function EditTemplateClient() {
@@ -40,12 +42,15 @@ export default function EditTemplateClient() {
   const router = useRouter();
   const { toast } = useToast();
   const deviceService = useDevice();
+  const { loading: capsLoading, capability } = useCapabilities();
+  const getCap = capability(OP_GET_TEMPLATE);
 
   const {
     data: template,
     isLoading,
     error,
   } = useApi(() => deviceService.getTemplate(templateId), [templateId], {
+    enabled: !capsLoading && getCap.enabled,
     onError: (err) => {
       toast({ title: 'Error loading template', description: err.message, variant: 'destructive' });
     },
@@ -53,7 +58,26 @@ export default function EditTemplateClient() {
 
   const back = () => router.push(`/devices/templates/${templateId}`);
 
-  if (isLoading) {
+  if (!capsLoading && !getCap.enabled) {
+    return (
+      <div className="flex flex-col gap-6">
+        <Button variant="ghost" className="w-fit" onClick={back}>
+          <ArrowLeft className="mr-2 h-4 w-4" />
+          Back to Template
+        </Button>
+        <Card data-testid="template-not-enabled">
+          <CardHeader>
+            <CardTitle>Device templates are not enabled on this server</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">{getCap.reason}</p>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  if (capsLoading || isLoading) {
     return (
       <div className="flex items-center justify-center py-24">
         <div className="text-center">
