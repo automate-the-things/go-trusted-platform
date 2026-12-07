@@ -15,6 +15,7 @@ package pxe
 
 import (
 	"context"
+	"maps"
 	"net"
 	"sort"
 	"sync"
@@ -59,10 +60,16 @@ type StateManager struct {
 	// time.Now in production; tests inject a clock they step by hand (#284).
 	now func() time.Time
 
-	// store, when set, receives every device change (#2028); storeMu
-	// orders its writes. See NewStateManagerWithStore.
-	store   DeviceStore
-	storeMu sync.Mutex
+	// store, when set, receives every device change (#2028), written
+	// under saveMu before memory publishes it. See NewStateManagerWithStore.
+	store DeviceStore
+	// path is the state file every change is written through to, so the
+	// devices and their IDevID bindings survive a daemon restart (#2590
+	// Codex item 5). Empty keeps the state in memory only.
+	path string
+	// saveMu serialises the commit of every change: the state file is
+	// written before memory publishes the change.
+	saveMu sync.Mutex
 }
 
 // NewStateManager creates a new StateManager instance.
@@ -109,18 +116,8 @@ func (sm *StateManager) Register(device *DeviceInfo) error {
 	}
 
 	macKey := device.MACAddress.String()
-
-	// Check for existing device by MAC address
-	if existingID, loaded := sm.byMAC.Load(macKey); loaded {
-		return ErrDeviceAlreadyExists{
-			DeviceID:   existingID.(string),
-			MACAddress: macKey,
-		}
-	}
-
-	// Check for existing device by ID
-	if _, loaded := sm.devices.Load(device.ID); loaded {
-		return ErrDeviceAlreadyExists{DeviceID: device.ID}
+	if err := sm.registered(device.ID, macKey); err != nil {
+		return err
 	}
 
 	// Set timestamps if not already set
@@ -141,43 +138,61 @@ func (sm *StateManager) Register(device *DeviceInfo) error {
 		version: 1,
 	}
 
-	// Store device in both maps
-	// Use LoadOrStore to handle potential race conditions
-	if _, loaded := sm.devices.LoadOrStore(device.ID, entry); loaded {
-		return ErrDeviceAlreadyExists{DeviceID: device.ID}
+	// Writers commit under saveMu: check again, write the state file, and
+	// store the device only when the write succeeded.
+	sm.saveMu.Lock()
+	defer sm.saveMu.Unlock()
+	if err := sm.registered(device.ID, macKey); err != nil {
+		return err
 	}
+	// A switch port is owned by one device record: policy is applied per
+	// port, so a second record on it would change the first one's network.
+	if device.PortID != "" {
+		if holder, loaded := sm.byPort.Load(device.PortID); loaded {
+			return ErrPortInUse{PortID: device.PortID, DeviceID: holder.(string)}
+		}
+	}
+	if err := sm.persist(device.ID, device); err != nil {
+		return err
+	}
+	sm.devices.Store(device.ID, entry)
+	sm.byMAC.Store(macKey, device.ID)
+	if device.PortID != "" {
+		sm.byPort.Store(device.PortID, device.ID)
+	}
+	return nil
+}
 
-	if existingID, loaded := sm.byMAC.LoadOrStore(macKey, device.ID); loaded {
-		// Clean up the device entry since MAC was already registered
-		sm.devices.Delete(device.ID)
+// registered reports ErrDeviceAlreadyExists when the MAC address or the
+// device ID is already registered.
+func (sm *StateManager) registered(deviceID, macKey string) error {
+	if existingID, loaded := sm.byMAC.Load(macKey); loaded {
 		return ErrDeviceAlreadyExists{
 			DeviceID:   existingID.(string),
 			MACAddress: macKey,
 		}
 	}
-
-	// A switch port is owned by one device record: policy is applied per
-	// port, so a second record on it would change the first one's network.
-	if device.PortID != "" {
-		if holder, loaded := sm.byPort.LoadOrStore(device.PortID, device.ID); loaded {
-			sm.byMAC.Delete(macKey)
-			sm.devices.Delete(device.ID)
-			return ErrPortInUse{PortID: device.PortID, DeviceID: holder.(string)}
-		}
+	if _, loaded := sm.devices.Load(deviceID); loaded {
+		return ErrDeviceAlreadyExists{DeviceID: deviceID}
 	}
-
-	// A device the store did not take is not registered: after a restart
-	// it would be unknown anyway.
-	if err := sm.persist(device.ID); err != nil {
-		if device.PortID != "" {
-			sm.byPort.CompareAndDelete(device.PortID, device.ID)
-		}
-		sm.byMAC.CompareAndDelete(macKey, device.ID)
-		sm.devices.CompareAndDelete(device.ID, entry)
-		return err
-	}
-
 	return nil
+}
+
+// commit publishes next for deviceID when the entry is still prev: under
+// saveMu it writes the state file with the candidate first and swaps memory
+// only when the write succeeded, so a failed write changes nothing and a
+// restart cannot revert a published change (#2590 review round 2). ok is
+// false, with no write, when another writer moved the entry first.
+func (sm *StateManager) commit(deviceID string, prev, next *deviceEntry) (ok bool, err error) {
+	sm.saveMu.Lock()
+	defer sm.saveMu.Unlock()
+	if cur, loaded := sm.devices.Load(deviceID); !loaded || cur.(*deviceEntry) != prev {
+		return false, nil
+	}
+	if err := sm.persist(deviceID, next.device); err != nil {
+		return false, err
+	}
+	return sm.devices.CompareAndSwap(deviceID, prev, next), nil
 }
 
 // DeviceIDByPort returns the ID of the device that holds portID.
@@ -199,6 +214,9 @@ func (sm *StateManager) Unregister(deviceID string) error {
 		return ErrDeviceNotFound{DeviceID: deviceID}
 	}
 
+	sm.saveMu.Lock()
+	defer sm.saveMu.Unlock()
+
 	entryVal, loaded := sm.devices.Load(deviceID)
 	if !loaded {
 		return ErrDeviceNotFound{DeviceID: deviceID}
@@ -207,6 +225,11 @@ func (sm *StateManager) Unregister(deviceID string) error {
 	entry := entryVal.(*deviceEntry)
 	macKey := entry.device.MACAddress.String()
 
+	// Write the state file first: a failed write removes nothing.
+	if err := sm.persist(deviceID, nil); err != nil {
+		return err
+	}
+
 	// Remove from both maps
 	sm.devices.Delete(deviceID)
 	sm.byMAC.Delete(macKey)
@@ -214,7 +237,7 @@ func (sm *StateManager) Unregister(deviceID string) error {
 		sm.byPort.CompareAndDelete(entry.device.PortID, deviceID)
 	}
 
-	return sm.persist(deviceID)
+	return nil
 }
 
 // Get retrieves a device by its ID.
@@ -355,10 +378,18 @@ func (sm *StateManager) transitionWithVLAN(deviceID string, newState Provisionin
 			version: currentVersion + 1,
 		}
 
-		// Attempt atomic swap
-		if sm.devices.CompareAndSwap(deviceID, currentEntry, newEntry) {
-			sm.emitEvent(event)
-			return sm.persist(deviceID)
+		// Write the candidate, then swap: a failed write changes nothing.
+		ok, err := sm.commit(deviceID, currentEntry, newEntry)
+		if err != nil {
+			return err
+		}
+		if ok {
+			// Handlers get their own copy: they run concurrently with
+			// readers of the stored event.
+			emitted := *event
+			emitted.Details = maps.Clone(event.Details)
+			sm.emitEvent(&emitted)
+			return nil
 		}
 
 		// Reload and retry if CAS failed
@@ -423,9 +454,13 @@ func (sm *StateManager) UpdateDevice(deviceID string, fn func(*DeviceInfo) error
 			version: currentVersion + 1,
 		}
 
-		// Attempt atomic swap
-		if sm.devices.CompareAndSwap(deviceID, entry, newEntry) {
-			return sm.persist(deviceID)
+		// Write the candidate, then swap: a failed write changes nothing.
+		ok, err := sm.commit(deviceID, entry, newEntry)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
 		}
 		// CAS failed, retry
 	}
@@ -579,6 +614,7 @@ func copyDeviceInfo(src *DeviceInfo) *DeviceInfo {
 		StateReason:       src.StateReason,
 		Profile:           src.Profile, // Shallow copy - profiles should be immutable
 		CertificateSerial: src.CertificateSerial,
+		IDevIDFingerprint: src.IDevIDFingerprint,
 		CurrentVLAN:       src.CurrentVLAN,
 		TargetVLAN:        src.TargetVLAN,
 		CreatedAt:         src.CreatedAt,
