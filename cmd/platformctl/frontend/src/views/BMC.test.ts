@@ -281,7 +281,7 @@ describe('BMC provisioning', () => {
       message: 'installing packages',
     });
     await loadProfile('7');
-    expect(bmcBinding.ProvisionStatus).toHaveBeenCalledWith(7);
+    await vi.waitFor(() => expect(bmcBinding.ProvisionStatus).toHaveBeenCalledWith(7));
     await vi.waitFor(() =>
       expect(screen.getByTestId('bmc-provision-status').textContent).toBe('INSTALLING'),
     );
