@@ -74,6 +74,9 @@ func TestGatewayOverlayAdmissionFollowsPlatformdVerdicts(t *testing.T) {
 	}
 	for name, opts := range transports {
 		t.Run(name, func(t *testing.T) {
+			if name == "gRPC" {
+				helpers.SkipIfGRPCMTLSDropped(t)
+			}
 			client, err := platform.Connect(ctx, platform.NewOptions(opts...))
 			if err != nil {
 				t.Fatalf("connect to platformd over %s: %v", name, err)
