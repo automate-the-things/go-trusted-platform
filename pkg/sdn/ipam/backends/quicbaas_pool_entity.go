@@ -85,6 +85,29 @@ func (s *poolEntityStore) create(ctx context.Context, pool *ipam.Pool) error {
 	return nil
 }
 
+// update overwrites a stored pool in one Save; the store moves its Name and
+// CIDR index entries on that same write, so a rename leaves no stale name
+// behind and no window in which the pool resolves by neither name. A name or
+// CIDR held by another pool is refused with ErrPoolNameExists or
+// ErrPoolCIDROverlaps before the write. The caller has checked the pool
+// exists and holds the backend's poolMu.
+func (s *poolEntityStore) update(ctx context.Context, pool *ipam.Pool) error {
+	if pool == nil || pool.ID == "" {
+		return ipam.ErrInvalidPoolID
+	}
+	e := &poolEntity{ID: stringToID(pool.ID), Name: pool.Name, CIDR: pool.CIDR.String(), Pool: pool}
+	if conflict := s.uniqueConflict(ctx, e); conflict != nil {
+		return conflict
+	}
+	if err := s.dao.Save(ctx, e); err != nil {
+		if conflict := s.uniqueConflict(ctx, e); conflict != nil {
+			return conflict
+		}
+		return &ipam.ErrStorageOperation{Operation: "put", Key: pool.ID, Cause: err}
+	}
+	return nil
+}
+
 // uniqueConflict reports the error for a Name or CIDR held by a pool other
 // than e, or nil when neither is.
 func (s *poolEntityStore) uniqueConflict(ctx context.Context, e *poolEntity) error {

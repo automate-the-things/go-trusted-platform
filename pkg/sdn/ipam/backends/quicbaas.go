@@ -94,8 +94,8 @@ type QuicBaaSBackendConfig struct {
 	Logger *slog.Logger
 	// Store, when set, keeps pools as qrdb entities whose unique Name and
 	// CIDR indexes the store maintains, in place of the raw pool records
-	// and the hand ipam_index rows (#2418). Pool create, the lookups and
-	// the listing use it so far; the rest of the backend still uses Client.
+	// and the hand ipam_index rows (#2418). Pool create, update, the lookups
+	// and the listing use it so far; the rest of the backend still uses Client.
 	Store quicbaassdk.QRDBKVStore
 }
 
@@ -482,6 +482,11 @@ func (d *QuicBaaSBackend) UpdatePool(ctx context.Context, pool *ipam.Pool) error
 	}
 
 	pool.UpdatedAt = time.Now()
+
+	if d.pools != nil {
+		// The store moves the Name index with the pool in one write.
+		return d.pools.update(ctx, pool)
+	}
 
 	data, err := json.Marshal(pool)
 	if err != nil {
