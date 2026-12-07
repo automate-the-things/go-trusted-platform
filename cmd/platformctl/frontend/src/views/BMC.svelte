@@ -15,7 +15,24 @@
   let profileInput = $state('');
   let profileID = $state<number | null>(null);
   let powerState = $state<string | null>(null);
+  let bootDevice = $state<string | null>(null);
+  let nextBootDevice = $state('BMC_BOOT_DEVICE_PXE');
+  let bootPersistent = $state(false);
   let busy = $state(false);
+
+  const bootDevices: Array<{ label: string; value: string }> = [
+    { label: 'Network (PXE)', value: 'BMC_BOOT_DEVICE_PXE' },
+    { label: 'Disk', value: 'BMC_BOOT_DEVICE_DISK' },
+    { label: 'CD-ROM', value: 'BMC_BOOT_DEVICE_CDROM' },
+    { label: 'Virtual media', value: 'BMC_BOOT_DEVICE_VIRTUAL_MEDIA' },
+    { label: 'No override', value: 'BMC_BOOT_DEVICE_NONE' },
+  ];
+
+  // shortDevice turns BMC_BOOT_DEVICE_PXE into PXE.
+  function shortDevice(value: unknown): string {
+    const s = typeof value === 'string' && value !== '' ? value : 'BMC_BOOT_DEVICE_UNSPECIFIED';
+    return s.replace(/^BMC_BOOT_DEVICE_/, '');
+  }
   let error = $state<string | null>(null);
 
   // shortState turns BMC_POWER_STATE_ON into ON.
@@ -44,6 +61,30 @@
     } catch (e) {
       profileID = null;
       powerState = null;
+      bootDevice = null;
+      error = message(e);
+      busy = false;
+      return;
+    }
+    try {
+      const boot = await getBMCBinding().GetBootDevice(id);
+      bootDevice = shortDevice(boot?.device);
+    } catch (e) {
+      bootDevice = null;
+      error = message(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function setBootDevice() {
+    if (profileID === null) return;
+    error = null;
+    busy = true;
+    try {
+      const resp = await getBMCBinding().SetBootDevice(profileID, nextBootDevice, bootPersistent);
+      bootDevice = shortDevice(resp?.device);
+    } catch (e) {
       error = message(e);
     } finally {
       busy = false;
@@ -89,6 +130,24 @@
       {/each}
     </div>
   </div>
+
+  <div class="card">
+    <h3>Boot device</h3>
+    <p>Current: <strong data-testid="bmc-boot-device">{bootDevice ?? '-'}</strong></p>
+    <div class="actions">
+      <label for="bmc-next-boot-device">Next boot device</label>
+      <select id="bmc-next-boot-device" bind:value={nextBootDevice}>
+        {#each bootDevices as device (device.value)}
+          <option value={device.value}>{device.label}</option>
+        {/each}
+      </select>
+      <label>
+        <input type="checkbox" bind:checked={bootPersistent} />
+        Persistent
+      </label>
+      <button disabled={busy || profileID === null} onclick={setBootDevice}>Set boot device</button>
+    </div>
+  </div>
 </section>
 
 <style>
@@ -105,6 +164,9 @@
     border: 1px solid var(--border, #ccc);
     border-radius: 6px;
     padding: 1rem;
+  }
+  .card + .card {
+    margin-top: 1rem;
   }
   .actions {
     display: flex;

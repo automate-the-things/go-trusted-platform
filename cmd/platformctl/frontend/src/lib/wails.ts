@@ -25,6 +25,12 @@ export interface BMCBindingInterface {
   PowerReset(profileID: number): Promise<Record<string, unknown>>;
   PowerCycle(profileID: number): Promise<Record<string, unknown>>;
   PowerStatus(profileID: number): Promise<Record<string, unknown>>;
+  GetBootDevice(profileID: number): Promise<Record<string, unknown>>;
+  SetBootDevice(
+    profileID: number,
+    device: string,
+    persistent: boolean,
+  ): Promise<Record<string, unknown>>;
 }
 
 declare global {
