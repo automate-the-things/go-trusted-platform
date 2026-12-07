@@ -244,3 +244,98 @@ func TestBMCBinding_BootDeviceNeedsAConnection(t *testing.T) {
 		t.Fatal("SetBootDevice without a connection returned no error")
 	}
 }
+
+// mediaServer answers the virtual-media calls and records what it was sent.
+type mediaServer struct {
+	platformv1.UnimplementedBMCServiceServer
+	profile   uint64
+	isoURL    string
+	unmounted bool
+}
+
+func (s *mediaServer) MountISO(_ context.Context, req *platformv1.BMCMountISORequest) (*platformv1.BMCMountISOResponse, error) {
+	s.profile = req.GetProfileId()
+	s.isoURL = req.GetIsoUrl()
+	return &platformv1.BMCMountISOResponse{Mounted: true}, nil
+}
+
+func (s *mediaServer) UnmountISO(_ context.Context, req *platformv1.BMCUnmountISORequest) (*platformv1.BMCUnmountISOResponse, error) {
+	s.profile = req.GetProfileId()
+	s.unmounted = true
+	return &platformv1.BMCUnmountISOResponse{}, nil
+}
+
+func (s *mediaServer) VirtualMediaStatus(_ context.Context, req *platformv1.BMCVirtualMediaStatusRequest) (*platformv1.BMCVirtualMediaStatusResponse, error) {
+	s.profile = req.GetProfileId()
+	return &platformv1.BMCVirtualMediaStatusResponse{Mounted: true, ImageUrl: "http://boot/x.iso", MediaType: "CD"}, nil
+}
+
+func TestBMCBinding_MountISOSendsTheURL(t *testing.T) {
+	server := &mediaServer{}
+	binding := bmcBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, BMC: server})
+
+	result, err := binding.MountISO(6, "http://boot/x.iso")
+	if err != nil {
+		t.Fatalf("MountISO: %v", err)
+	}
+	if server.profile != 6 || server.isoURL != "http://boot/x.iso" {
+		t.Fatalf("server got profile %d url %q; want 6 and the ISO URL", server.profile, server.isoURL)
+	}
+	if result["mounted"] != true {
+		t.Fatalf("result = %v, want mounted", result)
+	}
+}
+
+func TestBMCBinding_MountISORefusesAnEmptyURL(t *testing.T) {
+	server := &mediaServer{}
+	binding := bmcBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, BMC: server})
+
+	for _, url := range []string{"", "   "} {
+		if _, err := binding.MountISO(6, url); status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("MountISO(%q) error = %v, want InvalidArgument", url, err)
+		}
+	}
+	if server.profile != 0 {
+		t.Fatal("an empty ISO URL reached the server")
+	}
+}
+
+func TestBMCBinding_UnmountISOCallsTheServer(t *testing.T) {
+	server := &mediaServer{}
+	binding := bmcBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, BMC: server})
+
+	if _, err := binding.UnmountISO(7); err != nil {
+		t.Fatalf("UnmountISO: %v", err)
+	}
+	if server.profile != 7 || !server.unmounted {
+		t.Fatalf("server got profile %d unmounted %v; want 7, true", server.profile, server.unmounted)
+	}
+}
+
+func TestBMCBinding_VirtualMediaStatusReturnsTheMedia(t *testing.T) {
+	server := &mediaServer{}
+	binding := bmcBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, BMC: server})
+
+	result, err := binding.VirtualMediaStatus(8)
+	if err != nil {
+		t.Fatalf("VirtualMediaStatus: %v", err)
+	}
+	if server.profile != 8 || result["mounted"] != true || result["imageUrl"] != "http://boot/x.iso" || result["mediaType"] != "CD" {
+		t.Fatalf("profile %d, result %v; want profile 8 and the mounted CD", server.profile, result)
+	}
+}
+
+func TestBMCBinding_VirtualMediaNeedsAConnection(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	binding := NewBMCBinding(logger, NewConnectionBinding(logger))
+
+	if _, err := binding.MountISO(1, "http://boot/x.iso"); err == nil {
+		t.Fatal("MountISO without a connection returned no error")
+	}
+	if _, err := binding.UnmountISO(1); err == nil {
+		t.Fatal("UnmountISO without a connection returned no error")
+	}
+	if _, err := binding.VirtualMediaStatus(1); err == nil {
+		t.Fatal("VirtualMediaStatus without a connection returned no error")
+	}
+}
