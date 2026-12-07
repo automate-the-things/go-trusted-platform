@@ -59,13 +59,15 @@ func platformTenantManager(logger *logging.Logger, a *app.App) *tenant.Manager {
 	var bc tenant.TenantBarrierClient
 	if svc := sdk.TenantMgmtService(); svc == nil {
 		logger.Warn("platform tenant barrier not wired: QuicBaaS tenant service unavailable")
-	} else if err := tenant.ProbeTenantClientFactory(svc.Tenant); err != nil {
+	} else if err := tenant.ProbeTenantClientFactory(tenant.SDKTenantClientFactory(svc)); err != nil {
 		// Advertise the barrier only when a usable tenant client resolves.
 		logger.Warn("platform tenant barrier not wired: QuicBaaS tenant client unavailable", "error", err)
 	} else {
-		// One QRDB tenant client per tenant, bound to it: the tenants never
-		// share a barrier client (docs/SPEC.md client isolation).
-		bc = tenant.NewPerTenantBarrierClient(svc.Tenant)
+		// One barrier client per tenant, bound to it: it refuses any request
+		// naming another tenant. The SDK has no tenant-bound tenant client
+		// yet, so the bound clients share the SDK's QRDB transport (see
+		// tenant.SDKTenantClientFactory).
+		bc = tenant.NewPerTenantBarrierClient(tenant.SDKTenantClientFactory(svc))
 	}
 	mgr, err := newIAMOnlyTenantManager(iamClient.Tenant(), iamClient.Role(), bc)
 	if err != nil {
