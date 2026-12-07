@@ -144,6 +144,27 @@ func NewQuicBaaSBackend(client QuicBaaSClient, config *QuicBaaSBackendConfig) (*
 	return backend, nil
 }
 
+// MigrateLegacy moves the raw pool and allocation records into the qrdb
+// entity store and deletes the ipam_index rows. It is idempotent: run it
+// once at start-up, before the backend serves requests. It returns
+// ipam.ErrBackendUnavailable when the backend has no Store.
+func (d *QuicBaaSBackend) MigrateLegacy(ctx context.Context) error {
+	if d.closed.Load() {
+		return ipam.ErrBackendUnavailable
+	}
+	res, err := migrateLegacyIPAM(ctx, d.client, d.pools, d.allocs)
+	if err != nil {
+		return err
+	}
+	if res != (ipamMigrationResult{}) {
+		d.logger.Info("legacy IPAM records migrated",
+			slog.Int("pools", res.Pools),
+			slog.Int("allocations", res.Allocations),
+			slog.Int("index_rows_deleted", res.IndexRowsDeleted))
+	}
+	return nil
+}
+
 // Pool Management
 
 // CreatePool creates a new IP address pool.
