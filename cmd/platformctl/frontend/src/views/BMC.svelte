@@ -1,6 +1,6 @@
 <script lang="ts">
   // BMC view (row #2039): a device profile's baseboard management controller,
-  // its power state and actions, boot device, virtual media, sensors and system info.
+  // its power state and actions, boot device, virtual media, sensors, system info and provisioning.
   import { getBMCBinding } from '../lib/wails';
 
   type PowerAction = 'PowerOn' | 'PowerOff' | 'PowerReset' | 'PowerCycle';
@@ -60,6 +60,51 @@
     }
   }
 
+  type Provisioning = { status: string; message: string };
+  let provisioning = $state<Provisioning | null>(null);
+  let provisionID = $state<string | null>(null);
+  let installerURL = $state('');
+
+  // toProvisioning renders a ProvisionStatus response: BMC_PROVISIONING_STATUS_INSTALLING
+  // becomes INSTALLING; protojson omits an unspecified status.
+  function toProvisioning(resp: Record<string, unknown> | undefined): Provisioning {
+    const s = field(resp, 'status');
+    return {
+      status: (s === '-' ? 'BMC_PROVISIONING_STATUS_UNSPECIFIED' : s).replace(
+        /^BMC_PROVISIONING_STATUS_/,
+        '',
+      ),
+      message: field(resp, 'message'),
+    };
+  }
+
+  async function readProvisioning(id: number) {
+    try {
+      provisioning = toProvisioning(await getBMCBinding().ProvisionStatus(id));
+    } catch (e) {
+      provisioning = null;
+      error = message(e);
+    }
+  }
+
+  // provision starts an install; an empty installer URL leaves the image
+  // to the server's configured default.
+  async function provision() {
+    if (profileID === null) return;
+    error = null;
+    busy = true;
+    try {
+      const resp = await getBMCBinding().Provision(profileID, installerURL.trim());
+      const id = field(resp, 'provisionId');
+      provisionID = id === '-' ? null : id;
+      await readProvisioning(profileID);
+    } catch (e) {
+      error = message(e);
+    } finally {
+      busy = false;
+    }
+  }
+
   const bootDevices: Array<{ label: string; value: string }> = [
     { label: 'Network (PXE)', value: 'BMC_BOOT_DEVICE_PXE' },
     { label: 'Disk', value: 'BMC_BOOT_DEVICE_DISK' },
@@ -105,6 +150,8 @@
       virtualMedia = null;
       sensors = null;
       systemInfo = null;
+      provisioning = null;
+      provisionID = null;
       error = message(e);
       busy = false;
       return;
@@ -119,6 +166,7 @@
     await readVirtualMedia(id);
     await readSensors(id);
     await readSystemInfo(id);
+    await readProvisioning(id);
     busy = false;
   }
 
@@ -314,6 +362,22 @@
     {:else}
       <p>-</p>
     {/if}
+  </div>
+
+  <div class="card">
+    <h3>Provisioning</h3>
+    <p>Status: <strong data-testid="bmc-provision-status">{provisioning?.status ?? '-'}</strong></p>
+    {#if provisioning !== null && provisioning.message !== '-'}
+      <p>{provisioning.message}</p>
+    {/if}
+    {#if provisionID !== null}
+      <p>Provision ID: <code data-testid="bmc-provision-id">{provisionID}</code></p>
+    {/if}
+    <div class="actions">
+      <label for="bmc-installer-url">Installer ISO URL</label>
+      <input id="bmc-installer-url" type="url" bind:value={installerURL} placeholder="server default" />
+      <button disabled={busy || profileID === null} onclick={provision}>Provision</button>
+    </div>
   </div>
 </section>
 
