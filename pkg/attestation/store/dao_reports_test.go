@@ -14,6 +14,9 @@
 package store
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -54,6 +57,52 @@ func TestDAOStore_ReportsEmpty(t *testing.T) {
 	got, err := s.Reports()
 	require.NoError(t, err)
 	assert.Empty(t, got)
+}
+
+// A node switching to shared storage keeps its last verdicts: the one-time
+// import carries the node-local report files into the DAO store, and a
+// second import changes nothing.
+func TestImportFileStore_ImportsReportsIdempotent(t *testing.T) {
+	fs := newTestStore(t)
+	require.NoError(t, fs.PutReport(&reporting.Report{DeviceID: "dev-b", Verified: true, Status: "verified", CollectedAt: daoTestHour(1)}))
+	require.NoError(t, fs.PutReport(&reporting.Report{DeviceID: "dev-a", Status: "failed", CollectedAt: daoTestHour(2)}))
+	mock := newDAOTestMock(t)
+	ds := newDAOTestStore(t, mock)
+
+	res, err := ImportFileStore(context.Background(), fs, ds)
+	require.NoError(t, err)
+	assert.Equal(t, 2, res.Reports)
+
+	want, err := fs.Reports()
+	require.NoError(t, err)
+	got, err := ds.Reports()
+	require.NoError(t, err)
+	require.Len(t, got, len(want))
+	for i := range want {
+		assert.Equal(t, want[i].DeviceID, got[i].DeviceID)
+		assert.Equal(t, want[i].Status, got[i].Status)
+		assert.Equal(t, want[i].Verified, got[i].Verified)
+		assert.True(t, want[i].CollectedAt.Equal(got[i].CollectedAt))
+	}
+
+	snap := mock.GetAllData(entityTypeAttestationReport)
+	res2, err := ImportFileStore(context.Background(), fs, ds)
+	require.NoError(t, err)
+	assert.Equal(t, res, res2)
+	assert.Equal(t, snap, mock.GetAllData(entityTypeAttestationReport), "second import changed the report records")
+}
+
+// A malformed report file fails the import with its path, like a malformed
+// manifest or event file, instead of silently dropping a device's verdict.
+func TestImportFileStore_FailsOnMalformedReportFile(t *testing.T) {
+	fs := newTestStore(t)
+	require.NoError(t, fs.PutReport(&reporting.Report{DeviceID: "dev-a", CollectedAt: daoTestHour(1)}))
+	bad := filepath.Join(fs.root, reportsDir, "dev-bad.json")
+	require.NoError(t, os.WriteFile(bad, []byte("{not json"), 0o600))
+
+	_, err := ImportFileStore(context.Background(), fs, newDAOTestStore(t, newDAOTestMock(t)))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), bad)
 }
 
 // The DAO store refuses the same report keys the file store does, so a
