@@ -114,6 +114,17 @@ const trimmed: Record<string, string[]> = {
     'should handle API errors gracefully',
     'should show loading state',
   ],
+  dashboard: [
+    // An unhealthy daemon the API cannot make, an aborted request, a held
+    // spinner (twice) and an injected 500 (real-server/dashboard.spec.ts
+    // "Not ported"); every other case runs in real-server/dashboard.spec.ts
+    // or dashboard-port.spec.ts.
+    'should show degraded health status when unhealthy',
+    'should handle network failure gracefully',
+    'should show loading state while fetching data',
+    'should display API error responses gracefully',
+    'should show loading state while fetching data',
+  ],
 };
 for (const [name, kept] of Object.entries(trimmed)) {
   const spec = fs.readFileSync(path.join(import.meta.dirname, '..', `${name}.spec.ts`), 'utf8');
