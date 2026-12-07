@@ -70,6 +70,29 @@
     }
   }
 
+  // A destructive write (it replaces, deletes or flushes TPM state) runs only
+  // after the operator confirms it.
+  type Pending = { prompt: string; perform: () => Promise<unknown> };
+  let pending = $state<Pending | null>(null);
+
+  function ask(prompt: string, perform: () => Promise<unknown>) {
+    actionError = null;
+    actionMessage = null;
+    pending = { prompt, perform };
+  }
+
+  function confirmPending() {
+    const p = pending;
+    pending = null;
+    if (p) {
+      return p.perform();
+    }
+  }
+
+  function cancelPending() {
+    pending = null;
+  }
+
   function generateIAK() {
     return run(() => getIDevIDBinding().GenerateIAK(), 'IAK generated');
   }
@@ -153,6 +176,15 @@
       {#if actionMessage}
         <div class="notice" role="status">{actionMessage}</div>
       {/if}
+      {#if pending}
+        <div class="confirm" role="alertdialog" aria-label="Confirm" aria-describedby="confirm-prompt">
+          <span id="confirm-prompt">{pending.prompt}</span>
+          <div class="actions">
+            <button class="primary" disabled={busy} onclick={confirmPending}>Confirm</button>
+            <button onclick={cancelPending}>Cancel</button>
+          </div>
+        </div>
+      {/if}
       <div class="cards">
         <div class="card">
           <h3>Keys</h3>
@@ -166,7 +198,10 @@
               <span class="stat-value" data-testid="iak-exists">{hasIAK ? 'Present' : 'Absent'}</span>
             </div>
             <div class="actions">
-              <button disabled={busy} onclick={generateIAK}>Generate IAK</button>
+              <button
+                disabled={busy}
+                onclick={() => ask('Generate an IAK? It replaces any IAK the TPM holds.', generateIAK)}
+              >Generate IAK</button>
             </div>
           </div>
         </div>
@@ -194,7 +229,8 @@
             <div class="actions">
               <button
                 disabled={busy || certificatePEM.trim() === ''}
-                onclick={installIDevIDCertificate}
+                onclick={() =>
+                  ask('Install this IDevID certificate? It replaces the installed one.', installIDevIDCertificate)}
               >Install IDevID certificate</button>
             </div>
           </div>
@@ -216,9 +252,13 @@
             <div class="actions">
               <button
                 disabled={busy || iakCertificatePEM.trim() === ''}
-                onclick={installIAKCertificate}
+                onclick={() =>
+                  ask('Install this IAK certificate? It replaces the installed one.', installIAKCertificate)}
               >Install IAK certificate</button>
-              <button disabled={busy} onclick={deleteIAKCertificate}>Delete IAK certificate</button>
+              <button
+                disabled={busy}
+                onclick={() => ask('Delete the IAK certificate?', deleteIAKCertificate)}
+              >Delete IAK certificate</button>
             </div>
           </div>
         </div>
@@ -241,7 +281,11 @@
           <h3>TPM contexts</h3>
           <div class="card-body">
             <div class="actions">
-              <button disabled={busy} onclick={flushTransientContexts}>Flush transient contexts</button>
+              <button
+                disabled={busy}
+                onclick={() =>
+                  ask('Flush every transient TPM context? Loaded transient keys are lost.', flushTransientContexts)}
+              >Flush transient contexts</button>
             </div>
           </div>
         </div>
@@ -295,6 +339,16 @@
     margin-bottom: 16px;
   }
   .notice { color: var(--success); margin-bottom: 16px; }
+  .confirm {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 16px;
+    margin-bottom: 16px;
+    border: 1px solid var(--error);
+    border-radius: 8px;
+  }
   .cards {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
