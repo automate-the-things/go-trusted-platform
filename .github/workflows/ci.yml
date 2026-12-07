@@ -3925,14 +3925,15 @@ jobs:
       - name: Code review suites (python3 required)
         run: |
           set -eu
-          for v in 5130 5142 5144 5145 5147 5150 5152 5160 5161 51210 51211 51213 51218; do
+          for v in 5130 5142 5144 5145 5147 5150 5152 5160 5161 51210 51211 51213 51218 5180; do
             echo "== code-review-v$v-tests.py"
-            if [ "$v" = 51218 ]; then
-              # v5.12.18 takes no argument: it reads ../code-review.yml
-              # beside its own directory, so stage both in a temp tree.
+            if [ "$v" = 51218 ] || [ "$v" = 5180 ]; then
+              # v5.12.18 and v5.18.0 take no argument: they read
+              # ../code-review.yml (v5.18.0 also ../code-review-on-ci.yml)
+              # beside their own directory, so stage them in a temp tree.
               t=$(mktemp -d)
               mkdir "$t/testdata"
-              cp .github/workflows/code-review.yml "$t/"
+              cp .github/workflows/code-review.yml .github/workflows/code-review-on-ci.yml "$t/"
               cp "testdata/code-review-v$v-tests.py" "$t/testdata/"
               python3 -I "$t/testdata/code-review-v$v-tests.py"
               rm -rf "$t"
