@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/authenticode"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/uefi"
 )
@@ -67,6 +68,30 @@ func NewStagedUpgrade(releaseSigner *x509.Certificate, logger *logging.Logger, o
 		u.verifier = authenticode.NewVerifier(context.Background(), logger)
 	}
 	return u, nil
+}
+
+// NewStagedUpgradeFromConfig builds the StagedUpgrade from platformd's
+// `luks` section. With no release signer configured it returns nil, nil:
+// the staged upgrade stays off. An unreadable signer certificate returns
+// the *config.ErrReleaseSignerCert.
+func NewStagedUpgradeFromConfig(cfg *config.LUKS, logger *logging.Logger, opts ...StagedUpgradeOption) (*StagedUpgrade, error) {
+	signer, err := cfg.LoadReleaseSigner()
+	if err != nil || signer == nil {
+		return nil, err
+	}
+	return NewStagedUpgrade(signer, logger, opts...)
+}
+
+// WithLUKSStagedUpgrade hands the LUKS backend the staged kernel/UKI
+// upgrade. Nil leaves it off.
+func WithLUKSStagedUpgrade(u *StagedUpgrade) LUKSBackendOption {
+	return func(b *LUKSBackend) { b.stagedUpgrade = u }
+}
+
+// StagedUpgrade returns the staged kernel/UKI upgrade the backend was
+// given, or nil when no release signer is configured.
+func (b *LUKSBackend) StagedUpgrade() *StagedUpgrade {
+	return b.stagedUpgrade
 }
 
 // VerifyStagedImage checks that the image at path is a regular file whose
