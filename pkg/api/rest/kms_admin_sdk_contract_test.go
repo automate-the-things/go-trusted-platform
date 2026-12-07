@@ -141,33 +141,24 @@ func TestKMSGetKeyVersions_SDKRoundTripAgainstDaemon(t *testing.T) {
 }
 
 // TestKMSUpdateKeyStatus_SDKRoundTripAgainstDaemon: the SDK's claimed
-// PUT /api/v1/kms/keys/{id}/status is served by the daemon, statuses by
-// name both ways (DESTROYED travels as DELETED).
-func TestKMSUpdateKeyStatus_SDKRoundTripAgainstDaemon(t *testing.T) {
-	// The mock echoes the request's key, version and status back.
-	client := kmsDaemonSDKClient(t, newMockKMSService())
-
-	resp, err := client.UpdateKeyStatus(context.Background(), &platformv1.UpdateKeyStatusRequest{
-		KeyId: "kek", Version: 2, Status: platformv1.KeyStatus_KEY_STATUS_DESTROYED,
-	})
-	require.NoError(t, err)
-	require.Equal(t, "kek", resp.GetKeyId())
-	require.Equal(t, uint64(2), resp.GetVersion())
-	require.Equal(t, platformv1.KeyStatus_KEY_STATUS_DESTROYED, resp.GetKeyStatus())
-}
-
-// TestKMSUpdateKeyStatus_DaemonRefusesUnknownStatus: a name with no
-// platform.v1 status is a 400, never a default.
-func TestKMSUpdateKeyStatus_DaemonRefusesUnknownStatus(t *testing.T) {
+// The daemon serves no PUT /api/v1/kms/keys/{id}/status: that route is
+// outside #1958 (Codex on #1965) and goes to its own review. A system
+// caller holding kms:write reaches no UpdateKeyStatus through REST.
+func TestKMSUpdateKeyStatus_DaemonServesNoStatusRoute(t *testing.T) {
+	const systemTenant = "tenant-system"
+	guard := NewScopeGuard(tenantTokens{
+		tenants: map[string]string{"sys": systemTenant},
+		scopes:  []string{kmsScopeWrite},
+	}, nil, nil)
+	svc := &statusCountingKMS{mockKMSService: newMockKMSService()}
 	router := mux.NewRouter()
-	guard := NewScopeGuard(&scopedAuthorizer{scopes: map[string][]string{operatorToken: {kmsScopeWrite}}, tenant: kmsSystemTenant}, nil, nil)
-	NewKMSHandlers(newMockKMSService(), slog.Default()).WithScopeGuard(guard).WithSystemTenant(kmsSystemTenant).RegisterRoutes(router)
-	for _, body := range []string{`{"status":"BOGUS"}`, `{}`} {
-		req := operatorRequest(http.MethodPut, "/api/v1/kms/keys/kek/status", strings.NewReader(body))
-		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, req)
-		require.Equal(t, http.StatusBadRequest, rec.Code, body)
-	}
+	NewKMSHandlers(svc, slog.Default()).WithScopeGuard(guard).WithSystemTenant(systemTenant).RegisterRoutes(router)
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/kms/keys/kek/status", strings.NewReader(`{"status":"DISABLED"}`))
+	req.Header.Set("Authorization", "Bearer sys")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+	require.Zero(t, svc.calls)
 }
 
 // statusCountingKMS counts the UpdateKeyStatus calls that reach the service.
@@ -179,41 +170,6 @@ type statusCountingKMS struct {
 func (s *statusCountingKMS) UpdateKeyStatus(ctx context.Context, req *KMSUpdateKeyStatusServiceRequest) (*KMSUpdateKeyStatusServiceResponse, error) {
 	s.calls++
 	return s.mockKMSService.UpdateKeyStatus(ctx, req)
-}
-
-// TestKMSUpdateKeyStatus_NeedsKMSWriteScope: the status route runs behind
-// the scope guard. A caller with kms:read only, and a router with no
-// guard, are refused before the KMS service is called; kms:write passes.
-func TestKMSUpdateKeyStatus_NeedsKMSWriteScope(t *testing.T) {
-	const readToken, writeToken = "kms-read", "kms-write"
-	guard := NewScopeGuard(&scopedAuthorizer{scopes: map[string][]string{
-		readToken:  {"kms:read"},
-		writeToken: {kmsScopeWrite},
-	}, tenant: kmsSystemTenant}, nil, nil)
-
-	for _, tc := range []struct {
-		name  string
-		guard *ScopeGuard
-		token string
-		want  int
-		calls int
-	}{
-		{"kms:read is refused", guard, readToken, http.StatusForbidden, 0},
-		{"no guard is refused", nil, writeToken, http.StatusForbidden, 0},
-		{"kms:write reaches the service", guard, writeToken, http.StatusOK, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			svc := &statusCountingKMS{mockKMSService: newMockKMSService()}
-			router := mux.NewRouter()
-			NewKMSHandlers(svc, slog.Default()).WithScopeGuard(tc.guard).WithSystemTenant(kmsSystemTenant).RegisterRoutes(router)
-			req := httptest.NewRequest(http.MethodPut, "/api/v1/kms/keys/kek/status", strings.NewReader(`{"status":"DISABLED"}`))
-			req.Header.Set("Authorization", "Bearer "+tc.token)
-			rec := httptest.NewRecorder()
-			router.ServeHTTP(rec, req)
-			require.Equal(t, tc.want, rec.Code, rec.Body.String())
-			require.Equal(t, tc.calls, svc.calls)
-		})
-	}
 }
 
 // tenantTokens authorizes each token as a caller of one tenant holding
@@ -229,46 +185,6 @@ func (a tenantTokens) AuthorizeToken(_ context.Context, token, _, _, _, _ string
 		return nil, errors.New("token invalid")
 	}
 	return &platformtoken.AuthorizedContext{Subject: token, TenantID: tenantID, Scopes: a.scopes}, nil
-}
-
-// TestKMSUpdateKeyStatus_RefusesTenantWriters: the status route changes a
-// key through the daemon's shared KMS client, so it is platform-wide. Two
-// tenants both holding kms:write are refused with 403 before the service is
-// called, on their own key and on the other's; only the system tenant
-// reaches the service. With no system tenant configured nobody does.
-func TestKMSUpdateKeyStatus_RefusesTenantWriters(t *testing.T) {
-	const systemTenant, tenantA, tenantB = "tenant-system", "tenant-a", "tenant-b"
-	guard := NewScopeGuard(tenantTokens{
-		tenants: map[string]string{"sys": systemTenant, "a": tenantA, "b": tenantB},
-		scopes:  []string{kmsScopeWrite},
-	}, nil, nil)
-
-	for _, tc := range []struct {
-		name   string
-		system string
-		token  string
-		key    string
-		want   int
-		calls  int
-	}{
-		{"tenant A on its own key", systemTenant, "a", "key-a", http.StatusForbidden, 0},
-		{"tenant A on tenant B's key", systemTenant, "a", "key-b", http.StatusForbidden, 0},
-		{"tenant B on tenant A's key", systemTenant, "b", "key-a", http.StatusForbidden, 0},
-		{"system tenant", systemTenant, "sys", "key-a", http.StatusOK, 1},
-		{"no system tenant configured", "", "sys", "key-a", http.StatusForbidden, 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			svc := &statusCountingKMS{mockKMSService: newMockKMSService()}
-			router := mux.NewRouter()
-			NewKMSHandlers(svc, slog.Default()).WithScopeGuard(guard).WithSystemTenant(tc.system).RegisterRoutes(router)
-			req := httptest.NewRequest(http.MethodPut, "/api/v1/kms/keys/"+tc.key+"/status", strings.NewReader(`{"status":"DISABLED"}`))
-			req.Header.Set("Authorization", "Bearer "+tc.token)
-			rec := httptest.NewRecorder()
-			router.ServeHTTP(rec, req)
-			require.Equal(t, tc.want, rec.Code, rec.Body.String())
-			require.Equal(t, tc.calls, svc.calls)
-		})
-	}
 }
 
 // TestKMSImportAndVersions_RefuseTenantCallers: key import and key versions
