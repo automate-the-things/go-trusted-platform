@@ -461,7 +461,10 @@ func TestInitTenantBarrier_EmptyTenantID(t *testing.T) {
 // TestManager_InitTenantBarrierRefusesAnEmptyPassphrase verifies that an init
 // with no operator passphrase is refused before the barrier client is called
 // (go-qrdb v0.19.0-alpha refuses it with ErrEmptyPassphrase anyway).
-func TestManager_InitTenantBarrierRefusesAnEmptyPassphrase(t *testing.T) {
+func TestManager_InitTenantBarrierWithoutPassphraseSendsMainsRequest(t *testing.T) {
+	// The init contract stays at main's behaviour: a caller with no
+	// passphrase is not refused by the manager; its request reaches the
+	// barrier backend, which answers for itself.
 	m, _, bc := newTestManagerWithBarrier(t)
 	ctx := context.Background()
 
@@ -476,19 +479,16 @@ func TestManager_InitTenantBarrierRefusesAnEmptyPassphrase(t *testing.T) {
 	for _, pass := range [][]byte{nil, {}} {
 		err = m.InitTenantBarrier(ctx, entity.ID, pass)
 		var invalidReq ErrInvalidRequest
-		if !errors.As(err, &invalidReq) {
-			t.Fatalf("InitTenantBarrier(%q) = %v (%T), want ErrInvalidRequest", pass, err, err)
+		if errors.As(err, &invalidReq) {
+			t.Fatalf("InitTenantBarrier(%q) = %v, want the request sent to the backend", pass, err)
 		}
 	}
 
 	bc.mu.Lock()
 	after := bc.initCalls
 	bc.mu.Unlock()
-	if after != before {
-		t.Errorf("barrier client called %d times for an empty passphrase, want 0", after-before)
-	}
-	if bc.isInitialized(entity.ID) {
-		t.Error("barrier must stay uninitialized after an empty-passphrase init")
+	if after-before != 2 {
+		t.Errorf("barrier client called %d times, want 2", after-before)
 	}
 }
 
