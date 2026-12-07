@@ -36,6 +36,9 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Gated } from "@/components/features/capabilities/gated";
+import { NotEnabled } from "@/components/features/capabilities/not-enabled";
+import { useCapabilities } from "@/hooks/use-capabilities";
 import { usePlatformClient, useMutation, useToast } from "@/hooks";
 import type {
   TimeSeriesQueryResponse,
@@ -99,11 +102,16 @@ interface QueryFormData {
 export default function TimeSeriesPage() {
   const { toast } = useToast();
   const client = usePlatformClient();
+  // #2033 slice 6: the SDK's query, aggregate and deleteRange calls; the
+  // server serves none of them yet, so the page shows the not-enabled state.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const queryCap = capability("POST /api/v1/quicbaas/timeseries/query");
+  const aggregateCap = capability("POST /api/v1/quicbaas/timeseries/aggregate");
+  const deleteCap = capability("POST /api/v1/quicbaas/timeseries/delete");
   const [isQueryDialogOpen, setIsQueryDialogOpen] = React.useState(false);
   const [isCreateDialogOpen, setIsCreateDialogOpen] = React.useState(false);
   const [queryResult, setQueryResult] = React.useState<TimeSeriesQueryResponse | null>(null);
   const [aggregateResult, setAggregateResult] = React.useState<TimeSeriesAggregateResponse | null>(null);
-  const [metrics, setMetrics] = React.useState<TimeSeriesMetricUI[]>([]);
   const [queryData, setQueryData] = React.useState<QueryFormData>(() => ({
     metric: "",
     startTime: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 16),
@@ -160,6 +168,8 @@ export default function TimeSeriesPage() {
       dataPointCount: 0,
     },
   ], []);
+  // The sample metrics seed the table; Refresh resets to them.
+  const [metrics, setMetrics] = React.useState<TimeSeriesMetricUI[]>(sampleMetrics);
 
   // Aggregate mutation for time-series aggregations
   const aggregateMutation = useMutation(
@@ -256,11 +266,6 @@ export default function TimeSeriesPage() {
       },
     }
   );
-
-  // Load sample metrics on mount
-  React.useEffect(() => {
-    setMetrics(sampleMetrics);
-  }, [sampleMetrics]);
 
   const handleQuery = async () => {
     if (!queryData.metric.trim()) {
@@ -427,6 +432,8 @@ export default function TimeSeriesPage() {
             </DropdownMenuItem>
             <DropdownMenuItem
               className="text-destructive"
+              disabled={!deleteCap.enabled}
+              title={deleteCap.enabled ? undefined : deleteCap.reason}
               onClick={() => handleDelete(row.original)}
             >
               <Trash2 className="mr-2 h-4 w-4" />
@@ -443,6 +450,21 @@ export default function TimeSeriesPage() {
   const counterCount = metrics.filter((m) => m.type === "counter").length;
   const gaugeCount = metrics.filter((m) => m.type === "gauge").length;
   const histogramCount = metrics.filter((m) => m.type === "histogram").length;
+
+  if (capsLoading) {
+    return null;
+  }
+
+  if (!queryCap.enabled && !aggregateCap.enabled) {
+    return (
+      <NotEnabled testId="timeseries-not-enabled" title="Time series queries" reason={queryCap.reason} />
+    );
+  }
+
+  const runQueryOp =
+    queryData.aggregation && queryData.aggregation !== "UNSPECIFIED"
+      ? "POST /api/v1/quicbaas/timeseries/aggregate"
+      : "POST /api/v1/quicbaas/timeseries/query";
 
   return (
     <div className="flex flex-col gap-6">
@@ -568,6 +590,7 @@ export default function TimeSeriesPage() {
                     </Select>
                   </div>
                 </div>
+                <Gated op={runQueryOp}>
                 <Button
                   onClick={handleQuery}
                   disabled={queryMutation.isLoading || aggregateMutation.isLoading}
@@ -575,6 +598,7 @@ export default function TimeSeriesPage() {
                 >
                   {(queryMutation.isLoading || aggregateMutation.isLoading) ? "Querying..." : "Run Query"}
                 </Button>
+                </Gated>
                 {queryResult && queryResult.dataPoints && (
                   <div className="mt-4 p-4 bg-muted rounded-lg">
                     <h4 className="font-medium mb-2">Query Result</h4>
@@ -776,6 +800,8 @@ export default function TimeSeriesPage() {
             bulkActions={[
               {
                 label: "Delete selected data",
+                disabled: !deleteCap.enabled,
+                title: deleteCap.enabled ? undefined : deleteCap.reason,
                 onClick: async (rows) => {
                   if (
                     confirm(
