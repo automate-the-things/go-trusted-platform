@@ -16,6 +16,7 @@ package commands
 import (
 	"log/slog"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
@@ -34,12 +35,10 @@ import (
 // answered every call with "tenant manager not initialized", served no
 // /api/v1/tenants route and refused tenant requests on QUIC (#730).
 //
-// The per-tenant barrier backend is wired from the SDK's QRDB tenant client,
-// so the barrier status, init, unseal and seal routes reach a real backend;
-// without that client they stay dark and list not-configured. In embedded
-// deployments the QRDB composition now installs the node's tenant servicer
-// behind that client (pkg/storage/quicbaas/sdk_embedded_qrdb.go), so the
-// barrier calls reach it rather than a nil servicer. DEK isolation
+// The per-tenant barrier backend stays dark (platformBarrierClient): the
+// barrier status, init, unseal and seal routes list not-configured and the
+// console offers no barrier controls until the SDK has a tenant-bound tenant
+// client. DEK isolation
 // and the VLAN, quota and bridge subsystems stay off until they are
 // constructed at startup too (#721).
 func platformTenantManager(logger *logging.Logger, a *app.App) *tenant.Manager {
@@ -56,19 +55,7 @@ func platformTenantManager(logger *logging.Logger, a *app.App) *tenant.Manager {
 		logger.Warn("platform tenant manager not wired: QuicBaaS IAM client unavailable")
 		return nil
 	}
-	var bc tenant.TenantBarrierClient
-	if svc := sdk.TenantMgmtService(); svc == nil {
-		logger.Warn("platform tenant barrier not wired: QuicBaaS tenant service unavailable")
-	} else if err := tenant.ProbeTenantClientFactory(tenant.SDKTenantClientFactory(svc)); err != nil {
-		// Advertise the barrier only when a usable tenant client resolves.
-		logger.Warn("platform tenant barrier not wired: QuicBaaS tenant client unavailable", "error", err)
-	} else {
-		// One barrier client per tenant, bound to it: it refuses any request
-		// naming another tenant. The SDK has no tenant-bound tenant client
-		// yet, so the bound clients share the SDK's QRDB transport (see
-		// tenant.SDKTenantClientFactory).
-		bc = tenant.NewPerTenantBarrierClient(tenant.SDKTenantClientFactory(svc))
-	}
+	bc := platformBarrierClient(logger, sdk.TenantMgmtService())
 	mgr, err := newIAMOnlyTenantManager(iamClient.Tenant(), iamClient.Role(), bc)
 	if err != nil {
 		logger.Warn("failed to construct platform tenant manager", "error", err)
@@ -76,6 +63,22 @@ func platformTenantManager(logger *logging.Logger, a *app.App) *tenant.Manager {
 	}
 	logger.Info("platform tenant manager wired", "barrier", mgr.BarrierConfigured())
 	return mgr
+}
+
+// platformBarrierClient returns the per-tenant barrier backend the daemon
+// wires, which is none yet. go-quicbaas sdk/go has no tenant-bound tenant
+// client: every client tenant.SDKTenantClientFactory resolves shares the
+// SDK's QRDB transport, and docs/SPEC.md lines 31 and 77 require a client
+// per tenant. Until the SDK tags one, the barrier routes stay dark rather
+// than run on a shared client; svc is taken so the wiring is a one-line
+// change once it exists.
+func platformBarrierClient(logger *logging.Logger, svc quicbaassdk.TenantService) tenant.TenantBarrierClient {
+	if svc == nil {
+		logger.Warn("platform tenant barrier not wired: QuicBaaS tenant service unavailable")
+		return nil
+	}
+	logger.Info("platform tenant barrier dark: the QuicBaaS SDK has no tenant-bound tenant client")
+	return nil
 }
 
 // platformTenantID returns the platform's operating tenant — the firstboot
