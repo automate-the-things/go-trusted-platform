@@ -779,7 +779,12 @@ func (d *QuicBaaSBackend) Release(ctx context.Context, ip netip.Addr) error {
 		return ipam.ErrInvalidIP
 	}
 
-	// Get allocation
+	// Releases run only on the qrdb entity store; the raw-KV path (a pool
+	// counter Put and then an allocation-row Put) is retired.
+	if d.allocs == nil {
+		return ipam.ErrBackendUnavailable
+	}
+
 	alloc, err := d.GetAllocation(ctx, ip)
 	if err != nil {
 		return err
@@ -789,52 +794,17 @@ func (d *QuicBaaSBackend) Release(ctx context.Context, ip netip.Addr) error {
 		return ipam.ErrAllocationReleased
 	}
 
-	if d.allocs != nil {
-		// In the entity store a free address keeps no allocation record:
-		// the release deletes the entity, which also drops it from the
-		// PoolID and Address indexes. The pool holds no allocation state,
-		// so there is no pool write to keep in step.
-		if err := d.allocs.release(ctx, ip); err != nil {
-			return err
-		}
-		d.logger.Info("IP released",
-			slog.String("ip", ip.String()),
-			slog.String("pool", alloc.PoolID),
-			slog.String("device", alloc.DeviceID))
-		return nil
-	}
-
-	// Get pool
-	pool, err := d.GetPool(ctx, alloc.PoolID)
-	if err != nil {
+	// In the entity store a free address keeps no allocation record:
+	// the release deletes the entity, which also drops it from the
+	// PoolID and Address indexes. The pool holds no allocation state,
+	// so there is no pool write to keep in step.
+	if err := d.allocs.release(ctx, ip); err != nil {
 		return err
 	}
-
-	// Update allocation status
-	alloc.Status = ipam.AllocationStatusReleased
-	alloc.ReleasedAt = time.Now()
-
-	allocData, err := json.Marshal(alloc)
-	if err != nil {
-		return &ipam.ErrSerialization{EntityType: "allocation", Operation: "marshal", Cause: err}
-	}
-
-	// The pool write goes first so that a failed one leaves the
-	// allocation active.
-	if err := d.UpdatePool(ctx, pool); err != nil {
-		return &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "release", Cause: err}
-	}
-
-	allocID := stringToID(ip.String())
-	if err := d.client.Put(ctx, entityTypeAllocation, allocID, allocData); err != nil {
-		return &ipam.ErrStorageOperation{Operation: "put", Key: ip.String(), Cause: err}
-	}
-
 	d.logger.Info("IP released",
 		slog.String("ip", ip.String()),
 		slog.String("pool", alloc.PoolID),
 		slog.String("device", alloc.DeviceID))
-
 	return nil
 }
 
@@ -879,6 +849,12 @@ func (d *QuicBaaSBackend) Renew(ctx context.Context, ip netip.Addr) error {
 		return ipam.ErrInvalidIP
 	}
 
+	// Renewals run only on the qrdb entity store; the raw allocation-row
+	// Put is retired.
+	if d.allocs == nil {
+		return ipam.ErrBackendUnavailable
+	}
+
 	alloc, err := d.GetAllocation(ctx, ip)
 	if err != nil {
 		return err
@@ -906,21 +882,7 @@ func (d *QuicBaaSBackend) Renew(ctx context.Context, ip netip.Addr) error {
 		alloc.ExpiresAt = now.Add(pool.DefaultLeaseDuration)
 	}
 
-	if d.allocs != nil {
-		return d.allocs.save(ctx, alloc)
-	}
-
-	allocData, err := json.Marshal(alloc)
-	if err != nil {
-		return &ipam.ErrSerialization{EntityType: "allocation", Operation: "marshal", Cause: err}
-	}
-
-	allocID := stringToID(ip.String())
-	if err := d.client.Put(ctx, entityTypeAllocation, allocID, allocData); err != nil {
-		return &ipam.ErrStorageOperation{Operation: "put", Key: ip.String(), Cause: err}
-	}
-
-	return nil
+	return d.allocs.save(ctx, alloc)
 }
 
 // GetAllocation retrieves an allocation by IP.
@@ -1032,6 +994,12 @@ func (d *QuicBaaSBackend) ExpireInactive(ctx context.Context, poolID string) ([]
 		return nil, ipam.ErrBackendUnavailable
 	}
 
+	// Expiry runs only on the qrdb entity store; the raw allocation-row
+	// Puts and the pool counter write beside them are retired.
+	if d.allocs == nil {
+		return nil, ipam.ErrBackendUnavailable
+	}
+
 	pool, err := d.GetPool(ctx, poolID)
 	if err != nil {
 		return nil, err
@@ -1049,7 +1017,6 @@ func (d *QuicBaaSBackend) ExpireInactive(ctx context.Context, poolID string) ([]
 
 	now := time.Now()
 	var expired []*ipam.Allocation
-	expiredCount := 0
 
 	for _, alloc := range allocations {
 		if alloc.Status != ipam.AllocationStatusActive {
@@ -1060,40 +1027,19 @@ func (d *QuicBaaSBackend) ExpireInactive(ctx context.Context, poolID string) ([]
 		if now.Sub(alloc.LastSeen) > inactivityTimeout {
 			alloc.Status = ipam.AllocationStatusExpired
 
-			if d.allocs != nil {
-				// A failed save is reported, not skipped: the caller
-				// would otherwise take the address for expired while
-				// its entity still says active.
-				if err := d.allocs.save(ctx, alloc); err != nil {
-					return expired, &ipam.ErrPoolOperationFailed{PoolID: poolID, Operation: "expire", Cause: err}
-				}
-			} else {
-				allocData, err := json.Marshal(alloc)
-				if err != nil {
-					continue
-				}
-
-				allocID := stringToID(alloc.IP.String())
-				if err := d.client.Put(ctx, entityTypeAllocation, allocID, allocData); err != nil {
-					continue
-				}
+			// A failed save is reported, not skipped: the caller would
+			// otherwise take the address for expired while its entity
+			// still says active.
+			if err := d.allocs.save(ctx, alloc); err != nil {
+				return expired, &ipam.ErrPoolOperationFailed{PoolID: poolID, Operation: "expire", Cause: err}
 			}
 
 			expired = append(expired, alloc)
-			expiredCount++
 		}
 	}
 
-	// Update pool stats. On the entity store the pool holds no allocation
-	// state (GetPoolStats counts the entities), so there is no pool write
-	// to keep in step with the allocations.
-	if expiredCount > 0 && d.pools == nil {
-		pool.AllocatedIPs -= uint64(expiredCount)
-		pool.AvailableIPs += uint64(expiredCount)
-		pool.UpdatedAt = now
-		d.UpdatePool(ctx, pool)
-	}
-
+	// The pool holds no allocation state on the entity store (GetPoolStats
+	// counts the entities), so there is no pool write to keep in step.
 	return expired, nil
 }
 
