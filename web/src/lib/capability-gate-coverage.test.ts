@@ -67,9 +67,6 @@ const EXEMPT: Record<string, string> = {
 const PENDING: string[] = [
   // slice 4: IAM and tenant
   // slice 5: networking
-  '(dashboard)/networking/ports/page.tsx',
-  '(dashboard)/networking/pxe/page.tsx',
-  '(dashboard)/networking/zones/page.tsx',
   // slice 6: KMS, CA and storage
   '(dashboard)/kms/[id]/key-detail-client.tsx',
   '(dashboard)/ca/requests/page.tsx',

@@ -73,7 +73,7 @@ async function expectMenuItemOff(item: Locator, cap: Cap | undefined): Promise<v
 }
 
 async function expectUnavailable(page: Page, cap: Cap | undefined): Promise<void> {
-  const alert = page.getByTestId('zones-unavailable');
+  const alert = page.getByTestId('zones-not-enabled');
   await expect(alert).toBeVisible();
   if (cap?.reason) {
     await expect(alert).toContainText(cap.reason);
