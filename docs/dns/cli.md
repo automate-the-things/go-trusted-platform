@@ -108,14 +108,11 @@ platformctl dns record get example.test. --type a --name www -o yaml
 
 ## Transport coverage
 
-The CLI never chooses a transport per verb. A verb fails on a transport that
-does not carry its RPC, and the transport returns the error ([api.md](api.md) §2):
-
-| Verb | Not carried by |
-|---|---|
-| `zone get`, `record update`, `dnssec sign`, `dnssec status`, `register` | QUIC (the SDK QUIC adapter maps only add, delete and list record, resolve, and zone create, update, delete and list: `sdk/go/transport/quic/adapter.go:879-886`) |
-
-Every other verb works on all transports. REST carries every verb.
+The CLI never chooses a transport per verb. Every verb works on every
+transport: REST, gRPC, Unix, MCP and QUIC carry all of them. On QUIC,
+`zone get`, `record update`, `dnssec sign`, `dnssec status` and `register`
+travel as sub-opcodes under `OpDNSCategory` (`0x61`), as `zone update` does
+([api.md](api.md) §2).
 
 ---
 
