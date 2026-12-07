@@ -379,6 +379,8 @@ enum ServiceRefusalClass {
   SERVICE_REFUSAL_CLASS_PERF_NO_BRIDGE_AVAILABLE = 18;
   // perf.ErrAppCtlUnavailable.
   SERVICE_REFUSAL_CLASS_PERF_APPCTL_UNAVAILABLE = 19;
+  // loadbalancer.ErrBackendInUse.
+  SERVICE_REFUSAL_CLASS_LB_BACKEND_IN_USE = 20;
 }
 
 message ServiceRefusal {

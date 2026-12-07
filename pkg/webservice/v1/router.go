@@ -59,6 +59,13 @@ import (
 // Router mounts the versioned API and the host-root surfaces.
 var _ router.RootRouter = (*Router)(nil)
 
+// canonicalSystemTenantID is the firstboot system tenant's id, the value of
+// app.SystemTenantID (pkg/app cannot be imported here: import cycle). Guards
+// over state shared by every tenant bind to it rather than to the
+// configured operating tenant, which a lean build may leave naming an
+// ordinary tenant.
+const canonicalSystemTenantID = "system"
+
 type Router struct {
 	ca                  trustedca.CACertificateAuthority
 	caConfig            *trustedca.CAConfig
@@ -770,6 +777,112 @@ func (v1Router *Router) gatewayRoutes() {
 			server,
 			v1Router.responseWriter)
 		ipamRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+
+		// Load balancer VIPs, NAT64 status and datapath perf under
+		// /sdn/gateway/{lb,nat64,perf}, the daemon transport's paths and
+		// wire types (#2052). They act on one shared gateway whose keys
+		// carry no tenant: the admin gate first, then the system tenant,
+		// then sdn:read, sdn:write or sdn:delete per route (the MCP gateway
+		// tools' scopes), as proxyRoutes does. Without the guard or a scope
+		// authorizer every route answers 403.
+		lbRouter := restgateway.NewLBRouter(v1Router.logger, server, v1Router.responseWriter)
+		nat64Router := restgateway.NewNAT64Router(v1Router.logger, server, v1Router.responseWriter)
+		perfRouter := restgateway.NewPerfRouter(v1Router.logger, server, v1Router.responseWriter)
+		if _, guard, err := v1Router.authorization(); err != nil {
+			v1Router.logger.Error(err,
+				"Gateway load balancer, NAT64 and perf routes fail closed: the RBAC guard could not be built")
+		} else {
+			// Bound to the canonical system tenant, not the configured
+			// operating tenant: a lean build without IAM keeps a
+			// configured App.TenantID that may name an ordinary tenant,
+			// whose admins must not reach the shared gateway (#2703 Codex).
+			systemTenant := guard.RequireTenant(canonicalSystemTenantID)
+			lbRouter.SetSystemTenantGuard(systemTenant)
+			nat64Router.SetSystemTenantGuard(systemTenant)
+			perfRouter.SetSystemTenantGuard(systemTenant)
+		}
+		scoped, hasScopes := v1Router.authMiddleware().(middleware.ScopeAuthorizer)
+		if hasScopes {
+			lbRouter.SetScopeAuthorizer(scoped)
+			nat64Router.SetScopeAuthorizer(scoped)
+			perfRouter.SetScopeAuthorizer(scoped)
+		}
+		// gated(ROLE_ADMIN) checks the IAMSession role set, which on the
+		// platform-token path also carries the token's scopes; these routes
+		// also check the admin role against the roles claim alone, so a
+		// scope named admin is not the role (#2703 Codex). Without a role
+		// authorizer every route fails closed with 403.
+		if roles, ok := v1Router.authMiddleware().(middleware.RoleAuthorizer); ok {
+			lbRouter.SetRoleAuthorizer(roles)
+			nat64Router.SetRoleAuthorizer(roles)
+			perfRouter.SetRoleAuthorizer(roles)
+		}
+		// A gateway node can run without the load balancer, the NAT64
+		// translator or the perf probes. Each missing backend's routes
+		// answer the SERVICE_NOT_CONFIGURED 503 and the capabilities
+		// listing marks them not configured, rather than offering routes
+		// that can only fail (#2703 Codex). A server that does not report
+		// its backends is taken to have all three.
+		lbOn, nat64On, perfOn := true, true, true
+		if availability, ok := server.(restgateway.BackendAvailability); ok {
+			lbOn = availability.LoadBalancerConfigured()
+			nat64On = availability.NAT64Configured()
+			perfOn = availability.PerfConfigured()
+		}
+		group := v1Router.gated(common.ROLE_ADMIN)
+		backends := []struct {
+			name, base string
+			configured bool
+			register   func(*mux.Router)
+			// setUnavailable swaps every route's handler for the 503
+			// inside the router's tenant and scope guards, so a caller
+			// the route refuses still gets 403 (#2703 Codex).
+			setUnavailable func(http.Handler)
+		}{
+			{"gateway-lb", restgateway.LBBasePath, lbOn, lbRouter.RegisterRoutes, lbRouter.SetUnavailable},
+			{"gateway-nat64", restgateway.NAT64BasePath, nat64On, nat64Router.RegisterRoutes, nat64Router.SetUnavailable},
+			{"gateway-perf", restgateway.PerfBasePath, perfOn, perfRouter.RegisterRoutes, perfRouter.SetUnavailable},
+		}
+		routes := map[*mux.Route]struct{}{}
+		missing := map[string]map[*mux.Route]struct{}{}
+		for _, b := range backends {
+			var reason string
+			notConfigured := !b.configured && v1Router.serviceRegistry != nil
+			if notConfigured {
+				reason = b.name + " backend not configured on this gateway — " + b.base + "/... routes return 503"
+				b.setUnavailable(v1Router.serviceRegistry.serviceUnavailableHandler(b.name, reason))
+			}
+			added := recordNewRoutes(group, func() { b.register(group) })
+			for route := range added {
+				routes[route] = struct{}{}
+			}
+			if !notConfigured {
+				// Record the wired backend too, so the status endpoint
+				// lists it and its routes are attributed to it rather
+				// than to the broader sdn service (#2703 Codex).
+				if v1Router.serviceRegistry != nil {
+					v1Router.serviceRegistry.markConfigured(b.name, b.base)
+				}
+				continue
+			}
+			v1Router.serviceRegistry.markUnconfigured(b.name, b.base, reason)
+			missing[b.name] = added
+		}
+		// Without the platform token middleware no scope authorizer is set
+		// and every route fails closed with 403, so the capabilities listing
+		// must not offer them as enabled (#2703 Codex).
+		if !hasScopes && v1Router.serviceRegistry != nil {
+			for route := range routes {
+				v1Router.serviceRegistry.recordUnavailable("platform-token", route)
+			}
+		}
+		// A missing backend is the more specific reason, so it is recorded
+		// last and wins over platform-token.
+		for name, added := range missing {
+			for route := range added {
+				v1Router.serviceRegistry.recordUnavailable(name, route)
+			}
+		}
 	} else {
 		v1Router.logger.Debug("Gateway service server is nil - gateway service routes not registered")
 	}

@@ -336,7 +336,9 @@ func newGatedTestRouter(t *testing.T, registry *testHandlerRegistry) *mux.Router
 	registry.overlayService = &stubOverlayServer{}
 	registry.switchService = &stubSwitchService{}
 	registry.sdnService = &stubSDNServer{}
-	registry.gatewayService = &stubGatewayServer{}
+	if registry.gatewayService == nil {
+		registry.gatewayService = &stubGatewayServer{}
+	}
 	registry.gatewayStore = &stubGatewayStore{}
 	registry.configDelivery = &stubConfigDelivery{}
 	registry.pxeService = &stubPXEServer{}
@@ -1893,6 +1895,19 @@ func TestRegisterRoutes_DeviceAttestIsRegisteredAndGated(t *testing.T) {
 type scopedSessionAuth struct {
 	sessionAuth
 	scopes []string
+}
+
+// RequireRole checks the roles claim alone, as PlatformTokenMiddleware does.
+func (s *scopedSessionAuth) RequireRole(role string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !slices.Contains(s.roles, role) {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 func (s *scopedSessionAuth) RequireScope(scope string) func(http.Handler) http.Handler {

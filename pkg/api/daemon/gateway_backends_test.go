@@ -135,6 +135,34 @@ func TestGatewayBackendOptions_SocketWithNoServerIsUnavailable(t *testing.T) {
 	assert.Equal(t, codes.Unavailable, status.Code(err), "perf: %v", err)
 }
 
+// TestGatewayBackendOptions_SocketWiresOnlyTheChildsConfiguredServices: a
+// datapath child hosting the load balancer alone (NAT64 section off, no OVS
+// perf backend) must not make the NAT64 and perf routes look available just
+// because the socket is set (#2703 Codex P1).
+func TestGatewayBackendOptions_SocketWiresOnlyTheChildsConfiguredServices(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lb-only.sock")
+	uid := uint32(os.Getuid())
+	srv := ipc.NewServer(gatewayIPCNode{}, ipc.Policy{ControlUIDs: []uint32{uid}})
+	srv.SetServices(ipc.Services{LoadBalancer: newFakeGatewayLB()})
+	require.NoError(t, srv.Listen(path, 0o600, -1))
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve() }()
+	t.Cleanup(func() {
+		srv.Stop()
+		<-served
+	})
+
+	opts, client, err := gatewayBackendOptions(path, nil)
+	require.NoError(t, err)
+	require.NotNil(t, client)
+	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+
+	svc := NewGatewayService(opts...)
+	assert.True(t, svc.LoadBalancerConfigured(), "the child hosts the load balancer")
+	assert.False(t, svc.NAT64Configured(), "the child hosts no NAT64 translator")
+	assert.False(t, svc.PerfConfigured(), "the child hosts no perf backend")
+}
+
 func TestCloseGatewayIPC_NoClientIsANoOp(t *testing.T) {
 	d := &Daemon{}
 	assert.NotPanics(t, d.closeGatewayIPC)

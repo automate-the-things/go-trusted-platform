@@ -48,6 +48,24 @@ vi.mock("@/components/features/networking/gateway-snapshot-detail", () => ({
   ),
 }));
 
+vi.mock("@/components/features/networking/gateway-vips-card", () => ({
+  GatewayVIPsCard: (props: { refreshKey?: number }) => (
+    <div data-testid="vips-card" data-refresh={String(props.refreshKey ?? "")} />
+  ),
+}));
+
+vi.mock("@/components/features/networking/gateway-lb-nat64-status-card", () => ({
+  GatewayLBNAT64StatusCard: () => <div data-testid="lb-nat64-status-card" />,
+}));
+
+vi.mock("@/components/features/networking/gateway-perf-flows-card", () => ({
+  GatewayPerfFlowsCard: () => <div data-testid="perf-flows-card" />,
+}));
+
+vi.mock("@/components/features/networking/gateway-perf-counters-card", () => ({
+  GatewayPerfCountersCard: () => <div data-testid="perf-counters-card" />,
+}));
+
 import APIGatewayPage from "./page";
 
 const notConfigured = { error: { status: 503, message: "gateway not configured", details: { reason: SERVICE_NOT_CONFIGURED } } };
@@ -150,6 +168,9 @@ describe("APIGatewayPage", () => {
     expect(await screen.findByText(/This node does not run gatewayd/)).toBeTruthy();
     expect(screen.queryByText("Error loading local gateway service")).toBeNull();
     expect(screen.queryByText("BGP Peers")).toBeNull();
+    for (const id of ["perf-flows-card", "vips-card", "lb-nat64-status-card", "perf-counters-card"]) {
+      expect(screen.queryByTestId(id)).toBeNull();
+    }
     expect(toast).not.toHaveBeenCalled();
   });
 
@@ -231,6 +252,19 @@ describe("APIGatewayPage", () => {
     render(<APIGatewayPage />);
 
     expect(screen.getByText("Failed to load: telemetry unavailable")).toBeTruthy();
+  });
+
+  it("Refresh re-reads the VIPs card", async () => {
+    allEmpty();
+    render(<APIGatewayPage />);
+    await screen.findByText("No announced prefixes");
+    const before = screen.getByTestId("vips-card").getAttribute("data-refresh");
+
+    fireEvent.click(screen.getAllByRole("button")[0]);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("vips-card").getAttribute("data-refresh")).not.toBe(before)
+    );
   });
 
   it("refreshes every source from the refresh button", async () => {

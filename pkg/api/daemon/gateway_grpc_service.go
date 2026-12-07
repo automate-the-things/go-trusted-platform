@@ -83,6 +83,18 @@ type GatewayService struct {
 	mu            sync.RWMutex
 }
 
+// LoadBalancerConfigured reports whether a load balancer backs the
+// /sdn/gateway/lb routes (restgateway.BackendAvailability, #2703 Codex).
+func (s *GatewayService) LoadBalancerConfigured() bool { return s.lb != nil }
+
+// NAT64Configured reports whether a NAT64 translator backs the
+// /sdn/gateway/nat64 routes.
+func (s *GatewayService) NAT64Configured() bool { return s.nat64 != nil }
+
+// PerfConfigured reports whether a perf service backs the
+// /sdn/gateway/perf routes.
+func (s *GatewayService) PerfConfigured() bool { return s.perf != nil }
+
 // GatewayBackendSource is the one place every transport reads the
 // gatewayd-resident backends from (#660): REST, QUIC and MCP hold the
 // shared *GatewayService through it instead of a nil field of their own,
