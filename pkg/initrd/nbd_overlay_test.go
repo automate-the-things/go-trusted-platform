@@ -7,9 +7,16 @@ import (
 	"net/netip"
 	"slices"
 	"testing"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/tunnel"
 )
+
+// requireNBDOverlay skips a test that attaches in a build without the
+// overlay; nbd_overlay_fips_test.go covers the refusal there.
+func requireNBDOverlay(t *testing.T) {
+	t.Helper()
+	if !nbdOverlayAvailable {
+		t.Skip("no WireGuard overlay in this build")
+	}
+}
 
 // overlayRecorder records the order the attach steps run in and can fail
 // any one of them.
@@ -18,7 +25,7 @@ type overlayRecorder struct {
 	failAt string
 	cfg    *NBDOverlayDeviceConfig
 
-	gotTunnel tunnel.WireGuardClientConfig
+	gotTunnel NBDOverlayTunnelConfig
 	gotServer netip.AddrPort
 	gotExport string
 }
@@ -48,7 +55,7 @@ func (r *overlayRecorder) Fetch(ctx context.Context) (*NBDOverlayDeviceConfig, e
 
 type overlayTunnelRecorder struct{ r *overlayRecorder }
 
-func (t overlayTunnelRecorder) Up(cfg tunnel.WireGuardClientConfig) error {
+func (t overlayTunnelRecorder) Up(cfg NBDOverlayTunnelConfig) error {
 	t.r.gotTunnel = cfg
 	return t.r.step(NBDOverlayStepOverlay)
 }
@@ -66,7 +73,7 @@ func (n overlayNBDRecorder) Attach(ctx context.Context, server netip.AddrPort, e
 
 func testOverlayDeviceConfig() *NBDOverlayDeviceConfig {
 	return &NBDOverlayDeviceConfig{
-		Tunnel: tunnel.WireGuardClientConfig{
+		Tunnel: NBDOverlayTunnelConfig{
 			Name:          "wg-prov",
 			PrivateKey:    bytes.Repeat([]byte{0x11}, 32),
 			Address:       netip.MustParsePrefix("10.200.0.7/32"),
@@ -101,6 +108,7 @@ var nbdOverlayOrder = []string{
 // TestNBDOverlayAttach_Order pins the row #1695 attach order: provisioning
 // network, enroll-01, device configuration, overlay, NBD.
 func TestNBDOverlayAttach_Order(t *testing.T) {
+	requireNBDOverlay(t)
 	r, steps := newOverlayRecorder("")
 	dev, err := AttachNBDOverlay(context.Background(), steps)
 	if err != nil {
@@ -118,6 +126,7 @@ func TestNBDOverlayAttach_Order(t *testing.T) {
 // one: in particular no NBD dial happens unless the overlay is up, so the
 // plain NBD session never leaves by another interface.
 func TestNBDOverlayAttach_StopsAtFirstFailure(t *testing.T) {
+	requireNBDOverlay(t)
 	for i, step := range nbdOverlayOrder {
 		t.Run(step, func(t *testing.T) {
 			r, steps := newOverlayRecorder(step)
@@ -146,6 +155,7 @@ func TestNBDOverlayAttach_StopsAtFirstFailure(t *testing.T) {
 // peer, and the NBD server and export, are exactly those of the device
 // configuration obtained through enroll-01.
 func TestNBDOverlayAttach_KeysFromDeviceConfigOnly(t *testing.T) {
+	requireNBDOverlay(t)
 	r, steps := newOverlayRecorder("")
 	want := testOverlayDeviceConfig()
 	if _, err := AttachNBDOverlay(context.Background(), steps); err != nil {
@@ -168,6 +178,7 @@ func TestNBDOverlayAttach_KeysFromDeviceConfigOnly(t *testing.T) {
 // (plain NBD outside the tunnel would be cleartext), and a missing one,
 // before the tunnel comes up.
 func TestNBDOverlayAttach_RefusesServerOutsideOverlay(t *testing.T) {
+	requireNBDOverlay(t)
 	cases := map[string]func(*NBDOverlayDeviceConfig) *NBDOverlayDeviceConfig{
 		"server outside routes": func(c *NBDOverlayDeviceConfig) *NBDOverlayDeviceConfig {
 			c.NBDServer = netip.MustParseAddrPort("192.0.2.9:10809")
@@ -202,6 +213,7 @@ func TestNBDOverlayAttach_RefusesServerOutsideOverlay(t *testing.T) {
 // TestNBDOverlayAttach_MissingStepRefused proves an unwired step is refused
 // before anything runs.
 func TestNBDOverlayAttach_MissingStepRefused(t *testing.T) {
+	requireNBDOverlay(t)
 	r, steps := newOverlayRecorder("")
 	steps.Overlay = nil
 	if _, err := AttachNBDOverlay(context.Background(), steps); err == nil {
