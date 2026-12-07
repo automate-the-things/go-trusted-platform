@@ -131,6 +131,25 @@ describe('IDevIDDetailPage capability gate', () => {
     expectWithheld('Renew');
   });
 
+  it('names exactly one op on every gated control, Renew nested under generate', async () => {
+    caps.capability.mockImplementation((op: string) =>
+      op === generateOp || op === deleteOp ? { enabled: false, reason: `off: ${op}` } : { enabled: true },
+    );
+    await renderLoaded();
+    for (const el of Array.from(document.querySelectorAll('[data-capability-op]'))) {
+      expect(el.getAttribute('data-capability-op')).not.toContain(',');
+    }
+    const renew = button('Renew');
+    expect(renew.getAttribute('data-capability-op')).toBe(deleteOp);
+    expect(renew.getAttribute('data-capability-enabled')).toBe('false');
+    expect(renew.getAttribute('title')).toBe(`off: ${deleteOp}`);
+    const outer = renew.parentElement?.closest('[data-capability-op]');
+    expect(outer?.getAttribute('data-capability-op')).toBe(generateOp);
+    expect(outer?.getAttribute('data-capability-enabled')).toBe('false');
+    expect(outer?.getAttribute('aria-disabled')).toBe('true');
+    expect(outer?.getAttribute('title')).toBe(`off: ${generateOp}`);
+  });
+
   it('withholds Revoke while the revoke op is off', async () => {
     offOnly(revokeOp);
     await renderLoaded();
