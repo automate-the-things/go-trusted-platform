@@ -110,6 +110,29 @@ func TestQuicBaaSBackend_EntityPools_UpdateRenamesThroughStore(t *testing.T) {
 	require.Zero(t, countRows(t, client, entityTypeIndex))
 }
 
+// On the entity store a rename checks the name through the store's Name
+// index alone: it reads no ipam_index row, so a raw client that cannot be
+// read does not fail the update.
+func TestQuicBaaSBackend_EntityPools_UpdateRenameReadsNoIndexRows(t *testing.T) {
+	ctx := context.Background()
+	backend, client := newEntityPoolBackend(t)
+	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-a", "alpha", "10.47.0.0/24")))
+	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-b", "beta", "10.48.0.0/24")))
+
+	client.SetGetError(errors.New("raw kv read refused"))
+
+	require.NoError(t, backend.UpdatePool(ctx, entityTestPool("pool-a", "alpha-2", "10.47.0.0/24")))
+	got, err := backend.GetPoolByName(ctx, "alpha-2")
+	require.NoError(t, err)
+	require.Equal(t, "pool-a", got.ID)
+
+	err = backend.UpdatePool(ctx, entityTestPool("pool-a", "beta", "10.47.0.0/24"))
+	require.True(t, errors.Is(err, ipam.ErrPoolNameExists), "taken name: %v", err)
+	got, err = backend.GetPool(ctx, "pool-a")
+	require.NoError(t, err)
+	require.Equal(t, "alpha-2", got.Name)
+}
+
 func TestQuicBaaSBackend_EntityPools_DeleteFreesNameAndCIDR(t *testing.T) {
 	ctx := context.Background()
 	backend, client := newEntityPoolBackend(t)
