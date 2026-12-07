@@ -159,10 +159,11 @@ Examples:
 	list := &cobra.Command{
 		Use:   "list",
 		Short: "List enrolled VPN peers",
-		Long: `List the enrolled peers of one tenant, or of every tenant without --tenant.
+		Long: `List the enrolled peers of one tenant. Without --tenant the REST transport
+lists the caller's tenant; no transport lists every tenant.
 
 Examples:
-  platformctl vpn peer list
+  platformctl vpn peer list --tenant acme
   platformctl vpn peer list --tenant acme -o json`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
@@ -229,8 +230,13 @@ refused and nothing is stored.`,
 
 	var listTenant string
 	list := &cobra.Command{
-		Use:          "list",
-		Short:        "List posture policies",
+		Use:   "list",
+		Short: "List posture policies",
+		Long: `List the posture policies of one tenant. Without --tenant the REST
+transport lists the caller's tenant; no transport lists every tenant.
+
+Examples:
+  platformctl vpn posture-policy list --tenant acme`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
