@@ -42,6 +42,8 @@ function platformctlOf(op: string): string {
 describe('coverage matrix: PlatformIAMService platformctl views', () => {
   // cmd/platformctl/frontend/src/views: the desktop views on the row branch.
   const views: Record<string, string> = {
+    CreateGroup: '`Groups.svelte`',
+    GetGroup: '`Groups.svelte`',
     CheckPermission: '`Permissions.svelte`',
     VerifyToken: '`Tokens.svelte`',
     CreateTenant: '`Tenants.svelte`',
