@@ -27,8 +27,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestNewStateManager(t *testing.T) {
-	sm := NewStateManager()
+func TestNewMemoryStateManager(t *testing.T) {
+	sm := NewMemoryStateManager()
 
 	assert.NotNil(t, sm)
 	assert.NotNil(t, sm.handlers)
@@ -88,7 +88,7 @@ func TestIsValidTransition(t *testing.T) {
 }
 
 func TestStateManager_Register_SetsTimestamps(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac, _ := net.ParseMAC("00:11:22:33:44:55")
 
 	device := &DeviceInfo{
@@ -112,7 +112,7 @@ func TestStateManager_Register_SetsTimestamps(t *testing.T) {
 }
 
 func TestStateManager_Register_PreservesExistingTimestamps(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac, _ := net.ParseMAC("00:11:22:33:44:55")
 	customTime := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 
@@ -137,7 +137,7 @@ func TestStateManager_Register_PreservesExistingTimestamps(t *testing.T) {
 }
 
 func TestStateManager_Register_NilDevice(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 
 	err := sm.Register(nil)
 	assert.Error(t, err)
@@ -148,7 +148,7 @@ func TestStateManager_Register_NilDevice(t *testing.T) {
 }
 
 func TestStateManager_Register_EmptyMAC(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 
 	device := &DeviceInfo{
 		ID:         "device-123",
@@ -165,7 +165,7 @@ func TestStateManager_Register_EmptyMAC(t *testing.T) {
 }
 
 func TestStateManager_Register_EmptyDeviceID(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac, _ := net.ParseMAC("00:11:22:33:44:55")
 
 	device := &DeviceInfo{
@@ -183,7 +183,7 @@ func TestStateManager_Register_EmptyDeviceID(t *testing.T) {
 }
 
 func TestStateManager_Register_DuplicateID(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac1, _ := net.ParseMAC("00:11:22:33:44:55")
 	mac2, _ := net.ParseMAC("00:11:22:33:44:66")
 
@@ -211,7 +211,7 @@ func TestStateManager_Register_DuplicateID(t *testing.T) {
 }
 
 func TestStateManager_Unregister(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac, _ := net.ParseMAC("00:11:22:33:44:55")
 
 	device := &DeviceInfo{
@@ -239,7 +239,7 @@ func TestStateManager_Unregister(t *testing.T) {
 }
 
 func TestStateManager_Unregister_EmptyID(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 
 	err := sm.Unregister("")
 	assert.Error(t, err)
@@ -249,7 +249,7 @@ func TestStateManager_Unregister_EmptyID(t *testing.T) {
 }
 
 func TestStateManager_Unregister_NotFound(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 
 	err := sm.Unregister("nonexistent")
 	assert.Error(t, err)
@@ -260,7 +260,7 @@ func TestStateManager_Unregister_NotFound(t *testing.T) {
 }
 
 func TestStateManager_Get(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac, _ := net.ParseMAC("00:11:22:33:44:55")
 
 	device := &DeviceInfo{
@@ -282,7 +282,7 @@ func TestStateManager_Get(t *testing.T) {
 }
 
 func TestStateManager_Get_EmptyID(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 
 	_, err := sm.Get("")
 	assert.Error(t, err)
@@ -292,7 +292,7 @@ func TestStateManager_Get_EmptyID(t *testing.T) {
 }
 
 func TestStateManager_Get_NotFound(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 
 	_, err := sm.Get("nonexistent")
 	assert.Error(t, err)
@@ -303,7 +303,7 @@ func TestStateManager_Get_NotFound(t *testing.T) {
 }
 
 func TestStateManager_Get_ReturnsCopy(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac, _ := net.ParseMAC("00:11:22:33:44:55")
 
 	device := &DeviceInfo{
@@ -323,7 +323,7 @@ func TestStateManager_Get_ReturnsCopy(t *testing.T) {
 }
 
 func TestStateManager_GetByMAC(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac, _ := net.ParseMAC("00:11:22:33:44:55")
 
 	device := &DeviceInfo{
@@ -342,7 +342,7 @@ func TestStateManager_GetByMAC(t *testing.T) {
 }
 
 func TestStateManager_GetByMAC_EmptyMAC(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 
 	_, err := sm.GetByMAC(nil)
 	assert.Error(t, err)
@@ -352,7 +352,7 @@ func TestStateManager_GetByMAC_EmptyMAC(t *testing.T) {
 }
 
 func TestStateManager_GetByMAC_NotFound(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac, _ := net.ParseMAC("00:11:22:33:44:55")
 
 	_, err := sm.GetByMAC(mac)
@@ -364,7 +364,7 @@ func TestStateManager_GetByMAC_NotFound(t *testing.T) {
 }
 
 func TestStateManager_List_NoFilter(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac1, _ := net.ParseMAC("00:11:22:33:44:55")
 	mac2, _ := net.ParseMAC("00:11:22:33:44:66")
 
@@ -381,7 +381,7 @@ func TestStateManager_List_NoFilter(t *testing.T) {
 }
 
 func TestStateManager_List_FilterByState(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac1, _ := net.ParseMAC("00:11:22:33:44:55")
 	mac2, _ := net.ParseMAC("00:11:22:33:44:66")
 
@@ -399,7 +399,7 @@ func TestStateManager_List_FilterByState(t *testing.T) {
 }
 
 func TestStateManager_List_FilterByVLAN(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac1, _ := net.ParseMAC("00:11:22:33:44:55")
 	mac2, _ := net.ParseMAC("00:11:22:33:44:66")
 
@@ -417,7 +417,7 @@ func TestStateManager_List_FilterByVLAN(t *testing.T) {
 }
 
 func TestStateManager_List_FilterByMAC(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac1, _ := net.ParseMAC("00:11:22:33:44:55")
 	mac2, _ := net.ParseMAC("00:11:22:33:44:66")
 
@@ -435,7 +435,7 @@ func TestStateManager_List_FilterByMAC(t *testing.T) {
 }
 
 func TestStateManager_List_WithLimit(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 
 	for i := 0; i < 5; i++ {
 		// Generate valid MAC addresses: 00:11:22:33:44:50, 51, 52, 53, 54
@@ -454,7 +454,7 @@ func TestStateManager_List_WithLimit(t *testing.T) {
 }
 
 func TestStateManager_List_WithOffset(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac1, _ := net.ParseMAC("00:11:22:33:44:55")
 	mac2, _ := net.ParseMAC("00:11:22:33:44:66")
 	mac3, _ := net.ParseMAC("00:11:22:33:44:77")
@@ -476,14 +476,14 @@ func TestStateManager_List_WithOffset(t *testing.T) {
 }
 
 func TestStateManager_List_Empty(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 
 	devices := sm.List(nil)
 	assert.Empty(t, devices)
 }
 
 func TestStateManager_Transition(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac, _ := net.ParseMAC("00:11:22:33:44:55")
 
 	device := &DeviceInfo{
@@ -505,7 +505,7 @@ func TestStateManager_Transition(t *testing.T) {
 }
 
 func TestStateManager_Transition_EmptyID(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 
 	err := sm.Transition("", StateBooting, "test")
 	assert.Error(t, err)
@@ -515,7 +515,7 @@ func TestStateManager_Transition_EmptyID(t *testing.T) {
 }
 
 func TestStateManager_Transition_InvalidState(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac, _ := net.ParseMAC("00:11:22:33:44:55")
 
 	device := &DeviceInfo{
@@ -535,7 +535,7 @@ func TestStateManager_Transition_InvalidState(t *testing.T) {
 }
 
 func TestStateManager_Transition_DeviceNotFound(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 
 	err := sm.Transition("nonexistent", StateBooting, "test")
 	assert.Error(t, err)
@@ -545,7 +545,7 @@ func TestStateManager_Transition_DeviceNotFound(t *testing.T) {
 }
 
 func TestStateManager_UpdateDevice(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac, _ := net.ParseMAC("00:11:22:33:44:55")
 
 	device := &DeviceInfo{
@@ -572,7 +572,7 @@ func TestStateManager_UpdateDevice(t *testing.T) {
 }
 
 func TestStateManager_UpdateDevice_EmptyID(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 
 	err := sm.UpdateDevice("", func(d *DeviceInfo) error {
 		return nil
@@ -584,7 +584,7 @@ func TestStateManager_UpdateDevice_EmptyID(t *testing.T) {
 }
 
 func TestStateManager_UpdateDevice_NilFunction(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac, _ := net.ParseMAC("00:11:22:33:44:55")
 
 	device := &DeviceInfo{
@@ -604,7 +604,7 @@ func TestStateManager_UpdateDevice_NilFunction(t *testing.T) {
 }
 
 func TestStateManager_UpdateDevice_FunctionReturnsError(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac, _ := net.ParseMAC("00:11:22:33:44:55")
 
 	device := &DeviceInfo{
@@ -624,7 +624,7 @@ func TestStateManager_UpdateDevice_FunctionReturnsError(t *testing.T) {
 }
 
 func TestStateManager_UpdateDevice_NotFound(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 
 	err := sm.UpdateDevice("nonexistent", func(d *DeviceInfo) error {
 		return nil
@@ -664,7 +664,7 @@ func (h *stateTestEventHandler) getEvents() []*ProvisioningEvent {
 }
 
 func TestStateManager_RegisterEventHandler(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	handler := &stateTestEventHandler{delivered: newEventSignal()}
 
 	sm.RegisterEventHandler(handler)
@@ -675,7 +675,7 @@ func TestStateManager_RegisterEventHandler(t *testing.T) {
 }
 
 func TestStateManager_RegisterEventHandler_Nil(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 
 	sm.RegisterEventHandler(nil)
 
@@ -685,7 +685,7 @@ func TestStateManager_RegisterEventHandler_Nil(t *testing.T) {
 }
 
 func TestStateManager_EventEmission(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	handler := &stateTestEventHandler{delivered: newEventSignal()}
 	sm.RegisterEventHandler(handler)
 
@@ -713,7 +713,7 @@ func TestStateManager_EventEmission(t *testing.T) {
 }
 
 func TestStateManager_Count(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 
 	assert.Equal(t, 0, sm.Count())
 
@@ -733,7 +733,7 @@ func TestStateManager_Count(t *testing.T) {
 }
 
 func TestStateManager_CountByState(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac1, _ := net.ParseMAC("00:11:22:33:44:55")
 	mac2, _ := net.ParseMAC("00:11:22:33:44:66")
 	mac3, _ := net.ParseMAC("00:11:22:33:44:77")
@@ -755,7 +755,7 @@ func TestStateManager_CountByState(t *testing.T) {
 }
 
 func TestStateManager_ConcurrentOperations(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	var wg sync.WaitGroup
 	numDevices := 100
 
@@ -917,7 +917,7 @@ func TestStateToEventType(t *testing.T) {
 }
 
 func TestStateManager_emitEvent_NilEvent(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	handler := &stateTestEventHandler{delivered: newEventSignal()}
 	sm.RegisterEventHandler(handler)
 
@@ -945,7 +945,7 @@ func TestStateManager_Transition_FailureStatesSetEventError(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sm := NewStateManager()
+			sm := NewMemoryStateManager()
 			mac, _ := net.ParseMAC("00:11:22:33:44:55")
 			handler := &stateTestEventHandler{delivered: newEventSignal()}
 			sm.RegisterEventHandler(handler)
@@ -967,7 +967,7 @@ func TestStateManager_Transition_FailureStatesSetEventError(t *testing.T) {
 }
 
 func TestStateManager_Transition_EmptyReason(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac, _ := net.ParseMAC("00:11:22:33:44:55")
 	handler := &stateTestEventHandler{delivered: newEventSignal()}
 	sm.RegisterEventHandler(handler)
@@ -995,7 +995,7 @@ func TestStateManager_Transition_EmptyReason(t *testing.T) {
 }
 
 func TestStateManager_Transition_CASRetryOnConcurrentModification(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac, _ := net.ParseMAC("00:11:22:33:44:55")
 
 	device := &DeviceInfo{
@@ -1048,7 +1048,7 @@ func TestStateManager_Transition_CASRetryOnConcurrentModification(t *testing.T) 
 }
 
 func TestStateManager_UpdateDevice_CASRetryOnConcurrentModification(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac, _ := net.ParseMAC("00:11:22:33:44:55")
 
 	device := &DeviceInfo{
@@ -1094,7 +1094,7 @@ func TestStateManager_UpdateDevice_CASRetryOnConcurrentModification(t *testing.T
 }
 
 func TestStateManager_Register_ConcurrentMACRegistration(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac, _ := net.ParseMAC("00:11:22:33:44:55")
 
 	// Try to register two devices with same MAC concurrently
@@ -1135,7 +1135,7 @@ func TestStateManager_Register_ConcurrentMACRegistration(t *testing.T) {
 }
 
 func TestStateManager_GetByMAC_DeviceDeletedAfterMACLookup(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac, _ := net.ParseMAC("00:11:22:33:44:55")
 
 	device := &DeviceInfo{
@@ -1161,7 +1161,7 @@ func TestStateManager_GetByMAC_DeviceDeletedAfterMACLookup(t *testing.T) {
 }
 
 func TestStateManager_Transition_MultipleHandlers(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	handler1 := &stateTestEventHandler{delivered: newEventSignal()}
 	handler2 := &stateTestEventHandler{delivered: newEventSignal()}
 	sm.RegisterEventHandler(handler1)
@@ -1220,7 +1220,7 @@ func TestStateManager_Transition_UpdatesStateChangedAt(t *testing.T) {
 // TestStateManager_Transition_RecordsEvent checks that a transition stores its
 // event on the device, so GetEvents shows it and not only the discovery event.
 func TestStateManager_Transition_RecordsEvent(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac, _ := net.ParseMAC("00:11:22:33:44:55")
 
 	err := sm.Register(&DeviceInfo{
@@ -1293,7 +1293,7 @@ func (c *stepClock) advance(d time.Duration) {
 }
 
 func TestStateManager_Register_MACConflictCleansUpDevice(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	mac, _ := net.ParseMAC("00:11:22:33:44:55")
 
 	// First register a device with the MAC
