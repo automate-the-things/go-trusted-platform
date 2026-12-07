@@ -41,6 +41,10 @@ import (
 
 const agentName = "deploy-target.test"
 
+// deployerName is the DNS SAN of the deployer's client certificate and the
+// one name the test agent serves.
+const deployerName = "deployer.test"
+
 // mtlsFiles are PEM files for one test CA, an agent certificate and a
 // deployer client certificate issued by it.
 type mtlsFiles struct {
@@ -91,7 +95,7 @@ func writeMTLS(t *testing.T) mtlsFiles {
 	}
 	f := mtlsFiles{ca: write("ca.pem", "CERTIFICATE", caDER)}
 	f.agentCert, f.agentKey = leaf("agent", 2, x509.ExtKeyUsageServerAuth, agentName)
-	f.deployerCert, f.deployerKey = leaf("deployer", 3, x509.ExtKeyUsageClientAuth)
+	f.deployerCert, f.deployerKey = leaf("deployer", 3, x509.ExtKeyUsageClientAuth, deployerName)
 	return f
 }
 
@@ -105,7 +109,7 @@ func startAgent(t *testing.T, f mtlsFiles) int {
 	addrCh := make(chan net.Addr, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- quicagent.ListenAndServe(ctx, "127.0.0.1:0", tlsConf,
+		done <- quicagent.ListenAndServe(ctx, "127.0.0.1:0", tlsConf, []string{deployerName},
 			slog.New(slog.NewTextHandler(io.Discard, nil)), func(a net.Addr) { addrCh <- a })
 	}()
 	var addr net.Addr
