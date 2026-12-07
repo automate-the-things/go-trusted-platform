@@ -21,6 +21,7 @@
   };
 
   let idInput = $state('');
+  let tokenInput = $state('');
   let loading = $state(false);
   let errorMsg = $state<string | null>(null);
   let invitation = $state<Invitation | null>(null);
@@ -33,9 +34,26 @@
       errorMsg = 'Enter a positive invitation ID';
       return;
     }
+    await show(() => getInvitationBinding().GetInvitation(Number(trimmed)));
+  }
+
+  // InvitationService.GetInvitationByToken: the invitee's secure token
+  // (REST GET /api/v1/invitations/token/{token}).
+  async function lookUpByToken() {
+    errorMsg = null;
+    invitation = null;
+    const trimmed = tokenInput.trim();
+    if (trimmed === '') {
+      errorMsg = 'Enter an invitation token';
+      return;
+    }
+    await show(() => getInvitationBinding().GetInvitationByToken(trimmed));
+  }
+
+  async function show(read: () => Promise<Record<string, unknown>>) {
     loading = true;
     try {
-      const resp = await getInvitationBinding().GetInvitation(Number(trimmed));
+      const resp = await read();
       invitation = (resp?.invitation ?? null) as Invitation | null;
       if (!invitation) errorMsg = 'The server returned no invitation';
     } catch (e) {
@@ -63,6 +81,21 @@
       />
     </label>
     <button class="primary" type="button" onclick={lookUp} disabled={loading}>Look up</button>
+  </div>
+
+  <div class="lookup">
+    <label>
+      <span>Invitation token</span>
+      <input
+        type="text"
+        bind:value={tokenInput}
+        placeholder="token from the invite link"
+        onkeydown={(e) => {
+          if (e.key === 'Enter') lookUpByToken();
+        }}
+      />
+    </label>
+    <button class="primary" type="button" onclick={lookUpByToken} disabled={loading}>Look up by token</button>
   </div>
 
   {#if errorMsg}

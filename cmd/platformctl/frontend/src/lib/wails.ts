@@ -22,6 +22,8 @@ interface DaemonBindingInterface {
 interface InvitationBindingInterface {
   /** InvitationService.GetInvitation: resolves to { invitation: {...} }. */
   GetInvitation(invitationId: number): Promise<Record<string, unknown>>;
+  /** InvitationService.GetInvitationByToken: resolves to { invitation: {...} }. */
+  GetInvitationByToken(token: string): Promise<Record<string, unknown>>;
 }
 
 declare global {
