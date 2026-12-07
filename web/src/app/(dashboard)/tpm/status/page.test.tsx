@@ -2,6 +2,12 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlatformClient, PlatformProvider } from "trusted-platform-sdk";
 
+// #2033: the page reads only what the server offers; these tests are about the
+// info payload, so every capability is offered (the gate has its own test).
+vi.mock("@/hooks/use-capabilities", () => ({
+  useCapabilities: () => ({ loading: false, error: undefined, capability: () => ({ enabled: true }) }),
+}));
+
 import TPMStatusPage from "./page";
 
 // #325: the page reads GET /api/v1/tpm/info, whose payload is the flat proto
