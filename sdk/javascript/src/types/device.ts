@@ -863,8 +863,11 @@ export interface DeviceTemplate {
   description: string;
   /** Device role */
   role: DeviceRole;
-  /** Full platform config (app.App as JSON) */
-  config?: Record<string, unknown>;
+  /**
+   * Full platform config (app.App as JSON), as the server's `[]byte`
+   * field puts it on the wire: a base64 string of the config bytes.
+   */
+  config?: string;
   /** Profile match rules */
   match_rules?: ProfileMatchRules;
   /** Creation timestamp */
@@ -883,8 +886,11 @@ export interface CreateDeviceTemplateRequest {
   description?: string;
   /** Device role */
   role: DeviceRole;
-  /** Full platform config (app.App as JSON) */
-  config?: Record<string, unknown>;
+  /**
+   * Full platform config (app.App as JSON), as the server's `[]byte`
+   * field puts it on the wire: a base64 string of the config bytes.
+   */
+  config?: string;
   /** Profile match rules */
   match_rules?: ProfileMatchRules;
 }
@@ -901,8 +907,11 @@ export interface UpdateDeviceTemplateRequest {
   description?: string;
   /** Device role */
   role?: DeviceRole;
-  /** Full platform config (app.App as JSON) */
-  config?: Record<string, unknown>;
+  /**
+   * Full platform config (app.App as JSON), as the server's `[]byte`
+   * field puts it on the wire: a base64 string of the config bytes.
+   */
+  config?: string;
   /** Profile match rules */
   matchRules?: ProfileMatchRules;
 }
