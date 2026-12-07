@@ -41,7 +41,7 @@ interface KeyResponseWire extends KeyWire {
   key?: KeyWire;
   metadata?: KeyWire;
 }
-import { ArrowLeft, Loader2, AlertCircle, RefreshCw, Ban } from "lucide-react";
+import { ArrowLeft, Loader2, AlertCircle, RefreshCw, Trash2 } from "lucide-react";
 
 /**
  * Key Detail Page
@@ -62,7 +62,7 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
   const { toast } = useToast();
 
   // #2033 slice 6: read the key only when the server offers the key read;
-  // Rotate and Disable follow their own ops.
+  // Rotate and Delete follow their own ops.
   const { loading: capsLoading, capability } = useCapabilities();
   const readCap = capability("GET /api/v1/kms/keys/{name}");
 
@@ -145,8 +145,8 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
     });
   };
 
-  const handleDisable = async () => {
-    if (!keyDetail || !confirm(`Disable key "${keyDetail.name}"? This will prevent its use.`)) {
+  const handleDelete = async () => {
+    if (!keyDetail || !confirm(`Delete key "${keyDetail.name}"? This cannot be undone.`)) {
       return;
     }
 
@@ -256,9 +256,9 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
                 </Button>
               </Gated>
               <Gated op="DELETE /api/v1/kms/keys/{name}">
-                <Button variant="outline" size="sm" onClick={handleDisable}>
-                  <Ban className="mr-2 h-4 w-4" />
-                  Disable
+                <Button variant="outline" size="sm" onClick={handleDelete}>
+                  <Trash2 className="mr-2 h-4 w-4" />
+                  Delete
                 </Button>
               </Gated>
             </>
