@@ -16,6 +16,8 @@ function makeBMCBinding() {
     PowerReset: vi.fn().mockResolvedValue({ currentState: 'BMC_POWER_STATE_ON' }),
     PowerCycle: vi.fn().mockResolvedValue({ currentState: 'BMC_POWER_STATE_ON' }),
     PowerStatus: vi.fn().mockResolvedValue({ state: 'BMC_POWER_STATE_OFF' }),
+    GetBootDevice: vi.fn().mockResolvedValue({ device: 'BMC_BOOT_DEVICE_DISK' }),
+    SetBootDevice: vi.fn().mockResolvedValue({ device: 'BMC_BOOT_DEVICE_PXE' }),
   };
 }
 
@@ -84,5 +86,42 @@ describe('BMC power', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Load' }));
     expect(await screen.findByText('Profile ID must be a positive integer')).toBeTruthy();
     expect(bmcBinding.PowerStatus).not.toHaveBeenCalled();
+  });
+});
+
+describe('BMC boot device', () => {
+  it('reads the boot device of the loaded profile', async () => {
+    await loadProfile('7');
+    expect(bmcBinding.GetBootDevice).toHaveBeenCalledWith(7);
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('bmc-boot-device').textContent).toBe('DISK'),
+    );
+  });
+
+  it('disables Set boot device until a profile is loaded', () => {
+    render(BMC);
+    const button = screen.getByRole('button', { name: 'Set boot device' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+  });
+
+  it('sets the chosen boot device, persistent when asked', async () => {
+    await loadProfile('7');
+    await fireEvent.change(screen.getByLabelText('Next boot device'), {
+      target: { value: 'BMC_BOOT_DEVICE_PXE' },
+    });
+    await fireEvent.click(screen.getByLabelText('Persistent'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Set boot device' }));
+    expect(bmcBinding.SetBootDevice).toHaveBeenCalledWith(7, 'BMC_BOOT_DEVICE_PXE', true);
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('bmc-boot-device').textContent).toBe('PXE'),
+    );
+  });
+
+  it('shows the error when setting the boot device fails', async () => {
+    bmcBinding.SetBootDevice.mockRejectedValue(new Error('boot device refused'));
+    await loadProfile('4');
+    await fireEvent.click(screen.getByRole('button', { name: 'Set boot device' }));
+    expect(bmcBinding.SetBootDevice).toHaveBeenCalledWith(4, 'BMC_BOOT_DEVICE_PXE', false);
+    expect(await screen.findByText('boot device refused')).toBeTruthy();
   });
 });
