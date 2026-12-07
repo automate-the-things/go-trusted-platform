@@ -1,0 +1,141 @@
+<script lang="ts">
+  // InvitationService.GetInvitation: look a tenant invitation up by its id
+  // through the InvitationBinding (REST GET /api/v1/invitations/{id}).
+  import { getInvitationBinding } from '../lib/wails';
+
+  interface Invitation {
+    id?: string;
+    tenantId?: string;
+    email?: string;
+    role?: string;
+    status?: string;
+    expiresAt?: string;
+    acceptedAt?: string;
+  }
+
+  const statusLabels: Record<string, string> = {
+    INVITATION_STATUS_PENDING: 'Pending',
+    INVITATION_STATUS_ACCEPTED: 'Accepted',
+    INVITATION_STATUS_EXPIRED: 'Expired',
+    INVITATION_STATUS_REVOKED: 'Revoked',
+  };
+
+  let idInput = $state('');
+  let loading = $state(false);
+  let errorMsg = $state<string | null>(null);
+  let invitation = $state<Invitation | null>(null);
+
+  async function lookUp() {
+    errorMsg = null;
+    invitation = null;
+    const trimmed = idInput.trim();
+    if (!/^[0-9]+$/.test(trimmed) || Number(trimmed) === 0) {
+      errorMsg = 'Enter a positive invitation ID';
+      return;
+    }
+    loading = true;
+    try {
+      const resp = await getInvitationBinding().GetInvitation(Number(trimmed));
+      invitation = (resp?.invitation ?? null) as Invitation | null;
+      if (!invitation) errorMsg = 'The server returned no invitation';
+    } catch (e) {
+      errorMsg = e instanceof Error ? e.message : String(e);
+    } finally {
+      loading = false;
+    }
+  }
+</script>
+
+<section class="invitation-details">
+  <h2>Invitation Details</h2>
+
+  <div class="lookup">
+    <label>
+      <span>Invitation ID</span>
+      <input
+        type="text"
+        inputmode="numeric"
+        bind:value={idInput}
+        placeholder="e.g. 42"
+        onkeydown={(e) => {
+          if (e.key === 'Enter') lookUp();
+        }}
+      />
+    </label>
+    <button class="primary" type="button" onclick={lookUp} disabled={loading}>Look up</button>
+  </div>
+
+  {#if errorMsg}
+    <div class="error" role="alert">{errorMsg}</div>
+  {/if}
+
+  {#if invitation}
+    <dl class="card">
+      <dt>ID</dt>
+      <dd>{invitation.id ?? '-'}</dd>
+      <dt>Email</dt>
+      <dd>{invitation.email ?? '-'}</dd>
+      <dt>Role</dt>
+      <dd>{invitation.role ?? '-'}</dd>
+      <dt>Tenant</dt>
+      <dd>{invitation.tenantId ?? '-'}</dd>
+      <dt>Status</dt>
+      <dd>{statusLabels[invitation.status ?? ''] ?? invitation.status ?? 'Unknown'}</dd>
+      <dt>Expires</dt>
+      <dd>{invitation.expiresAt ?? '-'}</dd>
+      {#if invitation.acceptedAt}
+        <dt>Accepted</dt>
+        <dd>{invitation.acceptedAt}</dd>
+      {/if}
+    </dl>
+  {/if}
+</section>
+
+<style>
+  .invitation-details {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .lookup {
+    display: flex;
+    align-items: flex-end;
+    gap: 12px;
+  }
+
+  label {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  label span {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
+
+  .card {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 8px 16px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px;
+  }
+
+  dt {
+    color: var(--text-secondary);
+  }
+
+  .error {
+    background: rgba(239, 68, 68, 0.1);
+    border: 1px solid var(--error);
+    border-radius: 6px;
+    padding: 8px 12px;
+    color: var(--error);
+    font-size: 13px;
+  }
+</style>
