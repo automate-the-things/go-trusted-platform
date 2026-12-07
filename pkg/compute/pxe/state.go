@@ -15,6 +15,7 @@ package pxe
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sort"
 	"sync"
@@ -44,6 +45,8 @@ var ValidTransitions = map[ProvisioningState][]ProvisioningState{
 type deviceEntry struct {
 	device  *DeviceInfo
 	version uint64
+	// tenantID is the owning tenant kept on the durable store record.
+	tenantID string
 }
 
 // StateManager manages device provisioning state with thread-safe operations.
@@ -58,10 +61,17 @@ type StateManager struct {
 	// now is the time source for every timestamp the state machine stamps.
 	// time.Now in production; tests inject a clock they step by hand (#284).
 	now func() time.Time
+
+	// store, when set, is the durable device store the map caches: writes
+	// go through it and its version CAS decides state changes (#2424).
+	store *deviceStore
 }
 
-// NewStateManager creates a new StateManager instance.
-func NewStateManager() *StateManager {
+// NewMemoryStateManager returns a StateManager that keeps its devices in an
+// in-process map only: they are lost on restart and not shared across the
+// cluster. It is for tests; a running service keeps its devices on the
+// durable device store (NewStateManager).
+func NewMemoryStateManager() *StateManager {
 	return newStateManager(time.Now)
 }
 
@@ -161,6 +171,16 @@ func (sm *StateManager) Register(device *DeviceInfo) error {
 		}
 	}
 
+	// Durable: the store's unique MAC claim is cluster-wide, so a MAC
+	// registered through another manager is refused here.
+	if sm.store != nil {
+		entry.tenantID = pxeSystemTenant
+		if err := sm.store.Create(context.Background(), recordFromEntry(entry)); err != nil {
+			sm.dropCached(device.ID)
+			return err
+		}
+	}
+
 	return nil
 }
 
@@ -168,6 +188,9 @@ func (sm *StateManager) Register(device *DeviceInfo) error {
 func (sm *StateManager) DeviceIDByPort(portID string) (string, bool) {
 	if portID == "" {
 		return "", false
+	}
+	if id, ok, stored := sm.portStored(portID); stored {
+		return id, ok
 	}
 	id, ok := sm.byPort.Load(portID)
 	if !ok {
@@ -183,13 +206,18 @@ func (sm *StateManager) Unregister(deviceID string) error {
 		return ErrDeviceNotFound{DeviceID: deviceID}
 	}
 
-	entryVal, loaded := sm.devices.Load(deviceID)
-	if !loaded {
-		return ErrDeviceNotFound{DeviceID: deviceID}
+	entry, err := sm.loadEntry(deviceID)
+	if err != nil {
+		return err
 	}
-
-	entry := entryVal.(*deviceEntry)
 	macKey := entry.device.MACAddress.String()
+
+	if sm.store != nil {
+		var nf ErrDeviceNotFound
+		if err := sm.store.Delete(context.Background(), deviceID); err != nil && !errors.As(err, &nf) {
+			return err
+		}
+	}
 
 	// Remove from both maps
 	sm.devices.Delete(deviceID)
@@ -206,6 +234,11 @@ func (sm *StateManager) Unregister(deviceID string) error {
 func (sm *StateManager) Get(deviceID string) (*DeviceInfo, error) {
 	if deviceID == "" {
 		return nil, ErrDeviceNotFound{DeviceID: deviceID}
+	}
+	if dev, stored, err := sm.getStored(func(ctx context.Context) (*PXEDevice, error) {
+		return sm.store.Get(ctx, deviceID)
+	}, deviceID); stored {
+		return dev, err
 	}
 
 	entryVal, loaded := sm.devices.Load(deviceID)
@@ -225,6 +258,16 @@ func (sm *StateManager) GetByMAC(mac net.HardwareAddr) (*DeviceInfo, error) {
 	}
 
 	macKey := mac.String()
+	var cachedID string
+	if id, ok := sm.byMAC.Load(macKey); ok {
+		cachedID = id.(string)
+	}
+	if dev, stored, err := sm.getStored(func(ctx context.Context) (*PXEDevice, error) {
+		return sm.store.GetByMAC(ctx, macKey)
+	}, cachedID); stored {
+		return dev, err
+	}
+
 	deviceIDVal, loaded := sm.byMAC.Load(macKey)
 	if !loaded {
 		return nil, ErrDeviceNotFound{MACAddress: macKey}
@@ -241,10 +284,20 @@ func (sm *StateManager) List(filter *DeviceFilter) []*DeviceInfo {
 	// devices are collected and sorted by ID before the page bounds are
 	// applied: adjacent pages of an unchanged inventory cover each device
 	// exactly once.
-	var matched []*DeviceInfo
+	// A store-backed manager queries the store's indexes instead.
+	// A store-backed manager queries the store's indexes instead; the cache
+	// scan below stops at once then.
+	matched, stored := sm.listStored(filter)
 	sm.devices.Range(func(key, value interface{}) bool {
-		device := value.(*deviceEntry).device
+		if stored {
+			return false
+		}
+		entry := value.(*deviceEntry)
+		device := entry.device
 		if filter != nil && !filter.Matches(device) {
+			return true
+		}
+		if filter != nil && filter.TenantID != "" && entry.tenant() != filter.TenantID {
 			return true
 		}
 		matched = append(matched, device)
@@ -293,12 +346,10 @@ func (sm *StateManager) transitionWithVLAN(deviceID string, newState Provisionin
 		}
 	}
 
-	entryVal, loaded := sm.devices.Load(deviceID)
-	if !loaded {
-		return ErrDeviceNotFound{DeviceID: deviceID}
+	entry, err := sm.loadEntry(deviceID)
+	if err != nil {
+		return err
 	}
-
-	entry := entryVal.(*deviceEntry)
 	currentState := entry.device.State
 
 	// Validate the transition
@@ -340,17 +391,20 @@ func (sm *StateManager) transitionWithVLAN(deviceID string, newState Provisionin
 		}
 
 		// Attempt atomic swap
-		if sm.devices.CompareAndSwap(deviceID, currentEntry, newEntry) {
+		swapped, err := sm.swapEntry(deviceID, currentEntry, newEntry)
+		if err != nil {
+			return err
+		}
+		if swapped {
 			sm.emitEvent(event)
 			return nil
 		}
 
 		// Reload and retry if CAS failed
-		entryVal, loaded = sm.devices.Load(deviceID)
-		if !loaded {
-			return ErrDeviceNotFound{DeviceID: deviceID}
+		entry, err = sm.loadEntry(deviceID)
+		if err != nil {
+			return err
 		}
-		entry = entryVal.(*deviceEntry)
 
 		// Re-validate transition with new state
 		if entry.device.State != currentState {
@@ -382,12 +436,10 @@ func (sm *StateManager) UpdateDevice(deviceID string, fn func(*DeviceInfo) error
 	const maxRetries = 10
 
 	for attempt := 0; attempt < maxRetries; attempt++ {
-		entryVal, loaded := sm.devices.Load(deviceID)
-		if !loaded {
-			return ErrDeviceNotFound{DeviceID: deviceID}
+		entry, err := sm.loadEntry(deviceID)
+		if err != nil {
+			return err
 		}
-
-		entry := entryVal.(*deviceEntry)
 		currentVersion := entry.version
 
 		// Create a copy for the update function
@@ -408,7 +460,11 @@ func (sm *StateManager) UpdateDevice(deviceID string, fn func(*DeviceInfo) error
 		}
 
 		// Attempt atomic swap
-		if sm.devices.CompareAndSwap(deviceID, entry, newEntry) {
+		swapped, err := sm.swapEntry(deviceID, entry, newEntry)
+		if err != nil {
+			return err
+		}
+		if swapped {
 			return nil
 		}
 		// CAS failed, retry
@@ -470,6 +526,10 @@ func copyEvent(event *ProvisioningEvent) *ProvisioningEvent {
 
 // Count returns the total number of devices being tracked.
 func (sm *StateManager) Count() int {
+	// A store-backed manager counts the devices on the shared store.
+	if matched, stored := sm.listStored(nil); stored {
+		return len(matched)
+	}
 	var count int64
 	sm.devices.Range(func(key, value interface{}) bool {
 		atomic.AddInt64(&count, 1)
@@ -480,6 +540,10 @@ func (sm *StateManager) Count() int {
 
 // CountByState returns the number of devices in a specific provisioning state.
 func (sm *StateManager) CountByState(state ProvisioningState) int {
+	// A store-backed manager counts through the store's state index.
+	if matched, stored := sm.listStored(&DeviceFilter{State: state}); stored {
+		return len(matched)
+	}
 	var count int64
 	sm.devices.Range(func(key, value interface{}) bool {
 		entry := value.(*deviceEntry)

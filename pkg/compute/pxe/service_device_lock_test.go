@@ -52,7 +52,7 @@ func TestService_ConcurrentBootAndQuarantineKeepVLANWithState(t *testing.T) {
 	}
 	svc := &service{
 		logger:       logging.DefaultLogger(),
-		stateManager: NewStateManager(),
+		stateManager: NewMemoryStateManager(),
 		vlanManager:  vi,
 		config:       cfg,
 	}

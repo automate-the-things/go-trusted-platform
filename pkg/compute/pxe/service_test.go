@@ -70,7 +70,7 @@ func initializeTestService(t *testing.T) (Service, *ServiceConfig) {
 	cfg := createTestConfig()
 
 	logger := logging.DefaultLogger()
-	stateManager := NewStateManager()
+	stateManager := NewMemoryStateManager()
 
 	// Create the service with components injected
 	svc := &service{
@@ -99,7 +99,7 @@ func TestNewService_WithLogger(t *testing.T) {
 }
 
 func TestNewService_WithStateManager(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	svc := NewService(WithStateManager(sm))
 
 	assert.NotNil(t, svc)
@@ -114,7 +114,7 @@ func TestNewService_WithVLANIntegration(t *testing.T) {
 
 func TestNewService_WithAllOptions(t *testing.T) {
 	logger := logging.DefaultLogger()
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	vi := NewNoopVLANIntegration(testNetPlan)
 
 	svc := NewService(
@@ -184,7 +184,7 @@ func TestService_Start_NotInitialized(t *testing.T) {
 func TestService_Start_AlreadyRunning(t *testing.T) {
 	cfg := createTestConfig()
 	logger := logging.DefaultLogger()
-	stateManager := NewStateManager()
+	stateManager := NewMemoryStateManager()
 
 	svc := &service{
 		logger:       logger,
@@ -860,7 +860,7 @@ func TestService_RetryDevice_MaxRetriesExceeded(t *testing.T) {
 	ctx := context.Background()
 
 	logger := logging.DefaultLogger()
-	stateManager := NewStateManager()
+	stateManager := NewMemoryStateManager()
 	svc := &service{
 		logger:       logger,
 		stateManager: stateManager,
@@ -1016,7 +1016,7 @@ func TestService_Status_NotInitialized(t *testing.T) {
 func TestService_Status_WithRunningService(t *testing.T) {
 	cfg := createTestConfig()
 	logger := logging.DefaultLogger()
-	stateManager := NewStateManager()
+	stateManager := NewMemoryStateManager()
 
 	svc := &service{
 		logger:       logger,
@@ -1037,7 +1037,7 @@ func TestService_Status_WithNilIPXEConfig(t *testing.T) {
 	cfg := createTestConfig()
 	cfg.IPXEConfig = nil // Test nil IPXEConfig path
 	logger := logging.DefaultLogger()
-	stateManager := NewStateManager()
+	stateManager := NewMemoryStateManager()
 
 	svc := &service{
 		logger:       logger,
@@ -1247,7 +1247,7 @@ func TestService_ApplyVLANForState_NoVLANManager(t *testing.T) {
 	cfg := createTestConfig()
 
 	logger := logging.DefaultLogger()
-	stateManager := NewStateManager()
+	stateManager := NewMemoryStateManager()
 	// Note: no vlanManager set
 	svc := &service{
 		logger:       logger,
@@ -1270,7 +1270,7 @@ func TestService_AuthorizeDevice_NoVLANManager(t *testing.T) {
 	cfg := createTestConfig()
 
 	logger := logging.DefaultLogger()
-	stateManager := NewStateManager()
+	stateManager := NewMemoryStateManager()
 	// Note: no vlanManager set
 	svc := &service{
 		logger:       logger,
@@ -1314,7 +1314,7 @@ func TestService_QuarantineDevice_NoVLANManager(t *testing.T) {
 	cfg := createTestConfig()
 
 	logger := logging.DefaultLogger()
-	stateManager := NewStateManager()
+	stateManager := NewMemoryStateManager()
 	// Note: no vlanManager set
 	svc := &service{
 		logger:       logger,
@@ -1350,7 +1350,7 @@ func TestService_NoEnforcementBackend_PublishesNoVLANOrIsolation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			svc := &service{
 				logger:       logging.DefaultLogger(),
-				stateManager: NewStateManager(),
+				stateManager: NewMemoryStateManager(),
 				config:       createTestConfig(),
 				vlanManager:  vi,
 			}

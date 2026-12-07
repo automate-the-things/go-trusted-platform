@@ -202,10 +202,27 @@ func NewService(opts ...ServiceOption) Service {
 	}
 
 	if svc.stateManager == nil {
-		svc.stateManager = NewStateManager()
+		svc.stateManager = NewMemoryStateManager()
 	}
 
 	return svc
+}
+
+// NewServiceWithStore creates a PXE service whose device state lives on the
+// durable device store kv (row #2424): devices, their states and versions
+// survive a restart and are shared by every service on the same store. The
+// devices already on kv are loaded before it returns. A WithStateManager
+// option is overridden by the store-backed manager; NewService keeps the
+// in-memory manager for tests.
+func NewServiceWithStore(ctx context.Context, kv DeviceKV, opts ...ServiceOption) (Service, error) {
+	sm, err := NewStateManager(ctx, kv)
+	if err != nil {
+		return nil, err
+	}
+	all := make([]ServiceOption, 0, len(opts)+1)
+	all = append(all, opts...)
+	all = append(all, WithStateManager(sm))
+	return NewService(all...), nil
 }
 
 // Initialize validates and applies the configuration, creating the iPXE server if needed.
