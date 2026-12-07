@@ -35,6 +35,11 @@ beforeEach(() => {
     main: {
       DaemonBinding: daemonBinding,
       ConnectionBinding: makeConnectionBinding(),
+      TenantBinding: {
+        ListTenants: vi.fn().mockResolvedValue({ tenants: [] }),
+        CreateTenant: vi.fn().mockResolvedValue({}),
+        DeleteTenant: vi.fn().mockResolvedValue({}),
+      },
     },
   } as unknown as Window['go'];
 });
@@ -60,6 +65,7 @@ describe('Dashboard', () => {
     expect(screen.getByText('SERVING')).toBeTruthy();
     expect(screen.getByText('HEALTHY')).toBeTruthy();
     expect(screen.getByText('Services (2)')).toBeTruthy();
+    expect(await screen.findByText('Tenants (0)')).toBeTruthy();
   });
 
   it('Start calls StartService with the stopped service name', async () => {
