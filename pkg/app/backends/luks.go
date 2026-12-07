@@ -271,15 +271,24 @@ type luksKDFCost struct {
 	argon2Parallel int
 }
 
-// applyAddKey fixes the KDF of a new keyslot's options. A nil cost leaves
-// the options as the FIPS policy resolved them.
-func (c *luksKDFCost) applyAddKey(opts *luks2.AddKeyOptions) {
+// applyAddKey fixes the KDF cost of a new keyslot's options. A nil cost
+// leaves the options as the FIPS policy resolved them. A cost without a KDF
+// type keeps the policy's KDF and hash; a cost with one replaces them and is
+// checked against the FIPS keyslot policy again, so under FIPS it can never
+// select a non-approved KDF or leave the KDF to the library default.
+func (c *luksKDFCost) applyAddKey(opts *luks2.AddKeyOptions) error {
 	if c == nil {
-		return
+		return nil
 	}
-	opts.KDFType = c.kdfType
-	opts.Hash = c.hash
+	if c.kdfType != "" {
+		opts.KDFType = c.kdfType
+		opts.Hash = c.hash
+	}
 	opts.PBKDFIterTime = c.pbkdfIterTime
+	opts.Argon2Time = c.argon2Time
+	opts.Argon2Memory = c.argon2Memory
+	opts.Argon2Parallel = c.argon2Parallel
+	return resolveLUKSKeyslotPolicy(&opts.KDFType, &opts.Hash)
 }
 
 // applyRecovery fixes the Argon2 cost of a recovery keyslot's options. A
@@ -523,7 +532,9 @@ func (b *LUKSBackend) EnrollPassphrase(ctx context.Context, req *daemon.LUKSEnro
 	if err != nil {
 		return nil, err
 	}
-	b.kdfCost.applyAddKey(addOpts)
+	if err := b.kdfCost.applyAddKey(addOpts); err != nil {
+		return nil, err
+	}
 	if err := luks2.AddKey(
 		req.Device,
 		[]byte(req.ExistingPassphrase),
@@ -591,7 +602,9 @@ func (b *LUKSBackend) EnrollFIDO2(ctx context.Context, req *daemon.LUKSEnrollFID
 	if err != nil {
 		return nil, err
 	}
-	b.kdfCost.applyAddKey(addOpts)
+	if err := b.kdfCost.applyAddKey(addOpts); err != nil {
+		return nil, err
+	}
 	if err := luks2.AddKey(
 		req.Device,
 		[]byte(req.ExistingPassphrase),
@@ -650,7 +663,9 @@ func (b *LUKSBackend) EnrollTPM(ctx context.Context, req *daemon.LUKSEnrollTPMRe
 	if err != nil {
 		return nil, err
 	}
-	b.kdfCost.applyAddKey(addOpts)
+	if err := b.kdfCost.applyAddKey(addOpts); err != nil {
+		return nil, err
+	}
 	if err := luks2.AddKey(
 		req.Device,
 		[]byte(req.ExistingPassphrase),
