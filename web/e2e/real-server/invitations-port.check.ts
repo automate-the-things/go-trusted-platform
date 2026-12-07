@@ -86,4 +86,15 @@ assert.equal(
   'both revoke happy paths require a successful DELETE',
 );
 
+// Ruling 1849, slice 7: the three non-owner cases run on a real tenant
+// member (memberPage), not on the component tests.
+for (const t of [
+  'should display access denied for non-owners',
+  'should not show invitation form to non-owners',
+  'should navigate back to dashboard from access denied page',
+]) {
+  assert.ok(port.includes(`test('${t}', async ({ memberPage })`), `invitations-port.spec.ts runs on memberPage: ${t}`);
+  assert.ok(!port.includes(`// covered: ${t}:`), `invitations-port.spec.ts no longer lists as covered: ${t}`);
+}
+
 console.log('invitations-port.check: ok');

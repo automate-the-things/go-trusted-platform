@@ -371,7 +371,30 @@ test.describe('IAM applications, real server', () => {
   });
 
   test.describe('Access Control', () => {
-    // gap: should allow tenant members to view users: it needs a session of a tenant member that is not the admin; the harness signs in only its admin and cannot create a member session.
+    test.describe('Tenant member', () => {
+      // The member is invited by the tenant owner: invitation.create checks ownership.
+      test.use({ freshOwner: true });
+
+      // memberPage is a real tenant member, registered through the owner's
+      // invitation (ruling 1849). The users page renders for the member; the
+      // list follows whatever GET .../users answers the member: a 2xx, or a
+      // 401/403 refusal of the member's read.
+      test('should allow tenant members to view users', async ({ memberPage }) => {
+        const listed = memberPage.waitForResponse(
+          (r) => {
+            const p = new URL(r.url()).pathname;
+            return r.request().method() === 'GET' && p.startsWith('/api/') && p.endsWith('/users');
+          },
+        );
+        await memberPage.goto('/iam/users');
+        await expect(memberPage.getByRole('heading', { name: 'Users', exact: true })).toBeVisible();
+        const answer = await listed;
+        if (!answer.ok()) {
+          expect([401, 403], `the member's user listing answered ${answer.status()}`).toContain(answer.status());
+        }
+        await expect(memberPage).toHaveURL(/\/iam\/users/);
+      });
+    });
 
     test('should redirect unauthenticated users to login', async ({ page }) => {
       await page.goto('/iam/apps');

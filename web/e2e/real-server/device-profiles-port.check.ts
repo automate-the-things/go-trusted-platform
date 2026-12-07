@@ -74,4 +74,16 @@ assert.ok(!port.includes('/edit/?$'), 'device-profiles-port.spec.ts expects no /
 assert.ok(port.includes("getByRole('heading', { name: 'Edit Profile' })"), 'device-profiles-port.spec.ts asserts the edit dialog');
 assert.ok(port.includes("getByLabel('Profile name')"), 'device-profiles-port.spec.ts edits the name in the dialog');
 
+// Ruling 1849, slice 7: the tenant-member case runs on a real tenant member
+// (memberPage, which needs freshOwner), not as a gap.
+assert.ok(
+  port.includes("test('should allow tenant members to view profiles', async ({ sdk, memberPage })"),
+  'device-profiles-port.spec.ts runs the tenant-member case on memberPage',
+);
+assert.ok(port.includes('test.use({ freshOwner: true })'), 'device-profiles-port.spec.ts sets freshOwner for memberPage');
+assert.ok(
+  !port.includes('// gap: should allow tenant members to view profiles'),
+  'device-profiles-port.spec.ts no longer lists the tenant-member case as a gap',
+);
+
 console.log('device-profiles-port.check: ok');

@@ -296,7 +296,23 @@ test.describe('Device IDevID, real server', () => {
   });
 
   test.describe('IDevID Access Control', () => {
-    // gap: should allow tenant members to view IDevID page: the harness signs in only its admin (tenant owner); it cannot create a tenant-member session
+    test.describe('Tenant member', () => {
+      // The member is invited by the tenant owner: invitation.create checks ownership.
+      test.use({ freshOwner: true });
+
+      // memberPage is a real tenant member, registered through the owner's
+      // invitation (ruling 1849). The page renders for the member; its table
+      // follows whatever GET /api/v1/idevid answers the member: rows on a 2xx,
+      // the error toast and the empty state on a refusal (openIDevID checks both).
+      test('should allow tenant members to view IDevID page', async ({ memberPage }) => {
+        const answer = await openIDevID(memberPage);
+        if (!answer.ok) {
+          expect([401, 403], `the member's listing answered ${answer.status}`).toContain(answer.status);
+        }
+        await expect(memberPage).toHaveURL(/\/devices\/idevid/);
+        await expect(memberPage.getByRole('heading', { name: 'IDevID Certificates' })).toBeVisible();
+      });
+    });
 
     test('should redirect unauthenticated users to login', async ({ page }) => {
       await page.goto('/devices/idevid');

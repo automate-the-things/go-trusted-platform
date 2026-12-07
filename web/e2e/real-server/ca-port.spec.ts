@@ -318,6 +318,44 @@ test.describe('Certificate Authority - Access Control, real server', () => {
     await adminPage.goto('/ca/certificates');
     await expect(adminPage.getByRole('button', { name: /issue certificate/i }).first()).toBeVisible();
   });
+
+  // A tenant member (memberPage: invited, registered through the link, not
+  // owner) stays on the page and sees what the server answers its own
+  // session: the listing, or the server's refusal, never a login redirect.
+  test('a tenant member sees the certificates page the server answers', async ({ memberPage }) => {
+    const list = memberPage.waitForResponse(isCertList);
+    await memberPage.goto('/ca/certificates');
+    const res = await list;
+    await expect(memberPage).not.toHaveURL(/\/auth\/webauthn/);
+    await expect(memberPage.getByRole('heading', { name: /certificates/i }).first()).toBeVisible();
+    if (res.ok()) {
+      await expect(memberPage.locator('table')).toBeVisible();
+      await expect(memberPage.getByRole('main').getByText(/failed to fetch/i)).toHaveCount(0);
+      return;
+    }
+    await expect(memberPage.getByRole('main').getByText(/error|failed|denied|forbidden/i).first()).toBeVisible();
+  });
+
+  test('a tenant member sees the CA bundle page the server answers', async ({ memberPage }) => {
+    // The page reads the bundle only when the server's capabilities offer
+    // it, so record the answer instead of waiting for one.
+    const answers: Response[] = [];
+    memberPage.on('response', (r) => {
+      if (r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/v1/ca/bundle') answers.push(r);
+    });
+    await memberPage.goto('/ca/bundle');
+    await expect(memberPage).not.toHaveURL(/\/auth\/webauthn/);
+    await expect(memberPage.getByRole('heading', { name: 'CA Bundle', exact: true })).toBeVisible();
+    const off = memberPage.getByTestId('ca-bundle-not-enabled');
+    const pem = memberPage.locator('pre').filter({ hasText: '-----BEGIN CERTIFICATE-----' });
+    const empty = memberPage.getByText('No CA bundle available.');
+    const failed = memberPage.getByText(/failed to load ca bundle/i);
+    await expect(off.or(pem).or(empty).or(failed).first()).toBeVisible();
+    if (await off.isVisible()) return;
+    // Shown the bundle or its absence: the server answered the read.
+    if (answers.some((r) => r.ok())) await expect(failed).toHaveCount(0);
+    else await expect(failed.or(pem).or(empty).first()).toBeVisible();
+  });
 });
 
 test.describe('Certificate Authority - CA Bundle, real server', () => {
