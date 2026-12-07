@@ -166,8 +166,8 @@ func (u *StagedUpgrade) SwapStagedImage(stagedPath, bootPath string) (err error)
 	if err = os.Chmod(tmpPath, mode); err != nil {
 		return fmt.Errorf("luks staged upgrade: %w", err)
 	}
-	if err = u.VerifyStagedImage(tmpPath); err != nil {
-		return err
+	if verifyErr := u.VerifyStagedImage(tmpPath); verifyErr != nil {
+		return verifyErr
 	}
 	if err = os.Rename(tmpPath, bootPath); err != nil {
 		return fmt.Errorf("luks staged upgrade: swapping %s: %w", bootPath, err)
