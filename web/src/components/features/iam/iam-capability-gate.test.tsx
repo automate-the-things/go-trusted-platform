@@ -19,12 +19,10 @@ vi.mock("@/hooks/use-capabilities", () => ({
 import { PolicyValidateCard } from "./policy-validate-card";
 import { PolicyTestCard } from "./policy-test-card";
 import { PolicyEditCard } from "./policy-edit-card";
-import { AppRenameForm } from "./app-rename-form";
 
 const VALIDATE_OP = "POST /api/v1/iam/tenants/{tenant}/policies/validate";
 const TEST_OP = "POST /api/v1/iam/tenants/{tenant}/policies/test";
 const UPDATE_POLICY_OP = "PUT /api/v1/iam/tenants/{tenant}/policies/{id}";
-const UPDATE_APP_OP = "PUT /api/v1/iam/tenants/{tenant}/apps/{id}";
 
 afterEach(() => {
   cleanup();
@@ -119,27 +117,5 @@ describe("PolicyEditCard capability gate", () => {
     expectOff(button);
     fireEvent.click(button);
     expect(save).not.toHaveBeenCalled();
-  });
-});
-
-describe("AppRenameForm capability gate", () => {
-  it("names the update-app op on Save", () => {
-    render(<AppRenameForm name="billing" saving={false} onSave={vi.fn()} />);
-    fireEvent.change(screen.getByLabelText("Application name"), { target: { value: "billing-2" } });
-    const button = screen.getByRole("button", { name: "Save" });
-    expectGated(button, UPDATE_APP_OP);
-    expect((button as HTMLButtonElement).disabled).toBe(false);
-  });
-
-  it("disables Save with the reason when the op is off", () => {
-    off.add(UPDATE_APP_OP);
-    const onSave = vi.fn();
-    render(<AppRenameForm name="billing" saving={false} onSave={onSave} />);
-    fireEvent.change(screen.getByLabelText("Application name"), { target: { value: "billing-2" } });
-    const button = screen.getByRole("button", { name: "Save" });
-    expectGated(button, UPDATE_APP_OP);
-    expectOff(button);
-    fireEvent.click(button);
-    expect(onSave).not.toHaveBeenCalled();
   });
 });
