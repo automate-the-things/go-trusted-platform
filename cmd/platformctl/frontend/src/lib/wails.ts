@@ -18,12 +18,27 @@ interface DaemonBindingInterface {
   GetServiceStatus(name: string): Promise<Record<string, unknown>>;
 }
 
+/**
+ * IDevIDBinding (cmd/platformctl/bindings_idevid.go). Responses are protojson
+ * maps: a false bool is omitted, so `exists` is absent when the key is.
+ */
+export interface IDevIDBindingInterface {
+  HasIDevID(): Promise<{ exists?: boolean }>;
+  HasIAK(): Promise<{ exists?: boolean }>;
+  GetDeviceAttributes(): Promise<{ attributes?: Record<string, string> }>;
+  GenerateIAK(): Promise<Record<string, unknown>>;
+  DeleteIAK(): Promise<Record<string, unknown>>;
+  /** certificatePEM is the base64 of the PEM: Go decodes []byte from base64. */
+  InstallIDevIDCertificate(certificatePEM: string): Promise<Record<string, unknown>>;
+}
+
 declare global {
   interface Window {
     go: {
       main: {
         ConnectionBinding: ConnectionBindingInterface;
         DaemonBinding: DaemonBindingInterface;
+        IDevIDBinding: IDevIDBindingInterface;
       };
     };
   }
@@ -35,6 +50,10 @@ export function getConnectionBinding(): ConnectionBindingInterface {
 
 export function getDaemonBinding(): DaemonBindingInterface {
   return window.go.main.DaemonBinding;
+}
+
+export function getIDevIDBinding(): IDevIDBindingInterface {
+  return window.go.main.IDevIDBinding;
 }
 
 export function isWailsReady(): boolean {
