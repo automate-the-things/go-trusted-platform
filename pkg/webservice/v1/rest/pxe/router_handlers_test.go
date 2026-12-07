@@ -120,6 +120,7 @@ func (s *operatorPXE) WebhookComplete(_ context.Context, req *platformv1.PXEWebh
 func handlerRoot(server platformv1.PXEServiceServer) *mux.Router {
 	logger := logging.NewLogger(slog.LevelError, io.Discard)
 	r := NewPXERouter(logger, server, response.NewResponseWriter(logger, nil), true)
+	r.SetMTLSMiddleware(passMTLS{})
 	root := mux.NewRouter()
 	sub := root.PathPrefix("/api/v1").Subrouter()
 	r.RegisterMachineFacingRoutes(sub)
