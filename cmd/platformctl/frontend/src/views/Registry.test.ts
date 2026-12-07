@@ -112,3 +112,53 @@ describe('Registry view: List', () => {
     expect(screen.getByText('2.1.0')).toBeTruthy();
   });
 });
+
+describe('Registry view: Inspect', () => {
+  const listed = {
+    artifacts: [{ repository: 'platform/agent', tag: 'v1.0.0', digest: 'sha256:aaa', size: '2048' }],
+    total: 1,
+  };
+  const inspected = {
+    detail: {
+      artifact: {
+        repository: 'platform/agent',
+        tag: 'v1.0.0',
+        digest: 'sha256:aaa',
+        type: 'ARTIFACT_TYPE_CONTAINER_IMAGE',
+        state: 'ARTIFACT_STATE_AVAILABLE',
+        os: 'linux',
+        architecture: 'arm64',
+      },
+      tags: ['v1.0.0', 'stable'],
+      signatures: [{ keyId: 'k1' }],
+    },
+  };
+
+  async function inspectFirst() {
+    registryBinding.List.mockResolvedValue(listed);
+    render(Registry);
+    await screen.findByText('2.1.0');
+    await fireEvent.input(screen.getByLabelText('Repository'), { target: { value: 'platform/agent' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'List' }));
+    await screen.findByText('v1.0.0');
+    await fireEvent.click(screen.getByRole('button', { name: 'Inspect v1.0.0' }));
+  }
+
+  it('inspects an artifact through RegistryBinding.Inspect and shows its detail', async () => {
+    registryBinding.Inspect.mockResolvedValue(inspected);
+    await inspectFirst();
+    expect(await screen.findByText('ARTIFACT_TYPE_CONTAINER_IMAGE')).toBeTruthy();
+    expect(registryBinding.Inspect).toHaveBeenCalledWith('platform/agent', 'v1.0.0', 'sha256:aaa');
+    expect(screen.getByText('ARTIFACT_STATE_AVAILABLE')).toBeTruthy();
+    expect(screen.getByText('linux/arm64')).toBeTruthy();
+    expect(screen.getByText('v1.0.0, stable')).toBeTruthy();
+    expect(screen.getByText('1 signature')).toBeTruthy();
+  });
+
+  it('shows the Inspect error and keeps the artifact list', async () => {
+    registryBinding.Inspect.mockRejectedValue(new Error('manifest unknown'));
+    await inspectFirst();
+    expect(await screen.findByText('manifest unknown')).toBeTruthy();
+    expect(screen.getByText('sha256:aaa')).toBeTruthy();
+  });
+});
