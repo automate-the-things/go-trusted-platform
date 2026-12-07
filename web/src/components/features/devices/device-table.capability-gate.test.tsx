@@ -35,7 +35,9 @@ vi.mock('@/components/ui/dropdown-menu', () => ({
     title?: string;
     onClick?: () => void;
   }) => (
-    <div role="menuitem" aria-disabled={disabled} title={title} onClick={disabled ? undefined : onClick}>
+    // #2033: the click reaches onClick even when disabled, so the handler's
+    // own re-check is what keeps a refused item from sending.
+    <div role="menuitem" aria-disabled={disabled} title={title} onClick={onClick}>
       {children}
     </div>
   ),
