@@ -1236,7 +1236,7 @@ func TestHandleSDNSetPortState_Success(t *testing.T) {
 	seedBridge(t, sdnSvc, "br0")
 	seedPort(t, sdnSvc, "br0", "eth0")
 	handler := newTestQUICServiceHandler(logger, WithQUICSDNService(sdnSvc))
-	ctx := context.Background()
+	ctx := withRootPeer(context.Background())
 
 	setReq := &platformv1.SetPortStateRequest{PortId: "eth0", AdminState: "up"}
 
@@ -1264,7 +1264,7 @@ func TestHandleSDNSetPortState_IngressPolicing(t *testing.T) {
 			WithQUICSDNService(newSetPortStateTestService(mockClient)))
 		payload, err := quicwire.EncodePayload(setReq)
 		require.NoError(t, err)
-		resp := handler.handleSDNSetPortState(context.Background(),
+		resp := handler.handleSDNSetPortState(withRootPeer(context.Background()),
 			&quicwire.Request{Opcode: quicwire.OpSDNSetPortState, Payload: payload})
 		return mockClient, resp
 	}
@@ -1319,7 +1319,7 @@ func TestHandleSDNSetPortState_AnyStateWithoutPolicyEngine(t *testing.T) {
 	seedBridge(t, sdnSvc, "br0")
 	seedPort(t, sdnSvc, "br0", "eth0")
 	handler := newTestQUICServiceHandler(logger, WithQUICSDNService(sdnSvc))
-	ctx := context.Background()
+	ctx := withRootPeer(context.Background())
 
 	setReq := &platformv1.SetPortStateRequest{PortId: "eth0", AdminState: "any_state_value"}
 
@@ -1609,7 +1609,7 @@ func TestHandleSDNGetFlow_Success(t *testing.T) {
 		{Table: 0, Priority: 100, Match: "in_port=1", Actions: "output:2", Cookie: "0xa9f1000000000001"},
 	})
 	handler := newTestQUICServiceHandler(logger, WithQUICSDNService(sdnSvc))
-	ctx := context.Background()
+	ctx := withRootPeer(context.Background())
 
 	// The field carries the flow ID the API hands out ("flow-<cookie>"),
 	// not an OpenFlow match (#614).
