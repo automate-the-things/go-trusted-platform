@@ -72,10 +72,10 @@ type QuicBaaSBackend struct {
 	closed     atomic.Bool
 
 	// poolMu serializes CreatePool, UpdatePool and DeletePool on this
-	// backend instance, so each one's conflict check and its index and pool
-	// writes are atomic with respect to the others: an index row whose pool
-	// record is missing is never an in-progress write, and a clean-up never
-	// races a recreate. The store has no compare-and-swap yet, so this
+	// backend instance, so each one's conflict check (the overlap scan the
+	// unique CIDR index cannot do) and its entity write are atomic with
+	// respect to the others, and a delete never races a recreate. The store
+	// has no compare-and-swap yet, so this
 	// backend is single-writer: two instances on one store may still race
 	// (qrdb CAS, #2735, lifts that).
 	poolMu sync.Mutex
@@ -632,7 +632,6 @@ func (d *QuicBaaSBackend) nextAllocation(pool *ipam.Pool, req *ipam.AllocationRe
 	return alloc, nil
 }
 
-// putRawAllocation writes an allocation as a raw record (no entity store).
 // AllocateSpecific allocates a specific IP address from a pool.
 func (d *QuicBaaSBackend) AllocateSpecific(ctx context.Context, req *ipam.AllocationRequest) (*ipam.Allocation, error) {
 	if d.closed.Load() {
@@ -960,6 +959,13 @@ func (d *QuicBaaSBackend) Ping(ctx context.Context) error {
 		return ipam.ErrBackendUnavailable
 	}
 
+	// Every pool and allocation call runs only on the qrdb entity store, so
+	// a backend built without one (rows not yet moved by MigrateLegacy) is
+	// not healthy, whatever its raw client says.
+	if d.pools == nil || d.allocs == nil {
+		return ipam.ErrBackendUnavailable
+	}
+
 	if !d.client.IsStarted() {
 		return ipam.ErrBackendUnavailable
 	}
@@ -1000,8 +1006,6 @@ func stringToID(s string) uint64 {
 	h.Write([]byte(s))
 	return h.Sum64()
 }
-
-// TODO(#2735): replace the ipam_index rows with unique qrdb entity indexes in one UnitOfWork once go-quicbaas is bumped (#2418).
 
 // Compile-time interface verification
 var _ ipam.Allocator = (*QuicBaaSBackend)(nil)
