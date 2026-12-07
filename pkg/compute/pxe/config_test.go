@@ -17,6 +17,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -221,6 +222,19 @@ func TestServiceConfig_Validate_WebhookEnabledWithSecret(t *testing.T) {
 
 	err := cfg.Validate()
 	assert.NoError(t, err)
+}
+
+// TestPXEConfig_NoWebhookSecret pins row #1695 slice 6: the install-completion
+// webhook authenticates its caller by IDevID over mTLS, so the shared
+// WebhookSecret goes, and enabling the webhook needs no secret.
+func TestPXEConfig_NoWebhookSecret(t *testing.T) {
+	_, has := reflect.TypeOf(ServiceConfig{}).FieldByName("WebhookSecret")
+	assert.False(t, has, "ServiceConfig must not carry a WebhookSecret")
+
+	cfg := testServiceConfig()
+	cfg.BridgeName = "br-int"
+	cfg.WebhookEnabled = true
+	assert.NoError(t, cfg.Validate())
 }
 
 func TestServiceConfig_Validate_NilFirmwareConfig(t *testing.T) {
