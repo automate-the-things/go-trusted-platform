@@ -144,6 +144,9 @@ func (d *VLANDAO) Get(ctx context.Context, vlanID uint16) (*VLANState, error) {
 	if err := json.Unmarshal(data, &vlan); err != nil {
 		return nil, ErrDeserializationFailed{EntityType: entityTypeVLAN, Cause: err}
 	}
+	if err := checkVLANKey(vlanID, vlan.ID); err != nil {
+		return nil, err
+	}
 
 	return &vlan, nil
 }
@@ -181,6 +184,9 @@ func (d *VLANDAO) Update(
 	var current VLANState
 	if err := json.Unmarshal(data, &current); err != nil {
 		return ErrDeserializationFailed{EntityType: entityTypeVLAN, Cause: err}
+	}
+	if err := checkVLANKey(vlanID, current.ID); err != nil {
+		return err
 	}
 
 	// Check version for optimistic locking
@@ -237,6 +243,9 @@ func (d *VLANDAO) Delete(ctx context.Context, vlanID uint16, expectedVersion uin
 	var current VLANState
 	if err := json.Unmarshal(data, &current); err != nil {
 		return ErrDeserializationFailed{EntityType: entityTypeVLAN, Cause: err}
+	}
+	if err := checkVLANKey(vlanID, current.ID); err != nil {
+		return err
 	}
 
 	// Check version for optimistic locking
@@ -363,12 +372,23 @@ func (d *VLANDAO) Exists(ctx context.Context, vlanID uint16) (bool, error) {
 
 	entityID := uint64(vlanID)
 
-	_, found, err := d.storage.Get(ctx, entityTypeVLAN, entityID, d.shardID)
+	data, found, err := d.storage.Get(ctx, entityTypeVLAN, entityID, d.shardID)
 	if err != nil {
 		return false, ErrOperationFailed{Operation: "exists_vlan", Cause: err}
 	}
+	if !found {
+		return false, nil
+	}
 
-	return found, nil
+	var vlan VLANState
+	if err := json.Unmarshal(data, &vlan); err != nil {
+		return false, ErrDeserializationFailed{EntityType: entityTypeVLAN, Cause: err}
+	}
+	if err := checkVLANKey(vlanID, vlan.ID); err != nil {
+		return false, err
+	}
+
+	return true, nil
 }
 
 // containsPort checks if a port ID is in a slice of port IDs.
@@ -379,4 +399,14 @@ func containsPort(ports []string, portID string) bool {
 		}
 	}
 	return false
+}
+
+// checkVLANKey refuses a VLAN record whose body names another VLAN ID than
+// the key it was read from. The VLAN key is the VLAN ID itself, so this can
+// only be a corrupt or hand-written record; it is reported like a natural-key
+// collision so callers handle both the same way.
+func checkVLANKey(requested, stored uint16) error {
+	return checkNaturalKey(entityTypeVLAN,
+		strconv.FormatUint(uint64(requested), 10),
+		strconv.FormatUint(uint64(stored), 10))
 }
