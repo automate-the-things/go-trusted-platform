@@ -1604,3 +1604,137 @@ func TestMTLSStreamInterceptor_AssignedRoleIsAllowed(t *testing.T) {
 	}
 	assertMTLSSubject(t, seen, "u-1", "acme-corp", []string{"role-admin"})
 }
+
+// mtlsCountingPEP allows every Check and counts the calls, so a test can
+// prove a call was decided before the PEP was asked.
+func mtlsCountingPEP(calls *int) *mockSDKPEPClient {
+	return &mockSDKPEPClient{
+		checkFunc: func(ctx context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error) {
+			*calls++
+			return &sdkiam.CheckResponse{Allowed: true}, nil
+		},
+	}
+}
+
+// A certificate whose identity names no tenant has no tenant-scoped IAM user
+// and no tenant for the PEP to decide in: both interceptors refuse it
+// PermissionDenied before any user lookup or PEP call (plan 1989, slice 2).
+func TestMTLSInterceptor_TenantlessCertificate_DeniedBeforePEP(t *testing.T) {
+	identity := &auth.Identity{ID: "operator", TenantID: ""}
+
+	t.Run("unary", func(t *testing.T) {
+		pepCalls := 0
+		cfg := mtlsPEPTestConfig(identity, mtlsCountingPEP(&pepCalls))
+		users := mtlsUsersFor(identity)
+		cfg.Users = users
+		handlerCalled := false
+		handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+			handlerCalled = true
+			return "ok", nil
+		}
+		ctx := createTLSPeerContext(generateTestCert("operator"))
+		_, err := MTLSUnaryInterceptor(cfg)(ctx, "req", &grpc.UnaryServerInfo{FullMethod: mtlsPEPTestMethod}, handler)
+		if status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("code = %v (err %v), want PermissionDenied", status.Code(err), err)
+		}
+		if handlerCalled || pepCalls != 0 || users.calls != 0 {
+			t.Fatalf("handler called = %v, PEP calls = %d, user lookups = %d; want none for a tenantless certificate",
+				handlerCalled, pepCalls, users.calls)
+		}
+	})
+
+	t.Run("stream", func(t *testing.T) {
+		pepCalls := 0
+		cfg := mtlsPEPTestConfig(identity, mtlsCountingPEP(&pepCalls))
+		users := mtlsUsersFor(identity)
+		cfg.Users = users
+		handlerCalled := false
+		handler := func(srv interface{}, stream grpc.ServerStream) error {
+			handlerCalled = true
+			return nil
+		}
+		ss := &mockServerStream{ctx: createTLSPeerContext(generateTestCert("operator"))}
+		err := MTLSStreamInterceptor(cfg)(nil, ss, &grpc.StreamServerInfo{FullMethod: mtlsPEPTestStreamMethod}, handler)
+		if status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("code = %v (err %v), want PermissionDenied", status.Code(err), err)
+		}
+		if handlerCalled || pepCalls != 0 || users.calls != 0 {
+			t.Fatalf("handler called = %v, PEP calls = %d, user lookups = %d; want none for a tenantless certificate",
+				handlerCalled, pepCalls, users.calls)
+		}
+	})
+}
+
+// A PEP that errors decides nothing: the call fails closed Unavailable and the
+// handler never runs.
+func TestMTLSInterceptor_PEPError_FailsClosed(t *testing.T) {
+	identity := &auth.Identity{ID: "operator", TenantID: "acme-corp"}
+	pep := &mockSDKPEPClient{
+		checkFunc: func(ctx context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error) {
+			return nil, errors.New("policy store unreachable")
+		},
+	}
+	cfg := mtlsPEPTestConfig(identity, pep)
+
+	handlerCalled := false
+	unaryHandler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		handlerCalled = true
+		return "ok", nil
+	}
+	_, err := MTLSUnaryInterceptor(cfg)(createTLSPeerContext(generateTestCert("operator")), "req",
+		&grpc.UnaryServerInfo{FullMethod: mtlsPEPTestMethod}, unaryHandler)
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("unary code = %v (err %v), want Unavailable", status.Code(err), err)
+	}
+
+	streamHandler := func(srv interface{}, stream grpc.ServerStream) error {
+		handlerCalled = true
+		return nil
+	}
+	ss := &mockServerStream{ctx: createTLSPeerContext(generateTestCert("operator"))}
+	err = MTLSStreamInterceptor(cfg)(nil, ss, &grpc.StreamServerInfo{FullMethod: mtlsPEPTestStreamMethod}, streamHandler)
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("stream code = %v (err %v), want Unavailable", status.Code(err), err)
+	}
+	if handlerCalled {
+		t.Fatal("a handler ran although the PEP check failed")
+	}
+}
+
+// Every method the gRPC TCP transport serves without a credential is served
+// with no certificate and no PEP call: the diskless boot calls and the probes
+// stay reachable once each classified call is decided by the PEP.
+func TestMTLSInterceptor_SkipMethods_ServedWithoutCheck(t *testing.T) {
+	pepCalls := 0
+	cfg := mtlsPEPTestConfig(&auth.Identity{ID: "operator", TenantID: "acme-corp"}, mtlsCountingPEP(&pepCalls))
+	cfg.SkipMethods = grpcTCPSkipMethods
+	unary := MTLSUnaryInterceptor(cfg)
+	stream := MTLSStreamInterceptor(cfg)
+
+	for _, method := range grpcTCPSkipMethods {
+		served := 0
+		_, err := unary(context.Background(), "req", &grpc.UnaryServerInfo{FullMethod: method},
+			func(ctx context.Context, req interface{}) (interface{}, error) {
+				served++
+				return "ok", nil
+			})
+		if err != nil {
+			t.Fatalf("unary %s: %v", method, err)
+		}
+		ss := &mockServerStream{ctx: context.Background()}
+		err = stream(nil, ss, &grpc.StreamServerInfo{FullMethod: method},
+			func(srv interface{}, stream grpc.ServerStream) error {
+				served++
+				return nil
+			})
+		if err != nil {
+			t.Fatalf("stream %s: %v", method, err)
+		}
+		if served != 2 {
+			t.Fatalf("%s served %d of 2 calls without a certificate", method, served)
+		}
+	}
+	if pepCalls != 0 {
+		t.Fatalf("PEP calls = %d, want 0 for skip methods", pepCalls)
+	}
+}
