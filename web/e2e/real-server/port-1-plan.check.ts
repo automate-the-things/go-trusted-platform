@@ -27,6 +27,7 @@ const mocked = [
   'devices',
   'iam',
   'invitations',
+  'kms',
   'tpm-ops',
   'vpn',
 ];
@@ -201,6 +202,27 @@ const trimmed: Record<string, string[]> = {
     'should handle fetch VMs error',
     'should handle VM operation error',
     'should handle container operation error',
+  ],
+  kms: [
+    // A held spinner and injected fetch, details, generate, rotate and delete
+    // failures the harness cannot answer on demand. The skipped encryption
+    // placeholders have no page behind them (gaps for the route audit).
+    // Every other case, the tenant-member one included, runs in
+    // real-server/kms-port.spec.ts.
+    'should show loading state',
+    'should handle fetch keys error',
+    'should handle fetch key details error',
+    'should handle generate key error',
+    'should handle rotate key error',
+    'should handle delete key error',
+    'should navigate to encrypt page',
+    'should encrypt data with selected key',
+    'should decrypt data with selected key',
+    'should validate encryption form',
+    'should validate decryption form',
+    'should copy encrypted result to clipboard',
+    'should handle encrypt error',
+    'should handle decrypt error',
   ],
 };
 for (const [name, kept] of Object.entries(trimmed)) {
