@@ -69,6 +69,9 @@ export function CeremonyStatusCard({ refreshKey = 0 }: { refreshKey?: number }) 
       } else {
         setState({ status: res.data, loading: false });
       }
+    }).catch((err: unknown) => {
+      if (cancelled) return;
+      setState({ error: err instanceof Error ? err.message : String(err), loading: false });
     });
     return () => {
       cancelled = true;
