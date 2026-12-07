@@ -23,14 +23,16 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"strings"
 
-	qrdbindex "github.com/jeremyhahn/go-qrdb/pkg/index"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	ddbcrypto "github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	storagequicbaas "github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/miekg/dns"
 )
 
@@ -60,16 +62,18 @@ const (
 type QuicBaaSKMSKeyStore struct {
 	client quicbaas.Client
 
-	// meta holds the key metadata as qrdb entities (ruling 1372 row 8,
-	// #2419). It is nil when the client offers no qrdb DataStore; the
-	// store then reads and writes the legacy KV records alone.
-	meta quicbaas.QRDBGenericDAO[*DNSSECKeyMetadata]
+	// meta holds the key metadata as entities on the storage/quicbaas
+	// GenericDAO (ruling 1372 row 8, #2419). It is nil only for a store
+	// built with no entity storage, which reads and writes the legacy KV
+	// records alone.
+	meta *storagequicbaas.GenericDAO[*DNSSECKeyMetadata]
 }
 
 // DNSSECKeyMetadata stores public key information for DNSKEY construction.
-// It is a qrdb entity with a unique compound index on (TenantID, Zone,
-// KeyType), so one tenant holds at most one key of a type per zone, and a
-// lookup by tenant and zone goes through the index rather than a hashed ID.
+// It is a DAO entity whose ID is derived from (TenantID, Zone, KeyType)
+// (dnssecKeyMetadataID), so one tenant holds at most one key of a type per
+// zone, a save replaces it in place, and a read checks that the entity found
+// is the tuple's own, so a hash collision is refused rather than returned.
 // Before #2419 the same JSON was stored in the SDK's KV service under
 // keyIDToEntityID; those records are still read (see getKeyMetadata).
 type DNSSECKeyMetadata struct {
@@ -93,13 +97,30 @@ func (m *DNSSECKeyMetadata) EntityID() uint64 { return m.ID }
 // SetEntityID implements the qrdb Entity interface.
 func (m *DNSSECKeyMetadata) SetEntityID(id uint64) { m.ID = id }
 
-// CompoundIndexes declares the unique (TenantID, Zone, KeyType) index.
-func (m *DNSSECKeyMetadata) CompoundIndexes() []qrdbindex.CompoundIndexDef {
-	return []qrdbindex.CompoundIndexDef{{
-		Fields:        []string{"TenantID", "Zone", "KeyType"},
-		Unique:        true,
-		CaseSensitive: true,
-	}}
+// dnssecKeyMetadataID is the entity ID of a (tenant, zone, key type) tuple:
+// FNV-1a 64 over the three fields, NUL-separated, with the zone's trailing
+// dot dropped so "example.com" and "example.com." name one entity.
+func dnssecKeyMetadataID(tenantID, zoneName string, keyType KeyType) uint64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(tenantID + "\x00" + dnssecKeyZone(zoneName) + "\x00" + string(keyType)))
+	if id := h.Sum64(); id != 0 {
+		return id
+	}
+	return 1 // the DAO assigns a fresh ID to 0
+}
+
+// matches reports whether m is the metadata of the (tenant, zone, key type)
+// tuple, and otherwise returns ErrKeyMetadataMismatch naming what it holds.
+func (m *DNSSECKeyMetadata) matches(tenantID, zoneName string, keyType KeyType) error {
+	if m.TenantID == tenantID && m.KeyType == keyType &&
+		dnssecKeyZone(m.ZoneName) == dnssecKeyZone(zoneName) {
+		return nil
+	}
+	return &DetailError{
+		Err: ErrKeyMetadataMismatch,
+		Detail: fmt.Sprintf(" (stored tenant %q, zone %q, key type %q)",
+			m.TenantID, m.ZoneName, m.KeyType),
+	}
 }
 
 // dnssecKeyZone is the index form of a zone name.
@@ -114,16 +135,27 @@ func NewQuicBaaSKMSKeyStore(client quicbaas.Client) (*QuicBaaSKMSKeyStore, error
 	if client == nil {
 		return nil, ErrKeyStoreNil
 	}
-	store := &QuicBaaSKMSKeyStore{client: client}
-	ds, err := client.DataStore()
-	if err != nil || ds == nil {
-		return store, nil
-	}
-	meta, err := quicbaas.NewDAO(ds, dnssecKeyEntityType, func() *DNSSECKeyMetadata { return &DNSSECKeyMetadata{} })
+	storage, err := storagequicbaas.NewSDKStorage(client)
 	if err != nil {
-		return nil, &WrappedError{Msg: "failed to create the DNSSEC key metadata DAO", Err: err}
+		return nil, &WrappedError{Msg: "failed to create the DNSSEC key metadata storage", Err: err}
 	}
-	store.meta = meta
+	if err := storage.Start(context.Background()); err != nil {
+		return nil, &WrappedError{Msg: "failed to start the DNSSEC key metadata storage", Err: err}
+	}
+	return newQuicBaaSKMSKeyStoreOn(client, storage)
+}
+
+// newQuicBaaSKMSKeyStoreOn creates a key store whose metadata entities live
+// in storage; a nil storage keeps the legacy KV records only.
+func newQuicBaaSKMSKeyStoreOn(client quicbaas.Client, storage storagequicbaas.Storage) (*QuicBaaSKMSKeyStore, error) {
+	if client == nil {
+		return nil, ErrKeyStoreNil
+	}
+	store := &QuicBaaSKMSKeyStore{client: client}
+	if storage != nil {
+		store.meta = storagequicbaas.NewGenericDAO[*DNSSECKeyMetadata](storage, dnssecKeyEntityType,
+			func() *DNSSECKeyMetadata { return &DNSSECKeyMetadata{} }, logging.DefaultLogger())
+	}
 	return store, nil
 }
 
@@ -265,10 +297,18 @@ func (s *QuicBaaSKMSKeyStore) storeKeyMetadata(ctx context.Context, keyID string
 		})
 		return err
 	}
-	switch existing, err := s.findKeyMetadata(ctx, metadata.TenantID, metadata.ZoneName, metadata.KeyType); {
-	case err == nil:
-		metadata.ID = existing.ID
-	case !errors.Is(err, ErrKeyMetadataNotFound):
+	return s.saveKeyMetadata(ctx, metadata)
+}
+
+// saveKeyMetadata saves metadata under its tuple's entity ID, replacing the
+// tuple's earlier key. An entity under that ID that names another tuple (a
+// hash collision) is kept and the save is refused with ErrKeyMetadataMismatch.
+func (s *QuicBaaSKMSKeyStore) saveKeyMetadata(ctx context.Context, metadata *DNSSECKeyMetadata) error {
+	metadata.Zone = dnssecKeyZone(metadata.ZoneName)
+	metadata.ID = dnssecKeyMetadataID(metadata.TenantID, metadata.ZoneName, metadata.KeyType)
+	switch _, err := s.findKeyMetadata(ctx, metadata.TenantID, metadata.ZoneName, metadata.KeyType); {
+	case err == nil, errors.Is(err, ErrKeyMetadataNotFound):
+	default:
 		return err
 	}
 	return s.meta.Save(ctx, metadata)
@@ -473,10 +513,8 @@ func (s *QuicBaaSKMSKeyStore) getKeyMetadata(ctx context.Context, tenantID, zone
 		return nil, err
 	}
 	moved := *metadata
-	moved.ID = 0
-	moved.Zone = dnssecKeyZone(moved.ZoneName)
 	// A failed copy leaves the legacy record to be read again next time.
-	_ = s.meta.Save(ctx, &moved)
+	_ = s.saveKeyMetadata(ctx, &moved)
 	return metadata, nil
 }
 
@@ -486,19 +524,18 @@ func (s *QuicBaaSKMSKeyStore) getKeyMetadata(ctx context.Context, tenantID, zone
 // compound index is not queried: not every qrdb store answers compound
 // queries, while all answer single-field ones.)
 func (s *QuicBaaSKMSKeyStore) findKeyMetadata(ctx context.Context, tenantID, zoneName string, keyType KeyType) (*DNSSECKeyMetadata, error) {
-	found, err := s.meta.QueryByIndex(ctx, "Zone", dnssecKeyZone(zoneName))
+	m, err := s.meta.Get(ctx, dnssecKeyMetadataID(tenantID, zoneName, keyType))
 	if err != nil {
-		if quicbaas.IsDAONotFound(err) {
+		var notFound storagequicbaas.ErrNotFound
+		if errors.As(err, &notFound) || storagequicbaas.IsNotFound(err) {
 			return nil, ErrKeyMetadataNotFound
 		}
-		return nil, &WrappedError{Msg: "failed to query key metadata", Err: err}
+		return nil, &WrappedError{Msg: "failed to get key metadata", Err: err}
 	}
-	for _, m := range found {
-		if m != nil && m.TenantID == tenantID && m.KeyType == keyType {
-			return m, nil
-		}
+	if err := m.matches(tenantID, zoneName, keyType); err != nil {
+		return nil, err
 	}
-	return nil, ErrKeyMetadataNotFound
+	return m, nil
 }
 
 // getLegacyKeyMetadata reads the KV record written before #2419 under the
@@ -525,13 +562,8 @@ func (s *QuicBaaSKMSKeyStore) getLegacyKeyMetadata(ctx context.Context, tenantID
 
 	// The entity ID is a truncated hash of a key ID that joins tenant and
 	// zone with "_", so the record found may be another key's.
-	if metadata.TenantID != tenantID || metadata.KeyType != keyType ||
-		strings.TrimSuffix(metadata.ZoneName, ".") != strings.TrimSuffix(zoneName, ".") {
-		return nil, &DetailError{
-			Err: ErrKeyMetadataMismatch,
-			Detail: fmt.Sprintf(" (stored tenant %q, zone %q, key type %q)",
-				metadata.TenantID, metadata.ZoneName, metadata.KeyType),
-		}
+	if err := metadata.matches(tenantID, zoneName, keyType); err != nil {
+		return nil, err
 	}
 
 	return &metadata, nil
