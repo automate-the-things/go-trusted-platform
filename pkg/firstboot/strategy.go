@@ -121,8 +121,8 @@ var sealConsole io.Writer = os.Stderr
 // return before STEP 4 otherwise left the serial log ending at the last
 // step banner, with the reason only in a caller's error chain (#2720).
 func sealStepFailed(err error) error {
-	fmt.Fprintf(sealConsole, "[FIRSTBOOT-SEAL] ERROR: %v\n", err)
-	fmt.Fprintf(sealConsole, "[FIRSTBOOT-SEAL] Firstboot stopped before sealing; the installer container is kept\n")
+	_, _ = fmt.Fprintf(sealConsole, "[FIRSTBOOT-SEAL] ERROR: %v\n", err)
+	_, _ = fmt.Fprintf(sealConsole, "[FIRSTBOOT-SEAL] Firstboot stopped before sealing; the installer container is kept\n")
 	return err
 }
 
