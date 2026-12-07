@@ -96,6 +96,13 @@ interface WireGenerateWrappedDataKeyResponse {
   wrapping_key_id?: string;
   wrapped_key?: string;
 }
+// PUT /keys/{name}/status answers (rest/kms UpdateKeyStatusResponse).
+interface WireUpdateKeyStatusResponse {
+  key_id?: string;
+  version?: number;
+  status?: string;
+}
+
 interface WireBackendStatusResponse {
   backend_type?: string;
   status?: string;
@@ -426,10 +433,20 @@ export class KMSService extends BaseService {
    * @returns Updated key status
    */
   async updateKeyStatus(request: UpdateKeyStatusRequest): Promise<ApiResponse<UpdateKeyStatusResponse>> {
-    return this.client.patch<UpdateKeyStatusResponse>(
+    const resp = await this.client.put<WireUpdateKeyStatusResponse>(
       this.buildUrl(`/keys/${this.encodePathSegment(request.keyId)}/status`),
-      { version: request.version, status: request.status }
+      {
+        ...(request.version !== undefined && { version: request.version }),
+        status: request.status,
+      }
     );
+    return mapAnswer(resp, (w) => ({
+      status: OK_STATUS,
+      keyId: w.key_id ?? request.keyId,
+      version: w.version ?? 0,
+      keyStatus: WIRE_KEY_STATUS.get(w.status ?? '') ?? 'UNSPECIFIED',
+      timestamp: receivedAt(),
+    }));
   }
 
   /**
