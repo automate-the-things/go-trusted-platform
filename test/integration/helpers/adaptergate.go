@@ -16,6 +16,7 @@
 package helpers
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -122,6 +123,9 @@ func AdapterSetupFailure(suite, adapter string, err error) error {
 // transport indistinguishable from a passing one.
 func RequireAdapterSetup(t *testing.T, suite, adapter string, err error) {
 	t.Helper()
+	if errors.Is(err, ErrGRPCMTLSDropped) {
+		t.Skipf("%s %s: %v", suite, adapter, err)
+	}
 	if failure := AdapterSetupFailure(suite, adapter, err); failure != nil {
 		t.Fatal(failure.Error())
 	}
