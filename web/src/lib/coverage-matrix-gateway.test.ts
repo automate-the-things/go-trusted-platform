@@ -1,5 +1,6 @@
-// Pins the GatewayService rows of docs/ui/coverage-matrix.md to the IPAM
-// pool work of #2051: the page, the SDK calls and the real-server spec.
+// Pins the GatewayService rows of docs/ui/coverage-matrix.md to the work of
+// #2051 (IPAM pools, gateway snapshots, admitted VTEPs): the page, the SDK
+// calls and the real-server spec.
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -16,6 +17,16 @@ const poolRows: Array<[string, string]> = [
   ['GetIPAMPool', 'GET /api/v1/sdn/gateway/ipam/pools/{id}'],
   ['UpdateIPAMPool', 'PUT /api/v1/sdn/gateway/ipam/pools/{id}'],
   ['DeleteIPAMPool', 'DELETE /api/v1/sdn/gateway/ipam/pools/{id}'],
+];
+
+const gatewayPage = '(dashboard)/networking/gateway/page.tsx';
+const gatewaySpec = 'real-server/gateway.spec.ts';
+
+const snapshotRows: Array<[string, string]> = [
+  ['GetGatewaySnapshot', 'GET /api/v1/gateway/snapshots/{gateway_id}'],
+  ['ListGatewaySnapshots', 'GET /api/v1/gateway/snapshots'],
+  ['GetGatewayAdmittedVTEP', 'GET /api/v1/sdn/gateway/overlay/vteps/{vtep}'],
+  ['ListGatewayAdmittedVTEPs', 'GET /api/v1/sdn/gateway/overlay/vteps'],
 ];
 
 // The GatewayService section's operation rows only; later tables may name
@@ -42,6 +53,13 @@ function opName(line: string): string {
 }
 
 describe('coverage matrix: GatewayService (#2051)', () => {
+  for (const [op, route] of snapshotRows) {
+    it(`lists ${op} as covered by the gateway page and ${gatewaySpec}`, () => {
+      const want = `| \`GatewayService.${op}\` | \`${route}\` | ${md(gatewayPage)} | - | ${md(gatewaySpec)} | covered |`;
+      expect(matrix.filter((line) => line === want), op).toHaveLength(1);
+    });
+  }
+
   for (const [op, route] of poolRows) {
     it(`lists ${op} as covered by the IPAM page and ${ipamSpec}`, () => {
       const want = `| \`GatewayService.${op}\` | \`${route}\` | ${md(ipamPage)} | - | ${md(ipamSpec)} | covered |`;
@@ -68,7 +86,7 @@ describe('coverage matrix: GatewayService (#2051)', () => {
     for (const op of listed) {
       expect(open, `${op} is listed but covered`).toContain(op);
     }
-    for (const [op] of poolRows) {
+    for (const [op] of [...poolRows, ...snapshotRows]) {
       expect(listed, op).not.toContain(op);
     }
     const missing = listed.filter((op) => gatewayRows().some((l) => opName(l) === op && status(l) === 'missing'));

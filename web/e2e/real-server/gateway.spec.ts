@@ -17,6 +17,9 @@ const OP_WITHDRAW_PREFIX = 'DELETE /api/v1/gateway/bgp/prefixes';
 const OP_LIST_ALLOCATIONS = 'GET /api/v1/gateway/ipam/allocations';
 const OP_ALLOCATE_IP = 'POST /api/v1/gateway/ipam/allocations';
 const OP_RELEASE_IP = 'DELETE /api/v1/gateway/ipam/allocations';
+const OP_LIST_SNAPSHOTS = 'GET /api/v1/gateway/snapshots';
+const OP_LIST_ADMITTED_VTEPS = 'GET /api/v1/sdn/gateway/overlay/vteps';
+const OP_GET_ADMITTED_VTEP = 'GET /api/v1/sdn/gateway/overlay/vteps/{vtep}';
 
 interface ServerCapability {
   op: string;
@@ -125,7 +128,7 @@ function hostInBlock(ip: string, base: number): number {
   return octet >= base && octet < base + 16 ? octet : -1;
 }
 
-test.describe('Gateway BGP peers and IP allocations (real server)', () => {
+test.describe('Gateway BGP peers, IP allocations, snapshots and admitted VTEPs (real server)', () => {
   test('redirects to login when not authenticated', async ({ page }) => {
     await page.goto('/networking/gateway');
     await expect(page).toHaveURL(/\/auth\/webauthn/);
@@ -146,6 +149,53 @@ test.describe('Gateway BGP peers and IP allocations (real server)', () => {
       'ip-allocations',
       adminPage.getByText('No IPAM pool to list allocations from'),
     );
+  });
+
+  // ListGatewaySnapshots and GetGatewaySnapshot (#2051): the table, the
+  // empty state, or the typed not-configured answer of a platformd with no
+  // gateway telemetry store; a selected row reads its own snapshot.
+  test('Reported Gateways shows what the snapshot routes answer, or is withheld', async ({ adminPage, sdk }) => {
+    // The page selects the first reported gateway itself and reads its
+    // snapshot; record those reads from the first navigation on.
+    const snapshotReads: number[] = [];
+    adminPage.on('response', (r) => {
+      if (r.request().method() === 'GET' && /\/api\/v1\/gateway\/snapshots\/[^/?]+/.test(r.url())) {
+        snapshotReads.push(r.status());
+      }
+    });
+    await openGateway(adminPage);
+    await assertReadCard(
+      adminPage,
+      sdk,
+      OP_LIST_SNAPSHOTS,
+      'reported-gateways',
+      adminPage.getByTestId('reported-gateways-not-configured'),
+    );
+    const rows = adminPage.getByTestId('reported-gateways-table').getByRole('row');
+    if ((await rows.count()) > 1) {
+      await expect.poll(() => snapshotReads.length, 'the selected gateway reads its own snapshot').toBeGreaterThan(0);
+      expect(snapshotReads.every((s) => s < 500), `snapshot reads answered ${snapshotReads.join(', ')}`).toBeTruthy();
+    }
+  });
+
+  // ListGatewayAdmittedVTEPs and GetGatewayAdmittedVTEP (#2051).
+  test('Admitted VTEPs card shows what the server answers, or is withheld', async ({ adminPage, sdk }) => {
+    await openGateway(adminPage);
+    await assertReadCard(
+      adminPage,
+      sdk,
+      OP_LIST_ADMITTED_VTEPS,
+      'admitted-vteps',
+      adminPage.getByTestId('admitted-vteps-not-configured'),
+    );
+    const details = adminPage.getByTestId('admitted-vteps-table').getByRole('button', { name: /^Details / });
+    if ((await details.count()) > 0) {
+      await assertGate(sdk, details.first(), OP_GET_ADMITTED_VTEP);
+      if ((await serverCapability(sdk, OP_GET_ADMITTED_VTEP))?.enabled === true) {
+        await details.first().click();
+        await expect(adminPage.getByTestId('admitted-vtep-detail')).toBeVisible();
+      }
+    }
   });
 
   test('Announce prefix and Withdraw carry the server gate', async ({ adminPage, sdk }) => {
