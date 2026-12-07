@@ -87,13 +87,18 @@ func PlatformAdminIdentity(a *app.App) AdminIdentity {
 // The LUKS service gets the go-luks2 backend and the effective-UID root
 // checker, so passphrase, recovery, remove and change operations reach the
 // volume header when platformd runs as root. FIDO2 and TPM keyslot enrolment
-// handlers are not wired here and keep answering "not wired".
+// use the default handlers (WithDefaultLUKSHandlers).
 func WireSDKBackends(target SDKBackendTarget, src SDKBackendSources, logger *logging.Logger) error {
 	if src.SDK == nil {
 		return ErrCeremonyBackendRequiresSDK{}
 	}
 	target.SetCeremonyBackend(NewCeremonyBackend(logger, src.SDK, src.Admin))
-	target.SetLUKSBackend(NewLUKSBackend(logger))
+	// The default FIDO2 and TPM enrolment handlers open the HID authenticator
+	// and /dev/tpmrm0 per operation, through the kernel resource manager, so
+	// they hold no device while idle and do not contend with the daemon's own
+	// TPM session. A handler that cannot be built is left unset and its
+	// enrolment answers "not wired".
+	target.SetLUKSBackend(NewLUKSBackend(logger, WithDefaultLUKSHandlers()))
 	target.SetLUKSRootChecker(DefaultRootChecker())
 	if src.Cluster != nil {
 		target.SetClusterService(src.Cluster)

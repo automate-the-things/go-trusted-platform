@@ -179,8 +179,9 @@ REST, gRPC (TCP and Unix), QUIC and MCP. `backends.WireSDKBackends`, the path
 `platformd serve` and every embedded host (`WireEmbeddedHost`) take, then
 calls:
 
-- `SetLUKSBackend(NewLUKSBackend(logger))`: the go-luks2 backend, with no
-  FIDO2 or TPM enrolment handler;
+- `SetLUKSBackend(NewLUKSBackend(logger, WithDefaultLUKSHandlers()))`: the
+  go-luks2 backend with the default FIDO2 enrolling handler and TPM sealer,
+  each opening its hardware per operation;
 - `SetLUKSRootChecker(DefaultRootChecker())`: root is the process's effective
   UID 0.
 
@@ -191,9 +192,10 @@ The consequences on every server transport:
   volume header through go-luks2;
 - when it does not, mutating operations return `ErrLUKSRootRequired` before
   the backend is consulted;
-- FIDO2 and TPM keyslot enrolment still answer "not wired": `WireSDKBackends`
-  does not use `WithDefaultLUKSHandlers`, whose TPM handler opens its own TPM
-  connection.
+- FIDO2 and TPM keyslot enrolment reach the authenticator and the TPM
+  (`/dev/tpmrm0`, through the kernel resource manager, opened per operation);
+  a default handler that cannot be built is left unset and its enrolment
+  answers "not wired".
 
 On the client side, every `platformctl luks` verb reaches the server through
 `platform.Client.LUKS()`, so after its local checks it returns the server's
