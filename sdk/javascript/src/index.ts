@@ -173,6 +173,7 @@ export type {
   BMCSensorReading,
   BMCSystemInfo,
   BMCWebCertificate,
+  BMCReplaceWebCertificateRequest,
   BMCUser,
   BMCCreateUserRequest,
   BMCPrivilegeName,

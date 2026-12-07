@@ -89,6 +89,12 @@ export interface BMCWebCertificate {
   days_remaining: number;
 }
 
+/** Body of PUT /v1/bmc/{profileID}/cert: the new certificate and its key, PEM. */
+export interface BMCReplaceWebCertificateRequest {
+  cert_pem: string;
+  key_pem: string;
+}
+
 /**
  * The privilege names the user routes accept
  * (pkg/webservice/v1/bmc parsePrivilege).
@@ -271,6 +277,18 @@ export class BMCService extends BaseService {
   /** Read the BMC web certificate: `GET /api/v1/bmc/{profileID}/cert`. */
   async getWebCertificate(profileID: string | number): Promise<ApiResponse<BMCWebCertificate>> {
     return this.client.get<BMCWebCertificate>(this.profilePath(profileID, '/cert'));
+  }
+
+  /**
+   * Replace the BMC web certificate. The server moves the BMC trust (pin,
+   * enrollment) with it or refuses the replace; retries are off because the
+   * write is not idempotent.
+   */
+  async replaceWebCertificate(
+    profileID: string | number,
+    request: BMCReplaceWebCertificateRequest,
+  ): Promise<ApiResponse<BMCStatusResponse>> {
+    return this.client.put<BMCStatusResponse>(this.profilePath(profileID, '/cert'), request, NO_RETRY);
   }
 
 
