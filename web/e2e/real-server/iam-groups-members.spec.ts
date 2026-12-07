@@ -55,6 +55,7 @@ const PERMISSION_CHECK_OP = 'POST /api/v1/iam/tenants/{tenant}/permissions/check
 const TENANT_LIST_OP = 'GET /api/v1/iam/tenants';
 const TENANT_CREATE_OP = 'POST /api/v1/iam/tenants';
 const TENANT_DELETE_OP = 'DELETE /api/v1/iam/tenants/{tenant}';
+const TENANT_UPDATE_OP = 'PUT /api/v1/iam/tenants/{tenant}';
 // The forms the decision point accepts (CheckRequest: "type:operation" and
 // "type://path"), as the daemon's own parity tests ask.
 const CHECK_ACTION = 'device:read';
@@ -254,14 +255,14 @@ test.describe('IAM group members, permission check and tenants against the real 
     }
   });
 
-  test('the system admin creates, lists and deletes a disposable tenant', async ({
+  test('the system admin creates, lists, renames and deletes a disposable tenant', async ({
     systemPage,
     systemRequest,
   }) => {
     const capsRes = await systemRequest.get('/api/v1/capabilities');
     expect(capsRes.ok(), `capabilities: HTTP ${capsRes.status()}`).toBeTruthy();
     const caps = (payloadOf(await capsRes.json()) as { capabilities?: CapabilityEntry[] }).capabilities ?? [];
-    for (const op of [TENANT_LIST_OP, TENANT_CREATE_OP, TENANT_DELETE_OP]) {
+    for (const op of [TENANT_LIST_OP, TENANT_CREATE_OP, TENANT_UPDATE_OP, TENANT_DELETE_OP]) {
       const e = entry(caps, op);
       expect(e.enabled, `the system session needs ${op}: ${e.reason ?? ''}`).toBe(true);
     }
@@ -315,6 +316,30 @@ test.describe('IAM group members, permission check and tenants against the real 
       // The create may still be in flight: wait for the API to list it.
       await expect.poll(listed, { message: `the API lists ${id} after create` }).toBe(true);
       await showTenantRow();
+
+      // UpdateTenant: rename through the row's dialog, then read it back.
+      const renamed = `E2E renamed ${id}`;
+      const rename = systemPage.getByRole('button', { name: `Rename tenant ${id}`, exact: true });
+      await expect(rename).toHaveAttribute('data-capability-op', TENANT_UPDATE_OP);
+      await expect(rename).toHaveAttribute('data-capability-enabled', 'true');
+      await rename.click();
+      const renameDialog = systemPage.getByRole('dialog');
+      await expect(renameDialog).toContainText(`Rename tenant ${id}`);
+      await renameDialog.locator('#tenant-rename-name').fill(renamed);
+      await renameDialog.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(renameDialog).toBeHidden();
+      await expect(table).toContainText(renamed);
+      await expect
+        .poll(
+          async () => {
+            const res = await systemRequest.get(`/api/v1/iam/tenants/${encodeURIComponent(id)}`);
+            if (res.status() !== 200) return `HTTP ${res.status()}`;
+            const body = (await res.json()) as { name?: string; payload?: { name?: string }; data?: { name?: string } };
+            return body.payload?.name ?? body.data?.name ?? body.name;
+          },
+          { message: `GET /iam/tenants/${id} answers the new name` },
+        )
+        .toBe(renamed);
 
       const remove = systemPage.getByRole('button', { name: `Delete tenant ${id}`, exact: true });
       await expect(remove).toHaveAttribute('data-capability-op', TENANT_DELETE_OP);

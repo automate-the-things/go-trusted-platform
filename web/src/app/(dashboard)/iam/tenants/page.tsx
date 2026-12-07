@@ -35,11 +35,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { AlertCircle, Building2, Loader2, Trash2 } from 'lucide-react';
+import { AlertCircle, Building2, Loader2, Pencil, Trash2 } from 'lucide-react';
 
 const LIST_OP = 'GET /api/v1/iam/tenants';
 const CREATE_OP = 'POST /api/v1/iam/tenants';
 const DELETE_OP = 'DELETE /api/v1/iam/tenants/{tenant}';
+const UPDATE_OP = 'PUT /api/v1/iam/tenants/{tenant}';
 
 const TENANT_PAGE_SIZE = 50;
 
@@ -89,6 +90,12 @@ export default function TenantsPage() {
   const [creating, setCreating] = React.useState(false);
   const [toDelete, setToDelete] = React.useState<string | null>(null);
   const [deleting, setDeleting] = React.useState(false);
+  // The tenant being renamed, with the name it had when the dialog opened.
+  const [toRename, setToRename] = React.useState<{ id: string; name: string } | null>(null);
+  const [renameTo, setRenameTo] = React.useState('');
+  const [renaming, setRenaming] = React.useState(false);
+  const renameValue = renameTo.trim();
+  const canRename = !!toRename && renameValue !== '' && renameValue !== toRename.name;
 
   const tenants: TenantList = data?.tenants || [];
   // A server without a total still pages: a full page means there may be more.
@@ -139,6 +146,26 @@ export default function TenantsPage() {
     }
   };
 
+  const onConfirmRename = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!toRename || !canRename) return;
+    setRenaming(true);
+    try {
+      const res = await iam.updateTenant({ tenantId: toRename.id, name: renameValue });
+      if (res.error) {
+        toast({ title: 'Rename tenant failed', description: failureMessage(res.error), variant: 'destructive' });
+        return;
+      }
+      toast({ title: 'Tenant renamed', description: `${toRename.id}: ${renameValue}` });
+      setToRename(null);
+      refetch();
+    } catch (err) {
+      toast({ title: 'Rename tenant failed', description: failureMessage(err), variant: 'destructive' });
+    } finally {
+      setRenaming(false);
+    }
+  };
+
   if (!capsLoading && !listCap.enabled) {
     return (
       <div className="container mx-auto py-6">
@@ -158,7 +185,7 @@ export default function TenantsPage() {
     <div className="container mx-auto py-6 space-y-6">
       <div className="space-y-1">
         <h1 className="text-3xl font-bold tracking-tight">Tenants</h1>
-        <p className="text-muted-foreground">Create, list and delete IAM tenants</p>
+        <p className="text-muted-foreground">Create, list, rename and delete IAM tenants</p>
       </div>
 
       <Card>
@@ -209,7 +236,7 @@ export default function TenantsPage() {
                     <TableHead>Tenant ID</TableHead>
                     <TableHead>Name</TableHead>
                     <TableHead>Created</TableHead>
-                    <TableHead className="w-16" />
+                    <TableHead className="w-24" />
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -226,6 +253,21 @@ export default function TenantsPage() {
                         {t.createdAt ? new Date(t.createdAt).toLocaleString() : '-'}
                       </TableCell>
                       <TableCell>
+                        <div className="flex gap-1">
+                        <Gated op={UPDATE_OP}>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`Rename tenant ${t.id}`}
+                            disabled={pageBusy}
+                            onClick={() => {
+                              setToRename({ id: t.id, name: t.name || '' });
+                              setRenameTo(t.name || '');
+                            }}
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </Button>
+                        </Gated>
                         <Gated op={DELETE_OP}>
                           <Button
                             variant="ghost"
@@ -237,6 +279,7 @@ export default function TenantsPage() {
                             <Trash2 className="h-4 w-4" />
                           </Button>
                         </Gated>
+                        </div>
                       </TableCell>
                     </TableRow>
                   ))}
@@ -299,6 +342,37 @@ export default function TenantsPage() {
               </Button>
             </Gated>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={toRename !== null} onOpenChange={(open) => !open && !renaming && setToRename(null)}>
+        <DialogContent>
+          <form onSubmit={onConfirmRename} className="space-y-4">
+            <DialogHeader>
+              <DialogTitle>Rename tenant {toRename?.id}</DialogTitle>
+              <DialogDescription>Changes the tenant&apos;s display name; its ID stays.</DialogDescription>
+            </DialogHeader>
+            <div className="space-y-1">
+              <Label htmlFor="tenant-rename-name">New name</Label>
+              <Input
+                id="tenant-rename-name"
+                value={renameTo}
+                onChange={(e) => setRenameTo(e.target.value)}
+                required
+              />
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setToRename(null)} disabled={renaming}>
+                Cancel
+              </Button>
+              <Gated op={UPDATE_OP}>
+                <Button type="submit" disabled={renaming || !canRename}>
+                  {renaming && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                  Save
+                </Button>
+              </Gated>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </div>
