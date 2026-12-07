@@ -1099,9 +1099,6 @@ func (m *Manager) InitTenantBarrier(ctx context.Context, tenantID string, passph
 	if tenantID == "" {
 		return ErrInvalidRequest{Reason: "tenant ID is required"}
 	}
-	if len(passphrase) == 0 {
-		return ErrInvalidRequest{Reason: "barrier passphrase is required"}
-	}
 
 	if m.tenantBarrierClient == nil {
 		return ErrInvalidRequest{Reason: "tenant barrier client is not configured"}

@@ -50,17 +50,15 @@ func NewBarrierCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Long: `Manage the per-tenant cryptographic barrier.
 
 A tenant with barrier, volume or raft isolation has its own barrier. Creating
-the tenant does not initialize it: an operator runs init once, with a
-passphrase, before the tenant's data can be read or written. Deleting the tenant
+the tenant does not initialize it: an operator runs init once before the tenant's data can be read or written. Deleting the tenant
 does not seal it either: the barrier must be unsealed when the tenant is
 deleted, since IAM removes the tenant's users through it, and a tenant with a
 sealed barrier is refused. A prefix-isolated tenant has no per-tenant barrier:
 init, unseal and seal are refused for it, and status reports isolation "prefix".
 
-  - init     Initialize a tenant barrier with the operator passphrase (required
-             once for every barrier-isolated tenant). The barrier initializes with the
-             operator passphrase (prompted, or --passphrase-file); Shamir
-             sharing is refused.
+  - init     Initialize a tenant barrier (once for every barrier-isolated
+             tenant); --passphrase-file optionally supplies an operator
+             passphrase. Shamir sharing is refused.
   - unseal   Unseal a sealed barrier with the operator passphrase (prompted,
              or --passphrase-file); an empty one is refused.
   - seal     Seal a previously initialized barrier. Subsequent reads/writes
@@ -103,23 +101,26 @@ func newBarrierInitCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Short: "Initialize a per-tenant barrier",
 		Long: `Initialize a per-tenant cryptographic barrier.
 
-The barrier initializes with the operator passphrase. It is prompted for
-without echo, or read from --passphrase-file (a path, or - for stdin); it is
-never accepted on the command line. The daemon refuses an empty one and never
-stores it, and the init returns no shares. Shamir sharing is not supported:
+With no flag the init sends no passphrase, as before. --passphrase-file (a
+path, or - for stdin) supplies an operator passphrase instead; it is never
+accepted on the command line and the daemon never stores it. The init returns
+no shares. Shamir sharing is not supported:
 --threshold and --shares must stay 0 (the default), and the daemon refuses any
 other value with InvalidArgument.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			pp, err := barrierPassphrase(cmd, passphraseFile)
-			if err != nil {
-				return err
+			var pp string
+			if passphraseFile != "" {
+				var err error
+				if pp, err = barrierPassphrase(cmd, passphraseFile); err != nil {
+					return err
+				}
 			}
 			return runBarrierInit(getFlags(), args[0], pp, threshold, shares)
 		},
 	}
 
-	cmd.Flags().StringVar(&passphraseFile, "passphrase-file", "", "read the operator barrier passphrase from this file, or from stdin when \"-\"; without it the passphrase is prompted for without echo")
+	cmd.Flags().StringVar(&passphraseFile, "passphrase-file", "", "read the operator barrier passphrase from this file, or from stdin when \"-\"; without it no passphrase is sent")
 	cmd.Flags().Int32Var(&threshold, "threshold", 0, "Shamir threshold; must be 0, any other value is refused")
 	cmd.Flags().Int32Var(&shares, "shares", 0, "Shamir total shares; must be 0, any other value is refused")
 
@@ -127,10 +128,6 @@ other value with InvalidArgument.`,
 }
 
 func runBarrierInit(flags *cli.CommonFlags, tenantName, passphrase string, threshold, shares int32) error {
-	if passphrase == "" {
-		return ErrInvalidArguments{Reason: "a barrier passphrase is required"}
-	}
-
 	base, err := cli.NewBaseCommand(flags)
 	if err != nil {
 		return err
@@ -145,7 +142,13 @@ func runBarrierInit(flags *cli.CommonFlags, tenantName, passphrase string, thres
 		return ErrTenantNotFound{Name: tenantName}
 	}
 
-	if err := tenantClient.InitTenantBarrierWithPassphrase(ctx, t.ID, passphrase, threshold, shares); err != nil {
+	// Main's request (no passphrase) unless --passphrase-file supplied one.
+	if _, err := base.Client().Tenant().InitTenantBarrier(ctx, &platformv1.InitTenantBarrierRequest{
+		TenantId:   t.ID,
+		Threshold:  threshold,
+		Shares:     shares,
+		Passphrase: passphrase,
+	}); err != nil {
 		return ErrOperationFailed{Operation: "barrier init", TenantID: t.ID, Err: err}
 	}
 
