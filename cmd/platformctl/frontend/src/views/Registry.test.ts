@@ -162,3 +162,53 @@ describe('Registry view: Inspect', () => {
     expect(screen.getByText('sha256:aaa')).toBeTruthy();
   });
 });
+
+describe('Registry view: Delete', () => {
+  const listed = {
+    artifacts: [
+      { repository: 'platform/agent', tag: 'v1.0.0', digest: 'sha256:aaa', size: '2048' },
+      { repository: 'platform/agent', tag: 'v0.9.0', digest: 'sha256:bbb', size: '1024' },
+    ],
+    total: 2,
+  };
+
+  async function listFirst() {
+    registryBinding.List.mockResolvedValue(listed);
+    render(Registry);
+    await screen.findByText('2.1.0');
+    await fireEvent.input(screen.getByLabelText('Repository'), { target: { value: 'platform/agent' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'List' }));
+    await screen.findByText('v1.0.0');
+  }
+
+  it('asks for confirmation before calling RegistryBinding.Delete', async () => {
+    await listFirst();
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete v1.0.0' }));
+    expect(registryBinding.Delete).not.toHaveBeenCalled();
+    expect(screen.getByText('Delete platform/agent@sha256:aaa?')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByText('Delete platform/agent@sha256:aaa?')).toBeNull();
+    expect(registryBinding.Delete).not.toHaveBeenCalled();
+  });
+
+  it('deletes the artifact on confirm and removes it from the list', async () => {
+    registryBinding.Delete.mockResolvedValue({});
+    await listFirst();
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete v1.0.0' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }));
+    expect(registryBinding.Delete).toHaveBeenCalledWith('platform/agent', 'v1.0.0', 'sha256:aaa');
+    expect(await screen.findByText('1 artifacts')).toBeTruthy();
+    expect(screen.queryByText('sha256:aaa')).toBeNull();
+    expect(screen.getByText('sha256:bbb')).toBeTruthy();
+  });
+
+  it('shows the Delete error and keeps the artifact', async () => {
+    registryBinding.Delete.mockRejectedValue(new Error('registry is read-only'));
+    await listFirst();
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete v1.0.0' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }));
+    expect(await screen.findByText('registry is read-only')).toBeTruthy();
+    expect(screen.getByText('sha256:aaa')).toBeTruthy();
+    expect(screen.getByText('2 artifacts')).toBeTruthy();
+  });
+});
