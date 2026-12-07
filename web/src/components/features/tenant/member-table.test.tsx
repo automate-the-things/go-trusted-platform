@@ -2,6 +2,11 @@ import type { ReactElement, ReactNode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+// #2033: every op served; the gates are tested in the *.capability-gate.test.tsx files.
+vi.mock('@/hooks/use-capabilities', () => ({
+  useCapabilities: () => ({ loading: false, error: undefined, capability: () => ({ enabled: true }) }),
+}));
+
 import type { Member, TenantRole } from '@/types/tenant';
 import { MemberTable } from './member-table';
 

@@ -26,6 +26,8 @@ import { useTenant, useIAM, useApi, useToast } from "@/hooks";
 import type { Tenant, TenantSettings } from "@/types/tenant";
 import type { Invitation } from "trusted-platform-sdk";
 import { InitialAdminInvitationForm } from "@/components/features/tenant/initial-admin-invitation-form";
+import { NotEnabled } from "@/components/features/capabilities/not-enabled";
+import { useCapabilities } from "@/hooks/use-capabilities";
 
 // Extended tenant type for UI with computed settings
 interface UITenant extends Tenant {
@@ -114,6 +116,11 @@ export default function TenantPage() {
     [tenantService],
   );
 
+  // #2033: the page reads the tenant only while the server serves it.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const getCap = capability("GET /api/v1/tenants/{id}");
+  const canRead = !capsLoading && getCap.enabled;
+
   // Fetch tenant data using SDK
   const {
     data: tenantData,
@@ -122,8 +129,9 @@ export default function TenantPage() {
     refetch: refetchTenant,
   } = useApi(
     () => tenantId ? tenantService.getTenant(tenantId) : Promise.resolve({ success: true, data: null }),
-    [tenantId],
+    [tenantId, canRead],
     {
+      enabled: canRead,
       onError: (err) => {
         toast({
           title: "Error loading tenant",
@@ -140,7 +148,8 @@ export default function TenantPage() {
     isLoading: usersLoading,
   } = useApi(
     () => tenantId ? iam.listUsers({ tenantId }) : Promise.resolve({ success: true, data: null }),
-    [tenantId]
+    [tenantId, canRead],
+    { enabled: canRead }
   );
 
   // Transform data
@@ -154,11 +163,15 @@ export default function TenantPage() {
   // Note: Invitations endpoint not yet available in SDK, using placeholder
   const pendingInvitations = 0;
 
-  const isLoading = authLoading || tenantLoading || usersLoading;
+  const isLoading = authLoading || capsLoading || tenantLoading || usersLoading;
 
   const fetchData = () => {
     refetchTenant();
   };
+
+  if (!capsLoading && !getCap.enabled) {
+    return <NotEnabled testId="tenant-not-enabled" title="Tenant" reason={getCap.reason} />;
+  }
 
   if (tenantError) {
     return (
