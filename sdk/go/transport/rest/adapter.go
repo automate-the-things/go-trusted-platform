@@ -136,11 +136,6 @@ func (ErrNilRoundTripper) Error() string {
 	return "REST adapter: a RoundTripper is required"
 }
 
-// NewWithRoundTripper returns an adapter that sends every request through rt
-// with baseURL as the URL prefix. It skips Connect's TLS dialing and health
-// probe, so it suits an in-process caller that serves the daemon's REST
-// handler directly, such as a test that exercises the real route table
-// against the real handler without a listener.
 // ErrRedirectLeavesOrigin is returned when the server redirects a request to
 // another origin (scheme, host or port). A 307 or 308 replays the request
 // body, which can carry key material or secrets, so such a redirect is
@@ -163,12 +158,34 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 		return errors.New("REST adapter: stopped after 10 redirects")
 	}
 	first := via[0].URL
-	if !strings.EqualFold(req.URL.Scheme, first.Scheme) || !strings.EqualFold(req.URL.Host, first.Host) {
+	if !strings.EqualFold(req.URL.Scheme, first.Scheme) ||
+		!strings.EqualFold(req.URL.Hostname(), first.Hostname()) ||
+		redirectPort(req.URL) != redirectPort(first) {
 		return ErrRedirectLeavesOrigin{From: first.Scheme + "://" + first.Host, To: req.URL.Scheme + "://" + req.URL.Host}
 	}
 	return nil
 }
 
+// redirectPort is the URL's effective port: the explicit one, else the
+// scheme's default, so https://h and https://h:443 name one origin.
+func redirectPort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	}
+	return ""
+}
+
+// NewWithRoundTripper returns an adapter that sends every request through rt
+// with baseURL as the URL prefix. It skips Connect's TLS dialing and health
+// probe, so it suits an in-process caller that serves the daemon's REST
+// handler directly, such as a test that exercises the real route table
+// against the real handler without a listener.
 func NewWithRoundTripper(baseURL string, rt http.RoundTripper, token string) (*Adapter, error) {
 	if baseURL == "" {
 		return nil, platform.ErrEmptyAddress
