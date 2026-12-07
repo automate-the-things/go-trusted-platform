@@ -198,3 +198,107 @@ func TestLUKSBackend_WithStagedUpgrade(t *testing.T) {
 		t.Fatalf("StagedUpgrade() = %v, want the configured one", got)
 	}
 }
+
+// recordingStagedImageVerifier records the path and the bytes it verified,
+// so a test can tell which copy of the image the swap checked.
+type recordingStagedImageVerifier struct {
+	fakeStagedImageVerifier
+	verifiedBytes []byte
+}
+
+func (f *recordingStagedImageVerifier) VerifyFile(path string) error {
+	f.verifiedArg = path
+	f.verifiedBytes, _ = os.ReadFile(path)
+	return f.verifyErr
+}
+
+func dirEntries(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+func TestStagedUpgrade_SwapStagedImage(t *testing.T) {
+	signer := stagedUpgradeTestCert(t, "release-signer")
+
+	t.Run("signed image replaces the boot image", func(t *testing.T) {
+		staged := stagedImageFile(t)
+		bootDir := t.TempDir()
+		boot := filepath.Join(bootDir, "linux.efi")
+		if err := os.WriteFile(boot, []byte("MZ running"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		v := &recordingStagedImageVerifier{fakeStagedImageVerifier: fakeStagedImageVerifier{cert: signer}}
+		up, _ := NewStagedUpgrade(signer, nil, WithStagedImageVerifier(v))
+
+		if err := up.SwapStagedImage(staged, boot); err != nil {
+			t.Fatalf("SwapStagedImage: %v", err)
+		}
+		got, err := os.ReadFile(boot)
+		if err != nil || string(got) != "MZ staged" {
+			t.Fatalf("boot image = %q, %v; want the staged image", got, err)
+		}
+		// The copy that is renamed into place is the one verified, so a
+		// staged file changed after the check cannot be installed.
+		if filepath.Dir(v.verifiedArg) != bootDir || string(v.verifiedBytes) != "MZ staged" {
+			t.Errorf("verified %q (%q), want the staged bytes copied beside the boot image", v.verifiedArg, v.verifiedBytes)
+		}
+		if names := dirEntries(t, bootDir); len(names) != 1 || names[0] != "linux.efi" {
+			t.Errorf("boot dir = %v, want only linux.efi", names)
+		}
+		if info, err := os.Stat(boot); err != nil || info.Mode().Perm() != 0o644 {
+			t.Errorf("boot image mode = %v, %v; want the replaced image's 0644", info.Mode().Perm(), err)
+		}
+	})
+
+	t.Run("rejected image leaves the boot image", func(t *testing.T) {
+		other := stagedUpgradeTestCert(t, "someone-else")
+		bootDir := t.TempDir()
+		boot := filepath.Join(bootDir, "linux.efi")
+		if err := os.WriteFile(boot, []byte("MZ running"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		up, _ := NewStagedUpgrade(signer, nil, WithStagedImageVerifier(&fakeStagedImageVerifier{cert: other}))
+
+		err := up.SwapStagedImage(stagedImageFile(t), boot)
+		if !errors.Is(err, ErrStagedImageRejected) {
+			t.Fatalf("err = %v, want ErrStagedImageRejected", err)
+		}
+		if got, _ := os.ReadFile(boot); string(got) != "MZ running" {
+			t.Errorf("boot image = %q, want it untouched", got)
+		}
+		if names := dirEntries(t, bootDir); len(names) != 1 {
+			t.Errorf("boot dir = %v, want no leftover copy", names)
+		}
+	})
+
+	t.Run("missing staged image", func(t *testing.T) {
+		bootDir := t.TempDir()
+		up, _ := NewStagedUpgrade(signer, nil, WithStagedImageVerifier(&fakeStagedImageVerifier{cert: signer}))
+		err := up.SwapStagedImage(filepath.Join(t.TempDir(), "absent.efi"), filepath.Join(bootDir, "linux.efi"))
+		if !errors.Is(err, ErrStagedImageRejected) || !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("err = %v, want ErrStagedImageRejected wrapping os.ErrNotExist", err)
+		}
+		if names := dirEntries(t, bootDir); len(names) != 0 {
+			t.Errorf("boot dir = %v, want empty", names)
+		}
+	})
+
+	t.Run("new boot image", func(t *testing.T) {
+		boot := filepath.Join(t.TempDir(), "linux.efi")
+		up, _ := NewStagedUpgrade(signer, nil, WithStagedImageVerifier(&fakeStagedImageVerifier{cert: signer}))
+		if err := up.SwapStagedImage(stagedImageFile(t), boot); err != nil {
+			t.Fatalf("SwapStagedImage: %v", err)
+		}
+		if got, _ := os.ReadFile(boot); string(got) != "MZ staged" {
+			t.Errorf("boot image = %q, want the staged image", got)
+		}
+	})
+}
