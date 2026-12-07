@@ -273,7 +273,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
 | `GatewayService.GetGatewayStatus` | - | `(dashboard)/networking/gateway/page.tsx` | - | `networking.spec.ts` | covered |
-| `GatewayService.SetGatewayMode` | - | - | - | - | missing |
+| `GatewayService.SetGatewayMode` | `POST /api/v1/gateway/mode` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
 | `GatewayService.GetGatewaySnapshot` | `GET /api/v1/gateway/snapshots/{gateway_id}` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
 | `GatewayService.ListGatewaySnapshots` | `GET /api/v1/gateway/snapshots` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
 | `GatewayService.GetGatewayAdmittedVTEP` | `GET /api/v1/sdn/gateway/overlay/vteps/{vtep}` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
@@ -746,7 +746,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | DeviceService | 32 | 21 | 5 | 3 | 3 | 0 |
 | EABService | 11 | 11 | 0 | 0 | 0 | 0 |
 | FIDO2Service | 5 | 0 | 0 | 0 | 5 | 0 |
-| GatewayService | 29 | 15 | 3 | 11 | 0 | 0 |
+| GatewayService | 29 | 16 | 3 | 10 | 0 | 0 |
 | PlatformIAMService | 41 | 23 | 8 | 7 | 0 | 3 |
 | IDevIDService | 20 | 19 | 0 | 1 | 0 | 0 |
 | InvitationService | 7 | 4 | 0 | 3 | 0 | 0 |
@@ -769,7 +769,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TPMService | 31 | 23 | 7 | 1 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 13 | 9 | 0 | 1 | 0 |
-| **Total** | **532** | **320** | **39** | **86** | **53** | **34** |
+| **Total** | **532** | **321** | **39** | **85** | **53** | **34** |
 
 ## Proposed slices
 
@@ -788,7 +788,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 11. **DeviceService (1/2): Device, DeviceBySerial, Profile, ProfileByMACAddress, ProfileBySerial, MatchingProfile…**: 14 operations, now covered or not-UI (#2048): UpdateDevice, CountDevices and FindDeviceBySerial by `real-server/devices.spec.ts`; AttestDevice and RecordAttestationCertificate by `real-server/device-attestation.spec.ts`; ActivateDevice by `real-server/device-activate.spec.ts`; UpdateProfile, CountProfiles, FindProfileByMACAddress, FindProfileBySerial and FindMatchingProfile by `real-server/device-profiles.spec.ts`; GetProfile, BootCertificate and BootDelivery are not-UI machine-facing routes. FindConfigForDevice, AssignProfileToDevice and UnassignProfileFromDevice stay with slice 12.
 12. **DeviceService (2/2): Template, ProfileFromTemplate, ConfigForDevice, ProfileToDevice, ProfileFromDevice**: 8 operations (3 missing, 5 partial): CreateTemplate, GetTemplate, UpdateTemplate, DeleteTemplate, CreateProfileFromTemplate, FindConfigForDevice, AssignProfileToDevice, UnassignProfileFromDevice.
 13. **EABService: Credential, CredentialByKeyID, CredentialQRCode, EnrollmentURL, CredentialUsed, ExpiredCredential**: 0 operations left: #2050 slice 1 covered CreateCredential, GetCredential, ListCredentials, RevokeCredential and DeleteCredential, slice 2 covered GetCredentialByKeyID, ValidateCredential, GetCredentialQRCode and GetEnrollmentURL (`(dashboard)/ca/eab/page.tsx`, `real-server/eab.spec.ts`), and slice 3 covered MarkCredentialUsed and CleanupExpiredCredentials (`(dashboard)/ca/eab/page.tsx`, `real-server/eab.spec.ts`).
-14. **GatewayService (1/2): GatewayMode, GatewaySnapshot, GatewayAdmittedVTEP, BGPPeer, Prefix, IPAMPool…**: 4 operations (1 missing, 3 partial): #2051 PR 1 covered CreateIPAMPool, GetIPAMPool, UpdateIPAMPool and DeleteIPAMPool (`(dashboard)/networking/ipam/page.tsx`, `real-server/ipam.spec.ts`), #2051 PR 2 covered GetGatewaySnapshot, ListGatewaySnapshots, GetGatewayAdmittedVTEP and ListGatewayAdmittedVTEPs (`(dashboard)/networking/gateway/page.tsx`, `real-server/gateway.spec.ts`), and AllocateIP, ReleaseIP and ListAllocations were covered before them; open: SetGatewayMode, ListBGPPeers, AnnouncePrefix, WithdrawPrefix.
+14. **GatewayService (1/2): GatewayMode, GatewaySnapshot, GatewayAdmittedVTEP, BGPPeer, Prefix, IPAMPool…**: 3 operations (0 missing, 3 partial): #2051 PR 1 covered CreateIPAMPool, GetIPAMPool, UpdateIPAMPool and DeleteIPAMPool (`(dashboard)/networking/ipam/page.tsx`, `real-server/ipam.spec.ts`), #2051 PR 2 covered GetGatewaySnapshot, ListGatewaySnapshots, GetGatewayAdmittedVTEP and ListGatewayAdmittedVTEPs (`(dashboard)/networking/gateway/page.tsx`, `real-server/gateway.spec.ts`), #2051 PR 3 covered SetGatewayMode (the same page and spec), and AllocateIP, ReleaseIP and ListAllocations were covered before them; open: ListBGPPeers, AnnouncePrefix, WithdrawPrefix.
 15. **GatewayService (2/2): VIP, VIPBackend, LBStatus, NAT64Status, PerfFlow, PerfDatapath…**: 10 operations (10 missing, 0 partial): AddVIP, RemoveVIP, GetVIP, ListVIPs, SetVIPBackends, GetLBStatus, GetNAT64Status, GetPerfFlows, GetPerfDatapath, GetPerfConntrack.
 16. **PlatformIAMService (1/2): Group, GroupMember, Permission, Token, Tenant**: 8 operations (5 missing, 3 partial): CreateGroup, GetGroup, UpdateGroup, CreateToken, RevokeToken, VerifyToken, GetTenant, UpdateTenant. Reclassified by #2053 (6 operations): CreateTenant, ListTenants and DeleteTenant are covered by (dashboard)/iam/tenants/page.tsx; AddGroupMember, RemoveGroupMember and CheckPermission have their controls in (dashboard)/iam/groups/[id]/group-detail-client.tsx and (dashboard)/iam/permissions/page.tsx but are blocked: integration on the embedded backend; all six are visited by real-server/iam-groups-members.spec.ts.
 17. **PlatformIAMService (2/2): Policy, App**: 7 operations (2 missing, 5 partial): CreatePolicy, GetPolicy, UpdatePolicy, ValidatePolicy, TestPolicy, GetApp, UpdateApp.
