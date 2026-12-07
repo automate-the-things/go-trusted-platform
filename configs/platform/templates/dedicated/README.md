@@ -96,7 +96,7 @@ the gateway's fabric address `10.4.1.2`. Nothing falls back to loopback: an
 overlay without IPsec that lacks the underlay interface refuses to start
 with `OverlayVTEPSettingError` (#93), and an unset `vtep-address` falls back
 only to the platform `public-ipv4` key (see
-`docs/daemon/configuration.md#public-addresses`). A node that enables the overlay
+[public addresses](../../../../docs/daemon/configuration.md#public-addresses)). A node that enables the overlay
 uses its own fabric address. The control-plane and compute templates leave
 the overlay disabled. See `docs/sdn/overlay/configuration.md`.
 

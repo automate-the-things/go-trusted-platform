@@ -112,7 +112,8 @@ func resolveOverlayVTEP(publicIPv4 net.IP, cfg *sdn.OverlayConfig, addrsOf inter
 }
 
 // plainVTEPAddress is the VTEP address of an overlay without IPsec: the
-// configured vtep-address when set, otherwise the detected public address.
+// configured vtep-address when set, otherwise the node's public IPv4 (the
+// platform public-ipv4 key, or the opt-in lookup's checked answer).
 func plainVTEPAddress(publicIPv4 net.IP, configured string) (netip.Addr, error) {
 	if configured != "" {
 		addr, err := netip.ParseAddr(configured)
