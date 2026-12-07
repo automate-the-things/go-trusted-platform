@@ -55,3 +55,38 @@ func TestQuicBaaSBackend_EntityAllocations_ReadsThroughStore(t *testing.T) {
 	// The reads go through the PoolID index: no raw allocation row exists.
 	require.Zero(t, countRows(t, client, entityTypeAllocation))
 }
+
+func TestQuicBaaSBackend_EntityRelease_FreesAddress(t *testing.T) {
+	ctx := context.Background()
+	backend, client := newEntityPoolBackend(t)
+	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-a", "alpha", "10.52.0.0/24")))
+
+	ip := netip.MustParseAddr("10.52.0.10")
+	other := netip.MustParseAddr("10.52.0.11")
+	require.NoError(t, backend.allocs.create(ctx, &ipam.Allocation{IP: ip, PoolID: "pool-a", DeviceID: "dev-1", Status: ipam.AllocationStatusActive}))
+	require.NoError(t, backend.allocs.create(ctx, &ipam.Allocation{IP: other, PoolID: "pool-a", DeviceID: "dev-2", Status: ipam.AllocationStatusActive}))
+
+	require.NoError(t, backend.Release(ctx, ip))
+
+	// A released address keeps no allocation record.
+	_, err := backend.GetAllocation(ctx, ip)
+	require.True(t, errors.Is(err, ipam.ErrAllocationNotFound), "released address: %v", err)
+	left, err := backend.GetAllocationsByPool(ctx, "pool-a")
+	require.NoError(t, err)
+	require.Len(t, left, 1)
+	require.Equal(t, "dev-2", left[0].DeviceID)
+
+	// A second release finds nothing to free.
+	err = backend.Release(ctx, ip)
+	require.True(t, errors.Is(err, ipam.ErrAllocationNotFound), "second release: %v", err)
+	err = backend.Release(ctx, netip.Addr{})
+	require.True(t, errors.Is(err, ipam.ErrInvalidIP), "invalid address: %v", err)
+
+	// The freed address can be handed out again.
+	require.NoError(t, backend.allocs.create(ctx, &ipam.Allocation{IP: ip, PoolID: "pool-a", DeviceID: "dev-3", Status: ipam.AllocationStatusActive}))
+	got, err := backend.GetAllocation(ctx, ip)
+	require.NoError(t, err)
+	require.Equal(t, "dev-3", got.DeviceID)
+
+	require.Zero(t, countRows(t, client, entityTypeAllocation))
+}
