@@ -193,80 +193,15 @@ func (d *QuicBaaSBackend) CreatePool(ctx context.Context, pool *ipam.Pool) error
 		return err
 	}
 
-	if d.pools != nil {
-		return d.createEntityPool(ctx, pool)
+	// Pools are created only on the qrdb entity store, whose unique Name and
+	// CIDR indexes are written with the pool in one save, so no pool can be
+	// left without its index or an index without its pool. The raw-KV
+	// create with its hand-written ipam_index rows is retired: a backend
+	// built without a store (rows not yet moved by MigrateLegacy) refuses it.
+	if d.pools == nil {
+		return ipam.ErrBackendUnavailable
 	}
-
-	// Check if pool already exists
-	poolID := stringToID(pool.ID)
-	existing, found, err := d.client.Get(ctx, entityTypePool, poolID)
-	if err != nil {
-		return &ipam.ErrStorageOperation{Operation: "get", Key: pool.ID, Cause: err}
-	}
-	if found && len(existing) > 0 {
-		return ipam.ErrPoolAlreadyExists
-	}
-
-	// Check for name conflict
-	if err := d.checkPoolNameConflict(ctx, pool.Name, pool.ID); err != nil {
-		return err
-	}
-
-	// Check for CIDR overlap
-	if err := d.checkCIDROverlap(ctx, pool.CIDR, pool.ID); err != nil {
-		return err
-	}
-
-	// Initialize pool statistics: what is actually allocatable.
-	pool.TotalIPs = pool.AllocatableIPs()
-	pool.AvailableIPs = pool.TotalIPs
-	pool.AllocatedIPs = 0
-
-	now := time.Now()
-	pool.CreatedAt = now
-	pool.UpdatedAt = now
-
-	// Serialize pool
-	data, err := json.Marshal(pool)
-	if err != nil {
-		return &ipam.ErrSerialization{EntityType: "pool", Operation: "marshal", Cause: err}
-	}
-
-	// The pool record is the commit point: write both index rows first, then
-	// the pool, and undo the index rows written when a later write fails, so
-	// no pool is left without its index and no index without its pool.
-	nameIndexID := nameIndexKey(pool.Name)
-	cidrIndexID := cidrIndexKey(pool.CIDR)
-	if err := d.client.Put(ctx, entityTypeIndex, nameIndexID, []byte(pool.ID)); err != nil {
-		return &ipam.ErrStorageOperation{Operation: "put", Key: "name:" + pool.Name, Cause: err}
-	}
-	if err := d.client.Put(ctx, entityTypeIndex, cidrIndexID, []byte(pool.ID)); err != nil {
-		d.undoIndexRows(ctx, pool.ID, nameIndexID)
-		return &ipam.ErrStorageOperation{Operation: "put", Key: "cidr:" + pool.CIDR.String(), Cause: err}
-	}
-	if err := d.client.Put(ctx, entityTypePool, poolID, data); err != nil {
-		// A Put error does not prove the write failed: the response of a
-		// committed write can be lost. Undo the index rows only when the
-		// pool record is read back without this write.
-		switch d.poolWriteOutcome(ctx, poolID, data) {
-		case poolWriteCommitted:
-			d.logger.Warn("pool write reported an error but committed",
-				slog.String("id", pool.ID), slog.String("error", err.Error()))
-		case poolWriteNotCommitted:
-			d.undoIndexRows(ctx, pool.ID, nameIndexID, cidrIndexID)
-			return &ipam.ErrStorageOperation{Operation: "put", Key: pool.ID, Cause: err}
-		default:
-			return &ipam.ErrStorageOperation{Operation: "put", Key: pool.ID, Cause: err}
-		}
-	}
-
-	d.logger.Info("pool created",
-		slog.String("id", pool.ID),
-		slog.String("name", pool.Name),
-		slog.String("cidr", pool.CIDR.String()),
-		slog.Uint64("total_ips", pool.TotalIPs))
-
-	return nil
+	return d.createEntityPool(ctx, pool)
 }
 
 // createEntityPool creates a validated pool in the qrdb entity store. The
