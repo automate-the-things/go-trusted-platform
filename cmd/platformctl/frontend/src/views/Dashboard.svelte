@@ -3,6 +3,8 @@
   import { daemon } from '../stores/daemon.svelte';
   import Sidebar from '../components/Sidebar.svelte';
   import StatusBar from '../components/StatusBar.svelte';
+  import BMC from './BMC.svelte';
+  import { nav } from '../stores/nav.svelte';
   import { onMount } from 'svelte';
 
   onMount(() => {
@@ -13,6 +15,9 @@
 <div class="layout">
   <Sidebar />
   <main class="content">
+    {#if nav.active === 'BMC'}
+      <BMC />
+    {:else}
     <div class="header">
       <h2>Dashboard</h2>
       <button class="primary" onclick={() => daemon.refresh()}>
@@ -84,6 +89,7 @@
           </div>
         </div>
       </div>
+    {/if}
     {/if}
   </main>
   <StatusBar />

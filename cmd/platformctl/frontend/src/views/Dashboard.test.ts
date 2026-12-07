@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import Dashboard from './Dashboard.svelte';
+import { nav } from '../stores/nav.svelte';
 
 function makeDaemonBinding() {
   return {
@@ -41,6 +42,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  nav.active = 'Dashboard';
   delete (window as Partial<Window>).go;
 });
 
