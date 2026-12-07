@@ -16,6 +16,8 @@ import { MemberTable } from "@/components/features/tenant/member-table";
 import { InvitationForm } from "@/components/features/tenant/invitation-form";
 import { useAuth } from "@/contexts/AuthContext";
 import { useIAM, useApi, useMutation, useToast, useInvitation } from "@/hooks";
+import { useCapabilities } from "@/hooks/use-capabilities";
+import { NotEnabled } from "@/components/features/capabilities/not-enabled";
 import type { IAMUser } from "trusted-platform-sdk";
 import type { Member, TenantRole, SendInvitationInput } from "@/types/tenant";
 
@@ -25,10 +27,17 @@ export default function MembersPage() {
   const iam = useIAM();
   const { create } = useInvitation();
 
+  // #2033: the page reads the members only while the server serves the list.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const usersCap = capability("GET /api/v1/iam/tenants/{tenant}/users");
+  const canList = !capsLoading && usersCap.enabled;
+  const canListRoles = canList && capability("GET /api/v1/iam/tenants/{tenant}/roles").enabled;
+
   // #1992: invitations take one of the tenant's IAM roles.
   const { data: rolesData } = useApi(
     () => (tenantId ? iam.listRoles({ tenantId }) : Promise.resolve({ success: true, data: null })),
-    [tenantId],
+    [tenantId, canListRoles],
+    { enabled: canListRoles },
   );
   const roleNames = React.useMemo(
     () => (rolesData?.roles ?? []).map((r) => r.name).filter((name): name is string => !!name),
@@ -43,8 +52,8 @@ export default function MembersPage() {
     refetch,
   } = useApi(
     () => iam.listUsers({ tenantId: tenantId || "", page: 1, pageSize: 100 }),
-    [tenantId],
-    { enabled: !!tenantId && !authLoading }
+    [tenantId, canList],
+    { enabled: !!tenantId && !authLoading && canList }
   );
 
   // Transform IAM users to Member format for UI compatibility
@@ -153,6 +162,10 @@ export default function MembersPage() {
     }
   };
 
+  if (!capsLoading && !usersCap.enabled) {
+    return <NotEnabled testId="members-not-enabled" title="Members" reason={usersCap.reason} />;
+  }
+
   if (error) {
     return (
       <div className="space-y-6">
@@ -202,7 +215,7 @@ export default function MembersPage() {
             Team Members
           </CardTitle>
           <CardDescription>
-            {isLoading || authLoading ? (
+            {isLoading || authLoading || capsLoading ? (
               <Skeleton className="h-4 w-48" />
             ) : (
               `${members.length} member${members.length !== 1 ? "s" : ""} in your tenant`
