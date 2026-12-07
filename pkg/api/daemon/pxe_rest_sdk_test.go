@@ -44,6 +44,14 @@ import (
 
 // scopedPlatformToken is the platform-token validator for a caller holding
 // scopes: whatever token it presents resolves to them.
+// admitAllMTLS stands in for the webhook's IDevID mTLS check in the SDK
+// round trip, which runs over plain HTTP.
+type admitAllMTLS struct{}
+
+func (admitAllMTLS) Verify(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
+	next(w, r)
+}
+
 type scopedPlatformToken struct {
 	scopes []string
 }
@@ -79,6 +87,10 @@ func servePXEREST(t *testing.T, server platformv1.PXEServiceServer, scopes ...st
 
 	pxe := pxerest.NewPXERouter(logger, server, writer, true)
 	pxe.SetScopeAuthorizer(tokens)
+	// The webhook's IDevID mTLS check is pinned in pkg/webservice/v1/rest/pxe
+	// (row #1695 slice 6); this SDK round trip runs over plain HTTP, so it
+	// stands in a check that admits the caller.
+	pxe.SetMTLSMiddleware(admitAllMTLS{})
 	operator := mux.NewRouter()
 	pxe.RegisterRoutes(operator.PathPrefix("/api/v1").Subrouter())
 	machine := mux.NewRouter()
