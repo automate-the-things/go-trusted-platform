@@ -35,6 +35,7 @@ export interface IAMBindingInterface {
     action: string,
     resource: string,
   ): Promise<Record<string, unknown>>;
+  VerifyToken(token: string): Promise<Record<string, unknown>>;
 }
 
 declare global {

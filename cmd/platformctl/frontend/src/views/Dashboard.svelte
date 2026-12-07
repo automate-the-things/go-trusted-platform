@@ -5,6 +5,7 @@
   import StatusBar from '../components/StatusBar.svelte';
   import Tenants from './Tenants.svelte';
   import Permissions from './Permissions.svelte';
+  import Tokens from './Tokens.svelte';
   import { onMount } from 'svelte';
 
   onMount(() => {
@@ -90,6 +91,7 @@
 
     <Tenants />
     <Permissions />
+    <Tokens />
   </main>
   <StatusBar />
 </div>
