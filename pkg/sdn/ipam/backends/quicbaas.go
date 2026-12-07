@@ -850,6 +850,27 @@ func (d *QuicBaaSBackend) AllocateSpecific(ctx context.Context, req *ipam.Alloca
 		alloc.ExpiresAt = now.Add(pool.DefaultLeaseDuration)
 	}
 
+	if d.allocs != nil {
+		// A record that is not active (expired) gives way; SaveIfAbsent on
+		// the unique Address index then lets one request hold the address.
+		if existing != nil && existing.Status != ipam.AllocationStatusActive {
+			if err := d.allocs.release(ctx, req.RequestedIP); err != nil {
+				return nil, err
+			}
+		}
+		if err := d.UpdatePool(ctx, pool); err != nil {
+			return nil, &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "allocate", Cause: err}
+		}
+		if err := d.allocs.create(ctx, alloc); err != nil {
+			return nil, err
+		}
+		d.logger.Info("specific IP allocated",
+			slog.String("ip", req.RequestedIP.String()),
+			slog.String("pool", req.PoolID),
+			slog.String("device", req.DeviceID))
+		return alloc, nil
+	}
+
 	// Store allocation
 	allocData, err := json.Marshal(alloc)
 	if err != nil {
