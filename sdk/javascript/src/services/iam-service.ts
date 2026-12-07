@@ -157,13 +157,6 @@ interface TestPolicyWire {
   timestamp?: string;
 }
 
-/** The snake_case RotateSecretResponse the REST handler writes. */
-interface RotateSecretWire {
-  client_id?: string;
-  name?: string;
-  client_secret?: string;
-}
-
 /**
  * IAM Service class
  *
@@ -784,23 +777,27 @@ export class IAMService extends BaseService {
    * Posts to the served route `POST /v1/iam/tenants/{tenant}/apps/{id}/rotate`.
    */
   async rotateAppSecret(tenantId: string, clientId: string): Promise<ApiResponse<RotateIAMAppSecretResponse>> {
-    // The server writes the snake_case RotateSecretResponse
-    // ({client_id, name, client_secret}); the SDK type is camelCase.
-    const response = await this.client.post<RotateIAMAppSecretResponse | RotateSecretWire>(
+    const response = await this.client.post<RotateIAMAppSecretResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(tenantId)}/apps/${this.encodePathSegment(clientId)}/rotate`),
       {}
     );
-    const data = response.data as (Partial<RotateIAMAppSecretResponse> & RotateSecretWire) | undefined;
-    if (!data || typeof data !== 'object') {
-      return response as ApiResponse<RotateIAMAppSecretResponse>;
+    if (!response.data) {
+      return response;
     }
+    // The REST handler answers client_id/client_secret (snake case); the
+    // documented response type carries clientId/clientSecret.
+    const raw = response.data as unknown as Record<string, unknown>;
+    const pick = (camel: string, snake: string): string => {
+      const v = raw[camel] ?? raw[snake];
+      return typeof v === 'string' ? v : '';
+    };
     return {
       ...response,
       data: {
-        clientId: data.clientId ?? data.client_id ?? '',
-        name: data.name ?? '',
-        clientSecret: data.clientSecret ?? data.client_secret ?? '',
-        timestamp: data.timestamp ?? '',
+        clientId: pick('clientId', 'client_id'),
+        name: pick('name', 'name'),
+        clientSecret: pick('clientSecret', 'client_secret'),
+        timestamp: pick('timestamp', 'timestamp'),
       },
     };
   }
