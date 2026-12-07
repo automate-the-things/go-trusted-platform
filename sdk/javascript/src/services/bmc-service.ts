@@ -95,6 +95,35 @@ export interface BMCReplaceWebCertificateRequest {
   key_pem: string;
 }
 
+/** Metadata of the certificate a BMC presents (pkg/webservice/v1/bmc FactoryCertMetaResponse). */
+export interface BMCFactoryCertMeta {
+  subject: string;
+  issuer: string;
+  serial_number: string;
+  not_before: string;
+  not_after: string;
+  spki_sha256: string;
+  sha256: string;
+  captured_at: string;
+}
+
+/** One step of a BMC enrolment or restore ceremony. */
+export interface BMCCeremonyStep {
+  name: string;
+  ok: boolean;
+  detail?: string;
+}
+
+/** Response of POST /v1/bmc/{id}/cert/restore. */
+export interface BMCRestoreFactoryCertResponse {
+  device_id: string;
+  endpoint: string;
+  hostname: string;
+  new_cert_meta: BMCFactoryCertMeta;
+  new_cert_pem?: string;
+  steps: BMCCeremonyStep[];
+}
+
 /**
  * The privilege names the user routes accept
  * (pkg/webservice/v1/bmc parsePrivilege).
@@ -289,6 +318,18 @@ export class BMCService extends BaseService {
     request: BMCReplaceWebCertificateRequest,
   ): Promise<ApiResponse<BMCStatusResponse>> {
     return this.client.put<BMCStatusResponse>(this.profilePath(profileID, '/cert'), request, NO_RETRY);
+  }
+
+  /**
+   * Restores the BMC's factory web certificate and pins it on the profile's
+   * enrolled device. Not idempotent, so retries are off.
+   */
+  async restoreFactoryCert(profileID: string | number): Promise<ApiResponse<BMCRestoreFactoryCertResponse>> {
+    return this.client.post<BMCRestoreFactoryCertResponse>(
+      this.profilePath(profileID, '/cert/restore'),
+      {},
+      NO_RETRY,
+    );
   }
 
 
