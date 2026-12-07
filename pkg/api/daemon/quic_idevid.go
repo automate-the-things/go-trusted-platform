@@ -714,6 +714,12 @@ func (h *QUICServiceHandler) handleIAKGenerate(ctx context.Context, req *quicwir
 		}
 	}
 
+	// A held IAK is refused before the TPM is asked to create another, as
+	// the gRPC path does (idevid_grpc_service.go GenerateIAK).
+	if _, heldErr := h.tpm2Service.IAKAttributes(); heldErr == nil {
+		return h.errorResponse(quicwire.StatusAlreadyExists, errors.New("IAK already exists"))
+	}
+
 	// Get EK attributes
 	ekAttrs, err := h.tpm2Service.EKAttributes()
 	if err != nil {
