@@ -26,10 +26,10 @@ import (
 	"math/big"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
+	storagequicbaas "github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/miekg/dns"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -114,27 +114,6 @@ type fakeKeyStoreClient struct {
 	quicbaas.Client
 	security fakeSecurity
 	kv       *fakeKV
-	ds       quicbaas.QRDBKVStore
-}
-
-var errNoDataStore = errors.New("no qrdb data store")
-
-func (f fakeKeyStoreClient) DataStore() (quicbaas.QRDBKVStore, error) {
-	if f.ds == nil {
-		return nil, errNoDataStore
-	}
-	return f.ds, nil
-}
-
-// failingPutStore is a qrdb store whose writes fail.
-type failingPutStore struct {
-	*kvstore.MemoryKVStore
-}
-
-func (failingPutStore) Put(context.Context, string, []byte) error { return errTestPut }
-
-func (failingPutStore) PutIfAbsent(context.Context, string, []byte) (bool, error) {
-	return false, errTestPut
 }
 
 func (f fakeKeyStoreClient) Security() quicbaas.SecurityService { return f.security }
@@ -159,18 +138,27 @@ func newECDSAKMS(t *testing.T) (*fakeKMS, *ecdsa.PublicKey) {
 
 func newTestKeyStore(t *testing.T, k *fakeKMS, kv *fakeKV) *QuicBaaSKMSKeyStore {
 	t.Helper()
-	return newKeyStoreOn(t, k, kv, kvstore.NewMemoryKVStore())
+	return newKeyStoreOn(t, k, kv, newStartedStorage(t))
 }
 
-// newKeyStoreOn builds a key store whose metadata DAO sits on ds; a nil ds
-// gives a store with no DataStore, which writes legacy KV records only.
-func newKeyStoreOn(t *testing.T, k *fakeKMS, kv *fakeKV, ds quicbaas.QRDBKVStore) *QuicBaaSKMSKeyStore {
+// newStartedStorage returns a started in-memory entity storage.
+func newStartedStorage(t *testing.T) *storagequicbaas.MockStorage {
 	t.Helper()
-	store, err := NewQuicBaaSKMSKeyStore(fakeKeyStoreClient{
-		security: fakeSecurity{kms: k},
-		kv:       kv,
-		ds:       ds,
-	})
+	ds := storagequicbaas.NewMockStorage()
+	require.NoError(t, ds.Start(context.Background()))
+	return ds
+}
+
+// newKeyStoreOn returns a key store whose entities live in ds; a nil ds
+// gives a store with no entity DAO, which writes legacy KV records only.
+func newKeyStoreOn(t *testing.T, k *fakeKMS, kv *fakeKV, ds *storagequicbaas.MockStorage) *QuicBaaSKMSKeyStore {
+	t.Helper()
+	client := fakeKeyStoreClient{security: fakeSecurity{kms: k}, kv: kv}
+	var storage storagequicbaas.Storage
+	if ds != nil {
+		storage = ds
+	}
+	store, err := newQuicBaaSKMSKeyStoreOn(client, storage)
 	require.NoError(t, err)
 	return store
 }
@@ -197,7 +185,9 @@ func newFailingKeyStore(t *testing.T, deleteErr error) (*QuicBaaSKMSKeyStore, *f
 	t.Helper()
 	k, _ := newECDSAKMS(t)
 	k.deleteErr = deleteErr
-	return newKeyStoreOn(t, k, &fakeKV{putErr: errTestPut}, failingPutStore{kvstore.NewMemoryKVStore()}), k
+	ds := newStartedStorage(t)
+	ds.PutError = errTestPut
+	return newKeyStoreOn(t, k, &fakeKV{putErr: errTestPut}, ds), k
 }
 
 // generations covers both key-generation paths that clean up after a
@@ -592,8 +582,7 @@ func TestQuicBaaSKMSKeyStore_SecondKSKReplacesTheFirst(t *testing.T) {
 	require.NoError(t, err, "a zone name without its trailing dot names the same zone")
 	assert.Equal(t, first.ID, stored.ID)
 
-	// The in-memory kvstore does not enforce compound unique indexes, so
-	// the replace-on-save path is what keeps one entity per tuple here.
+	// The entity ID is derived from the tuple, so a save replaces in place.
 	assert.Equal(t, 1, entityCount(t, store))
 }
 
@@ -601,7 +590,7 @@ func TestQuicBaaSKMSKeyStore_SecondKSKReplacesTheFirst(t *testing.T) {
 // name, and deleting B's key leaves A's.
 func TestQuicBaaSKMSKeyStore_TenantsDoNotShareZoneKeys(t *testing.T) {
 	ctx := context.Background()
-	ds := kvstore.NewMemoryKVStore()
+	ds := newStartedStorage(t)
 	kA, pubA := newECDSAKMS(t)
 	kB, pubB := newECDSAKMS(t)
 	storeA := newKeyStoreOn(t, kA, &fakeKV{}, ds)
@@ -631,4 +620,50 @@ func TestQuicBaaSKMSKeyStore_TenantsDoNotShareZoneKeys(t *testing.T) {
 	require.NoError(t, err, "deleting tenant B's key leaves tenant A's")
 	assert.Equal(t, ecdsaPublicKeyToBase64(pubA), gotA.PublicKey)
 	assert.Equal(t, 1, entityCount(t, storeA))
+}
+
+// TestNewQuicBaaSKMSKeyStore_EntitiesGoThroughTheClientKV: the public
+// constructor keeps the metadata entities in the client's KV service under
+// their own entity type and an ID derived from (tenant, zone, key type), in
+// a build with no qrdb DAO codec compiled in (#2419).
+func TestNewQuicBaaSKMSKeyStore_EntitiesGoThroughTheClientKV(t *testing.T) {
+	ctx := context.Background()
+	k, pub := newECDSAKMS(t)
+	kv := &fakeKV{}
+	store, err := NewQuicBaaSKMSKeyStore(fakeKeyStoreClient{security: fakeSecurity{kms: k}, kv: kv})
+	require.NoError(t, err)
+
+	_, err = store.GenerateKSK(ctx, "a", "example.com.", dns.ECDSAP256SHA256)
+	require.NoError(t, err)
+
+	require.Len(t, kv.puts, 1)
+	assert.Equal(t, dnssecKeyEntityType, kv.puts[0].EntityType)
+	assert.Equal(t, dnssecKeyMetadataID("a", "example.com", KeyTypeKSK), kv.puts[0].ID)
+
+	got, err := store.GetDNSKEY(ctx, "a", "example.com", KeyTypeKSK)
+	require.NoError(t, err)
+	assert.Equal(t, ecdsaPublicKeyToBase64(pub), got.PublicKey)
+}
+
+// TestQuicBaaSKMSKeyStore_EntityIDCollisionIsRefused: an entity stored under
+// this tuple's ID that names another tuple is never overwritten or returned.
+func TestQuicBaaSKMSKeyStore_EntityIDCollisionIsRefused(t *testing.T) {
+	ctx := context.Background()
+	k, _ := newECDSAKMS(t)
+	ds := newStartedStorage(t)
+	id := dnssecKeyMetadataID("a", "example.com.", KeyTypeKSK)
+	foreign, err := json.Marshal(&DNSSECKeyMetadata{
+		ID: id, KeyID: "other", TenantID: "b", ZoneName: "example.com.", Zone: "example.com", KeyType: KeyTypeKSK,
+	})
+	require.NoError(t, err)
+	ds.SetData(dnssecKeyEntityType, id, foreign)
+	store := newKeyStoreOn(t, k, &fakeKV{}, ds)
+
+	_, err = store.GetDNSKEY(ctx, "a", "example.com.", KeyTypeKSK)
+	assert.ErrorIs(t, err, ErrKeyMetadataMismatch)
+
+	_, err = store.GenerateKSK(ctx, "a", "example.com.", dns.ECDSAP256SHA256)
+	assert.ErrorIs(t, err, ErrKeyMetadataMismatch)
+	assert.Len(t, k.deleted, 1, "the new KMS key is deleted when its metadata cannot be stored")
+	assert.Equal(t, foreign, ds.GetAllData(dnssecKeyEntityType)[id], "the other tuple's entity is kept")
 }
