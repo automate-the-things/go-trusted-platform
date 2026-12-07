@@ -18,12 +18,22 @@ interface DaemonBindingInterface {
   GetServiceStatus(name: string): Promise<Record<string, unknown>>;
 }
 
+/** BMCBinding: a device profile's baseboard management controller (row #2039). */
+export interface BMCBindingInterface {
+  PowerOn(profileID: number): Promise<Record<string, unknown>>;
+  PowerOff(profileID: number): Promise<Record<string, unknown>>;
+  PowerReset(profileID: number): Promise<Record<string, unknown>>;
+  PowerCycle(profileID: number): Promise<Record<string, unknown>>;
+  PowerStatus(profileID: number): Promise<Record<string, unknown>>;
+}
+
 declare global {
   interface Window {
     go: {
       main: {
         ConnectionBinding: ConnectionBindingInterface;
         DaemonBinding: DaemonBindingInterface;
+        BMCBinding: BMCBindingInterface;
       };
     };
   }
@@ -35,6 +45,10 @@ export function getConnectionBinding(): ConnectionBindingInterface {
 
 export function getDaemonBinding(): DaemonBindingInterface {
   return window.go.main.DaemonBinding;
+}
+
+export function getBMCBinding(): BMCBindingInterface {
+  return window.go.main.BMCBinding;
 }
 
 export function isWailsReady(): boolean {
