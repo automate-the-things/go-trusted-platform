@@ -854,6 +854,21 @@ func (d *QuicBaaSBackend) Release(ctx context.Context, ip netip.Addr) error {
 		return ipam.ErrAllocationReleased
 	}
 
+	if d.allocs != nil {
+		// In the entity store a free address keeps no allocation record:
+		// the release deletes the entity, which also drops it from the
+		// PoolID and Address indexes. The pool holds no allocation state,
+		// so there is no pool write to keep in step.
+		if err := d.allocs.release(ctx, ip); err != nil {
+			return err
+		}
+		d.logger.Info("IP released",
+			slog.String("ip", ip.String()),
+			slog.String("pool", alloc.PoolID),
+			slog.String("device", alloc.DeviceID))
+		return nil
+	}
+
 	// Get pool
 	pool, err := d.GetPool(ctx, alloc.PoolID)
 	if err != nil {
