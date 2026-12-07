@@ -13,10 +13,27 @@ import (
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 )
 
-// TenantClientFactory returns a QRDB tenant client. The daemon passes the
-// SDK's TenantMgmtService().Tenant, whose client is the SDK's shared QRDB
-// transport: this package binds a wrapper per tenant and never closes it.
-type TenantClientFactory func() (quicbaassdk.QRDBTenantClient, error)
+// TenantClientFactory resolves the QRDB tenant client for one tenant.
+// NewPerTenantBarrierClient calls it once per tenant, with that tenant's ID,
+// and binds the result: the bound client refuses any request naming another
+// tenant before it reaches the client the factory returned.
+type TenantClientFactory func(tenantID string) (quicbaassdk.QRDBTenantClient, error)
+
+// SDKTenantClientFactory is the production factory over the SDK's tenant
+// service. go-quicbaas sdk/go v0.12.0-alpha has no tenant-bound tenant
+// client: TenantService.Tenant takes no tenant and answers the SDK's shared
+// QRDB transport for every tenant. Isolation on that transport is the bound
+// client's tenant check (every barrier request names its own tenant only)
+// plus the server's per-tenant authorization; the returned client is never
+// closed. A nil service yields a nil factory.
+func SDKTenantClientFactory(svc quicbaassdk.TenantService) TenantClientFactory {
+	if svc == nil {
+		return nil
+	}
+	return func(string) (quicbaassdk.QRDBTenantClient, error) {
+		return svc.Tenant()
+	}
+}
 
 // ErrBarrierTenantMismatch is returned when a tenant-bound barrier client is
 // asked to act on a tenant other than the one it is bound to.
@@ -45,7 +62,7 @@ func ProbeTenantClientFactory(factory TenantClientFactory) error {
 	if factory == nil {
 		return fmt.Errorf("%w: no factory", ErrBarrierClientUnavailable)
 	}
-	tc, err := factory()
+	tc, err := factory(quicbaassdk.SystemTenantID)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrBarrierClientUnavailable, err)
 	}
@@ -89,7 +106,7 @@ func (p *perTenantBarrierClient) clientFor(ctx context.Context, tenantID string)
 	}
 	// The factory and the GetTenant round trip run outside p.mu, so a slow
 	// lookup for one tenant does not block barrier calls for any other.
-	tc, err := p.factory()
+	tc, err := p.factory(tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("resolve tenant barrier client for %s: %w: %w", tenantID, ErrBarrierClientUnavailable, err)
 	}
