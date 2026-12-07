@@ -395,7 +395,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `KeyManagementService.ListKeys` | `GET /keys` | `(dashboard)/kms/page.tsx` | - | `kms.spec.ts` | covered |
 | `KeyManagementService.DeleteKey` | `DELETE /keys/{name}` | `(dashboard)/kms/[id]/page.tsx`<br>`(dashboard)/kms/page.tsx` | - | `kms.spec.ts` | covered |
 | `KeyManagementService.RotateKey` | `POST /keys/{name}/rotate` | `(dashboard)/kms/page.tsx` | - | `kms.spec.ts` | covered |
-| `KeyManagementService.UpdateKeyStatus` | `PUT /keys/{name}/status` | - | - | - | missing |
+| `KeyManagementService.UpdateKeyStatus` | `PUT /keys/{name}/status` | `(dashboard)/kms/[id]/page.tsx` (Disable, Enable) | - | `kms.spec.ts` (mocked) | partial: no real-server spec |
 | `KeyManagementService.ExportKey` | - | `(dashboard)/kms/page.tsx` | - | `kms.spec.ts` | covered |
 | `KeyManagementService.GetKeyVersions` | `GET /keys/{name}/versions` | - | - | - | missing |
 | `KeyManagementService.Encrypt` | `POST /encrypt/{name}` | `(dashboard)/kms/[id]/page.tsx` | - | `kms.spec.ts` | covered |
@@ -794,7 +794,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 17. **PlatformIAMService (2/2): Policy, App**: 7 operations (2 missing, 5 partial): CreatePolicy, GetPolicy, UpdatePolicy, ValidatePolicy, TestPolicy, GetApp, UpdateApp.
 18. **IDevIDService: IDevID, IAK, IAKCSR, LDevID, IDevIDCertificate, IAKCertificate…**: 1 operation left (1 missing): CreateLDevID (no SDK method yet). Covered by #2055: GenerateIAK, HasIAK, DeleteIAK, CreateIAKCSR, InstallIAKCertificate, DeleteIAKCertificate (`devices/idevid/iak`); HasIDevID, InstallIDevIDCertificate, GetDeviceAttributes, FlushTransientContexts, ActivateCredential (`devices/idevid/identity`).
 19. **InvitationService: Invitation, InvitationByToken, AcceptInvitation**: 3 operations (3 missing, 0 partial): GetInvitation, GetInvitationByToken, AcceptInvitation.
-20. **KeyManagementService: Key, KeyStatus, KeyVersion, Encrypt, Decrypt, Rewrap…**: 8 operations left (5 missing, 3 partial): ImportKey, UpdateKeyStatus, GetKeyVersions (#2757), BatchEncrypt, BatchDecrypt, Rewrap; HMAC and VerifyHMAC are withheld on the Crypto tools page until the go-quicbaas pin bump #2735 adopts go-quicbaas#1782. (done: Hash, GenerateRandom, GenerateDataKey, GenerateWrappedDataKey and BackendStatus on the Crypto tools page)
+20. **KeyManagementService: Key, KeyStatus, KeyVersion, Encrypt, Decrypt, Rewrap…**: 8 operations left (4 missing, 4 partial): ImportKey, UpdateKeyStatus (page and mocked spec done, real-server spec left), GetKeyVersions (#2757), BatchEncrypt, BatchDecrypt, Rewrap; HMAC and VerifyHMAC are withheld on the Crypto tools page until the go-quicbaas pin bump #2735 adopts go-quicbaas#1782. (done: Hash, GenerateRandom, GenerateDataKey, GenerateWrappedDataKey and BackendStatus on the Crypto tools page)
 21. **NTPService: Status, Source, Step**: 3 operations (3 missing, 0 partial): GetStatus, ListSources, Step.
 22. **OverlayService: VTEP, VNI, Tunnel, TunnelStat, RemoteMAC, MAC…**: 8 operations (7 missing, 1 partial): ListVTEPs, GetVTEP, DeleteVNI, ListTunnels, GetTunnelStats, ListRemoteMACs, ForgetMAC, GetOverlayStatus.
 23. **DNSService: Zone, Record, DNSSECStatus, Resolve, Register**: 10 operations (5 missing, 5 partial): GetZone, UpdateZone, SignZone, AddRecord, DeleteRecord, UpdateRecord, ListRecords, GetDNSSECStatus, Resolve, Register.

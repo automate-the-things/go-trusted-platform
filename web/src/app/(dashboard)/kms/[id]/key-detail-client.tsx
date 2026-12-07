@@ -38,7 +38,11 @@ interface KeyResponseWire extends KeyWire {
   key?: KeyWire;
   metadata?: KeyWire;
 }
-import { ArrowLeft, Loader2, AlertCircle, RefreshCw, Ban } from "lucide-react";
+import { ArrowLeft, Loader2, AlertCircle, RefreshCw, Ban, CheckCircle } from "lucide-react";
+import { Gated } from "@/components/features/capabilities/gated";
+
+// KeyManagementService.UpdateKeyStatus as the capabilities listing names it.
+const KEY_STATUS_OP = "PUT /api/v1/kms/keys/{name}/status";
 
 /**
  * Key Detail Page
@@ -105,13 +109,14 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
     };
   }, [response]);
 
-  const deleteMutation = useMutation(
-    (keyId: string) => kms.deleteKey({ keyId }),
+  // KeyManagementService.UpdateKeyStatus, PUT /keys/{name}/status (#2057).
+  const statusMutation = useMutation(
+    (status: "ENABLED" | "DISABLED") => kms.updateKeyStatus({ keyId: id, status }),
     {
-      onSuccess: () => {
+      onSuccess: (_data, status) => {
         toast({
           title: "Success",
-          description: "Key disabled successfully",
+          description: status === "DISABLED" ? "Key disabled successfully" : "Key enabled successfully",
         });
         refetch();
       },
@@ -141,7 +146,15 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
       return;
     }
 
-    deleteMutation.mutate(id);
+    statusMutation.mutate("DISABLED");
+  };
+
+  const handleEnable = async () => {
+    if (!keyDetail || !confirm(`Enable key "${keyDetail.name}"? This allows its use again.`)) {
+      return;
+    }
+
+    statusMutation.mutate("ENABLED");
   };
 
   const handleEncrypt = async (plaintext: string): Promise<string> => {
@@ -240,11 +253,21 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
                 <RefreshCw className="mr-2 h-4 w-4" />
                 Rotate
               </Button>
-              <Button variant="outline" size="sm" onClick={handleDisable}>
-                <Ban className="mr-2 h-4 w-4" />
-                Disable
-              </Button>
+              <Gated op={KEY_STATUS_OP}>
+                <Button variant="outline" size="sm" onClick={handleDisable} disabled={statusMutation.isLoading}>
+                  <Ban className="mr-2 h-4 w-4" />
+                  Disable
+                </Button>
+              </Gated>
             </>
+          )}
+          {keyDetail.status === "disabled" && (
+            <Gated op={KEY_STATUS_OP}>
+              <Button variant="outline" size="sm" onClick={handleEnable} disabled={statusMutation.isLoading}>
+                <CheckCircle className="mr-2 h-4 w-4" />
+                Enable
+              </Button>
+            </Gated>
           )}
         </div>
       </div>
