@@ -36,16 +36,7 @@ describe('coverage matrix: RegistryService', () => {
 
   it('names files that exist', () => {
     expect(fs.existsSync(webPath('e2e/real-server/registry-seeded.spec.ts'))).toBe(true);
-    const view = path.resolve(
-      process.cwd(),
-      '..',
-      'cmd',
-      'platformctl',
-      'frontend',
-      'src',
-      'views',
-      'Registry.svelte',
-    );
+    const view = path.resolve(process.cwd(), '..', 'cmd', 'platformctl', 'frontend', 'src', 'views', 'Registry.svelte');
     expect(fs.existsSync(view), view).toBe(true);
   });
 });
