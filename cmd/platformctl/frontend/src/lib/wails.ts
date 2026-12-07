@@ -18,12 +18,23 @@ interface DaemonBindingInterface {
   GetServiceStatus(name: string): Promise<Record<string, unknown>>;
 }
 
+/** Tenant invitation operations (cmd/platformctl/bindings_invitation.go). */
+interface InvitationBindingInterface {
+  /** InvitationService.GetInvitation: resolves to { invitation: {...} }. */
+  GetInvitation(invitationId: number): Promise<Record<string, unknown>>;
+  /** InvitationService.GetInvitationByToken: resolves to { invitation: {...} }. */
+  GetInvitationByToken(token: string): Promise<Record<string, unknown>>;
+  /** InvitationService.AcceptInvitation: resolves to { invitation: {...} }. */
+  AcceptInvitation(token: string, userId: number): Promise<Record<string, unknown>>;
+}
+
 declare global {
   interface Window {
     go: {
       main: {
         ConnectionBinding: ConnectionBindingInterface;
         DaemonBinding: DaemonBindingInterface;
+        InvitationBinding: InvitationBindingInterface;
       };
     };
   }
@@ -35,6 +46,10 @@ export function getConnectionBinding(): ConnectionBindingInterface {
 
 export function getDaemonBinding(): DaemonBindingInterface {
   return window.go.main.DaemonBinding;
+}
+
+export function getInvitationBinding(): InvitationBindingInterface {
+  return window.go.main.InvitationBinding;
 }
 
 export function isWailsReady(): boolean {
