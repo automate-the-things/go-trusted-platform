@@ -280,9 +280,20 @@ func (a *GRPCAdapter) List(ctx context.Context, req *grpcapi.RegistryListRequest
 	if hasMore {
 		artifacts = artifacts[:limit]
 	}
+	// Total counts the images through this page, never the page length
+	// alone: exact on the last page, and a lower bound (one past this
+	// page) while HasMore, as the store is never read in full. A page
+	// past the end proves nothing about the offset, so it answers 0.
+	total := len(artifacts)
+	if total > 0 {
+		total += offset
+	}
+	if hasMore {
+		total++
+	}
 	return &grpcapi.RegistryListResponse{
 		Artifacts: artifacts,
-		Total:     int32(len(artifacts)),
+		Total:     int32(total),
 		HasMore:   hasMore,
 	}, nil
 }
