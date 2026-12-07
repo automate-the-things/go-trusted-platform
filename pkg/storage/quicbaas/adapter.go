@@ -362,6 +362,13 @@ func (d *GenericDAO[E]) ShardID() uint64 {
 	return d.shardID
 }
 
+// RequestTimeout returns the per-request timeout this DAO applies to each
+// storage call (DefaultRequestTimeout unless WithRequestTimeout set it).
+// Callers that page through Storage directly apply it to each page.
+func (d *GenericDAO[E]) RequestTimeout() time.Duration {
+	return d.requestTimeout
+}
+
 // Partition returns the partition name configured for this DAO.
 func (d *GenericDAO[E]) Partition() string {
 	return d.partition
