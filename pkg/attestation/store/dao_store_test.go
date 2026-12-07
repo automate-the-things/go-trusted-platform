@@ -641,3 +641,43 @@ func TestDAOStore_ListEventsSnapshotAcrossMutation(t *testing.T) {
 		})
 	}
 }
+
+// stallingListStorage is a backend whose List never answers: it waits until
+// the caller's context is done and returns its error.
+type stallingListStorage struct {
+	quicbaas.Storage
+}
+
+func (s *stallingListStorage) List(ctx context.Context, entityType string, pageSize uint64, pageToken string, shardID uint64) ([]*service.Entity, string, error) {
+	<-ctx.Done()
+	return nil, "", ctx.Err()
+}
+
+func TestDAOStore_ListsApplyRequestTimeout(t *testing.T) {
+	cases := []struct {
+		name string
+		list func(s *DAOStore) error
+	}{
+		{"ListManifests", func(s *DAOStore) error { _, err := s.ListManifests(ListFilter{}); return err }},
+		{"ListEvents", func(s *DAOStore) error { _, err := s.ListEvents(EventFilter{}); return err }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wrapped := &stallingListStorage{Storage: newDAOTestMock(t)}
+			s, err := NewDAOStore(wrapped, logging.DefaultLogger(), quicbaas.WithRequestTimeout(50*time.Millisecond))
+			if err != nil {
+				t.Fatalf("NewDAOStore: %v", err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- tc.list(s) }()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("%s error = %v, want context.DeadlineExceeded", tc.name, err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%s still waiting on a stalled backend past the 50ms request timeout", tc.name)
+			}
+		})
+	}
+}
