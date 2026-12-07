@@ -271,6 +271,26 @@ describe('BMCService', () => {
     expect(res.data?.steps[0]?.name).toBe('trust');
   });
 
+  it('enableUser posts to /v1/bmc/{id}/users/{slot}/enable with retries off', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { status: 'ok' } });
+
+    const res = await service.enableUser(7, 3);
+
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/bmc/7/users/3/enable', undefined, noRetry);
+    expect(res.data?.status).toBe('ok');
+  });
+
+  it('disableUser posts to /v1/bmc/{id}/users/{slot}/disable with retries off', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { status: 'ok' } });
+
+    const res = await service.disableUser('7', 4);
+
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/bmc/7/users/4/disable', undefined, noRetry);
+    expect(res.data?.status).toBe('ok');
+  });
+
   it('enrollBMC with no options posts an empty body (re-enrolls the enrolled device)', async () => {
     vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { steps: [] } });
 
