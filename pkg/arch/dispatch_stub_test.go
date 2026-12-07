@@ -31,6 +31,7 @@ package arch_test
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
@@ -132,9 +133,10 @@ func checkStubExceptions(findings []dispatchFinding, exceptions []stubException)
 	return errs
 }
 
-// servedBuildTags returns the -tags this test binary was built with, so the
-// check reads the files of the build the daemon serves.
-func servedBuildTags(t *testing.T) []string {
+// servedBuildTags returns the build tags of the build the daemon serves, so
+// the check reads that build's files: the -tags this test binary was built
+// with, or, for an untagged binary, the Makefile's BUILD_TAGS.
+func servedBuildTags(t *testing.T, root string) []string {
 	t.Helper()
 	info, ok := debug.ReadBuildInfo()
 	if ok {
@@ -144,8 +146,21 @@ func servedBuildTags(t *testing.T) []string {
 			}
 		}
 	}
-	t.Fatalf("test binary carries no -tags; run it as: make test-pkg PKG=./pkg/arch/")
-	return nil
+	// A plain `go test` (no -tags) is not the build the daemon serves, so the
+	// test binary's own tag set says nothing about it. The served set is the
+	// Makefile's BUILD_TAGS, which print-build-tags prints (the authoritative
+	// source every tagged run uses), so read it from there.
+	cmd := exec.Command("make", "-s", "--no-print-directory", "print-build-tags")
+	cmd.Dir = root
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("test binary carries no -tags and `make -s print-build-tags` failed: %v", err)
+	}
+	tags := strings.Fields(string(out))
+	if len(tags) == 0 {
+		t.Fatalf("test binary carries no -tags and `make -s print-build-tags` printed none")
+	}
+	return tags
 }
 
 // modulePath reads the module path from go.mod.
@@ -192,7 +207,7 @@ func findingAt(findings []dispatchFinding, op, at string) bool {
 // TestDispatchedOperationsReachRealImplementations is the check itself.
 func TestDispatchedOperationsReachRealImplementations(t *testing.T) {
 	root := moduleRoot(t)
-	cfg := servedDispatchConfig(root, modulePath(t, root), servedBuildTags(t))
+	cfg := servedDispatchConfig(root, modulePath(t, root), servedBuildTags(t, root))
 	rep := runDispatchCheck(cfg)
 	for _, err := range rep.Errs {
 		t.Error(err)
