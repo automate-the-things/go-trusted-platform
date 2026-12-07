@@ -49,15 +49,15 @@ type guardedCreator interface {
 // until the SDK's DataStore() offers PutIfAbsent.
 type QRDBFactory struct {
 	store   quicbaassdk.QRDBKVStore
-	objects *Factory
+	objects trustedca.ACMEStorageFactory
 }
 
 // NewQRDBFactory returns a QRDBFactory over store, delegating nonces and
 // external account bindings to objects. It refuses a nil store or
 // objects factory with NilStorageError, and a store with no guarded create
 // with ErrGuardedCreateUnavailable.
-func NewQRDBFactory(store quicbaassdk.QRDBKVStore, objects *Factory) (*QRDBFactory, error) {
-	if store == nil || objects == nil {
+func NewQRDBFactory(store quicbaassdk.QRDBKVStore, objects trustedca.ACMEStorageFactory) (*QRDBFactory, error) {
+	if store == nil || isNilFactory(objects) {
 		return nil, NilStorageError{}
 	}
 	if _, ok := store.(guardedCreator); !ok {
