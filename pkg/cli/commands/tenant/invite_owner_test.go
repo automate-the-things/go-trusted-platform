@@ -45,6 +45,15 @@ type inviteOwnerServer struct {
 	invMu  sync.Mutex
 	reqs   []*platformv1.CreateInitialAdminInvitationRequest
 	refuse error
+	// lookupFail, when set, is the answer GetTenantByName gives every call.
+	lookupFail error
+}
+
+func (s *inviteOwnerServer) GetTenantByName(ctx context.Context, r *platformv1.GetTenantByNameRequest) (*platformv1.GetTenantByNameResponse, error) {
+	if s.lookupFail != nil {
+		return nil, s.lookupFail
+	}
+	return s.inProcTenantServer.GetTenantByName(ctx, r)
 }
 
 func (s *inviteOwnerServer) CreateInitialAdminInvitation(_ context.Context, r *platformv1.CreateInitialAdminInvitationRequest) (*platformv1.CreateInitialAdminInvitationResponse, error) {
@@ -167,6 +176,42 @@ func TestRunTenantInviteOwner_UnknownTenant(t *testing.T) {
 
 	err := runTenantInviteOwner(flags(cli.OutputFormatTable), &inviteOwnerOptions{
 		Tenant: "nope",
+		Email:  "owner@example.com",
+	})
+	var nf ErrTenantNotFound
+	require.True(t, errors.As(err, &nf), "got %v", err)
+	assert.Empty(t, srv.requests())
+}
+
+// TestRunTenantInviteOwner_LookupFailureNotNotFound asserts a tenant lookup
+// that fails with anything but NotFound is reported as a failed operation
+// carrying the cause, not as an unknown tenant.
+func TestRunTenantInviteOwner_LookupFailureNotNotFound(t *testing.T) {
+	srv, flags := startInviteOwnerServer(t)
+	srv.lookupFail = status.Error(codes.Unavailable, "store offline")
+
+	err := runTenantInviteOwner(flags(cli.OutputFormatTable), &inviteOwnerOptions{
+		Tenant: "acme",
+		Email:  "owner@example.com",
+	})
+	require.Error(t, err)
+	var nf ErrTenantNotFound
+	assert.False(t, errors.As(err, &nf), "a non-NotFound lookup error is not an unknown tenant: %v", err)
+	var opErr ErrOperationFailed
+	require.True(t, errors.As(err, &opErr), "got %v", err)
+	assert.Equal(t, "invite-owner", opErr.Operation)
+	assert.Equal(t, codes.Unavailable, status.Code(err))
+	assert.Empty(t, srv.requests())
+}
+
+// TestRunTenantInviteOwner_LookupNotFound asserts a NotFound lookup answer is
+// reported as an unknown tenant.
+func TestRunTenantInviteOwner_LookupNotFound(t *testing.T) {
+	srv, flags := startInviteOwnerServer(t)
+	srv.lookupFail = status.Error(codes.NotFound, "tenant not found")
+
+	err := runTenantInviteOwner(flags(cli.OutputFormatTable), &inviteOwnerOptions{
+		Tenant: "acme",
 		Email:  "owner@example.com",
 	})
 	var nf ErrTenantNotFound
