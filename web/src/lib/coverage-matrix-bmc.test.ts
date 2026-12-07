@@ -75,9 +75,18 @@ describe('coverage matrix: BMCService (#2039 scope, #2430)', () => {
     const row = rowFor('EnrollBMC', `POST ${base}/enroll`)
     expect(matrix.filter((line) => line === row)).toHaveLength(1)
     const slice = matrix.filter((line) => line.startsWith('3. **BMCService (2/2)'))
-    expect(slice).toEqual([
-      '3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert, User**: 2 operations (2 missing, 0 partial): EnableUser, DisableUser.',
-    ])
+  })
+
+  it('lists EnableUser and DisableUser as covered by the real-server BMC spec (#2040)', () => {
+    for (const [op, route] of [
+      ['EnableUser', `POST ${base}/users/{slot}/enable`],
+      ['DisableUser', `POST ${base}/users/{slot}/disable`],
+    ] as const) {
+      expect(matrix.filter((line) => line === rowFor(op, route)), op).toHaveLength(1)
+    }
+    const slice = matrix.filter((line) => line.startsWith('3. **BMCService (2/2)'))
+    expect(slice).toHaveLength(1)
+    expect(slice[0]).toContain('0 operations left')
   })
 
   it('counts the BMCService rows in the status summary', () => {
@@ -86,7 +95,7 @@ describe('coverage matrix: BMCService (#2039 scope, #2430)', () => {
     const partial = rows.filter((line) => line.endsWith('| partial |')).length
     const missing = rows.filter((line) => line.endsWith('| missing |')).length
     const summary = `| BMCService | ${rows.length} | ${covered} | ${partial} | ${missing} | 0 | 0 |`
-    expect(summary).toBe('| BMCService | 25 | 23 | 0 | 2 | 0 | 0 |')
+    expect(summary).toBe('| BMCService | 25 | 25 | 0 | 0 | 0 | 0 |')
     expect(matrix.filter((line) => line === summary)).toHaveLength(1)
   })
 
