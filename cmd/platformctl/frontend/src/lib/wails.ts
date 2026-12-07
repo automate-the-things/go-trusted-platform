@@ -28,6 +28,15 @@ export interface TenantBindingInterface {
   UpdateTenant(tenantId: string, displayName: string): Promise<Record<string, unknown>>;
 }
 
+export interface IAMBindingInterface {
+  CheckPermission(
+    tenantId: string,
+    subjectId: string,
+    action: string,
+    resource: string,
+  ): Promise<Record<string, unknown>>;
+}
+
 declare global {
   interface Window {
     go: {
@@ -35,6 +44,7 @@ declare global {
         ConnectionBinding: ConnectionBindingInterface;
         DaemonBinding: DaemonBindingInterface;
         TenantBinding: TenantBindingInterface;
+        IAMBinding: IAMBindingInterface;
       };
     };
   }
@@ -50,6 +60,10 @@ export function getDaemonBinding(): DaemonBindingInterface {
 
 export function getTenantBinding(): TenantBindingInterface {
   return window.go.main.TenantBinding;
+}
+
+export function getIAMBinding(): IAMBindingInterface {
+  return window.go.main.IAMBinding;
 }
 
 export function isWailsReady(): boolean {

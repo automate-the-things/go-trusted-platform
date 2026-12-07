@@ -4,6 +4,7 @@
   import Sidebar from '../components/Sidebar.svelte';
   import StatusBar from '../components/StatusBar.svelte';
   import Tenants from './Tenants.svelte';
+  import Permissions from './Permissions.svelte';
   import { onMount } from 'svelte';
 
   onMount(() => {
@@ -88,6 +89,7 @@
     {/if}
 
     <Tenants />
+    <Permissions />
   </main>
   <StatusBar />
 </div>
