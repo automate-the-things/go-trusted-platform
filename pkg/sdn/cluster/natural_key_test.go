@@ -188,3 +188,34 @@ func TestVLANDAO_RecordUnderAnotherIDIsRefused(t *testing.T) {
 	requireVLANCollision(t, err)
 	assert.False(t, exists)
 }
+
+// TestVLANDAO_CreateOverAnotherIDReportsCollision: Create into a slot that
+// holds another VLAN ID's record reports the collision, as the bridge, port
+// and flow DAOs do, instead of claiming the requested VLAN already exists.
+func TestVLANDAO_CreateOverAnotherIDReportsCollision(t *testing.T) {
+	ctx := context.Background()
+	dao, mock := setupMockVLANDAO(t)
+
+	data, err := json.Marshal(&VLANState{ID: 200, Name: "other", Version: 1})
+	require.NoError(t, err)
+	mock.SetData(entityTypeVLAN, 100, data)
+
+	err = dao.Create(ctx, &VLANState{ID: 100, Name: "victim"})
+	var collision ErrNaturalKeyCollision
+	require.Truef(t, errors.As(err, &collision), "want ErrNaturalKeyCollision, got %v", err)
+	assert.Equal(t, entityTypeVLAN, collision.EntityType)
+	assert.Equal(t, "100", collision.RequestedID)
+	assert.Equal(t, "200", collision.StoredID)
+
+	all := mock.GetAllData(entityTypeVLAN)
+	require.Len(t, all, 1)
+	assert.Equal(t, data, all[100])
+
+	// A slot holding the same VLAN ID is still a plain duplicate.
+	data100, err := json.Marshal(&VLANState{ID: 100, Name: "victim", Version: 1})
+	require.NoError(t, err)
+	mock.SetData(entityTypeVLAN, 100, data100)
+	err = dao.Create(ctx, &VLANState{ID: 100, Name: "again"})
+	var dup ErrVLANAlreadyExists
+	require.Truef(t, errors.As(err, &dup), "want ErrVLANAlreadyExists, got %v", err)
+}
