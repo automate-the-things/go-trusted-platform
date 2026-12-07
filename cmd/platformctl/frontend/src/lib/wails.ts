@@ -18,12 +18,21 @@ interface DaemonBindingInterface {
   GetServiceStatus(name: string): Promise<Record<string, unknown>>;
 }
 
+// TenantBindingInterface mirrors cmd/platformctl/bindings_tenant.go; each
+// method answers the protojson (camelCase) form of its response message.
+export interface TenantBindingInterface {
+  ListTenants(limit: number, offset: number): Promise<Record<string, unknown>>;
+  CreateTenant(name: string, displayName: string): Promise<Record<string, unknown>>;
+  DeleteTenant(tenantId: string): Promise<Record<string, unknown>>;
+}
+
 declare global {
   interface Window {
     go: {
       main: {
         ConnectionBinding: ConnectionBindingInterface;
         DaemonBinding: DaemonBindingInterface;
+        TenantBinding: TenantBindingInterface;
       };
     };
   }
@@ -35,6 +44,10 @@ export function getConnectionBinding(): ConnectionBindingInterface {
 
 export function getDaemonBinding(): DaemonBindingInterface {
   return window.go.main.DaemonBinding;
+}
+
+export function getTenantBinding(): TenantBindingInterface {
+  return window.go.main.TenantBinding;
 }
 
 export function isWailsReady(): boolean {
