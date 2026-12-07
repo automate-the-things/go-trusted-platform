@@ -216,6 +216,32 @@ func TestQuicBaaSBackend_NoStore_CreatePoolRefused(t *testing.T) {
 	require.ErrorIs(t, backend.CreatePool(ctx, &ipam.Pool{ID: "p"}), ipam.ErrInvalidPoolName)
 }
 
+// TestQuicBaaSBackend_NoStore_UpdatePoolRefused checks that the raw-KV
+// update, with its hand-written ipam_index name rows, is retired: a backend
+// with no qrdb entity store refuses an update or rename and leaves the pool
+// record and the index rows as they were.
+func TestQuicBaaSBackend_NoStore_UpdatePoolRefused(t *testing.T) {
+	ctx := context.Background()
+	client := NewMockQuicBaaSClient()
+	backend, err := NewQuicBaaSBackend(client, nil)
+	require.NoError(t, err)
+	seedRawPool(t, client, entityTestPool("pool-raw", "raw", "10.55.0.0/24"))
+	indexRows := countRows(t, client, entityTypeIndex)
+
+	renamed := entityTestPool("pool-raw", "raw-2", "10.55.0.0/24")
+	err = backend.UpdatePool(ctx, renamed)
+	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "update without a store: %v", err)
+
+	got, err := backend.GetPool(ctx, "pool-raw")
+	require.NoError(t, err)
+	require.Equal(t, "raw", got.Name)
+	require.Equal(t, indexRows, countRows(t, client, entityTypeIndex))
+
+	// Argument checks still come first.
+	require.ErrorIs(t, backend.UpdatePool(ctx, nil), ipam.ErrInvalidPoolID)
+	require.ErrorIs(t, backend.UpdatePool(ctx, &ipam.Pool{}), ipam.ErrInvalidPoolID)
+}
+
 // Concurrent creates of one name on the entity store leave exactly one
 // pool: the store's unique Name index decides, with no index row to drift.
 func TestQuicBaaSBackend_EntityPools_ConcurrentSameNameOneWins(t *testing.T) {
