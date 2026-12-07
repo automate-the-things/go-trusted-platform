@@ -28,6 +28,30 @@ func newEntityPoolBackend(t *testing.T) (*QuicBaaSBackend, *MockQuicBaaSClient) 
 	return backend, client
 }
 
+// TestQuicBaaSBackend_PingNeedsEntityStore: every pool and allocation call
+// runs only on the qrdb entity store, so a backend built without one is not
+// healthy even when its raw client is started.
+func TestQuicBaaSBackend_PingNeedsEntityStore(t *testing.T) {
+	ctx := context.Background()
+
+	client := NewMockQuicBaaSClient()
+	client.SetStarted(true)
+	raw, err := NewQuicBaaSBackend(client, nil)
+	require.NoError(t, err)
+	require.ErrorIs(t, raw.Ping(ctx), ipam.ErrBackendUnavailable)
+
+	backend, entityClient := newEntityPoolBackend(t)
+	entityClient.SetStarted(true)
+	require.NoError(t, backend.Ping(ctx))
+
+	entityClient.SetStarted(false)
+	require.ErrorIs(t, backend.Ping(ctx), ipam.ErrBackendUnavailable)
+
+	entityClient.SetStarted(true)
+	require.NoError(t, backend.Close())
+	require.ErrorIs(t, backend.Ping(ctx), ipam.ErrBackendUnavailable)
+}
+
 func TestQuicBaaSBackend_EntityPools_CreateResolvesWithoutIndexRows(t *testing.T) {
 	ctx := context.Background()
 	backend, client := newEntityPoolBackend(t)
