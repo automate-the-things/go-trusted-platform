@@ -112,6 +112,9 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
   const [listError, setListError] = useState<string | null>(null);
   // refreshFailed: the failed read was the re-read after a successful write.
   const [refreshFailed, setRefreshFailed] = useState(false);
+  // stale: a write failed and the re-read after it failed too, so the rows
+  // shown may not match the switch; writes stay held until a read succeeds.
+  const [stale, setStale] = useState(false);
   const [busy, setBusy] = useState(false);
   // error: a refused or thrown write only.
   const [error, setError] = useState<string | null>(null);
@@ -155,6 +158,7 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
       setVIPs(list.vips);
       setListError(null);
       setRefreshFailed(false);
+      setStale(false);
       setListed(true);
     }
   }, []);
@@ -202,7 +206,10 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
         // left alone: re-read the list before a retry is offered (busy stays
         // set until the re-read lands).
         setError(res.error.message || 'The gateway refused the change');
-        await load();
+        const reconciled = await load();
+        if (!reconciled && mounted.current) {
+          setStale(true);
+        }
         return false;
       }
       // The switch has changed; a failed re-read is reported as such, never
@@ -300,7 +307,7 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
     }
   };
 
-  const writesDisabled = !isAdmin || busy;
+  const writesDisabled = !isAdmin || busy || stale;
 
   return (
     <Card data-testid="vips-card">
@@ -324,13 +331,22 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
               {error}
             </AlertDescription>
             <AlertDescription className="text-sm">
-              The VIP list below was re-read after the error; check it before retrying.
+              {stale
+                ? 'The VIP list could not be re-read after the error, so the rows below may be stale; changes stay disabled until the list is read again.'
+                : 'The VIP list below was re-read after the error; check it before retrying.'}
             </AlertDescription>
           </Alert>
         )}
 
         {listError !== null &&
-          (refreshFailed ? (
+          (stale ? (
+            <Alert variant="destructive">
+              <AlertTitle>VIP list stale: it could not be re-read after the failed change</AlertTitle>
+              <AlertDescription data-testid="vips-stale" className="whitespace-pre-wrap break-words">
+                {listError}
+              </AlertDescription>
+            </Alert>
+          ) : refreshFailed ? (
             <Alert variant="destructive">
               <AlertTitle>VIP change made; the list could not be re-read</AlertTitle>
               <AlertDescription data-testid="vips-refresh-error" className="whitespace-pre-wrap break-words">
