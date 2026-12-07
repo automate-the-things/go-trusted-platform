@@ -4,11 +4,12 @@ import { describe, expect, it } from 'vitest'
 
 import { webPath } from './web-path'
 
-// #2068: of the 15 TPMService operations of coverage-matrix slice 31, nine are covered by
-// a page that calls the SDK and a real-server spec that performs them; six are partial,
-// with the reason in the status cell: the real-server specs stop the destructive EK/SRK
-// writes at a dismissed confirm, and the Certify spec accepts a refusal. The TPMService
-// summary row, the Total row and the slice 31 line agree with the rows.
+// #2068: of the 15 TPMService operations of coverage-matrix slice 31, ten are covered by
+// a page that calls the SDK and a real-server spec that performs them (Certify included:
+// the harness TPM has an IAK, so its spec requires the signed attestation); five are
+// partial, with the reason in the status cell: the real-server specs stop the destructive
+// EK/SRK writes at a dismissed confirm. The TPMService summary row, the Total row and the
+// slice 31 line agree with the rows.
 
 const matrix = fs
   .readFileSync(path.resolve(process.cwd(), '..', 'docs', 'ui', 'coverage-matrix.md'), 'utf8')
@@ -24,6 +25,7 @@ const slice31Covered = [
   'DeleteAK',
   'Quote',
   'VerifyQuote',
+  'Certify',
 ]
 
 // Operations whose real-server spec does not perform the write, with the reason the
@@ -34,7 +36,6 @@ const slice31Partial: Record<string, RegExp> = {
   ImportEKCertificate: /destructive EK\/SRK writes are not run against the shared real server/,
   CreateSRK: /destructive EK\/SRK writes are not run against the shared real server/,
   DeleteSRK: /destructive EK\/SRK writes are not run against the shared real server/,
-  Certify: /Certify spec accepts a refusal/,
 }
 
 function cells(line: string): string[] {
@@ -130,10 +131,12 @@ describe('coverage matrix: TPMService slice 31', () => {
     expect(total).toEqual(sums.map(String))
   })
 
-  it('records slice 31 by #2068 with its six partial operations', () => {
+  it('records slice 31 by #2068 with its five partial operations', () => {
     const line = matrix.find((l) => l.startsWith('31. **TPMService (1/2)'))
     expect(line).toBeDefined()
-    expect(line).toMatch(/\*\*: 6 operations left \(0 missing, 6 partial\)/)
+    expect(line).toMatch(/\*\*: 5 operations left \(0 missing, 5 partial\)/)
+    expect(line).toMatch(/Covered by #2068:.*\bCertify\b/)
+    expect(line).not.toMatch(/accepts a refusal/)
     expect(line).toMatch(/#2068/)
     for (const op of Object.keys(slice31Partial)) {
       expect(line, op).toMatch(new RegExp(`\\b${op}\\b`))

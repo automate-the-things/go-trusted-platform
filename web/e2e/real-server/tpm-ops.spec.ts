@@ -240,8 +240,9 @@ test.describe('TPM credential and random', () => {
   });
 
   // #2068: Certify has the IAK certify the platform SRK at its persistent
-  // handle. The page shows the signed TPMS_ATTEST when the server certifies
-  // it, and the server's reason when it refuses (a harness TPM with no IAK).
+  // handle. The harness TPM is provisioned with an IAK (platformd.test.yaml
+  // tpm.iak), so the server certifies it and the page shows the signed
+  // TPMS_ATTEST (pkg/api/daemon TestTPMSimulator_CertifySSRK).
   test('certifies the platform SRK by its handle', async ({ adminPage, sdk }) => {
     const sent = tpmRequests(adminPage);
     await adminPage.goto('/tpm/credential');
@@ -263,13 +264,10 @@ test.describe('TPM credential and random', () => {
     await certify.click();
     const resp = await answered;
     expect(resp.request().postDataJSON()).toMatchObject({ keyHandle: handle });
-    if (resp.ok()) {
-      await expect(adminPage.getByTestId('certify-info')).toHaveText(/^[0-9a-f]+$/);
-      await expect(adminPage.getByTestId('certify-signature')).toHaveText(/^[0-9a-f]+$/);
-    } else {
-      await expect(adminPage.getByText('Certify failed').first()).toBeVisible();
-      await expect(adminPage.getByTestId('certify-info')).toHaveCount(0);
-    }
+    expect(resp.ok(), `Certify refused: ${resp.status()} ${await resp.text()}`).toBeTruthy();
+    await expect(adminPage.getByTestId('certify-info')).toHaveText(/^[0-9a-f]+$/);
+    await expect(adminPage.getByTestId('certify-signature')).toHaveText(/^[0-9a-f]+$/);
+    await expect(adminPage.getByText('Certify failed')).toHaveCount(0);
   });
 });
 
