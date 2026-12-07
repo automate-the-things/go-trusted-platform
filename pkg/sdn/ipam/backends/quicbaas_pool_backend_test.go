@@ -109,3 +109,38 @@ func TestQuicBaaSBackend_EntityPools_UpdateRenamesThroughStore(t *testing.T) {
 	require.Zero(t, countRows(t, client, entityTypePool))
 	require.Zero(t, countRows(t, client, entityTypeIndex))
 }
+
+func TestQuicBaaSBackend_EntityPools_DeleteFreesNameAndCIDR(t *testing.T) {
+	ctx := context.Background()
+	backend, client := newEntityPoolBackend(t)
+	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-a", "alpha", "10.47.0.0/24")))
+	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-b", "beta", "10.48.0.0/24")))
+
+	require.NoError(t, backend.DeletePool(ctx, "pool-a"))
+
+	_, err := backend.GetPool(ctx, "pool-a")
+	require.True(t, errors.Is(err, ipam.ErrPoolNotFound), "deleted pool by ID: %v", err)
+	_, err = backend.GetPoolByName(ctx, "alpha")
+	require.True(t, errors.Is(err, ipam.ErrPoolNotFound), "deleted pool by name: %v", err)
+	_, err = backend.GetPoolByCIDR(ctx, netip.MustParsePrefix("10.47.0.0/24"))
+	require.True(t, errors.Is(err, ipam.ErrPoolNotFound), "deleted pool by CIDR: %v", err)
+
+	pools, err := backend.ListPools(ctx)
+	require.NoError(t, err)
+	require.Len(t, pools, 1)
+	require.Equal(t, "pool-b", pools[0].ID)
+
+	// The store dropped the Name and CIDR index entries with the pool, so
+	// both are free for a new pool.
+	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-c", "alpha", "10.47.0.0/24")))
+	got, err := backend.GetPoolByName(ctx, "alpha")
+	require.NoError(t, err)
+	require.Equal(t, "pool-c", got.ID)
+
+	// An unknown pool is reported, and a second delete of one is too.
+	err = backend.DeletePool(ctx, "pool-a")
+	require.True(t, errors.Is(err, ipam.ErrPoolNotFound), "second delete: %v", err)
+
+	require.Zero(t, countRows(t, client, entityTypePool))
+	require.Zero(t, countRows(t, client, entityTypeIndex))
+}
