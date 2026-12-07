@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useParams, usePathname, useRouter } from 'next/navigation';
-import { ArrowLeft, Loader2, Trash2 } from 'lucide-react';
+import { ArrowLeft, Loader2, Pencil, Trash2 } from 'lucide-react';
 import { resolveDynamicId } from '@/utils/dynamic-route';
 import { backendUnavailableReason, errorMessage } from '@/lib/backend-unavailable';
 import { useAuth } from '@/contexts/AuthContext';
@@ -73,6 +73,34 @@ export default function GroupDetailClient() {
         toast({
           title: 'Failed to delete group',
           description: err instanceof Error ? err.message : 'Unknown error',
+          variant: 'destructive',
+        });
+      },
+    },
+  );
+
+  // The Edit form (UpdateGroup): open on the current name and description.
+  const [editing, setEditing] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+
+  const updateMutation = useMutation(
+    async (change: { name: string; description: string }) => {
+      if (!tenantId) throw new Error('No tenant ID');
+      const res = await iam.updateGroup({ tenantId, groupId, ...change });
+      if (res && res.success === false) throw res.error;
+      return res;
+    },
+    {
+      onSuccess: () => {
+        toast({ title: 'Group updated', variant: 'success' });
+        setEditing(false);
+        void refetch();
+      },
+      onError: (err) => {
+        toast({
+          title: 'Failed to update group',
+          description: errorMessage(err),
           variant: 'destructive',
         });
       },
@@ -188,6 +216,12 @@ export default function GroupDetailClient() {
   // The member listing failed on the server; distinct from the mutation
   // 501/503 state, so Add member stays available.
   const listingUnavailable = g?.members_unavailable ?? g?.membersUnavailable;
+  const currentName = g?.name ?? '';
+  const currentDescription = g?.description ?? '';
+  const trimmedName = editName.trim();
+  const trimmedDescription = editDescription.trim();
+  const editUnchanged = trimmedName === currentName && trimmedDescription === currentDescription;
+  const canSave = trimmedName !== '' && !editUnchanged && !updateMutation.isLoading;
 
   return (
     <div className="container mx-auto py-6 space-y-6">
@@ -195,6 +229,20 @@ export default function GroupDetailClient() {
         <Button variant="ghost" size="sm" onClick={() => router.push('/iam/groups')}>
           <ArrowLeft className="h-4 w-4 mr-2" /> Back to Groups
         </Button>
+        <div className="flex items-center gap-2">
+        <Gated op="PUT /api/v1/iam/tenants/{tenant}/groups/{id}">
+          <Button
+            variant="outline"
+            disabled={editing}
+            onClick={() => {
+              setEditName(currentName);
+              setEditDescription(currentDescription);
+              setEditing(true);
+            }}
+          >
+            <Pencil className="h-4 w-4 mr-2" /> Edit
+          </Button>
+        </Gated>
         <Gated op="DELETE /api/v1/iam/tenants/{tenant}/groups/{id}">
           <Button
             variant="destructive"
@@ -208,6 +256,7 @@ export default function GroupDetailClient() {
             <Trash2 className="h-4 w-4 mr-2" /> Delete
           </Button>
         </Gated>
+        </div>
       </div>
 
       <Card>
@@ -216,6 +265,40 @@ export default function GroupDetailClient() {
           <CardDescription>{g?.description || 'No description'}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
+          {editing && (
+            <form
+              className="space-y-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!canSave) return;
+                updateMutation.mutate({ name: trimmedName, description: trimmedDescription });
+              }}
+            >
+              <Input
+                aria-label="Group name"
+                placeholder="Name"
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                className="max-w-sm"
+              />
+              <Input
+                aria-label="Group description"
+                placeholder="Description"
+                value={editDescription}
+                onChange={(e) => setEditDescription(e.target.value)}
+                className="max-w-sm"
+              />
+              <div className="flex gap-2">
+                <Button type="submit" size="sm" disabled={!canSave}>
+                  {updateMutation.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                  Save
+                </Button>
+                <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(false)}>
+                  Cancel
+                </Button>
+              </div>
+            </form>
+          )}
           <div className="flex items-center gap-4">
             <Badge variant="outline">
               {listingUnavailable ? 'members unavailable' : `${members.length} members`}
