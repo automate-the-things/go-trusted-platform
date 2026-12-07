@@ -316,6 +316,79 @@ func TestEntityStorage_NoOptionUnchanged(t *testing.T) {
 	}
 }
 
+// TestEntityStorage_ImportKVMetadata checks that manifests a node stored
+// on the KV path stay readable once WithMetadataDAO is turned on:
+// ImportKVMetadata copies them into entities, with their tags, and a
+// second run imports nothing and overwrites nothing.
+func TestEntityStorage_ImportKVMetadata(t *testing.T) {
+	ctx := context.Background()
+	client := newMockStorageClient()
+	kv, err := NewQuicBaaSStorage(client)
+	if err != nil {
+		t.Fatalf("NewQuicBaaSStorage KV: %v", err)
+	}
+	storeRefs(t, kv, "apps/web:v1", "apps/web:v2", "apps/api:v1")
+
+	mock := quicbaas.NewMockStorage()
+	if err := mock.Start(ctx); err != nil {
+		t.Fatalf("start mock storage: %v", err)
+	}
+	counting := &countingStorage{MockStorage: mock}
+	s, err := NewQuicBaaSStorage(client, WithMetadataDAO(counting, logging.DefaultLogger()))
+	if err != nil {
+		t.Fatalf("NewQuicBaaSStorage DAO: %v", err)
+	}
+
+	// An entity already written on the DAO path is newer than its KV copy.
+	newer := entityTestManifest("sha256:" + strings.Repeat("e", 64))
+	if err := s.StoreManifest(ctx, "apps/web:v2", newer); err != nil {
+		t.Fatalf("StoreManifest: %v", err)
+	}
+
+	n, err := s.ImportKVMetadata(ctx)
+	if err != nil {
+		t.Fatalf("ImportKVMetadata: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("imported %d; want 2", n)
+	}
+	for _, ref := range []string{"apps/web:v1", "apps/api:v1"} {
+		if _, err := s.GetManifest(ctx, ref); err != nil {
+			t.Fatalf("GetManifest(%s) after import: %v", ref, err)
+		}
+	}
+	got, err := s.GetManifest(ctx, "apps/web:v2")
+	if err != nil {
+		t.Fatalf("GetManifest(apps/web:v2): %v", err)
+	}
+	if got.Config.Digest != newer.Config.Digest {
+		t.Fatalf("apps/web:v2 digest = %s; the import overwrote the entity", got.Config.Digest)
+	}
+	if c := counting.Count(entityTypeRegistryTag); c != 3 {
+		t.Fatalf("RegistryTag entities = %d; want 3", c)
+	}
+	res, err := s.ListManifests(ctx, ListOptions{Repository: "apps/web"})
+	if err != nil {
+		t.Fatalf("ListManifests: %v", err)
+	}
+	if len(res.Manifests) != 2 {
+		t.Fatalf("listed %d apps/web manifests; want 2", len(res.Manifests))
+	}
+
+	n, err = s.ImportKVMetadata(ctx)
+	if err != nil {
+		t.Fatalf("second ImportKVMetadata: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("second import copied %d; want 0", n)
+	}
+
+	// Without WithMetadataDAO there is nothing to import into.
+	if n, err := kv.ImportKVMetadata(ctx); err != nil || n != 0 {
+		t.Fatalf("KV-only ImportKVMetadata = %d, %v; want 0, nil", n, err)
+	}
+}
+
 // listRefs lists every manifest reference opts selects on s, following
 // NextCursor to the end; it fails on a duplicate or a runaway cursor.
 func listRefs(t *testing.T, s *QuicBaaSStorage, opts ListOptions) (refs []string, pages int) {
