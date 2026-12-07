@@ -469,7 +469,7 @@ func (r *ToolRegistry) registerTenantTools() {
 				},
 				"passphrase": map[string]interface{}{
 					"type":        "string",
-					"description": "Operator-supplied barrier passphrase (required); never stored or defaulted",
+					"description": "Optional operator-supplied barrier passphrase; never stored or defaulted",
 				},
 				"threshold": map[string]interface{}{
 					"type":        "integer",
@@ -480,7 +480,7 @@ func (r *ToolRegistry) registerTenantTools() {
 					"description": "Shamir share count; must be 0: the per-tenant barrier initializes deterministically and a Shamir request is refused",
 				},
 			},
-			"required": []string{"tenant_id", "passphrase"},
+			"required": []string{"tenant_id"},
 		},
 	})
 

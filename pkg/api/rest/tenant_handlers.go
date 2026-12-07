@@ -1270,11 +1270,6 @@ func (h *TenantHandlers) handleInitTenantBarrier(w http.ResponseWriter, r *http.
 		h.writeError(w, http.StatusBadRequest, ErrInvalidRequestBody{Reason: fmt.Sprintf("tenant barrier init with Shamir threshold %d of %d shares is not supported: the per-tenant barrier initializes with its deterministic credential and returns no shares; send threshold and shares 0", req.Threshold, req.Shares)})
 		return
 	}
-	if req.Passphrase == "" {
-		h.writeError(w, http.StatusBadRequest, ErrInvalidRequestBody{Reason: "passphrase is required"})
-		return
-	}
-
 	if err := h.manager.InitTenantBarrier(ctx, tenantID, []byte(req.Passphrase)); err != nil {
 		h.logger.Error("Failed to init tenant barrier", "error", err, "tenant_id", tenantID)
 		h.writeTenantError(w, "init_tenant_barrier", err)
