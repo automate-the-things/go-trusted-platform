@@ -36,9 +36,11 @@ type eabServer struct {
 	gotGet  *platformv1.GetEABCredentialRequest
 	gotKey  *platformv1.GetEABCredentialByKeyIDRequest
 	gotURL  *platformv1.GetEABEnrollmentURLRequest
+	gotQR   *platformv1.GetEABCredentialQRCodeRequest
 	list    *platformv1.ListEABCredentialsResponse
 	get     *platformv1.GetEABCredentialResponse
 	url     *platformv1.GetEABEnrollmentURLResponse
+	qr      *platformv1.GetEABCredentialQRCodeResponse
 	err     error
 }
 
@@ -211,6 +213,62 @@ func TestEABBinding_GetEnrollmentURLReturnsTheRefusal(t *testing.T) {
 
 	if _, err := binding.GetEnrollmentURL(4, ""); err == nil {
 		t.Fatal("GetEnrollmentURL = nil error, want the server's refusal")
+	}
+}
+
+func (s *eabServer) GetCredentialQRCode(_ context.Context, req *platformv1.GetEABCredentialQRCodeRequest) (*platformv1.GetEABCredentialQRCodeResponse, error) {
+	s.gotQR = req
+	return s.qr, s.err
+}
+
+func TestEABBinding_GetCredentialQRCodeReturnsADataURL(t *testing.T) {
+	server := &eabServer{qr: &platformv1.GetEABCredentialQRCodeResponse{
+		QrCode:      []byte{0x89, 'P', 'N', 'G'},
+		ContentType: "image/png",
+	}}
+	binding := eabBindingOver(t, server)
+
+	img, err := binding.GetCredentialQRCode(4, 128)
+	if err != nil {
+		t.Fatalf("GetCredentialQRCode: %v", err)
+	}
+	if server.gotQR.GetCredentialId() != 4 || server.gotQR.GetSize() != 128 {
+		t.Fatalf("request = %v, want credential 4 size 128", server.gotQR)
+	}
+	if img != "data:image/png;base64,iVBORw==" {
+		t.Fatalf("img = %q, want the PNG as a data URL", img)
+	}
+}
+
+func TestEABBinding_GetCredentialQRCodeDefaultsToPNG(t *testing.T) {
+	binding := eabBindingOver(t, &eabServer{qr: &platformv1.GetEABCredentialQRCodeResponse{
+		QrCode: []byte{0x89, 'P', 'N', 'G'},
+	}})
+
+	img, err := binding.GetCredentialQRCode(4, 0)
+	if err != nil {
+		t.Fatalf("GetCredentialQRCode: %v", err)
+	}
+	if img != "data:image/png;base64,iVBORw==" {
+		t.Fatalf("img = %q, want an image/png data URL", img)
+	}
+}
+
+func TestEABBinding_GetCredentialQRCodeRefusesAnEmptyAnswer(t *testing.T) {
+	binding := eabBindingOver(t, &eabServer{qr: &platformv1.GetEABCredentialQRCodeResponse{}})
+
+	_, err := binding.GetCredentialQRCode(4, 0)
+	var none *NoQRCodeError
+	if !errors.As(err, &none) || none.ID != 4 {
+		t.Fatalf("err = %v, want NoQRCodeError{4}", err)
+	}
+}
+
+func TestEABBinding_GetCredentialQRCodeReturnsTheRefusal(t *testing.T) {
+	binding := eabBindingOver(t, &eabServer{err: errors.New("not found")})
+
+	if _, err := binding.GetCredentialQRCode(4, 0); err == nil {
+		t.Fatal("GetCredentialQRCode = nil error, want the server's refusal")
 	}
 }
 
