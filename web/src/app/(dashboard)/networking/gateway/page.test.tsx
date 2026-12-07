@@ -2,14 +2,16 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SERVICE_NOT_CONFIGURED } from "trusted-platform-sdk";
 
-// #1844: the page reads the reported-gateways telemetry (useReportedGateways)
-// and four local gateway endpoints through useGateway; both network
-// boundaries are mocked here.
+// #1844: the page reads the reported-gateways telemetry (useGatewaySnapshots,
+// the ListGatewaySnapshots RPC since #2051) and four local gateway endpoints
+// through useGateway; both network boundaries are mocked here.
 
 type Reported = {
   gateways: Array<Record<string, unknown>>;
   isLoading: boolean;
   error: string | null;
+  withheld: string | null;
+  notConfigured: boolean;
   refetch: ReturnType<typeof vi.fn>;
 };
 
@@ -28,7 +30,13 @@ vi.mock("@/hooks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks")>()),
   useGateway: () => gateway,
   useToast: () => ({ toast }),
-  useReportedGateways: () => reported.current,
+  useGatewaySnapshots: () => reported.current,
+  useGatewaySnapshot: () => ({ snapshot: null, error: null }),
+}));
+
+// The Admitted VTEPs card is covered in page.snapshots.test.tsx.
+vi.mock("@/components/features/networking/gateway-admitted-vteps", () => ({
+  GatewayAdmittedVTEPsCard: () => null,
 }));
 
 // This file renders without a PlatformProvider; the gated BGP peer and IP
@@ -83,7 +91,13 @@ function statValue(label: string): string {
 beforeEach(() => {
   for (const fn of Object.values(gateway)) fn.mockReset();
   toast.mockReset();
-  reported.current = { gateways: [], isLoading: false, error: null, refetch: vi.fn().mockResolvedValue(undefined) };
+  reported.current = {
+    gateways: [],
+    isLoading: false,
+    error: null,
+    withheld: null,
+    notConfigured: false,
+    refetch: vi.fn().mockResolvedValue(undefined) };
 });
 
 afterEach(() => {
