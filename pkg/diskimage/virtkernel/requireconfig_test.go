@@ -202,6 +202,8 @@ var requiredSymbols = []string{
 	// hardening
 	"CONFIG_MODULE_SIG_FORCE", "CONFIG_SECURITY_LOCKDOWN_LSM", "CONFIG_IMA_APPRAISE", "CONFIG_SCHED_CORE",
 	"CONFIG_CRYPTO_FIPS", "CONFIG_CRYPTO_DRBG",
+	// LUKS2 unlock: go-luks2 needs the kernel keyring (docs/luks/engineering.md section 10)
+	"CONFIG_KEYS",
 }
 
 func TestPlatformRequiredFragment_CarriesTheRequiredList(t *testing.T) {
