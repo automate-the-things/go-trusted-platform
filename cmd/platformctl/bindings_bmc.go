@@ -206,3 +206,35 @@ func (b *BMCBinding) GetSystemInfo(profileID uint64) (map[string]interface{}, er
 	}
 	return protoToMap(resp)
 }
+
+// Provision starts a bare-metal install on a device profile's server through
+// its BMC. isoURL names the installer image; empty leaves the choice to the
+// server's configured default.
+func (b *BMCBinding) Provision(profileID uint64, isoURL string) (map[string]interface{}, error) {
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := cl.BMC().Provision(b.conn.ctx, &platformv1.BMCProvisionRequest{
+		ProfileId: profileID,
+		IsoUrl:    strings.TrimSpace(isoURL),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return protoToMap(resp)
+}
+
+// ProvisionStatus reads the progress of the bare-metal install on a device
+// profile's server: its stage, message and timestamps.
+func (b *BMCBinding) ProvisionStatus(profileID uint64) (map[string]interface{}, error) {
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := cl.BMC().ProvisionStatus(b.conn.ctx, &platformv1.BMCProvisionStatusRequest{ProfileId: profileID})
+	if err != nil {
+		return nil, err
+	}
+	return protoToMap(resp)
+}
