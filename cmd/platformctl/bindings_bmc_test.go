@@ -477,3 +477,45 @@ func TestBMCBinding_ProvisionNeedsAConnection(t *testing.T) {
 		t.Fatal("ProvisionStatus without a connection returned no error")
 	}
 }
+
+// certServer answers GetWebCertificate with a fixed certificate and records
+// the profile it was asked for.
+type certServer struct {
+	platformv1.UnimplementedBMCServiceServer
+	profile uint64
+}
+
+func (s *certServer) GetWebCertificate(_ context.Context, req *platformv1.BMCGetWebCertificateRequest) (*platformv1.BMCGetWebCertificateResponse, error) {
+	s.profile = req.GetProfileId()
+	return &platformv1.BMCGetWebCertificateResponse{
+		Subject:                 "CN=bmc-7",
+		Issuer:                  "CN=Platform CA",
+		SerialNumber:            "0a1b",
+		DaysRemaining:           90,
+		SubjectAlternativeNames: []string{"bmc-7.lan"},
+		Fingerprint:             "AB:CD",
+	}, nil
+}
+
+func TestBMCBinding_GetWebCertificateReturnsTheCertificate(t *testing.T) {
+	server := &certServer{}
+	binding := bmcBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, BMC: server})
+
+	result, err := binding.GetWebCertificate(7)
+	if err != nil {
+		t.Fatalf("GetWebCertificate: %v", err)
+	}
+	if server.profile != 7 || result["subject"] != "CN=bmc-7" || result["issuer"] != "CN=Platform CA" ||
+		result["serialNumber"] != "0a1b" || result["fingerprint"] != "AB:CD" {
+		t.Fatalf("profile %d, result %v; want profile 7 and the bmc-7 certificate", server.profile, result)
+	}
+}
+
+func TestBMCBinding_GetWebCertificateNeedsAConnection(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	binding := NewBMCBinding(logger, NewConnectionBinding(logger))
+
+	if _, err := binding.GetWebCertificate(1); err == nil {
+		t.Fatal("GetWebCertificate without a connection returned no error")
+	}
+}
