@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -147,6 +148,52 @@ func TestQuicBaaSBackend_EntityDeviceAllocations_ListAndRelease(t *testing.T) {
 	others, err := backend.GetAllocationsByDevice(ctx, "dev-2")
 	require.NoError(t, err)
 	require.Len(t, others, 1)
+
+	require.Zero(t, countRows(t, client, entityTypeAllocation))
+}
+
+func TestQuicBaaSBackend_EntityRenewAndExpire_WriteThroughStore(t *testing.T) {
+	ctx := context.Background()
+	backend, client := newEntityPoolBackend(t)
+	pool := entityTestPool("pool-a", "alpha", "10.58.0.0/24")
+	pool.DefaultLeaseDuration = time.Hour
+	pool.InactivityTimeout = time.Minute
+	require.NoError(t, backend.CreatePool(ctx, pool))
+
+	stale := time.Now().Add(-time.Hour)
+	fresh := netip.MustParseAddr("10.58.0.10")
+	idle := netip.MustParseAddr("10.58.0.11")
+	for _, a := range []*ipam.Allocation{
+		{IP: fresh, PoolID: "pool-a", DeviceID: "dev-1", LastSeen: stale, ExpiresAt: time.Now().Add(time.Minute)},
+		{IP: idle, PoolID: "pool-a", DeviceID: "dev-2", LastSeen: stale},
+	} {
+		a.Status = ipam.AllocationStatusActive
+		require.NoError(t, backend.allocs.create(ctx, a))
+	}
+
+	// Renew stores the new LastSeen and the extended lease.
+	require.NoError(t, backend.Renew(ctx, fresh))
+	renewed, err := backend.GetAllocation(ctx, fresh)
+	require.NoError(t, err)
+	require.WithinDuration(t, time.Now(), renewed.LastSeen, time.Minute)
+	require.WithinDuration(t, time.Now().Add(time.Hour), renewed.ExpiresAt, time.Minute)
+
+	// ExpireInactive marks the idle allocation expired in the store.
+	expired, err := backend.ExpireInactive(ctx, "pool-a")
+	require.NoError(t, err)
+	require.Len(t, expired, 1)
+	require.Equal(t, idle, expired[0].IP)
+	got, err := backend.GetAllocation(ctx, idle)
+	require.NoError(t, err)
+	require.Equal(t, ipam.AllocationStatusExpired, got.Status)
+	got, err = backend.GetAllocation(ctx, fresh)
+	require.NoError(t, err)
+	require.Equal(t, ipam.AllocationStatusActive, got.Status)
+
+	// The expired address can be requested again.
+	again, err := backend.AllocateSpecific(ctx, &ipam.AllocationRequest{PoolID: "pool-a", DeviceID: "dev-3", RequestedIP: idle})
+	require.NoError(t, err)
+	require.Equal(t, "dev-3", again.DeviceID)
 
 	require.Zero(t, countRows(t, client, entityTypeAllocation))
 }
