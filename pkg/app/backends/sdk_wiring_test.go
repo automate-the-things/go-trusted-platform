@@ -74,6 +74,29 @@ func TestWireSDKBackends_WiresLUKS(t *testing.T) {
 	}
 }
 
+// TestWireSDKBackends_WiresLUKSEnrolmentHandlers: the wired backend carries
+// the default FIDO2 and TPM enrolment handlers, so FIDO2 and TPM keyslot
+// enrolment reach the authenticator and the TPM instead of answering "not
+// wired". Both handlers open their hardware lazily, per operation.
+func TestWireSDKBackends_WiresLUKSEnrolmentHandlers(t *testing.T) {
+	target := &recordingSDKTarget{}
+	src := SDKBackendSources{SDK: &fakeQuicbaasClient{}}
+
+	if err := WireSDKBackends(target, src, logging.DefaultLogger()); err != nil {
+		t.Fatalf("WireSDKBackends: %v", err)
+	}
+	b, ok := target.luks.(*LUKSBackend)
+	if !ok || b == nil {
+		t.Fatalf("LUKS backend = %T, want a non-nil *LUKSBackend", target.luks)
+	}
+	if _, ok := b.fido2.(LUKSFIDO2EnrollingHandler); !ok {
+		t.Errorf("fido2 handler = %T, want the default enrolling handler", b.fido2)
+	}
+	if b.tpm == nil {
+		t.Error("tpm handler = nil, want the default TPM sealer")
+	}
+}
+
 // TestWireSDKBackends_SetsTheClusterServicer verifies the cluster servicer in
 // the sources reaches the daemon.
 func TestWireSDKBackends_SetsTheClusterServicer(t *testing.T) {
