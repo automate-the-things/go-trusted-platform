@@ -16,6 +16,7 @@ import type {
   RevokeCertificateRequest,
   RenewCertificateRequest,
   VerifyCertificateRequest,
+  SignCSRRequest,
   GetCAInfoResponse,
   IssueCertificateResponse,
   GetCertificateResponse,
@@ -51,6 +52,30 @@ function toWireCertificateRequest(request: CertificateRequest): Record<string, u
     wire.isCa = isCA;
   }
   return wire;
+}
+
+/** Strips a protobuf enum prefix (CERTIFICATE_STATUS_VALID -> VALID). */
+function stripEnumPrefix<T extends string>(prefix: string, value: unknown): T {
+  const name = typeof value === 'string' ? value : '';
+  return (name.startsWith(prefix) ? name.slice(prefix.length) : name || 'UNSPECIFIED') as T;
+}
+
+/**
+ * Maps a protobuf JSON certificate (enum names, isCa, base64 pem bytes) to the
+ * declared Certificate type.
+ */
+function fromWireCertificate(wire: Record<string, unknown>): Certificate {
+  const { isCa, isCA, status, keyAlgorithm, pem, ...rest } = wire;
+  const cert = {
+    ...rest,
+    status: stripEnumPrefix<Certificate['status']>('CERTIFICATE_STATUS_', status),
+    keyAlgorithm: stripEnumPrefix<Certificate['keyAlgorithm']>('KEY_ALGORITHM_', keyAlgorithm),
+    isCA: Boolean(isCa ?? isCA),
+  } as unknown as Certificate;
+  if (typeof pem === 'string' && pem !== '') {
+    cert.pem = pem.startsWith('-----BEGIN') ? pem : atob(pem);
+  }
+  return cert;
 }
 
 /**
@@ -175,6 +200,28 @@ export class CAService extends BaseService {
    */
   async verifyCertificate(request: VerifyCertificateRequest): Promise<ApiResponse<VerifyCertificateResponse>> {
     return this.client.post<VerifyCertificateResponse>(this.buildUrl('/certificates/verify'), request);
+  }
+
+  /**
+   * Sign a PEM-encoded CSR with this CA (POST /api/v1/ca/sign-csr).
+   * The server refuses every request when the daemon has no KMS.
+   */
+  async signCSR(request: SignCSRRequest): Promise<ApiResponse<IssueCertificateResponse>> {
+    // Signing is not idempotent: a retried POST after a lost response would
+    // issue a second certificate for the same CSR.
+    const res = await this.client.post<IssueCertificateResponse>(
+      this.buildUrl('/sign-csr'),
+      {
+        csrPem: request.csrPem,
+        validDays: request.validDays,
+      },
+      { retry: { enabled: false } }
+    );
+    const wireCert = res.data?.certificate as unknown as Record<string, unknown> | undefined;
+    if (!res.data || !wireCert) {
+      return res;
+    }
+    return { ...res, data: { ...res.data, certificate: fromWireCertificate(wireCert) } };
   }
 
   /**

@@ -365,6 +365,7 @@ export type {
   RevokeCertificateRequest,
   RenewCertificateRequest,
   VerifyCertificateRequest,
+  SignCSRRequest,
   ListCertificatesOptions,
   GetCAInfoResponse,
   IssueCertificateResponse,
