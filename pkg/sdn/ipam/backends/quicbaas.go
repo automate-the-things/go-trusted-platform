@@ -9,7 +9,6 @@
 package backends
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -393,6 +392,14 @@ func (d *QuicBaaSBackend) UpdatePool(ctx context.Context, pool *ipam.Pool) error
 		return err
 	}
 
+	// A rename runs only on the qrdb entity store, which moves the unique
+	// Name index with the pool in one write. The raw-KV rename with its
+	// hand-written ipam_index name rows is retired: a backend built without
+	// a store (rows not yet moved by MigrateLegacy) refuses it.
+	if d.pools == nil && pool.Name != existing.Name {
+		return ipam.ErrBackendUnavailable
+	}
+
 	if pool.CIDR != existing.CIDR {
 		return &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "update", Cause: ipam.ErrInvalidCIDR}
 	}
@@ -410,62 +417,23 @@ func (d *QuicBaaSBackend) UpdatePool(ctx context.Context, pool *ipam.Pool) error
 		pool.AvailableIPs = pool.TotalIPs - pool.AllocatedIPs
 	}
 
-	// Check for name conflict if name changed. The entity store checks the
-	// name through its own Name index in update, so only the legacy path
-	// reads an ipam_index row here.
-	if d.pools == nil && pool.Name != existing.Name {
-		if err := d.checkPoolNameConflict(ctx, pool.Name, pool.ID); err != nil {
-			return err
-		}
-	}
-
 	pool.UpdatedAt = time.Now()
 
 	if d.pools != nil {
-		// The store moves the Name index with the pool in one write.
+		// The store checks the new name against its Name index and moves
+		// the index with the pool in one write.
 		return d.pools.update(ctx, pool)
 	}
 
+	// A legacy pool keeps its name, so its ipam_index rows stay as they
+	// are and only the pool record is written.
 	data, err := json.Marshal(pool)
 	if err != nil {
 		return &ipam.ErrSerialization{EntityType: "pool", Operation: "marshal", Cause: err}
 	}
-
-	// On a rename the new name index goes first and the pool record is the
-	// commit point; the old name index is dropped only after it.
-	renamed := pool.Name != existing.Name
-	newNameIndexID := nameIndexKey(pool.Name)
-	if renamed {
-		if err := d.client.Put(ctx, entityTypeIndex, newNameIndexID, []byte(pool.ID)); err != nil {
-			return &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "update", Cause: err}
-		}
+	if err := d.client.Put(ctx, entityTypePool, stringToID(pool.ID), data); err != nil {
+		return &ipam.ErrStorageOperation{Operation: "put", Key: pool.ID, Cause: err}
 	}
-
-	poolID := stringToID(pool.ID)
-	if err := d.client.Put(ctx, entityTypePool, poolID, data); err != nil {
-		// As in CreatePool: undo the new name index only when the pool
-		// record is read back without this write; when the outcome is
-		// unknown both name rows stay and readers keep the one whose name
-		// the pool carries.
-		switch d.poolWriteOutcome(ctx, poolID, data) {
-		case poolWriteCommitted:
-			d.logger.Warn("pool write reported an error but committed",
-				slog.String("id", pool.ID), slog.String("error", err.Error()))
-		case poolWriteNotCommitted:
-			if renamed {
-				d.undoIndexRows(ctx, pool.ID, newNameIndexID)
-			}
-			return &ipam.ErrStorageOperation{Operation: "put", Key: pool.ID, Cause: err}
-		default:
-			return &ipam.ErrStorageOperation{Operation: "put", Key: pool.ID, Cause: err}
-		}
-	}
-
-	if renamed {
-		// A row left behind here is stale and ignored by every reader.
-		d.deleteOwnedIndexRow(ctx, pool.ID, nameIndexKey(existing.Name))
-	}
-
 	return nil
 }
 
@@ -1204,66 +1172,6 @@ func (d *QuicBaaSBackend) Close() error {
 }
 
 // Helper functions
-
-// checkPoolNameConflict checks if a pool name already exists.
-func (d *QuicBaaSBackend) checkPoolNameConflict(ctx context.Context, name, excludePoolID string) error {
-	data, found, err := d.client.Get(ctx, entityTypeIndex, nameIndexKey(name))
-	if err != nil {
-		return &ipam.ErrStorageOperation{Operation: "get", Key: "name:" + name, Cause: err}
-	}
-	if !found || string(data) == excludePoolID {
-		return nil
-	}
-	// Only a live pool that still carries the name is a conflict; a stale
-	// row (pool gone or renamed) is overwritten by the caller. The caller
-	// holds poolMu, so no create or rename of this backend is in progress:
-	// a row whose pool record is missing is not a pending write.
-	other, err := d.GetPool(ctx, string(data))
-	if err != nil {
-		if errors.Is(err, ipam.ErrPoolNotFound) {
-			return nil
-		}
-		return err
-	}
-	if other.Name == name {
-		return ipam.ErrPoolNameExists
-	}
-	return nil
-}
-
-// undoIndexRows deletes ipam_index rows written by a pool write that did not
-// commit, best effort: a row it cannot delete is stale and readers ignore it.
-// poolWriteResult is what a read-back says about a pool write that
-// returned an error.
-type poolWriteResult int
-
-const (
-	poolWriteUnknown poolWriteResult = iota
-	poolWriteCommitted
-	poolWriteNotCommitted
-)
-
-// poolWriteOutcome reads the pool record back after a failed Put. The
-// caller holds poolMu, so no other write of this backend changed the
-// record in between: the stored bytes equal to data mean the write
-// committed, other or no bytes mean it did not, and a read error leaves
-// the outcome unknown.
-func (d *QuicBaaSBackend) poolWriteOutcome(ctx context.Context, poolID uint64, data []byte) poolWriteResult {
-	stored, found, err := d.client.Get(ctx, entityTypePool, poolID)
-	if err != nil {
-		return poolWriteUnknown
-	}
-	if found && bytes.Equal(stored, data) {
-		return poolWriteCommitted
-	}
-	return poolWriteNotCommitted
-}
-
-func (d *QuicBaaSBackend) undoIndexRows(ctx context.Context, poolID string, ids ...uint64) {
-	for _, id := range ids {
-		d.deleteOwnedIndexRow(ctx, poolID, id)
-	}
-}
 
 // deleteOwnedIndexRow deletes the ipam_index row id only while it still
 // names poolID, so a row another pool has since taken over is kept. The
