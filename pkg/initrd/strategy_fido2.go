@@ -15,7 +15,11 @@ package initrd
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"fmt"
+	"sort"
+	"strconv"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/fido2"
@@ -23,6 +27,17 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/fips"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/luks"
+)
+
+const (
+	// fido2RelyingPartyID is the relying party of every initrd FIDO2 enrolment.
+	fido2RelyingPartyID = "luks-root"
+
+	// fido2SaltSize is the hmac-secret salt length when the enrolment returns none.
+	fido2SaltSize = 32
+
+	// fido2DefaultTimeout bounds a touch when the config sets no unlock timeout.
+	fido2DefaultTimeout = 30 * time.Second
 )
 
 // FIDO2Strategy unlocks using FIDO2 hardware security key
@@ -89,8 +104,8 @@ func (s *FIDO2Strategy) Unlock(ctx context.Context, volume *luks.VolumeConfig) e
 		s.logger.Debugf("Trying FIDO2 slot %d", slot.Index)
 		s.logger.Info("Please touch your security key...")
 
-		// Load authentication config from slot metadata
-		authConfig, err := s.loadAuthConfig(slot)
+		// Load the credential and salt recorded in the slot's LUKS2 token
+		authConfig, err := s.loadAuthConfig(ctx, volume.DevicePath, slot)
 		if err != nil {
 			s.logger.Warnf("Failed to load auth config for slot %d: %v", slot.Index, err)
 			continue
@@ -145,10 +160,17 @@ func (s *FIDO2Strategy) Install(ctx context.Context, volume *luks.VolumeConfig, 
 		return &MessageError{Msg: "no FIDO2 key slot configured"}
 	}
 
+	// Boot can only rederive the key from the credential and salt kept in a
+	// LUKS2 token, so a handler without a token area cannot hold this slot.
+	tokens, ok := s.platform.LUKS.(luks.TokenHandler)
+	if !ok {
+		return &MessageError{Msg: "LUKS handler cannot store FIDO2 token metadata"}
+	}
+
 	// Create enrollment config
 	enrollConfig := &fido2.EnrollmentConfig{
 		RelyingParty: fido2.RelyingParty{
-			ID:   "luks-root",
+			ID:   fido2RelyingPartyID,
 			Name: fmt.Sprintf("LUKS %s", volume.MappingName),
 		},
 		User: fido2.User{
@@ -167,10 +189,25 @@ func (s *FIDO2Strategy) Install(ctx context.Context, volume *luks.VolumeConfig, 
 		return &WrappedError{Msg: "failed to enroll FIDO2 key", Err: err}
 	}
 
-	// The FIDO2 handler should return a key derived from the HMAC secret
-	// For now, we'll use the credential ID as the key material
-	// In production, this would be the HMAC-secret derived key
-	key := result.CredentialID[:32] // Use first 32 bytes
+	if len(result.CredentialID) == 0 {
+		return &MessageError{Msg: "FIDO2 enrollment returned no credential ID"}
+	}
+	salt := result.Salt
+	if len(salt) == 0 {
+		salt = make([]byte, fido2SaltSize)
+		if _, err := rand.Read(salt); err != nil {
+			return &WrappedError{Msg: "failed to generate FIDO2 salt", Err: err}
+		}
+	}
+
+	// The keyslot holds the hmac-secret the authenticator derives from the
+	// credential and salt, the same derivation Unlock performs at boot. The
+	// credential ID is public and is never key material.
+	s.logger.Info("Please touch your security key again to derive the unlock key...")
+	key, err := s.platform.FIDO2.UnlockWithKey(s.authConfig(fido2RelyingPartyID, result.CredentialID, salt))
+	if err != nil {
+		return &WrappedError{Msg: "failed to derive FIDO2 unlock key", Err: err}
+	}
 
 	// Add the key to the LUKS key slot
 	// Use FIPS-appropriate PBKDF (auto-detected from kernel)
@@ -186,37 +223,113 @@ func (s *FIDO2Strategy) Install(ctx context.Context, volume *luks.VolumeConfig, 
 		return &WrappedError{Msg: fmt.Sprintf("failed to add key to LUKS slot %d", targetSlot.Index), Err: err}
 	}
 
-	// Store enrollment metadata in slot
-	s.storeEnrollmentMetadata(targetSlot, result)
+	// Record credential, salt and relying party for boot
+	if err := s.storeEnrollmentMetadata(ctx, tokens, volume.DevicePath, targetSlot, result.CredentialID, salt); err != nil {
+		// Without its token the slot can never be unlocked; do not leave it behind.
+		if killErr := s.platform.LUKS.KillSlot(ctx, volume.DevicePath, targetSlot.Index); killErr != nil {
+			s.logger.Warnf("Failed to kill FIDO2 slot %d after token write failure: %v", targetSlot.Index, killErr)
+		}
+		return &WrappedError{Msg: fmt.Sprintf("failed to store FIDO2 token for LUKS slot %d", targetSlot.Index), Err: err}
+	}
 
 	s.logger.Infof("Successfully installed FIDO2 strategy in slot %d", targetSlot.Index)
 	return nil
 }
 
-// loadAuthConfig loads authentication configuration from key slot
-func (s *FIDO2Strategy) loadAuthConfig(slot luks.KeySlot) (*fido2.AuthenticationConfig, error) {
-	// In a real implementation, this would load stored credential data
-	// from the LUKS2 token metadata or external storage
-	//
-	// For now, return a basic config - this would need to be enhanced
-	// to store and retrieve the actual credential ID and other metadata
-	config := &fido2.AuthenticationConfig{
-		RelyingPartyID: "luks-root",
-		Timeout:        30 * time.Second,
-		CredentialID:   nil, // Would be loaded from metadata
-		Salt:           nil, // Would be loaded from metadata
+// loadAuthConfig builds the boot hmac-secret request from the fido2 LUKS2
+// token Install wrote for the slot (#1365).
+func (s *FIDO2Strategy) loadAuthConfig(ctx context.Context, devicePath string, slot luks.KeySlot) (*fido2.AuthenticationConfig, error) {
+	token, _, err := s.findSlotToken(ctx, devicePath, slot.Index)
+	if err != nil {
+		return nil, err
+	}
+	if token == nil {
+		return nil, &MessageError{Msg: fmt.Sprintf("no FIDO2 token for LUKS slot %d", slot.Index)}
 	}
 
-	return config, nil
+	credentialID, err := base64.StdEncoding.DecodeString(token.FIDO2Credential)
+	if err != nil || len(credentialID) == 0 {
+		return nil, &MessageError{Msg: fmt.Sprintf("FIDO2 token for LUKS slot %d has no valid credential", slot.Index)}
+	}
+	salt, err := base64.StdEncoding.DecodeString(token.FIDO2Salt)
+	if err != nil || len(salt) == 0 {
+		return nil, &MessageError{Msg: fmt.Sprintf("FIDO2 token for LUKS slot %d has no valid salt", slot.Index)}
+	}
+	rp := token.FIDO2RP
+	if rp == "" {
+		rp = fido2RelyingPartyID
+	}
+	return s.authConfig(rp, credentialID, salt), nil
 }
 
-// storeEnrollmentMetadata stores FIDO2 enrollment metadata
-func (s *FIDO2Strategy) storeEnrollmentMetadata(slot *luks.KeySlot, result *fido2.EnrollmentResult) {
-	// In a real implementation, this would store the credential ID,
-	// salt, and other metadata in the LUKS2 token area or external storage
-	//
-	// This ensures we can retrieve the necessary data during boot to
-	// perform authentication
-	s.logger.Debugf("Storing FIDO2 enrollment metadata for slot %d", slot.Index)
-	// DEFERRED: Implement metadata storage via LUKS2 tokens. Blocked by: go-luks2 token API.
+// authConfig is the hmac-secret request for one credential and salt, the same
+// at enrolment and at boot so both derive the same key.
+func (s *FIDO2Strategy) authConfig(rp string, credentialID, salt []byte) *fido2.AuthenticationConfig {
+	timeout := fido2DefaultTimeout
+	if s.platform.Config != nil && s.platform.Config.UnlockTimeout > 0 {
+		timeout = time.Duration(s.platform.Config.UnlockTimeout) * time.Second
+	}
+	return &fido2.AuthenticationConfig{
+		RelyingPartyID: rp,
+		CredentialID:   credentialID,
+		Salt:           salt,
+		Timeout:        timeout,
+	}
+}
+
+// findSlotToken returns the lowest-numbered fido2 token that names the slot,
+// and its token ID, or nil when there is none.
+func (s *FIDO2Strategy) findSlotToken(ctx context.Context, devicePath string, slotIndex int) (*luks.Token, int, error) {
+	tokens, ok := s.platform.LUKS.(luks.TokenHandler)
+	if !ok {
+		return nil, -1, &MessageError{Msg: "LUKS handler cannot store FIDO2 token metadata"}
+	}
+	all, err := tokens.TokenList(ctx, devicePath)
+	if err != nil {
+		return nil, -1, &WrappedError{Msg: "failed to list LUKS2 tokens", Err: err}
+	}
+	ids := make([]int, 0, len(all))
+	for id := range all {
+		ids = append(ids, id)
+	}
+	sort.Ints(ids)
+	want := strconv.Itoa(slotIndex)
+	for _, id := range ids {
+		token := all[id]
+		if token == nil || token.Type != luks.TokenTypeFIDO2 {
+			continue
+		}
+		for _, ks := range token.Keyslots {
+			if ks == want {
+				return token, id, nil
+			}
+		}
+	}
+	return nil, -1, nil
+}
+
+// storeEnrollmentMetadata records the slot's credential, salt and relying
+// party in a fido2 LUKS2 token (base64, the systemd-cryptenroll field layout).
+func (s *FIDO2Strategy) storeEnrollmentMetadata(ctx context.Context, tokens luks.TokenHandler, devicePath string, slot *luks.KeySlot, credentialID, salt []byte) error {
+	s.logger.Debugf("Storing FIDO2 enrollment token for slot %d", slot.Index)
+	token := &luks.Token{
+		Type:            luks.TokenTypeFIDO2,
+		Keyslots:        []string{strconv.Itoa(slot.Index)},
+		FIDO2Credential: base64.StdEncoding.EncodeToString(credentialID),
+		FIDO2Salt:       base64.StdEncoding.EncodeToString(salt),
+		FIDO2RP:         fido2RelyingPartyID,
+		FIDO2UPRequired: true,
+	}
+
+	// A re-enrolment of the slot replaces its token, so boot reads only the
+	// credential that matches the key now in the slot.
+	existing, id, err := s.findSlotToken(ctx, devicePath, slot.Index)
+	if err != nil {
+		return err
+	}
+	if existing != nil {
+		return tokens.TokenUpdate(ctx, devicePath, id, token)
+	}
+	_, err = tokens.TokenCreate(ctx, devicePath, token)
+	return err
 }
