@@ -93,11 +93,18 @@ func (d *VLANDAO) Create(ctx context.Context, vlan *VLANState) error {
 	entityID := vlan.EntityID()
 
 	// Check if VLAN already exists
-	_, found, err := d.storage.Get(ctx, entityTypeVLAN, entityID, d.shardID)
+	existing, found, err := d.storage.Get(ctx, entityTypeVLAN, entityID, d.shardID)
 	if err != nil {
 		return ErrOperationFailed{Operation: "create_vlan_check", Cause: err}
 	}
 	if found {
+		var stored VLANState
+		if err := json.Unmarshal(existing, &stored); err != nil {
+			return ErrDeserializationFailed{EntityType: entityTypeVLAN, Cause: err}
+		}
+		if err := checkVLANKey(vlan.ID, stored.ID); err != nil {
+			return err
+		}
 		return ErrVLANAlreadyExists{VLANID: vlan.ID}
 	}
 
