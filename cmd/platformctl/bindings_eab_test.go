@@ -34,6 +34,7 @@ type eabServer struct {
 	platformv1.UnimplementedEABServiceServer
 	gotList *platformv1.ListEABCredentialsRequest
 	gotGet  *platformv1.GetEABCredentialRequest
+	gotKey  *platformv1.GetEABCredentialByKeyIDRequest
 	list    *platformv1.ListEABCredentialsResponse
 	get     *platformv1.GetEABCredentialResponse
 	err     error
@@ -46,6 +47,11 @@ func (s *eabServer) ListCredentials(_ context.Context, req *platformv1.ListEABCr
 
 func (s *eabServer) GetCredential(_ context.Context, req *platformv1.GetEABCredentialRequest) (*platformv1.GetEABCredentialResponse, error) {
 	s.gotGet = req
+	return s.get, s.err
+}
+
+func (s *eabServer) GetCredentialByKeyID(_ context.Context, req *platformv1.GetEABCredentialByKeyIDRequest) (*platformv1.GetEABCredentialResponse, error) {
+	s.gotKey = req
 	return s.get, s.err
 }
 
@@ -122,6 +128,46 @@ func TestEABBinding_GetCredentialRefusesAnEmptyAnswer(t *testing.T) {
 	var none *NoCredentialReturnedError
 	if !errors.As(err, &none) || none.ID != 9 {
 		t.Fatalf("err = %v, want NoCredentialReturnedError{9}", err)
+	}
+}
+
+func TestEABBinding_GetCredentialByKeyIDReturnsTheCredential(t *testing.T) {
+	server := &eabServer{get: &platformv1.GetEABCredentialResponse{
+		Credential: &platformv1.EABCredential{Id: 4, KeyId: "kid-4"},
+	}}
+	binding := eabBindingOver(t, server)
+
+	cred, err := binding.GetCredentialByKeyID("kid-4")
+	if err != nil {
+		t.Fatalf("GetCredentialByKeyID: %v", err)
+	}
+	if server.gotKey.GetKeyId() != "kid-4" {
+		t.Fatalf("request = %v, want key kid-4", server.gotKey)
+	}
+	if cred.GetId() != 4 || cred.GetKeyId() != "kid-4" {
+		t.Fatalf("credential = %+v, want id 4 kid-4", cred)
+	}
+}
+
+func TestEABBinding_GetCredentialByKeyIDRefusesAnEmptyAnswer(t *testing.T) {
+	binding := eabBindingOver(t, &eabServer{get: &platformv1.GetEABCredentialResponse{}})
+
+	_, err := binding.GetCredentialByKeyID("kid-4")
+	var none *NoCredentialForKeyError
+	if !errors.As(err, &none) || none.KeyID != "kid-4" {
+		t.Fatalf("err = %v, want NoCredentialForKeyError{kid-4}", err)
+	}
+}
+
+func TestEABBinding_GetCredentialByKeyIDNeedsAKeyID(t *testing.T) {
+	server := &eabServer{}
+	binding := eabBindingOver(t, server)
+
+	if _, err := binding.GetCredentialByKeyID(""); err == nil {
+		t.Fatal("GetCredentialByKeyID(\"\") = nil error, want a refusal")
+	}
+	if server.gotKey != nil {
+		t.Fatalf("an empty key ID reached the server: %v", server.gotKey)
 	}
 }
 
