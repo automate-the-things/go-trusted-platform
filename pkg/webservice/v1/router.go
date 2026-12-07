@@ -770,6 +770,13 @@ func (v1Router *Router) gatewayRoutes() {
 			server,
 			v1Router.responseWriter)
 		ipamRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+		// Snapshot and admitted VTEP reads expose overlay topology (VTEP
+		// addresses, host serials), so they carry the admin gate too (#2051).
+		snapshotRouter := restgateway.NewSnapshotRouter(
+			v1Router.logger,
+			server,
+			v1Router.responseWriter)
+		snapshotRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
 	} else {
 		v1Router.logger.Debug("Gateway service server is nil - gateway service routes not registered")
 	}
