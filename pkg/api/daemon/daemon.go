@@ -1020,7 +1020,12 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// default: with no section or enabled: false each call answers
 	// Unavailable with SERVICE_NOT_CONFIGURED (requireService); an invalid
 	// enabled section fails daemon start.
-	pxeGRPCService, err := pxeGRPCServiceFromConfig(context.Background(), logger, config.App, config.PXE, config.PXEFlowManager)
+	// With a platform datastore the backend's device records live there (#2028).
+	var pxeStore pxe.DeviceStore
+	if config.PXE != nil && config.PXE.Enabled {
+		pxeStore = pxeDeviceStore(config, logger)
+	}
+	pxeGRPCService, err := pxeGRPCServiceFromConfigWithStore(context.Background(), logger, config.App, config.PXE, config.PXEFlowManager, pxeStore)
 	if err != nil {
 		return nil, err
 	}
@@ -2119,6 +2124,14 @@ func refuseProvisioningHTTPPort(port int) error {
 }
 
 func pxeGRPCServiceFromConfig(ctx context.Context, logger *logging.Logger, a *app.App, section *pxe.DaemonConfig, flows *policy.ZoneFlowManager) (*PXEGRPCService, error) {
+	return pxeGRPCServiceFromConfigWithStore(ctx, logger, a, section, flows, nil)
+}
+
+// pxeGRPCServiceFromConfigWithStore builds the PXE backend as
+// pxeGRPCServiceFromConfig does, keeping its device records in store, the
+// platform datastore (#2028), when store is non-nil, and in the pxe:
+// section's state-file otherwise.
+func pxeGRPCServiceFromConfigWithStore(ctx context.Context, logger *logging.Logger, a *app.App, section *pxe.DaemonConfig, flows *policy.ZoneFlowManager, store pxe.DeviceStore) (*PXEGRPCService, error) {
 	svc := NewPXEGRPCService(logger, nil)
 	if section == nil || !section.Enabled {
 		return svc, nil
@@ -2202,8 +2215,14 @@ func pxeGRPCServiceFromConfig(ctx context.Context, logger *logging.Logger, a *ap
 	// and the provisioning zone's own addresses.
 	flows.AllowProvisioningServers(cfg.ACMEServerIPs, cfg.DNSServerIPs)
 	// Device state and the IDevID binding outlive a restart: the state
-	// manager writes through to the pxe: section's state-file (#1694).
-	states, err := pxe.NewPersistentStateManager(section.StatePath())
+	// manager writes through to the platform datastore when the daemon has
+	// one (#2028), else to the pxe: section's state-file (#1694).
+	var states *pxe.StateManager
+	if store != nil {
+		states, err = pxe.NewStateManagerWithStore(store)
+	} else {
+		states, err = pxe.NewPersistentStateManager(section.StatePath())
+	}
 	if err != nil {
 		return nil, err
 	}
