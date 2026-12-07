@@ -144,6 +144,16 @@ const trimmed: Record<string, string[]> = {
     'a node whose clock is unsynced is flagged in the fleet table (#509)',
     '"Refresh attestation" from the row menu enqueues and re-reads the fleet',
   ],
+  auth: [
+    // An injected 500 and a held registration/begin answer. "Account not
+    // found" is text no page renders and a usernameless login never asks the
+    // server for an account (route audit); a failed login on the server runs
+    // in real-server/auth.spec.ts. Every other case runs in
+    // real-server/auth.spec.ts or auth-port.spec.ts.
+    'should handle login failure for non-existent user',
+    'should display error message clearly',
+    'should show loading state during authentication',
+  ],
 };
 for (const [name, kept] of Object.entries(trimmed)) {
   const spec = fs.readFileSync(path.join(import.meta.dirname, '..', `${name}.spec.ts`), 'utf8');
