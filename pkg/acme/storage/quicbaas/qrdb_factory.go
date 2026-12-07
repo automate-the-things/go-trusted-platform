@@ -41,8 +41,8 @@ type guardedCreator interface {
 // DAO's own: this path does no in-memory paging. The account, order and
 // authorization DAOs implement ACMECreator: Create goes through SaveIfAbsent
 // and is the create path; Save is a plain update (see createOnceDAO).
-// Challenges, nonces and external account bindings stay on the object-store
-// Factory.
+// Challenges are qrdb entities scoped per account like orders. Nonces and
+// external account bindings stay on the object-store Factory.
 //
 // System tenant only. A tenant gets its own qrdb database from row 1 (#2412),
 // never a key prefix. No serve.go or app.go caller switches to this factory
@@ -52,8 +52,8 @@ type QRDBFactory struct {
 	objects *Factory
 }
 
-// NewQRDBFactory returns a QRDBFactory over store, delegating challenges,
-// nonces and external account bindings to objects. It refuses a nil store or
+// NewQRDBFactory returns a QRDBFactory over store, delegating nonces and
+// external account bindings to objects. It refuses a nil store or
 // objects factory with NilStorageError, and a store with no guarded create
 // with ErrGuardedCreateUnavailable.
 func NewQRDBFactory(store quicbaassdk.QRDBKVStore, objects *Factory) (*QRDBFactory, error) {
@@ -118,9 +118,21 @@ func (f *QRDBFactory) CertificateDAO() (trustedca.GenericDAO[*trustedca.ACMECert
 		func() *trustedca.ACMECertificateEntity { return &trustedca.ACMECertificateEntity{} })
 }
 
-// ChallengeDAO delegates to the object-store Factory.
+// ChallengeDAO returns the qrdb challenge DAO of one account. Creates go
+// through SaveIfAbsent; a zero account ID is refused.
 func (f *QRDBFactory) ChallengeDAO(accountID uint64) (trustedca.GenericDAO[*trustedca.ACMEChallengeEntity], error) {
-	return f.objects.ChallengeDAO(accountID)
+	if accountID == 0 {
+		return nil, trustedca.DAOInvalidEntityIDError{
+			EntityType: "challenge",
+			Reason:     "account ID must be non-zero",
+		}
+	}
+	inner, err := quicbaassdk.NewDAO(f.store, fmt.Sprintf("acme_challenges_%d", accountID),
+		func() *trustedca.ACMEChallengeEntity { return &trustedca.ACMEChallengeEntity{} })
+	if err != nil {
+		return nil, err
+	}
+	return newCreateOnceDAO(inner, "challenge"), nil
 }
 
 // NonceDAO delegates to the object-store Factory.
