@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -32,6 +33,13 @@ type VLANDAO struct {
 	logger         *logging.Logger
 	requestTimeout time.Duration
 	shardID        uint64
+
+	// writeMu serialises the read-compare-write of Create, Update and
+	// Delete, so two writers from the same version cannot both succeed
+	// (lost update). It covers this DAO instance only; the atomic
+	// cluster-wide form is qrdb CompareAndSwap/SaveIfAbsent after the
+	// go-quicbaas bump (#906/#937), row #2417.
+	writeMu sync.Mutex
 }
 
 // VLANDAOOption is a functional option for configuring VLANDAO.
@@ -91,6 +99,9 @@ func (d *VLANDAO) Create(ctx context.Context, vlan *VLANState) error {
 	defer cancel()
 
 	entityID := vlan.EntityID()
+
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
 
 	// Check if VLAN already exists
 	existing, found, err := d.storage.Get(ctx, entityTypeVLAN, entityID, d.shardID)
@@ -179,6 +190,9 @@ func (d *VLANDAO) Update(
 
 	entityID := uint64(vlanID)
 
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
 	// Get current state for version check
 	data, found, err := d.storage.Get(ctx, entityTypeVLAN, entityID, d.shardID)
 	if err != nil {
@@ -237,6 +251,9 @@ func (d *VLANDAO) Delete(ctx context.Context, vlanID uint16, expectedVersion uin
 	defer cancel()
 
 	entityID := uint64(vlanID)
+
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
 
 	// Get current state for version check
 	data, found, err := d.storage.Get(ctx, entityTypeVLAN, entityID, d.shardID)
