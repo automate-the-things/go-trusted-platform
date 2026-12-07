@@ -51,7 +51,7 @@ func newMigrationTenant(t *testing.T, storage *mockObjectStorage, tenantID strin
 // seedMigrationObjects stores one account with an order and an
 // authorization, and one certificate, as objects; base keeps tenants'
 // values apart.
-func seedMigrationObjects(t *testing.T, f *Factory, base uint64) {
+func seedMigrationObjects(t *testing.T, f trustedca.ACMEStorageFactory, base uint64) {
 	t.Helper()
 	ctx := context.Background()
 	acct := &trustedca.ACMEAccountEntity{ID: base + 1, Key: "jwk", Status: "valid", Contact: []string{"mailto:a@example.com"}}

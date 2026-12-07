@@ -53,6 +53,64 @@ func newTestQRDBTenantFactory(t *testing.T) (*QRDBTenantAwareFactory, map[string
 	return f, stores, &opened
 }
 
+// TestQRDBTenantAwareFactory_MigrateTenant copies each tenant's objects from
+// the tenant-scoped object-store layout into that tenant's own database, and
+// a second run copies nothing.
+func TestQRDBTenantAwareFactory_MigrateTenant(t *testing.T) {
+	f, _, _ := newTestQRDBTenantFactory(t)
+	ctx := context.Background()
+
+	for tenantID, base := range map[string]uint64{"tenant-a": 100, "tenant-b": 200} {
+		objects, err := f.objects.ForTenant(tenantID)
+		if err != nil {
+			t.Fatalf("objects.ForTenant(%s): %v", tenantID, err)
+		}
+		seedMigrationObjects(t, objects, base)
+	}
+
+	for _, tenantID := range []string{"tenant-a", "tenant-b"} {
+		got, err := f.MigrateTenant(ctx, tenantID)
+		if err != nil {
+			t.Fatalf("MigrateTenant(%s): %v", tenantID, err)
+		}
+		want := MigrationResult{Accounts: 1, Orders: 1, Authorizations: 1, Certificates: 1}
+		if got != want {
+			t.Fatalf("MigrateTenant(%s) = %+v, want %+v", tenantID, got, want)
+		}
+	}
+
+	a, err := f.ForTenant("tenant-a")
+	if err != nil {
+		t.Fatalf("ForTenant(tenant-a): %v", err)
+	}
+	accts, _ := a.AccountDAO()
+	if got, err := accts.Get(ctx, 101); err != nil || got.Key != "jwk" {
+		t.Fatalf("tenant A account 101 = %+v (%v), want the migrated account", got, err)
+	}
+	if _, err := accts.Get(ctx, 201); err == nil {
+		t.Fatal("tenant A's database returned tenant B's account")
+	}
+	orders, _ := a.OrderDAO(101)
+	if got, err := orders.Get(ctx, 102); err != nil || got.Finalize != "https://ca/finalize" {
+		t.Fatalf("tenant A order 102 = %+v (%v), want the migrated order", got, err)
+	}
+
+	again, err := f.MigrateTenant(ctx, "tenant-a")
+	if err != nil {
+		t.Fatalf("second MigrateTenant: %v", err)
+	}
+	if again != (MigrationResult{Skipped: 4}) {
+		t.Fatalf("second run = %+v, want 4 skipped and nothing copied", again)
+	}
+}
+
+func TestQRDBTenantAwareFactory_MigrateTenantRefusesEmptyID(t *testing.T) {
+	f, _, _ := newTestQRDBTenantFactory(t)
+	if _, err := f.MigrateTenant(context.Background(), ""); !errors.As(err, new(InvalidTenantIDError)) {
+		t.Fatalf("MigrateTenant(\"\") = %v, want InvalidTenantIDError", err)
+	}
+}
+
 func TestQRDBTenantAwareFactory_TenantsDoNotSeeEachOther(t *testing.T) {
 	f, stores, opened := newTestQRDBTenantFactory(t)
 	ctx := context.Background()
