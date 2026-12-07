@@ -243,8 +243,9 @@ func TestQRDBFactory_AccountCreateUsesSaveIfAbsent(t *testing.T) {
 	if err := creatorOf(t, dao).Create(ctx, acct); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if store.putIfAbsentCalls != 1 || store.putCount("acme_accounts/41") != 0 {
-		t.Fatalf("PutIfAbsent=%d Put=%d, want 1 and 0", store.putIfAbsentCalls, store.putCount("acme_accounts/41"))
+	// Two guarded creates: the account, then its key thumbprint claim.
+	if store.putIfAbsentCalls != 2 || store.putCount("acme_accounts/41") != 0 {
+		t.Fatalf("PutIfAbsent=%d Put=%d, want 2 and 0", store.putIfAbsentCalls, store.putCount("acme_accounts/41"))
 	}
 	got, err := dao.Get(ctx, 41)
 	if err != nil {
@@ -265,8 +266,8 @@ func TestQRDBFactory_AccountCreateWithZeroIDAssignsID(t *testing.T) {
 	if err := creatorOf(t, dao).Create(context.Background(), acct); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	if acct.ID == 0 || store.putIfAbsentCalls != 1 {
-		t.Fatalf("ID=%d PutIfAbsent=%d, want an assigned ID and 1 guarded create", acct.ID, store.putIfAbsentCalls)
+	if acct.ID == 0 || store.putIfAbsentCalls != 2 {
+		t.Fatalf("ID=%d PutIfAbsent=%d, want an assigned ID and 2 guarded creates (account, key claim)", acct.ID, store.putIfAbsentCalls)
 	}
 }
 
