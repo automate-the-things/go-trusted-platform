@@ -225,6 +225,75 @@ func dirEntries(t *testing.T, dir string) []string {
 	return names
 }
 
+// TestTPMPolicyRecord_AtomicRewrite: "rewrite the `.tpmpolicy` binding record
+// atomically" — a rewrite replaces the whole record, keeps the file mode and
+// leaves no temporary file beside it.
+func TestTPMPolicyRecord_AtomicRewrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, TPMPolicyRecordName)
+
+	if _, err := ReadTPMPolicyRecord(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ReadTPMPolicyRecord on a missing record: err = %v, want os.ErrNotExist", err)
+	}
+	if err := WriteTPMPolicyRecord(path, []byte("record-v1")); err != nil {
+		t.Fatalf("first write: %v", err)
+	}
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteTPMPolicyRecord(path, []byte("record-v2 longer")); err != nil {
+		t.Fatalf("rewrite: %v", err)
+	}
+	got, err := ReadTPMPolicyRecord(path)
+	if err != nil {
+		t.Fatalf("ReadTPMPolicyRecord: %v", err)
+	}
+	if string(got) != "record-v2 longer" {
+		t.Fatalf("record = %q, want %q", got, "record-v2 longer")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o640 {
+		t.Fatalf("mode = %v, want 0640 kept across the rewrite", info.Mode().Perm())
+	}
+	if names := dirEntries(t, dir); len(names) != 1 || names[0] != TPMPolicyRecordName {
+		t.Fatalf("directory holds %v, want only %s", names, TPMPolicyRecordName)
+	}
+	if err := WriteTPMPolicyRecord(path, nil); err == nil {
+		t.Fatal("an empty record was written, want a refusal")
+	}
+}
+
+// TestTPMPolicyRecord_CrashLeavesOldRecord: a rewrite that fails before the
+// swap leaves the old record byte-for-byte and no temporary file.
+func TestTPMPolicyRecord_CrashLeavesOldRecord(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, TPMPolicyRecordName)
+	if err := WriteTPMPolicyRecord(path, []byte("old-record")); err != nil {
+		t.Fatal(err)
+	}
+
+	orig := tpmPolicyRecordRename
+	t.Cleanup(func() { tpmPolicyRecordRename = orig })
+	tpmPolicyRecordRename = func(string, string) error { return errors.New("power lost") }
+
+	if err := WriteTPMPolicyRecord(path, []byte("new-record")); err == nil {
+		t.Fatal("WriteTPMPolicyRecord succeeded with a failing swap")
+	}
+	got, err := ReadTPMPolicyRecord(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "old-record" {
+		t.Fatalf("record = %q after a failed rewrite, want the old record", got)
+	}
+	if names := dirEntries(t, dir); len(names) != 1 {
+		t.Fatalf("directory holds %v after a failed rewrite, want only the record", names)
+	}
+}
+
 func TestStagedUpgrade_SwapStagedImage(t *testing.T) {
 	signer := stagedUpgradeTestCert(t, "release-signer")
 
