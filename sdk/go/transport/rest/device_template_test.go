@@ -208,6 +208,33 @@ func TestDeviceUpdateTemplate_REST_SendsUpdatedAt(t *testing.T) {
 	}
 }
 
+// TestDeviceUpdateTemplate_REST_SendsClears: UpdateTemplate is a
+// replacement, and the handler keeps a stored field the body omits, so an
+// empty description, config or match rules must go on the wire as an
+// explicit clear (Codex P1 #2180).
+func TestDeviceUpdateTemplate_REST_SendsClears(t *testing.T) {
+	a, captured := templateServer(t, `{"id": "5", "name": "edge", "role": "load-balancer"}`)
+	if err := a.Connection().Invoke(context.Background(), platformv1.DeviceService_UpdateTemplate_FullMethodName,
+		&platformv1.DeviceTemplateUpdateRequest{Template: &platformv1.DeviceTemplate{
+			Id:   5,
+			Name: "edge",
+			Role: platformv1.DeviceRole_DEVICE_ROLE_LOAD_BALANCER,
+		}}, &platformv1.DeviceTemplateUpdateResponse{}); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	for _, key := range []string{"description", "config", "match_rules"} {
+		if _, ok := captured.body[key]; !ok {
+			t.Errorf("body has no %q: an empty field must be sent as a clear", key)
+		}
+	}
+	if got := captured.body["description"]; got != "" {
+		t.Errorf("description = %v, want \"\"", got)
+	}
+	if got := captured.body["match_rules"]; got != nil {
+		t.Errorf("match_rules = %v, want null", got)
+	}
+}
+
 func TestDeviceCreateProfileFromTemplate_REST(t *testing.T) {
 	a, captured := templateServer(t, `{"id": "77", "name": "edge-01", "role": "gateway", "ek_serial": "EK-1"}`)
 
