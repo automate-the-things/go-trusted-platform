@@ -434,7 +434,10 @@ export default function TimeSeriesPage() {
               className="text-destructive"
               disabled={!deleteCap.enabled}
               title={deleteCap.enabled ? undefined : deleteCap.reason}
-              onClick={() => handleDelete(row.original)}
+              onClick={() => {
+                // #2033: a disabled menu item still runs its onClick.
+                if (deleteCap.enabled) void handleDelete(row.original);
+              }}
             >
               <Trash2 className="mr-2 h-4 w-4" />
               Delete Data
