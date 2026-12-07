@@ -87,6 +87,36 @@
     return `${n} signature${n === 1 ? '' : 's'}`;
   }
 
+  // Delete: RegistryBinding.Delete(repository, reference, digest), after an inline confirm.
+  let pendingDelete = $state<Record<string, unknown> | null>(null);
+  let deleting = $state(false);
+  let deleteError = $state<string | null>(null);
+
+  async function deleteArtifact() {
+    const artifact = pendingDelete;
+    if (!artifact) return;
+    deleting = true;
+    deleteError = null;
+    const digest = String(artifact.digest ?? '');
+    const tag = String(artifact.tag ?? '');
+    try {
+      await getRegistryBinding().Delete(listedRepository, tag, digest);
+      if (artifacts) {
+        artifacts = artifacts.filter((a) => String(a.digest ?? '') !== digest || String(a.tag ?? '') !== tag);
+        total = Math.max(0, total - 1);
+      }
+      if (detail && String(detailArtifact(detail).digest ?? '') === digest) {
+        detail = null;
+      }
+      pendingDelete = null;
+    } catch (e) {
+      deleteError = e instanceof Error ? e.message : String(e);
+      pendingDelete = null;
+    } finally {
+      deleting = false;
+    }
+  }
+
   onMount(() => {
     refresh();
   });
@@ -159,12 +189,32 @@
                     disabled={inspecting}
                     onclick={() => inspectArtifact(artifact)}>Inspect</button
                   >
+                  <button
+                    class="danger"
+                    aria-label={`Delete ${String(artifact.tag || artifact.digest || '')}`}
+                    disabled={deleting}
+                    onclick={() => {
+                      deleteError = null;
+                      pendingDelete = artifact;
+                    }}>Delete</button
+                  >
                 </td>
               </tr>
             {/each}
           </tbody>
         </table>
       {/if}
+    {/if}
+
+    {#if pendingDelete}
+      <div class="confirm" role="alert">
+        <span>Delete {listedRepository}@{String(pendingDelete.digest ?? '')}?</span>
+        <button class="danger" disabled={deleting} onclick={() => deleteArtifact()}>Confirm delete</button>
+        <button disabled={deleting} onclick={() => (pendingDelete = null)}>Cancel</button>
+      </div>
+    {/if}
+    {#if deleteError}
+      <div class="error-banner">{deleteError}</div>
     {/if}
   </div>
 
@@ -277,6 +327,17 @@
   }
 
   .list-form input {
+    flex: 1;
+  }
+
+  .confirm {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+  }
+
+  .confirm span {
     flex: 1;
   }
 
