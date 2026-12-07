@@ -89,8 +89,7 @@ func TestQuicBaaSBackend_NoStore_AllocateRefused(t *testing.T) {
 	backend, err := NewQuicBaaSBackend(client, nil)
 	require.NoError(t, err)
 	seedRawPool(t, client, entityTestPool("pool-raw", "raw", "10.57.0.0/24"))
-	before, err := backend.GetPool(ctx, "pool-raw")
-	require.NoError(t, err)
+	before := rawPoolRow(t, client, "pool-raw")
 
 	alloc, err := backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-raw", DeviceID: "dev-1"})
 	require.Nil(t, alloc)
@@ -103,8 +102,7 @@ func TestQuicBaaSBackend_NoStore_AllocateRefused(t *testing.T) {
 	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "allocate-specific without a store: %v", err)
 
 	require.Zero(t, countRows(t, client, entityTypeAllocation))
-	after, err := backend.GetPool(ctx, "pool-raw")
-	require.NoError(t, err)
+	after := rawPoolRow(t, client, "pool-raw")
 	require.Equal(t, before.AllocatedIPs, after.AllocatedIPs)
 	require.Equal(t, before.AvailableIPs, after.AvailableIPs)
 
@@ -132,8 +130,7 @@ func TestQuicBaaSBackend_NoStore_ReleaseRenewExpireRefused(t *testing.T) {
 		ID: "alloc-raw", PoolID: "pool-raw", DeviceID: "dev-raw", IP: ip,
 		Status: ipam.AllocationStatusActive, LastSeen: lastSeen,
 	}})
-	before, err := backend.GetPool(ctx, "pool-raw")
-	require.NoError(t, err)
+	before := rawPoolRow(t, client, "pool-raw")
 
 	err = backend.Release(ctx, ip)
 	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "release without a store: %v", err)
@@ -143,12 +140,10 @@ func TestQuicBaaSBackend_NoStore_ReleaseRenewExpireRefused(t *testing.T) {
 	require.Empty(t, expired)
 	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "expire without a store: %v", err)
 
-	got, err := backend.GetAllocation(ctx, ip)
-	require.NoError(t, err)
+	got := rawAllocationRow(t, client, ip)
 	require.Equal(t, ipam.AllocationStatusActive, got.Status)
 	require.True(t, got.LastSeen.Equal(lastSeen), "last seen moved: %v", got.LastSeen)
-	after, err := backend.GetPool(ctx, "pool-raw")
-	require.NoError(t, err)
+	after := rawPoolRow(t, client, "pool-raw")
 	require.Equal(t, before.AllocatedIPs, after.AllocatedIPs)
 	require.Equal(t, before.AvailableIPs, after.AvailableIPs)
 

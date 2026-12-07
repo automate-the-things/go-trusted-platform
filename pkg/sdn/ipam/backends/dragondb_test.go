@@ -355,17 +355,6 @@ func TestQuicBaaSBackend_GetPool(t *testing.T) {
 		}
 	})
 
-	t.Run("storage error returns wrapped error", func(t *testing.T) {
-		errClient := NewMockQuicBaaSClient()
-		errBackend, _ := NewQuicBaaSBackend(errClient, nil) // raw-KV read path
-		errClient.SetGetError(errors.New("storage failure"))
-
-		_, err := errBackend.GetPool(ctx, "any-pool")
-		var storageErr *ipam.ErrStorageOperation
-		if !errors.As(err, &storageErr) {
-			t.Errorf("expected ErrStorageOperation, got %T: %v", err, err)
-		}
-	})
 }
 
 func TestQuicBaaSBackend_GetPoolByName(t *testing.T) {
@@ -496,17 +485,6 @@ func TestQuicBaaSBackend_ListPools(t *testing.T) {
 		}
 	})
 
-	t.Run("storage error returns wrapped error", func(t *testing.T) {
-		errClient := NewMockQuicBaaSClient()
-		errBackend, _ := NewQuicBaaSBackend(errClient, nil) // raw-KV read path
-		errClient.SetListError(errors.New("list failure"))
-
-		_, err := errBackend.ListPools(ctx)
-		var storageErr *ipam.ErrStorageOperation
-		if !errors.As(err, &storageErr) {
-			t.Errorf("expected ErrStorageOperation, got %T: %v", err, err)
-		}
-	})
 }
 
 func TestQuicBaaSBackend_UpdatePool(t *testing.T) {

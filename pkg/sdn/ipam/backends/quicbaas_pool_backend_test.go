@@ -232,8 +232,7 @@ func TestQuicBaaSBackend_NoStore_UpdatePoolRefused(t *testing.T) {
 	err = backend.UpdatePool(ctx, renamed)
 	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "rename without a store: %v", err)
 
-	got, err := backend.GetPool(ctx, "pool-raw")
-	require.NoError(t, err)
+	got := rawPoolRow(t, client, "pool-raw")
 	require.Equal(t, "raw", got.Name)
 	require.Equal(t, indexRows, countRows(t, client, entityTypeIndex))
 
@@ -244,8 +243,7 @@ func TestQuicBaaSBackend_NoStore_UpdatePoolRefused(t *testing.T) {
 	same.Description = "kept name"
 	err = backend.UpdatePool(ctx, same)
 	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "same-name update without a store: %v", err)
-	got, err = backend.GetPool(ctx, "pool-raw")
-	require.NoError(t, err)
+	got = rawPoolRow(t, client, "pool-raw")
 	require.Empty(t, got.Description)
 	require.Equal(t, indexRows, countRows(t, client, entityTypeIndex))
 
@@ -269,8 +267,7 @@ func TestQuicBaaSBackend_NoStore_DeletePoolRefused(t *testing.T) {
 	err = backend.DeletePool(ctx, "pool-raw")
 	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "delete without a store: %v", err)
 
-	got, err := backend.GetPool(ctx, "pool-raw")
-	require.NoError(t, err)
+	got := rawPoolRow(t, client, "pool-raw")
 	require.Equal(t, "raw", got.Name)
 	require.Equal(t, indexRows, countRows(t, client, entityTypeIndex))
 

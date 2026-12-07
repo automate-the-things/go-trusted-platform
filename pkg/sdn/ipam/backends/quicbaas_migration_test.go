@@ -66,6 +66,41 @@ func countRows(t *testing.T, client *MockQuicBaaSClient, entityType string) int 
 	return len(rows)
 }
 
+// nameIndexKey is the legacy ipam_index row ID of a pool name. The backend
+// no longer writes or reads these rows; tests seed them in today's format so
+// MigrateLegacy has something to delete.
+func nameIndexKey(name string) uint64 {
+	return stringToID("name:" + name)
+}
+
+// cidrIndexKey is the legacy ipam_index row ID of a pool CIDR.
+func cidrIndexKey(cidr netip.Prefix) uint64 {
+	return stringToID("cidr:" + cidr.String())
+}
+
+// rawPoolRow reads the legacy raw pool row of id straight from the client.
+func rawPoolRow(t *testing.T, client QuicBaaSClient, id string) *ipam.Pool {
+	t.Helper()
+	data, found, err := client.Get(context.Background(), entityTypePool, stringToID(id))
+	require.NoError(t, err)
+	require.True(t, found, "raw pool row %q missing", id)
+	var pool ipam.Pool
+	require.NoError(t, json.Unmarshal(data, &pool))
+	return &pool
+}
+
+// rawAllocationRow reads the legacy raw allocation row of ip straight from
+// the client.
+func rawAllocationRow(t *testing.T, client QuicBaaSClient, ip netip.Addr) *ipam.Allocation {
+	t.Helper()
+	data, found, err := client.Get(context.Background(), entityTypeAllocation, stringToID(ip.String()))
+	require.NoError(t, err)
+	require.True(t, found, "raw allocation row %s missing", ip)
+	var alloc ipam.Allocation
+	require.NoError(t, json.Unmarshal(data, &alloc))
+	return &alloc
+}
+
 func TestMigrateLegacyIPAM_EntitiesResolveAndSecondRunChangesNothing(t *testing.T) {
 	ctx := context.Background()
 	client := NewMockQuicBaaSClient()
