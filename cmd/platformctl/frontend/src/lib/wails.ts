@@ -27,7 +27,6 @@ export interface IDevIDBindingInterface {
   HasIAK(): Promise<{ exists?: boolean }>;
   GetDeviceAttributes(): Promise<{ attributes?: Record<string, string> }>;
   GenerateIAK(): Promise<Record<string, unknown>>;
-  DeleteIAK(): Promise<Record<string, unknown>>;
   /** certificatePEM is the base64 of the PEM: Go decodes []byte from base64. */
   InstallIDevIDCertificate(certificatePEM: string): Promise<Record<string, unknown>>;
   // []byte fields travel as base64 strings, both ways.
