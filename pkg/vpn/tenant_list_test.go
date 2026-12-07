@@ -15,6 +15,7 @@ import (
 func newTestPeerDAO(t *testing.T) (*quicbaas.GenericDAO[*Peer], *quicbaas.MockStorage) {
 	t.Helper()
 	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(context.Background()))
 	dao := quicbaas.NewGenericDAO[*Peer](storage, entityTypePeer,
 		func() *Peer { return &Peer{} }, logging.DefaultLogger())
 	return dao, storage
