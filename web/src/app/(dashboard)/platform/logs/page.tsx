@@ -16,6 +16,9 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { LogViewer } from "@/components/features/platform";
 import { useToast } from "@/hooks/use-toast";
+import { useCapabilities } from "@/hooks/use-capabilities";
+import { Gated } from "@/components/features/capabilities/gated";
+import { NotEnabled } from "@/components/features/capabilities/not-enabled";
 import { LOG_LEVELS, toLogLevel } from "@/lib/log-level";
 import type { LogEntry, LogLevel } from "@/types/platform";
 
@@ -44,6 +47,10 @@ interface WireEntry {
  * Replaces the "Coming Soon" stub that lied about the logs service
  * being in development.
  */
+const LOGS_OP = "GET /api/v1/platform/logs";
+const SERVICES_OP = "GET /api/v1/platform/logs/services";
+const STREAM_OP = "GET /api/v1/platform/logs/stream";
+
 export default function LogsPage() {
   const { toast } = useToast();
   const [logs, setLogs] = React.useState<LogEntry[]>([]);
@@ -57,6 +64,12 @@ export default function LogsPage() {
   const [searchQuery, setSearchQuery] = React.useState("");
   const [timeRange, setTimeRange] = React.useState<string>("1h");
   const eventSourceRef = React.useRef<EventSource | null>(null);
+  // #2033 slice 7: read the logs, the services list and the stream only
+  // when the server offers each.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const logsCap = capability(LOGS_OP);
+  const logsEnabled = !capsLoading && logsCap.enabled;
+  const servicesEnabled = !capsLoading && capability(SERVICES_OP).enabled;
 
   const fetchOpts: RequestInit = React.useMemo(
     () => ({
@@ -196,12 +209,14 @@ export default function LogsPage() {
   };
 
   React.useEffect(() => {
-    void fetchServices();
-  }, [fetchServices]);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the fetch was here before #2033
+    if (servicesEnabled) void fetchServices();
+  }, [fetchServices, servicesEnabled]);
 
   React.useEffect(() => {
-    void fetchLogs();
-  }, [fetchLogs]);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the fetch was here before #2033
+    if (logsEnabled) void fetchLogs();
+  }, [fetchLogs, logsEnabled]);
 
   React.useEffect(() => {
     return () => {
@@ -213,6 +228,7 @@ export default function LogsPage() {
     <div className="space-y-6">
       <PageHeader title="Logs" description="Structured platform logs">
         <div className="flex gap-2">
+          <Gated op={STREAM_OP}>
           <Button
             variant={isStreaming ? "destructive" : "default"}
             size="sm"
@@ -230,6 +246,8 @@ export default function LogsPage() {
               </>
             )}
           </Button>
+          </Gated>
+          <Gated op={LOGS_OP}>
           <Button
             variant="outline"
             size="sm"
@@ -241,6 +259,7 @@ export default function LogsPage() {
             />
             Refresh
           </Button>
+          </Gated>
           <Button
             variant="outline"
             size="sm"
@@ -253,6 +272,14 @@ export default function LogsPage() {
         </div>
       </PageHeader>
 
+      {!capsLoading && !logsCap.enabled ? (
+        <NotEnabled
+          testId="platform-logs-not-enabled"
+          title="Platform logs"
+          reason={logsCap.reason}
+        />
+      ) : (
+      <>
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
         <div className="space-y-2">
           <Label>Min Level</Label>
@@ -342,6 +369,8 @@ export default function LogsPage() {
             : "No log entries match the current filters."
         }
       />
+      </>
+      )}
     </div>
   );
 }
