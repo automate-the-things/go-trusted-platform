@@ -58,7 +58,11 @@ export default function IDevIDDetailPage() {
   const infoCap = capability(infoOp);
   const infoEnabled = !capsLoading && infoCap.enabled;
   // Renew deletes the key then generates a new one: it needs both ops.
-  const renewOff = [capability(generateOp), capability(deleteOp)].find((c) => !c.enabled);
+  // Each gated element names one op: the button carries the delete the click
+  // sends first, a wrapper carries the generate that follows it.
+  const renewDelete = capability(deleteOp);
+  const renewGenerate = capability(generateOp);
+  const renewOff = [renewDelete, renewGenerate].find((c) => !c.enabled);
 
   const [idevid, setIDevID] = useState<IDevIDDetail | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -287,17 +291,25 @@ export default function IDevIDDetailPage() {
           </Gated>
           {idevid.status === 'active' && (
             <>
-              <Button
-                variant="outline"
-                onClick={handleRenew}
-                disabled={renewOff !== undefined}
-                title={renewOff?.reason}
-                data-capability-op={`${deleteOp}, ${generateOp}`}
-                data-capability-enabled={renewOff === undefined ? 'true' : 'false'}
+              <span
+                className="inline-flex"
+                title={renewGenerate.enabled ? undefined : renewGenerate.reason}
+                aria-disabled={renewGenerate.enabled ? undefined : 'true'}
+                data-capability-op={generateOp}
+                data-capability-enabled={renewGenerate.enabled ? 'true' : 'false'}
               >
-                <RefreshCw className="mr-2 h-4 w-4" />
-                Renew
-              </Button>
+                <Button
+                  variant="outline"
+                  onClick={handleRenew}
+                  disabled={renewOff !== undefined}
+                  title={renewOff?.reason}
+                  data-capability-op={deleteOp}
+                  data-capability-enabled={renewDelete.enabled ? 'true' : 'false'}
+                >
+                  <RefreshCw className="mr-2 h-4 w-4" />
+                  Renew
+                </Button>
+              </span>
               <Gated op={revokeOp}>
                 <Button variant="destructive" onClick={handleRevoke}>
                   <XCircle className="mr-2 h-4 w-4" />
