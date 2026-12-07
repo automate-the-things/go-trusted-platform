@@ -54,6 +54,40 @@ const trimmed: Record<string, string[]> = {
     'should handle API error when fetching invitations',
     'should disable button during submission',
   ],
+  devices: [
+    // Devices: an injected 500 and a held spinner, a member the admin-gated
+    // list refuses (devices-port fixme), and form fields the create contract
+    // does not have (#455).
+    'should show loading state',
+    'should handle fetch devices error',
+    'should allow tenant members to view devices',
+    'should select device type',
+    'should fill TPM information',
+    // Device profiles: injected 500s and a held spinner.
+    'should handle API errors gracefully',
+    'should handle create profile error',
+    'should show loading state',
+    // IDevID: every case that needs a certificate row; the server serves no
+    // IDevID certificate list (device-idevid-port gaps).
+    'should issue certificate successfully',
+    'should open actions menu',
+    'should navigate to certificate details',
+    'should download certificate',
+    'should renew certificate',
+    'should revoke certificate with confirmation',
+    'should cancel revoke when dialog is dismissed',
+    'should not show renew/revoke for non-active certificates',
+    'should handle revoke certificate error',
+    'should handle download certificate error',
+    'should display certificate subject',
+    'should display serial number in monospace font',
+    'should display formatted dates',
+    'should display multiple certificates',
+    // vTPM: injected 500s and a held spinner.
+    'should show loading state',
+    'should handle fetch vTPM error',
+    'should handle create vTPM error',
+  ],
 };
 for (const [name, kept] of Object.entries(trimmed)) {
   const spec = fs.readFileSync(path.join(import.meta.dirname, '..', `${name}.spec.ts`), 'utf8');
