@@ -221,7 +221,7 @@ func TestStateManagerStore_ListTenantScoped(t *testing.T) {
 }
 
 func TestStateManager_SetTenantInMemory(t *testing.T) {
-	sm := NewStateManager()
+	sm := NewMemoryStateManager()
 	if err := sm.Register(newStoreTestDeviceInfo(t, "dev-m1", "aa:bb:cc:00:02:01")); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
