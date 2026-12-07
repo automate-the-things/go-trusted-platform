@@ -26,6 +26,7 @@ import (
 
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	bootconfig "github.com/jeremyhahn/go-trusted-platform/pkg/boot/config"
+	nbdboot "github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/nbd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 	platforminitrd "github.com/jeremyhahn/go-trusted-platform/pkg/initrd"
 	storageluks "github.com/jeremyhahn/go-trusted-platform/pkg/storage/luks"
@@ -62,6 +63,17 @@ var (
 
 	// createManager builds the platform manager for boot and recovery.
 	createManager = CreateManager
+
+	// attachDisklessNBD attaches a diskless-nbd node's root block device
+	// inside the SDN overlay (provisioning network, enroll-01, device
+	// configuration, overlay, NBD) and returns the device the unlock chain
+	// opens. The initrd's step implementations are not wired yet, so the
+	// default refuses with the attach's "every step must be wired" error
+	// (ErrNBDOverlayUnavailable on a fips build) rather than boot without
+	// the overlay.
+	attachDisklessNBD = func(ctx context.Context) (string, error) {
+		return platforminitrd.AttachNBDOverlay(ctx, platforminitrd.NBDOverlaySteps{})
+	}
 )
 
 var (
@@ -151,6 +163,30 @@ func runBoot(ctx context.Context) error {
 		defer bcFile.Close()
 	}
 	bc("step01: runBoot entered, validating flags (device=%q mapping=%q)", bootDevice, bootMappingName)
+
+	// A diskless-nbd node has no root device until the overlay attach
+	// makes one; it runs before the unlock chain (row #1695). An explicit
+	// --device skips the attach.
+	if !bootDiskless && bootDevice == "" {
+		nbdBoot, err := disklessNBDBoot()
+		if err != nil {
+			bc("step01: ERROR %v", err)
+			return err
+		}
+		if nbdBoot {
+			bc("step01a: diskless-nbd: attaching the root inside the overlay")
+			dev, err := attachDisklessNBD(ctx)
+			if err == nil && dev == "" {
+				err = &MessageError{Msg: "diskless-nbd attach returned no device"}
+			}
+			if err != nil {
+				bc("step01a: ERROR diskless-nbd attach: %v", err)
+				return handleBootFailure(ctx, err, bootEmergency)
+			}
+			bc("step01a: diskless-nbd root attached at %q", dev)
+			bootDevice = dev
+		}
+	}
 
 	// Validate required flags
 	disklessConfig, err := disklessBootConfig()
@@ -387,6 +423,27 @@ func disklessBootConfig() (*platforminitrd.DisklessRootConfig, error) {
 		RootMount: bootRootMount,
 		WorkDir:   bootDisklessWork,
 	}, nil
+}
+
+// disklessNBDBoot reports whether the kernel command line names the
+// diskless-nbd boot model. The NBD server is not read here: it comes from
+// the device configuration inside the overlay attach.
+func disklessNBDBoot() (bool, error) {
+	cmdline, err := os.ReadFile(procCmdlinePath)
+	if err != nil {
+		return false, &WrappedError{Msg: "read the kernel command line", Err: err}
+	}
+	var models []string
+	for _, field := range strings.Fields(string(cmdline)) {
+		key, value, _ := strings.Cut(field, "=")
+		if key == disklessroot.ParamBootModel {
+			models = append(models, value)
+		}
+	}
+	if len(models) > 1 {
+		return false, &MessageError{Msg: disklessroot.ParamBootModel + " appears more than once on the kernel command line"}
+	}
+	return len(models) == 1 && models[0] == nbdboot.BootModel, nil
 }
 
 // handleBootFailure handles boot failures with appropriate actions
