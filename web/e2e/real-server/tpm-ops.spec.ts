@@ -9,7 +9,7 @@ import { unwrapPayload } from './fixtures/wire';
  * MakeCredential, ActivateCredential and GetRandom, with GetAK filling the
  * AK name the credential flow needs.
  *
- * No page.route mocks: every assertion compares the page with what the
+ * No route mocks: every assertion compares the page with what the
  * server answered the page itself, or with a read through the SDK. Each
  * control first asserts its capability gate against the server's own
  * listing; a control the server does not offer must be disabled with the
