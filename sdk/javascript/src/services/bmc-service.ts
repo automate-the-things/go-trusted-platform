@@ -423,6 +423,31 @@ export class BMCService extends BaseService {
     );
   }
 
+
+  /**
+   * Turns on the BMC user in the given slot. Retries are off: the write
+   * changes who can log in to the BMC.
+   */
+  async enableUser(profileID: string | number, slot: number): Promise<ApiResponse<BMCStatusResponse>> {
+    return this.client.post<BMCStatusResponse>(
+      this.profilePath(profileID, `/users/${encodeURIComponent(String(slot))}/enable`),
+      undefined,
+      NO_RETRY,
+    );
+  }
+
+  /**
+   * Turns off the BMC user in the given slot. The server refuses the
+   * profile's own connection account. Retries are off.
+   */
+  async disableUser(profileID: string | number, slot: number): Promise<ApiResponse<BMCStatusResponse>> {
+    return this.client.post<BMCStatusResponse>(
+      this.profilePath(profileID, `/users/${encodeURIComponent(String(slot))}/disable`),
+      undefined,
+      NO_RETRY,
+    );
+  }
+
   /**
    * Set the password of an IPMI user (`PUT /api/v1/bmc/{profileID}/users/{slot}/password`).
    * The request is never retried.
