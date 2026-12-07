@@ -74,9 +74,7 @@ var (
 	// (ErrNBDOverlayUnavailable on a fips build) rather than boot without
 	// the overlay.
 	attachDisklessNBD = func(ctx context.Context) (string, error) {
-		return platforminitrd.AttachNBDOverlay(ctx, platforminitrd.NBDOverlaySteps{
-			Network: &platforminitrd.CommandProvisioningNetwork{},
-		})
+		return platforminitrd.AttachNBDOverlay(ctx, disklessNBDSteps())
 	}
 )
 
@@ -448,6 +446,20 @@ func disklessNBDBoot() (bool, error) {
 		return false, &MessageError{Msg: disklessroot.ParamBootModel + " appears more than once on the kernel command line"}
 	}
 	return len(models) == 1 && models[0] == nbdboot.BootModel, nil
+}
+
+// disklessNBDSteps wires the diskless-nbd attach's steps. The device
+// configuration step fetches with the IDevID the same enroll-01 step keeps.
+// The enroll-01 client, the configuration fetcher, the overlay and the NBD
+// attach are not wired yet (row #1695 slice 5), so the attach still refuses
+// rather than boot without the overlay.
+func disklessNBDSteps() platforminitrd.NBDOverlaySteps {
+	enroll := &platforminitrd.ACMEIdentityEnroll{}
+	return platforminitrd.NBDOverlaySteps{
+		Network: &platforminitrd.CommandProvisioningNetwork{},
+		Enroll:  enroll,
+		Config:  &platforminitrd.DeliveredDeviceConfig{Identity: enroll},
+	}
 }
 
 // handleBootFailure handles boot failures with appropriate actions
