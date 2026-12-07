@@ -320,6 +320,18 @@ jobs:
       - name: Emulated first boot
         run: make integration-test-diskimage
 
+      # The guest serial logs of every emulated boot (boot1.log is the first
+      # boot through firstboot sealing): the test prints their seal and error
+      # lines, the whole log is here (#2720).
+      - name: Keep the boot logs
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: rpi-boot-logs
+          retention-days: 7
+          if-no-files-found: ignore
+          path: work/diskimage-integration/**/*.log
+
       - name: Keep the images
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
