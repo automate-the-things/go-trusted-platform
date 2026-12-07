@@ -400,9 +400,9 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `KeyManagementService.GetKeyVersions` | `GET /keys/{name}/versions` | `(dashboard)/kms/[id]/page.tsx` | - | `real-server/kms-key-detail.spec.ts` | covered |
 | `KeyManagementService.Encrypt` | `POST /encrypt/{name}` | `(dashboard)/kms/[id]/page.tsx` | - | `kms.spec.ts` | covered |
 | `KeyManagementService.Decrypt` | `POST /decrypt/{name}` | `(dashboard)/kms/[id]/page.tsx` | - | `kms.spec.ts` | covered |
-| `KeyManagementService.BatchEncrypt` | - | `(dashboard)/kms/page.tsx` | - | `real-server/kms.spec.ts` | gated-off: the console no longer serves batch-encrypt, batch-decrypt or rewrap (no REST route), so the batch card is hidden |
-| `KeyManagementService.BatchDecrypt` | - | `(dashboard)/kms/page.tsx` | - | `real-server/kms.spec.ts` | gated-off: the console no longer serves batch-encrypt, batch-decrypt or rewrap (no REST route), so the batch card is hidden |
-| `KeyManagementService.Rewrap` | - | `(dashboard)/kms/page.tsx` | - | `real-server/kms.spec.ts` | gated-off: the console no longer serves batch-encrypt, batch-decrypt or rewrap (no REST route), so the batch card is hidden |
+| `KeyManagementService.BatchEncrypt` | `POST /batch-encrypt` | `(dashboard)/kms/page.tsx` | - | `real-server/kms.spec.ts` | covered |
+| `KeyManagementService.BatchDecrypt` | `POST /batch-decrypt` | `(dashboard)/kms/page.tsx` | - | `real-server/kms.spec.ts` | covered |
+| `KeyManagementService.Rewrap` | `POST /rewrap` | `(dashboard)/kms/page.tsx` | - | `real-server/kms.spec.ts` | covered |
 | `KeyManagementService.Sign` | `POST /sign/{name}` | `(dashboard)/kms/[id]/page.tsx` | - | `kms.spec.ts` | covered |
 | `KeyManagementService.Verify` | `POST /verify/{name}` | `(dashboard)/kms/[id]/page.tsx` | - | `kms.spec.ts` | covered |
 | `KeyManagementService.Hash` | `POST /hash` | `(dashboard)/kms/page.tsx` | - | `real-server/kms.spec.ts` | covered |
@@ -750,7 +750,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | PlatformIAMService | 41 | 23 | 8 | 7 | 0 | 3 |
 | IDevIDService | 20 | 20 | 0 | 0 | 0 | 0 |
 | InvitationService | 7 | 4 | 0 | 3 | 0 | 0 |
-| KeyManagementService | 23 | 18 | 3 | 0 | 0 | 2 |
+| KeyManagementService | 23 | 21 | 0 | 0 | 0 | 2 |
 | LUKSService | 10 | 0 | 0 | 0 | 10 | 0 |
 | MessagingService | 8 | 0 | 0 | 0 | 0 | 8 |
 | NTPService | 3 | 3 | 0 | 0 | 0 | 0 |
@@ -769,7 +769,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TPMService | 31 | 31 | 0 | 0 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 13 | 9 | 0 | 1 | 0 |
-| **Total** | **532** | **352** | **32** | **58** | **54** | **36** |
+| **Total** | **532** | **355** | **29** | **58** | **54** | **36** |
 
 ## Proposed slices
 
@@ -794,7 +794,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 17. **PlatformIAMService (2/2): Policy, App**: 7 operations (2 missing, 5 partial): CreatePolicy, GetPolicy, UpdatePolicy, ValidatePolicy, TestPolicy, GetApp, UpdateApp.
 18. **IDevIDService: IDevID, IAK, IAKCSR, LDevID, IDevIDCertificate, IAKCertificate…**: done. CreateLDevID on `tpm/status` (`real-server/tpm-idevid.spec.ts`). Covered by #2055: GenerateIAK, HasIAK, DeleteIAK, CreateIAKCSR, InstallIAKCertificate, DeleteIAKCertificate (`devices/idevid/iak`); HasIDevID, InstallIDevIDCertificate, GetDeviceAttributes, FlushTransientContexts, ActivateCredential (`devices/idevid/identity`).
 19. **InvitationService: Invitation, InvitationByToken, AcceptInvitation**: 3 operations (3 missing, 0 partial): GetInvitation, GetInvitationByToken, AcceptInvitation.
-20. **KeyManagementService: Key, KeyStatus, KeyVersion, Encrypt, Decrypt, Rewrap…**: 13 operations (12 missing, 1 partial): ImportKey, UpdateKeyStatus, GetKeyVersions, BatchEncrypt, BatchDecrypt, Rewrap, Hash, HMAC, VerifyHMAC, GenerateRandom, GenerateDataKey, GenerateWrappedDataKey, BackendStatus. Done except five: BatchEncrypt, BatchDecrypt and Rewrap are gated-off (the console no longer serves them, so the batch card is hidden), and HMAC and VerifyHMAC are blocked: integration on the KMS pin-bump gap (#2735).
+20. **KeyManagementService: Key, KeyStatus, KeyVersion, Encrypt, Decrypt, Rewrap…**: 13 operations (12 missing, 1 partial): ImportKey, UpdateKeyStatus, GetKeyVersions, BatchEncrypt, BatchDecrypt, Rewrap, Hash, HMAC, VerifyHMAC, GenerateRandom, GenerateDataKey, GenerateWrappedDataKey, BackendStatus. Done except two: BatchEncrypt, BatchDecrypt and Rewrap are covered by the /kms Batch and rewrap card on the console listener; HMAC and VerifyHMAC are blocked: integration on the KMS pin-bump gap (#2735).
 21. **NTPService: Status, Source, Step**: 3 operations (3 missing, 0 partial): GetStatus, ListSources, Step.
 22. **OverlayService: VTEP, VNI, Tunnel, TunnelStat, RemoteMAC, MAC…**: 8 operations (7 missing, 1 partial): ListVTEPs, GetVTEP, DeleteVNI, ListTunnels, GetTunnelStats, ListRemoteMACs, ForgetMAC, GetOverlayStatus.
 23. **DNSService: Zone, Record, DNSSECStatus, Resolve, Register**: 10 operations (5 missing, 5 partial): GetZone, UpdateZone, SignZone, AddRecord, DeleteRecord, UpdateRecord, ListRecords, GetDNSSECStatus, Resolve, Register. (done: real-server/dns.spec.ts)
