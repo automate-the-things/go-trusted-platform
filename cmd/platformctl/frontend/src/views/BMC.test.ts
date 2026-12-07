@@ -28,6 +28,13 @@ function makeBMCBinding() {
         { name: 'Fan 1', value: 3200, units: 'RPM', status: 'warning' },
       ],
     }),
+    GetSystemInfo: vi.fn().mockResolvedValue({
+      manufacturer: 'Dell Inc.',
+      product: 'PowerEdge R650',
+      serialNumber: 'SN-1234',
+      firmwareVersion: '7.00.00',
+      biosVersion: '1.9.2',
+    }),
   };
 }
 
@@ -231,5 +238,32 @@ describe('BMC sensors', () => {
     bmcBinding.GetSensors.mockRejectedValue(new Error('sensors unavailable'));
     await loadProfile('7');
     expect(await screen.findByText('sensors unavailable')).toBeTruthy();
+  });
+});
+
+describe('BMC system info', () => {
+  it('shows the system info of the loaded profile', async () => {
+    await loadProfile('7');
+    expect(bmcBinding.GetSystemInfo).toHaveBeenCalledWith(7);
+    expect(await screen.findByText('Dell Inc.')).toBeTruthy();
+    expect(screen.getByText('PowerEdge R650')).toBeTruthy();
+    expect(screen.getByText('SN-1234')).toBeTruthy();
+    expect(screen.getByText('7.00.00')).toBeTruthy();
+    expect(screen.getByText('1.9.2')).toBeTruthy();
+  });
+
+  it('shows a dash for a field the BMC does not report', async () => {
+    bmcBinding.GetSystemInfo.mockResolvedValue({ manufacturer: 'Supermicro' });
+    await loadProfile('7');
+    await screen.findByText('Supermicro');
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('bmc-system-serial').textContent).toBe('-'),
+    );
+  });
+
+  it('shows the error when the system info cannot be read', async () => {
+    bmcBinding.GetSystemInfo.mockRejectedValue(new Error('system info unavailable'));
+    await loadProfile('7');
+    expect(await screen.findByText('system info unavailable')).toBeTruthy();
   });
 });
