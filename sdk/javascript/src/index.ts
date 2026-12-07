@@ -890,7 +890,6 @@ export type {
   ListGatewayStateResponse,
   GatewayAdmittedVTEP,
   GatewayOverlay,
-  ListGatewayAdmittedVTEPsResponse,
 } from './types/gateway.js';
 
 // SDN types
