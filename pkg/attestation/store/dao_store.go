@@ -220,7 +220,7 @@ func (s *DAOStore) ListManifests(filter ListFilter) ([]*manifest.HostManifest, e
 	// Storage.Query returns only its first page and does not filter, and
 	// offset pages re-read storage per page, so a write between pages
 	// repeats or drops records. Walk storage once and filter here.
-	err := daoSnapshot(ctx, s, s.manifests.EntityType(), s.manifests.ShardID(),
+	err := daoSnapshot(ctx, s, s.manifests.EntityType(), s.manifests.ShardID(), s.manifests.RequestTimeout(),
 		func() *AttestationManifestEntity { return &AttestationManifestEntity{} }, add)
 	if err != nil {
 		return nil, err
@@ -246,7 +246,7 @@ func (s *DAOStore) ListEvents(filter EventFilter) ([]*Event, error) {
 	// Storage.Query returns only its first page and does not filter, and
 	// offset pages re-read storage per page, so a write between pages
 	// repeats or drops records. Walk storage once and filter here.
-	err := daoSnapshot(ctx, s, s.events.EntityType(), s.events.ShardID(),
+	err := daoSnapshot(ctx, s, s.events.EntityType(), s.events.ShardID(), s.events.RequestTimeout(),
 		func() *AttestationEventEntity { return &AttestationEventEntity{} }, add)
 	if err != nil {
 		return nil, err
@@ -270,13 +270,18 @@ func (e errDAOListToken) Error() string {
 // It is one traversal, unlike GenericDAO.ForEachPage, whose every page
 // re-reads the whole set and applies an offset to it. An entity that does
 // not decode is logged and skipped, as GenericDAO.Page does.
-func daoSnapshot[E any](ctx context.Context, s *DAOStore, entityType string, shardID uint64, newEntity func() E, fn func(E)) error {
+func daoSnapshot[E any](ctx context.Context, s *DAOStore, entityType string, shardID uint64, timeout time.Duration, newEntity func() E, fn func(E)) error {
 	token := ""
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		batch, next, err := s.storage.List(ctx, entityType, daoStorePageSize, token, shardID)
+		// Each page is one storage request: bound it by the DAO's request
+		// timeout like GenericDAO does, so a stalled backend cannot hold the
+		// listing (and its caller) forever.
+		pageCtx, cancel := context.WithTimeout(ctx, timeout)
+		batch, next, err := s.storage.List(pageCtx, entityType, daoStorePageSize, token, shardID)
+		cancel()
 		if err != nil {
 			return err
 		}
