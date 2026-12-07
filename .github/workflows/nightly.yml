@@ -1,4 +1,19 @@
 # nightly-template: v1.0 — the known-red and long-horizon jobs, off the push path.
+# nightly-template v1.14 changes taken (2026-12-04, Tenant Agent order 12:40Z,
+# ci-template v1.81): a failed job is never silent. The new `failure-issue`
+# job needs every other job and, on every schedule or dispatch run on main on
+# github.com, calls failure-issue.yml v1: a failed run opens or updates the
+# workflow's ONE issue, labelled `main-fix` and `task:ready`, on the milestone
+# "Dev complete"; the next green run closes it.
+# `scans` (scans.yml v1.1.1) passes the scan issue it wrote as its output
+# `issue`, and the failure issue links it instead of opening a second one.
+# `issues: write` is on that job only. The other jobs are unchanged.
+# v1.1 (customized, 2026-12-03, Tenant Agent order 15:33Z, ci-template v1.80):
+# the `scans` job calls the reusable scans.yml on this workflow's schedule
+# and on workflow_dispatch, on main only, on github.com only. scans.yml has
+# no cron of its own any more, so the repository keeps one nightly schedule
+# for its scans and the security scans that left ci.yml (gosec, govulncheck)
+# run once a night from here. The other jobs are unchanged.
 #
 # Owner ruling 2026-08-20 (fail-fast pipeline for iteration speed): jobs that
 # are known-red with tracked issues, or that verify a slow-moving property, do
@@ -277,10 +292,13 @@ jobs:
             test -d "/sys/module/$m"
           done
 
-      # The userspace suite's software TPM runs on the runner, natively:
+      # A software TPM runs on the runner, natively:
       # swtpm cannot create its sockets inside a qemu-user emulated container.
-      - name: Install swtpm for the userspace suite
-        run: sudo apt-get update && sudo apt-get install -y swtpm
+      # mtools: `platformctl diskimage inspect` reads the FAT boot and ESP
+      # partitions with mdir, which ubuntu-latest does not ship.
+      # swtpm-tools: swtpm_setup and swtpm_localca, to create a TPM with an EK certificate.
+      - name: Install swtpm, swtpm-tools and mtools
+        run: sudo apt-get update && sudo apt-get install -y swtpm swtpm-tools mtools
 
       # Alpine's aarch64 kernels have no memory-mapped TIS TPM driver, so the
       # QEMU stand-in boots a platform-built kernel; cached by its inputs'
@@ -299,11 +317,20 @@ jobs:
           bin/platformctl diskimage inspect bin/trusted-platform-qemu-virt.img
           bin/platformctl diskimage inspect bin/trusted-platform-rpi.img
 
-      - name: aarch64 userspace suite (platformd + swtpm in an arm64 container)
-        run: make integration-test-diskimage-userspace
-
       - name: Emulated first boot
         run: make integration-test-diskimage
+
+      # The guest serial logs of every emulated boot (boot1.log is the first
+      # boot through firstboot sealing): the test prints their seal and error
+      # lines, the whole log is here (#2720).
+      - name: Keep the boot logs
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: rpi-boot-logs
+          retention-days: 7
+          if-no-files-found: ignore
+          path: work/diskimage-integration/**/*.log
 
       - name: Keep the images
         if: always()
@@ -319,6 +346,43 @@ jobs:
             build/docker/virt-kernel-builder/output/manifest.json
             build/docker/virt-kernel-builder/output/*/config-*
             build/docker/virt-kernel-builder/output/*/SHA256SUMS
+
+  # The aarch64 userspace suite runs on GitHub's native arm64 runner, not
+  # beside the images on ubuntu-latest: an arm64 container under qemu-user
+  # emulation has no kernel keyring syscalls (add_key, keyctl, request_key),
+  # which go-luks2 needs to hand the volume key to dm-crypt on Unlock. On
+  # ubuntu-24.04-arm the arm64 container runs natively on an arm64 kernel.
+  # Its prerequisite is rpi-binaries, not the images, so no qemu is needed.
+  rpi-userspace:
+    name: Raspberry Pi aarch64 userspace suite
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      # loop and dm_crypt for the suite's LUKS2 volume, loaded only when absent.
+      - name: Load kernel modules the userspace suite relies on
+        run: |
+          for m in loop dm_crypt; do
+            if [ ! -d "/sys/module/$m" ]; then
+              command -v modprobe >/dev/null || { sudo apt-get update && sudo apt-get install -y kmod; }
+              sudo modprobe "$m"
+            fi
+            test -d "/sys/module/$m"
+          done
+
+      # swtpm-tools: swtpm_setup and swtpm_localca, which the suite calls to
+      # create the host TPM with an EK certificate. mtools: mdir for the FAT
+      # partitions `platformctl diskimage inspect` reads.
+      - name: Install swtpm, swtpm-tools and mtools
+        run: sudo apt-get update && sudo apt-get install -y swtpm swtpm-tools mtools
+
+      - name: aarch64 userspace suite (platformd + swtpm in an arm64 container)
+        run: make integration-test-diskimage-userspace
 
   # A workflow_dispatch run publishes no commit status of its own (nor did the
   # `schedule` run this workflow had until #852), so without this job a red
@@ -363,6 +427,18 @@ jobs:
   #
   # This job is NOT a merge gate, like everything else in this file. ci.yml's
   # blocking trivy job is untouched and remains the gate devops.md §8 requires.
+  # v1.1: the reusable scans.yml (deps-check, govulncheck, gosec, go mod
+  # verify, trivy fs, trivy image, and the ONE `security` issue). A called
+  # workflow sees this run's event and ref, so its main-only guard holds.
+  # It is not in publish-status: its issue is its signal.
+  scans:
+    name: Scans
+    if: ${{ github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      contents: read
+      issues: write   # the `security` issue and its label
+    uses: ./.github/workflows/scans.yml
+
   trivy:
     name: Trivy
     runs-on: ubuntu-latest
@@ -422,7 +498,7 @@ jobs:
   publish-status:
     timeout-minutes: 10
     name: Publish nightly status
-    needs: [fips, trivy, rpi-image]
+    needs: [fips, trivy, rpi-image, rpi-userspace]
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -443,7 +519,7 @@ jobs:
           CI_TOKEN: ${{ github.token }}
           STATE: ${{ needs.fips.result == 'success' && 'success' || 'failure' }}
           TRIVY_STATE: ${{ needs.trivy.result == 'success' && 'success' || 'failure' }}
-          RPI_STATE: ${{ needs.rpi-image.result == 'success' && 'success' || 'failure' }}
+          RPI_STATE: ${{ needs.rpi-image.result == 'success' && needs.rpi-userspace.result == 'success' && 'success' || 'failure' }}
         run: |
           set -uo pipefail
           target="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
@@ -478,7 +554,20 @@ jobs:
           # Its own context for the same reason: the image build, the U-Boot
           # build and the arm64 userspace suite are one signal that must stay
           # readable beside the two above.
-          echo "rpi-image=${{ needs.rpi-image.result }} state=${RPI_STATE}"
+          # The userspace suite runs in its own job (rpi-userspace, native
+          # arm64) and is folded into this one status.
+          echo "rpi-image=${{ needs.rpi-image.result }} rpi-userspace=${{ needs.rpi-userspace.result }} state=${RPI_STATE}"
           publish "${RPI_STATE}" "Nightly / Raspberry Pi image" "factory image build, U-Boot and the aarch64 userspace suite (not a merge gate)" || rc=1
 
           exit "$rc"
+
+  # v1.14: a failed nightly job is never silent (failure-issue.yml v1).
+  failure-issue:
+    name: Failure issue
+    needs: [fips, rpi-image, rpi-userspace, scans, trivy, publish-status]
+    if: ${{ always() && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      issues: write
+    uses: ./.github/workflows/failure-issue.yml
+    with:
+      needs: ${{ toJSON(needs) }}

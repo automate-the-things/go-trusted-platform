@@ -926,6 +926,8 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.BMCService/GetWebCertificate":  bmcRoute("/api/v1/bmc/{profileID}/cert", http.MethodGet),
 	"/platform.v1.BMCService/DeleteUser":         bmcSlotRoute("/api/v1/bmc/{profileID}/users/{slot}", http.MethodDelete),
 	"/platform.v1.BMCService/SetUserPassword":    bmcSlotRoute("/api/v1/bmc/{profileID}/users/{slot}/password", http.MethodPut),
+	"/platform.v1.BMCService/EnableUser":         bmcSlotRoute("/api/v1/bmc/{profileID}/users/{slot}/enable", http.MethodPost),
+	"/platform.v1.BMCService/DisableUser":        bmcSlotRoute("/api/v1/bmc/{profileID}/users/{slot}/disable", http.MethodPost),
 
 	// Per-tenant barrier RPCs on PlatformTenantService — proto:
 	// pkg/api/grpc/proto/tenant.proto. Server registrations live in
@@ -1526,6 +1528,11 @@ var grpcMethodToRESTMap = map[string]struct {
 	"/platform.v1.CAService/VerifyCertificate": {"/api/v1/ca/certificates/verify", http.MethodPost},
 	"/platform.v1.CAService/GetCRL":            {"/api/v1/ca/crl", http.MethodGet},
 	"/platform.v1.CAService/GetCABundle":       {"/api/v1/ca/bundle", http.MethodGet},
+	// CA lifecycle: the daemon serves these on fixed routes (SetCALifecycle),
+	// not on the lower-cased method names the generic fallback would build.
+	"/platform.v1.CAService/InitCA":                  {"/api/v1/ca/init", http.MethodPost},
+	"/platform.v1.CAService/InstallCACertificates":   {"/api/v1/ca/trust/install", http.MethodPost},
+	"/platform.v1.CAService/UninstallCACertificates": {"/api/v1/ca/trust/uninstall", http.MethodPost},
 
 	// IAM Service. The tenant-scoped collections (users, roles, groups)
 	// and CheckPermission are templated routes above: the daemon's tenant
@@ -1610,6 +1617,7 @@ var grpcMethodToRESTMap = map[string]struct {
 	"/platform.v1.SDNService/DeleteFlow":   {"/api/v1/sdn/flows", http.MethodDelete},
 	"/platform.v1.SDNService/ListFlows":    {"/api/v1/sdn/flows", http.MethodGet},
 	"/platform.v1.SDNService/ApplyPolicy":  {"/api/v1/sdn/policies", http.MethodPost},
+	"/platform.v1.SDNService/CreatePolicy": {"/api/v1/sdn/policies/create", http.MethodPost},
 	"/platform.v1.SDNService/ListPolicies": {"/api/v1/sdn/policies", http.MethodGet},
 	"/platform.v1.SDNService/CreateVLAN":   {"/api/v1/sdn/vlans", http.MethodPost},
 
