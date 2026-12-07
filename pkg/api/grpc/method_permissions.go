@@ -13,6 +13,8 @@
 
 package grpc
 
+import "strings"
+
 // =============================================================================
 // gRPC Method -> Scope Permission Catalog
 // =============================================================================
@@ -104,6 +106,37 @@ func ScopeForMethod(fullMethod string) string {
 func isPreAuthMethod(fullMethod string) bool {
 	_, ok := preAuthMethods[fullMethod]
 	return ok
+}
+
+// IsPreAuthMethod reports whether fullMethod is served without a platform
+// token or a per-method permission check (see preAuthMethods). Interceptors
+// outside this package, such as the daemon's mTLS interceptor, use it to keep
+// the same default-deny order as OIDCUnaryInterceptor.
+func IsPreAuthMethod(fullMethod string) bool {
+	return isPreAuthMethod(fullMethod)
+}
+
+// PermissionForMethod returns the IAM resource and action that the catalog
+// scope of fullMethod names, for a caller that asks the IAM PEP per method.
+// ok is false for a method with no catalog entry (pre-auth or unclassified)
+// and for a scope that does not split into two non-empty parts, so no
+// classified method reaches the PEP with an empty permission.
+func PermissionForMethod(fullMethod string) (resource, action string, ok bool) {
+	scope, found := grpcMethodPermissions[fullMethod]
+	if !found {
+		return "", "", false
+	}
+	return splitPermission(scope)
+}
+
+// splitPermission splits a "resource:action" scope at its first colon. Both
+// parts must be non-empty.
+func splitPermission(scope string) (resource, action string, ok bool) {
+	resource, action, ok = strings.Cut(scope, ":")
+	if !ok || resource == "" || action == "" {
+		return "", "", false
+	}
+	return resource, action, true
 }
 
 // buildGRPCMethodPermissions constructs the FullMethod -> scope catalog. The
