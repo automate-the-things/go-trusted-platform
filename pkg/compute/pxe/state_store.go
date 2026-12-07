@@ -223,6 +223,31 @@ func (sm *StateManager) listStored(filter *DeviceFilter) ([]*DeviceInfo, bool) {
 	return matched, true
 }
 
+// portStored resolves a switch port to a device ID from the shared store, so
+// a peer manager or a restarted process sees ports registered elsewhere and
+// drops ports of devices unregistered elsewhere. stored is false for an
+// in-memory manager or when the store cannot be read; the caller then falls
+// back to the in-memory port index.
+func (sm *StateManager) portStored(portID string) (id string, ok, stored bool) {
+	if sm.store == nil {
+		return "", false, false
+	}
+	recs, err := sm.store.List(context.Background())
+	if err != nil {
+		return "", false, false
+	}
+	for _, rec := range recs {
+		if rec.Device == nil || rec.Device.PortID != portID {
+			continue
+		}
+		if entry, err := entryFromRecord(rec); err == nil {
+			sm.cacheNewer(rec.ID, entry)
+		}
+		return rec.ID, true, true
+	}
+	return "", false, true
+}
+
 // cacheNewer stores e for id unless the cache already holds that version or a
 // newer one. It never re-adds a device the cache no longer has.
 func (sm *StateManager) cacheNewer(id string, e *deviceEntry) {

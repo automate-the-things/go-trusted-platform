@@ -189,6 +189,9 @@ func (sm *StateManager) DeviceIDByPort(portID string) (string, bool) {
 	if portID == "" {
 		return "", false
 	}
+	if id, ok, stored := sm.portStored(portID); stored {
+		return id, ok
+	}
 	id, ok := sm.byPort.Load(portID)
 	if !ok {
 		return "", false
