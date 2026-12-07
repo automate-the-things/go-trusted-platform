@@ -38,15 +38,12 @@ const rows: Array<[string, string, string, string, string]> = [
   ['BackendStatus', 'GET /backend/status', md(kmsPage), md(kmsSpec), 'covered'],
   ['GenerateDataKey', 'POST /data-keys', md(dataKeysPage), md(kmsSpec), 'covered'],
   ['GenerateWrappedDataKey', 'POST /data-keys/wrapped', md(dataKeysPage), md(kmsSpec), 'covered'],
+  // The console listener serves these through the /kms Batch and rewrap
+  // card (Codex P1 #2180).
+  ['BatchEncrypt', 'POST /batch-encrypt', md(kmsPage), md(kmsSpec), 'covered'],
+  ['BatchDecrypt', 'POST /batch-decrypt', md(kmsPage), md(kmsSpec), 'covered'],
+  ['Rewrap', 'POST /rewrap', md(kmsPage), md(kmsSpec), 'covered'],
 ];
-
-// BatchEncrypt, BatchDecrypt and Rewrap are no longer served on the console:
-// no REST route, the batch card is gone from /kms.
-const batchGated =
-  'gated-off: the console no longer serves batch-encrypt, batch-decrypt or rewrap (no REST route), so the batch card is hidden';
-const gatedRows = ['BatchEncrypt', 'BatchDecrypt', 'Rewrap'].map(
-  (op) => `| \`KeyManagementService.${op}\` | - | ${md(kmsPage)} | - | ${md(kmsSpec)} | ${batchGated} |`,
-);
 
 describe('coverage matrix: KeyManagementService rows (#2057)', () => {
   for (const [op, route, page, spec, status] of rows) {
@@ -56,14 +53,8 @@ describe('coverage matrix: KeyManagementService rows (#2057)', () => {
     });
   }
 
-  for (const want of gatedRows) {
-    it(`lists ${want.split('`')[1]} as gated-off`, () => {
-      expect(lines.filter((l) => l === want)).toHaveLength(1);
-    });
-  }
-
   it('counts the KeyManagementService rows in the summary', () => {
-    expect(lines.filter((l) => l === '| KeyManagementService | 23 | 18 | 3 | 0 | 0 | 2 |')).toHaveLength(1);
+    expect(lines.filter((l) => l === '| KeyManagementService | 23 | 21 | 0 | 0 | 0 | 2 |')).toHaveLength(1);
   });
 
   it('names files that exist', () => {
