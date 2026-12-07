@@ -35,12 +35,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { AlertCircle, Building2, Loader2, Pencil, Trash2 } from 'lucide-react';
+import { AlertCircle, Building2, Eye, Loader2, Pencil, Trash2 } from 'lucide-react';
 
 const LIST_OP = 'GET /api/v1/iam/tenants';
 const CREATE_OP = 'POST /api/v1/iam/tenants';
 const DELETE_OP = 'DELETE /api/v1/iam/tenants/{tenant}';
 const UPDATE_OP = 'PUT /api/v1/iam/tenants/{tenant}';
+const GET_OP = 'GET /api/v1/iam/tenants/{tenant}';
+
+// The tenant fields the details dialog shows.
+type TenantDetails = { id?: string; name?: string; createdAt?: string; updatedAt?: string };
 
 const TENANT_PAGE_SIZE = 50;
 
@@ -96,6 +100,32 @@ export default function TenantsPage() {
   const [renaming, setRenaming] = React.useState(false);
   const renameValue = renameTo.trim();
   const canRename = !!toRename && renameValue !== '' && renameValue !== toRename.name;
+  // The tenant whose details are shown, and what GET answered for it.
+  const [toView, setToView] = React.useState<string | null>(null);
+  const [viewed, setViewed] = React.useState<TenantDetails | null>(null);
+  const [viewError, setViewError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (toView === null) return;
+    let live = true;
+    iam
+      .getTenant(toView)
+      .then((res) => {
+        if (!live) return;
+        if (res.error || !res.data) {
+          setViewError(failureMessage(res.error ?? new Error('No tenant in the answer')));
+          return;
+        }
+        // The SDK types the answer as { tenant }; a server answering the
+        // tenant flat is read the same way.
+        const body = res.data as unknown as { tenant?: TenantDetails } & TenantDetails;
+        setViewed(body.tenant ?? body);
+      })
+      .catch((err: unknown) => live && setViewError(failureMessage(err)));
+    return () => {
+      live = false;
+    };
+  }, [iam, toView]);
 
   const tenants: TenantList = data?.tenants || [];
   // A server without a total still pages: a full page means there may be more.
@@ -185,7 +215,7 @@ export default function TenantsPage() {
     <div className="container mx-auto py-6 space-y-6">
       <div className="space-y-1">
         <h1 className="text-3xl font-bold tracking-tight">Tenants</h1>
-        <p className="text-muted-foreground">Create, list, rename and delete IAM tenants</p>
+        <p className="text-muted-foreground">Create, list, view, rename and delete IAM tenants</p>
       </div>
 
       <Card>
@@ -236,7 +266,7 @@ export default function TenantsPage() {
                     <TableHead>Tenant ID</TableHead>
                     <TableHead>Name</TableHead>
                     <TableHead>Created</TableHead>
-                    <TableHead className="w-24" />
+                    <TableHead className="w-32" />
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -254,6 +284,22 @@ export default function TenantsPage() {
                       </TableCell>
                       <TableCell>
                         <div className="flex gap-1">
+                        <Gated op={GET_OP}>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`View tenant ${t.id}`}
+                            disabled={pageBusy}
+                            onClick={() => {
+                              // The dialog loads afresh: no answer for another tenant shows.
+                              setViewed(null);
+                              setViewError(null);
+                              setToView(t.id);
+                            }}
+                          >
+                            <Eye className="h-4 w-4" />
+                          </Button>
+                        </Gated>
                         <Gated op={UPDATE_OP}>
                           <Button
                             variant="ghost"
@@ -322,6 +368,41 @@ export default function TenantsPage() {
           </CardContent>
         </Card>
       )}
+
+      <Dialog open={toView !== null} onOpenChange={(open) => !open && setToView(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Tenant {toView}</DialogTitle>
+            <DialogDescription>As the server answers GET /iam/tenants/{'{tenant}'}.</DialogDescription>
+          </DialogHeader>
+          <div data-testid="iam-tenant-details" className="space-y-2 text-sm">
+            {viewError ? (
+              <p className="text-destructive">{viewError}</p>
+            ) : !viewed ? (
+              <div className="flex items-center gap-2 text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Loading tenant...</span>
+              </div>
+            ) : (
+              <dl className="grid grid-cols-[8rem_1fr] gap-y-1">
+                <dt className="text-muted-foreground">Tenant ID</dt>
+                <dd className="font-medium">{viewed.id || toView}</dd>
+                <dt className="text-muted-foreground">Name</dt>
+                <dd>{viewed.name || '-'}</dd>
+                <dt className="text-muted-foreground">Created</dt>
+                <dd>{viewed.createdAt ? new Date(viewed.createdAt).toLocaleString() : '-'}</dd>
+                <dt className="text-muted-foreground">Updated</dt>
+                <dd>{viewed.updatedAt ? new Date(viewed.updatedAt).toLocaleString() : '-'}</dd>
+              </dl>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setToView(null)}>
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={toDelete !== null} onOpenChange={(open) => !open && setToDelete(null)}>
         <DialogContent>
