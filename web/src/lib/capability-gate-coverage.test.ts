@@ -11,7 +11,7 @@ import { webPath } from './web-path'
 //   (b) no NOT_SERVED entry is served, so it goes when the server serves it;
 //   (c) every page.tsx and *-client.tsx under web/src/app reads the
 //       capability gate, wraps a dynamic route's client, or is named in
-//       EXEMPT (with a reason) or PENDING.
+//       EXEMPT (with a reason).
 
 const goldenPath = path.resolve(process.cwd(), '..', 'pkg', 'webservice', 'v1', 'testdata', 'routes.golden')
 const served = new Set(
@@ -65,15 +65,6 @@ const EXEMPT: Record<string, string> = {
   '(dashboard)/kms/encrypt/page.tsx':
     'placeholder: its four buttons are permanently disabled and it calls no server operation',
 }
-
-// The 24 files slices 2 to 7 of plan 2033 gate; each slice removes its own,
-// slice 7 empties the list and drops it.
-const PENDING: string[] = [
-  // slice 4: IAM and tenant
-  // slice 5: networking
-  // slice 6: KMS, CA and storage
-  // slice 7: platform and TPM reads
-]
 
 const srcDir = webPath('src')
 const appDir = webPath('src/app')
@@ -151,15 +142,15 @@ describe('capability gate coverage', () => {
 
   it('every page reads the capability gate', () => {
     const ungated = pages.filter((rel) => {
-      if (rel in EXEMPT || PENDING.includes(rel)) return false
+      if (rel in EXEMPT) return false
       const file = path.join(appDir, rel)
       return !readsGate(file) && !wrapsClient(file)
     })
-    expect(ungated, 'pages with no Gated, NotEnabled or useCapabilities, not EXEMPT or PENDING').toEqual([])
+    expect(ungated, 'pages with no Gated, NotEnabled or useCapabilities, not EXEMPT').toEqual([])
   })
 
-  it('every EXEMPT and PENDING entry is a page that exists, named once', () => {
-    const named = [...Object.keys(EXEMPT), ...PENDING]
+  it('every EXEMPT entry is a page that exists, named once', () => {
+    const named = Object.keys(EXEMPT)
     expect(named.filter((rel) => !pages.includes(rel))).toEqual([])
     expect(new Set(named).size).toBe(named.length)
     for (const reason of Object.values(EXEMPT)) expect(reason).not.toBe('')
