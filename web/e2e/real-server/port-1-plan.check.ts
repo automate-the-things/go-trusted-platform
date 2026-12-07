@@ -224,6 +224,29 @@ const trimmed: Record<string, string[]> = {
     'should handle encrypt error',
     'should handle decrypt error',
   ],
+  networking: [
+    // Held spinners and injected 500s the harness cannot answer on demand.
+    'should show loading state for VLANs',
+    'should show loading state for gateway',
+    'should handle VLANs fetch error',
+    'should handle gateway fetch error',
+    'should handle DNS zones fetch error',
+    'should handle overlay fetch error gracefully',
+    'should handle PXE fetch error gracefully',
+    // Injected 503 prose: a stopped gatewayd or PXE service, and the
+    // SERVICE_NOT_CONFIGURED discriminator under the wrong status.
+    'should surface a stopped local gateway as an error, not as gatewayd-absent',
+    'should treat a 503 without the discriminator as a PXE error',
+    'should treat the discriminator under a non-503 status as a PXE error',
+    // A reporting gateway and PXE-booted devices: the harness runs no
+    // gateway that reports and boots no machine over PXE (gaps for the
+    // route audit). Every other case, the tenant-member one included, runs
+    // in real-server/networking-port.spec.ts.
+    'should show fleet-only view when this node does not run gatewayd',
+    'should show gateway-role state when PXE is not configured on this node',
+    'should display PXE devices',
+    'should display device provisioning state',
+  ],
 };
 for (const [name, kept] of Object.entries(trimmed)) {
   const spec = fs.readFileSync(path.join(import.meta.dirname, '..', `${name}.spec.ts`), 'utf8');
