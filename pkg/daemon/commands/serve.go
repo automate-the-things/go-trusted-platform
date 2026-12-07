@@ -1087,6 +1087,14 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 			baseRESTURI := strings.TrimSuffix(wsConfig.ACME.DirectoryURL, "/acme/directory")
 			logger.Info("ACME server enabled for webservice", "name", wsName, "directory", wsConfig.ACME.DirectoryURL, "baseURI", baseRESTURI)
 
+			if err := wsConfig.ACME.ValidateDeviceAttest(); err != nil {
+				return fmt.Errorf("webservice %s: %w", wsName, err)
+			}
+			if wsConfig.ACME.DeviceAttest.AllowNotSecure {
+				logger.Warn("ACME device-attest-01 admits notSecure (soft-rooted) DICE devices; use only on a dedicated bench instance",
+					"name", wsName)
+			}
+
 			challengeMap := buildChallengeMap(wsConfig.ACME.Challenges, App.CA)
 			logger.Info("ACME challenges configured", "count", len(challengeMap), "challenges", wsConfig.ACME.Challenges)
 
