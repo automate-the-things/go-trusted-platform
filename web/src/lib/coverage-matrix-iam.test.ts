@@ -44,6 +44,7 @@ describe('coverage matrix: PlatformIAMService platformctl views', () => {
   const views: Record<string, string> = {
     CreateGroup: '`Groups.svelte`',
     GetGroup: '`Groups.svelte`',
+    UpdateGroup: '`Groups.svelte`',
     CheckPermission: '`Permissions.svelte`',
     VerifyToken: '`Tokens.svelte`',
     CreateTenant: '`Tenants.svelte`',
