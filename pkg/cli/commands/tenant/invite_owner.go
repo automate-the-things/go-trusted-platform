@@ -82,6 +82,11 @@ func runTenantInviteOwner(flags *cli.CommonFlags, opts *inviteOwnerOptions) erro
 	if opts.ExpiresIn < 0 {
 		return fmt.Errorf("--expires-in must not be negative, got %s", opts.ExpiresIn)
 	}
+	if opts.ExpiresIn > 0 && opts.ExpiresIn < time.Second {
+		// The request carries whole seconds; a sub-second value would
+		// truncate to 0, which means the service default.
+		return fmt.Errorf("--expires-in must be 0 (service default) or at least 1s, got %s", opts.ExpiresIn)
+	}
 
 	base, err := cli.NewBaseCommand(flags)
 	if err != nil {
