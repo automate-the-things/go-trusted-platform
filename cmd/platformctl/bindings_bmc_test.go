@@ -169,3 +169,78 @@ func TestNewGUIBindings_ExposesTheBMCBinding(t *testing.T) {
 		t.Fatal("the BMC binding does not share the window's connection")
 	}
 }
+
+// bootServer answers the boot-device calls and records what it was sent.
+type bootServer struct {
+	platformv1.UnimplementedBMCServiceServer
+	profile    uint64
+	device     platformv1.BMCBootDevice
+	persistent bool
+}
+
+func (s *bootServer) SetBootDevice(_ context.Context, req *platformv1.BMCSetBootDeviceRequest) (*platformv1.BMCSetBootDeviceResponse, error) {
+	s.profile = req.GetProfileId()
+	s.device = req.GetDevice()
+	s.persistent = req.GetPersistent()
+	return &platformv1.BMCSetBootDeviceResponse{Device: req.GetDevice()}, nil
+}
+
+func (s *bootServer) GetBootDevice(_ context.Context, req *platformv1.BMCGetBootDeviceRequest) (*platformv1.BMCGetBootDeviceResponse, error) {
+	s.profile = req.GetProfileId()
+	return &platformv1.BMCGetBootDeviceResponse{Device: platformv1.BMCBootDevice_BMC_BOOT_DEVICE_DISK}, nil
+}
+
+func TestBMCBinding_SetBootDeviceSendsTheDevice(t *testing.T) {
+	server := &bootServer{}
+	binding := bmcBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, BMC: server})
+
+	result, err := binding.SetBootDevice(5, "BMC_BOOT_DEVICE_PXE", true)
+	if err != nil {
+		t.Fatalf("SetBootDevice: %v", err)
+	}
+	if server.profile != 5 || server.device != platformv1.BMCBootDevice_BMC_BOOT_DEVICE_PXE || !server.persistent {
+		t.Fatalf("server got profile %d device %v persistent %v; want 5, PXE, true", server.profile, server.device, server.persistent)
+	}
+	if result["device"] != "BMC_BOOT_DEVICE_PXE" {
+		t.Fatalf("result = %v, want device PXE", result)
+	}
+}
+
+func TestBMCBinding_SetBootDeviceRefusesAnUnknownDevice(t *testing.T) {
+	server := &bootServer{}
+	binding := bmcBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, BMC: server})
+
+	for _, device := range []string{"floppy", "", "BMC_BOOT_DEVICE_UNSPECIFIED"} {
+		if _, err := binding.SetBootDevice(5, device, false); status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("SetBootDevice(%q) error = %v, want InvalidArgument", device, err)
+		}
+	}
+	if server.profile != 0 {
+		t.Fatal("an unknown device reached the server")
+	}
+}
+
+func TestBMCBinding_GetBootDeviceReturnsTheDevice(t *testing.T) {
+	server := &bootServer{}
+	binding := bmcBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, BMC: server})
+
+	result, err := binding.GetBootDevice(4)
+	if err != nil {
+		t.Fatalf("GetBootDevice: %v", err)
+	}
+	if server.profile != 4 || result["device"] != "BMC_BOOT_DEVICE_DISK" {
+		t.Fatalf("profile %d, result %v; want profile 4 and device disk", server.profile, result)
+	}
+}
+
+func TestBMCBinding_BootDeviceNeedsAConnection(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	binding := NewBMCBinding(logger, NewConnectionBinding(logger))
+
+	if _, err := binding.GetBootDevice(1); err == nil {
+		t.Fatal("GetBootDevice without a connection returned no error")
+	}
+	if _, err := binding.SetBootDevice(1, "BMC_BOOT_DEVICE_DISK", false); err == nil {
+		t.Fatal("SetBootDevice without a connection returned no error")
+	}
+}
