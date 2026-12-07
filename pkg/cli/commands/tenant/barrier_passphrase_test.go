@@ -16,7 +16,6 @@ package tenant
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
 	"net"
 	"os"
@@ -132,17 +131,19 @@ func TestBarrierInitPassphrase_FromStdin(t *testing.T) {
 	assert.Equal(t, "stdin-pass", reqs[0].GetPassphrase())
 }
 
-func TestBarrierInitPassphrase_Prompt(t *testing.T) {
+func TestBarrierInitPassphrase_NoFileSendsMainsRequest(t *testing.T) {
+	// Main's CLI contract: `tenant barrier init <name>` needs no new input
+	// source. Without --passphrase-file nothing is prompted for or read,
+	// and the init request carries no passphrase.
 	srv, getFlags := startInitRecordingServer(t)
 	stubPrompt(t, "typed-pass", nil)
 
 	stderr, err := execInit(t, getFlags, nil, "acme")
 	require.NoError(t, err)
-	assert.Contains(t, stderr, "Barrier passphrase: ")
-	assert.NotContains(t, stderr, "typed-pass")
+	assert.NotContains(t, stderr, "Barrier passphrase: ")
 	reqs := srv.initRequests()
 	require.Len(t, reqs, 1)
-	assert.Equal(t, "typed-pass", reqs[0].GetPassphrase())
+	assert.Empty(t, reqs[0].GetPassphrase())
 }
 
 func TestBarrierInitPassphrase_EmptyOrUnreadableRefused(t *testing.T) {
@@ -163,14 +164,6 @@ func TestBarrierInitPassphrase_EmptyOrUnreadableRefused(t *testing.T) {
 		}},
 		{"empty stdin", func(t *testing.T) (io.Reader, []string) {
 			return strings.NewReader(""), []string{"acme", "--passphrase-file", "-"}
-		}},
-		{"empty prompt answer", func(t *testing.T) (io.Reader, []string) {
-			stubPrompt(t, "", nil)
-			return nil, []string{"acme"}
-		}},
-		{"prompt read error", func(t *testing.T) (io.Reader, []string) {
-			stubPrompt(t, "", errors.New("not a terminal"))
-			return nil, []string{"acme"}
 		}},
 		{"missing file", func(t *testing.T) (io.Reader, []string) {
 			return nil, []string{"acme", "--passphrase-file", filepath.Join(t.TempDir(), "missing")}

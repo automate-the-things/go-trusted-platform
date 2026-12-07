@@ -190,3 +190,45 @@ func TestTenantBarrierLifecycleThroughGRPCServer(t *testing.T) {
 	// would close the daemon's only QRDB connection.
 	require.Equal(t, 0, closed, "no factory client is closed: they share the QRDB transport")
 }
+
+// TestTenantBarrierInitWithoutPassphraseReachesTheBackend keeps the init
+// contract at main's behaviour: the server does not refuse a request with no
+// passphrase; it reaches the barrier backend, which answers for itself.
+func TestTenantBarrierInitWithoutPassphraseReachesTheBackend(t *testing.T) {
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	var mu sync.Mutex
+	closed := 0
+	factory := func(string) (quicbaassdk.QRDBTenantClient, error) {
+		return &lifecycleQRDBTenants{
+			mu:          &mu,
+			initialized: map[string]bool{},
+			sealed:      map[string]bool{},
+			passphrase:  map[string][]byte{},
+			closed:      &closed,
+		}, nil
+	}
+	cfg := tenant.DefaultConfig()
+	cfg.EnableDEKIsolation = false
+	manager, err := tenant.NewManager(&tenant.ManagerConfig{
+		IAMTenantClient:     newMockIAMClientForServer(),
+		IAMRoleClient:       newMockIAMClientForServer(),
+		TenantBarrierClient: tenant.NewPerTenantBarrierClient(factory),
+		Config:              cfg,
+		Logger:              quiet,
+	})
+	require.NoError(t, err)
+
+	server := NewTenantGRPCServer(WithTenantLogger(quiet))
+	server.SetManager(manager)
+	sys, err := server.CreateTenant(operatorContext(), &platformv1.CreateTenantRequest{Name: "v1-init-system"})
+	require.NoError(t, err)
+	server.SetSystemTenant(sys.GetTenant().GetId())
+	created, err := server.CreateTenant(operatorContext(), &platformv1.CreateTenantRequest{Name: "v1-init-tenant"})
+	require.NoError(t, err)
+	id := created.GetTenant().GetId()
+
+	_, err = server.InitTenantBarrier(tokenCallerContext(id), &platformv1.InitTenantBarrierRequest{TenantId: id})
+	require.Error(t, err, "the fake backend refuses an empty passphrase")
+	msg := status.Convert(err).Message()
+	require.NotContains(t, msg, "passphrase is required", "the server must not refuse the v1 request itself")
+}
