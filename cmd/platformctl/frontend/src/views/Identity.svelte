@@ -1,7 +1,9 @@
 <script lang="ts">
   // Device identity through the desktop IDevID binding (row #2055):
-  // HasIDevID, HasIAK, GetDeviceAttributes, GenerateIAK, DeleteIAK and
-  // InstallIDevIDCertificate.
+  // HasIDevID, HasIAK, GetDeviceAttributes, GenerateIAK, DeleteIAK,
+  // InstallIDevIDCertificate, CreateIAKCSR, InstallIAKCertificate,
+  // DeleteIAKCertificate, CreateLDevID, FlushTransientContexts and
+  // ActivateCredential.
   import Sidebar from '../components/Sidebar.svelte';
   import StatusBar from '../components/StatusBar.svelte';
   import { getIDevIDBinding } from '../lib/wails';
@@ -17,6 +19,13 @@
   let actionError = $state<string | null>(null);
   let actionMessage = $state<string | null>(null);
   let certificatePEM = $state('');
+  let iakCommonName = $state('');
+  let iakCSR = $state('');
+  let iakCertificatePEM = $state('');
+  let ldevidCommonName = $state('');
+  let credentialBlob = $state('');
+  let credentialSecret = $state('');
+  let activatedSecret = $state('');
 
   function message(e: unknown): string {
     return e instanceof Error ? e.message : String(e);
@@ -42,13 +51,13 @@
     }
   }
 
-  async function run(action: () => Promise<unknown>, done: string) {
+  async function run(action: () => Promise<unknown>, done: string | (() => string)) {
     busy = true;
     actionError = null;
     actionMessage = null;
     try {
       await action();
-      actionMessage = done;
+      actionMessage = typeof done === 'function' ? done() : done;
       const iak = await getIDevIDBinding().HasIAK();
       hasIAK = iak?.exists === true;
       const idevid = await getIDevIDBinding().HasIDevID();
@@ -75,6 +84,52 @@
       () => getIDevIDBinding().InstallIDevIDCertificate(encoded),
       'IDevID certificate installed',
     );
+  }
+
+  function createIAKCSR() {
+    return run(async () => {
+      const resp = await getIDevIDBinding().CreateIAKCSR(iakCommonName.trim());
+      // The Go []byte answers base64-encoded; a PEM is ASCII.
+      iakCSR = resp?.csrPem ? atob(resp.csrPem) : '';
+    }, 'IAK CSR created');
+  }
+
+  function installIAKCertificate() {
+    const encoded = btoa(iakCertificatePEM);
+    return run(
+      () => getIDevIDBinding().InstallIAKCertificate(encoded),
+      'IAK certificate installed',
+    );
+  }
+
+  function deleteIAKCertificate() {
+    return run(() => getIDevIDBinding().DeleteIAKCertificate(), 'IAK certificate deleted');
+  }
+
+  function createLDevID() {
+    return run(() => getIDevIDBinding().CreateLDevID(ldevidCommonName.trim()), 'LDevID created');
+  }
+
+  function flushTransientContexts() {
+    let flushed = 0;
+    return run(
+      async () => {
+        // protojson omits a zero count.
+        flushed = (await getIDevIDBinding().FlushTransientContexts())?.flushedCount ?? 0;
+      },
+      () => `Flushed ${flushed} transient contexts`,
+    );
+  }
+
+  function activateCredential() {
+    // Both inputs are already base64, as the Go []byte parameters expect.
+    return run(async () => {
+      const resp = await getIDevIDBinding().ActivateCredential(
+        credentialBlob.trim(),
+        credentialSecret.trim(),
+      );
+      activatedSecret = resp?.decryptedSecret ?? '';
+    }, 'Credential activated');
   }
 
   onMount(() => {
@@ -148,6 +203,74 @@
             </div>
           </div>
         </div>
+
+        <div class="card wide">
+          <h3>IAK certificate</h3>
+          <div class="card-body">
+            <label for="iak-csr-cn">IAK CSR common name</label>
+            <input id="iak-csr-cn" type="text" bind:value={iakCommonName} />
+            <div class="actions">
+              <button disabled={busy} onclick={createIAKCSR}>Create IAK CSR</button>
+            </div>
+            {#if iakCSR}
+              <pre data-testid="iak-csr">{iakCSR}</pre>
+            {/if}
+            <label for="iak-cert-pem">IAK certificate (PEM)</label>
+            <textarea id="iak-cert-pem" rows="6" bind:value={iakCertificatePEM}></textarea>
+            <div class="actions">
+              <button
+                disabled={busy || iakCertificatePEM.trim() === ''}
+                onclick={installIAKCertificate}
+              >Install IAK certificate</button>
+              <button disabled={busy} onclick={deleteIAKCertificate}>Delete IAK certificate</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>LDevID</h3>
+          <div class="card-body">
+            <label for="ldevid-cn">LDevID common name</label>
+            <input id="ldevid-cn" type="text" bind:value={ldevidCommonName} />
+            <div class="actions">
+              <button
+                disabled={busy || ldevidCommonName.trim() === ''}
+                onclick={createLDevID}
+              >Create LDevID</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>TPM contexts</h3>
+          <div class="card-body">
+            <div class="actions">
+              <button disabled={busy} onclick={flushTransientContexts}>Flush transient contexts</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card wide">
+          <h3>Credential activation</h3>
+          <div class="card-body">
+            <label for="credential-blob">Credential blob (base64)</label>
+            <textarea id="credential-blob" rows="3" bind:value={credentialBlob}></textarea>
+            <label for="credential-secret">Encrypted secret (base64)</label>
+            <textarea id="credential-secret" rows="3" bind:value={credentialSecret}></textarea>
+            <div class="actions">
+              <button
+                disabled={busy || credentialBlob.trim() === '' || credentialSecret.trim() === ''}
+                onclick={activateCredential}
+              >Activate credential</button>
+            </div>
+            {#if activatedSecret}
+              <div class="stat">
+                <span class="stat-label">Decrypted secret (base64)</span>
+                <span class="stat-value" data-testid="activated-secret">{activatedSecret}</span>
+              </div>
+            {/if}
+          </div>
+        </div>
       </div>
     {/if}
   </main>
@@ -199,5 +322,6 @@
   .stat-label { color: var(--text-secondary); font-size: 13px; }
   .stat-value { font-weight: 500; }
   .actions { display: flex; gap: 8px; }
-  textarea { font-family: monospace; font-size: 12px; }
+  textarea, pre { font-family: monospace; font-size: 12px; }
+  pre { white-space: pre-wrap; word-break: break-all; }
 </style>

@@ -30,6 +30,16 @@ export interface IDevIDBindingInterface {
   DeleteIAK(): Promise<Record<string, unknown>>;
   /** certificatePEM is the base64 of the PEM: Go decodes []byte from base64. */
   InstallIDevIDCertificate(certificatePEM: string): Promise<Record<string, unknown>>;
+  // []byte fields travel as base64 strings, both ways.
+  CreateIAKCSR(commonName: string): Promise<{ csrPem?: string }>;
+  InstallIAKCertificate(certificatePEM: string): Promise<Record<string, unknown>>;
+  DeleteIAKCertificate(): Promise<Record<string, unknown>>;
+  CreateLDevID(commonName: string): Promise<Record<string, unknown>>;
+  FlushTransientContexts(): Promise<{ flushedCount?: number }>;
+  ActivateCredential(
+    credentialBlob: string,
+    secret: string,
+  ): Promise<{ decryptedSecret?: string }>;
 }
 
 declare global {
