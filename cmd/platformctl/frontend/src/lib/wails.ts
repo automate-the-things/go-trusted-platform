@@ -43,6 +43,12 @@ export interface IAMBindingInterface {
     description: string,
   ): Promise<Record<string, unknown>>;
   GetGroup(tenantId: string, groupId: string): Promise<Record<string, unknown>>;
+  UpdateGroup(
+    tenantId: string,
+    groupId: string,
+    name: string,
+    description: string,
+  ): Promise<Record<string, unknown>>;
 }
 
 declare global {
