@@ -23,9 +23,15 @@ const PUT_OP = 'PUT /api/v1/device/templates/{id:[0-9]+}';
 const CONFIG = { network: { hostname: 'edge', dns: ['192.0.2.53'] }, tpm: { enabled: true } };
 const MATCH_RULES = { serial_prefix: 'SN-', mac_prefix: '02:00:00', custom_attributes: { site: 'lab' } };
 
-function caps(enabled: boolean): Answer {
-  const capabilities = [enabled ? { op: PUT_OP, kind: 'route', enabled: true } : { op: PUT_OP, kind: 'route', enabled: false, reason: 'forbidden' }];
-  return ok({ capabilities, total: 1, enabled: enabled ? 1 : 0 });
+const GET_OP = 'GET /api/v1/device/templates/{id:[0-9]+}';
+
+function cap(op: string, enabled: boolean) {
+  return enabled ? { op, kind: 'route', enabled: true } : { op, kind: 'route', enabled: false, reason: 'forbidden' };
+}
+
+function caps(putEnabled: boolean, getEnabled = true): Answer {
+  const capabilities = [cap(GET_OP, getEnabled), cap(PUT_OP, putEnabled)];
+  return ok({ capabilities, total: 2, enabled: capabilities.filter((c) => c.enabled).length });
 }
 
 async function renderPage(putEnabled = true) {
@@ -98,5 +104,18 @@ describe('EditTemplateClient', () => {
     });
 
     expect(sent.some((r) => r.method === 'PUT')).toBe(false);
+  });
+
+  it('shows the not-enabled state and reads nothing without the GET capability', async () => {
+    const sent = stubControlPlane({
+      [`GET ${TEMPLATE_PATH}`]: ok({ id: '42', name: 'edge-node', role: 'edge' }),
+      'GET /api/v1/capabilities': caps(true, false),
+    });
+    render(withControlPlane(<EditTemplateClient />));
+
+    await screen.findByTestId('template-not-enabled');
+    expect(screen.getByText('forbidden')).toBeTruthy();
+    expect(screen.queryByRole('heading', { level: 1, name: 'Edit Template' })).toBeNull();
+    expect(sent.some((r) => r.method === 'GET' && r.path === TEMPLATE_PATH)).toBe(false);
   });
 });
