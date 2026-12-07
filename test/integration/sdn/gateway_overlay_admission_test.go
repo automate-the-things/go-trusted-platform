@@ -285,6 +285,7 @@ func TestGatewayOverlayAdmittedVTEPMultiProtocol(t *testing.T) {
 		adapter := adapter
 		t.Run(adapter.Name(), func(t *testing.T) {
 			if err := adapter.Setup(ctx); err != nil {
+				helpers.SkipOnGRPCMTLSDropped(t, err)
 				t.Fatalf("%s setup failed: %v", adapter.Name(), err)
 			}
 			t.Cleanup(func() {

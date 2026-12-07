@@ -58,6 +58,15 @@ func AdminGRPCClient(tcpEndpoint string, opts ...grpc.DialOption) (*grpc.ClientC
 	return grpc.NewClient(tcpEndpoint, append([]grpc.DialOption{GRPCTransportCredentials()}, opts...)...)
 }
 
+// SkipOnGRPCMTLSDropped skips t when err, from an adapter's Setup, is
+// ErrGRPCMTLSDropped. Loops that fail on any other Setup error call it first.
+func SkipOnGRPCMTLSDropped(t testing.TB, err error) {
+	t.Helper()
+	if errors.Is(err, ErrGRPCMTLSDropped) {
+		t.Skip(err.Error())
+	}
+}
+
 // SkipIfGRPCMTLSDropped skips t when the run serves no mTLS gRPC transport.
 // Tests that drive a gRPC TCP adapter without RequireAdapterSetup call it
 // before Setup.
