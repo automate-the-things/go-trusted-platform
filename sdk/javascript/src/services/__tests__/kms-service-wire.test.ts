@@ -532,6 +532,53 @@ describe('KMSService crypto wire shapes', () => {
   });
 });
 
+describe('KMSService updateKeyStatus wire shape', () => {
+  let service: KMSService;
+  let mockClient: ApiClient;
+
+  beforeEach(() => {
+    mockClient = createMockApiClient();
+    vi.mocked(mockClient.put).mockResolvedValue({
+      success: true,
+      data: { key_id: 'app key', version: 2, status: 'DISABLED' },
+    } as never);
+    service = new KMSService(mockClient);
+  });
+
+  it('PUTs status and version to /keys/{name}/status, the route the server serves', async () => {
+    const resp = await service.updateKeyStatus({ keyId: 'app key', version: 2, status: 'DISABLED' });
+    expect(mockClient.patch).not.toHaveBeenCalled();
+    const call = vi.mocked(mockClient.put).mock.calls[0];
+    expect(String(call?.[0]).endsWith('/v1/kms/keys/app%20key/status')).toBe(true);
+    expect(call?.[1]).toEqual({ version: 2, status: 'DISABLED' });
+    expect(resp.success).toBe(true);
+    expect(resp.data).toMatchObject({
+      status: { success: true },
+      keyId: 'app key',
+      version: 2,
+      keyStatus: 'DISABLED',
+    });
+  });
+
+  it('omits an unset version so the server applies the status to the key', async () => {
+    await service.updateKeyStatus({ keyId: 'k', status: 'ENABLED' });
+    expect(vi.mocked(mockClient.put).mock.calls[0]?.[1]).toEqual({ status: 'ENABLED' });
+  });
+
+  it('maps an unknown status spelling to UNSPECIFIED and passes failures through', async () => {
+    vi.mocked(mockClient.put).mockResolvedValueOnce({
+      success: true,
+      data: { key_id: 'k', version: 1, status: 'UNKNOWN' },
+    } as never);
+    const first = await service.updateKeyStatus({ keyId: 'k', status: 'ENABLED' });
+    expect(first.data?.keyStatus).toBe('UNSPECIFIED');
+    vi.mocked(mockClient.put).mockResolvedValueOnce({ success: false, error: { code: 'x', message: 'no such key' } } as never);
+    const second = await service.updateKeyStatus({ keyId: 'k', status: 'ENABLED' });
+    expect(second.success).toBe(false);
+    expect(second.error?.message).toBe('no such key');
+  });
+});
+
 describe('KMSService local refusals follow throwOnError', () => {
   type Call = (s: KMSService) => Promise<unknown>;
   const cases: Array<[string, Call, string]> = [
