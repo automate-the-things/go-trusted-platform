@@ -57,11 +57,15 @@ const store = vi.hoisted(() => {
   };
 });
 
+// The enabled option the page last passed the pools hook (Codex P1 #2180).
+const hookEnabled = vi.hoisted(() => ({ value: undefined as boolean | undefined }));
+
 vi.mock("@/hooks/use-sdn-ipam-pools", async () => {
   const React = await import("react");
   return {
-    useSDNIPAMPools: (zone?: string) => {
+    useSDNIPAMPools: (zone?: string, options?: { enabled?: boolean }) => {
       store.zones.push(zone);
+      hookEnabled.value = options?.enabled;
       return React.useSyncExternalStore(store.subscribe, store.get);
     },
   };
@@ -453,6 +457,7 @@ describe("IPAMPage capability gates", () => {
     render(<IPAMPage />);
     await screen.findByTestId("row-pool-a");
 
+    await waitFor(() => expect(hookEnabled.value).toBe(true));
     const [refresh] = gated(LIST);
     expect(refresh).toBeDefined();
     expect(refresh.getAttribute("aria-label")).toBe("Refresh pools");
@@ -472,6 +477,9 @@ describe("IPAMPage capability gates", () => {
     const notEnabled = await screen.findByTestId("ipam-not-enabled");
     expect(notEnabled.textContent).toContain("not-configured: gateway");
     expect(screen.queryByTestId("row-pool-a")).toBeNull();
+    // The pools hook reads nothing, on mount or after a mutation, while
+    // the list op is off (Codex P1 #2180).
+    expect(hookEnabled.value).toBe(false);
 
     const [refresh] = gated(LIST);
     expect(refresh.disabled).toBe(true);
