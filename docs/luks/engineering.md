@@ -344,4 +344,4 @@ Other open items of the row: the go-luks2 v1.0.0-rc.2 move (#748) needs a
 go.mod/go.sum change, which is a module-bump lane's job. The FIPS keyslot
 restrictions (#28) are in `luks_fips.go` (`fipsAddKeyOptions`). FIDO2 Install
 asks for two touches (enrol, then derive the key from the persisted token);
-the installer pages do not say so yet.
+see [installer architecture, Steady state](../installer/architecture.md#steady-state).
