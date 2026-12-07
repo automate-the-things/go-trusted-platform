@@ -26,7 +26,7 @@ import (
 // tenant carried from discovery; until then every device is system-tenant.
 const pxeSystemTenant = "system"
 
-// NewStateManagerWithStore returns a StateManager whose devices live on a
+// NewStateManager returns a StateManager whose devices live on a
 // durable qrdb KV store. Every device on the store is loaded at construction,
 // so a manager rebuilt on the same store (a restart, or another cluster
 // member) sees each device with its state and version. Register, Transition,
@@ -34,8 +34,8 @@ const pxeSystemTenant = "system"
 // a store CompareAndSwap on the device version: on a conflict the manager
 // re-reads the stored record and re-validates the transition.
 //
-// NewStateManager keeps the in-memory map only, for tests.
-func NewStateManagerWithStore(ctx context.Context, kv DeviceKV) (*StateManager, error) {
+// NewMemoryStateManager keeps the in-memory map only, for tests.
+func NewStateManager(ctx context.Context, kv DeviceKV) (*StateManager, error) {
 	store, err := newDeviceStore(kv)
 	if err != nil {
 		return nil, err
