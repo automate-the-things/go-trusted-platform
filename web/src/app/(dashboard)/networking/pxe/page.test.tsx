@@ -232,6 +232,26 @@ describe('PXEBootPage device and service actions', () => {
     expect(count(sent, 'GET', '/api/v1/pxe/devices')).toBe(1);
   });
 
+  // Tenant 16:39Z ruling 1: while no shipped daemon serves PXE, a capability
+  // answer that lists no PXE route renders the page's gated-off state, even
+  // when the list and status reads answer.
+  it('renders the gated-off state when the capabilities answer has no PXE route', async () => {
+    const sent = stubControlPlane({
+      ...shared(),
+      'GET /api/v1/capabilities': ok({
+        capabilities: [{ op: 'GET /api/v1/ntp/status', kind: 'route', enabled: true }],
+        total: 1,
+        enabled: 1,
+      }),
+    });
+    render(withControlPlane(<PXEBootPage />));
+    expect(await screen.findByText('PXE is not available on this node', {}, { timeout: 5000 })).toBeDefined();
+    expect(screen.getByText(/offers no PXE route/)).toBeDefined();
+    expect(screen.queryByRole('button', { name: `Authorize ${MAC}` })).toBeNull();
+    expect(screen.queryByText('All Devices', { exact: true })).toBeNull();
+    expect(count(sent, 'POST', '/api/v1/pxe/start')).toBe(0);
+  });
+
   it('withholds the controls the server does not offer, with its reason', async () => {
     stubControlPlane({
       ...shared(),
