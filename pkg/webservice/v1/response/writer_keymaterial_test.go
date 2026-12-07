@@ -13,26 +13,80 @@
 
 package response
 
-import "testing"
+import (
+	"bytes"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
 
-// secretPayload is a response payload from another package that opts into
-// redaction through the exported marker method alone.
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+)
+
+// secretPayload is a response payload that carries key material.
 type secretPayload struct {
+	Secret []byte `json:"secret" yaml:"secret"`
+}
+
+// exportedMarkerPayload declares the old public marker method: it no longer
+// opts a payload into redaction, only the package-internal wrapper does.
+type exportedMarkerPayload struct {
 	Secret []byte `json:"secret"`
 }
 
-func (*secretPayload) CarriesKeyMaterial() {}
+func (*exportedMarkerPayload) CarriesKeyMaterial() {}
 
-// The redaction marker is package-internal: payloads opt in by the exported
-// CarriesKeyMaterial method, matched structurally, with no public interface.
-func TestLoggedBody_KeyMaterialMarkerIsInternal(t *testing.T) {
-	var _ keyMaterial = (*secretPayload)(nil)
-
-	payload := &secretPayload{Secret: []byte("s3cret")}
-	if got := loggedBody(payload, []byte(`{"secret":"czNjcmV0"}`)); got != redactedResponse {
-		t.Fatalf("bare payload logged as %q, want %q", got, redactedResponse)
+// A payload wrapped by KeyMaterial is logged redacted, bare or in an envelope.
+func TestLoggedBody_KeyMaterialWrapperRedacts(t *testing.T) {
+	wrapped := KeyMaterial(&secretPayload{Secret: []byte("s3cret")})
+	encoded := []byte(`{"secret":"czNjcmV0"}`)
+	if got := loggedBody(wrapped, encoded); got != redactedResponse {
+		t.Fatalf("bare wrapped payload logged as %q, want %q", got, redactedResponse)
+	}
+	if got := loggedBody(&wrapped, encoded); got != redactedResponse {
+		t.Fatalf("pointer to wrapped payload logged as %q, want %q", got, redactedResponse)
 	}
 	if got := loggedBody(struct{ A int }{1}, []byte(`{"A":1}`)); got != `{"A":1}` {
 		t.Fatalf("plain payload logged as %q", got)
+	}
+}
+
+// The redaction marker has no public method hook: an exported
+// CarriesKeyMaterial method alone is logged like any other payload.
+func TestLoggedBody_ExportedMarkerMethodDoesNotRedact(t *testing.T) {
+	encoded := []byte(`{"secret":"czNjcmV0"}`)
+	if got := loggedBody(&exportedMarkerPayload{Secret: []byte("s3cret")}, encoded); got != string(encoded) {
+		t.Fatalf("payload with the exported method logged as %q, want the body", got)
+	}
+}
+
+// The wrapper sends the same body as the bare payload, in JSON and YAML, and
+// keeps the secret out of the debug log.
+func TestSuccess200_KeyMaterialWrapperSendsPayloadLogsRedacted(t *testing.T) {
+	payload := &secretPayload{Secret: []byte("s3cret")}
+	for _, accept := range []string{"application/json", "application/yaml"} {
+		t.Run(accept, func(t *testing.T) {
+			serve := func(p interface{}) (string, string) {
+				var logged bytes.Buffer
+				writer := NewResponseWriter(logging.NewLogger(slog.LevelDebug, &logged), nil)
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/kms/random", nil)
+				req.Header.Set("accept", accept)
+				rec := httptest.NewRecorder()
+				writer.Success200(rec, req, p)
+				return rec.Body.String(), logged.String()
+			}
+			plainBody, _ := serve(payload)
+			wrappedBody, wrappedLog := serve(KeyMaterial(payload))
+			if wrappedBody != plainBody {
+				t.Fatalf("wrapped body = %q, want %q", wrappedBody, plainBody)
+			}
+			if strings.Contains(wrappedLog, "s3cret") || strings.Contains(wrappedLog, "czNjcmV0") {
+				t.Fatalf("debug log carries key material: %s", wrappedLog)
+			}
+			if !strings.Contains(wrappedLog, redactedResponse) {
+				t.Fatalf("debug log lacks the redaction marker: %s", wrappedLog)
+			}
+		})
 	}
 }
