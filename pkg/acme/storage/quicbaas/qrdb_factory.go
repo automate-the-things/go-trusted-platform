@@ -112,10 +112,16 @@ func (f *QRDBFactory) AuthorizationDAO(accountID uint64) (trustedca.GenericDAO[*
 	return newCreateOnceDAO(inner, "authorization"), nil
 }
 
-// CertificateDAO returns the plain qrdb DAO for ACME certificates.
+// CertificateDAO returns the qrdb DAO for ACME certificates. Create goes
+// through SaveIfAbsent, so an issued certificate ID is written once; Save
+// (revocation status updates) stays a plain put until CompareAndSwap lands.
 func (f *QRDBFactory) CertificateDAO() (trustedca.GenericDAO[*trustedca.ACMECertificateEntity], error) {
-	return quicbaassdk.NewDAO(f.store, "acme_certificates",
+	inner, err := quicbaassdk.NewDAO(f.store, "acme_certificates",
 		func() *trustedca.ACMECertificateEntity { return &trustedca.ACMECertificateEntity{} })
+	if err != nil {
+		return nil, err
+	}
+	return newCreateOnceDAO(inner, "certificate"), nil
 }
 
 // ChallengeDAO returns the qrdb challenge DAO of one account. Creates go
