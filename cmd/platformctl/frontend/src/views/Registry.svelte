@@ -49,6 +49,44 @@
     }
   }
 
+  // Inspect: RegistryBinding.Inspect(repository, reference, digest) for one listed artifact.
+  let detail = $state<Record<string, unknown> | null>(null);
+  let inspecting = $state(false);
+  let inspectError = $state<string | null>(null);
+
+  async function inspectArtifact(artifact: Record<string, unknown>) {
+    inspecting = true;
+    inspectError = null;
+    try {
+      const resp = await getRegistryBinding().Inspect(
+        listedRepository,
+        String(artifact.tag ?? ''),
+        String(artifact.digest ?? ''),
+      );
+      const d = resp.detail;
+      detail = d && typeof d === 'object' ? (d as Record<string, unknown>) : {};
+    } catch (e) {
+      detail = null;
+      inspectError = e instanceof Error ? e.message : String(e);
+    } finally {
+      inspecting = false;
+    }
+  }
+
+  function detailArtifact(d: Record<string, unknown>): Record<string, unknown> {
+    const a = d.artifact;
+    return a && typeof a === 'object' ? (a as Record<string, unknown>) : {};
+  }
+
+  function detailTags(d: Record<string, unknown>): string {
+    return Array.isArray(d.tags) ? d.tags.map(String).join(', ') : '';
+  }
+
+  function signatureCount(d: Record<string, unknown>): string {
+    const n = Array.isArray(d.signatures) ? d.signatures.length : 0;
+    return `${n} signature${n === 1 ? '' : 's'}`;
+  }
+
   onMount(() => {
     refresh();
   });
@@ -107,7 +145,7 @@
         <div class="list-total">{total} artifacts</div>
         <table>
           <thead>
-            <tr><th>Tag</th><th>Digest</th><th>Size</th></tr>
+            <tr><th>Tag</th><th>Digest</th><th>Size</th><th></th></tr>
           </thead>
           <tbody>
             {#each artifacts as artifact, i (String(artifact.digest ?? i))}
@@ -115,6 +153,13 @@
                 <td>{String(artifact.tag ?? '')}</td>
                 <td class="mono">{String(artifact.digest ?? '')}</td>
                 <td>{String(artifact.size ?? '')}</td>
+                <td>
+                  <button
+                    aria-label={`Inspect ${String(artifact.tag || artifact.digest || '')}`}
+                    disabled={inspecting}
+                    onclick={() => inspectArtifact(artifact)}>Inspect</button
+                  >
+                </td>
               </tr>
             {/each}
           </tbody>
@@ -122,6 +167,37 @@
       {/if}
     {/if}
   </div>
+
+  {#if inspectError}
+    <div class="error-banner detail">{inspectError}</div>
+  {:else if detail}
+    {@const a = detailArtifact(detail)}
+    <div class="card detail">
+      <h3>Artifact {String(a.repository ?? listedRepository)}@{String(a.digest ?? '')}</h3>
+      <div class="card-body">
+        <div class="stat">
+          <span class="stat-label">Type</span>
+          <span class="stat-value">{String(a.type ?? 'Unknown')}</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">State</span>
+          <span class="stat-value">{String(a.state ?? 'Unknown')}</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Platform</span>
+          <span class="stat-value">{`${String(a.os ?? '')}/${String(a.architecture ?? '')}`}</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Tags</span>
+          <span class="stat-value">{detailTags(detail)}</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Signatures</span>
+          <span class="stat-value">{signatureCount(detail)}</span>
+        </div>
+      </div>
+    </div>
+  {/if}
 </section>
 
 <style>
@@ -186,6 +262,10 @@
   }
 
   .artifacts {
+    margin-top: 16px;
+  }
+
+  .detail {
     margin-top: 16px;
   }
 
