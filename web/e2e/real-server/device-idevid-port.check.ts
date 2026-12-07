@@ -80,4 +80,16 @@ for (const t of MOCKED) {
   assert.ok(port.includes(t), `device-idevid-port.spec.ts ports or lists: ${t}`);
 }
 
+// Ruling 1849: the tenant-member case runs on a real tenant member
+// (memberPage, which needs freshOwner), not as a gap.
+assert.ok(
+  port.includes("test('should allow tenant members to view IDevID page', async ({ memberPage })"),
+  'device-idevid-port.spec.ts runs the tenant-member case on memberPage',
+);
+assert.ok(port.includes('test.use({ freshOwner: true })'), 'device-idevid-port.spec.ts sets freshOwner for memberPage');
+assert.ok(
+  !port.includes('// gap: should allow tenant members to view IDevID page'),
+  'device-idevid-port.spec.ts no longer lists the tenant-member case as a gap',
+);
+
 console.log('device-idevid-port.check: ok');
