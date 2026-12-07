@@ -593,6 +593,24 @@ func (a *UnixAdapter) SealTenantBarrier(ctx context.Context, opts SealTenantBarr
 	}, nil
 }
 
+// CreateInitialAdminInvitation calls TenantService.CreateInitialAdminInvitation
+// over the daemon socket for the tenant with the given ID (system tenant only).
+// A zero opts.ExpiresIn keeps the service's default lifetime.
+func (a *UnixAdapter) CreateInitialAdminInvitation(ctx context.Context, tenantID string, opts InitialAdminInvitationOptions) (*InvitationData, error) {
+	resp, err := a.client.CreateInitialAdminInvitation(ctx, &platformv1.CreateInitialAdminInvitationRequest{
+		TenantId:         tenantID,
+		Email:            opts.Email,
+		ExpiresInSeconds: int64(opts.ExpiresIn / time.Second),
+	})
+	if err != nil {
+		return nil, ErrUnixRPCFailed{Method: "CreateInitialAdminInvitation", Err: err}
+	}
+	if resp.GetInvitation() == nil {
+		return nil, ErrUnixRPCFailed{Method: "CreateInitialAdminInvitation", Err: errNoInvitation}
+	}
+	return pbToInvitationData(resp.GetInvitation()), nil
+}
+
 // TenantBarrierStatus reports the current sealed/initialized state of a per-tenant
 // barrier via gRPC over Unix socket.
 func (a *UnixAdapter) TenantBarrierStatus(ctx context.Context, opts TenantBarrierStatusOptions) (*TenantBarrierStatusResult, error) {

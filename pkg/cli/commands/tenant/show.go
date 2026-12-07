@@ -17,6 +17,8 @@ import (
 	"context"
 
 	"github.com/spf13/cobra"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	sdktenant "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/tenant"
@@ -65,7 +67,7 @@ func runTenantShow(flags *cli.CommonFlags, tenantName string) error {
 	// Get the tenant by name using domain-typed method
 	t, err := tenantClient.GetByNameDomain(ctx, tenantName)
 	if err != nil {
-		return ErrTenantNotFound{Name: tenantName}
+		return lookupError("show", tenantName, err)
 	}
 
 	printer := base.Printer()
@@ -81,6 +83,16 @@ func runTenantShow(flags *cli.CommonFlags, tenantName string) error {
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
+}
+
+// lookupError maps a failed tenant lookup by name: a gRPC NotFound is an
+// unknown tenant; any other failure is the named operation failing with the
+// cause kept.
+func lookupError(operation, name string, err error) error {
+	if status.Code(err) == codes.NotFound {
+		return ErrTenantNotFound{Name: name}
+	}
+	return ErrOperationFailed{Operation: operation, TenantID: name, Err: err}
 }
 
 // TenantDetail is a detailed tenant representation for JSON/YAML output

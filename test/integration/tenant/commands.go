@@ -103,6 +103,37 @@ type TenantCommands interface {
 	// TenantBarrierStatus reports the current sealed/initialized state and
 	// active strategy metadata of a per-tenant barrier.
 	TenantBarrierStatus(ctx context.Context, opts TenantBarrierStatusOptions) (*TenantBarrierStatusResult, error)
+
+	// Owner Invitation (row #301)
+
+	// CreateInitialAdminInvitation asks the server for an owner invitation
+	// for the tenant with the given ID. Only a system-tenant administrator
+	// may call it; the server refuses everyone else.
+	CreateInitialAdminInvitation(ctx context.Context, tenantID string, opts InitialAdminInvitationOptions) (*InvitationData, error)
+}
+
+// InitialAdminInvitationOptions holds the options of CreateInitialAdminInvitation.
+type InitialAdminInvitationOptions struct {
+	// Email is the address of the invited owner.
+	Email string
+	// ExpiresIn is the invitation lifetime; zero keeps the service default.
+	ExpiresIn time.Duration
+}
+
+// InvitationData represents invitation data in results: the invitation
+// CreateInitialAdminInvitation returns, and the invitations of the isolation
+// suite.
+type InvitationData struct {
+	ID          uint64    `json:"id"`
+	Token       string    `json:"token"`
+	TenantID    string    `json:"tenant_id"`
+	Email       string    `json:"email"`
+	Role        string    `json:"role"`
+	Status      string    `json:"status"`
+	InvitedByID uint64    `json:"invited_by_id"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	CreatedAt   time.Time `json:"created_at"`
+	AcceptedAt  time.Time `json:"accepted_at,omitempty"`
 }
 
 // ============================================================================
