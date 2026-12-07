@@ -13,7 +13,7 @@ const h = vi.hoisted(() => ({
   getByToken: vi.fn(),
   accept: vi.fn(),
   user: null as { id: string; email: string } | null,
-  capability: (_op: string): { enabled: boolean; reason?: string } => ({ enabled: true }),
+  capability: (() => ({ enabled: true })) as (op: string) => { enabled: boolean; reason?: string },
 }));
 // A stable service object: the summary re-reads when it changes.
 const service = { getByToken: h.getByToken, accept: h.accept };
