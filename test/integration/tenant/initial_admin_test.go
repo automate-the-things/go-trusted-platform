@@ -24,18 +24,22 @@ const initialAdminTimeout = 3 * time.Minute
 // (pkg/api/daemon/tenant_grpc_server.go) refuses with when the caller has no
 // IAM user to record as the inviter. The local operator on the Unix socket,
 // which the CLI harness and the Unix adapter dial as, is admitted with no
-// identity and meets this refusal: docs/plans/301.md question 5 holds those
-// legs until the owner says who the inviter is for that caller.
+// identity and meets this refusal: docs/plans/301.md question 5 holds the
+// Unix adapter leg until the owner says who the inviter is for that caller,
+// and TestTenantCLI_InviteOwner fails on it, as the plan's guard.
 var noInviterRefusals = []string{
 	"no user id to record as the inviter",
 	"not a stored IAM user to record as the inviter",
 }
 
-// skipIfNoInviter skips a leg that met the question 5 refusal, and only that
-// refusal; any other error fails the test.
+// skipIfNoInviter skips the Unix-socket adapter leg of the multi-protocol test
+// when it met the question 5 refusal, and only that refusal on only that leg
+// (docs/plans/301.md l.58-59, l.224-226). Every other leg, and the CLI test
+// TestTenantCLI_InviteOwner that the plan names as the question 5 guard, fails
+// on any error, the inviter refusal included.
 func skipIfNoInviter(t *testing.T, leg string, err error) {
 	t.Helper()
-	if err == nil {
+	if err == nil || leg != (&UnixAdapter{}).Name() {
 		return
 	}
 	for _, msg := range noInviterRefusals {
@@ -110,7 +114,6 @@ func TestTenantCLI_InviteOwner(t *testing.T) {
 		Email:     email,
 		ExpiresIn: 48 * time.Hour,
 	})
-	skipIfNoInviter(t, "CLI", err)
 	require.NoError(t, err, "tenant invite-owner")
 	requireOwnerInvitation(t, inv, tenant.ID, email, 48*time.Hour)
 }
