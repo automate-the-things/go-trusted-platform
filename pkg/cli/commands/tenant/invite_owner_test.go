@@ -241,6 +241,22 @@ func TestRunTenantInviteOwner_ExpiresInSeconds(t *testing.T) {
 	assert.Len(t, srv.requests(), 1, "a negative --expires-in is refused before the call")
 }
 
+// TestRunTenantInviteOwner_SubSecondExpiresInRefused asserts a positive
+// --expires-in under one second, which would truncate to 0 seconds and so mean
+// the service default, is refused before the call.
+func TestRunTenantInviteOwner_SubSecondExpiresInRefused(t *testing.T) {
+	srv, flags := startInviteOwnerServer(t)
+
+	err := runTenantInviteOwner(flags(cli.OutputFormatTable), &inviteOwnerOptions{
+		Tenant:    "acme",
+		Email:     "owner@example.com",
+		ExpiresIn: 500 * time.Millisecond,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "expires-in")
+	assert.Empty(t, srv.requests(), "a sub-second --expires-in is refused before the call")
+}
+
 func TestRunTenantInviteOwner_ServerRefusalSurfaced(t *testing.T) {
 	srv, flags := startInviteOwnerServer(t)
 	srv.invMu.Lock()
