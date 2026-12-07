@@ -145,3 +145,46 @@ func TestDAOs_NaturalKeyCollisionIsDetected(t *testing.T) {
 		requireStoredUnchanged(t, mock, entityTypeFlow, stored)
 	})
 }
+
+// TestVLANDAO_RecordUnderAnotherIDIsRefused covers the VLAN DAO, whose
+// storage key is the VLAN ID itself rather than a hash: a record whose
+// body names another VLAN ID than the key it is stored under (a corrupt or
+// hand-written record) is refused, never returned, updated or deleted.
+func TestVLANDAO_RecordUnderAnotherIDIsRefused(t *testing.T) {
+	ctx := context.Background()
+	dao, mock := setupMockVLANDAO(t)
+
+	data, err := json.Marshal(&VLANState{ID: 200, Name: "other", Version: 1})
+	require.NoError(t, err)
+	mock.SetData(entityTypeVLAN, 100, data)
+
+	requireVLANCollision := func(t *testing.T, err error) {
+		t.Helper()
+		var collision ErrNaturalKeyCollision
+		require.Truef(t, errors.As(err, &collision), "want ErrNaturalKeyCollision, got %v", err)
+		assert.Equal(t, entityTypeVLAN, collision.EntityType)
+		assert.Equal(t, "100", collision.RequestedID)
+		assert.Equal(t, "200", collision.StoredID)
+	}
+	requireUnchanged := func(t *testing.T) {
+		t.Helper()
+		all := mock.GetAllData(entityTypeVLAN)
+		require.Len(t, all, 1)
+		assert.Equal(t, data, all[100])
+	}
+
+	_, err = dao.Get(ctx, 100)
+	requireVLANCollision(t, err)
+
+	err = dao.Update(ctx, 100, &VLANState{Name: "changed"}, 1)
+	requireVLANCollision(t, err)
+	requireUnchanged(t)
+
+	err = dao.Delete(ctx, 100, 1)
+	requireVLANCollision(t, err)
+	requireUnchanged(t)
+
+	exists, err := dao.Exists(ctx, 100)
+	requireVLANCollision(t, err)
+	assert.False(t, exists)
+}
