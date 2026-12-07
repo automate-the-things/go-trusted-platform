@@ -68,9 +68,11 @@ describe('coverage matrix: PXEService', () => {
     ).toHaveLength(1)
   })
 
-  it('lists the install webhook as not-UI', () => {
+  // Tenant 16:39Z ruling 2: WebhookComplete is not a UI operation; its row
+  // says why in one line.
+  it('lists the install webhook as not-UI: a server-to-server callback', () => {
     const row =
-      '| `PXEService.WebhookComplete` | `POST /webhook/complete` | - | - | - | not-UI: called by the booting machine |'
+      '| `PXEService.WebhookComplete` | `POST /webhook/complete` | - | - | - | not-UI: a server-to-server callback (the installer on the booting machine reports completion), not an operator action |'
     expect(matrix.filter((line) => line === row)).toHaveLength(1)
   })
 
