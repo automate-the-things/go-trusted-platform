@@ -44,14 +44,14 @@ describe('coverage matrix: PlatformIAMService (1/2)', () => {
     const open = sliceOps.filter((op) => ['missing', 'partial'].includes(statusOf(op)))
     const missing = open.filter((op) => statusOf(op) === 'missing').length
     const partial = open.length - missing
-    expect([missing, partial]).toEqual([2, 3])
+    expect([missing, partial]).toEqual([2, 2])
     expect(slice[0]).toContain(`${open.length} operations (${missing} missing, ${partial} partial): ${open.join(', ')}.`)
   })
 
-  it('lists the nine reclassified operations apart from the open ones', () => {
+  it('lists the ten reclassified operations apart from the open ones', () => {
     const reclassified = sliceOps.filter((op) => !['missing', 'partial'].includes(statusOf(op)))
-    expect(reclassified).toHaveLength(9)
-    const [open, apart] = slice[0].split('Reclassified by #2053 (9 operations):')
+    expect(reclassified).toHaveLength(10)
+    const [open, apart] = slice[0].split('Reclassified by #2053 (10 operations):')
     expect(apart, 'the slice line names the reclassified operations').toBeDefined()
     for (const op of reclassified) {
       expect(open, op).not.toMatch(new RegExp(`\\b${op}\\b`))
