@@ -125,6 +125,25 @@ const trimmed: Record<string, string[]> = {
     'should display API error responses gracefully',
     'should show loading state while fetching data',
   ],
+  'attestation-reports': [
+    // A collected report in each verdict, clock and baseline state, and the
+    // new age after a refresh: the harness has no collector to produce one
+    // (docs/plans/1665-port-1.md gaps; pinned by device-report-card.test.tsx
+    // and device-table-attestation.test.tsx). The heartbeat address needs a
+    // heartbeat over mTLS. Never collected (404) and not configured (503), on
+    // the card and the fleet row, run in real-server/attestation-reports.spec.ts.
+    'state 1: a fresh pass shows the verdict beside its age, every check, and the baseline source',
+    'state 2: a stale pass is still shown, visibly stale, with its age',
+    'state 3: a cryptographic failure names the failed check and that it failed rather than could not run',
+    'a check that could not run is denied but rendered as "Not verified", not "Failed"',
+    'the device clock state renders in three states, never two (#509)',
+    'a TOFU pass does not render like a signed pass',
+    '"Refresh attestation" enqueues (202) and the page re-reads the report and shows the new age',
+    'the device detail page shows where the last heartbeat came from',
+    'every row shows its verdict beside its age; never collected is neither green nor red',
+    'a node whose clock is unsynced is flagged in the fleet table (#509)',
+    '"Refresh attestation" from the row menu enqueues and re-reads the fleet',
+  ],
 };
 for (const [name, kept] of Object.entries(trimmed)) {
   const spec = fs.readFileSync(path.join(import.meta.dirname, '..', `${name}.spec.ts`), 'utf8');
