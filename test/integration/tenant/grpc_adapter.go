@@ -578,6 +578,12 @@ func (a *GRPCAdapter) SealTenantBarrier(ctx context.Context, opts SealTenantBarr
 	}, nil
 }
 
+// CreateInitialAdminInvitation is not carried on this transport yet; its leg
+// is a later piece of row #301 slice 2.
+func (a *GRPCAdapter) CreateInitialAdminInvitation(ctx context.Context, tenantID string, opts InitialAdminInvitationOptions) (*InvitationData, error) {
+	return nil, ErrInitialAdminInvitationNotImplemented
+}
+
 // TenantBarrierStatus reports per-tenant barrier state.
 func (a *GRPCAdapter) TenantBarrierStatus(ctx context.Context, opts TenantBarrierStatusOptions) (*TenantBarrierStatusResult, error) {
 	resp, err := a.client.GetTenantBarrierStatus(ctx, &platformv1.GetTenantBarrierStatusRequest{

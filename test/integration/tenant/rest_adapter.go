@@ -558,6 +558,12 @@ func (a *RESTAdapter) SealTenantBarrier(ctx context.Context, opts SealTenantBarr
 	}, nil
 }
 
+// CreateInitialAdminInvitation is not carried on this transport yet; its leg
+// is a later piece of row #301 slice 2.
+func (a *RESTAdapter) CreateInitialAdminInvitation(ctx context.Context, tenantID string, opts InitialAdminInvitationOptions) (*InvitationData, error) {
+	return nil, ErrInitialAdminInvitationNotImplemented
+}
+
 // TenantBarrierStatus reports the current sealed/initialized state of a
 // per-tenant barrier via REST.
 func (a *RESTAdapter) TenantBarrierStatus(ctx context.Context, opts TenantBarrierStatusOptions) (*TenantBarrierStatusResult, error) {

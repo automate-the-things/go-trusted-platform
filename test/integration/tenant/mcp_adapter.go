@@ -567,6 +567,12 @@ func (a *MCPAdapter) SealTenantBarrier(ctx context.Context, opts SealTenantBarri
 	}, nil
 }
 
+// CreateInitialAdminInvitation is not carried on this transport yet; its leg
+// is a later piece of row #301 slice 2.
+func (a *MCPAdapter) CreateInitialAdminInvitation(ctx context.Context, tenantID string, opts InitialAdminInvitationOptions) (*InvitationData, error) {
+	return nil, ErrInitialAdminInvitationNotImplemented
+}
+
 // TenantBarrierStatus reports the current sealed/initialized state of a
 // per-tenant barrier.
 func (a *MCPAdapter) TenantBarrierStatus(ctx context.Context, opts TenantBarrierStatusOptions) (*TenantBarrierStatusResult, error) {
