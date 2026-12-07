@@ -875,6 +875,11 @@ export type {
   GatewaySnapshotNATUplink,
   GatewaySnapshotPipeline,
   ListGatewayStateResponse,
+  ListGatewaySnapshotsResponse,
+  GetGatewaySnapshotResponse,
+  GatewayAdmittedVTEP,
+  ListGatewayAdmittedVTEPsResponse,
+  GetGatewayAdmittedVTEPResponse,
 } from './types/gateway.js';
 
 // SDN types

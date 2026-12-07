@@ -575,6 +575,55 @@ export interface ListGatewayStateResponse {
 }
 
 /**
+ * Every reported gateway's snapshot, read through the GatewayService
+ * `ListGatewaySnapshots` RPC on `GET /api/v1/gateway/snapshots`.
+ *
+ * The route answers protojson; `GatewayService.listSnapshots` hands each
+ * snapshot back in the snake_case {@link GatewaySnapshot} shape the store
+ * read (`listState`) answers, so one renderer serves both.
+ */
+export interface ListGatewaySnapshotsResponse {
+  snapshots: GatewaySnapshot[];
+}
+
+/**
+ * One gateway's snapshot, read through the `GetGatewaySnapshot` RPC on
+ * `GET /api/v1/gateway/snapshots/{gateway_id}`, normalised as in
+ * {@link ListGatewaySnapshotsResponse}.
+ */
+export interface GetGatewaySnapshotResponse {
+  snapshot?: GatewaySnapshot;
+}
+
+/**
+ * One VTEP the gateway's overlay admitted, as the web service answers it on
+ * `/api/v1/sdn/gateway/overlay/vteps[/{vtep}]`: protojson of the proto
+ * `GatewayAdmittedVTEP`, so camelCase, and the 64-bit ids as decimal strings.
+ */
+export interface GatewayAdmittedVTEP {
+  vtep: string;
+  deviceId?: string;
+  hostId?: string;
+  serial?: string;
+  hostname?: string;
+  allocationId?: string;
+  baselineSource?: string;
+  profileId?: string;
+  /** RFC 3339 time of the admission verdict; null when none is recorded. */
+  verdictAt?: string | null;
+}
+
+/** Answer of `GET /api/v1/sdn/gateway/overlay/vteps`. */
+export interface ListGatewayAdmittedVTEPsResponse {
+  vteps: GatewayAdmittedVTEP[];
+}
+
+/** Answer of `GET /api/v1/sdn/gateway/overlay/vteps/{vtep}`. */
+export interface GetGatewayAdmittedVTEPResponse {
+  vtep?: GatewayAdmittedVTEP;
+}
+
+/**
  * NAT64 translator health (RFC 6146).
  *
  * Every field except the identity pair is what the kernel reported, not
