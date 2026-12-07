@@ -90,3 +90,33 @@ func TestQuicBaaSBackend_EntityRelease_FreesAddress(t *testing.T) {
 
 	require.Zero(t, countRows(t, client, entityTypeAllocation))
 }
+
+// TestQuicBaaSBackend_EntityDeletePool_DropsAllocations checks that deleting
+// a pool on the entity store also deletes its expired allocation entities, so
+// no record of the pool is left and its addresses are free for a new pool on
+// the same CIDR.
+func TestQuicBaaSBackend_EntityDeletePool_DropsAllocations(t *testing.T) {
+	ctx := context.Background()
+	backend, client := newEntityPoolBackend(t)
+	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-a", "alpha", "10.53.0.0/24")))
+	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-b", "beta", "10.54.0.0/24")))
+
+	ip := netip.MustParseAddr("10.53.0.10")
+	kept := netip.MustParseAddr("10.54.0.10")
+	require.NoError(t, backend.allocs.create(ctx, &ipam.Allocation{IP: ip, PoolID: "pool-a", DeviceID: "dev-1", Status: ipam.AllocationStatusExpired}))
+	require.NoError(t, backend.allocs.create(ctx, &ipam.Allocation{IP: kept, PoolID: "pool-b", DeviceID: "dev-2", Status: ipam.AllocationStatusActive}))
+
+	require.NoError(t, backend.DeletePool(ctx, "pool-a"))
+
+	_, err := backend.GetAllocation(ctx, ip)
+	require.True(t, errors.Is(err, ipam.ErrAllocationNotFound), "allocation of the deleted pool: %v", err)
+	other, err := backend.GetAllocation(ctx, kept)
+	require.NoError(t, err)
+	require.Equal(t, "pool-b", other.PoolID)
+
+	// A new pool on the same CIDR can hand the address out again.
+	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-c", "gamma", "10.53.0.0/24")))
+	require.NoError(t, backend.allocs.create(ctx, &ipam.Allocation{IP: ip, PoolID: "pool-c", DeviceID: "dev-3", Status: ipam.AllocationStatusActive}))
+
+	require.Zero(t, countRows(t, client, entityTypeAllocation))
+}
