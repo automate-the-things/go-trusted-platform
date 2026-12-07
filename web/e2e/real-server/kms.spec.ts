@@ -73,12 +73,12 @@ test.describe('KMS page', () => {
         ['Hash', 'POST /api/v1/kms/hash'],
         ['Update status', 'PUT /api/v1/kms/keys/{name}/status'],
         ['Import key', 'POST /api/v1/kms/keys/import'],
+        ['Batch encrypt', 'POST /api/v1/kms/batch-encrypt'],
+        ['Batch decrypt', 'POST /api/v1/kms/batch-decrypt'],
+        ['Rewrap', 'POST /api/v1/kms/rewrap'],
       ],
       listed,
     );
-    // BatchEncrypt, BatchDecrypt and Rewrap are not served on the console
-    // (gated-off in docs/ui/coverage-matrix.md): the page shows no card.
-    await expect(adminPage.getByTestId('kms-batch-card')).toHaveCount(0);
   });
 
   test('the KMS page shows the backend status the server reports', async ({ adminPage }) => {
