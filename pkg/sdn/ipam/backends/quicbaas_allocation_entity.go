@@ -35,7 +35,8 @@ func (e *allocationEntity) SetEntityID(id uint64) { e.ID = id }
 
 // allocationEntityStore keeps IPAM allocations as qrdb entities.
 type allocationEntityStore struct {
-	dao quicbaassdk.QRDBGenericDAO[*allocationEntity]
+	dao      quicbaassdk.QRDBGenericDAO[*allocationEntity]
+	pageSize int
 }
 
 // newAllocationEntityStore builds the allocation DAO on store, registering
@@ -48,7 +49,7 @@ func newAllocationEntityStore(store quicbaassdk.QRDBKVStore) (*allocationEntityS
 	if err != nil {
 		return nil, fmt.Errorf("ipam: allocation DAO: %w", err)
 	}
-	return &allocationEntityStore{dao: dao}, nil
+	return &allocationEntityStore{dao: dao, pageSize: defaultPoolPageSize}, nil
 }
 
 // create stores alloc as the holder of its address. The write is one atomic
@@ -107,6 +108,26 @@ func (s *allocationEntityStore) listByPool(ctx context.Context, poolID string) (
 		}
 	}
 	return allocs, nil
+}
+
+// forEach pages through every allocation through the DAO.
+func (s *allocationEntityStore) forEach(ctx context.Context, fn func(*ipam.Allocation) error) error {
+	q := quicbaassdk.QRDBPageQuery{Page: 1, PageSize: s.pageSize}
+	err := s.dao.ForEachPage(ctx, q, func(page quicbaassdk.QRDBPageResult[*allocationEntity]) error {
+		for _, e := range page.Entities {
+			if e.Allocation == nil {
+				continue
+			}
+			if err := fn(e.Allocation); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return &ipam.ErrStorageOperation{Operation: "list", Key: entityTypeAllocationEntity, Cause: err}
+	}
+	return nil
 }
 
 // release removes the record holding ip, with its index entries; releasing a

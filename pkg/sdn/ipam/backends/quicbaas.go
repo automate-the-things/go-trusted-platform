@@ -1089,6 +1089,18 @@ func (d *QuicBaaSBackend) GetAllocationsByDevice(ctx context.Context, deviceID s
 
 	// List all allocations and filter by device
 	var allocations []*ipam.Allocation
+	if d.allocs != nil {
+		err := d.allocs.forEach(ctx, func(alloc *ipam.Allocation) error {
+			if alloc.DeviceID == deviceID {
+				allocations = append(allocations, alloc)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		return allocations, nil
+	}
 	var pageToken string
 
 	for {
