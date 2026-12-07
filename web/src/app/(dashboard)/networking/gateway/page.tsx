@@ -24,6 +24,7 @@ import { isServiceNotConfigured } from 'trusted-platform-sdk';
 import { useGateway, useApi, useToast, useGatewaySnapshots, useGatewaySnapshot } from '@/hooks';
 import { GatewaySnapshotDetail } from '@/components/features/networking/gateway-snapshot-detail';
 import { GatewayAdmittedVTEPsCard } from '@/components/features/networking/gateway-admitted-vteps';
+import { GatewayModeControl } from '@/components/features/networking/gateway-mode-control';
 import { Gated } from '@/components/features/capabilities/gated';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -470,6 +471,7 @@ export default function APIGatewayPage() {
 
       {selectedGateway && <GatewaySnapshotDetail snapshot={selectedSnapshot ?? selectedGateway} />}
       <GatewayAdmittedVTEPsCard gatewayId={selectedGateway?.gateway_id} reloadKey={refreshKey} />
+      <GatewayModeControl />
 
       {allUnavailable ? (
         <Card>
