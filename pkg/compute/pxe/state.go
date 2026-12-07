@@ -15,6 +15,7 @@ package pxe
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sort"
 	"sync"
@@ -44,6 +45,8 @@ var ValidTransitions = map[ProvisioningState][]ProvisioningState{
 type deviceEntry struct {
 	device  *DeviceInfo
 	version uint64
+	// tenantID is the owning tenant kept on the durable store record.
+	tenantID string
 }
 
 // StateManager manages device provisioning state with thread-safe operations.
@@ -58,6 +61,10 @@ type StateManager struct {
 	// now is the time source for every timestamp the state machine stamps.
 	// time.Now in production; tests inject a clock they step by hand (#284).
 	now func() time.Time
+
+	// store, when set, is the durable device store the map caches: writes
+	// go through it and its version CAS decides state changes (#2424).
+	store *deviceStore
 }
 
 // NewStateManager creates a new StateManager instance.
@@ -161,6 +168,16 @@ func (sm *StateManager) Register(device *DeviceInfo) error {
 		}
 	}
 
+	// Durable: the store's unique MAC claim is cluster-wide, so a MAC
+	// registered through another manager is refused here.
+	if sm.store != nil {
+		entry.tenantID = pxeSystemTenant
+		if err := sm.store.Create(context.Background(), recordFromEntry(entry)); err != nil {
+			sm.dropCached(device.ID)
+			return err
+		}
+	}
+
 	return nil
 }
 
@@ -190,6 +207,13 @@ func (sm *StateManager) Unregister(deviceID string) error {
 
 	entry := entryVal.(*deviceEntry)
 	macKey := entry.device.MACAddress.String()
+
+	if sm.store != nil {
+		var nf ErrDeviceNotFound
+		if err := sm.store.Delete(context.Background(), deviceID); err != nil && !errors.As(err, &nf) {
+			return err
+		}
+	}
 
 	// Remove from both maps
 	sm.devices.Delete(deviceID)
@@ -340,7 +364,11 @@ func (sm *StateManager) transitionWithVLAN(deviceID string, newState Provisionin
 		}
 
 		// Attempt atomic swap
-		if sm.devices.CompareAndSwap(deviceID, currentEntry, newEntry) {
+		swapped, err := sm.swapEntry(deviceID, currentEntry, newEntry)
+		if err != nil {
+			return err
+		}
+		if swapped {
 			sm.emitEvent(event)
 			return nil
 		}
@@ -408,7 +436,11 @@ func (sm *StateManager) UpdateDevice(deviceID string, fn func(*DeviceInfo) error
 		}
 
 		// Attempt atomic swap
-		if sm.devices.CompareAndSwap(deviceID, entry, newEntry) {
+		swapped, err := sm.swapEntry(deviceID, entry, newEntry)
+		if err != nil {
+			return err
+		}
+		if swapped {
 			return nil
 		}
 		// CAS failed, retry
