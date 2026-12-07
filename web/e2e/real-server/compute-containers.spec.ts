@@ -6,12 +6,13 @@ import { unwrapPayload } from './fixtures/wire';
 /**
  * The container detail page against the real platformd (#2045, epic #1665).
  *
- * The test daemon's config (web/e2e/real-server/platformd.test.yaml) has no
- * compute section, so the server refuses the container load with the
- * structured 503 reason SERVICE_NOT_CONFIGURED and the page shows "Compute is
- * not available on this node"; a server with compute configured refuses an
- * unknown container id instead and the page shows its error state with the
- * server's reason. Never an endless spinner. The ops the page's controls gate
+ * The test daemon (web/e2e/real-server/platformd.test.yaml, compute work_dir
+ * in the run directory) runs the local container orchestrator: the server refuses an unknown container id
+ * with its not-found reason and the page shows its error state with that
+ * reason. A server without compute refuses the load with the structured 503
+ * reason SERVICE_NOT_CONFIGURED instead and the page shows "Compute is not
+ * available on this node"; the test asserts whichever the server answered.
+ * Never an endless spinner. The ops the page's controls gate
  * are checked against GET /api/v1/capabilities.
  *
  * Read-only: no page.route, no writes, and no write control is clicked.
