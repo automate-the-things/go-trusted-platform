@@ -466,6 +466,7 @@ func disklessNBDSteps() platforminitrd.NBDOverlaySteps {
 			Identity: enroll,
 		},
 		Overlay: &platforminitrd.WireGuardOverlayTunnel{},
+		NBD:     &platforminitrd.KernelNBDAttacher{},
 	}
 }
 
