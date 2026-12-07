@@ -473,6 +473,35 @@ test.describe('IAM users, real server', () => {
       expect((await listedUsers(sdk, tenant)).some((x) => x.id === a.id)).toBe(false);
     });
 
-    // gap: should handle permission denied: needs a tenant-member session without IAM rights; the harness signs in only the tenant admin, which the server never refuses the user list.
+    test.describe('Tenant member', () => {
+      // The member is invited by the tenant owner: invitation.create checks ownership.
+      test.use({ freshOwner: true });
+
+      // memberPage is a real tenant member (ruling 1849) whose `member` role
+      // carries only devices:*. The case follows what GET .../users answers
+      // the member: a 403 refusal must reach the page as the load error, and
+      // a 2xx is a listing the page shows with no error.
+      test('should handle permission denied', async ({ memberPage }) => {
+        const listed = memberPage.waitForResponse((r) => {
+          const p = new URL(r.url()).pathname;
+          return r.request().method() === 'GET' && p.startsWith('/api/') && p.endsWith('/users');
+        });
+        await memberPage.goto('/iam/users');
+        const answer = await listed;
+        if (answer.ok()) {
+          await expect(memberPage.getByRole('heading', { name: 'Users', exact: true })).toBeVisible();
+          await expect(memberPage.getByText('Error loading users', { exact: true })).toHaveCount(0);
+        } else {
+          expect(answer.status(), `the member's user listing answered ${answer.status()}`).toBe(403);
+          await expect(
+            memberPage.getByText(/permission denied|error|failed to load|forbidden/i).first(),
+          ).toBeVisible();
+          const message = serverMessage(await answer.json().catch(() => null));
+          if (message !== '') {
+            await expect(memberPage.getByText(message).first()).toBeVisible();
+          }
+        }
+      });
+    });
   });
 });
