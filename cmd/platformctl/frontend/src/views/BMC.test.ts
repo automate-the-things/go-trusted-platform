@@ -35,6 +35,11 @@ function makeBMCBinding() {
       firmwareVersion: '7.00.00',
       biosVersion: '1.9.2',
     }),
+    Provision: vi.fn().mockResolvedValue({
+      provisionId: 'prov-1',
+      status: 'BMC_PROVISIONING_STATUS_PENDING',
+    }),
+    ProvisionStatus: vi.fn().mockResolvedValue({}),
   };
 }
 
@@ -265,5 +270,62 @@ describe('BMC system info', () => {
     bmcBinding.GetSystemInfo.mockRejectedValue(new Error('system info unavailable'));
     await loadProfile('7');
     expect(await screen.findByText('system info unavailable')).toBeTruthy();
+  });
+});
+
+
+describe('BMC provisioning', () => {
+  it('reads the provisioning status of the loaded profile', async () => {
+    bmcBinding.ProvisionStatus.mockResolvedValue({
+      status: 'BMC_PROVISIONING_STATUS_INSTALLING',
+      message: 'installing packages',
+    });
+    await loadProfile('7');
+    expect(bmcBinding.ProvisionStatus).toHaveBeenCalledWith(7);
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('bmc-provision-status').textContent).toBe('INSTALLING'),
+    );
+    expect(screen.getByText('installing packages')).toBeTruthy();
+  });
+
+  it('shows UNSPECIFIED when no install was started', async () => {
+    await loadProfile('7');
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('bmc-provision-status').textContent).toBe('UNSPECIFIED'),
+    );
+  });
+
+  it('disables Provision until a profile is loaded', () => {
+    render(BMC);
+    expect((screen.getByRole('button', { name: 'Provision' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+
+  it('provisions with the installer URL and re-reads the status', async () => {
+    await loadProfile('7');
+    bmcBinding.ProvisionStatus.mockResolvedValue({ status: 'BMC_PROVISIONING_STATUS_PENDING' });
+    await fireEvent.input(screen.getByLabelText('Installer ISO URL'), {
+      target: { value: ' http://boot/install.iso ' },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Provision' }));
+    expect(bmcBinding.Provision).toHaveBeenCalledWith(7, 'http://boot/install.iso');
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('bmc-provision-status').textContent).toBe('PENDING'),
+    );
+    expect(screen.getByTestId('bmc-provision-id').textContent).toBe('prov-1');
+  });
+
+  it('provisions with an empty URL to use the server default', async () => {
+    await loadProfile('7');
+    await fireEvent.click(screen.getByRole('button', { name: 'Provision' }));
+    expect(bmcBinding.Provision).toHaveBeenCalledWith(7, '');
+  });
+
+  it('shows the error when provisioning fails', async () => {
+    bmcBinding.Provision.mockRejectedValue(new Error('baremetal service not configured'));
+    await loadProfile('7');
+    await fireEvent.click(screen.getByRole('button', { name: 'Provision' }));
+    expect(await screen.findByText('baremetal service not configured')).toBeTruthy();
   });
 });
