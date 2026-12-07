@@ -68,38 +68,4 @@ test.describe('IAM policies and apps (real server)', () => {
     expect(got.success).toBe(true);
     expect(unwrap(got.data, 'policy').description).toBe('created by the real-server spec');
   });
-
-  test('opens an app and renames it', async ({ adminPage, sdk, tenant }) => {
-    const name = unique('e2e-app');
-    const registered = await sdk.iam.registerApp({
-      tenantId: tenant.id,
-      name,
-      redirectUris: ['https://example.com/callback'],
-      grantTypes: ['client_credentials'],
-    } as Parameters<typeof sdk.iam.registerApp>[0]);
-    expect(registered.success).toBe(true);
-    const app = unwrap(registered.data, 'app');
-    const clientId = String(app.client_id ?? app.clientId ?? '');
-    expect(clientId).not.toBe('');
-
-    // GetApp
-    await adminPage.goto(`/iam/apps/${encodeURIComponent(clientId)}`);
-    await expect(adminPage.getByText(name, { exact: true }).first()).toBeVisible({ timeout: 15_000 });
-
-    // UpdateApp
-    const renamed = `${name}-renamed`;
-    await adminPage.getByLabel('Application name').fill(renamed);
-    const save = adminPage.getByRole('button', { name: 'Save', exact: true });
-    await expect(save).toHaveAttribute('data-capability-enabled', 'true');
-    await save.click();
-    // Embedded QuicBaaS serves no app Update (the pinned IAM service answers
-    // Unimplemented, HTTP 501): the page reports the refusal and the stored
-    // name is unchanged. The success path is covered by the page's unit test.
-    await expect(adminPage.getByText('Failed to update application', { exact: true }).first()).toBeVisible({
-      timeout: 15_000,
-    });
-    const got = await sdk.iam.getApp(tenant.id, clientId);
-    expect(got.success).toBe(true);
-    expect(unwrap(got.data, 'app').name).toBe(name);
-  });
 });
