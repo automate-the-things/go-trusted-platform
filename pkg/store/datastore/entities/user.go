@@ -31,8 +31,13 @@ type User struct {
 	// this user, zero for a user no redemption saved. Only that
 	// invitation, while still pending, may retry the redemption (#2362).
 	InvitationID uint64 `yaml:"invitation-id,omitempty" json:"invitation_id,omitempty"`
-	DisplayName  string `yaml:"display" json:"display"`
-	Email        string `yaml:"email" json:"email" index:"unique,ci"`
+	// InvitationCredentialID is the passkey credential the invited
+	// registration verified, consulted only while that invitation is
+	// pending. A login with that credential resumes an Accept that failed
+	// after the ceremony (#2490).
+	InvitationCredentialID string `yaml:"invitation-credential-id,omitempty" json:"invitation_credential_id,omitempty"`
+	DisplayName            string `yaml:"display" json:"display"`
+	Email                  string `yaml:"email" json:"email" index:"unique,ci"`
 	// secret:"true" is not enforced by the store; protection is the tenant-DEK barrier.
 	Password       string    `yaml:"password" json:"password" secret:"true"`
 	Roles          []*Role   `yaml:"roles" json:"roles"`
