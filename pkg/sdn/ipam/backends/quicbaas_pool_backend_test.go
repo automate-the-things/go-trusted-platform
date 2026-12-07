@@ -71,3 +71,41 @@ func TestQuicBaaSBackend_EntityPools_CreateRefusesConflicts(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, pools, 1)
 }
+
+func TestQuicBaaSBackend_EntityPools_UpdateRenamesThroughStore(t *testing.T) {
+	ctx := context.Background()
+	backend, client := newEntityPoolBackend(t)
+	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-a", "alpha", "10.44.0.0/24")))
+	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-b", "beta", "10.45.0.0/24")))
+
+	renamed := entityTestPool("pool-a", "alpha-2", "10.44.0.0/24")
+	renamed.Description = "renamed"
+	require.NoError(t, backend.UpdatePool(ctx, renamed))
+
+	got, err := backend.GetPoolByName(ctx, "alpha-2")
+	require.NoError(t, err)
+	require.Equal(t, "pool-a", got.ID)
+	require.Equal(t, "renamed", got.Description)
+	_, err = backend.GetPoolByName(ctx, "alpha")
+	require.True(t, errors.Is(err, ipam.ErrPoolNotFound), "old name resolves: %v", err)
+	byCIDR, err := backend.GetPoolByCIDR(ctx, netip.MustParsePrefix("10.44.0.0/24"))
+	require.NoError(t, err)
+	require.Equal(t, "alpha-2", byCIDR.Name)
+
+	// A rename onto another pool's name is refused and changes nothing.
+	err = backend.UpdatePool(ctx, entityTestPool("pool-a", "beta", "10.44.0.0/24"))
+	require.True(t, errors.Is(err, ipam.ErrPoolNameExists), "taken name: %v", err)
+	got, err = backend.GetPool(ctx, "pool-a")
+	require.NoError(t, err)
+	require.Equal(t, "alpha-2", got.Name)
+	byName, err := backend.GetPoolByName(ctx, "beta")
+	require.NoError(t, err)
+	require.Equal(t, "pool-b", byName.ID)
+
+	// An unknown pool is not created by an update.
+	err = backend.UpdatePool(ctx, entityTestPool("pool-z", "zeta", "10.46.0.0/24"))
+	require.True(t, errors.Is(err, ipam.ErrPoolNotFound), "unknown pool: %v", err)
+
+	require.Zero(t, countRows(t, client, entityTypePool))
+	require.Zero(t, countRows(t, client, entityTypeIndex))
+}
