@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 )
@@ -80,6 +81,9 @@ type QuicBaaSBackend struct {
 	// backend is single-writer: two instances on one store may still race
 	// (qrdb CAS, #2735, lifts that).
 	poolMu sync.Mutex
+
+	// pools is the qrdb pool entity store, nil unless config.Store is set.
+	pools *poolEntityStore
 }
 
 // QuicBaaSBackendConfig holds configuration for the QuicBaaS backend.
@@ -88,6 +92,11 @@ type QuicBaaSBackendConfig struct {
 	MaxRetries int
 	// Logger is the logger instance for the backend.
 	Logger *slog.Logger
+	// Store, when set, keeps pools as qrdb entities whose unique Name and
+	// CIDR indexes the store maintains, in place of the raw pool records
+	// and the hand ipam_index rows (#2418). Pool create, the lookups and
+	// the listing use it so far; the rest of the backend still uses Client.
+	Store quicbaassdk.QRDBKVStore
 }
 
 // NewQuicBaaSBackend creates a new QuicBaaS-backed IPAM allocator.
@@ -111,11 +120,19 @@ func NewQuicBaaSBackend(client QuicBaaSClient, config *QuicBaaSBackendConfig) (*
 		logger = slog.Default()
 	}
 
-	return &QuicBaaSBackend{
+	backend := &QuicBaaSBackend{
 		client:     client,
 		logger:     logger.With(slog.String("component", "ipam-quicbaas")),
 		maxRetries: maxRetries,
-	}, nil
+	}
+	if config.Store != nil {
+		pools, err := newPoolEntityStore(config.Store)
+		if err != nil {
+			return nil, err
+		}
+		backend.pools = pools
+	}
+	return backend, nil
 }
 
 // Pool Management
@@ -143,6 +160,10 @@ func (d *QuicBaaSBackend) CreatePool(ctx context.Context, pool *ipam.Pool) error
 
 	if err := ipam.NewPoolManager().ValidatePool(pool); err != nil {
 		return err
+	}
+
+	if d.pools != nil {
+		return d.createEntityPool(ctx, pool)
 	}
 
 	// Check if pool already exists
@@ -217,6 +238,46 @@ func (d *QuicBaaSBackend) CreatePool(ctx context.Context, pool *ipam.Pool) error
 	return nil
 }
 
+// createEntityPool creates a validated pool in the qrdb entity store. The
+// store writes the pool and its unique Name and CIDR indexes in one
+// SaveIfAbsent, so a failure leaves neither a pool without its index nor an
+// index without its pool. The overlap check stays here: a unique CIDR index
+// refuses only the same prefix, not an overlapping one. The caller holds
+// poolMu.
+func (d *QuicBaaSBackend) createEntityPool(ctx context.Context, pool *ipam.Pool) error {
+	if _, err := d.pools.get(ctx, pool.ID); err == nil {
+		return ipam.ErrPoolAlreadyExists
+	} else if !errors.Is(err, ipam.ErrPoolNotFound) {
+		return err
+	}
+	if _, err := d.pools.getByName(ctx, pool.Name); err == nil {
+		return ipam.ErrPoolNameExists
+	} else if !errors.Is(err, ipam.ErrPoolNotFound) {
+		return err
+	}
+	if err := d.checkCIDROverlap(ctx, pool.CIDR, pool.ID); err != nil {
+		return err
+	}
+
+	pool.TotalIPs = pool.AllocatableIPs()
+	pool.AvailableIPs = pool.TotalIPs
+	pool.AllocatedIPs = 0
+	now := time.Now()
+	pool.CreatedAt = now
+	pool.UpdatedAt = now
+
+	if err := d.pools.create(ctx, pool); err != nil {
+		return err
+	}
+
+	d.logger.Info("pool created",
+		slog.String("id", pool.ID),
+		slog.String("name", pool.Name),
+		slog.String("cidr", pool.CIDR.String()),
+		slog.Uint64("total_ips", pool.TotalIPs))
+	return nil
+}
+
 // GetPool retrieves a pool by ID.
 func (d *QuicBaaSBackend) GetPool(ctx context.Context, poolID string) (*ipam.Pool, error) {
 	if d.closed.Load() {
@@ -225,6 +286,10 @@ func (d *QuicBaaSBackend) GetPool(ctx context.Context, poolID string) (*ipam.Poo
 
 	if poolID == "" {
 		return nil, ipam.ErrInvalidPoolID
+	}
+
+	if d.pools != nil {
+		return d.pools.get(ctx, poolID)
 	}
 
 	id := stringToID(poolID)
@@ -259,6 +324,10 @@ func (d *QuicBaaSBackend) GetPoolByName(ctx context.Context, name string) (*ipam
 		return nil, ipam.ErrInvalidPoolName
 	}
 
+	if d.pools != nil {
+		return d.pools.getByName(ctx, name)
+	}
+
 	// Look up pool ID from name index
 	data, found, err := d.client.Get(ctx, entityTypeIndex, nameIndexKey(name))
 	if err != nil {
@@ -289,6 +358,10 @@ func (d *QuicBaaSBackend) GetPoolByCIDR(ctx context.Context, cidr netip.Prefix) 
 		return nil, ipam.ErrInvalidCIDR
 	}
 
+	if d.pools != nil {
+		return d.pools.getByCIDR(ctx, cidr)
+	}
+
 	// Look up pool ID from CIDR index
 	data, found, err := d.client.Get(ctx, entityTypeIndex, cidrIndexKey(cidr))
 	if err != nil {
@@ -313,6 +386,10 @@ func (d *QuicBaaSBackend) GetPoolByCIDR(ctx context.Context, cidr netip.Prefix) 
 func (d *QuicBaaSBackend) ListPools(ctx context.Context) ([]*ipam.Pool, error) {
 	if d.closed.Load() {
 		return nil, ipam.ErrBackendUnavailable
+	}
+
+	if d.pools != nil {
+		return d.pools.list(ctx)
 	}
 
 	var pools []*ipam.Pool
