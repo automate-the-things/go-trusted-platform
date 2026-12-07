@@ -371,11 +371,7 @@ func TestQuicBaaSBackend_GetPool(t *testing.T) {
 
 func TestQuicBaaSBackend_GetPoolByName(t *testing.T) {
 	ctx := context.Background()
-	client := NewMockQuicBaaSClient()
-	backend, err := NewQuicBaaSBackend(client, nil)
-	if err != nil {
-		t.Fatalf("failed to create backend: %v", err)
-	}
+	backend, _ := newEntityPoolBackend(t)
 
 	// Create a pool
 	pool := &ipam.Pool{
@@ -418,11 +414,7 @@ func TestQuicBaaSBackend_GetPoolByName(t *testing.T) {
 
 func TestQuicBaaSBackend_GetPoolByCIDR(t *testing.T) {
 	ctx := context.Background()
-	client := NewMockQuicBaaSClient()
-	backend, err := NewQuicBaaSBackend(client, nil)
-	if err != nil {
-		t.Fatalf("failed to create backend: %v", err)
-	}
+	backend, _ := newEntityPoolBackend(t)
 
 	// Create a pool
 	cidr := netip.MustParsePrefix("10.2.0.0/24")

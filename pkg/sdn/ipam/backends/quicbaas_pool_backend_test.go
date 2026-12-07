@@ -167,3 +167,25 @@ func TestQuicBaaSBackend_EntityPools_DeleteFreesNameAndCIDR(t *testing.T) {
 	require.Zero(t, countRows(t, client, entityTypePool))
 	require.Zero(t, countRows(t, client, entityTypeIndex))
 }
+
+// TestQuicBaaSBackend_NoStore_PoolLookupsRefused: the by-name and by-CIDR
+// lookups no longer read ipam_index rows. A backend built without an entity
+// store refuses them rather than resolving through rows MigrateLegacy has
+// not yet moved into the store.
+func TestQuicBaaSBackend_NoStore_PoolLookupsRefused(t *testing.T) {
+	ctx := context.Background()
+	backend, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), nil)
+	require.NoError(t, err)
+	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-raw", "raw", "10.53.0.0/24")))
+
+	_, err = backend.GetPoolByName(ctx, "raw")
+	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "by-name lookup without a store: %v", err)
+	_, err = backend.GetPoolByCIDR(ctx, netip.MustParsePrefix("10.53.0.0/24"))
+	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "by-CIDR lookup without a store: %v", err)
+
+	// Argument checks still come first.
+	_, err = backend.GetPoolByName(ctx, "")
+	require.ErrorIs(t, err, ipam.ErrInvalidPoolName)
+	_, err = backend.GetPoolByCIDR(ctx, netip.Prefix{})
+	require.ErrorIs(t, err, ipam.ErrInvalidCIDR)
+}

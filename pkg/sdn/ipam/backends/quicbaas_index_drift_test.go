@@ -70,6 +70,37 @@ func seedIndexRow(t *testing.T, c *indexWriteFailClient, id uint64, poolID strin
 	require.NoError(t, c.MockQuicBaaSClient.Put(context.Background(), entityTypeIndex, id, []byte(poolID)))
 }
 
+// legacyPoolByIndex resolves a pool through a legacy ipam_index row the way
+// the retired raw-KV lookups did: the row names a pool ID, and a row whose
+// pool is gone or no longer matches never resolves. The backend's own
+// by-name and by-CIDR lookups run only on the entity store, so the drift
+// tests check the rows the raw-KV pool writes still leave with this.
+func legacyPoolByIndex(ctx context.Context, b *QuicBaaSBackend, key uint64, match func(*ipam.Pool) bool) (*ipam.Pool, error) {
+	data, found, err := b.client.Get(ctx, entityTypeIndex, key)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, ipam.ErrPoolNotFound
+	}
+	pool, err := b.GetPool(ctx, string(data))
+	if err != nil {
+		return nil, err
+	}
+	if !match(pool) {
+		return nil, ipam.ErrPoolNotFound
+	}
+	return pool, nil
+}
+
+func legacyPoolByName(ctx context.Context, b *QuicBaaSBackend, name string) (*ipam.Pool, error) {
+	return legacyPoolByIndex(ctx, b, nameIndexKey(name), func(p *ipam.Pool) bool { return p.Name == name })
+}
+
+func legacyPoolByCIDR(ctx context.Context, b *QuicBaaSBackend, cidr netip.Prefix) (*ipam.Pool, error) {
+	return legacyPoolByIndex(ctx, b, cidrIndexKey(cidr), func(p *ipam.Pool) bool { return p.CIDR == cidr })
+}
+
 func TestQuicBaaSBackend_CreatePool_IndexWriteFailureLeavesNoPool(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -124,52 +155,6 @@ func TestQuicBaaSBackend_CreatePool_PoolWriteFailureLeavesNoIndex(t *testing.T) 
 	assertNoIndexRow(t, client, driftCIDRKey("10.31.0.0/24"))
 }
 
-func TestQuicBaaSBackend_GetPoolByName_StaleIndexIsNotFound(t *testing.T) {
-	ctx := context.Background()
-	backend, client := newIndexDriftBackend(t)
-	require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
-		ID:   "p-live",
-		Name: "live",
-		CIDR: netip.MustParsePrefix("10.32.0.0/24"),
-	}))
-
-	// An index row naming a pool that does not exist.
-	seedIndexRow(t, client, driftNameKey("ghost"), "p-missing")
-	_, err := backend.GetPoolByName(ctx, "ghost")
-	assert.Equal(t, ipam.ErrPoolNotFound, err)
-
-	// An index row naming a live pool that carries another name.
-	seedIndexRow(t, client, driftNameKey("renamed"), "p-live")
-	_, err = backend.GetPoolByName(ctx, "renamed")
-	assert.Equal(t, ipam.ErrPoolNotFound, err)
-
-	pool, err := backend.GetPoolByName(ctx, "live")
-	require.NoError(t, err)
-	assert.Equal(t, "p-live", pool.ID)
-}
-
-func TestQuicBaaSBackend_GetPoolByCIDR_StaleIndexIsNotFound(t *testing.T) {
-	ctx := context.Background()
-	backend, client := newIndexDriftBackend(t)
-	require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
-		ID:   "p-live",
-		Name: "live",
-		CIDR: netip.MustParsePrefix("10.33.0.0/24"),
-	}))
-
-	seedIndexRow(t, client, driftCIDRKey("10.34.0.0/24"), "p-missing")
-	_, err := backend.GetPoolByCIDR(ctx, netip.MustParsePrefix("10.34.0.0/24"))
-	assert.Equal(t, ipam.ErrPoolNotFound, err)
-
-	seedIndexRow(t, client, driftCIDRKey("10.35.0.0/24"), "p-live")
-	_, err = backend.GetPoolByCIDR(ctx, netip.MustParsePrefix("10.35.0.0/24"))
-	assert.Equal(t, ipam.ErrPoolNotFound, err)
-
-	pool, err := backend.GetPoolByCIDR(ctx, netip.MustParsePrefix("10.33.0.0/24"))
-	require.NoError(t, err)
-	assert.Equal(t, "p-live", pool.ID)
-}
-
 func TestQuicBaaSBackend_CreatePool_StaleNameIndexIsNotAConflict(t *testing.T) {
 	ctx := context.Background()
 	backend, client := newIndexDriftBackend(t)
@@ -186,7 +171,7 @@ func TestQuicBaaSBackend_CreatePool_StaleNameIndexIsNotAConflict(t *testing.T) {
 		Name: "ghost",
 		CIDR: netip.MustParsePrefix("10.37.0.0/24"),
 	}))
-	pool, err := backend.GetPoolByName(ctx, "ghost")
+	pool, err := legacyPoolByName(ctx, backend, "ghost")
 	require.NoError(t, err)
 	assert.Equal(t, "p-ghost", pool.ID)
 
@@ -197,7 +182,7 @@ func TestQuicBaaSBackend_CreatePool_StaleNameIndexIsNotAConflict(t *testing.T) {
 		Name: "old-name",
 		CIDR: netip.MustParsePrefix("10.38.0.0/24"),
 	}))
-	pool, err = backend.GetPoolByName(ctx, "old-name")
+	pool, err = legacyPoolByName(ctx, backend, "old-name")
 	require.NoError(t, err)
 	assert.Equal(t, "p-old", pool.ID)
 
@@ -244,10 +229,10 @@ func TestQuicBaaSBackend_UpdatePool_RenamePoolWriteFailureKeepsOldName(t *testin
 	assert.ErrorIs(t, err, errPoolWrite)
 	client.failPool.Store(false)
 
-	got, err := backend.GetPoolByName(ctx, "before")
+	got, err := legacyPoolByName(ctx, backend, "before")
 	require.NoError(t, err)
 	assert.Equal(t, "p-ren", got.ID)
-	_, err = backend.GetPoolByName(ctx, "after")
+	_, err = legacyPoolByName(ctx, backend, "after")
 	assert.Equal(t, ipam.ErrPoolNotFound, err)
 	assertNoIndexRow(t, client, driftNameKey("after"))
 }
@@ -265,10 +250,10 @@ func TestQuicBaaSBackend_CreatePool_CommittedWriteErrorKeepsIndexes(t *testing.T
 	})
 	client.lostAck.Store(false)
 
-	got, err := backend.GetPoolByName(ctx, "acked")
+	got, err := legacyPoolByName(ctx, backend, "acked")
 	require.NoError(t, err)
 	assert.Equal(t, "p-ack", got.ID)
-	got, err = backend.GetPoolByCIDR(ctx, netip.MustParsePrefix("10.42.0.0/24"))
+	got, err = legacyPoolByCIDR(ctx, backend, netip.MustParsePrefix("10.42.0.0/24"))
 	require.NoError(t, err)
 	assert.Equal(t, "p-ack", got.ID)
 }
@@ -291,7 +276,7 @@ func TestQuicBaaSBackend_UpdatePool_RenameCommittedWriteErrorKeepsNewName(t *tes
 	_ = backend.UpdatePool(ctx, pool)
 	client.lostAck.Store(false)
 
-	got, err := backend.GetPoolByName(ctx, "after-ack")
+	got, err := legacyPoolByName(ctx, backend, "after-ack")
 	require.NoError(t, err)
 	assert.Equal(t, "p-ack-ren", got.ID)
 	assert.Equal(t, "after-ack", got.Name)
@@ -383,10 +368,10 @@ func TestQuicBaaSBackend_DeletePool_CleanupAfterRecreateKeepsReplacement(t *test
 	require.NoError(t, delErr)
 	require.NoError(t, createErr)
 
-	byName, err := backend.GetPoolByName(ctx, "reuse")
+	byName, err := legacyPoolByName(ctx, backend, "reuse")
 	require.NoError(t, err)
 	assert.Equal(t, "p-new", byName.ID)
-	byCIDR, err := backend.GetPoolByCIDR(ctx, cidr)
+	byCIDR, err := legacyPoolByCIDR(ctx, backend, cidr)
 	require.NoError(t, err)
 	assert.Equal(t, "p-new", byCIDR.ID)
 }
