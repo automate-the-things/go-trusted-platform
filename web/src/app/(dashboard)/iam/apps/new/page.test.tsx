@@ -51,27 +51,17 @@ describe("NewAppPage", () => {
     cleanup();
   });
 
-  it("shows the one-time client secret and leaves only on Done", async () => {
+  // Console app credential handling (the one-time secret screen, Rotate
+  // Secret, rename) is outside #1958 (Codex on #1965) and goes to its own
+  // review: the register page keeps main's behaviour and routes back to the
+  // list on success.
+  it("routes back to the applications list once registered", async () => {
     registerApp.mockResolvedValue({ data: { client_id: "c-1", client_secret: "s3cret", name: "App" } });
     render(<NewAppPage />);
 
     register();
 
-    expect(await screen.findByText("s3cret")).toBeTruthy();
-    expect(screen.getByText("c-1")).toBeTruthy();
-    expect(push).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
-    expect(push).toHaveBeenCalledWith("/iam/apps");
-  });
-
-  it("reads the secret from the SDK's wrapped camelCase answer", async () => {
-    registerApp.mockResolvedValue({ data: { app: { clientId: "c-2", clientSecret: "camel-secret" } } });
-    render(<NewAppPage />);
-
-    register();
-
-    expect(await screen.findByText("camel-secret")).toBeTruthy();
-    expect(screen.getByText("c-2")).toBeTruthy();
+    await vi.waitFor(() => expect(push).toHaveBeenCalledWith("/iam/apps"));
+    expect(screen.queryByText("s3cret")).toBeNull();
   });
 });
