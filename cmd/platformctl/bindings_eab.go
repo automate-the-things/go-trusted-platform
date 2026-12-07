@@ -157,6 +157,26 @@ func (b *EABBinding) RevokeCredential(id, revokerID uint64) error {
 	return nil
 }
 
+// CleanupExpiredCredentials deletes the expired credentials of tenantID
+// (every tenant the caller may manage when empty) and returns how many the
+// server deleted.
+func (b *EABBinding) CleanupExpiredCredentials(tenantID string) (int32, error) {
+	eab, err := b.eabClient()
+	if err != nil {
+		return 0, err
+	}
+	resp, err := eab.CleanupExpiredCredentials(b.conn.ctx, &platformv1.CleanupExpiredEABCredentialsRequest{
+		TenantId: tenantID,
+	})
+	if err != nil {
+		return 0, err
+	}
+	if status := resp.GetStatus(); status != nil && !status.GetSuccess() {
+		return 0, &EABCleanupError{Message: status.GetMessage()}
+	}
+	return resp.GetDeletedCount(), nil
+}
+
 // DeleteCredential deletes credential id. A refused delete the server
 // reports in its status comes back as an EABStatusError.
 func (b *EABBinding) DeleteCredential(id uint64) error {
@@ -181,6 +201,20 @@ func (b *EABBinding) DeleteCredential(id uint64) error {
 type EABStatusError struct {
 	ID      uint64
 	Message string
+}
+
+// EABCleanupError is the failed status of an expired-credential cleanup.
+type EABCleanupError struct {
+	Message string
+}
+
+// Error implements error.
+func (e *EABCleanupError) Error() string {
+	msg := "platformctl: the EAB service refused to clean up expired credentials"
+	if e.Message != "" {
+		msg += ": " + e.Message
+	}
+	return msg
 }
 
 // Error returns a human-readable description.
