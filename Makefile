@@ -2957,7 +2957,9 @@ coverage-vtpm:
 # - pkg/compute/podman$$: Requires OCI runtime
 # - pkg/cli$$: Config loading depends on system state
 # - pkg/app$$: Platform initialization requires TPM, KMS, DNS, stores
-# - pkg/webservice$$: Webserver startup requires TLS, CA
+# - pkg/webservice$$: STALE as of 2026-12-07 (#2796) — the package's tests need\n#   no host TLS or CA setup and pass in about 0.1 s; re-added through
+#   TEST_UNIT_PKGS (see below). While excluded, main carried a red
+#   TestProvisioningSurface_DocumentedExampleLoads that no CI run saw.
 # - pkg/dns$$: DNSSEC requires XKMS/QuicBaaS key stores
 # - pkg/webservice/v1$$: STALE as of 2026-09-02 (#153) — "handler registry setup
 #   needs running server" does not hold for this package's own tests, which build
@@ -3071,7 +3073,10 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # pkg/firstboot added 2026-10-31 (#964 step e): the tests swap every host seam
 # (commands, mounts, LUKS, TPM detection, host sync) and root file access under
 # t.TempDir(), so they need no root, TPM, device or mount.
-TEST_UNIT_PKGS := ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/integration/bmc/vbmc/ ./test/integration/bmc/rmcpsim/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
+# pkg/webservice added 2026-12-07 (#2796): about 0.1 s with the full tag set; its
+# provisioning tests load the user guide's documented listener example, which
+# went red on main unseen while the package was excluded.
+TEST_UNIT_PKGS := ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/integration/bmc/vbmc/ ./test/integration/bmc/rmcpsim/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
 
 # RACE_EXCLUDE: packages with data races that are KNOWN and TRACKED. The race
 # gate must be green to be a gate, so a package lands here only with an issue
