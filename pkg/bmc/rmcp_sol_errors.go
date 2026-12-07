@@ -56,6 +56,17 @@ func (e ErrSOLSessionClosed) Error() string {
 	return "bmc: SOL session is closed"
 }
 
+// ErrSOLWriteTooLarge indicates a SOL write carried more character data than
+// one SOL packet can hold.
+type ErrSOLWriteTooLarge struct {
+	Size int
+	Max  int
+}
+
+func (e ErrSOLWriteTooLarge) Error() string {
+	return fmt.Sprintf("bmc: SOL write of %d bytes exceeds the %d-byte packet bound", e.Size, e.Max)
+}
+
 // ErrSOLTimeout indicates a SOL operation timed out.
 type ErrSOLTimeout struct{}
 
