@@ -16,8 +16,10 @@ package eab
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -290,5 +292,50 @@ func TestQRDBDAO_ExpirySweep(t *testing.T) {
 		if _, err := dao.FindByKeyID(ctx, kid); err == nil {
 			t.Fatalf("%s still present after DeleteExpired", kid)
 		}
+	}
+}
+
+// TestEABCredential_HMACKeyOnlyInEntityRow pins #2416 option (a) (ruling
+// 1372): the EAB HMAC key is a field of the EAB credential entity, stored
+// only in the entity's own row under the tenant-DEK barrier. It must not be
+// left out of the row (json "-" would mean a side store such as a Secrets
+// client), and no index tag may copy it into a qrdb index row, where the
+// engine keeps indexed values outside the entity.
+func TestEABCredential_HMACKeyOnlyInEntityRow(t *testing.T) {
+	typ := reflect.TypeOf(EABCredential{})
+	field, ok := typ.FieldByName("HMACKey")
+	if !ok {
+		t.Fatal("EABCredential has no HMACKey field: the key must live on the entity")
+	}
+	if got := field.Tag.Get("json"); got != "hmac_key" {
+		t.Fatalf("HMACKey json tag = %q, want %q: the key must be serialised into the entity row", got, "hmac_key")
+	}
+	if strings.Contains(strings.ToLower(string(field.Tag)), "index") {
+		t.Fatalf("HMACKey tag %q carries an index tag: the engine would copy the key into an index row", field.Tag)
+	}
+	for i := 0; i < typ.NumField(); i++ {
+		f := typ.Field(i)
+		for _, key := range []string{"index", "compound_index", "unique"} {
+			if strings.Contains(strings.ToLower(f.Tag.Get(key)), "hmac") {
+				t.Fatalf("field %s index tag %q names the HMAC key", f.Name, f.Tag.Get(key))
+			}
+		}
+	}
+
+	hmacKey := []byte("eab-hmac-key-2416-only-in-entity")
+	cred := &EABCredential{ID: 7171, KeyID: "kid-barrier", HMACKey: hmacKey, TenantID: "tenant-a"}
+	row, err := json.Marshal(cred)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(row, []byte(base64.StdEncoding.EncodeToString(hmacKey))) {
+		t.Fatalf("entity row %s does not carry the HMAC key", row)
+	}
+	var back EABCredential
+	if err := json.Unmarshal(row, &back); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(back.HMACKey, hmacKey) {
+		t.Fatalf("HMAC key read back from the entity row = %x, want %x", back.HMACKey, hmacKey)
 	}
 }
