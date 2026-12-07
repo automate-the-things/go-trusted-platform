@@ -15,6 +15,8 @@ package initrd
 
 import (
 	"context"
+	"encoding/base64"
+	"strconv"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -130,6 +132,15 @@ func TestFIDO2StrategyInstallNoFIDO2Slot(t *testing.T) {
 func TestFIDO2StrategyLoadAuthConfig(t *testing.T) {
 	logger := logging.DefaultLogger()
 	platform := createTestPlatform()
+	store := newFIDO2TokenLUKS(platform.LUKS.(*MockLUKSHandler))
+	platform.LUKS = store
+	store.tokens[0] = &luks.Token{
+		Type:            luks.TokenTypeFIDO2,
+		Keyslots:        []string{"0"},
+		FIDO2Credential: "Y3JlZA==",
+		FIDO2Salt:       "c2FsdA==",
+		FIDO2RP:         "luks-root",
+	}
 
 	strategy := NewFIDO2Strategy(platform, logger)
 
@@ -138,19 +149,17 @@ func TestFIDO2StrategyLoadAuthConfig(t *testing.T) {
 		Type:  luks.UnlockFIDO2,
 	}
 
-	config, err := strategy.loadAuthConfig(slot)
+	config, err := strategy.loadAuthConfig(context.Background(), "/dev/sda2", slot)
 	if err != nil {
 		t.Fatalf("loadAuthConfig failed: %v", err)
-	}
-
-	if config == nil {
-		t.Fatal("loadAuthConfig returned nil config")
 	}
 
 	if config.RelyingPartyID != "luks-root" {
 		t.Errorf("expected relying party ID luks-root, got %s", config.RelyingPartyID)
 	}
-
+	if string(config.CredentialID) != "cred" || string(config.Salt) != "salt" {
+		t.Errorf("credential/salt = %q/%q, want cred/salt", config.CredentialID, config.Salt)
+	}
 	if config.Timeout == 0 {
 		t.Error("expected non-zero timeout")
 	}
@@ -159,24 +168,38 @@ func TestFIDO2StrategyLoadAuthConfig(t *testing.T) {
 func TestFIDO2StrategyLoadAuthConfigDifferentSlots(t *testing.T) {
 	logger := logging.DefaultLogger()
 	platform := createTestPlatform()
+	store := newFIDO2TokenLUKS(platform.LUKS.(*MockLUKSHandler))
+	platform.LUKS = store
+	// One token per slot, plus a non-FIDO2 token naming slot 1 that must be ignored.
+	store.tokens[0] = &luks.Token{Type: luks.TokenTypeTPM2, Keyslots: []string{"1"}}
+	for i, idx := range []int{1, 5} {
+		store.tokens[i+1] = &luks.Token{
+			Type:            luks.TokenTypeFIDO2,
+			Keyslots:        []string{strconv.Itoa(idx)},
+			FIDO2Credential: base64.StdEncoding.EncodeToString([]byte{byte(idx)}),
+			FIDO2Salt:       "c2FsdA==",
+		}
+	}
 
 	strategy := NewFIDO2Strategy(platform, logger)
 
-	// Test with different slot indexes
-	for _, idx := range []int{0, 1, 5, 10} {
-		slot := luks.KeySlot{
-			Index: idx,
-			Type:  luks.UnlockFIDO2,
-		}
-
-		config, err := strategy.loadAuthConfig(slot)
+	for _, idx := range []int{1, 5} {
+		config, err := strategy.loadAuthConfig(context.Background(), "/dev/sda2", luks.KeySlot{Index: idx, Type: luks.UnlockFIDO2})
 		if err != nil {
 			t.Errorf("loadAuthConfig failed for slot %d: %v", idx, err)
 			continue
 		}
+		if len(config.CredentialID) != 1 || int(config.CredentialID[0]) != idx {
+			t.Errorf("slot %d credential = %v, want its own token", idx, config.CredentialID)
+		}
+		if config.RelyingPartyID != "luks-root" {
+			t.Errorf("slot %d relying party = %q, want the luks-root default", idx, config.RelyingPartyID)
+		}
+	}
 
-		if config == nil {
-			t.Errorf("loadAuthConfig returned nil for slot %d", idx)
+	for _, idx := range []int{0, 10} {
+		if _, err := strategy.loadAuthConfig(context.Background(), "/dev/sda2", luks.KeySlot{Index: idx, Type: luks.UnlockFIDO2}); err == nil {
+			t.Errorf("loadAuthConfig for slot %d with no token: want error", idx)
 		}
 	}
 }
@@ -184,14 +207,22 @@ func TestFIDO2StrategyLoadAuthConfigDifferentSlots(t *testing.T) {
 func TestFIDO2StrategyStoreEnrollmentMetadata(t *testing.T) {
 	logger := logging.DefaultLogger()
 	platform := createTestPlatform()
+	store := newFIDO2TokenLUKS(platform.LUKS.(*MockLUKSHandler))
+	platform.LUKS = store
 
 	strategy := NewFIDO2Strategy(platform, logger)
 
 	slot := &luks.KeySlot{
-		Index: 0,
+		Index: 3,
 		Type:  luks.UnlockFIDO2,
 	}
 
-	// Should not panic - it's a no-op currently
-	strategy.storeEnrollmentMetadata(slot, nil)
+	if err := strategy.storeEnrollmentMetadata(context.Background(), store, "/dev/sda2", slot, []byte("cred"), []byte("salt")); err != nil {
+		t.Fatalf("storeEnrollmentMetadata: %v", err)
+	}
+	tok := store.tokens[0]
+	if tok == nil || tok.Type != luks.TokenTypeFIDO2 || tok.Keyslots[0] != "3" ||
+		tok.FIDO2Credential != "Y3JlZA==" || tok.FIDO2Salt != "c2FsdA==" {
+		t.Errorf("token = %+v, want a fido2 token for slot 3 with base64 credential and salt", tok)
+	}
 }

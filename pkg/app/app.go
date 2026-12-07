@@ -482,6 +482,10 @@ type App struct {
 	// Enable FIDO2 enrollment for LUKS
 	EnableFIDO2Enrollment bool `yaml:"enable-fido2-enrollment" json:"enable_fido2_enrollment" mapstructure:"enable-fido2-enrollment"`
 
+	// LUKSConfig is the `luks` section: the release signer certificate a
+	// staged kernel/UKI upgrade is verified against (SPEC luks row).
+	LUKSConfig *config.LUKS `yaml:"luks" json:"luks" mapstructure:"luks"`
+
 	// FIDO2 configuration for LUKS enrollment
 	FIDO2Config *installer.FIDO2Config `yaml:"fido2,omitempty" json:"fido2,omitempty" mapstructure:"fido2"`
 
