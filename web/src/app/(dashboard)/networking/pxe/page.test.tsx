@@ -263,6 +263,37 @@ describe('PXEBootPage device and service actions', () => {
     expect(register.getAttribute('data-capability-enabled')).toBe('true');
   });
 
+  // A read-only session: the capability answer offers the PXE reads but no
+  // write. The list still loads; every write control is disabled with the
+  // server's reason, so no confirmation can be reached and refused later.
+  // The server answers per route today, not per caller (row #1990).
+  it('disables every write control for a read-only session while the list loads', async () => {
+    const writes = PXE_OPS.filter((op) => !op.startsWith('GET '));
+    const sent = stubControlPlane({ ...shared(), 'GET /api/v1/capabilities': caps(writes) });
+    await renderLoaded();
+
+    expect(screen.getAllByText(MAC).length).toBeGreaterThan(0);
+    for (const name of [
+      `Authorize ${MAC}`,
+      `Quarantine ${MAC}`,
+      `Retry ${MAC}`,
+      `Remove ${MAC}`,
+      'Start service',
+      'Stop service',
+      'Register Device',
+    ]) {
+      const button = screen.getByRole('button', { name }) as HTMLButtonElement;
+      expect(button.disabled).toBe(true);
+      expect(button.getAttribute('data-capability-enabled')).toBe('false');
+      expect(button.getAttribute('title')).toBe(REASON);
+      await act(async () => {
+        fireEvent.click(button);
+      });
+    }
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(sent.filter((r) => r.method !== 'GET')).toHaveLength(0);
+  });
+
   it('keeps the list and shows the server error on a refused call', async () => {
     const sent = stubControlPlane({
       ...shared(),
