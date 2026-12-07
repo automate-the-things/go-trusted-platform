@@ -14,8 +14,10 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"reflect"
 	"testing"
 	"time"
 
@@ -319,6 +321,211 @@ func TestEABQUIC_CleanupRoundTrip(t *testing.T) {
 	if cleanupResp.GetDeletedCount() != 3 {
 		t.Errorf("deleted_count = %d, want 3", cleanupResp.GetDeletedCount())
 	}
+}
+
+// seedEABQUICTenantB returns a QUIC handler over a cleanup spy whose EAB
+// store holds an active tenant-a and an expired tenant-b credential, for
+// the cross-tenant refusal pins below.
+func seedEABQUICTenantB(t *testing.T) (*QUICServiceHandler, *eabCleanupSpy, *eab.Credential) {
+	t.Helper()
+	handler, _, _ := newEABQUICHandler(t, true)
+	service, spy, credB := newEABCleanupSpyFixture(t)
+	handler.SetEABService(service)
+	return handler, spy, credB
+}
+
+func requireEABQUICPermissionDenied(t *testing.T, what string, resp *quicwire.Response) {
+	t.Helper()
+	if resp.Status != quicwire.StatusPermissionDenied {
+		t.Fatalf("%s: status = 0x%02x (payload: %s), want StatusPermissionDenied 0x%02x",
+			what, resp.Status, resp.Payload, quicwire.StatusPermissionDenied)
+	}
+}
+
+// eabQUICCaller is a QUIC platform-token caller bound to tenantID that
+// holds every EAB scope, so a refusal it meets is the tenant check and
+// not the scope gate. It sets the QUIC context key, not the gRPC one.
+func eabQUICCaller(tenantID string) context.Context {
+	return quicTokenCtx(tenantID, "eab:read", "eab:write", "eab:delete")
+}
+
+func requireEABQUICOK(t *testing.T, what string, resp *quicwire.Response) {
+	t.Helper()
+	if resp.Status != quicwire.StatusOK {
+		t.Fatalf("%s: status = 0x%02x (payload: %s), want StatusOK", what, resp.Status, resp.Payload)
+	}
+}
+
+func TestEABQUIC_CreateOtherTenant_PermissionDenied(t *testing.T) {
+	handler, spy, credB := seedEABQUICTenantB(t)
+	before := snapshotEABStore(spy.fakeEABService)
+
+	resp := handler.HandleRequest(eabQUICCaller("tenant-a"),
+		eabQUICRequest(t, quicwire.EABSubCreateCredential,
+			&platformv1.CreateEABCredentialRequest{ProfileId: 1, TenantId: "tenant-b"}))
+	requireEABQUICPermissionDenied(t, "create tenant-b", resp)
+	requireEABStoredNoSweep(t, spy, credB.ID)
+	requireEABStoreUnchanged(t, "create tenant-b", before, snapshotEABStore(spy.fakeEABService))
+}
+
+func TestEABQUIC_ListOtherTenant_PermissionDenied(t *testing.T) {
+	handler, spy, credB := seedEABQUICTenantB(t)
+	before := snapshotEABStore(spy.fakeEABService)
+
+	resp := handler.HandleRequest(eabQUICCaller("tenant-a"),
+		eabQUICRequest(t, quicwire.EABSubListCredentials,
+			&platformv1.ListEABCredentialsRequest{TenantId: "tenant-b"}))
+	requireEABQUICPermissionDenied(t, "list tenant-b", resp)
+	requireEABStoredNoSweep(t, spy, credB.ID)
+	requireEABStoreUnchanged(t, "list tenant-b", before, snapshotEABStore(spy.fakeEABService))
+}
+
+// snapshotEABStore copies every stored credential by value, so an
+// in-place mutation of a stored credential after the snapshot shows up as
+// a difference (slice 3 of #2008: a refused list leaves the store as it was).
+func snapshotEABStore(svc *fakeEABService) map[uint64]eab.Credential {
+	out := make(map[uint64]eab.Credential, len(svc.byID))
+	for id, cred := range svc.byID {
+		snap := *cred
+		// Clone the key: a struct copy shares the slice, so an in-place
+		// change to the stored key would show in both snapshots.
+		snap.HMACKey = bytes.Clone(cred.HMACKey)
+		out[id] = snap
+	}
+	return out
+}
+
+// requireEABStoreUnchanged fails when the store size or any stored
+// credential differs between the two snapshots.
+func requireEABStoreUnchanged(t *testing.T, what string, before, after map[uint64]eab.Credential) {
+	t.Helper()
+	if len(after) != len(before) {
+		t.Fatalf("%s: store holds %d credentials, want %d", what, len(after), len(before))
+	}
+	for id, want := range before {
+		got, ok := after[id]
+		if !ok {
+			t.Fatalf("%s: credential %d was removed", what, id)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: credential %d changed: %+v, want %+v", what, id, got, want)
+		}
+	}
+}
+
+// TestSnapshotEABStore_IndependentOfStore proves a snapshot does not
+// share mutable state with the stored credentials: an in-place change
+// to a stored HMAC key after the snapshot must show up as a difference,
+// or requireEABStoreUnchanged could miss a refused request that clears
+// or overwrites key bytes (docs/plans/2008.md slice 3).
+func TestSnapshotEABStore_IndependentOfStore(t *testing.T) {
+	_, spy, credB := seedEABQUICTenantB(t)
+	if len(credB.HMACKey) == 0 {
+		t.Fatalf("fixture: tenant-b credential %d has no HMAC key", credB.ID)
+	}
+	before := snapshotEABStore(spy.fakeEABService)
+
+	for i := range spy.byID[credB.ID].HMACKey {
+		spy.byID[credB.ID].HMACKey[i] ^= 0xFF
+	}
+	if reflect.DeepEqual(before[credB.ID], *spy.byID[credB.ID]) {
+		t.Fatalf("snapshot of credential %d followed an in-place HMAC key change", credB.ID)
+	}
+}
+
+func TestEABQUIC_CleanupOtherTenant_PermissionDenied(t *testing.T) {
+	handler, spy, credB := seedEABQUICTenantB(t)
+	credA := expireEABTenantCredential(t, spy, "tenant-a")
+	before := snapshotEABStore(spy.fakeEABService)
+
+	resp := handler.HandleRequest(eabQUICCaller("tenant-a"),
+		eabQUICRequest(t, quicwire.EABSubCleanupExpiredCredentials,
+			&platformv1.CleanupExpiredEABCredentialsRequest{TenantId: "tenant-b"}))
+	requireEABQUICPermissionDenied(t, "cleanup tenant-b", resp)
+	requireEABRefusedCleanupUntouched(t, spy, credA, credB)
+	requireEABStoreUnchanged(t, "cleanup tenant-b", before, snapshotEABStore(spy.fakeEABService))
+}
+
+// TestEABQUIC_OwnTenant_Succeeds is the control for the refusals above:
+// the same caller and context naming its own tenant is served, so the
+// refusals come from the tenant check and not from the context or scopes.
+func TestEABQUIC_OwnTenant_Succeeds(t *testing.T) {
+	handler, spy, credB := seedEABQUICTenantB(t)
+	ctx := eabQUICCaller("tenant-a")
+
+	resp := handler.HandleRequest(ctx, eabQUICRequest(t, quicwire.EABSubCreateCredential,
+		&platformv1.CreateEABCredentialRequest{ProfileId: 1, TenantId: "tenant-a"}))
+	requireEABQUICOK(t, "create tenant-a", resp)
+	if got := spy.lastGenerate.TenantID; got != "tenant-a" {
+		t.Fatalf("created for tenant %q, want tenant-a", got)
+	}
+
+	resp = handler.HandleRequest(ctx, eabQUICRequest(t, quicwire.EABSubListCredentials,
+		&platformv1.ListEABCredentialsRequest{TenantId: "tenant-a"}))
+	requireEABQUICOK(t, "list tenant-a", resp)
+	var listResp platformv1.ListEABCredentialsResponse
+	decodeEABOK(t, resp, &listResp)
+	// The seeded tenant-a credential and the one just created must both be
+	// listed: an empty answer would hide a filter that drops the caller's own.
+	want := map[uint64]bool{}
+	for id, cred := range spy.byID {
+		if cred.TenantID == "tenant-a" {
+			want[id] = true
+		}
+	}
+	if len(want) != 2 {
+		t.Fatalf("fixture: tenant-a has %d stored credentials, want 2", len(want))
+	}
+	got := map[uint64]bool{}
+	for _, c := range listResp.GetCredentials() {
+		if c.GetTenantId() != "tenant-a" {
+			t.Fatalf("list tenant-a returned a %q credential", c.GetTenantId())
+		}
+		got[c.GetId()] = true
+	}
+	if len(got) != len(want) {
+		t.Fatalf("list tenant-a ids = %v, want %v", got, want)
+	}
+	for id := range want {
+		if !got[id] {
+			t.Fatalf("list tenant-a ids = %v, missing own credential %d", got, id)
+		}
+	}
+
+	// Expire one tenant-a credential so a cleanup that returns StatusOK
+	// without cleaning the named tenant is caught.
+	var expiredA uint64
+	for id := range want {
+		expiredA = id
+		break
+	}
+	expireEABCredential(t, spy.byID[expiredA])
+
+	resp = handler.HandleRequest(ctx, eabQUICRequest(t, quicwire.EABSubCleanupExpiredCredentials,
+		&platformv1.CleanupExpiredEABCredentialsRequest{TenantId: "tenant-a"}))
+	requireEABQUICOK(t, "cleanup tenant-a", resp)
+	var cleanupResp platformv1.CleanupExpiredEABCredentialsResponse
+	decodeEABOK(t, resp, &cleanupResp)
+	if got := cleanupResp.GetDeletedCount(); got != 1 {
+		t.Fatalf("cleanup tenant-a deleted_count = %d, want 1", got)
+	}
+	if _, ok := spy.byID[expiredA]; ok {
+		t.Fatalf("tenant-a's expired credential %d survived the cleanup", expiredA)
+	}
+	requireEABStoredNoSweep(t, spy, credB.ID)
+}
+
+// A tenant-bound caller's cleanup with no tenant never runs the store-wide
+// cleanup. What it does instead is the owner's question Q2 (plan line 144),
+// so only the store-wide call count and tenant-b's expired credential are
+// pinned.
+func TestEABQUIC_CleanupNoTenant_TenantBoundNeverStoreWide(t *testing.T) {
+	handler, spy, credB := seedEABQUICTenantB(t)
+
+	_ = handler.HandleRequest(eabQUICCaller("tenant-a"),
+		eabQUICRequest(t, quicwire.EABSubCleanupExpiredCredentials,
+			&platformv1.CleanupExpiredEABCredentialsRequest{}))
+	requireEABStoredNoSweep(t, spy, credB.ID)
 }
 
 // TestEABQUIC_TimestampRoundTrip pins that pb Timestamp messages survive
