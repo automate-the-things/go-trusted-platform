@@ -41,3 +41,26 @@ export function wireCount(v: unknown): number {
   }
   throw new Error(`count ${JSON.stringify(v)} is neither a number nor a decimal string`);
 }
+
+/**
+ * The assertion message for a response's status: `label` alone when `wanted`
+ * accepts the status, else `label: <status> <body>`. The body is read only
+ * for an unwanted status, and inside a try: once the page navigates or
+ * re-fetches, Chromium drops it and res.text() throws "No resource with
+ * given identifier found" (CI #2706), which would mask the status itself.
+ */
+export async function statusMessage(
+  res: { status(): number; text(): Promise<string> },
+  wanted: (status: number) => boolean,
+  label = '',
+): Promise<string> {
+  const status = res.status();
+  if (wanted(status)) return label;
+  let body: string;
+  try {
+    body = await res.text();
+  } catch {
+    body = '<body unavailable>';
+  }
+  return `${label ? `${label}: ` : ''}${status} ${body}`;
+}
