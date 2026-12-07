@@ -61,3 +61,94 @@ func TestCreateTestConfigReportsUnwritableTempDir(t *testing.T) {
 	require.ErrorAs(t, err, &target)
 	require.Empty(t, adapter.configPath)
 }
+
+func TestCLIAdapterParseInstallCACertificates(t *testing.T) {
+	tests := []struct {
+		name    string
+		output  string
+		want    *InstallCACertificatesResult
+		wantErr bool
+	}{
+		{
+			name:   "installed with count and path",
+			output: `{"CertificatesInstalled":2,"InstallPath":"/usr/local/share/ca-certificates","Message":""}`,
+			want: &InstallCACertificatesResult{
+				Success:     true,
+				Count:       2,
+				InstallPath: "/usr/local/share/ca-certificates",
+			},
+		},
+		{
+			name:   "nothing installed with a message",
+			output: `{"CertificatesInstalled":0,"InstallPath":"","Message":"already installed"}`,
+			want: &InstallCACertificatesResult{
+				Success: true,
+				Message: "already installed",
+			},
+		},
+		{
+			name:    "output that is not JSON",
+			output:  "Error: permission denied",
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseInstallCACertificates([]byte(tt.output))
+			if tt.wantErr {
+				require.Error(t, err)
+				require.Contains(t, err.Error(), "install-ca-certificates")
+				require.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestCLIAdapterParseUninstallCACertificates(t *testing.T) {
+	tests := []struct {
+		name    string
+		output  string
+		want    *UninstallCACertificatesResult
+		wantErr bool
+	}{
+		{
+			name:   "removed with count",
+			output: `{"CertificatesRemoved":3,"Message":""}`,
+			want: &UninstallCACertificatesResult{
+				Success: true,
+				Count:   3,
+			},
+		},
+		{
+			name:   "nothing removed with a message",
+			output: `{"CertificatesRemoved":0,"Message":"nothing installed"}`,
+			want: &UninstallCACertificatesResult{
+				Success: true,
+				Message: "nothing installed",
+			},
+		},
+		{
+			name:    "output that is not JSON",
+			output:  "Error: permission denied",
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseUninstallCACertificates([]byte(tt.output))
+			if tt.wantErr {
+				require.Error(t, err)
+				require.Contains(t, err.Error(), "uninstall-ca-certificates")
+				require.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
