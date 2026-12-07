@@ -682,8 +682,44 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *ipam.AllocationRequ
 		}
 	}
 
-	// Find the next free, unreserved address in the dynamic window.
+	// Find the next free, unreserved address in the dynamic window. With
+	// the entity store, a save that loses the address to a concurrent
+	// allocation marks it taken and tries the next one: SaveIfAbsent on the
+	// unique Address index never hands one address out twice.
 	_, last, _ := pool.DynamicOffsets()
+	for {
+		alloc, err := d.nextAllocation(pool, req, allocatedIPs, last)
+		if err != nil {
+			return nil, err
+		}
+		if d.allocs == nil {
+			return d.putRawAllocation(ctx, pool, alloc)
+		}
+		// The pool write goes first so that a failed one leaves no
+		// allocation holding the address.
+		if err := d.UpdatePool(ctx, pool); err != nil {
+			return nil, &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "allocate", Cause: err}
+		}
+		err = d.allocs.create(ctx, alloc)
+		var conflict *ipam.ErrIPConflict
+		if errors.As(err, &conflict) {
+			allocatedIPs[alloc.IP] = true
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		d.logger.Info("IP allocated",
+			slog.String("ip", alloc.IP.String()),
+			slog.String("pool", req.PoolID),
+			slog.String("device", req.DeviceID))
+		return alloc, nil
+	}
+}
+
+// nextAllocation builds the allocation record for the next free, unreserved
+// address of the pool's dynamic window that is not in allocatedIPs.
+func (d *QuicBaaSBackend) nextAllocation(pool *ipam.Pool, req *ipam.AllocationRequest, allocatedIPs map[netip.Addr]bool, last uint64) (*ipam.Allocation, error) {
 	allocatedIP, _, err := pool.NextDynamic(func(from uint64) (uint64, bool) {
 		for off := from; ; off++ {
 			ip, err := ipam.OffsetToIP(pool.CIDR, off)
@@ -726,7 +762,12 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *ipam.AllocationRequ
 		alloc.ExpiresAt = now.Add(pool.DefaultLeaseDuration)
 	}
 
-	// Store allocation
+	return alloc, nil
+}
+
+// putRawAllocation writes an allocation as a raw record (no entity store).
+func (d *QuicBaaSBackend) putRawAllocation(ctx context.Context, pool *ipam.Pool, alloc *ipam.Allocation) (*ipam.Allocation, error) {
+	allocatedIP := alloc.IP
 	allocData, err := json.Marshal(alloc)
 	if err != nil {
 		return nil, &ipam.ErrSerialization{EntityType: "allocation", Operation: "marshal", Cause: err}
@@ -745,8 +786,8 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *ipam.AllocationRequ
 
 	d.logger.Info("IP allocated",
 		slog.String("ip", allocatedIP.String()),
-		slog.String("pool", req.PoolID),
-		slog.String("device", req.DeviceID))
+		slog.String("pool", alloc.PoolID),
+		slog.String("device", alloc.DeviceID))
 
 	return alloc, nil
 }
