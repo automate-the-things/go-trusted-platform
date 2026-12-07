@@ -10,7 +10,6 @@ package backends
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"hash/fnv"
 	"log/slog"
@@ -253,30 +252,13 @@ func (d *QuicBaaSBackend) GetPool(ctx context.Context, poolID string) (*ipam.Poo
 		return nil, ipam.ErrInvalidPoolID
 	}
 
-	if d.pools != nil {
-		return d.pools.get(ctx, poolID)
+	// The by-ID read runs only on the qrdb entity store: the raw pool row
+	// read is retired, so a backend built without a store (rows not yet
+	// moved by MigrateLegacy) refuses it.
+	if d.pools == nil {
+		return nil, ipam.ErrBackendUnavailable
 	}
-
-	id := stringToID(poolID)
-	data, found, err := d.client.Get(ctx, entityTypePool, id)
-	if err != nil {
-		return nil, &ipam.ErrStorageOperation{Operation: "get", Key: poolID, Cause: err}
-	}
-	if !found {
-		return nil, ipam.ErrPoolNotFound
-	}
-
-	var pool ipam.Pool
-	if err := json.Unmarshal(data, &pool); err != nil {
-		return nil, &ipam.ErrSerialization{EntityType: "pool", Operation: "unmarshal", Cause: err}
-	}
-	// The row ID is a hash of the pool ID: a record for another pool under
-	// the same hash is not the pool asked for.
-	if pool.ID != poolID {
-		return nil, ipam.ErrPoolNotFound
-	}
-
-	return &pool, nil
+	return d.pools.get(ctx, poolID)
 }
 
 // GetPoolByName retrieves a pool by name.
@@ -323,35 +305,12 @@ func (d *QuicBaaSBackend) ListPools(ctx context.Context) ([]*ipam.Pool, error) {
 		return nil, ipam.ErrBackendUnavailable
 	}
 
-	if d.pools != nil {
-		return d.pools.list(ctx)
+	// Listing runs only on the qrdb entity store: the hand-paged raw pool
+	// row scan is retired.
+	if d.pools == nil {
+		return nil, ipam.ErrBackendUnavailable
 	}
-
-	var pools []*ipam.Pool
-	var pageToken string
-
-	for {
-		entities, nextToken, err := d.client.List(ctx, entityTypePool, 100, pageToken)
-		if err != nil {
-			return nil, &ipam.ErrStorageOperation{Operation: "list", Key: entityTypePool, Cause: err}
-		}
-
-		for _, entity := range entities {
-			var pool ipam.Pool
-			if err := json.Unmarshal(entity.Data, &pool); err != nil {
-				d.logger.Warn("failed to unmarshal pool", slog.Uint64("id", entity.ID), slog.Any("error", err))
-				continue
-			}
-			pools = append(pools, &pool)
-		}
-
-		if nextToken == "" {
-			break
-		}
-		pageToken = nextToken
-	}
-
-	return pools, nil
+	return d.pools.list(ctx)
 }
 
 // ListPoolsByZone returns all pools whose Zone field matches zone.
@@ -883,25 +842,12 @@ func (d *QuicBaaSBackend) GetAllocation(ctx context.Context, ip netip.Addr) (*ip
 		return nil, ipam.ErrInvalidIP
 	}
 
-	if d.allocs != nil {
-		return d.allocs.get(ctx, ip)
+	// The by-address read runs only on the qrdb entity store: the raw
+	// allocation row read is retired.
+	if d.allocs == nil {
+		return nil, ipam.ErrBackendUnavailable
 	}
-
-	allocID := stringToID(ip.String())
-	data, found, err := d.client.Get(ctx, entityTypeAllocation, allocID)
-	if err != nil {
-		return nil, &ipam.ErrStorageOperation{Operation: "get", Key: ip.String(), Cause: err}
-	}
-	if !found {
-		return nil, ipam.ErrAllocationNotFound
-	}
-
-	var alloc ipam.Allocation
-	if err := json.Unmarshal(data, &alloc); err != nil {
-		return nil, &ipam.ErrSerialization{EntityType: "allocation", Operation: "unmarshal", Cause: err}
-	}
-
-	return &alloc, nil
+	return d.allocs.get(ctx, ip)
 }
 
 // GetAllocationsByDevice retrieves all allocations for a device.
@@ -943,37 +889,12 @@ func (d *QuicBaaSBackend) GetAllocationsByPool(ctx context.Context, poolID strin
 		return nil, ipam.ErrInvalidPoolID
 	}
 
-	if d.allocs != nil {
-		// The PoolID index answers this; no scan of every allocation.
-		return d.allocs.listByPool(ctx, poolID)
+	// The by-pool read runs only on the qrdb entity store, where the PoolID
+	// index answers it; the raw scan of every allocation row is retired.
+	if d.allocs == nil {
+		return nil, ipam.ErrBackendUnavailable
 	}
-
-	var allocations []*ipam.Allocation
-	var pageToken string
-
-	for {
-		entities, nextToken, err := d.client.List(ctx, entityTypeAllocation, 100, pageToken)
-		if err != nil {
-			return nil, &ipam.ErrStorageOperation{Operation: "list", Key: entityTypeAllocation, Cause: err}
-		}
-
-		for _, entity := range entities {
-			var alloc ipam.Allocation
-			if err := json.Unmarshal(entity.Data, &alloc); err != nil {
-				continue
-			}
-			if alloc.PoolID == poolID {
-				allocations = append(allocations, &alloc)
-			}
-		}
-
-		if nextToken == "" {
-			break
-		}
-		pageToken = nextToken
-	}
-
-	return allocations, nil
+	return d.allocs.listByPool(ctx, poolID)
 }
 
 // ExpireInactive marks inactive allocations as expired.
@@ -1081,16 +1002,6 @@ func stringToID(s string) uint64 {
 }
 
 // TODO(#2735): replace the ipam_index rows with unique qrdb entity indexes in one UnitOfWork once go-quicbaas is bumped (#2418).
-
-// nameIndexKey is the ipam_index row ID of a pool name.
-func nameIndexKey(name string) uint64 {
-	return stringToID("name:" + name)
-}
-
-// cidrIndexKey is the ipam_index row ID of a pool CIDR.
-func cidrIndexKey(cidr netip.Prefix) uint64 {
-	return stringToID("cidr:" + cidr.String())
-}
 
 // Compile-time interface verification
 var _ ipam.Allocator = (*QuicBaaSBackend)(nil)
