@@ -96,6 +96,109 @@ describe('GatewayService', () => {
     });
   });
 
+  // The web service's SnapshotRouter (pkg/webservice/v1/rest/gateway/
+  // snapshot.go) answers these four reads with protojson: camelCase keys,
+  // unset messages as null, 64-bit integers as decimal strings.
+  describe('snapshots and admitted VTEPs', () => {
+    const wireSnapshot = {
+      gatewayId: 'gw-1',
+      hostname: 'edge-1',
+      mode: 'router',
+      reportedAt: '2026-12-07T00:00:00Z',
+      receivedAt: '2026-12-07T00:00:01Z',
+      health: null,
+      bgp: { routerId: '192.0.2.1', sessions: [{ peerAddress: '192.0.2.2', prefixesReceived: '12' }] },
+      services: [{ name: 'bgp', active: true }],
+      tunnels: [{ name: 'wg0', rxBytes: '18446744073709551615' }],
+      uplinks: [],
+      hostFirewall: null,
+      annotations: { 'rack.position': 'u12', camelKey: 'kept' },
+    };
+
+    it('getSnapshot GETs /v1/gateway/snapshots/{id} with the id encoded', async () => {
+      await service.getSnapshot('gw/1 a');
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/gateway/snapshots/gw%2F1%20a');
+    });
+
+    it('getSnapshot answers the snapshot in the snake_case GatewaySnapshot shape', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: { snapshot: wireSnapshot } });
+
+      const result = await service.getSnapshot('gw-1');
+
+      expect(result.success).toBe(true);
+      const snap = result.data?.snapshot;
+      expect(snap?.gateway_id).toBe('gw-1');
+      expect(snap?.reported_at).toBe('2026-12-07T00:00:00Z');
+      expect(snap?.received_at).toBe('2026-12-07T00:00:01Z');
+      // An unset section is absent, as in the store's JSON, never null.
+      expect(snap).not.toHaveProperty('health');
+      expect(snap).not.toHaveProperty('host_firewall');
+      expect(snap?.uplinks).toEqual([]);
+      expect(snap?.bgp).toEqual({
+        router_id: '192.0.2.1',
+        sessions: [{ peer_address: '192.0.2.2', prefixes_received: 12 }],
+      });
+      // A counter past 2^53 stays a string rather than losing precision.
+      expect(snap?.tunnels).toEqual([{ name: 'wg0', rx_bytes: '18446744073709551615' }]);
+      // Annotation keys are the gateway's own, never renamed.
+      expect(snap?.annotations).toEqual({ 'rack.position': 'u12', camelKey: 'kept' });
+    });
+
+    it('listSnapshots GETs /v1/gateway/snapshots and normalises every snapshot', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: { snapshots: [wireSnapshot] } });
+
+      const result = await service.listSnapshots();
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/gateway/snapshots');
+      expect(result.data?.snapshots.map((s) => s.gateway_id)).toEqual(['gw-1']);
+      expect(result.data?.snapshots[0]?.bgp?.router_id).toBe('192.0.2.1');
+    });
+
+    it('listSnapshots answers an empty list when the server sends none', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: { snapshots: [] } });
+
+      const result = await service.listSnapshots();
+
+      expect(result.data?.snapshots).toEqual([]);
+    });
+
+    it('listAdmittedVTEPs GETs the absolute overlay path, not one under basePath', async () => {
+      await service.listAdmittedVTEPs();
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/overlay/vteps');
+    });
+
+    it('listAdmittedVTEPs puts a gateway id in the gateway_id query, encoded', async () => {
+      await service.listAdmittedVTEPs('gw/1');
+
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/overlay/vteps?gateway_id=gw%2F1');
+    });
+
+    it('getAdmittedVTEP GETs one VTEP by address, encoded, and returns the response', async () => {
+      const response = {
+        success: true,
+        data: { vtep: { vtep: 'fd00::1', deviceId: '7', hostname: 'node-1', verdictAt: null } },
+      };
+      vi.mocked(mockClient.get).mockResolvedValue(response);
+
+      const result = await service.getAdmittedVTEP('fd00::1');
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/overlay/vteps/fd00%3A%3A1');
+      expect(result).toBe(response);
+    });
+
+    it('getAdmittedVTEP puts a gateway id in the gateway_id query', async () => {
+      await service.getAdmittedVTEP('198.51.100.7', 'gw-1');
+
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/overlay/vteps/198.51.100.7?gateway_id=gw-1');
+    });
+  });
+
   describe('NAT64', () => {
     it('getNAT64Status GETs the absolute daemon path, not one under basePath', async () => {
       await service.getNAT64Status();
@@ -255,6 +358,10 @@ describe('GatewayService', () => {
       ['listState', 'get', (s) => s.listState()],
       ['getState', 'get', (s) => s.getState('example-gateway')],
       ['deleteState', 'delete', (s) => s.deleteState('example-gateway')],
+      ['listSnapshots', 'get', (s) => s.listSnapshots()],
+      ['getSnapshot', 'get', (s) => s.getSnapshot('example-gateway')],
+      ['listAdmittedVTEPs', 'get', (s) => s.listAdmittedVTEPs()],
+      ['getAdmittedVTEP', 'get', (s) => s.getAdmittedVTEP('198.51.100.7')],
       ['getNAT64Status', 'get', (s) => s.getNAT64Status()],
       ['getBGPStatus', 'get', (s) => s.getBGPStatus()],
       ['listBGPPeers', 'get', (s) => s.listBGPPeers()],
