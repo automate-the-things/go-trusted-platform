@@ -326,6 +326,25 @@ for (const name of allPorts) {
   }
 }
 
+// Ports written after the plan (kms, networking, tpm-ops, vpn): the same
+// no-mock rules, without the plan listing (no doc page is written for them).
+for (const name of ['kms-port', 'networking-port', 'tpm-ops', 'vpn']) {
+  const file = `${name}.spec.ts`;
+  const spec = fs.readFileSync(path.join(import.meta.dirname, file), 'utf8');
+  assert.match(
+    spec,
+    /import\s*\{[^}]*\btest\b[^}]*\}\s*from\s*'\.\/fixtures'/,
+    `${file} runs on the real-server fixtures`,
+  );
+  assert.ok(!spec.includes('page.route'), `${file} names no page.route`);
+  assert.ok(!spec.includes('route.fulfill'), `${file} names no route.fulfill`);
+  assert.ok(!/from\s*'\.\.\/fixtures\//.test(spec), `${file} imports no mocked-spec fixture`);
+  assert.ok(
+    !/api-mock|dashboard-api-mocks|device-api-mock/.test(spec),
+    `${file} imports no API mock helper`,
+  );
+}
+
 const defectsAt = plan.indexOf('- Likely page defects found while porting');
 assert.ok(defectsAt >= 0, 'plan has the "Likely page defects" section');
 const defects = plan.slice(defectsAt);
