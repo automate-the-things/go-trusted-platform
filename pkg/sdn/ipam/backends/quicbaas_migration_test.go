@@ -107,3 +107,29 @@ func TestMigrateLegacyIPAM_ConflictingPoolKeepsIndexRows(t *testing.T) {
 	require.ErrorIs(t, err, ipam.ErrPoolNameExists)
 	require.Equal(t, 2, countRows(t, client, entityTypeIndex), "a failed migration keeps the index rows")
 }
+
+func TestQuicBaaSBackend_MigrateLegacy_ServesLegacyPoolsFromStore(t *testing.T) {
+	ctx := context.Background()
+	client := NewMockQuicBaaSClient()
+	seedLegacyIPAM(t, client,
+		[]*ipam.Pool{entityTestPool("pool-a", "alpha", "10.60.0.0/24")},
+		[]*ipam.Allocation{{IP: netip.MustParseAddr("10.60.0.5"), PoolID: "pool-a", DeviceID: "dev-1", Status: ipam.AllocationStatusActive}})
+
+	backend, err := NewQuicBaaSBackend(client, &QuicBaaSBackendConfig{Store: qrdbsdk.NewMemoryKVStore()})
+	require.NoError(t, err)
+	require.NoError(t, backend.MigrateLegacy(ctx))
+	require.NoError(t, backend.MigrateLegacy(ctx), "a second run is a no-op")
+
+	byName, err := backend.GetPoolByName(ctx, "alpha")
+	require.NoError(t, err)
+	require.Equal(t, "pool-a", byName.ID)
+	got, err := backend.GetAllocation(ctx, netip.MustParseAddr("10.60.0.5"))
+	require.NoError(t, err)
+	require.Equal(t, "dev-1", got.DeviceID)
+	require.Zero(t, countRows(t, client, entityTypeIndex))
+
+	// Without a Store there is nothing to migrate into.
+	legacy, err := NewQuicBaaSBackend(client, nil)
+	require.NoError(t, err)
+	require.ErrorIs(t, legacy.MigrateLegacy(ctx), ipam.ErrBackendUnavailable)
+}
