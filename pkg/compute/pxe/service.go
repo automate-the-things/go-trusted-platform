@@ -215,7 +215,7 @@ func NewService(opts ...ServiceOption) Service {
 // option is overridden by the store-backed manager; NewService keeps the
 // in-memory manager for tests.
 func NewServiceWithStore(ctx context.Context, kv DeviceKV, opts ...ServiceOption) (Service, error) {
-	sm, err := NewStateManagerWithStore(ctx, kv)
+	sm, err := NewStateManager(ctx, kv)
 	if err != nil {
 		return nil, err
 	}
