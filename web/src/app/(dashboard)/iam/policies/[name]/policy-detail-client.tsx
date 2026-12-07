@@ -161,10 +161,17 @@ export default function PolicyDetailClient() {
           initialDescription={p?.description ?? ''}
           initialPriority={p?.priority ?? 0}
           initialSpecYaml={yaml}
-          save={async ({ description, priority }) => {
+          save={async ({ description, priority, specYaml }) => {
             if (!tenantId) throw new Error('No tenant ID');
-            // The server refuses a spec on update: description and priority only.
-            const r = await iam.updatePolicy({ tenantId, policyName, description, priority });
+            // The card sets specYaml only when the spec was edited; the SDK
+            // sends it as spec_yaml.
+            const r = await iam.updatePolicy({
+              tenantId,
+              policyName,
+              description,
+              priority,
+              ...(specYaml !== undefined ? { specYaml } : {}),
+            });
             if (!r.success) throw new Error(r.error?.message ?? 'Failed to update policy');
           }}
           onSaved={() => {
