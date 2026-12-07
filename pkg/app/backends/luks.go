@@ -148,6 +148,10 @@ type LUKSBackend struct {
 	// lockDir holds one lock file per volume; lockDevice flocks it so
 	// backends in other processes serialize with this one.
 	lockDir string
+
+	// stagedUpgrade verifies staged kernel/UKI images against the
+	// configured release signer; nil when none is configured.
+	stagedUpgrade *StagedUpgrade
 }
 
 // defaultLUKSLockDir is the directory of per-volume keyslot lock files.
