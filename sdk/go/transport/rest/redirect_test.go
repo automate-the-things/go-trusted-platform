@@ -63,6 +63,37 @@ func TestREST_RedirectFollowedWithinOrigin(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+// An implicit default port and the explicit one name the same origin: the
+// guard follows such a redirect and still refuses another port or host.
+func TestREST_RedirectDefaultPortIsSameOrigin(t *testing.T) {
+	req := func(raw string) *http.Request {
+		r, err := http.NewRequest(http.MethodGet, raw, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	cases := []struct {
+		from, to string
+		same     bool
+	}{
+		{"https://kms.invalid/a", "https://kms.invalid:443/b", true},
+		{"https://kms.invalid:443/a", "https://KMS.invalid/b", true},
+		{"http://kms.invalid/a", "http://kms.invalid:80/b", true},
+		{"https://kms.invalid/a", "https://kms.invalid:8443/b", false},
+		{"https://kms.invalid/a", "http://kms.invalid/b", false},
+		{"https://kms.invalid/a", "https://other.invalid:443/b", false},
+	}
+	for _, c := range cases {
+		err := sameOriginRedirect(req(c.to), []*http.Request{req(c.from)})
+		if c.same {
+			assert.NoError(t, err, "%s -> %s", c.from, c.to)
+		} else {
+			assert.ErrorAs(t, err, new(ErrRedirectLeavesOrigin), "%s -> %s", c.from, c.to)
+		}
+	}
+}
+
 // No transport honours deletion protection at import (the platform KMS
 // backend drops it on gRPC too), so the REST refusal must not send the
 // operator to gRPC for it.
