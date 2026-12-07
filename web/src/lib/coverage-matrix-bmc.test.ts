@@ -33,8 +33,9 @@ const coveredRows: Array<[string, string]> = [
 ]
 
 // #2039 slice 2: the five IPMI user operations the BMC page adds. The
-// certificate writes (ReplaceWebCertificate, EnrollBMC, RestoreFactoryCert)
-// stay missing until the certificate trust transition lands.
+// certificate writes EnrollBMC and RestoreFactoryCert stay missing until
+// their certificate trust transition lands; ReplaceWebCertificate has its
+// transition (#2040) and is covered.
 const userRows: Array<[string, string]> = [
   ['ListUsers', `GET ${base}/users`],
   ['CreateUser', `POST ${base}/users`],
@@ -61,6 +62,11 @@ describe('coverage matrix: BMCService (#2039 scope, #2430)', () => {
     }
   })
 
+  it('lists ReplaceWebCertificate as covered by the real-server BMC spec (#2040)', () => {
+    const row = rowFor('ReplaceWebCertificate', `PUT ${base}/cert`)
+    expect(matrix.filter((line) => line === row)).toHaveLength(1)
+  })
+
   it('keeps the factory certificate restore missing', () => {
     expect(
       matrix.filter(
@@ -69,7 +75,7 @@ describe('coverage matrix: BMCService (#2039 scope, #2430)', () => {
     ).toHaveLength(1)
     const slice = matrix.filter((line) => line.startsWith('3. **BMCService (2/2)'))
     expect(slice).toEqual([
-      '3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert, User**: 5 operations (5 missing, 0 partial): ReplaceWebCertificate, EnrollBMC, RestoreFactoryCert, EnableUser, DisableUser.',
+      '3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert, User**: 4 operations (4 missing, 0 partial): EnrollBMC, RestoreFactoryCert, EnableUser, DisableUser.',
     ])
   })
 
@@ -79,7 +85,7 @@ describe('coverage matrix: BMCService (#2039 scope, #2430)', () => {
     const partial = rows.filter((line) => line.endsWith('| partial |')).length
     const missing = rows.filter((line) => line.endsWith('| missing |')).length
     const summary = `| BMCService | ${rows.length} | ${covered} | ${partial} | ${missing} | 0 | 0 |`
-    expect(summary).toBe('| BMCService | 25 | 20 | 0 | 5 | 0 | 0 |')
+    expect(summary).toBe('| BMCService | 25 | 21 | 0 | 4 | 0 | 0 |')
     expect(matrix.filter((line) => line === summary)).toHaveLength(1)
   })
 

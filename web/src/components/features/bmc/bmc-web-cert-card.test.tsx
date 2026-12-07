@@ -1,9 +1,11 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
 import { BMCWebCertCard, certExpiryText } from './bmc-web-cert-card';
 
+// #2040: Replace certificate sends ReplaceWebCertificate through the SDK,
+// gated on the capability of its route.
 // #2039: the BMC web certificate card reads GetWebCertificate through
 // useBMCStatus on the real SDK client, words the days remaining and warns
 // under 30 days; a refusal reaches the operator verbatim.
@@ -11,8 +13,20 @@ import { BMCWebCertCard, certExpiryText } from './bmc-web-cert-card';
 const CERT_PATH = 'GET /api/v1/bmc/42/cert';
 const CAPS_PATH = 'GET /api/v1/capabilities';
 
+const REPLACE_PATH = 'PUT /api/v1/bmc/42/cert';
+
 const RESTORE_OP = 'POST /api/v1/bmc/{profileID:[0-9]+}/cert/restore';
-const CERT_OPS = [RESTORE_OP];
+const REPLACE_OP = 'PUT /api/v1/bmc/{profileID:[0-9]+}/cert';
+const CERT_OPS = [RESTORE_OP, REPLACE_OP];
+
+// Placeholders: the card sends the text as typed; the server parses it.
+const CERT_PEM = 'cert-pem-placeholder';
+const KEY_PEM = 'key-pem-placeholder';
+
+function fillPEMs() {
+  fireEvent.change(screen.getByLabelText('Certificate PEM'), { target: { value: CERT_PEM } });
+  fireEvent.change(screen.getByLabelText('Private key PEM'), { target: { value: KEY_PEM } });
+}
 
 function caps(off: string[] = []): Answer {
   const capabilities = CERT_OPS.map((op) =>
@@ -114,14 +128,69 @@ describe('BMCWebCertCard', () => {
     expect(screen.queryByTestId('bmc-web-cert')).toBeNull();
   });
 
-  it('offers no Replace certificate control and no private key input', async () => {
-    stubControlPlane({ [CAPS_PATH]: caps(), [CERT_PATH]: cert(90) });
+  it('replaces the certificate with the cert and key PEM and re-reads it', async () => {
+    // #2040: the server moves the BMC trust (pin, TLSA, enrollment) with the
+    // replace or refuses it, so the card offers the write.
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      [CERT_PATH]: cert(90),
+      [REPLACE_PATH]: ok({ status: 'web certificate replaced' }),
+    });
     render(withControlPlane(<BMCWebCertCard profileID="42" />));
     await screen.findByTestId('bmc-web-cert');
+    const replace = screen.getByRole('button', { name: 'Replace certificate' });
+    await waitFor(() => expect(replace.getAttribute('data-capability-enabled')).toBe('true'));
+    expect(replace).toHaveProperty('disabled', true);
 
-    expect(screen.queryByRole('button', { name: 'Replace certificate' })).toBeNull();
-    expect(screen.queryByLabelText('Private key PEM')).toBeNull();
-    expect(screen.queryByLabelText('Certificate PEM')).toBeNull();
+    fillPEMs();
+    await waitFor(() => expect(replace).toHaveProperty('disabled', false));
+    fireEvent.click(replace);
+
+    expect(await screen.findByTestId('bmc-cert-replaced')).toHaveProperty(
+      'textContent',
+      'Web certificate replaced: web certificate replaced',
+    );
+    const puts = sent.filter((r) => r.method === 'PUT');
+    expect(puts).toEqual([{ method: 'PUT', path: '/api/v1/bmc/42/cert', body: { cert_pem: CERT_PEM, key_pem: KEY_PEM } }]);
+    // The private key leaves the page with the request.
+    expect(screen.getByLabelText('Private key PEM')).toHaveProperty('value', '');
+    await waitFor(() =>
+      expect(sent.filter((r) => r.method === 'GET' && r.path === '/api/v1/bmc/42/cert')).toHaveLength(2),
+    );
+  });
+
+  it('shows a replace refusal verbatim and keeps the inputs', async () => {
+    stubControlPlane({
+      [CAPS_PATH]: caps(),
+      [CERT_PATH]: cert(90),
+      [REPLACE_PATH]: refused(409, 'bmc web certificate trust transition refused'),
+    });
+    render(withControlPlane(<BMCWebCertCard profileID="42" />));
+    await screen.findByTestId('bmc-web-cert');
+    const replace = screen.getByRole('button', { name: 'Replace certificate' });
+    await waitFor(() => expect(replace.getAttribute('data-capability-enabled')).toBe('true'));
+
+    fillPEMs();
+    await waitFor(() => expect(replace).toHaveProperty('disabled', false));
+    fireEvent.click(replace);
+
+    const alert = await screen.findByTestId('bmc-cert-replace-error');
+    expect(alert.textContent).toBe('Replace refused: bmc web certificate trust transition refused');
+    expect(screen.queryByTestId('bmc-cert-replaced')).toBeNull();
+    expect(screen.getByLabelText('Certificate PEM')).toHaveProperty('value', CERT_PEM);
+  });
+
+  it('keeps Replace certificate disabled while its op is off', async () => {
+    const sent = stubControlPlane({ [CAPS_PATH]: caps([REPLACE_OP]), [CERT_PATH]: cert(90) });
+    render(withControlPlane(<BMCWebCertCard profileID="42" />));
+    await screen.findByTestId('bmc-web-cert');
+    const replace = screen.getByRole('button', { name: 'Replace certificate' });
+    await waitFor(() => expect(replace.getAttribute('title')).toBe('not-configured: bmc'));
+
+    fillPEMs();
+    expect(replace).toHaveProperty('disabled', true);
+    fireEvent.click(replace);
+    expect(sent.some((r) => r.method === 'PUT')).toBe(false);
   });
 
   it('does not offer enrollment as a certificate replacement', async () => {
@@ -147,7 +216,7 @@ describe('BMCWebCertCard', () => {
 
     expect(screen.queryByRole('button', { name: 'Restore factory certificate' })).toBeNull();
     expect(screen.queryByTestId('bmc-restore-steps')).toBeNull();
-    expect(screen.queryAllByRole('button').map((b) => b.textContent)).toEqual(['Refresh']);
+    expect(screen.queryAllByRole('button').map((b) => b.textContent)).toEqual(['Refresh', 'Replace certificate']);
     expect(confirm).not.toHaveBeenCalled();
     expect(sent.some((r) => r.method !== 'GET')).toBe(false);
   });
