@@ -38,15 +38,13 @@ import {
 } from "@/components/ui/dialog";
 import { Loader2 } from "lucide-react";
 import { Gated } from "@/components/features/capabilities/gated";
-import { useCapabilities, useEAB, useEABList, useMutation, useToast } from "@/hooks";
+import { useCapabilities, useEAB, useEABList, useToast } from "@/hooks";
 import type {
   CreateEABCredentialRequest,
   EABCredential,
   EABCredentialStatus,
   EABCredentialSummary,
   GetEABQRCodeResponse,
-  GetEnrollmentURLResponse,
-  ValidateEABCredentialRequest,
   ValidateEABCredentialResponse,
 } from "trusted-platform-sdk";
 
@@ -84,7 +82,6 @@ export default function EABCredentialsPage() {
   const { loading: capsLoading, capability } = useCapabilities();
   const listCap = capability(LIST_OP);
   const {
-    service,
     create,
     revoke,
     deleteCredential,
@@ -92,6 +89,9 @@ export default function EABCredentialsPage() {
     getByKeyId: getByKey,
     markUsed,
     cleanupExpired: cleanup,
+    validate: validateCredential,
+    getQRCode,
+    getEnrollmentURL: getURL,
   } = useEAB();
 
   const [status, setStatus] = React.useState<EABCredentialStatus | "">("");
@@ -99,12 +99,6 @@ export default function EABCredentialsPage() {
     enabled: !capsLoading && listCap.enabled,
     filters: status ? { status } : undefined,
   });
-
-  const validateCredential = useMutation<ValidateEABCredentialResponse, ValidateEABCredentialRequest>(
-    (request: ValidateEABCredentialRequest) => service.validate(request),
-  );
-  const getQRCode = useMutation<GetEABQRCodeResponse, number>((id: number) => service.getQRCode(id, QR_SIZE));
-  const getURL = useMutation<GetEnrollmentURLResponse, number>((id: number) => service.getEnrollmentURL(id));
 
   const [lookupKey, setLookupKey] = React.useState("");
   const [found, setFound] = React.useState<EABCredentialSummary | undefined>(undefined);
@@ -236,7 +230,7 @@ export default function EABCredentialsPage() {
 
   const onQRCode = async (id: number) => {
     try {
-      setQRCode({ id, code: await getQRCode.mutateAsync(id) });
+      setQRCode({ id, code: await getQRCode.mutateAsync({ id, size: QR_SIZE }) });
     } catch (err) {
       fail("GetCredentialQRCode failed", err);
     }
