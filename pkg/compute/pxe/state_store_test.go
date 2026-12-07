@@ -16,6 +16,7 @@ package pxe
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"testing"
 )
@@ -167,5 +168,79 @@ func TestStateManagerStore_UnregisterIsDurable(t *testing.T) {
 func TestNewStateManagerWithStore_NilKV(t *testing.T) {
 	if _, err := NewStateManagerWithStore(context.Background(), nil); err == nil {
 		t.Fatal("NewStateManagerWithStore(nil) returned no error")
+	}
+}
+
+// listIDs returns the device IDs List gives for filter, in List order.
+func listIDs(sm *StateManager, filter *DeviceFilter) []string {
+	var ids []string
+	for _, d := range sm.List(filter) {
+		ids = append(ids, d.ID)
+	}
+	return ids
+}
+
+func TestStateManagerStore_ListTenantScoped(t *testing.T) {
+	kv := newMemDeviceKV()
+	sm1 := newStoreBackedManager(t, kv)
+	for i, id := range []string{"dev-t1", "dev-t2", "dev-t3"} {
+		mac := fmt.Sprintf("aa:bb:cc:00:01:%02x", i+1)
+		if err := sm1.Register(newStoreTestDeviceInfo(t, id, mac)); err != nil {
+			t.Fatalf("Register %s: %v", id, err)
+		}
+	}
+	if err := sm1.SetTenant("dev-t2", "tenant-a"); err != nil {
+		t.Fatalf("SetTenant: %v", err)
+	}
+	if err := sm1.SetTenant("dev-t3", "tenant-b"); err != nil {
+		t.Fatalf("SetTenant: %v", err)
+	}
+	// A later transition keeps the tenant.
+	if err := sm1.Transition("dev-t2", StateBooting, "pxe request"); err != nil {
+		t.Fatalf("Transition: %v", err)
+	}
+
+	sm2 := newStoreBackedManager(t, kv)
+	for _, sm := range []*StateManager{sm1, sm2} {
+		if got := listIDs(sm, &DeviceFilter{TenantID: "tenant-a"}); len(got) != 1 || got[0] != "dev-t2" {
+			t.Fatalf("tenant-a = %v, want [dev-t2]", got)
+		}
+		if got := listIDs(sm, &DeviceFilter{TenantID: pxeSystemTenant}); len(got) != 1 || got[0] != "dev-t1" {
+			t.Fatalf("system = %v, want [dev-t1]", got)
+		}
+		if got := listIDs(sm, &DeviceFilter{TenantID: "tenant-b", State: StateBooting}); len(got) != 0 {
+			t.Fatalf("tenant-b booting = %v, want none", got)
+		}
+		if got := listIDs(sm, nil); len(got) != 3 {
+			t.Fatalf("unfiltered = %v, want 3 devices", got)
+		}
+	}
+	if v := managerVersion(t, sm2, "dev-t2"); v != 3 {
+		t.Fatalf("dev-t2 version = %d, want 3", v)
+	}
+}
+
+func TestStateManager_SetTenantInMemory(t *testing.T) {
+	sm := NewStateManager()
+	if err := sm.Register(newStoreTestDeviceInfo(t, "dev-m1", "aa:bb:cc:00:02:01")); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if err := sm.SetTenant("dev-m1", ""); err == nil {
+		t.Fatal("SetTenant with an empty tenant succeeded")
+	}
+	if err := sm.SetTenant("missing", "tenant-a"); err == nil {
+		t.Fatal("SetTenant on a missing device succeeded")
+	}
+	if err := sm.SetTenant("dev-m1", "tenant-a"); err != nil {
+		t.Fatalf("SetTenant: %v", err)
+	}
+	if err := sm.UpdateDevice("dev-m1", func(d *DeviceInfo) error { d.CertificateSerial = "s"; return nil }); err != nil {
+		t.Fatalf("UpdateDevice: %v", err)
+	}
+	if got := listIDs(sm, &DeviceFilter{TenantID: "tenant-a"}); len(got) != 1 {
+		t.Fatalf("tenant-a = %v, want [dev-m1]", got)
+	}
+	if got := listIDs(sm, &DeviceFilter{TenantID: pxeSystemTenant}); len(got) != 0 {
+		t.Fatalf("system = %v, want none", got)
 	}
 }
