@@ -172,7 +172,7 @@ func TestRemoveKey_Flags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("could not find remove-key: %v", err)
 	}
-	for _, n := range []string{"device", "slot"} {
+	for _, n := range []string{"device", "slot", "confirm"} {
 		if sub.Flags().Lookup(n) == nil {
 			t.Errorf("remove-key: missing --%s", n)
 		}
