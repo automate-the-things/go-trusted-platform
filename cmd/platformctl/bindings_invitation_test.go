@@ -180,3 +180,84 @@ func TestNewGUIBindings_ExposesTheInvitationBinding(t *testing.T) {
 		t.Fatal("the invitation binding does not share the window's connection")
 	}
 }
+
+// getInvitationByTokenServer answers GetInvitationByToken with a canned
+// response and records the request.
+type getInvitationByTokenServer struct {
+	platformv1.UnimplementedInvitationServiceServer
+	got  *platformv1.GetInvitationByTokenRequest
+	resp *platformv1.GetInvitationResponse
+	err  error
+}
+
+func (s *getInvitationByTokenServer) GetInvitationByToken(_ context.Context, req *platformv1.GetInvitationByTokenRequest) (*platformv1.GetInvitationResponse, error) {
+	s.got = req
+	return s.resp, s.err
+}
+
+// GetInvitationByToken asks the invitation service for the token and returns
+// the invitation it names.
+func TestInvitationBinding_GetInvitationByTokenReturnsTheInvitation(t *testing.T) {
+	server := &getInvitationByTokenServer{resp: &platformv1.GetInvitationResponse{
+		Invitation: &platformv1.Invitation{
+			Id:     7,
+			Email:  "ada@example.com",
+			Role:   "operator",
+			Status: platformv1.InvitationStatus_INVITATION_STATUS_ACCEPTED,
+		},
+	}}
+	binding := invitationBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, Invitation: server})
+
+	result, err := binding.GetInvitationByToken("  tok-123  ")
+	if err != nil {
+		t.Fatalf("GetInvitationByToken: %v", err)
+	}
+	if server.got.GetToken() != "tok-123" {
+		t.Fatalf("request = %v, want token tok-123", server.got)
+	}
+	inv, ok := result["invitation"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("result = %v, want an invitation object", result)
+	}
+	if inv["email"] != "ada@example.com" || inv["status"] != "INVITATION_STATUS_ACCEPTED" {
+		t.Fatalf("invitation = %v, want ada@example.com, accepted", inv)
+	}
+}
+
+func TestInvitationBinding_GetInvitationByTokenReturnsTheRefusal(t *testing.T) {
+	server := &getInvitationByTokenServer{err: status.Error(codes.NotFound, "invitation not found")}
+	binding := invitationBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, Invitation: server})
+
+	result, err := binding.GetInvitationByToken("tok-unknown")
+	if result != nil {
+		t.Fatalf("result = %v, want nil", result)
+	}
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("err = %v, want NotFound", err)
+	}
+}
+
+func TestInvitationBinding_GetInvitationByTokenRefusesAnEmptyToken(t *testing.T) {
+	server := &getInvitationByTokenServer{}
+	binding := invitationBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, Invitation: server})
+
+	_, err := binding.GetInvitationByToken("   ")
+	var invalid *InvalidInputError
+	if !errors.As(err, &invalid) || invalid.Field != "token" {
+		t.Fatalf("err = %v, want InvalidInputError{token}", err)
+	}
+	if server.got != nil {
+		t.Fatalf("request = %v, want no call", server.got)
+	}
+}
+
+func TestInvitationBinding_GetInvitationByTokenNeedsAConnection(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	binding := NewInvitationBinding(logger, NewConnectionBinding(logger))
+
+	_, err := binding.GetInvitationByToken("tok-123")
+	var notConnected *NotConnectedError
+	if !errors.As(err, &notConnected) {
+		t.Fatalf("err = %v, want NotConnectedError", err)
+	}
+}
