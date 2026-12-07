@@ -15,6 +15,12 @@ import { MemberRoleEditor } from '@/components/features/tenant/member-role-edito
 // is not under test. Command and CommandItem stay real: they and the callers'
 // selected prop are what these cases check (as member-role-editor.test.tsx
 // mocks the popover too).
+// #2033: MemberRoleEditor reads the server's capabilities; here it may assign
+// every role (its gate is the member-role editor's own test).
+vi.mock('@/hooks/use-capabilities', () => ({
+  useCapabilities: () => ({ loading: false, error: undefined, capability: () => ({ enabled: true }) }),
+}));
+
 vi.mock('@/components/ui/popover', () => ({
   Popover: ({ children }: { children: ReactNode }) => <>{children}</>,
   PopoverTrigger: ({ children }: { children: ReactNode }) => <>{children}</>,
