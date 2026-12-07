@@ -325,15 +325,15 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `PlatformIAMService.DeleteGroup` | `DELETE /groups/{id}` | `(dashboard)/iam/groups/[id]/page.tsx`<br>`(dashboard)/iam/groups/page.tsx` | - | `iam.spec.ts` | covered |
 | `PlatformIAMService.AddGroupMember` | `POST /groups/{id}/members/{user}` | `(dashboard)/iam/groups/[id]/group-detail-client.tsx` | - | `real-server/iam-groups-members.spec.ts` | blocked: integration |
 | `PlatformIAMService.RemoveGroupMember` | `DELETE /groups/{id}/members/{user}` | `(dashboard)/iam/groups/[id]/group-detail-client.tsx` | - | `real-server/iam-groups-members.spec.ts` | blocked: integration |
-| `PlatformIAMService.CheckPermission` | `POST /permissions/check` | `(dashboard)/iam/permissions/page.tsx` | - | `real-server/iam-groups-members.spec.ts` | blocked: integration |
+| `PlatformIAMService.CheckPermission` | `POST /permissions/check` | `(dashboard)/iam/permissions/page.tsx` | `Permissions.svelte` | `real-server/iam-groups-members.spec.ts` | blocked: integration |
 | `PlatformIAMService.CreateToken` | - | - | - | - | missing |
 | `PlatformIAMService.RevokeToken` | - | - | - | - | missing |
-| `PlatformIAMService.VerifyToken` | `POST /tokens/verify` | `(dashboard)/iam/tokens/verify-token-card.tsx` | - | `real-server/iam-token-verify.spec.ts` | covered |
-| `PlatformIAMService.CreateTenant` | `POST /tenants` | `(dashboard)/iam/tenants/page.tsx` | - | `real-server/iam-groups-members.spec.ts` | covered |
-| `PlatformIAMService.GetTenant` | `GET /tenants/{tenant}` | `(dashboard)/iam/tenants/page.tsx` | - | `real-server/iam-groups-members.spec.ts` | covered |
-| `PlatformIAMService.ListTenants` | `GET /tenants` | `(dashboard)/iam/tenants/page.tsx` | - | `real-server/iam-groups-members.spec.ts` | covered |
-| `PlatformIAMService.UpdateTenant` | `PUT /tenants/{tenant}` | `(dashboard)/iam/tenants/page.tsx` | - | `real-server/iam-groups-members.spec.ts` | covered |
-| `PlatformIAMService.DeleteTenant` | `DELETE /tenants/{tenant}` | `(dashboard)/iam/tenants/page.tsx` | - | `real-server/iam-groups-members.spec.ts` | covered |
+| `PlatformIAMService.VerifyToken` | `POST /tokens/verify` | `(dashboard)/iam/tokens/verify-token-card.tsx` | `Tokens.svelte` | `real-server/iam-token-verify.spec.ts` | covered |
+| `PlatformIAMService.CreateTenant` | `POST /tenants` | `(dashboard)/iam/tenants/page.tsx` | `Tenants.svelte` | `real-server/iam-groups-members.spec.ts` | covered |
+| `PlatformIAMService.GetTenant` | `GET /tenants/{tenant}` | `(dashboard)/iam/tenants/page.tsx` | `Tenants.svelte` | `real-server/iam-groups-members.spec.ts` | covered |
+| `PlatformIAMService.ListTenants` | `GET /tenants` | `(dashboard)/iam/tenants/page.tsx` | `Tenants.svelte` | `real-server/iam-groups-members.spec.ts` | covered |
+| `PlatformIAMService.UpdateTenant` | `PUT /tenants/{tenant}` | `(dashboard)/iam/tenants/page.tsx` | `Tenants.svelte` | `real-server/iam-groups-members.spec.ts` | covered |
+| `PlatformIAMService.DeleteTenant` | `DELETE /tenants/{tenant}` | `(dashboard)/iam/tenants/page.tsx` | `Tenants.svelte` | `real-server/iam-groups-members.spec.ts` | covered |
 | `PlatformIAMService.CreatePolicy` | `POST /policies` | `(dashboard)/iam/policies/new/page.tsx` | - | - | partial |
 | `PlatformIAMService.GetPolicy` | `GET /policies/{id}` | `(dashboard)/iam/policies/[name]/page.tsx` | - | - | partial |
 | `PlatformIAMService.ListPolicies` | `GET /policies` | `(dashboard)/iam/permissions/page.tsx`<br>`(dashboard)/iam/policies/page.tsx` | - | `iam.spec.ts` | covered |
