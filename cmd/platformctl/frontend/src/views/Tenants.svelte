@@ -7,6 +7,7 @@
     name?: string;
     displayName?: string;
     state?: string;
+    createdAt?: string;
   }
 
   // One page of tenants; the server caps a page, this view does not page.
@@ -19,6 +20,8 @@
   let busy = $state(false);
   let name = $state('');
   let displayName = $state('');
+  let selected = $state<TenantRow | null>(null);
+  let newDisplayName = $state('');
 
   function message(err: unknown): string {
     return err instanceof Error ? err.message : String(err);
@@ -70,6 +73,40 @@
     }
   }
 
+  async function view(tenant: TenantRow) {
+    if (!tenant.id || busy) return;
+    busy = true;
+    actionError = null;
+    try {
+      const resp = await getTenantBinding().GetTenant(tenant.id);
+      selected = (resp?.tenant as TenantRow | undefined) ?? null;
+      newDisplayName = '';
+    } catch (err) {
+      actionError = message(err);
+      selected = null;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function rename(event: SubmitEvent) {
+    event.preventDefault();
+    const trimmed = newDisplayName.trim();
+    if (!selected?.id || !trimmed || busy) return;
+    busy = true;
+    actionError = null;
+    try {
+      const resp = await getTenantBinding().UpdateTenant(selected.id, trimmed);
+      selected = (resp?.tenant as TenantRow | undefined) ?? { ...selected, displayName: trimmed };
+      newDisplayName = '';
+      await load();
+    } catch (err) {
+      actionError = message(err);
+    } finally {
+      busy = false;
+    }
+  }
+
   onMount(() => {
     load();
   });
@@ -96,6 +133,32 @@
     <div class="error-banner">{actionError}</div>
   {/if}
 
+  {#if selected}
+    <section class="detail" aria-label={`Tenant ${selected.name ?? selected.id}`}>
+      <dl>
+        <dt>ID</dt>
+        <dd>{selected.id}</dd>
+        <dt>Name</dt>
+        <dd>{selected.name}</dd>
+        <dt>Display name</dt>
+        <dd>{selected.displayName ?? ''}</dd>
+        <dt>State</dt>
+        <dd>{selected.state ?? ''}</dd>
+        {#if selected.createdAt}
+          <dt>Created</dt>
+          <dd>{selected.createdAt}</dd>
+        {/if}
+      </dl>
+      <form class="create" onsubmit={rename}>
+        <label>
+          New display name
+          <input bind:value={newDisplayName} placeholder={selected.displayName ?? ''} />
+        </label>
+        <button type="submit" disabled={busy || !newDisplayName.trim()}>Rename</button>
+      </form>
+    </section>
+  {/if}
+
   {#if loading}
     <div class="loading">Loading...</div>
   {:else if error}
@@ -111,6 +174,13 @@
             <span class="display">{tenant.displayName}</span>
           {/if}
           <span class="state">{tenant.state ?? ''}</span>
+          <button
+            aria-label={`View ${tenant.name}`}
+            disabled={busy || !tenant.id}
+            onclick={() => view(tenant)}
+          >
+            View
+          </button>
           <button
             aria-label={`Delete ${tenant.name}`}
             disabled={busy || !tenant.id}
@@ -144,6 +214,25 @@
     flex-direction: column;
     gap: 4px;
     font-size: 13px;
+    color: var(--text-secondary);
+  }
+
+  .detail {
+    padding: 12px 16px;
+    margin-bottom: 16px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+
+  .detail dl {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 4px 12px;
+    margin: 0 0 12px;
+    font-size: 13px;
+  }
+
+  .detail dt {
     color: var(--text-secondary);
   }
 

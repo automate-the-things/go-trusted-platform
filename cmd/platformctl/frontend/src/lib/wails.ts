@@ -24,6 +24,8 @@ export interface TenantBindingInterface {
   ListTenants(limit: number, offset: number): Promise<Record<string, unknown>>;
   CreateTenant(name: string, displayName: string): Promise<Record<string, unknown>>;
   DeleteTenant(tenantId: string): Promise<Record<string, unknown>>;
+  GetTenant(tenantId: string): Promise<Record<string, unknown>>;
+  UpdateTenant(tenantId: string, displayName: string): Promise<Record<string, unknown>>;
 }
 
 declare global {
