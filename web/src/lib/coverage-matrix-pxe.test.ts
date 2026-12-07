@@ -13,7 +13,12 @@ const matrix = fs
 
 const page = '`(dashboard)/networking/pxe/page.tsx`'
 const spec = '`real-server/pxe.spec.ts`'
-const gatedOff = 'gated-off: no PXE section in the real-server test daemon'
+// Blocked, not only untested: no shipped daemon serves PXE writes (Codex
+// review, docs/SPEC.md:82). platformd builds its PXE service with no backend
+// and gatewayd refuses ServicePXE, so a configured server answers
+// SERVICE_NOT_CONFIGURED and the real-server spec stays gated off.
+const gatedOff =
+  'gated-off: blocked, no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section'
 
 const gatedRows: Array<[string, string]> = [
   ['GetDevice', 'GET /devices/{id}'],
