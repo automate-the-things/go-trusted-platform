@@ -3,6 +3,7 @@ package backends
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -143,4 +144,67 @@ func TestQuicBaaSBackend_EntityAllocate_FailedPoolWriteReleasesAddress(t *testin
 	held, err := backend.GetAllocationsByPool(ctx, "pool-p")
 	require.NoError(t, err)
 	require.Len(t, held, 1)
+}
+
+// TestQuicBaaSBackend_EntityAllocateSpecific_FailedAllocationLeavesPool: a
+// specific allocation whose allocation write fails leaves the pool as it was.
+func TestQuicBaaSBackend_EntityAllocateSpecific_FailedAllocationLeavesPool(t *testing.T) {
+	ctx := context.Background()
+	store := &failingAllocStore{MemoryKVStore: qrdbsdk.NewMemoryKVStore()}
+	backend, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), &QuicBaaSBackendConfig{Store: store})
+	require.NoError(t, err)
+	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-s", "specific", "10.56.0.0/24")))
+
+	before, err := backend.GetPool(ctx, "pool-s")
+	require.NoError(t, err)
+
+	ip := netip.MustParseAddr("10.56.0.20")
+	store.failAllocs.Store(true)
+	_, err = backend.AllocateSpecific(ctx, &ipam.AllocationRequest{PoolID: "pool-s", DeviceID: "dev-1", RequestedIP: ip})
+	require.Error(t, err)
+	require.ErrorIs(t, err, errInjectedAllocWrite)
+	store.failAllocs.Store(false)
+
+	after, err := backend.GetPool(ctx, "pool-s")
+	require.NoError(t, err)
+	require.Equal(t, before, after, "a failed allocation must not change the pool")
+	inPool, err := backend.GetAllocationsByPool(ctx, "pool-s")
+	require.NoError(t, err)
+	require.Empty(t, inPool)
+
+	got, err := backend.AllocateSpecific(ctx, &ipam.AllocationRequest{PoolID: "pool-s", DeviceID: "dev-1", RequestedIP: ip})
+	require.NoError(t, err)
+	require.Equal(t, ip, got.IP)
+}
+
+// TestQuicBaaSBackend_EntityAllocateSpecific_FailedPoolWriteReleasesAddress:
+// a specific allocation whose pool write fails leaves the address free.
+func TestQuicBaaSBackend_EntityAllocateSpecific_FailedPoolWriteReleasesAddress(t *testing.T) {
+	ctx := context.Background()
+	store := &failingPoolStore{MemoryKVStore: qrdbsdk.NewMemoryKVStore()}
+	backend, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), &QuicBaaSBackendConfig{Store: store})
+	require.NoError(t, err)
+	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-t", "specpool", "10.57.0.0/24")))
+
+	before, err := backend.GetPool(ctx, "pool-t")
+	require.NoError(t, err)
+
+	ip := netip.MustParseAddr("10.57.0.30")
+	store.failPools.Store(true)
+	_, err = backend.AllocateSpecific(ctx, &ipam.AllocationRequest{PoolID: "pool-t", DeviceID: "dev-1", RequestedIP: ip})
+	require.Error(t, err)
+	require.ErrorIs(t, err, errInjectedPoolWrite)
+	var opErr *ipam.ErrPoolOperationFailed
+	require.ErrorAs(t, err, &opErr)
+	store.failPools.Store(false)
+
+	after, err := backend.GetPool(ctx, "pool-t")
+	require.NoError(t, err)
+	require.Equal(t, before, after, "a failed pool write must leave the pool as it was")
+	_, err = backend.GetAllocation(ctx, ip)
+	require.Error(t, err, "the address must not stay allocated")
+
+	got, err := backend.AllocateSpecific(ctx, &ipam.AllocationRequest{PoolID: "pool-t", DeviceID: "dev-2", RequestedIP: ip})
+	require.NoError(t, err)
+	require.Equal(t, "dev-2", got.DeviceID)
 }
