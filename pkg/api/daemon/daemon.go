@@ -1502,16 +1502,6 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			if callerInviters != nil && daemon.invitationGRPCService != nil {
 				daemon.invitationGRPCService.SetInviterResolver(callerInviters)
 			}
-			// Revoke verifies the revoker in IAM, not the platform-local
-			// user store, which holds no IAM-only administrator (#1965).
-			if iamService != nil {
-				if settable, ok := svc.(interface {
-					SetRevokerVerifier(platformservice.InvitationRevokerVerifier)
-				}); ok {
-					settable.SetRevokerVerifier(newCallerTenantInviterResolver(
-						restiam.NewQuicBaaSIAMAdapter(iamService.Client()), config.PlatformTenantID))
-				}
-			}
 			// The owner-invitation path reaches the tenant server through
 			// its own narrow capability; InvitationServicer stays unwidened.
 			if inv, ok := svc.(initialAdminInviter); ok && daemon.TenantGRPCServer() != nil {
