@@ -21,6 +21,34 @@
     }
   }
 
+  // List: RegistryBinding.List(repository, limit, offset), first page.
+  const LIST_LIMIT = 50;
+  let repository = $state('');
+  let listedRepository = $state('');
+  let artifacts = $state<Record<string, unknown>[] | null>(null);
+  let total = $state(0);
+  let listing = $state(false);
+  let listError = $state<string | null>(null);
+
+  async function listArtifacts() {
+    const name = repository.trim();
+    if (!name) return;
+    listing = true;
+    listError = null;
+    try {
+      const resp = await getRegistryBinding().List(name, LIST_LIMIT, 0);
+      const items = Array.isArray(resp.artifacts) ? (resp.artifacts as Record<string, unknown>[]) : [];
+      artifacts = items;
+      total = typeof resp.total === 'number' ? resp.total : items.length;
+      listedRepository = name;
+    } catch (e) {
+      artifacts = null;
+      listError = e instanceof Error ? e.message : String(e);
+    } finally {
+      listing = false;
+    }
+  }
+
   onMount(() => {
     refresh();
   });
@@ -55,6 +83,45 @@
       </div>
     </div>
   {/if}
+
+  <div class="card artifacts">
+    <h3>Artifacts</h3>
+    <form
+      class="list-form"
+      onsubmit={(e) => {
+        e.preventDefault();
+        listArtifacts();
+      }}
+    >
+      <label for="registry-repository">Repository</label>
+      <input id="registry-repository" type="text" placeholder="platform/agent" bind:value={repository} />
+      <button type="submit" class="primary" disabled={listing || !repository.trim()}>List</button>
+    </form>
+
+    {#if listError}
+      <div class="error-banner">{listError}</div>
+    {:else if artifacts}
+      {#if artifacts.length === 0}
+        <div class="loading">No artifacts in {listedRepository}</div>
+      {:else}
+        <div class="list-total">{total} artifacts</div>
+        <table>
+          <thead>
+            <tr><th>Tag</th><th>Digest</th><th>Size</th></tr>
+          </thead>
+          <tbody>
+            {#each artifacts as artifact, i (String(artifact.digest ?? i))}
+              <tr>
+                <td>{String(artifact.tag ?? '')}</td>
+                <td class="mono">{String(artifact.digest ?? '')}</td>
+                <td>{String(artifact.size ?? '')}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      {/if}
+    {/if}
+  </div>
 </section>
 
 <style>
@@ -116,5 +183,42 @@
 
   .stat-value {
     font-weight: 500;
+  }
+
+  .artifacts {
+    margin-top: 16px;
+  }
+
+  .list-form {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+
+  .list-form input {
+    flex: 1;
+  }
+
+  .list-total {
+    color: var(--text-secondary);
+    font-size: 13px;
+    margin-bottom: 8px;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+
+  th, td {
+    text-align: left;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .mono {
+    font-family: monospace;
+    font-size: 12px;
   }
 </style>
