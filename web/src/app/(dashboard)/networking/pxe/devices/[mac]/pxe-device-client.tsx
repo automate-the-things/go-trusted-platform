@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useParams, usePathname } from 'next/navigation';
 import { isServiceNotConfigured, type ProvisioningState } from 'trusted-platform-sdk';
 import { ServiceUnavailableState } from '@/components/features/platform';
@@ -95,11 +95,12 @@ export default function PXEDeviceClient() {
   const [confirming, setConfirming] = useState<Confirming | null>(null);
   // A device write's confirm goes when its record does.
   const confirmStale = confirming?.deviceId !== undefined && confirming.deviceId !== id;
-  useEffect(() => {
-    if (confirmStale) {
-      setConfirming(null);
-    }
-  }, [confirmStale]);
+  // Dropped while rendering (React's adjust-state-on-change pattern), so no
+  // effect re-renders the page and a later return to the same record finds
+  // no leftover confirm.
+  if (confirmStale) {
+    setConfirming(null);
+  }
 
   const refresh = () => {
     if (lookupEnabled) {
