@@ -75,6 +75,43 @@ func TestQuicBaaSBackend_NoStore_ByDeviceRefused(t *testing.T) {
 	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "by-device release without a store: %v", err)
 }
 
+// TestQuicBaaSBackend_NoStore_AllocateRefused: the raw-KV allocate paths,
+// which wrote the pool record and then a raw allocation row as two
+// non-atomic Puts, are retired. A backend built without an entity store
+// refuses Allocate and AllocateSpecific and writes nothing: no allocation
+// row, and the raw pool record keeps its counters.
+func TestQuicBaaSBackend_NoStore_AllocateRefused(t *testing.T) {
+	ctx := context.Background()
+	client := NewMockQuicBaaSClient()
+	backend, err := NewQuicBaaSBackend(client, nil)
+	require.NoError(t, err)
+	seedRawPool(t, client, entityTestPool("pool-raw", "raw", "10.57.0.0/24"))
+	before, err := backend.GetPool(ctx, "pool-raw")
+	require.NoError(t, err)
+
+	alloc, err := backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-raw", DeviceID: "dev-1"})
+	require.Nil(t, alloc)
+	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "allocate without a store: %v", err)
+
+	alloc, err = backend.AllocateSpecific(ctx, &ipam.AllocationRequest{
+		PoolID: "pool-raw", DeviceID: "dev-1", RequestedIP: netip.MustParseAddr("10.57.0.20"),
+	})
+	require.Nil(t, alloc)
+	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "allocate-specific without a store: %v", err)
+
+	require.Zero(t, countRows(t, client, entityTypeAllocation))
+	after, err := backend.GetPool(ctx, "pool-raw")
+	require.NoError(t, err)
+	require.Equal(t, before.AllocatedIPs, after.AllocatedIPs)
+	require.Equal(t, before.AvailableIPs, after.AvailableIPs)
+
+	// Argument checks still come first.
+	_, err = backend.Allocate(ctx, nil)
+	require.ErrorIs(t, err, ipam.ErrPoolIDRequired)
+	_, err = backend.AllocateSpecific(ctx, &ipam.AllocationRequest{PoolID: "pool-raw", DeviceID: "dev-1"})
+	require.ErrorIs(t, err, ipam.ErrInvalidIP)
+}
+
 func TestQuicBaaSBackend_EntityRelease_FreesAddress(t *testing.T) {
 	ctx := context.Background()
 	backend, client := newEntityPoolBackend(t)
