@@ -98,8 +98,9 @@ type QuicBaaSBackendConfig struct {
 	Logger *slog.Logger
 	// Store, when set, keeps pools as qrdb entities whose unique Name and
 	// CIDR indexes the store maintains, in place of the raw pool records
-	// and the hand ipam_index rows (#2418). Pool create, update, the lookups
-	// and the listing use it so far; the rest of the backend still uses Client.
+	// and the hand ipam_index rows (#2418); allocations are entities with a
+	// PoolID index and a unique Address index. With a Store, Client is read
+	// only by MigrateLegacy and Ping.
 	Store quicbaassdk.QRDBKVStore
 }
 
