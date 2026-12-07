@@ -284,6 +284,21 @@ describe('DeviceService updateTemplate', () => {
     expect(body.match_rules).toEqual({ mac_prefix: 'aa:bb', model: 'pi5' });
     expect(body).not.toHaveProperty('matchRules');
   });
+
+  it('sends config as the base64 JSON bytes the handler decodes into []byte (Codex P1 #2180)', async () => {
+    await service.updateTemplate({
+      id: '7',
+      name: 'n2',
+      config: { hostname: 'edge-ü', ports: [1, 2] },
+      updatedAt: '2026-12-01T10:00:00Z',
+    } as never);
+
+    const [, body] = vi.mocked(mockClient.put).mock.calls[0] as [string, Record<string, unknown>];
+    expect(typeof body.config).toBe('string');
+    const decoded = new TextDecoder().decode(Uint8Array.from(atob(body.config as string), (c) => c.charCodeAt(0)));
+    expect(JSON.parse(decoded)).toEqual({ hostname: 'edge-ü', ports: [1, 2] });
+    expect(body.name).toBe('n2');
+  });
 });
 
 describe('DeviceService updateDevice', () => {
