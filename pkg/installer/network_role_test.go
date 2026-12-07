@@ -122,7 +122,7 @@ func TestNetworkConfig_Validate_RoleErrors(t *testing.T) {
 
 	t.Run("provisioning address on a control-plane node", func(t *testing.T) {
 		nc := referenceHost(HostRoleControlPlane)
-		nc.Bonds[0].VLANs = append(nc.Bonds[0].VLANs, BondVLANConfig{Zone: "provisioning", IPv4Address: "192.0.2.10/24"})
+		nc.Bonds[0].VLANs = append(nc.Bonds[0].VLANs, BondVLANConfig{Zone: "provisioning", IPv4Address: "10.4.5.10/24"})
 		var target *ErrAddressNotPermitted
 		require.True(t, errors.As(nc.Validate(plan), &target))
 		assert.Equal(t, zone.ZoneProvisioning, target.Zone)
