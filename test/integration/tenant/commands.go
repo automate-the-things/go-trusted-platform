@@ -113,9 +113,9 @@ type TenantCommands interface {
 	CreateInitialAdminInvitation(ctx context.Context, tenantID string, opts InitialAdminInvitationOptions) (*InvitationData, error)
 }
 
-// ErrInitialAdminInvitationNotImplemented is what the adapters whose
-// CreateInitialAdminInvitation leg is still to come return (row #301 slice 2
-// lands one transport per change; the CLI leg is first).
+// ErrInitialAdminInvitationNotImplemented is what an adapter whose
+// CreateInitialAdminInvitation leg is not carried returns (row #301 slice 2;
+// only the MCP adapter, whose leg is left to that row's MCP decision).
 var ErrInitialAdminInvitationNotImplemented = errors.New("CreateInitialAdminInvitation: not implemented in this slice for this transport")
 
 // InitialAdminInvitationOptions holds the options of CreateInitialAdminInvitation.
