@@ -67,14 +67,15 @@ func NewQRDBFactory(store quicbaassdk.QRDBKVStore, objects *Factory) (*QRDBFacto
 }
 
 // AccountDAO returns the ACME account DAO; its
-// Create (ACMECreator) goes through SaveIfAbsent.
+// Create (ACMECreator) goes through SaveIfAbsent and refuses a key another
+// account holds (DuplicateAccountKeyError, see accountKeyDAO).
 func (f *QRDBFactory) AccountDAO() (trustedca.GenericDAO[*trustedca.ACMEAccountEntity], error) {
 	inner, err := quicbaassdk.NewDAO(f.store, "acme_accounts",
 		func() *trustedca.ACMEAccountEntity { return &trustedca.ACMEAccountEntity{} })
 	if err != nil {
 		return nil, err
 	}
-	return newCreateOnceDAO(inner, "account"), nil
+	return newAccountKeyDAO(inner, f.store)
 }
 
 // OrderDAO returns the ACME order DAO of one account; its
