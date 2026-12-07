@@ -705,15 +705,6 @@ func (e ErrKMSInvalidKeyUsage) Error() string {
 	return "invalid key usage: " + e.Usage
 }
 
-// ErrKMSInvalidKeyStatus is a key status name the status route cannot set.
-type ErrKMSInvalidKeyStatus struct {
-	Status string
-}
-
-func (e ErrKMSInvalidKeyStatus) Error() string {
-	return "invalid key status: " + e.Status
-}
-
 // GRPCStatus classifies the error as InvalidArgument.
 func (e ErrKMSInvalidKeyUsage) GRPCStatus() *status.Status {
 	return status.New(codes.InvalidArgument, e.Error())

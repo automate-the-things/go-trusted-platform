@@ -486,35 +486,34 @@ type KMSBackendStatusResponse struct {
 type KMSHandlers struct {
 	service KMSService
 	logger  *slog.Logger
-	// guard checks the scope of the routes that change a key's state the
-	// gRPC catalog gates (the status route needs kms:write). A nil guard
-	// refuses those routes.
+	// guard checks the scope of the key import, key versions and backend
+	// status routes, as the gRPC catalog gates them. A nil guard refuses
+	// those routes.
 	guard *ScopeGuard
-	// systemTenantID is the platform's system tenant. The key-status route
-	// acts through the daemon's shared KMS client, which no key tenant
-	// bounds, so only this tenant may call it; empty refuses everyone. Key
-	// import and key versions act through the same client with only a key
-	// ID, so they serve this tenant alone too.
+	// systemTenantID is the platform's system tenant. Key import and key
+	// versions act through the daemon's shared KMS client with only a key
+	// ID, which no key tenant bounds, so only this tenant may call them;
+	// empty refuses everyone.
 	systemTenantID string
 }
 
-// kmsScopeWrite is the scope KMSService.UpdateKeyStatus needs over gRPC.
+// kmsScopeWrite is the scope KMSService.ImportKey needs over gRPC.
 const kmsScopeWrite = "kms:write"
 
 // kmsScopeRead is the scope KMSService.GetBackendStatus needs over gRPC.
 const kmsScopeRead = "kms:read"
 
-// WithScopeGuard sets the guard that checks the scope of the key-status
-// route. Without one, that route answers 403.
+// WithScopeGuard sets the guard that checks the scope of the key import,
+// key versions and backend status routes. Without one, they answer 403.
 func (h *KMSHandlers) WithScopeGuard(guard *ScopeGuard) *KMSHandlers {
 	h.guard = guard
 	return h
 }
 
 // NewKMSHandlers creates a new KMSHandlers instance.
-// WithSystemTenant sets the system tenant, the only caller the platform-wide
-// key-status route serves (docs/SPEC.md tenant isolation). Without one,
-// that route answers 403 to every caller.
+// WithSystemTenant sets the system tenant, the only caller the key import
+// and key versions routes serve (docs/SPEC.md tenant isolation). Without
+// one, they answer 403 to every caller.
 func (h *KMSHandlers) WithSystemTenant(tenantID string) *KMSHandlers {
 	h.systemTenantID = tenantID
 	return h
@@ -554,7 +553,6 @@ func (h *KMSHandlers) RegisterRoutes(router *mux.Router) {
 	router.HandleFunc("/api/v1/kms/keys/{id}/rotate", h.handleRotateKey).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/kms/keys/{id}/export", h.handleExportKey).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/kms/keys/{id}/versions", h.guard.RequireCaller(kmsScopeRead, h.systemTenantOnly("GetKeyVersions", h.handleGetKeyVersions))).Methods(http.MethodGet)
-	router.HandleFunc("/api/v1/kms/keys/{id}/status", h.guard.RequireCaller(kmsScopeWrite, h.systemTenantOnly("UpdateKeyStatus", h.handleUpdateKeyStatus))).Methods(http.MethodPut)
 
 	// Cryptographic operations
 	router.HandleFunc("/api/v1/kms/encrypt", h.handleEncrypt).Methods(http.MethodPost)
@@ -973,90 +971,6 @@ func (h *KMSHandlers) handleGetKeyVersions(w http.ResponseWriter, r *http.Reques
 	}
 
 	h.writeJSON(w, http.StatusOK, apiResp)
-}
-
-// kmsKeyStatusNumbers maps the status names the webservice and the SDK
-// use (PUT /api/v1/kms/keys/{name}/status) onto platform.v1 KeyStatus.
-var kmsKeyStatusNumbers = map[string]platformv1.KeyStatus{
-	"ENABLED":          platformv1.KeyStatus_KEY_STATUS_ENABLED,
-	"DISABLED":         platformv1.KeyStatus_KEY_STATUS_DISABLED,
-	"PENDING_DELETION": platformv1.KeyStatus_KEY_STATUS_PENDING_DELETION,
-	"DELETED":          platformv1.KeyStatus_KEY_STATUS_DESTROYED,
-}
-
-// kmsKeyStatusName is the wire name of a platform.v1 KeyStatus number.
-func kmsKeyStatusName(number int32) string {
-	for name, st := range kmsKeyStatusNumbers {
-		if int32(st) == number {
-			return name
-		}
-	}
-	return platformv1.KeyStatus(number).String()
-}
-
-// KMSUpdateKeyStatusRequest is the body of PUT /api/v1/kms/keys/{id}/status.
-type KMSUpdateKeyStatusRequest struct {
-	Status  string `json:"status"`
-	Version uint64 `json:"version,omitempty"`
-}
-
-// KMSUpdateKeyStatusResponse is the reply of PUT /api/v1/kms/keys/{id}/status.
-type KMSUpdateKeyStatusResponse struct {
-	KeyID     string `json:"key_id"`
-	Version   uint64 `json:"version"`
-	Status    string `json:"status"`
-	Timestamp int64  `json:"timestamp"`
-}
-
-// handleUpdateKeyStatus handles PUT /api/v1/kms/keys/{id}/status, the
-// same contract as the webservice's route: the status by name.
-func (h *KMSHandlers) handleUpdateKeyStatus(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), kmsRequestTimeout)
-	defer cancel()
-
-	if h.service == nil {
-		h.writeError(w, http.StatusServiceUnavailable, ErrKMSServiceNotAvailable{})
-		return
-	}
-
-	keyID := mux.Vars(r)["id"]
-	if keyID == "" {
-		h.writeError(w, http.StatusBadRequest, ErrInvalidKeyID{})
-		return
-	}
-
-	var req KMSUpdateKeyStatusRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		h.writeError(w, http.StatusBadRequest, ErrKMSRequestBodyInvalid{Reason: err.Error()})
-		return
-	}
-	if req.Status == "" {
-		h.writeError(w, http.StatusBadRequest, ErrKMSMissingRequiredField{Field: "status"})
-		return
-	}
-	status, ok := kmsKeyStatusNumbers[req.Status]
-	if !ok {
-		h.writeError(w, http.StatusBadRequest, ErrKMSInvalidKeyStatus{Status: req.Status})
-		return
-	}
-
-	resp, err := h.service.UpdateKeyStatus(ctx, &KMSUpdateKeyStatusServiceRequest{
-		KeyID:   keyID,
-		Version: req.Version,
-		Status:  int32(status),
-	})
-	if err != nil {
-		h.logger.Error("Failed to update key status", "error", err, "key_id", keyID)
-		h.writeKMSError(w, "update_key_status", err)
-		return
-	}
-
-	h.writeJSON(w, http.StatusOK, KMSUpdateKeyStatusResponse{
-		KeyID:     resp.KeyID,
-		Version:   resp.Version,
-		Status:    kmsKeyStatusName(resp.Status),
-		Timestamp: resp.Timestamp,
-	})
 }
 
 // handleImportKey handles POST /api/v1/kms/keys/import
