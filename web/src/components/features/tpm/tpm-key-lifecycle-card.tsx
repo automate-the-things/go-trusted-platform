@@ -48,6 +48,18 @@ function pemToDerBase64(text: string): string {
   return text.replace(/-----(BEGIN|END)[^-]*-----/g, '').replace(/\s+/g, '');
 }
 
+/**
+ * persistentHandle parses the handle field and returns it only when it is a
+ * TPM persistent handle (0x81000000 to 0x81FFFFFF), else null.
+ */
+function persistentHandle(text: string): number | null {
+  const parsed = parseHandle(text);
+  if (parsed === undefined || Number.isNaN(parsed)) {
+    return null;
+  }
+  return parsed >= 0x81000000 && parsed <= 0x81ffffff ? parsed : null;
+}
+
 export function TPMKeyLifecycleCard(): JSX.Element {
   const { createEK, deleteEK, importEKCertificate, createSRK, deleteSRK } = useTPMKeyLifecycle();
   const { toast } = useToast();
@@ -84,12 +96,16 @@ export function TPMKeyLifecycleCard(): JSX.Element {
     }
   };
 
+  // The daemon refuses a zero or omitted handle (tpmek.Delete,
+  // tpmsrk.Delete), so eviction needs a persistent handle (Codex P1 #2180).
+  const evictHandle = persistentHandle(handle);
+
   const askEvict = (key: 'ek' | 'srk') => {
-    const parsed = parseHandle(handle);
-    if (Number.isNaN(parsed)) {
+    const parsed = persistentHandle(handle);
+    if (parsed === null) {
       toast({
         title: 'Invalid handle',
-        description: 'a handle is a hex (0x...) or decimal number',
+        description: 'evict needs a persistent handle, 0x81000000 to 0x81FFFFFF',
         variant: 'destructive',
       });
       return;
@@ -102,9 +118,10 @@ export function TPMKeyLifecycleCard(): JSX.Element {
     const key = confirm;
     const parsed = confirmHandle;
     setConfirm(null);
-    // The handle is optional on the wire: without one the server evicts the
-    // key at its configured handle.
-    const req = (parsed === undefined ? {} : { handle: parsed }) as { handle: number };
+    if (parsed === undefined) {
+      return;
+    }
+    const req = { handle: parsed };
     if (key === 'ek') {
       void run('EK evicted', () => deleteEK(req));
     } else if (key === 'srk') {
@@ -153,7 +170,7 @@ export function TPMKeyLifecycleCard(): JSX.Element {
             </Button>
           </Gated>
           <Gated op="DELETE /api/v1/tpm/ek">
-            <Button variant="destructive" onClick={() => askEvict('ek')} disabled={busy}>
+            <Button variant="destructive" onClick={() => askEvict('ek')} disabled={busy || evictHandle === null}>
               Evict EK
             </Button>
           </Gated>
@@ -163,7 +180,7 @@ export function TPMKeyLifecycleCard(): JSX.Element {
             </Button>
           </Gated>
           <Gated op="DELETE /api/v1/tpm/srk">
-            <Button variant="destructive" onClick={() => askEvict('srk')} disabled={busy}>
+            <Button variant="destructive" onClick={() => askEvict('srk')} disabled={busy || evictHandle === null}>
               Evict SRK
             </Button>
           </Gated>
@@ -199,7 +216,7 @@ export function TPMKeyLifecycleCard(): JSX.Element {
                 <Button variant="outline" onClick={() => setConfirm(null)}>
                   Cancel
                 </Button>
-                <Button variant="destructive" onClick={evict}>
+                <Button variant="destructive" onClick={evict} disabled={confirmHandle === undefined}>
                   Evict
                 </Button>
               </DialogFooter>
