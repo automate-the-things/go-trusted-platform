@@ -25,4 +25,7 @@ func TestDisklessNBDSteps_ConfigFetchUsesEnrollIdentity(t *testing.T) {
 	if cfg.Identity != enroll {
 		t.Errorf("device configuration step does not use the enroll-01 step's identity")
 	}
+	if _, ok := cfg.Fetcher.(*platforminitrd.HTTPDeviceConfigFetcher); !ok {
+		t.Errorf("Config.Fetcher = %T, want the IDevID mTLS *HTTPDeviceConfigFetcher", cfg.Fetcher)
+	}
 }
