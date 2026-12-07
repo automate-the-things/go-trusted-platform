@@ -149,7 +149,9 @@ func (b *IDevIDBinding) HasIAK() (map[string]interface{}, error) {
 
 // DeleteIAK asks the daemon to delete the IAK. The daemon refuses with
 // FailedPrecondition on every transport and the key stays in the TPM; the
-// refusal is returned as the error.
+// refusal is returned as the error. The desktop Identity view ships no
+// control for it (a control the server cannot honour does not ship) and the
+// frontend's IDevIDBinding type omits it.
 func (b *IDevIDBinding) DeleteIAK() (map[string]interface{}, error) {
 	cl, err := b.getClient()
 	if err != nil {

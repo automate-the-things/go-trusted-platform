@@ -7,7 +7,7 @@ import { nav } from '../stores/nav.svelte';
 
 // The Identity view performs IDevIDService operations of row #2055 through
 // the desktop IDevID binding: HasIDevID, HasIAK, GetDeviceAttributes,
-// GenerateIAK, DeleteIAK, InstallIDevIDCertificate, CreateIAKCSR,
+// GenerateIAK, InstallIDevIDCertificate, CreateIAKCSR,
 // InstallIAKCertificate, DeleteIAKCertificate, CreateLDevID,
 // FlushTransientContexts and ActivateCredential.
 

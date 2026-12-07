@@ -1,9 +1,10 @@
 <script lang="ts">
   // Device identity through the desktop IDevID binding (row #2055):
-  // HasIDevID, HasIAK, GetDeviceAttributes, GenerateIAK, DeleteIAK,
+  // HasIDevID, HasIAK, GetDeviceAttributes, GenerateIAK,
   // InstallIDevIDCertificate, CreateIAKCSR, InstallIAKCertificate,
   // DeleteIAKCertificate, CreateLDevID, FlushTransientContexts and
-  // ActivateCredential.
+  // ActivateCredential. DeleteIAK has no control here: the daemon refuses
+  // it with FailedPrecondition on every transport.
   import Sidebar from '../components/Sidebar.svelte';
   import StatusBar from '../components/StatusBar.svelte';
   import { getIDevIDBinding } from '../lib/wails';
@@ -71,10 +72,6 @@
 
   function generateIAK() {
     return run(() => getIDevIDBinding().GenerateIAK(), 'IAK generated');
-  }
-
-  function deleteIAK() {
-    return run(() => getIDevIDBinding().DeleteIAK(), 'IAK deleted');
   }
 
   function installIDevIDCertificate() {
@@ -170,7 +167,6 @@
             </div>
             <div class="actions">
               <button disabled={busy} onclick={generateIAK}>Generate IAK</button>
-              <button disabled={busy} onclick={deleteIAK}>Delete IAK</button>
             </div>
           </div>
         </div>
