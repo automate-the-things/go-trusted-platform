@@ -94,4 +94,21 @@ describe('PolicyValidateCard', () => {
 
     await waitFor(() => expect(validate).toHaveBeenCalledWith('spec: edited'));
   });
+
+  it('hides the verdict once the YAML differs from the text validated', async () => {
+    const validate = vi.fn().mockResolvedValue({ valid: false, errors: ['bad rule'] });
+    render(<PolicyValidateCard specYaml="spec: stored" validate={validate} />);
+    const box = screen.getByLabelText('Spec to validate (YAML)');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Validate' }));
+    expect((await screen.findByRole('status')).textContent).toBe('Policy is not valid');
+
+    fireEvent.change(box, { target: { value: 'spec: changed' } });
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.queryByText('bad rule')).toBeNull();
+
+    // Back to the validated text: the verdict applies again.
+    fireEvent.change(box, { target: { value: 'spec: stored' } });
+    expect(screen.getByRole('status').textContent).toBe('Policy is not valid');
+  });
 });
