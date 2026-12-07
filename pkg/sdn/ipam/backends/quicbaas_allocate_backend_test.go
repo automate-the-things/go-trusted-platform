@@ -1,0 +1,64 @@
+package backends
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
+)
+
+func TestQuicBaaSBackend_EntityAllocate_SavesInStore(t *testing.T) {
+	ctx := context.Background()
+	backend, client := newEntityPoolBackend(t)
+	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-a", "alpha", "10.53.0.0/24")))
+
+	first, err := backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-a", DeviceID: "dev-1"})
+	require.NoError(t, err)
+	second, err := backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-a", DeviceID: "dev-2"})
+	require.NoError(t, err)
+	require.NotEqual(t, first.IP, second.IP)
+
+	got, err := backend.GetAllocation(ctx, first.IP)
+	require.NoError(t, err)
+	require.Equal(t, "dev-1", got.DeviceID)
+	inPool, err := backend.GetAllocationsByPool(ctx, "pool-a")
+	require.NoError(t, err)
+	require.Len(t, inPool, 2)
+
+	// The allocation is an entity: no raw allocation row is written.
+	require.Zero(t, countRows(t, client, entityTypeAllocation))
+}
+
+func TestQuicBaaSBackend_EntityAllocate_ConcurrentAddressesUnique(t *testing.T) {
+	ctx := context.Background()
+	backend, _ := newEntityPoolBackend(t)
+	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-a", "alpha", "10.54.0.0/24")))
+
+	const workers = 16
+	var wg sync.WaitGroup
+	results := make([]*ipam.Allocation, workers)
+	errs := make([]error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			results[i], errs[i] = backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-a", DeviceID: fmt.Sprintf("dev-%d", i)})
+		}(i)
+	}
+	wg.Wait()
+
+	seen := map[string]string{}
+	for i := 0; i < workers; i++ {
+		require.NoError(t, errs[i], "worker %d", i)
+		addr := results[i].IP.String()
+		require.NotContains(t, seen, addr, "address %s handed out twice", addr)
+		seen[addr] = results[i].DeviceID
+	}
+	inPool, err := backend.GetAllocationsByPool(ctx, "pool-a")
+	require.NoError(t, err)
+	require.Len(t, inPool, workers)
+}
