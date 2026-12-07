@@ -137,11 +137,12 @@ func TestKMSAdmin_StatusMapping(t *testing.T) {
 		"SOMETHING_ELSE":   platformv1.KeyStatus_KEY_STATUS_UNSPECIFIED,
 	}
 	for name, want := range decode {
-		resp, err := decodeKMSUpdateKeyStatus([]byte(`{"key_id":"kek","version":3,"status":"` + name + `"}`))
+		resp, err := decodeKMSUpdateKeyStatus([]byte(`{"key_id":"kek","version":3,"status":"` + name + `","timestamp":1767323045}`))
 		if err != nil {
 			t.Fatalf("decode %s: %v", name, err)
 		}
-		if resp.GetKeyStatus() != want || resp.GetKeyId() != "kek" || resp.GetVersion() != 3 {
+		if resp.GetKeyStatus() != want || resp.GetKeyId() != "kek" || resp.GetVersion() != 3 ||
+			resp.GetTimestamp() != 1767323045 {
 			t.Fatalf("decode %s = %v, want status %v", name, resp, want)
 		}
 	}
@@ -310,7 +311,7 @@ func TestKMSAdmin_VersionsAndBackendDecode(t *testing.T) {
 
 	t.Run("BackendStatus", func(t *testing.T) {
 		a, _ := kmsAdapter(t, `{"backend_type":"tpm2","status":"healthy","device":"tpm0","region":"r1",`+
-			`"key_id":"srk","pcr_banks":["sha256"],"pcr_registers":[0,7],"capabilities":{"seal":true}}`)
+			`"key_id":"srk","pcr_banks":["sha256"],"pcr_registers":[0,7],"capabilities":{"seal":true},"timestamp":1767323045}`)
 		resp := &platformv1.BackendStatusResponse{}
 		if err := a.Connection().Invoke(context.Background(), platformv1.KeyManagementService_BackendStatus_FullMethodName,
 			&platformv1.BackendStatusRequest{}, resp); err != nil {
@@ -320,7 +321,8 @@ func TestKMSAdmin_VersionsAndBackendDecode(t *testing.T) {
 			resp.GetRegion() != "r1" || resp.GetKeyId() != "srk" ||
 			!reflect.DeepEqual(resp.GetPcrBanks(), []string{"sha256"}) ||
 			!reflect.DeepEqual(resp.GetPcrRegisters(), []int32{0, 7}) ||
-			!resp.GetCapabilities()["seal"] || !resp.GetStatus().GetSuccess() {
+			!resp.GetCapabilities()["seal"] || !resp.GetStatus().GetSuccess() ||
+			resp.GetTimestamp() != 1767323045 {
 			t.Fatalf("reply = %v", resp)
 		}
 	})
