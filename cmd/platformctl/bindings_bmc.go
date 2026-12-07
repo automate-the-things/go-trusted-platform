@@ -18,6 +18,8 @@ import (
 	"log/slog"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -89,6 +91,42 @@ func (b *BMCBinding) PowerStatus(profileID uint64) (map[string]interface{}, erro
 		return nil, err
 	}
 	resp, err := cl.BMC().PowerStatus(b.conn.ctx, &platformv1.BMCPowerStatusRequest{ProfileId: profileID})
+	if err != nil {
+		return nil, err
+	}
+	return protoToMap(resp)
+}
+
+// SetBootDevice sets the next boot device of a device profile's BMC.
+// device is the enum name, e.g. "BMC_BOOT_DEVICE_PXE"; an unknown or
+// unspecified device is refused with InvalidArgument before any call.
+func (b *BMCBinding) SetBootDevice(profileID uint64, device string, persistent bool) (map[string]interface{}, error) {
+	value, ok := platformv1.BMCBootDevice_value[device]
+	if !ok || value == int32(platformv1.BMCBootDevice_BMC_BOOT_DEVICE_UNSPECIFIED) {
+		return nil, status.Errorf(codes.InvalidArgument, "unknown boot device %q", device)
+	}
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := cl.BMC().SetBootDevice(b.conn.ctx, &platformv1.BMCSetBootDeviceRequest{
+		ProfileId:  profileID,
+		Device:     platformv1.BMCBootDevice(value),
+		Persistent: persistent,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return protoToMap(resp)
+}
+
+// GetBootDevice reads the current boot device of a device profile's BMC.
+func (b *BMCBinding) GetBootDevice(profileID uint64) (map[string]interface{}, error) {
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := cl.BMC().GetBootDevice(b.conn.ctx, &platformv1.BMCGetBootDeviceRequest{ProfileId: profileID})
 	if err != nil {
 		return nil, err
 	}
