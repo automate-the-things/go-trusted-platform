@@ -14,6 +14,7 @@ const CERT_PATH = 'GET /api/v1/bmc/42/cert';
 const CAPS_PATH = 'GET /api/v1/capabilities';
 
 const REPLACE_PATH = 'PUT /api/v1/bmc/42/cert';
+const RESTORE_PATH = 'POST /api/v1/bmc/42/cert/restore';
 
 const RESTORE_OP = 'POST /api/v1/bmc/{profileID:[0-9]+}/cert/restore';
 const REPLACE_OP = 'PUT /api/v1/bmc/{profileID:[0-9]+}/cert';
@@ -204,21 +205,102 @@ describe('BMCWebCertCard', () => {
     expect(screen.queryByTestId('bmc-enroll-steps')).toBeNull();
   });
 
-  it('offers no Restore factory certificate control and sends no write', async () => {
-    // Codex P1 (round 6): the restore changes the BMC certificate but leaves
-    // the old pin, TLSA records and enrollment in place, so trust is
-    // stranded. The card offers no restore until that transition lands.
+  it('restores the factory certificate after a confirm, shows its steps and re-reads it', async () => {
+    // #2040: the restore pins the restored certificate on the profile's
+    // enrolled device, so the card offers it behind a confirm.
     const confirm = vi.fn(() => true);
     vi.stubGlobal('confirm', confirm);
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      [CERT_PATH]: cert(90),
+      [RESTORE_PATH]: ok({
+        device_id: '9',
+        endpoint: 'https://bmc.example:443',
+        hostname: 'bmc.example',
+        new_cert_meta: {
+          subject: 'CN=factory',
+          issuer: 'CN=factory',
+          serial_number: '01',
+          not_before: '2026-01-01T00:00:00Z',
+          not_after: '2036-01-01T00:00:00Z',
+          spki_sha256: 'spki-hash',
+          sha256: 'cert-hash',
+          captured_at: '2026-12-07T00:00:00Z',
+        },
+        steps: [
+          { name: 'restore', ok: true },
+          { name: 'pin', ok: true, detail: 'device 9' },
+        ],
+      }),
+    });
+    render(withControlPlane(<BMCWebCertCard profileID="42" />));
+    await screen.findByTestId('bmc-web-cert');
+    const restore = screen.getByRole('button', { name: 'Restore factory certificate' });
+    await waitFor(() => expect(restore.getAttribute('data-capability-enabled')).toBe('true'));
+
+    fireEvent.click(restore);
+
+    const steps = await screen.findByTestId('bmc-restore-steps');
+    expect(within(steps).getByText('restore: ok')).toBeTruthy();
+    expect(within(steps).getByText('pin: ok (device 9)')).toBeTruthy();
+    expect(screen.getByTestId('bmc-restore-result').textContent).toBe(
+      'Factory certificate restored on device 9: CN=factory (SHA-256 cert-hash)',
+    );
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(sent.filter((r) => r.method === 'POST')).toEqual([
+      { method: 'POST', path: '/api/v1/bmc/42/cert/restore', body: {} },
+    ]);
+    await waitFor(() =>
+      expect(sent.filter((r) => r.method === 'GET' && r.path === '/api/v1/bmc/42/cert')).toHaveLength(2),
+    );
+  });
+
+  it('sends no restore when the confirm is declined', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => false));
     const sent = stubControlPlane({ [CAPS_PATH]: caps(), [CERT_PATH]: cert(90) });
     render(withControlPlane(<BMCWebCertCard profileID="42" />));
     await screen.findByTestId('bmc-web-cert');
+    const restore = screen.getByRole('button', { name: 'Restore factory certificate' });
+    await waitFor(() => expect(restore.getAttribute('data-capability-enabled')).toBe('true'));
 
-    expect(screen.queryByRole('button', { name: 'Restore factory certificate' })).toBeNull();
-    expect(screen.queryByTestId('bmc-restore-steps')).toBeNull();
-    expect(screen.queryAllByRole('button').map((b) => b.textContent)).toEqual(['Refresh', 'Replace certificate']);
-    expect(confirm).not.toHaveBeenCalled();
+    fireEvent.click(restore);
+
     expect(sent.some((r) => r.method !== 'GET')).toBe(false);
+    expect(screen.queryByTestId('bmc-restore-steps')).toBeNull();
+  });
+
+  it('shows a restore refusal verbatim', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    stubControlPlane({
+      [CAPS_PATH]: caps(),
+      [CERT_PATH]: cert(90),
+      [RESTORE_PATH]: refused(409, 'bmc profile has no enrolled device'),
+    });
+    render(withControlPlane(<BMCWebCertCard profileID="42" />));
+    await screen.findByTestId('bmc-web-cert');
+    const restore = screen.getByRole('button', { name: 'Restore factory certificate' });
+    await waitFor(() => expect(restore.getAttribute('data-capability-enabled')).toBe('true'));
+
+    fireEvent.click(restore);
+
+    const alert = await screen.findByTestId('bmc-restore-error');
+    expect(alert.textContent).toBe('Restore refused: bmc profile has no enrolled device');
+    expect(screen.queryByTestId('bmc-restore-result')).toBeNull();
+  });
+
+  it('keeps Restore factory certificate disabled while its op is off', async () => {
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal('confirm', confirm);
+    const sent = stubControlPlane({ [CAPS_PATH]: caps([RESTORE_OP]), [CERT_PATH]: cert(90) });
+    render(withControlPlane(<BMCWebCertCard profileID="42" />));
+    await screen.findByTestId('bmc-web-cert');
+    const restore = screen.getByRole('button', { name: 'Restore factory certificate' });
+    await waitFor(() => expect(restore.getAttribute('title')).toBe('not-configured: bmc'));
+
+    expect(restore).toHaveProperty('disabled', true);
+    fireEvent.click(restore);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(sent.some((r) => r.method === 'POST')).toBe(false);
   });
 
   it('words the expiry', () => {

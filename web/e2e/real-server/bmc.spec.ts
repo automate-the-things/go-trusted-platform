@@ -9,9 +9,9 @@ import { unwrapPayload } from './fixtures/wire';
  * power state, system info, sensors, web certificate, boot device, virtual
  * media (Mount ISO stays disabled), provision status and users, each read
  * through the SDK BMCService. The spec never powers, boots, mounts,
- * provisions, creates or deletes a user, or restores the web certificate;
- * the one write it sends is a Replace certificate with placeholder text,
- * which the server refuses for the unknown profile.
+ * provisions, or creates or deletes a user; the two writes it sends, a
+ * Replace certificate with placeholder text and a Restore factory
+ * certificate, are refused by the server for the unknown profile.
  */
 
 // A BMC profile ID the test daemon has no profile for.
@@ -127,13 +127,32 @@ test.describe('BMC page', () => {
     await expect(adminPage.getByTestId('bmc-users')).toHaveCount(0);
   });
 
-  test('the card offers no restore or enrollment write', async ({ adminPage }) => {
+  test('the card offers no enrollment write', async ({ adminPage }) => {
     await openBMCPage(adminPage);
 
-    // Restore and Enroll change the certificate the platform pins without
-    // moving the pin, TLSA records and enrollment (Codex P1, #2514).
-    await expect(adminPage.getByRole('button', { name: 'Restore factory certificate', exact: true })).toHaveCount(0);
+    // Enroll changes the certificate the platform pins and has no REST route
+    // yet (Codex P1, #2514).
     await expect(adminPage.getByRole('button', { name: 'Enroll BMC', exact: true })).toHaveCount(0);
+  });
+
+  test('Restore factory certificate is gated and refused for an unknown profile', async ({ adminPage }) => {
+    const enabled = await openBMCPage(adminPage);
+
+    // #2040: the restore pins the restored certificate on the profile's
+    // enrolled device or is refused, so the card offers it behind the gate.
+    const restoreOp = 'POST /api/v1/bmc/{profileID:[0-9]+}/cert/restore';
+    expect(enabled.has(restoreOp), `GET /api/v1/capabilities answers ${restoreOp}`).toBe(true);
+    const restore = adminPage.getByRole('button', { name: 'Restore factory certificate', exact: true });
+    await expect(restore).toHaveAttribute('data-capability-op', restoreOp);
+    if (enabled.get(restoreOp) !== true) {
+      await expect(restore).toBeDisabled();
+      return;
+    }
+    await expect(restore).toBeEnabled();
+    adminPage.once('dialog', (dialog) => void dialog.accept());
+    await restore.click();
+    await expect(adminPage.getByTestId('bmc-restore-error')).toContainText('Restore refused:');
+    await expect(adminPage.getByTestId('bmc-restore-result')).toHaveCount(0);
   });
 
   test('Replace certificate is gated and refused for an unknown profile', async ({ adminPage }) => {
