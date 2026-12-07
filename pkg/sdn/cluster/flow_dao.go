@@ -16,6 +16,7 @@ package cluster
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -31,6 +32,13 @@ type FlowDAO struct {
 	logger         *logging.Logger
 	requestTimeout time.Duration
 	shardID        uint64
+
+	// writeMu serialises the read-compare-write of Create, Update and
+	// Delete, so two writers from the same version cannot both succeed
+	// (lost update). It covers this DAO instance only; the atomic
+	// cluster-wide form is qrdb CompareAndSwap/SaveIfAbsent after the
+	// go-quicbaas bump (#906/#937), row #2417.
+	writeMu sync.Mutex
 }
 
 // FlowDAOOption is a functional option for configuring FlowDAO.
@@ -93,6 +101,9 @@ func (d *FlowDAO) Create(ctx context.Context, flow *FlowState) error {
 	defer cancel()
 
 	entityID := flow.EntityID()
+
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
 
 	// Check if flow already exists
 	existing, found, err := d.storage.Get(ctx, entityTypeFlow, entityID, d.shardID)
@@ -192,6 +203,9 @@ func (d *FlowDAO) Update(
 
 	entityID := hashString(flowID)
 
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
 	// Get current state for version check
 	data, found, err := d.storage.Get(ctx, entityTypeFlow, entityID, d.shardID)
 	if err != nil {
@@ -259,6 +273,9 @@ func (d *FlowDAO) Delete(ctx context.Context, bridgeID, flowID string, expectedV
 	defer cancel()
 
 	entityID := hashString(flowID)
+
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
 
 	// Get current state for version check
 	data, found, err := d.storage.Get(ctx, entityTypeFlow, entityID, d.shardID)
