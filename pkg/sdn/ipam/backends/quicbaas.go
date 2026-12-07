@@ -717,12 +717,7 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *ipam.AllocationRequ
 		if d.allocs == nil {
 			return d.putRawAllocation(ctx, pool, alloc)
 		}
-		// The pool write goes first so that a failed one leaves no
-		// allocation holding the address.
-		if err := d.UpdatePool(ctx, pool); err != nil {
-			return nil, &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "allocate", Cause: err}
-		}
-		err = d.allocs.create(ctx, alloc)
+		err = d.commitAllocation(ctx, pool, alloc)
 		var conflict *ipam.ErrIPConflict
 		if errors.As(err, &conflict) {
 			allocatedIPs[alloc.IP] = true
@@ -737,6 +732,32 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *ipam.AllocationRequ
 			slog.String("device", req.DeviceID))
 		return alloc, nil
 	}
+}
+
+// commitAllocation writes a pool and its new allocation as one unit: both
+// land or neither does. The allocation is claimed first with SaveIfAbsent on
+// its unique Address, so a lost race (ErrIPConflict) or a failed save leaves
+// the pool untouched; a failed pool write then releases the claimed address,
+// so no allocation outlives a pool change that did not happen.
+//
+// This is the commit-then-compensate order of a qrdb UnitOfWork, done by
+// hand: at go-qrdb v0.19 RegisterSave queues the raw entity row only (no
+// secondary index entries, no SaveIfAbsent), so the unique Address index
+// cannot ride in a UnitOfWork until the go-quicbaas bump (#906/#937).
+func (d *QuicBaaSBackend) commitAllocation(ctx context.Context, pool *ipam.Pool, alloc *ipam.Allocation) error {
+	if err := d.allocs.create(ctx, alloc); err != nil {
+		return err
+	}
+	if err := d.UpdatePool(ctx, pool); err != nil {
+		if relErr := d.allocs.release(ctx, alloc.IP); relErr != nil {
+			d.logger.Error("allocate: releasing the address after a failed pool write",
+				slog.String("ip", alloc.IP.String()),
+				slog.String("pool", pool.ID),
+				slog.String("error", relErr.Error()))
+		}
+		return &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "allocate", Cause: err}
+	}
+	return nil
 }
 
 // nextAllocation builds the allocation record for the next free, unreserved
