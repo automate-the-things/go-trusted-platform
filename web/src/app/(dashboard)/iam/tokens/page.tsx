@@ -30,6 +30,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Plus, Key, Clock, AlertCircle, Loader2, Copy, Check } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
+import { VerifyTokenCard } from './verify-token-card';
 
 /**
  * Display type for applications used as API tokens
@@ -580,6 +581,9 @@ export default function TokensPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* VerifyToken (#2053): check a bearer token against the server. */}
+      <VerifyTokenCard />
     </div>
   );
 }

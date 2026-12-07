@@ -2,8 +2,8 @@
  * VerifyTokenCard: PlatformIAMService.VerifyToken through
  * POST /api/v1/iam/tokens/verify (row #2053).
  */
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VerifyTokenCard } from './verify-token-card';
 
 const caps = vi.hoisted(() => ({ loading: false, capability: vi.fn() }));
@@ -33,6 +33,10 @@ describe('VerifyTokenCard', () => {
     caps.capability.mockReset();
     caps.capability.mockReturnValue({ enabled: true });
     h.iam.verifyToken.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
   });
 
   it('shows the claims of a valid token', async () => {
