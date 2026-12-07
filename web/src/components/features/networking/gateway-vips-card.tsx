@@ -41,6 +41,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { useGateway, useOptionalAuth } from '@/hooks';
 import type { LBBackend, LBVIP } from 'trusted-platform-sdk';
 import { Gated } from '@/components/features/capabilities/gated';
+import { gatewayConsoleCapability, gatewayConsoleGap } from './gateway-console-gate';
 import { useCapabilities } from '@/hooks/use-capabilities';
 
 const BACKEND_LINE = /^(\S+):(\d+)(?:\s+(\d+))?$/;
@@ -102,7 +103,7 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
   const auth = useOptionalAuth();
   const isAdmin = auth?.user?.roles.includes('admin') ?? false;
   const { loading: capsLoading, capability } = useCapabilities();
-  const listCap = capability(LIST_OP);
+  const listCap = gatewayConsoleCapability(capability(LIST_OP));
   const listEnabled = listCap.enabled;
 
   const [vips, setVIPs] = useState<LBVIP[]>([]);
@@ -391,7 +392,7 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
                     </span>
                   </div>
                   <div className="flex gap-2">
-                    <Gated op={GET_OP}>
+                    <Gated unavailableReason={gatewayConsoleGap()} op={GET_OP}>
                       <Button
                         variant="outline"
                         size="sm"
@@ -402,7 +403,7 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
                         Details
                       </Button>
                     </Gated>
-                    <Gated op={BACKENDS_OP}>
+                    <Gated unavailableReason={gatewayConsoleGap()} op={BACKENDS_OP}>
                       <Button
                         variant="outline"
                         size="sm"
@@ -416,7 +417,7 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
                         Edit backends
                       </Button>
                     </Gated>
-                    <Gated op={REMOVE_OP}>
+                    <Gated unavailableReason={gatewayConsoleGap()} op={REMOVE_OP}>
                       <Button
                         variant="destructive"
                         size="sm"
@@ -443,7 +444,7 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
                       </p>
                     )}
                     <div className="flex gap-2">
-                      <Gated op={BACKENDS_OP}>
+                      <Gated unavailableReason={gatewayConsoleGap()} op={BACKENDS_OP}>
                         <Button
                           size="sm"
                           data-testid={`vip-save-${key}`}
@@ -534,7 +535,7 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
               {formError}
             </p>
           )}
-          <Gated op={ADD_OP}>
+          <Gated unavailableReason={gatewayConsoleGap()} op={ADD_OP}>
             <Button size="sm" data-testid="vip-add" disabled={writesDisabled} onClick={() => void handleAdd()}>
               Add VIP
             </Button>
@@ -572,7 +573,7 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
             <Button variant="outline" data-testid="vip-write-cancel" onClick={() => setPending(null)}>
               Cancel
             </Button>
-            <Gated op={pending?.kind === 'save' ? BACKENDS_OP : ADD_OP}>
+            <Gated unavailableReason={gatewayConsoleGap()} op={pending?.kind === 'save' ? BACKENDS_OP : ADD_OP}>
               <Button data-testid="vip-write-confirm" disabled={writesDisabled} onClick={() => void handleConfirm()}>
                 {pending?.kind === 'save' ? 'Save backends' : 'Add VIP'}
               </Button>
@@ -596,7 +597,7 @@ export function GatewayVIPsCard({ refreshKey }: { refreshKey?: number } = {}) {
             <Button variant="outline" data-testid="vip-remove-cancel" onClick={() => setRemoving(null)}>
               Cancel
             </Button>
-            <Gated op={REMOVE_OP}>
+            <Gated unavailableReason={gatewayConsoleGap()} op={REMOVE_OP}>
               <Button variant="destructive" data-testid="vip-remove-confirm" onClick={() => void handleRemove()}>
                 Remove VIP
               </Button>

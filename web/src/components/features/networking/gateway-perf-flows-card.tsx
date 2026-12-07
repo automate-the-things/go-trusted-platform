@@ -29,6 +29,7 @@ import {
 import { useGateway, useOptionalAuth } from '@/hooks';
 import type { PerfFlowsResult } from 'trusted-platform-sdk';
 import { Gated } from '@/components/features/capabilities/gated';
+import { gatewayConsoleGap } from './gateway-console-gate';
 
 /** The server's capability op for a benchmark run. */
 const FLOWS_OP = 'POST /api/v1/sdn/gateway/perf/flows';
@@ -117,7 +118,7 @@ export function GatewayPerfFlowsCard() {
           </CardTitle>
           <CardDescription>Measures how fast this gateway&apos;s switch installs flows.</CardDescription>
         </div>
-        <Gated op={FLOWS_OP}>
+        <Gated unavailableReason={gatewayConsoleGap()} op={FLOWS_OP}>
           <Button
             variant="outline"
             size="sm"
@@ -194,7 +195,7 @@ export function GatewayPerfFlowsCard() {
             <Button variant="outline" data-testid="perf-flows-cancel" onClick={() => setDialogOpen(false)}>
               Cancel
             </Button>
-            <Gated op={FLOWS_OP}>
+            <Gated unavailableReason={gatewayConsoleGap()} op={FLOWS_OP}>
               <Button data-testid="perf-flows-confirm" onClick={handleConfirm}>
                 Install and measure
               </Button>

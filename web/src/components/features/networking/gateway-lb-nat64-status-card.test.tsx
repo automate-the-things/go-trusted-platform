@@ -1,6 +1,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+// These specs cover the cards once the console can carry the scoped
+// gateway credential (#1990); gateway-console-gate.test.tsx covers the gate.
+vi.mock("./gateway-console-gate", () => ({
+  gatewayConsoleGap: () => undefined,
+  gatewayConsoleCapability: <T,>(answer: T) => answer,
+}));
+
 import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
 import { GatewayLBNAT64StatusCard } from './gateway-lb-nat64-status-card';
 
