@@ -66,8 +66,10 @@ func TestQuicBaaSBackend_NoStore_ByDeviceRefused(t *testing.T) {
 	backend, err := NewQuicBaaSBackend(client, nil)
 	require.NoError(t, err)
 	seedRawPool(t, client, entityTestPool("pool-raw", "raw", "10.52.0.0/24"))
-	_, err = backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-raw", DeviceID: "dev-raw"})
-	require.NoError(t, err)
+	seedLegacyIPAM(t, client, nil, []*ipam.Allocation{{
+		ID: "alloc-raw", PoolID: "pool-raw", DeviceID: "dev-raw",
+		IP: netip.MustParseAddr("10.52.0.10"), Status: ipam.AllocationStatusActive,
+	}})
 
 	_, err = backend.GetAllocationsByDevice(ctx, "dev-raw")
 	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "by-device read without a store: %v", err)

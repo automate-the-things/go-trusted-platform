@@ -556,6 +556,14 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *ipam.AllocationRequ
 		return nil, err
 	}
 
+	// Addresses are allocated only on the qrdb entity store, where
+	// SaveIfAbsent on the unique Address index holds each address once. The
+	// raw-KV path (a pool Put and then an allocation Put, not atomic) is
+	// retired: a backend built without a store refuses it.
+	if d.allocs == nil {
+		return nil, ipam.ErrBackendUnavailable
+	}
+
 	// Get pool
 	pool, err := d.GetPool(ctx, req.PoolID)
 	if err != nil {
@@ -585,9 +593,6 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *ipam.AllocationRequ
 		alloc, err := d.nextAllocation(pool, req, allocatedIPs, last)
 		if err != nil {
 			return nil, err
-		}
-		if d.allocs == nil {
-			return d.putRawAllocation(ctx, pool, alloc)
 		}
 		err = d.commitAllocation(ctx, pool, alloc)
 		var conflict *ipam.ErrIPConflict
@@ -681,32 +686,6 @@ func (d *QuicBaaSBackend) nextAllocation(pool *ipam.Pool, req *ipam.AllocationRe
 }
 
 // putRawAllocation writes an allocation as a raw record (no entity store).
-func (d *QuicBaaSBackend) putRawAllocation(ctx context.Context, pool *ipam.Pool, alloc *ipam.Allocation) (*ipam.Allocation, error) {
-	allocatedIP := alloc.IP
-	allocData, err := json.Marshal(alloc)
-	if err != nil {
-		return nil, &ipam.ErrSerialization{EntityType: "allocation", Operation: "marshal", Cause: err}
-	}
-
-	// The pool write goes first so that a failed one leaves no allocation
-	// holding the address.
-	if err := d.UpdatePool(ctx, pool); err != nil {
-		return nil, &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "allocate", Cause: err}
-	}
-
-	allocID := stringToID(allocatedIP.String())
-	if err := d.client.Put(ctx, entityTypeAllocation, allocID, allocData); err != nil {
-		return nil, &ipam.ErrStorageOperation{Operation: "put", Key: allocatedIP.String(), Cause: err}
-	}
-
-	d.logger.Info("IP allocated",
-		slog.String("ip", allocatedIP.String()),
-		slog.String("pool", alloc.PoolID),
-		slog.String("device", alloc.DeviceID))
-
-	return alloc, nil
-}
-
 // AllocateSpecific allocates a specific IP address from a pool.
 func (d *QuicBaaSBackend) AllocateSpecific(ctx context.Context, req *ipam.AllocationRequest) (*ipam.Allocation, error) {
 	if d.closed.Load() {
@@ -723,6 +702,11 @@ func (d *QuicBaaSBackend) AllocateSpecific(ctx context.Context, req *ipam.Alloca
 
 	if !req.RequestedIP.IsValid() {
 		return nil, ipam.ErrInvalidIP
+	}
+
+	// As in Allocate: only the qrdb entity store allocates.
+	if d.allocs == nil {
+		return nil, ipam.ErrBackendUnavailable
 	}
 
 	// Get pool
@@ -765,49 +749,23 @@ func (d *QuicBaaSBackend) AllocateSpecific(ctx context.Context, req *ipam.Alloca
 		alloc.ExpiresAt = now.Add(pool.DefaultLeaseDuration)
 	}
 
-	if d.allocs != nil {
-		// A record that is not active (expired) gives way; SaveIfAbsent on
-		// the unique Address index then lets one request hold the address.
-		if existing != nil && existing.Status != ipam.AllocationStatusActive {
-			if err := d.allocs.release(ctx, req.RequestedIP); err != nil {
-				return nil, err
-			}
-		}
-		// As in Allocate: the allocation is saved first and released again
-		// when the pool write fails, so the pool and its allocation change
-		// as one unit and a lost save leaves the pool untouched.
-		if err := d.commitAllocation(ctx, pool, alloc); err != nil {
+	// A record that is not active (expired) gives way; SaveIfAbsent on
+	// the unique Address index then lets one request hold the address.
+	if existing != nil && existing.Status != ipam.AllocationStatusActive {
+		if err := d.allocs.release(ctx, req.RequestedIP); err != nil {
 			return nil, err
 		}
-		d.logger.Info("specific IP allocated",
-			slog.String("ip", req.RequestedIP.String()),
-			slog.String("pool", req.PoolID),
-			slog.String("device", req.DeviceID))
-		return alloc, nil
 	}
-
-	// Store allocation
-	allocData, err := json.Marshal(alloc)
-	if err != nil {
-		return nil, &ipam.ErrSerialization{EntityType: "allocation", Operation: "marshal", Cause: err}
+	// As in Allocate: the allocation is saved first and released again
+	// when the pool write fails, so the pool and its allocation change
+	// as one unit and a lost save leaves the pool untouched.
+	if err := d.commitAllocation(ctx, pool, alloc); err != nil {
+		return nil, err
 	}
-
-	// The pool write goes first so that a failed one leaves no allocation
-	// holding the address.
-	if err := d.UpdatePool(ctx, pool); err != nil {
-		return nil, &ipam.ErrPoolOperationFailed{PoolID: pool.ID, Operation: "allocate", Cause: err}
-	}
-
-	allocID := stringToID(req.RequestedIP.String())
-	if err := d.client.Put(ctx, entityTypeAllocation, allocID, allocData); err != nil {
-		return nil, &ipam.ErrStorageOperation{Operation: "put", Key: req.RequestedIP.String(), Cause: err}
-	}
-
 	d.logger.Info("specific IP allocated",
 		slog.String("ip", req.RequestedIP.String()),
 		slog.String("pool", req.PoolID),
 		slog.String("device", req.DeviceID))
-
 	return alloc, nil
 }
 

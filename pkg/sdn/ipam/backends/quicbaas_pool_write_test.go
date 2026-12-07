@@ -55,56 +55,21 @@ func assertPoolWriteError(t *testing.T, err error, operation string) {
 	assert.ErrorIs(t, err, errPoolWrite)
 }
 
-func TestQuicBaaSBackend_Allocate_PoolWriteFailure(t *testing.T) {
-	ctx := context.Background()
-	backend, client := newPoolWriteFailBackend(t)
-	client.failPool.Store(true)
-
-	alloc, err := backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-write", DeviceID: "dev-1"})
-
-	assert.Nil(t, alloc)
-	assertPoolWriteError(t, err, "allocate")
-	allocs, err := backend.GetAllocationsByPool(ctx, "pool-write")
-	require.NoError(t, err)
-	assert.Empty(t, allocs, "a failed allocation must not hold an address")
-}
-
-func TestQuicBaaSBackend_Allocate_PoolWriteSucceeds(t *testing.T) {
-	ctx := context.Background()
-	backend, _ := newPoolWriteFailBackend(t)
-
-	alloc, err := backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-write", DeviceID: "dev-1"})
-
-	require.NoError(t, err)
-	got, err := backend.GetAllocation(ctx, alloc.IP)
-	require.NoError(t, err)
-	assert.Equal(t, "dev-1", got.DeviceID)
-}
-
-func TestQuicBaaSBackend_AllocateSpecific_PoolWriteFailure(t *testing.T) {
-	ctx := context.Background()
-	backend, client := newPoolWriteFailBackend(t)
-	client.failPool.Store(true)
-	ip := netip.MustParseAddr("10.20.0.50")
-
-	alloc, err := backend.AllocateSpecific(ctx, &ipam.AllocationRequest{
-		PoolID: "pool-write", DeviceID: "dev-1", RequestedIP: ip,
-	})
-
-	assert.Nil(t, alloc)
-	assertPoolWriteError(t, err, "allocate")
-	_, err = backend.GetAllocation(ctx, ip)
-	assert.ErrorIs(t, err, ipam.ErrAllocationNotFound, "a failed allocation must not hold the address")
-}
-
+// The raw-KV Allocate and AllocateSpecific are retired (refused without an
+// entity store, see TestQuicBaaSBackend_NoStore_AllocateRefused), so the
+// release below runs on a raw allocation row seeded as MigrateLegacy finds
+// it.
 func TestQuicBaaSBackend_Release_PoolWriteFailure(t *testing.T) {
 	ctx := context.Background()
 	backend, client := newPoolWriteFailBackend(t)
-	alloc, err := backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-write", DeviceID: "dev-1"})
-	require.NoError(t, err)
+	alloc := &ipam.Allocation{
+		ID: "alloc-1", PoolID: "pool-write", DeviceID: "dev-1",
+		IP: netip.MustParseAddr("10.20.0.10"), Status: ipam.AllocationStatusActive,
+	}
+	seedLegacyIPAM(t, client.MockQuicBaaSClient, nil, []*ipam.Allocation{alloc})
 	client.failPool.Store(true)
 
-	err = backend.Release(ctx, alloc.IP)
+	err := backend.Release(ctx, alloc.IP)
 
 	assertPoolWriteError(t, err, "release")
 	got, err := backend.GetAllocation(ctx, alloc.IP)
