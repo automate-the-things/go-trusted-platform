@@ -124,6 +124,24 @@ func (r *RunRecord) Write(dir string) error {
 	return nil
 }
 
+// SetIssued puts the issued chain (leaf first, PEM) in the record and takes
+// the certificate serial, subject and validity from its leaf, the same way
+// Write checks them. A chain with no certificate, or with any block but
+// CERTIFICATE, returns ErrChainNotCertificates and leaves the record as it
+// was.
+func (r *RunRecord) SetIssued(chain []byte) error {
+	leaf, err := parseChainLeaf(chain)
+	if err != nil {
+		return err
+	}
+	r.Chain = chain
+	r.CertificateSerial = leaf.SerialNumber.String()
+	r.Subject = leaf.Subject.String()
+	r.NotBefore = leaf.NotBefore
+	r.NotAfter = leaf.NotAfter
+	return nil
+}
+
 // check refuses an incomplete record or one that does not match its chain.
 func (r *RunRecord) check() error {
 	required := []struct {
