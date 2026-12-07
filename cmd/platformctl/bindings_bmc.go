@@ -238,3 +238,16 @@ func (b *BMCBinding) ProvisionStatus(profileID uint64) (map[string]interface{}, 
 	}
 	return protoToMap(resp)
 }
+
+// GetWebCertificate reads the certificate the BMC's web interface serves.
+func (b *BMCBinding) GetWebCertificate(profileID uint64) (map[string]interface{}, error) {
+	cl, err := b.getClient()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := cl.BMC().GetWebCertificate(b.conn.ctx, &platformv1.BMCGetWebCertificateRequest{ProfileId: profileID})
+	if err != nil {
+		return nil, err
+	}
+	return protoToMap(resp)
+}
