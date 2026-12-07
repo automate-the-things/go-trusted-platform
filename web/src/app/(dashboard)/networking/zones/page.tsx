@@ -318,7 +318,9 @@ export default function ZonesPage() {
 
   React.useEffect(() => {
     if (capsLoading || !listCap.enabled) return;
-    void loadZones();
+    // Start the read just after the effect, not inside its body
+    // (react-hooks/set-state-in-effect: loadZones sets the list state).
+    void Promise.resolve().then(() => loadZones());
   }, [loadZones, capsLoading, listCap.enabled]);
 
   // Every refetch after a mutation, and Retry/Refresh, goes through here so
