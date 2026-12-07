@@ -50,6 +50,9 @@ function createdId(data: unknown, key: 'template' | 'profile'): string {
 }
 
 const MATCH_RULES = { serial_prefix: 'E2E2049TPL', custom_attributes: { site: 'e2e-2049' } };
+// TemplateRequest.Config is []byte, so the wire form is a base64 string of
+// the config bytes, sent and read back unchanged.
+const CONFIG = Buffer.from(JSON.stringify({ e2e: { row: 2049 } })).toString('base64');
 
 /** Seeds a template through the SDK and returns its id. */
 async function seedTemplate(sdk: PlatformClient, name: string): Promise<string> {
@@ -57,7 +60,7 @@ async function seedTemplate(sdk: PlatformClient, name: string): Promise<string> 
     name,
     description: 'seeded by device-templates.spec.ts',
     role: 'server',
-    config: { e2e: { row: 2049 } },
+    config: CONFIG,
     match_rules: MATCH_RULES,
   });
   expect(resp.success, `createTemplate failed: ${JSON.stringify(resp.error)}`).toBeTruthy();
@@ -125,7 +128,7 @@ test.describe('Device templates (real server)', () => {
       expect(fetched.success, `getTemplate failed: ${JSON.stringify(fetched.error)}`).toBeTruthy();
       expect(fetched.data?.name).toBe(edited);
       expect(fetched.data?.match_rules).toMatchObject(MATCH_RULES);
-      expect(fetched.data?.config).toMatchObject({ e2e: { row: 2049 } });
+      expect(fetched.data?.config).toBe(CONFIG);
     } finally {
       await dropTemplate(sdk, id);
     }

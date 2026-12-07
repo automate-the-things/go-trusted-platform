@@ -53,7 +53,8 @@ describe('DeviceService templates', () => {
       name: 'gw-default',
       description: 'gateway default',
       role: 'gateway',
-      config: { domain: 'example.com' },
+      // TemplateRequest.Config is []byte: base64 of the config bytes on the wire.
+      config: 'eyJkb21haW4iOiJleGFtcGxlLmNvbSJ9',
     };
 
     it('posts the unchanged request to the singular CRUD path, not the seeder route', async () => {
@@ -494,7 +495,7 @@ describe('DeviceService updateTemplate', () => {
       name: 'gw-default',
       description: 'gateway default',
       role: 'gateway',
-      config: { domain: 'example.com' },
+      config: 'eyJkb21haW4iOiJleGFtcGxlLmNvbSJ9',
       matchRules,
     });
 
@@ -506,7 +507,7 @@ describe('DeviceService updateTemplate', () => {
     expect(body.name).toBe('gw-default');
     expect(body.description).toBe('gateway default');
     expect(body.role).toBe('gateway');
-    expect(body.config).toEqual({ domain: 'example.com' });
+    expect(body.config).toBe('eyJkb21haW4iOiJleGFtcGxlLmNvbSJ9');
   });
 });
 
