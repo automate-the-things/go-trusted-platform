@@ -96,7 +96,7 @@ func runTenantInviteOwner(flags *cli.CommonFlags, opts *inviteOwnerOptions) erro
 
 	t, err := tenantClient.GetByNameDomain(ctx, opts.Tenant)
 	if err != nil {
-		return ErrTenantNotFound{Name: opts.Tenant}
+		return lookupError("invite-owner", opts.Tenant, err)
 	}
 
 	resp, err := grpcClient.CreateInitialAdminInvitation(ctx, &platformv1.CreateInitialAdminInvitationRequest{
