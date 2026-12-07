@@ -4,6 +4,7 @@
   import Sidebar from '../components/Sidebar.svelte';
   import StatusBar from '../components/StatusBar.svelte';
   import Registry from './Registry.svelte';
+  import Unavailable from './Unavailable.svelte';
   import { nav } from '../stores/nav.svelte';
   import { onMount } from 'svelte';
 
@@ -17,6 +18,8 @@
   <main class="content">
     {#if nav.active === 'Registry'}
       <Registry />
+    {:else if nav.active !== 'Dashboard'}
+      <Unavailable name={nav.active} />
     {:else}
     <div class="header">
       <h2>Dashboard</h2>
