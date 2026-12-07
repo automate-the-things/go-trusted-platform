@@ -316,3 +316,32 @@ naming the syscalls. `luks2.CheckKeyringAvailable` is the preflight.
 Every platform caller wraps the `Unlock` error with its cause (`WrappedError`,
 `ErrEncryption`, the storage manager's errors), so `errors.Is(err,
 luks2.ErrKeyringUnavailable)` holds at the top of each path.
+
+---
+
+## 11. Staged kernel/UKI upgrade (row #1692)
+
+The SPEC row's staged upgrade, in order: verify the image's Secure Boot
+signature against the release signer, update `luks-root` branch `next` from
+the image's reference values, rewrite the `.tpmpolicy` binding record
+atomically, swap; after the first unlock on the new image, a live update of
+`luks-root` opens a new epoch that ends every older approval.
+
+| Step | State | Where |
+|---|---|---|
+| Release signer setting | Done | `pkg/config/luks.go`, `NewStagedUpgradeFromConfig` |
+| Verify the Secure Boot signature | Done | `StagedUpgrade.VerifyStagedImage`, `ErrStagedImageRejected` |
+| Swap the verified copy in | Done | `StagedUpgrade.SwapStagedImage`: copy to a temporary file beside the boot image, verify that copy, rename, sync the directory |
+| `.tpmpolicy` record I/O | Done, opaque bytes | `WriteTPMPolicyRecord` / `ReadTPMPolicyRecord` in `pkg/app/backends/luks_upgrade.go` (the plan placed them in `pkg/installer`); temporary file, sync, rename, directory sync; empty record refused |
+| Branch `next` update and record contents | Blocked | Needs the go-quicbaas tag that re-exports the go-xkms policy branch, reference-value, epoch and record-codec calls, a go.mod move (module-bump lane), installer row #1695, and owner questions 1-3 of `docs/plans/1692.md` |
+| Confirmation and new epoch | Blocked | Same as above (plan slice 10) |
+| Entry point | Blocked | Owner question 1: no production caller of `StagedUpgrade` yet |
+
+TPM-Upgrade, `seal-upgrade.*` and the on-device rebuild stay until a later
+owner change to the SPEC retires them.
+
+Other open items of the row: the go-luks2 v1.0.0-rc.2 move (#748) needs a
+go.mod/go.sum change, which is a module-bump lane's job. The FIPS keyslot
+restrictions (#28) are in `luks_fips.go` (`fipsAddKeyOptions`). FIDO2 Install
+asks for two touches (enrol, then derive the key from the persisted token);
+the installer pages do not say so yet.
