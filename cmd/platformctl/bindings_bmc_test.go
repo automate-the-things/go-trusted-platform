@@ -1,0 +1,171 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package main
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"testing"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/embedded"
+)
+
+// powerServer records the power calls the binding makes and answers each
+// with a fixed transition from off to on.
+type powerServer struct {
+	platformv1.UnimplementedBMCServiceServer
+	calls   []string
+	profile uint64
+	refuse  error
+}
+
+func (s *powerServer) answer(op string, req *platformv1.BMCPowerRequest) (*platformv1.BMCPowerResponse, error) {
+	s.calls = append(s.calls, op)
+	s.profile = req.GetProfileId()
+	if s.refuse != nil {
+		return nil, s.refuse
+	}
+	return &platformv1.BMCPowerResponse{
+		PreviousState: platformv1.BMCPowerState_BMC_POWER_STATE_OFF,
+		CurrentState:  platformv1.BMCPowerState_BMC_POWER_STATE_ON,
+	}, nil
+}
+
+func (s *powerServer) PowerOn(_ context.Context, req *platformv1.BMCPowerRequest) (*platformv1.BMCPowerResponse, error) {
+	return s.answer("on", req)
+}
+
+func (s *powerServer) PowerOff(_ context.Context, req *platformv1.BMCPowerRequest) (*platformv1.BMCPowerResponse, error) {
+	return s.answer("off", req)
+}
+
+func (s *powerServer) PowerReset(_ context.Context, req *platformv1.BMCPowerRequest) (*platformv1.BMCPowerResponse, error) {
+	return s.answer("reset", req)
+}
+
+func (s *powerServer) PowerCycle(_ context.Context, req *platformv1.BMCPowerRequest) (*platformv1.BMCPowerResponse, error) {
+	return s.answer("cycle", req)
+}
+
+func (s *powerServer) PowerStatus(_ context.Context, req *platformv1.BMCPowerStatusRequest) (*platformv1.BMCPowerStatusResponse, error) {
+	s.calls = append(s.calls, "status")
+	s.profile = req.GetProfileId()
+	return &platformv1.BMCPowerStatusResponse{State: platformv1.BMCPowerState_BMC_POWER_STATE_ON}, nil
+}
+
+func bmcBindingOver(t *testing.T, registry *embedded.ServiceRegistry) *BMCBinding {
+	t.Helper()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	conn := NewConnectionBinding(logger)
+	cl, err := platform.NewClient(
+		context.Background(),
+		platform.WithOnlyProtocol(platform.ProtocolEmbedded),
+		platform.WithEmbeddedServices(registry),
+	)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := cl.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
+	conn.SetClient(&cl)
+	return NewBMCBinding(logger, conn)
+}
+
+func TestBMCBinding_PowerActionsCallTheirOperation(t *testing.T) {
+	server := &powerServer{}
+	binding := bmcBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, BMC: server})
+
+	actions := []struct {
+		op   string
+		call func(uint64) (map[string]interface{}, error)
+	}{
+		{"on", binding.PowerOn},
+		{"off", binding.PowerOff},
+		{"reset", binding.PowerReset},
+		{"cycle", binding.PowerCycle},
+	}
+	for i, a := range actions {
+		profile := uint64(7 + i)
+		result, err := a.call(profile)
+		if err != nil {
+			t.Fatalf("%s: %v", a.op, err)
+		}
+		if got := server.calls[len(server.calls)-1]; got != a.op {
+			t.Fatalf("%s called %q", a.op, got)
+		}
+		if server.profile != profile {
+			t.Fatalf("%s sent profile %d, want %d", a.op, server.profile, profile)
+		}
+		if result["previousState"] != "BMC_POWER_STATE_OFF" || result["currentState"] != "BMC_POWER_STATE_ON" {
+			t.Fatalf("%s result = %v, want off to on", a.op, result)
+		}
+	}
+}
+
+func TestBMCBinding_PowerStatusReturnsTheState(t *testing.T) {
+	server := &powerServer{}
+	binding := bmcBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, BMC: server})
+
+	result, err := binding.PowerStatus(3)
+	if err != nil {
+		t.Fatalf("PowerStatus: %v", err)
+	}
+	if server.profile != 3 || result["state"] != "BMC_POWER_STATE_ON" {
+		t.Fatalf("profile %d, result %v; want profile 3 and state on", server.profile, result)
+	}
+}
+
+func TestBMCBinding_PowerReturnsTheRefusal(t *testing.T) {
+	server := &powerServer{refuse: status.Error(codes.FailedPrecondition, "no BMC credentials")}
+	binding := bmcBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, BMC: server})
+
+	if _, err := binding.PowerOn(1); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("PowerOn error = %v, want FailedPrecondition", err)
+	}
+}
+
+func TestBMCBinding_PowerNeedsAConnection(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	binding := NewBMCBinding(logger, NewConnectionBinding(logger))
+
+	if _, err := binding.PowerStatus(1); err == nil {
+		t.Fatal("PowerStatus without a connection returned no error")
+	}
+}
+
+func TestNewGUIBindings_ExposesTheBMCBinding(t *testing.T) {
+	conn, bindings := newGUIBindings(slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	var bmc *BMCBinding
+	for _, b := range bindings {
+		if found, ok := b.(*BMCBinding); ok {
+			bmc = found
+		}
+	}
+	if bmc == nil {
+		t.Fatalf("bindings = %T, want a *BMCBinding among them", bindings)
+	}
+	if bmc.conn != conn {
+		t.Fatal("the BMC binding does not share the window's connection")
+	}
+}
