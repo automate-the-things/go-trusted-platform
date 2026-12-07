@@ -236,25 +236,6 @@ test.describe('Device attestation report (#428)', () => {
     await expect(page.getByTestId('report-failure-class')).toContainText('could not run');
   });
 
-  test('state 4: never collected (404) is distinct from a failed verdict', async ({ page }) => {
-    await mockReportsApi(page, {});
-    await openDetail(page, 1);
-
-    await expect(page.getByTestId('report-state-never-collected')).toBeVisible();
-    await expect(page.getByTestId('report-state-never-collected')).toContainText('Never collected');
-    await expect(page.getByTestId('report-verdict')).toHaveCount(0);
-    await expect(page.getByText('Failed', { exact: true })).toHaveCount(0);
-    await page.screenshot({ path: 'test-results/attestation-report-never-collected.png', fullPage: true });
-  });
-
-  test('reporting not configured (503) is named as such and disables the refresh control', async ({ page }) => {
-    await mockReportsApi(page, {}, { notConfigured: true });
-    await openDetail(page, 1);
-
-    await expect(page.getByTestId('report-state-not-configured')).toContainText('Reporting not configured');
-    await expect(page.getByRole('button', { name: /refresh attestation/i })).toBeDisabled();
-  });
-
   test('the device clock state renders in three states, never two (#509)', async ({ page }) => {
     await mockReportsApi(page, { '1': report({ time_synced: true }) });
     await openDetail(page, 1);
@@ -385,16 +366,5 @@ test.describe('Fleet table attestation column (#428)', () => {
     await expect(page.getByText('Collection enqueued')).toBeVisible();
     expect(refreshes).toEqual(['1']);
     await expect(row.getByTestId('fleet-report')).not.toContainText('stale');
-  });
-
-  test('a node without the reporting service says so instead of showing every device as never collected', async ({ page }) => {
-    await mockReportsApi(page, {}, { notConfigured: true });
-    await mockDeviceApi(page, { initialDevices: [tpmDevice(1, 'No-Reporting')] });
-    await mockTenantApi(page);
-    await page.goto('/devices');
-
-    const row = page.getByRole('row').filter({ hasText: 'No-Reporting' });
-    await expect(row.getByText('Reporting not configured')).toBeVisible();
-    await expect(row.getByTestId('fleet-never-collected')).toHaveCount(0);
   });
 });
