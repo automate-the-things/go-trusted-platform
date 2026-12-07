@@ -11,8 +11,12 @@ import { unwrapPayload } from './fixtures/wire';
  *
  * No page.route mocks: every assertion compares the page with what the
  * server answered the page itself, or with the server's capabilities
- * listing read through the SDK. The spec never clicks Install certificate,
- * Flush transient contexts, Activate credential or Create LDevID.
+ * listing read through the SDK. "IDevID identity writes" performs the writes
+ * on the test daemon's TPM simulator (Tenant ruling 16:35Z on #2055): Flush
+ * transient contexts, Install certificate (the certificate the daemon holds,
+ * or a text with no PEM certificate when it holds none), Activate credential
+ * (a forged challenge the TPM refuses) and Create LDevID, each asserted on
+ * the server's last answer.
  *
  * The SDK client retries 5xx answers, so a refusal is asserted on what the
  * page shows after its last answer, not on the first 5xx.
@@ -191,6 +195,125 @@ test.describe('TCG device attributes', () => {
       }
     } else {
       await expect(refusal).toContainText('GetDeviceAttributes failed');
+    }
+  });
+});
+
+// assertWithheld clicks a closed control and checks the page sent nothing.
+async function assertWithheld(page: Page, control: Locator, sent: string[], route: string): Promise<void> {
+  await control.click({ force: true });
+  await page.waitForLoadState('networkidle');
+  expect(sent).not.toContain(route);
+}
+
+// clickWrite clicks a write control, waits until the page settles and returns
+// the server's last answer to it (the SDK retries 5xx answers).
+async function clickWrite(page: Page, control: Locator, answers: Response[], what: string): Promise<Response> {
+  const before = answers.length;
+  await control.click();
+  await expect.poll(() => answers.length, { message: `the page sent ${what}`, timeout: 60_000 }).toBeGreaterThan(before);
+  await page.waitForLoadState('networkidle');
+  const last = answers.at(-1);
+  if (!last) throw new Error(`no answer to ${what}`);
+  return last;
+}
+
+// expectOutcome checks the page against the server's answer: no action error
+// on a 2xx, the operation's own "<title> failed" line otherwise.
+async function expectOutcome(page: Page, answer: Response, title: string): Promise<void> {
+  const refusal = page.getByTestId('identity-action-error');
+  if (answer.ok()) {
+    await expect(refusal).toHaveCount(0);
+  } else {
+    await expect(refusal).toContainText(`${title} failed`);
+  }
+}
+
+test.describe('IDevID identity writes', () => {
+  test('Flush, Install certificate, Activate credential and Create LDevID follow the server', async ({
+    adminPage,
+    sdk,
+  }) => {
+    test.setTimeout(240_000);
+    const caps = await serverCapabilities(sdk);
+    const enabled = (op: string) => caps.find((c) => c.op === op);
+    adminPage.on('dialog', (d) => void d.accept());
+    const sent = idevidRequests(adminPage);
+    await adminPage.goto(PAGE);
+
+    // Flush transient contexts: FlushTransientContexts, after the confirm dialog.
+    const flush = adminPage.getByRole('button', { name: 'Flush transient contexts', exact: true });
+    if (await assertGate(flush, enabled('POST /api/v1/idevid/flush'))) {
+      const answers = idevidAnswers(adminPage, 'POST', /^\/api\/v1\/idevid\/flush$/);
+      const answer = await clickWrite(adminPage, flush, answers, 'POST /idevid/flush');
+      await expectOutcome(adminPage, answer, 'FlushTransientContexts');
+      if (answer.ok()) {
+        const body = unwrapPayload<{ flushedCount?: number }>(await answer.json());
+        await expect(adminPage.getByTestId('flushed-count')).toHaveText(
+          `Flushed ${body.flushedCount ?? 0} transient contexts`,
+        );
+      }
+    } else {
+      await assertWithheld(adminPage, flush, sent, 'POST /api/v1/idevid/flush');
+    }
+
+    // Install certificate: the IDevID certificate the daemon holds goes back;
+    // with none held, a text with no PEM certificate must be refused.
+    const held = await sdk.idevid.getIDevIDCertificate();
+    const heldPem = held.success ? (held.data?.certificate?.pem ?? '').trim() : '';
+    const install = adminPage.getByRole('button', { name: 'Install certificate', exact: true });
+    await adminPage.getByLabel('IDevID certificate (PEM)').fill(heldPem || 'not a PEM certificate');
+    if (await assertGate(install, enabled('POST /api/v1/idevid/certificate'))) {
+      const answers = idevidAnswers(adminPage, 'POST', /^\/api\/v1\/idevid\/certificate$/);
+      const answer = await clickWrite(adminPage, install, answers, 'POST /idevid/certificate');
+      await expectOutcome(adminPage, answer, 'InstallIDevIDCertificate');
+      if (!heldPem) expect(answer.ok(), 'a text with no PEM certificate is refused').toBeFalsy();
+      if (heldPem && answer.ok()) {
+        const back = await sdk.idevid.getIDevIDCertificate();
+        expect(back.success, 'the installed IDevID certificate reads back').toBeTruthy();
+        expect((back.data?.certificate?.pem ?? '').trim()).toBe(heldPem);
+      }
+    } else {
+      await assertWithheld(adminPage, install, sent, 'POST /api/v1/idevid/certificate');
+    }
+
+    // Activate credential: a challenge no TPM made cannot be activated, so the
+    // TPM's refusal reaches the page.
+    const activate = adminPage.getByRole('button', { name: 'Activate credential', exact: true });
+    await adminPage.getByLabel('Credential blob (base64)').fill('AAECAwQFBgcICQoLDA0ODw==');
+    await adminPage.getByLabel('Encrypted secret (base64)').fill('EBESExQVFhcYGRobHB0eHw==');
+    if (await assertGate(activate, enabled('POST /api/v1/idevid/activate-credential'))) {
+      const answers = idevidAnswers(adminPage, 'POST', /^\/api\/v1\/idevid\/activate-credential$/);
+      const answer = await clickWrite(adminPage, activate, answers, 'POST /idevid/activate-credential');
+      expect(answer.ok(), 'a forged credential challenge is refused').toBeFalsy();
+      await expectOutcome(adminPage, answer, 'ActivateCredential');
+      await expect(adminPage.getByTestId('decrypted-secret')).toHaveCount(0);
+    } else {
+      await assertWithheld(adminPage, activate, sent, 'POST /api/v1/idevid/activate-credential');
+    }
+
+    // Create LDevID: CreateLDevID creates the key and the platform CA issues its
+    // certificate, or the server refuses (no proven IDevID, no CA).
+    const commonName = `e2e-ldevid-${Date.now()}`;
+    const create = adminPage.getByRole('button', { name: 'Create LDevID', exact: true });
+    await adminPage.getByLabel('LDevID common name').fill(commonName);
+    if (await assertGate(create, enabled('POST /api/v1/idevid/ldevid'))) {
+      const answers = idevidAnswers(adminPage, 'POST', /^\/api\/v1\/idevid\/ldevid$/);
+      const answer = await clickWrite(adminPage, create, answers, 'POST /idevid/ldevid');
+      await expectOutcome(adminPage, answer, 'CreateLDevID');
+      const issued = adminPage.getByTestId('ldevid-certificate');
+      if (answer.ok()) {
+        const body = unwrapPayload<{ certificate?: { subjectCn?: string; serialNumber?: string } }>(
+          await answer.json(),
+        );
+        await expect(issued).toBeVisible();
+        await expect(issued).toContainText(body.certificate?.subjectCn ?? '');
+        await expect(issued).toContainText(body.certificate?.serialNumber ?? '');
+      } else {
+        await expect(issued).toHaveCount(0);
+      }
+    } else {
+      await assertWithheld(adminPage, create, sent, 'POST /api/v1/idevid/ldevid');
     }
   });
 });
