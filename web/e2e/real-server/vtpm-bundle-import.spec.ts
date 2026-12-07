@@ -59,7 +59,12 @@ test.describe('vTPM bundle import (real server)', () => {
       if (!deleted.success) throw new Error(`deleteBundle refused: ${deleted.error?.message}`);
 
       await importThroughPage(adminPage, archive, bundleId);
-      await expect(adminPage.getByRole('table').getByText(bundleId, { exact: true })).toBeVisible();
+      // The row shows the ID in its name cell (the list carries no manifest,
+      // so the name falls back to the ID) and again under the VM column: match
+      // the row, not the text, or the locator is ambiguous.
+      const row = adminPage.getByRole('table').getByRole('row').filter({ hasText: bundleId });
+      await expect(row).toHaveCount(1);
+      await expect(row).toBeVisible();
 
       const got = await sdk.vtpm.getBundle(bundleId);
       if (!got.success || !got.data) throw new Error(`getBundle refused: ${got.error?.message}`);
