@@ -127,12 +127,24 @@ test.describe('BMC page', () => {
     await expect(adminPage.getByTestId('bmc-users')).toHaveCount(0);
   });
 
-  test('the card offers no enrollment write', async ({ adminPage }) => {
-    await openBMCPage(adminPage);
+  test('Enroll BMC is gated and refused for an unknown profile', async ({ adminPage }) => {
+    const enabled = await openBMCPage(adminPage);
 
-    // Enroll changes the certificate the platform pins and has no REST route
-    // yet (Codex P1, #2514).
-    await expect(adminPage.getByRole('button', { name: 'Enroll BMC', exact: true })).toHaveCount(0);
+    // #2040: the enrollment pins the BMC certificate on the named device or
+    // the device enrolled at the BMC host, or is refused; it sits behind the gate.
+    const enrollOp = 'POST /api/v1/bmc/{profileID:[0-9]+}/enroll';
+    expect(enabled.has(enrollOp), `GET /api/v1/capabilities answers ${enrollOp}`).toBe(true);
+    const enroll = adminPage.getByRole('button', { name: 'Enroll BMC', exact: true });
+    await expect(enroll).toHaveAttribute('data-capability-op', enrollOp);
+    if (enabled.get(enrollOp) !== true) {
+      await expect(enroll).toBeDisabled();
+      return;
+    }
+    await expect(enroll).toBeEnabled();
+    adminPage.once('dialog', (dialog) => void dialog.accept());
+    await enroll.click();
+    await expect(adminPage.getByTestId('bmc-enroll-error')).toContainText('Enrollment refused:');
+    await expect(adminPage.getByTestId('bmc-enroll-result')).toHaveCount(0);
   });
 
   test('Restore factory certificate is gated and refused for an unknown profile', async ({ adminPage }) => {

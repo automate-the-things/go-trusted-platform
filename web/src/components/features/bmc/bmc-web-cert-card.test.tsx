@@ -18,7 +18,9 @@ const RESTORE_PATH = 'POST /api/v1/bmc/42/cert/restore';
 
 const RESTORE_OP = 'POST /api/v1/bmc/{profileID:[0-9]+}/cert/restore';
 const REPLACE_OP = 'PUT /api/v1/bmc/{profileID:[0-9]+}/cert';
-const CERT_OPS = [RESTORE_OP, REPLACE_OP];
+const ENROLL_PATH = 'POST /api/v1/bmc/42/enroll';
+const ENROLL_OP = 'POST /api/v1/bmc/{profileID:[0-9]+}/enroll';
+const CERT_OPS = [RESTORE_OP, REPLACE_OP, ENROLL_OP];
 
 // Placeholders: the card sends the text as typed; the server parses it.
 const CERT_PEM = 'cert-pem-placeholder';
@@ -194,15 +196,115 @@ describe('BMCWebCertCard', () => {
     expect(sent.some((r) => r.method === 'PUT')).toBe(false);
   });
 
-  it('does not offer enrollment as a certificate replacement', async () => {
-    // Codex P1: a profile enrollment skips certificate capture and
-    // replacement, so the card must not offer it as a certificate write.
-    stubControlPlane({ [CAPS_PATH]: caps(), [CERT_PATH]: cert(90) });
+  it('enrolls the BMC on the named device after a confirm, shows its steps and re-reads it', async () => {
+    // #2040: the enrollment pins the BMC certificate on a device, so the
+    // card offers it behind a confirm, apart from the certificate replace.
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal('confirm', confirm);
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      [CERT_PATH]: cert(90),
+      [ENROLL_PATH]: ok({
+        device_id: '9',
+        endpoint: 'https://bmc.example:443',
+        hostname: 'bmc.example',
+        pin_spki_sha256: 'spki-hash',
+        factory_cert_meta: { subject: 'CN=factory', sha256: 'cert-hash' },
+        steps: [
+          { name: 'capture', ok: true },
+          { name: 'stamp', ok: true, detail: 'device 9' },
+        ],
+      }),
+    });
     render(withControlPlane(<BMCWebCertCard profileID="42" />));
     await screen.findByTestId('bmc-web-cert');
+    const enroll = screen.getByRole('button', { name: 'Enroll BMC' });
+    await waitFor(() => expect(enroll.getAttribute('data-capability-enabled')).toBe('true'));
 
-    expect(screen.queryByRole('button', { name: 'Enroll BMC' })).toBeNull();
+    fireEvent.change(screen.getByLabelText('Device ID'), { target: { value: '9' } });
+    fireEvent.click(enroll);
+
+    const steps = await screen.findByTestId('bmc-enroll-steps');
+    expect(within(steps).getByText('capture: ok')).toBeTruthy();
+    expect(within(steps).getByText('stamp: ok (device 9)')).toBeTruthy();
+    expect(screen.getByTestId('bmc-enroll-result').textContent).toBe(
+      'BMC enrolled on device 9 at https://bmc.example:443 (pinned SPKI SHA-256 spki-hash)',
+    );
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(sent.filter((r) => r.method === 'POST')).toEqual([
+      { method: 'POST', path: '/api/v1/bmc/42/enroll', body: { device_id: '9' } },
+    ]);
+    await waitFor(() =>
+      expect(sent.filter((r) => r.method === 'GET' && r.path === '/api/v1/bmc/42/cert')).toHaveLength(2),
+    );
+  });
+
+  it('enrolls the host-enrolled device when no device is named', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      [CERT_PATH]: cert(90),
+      [ENROLL_PATH]: ok({ device_id: '7', endpoint: 'https://bmc', hostname: 'bmc', pin_spki_sha256: 'p', steps: [] }),
+    });
+    render(withControlPlane(<BMCWebCertCard profileID="42" />));
+    await screen.findByTestId('bmc-web-cert');
+    const enroll = screen.getByRole('button', { name: 'Enroll BMC' });
+    await waitFor(() => expect(enroll.getAttribute('data-capability-enabled')).toBe('true'));
+
+    fireEvent.click(enroll);
+
+    await screen.findByTestId('bmc-enroll-result');
+    expect(sent.filter((r) => r.method === 'POST')).toEqual([
+      { method: 'POST', path: '/api/v1/bmc/42/enroll', body: {} },
+    ]);
+  });
+
+  it('sends no enrollment when the confirm is declined', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => false));
+    const sent = stubControlPlane({ [CAPS_PATH]: caps(), [CERT_PATH]: cert(90) });
+    render(withControlPlane(<BMCWebCertCard profileID="42" />));
+    await screen.findByTestId('bmc-web-cert');
+    const enroll = screen.getByRole('button', { name: 'Enroll BMC' });
+    await waitFor(() => expect(enroll.getAttribute('data-capability-enabled')).toBe('true'));
+
+    fireEvent.click(enroll);
+
+    expect(sent.some((r) => r.method !== 'GET')).toBe(false);
     expect(screen.queryByTestId('bmc-enroll-steps')).toBeNull();
+  });
+
+  it('shows an enrollment refusal verbatim', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    stubControlPlane({
+      [CAPS_PATH]: caps(),
+      [CERT_PATH]: cert(90),
+      [ENROLL_PATH]: refused(400, 'bmc profile has no enrolled device'),
+    });
+    render(withControlPlane(<BMCWebCertCard profileID="42" />));
+    await screen.findByTestId('bmc-web-cert');
+    const enroll = screen.getByRole('button', { name: 'Enroll BMC' });
+    await waitFor(() => expect(enroll.getAttribute('data-capability-enabled')).toBe('true'));
+
+    fireEvent.click(enroll);
+
+    const alert = await screen.findByTestId('bmc-enroll-error');
+    expect(alert.textContent).toBe('Enrollment refused: bmc profile has no enrolled device');
+    expect(screen.queryByTestId('bmc-enroll-result')).toBeNull();
+  });
+
+  it('keeps Enroll BMC disabled while its op is off', async () => {
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal('confirm', confirm);
+    const sent = stubControlPlane({ [CAPS_PATH]: caps([ENROLL_OP]), [CERT_PATH]: cert(90) });
+    render(withControlPlane(<BMCWebCertCard profileID="42" />));
+    await screen.findByTestId('bmc-web-cert');
+    const enroll = screen.getByRole('button', { name: 'Enroll BMC' });
+    await waitFor(() => expect(enroll.getAttribute('title')).toBe('not-configured: bmc'));
+
+    expect(enroll).toHaveProperty('disabled', true);
+    fireEvent.click(enroll);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(sent.some((r) => r.method === 'POST')).toBe(false);
   });
 
   it('restores the factory certificate after a confirm, shows its steps and re-reads it', async () => {

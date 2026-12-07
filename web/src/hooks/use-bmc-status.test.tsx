@@ -174,6 +174,38 @@ describe('useBMCStatus', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('enrolls the BMC with one POST naming the device (#2040)', async () => {
+    const sent = stubControlPlane({
+      'POST /api/v1/bmc/42/enroll': ok({
+        device_id: '9',
+        endpoint: 'https://bmc.test',
+        hostname: 'bmc.test',
+        pin_spki_sha256: 'pin',
+        factory_cert_meta: { subject: 'CN=factory', sha256: 'h' },
+        steps: [{ name: 'enroll', ok: true }],
+      }),
+    });
+    const { result } = renderStatus();
+    let res: Awaited<ReturnType<typeof result.current.enrollBMC>> | undefined;
+    await act(async () => {
+      res = await result.current.enrollBMC(' 9 ');
+    });
+    expect(sent.map((s) => `${s.method} ${s.path}`)).toEqual(['POST /api/v1/bmc/42/enroll']);
+    expect(sent[0].body).toEqual({ device_id: '9' });
+    expect(res?.data?.pin_spki_sha256).toBe('pin');
+  });
+
+  it('enrolls the host-enrolled device when no device is named', async () => {
+    const sent = stubControlPlane({
+      'POST /api/v1/bmc/42/enroll': ok({ device_id: '9', steps: [] }),
+    });
+    const { result } = renderStatus();
+    await act(async () => {
+      await result.current.enrollBMC('  ');
+    });
+    expect(sent[0].body).toEqual({});
+  });
+
   it('restores the factory certificate with one POST', async () => {
     const sent = stubControlPlane({
       'POST /api/v1/bmc/42/cert/restore': ok({
