@@ -14,6 +14,7 @@
 package main
 
 import (
+	"errors"
 	"log/slog"
 	"strconv"
 
@@ -73,6 +74,40 @@ func (b *EABBinding) GetCredential(id uint64) (*platformv1.EABCredential, error)
 		return nil, &NoCredentialReturnedError{ID: id}
 	}
 	return resp.GetCredential(), nil
+}
+
+// GetCredentialByKeyID returns the EAB credential whose ACME key ID is keyID.
+// An empty keyID is refused before the request is sent.
+func (b *EABBinding) GetCredentialByKeyID(keyID string) (*platformv1.EABCredential, error) {
+	if keyID == "" {
+		return nil, ErrEABKeyIDRequired
+	}
+	eab, err := b.eabClient()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := eab.GetCredentialByKeyID(b.conn.ctx, &platformv1.GetEABCredentialByKeyIDRequest{KeyId: keyID})
+	if err != nil {
+		return nil, err
+	}
+	if resp.GetCredential() == nil {
+		return nil, &NoCredentialForKeyError{KeyID: keyID}
+	}
+	return resp.GetCredential(), nil
+}
+
+// ErrEABKeyIDRequired is returned when an EAB key ID lookup has no key ID.
+var ErrEABKeyIDRequired = errors.New("platformctl: an EAB key ID is required")
+
+// NoCredentialForKeyError is returned when the EAB service answers a key ID
+// lookup without a credential.
+type NoCredentialForKeyError struct {
+	KeyID string
+}
+
+// Error returns a human-readable description.
+func (e *NoCredentialForKeyError) Error() string {
+	return "platformctl: the EAB service returned no credential for key ID " + strconv.Quote(e.KeyID)
 }
 
 // NoCredentialReturnedError is returned when the EAB service answers a
