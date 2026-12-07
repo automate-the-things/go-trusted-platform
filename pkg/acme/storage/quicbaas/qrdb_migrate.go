@@ -44,9 +44,9 @@ type MigrationResult struct {
 // in qrdb, from an earlier run or written by the service since, is kept and
 // counted as Skipped. Challenges, nonces and external account bindings stay
 // on the object store and are not copied.
-func MigrateObjectsToQRDB(ctx context.Context, src *Factory, dst *QRDBFactory) (MigrationResult, error) {
+func MigrateObjectsToQRDB(ctx context.Context, src trustedca.ACMEStorageFactory, dst *QRDBFactory) (MigrationResult, error) {
 	var res MigrationResult
-	if src == nil || dst == nil {
+	if isNilFactory(src) || dst == nil {
 		return res, NilStorageError{}
 	}
 
@@ -87,7 +87,7 @@ func MigrateObjectsToQRDB(ctx context.Context, src *Factory, dst *QRDBFactory) (
 }
 
 // migrateAccountChildren copies the orders and authorizations of one account.
-func migrateAccountChildren(ctx context.Context, src *Factory, dst *QRDBFactory, accountID uint64, res *MigrationResult) error {
+func migrateAccountChildren(ctx context.Context, src trustedca.ACMEStorageFactory, dst *QRDBFactory, accountID uint64, res *MigrationResult) error {
 	srcOrders, err := src.OrderDAO(accountID)
 	if err != nil {
 		return err
