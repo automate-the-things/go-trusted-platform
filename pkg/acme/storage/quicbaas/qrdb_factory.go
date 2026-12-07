@@ -141,9 +141,16 @@ func (f *QRDBFactory) ChallengeDAO(accountID uint64) (trustedca.GenericDAO[*trus
 	return newCreateOnceDAO(inner, "challenge"), nil
 }
 
-// NonceDAO delegates to the object-store Factory.
+// NonceDAO returns the qrdb nonce DAO; creates go through SaveIfAbsent.
+// Nonces are short-lived replay guards, so the object-store migration does
+// not copy them.
 func (f *QRDBFactory) NonceDAO() (trustedca.GenericDAO[*trustedca.ACMENonceEntity], error) {
-	return f.objects.NonceDAO()
+	inner, err := quicbaassdk.NewDAO(f.store, "acme_nonces",
+		func() *trustedca.ACMENonceEntity { return &trustedca.ACMENonceEntity{} })
+	if err != nil {
+		return nil, err
+	}
+	return newCreateOnceDAO(inner, "nonce"), nil
 }
 
 // ExternalAccountBindingDAO delegates to the object-store Factory (row 5, #2416).

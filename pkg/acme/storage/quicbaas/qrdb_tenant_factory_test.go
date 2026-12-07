@@ -115,7 +115,7 @@ func TestQRDBTenantAwareFactory_TenantsDoNotSeeEachOther(t *testing.T) {
 	}
 }
 
-func TestQRDBTenantAwareFactory_NoncesAndEABStayOnObjects(t *testing.T) {
+func TestQRDBTenantAwareFactory_NoncesOnQRDBEABStaysOnObjects(t *testing.T) {
 	f, _, _ := newTestQRDBTenantFactory(t)
 	a, err := f.ForTenant("tenant-a")
 	if err != nil {
@@ -125,12 +125,15 @@ func TestQRDBTenantAwareFactory_NoncesAndEABStayOnObjects(t *testing.T) {
 	if err != nil || nonces == nil {
 		t.Fatalf("NonceDAO = %v, %v", nonces, err)
 	}
-	if _, ok := nonces.(*genericDAO[*trustedca.ACMENonceEntity]); !ok {
-		t.Fatalf("NonceDAO is %T, want the object-store DAO", nonces)
+	if _, ok := nonces.(*genericDAO[*trustedca.ACMENonceEntity]); ok {
+		t.Fatal("NonceDAO is the object-store DAO, want qrdb")
 	}
 	eab, err := a.ExternalAccountBindingDAO()
 	if err != nil || eab == nil {
 		t.Fatalf("ExternalAccountBindingDAO = %v, %v", eab, err)
+	}
+	if _, ok := eab.(*genericDAO[*trustedca.ACMEExternalAccountBinding]); !ok {
+		t.Fatalf("ExternalAccountBindingDAO is %T, want the object-store DAO", eab)
 	}
 	if f.GetTenantID() != "" {
 		t.Fatalf("root GetTenantID = %q, want empty", f.GetTenantID())
