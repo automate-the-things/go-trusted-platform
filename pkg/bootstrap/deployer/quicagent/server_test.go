@@ -36,7 +36,7 @@ func startAgentWithConfigForClient(t *testing.T, ca *testCA, cb func(*tls.Client
 		Certificates:       []tls.Certificate{ca.issue(t, testServerName, x509.ExtKeyUsageServerAuth, testServerName)},
 		ClientCAs:          ca.pool,
 		GetConfigForClient: cb,
-	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}, []string{testDeployerName}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestServeCancelStopsRunningCommand(t *testing.T) {
 	srv, err := NewServer(&tls.Config{
 		Certificates: []tls.Certificate{ca.issue(t, testServerName, x509.ExtKeyUsageServerAuth, testServerName)},
 		ClientCAs:    ca.pool,
-	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}, []string{testDeployerName}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -179,5 +179,110 @@ func TestServeCancelStopsRunningCommand(t *testing.T) {
 		}
 	case <-deadline:
 		t.Fatalf("Serve did not return within %s of cancel", limit)
+	}
+}
+
+// clientWithName returns a Client whose leaf carries name as its only DNS
+// SAN, issued by ca, trusting ca for the agent.
+func clientWithName(t *testing.T, addr string, ca *testCA, name string) *Client {
+	t.Helper()
+	c, err := NewClient(addr, &tls.Config{
+		Certificates: []tls.Certificate{ca.issue(t, name, x509.ExtKeyUsageClientAuth, name)},
+		RootCAs:      ca.pool,
+		ServerName:   testServerName,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+// TestServerRefusesUnnamedDeployer: a client certificate the agent's CA
+// signed, whose DNS SANs carry none of the agent's deployer names, is
+// refused before any stream is served.
+func TestServerRefusesUnnamedDeployer(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	addr := startAgent(t, ca, ca)
+	c := clientWithName(t, addr, ca, "intruder")
+	marker := filepath.Join(t.TempDir(), "ran")
+	ctx := testCtx(t)
+	err := c.Connect(ctx)
+	if err == nil {
+		_, err = c.Run(ctx, "touch '"+marker+"'")
+	}
+	if err == nil {
+		t.Fatalf("a deployer the agent does not name was served")
+	}
+	if !strings.Contains(err.Error(), "not allowed") {
+		t.Fatalf("refusal error = %v, want the agent's deployer-not-allowed reason", err)
+	}
+	if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("the agent ran a command for an unnamed deployer (stat: %v)", statErr)
+	}
+}
+
+// TestServerServesNamedDeployer: a client whose leaf carries one of the
+// names as a DNS SAN is served.
+func TestServerServesNamedDeployer(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	addr := startAgent(t, ca, ca)
+	c := clientWithName(t, addr, ca, testDeployerName)
+	ctx := testCtx(t)
+	if err := c.Connect(ctx); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	out, err := c.Run(ctx, "printf served")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if out != "served" {
+		t.Fatalf("Run output = %q, want %q", out, "served")
+	}
+}
+
+// TestNewServerRequiresDeployerNames: there is no "any certificate of the
+// CA" mode; an empty name list is a configuration error.
+func TestNewServerRequiresDeployerNames(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	for _, names := range [][]string{nil, {}, {""}} {
+		_, err := NewServer(&tls.Config{
+			Certificates: []tls.Certificate{ca.issue(t, testServerName, x509.ExtKeyUsageServerAuth, testServerName)},
+			ClientCAs:    ca.pool,
+		}, names, nil)
+		var cfgErr ErrInvalidTLSConfig
+		if !errors.As(err, &cfgErr) {
+			t.Fatalf("NewServer(names=%q) error = %v, want ErrInvalidTLSConfig", names, err)
+		}
+	}
+}
+
+// TestCheckDeployerNamesTheRefusal: the check the connection handler runs
+// returns ErrDeployerNotAllowed for a leaf without a listed name.
+func TestCheckDeployerNamesTheRefusal(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	srv, err := NewServer(&tls.Config{
+		Certificates: []tls.Certificate{ca.issue(t, testServerName, x509.ExtKeyUsageServerAuth, testServerName)},
+		ClientCAs:    ca.pool,
+	}, []string{"a.example", testDeployerName}, nil)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	leaf := func(names ...string) []*x509.Certificate {
+		cert := ca.issue(t, "leaf", x509.ExtKeyUsageClientAuth, names...)
+		parsed, err := x509.ParseCertificate(cert.Certificate[0])
+		if err != nil {
+			t.Fatalf("parse leaf: %v", err)
+		}
+		return []*x509.Certificate{parsed}
+	}
+	if err := srv.checkDeployer(leaf("other", testDeployerName)); err != nil {
+		t.Fatalf("checkDeployer(named) = %v, want nil", err)
+	}
+	for _, certs := range [][]*x509.Certificate{nil, leaf(), leaf("intruder")} {
+		var notAllowed ErrDeployerNotAllowed
+		if err := srv.checkDeployer(certs); !errors.As(err, &notAllowed) {
+			t.Fatalf("checkDeployer(unnamed) = %v, want ErrDeployerNotAllowed", err)
+		}
 	}
 }
