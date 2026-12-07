@@ -73,6 +73,17 @@ async function renderLoaded() {
   await screen.findByText('SN-42');
 }
 
+// A destructive write asks first: the click opens the confirmation and calls
+// nothing; Confirm calls the binding once.
+async function clickAndConfirm(name: string, call: ReturnType<typeof vi.fn>) {
+  await fireEvent.click(screen.getByRole('button', { name }));
+  expect(call).not.toHaveBeenCalled();
+  expect(screen.getByRole('alertdialog')).toBeTruthy();
+  await fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+  expect(call).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+}
+
 describe('Identity', () => {
   it('reads HasIDevID, HasIAK and GetDeviceAttributes on mount', async () => {
     await renderLoaded();
@@ -88,8 +99,7 @@ describe('Identity', () => {
   it('Generate IAK calls GenerateIAK and reads HasIAK again', async () => {
     await renderLoaded();
     idevid.HasIAK.mockResolvedValue({ exists: true });
-    await fireEvent.click(screen.getByRole('button', { name: 'Generate IAK' }));
-    expect(idevid.GenerateIAK).toHaveBeenCalledTimes(1);
+    await clickAndConfirm('Generate IAK', idevid.GenerateIAK);
     await vi.waitFor(() =>
       expect(screen.getByTestId('iak-exists').textContent).toBe('Present'),
     );
@@ -110,7 +120,7 @@ describe('Identity', () => {
       target: { value: PEM },
     });
     expect((button as HTMLButtonElement).disabled).toBe(false);
-    await fireEvent.click(button);
+    await clickAndConfirm('Install IDevID certificate', idevid.InstallIDevIDCertificate);
     // A Go []byte parameter is decoded from a base64 JSON string.
     expect(idevid.InstallIDevIDCertificate).toHaveBeenCalledWith(btoa(PEM));
     expect(await screen.findByText('IDevID certificate installed')).toBeTruthy();
@@ -133,16 +143,24 @@ describe('Identity', () => {
     await fireEvent.input(screen.getByLabelText('IAK certificate (PEM)'), {
       target: { value: PEM },
     });
-    await fireEvent.click(button);
+    await clickAndConfirm('Install IAK certificate', idevid.InstallIAKCertificate);
     expect(idevid.InstallIAKCertificate).toHaveBeenCalledWith(btoa(PEM));
     expect(await screen.findByText('IAK certificate installed')).toBeTruthy();
   });
 
   it('Delete IAK certificate shows the daemon refusal', async () => {
     await renderLoaded();
-    await fireEvent.click(screen.getByRole('button', { name: 'Delete IAK certificate' }));
-    expect(idevid.DeleteIAKCertificate).toHaveBeenCalledTimes(1);
+    await clickAndConfirm('Delete IAK certificate', idevid.DeleteIAKCertificate);
     expect((await screen.findByRole('alert')).textContent).toContain('no IAK certificate');
+  });
+
+  it('Cancel closes the confirmation without calling the binding', async () => {
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete IAK certificate' }));
+    expect(screen.getByRole('alertdialog')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(idevid.DeleteIAKCertificate).not.toHaveBeenCalled();
   });
 
   it('Create LDevID sends the common name', async () => {
@@ -159,8 +177,7 @@ describe('Identity', () => {
 
   it('Flush transient contexts reports the flushed count', async () => {
     await renderLoaded();
-    await fireEvent.click(screen.getByRole('button', { name: 'Flush transient contexts' }));
-    expect(idevid.FlushTransientContexts).toHaveBeenCalledTimes(1);
+    await clickAndConfirm('Flush transient contexts', idevid.FlushTransientContexts);
     expect(await screen.findByText('Flushed 3 transient contexts')).toBeTruthy();
   });
 
