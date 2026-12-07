@@ -16,6 +16,8 @@ package cluster
 import (
 	"context"
 	"encoding/json"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -31,6 +33,13 @@ type VLANDAO struct {
 	logger         *logging.Logger
 	requestTimeout time.Duration
 	shardID        uint64
+
+	// writeMu serialises the read-compare-write of Create, Update and
+	// Delete, so two writers from the same version cannot both succeed
+	// (lost update). It covers this DAO instance only; the atomic
+	// cluster-wide form is qrdb CompareAndSwap/SaveIfAbsent after the
+	// go-quicbaas bump (#906/#937), row #2417.
+	writeMu sync.Mutex
 }
 
 // VLANDAOOption is a functional option for configuring VLANDAO.
@@ -91,12 +100,22 @@ func (d *VLANDAO) Create(ctx context.Context, vlan *VLANState) error {
 
 	entityID := vlan.EntityID()
 
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
 	// Check if VLAN already exists
-	_, found, err := d.storage.Get(ctx, entityTypeVLAN, entityID, d.shardID)
+	existing, found, err := d.storage.Get(ctx, entityTypeVLAN, entityID, d.shardID)
 	if err != nil {
 		return ErrOperationFailed{Operation: "create_vlan_check", Cause: err}
 	}
 	if found {
+		var stored VLANState
+		if err := json.Unmarshal(existing, &stored); err != nil {
+			return ErrDeserializationFailed{EntityType: entityTypeVLAN, Cause: err}
+		}
+		if err := checkVLANKey(vlan.ID, stored.ID); err != nil {
+			return err
+		}
 		return ErrVLANAlreadyExists{VLANID: vlan.ID}
 	}
 
@@ -143,6 +162,9 @@ func (d *VLANDAO) Get(ctx context.Context, vlanID uint16) (*VLANState, error) {
 	if err := json.Unmarshal(data, &vlan); err != nil {
 		return nil, ErrDeserializationFailed{EntityType: entityTypeVLAN, Cause: err}
 	}
+	if err := checkVLANKey(vlanID, vlan.ID); err != nil {
+		return nil, err
+	}
 
 	return &vlan, nil
 }
@@ -168,6 +190,9 @@ func (d *VLANDAO) Update(
 
 	entityID := uint64(vlanID)
 
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
 	// Get current state for version check
 	data, found, err := d.storage.Get(ctx, entityTypeVLAN, entityID, d.shardID)
 	if err != nil {
@@ -181,12 +206,15 @@ func (d *VLANDAO) Update(
 	if err := json.Unmarshal(data, &current); err != nil {
 		return ErrDeserializationFailed{EntityType: entityTypeVLAN, Cause: err}
 	}
+	if err := checkVLANKey(vlanID, current.ID); err != nil {
+		return err
+	}
 
 	// Check version for optimistic locking
 	if current.Version != expectedVersion {
 		return ErrVersionConflict{
 			EntityType:      entityTypeVLAN,
-			EntityID:        string(rune(vlanID)),
+			EntityID:        strconv.FormatUint(uint64(vlanID), 10),
 			ExpectedVersion: expectedVersion,
 			ActualVersion:   current.Version,
 		}
@@ -224,6 +252,9 @@ func (d *VLANDAO) Delete(ctx context.Context, vlanID uint16, expectedVersion uin
 
 	entityID := uint64(vlanID)
 
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
 	// Get current state for version check
 	data, found, err := d.storage.Get(ctx, entityTypeVLAN, entityID, d.shardID)
 	if err != nil {
@@ -237,12 +268,15 @@ func (d *VLANDAO) Delete(ctx context.Context, vlanID uint16, expectedVersion uin
 	if err := json.Unmarshal(data, &current); err != nil {
 		return ErrDeserializationFailed{EntityType: entityTypeVLAN, Cause: err}
 	}
+	if err := checkVLANKey(vlanID, current.ID); err != nil {
+		return err
+	}
 
 	// Check version for optimistic locking
 	if current.Version != expectedVersion {
 		return ErrVersionConflict{
 			EntityType:      entityTypeVLAN,
-			EntityID:        string(rune(vlanID)),
+			EntityID:        strconv.FormatUint(uint64(vlanID), 10),
 			ExpectedVersion: expectedVersion,
 			ActualVersion:   current.Version,
 		}
@@ -362,12 +396,23 @@ func (d *VLANDAO) Exists(ctx context.Context, vlanID uint16) (bool, error) {
 
 	entityID := uint64(vlanID)
 
-	_, found, err := d.storage.Get(ctx, entityTypeVLAN, entityID, d.shardID)
+	data, found, err := d.storage.Get(ctx, entityTypeVLAN, entityID, d.shardID)
 	if err != nil {
 		return false, ErrOperationFailed{Operation: "exists_vlan", Cause: err}
 	}
+	if !found {
+		return false, nil
+	}
 
-	return found, nil
+	var vlan VLANState
+	if err := json.Unmarshal(data, &vlan); err != nil {
+		return false, ErrDeserializationFailed{EntityType: entityTypeVLAN, Cause: err}
+	}
+	if err := checkVLANKey(vlanID, vlan.ID); err != nil {
+		return false, err
+	}
+
+	return true, nil
 }
 
 // containsPort checks if a port ID is in a slice of port IDs.
@@ -378,4 +423,14 @@ func containsPort(ports []string, portID string) bool {
 		}
 	}
 	return false
+}
+
+// checkVLANKey refuses a VLAN record whose body names another VLAN ID than
+// the key it was read from. The VLAN key is the VLAN ID itself, so this can
+// only be a corrupt or hand-written record; it is reported like a natural-key
+// collision so callers handle both the same way.
+func checkVLANKey(requested, stored uint16) error {
+	return checkNaturalKey(entityTypeVLAN,
+		strconv.FormatUint(uint64(requested), 10),
+		strconv.FormatUint(uint64(stored), 10))
 }
