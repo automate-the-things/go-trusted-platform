@@ -91,6 +91,8 @@
   let pendingDelete = $state<Record<string, unknown> | null>(null);
   let deleting = $state(false);
   let deleteError = $state<string | null>(null);
+  // A read-only registry refuses deletes: gate the control with that reason.
+  const readOnly = $derived(status?.readOnly === true);
 
   async function deleteArtifact() {
     const artifact = pendingDelete;
@@ -192,8 +194,10 @@
                   <button
                     class="danger"
                     aria-label={`Delete ${String(artifact.tag || artifact.digest || '')}`}
-                    disabled={deleting}
+                    disabled={deleting || readOnly}
+                    title={readOnly ? 'The registry is read-only' : undefined}
                     onclick={() => {
+                      if (readOnly) return;
                       deleteError = null;
                       pendingDelete = artifact;
                     }}>Delete</button
