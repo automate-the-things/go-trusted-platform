@@ -22,6 +22,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { Gated } from '@/components/features/capabilities/gated';
+import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -35,6 +36,16 @@ export const BMC_REPLACE_CERT_OP = 'PUT /api/v1/bmc/{profileID:[0-9]+}/cert';
 
 // The route the Restore factory certificate control is gated on.
 export const BMC_RESTORE_CERT_OP = 'POST /api/v1/bmc/{profileID:[0-9]+}/cert/restore';
+
+// The route the Enroll BMC control is gated on.
+export const BMC_ENROLL_OP = 'POST /api/v1/bmc/{profileID:[0-9]+}/enroll';
+
+interface EnrollOutcome {
+  deviceID: string;
+  endpoint: string;
+  pin: string;
+  steps: Array<{ name: string; ok: boolean; detail?: string }>;
+}
 
 interface RestoreOutcome {
   deviceID: string;
@@ -78,7 +89,11 @@ function expiryVariant(days: number, expired: boolean): 'destructive' | 'seconda
 }
 
 export function BMCWebCertCard({ profileID }: BMCWebCertCardProps) {
-  const { getWebCertificate, replaceWebCertificate, restoreFactoryCert } = useBMCStatus(profileID);
+  const { getWebCertificate, replaceWebCertificate, restoreFactoryCert, enrollBMC } = useBMCStatus(profileID);
+  const [enrollDeviceID, setEnrollDeviceID] = useState('');
+  const [enrolling, setEnrolling] = useState(false);
+  const [enrolled, setEnrolled] = useState<EnrollOutcome | null>(null);
+  const [enrollError, setEnrollError] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [restored, setRestored] = useState<RestoreOutcome | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
@@ -177,6 +192,33 @@ export function BMCWebCertCard({ profileID }: BMCWebCertCardProps) {
       setRestoring(false);
     }
   }, [restoreFactoryCert, profileID, reload]);
+
+  const enroll = useCallback(async () => {
+    // The enrollment pins the BMC certificate on a device: ask first.
+    const target = enrollDeviceID.trim() ? `device ${enrollDeviceID.trim()}` : 'the device enrolled at the BMC host';
+    if (!window.confirm(`Enroll BMC profile ${profileID} on ${target}?`)) return;
+    setEnrolling(true);
+    setEnrolled(null);
+    setEnrollError(null);
+    try {
+      const res = await enrollBMC(enrollDeviceID);
+      if (res.success && res.data) {
+        setEnrolled({
+          deviceID: res.data.device_id,
+          endpoint: res.data.endpoint,
+          pin: res.data.pin_spki_sha256,
+          steps: res.data.steps ?? [],
+        });
+        await reload();
+      } else {
+        setEnrollError(res.error?.message ?? 'request failed');
+      }
+    } catch (e: unknown) {
+      setEnrollError(e instanceof Error ? e.message : 'request failed');
+    } finally {
+      setEnrolling(false);
+    }
+  }, [enrollBMC, enrollDeviceID, profileID, reload]);
 
   const replaceReady = certPEM.trim() !== '' && keyPEM.trim() !== '' && !replacing;
   const expired = cert !== null && certExpired(cert);
@@ -285,6 +327,42 @@ export function BMCWebCertCard({ profileID }: BMCWebCertCardProps) {
           {restoreError !== null && (
             <p role="alert" data-testid="bmc-restore-error">
               Restore refused: {restoreError}
+            </p>
+          )}
+        </div>
+        <div className="space-y-2" data-testid="bmc-enroll">
+          <div className="space-y-1">
+            <Label htmlFor="bmc-enroll-device">Device ID</Label>
+            <Input
+              id="bmc-enroll-device"
+              inputMode="numeric"
+              placeholder="the device enrolled at the BMC host"
+              value={enrollDeviceID}
+              onChange={(e) => setEnrollDeviceID(e.target.value)}
+            />
+          </div>
+          <Gated op={BMC_ENROLL_OP}>
+            <Button size="sm" disabled={enrolling} onClick={() => void enroll()}>
+              Enroll BMC
+            </Button>
+          </Gated>
+          {enrolled !== null && (
+            <>
+              <p role="status" data-testid="bmc-enroll-result">
+                BMC enrolled on device {enrolled.deviceID} at {enrolled.endpoint} (pinned SPKI SHA-256 {enrolled.pin})
+              </p>
+              <ul data-testid="bmc-enroll-steps" className="text-sm">
+                {enrolled.steps.map((step, i) => (
+                  <li key={`${i}-${step.name}`}>
+                    {`${step.name}: ${step.ok ? 'ok' : 'failed'}${step.detail ? ` (${step.detail})` : ''}`}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {enrollError !== null && (
+            <p role="alert" data-testid="bmc-enroll-error">
+              Enrollment refused: {enrollError}
             </p>
           )}
         </div>

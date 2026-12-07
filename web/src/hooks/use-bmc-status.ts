@@ -95,6 +95,11 @@ export function useBMCStatus(profileID: string) {
       // The restore pins the restored certificate on the profile's enrolled
       // device or is refused; the SDK sends it with retries off.
       restoreFactoryCert: () => bmc.restoreFactoryCert(profileID),
+      // The enrollment is stamped on the named device or, with none named, on
+      // the device enrolled at the BMC host; the profile defaults decide the
+      // ceremony's steps. The SDK sends it with retries off.
+      enrollBMC: (deviceID?: string) =>
+        bmc.enrollBMC(profileID, deviceID?.trim() ? { device_id: deviceID.trim() } : {}),
       // A provision reboots the host into the installer: the SDK sends it
       // with retries off, so a dropped reply does not start it twice.
       provision: (isoURL?: string) =>
