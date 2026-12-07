@@ -31,6 +31,7 @@ import { Label } from '@/components/ui/label';
 import { Plus, Key, Clock, AlertCircle, Loader2, Copy, Check } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 import { VerifyTokenCard } from './verify-token-card';
+import { TokenIssueCard } from './token-issue-card';
 
 /**
  * Display type for applications used as API tokens
@@ -584,6 +585,9 @@ export default function TokensPage() {
 
       {/* VerifyToken (#2053): check a bearer token against the server. */}
       <VerifyTokenCard />
+
+      {/* CreateToken and RevokeToken (#2053): the server answers 501, gated off with its reason. */}
+      <TokenIssueCard />
     </div>
   );
 }
