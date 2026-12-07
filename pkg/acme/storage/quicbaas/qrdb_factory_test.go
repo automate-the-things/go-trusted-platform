@@ -522,19 +522,48 @@ func TestQRDBFactory_ChallengesOnQRDBScopedPerAccount(t *testing.T) {
 
 func TestQRDBFactory_DelegatesNonceEAB(t *testing.T) {
 	f, _ := newTestQRDBFactory(t)
-	nonce, err := f.NonceDAO()
-	if err != nil {
-		t.Fatalf("NonceDAO: %v", err)
-	}
-	if _, ok := nonce.(*genericDAO[*trustedca.ACMENonceEntity]); !ok {
-		t.Fatalf("NonceDAO = %T, want the object-store DAO", nonce)
-	}
 	eab, err := f.ExternalAccountBindingDAO()
 	if err != nil {
 		t.Fatalf("ExternalAccountBindingDAO: %v", err)
 	}
 	if _, ok := eab.(*genericDAO[*trustedca.ACMEExternalAccountBinding]); !ok {
 		t.Fatalf("ExternalAccountBindingDAO = %T, want the object-store DAO", eab)
+	}
+}
+
+// Nonces are short-lived replay guards, so they move to qrdb without a
+// migration; a nonce ID is created once, a second create is a conflict.
+func TestQRDBFactory_NonceOnQRDBCreatesOnce(t *testing.T) {
+	f, store := newTestQRDBFactory(t)
+	dao, err := f.NonceDAO()
+	if err != nil {
+		t.Fatalf("NonceDAO: %v", err)
+	}
+	if _, ok := dao.(*genericDAO[*trustedca.ACMENonceEntity]); ok {
+		t.Fatal("NonceDAO is the object-store DAO, want qrdb")
+	}
+	ctx := context.Background()
+	creator := creatorOf(t, dao)
+	if err := creator.Create(ctx, &trustedca.ACMENonceEntity{ID: 9, Value: []byte("first"), ExpiresAt: 100}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if store.putIfAbsentCalls != 1 || store.putCount("acme_nonces/9") != 0 {
+		t.Fatalf("PutIfAbsent=%d Put=%d, want 1 and 0", store.putIfAbsentCalls, store.putCount("acme_nonces/9"))
+	}
+	err = creator.Create(ctx, &trustedca.ACMENonceEntity{ID: 9, Value: []byte("second")})
+	var conflict ACMECreateConflictError
+	if !errors.As(err, &conflict) || conflict.EntityType != "nonce" {
+		t.Fatalf("second Create = %v, want ACMECreateConflictError for nonce", err)
+	}
+	got, err := dao.Get(ctx, 9)
+	if err != nil || string(got.Value) != "first" || got.ExpiresAt != 100 {
+		t.Fatalf("Get(9) = %+v, %v; want the first nonce", got, err)
+	}
+	if err := dao.Delete(ctx, got); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if _, err := dao.Get(ctx, 9); !quicbaassdk.IsDAONotFound(err) {
+		t.Fatalf("Get after Delete err = %v, want not found", err)
 	}
 }
 
