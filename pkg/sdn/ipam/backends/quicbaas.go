@@ -1261,8 +1261,11 @@ func (d *QuicBaaSBackend) ExpireInactive(ctx context.Context, poolID string) ([]
 			alloc.Status = ipam.AllocationStatusExpired
 
 			if d.allocs != nil {
+				// A failed save is reported, not skipped: the caller
+				// would otherwise take the address for expired while
+				// its entity still says active.
 				if err := d.allocs.save(ctx, alloc); err != nil {
-					continue
+					return expired, &ipam.ErrPoolOperationFailed{PoolID: poolID, Operation: "expire", Cause: err}
 				}
 			} else {
 				allocData, err := json.Marshal(alloc)
@@ -1281,8 +1284,10 @@ func (d *QuicBaaSBackend) ExpireInactive(ctx context.Context, poolID string) ([]
 		}
 	}
 
-	// Update pool stats
-	if expiredCount > 0 {
+	// Update pool stats. On the entity store the pool holds no allocation
+	// state (GetPoolStats counts the entities), so there is no pool write
+	// to keep in step with the allocations.
+	if expiredCount > 0 && d.pools == nil {
 		pool.AllocatedIPs -= uint64(expiredCount)
 		pool.AvailableIPs += uint64(expiredCount)
 		pool.UpdatedAt = now
