@@ -435,19 +435,20 @@ func TestTemplateHandler_UpdateTemplate_StaleUpdatedAt(t *testing.T) {
 		assert.Equal(t, 1, svc.updateCalls)
 	})
 
-	t.Run("missing updated_at is refused", func(t *testing.T) {
+	// A v1 PUT without updated_at keeps the pre-F16 contract: the update
+	// applies without the read precondition (Codex P1 #2180).
+	t.Run("missing updated_at updates", func(t *testing.T) {
 		handler, svc := newStoredTemplateHandler()
 		rec := updateTemplateRequest(handler, `{"name":"n2"}`)
-		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-		assert.Contains(t, rec.Body.String(), "updated_at")
-		assert.Zero(t, svc.updateCalls)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Equal(t, 1, svc.updateCalls)
 	})
 
-	t.Run("missing updated_at in an envelope is refused", func(t *testing.T) {
+	t.Run("missing updated_at in an envelope updates", func(t *testing.T) {
 		handler, svc := newStoredTemplateHandler()
 		rec := updateTemplateRequest(handler, `{"template":{"name":"n2"}}`)
-		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-		assert.Zero(t, svc.updateCalls)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Equal(t, 1, svc.updateCalls)
 	})
 
 	t.Run("malformed updated_at is refused", func(t *testing.T) {
