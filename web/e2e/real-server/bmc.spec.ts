@@ -111,6 +111,8 @@ test.describe('BMC page', () => {
       'DELETE /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}',
       'PUT /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/password',
       'PUT /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/privilege',
+      'POST /api/v1/bmc/{profileID:[0-9]+}/users/{slot}/enable',
+      'POST /api/v1/bmc/{profileID:[0-9]+}/users/{slot}/disable',
     ]) {
       expect(enabled.has(op), `GET /api/v1/capabilities answers ${op}`).toBe(true);
     }
@@ -125,6 +127,10 @@ test.describe('BMC page', () => {
     }
     await expect(adminPage.getByText('Reading users')).toHaveCount(0);
     await expect(adminPage.getByTestId('bmc-users')).toHaveCount(0);
+    // Enable and Disable live on a listed user's row: with no row there is
+    // none to click, so nothing is enabled or disabled.
+    await expect(adminPage.getByRole('button', { name: 'Enable', exact: true })).toHaveCount(0);
+    await expect(adminPage.getByRole('button', { name: 'Disable', exact: true })).toHaveCount(0);
   });
 
   test('Enroll BMC is gated and refused for an unknown profile', async ({ adminPage }) => {

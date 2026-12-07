@@ -74,7 +74,6 @@ describe('coverage matrix: BMCService (#2039 scope, #2430)', () => {
   it('lists EnrollBMC as covered by the real-server BMC spec (#2040)', () => {
     const row = rowFor('EnrollBMC', `POST ${base}/enroll`)
     expect(matrix.filter((line) => line === row)).toHaveLength(1)
-    const slice = matrix.filter((line) => line.startsWith('3. **BMCService (2/2)'))
   })
 
   it('lists EnableUser and DisableUser as covered by the real-server BMC spec (#2040)', () => {
