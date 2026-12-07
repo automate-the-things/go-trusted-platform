@@ -35,6 +35,7 @@ export interface BMCBindingInterface {
   UnmountISO(profileID: number): Promise<Record<string, unknown>>;
   VirtualMediaStatus(profileID: number): Promise<Record<string, unknown>>;
   GetSensors(profileID: number): Promise<Record<string, unknown>>;
+  GetSystemInfo(profileID: number): Promise<Record<string, unknown>>;
 }
 
 declare global {

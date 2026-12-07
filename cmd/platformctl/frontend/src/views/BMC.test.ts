@@ -244,8 +244,8 @@ describe('BMC sensors', () => {
 describe('BMC system info', () => {
   it('shows the system info of the loaded profile', async () => {
     await loadProfile('7');
-    expect(bmcBinding.GetSystemInfo).toHaveBeenCalledWith(7);
     expect(await screen.findByText('Dell Inc.')).toBeTruthy();
+    expect(bmcBinding.GetSystemInfo).toHaveBeenCalledWith(7);
     expect(screen.getByText('PowerEdge R650')).toBeTruthy();
     expect(screen.getByText('SN-1234')).toBeTruthy();
     expect(screen.getByText('7.00.00')).toBeTruthy();

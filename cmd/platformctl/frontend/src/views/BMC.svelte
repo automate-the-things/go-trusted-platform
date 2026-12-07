@@ -1,6 +1,6 @@
 <script lang="ts">
   // BMC view (row #2039): a device profile's baseboard management controller,
-  // its power state and actions, boot device, virtual media and sensors.
+  // its power state and actions, boot device, virtual media, sensors and system info.
   import { getBMCBinding } from '../lib/wails';
 
   type PowerAction = 'PowerOn' | 'PowerOff' | 'PowerReset' | 'PowerCycle';
@@ -24,6 +24,41 @@
 
   type Sensor = { name: string; reading: string; status: string };
   let sensors = $state<Sensor[] | null>(null);
+
+  type SystemInfo = {
+    manufacturer: string;
+    product: string;
+    serialNumber: string;
+    firmwareVersion: string;
+    biosVersion: string;
+  };
+  let systemInfo = $state<SystemInfo | null>(null);
+
+  // field reads a string field of a protojson response; protojson omits
+  // empty strings, which render as a dash.
+  function field(resp: Record<string, unknown> | undefined, key: string): string {
+    const v = resp?.[key];
+    return typeof v === 'string' && v !== '' ? v : '-';
+  }
+
+  function toSystemInfo(resp: Record<string, unknown> | undefined): SystemInfo {
+    return {
+      manufacturer: field(resp, 'manufacturer'),
+      product: field(resp, 'product'),
+      serialNumber: field(resp, 'serialNumber'),
+      firmwareVersion: field(resp, 'firmwareVersion'),
+      biosVersion: field(resp, 'biosVersion'),
+    };
+  }
+
+  async function readSystemInfo(id: number) {
+    try {
+      systemInfo = toSystemInfo(await getBMCBinding().GetSystemInfo(id));
+    } catch (e) {
+      systemInfo = null;
+      error = message(e);
+    }
+  }
 
   const bootDevices: Array<{ label: string; value: string }> = [
     { label: 'Network (PXE)', value: 'BMC_BOOT_DEVICE_PXE' },
@@ -69,6 +104,7 @@
       bootDevice = null;
       virtualMedia = null;
       sensors = null;
+      systemInfo = null;
       error = message(e);
       busy = false;
       return;
@@ -82,6 +118,7 @@
     }
     await readVirtualMedia(id);
     await readSensors(id);
+    await readSystemInfo(id);
     busy = false;
   }
 
@@ -263,6 +300,21 @@
     {/if}
     <button disabled={busy || profileID === null} onclick={refreshSensors}>Refresh sensors</button>
   </div>
+
+  <div class="card">
+    <h3>System info</h3>
+    {#if systemInfo !== null}
+      <dl class="info">
+        <dt>Manufacturer</dt><dd>{systemInfo.manufacturer}</dd>
+        <dt>Product</dt><dd>{systemInfo.product}</dd>
+        <dt>Serial number</dt><dd data-testid="bmc-system-serial">{systemInfo.serialNumber}</dd>
+        <dt>Firmware</dt><dd>{systemInfo.firmwareVersion}</dd>
+        <dt>BIOS</dt><dd>{systemInfo.biosVersion}</dd>
+      </dl>
+    {:else}
+      <p>-</p>
+    {/if}
+  </div>
 </section>
 
 <style>
@@ -286,6 +338,11 @@
   .actions {
     display: flex;
     gap: 0.5rem;
+  }
+  .info {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 0.25rem 1rem;
   }
   .error {
     color: var(--danger, #c00);
