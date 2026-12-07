@@ -853,6 +853,27 @@ func (h *handler) writeBMCError(w http.ResponseWriter, r *http.Request, profileI
 		h.responseWriter.Error400(w, r, invalidConfig)
 		return
 	}
+	// Web certificate replace: a leaf that does not parse is the caller's
+	// input; a profile with no trust transition wired is refused until the
+	// operator configures one (retrying cannot help); a failed pin, TLSA or
+	// enrollment stage is an upstream failure whose message names the
+	// stage, so the caller learns whether the BMC already serves the leaf.
+	var invalidPEM bmcpkg.ErrInvalidCertificatePEM
+	if errors.As(err, &invalidPEM) {
+		h.responseWriter.Error400(w, r, invalidPEM)
+		return
+	}
+	var noTransition bmcpkg.ErrCertTrustTransitionUnavailable
+	if errors.As(err, &noTransition) {
+		h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{Code: http.StatusConflict, Error: noTransition.Error(), Success: false})
+		return
+	}
+	var transition bmcpkg.ErrCertTrustTransition
+	if errors.As(err, &transition) {
+		h.logger.Errorf("bmc: %s failed for profile_id=%d: %v", operation, profileID, err)
+		h.responseWriter.Write(w, r, http.StatusBadGateway, restwire.WebServiceResponse{Code: http.StatusBadGateway, Error: transition.Error(), Success: false})
+		return
+	}
 
 	h.logger.Errorf("bmc: %s failed for profile_id=%d: %v", operation, profileID, err)
 	h.responseWriter.Error500(w, r, ErrServiceError{Operation: operation, Cause: err})
