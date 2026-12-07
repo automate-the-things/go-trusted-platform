@@ -237,6 +237,11 @@ func (sm *StateManager) Get(deviceID string) (*DeviceInfo, error) {
 	if deviceID == "" {
 		return nil, ErrDeviceNotFound{DeviceID: deviceID}
 	}
+	if dev, stored, err := sm.getStored(func(ctx context.Context) (*PXEDevice, error) {
+		return sm.store.Get(ctx, deviceID)
+	}, deviceID); stored {
+		return dev, err
+	}
 
 	entryVal, loaded := sm.devices.Load(deviceID)
 	if !loaded {
@@ -255,6 +260,16 @@ func (sm *StateManager) GetByMAC(mac net.HardwareAddr) (*DeviceInfo, error) {
 	}
 
 	macKey := mac.String()
+	var cachedID string
+	if id, ok := sm.byMAC.Load(macKey); ok {
+		cachedID = id.(string)
+	}
+	if dev, stored, err := sm.getStored(func(ctx context.Context) (*PXEDevice, error) {
+		return sm.store.GetByMAC(ctx, macKey)
+	}, cachedID); stored {
+		return dev, err
+	}
+
 	deviceIDVal, loaded := sm.byMAC.Load(macKey)
 	if !loaded {
 		return nil, ErrDeviceNotFound{MACAddress: macKey}

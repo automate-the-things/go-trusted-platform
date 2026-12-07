@@ -8,8 +8,8 @@ import (
 
 // TestStateManagerStore_GetReadsStore runs two managers and a restarted one
 // on one store: Get and GetByMAC on each see the device another manager
-// registered and its latest state, and report it not found once another
-// manager unregisters it (#2424).
+// registered and its latest state, and report it not found once the other
+// manager unregisters it, even where it is still cached (#2424).
 func TestStateManagerStore_GetReadsStore(t *testing.T) {
 	kv := newMemDeviceKV()
 	sm1 := newStoreBackedManager(t, kv)
@@ -46,11 +46,11 @@ func TestStateManagerStore_GetReadsStore(t *testing.T) {
 		t.Fatalf("restarted Get = %v, %v; want %s", got, err, StateBooting)
 	}
 
-	if err := sm2.Unregister("dev-g1"); err != nil {
+	if err := sm1.Unregister("dev-g1"); err != nil {
 		t.Fatalf("Unregister: %v", err)
 	}
 	var nf ErrDeviceNotFound
-	for name, sm := range map[string]*StateManager{"sm1": sm1, "restarted": restarted} {
+	for name, sm := range map[string]*StateManager{"sm2": sm2, "restarted": restarted} {
 		if got, err := sm.Get("dev-g1"); !errors.As(err, &nf) {
 			t.Fatalf("%s Get after unregister = %v, %v; want ErrDeviceNotFound", name, got, err)
 		}

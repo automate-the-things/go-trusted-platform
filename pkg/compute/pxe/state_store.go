@@ -248,6 +248,34 @@ func (sm *StateManager) portStored(portID string) (id string, ok, stored bool) {
 	return "", false, true
 }
 
+// getStored reads one device from the durable store, so a peer manager or one
+// rebuilt after a restart sees devices another manager registered or changed.
+// stored is false when the manager has no store or the read failed, and the
+// caller falls back to its cache; a device the store does not hold is dropped
+// from the cache and reported not found.
+func (sm *StateManager) getStored(read func(ctx context.Context) (*PXEDevice, error), deviceID string) (dev *DeviceInfo, stored bool, err error) {
+	if sm.store == nil {
+		return nil, false, nil
+	}
+	rec, err := read(context.Background())
+	if err != nil {
+		var nf ErrDeviceNotFound
+		if errors.As(err, &nf) {
+			if deviceID != "" {
+				sm.dropCached(deviceID)
+			}
+			return nil, true, nf
+		}
+		return nil, false, nil
+	}
+	entry, err := entryFromRecord(rec)
+	if err != nil {
+		return nil, false, nil
+	}
+	sm.cacheNewer(rec.ID, entry)
+	return copyDeviceInfo(entry.device), true, nil
+}
+
 // cacheNewer stores e for id unless the cache already holds that version or a
 // newer one. It never re-adds a device the cache no longer has.
 func (sm *StateManager) cacheNewer(id string, e *deviceEntry) {
