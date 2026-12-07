@@ -246,7 +246,11 @@ func daemonServerSANs(a *app.App) daemonSANs {
 // challenge types. Each challenge type (e.g., "http-01", "dns-01",
 // "enroll-01") is mapped to its corresponding verifier function that
 // performs the ACME challenge validation.
-func buildChallengeMap(challenges []string, ca tcgEnrollmentCA) map[string]quicbaassdk.ACMEChallengeVerifierFunc {
+//
+// device-attest-01 is registered only when it is listed and
+// newDeviceAttestVerifier is set; the verifier is built with deviceAttest,
+// the admission policy (allow-not-secure) of row #1095.
+func buildChallengeMap(challenges []string, ca tcgEnrollmentCA, deviceAttest v1.ACMEDeviceAttestConfig) map[string]quicbaassdk.ACMEChallengeVerifierFunc {
 	challengeMap := make(map[string]quicbaassdk.ACMEChallengeVerifierFunc)
 
 	for _, challengeType := range challenges {
@@ -269,11 +273,24 @@ func buildChallengeMap(challenges []string, ca tcgEnrollmentCA) map[string]quicb
 			challengeMap["endorse-01"] = func(resolver *net.Resolver, caInterface quicbaassdk.ACMECertificateAuthority, authzValue, challengePort, challengeToken, expectedKeyAuth string) error {
 				return quicbaassdk.ACMEVerifyEndorse01(resolver, authzValue, challengePort, challengeToken, expectedKeyAuth)
 			}
+		case "device-attest-01":
+			if newDeviceAttestVerifier != nil {
+				if _, done := challengeMap["device-attest-01"]; !done {
+					challengeMap["device-attest-01"] = newDeviceAttestVerifier(deviceAttest)
+				}
+			}
 		}
 	}
 
 	return challengeMap
 }
+
+// newDeviceAttestVerifier builds the ACME device-attest-01 verifier with the
+// admission policy of the web service. It stays nil until main adopts the
+// go-quicbaas SDK tag that carries the DICE evidence verifier (row #1095,
+// docs/plans/1095.md open question 1); while nil, device-attest-01 is not
+// registered. Tests swap it to observe the policy handed over.
+var newDeviceAttestVerifier func(policy v1.ACMEDeviceAttestConfig) quicbaassdk.ACMEChallengeVerifierFunc
 
 // =============================================================================
 // applyDaemonTLSIdentity
@@ -1087,7 +1104,15 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 			baseRESTURI := strings.TrimSuffix(wsConfig.ACME.DirectoryURL, "/acme/directory")
 			logger.Info("ACME server enabled for webservice", "name", wsName, "directory", wsConfig.ACME.DirectoryURL, "baseURI", baseRESTURI)
 
-			challengeMap := buildChallengeMap(wsConfig.ACME.Challenges, App.CA)
+			if err := wsConfig.ACME.ValidateDeviceAttest(); err != nil {
+				return fmt.Errorf("webservice %s: %w", wsName, err)
+			}
+			if wsConfig.ACME.DeviceAttest.AllowNotSecure {
+				logger.Warn("ACME device-attest-01 admits notSecure (soft-rooted) DICE devices; use only on a dedicated bench instance",
+					"name", wsName)
+			}
+
+			challengeMap := buildChallengeMap(wsConfig.ACME.Challenges, App.CA, wsConfig.ACME.DeviceAttest)
 			logger.Info("ACME challenges configured", "count", len(challengeMap), "challenges", wsConfig.ACME.Challenges)
 
 			var internalDomain string
