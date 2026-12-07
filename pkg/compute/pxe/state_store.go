@@ -191,6 +191,38 @@ func (sm *StateManager) refresh(ctx context.Context, deviceID string) error {
 	return nil
 }
 
+// listStored answers List from the store's state and tenant indexes, so a
+// manager lists every device on the shared store, not only those it has
+// cached. Newer records refresh the cache. It reports false without a
+// store or when the query fails; List then falls back to the cache.
+func (sm *StateManager) listStored(filter *DeviceFilter) ([]*DeviceInfo, bool) {
+	if sm.store == nil {
+		return nil, false
+	}
+	var state ProvisioningState
+	var tenant string
+	if filter != nil {
+		state, tenant = filter.State, filter.TenantID
+	}
+	recs, err := sm.store.Query(context.Background(), state, tenant)
+	if err != nil {
+		return nil, false
+	}
+	matched := make([]*DeviceInfo, 0, len(recs))
+	for _, rec := range recs {
+		entry, err := entryFromRecord(rec)
+		if err != nil {
+			return nil, false
+		}
+		sm.cacheNewer(rec.ID, entry)
+		if filter != nil && !filter.Matches(entry.device) {
+			continue
+		}
+		matched = append(matched, entry.device)
+	}
+	return matched, true
+}
+
 // cacheNewer stores e for id unless the cache already holds that version or a
 // newer one. It never re-adds a device the cache no longer has.
 func (sm *StateManager) cacheNewer(id string, e *deviceEntry) {
