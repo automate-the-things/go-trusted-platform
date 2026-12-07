@@ -43,6 +43,7 @@ const USER_CREATE_OP = 'POST /api/v1/iam/tenants/{tenant}/users';
 const USER_DELETE_OP = 'DELETE /api/v1/iam/tenants/{tenant}/users/{id}';
 const GROUP_CREATE_OP = 'POST /api/v1/iam/tenants/{tenant}/groups';
 const GROUP_GET_OP = 'GET /api/v1/iam/tenants/{tenant}/groups/{id}';
+const GROUP_UPDATE_OP = 'PUT /api/v1/iam/tenants/{tenant}/groups/{id}';
 const GROUP_DELETE_OP = 'DELETE /api/v1/iam/tenants/{tenant}/groups/{id}';
 const MEMBER_ADD_OP = 'POST /api/v1/iam/tenants/{tenant}/groups/{id}/members/{user}';
 const MEMBER_REMOVE_OP = 'DELETE /api/v1/iam/tenants/{tenant}/groups/{id}/members/{user}';
@@ -176,6 +177,51 @@ test.describe('IAM group members, permission check and tenants against the real 
       }
       if (userDeleted) {
         expect(userDeleted.success, `deleteUser ${member}: ${JSON.stringify(userDeleted.error)}`).toBe(true);
+      }
+    }
+  });
+
+  test('group detail edits the name and description of a disposable group', async ({ adminPage, sdk, tenant }) => {
+    const caps = await capabilityList(sdk);
+    for (const op of [GROUP_CREATE_OP, GROUP_GET_OP, GROUP_UPDATE_OP, GROUP_DELETE_OP]) {
+      const e = entry(caps, op);
+      expect(e.enabled, `the spec needs ${op}: ${e.reason ?? ''}`).toBe(true);
+    }
+    const groupId = `e2e-ge-${Date.now().toString(36)}`;
+    const renamed = `E2E renamed ${groupId}`;
+    let groupCreated = false;
+    try {
+      const created = await sdk.iam.createGroup({ tenantId: tenant.id, id: groupId, name: `E2E group ${groupId}` });
+      expect(created.success, `createGroup ${groupId}: ${JSON.stringify(created.error)}`).toBe(true);
+      groupCreated = true;
+
+      await adminPage.goto(`/iam/groups/${encodeURIComponent(groupId)}`);
+      const edit = adminPage.getByRole('button', { name: 'Edit', exact: true });
+      await expect(edit).toHaveAttribute('data-capability-op', GROUP_UPDATE_OP);
+      await expect(edit).toHaveAttribute('data-capability-enabled', 'true');
+      await edit.click();
+      await expect(adminPage.getByLabel('Group name')).toHaveValue(`E2E group ${groupId}`);
+      await adminPage.getByLabel('Group name').fill(renamed);
+      await adminPage.getByLabel('Group description').fill('edited by the real-server spec');
+
+      const groupPath = `/groups/${encodeURIComponent(groupId)}`;
+      const put = adminPage.waitForResponse(
+        (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname.endsWith(groupPath),
+      );
+      await adminPage.getByRole('button', { name: 'Save', exact: true }).click();
+      const putResponse = await put;
+      expect(putResponse.ok(), `update group: HTTP ${putResponse.status()}`).toBe(true);
+      await expect(adminPage.getByText(renamed, { exact: true })).toBeVisible();
+
+      const got = await sdk.iam.getGroup(tenant.id, groupId);
+      expect(got.success, `getGroup ${groupId} after update: ${JSON.stringify(got.error)}`).toBe(true);
+      const g = payloadOf(got.data) as { name?: string; description?: string; group?: { name?: string; description?: string } };
+      expect(g.group?.name ?? g.name).toBe(renamed);
+      expect(g.group?.description ?? g.description).toBe('edited by the real-server spec');
+    } finally {
+      if (groupCreated) {
+        const deleted = await sdk.iam.deleteGroup(tenant.id, groupId);
+        expect(deleted.success, `deleteGroup ${groupId}: ${JSON.stringify(deleted.error)}`).toBe(true);
       }
     }
   });
