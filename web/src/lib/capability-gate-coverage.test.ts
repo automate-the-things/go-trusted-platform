@@ -149,6 +149,16 @@ describe('capability gate coverage', () => {
     expect(ungated, 'pages with no Gated, NotEnabled or useCapabilities, not EXEMPT').toEqual([])
   })
 
+  // Tenant 16:39Z ruling on plan 2033 question 1: the pages rendered before a
+  // session exists are not gated and fetch no capabilities, so they render
+  // without an answer from GET /api/v1/capabilities.
+  it('no page before login reads the capability gate', () => {
+    const beforeLogin = Object.keys(EXEMPT).filter((rel) => EXEMPT[rel] === BEFORE_LOGIN)
+    expect(beforeLogin.length).toBe(7)
+    const gated = beforeLogin.filter((rel) => readsGate(path.join(appDir, rel)))
+    expect(gated, 'pre-login pages that read the capability gate').toEqual([])
+  })
+
   it('every EXEMPT entry is a page that exists, named once', () => {
     const named = Object.keys(EXEMPT)
     expect(named.filter((rel) => !pages.includes(rel))).toEqual([])
