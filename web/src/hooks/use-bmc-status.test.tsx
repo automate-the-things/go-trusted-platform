@@ -174,10 +174,23 @@ describe('useBMCStatus', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('offers no factory certificate restore', () => {
-    stubControlPlane({});
+  it('restores the factory certificate with one POST', async () => {
+    const sent = stubControlPlane({
+      'POST /api/v1/bmc/42/cert/restore': ok({
+        device_id: '9',
+        endpoint: 'https://bmc.test',
+        hostname: 'bmc.test',
+        new_cert_meta: { subject: 'CN=factory', sha256: 'h' },
+        steps: [{ name: 'restore', ok: true }],
+      }),
+    });
     const { result } = renderStatus();
-    expect('restoreFactoryCert' in result.current).toBe(false);
+    let res: Awaited<ReturnType<typeof result.current.restoreFactoryCert>> | undefined;
+    await act(async () => {
+      res = await result.current.restoreFactoryCert();
+    });
+    expect(sent.map((s) => `${s.method} ${s.path}`)).toEqual(['POST /api/v1/bmc/42/cert/restore']);
+    expect(res?.data?.new_cert_meta.subject).toBe('CN=factory');
   });
 
   it('goes through the SDK BMCService', async () => {

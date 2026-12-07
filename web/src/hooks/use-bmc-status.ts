@@ -92,6 +92,9 @@ export function useBMCStatus(profileID: string) {
       // certificate or refuses the replace; the SDK sends it with retries off.
       replaceWebCertificate: (certPEM: string, keyPEM: string) =>
         bmc.replaceWebCertificate(profileID, { cert_pem: certPEM, key_pem: keyPEM }),
+      // The restore pins the restored certificate on the profile's enrolled
+      // device or is refused; the SDK sends it with retries off.
+      restoreFactoryCert: () => bmc.restoreFactoryCert(profileID),
       // A provision reboots the host into the installer: the SDK sends it
       // with retries off, so a dropped reply does not start it twice.
       provision: (isoURL?: string) =>

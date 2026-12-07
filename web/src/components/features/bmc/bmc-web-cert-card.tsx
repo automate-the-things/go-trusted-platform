@@ -33,6 +33,16 @@ import { useBMCStatus, type BMCWebCertificate } from '@/hooks/use-bmc-status';
 /** The capability op Replace certificate is gated on. */
 export const BMC_REPLACE_CERT_OP = 'PUT /api/v1/bmc/{profileID:[0-9]+}/cert';
 
+// The route the Restore factory certificate control is gated on.
+export const BMC_RESTORE_CERT_OP = 'POST /api/v1/bmc/{profileID:[0-9]+}/cert/restore';
+
+interface RestoreOutcome {
+  deviceID: string;
+  subject: string;
+  sha256: string;
+  steps: Array<{ name: string; ok: boolean; detail?: string }>;
+}
+
 /** Days remaining under which the card warns. */
 export const BMC_CERT_WARN_DAYS = 30;
 
@@ -68,7 +78,10 @@ function expiryVariant(days: number, expired: boolean): 'destructive' | 'seconda
 }
 
 export function BMCWebCertCard({ profileID }: BMCWebCertCardProps) {
-  const { getWebCertificate, replaceWebCertificate } = useBMCStatus(profileID);
+  const { getWebCertificate, replaceWebCertificate, restoreFactoryCert } = useBMCStatus(profileID);
+  const [restoring, setRestoring] = useState(false);
+  const [restored, setRestored] = useState<RestoreOutcome | null>(null);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
   const [cert, setCert] = useState<BMCWebCertificate | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -138,6 +151,32 @@ export function BMCWebCertCard({ profileID }: BMCWebCertCardProps) {
       setReplacing(false);
     }
   }, [replaceWebCertificate, certPEM, keyPEM, reload]);
+
+  const restore = useCallback(async () => {
+    // The restore swaps the certificate the BMC presents: ask first.
+    if (!window.confirm(`Restore the factory web certificate on BMC profile ${profileID}?`)) return;
+    setRestoring(true);
+    setRestored(null);
+    setRestoreError(null);
+    try {
+      const res = await restoreFactoryCert();
+      if (res.success && res.data) {
+        setRestored({
+          deviceID: res.data.device_id,
+          subject: res.data.new_cert_meta.subject,
+          sha256: res.data.new_cert_meta.sha256,
+          steps: res.data.steps,
+        });
+        await reload();
+      } else {
+        setRestoreError(res.error?.message ?? 'request failed');
+      }
+    } catch (e: unknown) {
+      setRestoreError(e instanceof Error ? e.message : 'request failed');
+    } finally {
+      setRestoring(false);
+    }
+  }, [restoreFactoryCert, profileID, reload]);
 
   const replaceReady = certPEM.trim() !== '' && keyPEM.trim() !== '' && !replacing;
   const expired = cert !== null && certExpired(cert);
@@ -219,6 +258,33 @@ export function BMCWebCertCard({ profileID }: BMCWebCertCardProps) {
           {replaceError !== null && (
             <p role="alert" data-testid="bmc-cert-replace-error">
               Replace refused: {replaceError}
+            </p>
+          )}
+        </div>
+        <div className="space-y-2" data-testid="bmc-cert-restore">
+          <Gated op={BMC_RESTORE_CERT_OP}>
+            <Button variant="destructive" size="sm" disabled={restoring} onClick={() => void restore()}>
+              Restore factory certificate
+            </Button>
+          </Gated>
+          {restored !== null && (
+            <>
+              <p role="status" data-testid="bmc-restore-result">
+                Factory certificate restored on device {restored.deviceID}: {restored.subject} (SHA-256{' '}
+                {restored.sha256})
+              </p>
+              <ul data-testid="bmc-restore-steps" className="text-sm">
+                {restored.steps.map((step, i) => (
+                  <li key={`${i}-${step.name}`}>
+                    {`${step.name}: ${step.ok ? 'ok' : 'failed'}${step.detail ? ` (${step.detail})` : ''}`}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {restoreError !== null && (
+            <p role="alert" data-testid="bmc-restore-error">
+              Restore refused: {restoreError}
             </p>
           )}
         </div>
