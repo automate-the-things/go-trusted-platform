@@ -332,7 +332,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `PlatformIAMService.CreateTenant` | `POST /tenants` | `(dashboard)/iam/tenants/page.tsx` | - | `real-server/iam-groups-members.spec.ts` | covered |
 | `PlatformIAMService.GetTenant` | `GET /tenants/{tenant}` | - | - | - | missing |
 | `PlatformIAMService.ListTenants` | `GET /tenants` | `(dashboard)/iam/tenants/page.tsx` | - | `real-server/iam-groups-members.spec.ts` | covered |
-| `PlatformIAMService.UpdateTenant` | `PUT /tenants/{tenant}` | - | - | - | missing |
+| `PlatformIAMService.UpdateTenant` | `PUT /tenants/{tenant}` | `(dashboard)/iam/tenants/page.tsx` | - | `real-server/iam-groups-members.spec.ts` | covered |
 | `PlatformIAMService.DeleteTenant` | `DELETE /tenants/{tenant}` | `(dashboard)/iam/tenants/page.tsx` | - | `real-server/iam-groups-members.spec.ts` | covered |
 | `PlatformIAMService.CreatePolicy` | `POST /policies` | `(dashboard)/iam/policies/new/page.tsx` | - | - | partial |
 | `PlatformIAMService.GetPolicy` | `GET /policies/{id}` | `(dashboard)/iam/policies/[name]/page.tsx` | - | - | partial |
