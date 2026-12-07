@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"math/big"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/uefi"
 )
 
@@ -139,4 +141,60 @@ func TestStagedUpgrade_VerifyStagedImage(t *testing.T) {
 			t.Fatalf("err = %v, want ErrStagedImageRejected for an unsigned image", err)
 		}
 	})
+}
+
+func TestNewStagedUpgradeFromConfig(t *testing.T) {
+	t.Run("unset leaves the staged upgrade off", func(t *testing.T) {
+		for _, cfg := range []*config.LUKS{nil, {}} {
+			up, err := NewStagedUpgradeFromConfig(cfg, nil)
+			if err != nil || up != nil {
+				t.Fatalf("NewStagedUpgradeFromConfig = %v, %v; want nil, nil", up, err)
+			}
+		}
+	})
+
+	t.Run("configured signer is the one images are verified against", func(t *testing.T) {
+		signer := stagedUpgradeTestCert(t, "release-signer")
+		path := filepath.Join(t.TempDir(), "release-signer.pem")
+		if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: signer.Raw}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg := &config.LUKS{ReleaseSignerCert: path}
+
+		up, err := NewStagedUpgradeFromConfig(cfg, nil, WithStagedImageVerifier(&fakeStagedImageVerifier{cert: signer}))
+		if err != nil || up == nil {
+			t.Fatalf("NewStagedUpgradeFromConfig = %v, %v", up, err)
+		}
+		if err := up.VerifyStagedImage(stagedImageFile(t)); err != nil {
+			t.Fatalf("image signed by the configured signer: %v", err)
+		}
+
+		other := stagedUpgradeTestCert(t, "someone-else")
+		up, _ = NewStagedUpgradeFromConfig(cfg, nil, WithStagedImageVerifier(&fakeStagedImageVerifier{cert: other}))
+		if err := up.VerifyStagedImage(stagedImageFile(t)); !errors.Is(err, ErrStagedImageRejected) {
+			t.Fatalf("image signed by another certificate: err = %v, want ErrStagedImageRejected", err)
+		}
+	})
+
+	t.Run("unreadable signer fails", func(t *testing.T) {
+		cfg := &config.LUKS{ReleaseSignerCert: filepath.Join(t.TempDir(), "absent.pem")}
+		up, err := NewStagedUpgradeFromConfig(cfg, nil)
+		var rerr *config.ErrReleaseSignerCert
+		if up != nil || !errors.As(err, &rerr) {
+			t.Fatalf("NewStagedUpgradeFromConfig = %v, %v; want nil, *config.ErrReleaseSignerCert", up, err)
+		}
+	})
+}
+
+func TestLUKSBackend_WithStagedUpgrade(t *testing.T) {
+	if got := NewLUKSBackend(nil).StagedUpgrade(); got != nil {
+		t.Fatalf("default backend StagedUpgrade() = %v, want nil", got)
+	}
+	up, err := NewStagedUpgrade(stagedUpgradeTestCert(t, "release-signer"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := NewLUKSBackend(nil, WithLUKSStagedUpgrade(up)).StagedUpgrade(); got != up {
+		t.Fatalf("StagedUpgrade() = %v, want the configured one", got)
+	}
 }
