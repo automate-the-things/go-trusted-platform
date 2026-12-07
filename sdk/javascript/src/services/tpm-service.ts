@@ -410,6 +410,14 @@ export class TPMService extends BaseService {
     return this.client.post<VerifyQuoteResponse>(this.buildUrl('/quote/verify'), request);
   }
 
+  /**
+   * Certify: the IAK certifies that the key at a persistent handle is
+   * resident in this TPM, over the caller's nonce (TPM2_Certify).
+   */
+  async certify(request: CertifyRequest): Promise<ApiResponse<CertifyResponse>> {
+    return this.client.post<CertifyResponse>(this.buildUrl('/certify'), request);
+  }
+
   // =========================================================================
   // Event Log and PCR Operations
   // =========================================================================
@@ -518,14 +526,6 @@ export class TPMService extends BaseService {
    * @param request - Number of bytes
    * @returns Random bytes
    */
-  /**
-   * Certify: the IAK certifies that the key at a persistent handle is
-   * resident in this TPM, over the caller's nonce (TPM2_Certify).
-   */
-  async certify(request: CertifyRequest): Promise<ApiResponse<CertifyResponse>> {
-    return this.client.post<CertifyResponse>(this.buildUrl('/certify'), request);
-  }
-
   async getRandom(request: GetRandomRequest): Promise<ApiResponse<GetRandomResponse>> {
     return this.client.post<GetRandomResponse>(this.buildUrl('/random'), request);
   }
