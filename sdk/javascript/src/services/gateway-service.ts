@@ -20,6 +20,9 @@ import type {
   WithdrawPrefixResponse,
   ListAnnouncedPrefixesResponse,
   ListIPAMPoolsResponse,
+  IPAMPoolWriteRequest,
+  IPAMPoolRecord,
+  IPAMPoolActionResponse,
   AllocateIPRequest,
   AllocateIPResponse,
   ReleaseIPRequest,
@@ -28,8 +31,104 @@ import type {
   ListAllocationsResponse,
   GatewaySnapshot,
   ListGatewayStateResponse,
+  ListGatewaySnapshotsResponse,
+  GetGatewaySnapshotResponse,
+  ListGatewayAdmittedVTEPsResponse,
+  GetGatewayAdmittedVTEPResponse,
   GetNAT64StatusResponse,
 } from '../types/gateway.js';
+
+/** The web service's IPAM pool route (pkg/webservice/v1/rest/gateway/ipam.go). */
+const IPAM_POOLS_PATH = '/v1/sdn/gateway/ipam/pools';
+
+// Admitted VTEPs are served at the same path on the web service and the
+// daemon transport (pkg/webservice/v1/rest/gateway/snapshot.go), outside
+// this service's /v1/gateway basePath.
+const ADMITTED_VTEPS_PATH = '/v1/sdn/gateway/overlay/vteps';
+
+// Proto map fields of the snapshot: their keys are data, never renamed.
+const SNAPSHOT_MAP_FIELDS = new Set(['annotations', 'components', 'ct_zones']);
+
+// The snapshot's 64-bit integer fields (snake_case), which protojson writes
+// as decimal strings and the store's JSON as numbers.
+const SNAPSHOT_INT64_FIELDS = new Set([
+  'uptime_seconds',
+  'refused_bindings',
+  'refused_replays',
+  'punted',
+  'answered',
+  'meter_dropped',
+  'queue_dropped',
+  'fell_through',
+  'prefixes_received',
+  'prefixes_accepted',
+  'prefixes_sent',
+  'messages_received',
+  'messages_sent',
+  'failure_transitions',
+  'tx_interval_ms',
+  'rx_interval_ms',
+  'rx_bytes',
+  'tx_bytes',
+  'rx_packets',
+  'tx_packets',
+  'rekey_seconds',
+  'device_id',
+  'profile_id',
+]);
+
+function snakeCase(key: string): string {
+  return key.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
+}
+
+function storeValue(key: string, value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => storeValue(key, item));
+  }
+  if (value !== null && typeof value === 'object') {
+    if (SNAPSHOT_MAP_FIELDS.has(key)) {
+      return { ...(value as Record<string, unknown>) };
+    }
+    return storeObject(value as Record<string, unknown>);
+  }
+  if (typeof value === 'string' && SNAPSHOT_INT64_FIELDS.has(key) && /^-?\d+$/.test(value)) {
+    const n = Number(value);
+    // A counter past 2^53 stays a string rather than losing precision.
+    return Number.isSafeInteger(n) ? n : value;
+  }
+  return value;
+}
+
+function storeObject(message: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [wireKey, value] of Object.entries(message)) {
+    // protojson writes an unset message as null; the store's JSON leaves a
+    // section the gateway does not run out altogether.
+    if (value === null || value === undefined) {
+      continue;
+    }
+    const key = snakeCase(wireKey);
+    out[key] = storeValue(key, value);
+  }
+  return out;
+}
+
+/**
+ * Turns a protojson `GatewaySnapshot` (camelCase keys, null for an unset
+ * section, 64-bit counters as strings) into the snake_case
+ * {@link GatewaySnapshot} the control-plane store read answers.
+ */
+export function snapshotFromProtoJSON(message: unknown): GatewaySnapshot {
+  if (message === null || typeof message !== 'object') {
+    return message as GatewaySnapshot;
+  }
+  return storeObject(message as Record<string, unknown>) as unknown as GatewaySnapshot;
+}
+
+// The admitted VTEP routes read the gateway from the gateway_id query.
+function gatewayQuery(gatewayId?: string): string {
+  return gatewayId ? `?gateway_id=${encodeURIComponent(gatewayId)}` : '';
+}
 
 /**
  * Gateway Service class
@@ -130,6 +229,74 @@ export class GatewayService extends BaseService {
   }
 
   // =========================================================================
+  // GatewayService snapshot RPCs on the web service (#2051)
+  // =========================================================================
+
+  /**
+   * List every reported gateway's snapshot through the `ListGatewaySnapshots`
+   * RPC (`GET /api/v1/gateway/snapshots`). Each snapshot comes back in the
+   * snake_case {@link GatewaySnapshot} shape, as {@link listState} answers.
+   *
+   * @returns Every reported gateway's snapshot
+   */
+  async listSnapshots(): Promise<ApiResponse<ListGatewaySnapshotsResponse>> {
+    const response = await this.client.get<ListGatewaySnapshotsResponse>(this.buildUrl('/snapshots'));
+    if (!response.success || response.data === undefined) {
+      return response;
+    }
+    const snapshots = Array.isArray(response.data.snapshots) ? response.data.snapshots : [];
+    return { ...response, data: { snapshots: snapshots.map((s) => snapshotFromProtoJSON(s)) } };
+  }
+
+  /**
+   * Get one gateway's snapshot through the `GetGatewaySnapshot` RPC
+   * (`GET /api/v1/gateway/snapshots/{gateway_id}`), in the snake_case
+   * {@link GatewaySnapshot} shape.
+   *
+   * @param gatewayId - The reporting gateway's id
+   * @returns That gateway's snapshot
+   */
+  async getSnapshot(gatewayId: string): Promise<ApiResponse<GetGatewaySnapshotResponse>> {
+    const response = await this.client.get<GetGatewaySnapshotResponse>(
+      this.buildUrl(`/snapshots/${encodeURIComponent(gatewayId)}`)
+    );
+    if (!response.success || response.data?.snapshot === undefined || response.data.snapshot === null) {
+      return response;
+    }
+    return { ...response, data: { snapshot: snapshotFromProtoJSON(response.data.snapshot) } };
+  }
+
+  /**
+   * List the VTEPs the gateway's overlay admitted
+   * (`GET /api/v1/sdn/gateway/overlay/vteps`).
+   *
+   * @param gatewayId - A reporting gateway's id; omitted reads this node's
+   *   own overlay
+   * @returns The admitted VTEPs
+   */
+  async listAdmittedVTEPs(gatewayId?: string): Promise<ApiResponse<ListGatewayAdmittedVTEPsResponse>> {
+    return this.client.get<ListGatewayAdmittedVTEPsResponse>(
+      `${ADMITTED_VTEPS_PATH}${gatewayQuery(gatewayId)}`
+    );
+  }
+
+  /**
+   * Get one admitted VTEP by its address
+   * (`GET /api/v1/sdn/gateway/overlay/vteps/{vtep}`). An address that is not
+   * an IP is answered 400 by the server.
+   *
+   * @param vtep - The VTEP address
+   * @param gatewayId - A reporting gateway's id; omitted reads this node's
+   *   own overlay
+   * @returns The admitted VTEP
+   */
+  async getAdmittedVTEP(vtep: string, gatewayId?: string): Promise<ApiResponse<GetGatewayAdmittedVTEPResponse>> {
+    return this.client.get<GetGatewayAdmittedVTEPResponse>(
+      `${ADMITTED_VTEPS_PATH}/${encodeURIComponent(vtep)}${gatewayQuery(gatewayId)}`
+    );
+  }
+
+  // =========================================================================
   // NAT64 Operations
   // =========================================================================
 
@@ -222,6 +389,54 @@ export class GatewayService extends BaseService {
    */
   async listIPAMPools(): Promise<ApiResponse<ListIPAMPoolsResponse>> {
     return this.client.get<ListIPAMPoolsResponse>(this.buildUrl('/ipam/pools'));
+  }
+
+  // Pool create, get, update and delete are served only by the web
+  // service's IPAMRouter (pkg/webservice/v1/rest/gateway/ipam.go) under
+  // /api/v1/sdn/gateway/ipam/pools, so these paths are absolute rather than
+  // built from basePath, and they speak that router's JSON
+  // (IPAMPoolWriteRequest / IPAMPoolRecord), not the proto JSON of IPAMPool.
+
+  /**
+   * Create an IPAM pool
+   *
+   * @param request - The pool to create
+   * @returns The created pool
+   */
+  async createIPAMPool(request: IPAMPoolWriteRequest): Promise<ApiResponse<IPAMPoolRecord>> {
+    return this.client.post<IPAMPoolRecord>(IPAM_POOLS_PATH, request);
+  }
+
+  /**
+   * Get one IPAM pool
+   *
+   * @param id - The pool id
+   * @returns The pool
+   */
+  async getIPAMPool(id: string): Promise<ApiResponse<IPAMPoolRecord>> {
+    return this.client.get<IPAMPoolRecord>(`${IPAM_POOLS_PATH}/${encodeURIComponent(id)}`);
+  }
+
+  /**
+   * Update an IPAM pool
+   *
+   * @param id - The pool id
+   * @param request - The fields to change; an omitted reserved or range
+   *   field keeps the pool's value
+   * @returns The updated pool
+   */
+  async updateIPAMPool(id: string, request: IPAMPoolWriteRequest): Promise<ApiResponse<IPAMPoolRecord>> {
+    return this.client.put<IPAMPoolRecord>(`${IPAM_POOLS_PATH}/${encodeURIComponent(id)}`, request);
+  }
+
+  /**
+   * Delete an IPAM pool
+   *
+   * @param id - The pool id
+   * @returns The delete result
+   */
+  async deleteIPAMPool(id: string): Promise<ApiResponse<IPAMPoolActionResponse>> {
+    return this.client.delete<IPAMPoolActionResponse>(`${IPAM_POOLS_PATH}/${encodeURIComponent(id)}`);
   }
 
   /**

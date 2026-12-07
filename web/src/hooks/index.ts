@@ -95,6 +95,8 @@ export { useVTPMRuntime, base64ToText, hexToBase64 } from './use-vtpm-runtime';
 export type { VTPMRunState } from './use-vtpm-runtime';
 
 export { useReportedGateways } from './use-reported-gateways';
+export { useGatewaySnapshots, useGatewaySnapshot } from './use-gateway-snapshots';
+export type { UseGatewaySnapshotsResult, UseGatewaySnapshotResult } from './use-gateway-snapshots';
 export { useOverlayVteps } from './use-overlay-vteps';
 export { useSwitches } from './use-switches';
 export { useRegistry, encodeRepository } from './use-registry';

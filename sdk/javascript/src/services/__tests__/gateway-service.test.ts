@@ -34,7 +34,7 @@ describe('GatewayService', () => {
     service = new GatewayService(mockClient);
   });
 
-  function expectOnly(verb: 'get' | 'post' | 'delete'): void {
+  function expectOnly(verb: 'get' | 'post' | 'put' | 'delete'): void {
     for (const other of ['get', 'post', 'put', 'patch', 'delete'] as const) {
       if (other !== verb) {
         expect(mockClient[other]).not.toHaveBeenCalled();
@@ -93,6 +93,109 @@ describe('GatewayService', () => {
       await service.deleteState('a/b');
 
       expect(mockClient.delete).toHaveBeenCalledWith('/v1/gateway/state/a%2Fb');
+    });
+  });
+
+  // The web service's SnapshotRouter (pkg/webservice/v1/rest/gateway/
+  // snapshot.go) answers these four reads with protojson: camelCase keys,
+  // unset messages as null, 64-bit integers as decimal strings.
+  describe('snapshots and admitted VTEPs', () => {
+    const wireSnapshot = {
+      gatewayId: 'gw-1',
+      hostname: 'edge-1',
+      mode: 'router',
+      reportedAt: '2026-12-07T00:00:00Z',
+      receivedAt: '2026-12-07T00:00:01Z',
+      health: null,
+      bgp: { routerId: '192.0.2.1', sessions: [{ peerAddress: '192.0.2.2', prefixesReceived: '12' }] },
+      services: [{ name: 'bgp', active: true }],
+      tunnels: [{ name: 'wg0', rxBytes: '18446744073709551615' }],
+      uplinks: [],
+      hostFirewall: null,
+      annotations: { 'rack.position': 'u12', camelKey: 'kept' },
+    };
+
+    it('getSnapshot GETs /v1/gateway/snapshots/{id} with the id encoded', async () => {
+      await service.getSnapshot('gw/1 a');
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/gateway/snapshots/gw%2F1%20a');
+    });
+
+    it('getSnapshot answers the snapshot in the snake_case GatewaySnapshot shape', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: { snapshot: wireSnapshot } });
+
+      const result = await service.getSnapshot('gw-1');
+
+      expect(result.success).toBe(true);
+      const snap = result.data?.snapshot;
+      expect(snap?.gateway_id).toBe('gw-1');
+      expect(snap?.reported_at).toBe('2026-12-07T00:00:00Z');
+      expect(snap?.received_at).toBe('2026-12-07T00:00:01Z');
+      // An unset section is absent, as in the store's JSON, never null.
+      expect(snap).not.toHaveProperty('health');
+      expect(snap).not.toHaveProperty('host_firewall');
+      expect(snap?.uplinks).toEqual([]);
+      expect(snap?.bgp).toEqual({
+        router_id: '192.0.2.1',
+        sessions: [{ peer_address: '192.0.2.2', prefixes_received: 12 }],
+      });
+      // A counter past 2^53 stays a string rather than losing precision.
+      expect(snap?.tunnels).toEqual([{ name: 'wg0', rx_bytes: '18446744073709551615' }]);
+      // Annotation keys are the gateway's own, never renamed.
+      expect(snap?.annotations).toEqual({ 'rack.position': 'u12', camelKey: 'kept' });
+    });
+
+    it('listSnapshots GETs /v1/gateway/snapshots and normalises every snapshot', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: { snapshots: [wireSnapshot] } });
+
+      const result = await service.listSnapshots();
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/gateway/snapshots');
+      expect(result.data?.snapshots.map((s) => s.gateway_id)).toEqual(['gw-1']);
+      expect(result.data?.snapshots[0]?.bgp?.router_id).toBe('192.0.2.1');
+    });
+
+    it('listSnapshots answers an empty list when the server sends none', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: { snapshots: [] } });
+
+      const result = await service.listSnapshots();
+
+      expect(result.data?.snapshots).toEqual([]);
+    });
+
+    it('listAdmittedVTEPs GETs the absolute overlay path, not one under basePath', async () => {
+      await service.listAdmittedVTEPs();
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/overlay/vteps');
+    });
+
+    it('listAdmittedVTEPs puts a gateway id in the gateway_id query, encoded', async () => {
+      await service.listAdmittedVTEPs('gw/1');
+
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/overlay/vteps?gateway_id=gw%2F1');
+    });
+
+    it('getAdmittedVTEP GETs one VTEP by address, encoded, and returns the response', async () => {
+      const response = {
+        success: true,
+        data: { vtep: { vtep: 'fd00::1', deviceId: '7', hostname: 'node-1', verdictAt: null } },
+      };
+      vi.mocked(mockClient.get).mockResolvedValue(response);
+
+      const result = await service.getAdmittedVTEP('fd00::1');
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/overlay/vteps/fd00%3A%3A1');
+      expect(result).toBe(response);
+    });
+
+    it('getAdmittedVTEP puts a gateway id in the gateway_id query', async () => {
+      await service.getAdmittedVTEP('198.51.100.7', 'gw-1');
+
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/overlay/vteps/198.51.100.7?gateway_id=gw-1');
     });
   });
 
@@ -162,6 +265,39 @@ describe('GatewayService', () => {
       expect(mockClient.get).toHaveBeenCalledWith('/v1/gateway/ipam/pools');
     });
 
+    // Pool writes and single-pool reads are served only by the web service's
+    // IPAMRouter (pkg/webservice/v1/rest/gateway/ipam.go) under
+    // /api/v1/sdn/gateway/ipam/pools, with its own JSON (not the proto JSON).
+    it('createIPAMPool posts the pool', async () => {
+      const request = { name: 'lab', cidr: '198.51.100.0/24', zone: 'z1', description: 'lab pool' };
+      await service.createIPAMPool(request);
+
+      expectOnly('post');
+      expect(mockClient.post).toHaveBeenCalledWith('/v1/sdn/gateway/ipam/pools', request);
+    });
+
+    it('getIPAMPool reads one pool by id', async () => {
+      await service.getIPAMPool('pool/1 a');
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/ipam/pools/pool%2F1%20a');
+    });
+
+    it('updateIPAMPool puts the pool by id', async () => {
+      const request = { description: 'renamed', reserved: [], range_start: '' };
+      await service.updateIPAMPool('pool/1', request);
+
+      expectOnly('put');
+      expect(mockClient.put).toHaveBeenCalledWith('/v1/sdn/gateway/ipam/pools/pool%2F1', request);
+    });
+
+    it('deleteIPAMPool deletes by id', async () => {
+      await service.deleteIPAMPool('pool/1');
+
+      expectOnly('delete');
+      expect(mockClient.delete).toHaveBeenCalledWith('/v1/sdn/gateway/ipam/pools/pool%2F1');
+    });
+
     // The router registers POST /gateway/ipam/allocations and decodes an
     // AllocateIPRequest (pool_id, device_id, hostname) from the body.
     it('allocateIP POSTs /ipam/allocations with poolId, deviceId and hostname in the body', async () => {
@@ -216,12 +352,16 @@ describe('GatewayService', () => {
   });
 
   describe('errors', () => {
-    const cases: Array<[string, 'get' | 'post' | 'delete', (s: GatewayService) => Promise<unknown>]> = [
+    const cases: Array<[string, 'get' | 'post' | 'put' | 'delete', (s: GatewayService) => Promise<unknown>]> = [
       ['getStatus', 'get', (s) => s.getStatus()],
       ['setMode', 'post', (s) => s.setMode({ modes: 1 })],
       ['listState', 'get', (s) => s.listState()],
       ['getState', 'get', (s) => s.getState('example-gateway')],
       ['deleteState', 'delete', (s) => s.deleteState('example-gateway')],
+      ['listSnapshots', 'get', (s) => s.listSnapshots()],
+      ['getSnapshot', 'get', (s) => s.getSnapshot('example-gateway')],
+      ['listAdmittedVTEPs', 'get', (s) => s.listAdmittedVTEPs()],
+      ['getAdmittedVTEP', 'get', (s) => s.getAdmittedVTEP('198.51.100.7')],
       ['getNAT64Status', 'get', (s) => s.getNAT64Status()],
       ['getBGPStatus', 'get', (s) => s.getBGPStatus()],
       ['listBGPPeers', 'get', (s) => s.listBGPPeers()],
@@ -229,6 +369,10 @@ describe('GatewayService', () => {
       ['withdrawPrefix', 'delete', (s) => s.withdrawPrefix({ prefix: '198.51.100.0/24' })],
       ['listAnnouncedPrefixes', 'get', (s) => s.listAnnouncedPrefixes()],
       ['listIPAMPools', 'get', (s) => s.listIPAMPools()],
+      ['createIPAMPool', 'post', (s) => s.createIPAMPool({ name: 'lab', cidr: '198.51.100.0/24' })],
+      ['getIPAMPool', 'get', (s) => s.getIPAMPool('p1')],
+      ['updateIPAMPool', 'put', (s) => s.updateIPAMPool('p1', { description: 'x' })],
+      ['deleteIPAMPool', 'delete', (s) => s.deleteIPAMPool('p1')],
       ['allocateIP', 'post', (s) => s.allocateIP({ poolId: 'p1' })],
       ['releaseIP', 'delete', (s) => s.releaseIP({ ip: '198.51.100.5' })],
       ['listAllocations', 'get', (s) => s.listAllocations({ poolId: 'p1' })],
