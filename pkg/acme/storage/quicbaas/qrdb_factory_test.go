@@ -562,3 +562,34 @@ func TestQRDBFactory_CertificateDAOIsPlainQRDB(t *testing.T) {
 		t.Fatalf("PutIfAbsent=%d Put=%d, want 0 and 1", store.putIfAbsentCalls, store.putCount("acme_certificates/2"))
 	}
 }
+
+// TestQRDBFactory_CertificateCreateUsesSaveIfAbsent: an issued certificate
+// is created once; a second create with the same ID is a conflict and the
+// first certificate stays as stored.
+func TestQRDBFactory_CertificateCreateUsesSaveIfAbsent(t *testing.T) {
+	f, store := newTestQRDBFactory(t)
+	dao, err := f.CertificateDAO()
+	if err != nil {
+		t.Fatalf("CertificateDAO: %v", err)
+	}
+	ctx := context.Background()
+	creator := creatorOf(t, dao)
+	if err := creator.Create(ctx, &trustedca.ACMECertificateEntity{ID: 4, PEM: "first"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if store.putIfAbsentCalls != 1 || store.putCount("acme_certificates/4") != 0 {
+		t.Fatalf("PutIfAbsent=%d Put=%d, want 1 and 0", store.putIfAbsentCalls, store.putCount("acme_certificates/4"))
+	}
+	err = creator.Create(ctx, &trustedca.ACMECertificateEntity{ID: 4, PEM: "second"})
+	var conflict ACMECreateConflictError
+	if !errors.As(err, &conflict) || conflict.EntityType != "certificate" {
+		t.Fatalf("second Create = %v, want ACMECreateConflictError for certificate", err)
+	}
+	got, err := dao.Get(ctx, 4)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.PEM != "first" {
+		t.Fatalf("PEM = %q, want %q (first create kept)", got.PEM, "first")
+	}
+}
