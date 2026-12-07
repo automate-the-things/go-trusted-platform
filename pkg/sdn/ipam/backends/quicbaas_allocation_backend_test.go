@@ -1,0 +1,57 @@
+package backends
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
+)
+
+func TestQuicBaaSBackend_EntityAllocations_ReadsThroughStore(t *testing.T) {
+	ctx := context.Background()
+	backend, client := newEntityPoolBackend(t)
+	require.NotNil(t, backend.allocs, "Store set: allocations live in the entity store")
+	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-a", "alpha", "10.50.0.0/24")))
+	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-b", "beta", "10.51.0.0/24")))
+
+	a1 := &ipam.Allocation{IP: netip.MustParseAddr("10.50.0.10"), PoolID: "pool-a", DeviceID: "dev-1", Status: ipam.AllocationStatusActive}
+	a2 := &ipam.Allocation{IP: netip.MustParseAddr("10.50.0.11"), PoolID: "pool-a", DeviceID: "dev-2", Status: ipam.AllocationStatusActive}
+	b1 := &ipam.Allocation{IP: netip.MustParseAddr("10.51.0.10"), PoolID: "pool-b", DeviceID: "dev-3", Status: ipam.AllocationStatusActive}
+	for _, a := range []*ipam.Allocation{a1, a2, b1} {
+		require.NoError(t, backend.allocs.create(ctx, a))
+	}
+
+	got, err := backend.GetAllocation(ctx, a1.IP)
+	require.NoError(t, err)
+	require.Equal(t, "dev-1", got.DeviceID)
+	require.Equal(t, "pool-a", got.PoolID)
+
+	_, err = backend.GetAllocation(ctx, netip.MustParseAddr("10.50.0.99"))
+	require.True(t, errors.Is(err, ipam.ErrAllocationNotFound), "free address: %v", err)
+	_, err = backend.GetAllocation(ctx, netip.Addr{})
+	require.True(t, errors.Is(err, ipam.ErrInvalidIP), "invalid address: %v", err)
+
+	inA, err := backend.GetAllocationsByPool(ctx, "pool-a")
+	require.NoError(t, err)
+	require.Len(t, inA, 2)
+	devices := map[string]bool{}
+	for _, a := range inA {
+		require.Equal(t, "pool-a", a.PoolID)
+		devices[a.DeviceID] = true
+	}
+	require.Equal(t, map[string]bool{"dev-1": true, "dev-2": true}, devices)
+
+	inB, err := backend.GetAllocationsByPool(ctx, "pool-b")
+	require.NoError(t, err)
+	require.Len(t, inB, 1)
+
+	_, err = backend.GetAllocationsByPool(ctx, "")
+	require.True(t, errors.Is(err, ipam.ErrInvalidPoolID), "empty pool ID: %v", err)
+
+	// The reads go through the PoolID index: no raw allocation row exists.
+	require.Zero(t, countRows(t, client, entityTypeAllocation))
+}
