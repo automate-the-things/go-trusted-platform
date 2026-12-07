@@ -99,7 +99,7 @@ func TestTenantBarrierLifecycleThroughGRPCServer(t *testing.T) {
 		passphrase          map[string][]byte
 	}{map[string]bool{}, map[string]bool{}, map[string][]byte{}}
 	factoryCalls := 0
-	factory := func() (quicbaassdk.QRDBTenantClient, error) {
+	factory := func(string) (quicbaassdk.QRDBTenantClient, error) {
 		mu.Lock()
 		factoryCalls++
 		mu.Unlock()

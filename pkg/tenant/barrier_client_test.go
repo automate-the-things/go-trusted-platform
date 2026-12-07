@@ -87,7 +87,7 @@ func TestSDKTenantBarrierClient_InitPassphraseResponseAccepted(t *testing.T) {
 }
 
 func TestPerTenantBarrierClient_UnknownTenantAddsNoEntry(t *testing.T) {
-	bc := NewPerTenantBarrierClient(func() (quicbaassdk.QRDBTenantClient, error) {
+	bc := NewPerTenantBarrierClient(func(string) (quicbaassdk.QRDBTenantClient, error) {
 		f := newFakeQRDBTenants()
 		f.missing["ghost"] = true
 		return f, nil
@@ -179,7 +179,7 @@ func TestPerTenantBarrierClient_SlowLookupDoesNotBlockCachedTenant(t *testing.T)
 	entered := make(chan string, 1)
 	release := make(chan struct{})
 	var closed atomic.Int32
-	bc := NewPerTenantBarrierClient(func() (quicbaassdk.QRDBTenantClient, error) {
+	bc := NewPerTenantBarrierClient(func(string) (quicbaassdk.QRDBTenantClient, error) {
 		return &gatedTenantClient{fakeQRDBTenants: newFakeQRDBTenants(), gate: "slow", entered: entered, release: release, closed: &closed}, nil
 	})
 	ctx := context.Background()
@@ -208,7 +208,7 @@ func TestPerTenantBarrierClient_SlowLookupDoesNotBlockCachedTenant(t *testing.T)
 func TestPerTenantBarrierClient_DiscardedClientNotClosed(t *testing.T) {
 	t.Run("unknown tenant", func(t *testing.T) {
 		var closed atomic.Int32
-		bc := NewPerTenantBarrierClient(func() (quicbaassdk.QRDBTenantClient, error) {
+		bc := NewPerTenantBarrierClient(func(string) (quicbaassdk.QRDBTenantClient, error) {
 			f := newFakeQRDBTenants()
 			f.missing["ghost"] = true
 			return &gatedTenantClient{fakeQRDBTenants: f, closed: &closed}, nil
@@ -224,7 +224,7 @@ func TestPerTenantBarrierClient_DiscardedClientNotClosed(t *testing.T) {
 		entered := make(chan string, 2)
 		release := make(chan struct{})
 		var closed atomic.Int32
-		bc := NewPerTenantBarrierClient(func() (quicbaassdk.QRDBTenantClient, error) {
+		bc := NewPerTenantBarrierClient(func(string) (quicbaassdk.QRDBTenantClient, error) {
 			return &gatedTenantClient{fakeQRDBTenants: newFakeQRDBTenants(), gate: "t", entered: entered, release: release, closed: &closed}, nil
 		})
 		ctx := context.Background()
@@ -430,7 +430,7 @@ func TestSDKTenantBarrierClient_ForwardsEachVerb(t *testing.T) {
 // isolation), and repeated calls for one tenant reuse its bound client.
 func TestPerTenantBarrierClient_TwoTenantsUseDistinctClients(t *testing.T) {
 	var made []*fakeQRDBTenants
-	bc := NewPerTenantBarrierClient(func() (quicbaassdk.QRDBTenantClient, error) {
+	bc := NewPerTenantBarrierClient(func(string) (quicbaassdk.QRDBTenantClient, error) {
 		f := newFakeQRDBTenants()
 		made = append(made, f)
 		return f, nil
@@ -475,7 +475,7 @@ func TestPerTenantBarrierClient_BoundClientRefusesOtherTenant(t *testing.T) {
 
 func TestPerTenantBarrierClient_FactoryErrorNotCached(t *testing.T) {
 	calls := 0
-	bc := NewPerTenantBarrierClient(func() (quicbaassdk.QRDBTenantClient, error) {
+	bc := NewPerTenantBarrierClient(func(string) (quicbaassdk.QRDBTenantClient, error) {
 		calls++
 		if calls == 1 {
 			return nil, errors.New("qrdb down")
@@ -502,7 +502,7 @@ func TestPerTenantBarrierClient_FactoryErrorNotCached(t *testing.T) {
 // drops the QRDB client bound to it, so the per-tenant map does not grow
 // with every tenant ever deleted.
 func TestManager_DeleteTenantEvictsPerTenantBarrierClient(t *testing.T) {
-	bc := NewPerTenantBarrierClient(func() (quicbaassdk.QRDBTenantClient, error) {
+	bc := NewPerTenantBarrierClient(func(string) (quicbaassdk.QRDBTenantClient, error) {
 		return newFakeQRDBTenants(), nil
 	})
 	iamClient := newMockIAMClient()
@@ -550,7 +550,7 @@ func TestManager_DeleteTenantEvictsPerTenantBarrierClient(t *testing.T) {
 // is the shared QRDB transport.
 func TestPerTenantBarrierClient_ForgetDoesNotCloseClient(t *testing.T) {
 	var closed atomic.Int32
-	bc := NewPerTenantBarrierClient(func() (quicbaassdk.QRDBTenantClient, error) {
+	bc := NewPerTenantBarrierClient(func(string) (quicbaassdk.QRDBTenantClient, error) {
 		return &gatedTenantClient{fakeQRDBTenants: newFakeQRDBTenants(), closed: &closed}, nil
 	})
 	if _, err := bc.TenantBarrierStatus(context.Background(), &quicbaassdk.QRDBTenantBarrierStatusRequest{TenantID: "t"}); err != nil {
@@ -581,17 +581,17 @@ func TestPerTenantBarrierClient_ForgetDoesNotCloseClient(t *testing.T) {
 func TestProbeTenantClientFactory_UnusableFactoryRefused(t *testing.T) {
 	for name, f := range map[string]TenantClientFactory{
 		"nil factory": nil,
-		"factory error": func() (quicbaassdk.QRDBTenantClient, error) {
+		"factory error": func(string) (quicbaassdk.QRDBTenantClient, error) {
 			return nil, errors.New("qrdb down")
 		},
-		"nil client": func() (quicbaassdk.QRDBTenantClient, error) { return nil, nil },
+		"nil client": func(string) (quicbaassdk.QRDBTenantClient, error) { return nil, nil },
 	} {
 		if err := ProbeTenantClientFactory(f); !errors.Is(err, ErrBarrierClientUnavailable) {
 			t.Errorf("%s: err = %v, want ErrBarrierClientUnavailable", name, err)
 		}
 	}
 	var closed atomic.Int32
-	err := ProbeTenantClientFactory(func() (quicbaassdk.QRDBTenantClient, error) {
+	err := ProbeTenantClientFactory(func(string) (quicbaassdk.QRDBTenantClient, error) {
 		return &gatedTenantClient{fakeQRDBTenants: newFakeQRDBTenants(), closed: &closed}, nil
 	})
 	if err != nil {
@@ -604,11 +604,85 @@ func TestProbeTenantClientFactory_UnusableFactoryRefused(t *testing.T) {
 	}
 }
 
+// fakeTenantService is the SDK's TenantService as production has it: every
+// Tenant() call answers the same shared QRDB tenant client.
+type fakeTenantService struct {
+	shared *fakeQRDBTenants
+	calls  int
+}
+
+func (s *fakeTenantService) Tenant() (quicbaassdk.QRDBTenantClient, error) {
+	s.calls++
+	return s.shared, nil
+}
+
+func TestPerTenantBarrierClient_FactoryResolvesByTenantID(t *testing.T) {
+	var asked []string
+	bc := NewPerTenantBarrierClient(func(tenantID string) (quicbaassdk.QRDBTenantClient, error) {
+		asked = append(asked, tenantID)
+		return newFakeQRDBTenants(), nil
+	})
+	ctx := context.Background()
+	for _, id := range []string{"tenant-a", "tenant-b", "tenant-a"} {
+		if _, err := bc.TenantBarrierStatus(ctx, &quicbaassdk.QRDBTenantBarrierStatusRequest{TenantID: id}); err != nil {
+			t.Fatalf("status %s: %v", id, err)
+		}
+	}
+	if len(asked) != 2 || asked[0] != "tenant-a" || asked[1] != "tenant-b" {
+		t.Fatalf("factory asked for %v, want [tenant-a tenant-b]", asked)
+	}
+}
+
+// The production factory hands every tenant the SDK's shared transport; the
+// per-tenant bound client is what keeps one tenant's barrier calls from ever
+// naming another tenant on that transport.
+func TestSDKTenantClientFactory_SharedTransportStaysTenantBound(t *testing.T) {
+	if SDKTenantClientFactory(nil) != nil {
+		t.Fatal("SDKTenantClientFactory(nil) != nil")
+	}
+	svc := &fakeTenantService{shared: newFakeQRDBTenants()}
+	bc := NewPerTenantBarrierClient(SDKTenantClientFactory(svc))
+	p, ok := bc.(*perTenantBarrierClient)
+	if !ok {
+		t.Fatalf("NewPerTenantBarrierClient = %T, want *perTenantBarrierClient", bc)
+	}
+	ctx := context.Background()
+	a, err := p.clientFor(ctx, "tenant-a")
+	if err != nil {
+		t.Fatalf("client for tenant-a: %v", err)
+	}
+	b, err := p.clientFor(ctx, "tenant-b")
+	if err != nil {
+		t.Fatalf("client for tenant-b: %v", err)
+	}
+	if a == b || a.tenantID != "tenant-a" || b.tenantID != "tenant-b" {
+		t.Fatalf("bound clients a=%q b=%q, want one per tenant", a.tenantID, b.tenantID)
+	}
+	if err := a.TenantBarrierSeal(ctx, &quicbaassdk.QRDBTenantBarrierSealRequest{TenantID: "tenant-b"}); !errors.Is(err, ErrBarrierTenantMismatch) {
+		t.Fatalf("tenant-a client sealing tenant-b: err = %v, want ErrBarrierTenantMismatch", err)
+	}
+	if _, err := b.TenantBarrierStatus(ctx, &quicbaassdk.QRDBTenantBarrierStatusRequest{TenantID: "tenant-a"}); !errors.Is(err, ErrBarrierTenantMismatch) {
+		t.Fatalf("tenant-b client reading tenant-a: err = %v, want ErrBarrierTenantMismatch", err)
+	}
+	if _, err := a.TenantBarrierStatus(ctx, &quicbaassdk.QRDBTenantBarrierStatusRequest{TenantID: "tenant-a"}); err != nil {
+		t.Fatalf("tenant-a status: %v", err)
+	}
+	if svc.calls != 2 {
+		t.Fatalf("TenantService.Tenant called %d times, want 2 (once per tenant)", svc.calls)
+	}
+	if len(svc.shared.seals) != 0 {
+		t.Fatalf("shared transport got seals %v, want none", svc.shared.seals)
+	}
+	if len(svc.shared.statuses) != 1 || svc.shared.statuses[0] != "tenant-a" {
+		t.Fatalf("shared transport got statuses %v, want [tenant-a]", svc.shared.statuses)
+	}
+}
+
 // TestManager_DeleteTenantWhenBarrierClientUnresolvable covers F7: a
 // barrier backend whose tenant client cannot be resolved does not block
 // tenant deletion.
 func TestManager_DeleteTenantWhenBarrierClientUnresolvable(t *testing.T) {
-	bc := NewPerTenantBarrierClient(func() (quicbaassdk.QRDBTenantClient, error) {
+	bc := NewPerTenantBarrierClient(func(string) (quicbaassdk.QRDBTenantClient, error) {
 		return nil, errors.New("qrdb unreachable")
 	})
 	iamClient := newMockIAMClient()
