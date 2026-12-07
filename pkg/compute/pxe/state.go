@@ -265,8 +265,14 @@ func (sm *StateManager) List(filter *DeviceFilter) []*DeviceInfo {
 	// devices are collected and sorted by ID before the page bounds are
 	// applied: adjacent pages of an unchanged inventory cover each device
 	// exactly once.
-	var matched []*DeviceInfo
+	// A store-backed manager queries the store's indexes instead.
+	// A store-backed manager queries the store's indexes instead; the cache
+	// scan below stops at once then.
+	matched, stored := sm.listStored(filter)
 	sm.devices.Range(func(key, value interface{}) bool {
+		if stored {
+			return false
+		}
 		entry := value.(*deviceEntry)
 		device := entry.device
 		if filter != nil && !filter.Matches(device) {
