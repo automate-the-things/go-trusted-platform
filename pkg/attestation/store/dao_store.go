@@ -32,6 +32,7 @@ import (
 const (
 	entityTypeAttestationManifest = "AttestationManifest"
 	entityTypeAttestationEvent    = "AttestationEvent"
+	entityTypeAttestationReport   = "AttestationReport"
 )
 
 // daoStorePageSize bounds one storage List call; the whole set is walked
@@ -98,6 +99,7 @@ type DAOStore struct {
 	logger    *logging.Logger
 	manifests *quicbaas.GenericDAO[*AttestationManifestEntity]
 	events    *quicbaas.GenericDAO[*AttestationEventEntity]
+	reports   *quicbaas.GenericDAO[*AttestationReportEntity]
 }
 
 var _ Store = (*DAOStore)(nil)
@@ -111,11 +113,14 @@ func NewDAOStore(storage quicbaas.Storage, logger *logging.Logger, opts ...quicb
 		func() *AttestationManifestEntity { return &AttestationManifestEntity{} }, logger, opts...)
 	events := quicbaas.NewGenericDAO[*AttestationEventEntity](storage, entityTypeAttestationEvent,
 		func() *AttestationEventEntity { return &AttestationEventEntity{} }, logger, opts...)
+	reports := quicbaas.NewGenericDAO[*AttestationReportEntity](storage, entityTypeAttestationReport,
+		func() *AttestationReportEntity { return &AttestationReportEntity{} }, logger, opts...)
 	return &DAOStore{
 		storage:   storage,
 		logger:    logger,
 		manifests: manifests,
 		events:    events,
+		reports:   reports,
 	}, nil
 }
 
@@ -313,6 +318,12 @@ func daoSnapshot[E any](ctx context.Context, s *DAOStore, entityType string, sha
 type ImportResult struct {
 	Manifests int
 	Events    int
+	// Reports counts the file reports the shared store now holds: written
+	// by this import or already there at the same collection time.
+	Reports int
+	// ReportsKept counts the file reports not imported because the shared
+	// store already holds a newer report for that device.
+	ReportsKept int
 }
 
 // ImportFileStore copies every manifest and event of src into dst,
@@ -350,6 +361,38 @@ func ImportFileStore(ctx context.Context, src *FileStore, dst *DAOStore) (Import
 			return res, &WrappedError{Msg: fmt.Sprintf("attestation/store: import event %s", e.ID), Err: err}
 		}
 		res.Events++
+	}
+	reports, err := src.readAllReportsStrict()
+	if err != nil {
+		return res, err
+	}
+	// The import runs at every daemon start, and the node-local files are
+	// not written once the node serves the shared store: a file report
+	// replaces a shared one only when it was collected later.
+	current, err := dst.Reports()
+	if err != nil {
+		return res, &WrappedError{Msg: "attestation/store: import reports: read shared reports", Err: err}
+	}
+	collected := make(map[string]time.Time, len(current))
+	for _, r := range current {
+		collected[r.DeviceID] = r.CollectedAt
+	}
+	for _, r := range reports {
+		if err := ctx.Err(); err != nil {
+			return res, err
+		}
+		if at, ok := collected[r.DeviceID]; ok && !r.CollectedAt.After(at) {
+			if at.After(r.CollectedAt) {
+				res.ReportsKept++
+			} else {
+				res.Reports++
+			}
+			continue
+		}
+		if err := dst.PutReport(r); err != nil {
+			return res, &WrappedError{Msg: fmt.Sprintf("attestation/store: import report %s", r.DeviceID), Err: err}
+		}
+		res.Reports++
 	}
 	return res, nil
 }

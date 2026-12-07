@@ -42,9 +42,18 @@ func (e ErrInvalidReportDeviceID) Error() string {
 	return "attestation store: device id " + e.DeviceID + " is not a valid report key"
 }
 
-func (s *FileStore) reportPath(deviceID string) (string, error) {
+// validReportDeviceID is the report-key rule every Store implementation
+// applies, so a device id the file store refuses is refused everywhere.
+func validReportDeviceID(deviceID string) error {
 	if deviceID == "" || deviceID != filepath.Base(deviceID) || strings.ContainsAny(deviceID, `/\`) || strings.HasPrefix(deviceID, ".") {
-		return "", ErrInvalidReportDeviceID{DeviceID: deviceID}
+		return ErrInvalidReportDeviceID{DeviceID: deviceID}
+	}
+	return nil
+}
+
+func (s *FileStore) reportPath(deviceID string) (string, error) {
+	if err := validReportDeviceID(deviceID); err != nil {
+		return "", err
 	}
 	return filepath.Join(s.root, reportsDir, deviceID+".json"), nil
 }
@@ -102,6 +111,22 @@ func (s *FileStore) Reports() ([]*reporting.Report, error) {
 			continue
 		}
 		out = append(out, &r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].DeviceID < out[j].DeviceID })
+	return out, nil
+}
+
+// readAllReportsStrict is the import reader: unlike Reports, a report file
+// that cannot be read or decoded, or that names no valid device, fails with
+// its path instead of being skipped.
+func (s *FileStore) readAllReportsStrict() ([]*reporting.Report, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out, err := readJSONDirStrict[reporting.Report](filepath.Join(s.root, reportsDir), func(r *reporting.Report) error {
+		return validReportDeviceID(r.DeviceID)
+	})
+	if err != nil {
+		return nil, err
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].DeviceID < out[j].DeviceID })
 	return out, nil
