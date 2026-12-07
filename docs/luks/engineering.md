@@ -342,6 +342,9 @@ owner change to the SPEC retires them.
 
 Other open items of the row: the go-luks2 v1.0.0-rc.2 move (#748) needs a
 go.mod/go.sum change, which is a module-bump lane's job. The FIPS keyslot
-restrictions (#28) are in `luks_fips.go` (`fipsAddKeyOptions`). FIDO2 Install
+restrictions (#28) are in `luks_fips.go` (`fipsAddKeyOptions`); every
+enrolment and a passphrase change are proven to leave an approved PBKDF2
+keyslot on a real header, and an argon2id request to be refused, in
+`luks_fips_header_test.go` (run under `GODEBUG=fips140=on`). FIDO2 Install
 asks for two touches (enrol, then derive the key from the persisted token);
 see [installer architecture, Steady state](../installer/architecture.md#steady-state).
