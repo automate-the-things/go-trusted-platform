@@ -50,6 +50,7 @@ export default function APIGatewayPage() {
     isLoading: reportedLoading,
     error: reportedError,
     withheld: reportedWithheld,
+    notConfigured: reportedNotConfigured,
     refetch: fetchReportedGateways,
   } = useGatewaySnapshots({ refreshMs: 30_000 });
   // Bumped by Refresh so the selected snapshot and admitted VTEPs reread.
@@ -397,12 +398,16 @@ export default function APIGatewayPage() {
               <Loader2 className="inline-block h-4 w-4 animate-spin mr-2" />
               Loading reported gateways…
             </p>
+          ) : reportedError && reportedNotConfigured ? (
+            <p data-testid="reported-gateways-not-configured" className="text-sm text-muted-foreground py-4">
+              The gateway service is not configured on this control plane: {reportedError}
+            </p>
           ) : reportedError ? (
-            <p className="text-sm text-destructive">
+            <p data-testid="reported-gateways-error" className="text-sm text-destructive">
               Failed to load: {reportedError}
             </p>
           ) : reportedGateways.length === 0 ? (
-            <p className="text-sm text-muted-foreground py-4">
+            <p data-testid="reported-gateways-empty" className="text-sm text-muted-foreground py-4">
               No gatewayd processes have reported yet. Start gatewayd
               with the platform CP base URL in its config to populate
               this view.
