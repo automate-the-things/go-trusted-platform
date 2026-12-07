@@ -74,20 +74,25 @@ export default function VTPMPage() {
   // Transform SDK bundles to local VTPM type for UI compatibility
   const vtpms: VTPM[] = useMemo(() => {
     if (!bundlesData?.bundles) return [];
-    let result = bundlesData.bundles.map((bundle) => ({
-      id: bundle.id,
-      name: bundle.manifest?.hostname || bundle.id,
-      state: 'active' as VTPM['state'],
-      vmId: bundle.id,
-      vmName: bundle.manifest?.hostname,
-      tpmVersion: '2.0',
-      createdAt: bundle.createdAt || new Date().toISOString(),
-      updatedAt: bundle.createdAt,
-      ekCertificate: bundle.manifest?.ekCertificate ? JSON.stringify(bundle.manifest.ekCertificate) : undefined,
-      aikCertificate: undefined,
-      pcrBanks: undefined,
-      pcrProfile: '',
-    }));
+    let result = bundlesData.bundles.map((bundle) => {
+      // The REST BundleResponse sends hostname at the top level and no
+      // manifest; a manifest's hostname is the fallback.
+      const hostname = bundle.hostname || bundle.manifest?.hostname || '';
+      return {
+        id: bundle.id,
+        name: hostname || bundle.id,
+        state: 'active' as VTPM['state'],
+        vmId: bundle.id,
+        vmName: hostname,
+        tpmVersion: '2.0',
+        createdAt: bundle.createdAt || new Date().toISOString(),
+        updatedAt: bundle.createdAt,
+        ekCertificate: bundle.manifest?.ekCertificate ? JSON.stringify(bundle.manifest.ekCertificate) : undefined,
+        aikCertificate: undefined,
+        pcrBanks: undefined,
+        pcrProfile: '',
+      };
+    });
 
     // Apply client-side search filter
     if (filters.search) {

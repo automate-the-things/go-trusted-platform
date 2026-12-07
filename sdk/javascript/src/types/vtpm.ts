@@ -162,6 +162,12 @@ export interface VTPMBundle {
   id: string;
   /** Bundle mode */
   mode: BundleMode;
+  /**
+   * Host name. The daemon REST listener's BundleResponse
+   * (pkg/api/rest/vtpm_handlers.go) sends it at the top level, json
+   * "hostname", omitted when empty.
+   */
+  hostname?: string;
   /** Manifest */
   manifest: VTPMManifest;
   /** TPM state */
