@@ -22,7 +22,9 @@ import "context"
 // (GetDeviceAttributes), tpm flush (FlushTransientContexts), and the IAK
 // verbs that change nothing on the daemon: tpm iak info (GetIAKInfo), csr
 // (CreateIAKCSR), certificate (GetIAKCertificate) and delete (DeleteIAK, which
-// the daemon refuses).
+// the daemon refuses), and the certificate installs (InstallIAKCertificate,
+// InstallIDevIDCertificate) with tpm idevid certificate (GetIDevIDCertificate)
+// to read back what the daemon holds.
 type IdentityCommands interface {
 	Name() string
 	Setup(ctx context.Context) error
@@ -36,6 +38,17 @@ type IdentityCommands interface {
 	IAKCSR(ctx context.Context, commonName string) (*CSRResult, error)
 	IAKCert(ctx context.Context) (*IdentityCertResult, error)
 	IAKDelete(ctx context.Context) (*IdentityDeleteResult, error)
+	IAKInstall(ctx context.Context, certPEM string) (*IdentityInstallResult, error)
+
+	IDevIDCert(ctx context.Context) (*IdentityCertResult, error)
+	IDevIDInstall(ctx context.Context, certPEM string) (*IdentityInstallResult, error)
+}
+
+// IdentityInstallResult is the parsed `tpm iak install -o json` and
+// `tpm idevid install -o json`.
+type IdentityInstallResult struct {
+	Installed bool   `json:"installed"`
+	Message   string `json:"message"`
 }
 
 // IdentityKeyInfoResult is the parsed `tpm iak info -o json`.

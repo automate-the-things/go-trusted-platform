@@ -32,9 +32,10 @@ import (
 // lifecycle clears the TPM.
 //
 // These subtests change no identity key and no certificate on the shared
-// daemon: the reads, a CSR, and the DeleteIAK refusal. The writing subtests
-// (IAK generate, IAK install, IDevID install, LDevID create) wait until the
-// daemon's identity state at start is pinned (docs/plans/2055.md, Risks).
+// daemon: the reads, a CSR, the DeleteIAK refusal, and the certificate
+// installs, which put back only what the daemon returned. IAK generate and
+// LDevID create, which make new keys, wait until the daemon's identity state
+// at start is pinned (docs/plans/2055.md, Risks).
 func TestIdentityCLI(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -143,4 +144,56 @@ func TestIdentityCLI(t *testing.T) {
 		assert.Equal(t, iak.HandlePresent, row.HandlePresent, "the refused delete left the IAK in place")
 		assert.Equal(t, iak.CertPresent, row.CertPresent, "the refused delete left the IAK certificate in place")
 	})
+
+	// The install subtests write back only the certificate the daemon
+	// already returned, so the shared daemon's identity is the same after
+	// them; a malformed PEM is refused and changes nothing.
+	idevid, ok := status.Object("IDevID")
+	require.True(t, ok, "tpm status lists the IDevID row")
+
+	t.Run("IAKInstall", func(t *testing.T) {
+		installRoundTrip(ctx, t, adapter, "IAK", iak, adapter.IAKCert, adapter.IAKInstall)
+	})
+
+	t.Run("IDevIDInstall", func(t *testing.T) {
+		installRoundTrip(ctx, t, adapter, "IDevID", idevid, adapter.IDevIDCert, adapter.IDevIDInstall)
+	})
+}
+
+// installRoundTrip drives one certificate install verb: a malformed PEM is
+// refused and leaves the status row as it was; when the row shows a
+// certificate, that same certificate is installed back and read back
+// unchanged.
+func installRoundTrip(
+	ctx context.Context,
+	t *testing.T,
+	adapter IdentityCommands,
+	name string,
+	before IdentityObjectStatus,
+	read func(context.Context) (*IdentityCertResult, error),
+	install func(context.Context, string) (*IdentityInstallResult, error),
+) {
+	t.Helper()
+
+	_, err := install(ctx, "not a certificate")
+	require.Error(t, err, "tpm %s install refuses a file with no PEM certificate", name)
+	after, err := adapter.Status(ctx)
+	require.NoError(t, err)
+	row, ok := after.Object(name)
+	require.True(t, ok)
+	assert.Equal(t, before.HandlePresent, row.HandlePresent, "the refused %s install left the key as it was", name)
+	assert.Equal(t, before.CertPresent, row.CertPresent, "the refused %s install left the certificate as it was", name)
+
+	if !before.CertPresent {
+		return
+	}
+	cert, err := read(ctx)
+	require.NoError(t, err, "tpm status shows a %s certificate, so it reads back", name)
+	result, err := install(ctx, cert.CertificatePEM)
+	require.NoError(t, err, "tpm %s install takes back the certificate the daemon returned", name)
+	assert.True(t, result.Installed, "tpm %s install reports the certificate installed", name)
+
+	again, err := read(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, cert.CertificatePEM, again.CertificatePEM, "the %s certificate is the one installed back", name)
 }
