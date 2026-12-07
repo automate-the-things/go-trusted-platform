@@ -107,7 +107,7 @@ func openAttestationStore(ctx context.Context, logger *logging.Logger, root stri
 		return nil, err
 	}
 	if logger != nil {
-		logger.Info("attestation file store imported", "root", root, "manifests", res.Manifests, "events", res.Events, "reports", res.Reports)
+		logger.Info("attestation file store imported", "root", root, "manifests", res.Manifests, "events", res.Events, "reports", res.Reports, "reports_kept_newer_shared", res.ReportsKept)
 	}
 	return ds, nil
 }
