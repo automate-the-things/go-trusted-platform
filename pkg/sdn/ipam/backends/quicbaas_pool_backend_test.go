@@ -278,6 +278,44 @@ func TestQuicBaaSBackend_NoStore_DeletePoolRefused(t *testing.T) {
 	require.ErrorIs(t, backend.DeletePool(ctx, ""), ipam.ErrInvalidPoolID)
 }
 
+// TestQuicBaaSBackend_NoStore_ReadsRefused: the by-ID, list and stats reads
+// run only on the qrdb entity store. A backend built without one (raw rows
+// not yet moved by MigrateLegacy) refuses them instead of reading the raw
+// pool and allocation rows.
+func TestQuicBaaSBackend_NoStore_ReadsRefused(t *testing.T) {
+	ctx := context.Background()
+	client := NewMockQuicBaaSClient()
+	backend, err := NewQuicBaaSBackend(client, nil)
+	require.NoError(t, err)
+	seedRawPool(t, client, entityTestPool("pool-raw", "raw", "10.59.0.0/24"))
+	ip := netip.MustParseAddr("10.59.0.10")
+	seedLegacyIPAM(t, client, nil, []*ipam.Allocation{{
+		ID: "alloc-raw", PoolID: "pool-raw", DeviceID: "dev-raw", IP: ip,
+		Status: ipam.AllocationStatusActive,
+	}})
+
+	_, err = backend.GetPool(ctx, "pool-raw")
+	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "get pool without a store: %v", err)
+	_, err = backend.ListPools(ctx)
+	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "list pools without a store: %v", err)
+	_, err = backend.ListPoolsByZone(ctx, "zone-a")
+	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "list pools by zone without a store: %v", err)
+	_, err = backend.GetPoolStats(ctx, "pool-raw")
+	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "pool stats without a store: %v", err)
+	_, err = backend.GetAllocation(ctx, ip)
+	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "get allocation without a store: %v", err)
+	_, err = backend.GetAllocationsByPool(ctx, "pool-raw")
+	require.True(t, errors.Is(err, ipam.ErrBackendUnavailable), "by-pool read without a store: %v", err)
+
+	// Argument checks still come first.
+	_, err = backend.GetPool(ctx, "")
+	require.ErrorIs(t, err, ipam.ErrInvalidPoolID)
+	_, err = backend.GetAllocation(ctx, netip.Addr{})
+	require.ErrorIs(t, err, ipam.ErrInvalidIP)
+	_, err = backend.GetAllocationsByPool(ctx, "")
+	require.ErrorIs(t, err, ipam.ErrInvalidPoolID)
+}
+
 // Concurrent creates of one name on the entity store leave exactly one
 // pool: the store's unique Name index decides, with no index row to drift.
 func TestQuicBaaSBackend_EntityPools_ConcurrentSameNameOneWins(t *testing.T) {
