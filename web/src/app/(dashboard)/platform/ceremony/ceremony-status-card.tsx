@@ -48,7 +48,7 @@ function initializedLabel(status?: CeremonyStatusResponse): string {
   return label === "Not initialized" ? label : UNAVAILABLE;
 }
 
-interface StatusState {
+export interface StatusState {
   status?: CeremonyStatusResponse;
   error?: string;
   loading: boolean;
@@ -56,9 +56,21 @@ interface StatusState {
 
 // refreshKey: a change fetches the status again. The last status stays on
 // screen until the new answer arrives.
-export function CeremonyStatusCard({ refreshKey = 0 }: { refreshKey?: number }) {
+export function CeremonyStatusCard({
+  refreshKey = 0,
+  onRead,
+}: {
+  refreshKey?: number;
+  // Told every status read, so the page can hold Init until the read says
+  // the ceremony has not run (#2042).
+  onRead?: (read: StatusState) => void;
+}) {
   const ceremony = useCeremony();
   const [state, setState] = React.useState<StatusState>({ loading: true });
+
+  React.useEffect(() => {
+    onRead?.(state);
+  }, [onRead, state]);
 
   React.useEffect(() => {
     let cancelled = false;

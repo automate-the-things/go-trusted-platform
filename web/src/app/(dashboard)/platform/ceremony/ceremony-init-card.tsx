@@ -31,6 +31,25 @@ import {
   type CeremonyInitRequest,
   type CeremonyInitResponse,
 } from "@/hooks/use-ceremony";
+import type { StatusState } from "./ceremony-status-card";
+
+// The status card's read of the ceremony, handed to the init card by the page.
+export type CeremonyStatusRead = StatusState;
+
+const LOCAL_GATE =
+  "First-boot operators initialize the ceremony at the local bootstrap gate.";
+
+// Why Init is held, or null when the status read says the ceremony has not
+// run. The bootstrap gate runs Init at first boot, so the console offers it
+// only on an uninitialized ceremony, and holds it while the read is loading
+// or has failed (#2042, Codex round 22 #6).
+export function initHeldReason(read: CeremonyStatusRead): string | null {
+  if (read.loading) return `Waiting for the ceremony status. ${LOCAL_GATE}`;
+  if (read.error !== undefined) return `The ceremony status could not be read. ${LOCAL_GATE}`;
+  const state = (read.status?.state ?? "").replace(/^CEREMONY_STATE_/, "");
+  if (state === "UNINITIALIZED" && !read.status?.initializedAt) return null;
+  return `The ceremony has already run. ${LOCAL_GATE}`;
+}
 
 /** parseSANs splits SANs on commas and newlines, trimmed, empties dropped. */
 export function parseSANs(text: string): string[] {
@@ -86,7 +105,16 @@ function sizeOfficers(officers: CeremonyInitOfficer[], size: number): CeremonyIn
   ];
 }
 
-export function CeremonyInitCard({ onInitialized }: { onInitialized?: () => void }) {
+export function CeremonyInitCard({
+  onInitialized,
+  statusRead,
+}: {
+  onInitialized?: () => void;
+  // The status card's read; the page always passes it. Without one (a card
+  // rendered on its own) Init is not held on the status.
+  statusRead?: CeremonyStatusRead;
+}) {
+  const held = statusRead ? initHeldReason(statusRead) : null;
   const ceremony = useCeremony();
   const [soPin, setSoPin] = React.useState("");
   const [userPin, setUserPin] = React.useState("");
@@ -105,7 +133,7 @@ export function CeremonyInitCard({ onInitialized }: { onInitialized?: () => void
   const officers = sizeOfficers(typedOfficers, singleAdmin ? 0 : officerCount(threshold));
   const officersOk = officers.every((o) => o.username.trim() !== "" && o.csrPem.trim() !== "");
   const disabled =
-    soPin === "" || (!singleAdmin && (!thresholdOk || !officersOk)) || running;
+    held !== null || soPin === "" || (!singleAdmin && (!thresholdOk || !officersOk)) || running;
 
   const setOfficer = (index: number, patch: Partial<CeremonyInitOfficer>) => {
     setTypedOfficers((prev) => {
@@ -247,6 +275,7 @@ export function CeremonyInitCard({ onInitialized }: { onInitialized?: () => void
             Initialize
           </Button>
         </Gated>
+        {held !== null && <p className="text-sm text-muted-foreground">{held}</p>}
 
         {refusal !== null && <p role="alert">Init refused: {refusal}</p>}
 
