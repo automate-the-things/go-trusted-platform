@@ -94,7 +94,7 @@ func (d *accountKeyDAO) Create(ctx context.Context, account *trustedca.ACMEAccou
 // SaveIfAbsent stores the account when its ID is free, then claims its key.
 // When the key is held by another account the account write is undone and
 // DuplicateAccountKeyError returned. An account already stored is left as
-// it is (stored=false, no claim check), so a migration rerun changes nothing.
+// it is (stored=false, no claim check), so a repeated write changes nothing.
 func (d *accountKeyDAO) SaveIfAbsent(ctx context.Context, account *trustedca.ACMEAccountEntity) (bool, error) {
 	stored, err := d.createOnceDAO.SaveIfAbsent(ctx, account)
 	if err != nil || !stored || account.Key == "" {

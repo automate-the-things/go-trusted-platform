@@ -531,8 +531,8 @@ func TestQRDBFactory_DelegatesNonceEAB(t *testing.T) {
 	}
 }
 
-// Nonces are short-lived replay guards, so they move to qrdb without a
-// migration; a nonce ID is created once, a second create is a conflict.
+// Nonces are short-lived replay guards stored on qrdb; a nonce ID is
+// created once, a second create is a conflict.
 func TestQRDBFactory_NonceOnQRDBCreatesOnce(t *testing.T) {
 	f, store := newTestQRDBFactory(t)
 	dao, err := f.NonceDAO()

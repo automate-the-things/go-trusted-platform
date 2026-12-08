@@ -50,7 +50,7 @@ func TestQRDBFactory_DuplicateAccountKeyRefused(t *testing.T) {
 		t.Fatalf("other key create: %v", err)
 	}
 
-	// SaveIfAbsent (the migration's write) is refused the same way.
+	// SaveIfAbsent is refused the same way.
 	_, err = dao.SaveIfAbsent(ctx, &trustedca.ACMEAccountEntity{ID: 4, Key: "jwk-b"})
 	if !errors.As(err, &dup) || dup.ExistingID != 3 {
 		t.Fatalf("SaveIfAbsent duplicate err = %v, want DuplicateAccountKeyError for account 3", err)
