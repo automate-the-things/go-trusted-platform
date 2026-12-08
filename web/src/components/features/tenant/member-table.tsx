@@ -6,6 +6,11 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { DataTable } from "@/components/ui/data-table";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
+import { Gated } from "@/components/features/capabilities/gated";
+import { useCapabilities } from "@/hooks/use-capabilities";
+
+/** The tenant user delete op Remove Member calls. */
+const REMOVE_MEMBER_OP = "DELETE /api/v1/iam/tenants/{tenant}/users/{id}";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -33,6 +38,8 @@ export function MemberTable({
   isLoading,
 }: MemberTableProps) {
   const [processingId, setProcessingId] = React.useState<string | null>(null);
+  // #2033: a disabled menu item still runs its onClick, so the handler checks too.
+  const canRemove = useCapabilities().capability(REMOVE_MEMBER_OP).enabled;
 
   const handleRoleChange = async (memberId: string, role: TenantRole) => {
     setProcessingId(memberId);
@@ -139,13 +146,17 @@ export function MemberTable({
             <DropdownMenuContent align="end">
               <DropdownMenuLabel>Actions</DropdownMenuLabel>
               <DropdownMenuSeparator />
-              <DropdownMenuItem
-                onClick={() => handleRemove(member.id)}
-                className="text-destructive focus:text-destructive"
-              >
-                <Trash2 className="h-4 w-4 mr-2" />
-                Remove Member
-              </DropdownMenuItem>
+              <Gated op={REMOVE_MEMBER_OP}>
+                <DropdownMenuItem
+                  onClick={() => {
+                    if (canRemove) void handleRemove(member.id);
+                  }}
+                  className="text-destructive focus:text-destructive"
+                >
+                  <Trash2 className="h-4 w-4 mr-2" />
+                  Remove Member
+                </DropdownMenuItem>
+              </Gated>
             </DropdownMenuContent>
           </DropdownMenu>
         );
