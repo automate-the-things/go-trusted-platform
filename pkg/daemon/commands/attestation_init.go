@@ -25,6 +25,7 @@ import (
 	attestationstore "github.com/jeremyhahn/go-trusted-platform/pkg/attestation/store"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	storagequicbaas "github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	v1 "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1"
 	restattestation "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/attestation"
 )
@@ -51,7 +52,7 @@ func initAttestationServices(logger *logging.Logger, a *app.App) (*attestationSe
 		return nil, ErrAttestationStoreUnavailable{Cause: ErrAttestationPlatformDirUnset{}}
 	}
 	root := filepath.Join(a.PlatformDir, "attestation")
-	store, err := openAttestationStore(logger, root, attestationSharedStorage(a))
+	store, err := openAttestationStore(logger, root, attestationSharedStorage(logger, a))
 	if err != nil {
 		return nil, ErrAttestationStoreUnavailable{Root: root, Cause: err}
 	}
@@ -72,15 +73,29 @@ func initAttestationServices(logger *logging.Logger, a *app.App) (*attestationSe
 // attestationSharedStorage returns the started QuicBaaS storage behind the
 // app's DAO factory, or nil when the daemon has none (no factory, another
 // factory type, or not started yet).
-func attestationSharedStorage(a *app.App) storagequicbaas.Storage {
+func attestationSharedStorage(logger *logging.Logger, a *app.App) storagequicbaas.Storage {
 	if a == nil {
 		return nil
 	}
-	f, ok := a.DAOFactory().(*storagequicbaas.Factory)
+	return attestationStorageFromFactory(logger, a.DAOFactory())
+}
+
+// attestationStorageFromFactory returns the shared QuicBaaS storage behind
+// factory, or nil. With no QuicBaaS factory at all the node-local FileStore
+// is the intended backend and nothing is logged. A QuicBaaS factory whose
+// storage has not been started also yields nil, but that is a fallback HA
+// nodes would disagree on, so it is logged as a warning.
+func attestationStorageFromFactory(logger *logging.Logger, factory datastore.Factory) storagequicbaas.Storage {
+	f, ok := factory.(*storagequicbaas.Factory)
 	if !ok || f == nil {
 		return nil
 	}
-	return f.Storage()
+	shared := f.Storage()
+	if shared == nil {
+		logger.Warn("QuicBaaS storage not started; attestation store is node-local")
+		return nil
+	}
+	return shared
 }
 
 // openAttestationStore picks the attestation store backend. With no shared
