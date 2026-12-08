@@ -27,10 +27,12 @@ vi.mock('@/components/ui/dropdown-menu', () => ({
   DropdownMenuContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   DropdownMenuLabel: ({ children }: { children: ReactNode }) => <span>{children}</span>,
   DropdownMenuSeparator: () => null,
+  // #2033: like the real item, a disabled one still runs its onClick, so the
+  // page's own re-check is what keeps a refused item from acting.
   DropdownMenuItem: ({ children, ...rest }: { children: ReactNode }) => (
-    <button type="button" {...rest}>
+    <div role="menuitem" {...rest}>
       {children}
-    </button>
+    </div>
   ),
 }));
 
@@ -43,7 +45,15 @@ const PROFILE = { id: '7', name: 'Edge Box', model: 'RPi4', role: 'edge', assign
 const UNASSIGNED = { id: '8', name: 'Spare Box', model: 'RPi4', role: 'edge' };
 
 function caps(off: string[] = []): Answer {
-  const capabilities = [OP_ASSIGN, OP_UNASSIGN].map((op) =>
+  // The page lists profiles only once the server serves the list op (#2033).
+  const capabilities = [
+    'GET /api/v1/device/profiles',
+    'POST /api/v1/device/profiles',
+    'PUT /api/v1/device/profiles/{id:[0-9]+}',
+    'DELETE /api/v1/device/profiles/{id:[0-9]+}',
+    OP_ASSIGN,
+    OP_UNASSIGN,
+  ].map((op) =>
     off.includes(op)
       ? { op, kind: 'route', enabled: false, reason: 'not-configured: device' }
       : { op, kind: 'route', enabled: true }
@@ -62,7 +72,7 @@ function routes(overrides: Record<string, Answer> = {}): Record<string, Answer> 
 function item(name: string): HTMLElement {
   const tr = screen.getByText('Edge Box').closest('tr');
   if (!tr) throw new Error('no row for Edge Box');
-  const el = within(tr).getByText(name).closest('button');
+  const el = within(tr).getByText(name).closest<HTMLElement>('[role="menuitem"]');
   if (!el) throw new Error(`no menu item ${name}`);
   return el;
 }
@@ -88,6 +98,28 @@ describe('DeviceProfilesPage: assign and unassign', () => {
       expect(item(name).hasAttribute('disabled')).toBe(true);
       expect(item(name).getAttribute('title')).toBe('not-configured: device');
     }
+    expect(sent.some((r) => r.method === 'POST')).toBe(false);
+  });
+
+  it('opens no assign dialog from a withheld Assign item', async () => {
+    stubControlPlane(routes({ 'GET /api/v1/capabilities': caps([OP_ASSIGN]) }));
+    await renderLoaded();
+    await waitFor(() => expect(item('Assign to device').getAttribute('data-capability-enabled')).toBe('false'));
+
+    // #2033: a disabled menu item still runs its onClick; the page re-checks.
+    fireEvent.click(item('Assign to device'));
+    expect(screen.queryByTestId('assign-dialog')).toBeNull();
+  });
+
+  it('sends no unassign from a withheld Unassign item', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    const sent = stubControlPlane(routes({ 'GET /api/v1/capabilities': caps([OP_UNASSIGN]) }));
+    await renderLoaded();
+    await waitFor(() => expect(item('Unassign from device').getAttribute('data-capability-enabled')).toBe('false'));
+
+    await act(async () => {
+      fireEvent.click(item('Unassign from device'));
+    });
     expect(sent.some((r) => r.method === 'POST')).toBe(false);
   });
 
