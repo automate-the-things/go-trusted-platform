@@ -416,16 +416,19 @@ refused for the manifest, as `refusePrivateKeys` refuses one for a network
 set. Every build that produces a UKI writes a manifest: the SD-card image,
 a netboot media set, and an upgrade.
 
-**Registered.** `platformctl diskimage` registers the manifest with
+**Registered.** Registration is opt-in: `platformctl diskimage create
+--register` (`BuildConfig.Register`) registers the manifest with
 `Security().Attestation().PutReferenceValues`, keyed by the CoMID's
-`tag-identity`, after the build succeeds. A registration failure fails the
+`tag-identity`, after the build succeeds; a build host may have no control
+plane yet, so a default build writes the signed manifest beside the image
+and reports it as not registered. A registration failure fails the
 command, and the image is still left on disk. The verb ships in go-quicbaas
 v0.14.0-alpha, and the platform pins v0.12.0-alpha (#720), so registration
 is the last code slice. `diskimage.Create` already calls
-`BuildConfig.ReferenceValues` after it writes the manifest and fails the
-build on its error; the command wires the go-quicbaas client into it once the
-pin reaches v0.14.0-alpha, and until then reports the manifest as not
-registered.
+`BuildConfig.ReferenceValues` after it writes the manifest when `Register`
+is set and fails the build on its error; until the command wires the
+go-quicbaas client into it at v0.14.0-alpha, a `--register` build is refused
+before assembly, its output left untouched.
 
 **Netboot sets and upgrades (not yet).** A netboot media set is staged
 through `diskimage.StageMedia` without an assembled ESP: its UKI is built

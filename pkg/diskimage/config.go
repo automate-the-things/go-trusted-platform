@@ -116,10 +116,17 @@ type BuildConfig struct {
 	// its manifest at ManifestPath(image). Any other reference is refused.
 	ManifestKey  string
 	ManifestCert string
-	// ReferenceValues registers each signed manifest in the reference-values
-	// store once it is written; a registration failure fails the build. Nil
-	// leaves the manifest beside the image only (Result.Registered false):
-	// the pinned go-quicbaas SDK has no reference-values client yet.
+	// Register asks the build to register its signed manifest in the
+	// reference-values store through ReferenceValues; a registration
+	// failure, or no registrar, fails the build (refused at configuration,
+	// before the output is touched). Off by default: a build host may have
+	// no control plane yet, and the manifest is always written beside the
+	// image (Result.Registered false) so it can be registered later
+	// (docs/plans/669.md, slice 5).
+	Register bool
+	// ReferenceValues registers each signed manifest when Register is set.
+	// The pinned go-quicbaas SDK has no reference-values client yet, so the
+	// CLI supplies none.
 	ReferenceValues ReferenceValueRegistrar
 	// SkipPreflight disables the host checks (binfmt, container runtime,
 	// kernel modules); tests use it.
