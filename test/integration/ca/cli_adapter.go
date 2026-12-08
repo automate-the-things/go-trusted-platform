@@ -401,14 +401,28 @@ func (c *CLIAdapter) Init(ctx context.Context, opts InitOptions) (*InitResult, e
 		return nil, ErrCallFailed{Protocol: "CLI", Method: "ca init", Err: err}
 	}
 
-	// CLI prints *casvc.CAInfo on success; treat any valid JSON as success.
-	var raw json.RawMessage
-	if jsonErr := json.Unmarshal(output, &raw); jsonErr != nil {
-		// Non-JSON but command succeeded → treat as success
-		return &InitResult{Success: true}, nil
-	}
+	return parseInit(output)
+}
 
-	return &InitResult{Success: true}, nil
+// cliInitResult is the part of the CA information ca init prints as JSON
+// (*casvc.CAInfo) that the tests assert.
+type cliInitResult struct {
+	IsInitialized bool   `json:"is_initialized"`
+	CommonName    string `json:"common_name"`
+}
+
+// parseInit decodes the CA information the init command printed. Output that
+// is not JSON is an error naming the command.
+func parseInit(output []byte) (*InitResult, error) {
+	var raw cliInitResult
+	if err := json.Unmarshal(output, &raw); err != nil {
+		return nil, ErrCallFailed{Protocol: "CLI", Method: "ca init", Err: fmt.Errorf("parse output: %w", err)}
+	}
+	return &InitResult{
+		Success:       true,
+		IsInitialized: raw.IsInitialized,
+		CommonName:    raw.CommonName,
+	}, nil
 }
 
 // =============================================================================
