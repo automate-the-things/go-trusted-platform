@@ -38,7 +38,11 @@ func TestTPMAttrMultiProtocol(t *testing.T) {
 	defer cancel()
 
 	reference := NewGRPCAdapter()
-	require.NoError(t, reference.Setup(ctx), "the gRPC reference adapter must connect")
+	// Every adapter is compared to the gRPC reading, so a dropped mTLS gRPC
+	// transport skips the whole test (#1989 Q3).
+	err := reference.Setup(ctx)
+	helpers.SkipOnGRPCMTLSDropped(t, err)
+	require.NoError(t, err, "the gRPC reference adapter must connect")
 	defer func() {
 		if err := reference.Teardown(); err != nil {
 			t.Logf("Warning: teardown error for the reference adapter: %v", err)
