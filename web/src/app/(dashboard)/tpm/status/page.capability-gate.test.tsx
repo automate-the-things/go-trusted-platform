@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { tpm, idevid, toast, capability, caps } = vi.hoisted(() => ({
   tpm: { getInfo: vi.fn(), getEK: vi.fn(), getSRK: vi.fn() },
-  idevid: { getIAKInfo: vi.fn(), getIDevIDInfo: vi.fn() },
+  idevid: { getIAKInfo: vi.fn(), hasIDevID: vi.fn() },
   toast: vi.fn(),
   capability: vi.fn(),
   caps: { loading: false },
@@ -26,13 +26,28 @@ vi.mock("@/hooks/use-capabilities", () => ({
   useCapabilities: () => ({ loading: caps.loading, error: undefined, capability }),
 }));
 
+// The certificate hook and the LDevID / IAK certificate cards (#2055) read
+// through the SDK's own hooks and have their own tests; this gate test
+// covers the page's info and key probes.
+vi.mock("@/hooks/use-idevid-certs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/use-idevid-certs")>()),
+  useIDevIDCerts: () => ({
+    installIDevIDCertificate: vi.fn(),
+    installIAKCertificate: vi.fn(),
+    deleteIAKCertificate: vi.fn(),
+  }),
+}));
+vi.mock("@/components/features/idevid/ldevid-card", () => ({ LDevIDCard: () => null }));
+vi.mock("@/components/features/idevid/iak-cert-actions-card", () => ({ IAKCertActionsCard: () => null }));
+
 import TPMStatusPage from "./page";
 
 const INFO_OP = "GET /api/v1/tpm/info";
 const EK_OP = "GET /api/v1/tpm/ek";
 const SRK_OP = "GET /api/v1/tpm/srk";
 const IAK_OP = "GET /api/v1/idevid/iak";
-const IDEVID_OP = "GET /api/v1/idevid/info";
+// The page probes IDevID presence through HasIDevID (#2170), not the info read.
+const IDEVID_OP = "GET /api/v1/idevid/exists";
 const REASON = "not-configured: tpm";
 
 function offExcept(off: string[]) {
@@ -45,7 +60,7 @@ beforeEach(() => {
   tpm.getEK.mockResolvedValue({ data: { publicKey: "ek" } });
   tpm.getSRK.mockResolvedValue({ data: { publicKey: "srk" } });
   idevid.getIAKInfo.mockResolvedValue({ data: { keyInfo: {} } });
-  idevid.getIDevIDInfo.mockResolvedValue({ data: {} });
+  idevid.hasIDevID.mockResolvedValue({ data: {} });
   toast.mockReset();
   caps.loading = false;
   capability.mockReset();
@@ -65,7 +80,7 @@ describe("TPMStatusPage capability gate", () => {
     expect(card.textContent).toContain(REASON);
     expect(tpm.getInfo).not.toHaveBeenCalled();
     expect(tpm.getEK).not.toHaveBeenCalled();
-    expect(idevid.getIDevIDInfo).not.toHaveBeenCalled();
+    expect(idevid.hasIDevID).not.toHaveBeenCalled();
   });
 
   it("reads nothing while the capabilities load", () => {
@@ -87,7 +102,7 @@ describe("TPMStatusPage capability gate", () => {
     expect(tpm.getEK).not.toHaveBeenCalled();
     expect(tpm.getSRK).not.toHaveBeenCalled();
     expect(idevid.getIAKInfo).not.toHaveBeenCalled();
-    expect(idevid.getIDevIDInfo).not.toHaveBeenCalled();
+    expect(idevid.hasIDevID).not.toHaveBeenCalled();
     expect(screen.getByText("No EK")).toBeTruthy();
   });
 
@@ -96,7 +111,7 @@ describe("TPMStatusPage capability gate", () => {
 
     expect(await screen.findByText("EK Present")).toBeTruthy();
     expect(idevid.getIAKInfo).toHaveBeenCalled();
-    expect(idevid.getIDevIDInfo).toHaveBeenCalled();
+    expect(idevid.hasIDevID).toHaveBeenCalled();
     const refresh = screen.getByRole("button", { name: "Refresh" }) as HTMLButtonElement;
     expect(refresh.disabled).toBe(false);
     expect(refresh.getAttribute("data-capability-op")).toBe(INFO_OP);

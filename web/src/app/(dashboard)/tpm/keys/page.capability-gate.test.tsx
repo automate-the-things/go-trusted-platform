@@ -22,7 +22,12 @@ vi.mock("@/hooks", async (importOriginal) => ({
   useToast: () => ({ toast }),
 }));
 
-vi.mock("@/hooks/use-tpm-key-lifecycle", () => ({
+// The certify card (#2068) reads through the SDK's own useTPM and has its
+// own tests; this gate test covers the page's key reads.
+vi.mock("@/components/features/tpm/tpm-certify-card", () => ({ TPMCertifyCard: () => null }));
+
+vi.mock("@/hooks/use-tpm-key-lifecycle", async (importOriginal) => ({
+  parseHandle: (await importOriginal<typeof import("@/hooks/use-tpm-key-lifecycle")>()).parseHandle,
   useTPMKeyLifecycle: () => ({
     createEK: vi.fn(),
     deleteEK: vi.fn(),
