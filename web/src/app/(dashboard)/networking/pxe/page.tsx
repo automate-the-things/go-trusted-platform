@@ -30,6 +30,13 @@ import { ServiceUnavailableState } from '@/components/features/platform';
 import { isServiceNotConfigured } from 'trusted-platform-sdk';
 import { usePXE, useApi, useToast, useReportedGateways, usePXEDeviceActions } from '@/hooks';
 import type { PXEDeviceInfo } from 'trusted-platform-sdk';
+import { Gated } from '@/components/features/capabilities/gated';
+import { NotEnabled } from '@/components/features/capabilities/not-enabled';
+import { useCapabilities } from '@/hooks/use-capabilities';
+
+const LIST_DEVICES_OP = 'GET /api/v1/pxe/devices';
+const STATUS_OP = 'GET /api/v1/pxe/status';
+const REGISTER_DEVICE_OP = 'POST /api/v1/pxe/devices';
 
 export default function PXEBootPage() {
   const { toast } = useToast();
@@ -37,6 +44,16 @@ export default function PXEBootPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [createMac, setCreateMac] = useState('');
   const [createSubmitting, setCreateSubmitting] = useState(false);
+
+  // #2033: the page reads the devices and the status only while the server
+  // serves both; the 503 branch below stays for a server that lists them
+  // but answers that PXE is not wired on this node.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability(LIST_DEVICES_OP);
+  const statusCap = capability(STATUS_OP);
+  const readOff = !capsLoading && (!listCap.enabled || !statusCap.enabled);
+  const offReason = !listCap.enabled ? listCap.reason : statusCap.reason;
+  const canRead = !capsLoading && !readOff;
 
   // Fetch PXE devices
   const {
@@ -46,8 +63,9 @@ export default function PXEBootPage() {
     refetch: refetchDevices,
   } = useApi(
     () => pxe.listDevices(),
-    [],
+    [canRead],
     {
+      enabled: canRead,
       onError: (err) => {
         // A structured 503 means PXE is not wired on this node (e.g.
         // a control plane, where PXE lives on the gateway role) —
@@ -104,8 +122,9 @@ export default function PXEBootPage() {
     refetch: refetchStatus,
   } = useApi(
     () => pxe.getStatus(),
-    [],
+    [canRead],
     {
+      enabled: canRead,
       onError: (err) => {
         if (isServiceNotConfigured(err)) {
           return;
@@ -127,11 +146,11 @@ export default function PXEBootPage() {
   // state. Only fetched in that branch — a node that serves PXE has no
   // use for the fleet table.
   const { gateways: gatewayReports, isLoading: gatewayReportsLoading } =
-    useReportedGateways({ enabled: pxeUnavailable });
+    useReportedGateways({ enabled: pxeUnavailable || readOff });
 
   const devices = devicesData?.devices || [];
   const status = statusData?.status || null;
-  const isLoading = devicesLoading || statusLoading;
+  const isLoading = capsLoading || devicesLoading || statusLoading;
   const error = devicesError || statusError;
 
   const fetchData = () => {
@@ -179,7 +198,7 @@ export default function PXEBootPage() {
   // PXE is not configured on this node — the expected state on a
   // control plane, where PXE is served by the gateway role. Show where
   // it DOES run instead of an error.
-  if (pxeUnavailable) {
+  if (pxeUnavailable || readOff) {
     return (
       <div className="container mx-auto py-6 space-y-6">
         <div>
@@ -188,10 +207,14 @@ export default function PXEBootPage() {
             Network boot provisioning and device management
           </p>
         </div>
-        <ServiceUnavailableState
-          service="PXE"
-          description="The PXE service is not configured on this node. In this topology, PXE network boot is served by the gateway role (gatewayd's pxe service section); gateways report their PXE state here via telemetry."
-        />
+        {readOff ? (
+          <NotEnabled testId="pxe-not-enabled" title="PXE boot" reason={offReason} />
+        ) : (
+          <ServiceUnavailableState
+            service="PXE"
+            description="The PXE service is not configured on this node. In this topology, PXE network boot is served by the gateway role (gatewayd's pxe service section); gateways report their PXE state here via telemetry."
+          />
+        )}
         <Card>
           <CardHeader>
             <CardTitle>Reported Gateways</CardTitle>
@@ -330,30 +353,32 @@ export default function PXEBootPage() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button>
-            <Button
-              disabled={!createMac || createSubmitting}
-              onClick={async () => {
-                setCreateSubmitting(true);
-                try {
-                  await pxe.registerDevice({ macAddress: createMac });
-                  toast({ title: 'Device registered', variant: 'success' });
-                  setCreateOpen(false);
-                  setCreateMac('');
-                  refetchDevices();
-                } catch (err) {
-                  toast({
-                    title: 'Failed to register device',
-                    description: err instanceof Error ? err.message : 'Unknown error',
-                    variant: 'destructive',
-                  });
-                } finally {
-                  setCreateSubmitting(false);
-                }
-              }}
-            >
-              {createSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              Register
-            </Button>
+            <Gated op={REGISTER_DEVICE_OP}>
+              <Button
+                disabled={!createMac || createSubmitting}
+                onClick={async () => {
+                  setCreateSubmitting(true);
+                  try {
+                    await pxe.registerDevice({ macAddress: createMac });
+                    toast({ title: 'Device registered', variant: 'success' });
+                    setCreateOpen(false);
+                    setCreateMac('');
+                    refetchDevices();
+                  } catch (err) {
+                    toast({
+                      title: 'Failed to register device',
+                      description: err instanceof Error ? err.message : 'Unknown error',
+                      variant: 'destructive',
+                    });
+                  } finally {
+                    setCreateSubmitting(false);
+                  }
+                }}
+              >
+                {createSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Register
+              </Button>
+            </Gated>
           </DialogFooter>
         </DialogContent>
       </Dialog>

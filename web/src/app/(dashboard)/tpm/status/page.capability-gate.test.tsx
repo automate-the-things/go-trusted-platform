@@ -1,112 +1,105 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import * as React from "react";
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ok, stubControlPlane, withControlPlane, type Answer } from "@/test/control-plane-fetch";
+// #2033 slice 7: the TPM status page reads GET /api/v1/tpm/info and the EK,
+// SRK, IAK and IDevID probes through useTPM and useIDevID (network boundary,
+// mocked here) only when the server offers each, and gates Refresh on the info
+// read.
+
+const { tpm, idevid, toast, capability, caps } = vi.hoisted(() => ({
+  tpm: { getInfo: vi.fn(), getEK: vi.fn(), getSRK: vi.fn() },
+  idevid: { getIAKInfo: vi.fn(), getIDevIDInfo: vi.fn() },
+  toast: vi.fn(),
+  capability: vi.fn(),
+  caps: { loading: false },
+}));
+
+vi.mock("@/hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks")>()),
+  useTPM: () => tpm,
+  useIDevID: () => idevid,
+  useToast: () => ({ toast }),
+}));
+
+vi.mock("@/hooks/use-capabilities", () => ({
+  useCapabilities: () => ({ loading: caps.loading, error: undefined, capability }),
+}));
+
 import TPMStatusPage from "./page";
 
-// #2055: the TPM status page's IDevID write controls follow the server's
-// capabilities: Generate IAK, Delete IAK, Flush transient contexts, Install
-// IDevID certificate, Install IAK certificate and Delete IAK certificate are
-// each wrapped in the capability gate, so a server that does not offer the
-// operation leaves the control disabled with the server's reason as its title.
+const INFO_OP = "GET /api/v1/tpm/info";
+const EK_OP = "GET /api/v1/tpm/ek";
+const SRK_OP = "GET /api/v1/tpm/srk";
+const IAK_OP = "GET /api/v1/idevid/iak";
+const IDEVID_OP = "GET /api/v1/idevid/info";
+const REASON = "not-configured: tpm";
 
-const IDEVID_OPS = [
-  "POST /api/v1/idevid/iak/generate",
-  "DELETE /api/v1/idevid/iak",
-  "POST /api/v1/idevid/flush",
-  "POST /api/v1/idevid/certificate",
-  "POST /api/v1/idevid/iak/certificate",
-  "DELETE /api/v1/idevid/iak/certificate",
-];
-
-const REASON = "not-configured: idevid";
-
-const PEM = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
-
-const tpmInfo = {
-  version: "TPM_VERSION_2_0",
-  manufacturer: null,
-  capabilities: [],
-  pcrBanks: ["PCR_BANK_SHA256"],
-  maxNvramSize: 2048,
-  isSimulator: false,
-  fipsMode: false,
-  properties: {},
-  nvIndexes: [],
-};
-
-const iakInfo = { keyInfo: { keyType: "IAK" } };
-
-function caps(off: string[] = []): Answer {
-  const capabilities = IDEVID_OPS.map((op) =>
-    off.includes(op) ? { op, kind: "route", enabled: false, reason: REASON } : { op, kind: "route", enabled: true },
-  );
-  return ok({ capabilities, total: capabilities.length, enabled: capabilities.filter((c) => c.enabled).length });
+function offExcept(off: string[]) {
+  capability.mockImplementation((op: string) => (off.includes(op) ? { enabled: false, reason: REASON } : { enabled: true }));
 }
 
-function button(name: string): HTMLButtonElement {
-  if (name === "Delete IAK") {
-    return within(screen.getByTestId("iak-actions")).getByRole("button", { name }) as HTMLButtonElement;
-  }
-  return screen.getByRole("button", { name }) as HTMLButtonElement;
-}
+beforeEach(() => {
+  for (const fn of [...Object.values(tpm), ...Object.values(idevid)]) fn.mockReset();
+  tpm.getInfo.mockResolvedValue({ data: { version: "TPM_VERSION_2_0", capabilities: [], properties: {} } });
+  tpm.getEK.mockResolvedValue({ data: { publicKey: "ek" } });
+  tpm.getSRK.mockResolvedValue({ data: { publicKey: "srk" } });
+  idevid.getIAKInfo.mockResolvedValue({ data: { keyInfo: {} } });
+  idevid.getIDevIDInfo.mockResolvedValue({ data: {} });
+  toast.mockReset();
+  caps.loading = false;
+  capability.mockReset();
+  capability.mockImplementation(() => ({ enabled: true }));
+});
 
-async function expectWithheld(name: string) {
-  await waitFor(() => expect(button(name).getAttribute("title")).toBe(REASON));
-  expect(button(name).disabled).toBe(true);
-  expect(button(name).getAttribute("data-capability-enabled")).toBe("false");
-}
+afterEach(() => {
+  cleanup();
+});
 
-function routes(capabilities: Answer): Record<string, Answer> {
-  return {
-    "GET /api/v1/tpm/info": ok(tpmInfo),
-    "GET /api/v1/idevid/iak/exists": ok({ exists: true }),
-    "GET /api/v1/idevid/iak": ok(iakInfo),
-    "POST /api/v1/idevid/iak/generate": ok({ status: { success: true, message: "IAK generated successfully" } }),
-    "GET /api/v1/capabilities": capabilities,
-  };
-}
+describe("TPMStatusPage capability gate", () => {
+  it("shows the not-enabled card and reads nothing when GET /api/v1/tpm/info is not offered", async () => {
+    offExcept([INFO_OP, EK_OP, SRK_OP, IAK_OP, IDEVID_OP]);
+    render(<TPMStatusPage />);
 
-describe("TPMStatusPage IDevID capability gate", () => {
-  afterEach(() => {
-    cleanup();
-    vi.unstubAllGlobals();
+    const card = await screen.findByTestId("tpm-status-not-enabled");
+    expect(card.textContent).toContain(REASON);
+    expect(tpm.getInfo).not.toHaveBeenCalled();
+    expect(tpm.getEK).not.toHaveBeenCalled();
+    expect(idevid.getIDevIDInfo).not.toHaveBeenCalled();
   });
 
-  it("withholds every IDevID write control when the server offers none of them", async () => {
-    const sent = stubControlPlane(routes(caps(IDEVID_OPS)));
-    render(withControlPlane(<TPMStatusPage />));
+  it("reads nothing while the capabilities load", () => {
+    caps.loading = true;
+    render(<TPMStatusPage />);
 
-    await screen.findByRole("button", { name: "Generate IAK" });
-    await expectWithheld("Generate IAK");
-    await expectWithheld("Delete IAK");
-    await expectWithheld("Flush transient contexts");
-    await expectWithheld("Delete IAK certificate");
-
-    fireEvent.change(screen.getByLabelText("IDevID certificate PEM"), { target: { value: PEM } });
-    fireEvent.change(screen.getByLabelText("IAK certificate PEM"), { target: { value: PEM } });
-    await expectWithheld("Install IDevID certificate");
-    await expectWithheld("Install IAK certificate");
-
-    fireEvent.click(button("Generate IAK"));
-    expect(sent).not.toContainEqual(expect.objectContaining({ method: "POST", path: "/api/v1/idevid/iak/generate" }));
+    expect(screen.queryByTestId("tpm-status-not-enabled")).toBeNull();
+    expect(tpm.getInfo).not.toHaveBeenCalled();
+    expect(tpm.getSRK).not.toHaveBeenCalled();
+    expect(idevid.getIAKInfo).not.toHaveBeenCalled();
   });
 
-  it("enables every IDevID write control the server offers", async () => {
-    stubControlPlane(routes(caps()));
-    render(withControlPlane(<TPMStatusPage />));
+  it("skips the key probes the server does not offer and still shows the status", async () => {
+    offExcept([EK_OP, SRK_OP, IAK_OP, IDEVID_OP]);
+    render(<TPMStatusPage />);
 
-    await screen.findByRole("button", { name: "Generate IAK" });
-    for (const name of [
-      "Generate IAK",
-      "Delete IAK",
-      "Flush transient contexts",
-      "Install IDevID certificate",
-      "Install IAK certificate",
-      "Delete IAK certificate",
-    ]) {
-      await waitFor(() => expect(button(name).getAttribute("data-capability-enabled")).toBe("true"));
-    }
-    expect(button("Generate IAK").disabled).toBe(false);
+    expect(await screen.findByText("TPM 2.0")).toBeTruthy();
+    expect(tpm.getInfo).toHaveBeenCalled();
+    expect(tpm.getEK).not.toHaveBeenCalled();
+    expect(tpm.getSRK).not.toHaveBeenCalled();
+    expect(idevid.getIAKInfo).not.toHaveBeenCalled();
+    expect(idevid.getIDevIDInfo).not.toHaveBeenCalled();
+    expect(screen.getByText("No EK")).toBeTruthy();
+  });
+
+  it("reads every endpoint and leaves Refresh enabled when the server offers them", async () => {
+    render(<TPMStatusPage />);
+
+    expect(await screen.findByText("EK Present")).toBeTruthy();
+    expect(idevid.getIAKInfo).toHaveBeenCalled();
+    expect(idevid.getIDevIDInfo).toHaveBeenCalled();
+    const refresh = screen.getByRole("button", { name: "Refresh" }) as HTMLButtonElement;
+    expect(refresh.disabled).toBe(false);
+    expect(refresh.getAttribute("data-capability-op")).toBe(INFO_OP);
+    expect(refresh.getAttribute("data-capability-enabled")).toBe("true");
   });
 });
