@@ -12,8 +12,8 @@ import (
 
 // entityTypePoolEntity is the qrdb entity type of IPAM pools stored through
 // the DAO (row 7 of ruling 1372, #2418). It is distinct from entityTypePool,
-// the raw KV rows, so both formats can sit side by side until the one-time
-// migration moves the raw rows over.
+// the retired raw KV rows, which are not migrated (owner ruling 1872: a
+// deployment is wiped and redeployed).
 const entityTypePoolEntity = "ipam_pool_entity"
 
 // defaultPoolPageSize is the DAO page size ListPools reads with.
