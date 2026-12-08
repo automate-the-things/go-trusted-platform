@@ -21,7 +21,7 @@
     }
   }
 
-  // List: RegistryBinding.List(repository, limit, offset), first page.
+  // List: RegistryBinding.List(repository, limit, offset), first page; Load more pages on.
   const LIST_LIMIT = 50;
   let repository = $state('');
   let listedRepository = $state('');
@@ -43,6 +43,27 @@
       listedRepository = name;
     } catch (e) {
       artifacts = null;
+      listError = e instanceof Error ? e.message : String(e);
+    } finally {
+      listing = false;
+    }
+  }
+
+  // Load more: the next page starts at the number of rows already loaded.
+  async function loadMore() {
+    const loaded = artifacts;
+    if (!loaded || listing) return;
+    listing = true;
+    listError = null;
+    try {
+      const resp = await getRegistryBinding().List(listedRepository, LIST_LIMIT, loaded.length);
+      const items = Array.isArray(resp.artifacts) ? (resp.artifacts as Record<string, unknown>[]) : [];
+      artifacts = [...loaded, ...items];
+      if (typeof resp.total === 'number') total = resp.total;
+      // An empty page means the server has nothing more, whatever total said;
+      // stop offering Load more rather than repeat the same request.
+      if (items.length === 0) total = artifacts.length;
+    } catch (e) {
       listError = e instanceof Error ? e.message : String(e);
     } finally {
       listing = false;
@@ -170,7 +191,8 @@
 
     {#if listError}
       <div class="error-banner">{listError}</div>
-    {:else if artifacts}
+    {/if}
+    {#if artifacts}
       {#if artifacts.length === 0}
         <div class="loading">No artifacts in {listedRepository}</div>
       {:else}
@@ -180,7 +202,7 @@
             <tr><th>Tag</th><th>Digest</th><th>Size</th><th></th></tr>
           </thead>
           <tbody>
-            {#each artifacts as artifact, i (String(artifact.digest ?? i))}
+            {#each artifacts as artifact, i (`${String(artifact.digest ?? i)} ${String(artifact.tag ?? '')}`)}
               <tr>
                 <td>{String(artifact.tag ?? '')}</td>
                 <td class="mono">{String(artifact.digest ?? '')}</td>
@@ -207,6 +229,9 @@
             {/each}
           </tbody>
         </table>
+        {#if artifacts.length < total}
+          <button class="load-more" disabled={listing} onclick={() => loadMore()}>Load more</button>
+        {/if}
       {/if}
     {/if}
 
@@ -360,6 +385,10 @@
     text-align: left;
     padding: 6px 8px;
     border-bottom: 1px solid var(--border);
+  }
+
+  .load-more {
+    margin-top: 12px;
   }
 
   .mono {
