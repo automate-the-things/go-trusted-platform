@@ -37,8 +37,27 @@ describe('coverage matrix: VTPMService templates', () => {
     for (const file of [
       'src/app/(dashboard)/devices/vtpm/templates/page.tsx',
       'e2e/real-server/vtpm-templates.spec.ts',
+      'src/app/(dashboard)/devices/vtpm/page.tsx',
+      'e2e/real-server/vtpm-bundle-import.spec.ts',
     ]) {
       expect(fs.existsSync(webPath(file)), file).toBe(true)
     }
+  })
+
+  it('lists ImportBundle as covered by the real-server import spec', () => {
+    const row = rowFor(
+      'ImportBundle',
+      'POST /bundles/import',
+      '`(dashboard)/devices/vtpm/page.tsx`',
+      '`real-server/vtpm-bundle-import.spec.ts`',
+    )
+    expect(matrix.filter((line) => line === row)).toHaveLength(1)
+    expect(matrix.filter((line) => line.startsWith('| `VTPMService.ImportBundle` |'))).toHaveLength(1)
+  })
+
+  it('says slice 34 has no operations left', () => {
+    const item = matrix.filter((line) => line.startsWith('34. **VTPMService'))
+    expect(item).toHaveLength(1)
+    expect(item[0]).toContain('0 operations left')
   })
 })
