@@ -15,8 +15,6 @@ package tenant
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -202,8 +200,8 @@ func barrierPassphrase(cmd *cobra.Command, passphraseFile string) (string, error
 
 // barrierKeyFile returns the unseal key bytes from keyFile (a path, or "-"
 // for stdin) exactly as stored: no trailing "\n" or "\r" is trimmed, so a
-// legacy --key-hex / --key-base64 key whose bytes end in 0x0a or 0x0d
-// unseals unchanged. An empty key is refused.
+// binary key whose bytes end in 0x0a or 0x0d unseals unchanged. An empty
+// key is refused.
 func barrierKeyFile(cmd *cobra.Command, keyFile string) ([]byte, error) {
 	raw, err := readBarrierSecret(cmd, keyFile, "barrier unseal key")
 	if err != nil {
@@ -248,7 +246,7 @@ func readBarrierSecret(cmd *cobra.Command, source, label string) ([]byte, error)
 // ---------------------------------------------------------------------------
 
 func newBarrierUnsealCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
-	var passphraseFile, keyFile, keyHex, keyB64 string
+	var passphraseFile, keyFile string
 
 	cmd := &cobra.Command{
 		Use:   "unseal <tenant-name>",
@@ -261,27 +259,21 @@ without echo, or read from --passphrase-file (a path, or - for stdin). One
 trailing newline is trimmed from it. An empty one is refused.
 
 --key-file (a path, or - for stdin) sends the file's bytes exactly, with no
-newline trimmed: use it for a key that --key-hex or --key-base64 sent.
-
---key-hex and --key-base64 are deprecated: they still send the decoded key
-bytes, so existing automation keeps working, but they put the secret on the
-command line and print a deprecation warning. Move scripts to --key-file;
-the two flags are retired in a later release, announced in
-docs/tenant/cli.md.`,
+newline trimmed: use it for a binary key. It cannot be combined with
+--passphrase-file.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			key, legacy, err := legacyUnsealKey(keyHex, keyB64, passphraseFile)
-			if err != nil {
-				return err
-			}
+			var key []byte
 			switch {
-			case keyFile != "" && (legacy || passphraseFile != ""):
-				return ErrInvalidArguments{Reason: "--key-file cannot be combined with --passphrase-file, --key-hex or --key-base64"}
+			case keyFile != "" && passphraseFile != "":
+				return ErrInvalidArguments{Reason: "--key-file cannot be combined with --passphrase-file"}
 			case keyFile != "":
-				if key, err = barrierKeyFile(cmd, keyFile); err != nil {
+				k, err := barrierKeyFile(cmd, keyFile)
+				if err != nil {
 					return err
 				}
-			case !legacy:
+				key = k
+			default:
 				passphrase, err := barrierPassphrase(cmd, passphraseFile)
 				if err != nil {
 					return err
@@ -294,39 +286,8 @@ docs/tenant/cli.md.`,
 
 	cmd.Flags().StringVar(&passphraseFile, "passphrase-file", "", "read the operator barrier passphrase from this file, or from stdin when \"-\"; without it the passphrase is prompted for without echo")
 	cmd.Flags().StringVar(&keyFile, "key-file", "", "read the unseal key bytes exactly (no newline trimmed) from this file, or from stdin when \"-\"")
-	cmd.Flags().StringVar(&keyHex, "key-hex", "", "Unseal key as hex-encoded bytes (deprecated: use --key-file)")
-	cmd.Flags().StringVar(&keyB64, "key-base64", "", "Unseal key as base64-encoded bytes (deprecated: use --key-file)")
-	_ = cmd.Flags().MarkDeprecated("key-hex", "write the key bytes to a file and use --key-file; --key-hex is retired in a later release")
-	_ = cmd.Flags().MarkDeprecated("key-base64", "write the key bytes to a file and use --key-file; --key-base64 is retired in a later release")
 
 	return cmd
-}
-
-// legacyUnsealKey decodes the deprecated --key-hex or --key-base64 flag.
-// legacy is false when neither is set, and the passphrase is read as for
-// init. Setting both, or either with --passphrase-file, is refused.
-func legacyUnsealKey(keyHex, keyB64, passphraseFile string) (key []byte, legacy bool, err error) {
-	if keyHex == "" && keyB64 == "" {
-		return nil, false, nil
-	}
-	if keyHex != "" && keyB64 != "" {
-		return nil, false, ErrInvalidArguments{Reason: "specify only one of --key-hex or --key-base64"}
-	}
-	if passphraseFile != "" {
-		return nil, false, ErrInvalidArguments{Reason: "--passphrase-file cannot be combined with the deprecated --key-hex or --key-base64"}
-	}
-	if keyHex != "" {
-		decoded, derr := hex.DecodeString(strings.TrimPrefix(keyHex, "0x"))
-		if derr != nil {
-			return nil, false, ErrInvalidArguments{Reason: "invalid --key-hex: not hex-encoded bytes"}
-		}
-		return decoded, true, nil
-	}
-	decoded, derr := base64.StdEncoding.DecodeString(keyB64)
-	if derr != nil {
-		return nil, false, ErrInvalidArguments{Reason: "invalid --key-base64: not base64-encoded bytes"}
-	}
-	return decoded, true, nil
 }
 
 func runBarrierUnseal(flags *cli.CommonFlags, tenantName string, key []byte) error {

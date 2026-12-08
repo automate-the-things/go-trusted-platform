@@ -50,8 +50,8 @@ func fakeUnsealCLI(t *testing.T) (cliPath, argsPath, stdinPath string) {
 // either byte reaches the server as it does through the other adapters.
 func TestCLIAdapterUnsealTenantBarrier_KeyBytesExact(t *testing.T) {
 	for name, key := range map[string][]byte{
-		"trailing LF":   []byte("legacy-key\n"),
-		"trailing CRLF": []byte("legacy-key\r\n"),
+		"trailing LF":   []byte("binary-key\n"),
+		"trailing CRLF": []byte("binary-key\r\n"),
 		"binary":        {0x00, 0xff, 0x0d, 0x0a, 0x0d},
 	} {
 		t.Run(name, func(t *testing.T) {

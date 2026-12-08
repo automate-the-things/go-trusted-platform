@@ -369,7 +369,7 @@ func (a *CLIAdapter) UnsealTenantBarrier(ctx context.Context, opts UnsealTenantB
 	}
 
 	// Key is bytes: --key-file - sends them exactly, where --passphrase-file
-	// would trim a trailing LF or CR and change a legacy key.
+	// would trim a trailing LF or CR and change a binary key.
 	args := []string{"tenant", "barrier", "unseal", name, "--key-file", "-"}
 
 	var resp struct {
