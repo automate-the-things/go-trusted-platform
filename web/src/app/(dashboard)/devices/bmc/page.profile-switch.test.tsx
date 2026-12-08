@@ -1,6 +1,11 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+// #2033: every op served; the gate itself is page.capability-gate.test.tsx.
+vi.mock('@/hooks/use-capabilities', () => ({
+  useCapabilities: () => ({ loading: false, error: undefined, capability: () => ({ enabled: true }) }),
+}));
+
 // The system card mock keeps the profile it was first mounted with in
 // state, so a card that is not remounted on a profile switch shows the old
 // profile.
