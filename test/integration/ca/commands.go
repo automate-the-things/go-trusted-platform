@@ -113,6 +113,10 @@ type InitOptions struct {
 type InitResult struct {
 	Success bool
 	Message string
+	// IsInitialized and CommonName describe the CA after the call, for the
+	// adapters whose answer carries the CA information (the CLI prints it).
+	IsInitialized bool
+	CommonName    string
 }
 
 // =============================================================================

@@ -152,3 +152,46 @@ func TestCLIAdapterParseUninstallCACertificates(t *testing.T) {
 		})
 	}
 }
+
+func TestCLIAdapterParseInit(t *testing.T) {
+	tests := []struct {
+		name    string
+		output  string
+		want    *InitResult
+		wantErr bool
+	}{
+		{
+			name:   "initialised CA info",
+			output: `{"is_initialized":true,"common_name":"Platform Root CA","is_intermediate":false}`,
+			want: &InitResult{
+				Success:       true,
+				IsInitialized: true,
+				CommonName:    "Platform Root CA",
+			},
+		},
+		{
+			name:   "CA info that is not initialised",
+			output: `{"is_initialized":false,"common_name":""}`,
+			want:   &InitResult{Success: true},
+		},
+		{
+			name:    "output that is not JSON",
+			output:  "Error: CA already initialised",
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseInit([]byte(tt.output))
+			if tt.wantErr {
+				require.Error(t, err)
+				require.Contains(t, err.Error(), "ca init")
+				require.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
