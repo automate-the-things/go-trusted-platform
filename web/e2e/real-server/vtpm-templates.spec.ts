@@ -14,7 +14,8 @@ import { enabledOpsFrom } from './fixtures/vtpm-wire';
  *    id the toast names and whose hostname the server keeps, and the row's Delete (after the
  *    confirm) removes it from the list.
  *
- * No template gaps are left; ImportBundle stays partial.
+ * No template gaps are left; ImportBundle is covered by
+ * vtpm-bundle-import.spec.ts.
  */
 
 const LIST_OP = 'GET /api/v1/vtpm/templates';
