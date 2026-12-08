@@ -30,6 +30,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useBMCStatus, type BMCWebCertificate } from '@/hooks/use-bmc-status';
+import { useCapabilities } from '@/hooks/use-capabilities';
+import { NotEnabled } from '@/components/features/capabilities/not-enabled';
 
 /** The capability op Replace certificate is gated on. */
 export const BMC_REPLACE_CERT_OP = 'PUT /api/v1/bmc/{profileID:[0-9]+}/cert';
@@ -88,7 +90,18 @@ function expiryVariant(days: number, expired: boolean): 'destructive' | 'seconda
   return 'outline';
 }
 
+// #2033 slice 3: the card reads its op first and requests nothing while it is off.
 export function BMCWebCertCard({ profileID }: BMCWebCertCardProps) {
+  const { loading, capability } = useCapabilities();
+  const cap = capability('GET /api/v1/bmc/{profileID:[0-9]+}/cert');
+  if (loading) return null;
+  if (!cap.enabled) {
+    return <NotEnabled testId="bmc-web-cert-not-enabled" title="The BMC web certificate" reason={cap.reason} />;
+  }
+  return <BMCWebCertCardBody profileID={profileID} />;
+}
+
+function BMCWebCertCardBody({ profileID }: BMCWebCertCardProps) {
   const { getWebCertificate, replaceWebCertificate, restoreFactoryCert, enrollBMC } = useBMCStatus(profileID);
   const [enrollDeviceID, setEnrollDeviceID] = useState('');
   const [enrolling, setEnrolling] = useState(false);

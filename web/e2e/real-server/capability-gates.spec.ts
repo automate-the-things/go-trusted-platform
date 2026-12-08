@@ -1,5 +1,7 @@
 import type { PlatformClient } from 'trusted-platform-sdk';
+import path from 'node:path';
 import { expect, test } from './fixtures';
+import { gateMismatch, LOADING_REASON, staticDashboardRoutes, type GatedControl } from './fixtures/capability-sweep';
 
 /**
  * Capability gates against the real platformd (#2033 item 5, epic #1665).
@@ -106,5 +108,47 @@ test.describe('Capability gates against the real platformd', () => {
     await expect(add).toHaveAttribute('data-capability-enabled', 'true');
     await expect(add).toBeEnabled();
     await expect(add).not.toHaveAttribute('title');
+  });
+
+  // Slice 8 of docs/plans/2033.md: every static dashboard route, every element
+  // Gated rendered, against the listing read once from the daemon. A page that
+  // shows its data after a read gates the controls it then renders too: the
+  // sweep waits for the network to settle (bounded, as some pages poll) and for
+  // no control to be "checking server capabilities" before it reads them.
+  test('every gated control agrees with the server', async ({ adminPage, sdk }) => {
+    const routes = staticDashboardRoutes(path.join(__dirname, '..', '..', 'src', 'app', '(dashboard)'));
+    test.setTimeout(routes.length * 15_000);
+    const caps = await capabilityList(sdk);
+    expect(caps.length, 'the daemon lists its operations').toBeGreaterThan(0);
+
+    const mismatches: string[] = [];
+    let seen = 0;
+    for (const route of routes) {
+      await adminPage.goto(route);
+      await adminPage.waitForLoadState('networkidle', { timeout: 5_000 }).catch(() => undefined);
+      const loading = adminPage.locator(`[data-capability-op][title="${LOADING_REASON}"]`);
+      await expect(loading, `${route}: the capabilities read settles`).toHaveCount(0);
+
+      const controls: GatedControl[] = await adminPage.locator('[data-capability-op]').evaluateAll((els) =>
+        els.map((el) => ({
+          op: el.getAttribute('data-capability-op') ?? '',
+          enabled: el.getAttribute('data-capability-enabled'),
+          disabled:
+            (el as HTMLButtonElement).disabled === true ||
+            el.hasAttribute('disabled') ||
+            el.getAttribute('aria-disabled') === 'true' ||
+            el.hasAttribute('data-disabled'),
+          title: el.getAttribute('title'),
+          integrationGap: el.getAttribute('data-integration-gap') === 'true',
+        })),
+      );
+      seen += controls.length;
+      for (const control of controls) {
+        const why = gateMismatch(caps, control);
+        if (why) mismatches.push(`${route} ${control.op}: ${why}`);
+      }
+    }
+    expect(seen, 'the sweep found gated controls').toBeGreaterThan(0);
+    expect(mismatches, 'gated controls that disagree with the server').toEqual([]);
   });
 });
