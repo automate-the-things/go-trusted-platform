@@ -55,7 +55,9 @@ func setupZoneAdapter(t *testing.T, a SDNTestAdapter) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	t.Cleanup(cancel)
-	require.NoError(t, a.Setup(ctx), "Setup")
+	err := a.Setup(ctx)
+	helpers.SkipOnGRPCMTLSDropped(t, err)
+	require.NoError(t, err, "Setup")
 	t.Cleanup(func() {
 		if err := a.Teardown(); err != nil {
 			t.Logf("Teardown warning: %v", err)
