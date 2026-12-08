@@ -4,6 +4,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Key } from '@/types/security';
 import { KeyOperations } from './key-operations';
 
+// KeyOperations gates its buttons on the server capabilities (#2033); these
+// tests cover the error paths, so every op is offered.
+vi.mock('@/hooks/use-capabilities', () => ({
+  useCapabilities: () => ({ loading: false, error: undefined, capability: () => ({ enabled: true }) }),
+}));
+
 const activeKey: Key = {
   id: 'key-1',
   name: 'payments',
