@@ -172,12 +172,16 @@ describe('DeviceProfilesPage registered total (#2048)', () => {
     render(withControlPlane(<DeviceProfilesPage />));
 
     await waitFor(() => expect(lineText()).toContain('of 1 registered'));
+    // The page and main's DeviceProfileLookup (#2048) each read the count on
+    // mount; the refused create must add no read after them.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const before = countGets(sent).length;
     r['POST /api/v1/device/profiles'] = refused(500, 'boom');
     r['GET /api/v1/device/profiles/count'] = ok({ count: 9 });
     fireEvent.click(screen.getByText('Duplicate'));
     await waitFor(() => expect(sent.some((s) => s.method === 'POST' && s.path === '/api/v1/device/profiles')).toBe(true));
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(countGets(sent)).toHaveLength(1);
+    expect(countGets(sent)).toHaveLength(before);
     expect(lineText()).toContain('of 1 registered');
     expect(stat('Total Profiles')).toBe('1');
   });
