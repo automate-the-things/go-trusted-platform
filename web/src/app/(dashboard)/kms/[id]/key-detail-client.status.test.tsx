@@ -2,6 +2,13 @@ import * as React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// #2033: these tests drive the page's controls, so the server offers every op.
+vi.mock('@/hooks/use-capabilities', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/hooks/use-capabilities')>();
+  const result = { loading: false, error: undefined, capability: () => ({ enabled: true }), reload: () => {} };
+  return { ...actual, useCapabilities: () => result };
+});
+
 import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
 import KeyDetailPage, { keyStatusFromWire } from './key-detail-client';
 
