@@ -2,9 +2,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // #2033: every op served; the gates are tested in the *.capability-gate.test.tsx files.
-vi.mock('@/hooks/use-capabilities', () => ({
-  useCapabilities: () => ({ loading: false, error: undefined, capability: () => ({ enabled: true }) }),
-}));
 
 import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
 import TenantQuotasPage from './page';
@@ -36,6 +33,9 @@ const REASON = 'not-configured: tenant';
 // The capabilities answer: Edit limits sits in the gate on its PUT op.
 function caps(updateEnabled = true): Answer {
   const capabilities = [
+    // #2033: the page reads quotas and usage only while the server serves both.
+    { op: 'GET /api/v1/tenants/{id}/quotas', kind: 'route', enabled: true },
+    { op: 'GET /api/v1/tenants/{id}/usage', kind: 'route', enabled: true },
     updateEnabled
       ? { op: UPDATE_OP, kind: 'route', enabled: true }
       : { op: UPDATE_OP, kind: 'route', enabled: false, reason: REASON },
