@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 )
 
@@ -84,6 +86,51 @@ func TestPoolEntityStore_CreateRefusesDuplicates(t *testing.T) {
 	if p, err := s.getByName(ctx, "mgmt"); err != nil || p.ID != "p1" {
 		t.Fatalf("name index moved: %+v, %v", p, err)
 	}
+}
+
+// failingQueryPoolDAO is the pool DAO with a QueryByIndex that always fails,
+// as a storage outage would.
+type failingQueryPoolDAO struct {
+	quicbaassdk.QRDBGenericDAO[*poolEntity]
+	err error
+}
+
+func (d failingQueryPoolDAO) QueryByIndex(context.Context, string, any) ([]*poolEntity, error) {
+	return nil, d.err
+}
+
+// TestPoolEntityStore_UniqueConflictReturnsQueryErrors: a QueryByIndex
+// failure is a storage error, never "no conflict". create and update return
+// an ipam.ErrStorageOperation for the query, not nil and not a conflict.
+func TestPoolEntityStore_UniqueConflictReturnsQueryErrors(t *testing.T) {
+	ctx := context.Background()
+	s := newTestPoolEntityStore(t)
+	if err := s.create(ctx, entityTestPool("p1", "mgmt", "10.0.0.0/24")); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	queryErr := errors.New("index unavailable")
+	s.dao = failingQueryPoolDAO{QRDBGenericDAO: s.dao, err: queryErr}
+
+	check := func(op string, err error) {
+		t.Helper()
+		var storageErr *ipam.ErrStorageOperation
+		if !errors.As(err, &storageErr) {
+			t.Fatalf("%s: %v, want an ErrStorageOperation", op, err)
+		}
+		if storageErr.Operation != "query" || !errors.Is(err, queryErr) {
+			t.Fatalf("%s: %+v, want the query error", op, storageErr)
+		}
+		for _, conflict := range []error{ipam.ErrPoolAlreadyExists, ipam.ErrPoolNameExists, ipam.ErrPoolCIDROverlaps} {
+			if errors.Is(err, conflict) {
+				t.Fatalf("%s: %v reads as a conflict", op, err)
+			}
+		}
+	}
+	// The name is taken, so the store refuses the write and create asks
+	// the indexes which one: the failed query is the answer.
+	check("create", s.create(ctx, entityTestPool("p2", "mgmt", "10.1.0.0/24")))
+	// update checks the indexes before its Save.
+	check("update", s.update(ctx, entityTestPool("p1", "renamed", "10.0.0.0/24")))
 }
 
 func TestPoolEntityStore_ConcurrentCreateOneWinner(t *testing.T) {
