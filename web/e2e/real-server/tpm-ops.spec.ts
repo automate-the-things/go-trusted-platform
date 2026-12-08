@@ -7,7 +7,8 @@ import { unwrapPayload } from './fixtures/wire';
  * TPM operations against the real platformd on the TPM simulator (#2069,
  * epic #1665, coverage-matrix slice 32): GetEventLog, ExtendPCR,
  * MakeCredential, ActivateCredential and GetRandom, with GetAK filling the
- * AK name the credential flow needs.
+ * AK name the credential flow needs; and Quote with VerifyQuote (#2068) on
+ * /tpm/quote, which quotes with the platform AK.
  *
  * No page.route mocks: every assertion compares the page with what the
  * server answered the page itself, or with a read through the SDK. Each
@@ -236,5 +237,69 @@ test.describe('TPM credential and random', () => {
 
     // The page shows the bytes as hex: 16 bytes are 32 hex digits.
     await expect(adminPage.getByTestId('random-bytes')).toHaveText(/^[0-9a-f]{32}$/);
+  });
+
+  // #2068: Certify has the IAK certify the platform SRK at its persistent
+  // handle. The harness TPM is provisioned with an IAK (platformd.test.yaml
+  // tpm.iak), so the server certifies it and the page shows the signed
+  // TPMS_ATTEST (pkg/api/daemon TestTPMSimulator_CertifySSRK).
+  test('certifies the platform SRK by its handle', async ({ adminPage, sdk }) => {
+    const sent = tpmRequests(adminPage);
+    await adminPage.goto('/tpm/credential');
+
+    const srk = await sdk.tpm.getSRK();
+    expect(srk.success, `getSRK failed: ${JSON.stringify(srk.error)}`).toBeTruthy();
+    const handle = srk.data?.handle;
+    expect(handle, 'GetSRK carries the SRK handle').toBeTruthy();
+    await adminPage.getByLabel('Key handle').fill(`0x${(handle as number).toString(16)}`);
+    await adminPage.getByLabel('Nonce (optional)').fill('e2e-certify');
+
+    const certify = adminPage.getByRole('button', { name: 'Certify', exact: true });
+    if (!(await assertGate(sdk, certify, 'POST /api/v1/tpm/certify'))) {
+      await assertWithheld(adminPage, certify, sent, 'POST /api/v1/tpm/certify');
+      return;
+    }
+
+    const answered = apiResponse(adminPage, 'POST', /^\/api\/v1\/tpm\/certify$/);
+    await certify.click();
+    const resp = await answered;
+    expect(resp.request().postDataJSON()).toMatchObject({ keyHandle: handle });
+    expect(resp.ok(), `Certify refused: ${resp.status()} ${await resp.text()}`).toBeTruthy();
+    await expect(adminPage.getByTestId('certify-info')).toHaveText(/^[0-9a-f]+$/);
+    await expect(adminPage.getByTestId('certify-signature')).toHaveText(/^[0-9a-f]+$/);
+    await expect(adminPage.getByText('Certify failed')).toHaveCount(0);
+  });
+});
+
+test.describe('TPM quote', () => {
+  test('quotes the golden PCRs with the platform AK and verifies the quote', async ({ adminPage, sdk }) => {
+    const sent = tpmRequests(adminPage);
+    await adminPage.goto('/tpm/quote');
+
+    const quote = adminPage.getByRole('button', { name: 'Generate Quote', exact: true });
+    if (!(await assertGate(sdk, quote, 'POST /api/v1/tpm/quote'))) {
+      await assertWithheld(adminPage, quote, sent, 'POST /api/v1/tpm/quote');
+      return;
+    }
+
+    const quoted = apiResponse(adminPage, 'POST', /^\/api\/v1\/tpm\/quote$/);
+    await quote.click();
+    const quoteResp = await quoted;
+    expect(quoteResp.ok(), `quote answered ${quoteResp.status()}`).toBeTruthy();
+    expect(quoteResp.request().postDataJSON()).toHaveProperty('nonce');
+    // The page fills the verify panel from the quote it got.
+    await expect(adminPage.getByLabel('Attestation', { exact: true })).not.toHaveValue('');
+    await expect(adminPage.getByLabel('Signature', { exact: true })).not.toHaveValue('');
+
+    const verify = adminPage.getByRole('button', { name: 'Verify Quote', exact: true });
+    if (!(await assertGate(sdk, verify, 'POST /api/v1/tpm/quote/verify'))) {
+      await assertWithheld(adminPage, verify, sent, 'POST /api/v1/tpm/quote/verify');
+      return;
+    }
+    const verified = apiResponse(adminPage, 'POST', /^\/api\/v1\/tpm\/quote\/verify$/);
+    await verify.click();
+    const verifyResp = await verified;
+    expect(verifyResp.ok(), `verify answered ${verifyResp.status()}`).toBeTruthy();
+    await expect(adminPage.getByText('VERIFIED', { exact: true })).toBeVisible();
   });
 });
