@@ -257,6 +257,47 @@ func TestInvitationRoleLister_UnknownRoleRefused(t *testing.T) {
 	assert.False(t, ok)
 }
 
+// An empty role name is never accepted, and is refused without a lookup,
+// even when the embedded identity store is wired (#2427).
+func TestInvitationRoleLister_EmptyNameRefused(t *testing.T) {
+	ok, err := embeddedRoleLister(sortedRoleNames(150), nil).HasRole(context.Background(), "tenant-a", "")
+
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
+// failingRoleStore is an identityStoreProvider that cannot reach the store.
+type failingRoleStore struct {
+	err error
+}
+
+func (s failingRoleStore) GetIdentityStore(context.Context) (*qbiam.IdentityStore, error) {
+	return nil, s.err
+}
+
+// An identity store that cannot be reached refuses the role with that error
+// (#2427).
+func TestInvitationRoleLister_StoreErrorReturned(t *testing.T) {
+	cause := errors.New("identity store unavailable")
+	l := newInvitationRoleLister(&cappedRoleListClient{roles: sortedRoleNames(150)}, failingRoleStore{err: cause})
+
+	ok, err := l.HasRole(context.Background(), "tenant-a", "role-120")
+
+	require.ErrorIs(t, err, cause)
+	assert.False(t, ok)
+}
+
+// A provider that hands back no identity store refuses the role with an
+// error, never an acceptance (#2427).
+func TestInvitationRoleLister_NilStoreRefused(t *testing.T) {
+	l := newInvitationRoleLister(&cappedRoleListClient{roles: sortedRoleNames(150)}, staticRoleStore{})
+
+	ok, err := l.HasRole(context.Background(), "tenant-a", "role-120")
+
+	require.Error(t, err)
+	assert.False(t, ok)
+}
+
 // A failed role lookup refuses the invitation: the error is returned, never
 // an acceptance (#2427).
 func TestInvitationRoleLister_LookupErrorRefuses(t *testing.T) {
