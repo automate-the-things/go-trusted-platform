@@ -17,7 +17,7 @@
 # the lint job on a pull request whose diff changes a go.mod or go.sum (the
 # v1.74 step, restored): step `govulncheck (go.mod or go.sum changed,
 # v1.81)`, on a pull_request run when preflight's `gomod` is true (a diff
-# that cannot be read counts as a change), with the network
+# that cannot be read is `unknown`, not a change: #2883), with the network
 # (IN_IMAGE_NETWORK=bridge) for the vulnerability database. A finding exits
 # non-zero and fails the lint job, so CI Gate. Every other pull request
 # skips it and stays hermetic; the nightly scans.yml still covers main.
@@ -820,7 +820,7 @@ jobs:
       web_changed: ${{ steps.diff.outputs.web_changed }}
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
       it_inputs: ${{ steps.diff.outputs.it_inputs }}   # CI Wave 1
-      gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum
+      gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum (unknown: diff unread)
       verdict: ${{ steps.guard.outputs.verdict }}
       proof: ${{ steps.guard.outputs.proof }}   # v1.30
       # v1.80: the tree this run tests; on a merge_group run, the jobs a green
@@ -1331,11 +1331,12 @@ jobs:
           fi
 
       # v1.34: the full history on a PR run for the changed-files diff, one
-      # commit otherwise. No credential is left in the checkout.
+      # commit otherwise; ci:full too, since preflight diffs the PR on every
+      # pull_request run (#2883). No credential is left in the checkout.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         with:
-          fetch-depth: ${{ (github.event_name == 'pull_request' && env.CI_FULL_TIER != 'true') && '0' || '1' }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
           persist-credentials: false
 
       # CUSTOMIZE: a PR that changes a doc a unit test reads
@@ -1397,10 +1398,11 @@ jobs:
             fi
           fi
           # v1.74: gomod is true on a PR whose diff changes a go.mod or go.sum,
-          # ci:full or not, and on a PR whose diff cannot be read.
+          # ci:full or not; unknown (govulncheck skipped) when the diff cannot be read.
           if [ "$EVENT" = pull_request ]; then
             if ! names=$(git diff --name-only --no-renames "$BASE...$HEAD"); then
-              gomod=true
+              gomod=unknown
+              echo "::warning::the PR diff cannot be read, so go.mod/go.sum changes are unknown and govulncheck is skipped"
             elif printf '%s\n' "$names" | grep -qE '(^|/)go\.(mod|sum)$'; then
               gomod=true
             fi
@@ -1701,8 +1703,8 @@ jobs:
 
       # v1.81 (Tenant Agent order 2026-12-04 12:40Z): the v1.74 step is back.
       # govulncheck runs on a pull request only when its diff changes a go.mod
-      # or go.sum (preflight output `gomod`, true too when the diff cannot be
-      # read), so a requirement change is checked before it merges; a finding
+      # or go.sum (preflight output `gomod`; an unread diff is `unknown` and
+      # skips it, #2883), so a requirement change is checked before it merges; a finding
       # exits non-zero and fails this job. It reads the vulnerability
       # database, so the stage gets the network. The tag list takes commas
       # (devops.md §8).
