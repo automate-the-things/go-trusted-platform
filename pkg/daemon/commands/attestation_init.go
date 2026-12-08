@@ -51,7 +51,7 @@ func initAttestationServices(logger *logging.Logger, a *app.App) (*attestationSe
 		return nil, ErrAttestationStoreUnavailable{Cause: ErrAttestationPlatformDirUnset{}}
 	}
 	root := filepath.Join(a.PlatformDir, "attestation")
-	store, err := openAttestationStore(context.Background(), logger, root, attestationSharedStorage(a))
+	store, err := openAttestationStore(logger, root, attestationSharedStorage(a))
 	if err != nil {
 		return nil, ErrAttestationStoreUnavailable{Root: root, Cause: err}
 	}
@@ -86,30 +86,13 @@ func attestationSharedStorage(a *app.App) storagequicbaas.Storage {
 // openAttestationStore picks the attestation store backend. With no shared
 // storage the node-local FileStore under root is served. With shared
 // storage the DAO store is served, so every HA node reads the same
-// manifests and events, and the node-local files under root are imported
-// into it first (#2425). The import is idempotent: records keep their IDs,
-// so a restart re-imports nothing new. A failed import refuses the store
-// rather than serving a backend that silently lacks this node's history.
-func openAttestationStore(ctx context.Context, logger *logging.Logger, root string, shared storagequicbaas.Storage) (attestationstore.Store, error) {
-	fs, err := attestationstore.NewFileStore(root)
-	if err != nil {
-		return nil, err
-	}
+// manifests and events (#2425). No node-local files are imported into it:
+// the platform is in development and keeps no backward compatibility.
+func openAttestationStore(logger *logging.Logger, root string, shared storagequicbaas.Storage) (attestationstore.Store, error) {
 	if shared == nil {
-		return fs, nil
+		return attestationstore.NewFileStore(root)
 	}
-	ds, err := attestationstore.NewDAOStore(shared, logger)
-	if err != nil {
-		return nil, err
-	}
-	res, err := attestationstore.ImportFileStore(ctx, fs, ds)
-	if err != nil {
-		return nil, err
-	}
-	if logger != nil {
-		logger.Info("attestation file store imported", "root", root, "manifests", res.Manifests, "events", res.Events, "reports", res.Reports, "reports_kept_newer_shared", res.ReportsKept)
-	}
-	return ds, nil
+	return attestationstore.NewDAOStore(shared, logger)
 }
 
 // attachAttestationServiceToDaemonConfig sets daemonConfig.AttestationService
