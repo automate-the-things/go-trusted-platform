@@ -36,7 +36,9 @@ type VLANDAO struct {
 
 	// writeMu serialises the read-compare-write of Create, Update and
 	// Delete, so two writers from the same version cannot both succeed
-	// (lost update). It covers this DAO instance only; the atomic
+	// (lost update). It covers this DAO instance only, which is enough
+	// in-process because NewQuicBaaSStateManager builds the only production
+	// instance and every SDN cluster write goes through it; the atomic
 	// cluster-wide form is qrdb CompareAndSwap/SaveIfAbsent after the
 	// go-quicbaas bump (#906/#937), row #2417.
 	writeMu sync.Mutex
