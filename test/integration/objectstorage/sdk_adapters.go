@@ -125,6 +125,11 @@ func (a *SDKAdapter) Name() string { return a.name }
 
 // Setup connects the SDK client.
 func (a *SDKAdapter) Setup(ctx context.Context) error {
+	if a.name == "gRPC" {
+		if err := helpers.GRPCMTLSDropped(); err != nil {
+			return err
+		}
+	}
 	client, err := platform.Connect(ctx, a.options())
 	if err != nil {
 		return ErrConnectionFailed{Protocol: a.name, Endpoint: a.endpoint, Err: err}

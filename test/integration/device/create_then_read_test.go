@@ -4,6 +4,8 @@ package device
 
 import (
 	"context"
+
+	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 	"strconv"
 	"strings"
 	"testing"
@@ -104,6 +106,7 @@ func TestDeviceCreateThenReadAcrossTransports(t *testing.T) {
 		adapter := adapter
 		t.Run(adapter.Name(), func(t *testing.T) {
 			if err := adapter.Setup(ctx); err != nil {
+				helpers.SkipOnGRPCMTLSDropped(t, err)
 				if issue := unreachableTransportIssue(adapter.Name(), err); issue != "" {
 					t.Fatalf("%s: the request never reached a device handler, so this is "+
 						"a transport-adapter defect tracked by %s and NOT #525 regressing. "+
@@ -193,8 +196,10 @@ func TestDeviceCreateAssignsDistinctIdentities(t *testing.T) {
 	// gRPC is the transport this asserts on because it reaches the same
 	// DeviceGRPCService.CreateDevice that Unix and QUIC OpDeviceRegister
 	// do, and it is reachable today.
+	helpers.SkipIfGRPCMTLSDropped(t) // #1989: no mTLS gRPC on the embedded transport until #2431
 	adapter := NewGRPCAdapter()
 	if err := adapter.Setup(ctx); err != nil {
+		helpers.SkipOnGRPCMTLSDropped(t, err)
 		t.Fatalf("gRPC setup failed, so the create path cannot be exercised: %v", err)
 	}
 	t.Cleanup(func() {

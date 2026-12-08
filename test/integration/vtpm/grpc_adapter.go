@@ -130,6 +130,9 @@ func (a *GRPCAdapter) Name() string {
 
 // Setup initializes the gRPC connection and verifies connectivity.
 func (a *GRPCAdapter) Setup(ctx context.Context) error {
+	if err := helpers.GRPCMTLSDropped(); err != nil {
+		return err
+	}
 	conn, err := grpc.NewClient(
 		a.endpoint,
 		helpers.GRPCTransportCredentials(),

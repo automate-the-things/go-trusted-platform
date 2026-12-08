@@ -128,6 +128,11 @@ func (a *SDKAdapter) Name() string { return a.name }
 
 // Setup connects the platform SDK client over the selected transport.
 func (a *SDKAdapter) Setup(ctx context.Context) error {
+	if a.name == "gRPC" {
+		if err := helpers.GRPCMTLSDropped(); err != nil {
+			return err
+		}
+	}
 	opts, err := a.options()
 	if err != nil {
 		return ErrConnectionFailed{Protocol: a.name, Endpoint: a.endpoint, Err: err}

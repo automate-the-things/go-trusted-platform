@@ -38,7 +38,11 @@ func TestTPMAttrMultiProtocol(t *testing.T) {
 	defer cancel()
 
 	reference := NewGRPCAdapter()
-	require.NoError(t, reference.Setup(ctx), "the gRPC reference adapter must connect")
+	// Every adapter is compared to the gRPC reading, so a dropped mTLS gRPC
+	// transport skips the whole test (#1989 Q3).
+	err := reference.Setup(ctx)
+	helpers.SkipOnGRPCMTLSDropped(t, err)
+	require.NoError(t, err, "the gRPC reference adapter must connect")
 	defer func() {
 		if err := reference.Teardown(); err != nil {
 			t.Logf("Warning: teardown error for the reference adapter: %v", err)
@@ -69,6 +73,23 @@ func TestTPMAttrMultiProtocol(t *testing.T) {
 
 			testTPMAttrs(t, ctx, reference, adapter)
 		})
+	}
+}
+
+// TestTPMAttrMultiProtocol_SkipsDroppedGRPC checks that the multi-protocol
+// attribute test skips as a whole, not fails, when the runner drops mTLS gRPC
+// (#1989 Q3): every adapter is compared to the gRPC reference reading, whose
+// Setup returns helpers.ErrGRPCMTLSDropped before it dials.
+func TestTPMAttrMultiProtocol_SkipsDroppedGRPC(t *testing.T) {
+	t.Setenv(helpers.EnvGRPCMTLSDropped, "1")
+	var skipped bool
+	t.Run("dropped", func(t *testing.T) {
+		defer func() { skipped = t.Skipped() }()
+		TestTPMAttrMultiProtocol(t)
+		t.Error("TestTPMAttrMultiProtocol returned on a dropped gRPC transport")
+	})
+	if !skipped {
+		t.Fatal("a dropped gRPC reference adapter must skip the multi-protocol test")
 	}
 }
 

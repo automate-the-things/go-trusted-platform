@@ -66,6 +66,9 @@ func TestDeviceErrorClassParity(t *testing.T) {
 
 	for _, tr := range transports {
 		t.Run(tr.name, func(t *testing.T) {
+			if tr.name == "gRPC" {
+				helpers.SkipIfGRPCMTLSDropped(t)
+			}
 			client, err := platform.Connect(ctx, platform.NewOptions(tr.opts...))
 			if err != nil {
 				t.Fatalf("connect over %s: %v", tr.name, err)

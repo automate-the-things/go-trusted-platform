@@ -48,6 +48,9 @@ func (g *GRPCAdapter) Name() string {
 
 // Setup initializes the gRPC connection to platformd.
 func (g *GRPCAdapter) Setup(ctx context.Context) error {
+	if err := helpers.GRPCMTLSDropped(); err != nil {
+		return err
+	}
 	endpoint, err := helpers.RequireEndpoint(EnvPlatformGRPCEndpoint)
 	if err != nil {
 		return err

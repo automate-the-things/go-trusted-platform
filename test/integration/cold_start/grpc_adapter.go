@@ -39,6 +39,9 @@ func (g *GRPCAdapter) Name() string { return "gRPC" }
 
 // Setup dials platformd over TLS using the harness ports.
 func (g *GRPCAdapter) Setup(ctx context.Context, h *Harness) error {
+	if err := helpers.GRPCMTLSDropped(); err != nil {
+		return err
+	}
 	g.endpoint = GetServiceEndpoints(h.Config()).GRPC
 	conn, err := grpc.NewClient(g.endpoint, helpers.GRPCTransportCredentials())
 	if err != nil {

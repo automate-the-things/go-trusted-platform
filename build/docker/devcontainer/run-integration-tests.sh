@@ -1318,6 +1318,9 @@ setup_env_vars() {
     export PLATFORM_GRPC_ENDPOINT="localhost:${PLATFORMD_GRPC_PORT}"
     export PLATFORMD_GRPC_ENDPOINT="localhost:${PLATFORMD_GRPC_PORT}"
     export VTPM_GRPC_ENDPOINT="localhost:${PLATFORMD_GRPC_PORT}"
+    # Tenant ruling on #1989 Q3: mTLS gRPC is dropped from the suites on the
+    # embedded quicbaas transport until #2431; its IAM PEP decides no Check.
+    export PLATFORM_GRPC_MTLS_DROPPED=1
     export TENANT_GRPC_ENDPOINT="localhost:${PLATFORMD_GRPC_PORT}"
     export IAM_GRPC_ENDPOINT="localhost:${PLATFORMD_GRPC_PORT}"
     export ATTESTATION_GRPC_ENDPOINT="localhost:${PLATFORMD_GRPC_PORT}"

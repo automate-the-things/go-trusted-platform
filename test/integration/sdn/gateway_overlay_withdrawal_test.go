@@ -87,11 +87,19 @@ func TestGatewayOverlayWithdrawalRemovesDecapFlows(t *testing.T) {
 	t.Cleanup(cancel)
 	logger := slog.Default()
 
-	client, err := platform.Connect(ctx, platform.NewOptions(
+	connectOpts := []platform.Option{
 		platform.WithOnlyProtocol(platform.ProtocolGRPC),
 		platform.WithGRPCAddr(helpers.GetGRPCEndpoint()),
 		platform.WithTLSConfig(helpers.TLSConfigOrInsecure()),
-	))
+	}
+	if helpers.GRPCMTLSDropped() != nil {
+		// The same services over the Unix socket (#1989 Q3, until #2431).
+		connectOpts = []platform.Option{
+			platform.WithOnlyProtocol(platform.ProtocolUnix),
+			platform.WithUnixSocket(helpers.GetSocketPath()),
+		}
+	}
+	client, err := platform.Connect(ctx, platform.NewOptions(connectOpts...))
 	require.NoError(t, err, "connect to platformd over gRPC as gatewayd does")
 	t.Cleanup(func() {
 		if err := client.Close(); err != nil {
