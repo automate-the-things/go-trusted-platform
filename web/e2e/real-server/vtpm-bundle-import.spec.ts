@@ -68,7 +68,9 @@ test.describe('vTPM bundle import (real server)', () => {
 
       const got = await sdk.vtpm.getBundle(bundleId);
       if (!got.success || !got.data) throw new Error(`getBundle refused: ${got.error?.message}`);
-      expect(got.data.bundle.id).toBe(bundleId);
+      // The REST payload is the flat BundleResponse, not the SDK's declared
+      // {bundle} (#445): read the ID from the payload itself.
+      expect((got.data as unknown as { id: string }).id).toBe(bundleId);
     } finally {
       await sdk.vtpm.deleteBundle(bundleId).catch(() => undefined);
     }

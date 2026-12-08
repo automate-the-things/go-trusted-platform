@@ -56,7 +56,13 @@ export function VTPMImportDialog({ onImported, disabled, title, ...gate }: VTPMI
     setBusy(true);
     setError(null);
     try {
-      const { bundle } = await vtpm.importBundle(file);
+      const res = await vtpm.importBundle(file);
+      // The REST handler answers with the flat BundleResponse ({id, ...}),
+      // not the SDK's declared {bundle} (#445, as the detail page reads
+      // getBundle): take the ID from either shape.
+      const wire = res as unknown as { id?: string; bundle?: ImportBundleResponse['bundle'] };
+      const bundle = wire.bundle ?? (wire as unknown as ImportBundleResponse['bundle']);
+      if (!bundle?.id) throw new Error('vTPM import returned no bundle ID');
       setOpen(false);
       reset();
       onImported(bundle);
