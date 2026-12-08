@@ -5,6 +5,7 @@ package quicbaas
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -71,4 +72,43 @@ func TestFactory_AdoptQRDBStoreServesQRDBDAOs(t *testing.T) {
 	assert.ErrorIs(t, err, ErrStorageNotStarted{})
 
 	assert.Error(t, f.adoptQRDBStore(ctx, nil), "nil store accepted")
+}
+
+// TestFactory_SharedBackendAdoptNeverOverwritesUpdate covers review
+// finding 1 at e4c80e20: two processes adopting one shared datastore must
+// not let the second adoption overwrite a user the first process updated
+// in between. Adoption copies nothing (the raw-KV migration was removed in
+// 3b3f29af08), so the update made between the two adoptions survives.
+func TestFactory_SharedBackendAdoptNeverOverwritesUpdate(t *testing.T) {
+	ctx := context.Background()
+	shared := newCountingKVStore()
+
+	a := &Factory{storage: NewMockStorage(), logger: logging.DefaultLogger(), client: &Client{}}
+	require.NoError(t, a.adoptQRDBStore(ctx, shared))
+	usersA, err := a.UserDAO()
+	require.NoError(t, err)
+	user := entities.NewUser("")
+	user.SetEntityID(7)
+	user.TenantID = "before"
+	require.NoError(t, usersA.Save(ctx, user))
+
+	putsBefore := shared.puts
+	clientB := &Client{config: &Config{RequestTimeout: 5 * time.Second}, logger: logging.DefaultLogger()}
+	b := &Factory{storage: NewMockStorage(), logger: logging.DefaultLogger(), client: clientB}
+
+	// Process A commits an update while process B is starting up.
+	user.TenantID = "after"
+	require.NoError(t, usersA.Save(ctx, user))
+	require.NoError(t, b.adoptQRDBStore(ctx, shared))
+	assert.Equal(t, putsBefore+1, shared.puts, "adoption wrote to the shared store")
+
+	usersB, err := b.UserDAO()
+	require.NoError(t, err)
+	got, err := usersB.Get(ctx, 7)
+	require.NoError(t, err)
+	assert.Equal(t, "after", got.TenantID, "second adoption overwrote the committed update")
+	data, found, err := b.client.Get(ctx, entityTypeUser, 7, 0)
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Contains(t, string(data), "after")
 }
