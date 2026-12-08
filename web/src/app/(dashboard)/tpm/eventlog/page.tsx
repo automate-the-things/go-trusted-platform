@@ -47,6 +47,7 @@ import {
 import { useApi, useTPM, useToast } from "@/hooks";
 import { Gated } from "@/components/features/capabilities/gated";
 import { useCapabilities, CAPABILITIES_LOADING_REASON } from "@/hooks/use-capabilities";
+import { NotEnabled } from "@/components/features/capabilities/not-enabled";
 import type { EventLogEntry } from "trusted-platform-sdk";
 
 
@@ -70,21 +71,25 @@ const PCR_LABELS: Record<number, string> = {
   23: "Platform PCR (golden measurements)",
 };
 
+const EVENTLOG_OP = "GET /api/v1/tpm/eventlog";
+
 export default function TPMEventLogPage() {
   const { toast } = useToast();
   const tpm = useTPM();
-  const readCap = useCapabilities().capability("GET /api/v1/tpm/eventlog");
+  // #2033: read the event log only when the server offers it.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const readCap = capability(EVENTLOG_OP);
 
   const {
     data: logData,
-    isLoading: loading,
+    isLoading: logLoading,
     error,
     refetch,
   } = useApi(
     () => tpm.getEventLog(),
     [readCap.enabled],
     {
-      enabled: readCap.enabled,
+      enabled: !capsLoading && readCap.enabled,
       onError: (err) => {
         toast({
           title: "Error loading event log",
@@ -104,6 +109,8 @@ export default function TPMEventLogPage() {
   // tcg-parser. The `entries` array stays empty by design and
   // the empty-state copy explains the situation; we don't
   // synthesize fake parsed rows.
+  const loading = capsLoading || logLoading;
+
   const entries: EventLogEntry[] = React.useMemo(() => logData?.entries ?? [], [logData]);
 
   // PCR filter: an empty field keeps every entry; a whole number keeps
@@ -154,6 +161,10 @@ export default function TPMEventLogPage() {
     });
   }, [rawEventLog, eventLogFormat, toast]);
 
+  if (!capsLoading && !readCap.enabled) {
+    return <NotEnabled testId="tpm-eventlog-not-enabled" title="TPM event log" reason={readCap.reason} />;
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
@@ -169,7 +180,7 @@ export default function TPMEventLogPage() {
               Download .bin
             </Button>
           )}
-          <Gated op="GET /api/v1/tpm/eventlog">
+          <Gated op={EVENTLOG_OP}>
             <Button variant="outline" onClick={() => refetch()} disabled={loading}>
               <RefreshCw className={`mr-2 h-4 w-4 ${loading ? "animate-spin" : ""}`} />
               Refresh

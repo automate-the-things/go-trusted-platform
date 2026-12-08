@@ -39,6 +39,8 @@ import { useTPM, useIDevID, useApi, useToast } from "@/hooks";
 import { useIDevIDCerts, looksLikePem } from "@/hooks/use-idevid-certs";
 import { LDevIDCard } from "@/components/features/idevid/ldevid-card";
 import { IAKCertActionsCard } from "@/components/features/idevid/iak-cert-actions-card";
+import { useCapabilities } from "@/hooks/use-capabilities";
+import { NotEnabled } from "@/components/features/capabilities/not-enabled";
 import type {
   ApiResponse,
   GetEKResponse,
@@ -94,21 +96,31 @@ interface TPMStatus {
   capabilities: TPMCapabilities;
 }
 
+const INFO_OP = "GET /api/v1/tpm/info";
+
 export default function TPMStatusPage() {
   const { toast } = useToast();
   const tpm = useTPM();
   const idevid = useIDevID();
+  // #2033: read the info and each key probe only when the server offers it.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const infoCap = capability(INFO_OP);
+  const ekOn = !capsLoading && capability("GET /api/v1/tpm/ek").enabled;
+  const srkOn = !capsLoading && capability("GET /api/v1/tpm/srk").enabled;
+  const iakOn = !capsLoading && capability("GET /api/v1/idevid/iak").enabled;
+  const idevidOn = !capsLoading && capability("GET /api/v1/idevid/info").enabled;
 
   // Fetch TPM info using SDK
   const {
     data: infoData,
-    isLoading: loading,
+    isLoading: infoLoading,
     error,
     refetch: loadStatus,
   } = useApi(
     () => tpm.getInfo(),
     [],
     {
+      enabled: !capsLoading && infoCap.enabled,
       onError: (err) => {
         toast({
           title: "Error loading TPM status",
@@ -130,17 +142,17 @@ export default function TPMStatusPage() {
   const { data: ekProbe, refetch: refetchEK } = useApi(
     () => tpm.getEK().catch((): ApiResponse<GetEKResponse> => ({ success: false })),
     [],
-    { onError: () => {} }
+    { enabled: ekOn, onError: () => {} }
   );
   const { data: srkProbe, refetch: refetchSRK } = useApi(
     () => tpm.getSRK().catch((): ApiResponse<GetSRKResponse> => ({ success: false })),
     [],
-    { onError: () => {} }
+    { enabled: srkOn, onError: () => {} }
   );
   const { data: iakProbe, refetch: refetchIAK } = useApi(
     () => idevid.getIAKInfo().catch((): ApiResponse<GetIAKInfoResponse> => ({ success: false })),
     [],
-    { onError: () => {} }
+    { enabled: iakOn, onError: () => {} }
   );
   // HasIDevID / HasIAK answer presence directly. useApi keeps the last data
   // when a fetch fails, so a set error means the current answer is unknown,
@@ -148,7 +160,7 @@ export default function TPMStatusPage() {
   const { data: idevidExists, error: idevidExistsError, refetch: refetchIDevID } = useApi(
     () => idevid.hasIDevID(),
     [],
-    { onError: () => {} }
+    { enabled: idevidOn, onError: () => {} }
   );
   const { data: iakExists, error: iakExistsError, refetch: refetchIAKExists } = useApi(
     () => idevid.hasIAK(),
@@ -161,15 +173,17 @@ export default function TPMStatusPage() {
     refetch: refetchAttributes,
   } = useApi(() => idevid.getDeviceAttributes(), [], { onError: () => {} });
 
+  const loading = capsLoading || infoLoading;
+
   const refetchAll = React.useCallback(() => {
     loadStatus();
-    refetchEK();
-    refetchSRK();
-    refetchIAK();
-    refetchIDevID();
+    if (ekOn) refetchEK();
+    if (srkOn) refetchSRK();
+    if (iakOn) refetchIAK();
+    if (idevidOn) refetchIDevID();
     refetchIAKExists();
     refetchAttributes();
-  }, [loadStatus, refetchEK, refetchSRK, refetchIAK, refetchIDevID, refetchIAKExists, refetchAttributes]);
+  }, [loadStatus, refetchEK, refetchSRK, refetchIAK, refetchIDevID, refetchIAKExists, refetchAttributes, ekOn, srkOn, iakOn, idevidOn]);
 
   // GenerateIAK / DeleteIAK: each call re-reads HasIAK and the IAK info
   // afterwards, whether it was accepted or refused (a refused GenerateIAK can
@@ -408,6 +422,10 @@ export default function TPMStatusPage() {
     ["Platform Serial", attributes?.platformSerial],
   ];
 
+  if (!capsLoading && !infoCap.enabled) {
+    return <NotEnabled testId="tpm-status-not-enabled" title="TPM status" reason={infoCap.reason} />;
+  }
+
   if (loading && !status) {
     return (
       <div className="space-y-6">
@@ -436,12 +454,14 @@ export default function TPMStatusPage() {
             View TPM module status and information
           </p>
         </div>
-        <Button variant="outline" onClick={() => refetchAll()} disabled={loading}>
-          <RefreshCw
-            className={`mr-2 h-4 w-4 ${loading ? "animate-spin" : ""}`}
-          />
-          Refresh
-        </Button>
+        <Gated op={INFO_OP}>
+          <Button variant="outline" onClick={() => refetchAll()} disabled={loading}>
+            <RefreshCw
+              className={`mr-2 h-4 w-4 ${loading ? "animate-spin" : ""}`}
+            />
+            Refresh
+          </Button>
+        </Gated>
       </div>
 
       {/* Error Message */}

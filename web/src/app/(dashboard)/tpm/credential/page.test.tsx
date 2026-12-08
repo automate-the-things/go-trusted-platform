@@ -18,7 +18,9 @@ const RANDOM_PATH = 'POST /api/v1/tpm/random';
 const AK_PATH = 'GET /api/v1/tpm/ak';
 const CAPS_PATH = 'GET /api/v1/capabilities';
 
-const TPM_OPS = [MAKE_PATH, ACTIVATE_PATH, RANDOM_PATH, AK_PATH];
+const CERTIFY_PATH = 'POST /api/v1/tpm/certify';
+
+const TPM_OPS = [MAKE_PATH, ACTIVATE_PATH, RANDOM_PATH, AK_PATH, CERTIFY_PATH];
 
 // The server's capabilities listing: every credential op enabled except those in off.
 function caps(off: string[] = []): Answer {
@@ -189,8 +191,9 @@ describe('TPMCredentialPage', () => {
     fireEvent.change(inputOf('AK name (base64)'), { target: { value: 'YWs=' } });
     fireEvent.change(inputOf('Credential blob (base64)'), { target: { value: 'Y2I=' } });
     fireEvent.change(inputOf('Encrypted secret (base64)'), { target: { value: 'ZXM=' } });
+    fireEvent.change(inputOf('Key handle'), { target: { value: '0x81000001' } });
 
-    for (const name of ['Make Credential', 'Activate Credential', 'Get Random', 'Use platform AK']) {
+    for (const name of ['Make Credential', 'Activate Credential', 'Get Random', 'Use platform AK', 'Certify']) {
       await waitFor(() => {
         const button = screen.getByRole('button', { name }) as HTMLButtonElement;
         expect(button.getAttribute('data-capability-enabled')).toBe('false');
@@ -202,6 +205,60 @@ describe('TPMCredentialPage', () => {
 
     expect(sent.some((r) => r.path.startsWith('/api/v1/tpm/'))).toBe(false);
     expect(screen.queryByText('Activate this credential?')).toBeNull();
+  });
+
+  // #2068: Certify sends the key handle (hex or decimal), the optional key
+  // password and the nonce as base64 text, and shows the signed attestation.
+  it('certifies a key through POST /tpm/certify and shows the attestation', async () => {
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      [CERTIFY_PATH]: ok({ certifyInfo: 'AAEC', signature: 'AwQ=', signatureAlgorithm: 'SHA256-RSAPSS' }),
+    });
+    renderPage();
+
+    fireEvent.change(inputOf('Key handle'), { target: { value: '0x81000001' } });
+    fireEvent.change(inputOf('Key password (optional)'), { target: { value: 'pw' } });
+    fireEvent.change(inputOf('Nonce (optional)'), { target: { value: 'n1' } });
+    await waitEnabled('Certify');
+    await click('Certify');
+
+    expect(sent).toContainEqual({
+      method: 'POST',
+      path: '/api/v1/tpm/certify',
+      body: { keyHandle: 0x81000001, keyPassword: 'pw', nonce: 'bjE=' },
+    });
+    expect((await screen.findByTestId('certify-info')).textContent).toBe('000102');
+    expect(screen.getByTestId('certify-signature').textContent).toBe('0304');
+    expect(screen.getByTestId('certify-signature-algorithm').textContent).toBe('SHA256-RSAPSS');
+  });
+
+  it('offers Certify only for a key handle that parses', async () => {
+    const sent = stubControlPlane({ [CAPS_PATH]: caps(), [CERTIFY_PATH]: ok({}) });
+    renderPage();
+
+    await waitEnabled('Certify');
+    const button = () => screen.getByRole('button', { name: 'Certify' }) as HTMLButtonElement;
+    expect(button().disabled).toBe(true);
+    fireEvent.change(inputOf('Key handle'), { target: { value: 'not-a-handle' } });
+    expect(button().disabled).toBe(true);
+    await click('Certify');
+    fireEvent.change(inputOf('Key handle'), { target: { value: '2164260865' } });
+    expect(button().disabled).toBe(false);
+
+    expect(sent.some((r) => r.path === '/api/v1/tpm/certify')).toBe(false);
+  });
+
+  it("shows the server's reason when Certify is refused", async () => {
+    stubControlPlane({ [CAPS_PATH]: caps(), [CERTIFY_PATH]: refused(404, 'key not found') });
+    renderPage();
+
+    fireEvent.change(inputOf('Key handle'), { target: { value: '0x81000009' } });
+    await waitEnabled('Certify');
+    await click('Certify');
+
+    const toast = await screen.findByText('Certify failed: key not found');
+    expect(toast.getAttribute('data-variant')).toBe('destructive');
+    expect(screen.queryByTestId('certify-info')).toBeNull();
   });
 
   it("shows the server's reason when MakeCredential is refused", async () => {
