@@ -90,6 +90,23 @@ describe('useTPMOps', () => {
     await waitFor(() => expect(result.current.getRandom.data?.randomBytes).toBe('AAECAwQFBgcICQoLDA0ODw=='));
   });
 
+  it('certifies a key through POST /tpm/certify and answers the attestation (#2068)', async () => {
+    const sent = stubControlPlane({
+      'POST /api/v1/tpm/certify': ok({ certifyInfo: 'AAEC', signature: 'AwQ=', signatureAlgorithm: 'SHA256-RSAPSS' }),
+    });
+    const { result } = renderTPMOps();
+
+    await act(() => result.current.certify.mutateAsync({ keyHandle: 0x81000001, nonce: 'bm9uY2U=' }));
+
+    expect(sent).toContainEqual({
+      method: 'POST',
+      path: '/api/v1/tpm/certify',
+      body: { keyHandle: 0x81000001, nonce: 'bm9uY2U=' },
+    });
+    await waitFor(() => expect(result.current.certify.data?.certifyInfo).toBe('AAEC'));
+    expect(result.current.certify.data?.signatureAlgorithm).toBe('SHA256-RSAPSS');
+  });
+
   it('reads the TPM capabilities and platform attributes (#2068)', async () => {
     const sent = stubControlPlane({
       'GET /api/v1/tpm/capabilities': ok({ algorithms: ['TPM_ALG_RSA'], commands: [], eccCurves: [] }),

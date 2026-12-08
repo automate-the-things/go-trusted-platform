@@ -18,6 +18,9 @@ import {
 } from "@/components/ui/table";
 import { KeyOperations } from "@/components/features/kms/key-operations";
 import { useKMS, useApi, useMutation, useToast } from "@/hooks";
+import { useCapabilities } from "@/hooks/use-capabilities";
+import { Gated } from "@/components/features/capabilities/gated";
+import { NotEnabled } from "@/components/features/capabilities/not-enabled";
 import type { KeyDetail } from "@/types/security";
 
 // Key as the KMS REST endpoint emits it: camelCase or snake_case names,
@@ -38,8 +41,7 @@ interface KeyResponseWire extends KeyWire {
   key?: KeyWire;
   metadata?: KeyWire;
 }
-import { ArrowLeft, Loader2, AlertCircle, RefreshCw, Ban, CheckCircle } from "lucide-react";
-import { Gated } from "@/components/features/capabilities/gated";
+import { ArrowLeft, Loader2, AlertCircle, RefreshCw, Ban, CheckCircle, Trash2 } from "lucide-react";
 
 // KeyManagementService.UpdateKeyStatus as the capabilities listing names it.
 const KEY_STATUS_OP = "PUT /api/v1/kms/keys/{name}/status";
@@ -62,9 +64,15 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
   const kms = useKMS();
   const { toast } = useToast();
 
+  // #2033 slice 6: read the key only when the server offers the key read;
+  // Rotate and Delete follow their own ops.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const readCap = capability("GET /api/v1/kms/keys/{name}");
+
   const { data: response, isLoading: loading, error, refetch } = useApi(
     () => kms.getKey(id),
-    [id]
+    [id],
+    { enabled: !capsLoading && readCap.enabled }
   );
 
   // Transform server response to UI KeyDetail. The platform KMS REST
@@ -109,6 +117,26 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
     };
   }, [response]);
 
+  const deleteMutation = useMutation(
+    (keyId: string) => kms.deleteKey({ keyId }),
+    {
+      onSuccess: () => {
+        toast({
+          title: "Success",
+          description: "Key deleted successfully",
+        });
+        router.push("/kms");
+      },
+      onError: (error) => {
+        toast({
+          title: "Error",
+          description: error.message,
+          variant: "destructive",
+        });
+      },
+    }
+  );
+
   // KeyManagementService.UpdateKeyStatus, PUT /keys/{name}/status (#2057).
   const statusMutation = useMutation(
     (status: "ENABLED" | "DISABLED") => kms.updateKeyStatus({ keyId: id, status }),
@@ -139,6 +167,14 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
       title: "Info",
       description: "Key rotation is not currently supported via the SDK. Please use the API directly.",
     });
+  };
+
+  const handleDelete = async () => {
+    if (!keyDetail || !confirm(`Delete key "${keyDetail.name}"? This cannot be undone.`)) {
+      return;
+    }
+
+    deleteMutation.mutate(id);
   };
 
   const handleDisable = async () => {
@@ -197,7 +233,11 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
     }
   };
 
-  if (loading) {
+  if (!capsLoading && !readCap.enabled) {
+    return <NotEnabled testId="kms-key-not-enabled" title="Key details" reason={readCap.reason} />;
+  }
+
+  if (capsLoading || loading) {
     return (
       <div className="flex items-center justify-center min-h-[400px]">
         <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
@@ -249,10 +289,18 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
         <div className="flex gap-2">
           {keyDetail.status === "active" && (
             <>
-              <Button variant="outline" size="sm" onClick={handleRotate}>
-                <RefreshCw className="mr-2 h-4 w-4" />
-                Rotate
-              </Button>
+              <Gated op="POST /api/v1/kms/keys/{name}/rotate">
+                <Button variant="outline" size="sm" onClick={handleRotate}>
+                  <RefreshCw className="mr-2 h-4 w-4" />
+                  Rotate
+                </Button>
+              </Gated>
+              <Gated op="DELETE /api/v1/kms/keys/{name}">
+                <Button variant="outline" size="sm" onClick={handleDelete}>
+                  <Trash2 className="mr-2 h-4 w-4" />
+                  Delete
+                </Button>
+              </Gated>
               <Gated op={KEY_STATUS_OP}>
                 <Button variant="outline" size="sm" onClick={handleDisable} disabled={statusMutation.isLoading}>
                   <Ban className="mr-2 h-4 w-4" />
