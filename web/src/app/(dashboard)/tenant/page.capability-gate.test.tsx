@@ -33,6 +33,12 @@ vi.mock('@/hooks', () => ({
 }));
 
 const caps = vi.hoisted(() => ({ capability: vi.fn(), loading: false }));
+// The tenant directory card (#2067) reads through its own SDK hook and has
+// its own tests; this gate test covers the page's tenant read.
+vi.mock('@/components/features/tenant/tenant-directory-card', () => ({
+  TenantDirectoryCard: () => null,
+}));
+
 vi.mock('@/hooks/use-capabilities', () => ({
   useCapabilities: () => ({
     loading: caps.loading,
