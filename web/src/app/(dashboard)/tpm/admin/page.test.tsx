@@ -19,12 +19,17 @@ const CLEAR_PATH = 'POST /api/v1/tpm/clear';
 const GET_AK_PATH = 'GET /api/v1/tpm/ak';
 const CREATE_AK_PATH = 'POST /api/v1/tpm/ak';
 const DELETE_AK_PATH = 'DELETE /api/v1/tpm/ak';
+const CREATE_EK_PATH = 'POST /api/v1/tpm/ek';
+const DELETE_EK_PATH = 'DELETE /api/v1/tpm/ek';
+const CREATE_SRK_PATH = 'POST /api/v1/tpm/srk';
+const DELETE_SRK_PATH = 'DELETE /api/v1/tpm/srk';
+const IMPORT_EK_CERT_PATH = 'POST /api/v1/tpm/ek/certificate';
 const CAPS_PATH = 'GET /api/v1/capabilities';
 const FIXTURE = 'fixture';
 const OWNER_VALUE = [FIXTURE, 'owner'].join('-');
 const LOCKOUT_VALUE = [FIXTURE, 'lockout'].join('-');
 
-const TPM_OPS = [TPM_CAPS_PATH, PLATFORM_PATH, PROVISION_PATH, CLEAR_PATH, GET_AK_PATH, CREATE_AK_PATH, DELETE_AK_PATH];
+const TPM_OPS = [TPM_CAPS_PATH, PLATFORM_PATH, PROVISION_PATH, CLEAR_PATH, GET_AK_PATH, CREATE_AK_PATH, DELETE_AK_PATH, CREATE_EK_PATH, DELETE_EK_PATH, CREATE_SRK_PATH, DELETE_SRK_PATH, IMPORT_EK_CERT_PATH];
 
 // The server's capabilities listing: every admin op enabled except those in off.
 function caps(off: string[] = []): Answer {
@@ -182,6 +187,133 @@ describe('TPMAdminPage', () => {
     expect(body).not.toHaveProperty('persistent');
   });
 
+  it('creates the EK through POST /tpm/ek only after the confirm dialog, and shows its handle', async () => {
+    const sent = stubControlPlane(allRoutes({ [CREATE_EK_PATH]: ok({ status: 'TPM_STATUS_SUCCESS', handle: 2164326401 }) }));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    renderPage();
+
+    await waitEnabled('Create EK');
+    await click('Create EK');
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(sent.some((r) => r.method === 'POST' && r.path === '/api/v1/tpm/ek')).toBe(false);
+
+    await click('Create EK');
+    await waitFor(() =>
+      expect(sent).toContainEqual(expect.objectContaining({ method: 'POST', path: '/api/v1/tpm/ek' })),
+    );
+    expect((await screen.findByTestId('ek-created-handle')).textContent).toBe('0x81010001');
+  });
+
+  it('deletes the platform EK by its handle through DELETE /tpm/ek only after the confirm dialog', async () => {
+    const sent = stubControlPlane(allRoutes({ [DELETE_EK_PATH]: ok({ status: 'TPM_STATUS_SUCCESS' }) }));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    renderPage();
+
+    expect((await screen.findByTestId('platform-ek-handle')).textContent).toBe('0x81010001');
+    await waitEnabled('Delete EK');
+    await click('Delete EK');
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(sent.some((r) => r.method === 'DELETE' && r.path === '/api/v1/tpm/ek')).toBe(false);
+
+    await click('Delete EK');
+    await waitFor(() =>
+      expect(sent).toContainEqual(
+        expect.objectContaining({ method: 'DELETE', path: '/api/v1/tpm/ek', body: expect.objectContaining({ handle: 2164326401 }) }),
+      ),
+    );
+  });
+
+  it('imports a PEM EK certificate through POST /tpm/ek/certificate only after the confirm dialog', async () => {
+    const pem = ['-----BEGIN CERTIFICATE-----', 'AQID', '-----END CERTIFICATE-----'].join('\n');
+    const sent = stubControlPlane(allRoutes({ [IMPORT_EK_CERT_PATH]: ok({ status: 'TPM_STATUS_SUCCESS' }) }));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    renderPage();
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Import EK certificate' })).toBeTruthy());
+    expect((screen.getByRole('button', { name: 'Import EK certificate' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('EK certificate'), { target: { value: pem } });
+    await waitEnabled('Import EK certificate');
+    await click('Import EK certificate');
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(sent.some((r) => r.method === 'POST' && r.path === '/api/v1/tpm/ek/certificate')).toBe(false);
+
+    await click('Import EK certificate');
+    await waitFor(() =>
+      expect(sent).toContainEqual(
+        expect.objectContaining({
+          method: 'POST',
+          path: '/api/v1/tpm/ek/certificate',
+          body: { certificate: btoa(pem), format: 'PEM' },
+        }),
+      ),
+    );
+  });
+
+  it('imports a base64 DER EK certificate as DER, whitespace dropped', async () => {
+    const sent = stubControlPlane(allRoutes({ [IMPORT_EK_CERT_PATH]: ok({ status: 'TPM_STATUS_SUCCESS' }) }));
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderPage();
+
+    await waitFor(() => expect(screen.getByLabelText('EK certificate')).toBeTruthy());
+    fireEvent.change(screen.getByLabelText('EK certificate'), { target: { value: ' AQ\nID ' } });
+    await waitEnabled('Import EK certificate');
+    await click('Import EK certificate');
+    await waitFor(() =>
+      expect(sent).toContainEqual(
+        expect.objectContaining({
+          method: 'POST',
+          path: '/api/v1/tpm/ek/certificate',
+          body: { certificate: 'AQID', format: 'DER' },
+        }),
+      ),
+    );
+  });
+
+  it('creates the SRK through POST /tpm/srk only after the confirm dialog, and shows its handle', async () => {
+    const sent = stubControlPlane(allRoutes({ [CREATE_SRK_PATH]: ok({ status: 'TPM_STATUS_SUCCESS', handle: 2164260865 }) }));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    renderPage();
+
+    await waitEnabled('Create SRK');
+    await click('Create SRK');
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(sent.some((r) => r.method === 'POST' && r.path === '/api/v1/tpm/srk')).toBe(false);
+
+    await click('Create SRK');
+    await waitFor(() =>
+      expect(sent).toContainEqual(expect.objectContaining({ method: 'POST', path: '/api/v1/tpm/srk' })),
+    );
+    expect((await screen.findByTestId('srk-created-handle')).textContent).toBe('0x81000001');
+  });
+
+  it('deletes the platform SRK by its handle through DELETE /tpm/srk only after the confirm dialog', async () => {
+    const withSRK = ok({ ...(platform.body as { payload: Record<string, unknown> }).payload, srk: { handle: 2164260865, algorithm: 'RSA' } });
+    const sent = stubControlPlane(allRoutes({ [PLATFORM_PATH]: withSRK, [DELETE_SRK_PATH]: ok({ status: 'TPM_STATUS_SUCCESS' }) }));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    renderPage();
+
+    expect((await screen.findByTestId('platform-srk-handle')).textContent).toBe('0x81000001');
+    await waitEnabled('Delete SRK');
+    await click('Delete SRK');
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(sent.some((r) => r.method === 'DELETE' && r.path === '/api/v1/tpm/srk')).toBe(false);
+
+    await click('Delete SRK');
+    await waitFor(() =>
+      expect(sent).toContainEqual(
+        expect.objectContaining({ method: 'DELETE', path: '/api/v1/tpm/srk', body: expect.objectContaining({ handle: 2164260865 }) }),
+      ),
+    );
+  });
+
+  it('keeps Delete SRK disabled while the platform reports no SRK', async () => {
+    stubControlPlane(allRoutes());
+    renderPage();
+
+    await waitEnabled('Create SRK');
+    expect((screen.getByRole('button', { name: 'Delete SRK' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('offers no Delete AK and says the IAK is not deletable', async () => {
     const sent = stubControlPlane(allRoutes());
     renderPage();
@@ -281,7 +413,7 @@ describe('TPMAdminPage', () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     renderPage();
 
-    for (const name of ['Refresh', 'Provision', 'Clear', 'Create AK']) {
+    for (const name of ['Refresh', 'Provision', 'Clear', 'Create AK', 'Create EK', 'Delete EK', 'Create SRK', 'Delete SRK', 'Import EK certificate']) {
       await waitFor(() => {
         const button = screen.getByRole('button', { name }) as HTMLButtonElement;
         expect(button.getAttribute('data-capability-enabled')).toBe('false');
