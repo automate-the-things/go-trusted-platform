@@ -25,6 +25,9 @@ import {
 } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { PolicyValidateCard } from '@/components/features/iam';
+import { Gated } from '@/components/features/capabilities/gated';
+import { NotEnabled } from '@/components/features/capabilities/not-enabled';
+import { useCapabilities } from '@/hooks/use-capabilities';
 
 // Policy record as the REST API sends it: camelCase or snake_case keys (#445).
 interface PolicyWire {
@@ -72,12 +75,17 @@ export default function PolicyDetailClient() {
 
   const [editing, setEditing] = useState(false);
 
+  const { loading: capsLoading, capability } = useCapabilities();
+  const getCap = capability('GET /api/v1/iam/tenants/{tenant}/policies/{id}');
+  const canGet = !capsLoading && getCap.enabled;
+
   const { data: policy, isLoading, error, refetch } = useApi(
     () => {
       if (!tenantId) return Promise.reject(new Error('No tenant ID'));
       return iam.getPolicy(tenantId, policyName);
     },
-    [tenantId, policyName],
+    [tenantId, policyName, canGet],
+    { enabled: canGet },
   );
 
   const deleteMutation = useMutation(
@@ -100,7 +108,11 @@ export default function PolicyDetailClient() {
     },
   );
 
-  if (isLoading) {
+  if (!capsLoading && !getCap.enabled) {
+    return <NotEnabled testId="policy-not-enabled" title="Policy" reason={getCap.reason} />;
+  }
+
+  if (capsLoading || isLoading) {
     return (
       <div className="container mx-auto py-6 flex items-center gap-2">
         <Loader2 className="h-5 w-5 animate-spin" />
@@ -141,18 +153,20 @@ export default function PolicyDetailClient() {
           <Button variant="outline" disabled={editing} onClick={() => setEditing(true)}>
             <Pencil className="h-4 w-4 mr-2" /> Edit
           </Button>
-          <Button
-            variant="destructive"
-            disabled={deleteMutation.isLoading}
-            onClick={() => {
-              if (window.confirm(`Delete policy "${policyName}"?`)) {
-                deleteMutation.mutate(undefined);
-              }
-            }}
-          >
-            <Trash2 className="h-4 w-4 mr-2" />
-            Delete
-          </Button>
+          <Gated op="DELETE /api/v1/iam/tenants/{tenant}/policies/{id}">
+            <Button
+              variant="destructive"
+              disabled={deleteMutation.isLoading}
+              onClick={() => {
+                if (window.confirm(`Delete policy "${policyName}"?`)) {
+                  deleteMutation.mutate(undefined);
+                }
+              }}
+            >
+              <Trash2 className="h-4 w-4 mr-2" />
+              Delete
+            </Button>
+          </Gated>
         </div>
       </div>
 
