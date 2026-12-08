@@ -863,6 +863,12 @@ func (v1Router *Router) overlayRoutes() {
 	)
 }
 
+// SystemTenantID is qrdb's fixed system tenant id, the same value as
+// pkg/app.SystemTenantID (pkg/app imports this package, so it cannot be
+// imported here). Platform-wide routes guard on it, not on the configured
+// tenant.
+const SystemTenantID = "system"
+
 func (v1Router *Router) ceremonyRoutes() {
 	server := v1Router.restHandlerRegistry.CeremonyServiceServer()
 	_, guard, err := v1Router.authorization()
@@ -893,7 +899,10 @@ func (v1Router *Router) ceremonyRoutes() {
 		// certificates and Shamir shares and signs CSRs: operator work
 		// behind the admin gate, then the system tenant, then the ceremony
 		// scope of each route, as on gRPC.
-		r.SetSystemTenantGuard(guard.RequireTenant(v1Router.restHandlerRegistry.TenantID()))
+		// The guard binds to the fixed system tenant, never to the daemon's
+		// configured tenant: a daemon configured for a customer tenant must
+		// not hand that tenant's admins the platform CA (#2042).
+		r.SetSystemTenantGuard(guard.RequireTenant(SystemTenantID))
 		routes := recordNewRoutes(group, func() { r.RegisterRoutes(group) })
 		if v1Router.serviceRegistry == nil {
 			return
