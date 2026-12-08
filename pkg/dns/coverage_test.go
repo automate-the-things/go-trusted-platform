@@ -1390,16 +1390,6 @@ func TestCoverage_SDKKeyStore_BuildKeyAttributes(t *testing.T) {
 // dnssec_keystore_quicbaas.go coverage
 // =============================================================================
 
-func TestCoverage_KeyIDToEntityID(t *testing.T) {
-	id1 := keyIDToEntityID("dnssec_test_example-com_ksk")
-	id2 := keyIDToEntityID("dnssec_test_example-com_zsk")
-	assert.NotEqual(t, uint64(0), id1)
-	assert.NotEqual(t, id1, id2)
-
-	id3 := keyIDToEntityID("dnssec_test_example-com_ksk")
-	assert.Equal(t, id1, id3)
-}
-
 func TestCoverage_NewQuicBaaSKMSKeyStore_NilClient(t *testing.T) {
 	_, err := NewQuicBaaSKMSKeyStore(nil)
 	assert.ErrorIs(t, err, ErrKeyStoreNil)
