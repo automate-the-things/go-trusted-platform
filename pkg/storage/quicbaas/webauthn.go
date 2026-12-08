@@ -18,6 +18,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 )
 
+// TODO(#2413): WebAuthn credential sign-count update needs a compare-and-swap on the qrdb store.
 const entityTypeWebAuthn = "WebAuthn"
 
 // WebAuthnDAO provides a QuicBaaS-backed implementation of datastore.WebAuthnDAO.
