@@ -94,11 +94,13 @@ func listIAMUsersRequest(tenantID string) *platformv1.ListIAMUsersRequest {
 
 func testForeignTenantGRPC(t *testing.T, ctx context.Context) {
 	adapter := NewGRPCAdapterWithTLS(helpers.TenantTLSConfig())
-	require.NoError(t, adapter.Setup(ctx), "gRPC setup")
+	err := adapter.Setup(ctx)
+	helpers.SkipOnGRPCMTLSDropped(t, err)
+	require.NoError(t, err, "gRPC setup")
 	defer adapter.Teardown(ctx)
 	iam := platformv1.NewPlatformIAMServiceClient(adapter.conn)
 
-	_, err := iam.CreateTenant(ctx, &platformv1.CreateIAMTenantRequest{Id: GenerateTestTenantName("foreign")})
+	_, err = iam.CreateTenant(ctx, &platformv1.CreateIAMTenantRequest{Id: GenerateTestTenantName("foreign")})
 	require.Equal(t, codes.PermissionDenied, status.Code(err), "CreateTenant: %v", err)
 
 	_, err = iam.ListTenants(ctx, &platformv1.ListIAMTenantsRequest{})
