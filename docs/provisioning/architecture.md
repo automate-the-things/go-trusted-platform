@@ -79,6 +79,19 @@ The §R capability row is *"Zero-touch provisioning — BMC (Redfish/IPMI),
 iPXE/network boot, installer"*, Tier 1, reached through `services/bmc`,
 `services/pxe` and `services/provision`.
 
+**PXE device state persists in the deployment datastore.** The PXE
+service's `StateManager` (`pkg/compute/pxe/state_store.go`) writes every
+device it registers, moves to a new state, updates or unregisters through a
+`DeviceStore`, and loads every stored record when it is built
+(`NewStateManagerWithStore`). The daemon builds that store over the platform
+datastore (`pxe.NewDatastoreDeviceStore`, wired by `pxeDeviceStore` in
+`pkg/api/daemon/pxe_device_store.go`). A device's lifecycle state, retry
+count, events and EK/IDevID bindings therefore survive a daemon restart, and
+a machine that reports install complete after a restart is still known. With
+no platform datastore the store is nil, the daemon logs a warning, and devices
+are kept in memory only. A failed save after a state change or update leaves
+the change in memory and returns the error to the caller.
+
 ## Trust boundaries
 
 1. **Unidentified machine → platform.** The primary boundary, and the reason
