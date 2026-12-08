@@ -97,3 +97,15 @@ describe("vTPM state filter", () => {
     expect((await screen.findAllByText("vm-alpha")).some((el) => el.closest("tr"))).toBe(true);
   });
 });
+
+describe("vTPM list row name", () => {
+  // The REST BundleResponse (pkg/api/rest/vtpm_handlers.go) sends hostname at
+  // the top level and no manifest: the row shows that host name, not the ID.
+  it("shows the top-level hostname of a REST bundle", async () => {
+    vtpm.listBundles.mockResolvedValue({
+      data: { bundles: [{ id: "b-rest", hostname: "vm-rest-host", created_at: new Date().toISOString() }] },
+    });
+    render(<VTPMPage />);
+    expect((await screen.findAllByText("vm-rest-host")).some((el) => el.closest("tr"))).toBe(true);
+  });
+});
