@@ -111,6 +111,44 @@ describe('Registry view: List', () => {
     expect(await screen.findByText('repository not found')).toBeTruthy();
     expect(screen.getByText('2.1.0')).toBeTruthy();
   });
+
+  it('shows no Load more when every artifact is loaded', async () => {
+    registryBinding.List.mockResolvedValue(listed);
+    await listRepository('platform/agent');
+    await screen.findByText('v1.0.0');
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+  });
+
+  it('Load more lists the next page from the loaded count and appends it', async () => {
+    registryBinding.List.mockResolvedValueOnce({ ...listed, total: 3 }).mockResolvedValueOnce({
+      // The same digest under another tag is a row of its own.
+      artifacts: [{ repository: 'platform/agent', tag: 'stable', digest: 'sha256:aaa', size: '2048' }],
+      total: 3,
+    });
+    await listRepository('platform/agent');
+    await screen.findByText('v1.0.0');
+    expect(screen.getByText('3 artifacts')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    expect(registryBinding.List).toHaveBeenLastCalledWith('platform/agent', 50, 2);
+    expect(await screen.findByText('stable')).toBeTruthy();
+    expect(screen.getByText('v1.0.0')).toBeTruthy();
+    expect(screen.getByText('latest')).toBeTruthy();
+    expect(screen.getAllByText('sha256:aaa')).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+  });
+
+  it('shows the Load more error and keeps the loaded artifacts', async () => {
+    registryBinding.List.mockResolvedValueOnce({ ...listed, total: 3 }).mockRejectedValueOnce(
+      new Error('registry timed out'),
+    );
+    await listRepository('platform/agent');
+    await screen.findByText('v1.0.0');
+    await fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    expect(await screen.findByText('registry timed out')).toBeTruthy();
+    expect(screen.getByText('v1.0.0')).toBeTruthy();
+    expect(screen.getByText('sha256:bbb')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Load more' })).toBeTruthy();
+  });
 });
 
 describe('Registry view: Inspect', () => {
