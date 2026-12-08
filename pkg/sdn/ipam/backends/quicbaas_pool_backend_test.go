@@ -198,8 +198,7 @@ func TestQuicBaaSBackend_EntityPools_DeleteFreesNameAndCIDR(t *testing.T) {
 
 // TestQuicBaaSBackend_NoStore_PoolLookupsRefused: the by-name and by-CIDR
 // lookups no longer read ipam_index rows. A backend built without an entity
-// store refuses them rather than resolving through rows MigrateLegacy has
-// not yet moved into the store.
+// store refuses them rather than resolving through the raw rows.
 func TestQuicBaaSBackend_NoStore_PoolLookupsRefused(t *testing.T) {
 	ctx := context.Background()
 	client := NewMockQuicBaaSClient()
@@ -277,7 +276,7 @@ func TestQuicBaaSBackend_NoStore_UpdatePoolRefused(t *testing.T) {
 // TestQuicBaaSBackend_NoStore_DeletePoolRefused checks that the raw-KV
 // delete, with its hand cleanup of the ipam_index rows, is retired: a
 // backend with no qrdb entity store refuses it and the pool record and its
-// index rows stay for MigrateLegacy.
+// index rows stay as they were.
 func TestQuicBaaSBackend_NoStore_DeletePoolRefused(t *testing.T) {
 	ctx := context.Background()
 	client := NewMockQuicBaaSClient()
@@ -298,8 +297,7 @@ func TestQuicBaaSBackend_NoStore_DeletePoolRefused(t *testing.T) {
 }
 
 // TestQuicBaaSBackend_NoStore_ReadsRefused: the by-ID, list and stats reads
-// run only on the qrdb entity store. A backend built without one (raw rows
-// not yet moved by MigrateLegacy) refuses them instead of reading the raw
+// run only on the qrdb entity store. A backend built without one refuses them instead of reading the raw
 // pool and allocation rows.
 func TestQuicBaaSBackend_NoStore_ReadsRefused(t *testing.T) {
 	ctx := context.Background()

@@ -98,7 +98,7 @@ type QuicBaaSBackendConfig struct {
 	// CIDR indexes the store maintains, in place of the raw pool records
 	// and the hand ipam_index rows (#2418); allocations are entities with a
 	// PoolID index and a unique Address index. With a Store, Client is read
-	// only by MigrateLegacy and Ping.
+	// only by Ping.
 	Store quicbaassdk.QRDBKVStore
 }
 
@@ -143,27 +143,6 @@ func NewQuicBaaSBackend(client QuicBaaSClient, config *QuicBaaSBackendConfig) (*
 	return backend, nil
 }
 
-// MigrateLegacy moves the raw pool and allocation records into the qrdb
-// entity store and deletes the ipam_index rows. It is idempotent: run it
-// once at start-up, before the backend serves requests. It returns
-// ipam.ErrBackendUnavailable when the backend has no Store.
-func (d *QuicBaaSBackend) MigrateLegacy(ctx context.Context) error {
-	if d.closed.Load() {
-		return ipam.ErrBackendUnavailable
-	}
-	res, err := migrateLegacyIPAM(ctx, d.client, d.pools, d.allocs)
-	if err != nil {
-		return err
-	}
-	if res != (ipamMigrationResult{}) {
-		d.logger.Info("legacy IPAM records migrated",
-			slog.Int("pools", res.Pools),
-			slog.Int("allocations", res.Allocations),
-			slog.Int("index_rows_deleted", res.IndexRowsDeleted))
-	}
-	return nil
-}
-
 // Pool Management
 
 // CreatePool creates a new IP address pool.
@@ -195,7 +174,7 @@ func (d *QuicBaaSBackend) CreatePool(ctx context.Context, pool *ipam.Pool) error
 	// CIDR indexes are written with the pool in one save, so no pool can be
 	// left without its index or an index without its pool. The raw-KV
 	// create with its hand-written ipam_index rows is retired: a backend
-	// built without a store (rows not yet moved by MigrateLegacy) refuses it.
+	// built without a store refuses it.
 	if d.pools == nil {
 		return ipam.ErrBackendUnavailable
 	}
@@ -253,8 +232,7 @@ func (d *QuicBaaSBackend) GetPool(ctx context.Context, poolID string) (*ipam.Poo
 	}
 
 	// The by-ID read runs only on the qrdb entity store: the raw pool row
-	// read is retired, so a backend built without a store (rows not yet
-	// moved by MigrateLegacy) refuses it.
+	// read is retired, so a backend built without a store refuses it.
 	if d.pools == nil {
 		return nil, ipam.ErrBackendUnavailable
 	}
@@ -273,7 +251,7 @@ func (d *QuicBaaSBackend) GetPoolByName(ctx context.Context, name string) (*ipam
 
 	// The by-name lookup runs only on the qrdb entity store's Name index:
 	// the legacy ipam_index read is retired, so a backend built without a
-	// store (rows not yet moved by MigrateLegacy) refuses it.
+	// store refuses it.
 	if d.pools == nil {
 		return nil, ipam.ErrBackendUnavailable
 	}
@@ -348,7 +326,7 @@ func (d *QuicBaaSBackend) UpdatePool(ctx context.Context, pool *ipam.Pool) error
 	// Pools are updated only on the qrdb entity store, which moves the
 	// unique Name index with the pool in one write. The raw-KV pool record
 	// write (with the hand-written ipam_index rows of a rename) is retired:
-	// a backend built without a store (rows not yet moved by MigrateLegacy)
+	// a backend built without a store
 	// refuses every update.
 	if d.pools == nil {
 		return ipam.ErrBackendUnavailable
@@ -400,7 +378,7 @@ func (d *QuicBaaSBackend) DeletePool(ctx context.Context, poolID string) error {
 	// Pools are deleted only on the qrdb entity store, which drops the
 	// unique Name and CIDR indexes with the pool. The raw-KV delete with its
 	// hand cleanup of the ipam_index rows is retired: a backend built
-	// without a store (rows not yet moved by MigrateLegacy) refuses it.
+	// without a store refuses it.
 	if d.pools == nil {
 		return ipam.ErrBackendUnavailable
 	}
@@ -861,7 +839,7 @@ func (d *QuicBaaSBackend) GetAllocationsByDevice(ctx context.Context, deviceID s
 
 	// The by-device reads run only on the qrdb entity store: the legacy
 	// raw-KV scan of allocation rows is retired, so a backend built without
-	// a store (rows not yet moved by MigrateLegacy) refuses them.
+	// a store refuses them.
 	if d.allocs == nil {
 		return nil, ipam.ErrBackendUnavailable
 	}
@@ -960,7 +938,7 @@ func (d *QuicBaaSBackend) Ping(ctx context.Context) error {
 	}
 
 	// Every pool and allocation call runs only on the qrdb entity store, so
-	// a backend built without one (rows not yet moved by MigrateLegacy) is
+	// a backend built without one is
 	// not healthy, whatever its raw client says.
 	if d.pools == nil || d.allocs == nil {
 		return ipam.ErrBackendUnavailable

@@ -34,8 +34,8 @@ func TestNewQuicBaaSIPAMBackend_KeepsPoolsInTheDataStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newQuicBaaSIPAMBackend() error = %v", err)
 	}
-	if kv.list == nil {
-		t.Fatal("the one-time migration did not read the legacy records")
+	if kv.list != nil {
+		t.Fatal("start-up read the retired raw records; there is no legacy migration (owner ruling 1872)")
 	}
 	pool := &ipam.Pool{ID: "pool-a", Name: "alpha", CIDR: netip.MustParsePrefix("10.70.0.0/24")}
 	if err := alloc.CreatePool(ctx, pool); err != nil {

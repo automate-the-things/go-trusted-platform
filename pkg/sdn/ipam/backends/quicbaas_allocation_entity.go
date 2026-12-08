@@ -12,8 +12,8 @@ import (
 
 // entityTypeAllocationEntity is the qrdb entity type of IPAM allocations
 // stored through the DAO (row 7 of ruling 1372, #2418). It is distinct from
-// entityTypeAllocation, the raw KV rows, until the one-time migration moves
-// them over.
+// entityTypeAllocation, the retired raw KV rows, which are not migrated (owner ruling
+// 1872: a deployment is wiped and redeployed).
 const entityTypeAllocationEntity = "ipam_allocation_entity"
 
 // allocationEntity is an ipam.Allocation as a qrdb entity. Its ID is the FNV

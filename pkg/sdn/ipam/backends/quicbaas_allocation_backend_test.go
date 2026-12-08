@@ -59,8 +59,7 @@ func TestQuicBaaSBackend_EntityAllocations_ReadsThroughStore(t *testing.T) {
 
 // TestQuicBaaSBackend_NoStore_ByDeviceRefused: the legacy raw-KV scan of
 // allocation rows is retired for the by-device reads. A backend built
-// without an entity store refuses them rather than reading rows that
-// MigrateLegacy has not yet moved into the store.
+// without an entity store refuses them rather than reading the raw rows.
 func TestQuicBaaSBackend_NoStore_ByDeviceRefused(t *testing.T) {
 	ctx := context.Background()
 	client := NewMockQuicBaaSClient()
@@ -116,8 +115,8 @@ func TestQuicBaaSBackend_NoStore_AllocateRefused(t *testing.T) {
 // TestQuicBaaSBackend_NoStore_ReleaseRenewExpireRefused: the raw-KV
 // release, renew and expire writes of allocation rows (and the pool counter
 // writes beside them) are retired. A backend built without an entity store
-// refuses all three and leaves the legacy allocation row and the raw pool
-// record for MigrateLegacy as they were.
+// refuses all three and leaves the raw allocation row and the raw pool
+// record as they were.
 func TestQuicBaaSBackend_NoStore_ReleaseRenewExpireRefused(t *testing.T) {
 	ctx := context.Background()
 	client := NewMockQuicBaaSClient()

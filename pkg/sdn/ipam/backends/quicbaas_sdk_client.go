@@ -12,8 +12,8 @@ import (
 
 // NewQuicBaaSSDKBackend builds the IPAM backend on a go-quicbaas SDK client.
 // Pools and allocations are qrdb entities in sdk.DataStore(); the SDK's raw
-// KV rows are reached only through the legacy client, which MigrateLegacy
-// reads to carry records written before the entity store into it. The pools
+// KV rows are reached only through the raw client, which the backend reads
+// only for Ping; there is no migration of raw records. The pools
 // are system-tenant: the data store is the SDK client's own, with no tenant
 // field on a pool (ruling 1372 row 7).
 //
@@ -35,8 +35,7 @@ func NewQuicBaaSSDKBackend(sdk quicbaassdk.Client, config *QuicBaaSBackendConfig
 }
 
 // sdkLegacyClient serves the raw QuicBaaSClient rows through the SDK's KV
-// client. With an entity store the backend uses it only for the one-time
-// legacy migration.
+// client. With an entity store the backend uses it only for Ping.
 type sdkLegacyClient struct {
 	sdk quicbaassdk.Client
 }
