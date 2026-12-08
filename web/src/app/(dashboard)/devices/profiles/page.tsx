@@ -721,7 +721,11 @@ export default function DeviceProfilesPage() {
                             </DropdownMenuItem>
                           </Gated>
                           <Gated op={PROFILE_ASSIGN_OP}>
-                            <DropdownMenuItem onClick={() => setAssigning(profile)}>
+                            <DropdownMenuItem
+                              onClick={() => {
+                                if (capability(PROFILE_ASSIGN_OP).enabled) setAssigning(profile);
+                              }}
+                            >
                               <Link2 className="mr-2 h-4 w-4" />
                               Assign to device
                             </DropdownMenuItem>
@@ -729,7 +733,9 @@ export default function DeviceProfilesPage() {
                           {profile.assigned && (
                             <Gated op={PROFILE_UNASSIGN_OP}>
                               <DropdownMenuItem
-                                onClick={() => handleUnassignProfile(profile)}
+                                onClick={() => {
+                                  if (capability(PROFILE_UNASSIGN_OP).enabled) void handleUnassignProfile(profile);
+                                }}
                                 disabled={unassignProfileMutation.isLoading}
                               >
                                 <Unlink className="mr-2 h-4 w-4" />
