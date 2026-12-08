@@ -45,7 +45,7 @@ type Client struct {
 	service service.QuicBaaS
 
 	// facade is the qrdb data store the factory adopted; when set, Put, Get,
-	// Delete, Query, List and ListEntityTypes serve the migrated types
+	// Delete, Query, List and ListEntityTypes serve the facade types
 	// (User, Registration, WebAuthn) from its slash-separated keys instead
 	// of the raw-KV API.
 	facade quicbaas.QRDBKVStore
@@ -56,12 +56,12 @@ type Client struct {
 }
 
 // facadeEntityTypes are the entity types the factory serves from the qrdb
-// facade after the one-time raw-KV key rewrite: Put, Get, Delete, Query and
+// facade: Put, Get, Delete, Query and
 // List all use the facade for them.
 var facadeEntityTypes = []string{entityTypeRegistration, entityTypeUser, entityTypeWebAuthn}
 
 // setFacadeStore points Put, Get, Delete, Query, List and ListEntityTypes at the qrdb data store for
-// the migrated entity types.
+// the facade entity types.
 func (c *Client) setFacadeStore(store quicbaas.QRDBKVStore) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -79,7 +79,7 @@ func (c *Client) facadeStoreFor(entityType string) quicbaas.QRDBKVStore {
 	return store
 }
 
-// facadeKey is the slash-separated facade key of one migrated record.
+// facadeKey is the slash-separated facade key of one facade-type record.
 func facadeKey(entityType string, id uint64) string {
 	return entityType + "/" + strconv.FormatUint(id, 10)
 }
@@ -129,7 +129,7 @@ func listFacade(ctx context.Context, store quicbaas.QRDBKVStore, entityType stri
 	return entities, next, nil
 }
 
-// facadeTypesPresent returns the migrated entity types holding at least one
+// facadeTypesPresent returns the facade entity types holding at least one
 // facade record.
 func (c *Client) facadeTypesPresent(ctx context.Context) ([]string, error) {
 	c.mu.RLock()
