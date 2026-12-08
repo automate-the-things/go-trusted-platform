@@ -32,6 +32,9 @@ import { useVTPM, useApi, useToast } from '@/hooks';
 import { Gated } from '@/components/features/capabilities/gated';
 import { useCapabilities } from '@/hooks/use-capabilities';
 import type { VTPM, VTPMFilters } from '@/types/device';
+import { VTPMImportDialog } from './vtpm-import-dialog';
+
+const IMPORT_OP = 'POST /api/v1/vtpm/bundles/import';
 
 export default function VTPMPage() {
   const { toast } = useToast();
@@ -41,6 +44,8 @@ export default function VTPMPage() {
   // #2033 item 5: the list and every control follow the server's capabilities.
   const { loading: capsLoading, capability } = useCapabilities();
   const listCap = capability('GET /api/v1/vtpm/bundles');
+  // #2071: the import control is rendered only when the server enables it.
+  const importCap = capability(IMPORT_OP);
 
   // Fetch vTPM bundles using SDK
   const {
@@ -69,20 +74,25 @@ export default function VTPMPage() {
   // Transform SDK bundles to local VTPM type for UI compatibility
   const vtpms: VTPM[] = useMemo(() => {
     if (!bundlesData?.bundles) return [];
-    let result = bundlesData.bundles.map((bundle) => ({
-      id: bundle.id,
-      name: bundle.manifest?.hostname || bundle.id,
-      state: 'active' as VTPM['state'],
-      vmId: bundle.id,
-      vmName: bundle.manifest?.hostname,
-      tpmVersion: '2.0',
-      createdAt: bundle.createdAt || new Date().toISOString(),
-      updatedAt: bundle.createdAt,
-      ekCertificate: bundle.manifest?.ekCertificate ? JSON.stringify(bundle.manifest.ekCertificate) : undefined,
-      aikCertificate: undefined,
-      pcrBanks: undefined,
-      pcrProfile: '',
-    }));
+    let result = bundlesData.bundles.map((bundle) => {
+      // The REST BundleResponse sends hostname at the top level and no
+      // manifest; a manifest's hostname is the fallback.
+      const hostname = bundle.hostname || bundle.manifest?.hostname || '';
+      return {
+        id: bundle.id,
+        name: hostname || bundle.id,
+        state: 'active' as VTPM['state'],
+        vmId: bundle.id,
+        vmName: hostname,
+        tpmVersion: '2.0',
+        createdAt: bundle.createdAt || new Date().toISOString(),
+        updatedAt: bundle.createdAt,
+        ekCertificate: bundle.manifest?.ekCertificate ? JSON.stringify(bundle.manifest.ekCertificate) : undefined,
+        aikCertificate: undefined,
+        pcrBanks: undefined,
+        pcrProfile: '',
+      };
+    });
 
     // Apply client-side search filter
     if (filters.search) {
@@ -112,6 +122,14 @@ export default function VTPMPage() {
     fetchVTPMs();
   };
 
+  const handleImported = (bundle: { id: string }) => {
+    toast({
+      title: 'vTPM imported',
+      description: `Bundle ${bundle.id} was imported.`,
+    });
+    fetchVTPMs();
+  };
+
   const handleFilterChange = (key: keyof VTPMFilters, value: string) => {
     setFilters((prev) => ({
       ...prev,
@@ -128,28 +146,35 @@ export default function VTPMPage() {
             Manage virtual TPM instances for VMs and containers
           </p>
         </div>
-        <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-          <Gated op="POST /api/v1/vtpm/bundles">
-            <DialogTrigger asChild>
-              <Button>
-                <Plus className="mr-2 h-4 w-4" />
-                Create vTPM
-              </Button>
-            </DialogTrigger>
-          </Gated>
-          <DialogContent className="max-w-2xl">
-            <DialogHeader>
-              <DialogTitle>Create New vTPM Instance</DialogTitle>
-              <DialogDescription>
-                Create a virtual TPM for a VM or container
-              </DialogDescription>
-            </DialogHeader>
-            <VTPMForm
-              onSuccess={handleSuccess}
-              onCancel={() => setIsDialogOpen(false)}
-            />
-          </DialogContent>
-        </Dialog>
+        <div className="flex items-center gap-2">
+          {importCap.enabled && (
+            <Gated op={IMPORT_OP}>
+              <VTPMImportDialog onImported={handleImported} />
+            </Gated>
+          )}
+          <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
+            <Gated op="POST /api/v1/vtpm/bundles">
+              <DialogTrigger asChild>
+                <Button>
+                  <Plus className="mr-2 h-4 w-4" />
+                  Create vTPM
+                </Button>
+              </DialogTrigger>
+            </Gated>
+            <DialogContent className="max-w-2xl">
+              <DialogHeader>
+                <DialogTitle>Create New vTPM Instance</DialogTitle>
+                <DialogDescription>
+                  Create a virtual TPM for a VM or container
+                </DialogDescription>
+              </DialogHeader>
+              <VTPMForm
+                onSuccess={handleSuccess}
+                onCancel={() => setIsDialogOpen(false)}
+              />
+            </DialogContent>
+          </Dialog>
+        </div>
       </div>
 
       <div className="flex items-center gap-4 rounded-lg border border-border bg-card p-4">
