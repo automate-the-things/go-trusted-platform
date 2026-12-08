@@ -3,13 +3,11 @@ package backends
 import (
 	"context"
 	"errors"
+	"github.com/stretchr/testify/require"
 	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
-
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 )
@@ -17,7 +15,7 @@ import (
 // failingAllocStore is a memory store whose allocation entity writes fail
 // while failAllocs is set, so a test can break an allocation part-way.
 type failingAllocStore struct {
-	*qrdbsdk.MemoryKVStore
+	*memKV
 	failAllocs atomic.Bool
 }
 
@@ -31,14 +29,14 @@ func (s *failingAllocStore) Put(ctx context.Context, key string, value []byte) e
 	if s.failing(key) {
 		return errInjectedAllocWrite
 	}
-	return s.MemoryKVStore.Put(ctx, key, value)
+	return s.memKV.Put(ctx, key, value)
 }
 
 func (s *failingAllocStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
 	if s.failing(key) {
 		return false, errInjectedAllocWrite
 	}
-	return s.MemoryKVStore.PutIfAbsent(ctx, key, value)
+	return s.memKV.PutIfAbsent(ctx, key, value)
 }
 
 // A pool and its allocation change as one unit: an allocation whose save
@@ -46,8 +44,8 @@ func (s *failingAllocStore) PutIfAbsent(ctx context.Context, key string, value [
 // hands out the same address the failed one would have.
 func TestQuicBaaSBackend_EntityAllocate_FailedAllocationRollsBackPool(t *testing.T) {
 	ctx := context.Background()
-	store := &failingAllocStore{MemoryKVStore: qrdbsdk.NewMemoryKVStore()}
-	backend, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), &QuicBaaSBackendConfig{Store: store})
+	store := &failingAllocStore{memKV: newMemKV()}
+	backend, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), &QuicBaaSBackendConfig{Store: toQRDBStore(store)})
 	require.NoError(t, err)
 	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-u", "unit", "10.54.0.0/24")))
 
@@ -79,7 +77,7 @@ func TestQuicBaaSBackend_EntityAllocate_FailedAllocationRollsBackPool(t *testing
 // failingPoolStore is a memory store whose pool entity writes fail while
 // failPools is set, so a test can break the pool half of an allocation.
 type failingPoolStore struct {
-	*qrdbsdk.MemoryKVStore
+	*memKV
 	failPools atomic.Bool
 }
 
@@ -93,14 +91,14 @@ func (s *failingPoolStore) Put(ctx context.Context, key string, value []byte) er
 	if s.failing(key) {
 		return errInjectedPoolWrite
 	}
-	return s.MemoryKVStore.Put(ctx, key, value)
+	return s.memKV.Put(ctx, key, value)
 }
 
 func (s *failingPoolStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
 	if s.failing(key) {
 		return false, errInjectedPoolWrite
 	}
-	return s.MemoryKVStore.PutIfAbsent(ctx, key, value)
+	return s.memKV.PutIfAbsent(ctx, key, value)
 }
 
 // The opposite failure: the allocation is claimed but the pool write fails.
@@ -108,8 +106,8 @@ func (s *failingPoolStore) PutIfAbsent(ctx context.Context, key string, value []
 // that did not happen, and the next allocation hands out the same address.
 func TestQuicBaaSBackend_EntityAllocate_FailedPoolWriteReleasesAddress(t *testing.T) {
 	ctx := context.Background()
-	store := &failingPoolStore{MemoryKVStore: qrdbsdk.NewMemoryKVStore()}
-	backend, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), &QuicBaaSBackendConfig{Store: store})
+	store := &failingPoolStore{memKV: newMemKV()}
+	backend, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), &QuicBaaSBackendConfig{Store: toQRDBStore(store)})
 	require.NoError(t, err)
 	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-p", "poolfail", "10.55.0.0/24")))
 
@@ -150,8 +148,8 @@ func TestQuicBaaSBackend_EntityAllocate_FailedPoolWriteReleasesAddress(t *testin
 // specific allocation whose allocation write fails leaves the pool as it was.
 func TestQuicBaaSBackend_EntityAllocateSpecific_FailedAllocationLeavesPool(t *testing.T) {
 	ctx := context.Background()
-	store := &failingAllocStore{MemoryKVStore: qrdbsdk.NewMemoryKVStore()}
-	backend, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), &QuicBaaSBackendConfig{Store: store})
+	store := &failingAllocStore{memKV: newMemKV()}
+	backend, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), &QuicBaaSBackendConfig{Store: toQRDBStore(store)})
 	require.NoError(t, err)
 	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-s", "specific", "10.56.0.0/24")))
 
@@ -181,8 +179,8 @@ func TestQuicBaaSBackend_EntityAllocateSpecific_FailedAllocationLeavesPool(t *te
 // a specific allocation whose pool write fails leaves the address free.
 func TestQuicBaaSBackend_EntityAllocateSpecific_FailedPoolWriteReleasesAddress(t *testing.T) {
 	ctx := context.Background()
-	store := &failingPoolStore{MemoryKVStore: qrdbsdk.NewMemoryKVStore()}
-	backend, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), &QuicBaaSBackendConfig{Store: store})
+	store := &failingPoolStore{memKV: newMemKV()}
+	backend, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), &QuicBaaSBackendConfig{Store: toQRDBStore(store)})
 	require.NoError(t, err)
 	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-t", "specpool", "10.57.0.0/24")))
 

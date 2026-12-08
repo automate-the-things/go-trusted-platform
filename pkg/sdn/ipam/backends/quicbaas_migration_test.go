@@ -3,12 +3,10 @@ package backends
 import (
 	"context"
 	"encoding/json"
+	"github.com/stretchr/testify/require"
 	"net/netip"
 	"testing"
 	"time"
-
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 )
@@ -51,7 +49,7 @@ func seedRawPool(t *testing.T, client QuicBaaSClient, pool *ipam.Pool) {
 
 func newMigrationStores(t *testing.T) (*poolEntityStore, *allocationEntityStore) {
 	t.Helper()
-	kv := qrdbsdk.NewMemoryKVStore()
+	kv := newMemKVStore()
 	pools, err := newPoolEntityStore(kv)
 	require.NoError(t, err)
 	allocs, err := newAllocationEntityStore(kv)
@@ -169,7 +167,7 @@ func TestQuicBaaSBackend_MigrateLegacy_ServesLegacyPoolsFromStore(t *testing.T) 
 		[]*ipam.Pool{entityTestPool("pool-a", "alpha", "10.60.0.0/24")},
 		[]*ipam.Allocation{{IP: netip.MustParseAddr("10.60.0.5"), PoolID: "pool-a", DeviceID: "dev-1", Status: ipam.AllocationStatusActive}})
 
-	backend, err := NewQuicBaaSBackend(client, &QuicBaaSBackendConfig{Store: qrdbsdk.NewMemoryKVStore()})
+	backend, err := NewQuicBaaSBackend(client, &QuicBaaSBackendConfig{Store: newMemKVStore()})
 	require.NoError(t, err)
 	require.NoError(t, backend.MigrateLegacy(ctx))
 	require.NoError(t, backend.MigrateLegacy(ctx), "a second run is a no-op")
