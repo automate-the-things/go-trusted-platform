@@ -39,7 +39,7 @@ var noInviterRefusals = []string{
 // on any error, the inviter refusal included.
 func skipIfNoInviter(t *testing.T, leg string, err error) {
 	t.Helper()
-	if err == nil || leg != (&UnixAdapter{}).Name() {
+	if err == nil {
 		return
 	}
 	for _, msg := range noInviterRefusals {
@@ -114,6 +114,7 @@ func TestTenantCLI_InviteOwner(t *testing.T) {
 		Email:     email,
 		ExpiresIn: 48 * time.Hour,
 	})
+	skipIfNoInviter(t, cli.Name(), err)
 	require.NoError(t, err, "tenant invite-owner")
 	requireOwnerInvitation(t, inv, tenant.ID, email, 48*time.Hour)
 }

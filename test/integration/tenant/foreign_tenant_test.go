@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -259,14 +260,18 @@ func TestForeignTenant_InviteOwnerRefused(t *testing.T) {
 	t.Cleanup(func() {
 		require.NoError(t, unix.Teardown(context.Background()), "Unix teardown")
 	})
-	ensureIAMTenant(t, ctx, platformv1.NewPlatformIAMServiceClient(unix.conn), helpers.ForeignTenantID)
+	// A fresh IAM tenant per run: TestForeignTenant_IAM deletes
+	// helpers.ForeignTenantID at its cleanup, and IAM refuses to reuse the id
+	// of a deleted tenant in the same server.
+	foreignID := "foreign-invite-" + uuid.New().String()[:8]
+	ensureIAMTenant(t, ctx, platformv1.NewPlatformIAMServiceClient(unix.conn), foreignID)
 
 	admin := NewGRPCAdapter()
 	require.NoError(t, admin.Setup(ctx), "admin gRPC setup")
 	t.Cleanup(func() { _ = admin.Teardown(context.Background()) })
 	target := createInviteTarget(t, ctx, admin, "foreign-invite")
 
-	targets := []string{target.ID, helpers.ForeignTenantID}
+	targets := []string{target.ID, foreignID}
 
 	t.Run("gRPC", func(t *testing.T) {
 		adapter := NewGRPCAdapterWithTLS(helpers.TenantTLSConfig())
