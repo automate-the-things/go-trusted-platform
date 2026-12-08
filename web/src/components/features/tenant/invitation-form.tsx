@@ -3,6 +3,7 @@
 import * as React from "react";
 import { Mail, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Gated } from "@/components/features/capabilities/gated";
 import {
   Dialog,
   DialogContent,
@@ -163,19 +164,21 @@ export function InvitationForm({
             >
               Cancel
             </Button>
-            <Button type="submit" disabled={isLoading || !email || !role || !rolesReady}>
-              {isLoading ? (
-                <>
-                  <span className="animate-spin mr-2">⏳</span>
-                  Sending...
-                </>
-              ) : (
-                <>
-                  <Send className="h-4 w-4 mr-2" />
-                  Send Invitation
-                </>
-              )}
-            </Button>
+            <Gated op="POST /api/v1/invitations">
+              <Button type="submit" disabled={isLoading || !email || !role || !rolesReady}>
+                {isLoading ? (
+                  <>
+                    <span className="animate-spin mr-2">⏳</span>
+                    Sending...
+                  </>
+                ) : (
+                  <>
+                    <Send className="h-4 w-4 mr-2" />
+                    Send Invitation
+                  </>
+                )}
+              </Button>
+            </Gated>
           </DialogFooter>
         </form>
       </DialogContent>

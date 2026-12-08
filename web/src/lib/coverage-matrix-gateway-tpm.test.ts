@@ -8,42 +8,15 @@ const lines = fs.readFileSync(matrixPath, 'utf8').split('\n');
 
 const md = (p: string) => '`' + p + '`';
 
-const provisionPage = '(dashboard)/tpm/provision/page.tsx';
-const quotePage = '(dashboard)/tpm/quote/page.tsx';
-const keysPage = '(dashboard)/tpm/keys/page.tsx';
-const statusPage = '(dashboard)/tpm/status/page.tsx';
 const gatewayPage = '(dashboard)/networking/gateway/page.tsx';
 const ipamPage = '(dashboard)/networking/gateway/ipam/page.tsx';
 
-const provisionSpec = 'real-server/tpm-provision-quote.spec.ts';
-const keysSpec = 'real-server/tpm-keys.spec.ts';
 const snapshotsSpec = 'real-server/gateway-snapshots.spec.ts';
 const gatewaySpec = 'real-server/gateway.spec.ts';
 
-const keysAndStatus = md(keysPage) + '<br>' + md(statusPage) + ' (read-only)';
-
 // [operation, REST, Web page cell, Playwright spec]
+// The TPMService slice 31 rows are pinned by coverage-matrix-tpm.test.ts (#2068).
 const rows: Array<[string, string, string, string]> = [
-  ['TPMService.Provision', 'POST /provision', md(provisionPage), provisionSpec],
-  ['TPMService.Clear', 'POST /clear', md(provisionPage), provisionSpec],
-  ['TPMService.GetCapabilities', 'GET /capabilities', md(provisionPage), provisionSpec],
-  ['TPMService.GetPlatformAttributes', 'GET /platform', md(provisionPage), provisionSpec],
-  ['TPMService.CreateEK', 'POST /ek', keysAndStatus, keysSpec],
-  ['TPMService.ImportEKCertificate', 'POST /ek/certificate', md(keysPage), keysSpec],
-  ['TPMService.DeleteEK', 'DELETE /ek', keysAndStatus, keysSpec],
-  ['TPMService.CreateSRK', 'POST /srk', keysAndStatus, keysSpec],
-  ['TPMService.DeleteSRK', 'DELETE /srk', keysAndStatus, keysSpec],
-  ['TPMService.CreateAK', 'POST /ak', md(quotePage), provisionSpec],
-  [
-    'TPMService.GetAK',
-    'GET /ak',
-    `${md('(dashboard)/tpm/credential/page.tsx')}<br>${md(quotePage)}`,
-    `real-server/tpm-ops.spec.ts\`<br>\`${provisionSpec}`,
-  ],
-  ['TPMService.Quote', 'POST /quote', md(quotePage), provisionSpec],
-  ['TPMService.VerifyQuote', 'POST /quote/verify', md(quotePage), provisionSpec],
-  ['TPMService.Certify', 'POST /certify', md(keysPage), keysSpec],
-  ['TPMService.DeleteAK', 'DELETE /ak', md(keysPage), keysSpec],
   ['GatewayService.SetGatewayMode', 'POST /mode', md(gatewayPage), snapshotsSpec],
   ['GatewayService.GetGatewaySnapshot', 'GET /state/{id}', md(gatewayPage), snapshotsSpec],
   ['GatewayService.ListGatewaySnapshots', 'GET /state', md(gatewayPage), snapshotsSpec],
@@ -55,7 +28,7 @@ const rows: Array<[string, string, string, string]> = [
   ['GatewayService.ListAllocations', 'GET /ipam/allocations', md(ipamPage), gatewaySpec],
 ];
 
-describe('coverage matrix: TPMService slice 31 and the shipped GatewayService rows', () => {
+describe('coverage matrix: the shipped GatewayService rows and the TPM pages', () => {
   for (const [op, route, page, spec] of rows) {
     it(`lists ${op} as covered by ${spec}`, () => {
       const want = `| \`${op}\` | \`${route}\` | ${page} | - | ${md(spec)} | covered |`;
