@@ -3,11 +3,9 @@ package backends
 import (
 	"context"
 	"errors"
+	"github.com/stretchr/testify/require"
 	"net/netip"
 	"testing"
-
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 )
@@ -17,13 +15,13 @@ import (
 // entityStoreConfig returns a backend config on a fresh in-memory qrdb
 // entity store: pools are created only on the store.
 func entityStoreConfig() *QuicBaaSBackendConfig {
-	return &QuicBaaSBackendConfig{Store: qrdbsdk.NewMemoryKVStore()}
+	return &QuicBaaSBackendConfig{Store: newMemKVStore()}
 }
 
 func newEntityPoolBackend(t *testing.T) (*QuicBaaSBackend, *MockQuicBaaSClient) {
 	t.Helper()
 	client := NewMockQuicBaaSClient()
-	backend, err := NewQuicBaaSBackend(client, &QuicBaaSBackendConfig{Store: qrdbsdk.NewMemoryKVStore()})
+	backend, err := NewQuicBaaSBackend(client, &QuicBaaSBackendConfig{Store: newMemKVStore()})
 	require.NoError(t, err)
 	return backend, client
 }

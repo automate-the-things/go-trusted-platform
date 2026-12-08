@@ -5,13 +5,11 @@ package app
 import (
 	"context"
 	"errors"
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"log/slog"
 	"net/netip"
 	"testing"
-
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 )
@@ -30,7 +28,7 @@ func (c *dataStoreClient) DataStore() (quicbaassdk.QRDBKVStore, error) {
 func TestNewQuicBaaSIPAMBackend_KeepsPoolsInTheDataStore(t *testing.T) {
 	ctx := context.Background()
 	kv := &recordingKVClient{listResp: &service.ListResponse{}}
-	sdk := &dataStoreClient{kvOnlyClient: kvOnlyClient{kv: kv}, store: qrdbsdk.NewMemoryKVStore()}
+	sdk := &dataStoreClient{kvOnlyClient: kvOnlyClient{kv: kv}, store: newMemKVStore()}
 
 	alloc, err := newQuicBaaSIPAMBackend(ctx, sdk, slog.Default())
 	if err != nil {

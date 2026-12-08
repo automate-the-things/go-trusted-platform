@@ -4,14 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"strings"
-	"testing"
-
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	baaserrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/stretchr/testify/require"
+	"strings"
+	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 )
@@ -177,7 +175,7 @@ func TestSDKLegacyClient_QueryEmpty(t *testing.T) {
 // The SDK constructor keeps pools and allocations in the SDK data store.
 func TestNewQuicBaaSSDKBackend_UsesDataStore(t *testing.T) {
 	ctx := context.Background()
-	store := qrdbsdk.NewMemoryKVStore()
+	store := newMemKVStore()
 	backend, err := NewQuicBaaSSDKBackend(&sdkFake{kv: &recordingKV{}, store: store}, nil)
 	require.NoError(t, err)
 	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-s", "sdk", "10.56.0.0/24")))

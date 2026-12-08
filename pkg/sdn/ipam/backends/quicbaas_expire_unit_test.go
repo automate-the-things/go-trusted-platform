@@ -2,12 +2,10 @@ package backends
 
 import (
 	"context"
+	"github.com/stretchr/testify/require"
 	"net/netip"
 	"testing"
 	"time"
-
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 )
@@ -51,8 +49,8 @@ func TestQuicBaaSBackend_EntityExpireInactive_LeavesPool(t *testing.T) {
 // stays active.
 func TestQuicBaaSBackend_EntityExpireInactive_FailedSaveReported(t *testing.T) {
 	ctx := context.Background()
-	store := &failingAllocStore{MemoryKVStore: qrdbsdk.NewMemoryKVStore()}
-	backend, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), &QuicBaaSBackendConfig{Store: store})
+	store := &failingAllocStore{memKV: newMemKV()}
+	backend, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), &QuicBaaSBackendConfig{Store: toQRDBStore(store)})
 	require.NoError(t, err)
 	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-y", "expirefail", "10.59.0.0/24")))
 

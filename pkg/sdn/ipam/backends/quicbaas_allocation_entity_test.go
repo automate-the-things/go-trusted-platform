@@ -8,14 +8,12 @@ import (
 	"sync"
 	"testing"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 )
 
 func newTestAllocationEntityStore(t *testing.T) *allocationEntityStore {
 	t.Helper()
-	s, err := newAllocationEntityStore(qrdbsdk.NewMemoryKVStore())
+	s, err := newAllocationEntityStore(newMemKVStore())
 	if err != nil {
 		t.Fatalf("newAllocationEntityStore: %v", err)
 	}

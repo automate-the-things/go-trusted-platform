@@ -8,14 +8,12 @@ import (
 	"sync"
 	"testing"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 )
 
 func newTestPoolEntityStore(t *testing.T) *poolEntityStore {
 	t.Helper()
-	s, err := newPoolEntityStore(qrdbsdk.NewMemoryKVStore())
+	s, err := newPoolEntityStore(newMemKVStore())
 	if err != nil {
 		t.Fatalf("newPoolEntityStore: %v", err)
 	}
