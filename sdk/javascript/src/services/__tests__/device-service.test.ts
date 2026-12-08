@@ -18,7 +18,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { DeviceService } from '../device-service.js';
 import type { ApiClient } from '../../client/api-client.js';
 import type { ApiResponse } from '../../types/api.js';
-import type { DeviceTemplate, CreateDeviceTemplateRequest, DeviceProfile } from '../../types/device.js';
+import type {
+  Device,
+  DeviceTemplate,
+  CreateDeviceTemplateRequest,
+  DeviceProfile,
+} from '../../types/device.js';
 
 function createMockApiClient(): ApiClient {
   return {
@@ -224,9 +229,33 @@ describe('DeviceService route table', () => {
     await service.listTemplates({ page: 3, pageSize: 5 } as never);
 
     expect(vi.mocked(mockClient.get).mock.calls.map((c) => c[0])).toEqual([
-      '/v1/device/profiles?page=2&limit=10',
-      '/v1/device/templates?page=3&limit=5',
+      '/v1/device/profiles?page=2&page_size=10',
+      '/v1/device/templates?page=3&page_size=5',
     ]);
+  });
+
+  it('sends page_size on listDevices, the name the server pagination reads', async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: [] });
+
+    await service.listDevices({ page: 1, pageSize: 40 } as never);
+
+    expect(vi.mocked(mockClient.get).mock.calls[0]?.[0]).toBe('/v1/devices?page=1&page_size=40');
+  });
+
+  it('asks listProfiles for a page size above the server default and gets that many back', async () => {
+    const profiles = Array.from({ length: 30 }, (_, i) => ({ id: i + 1 }));
+    vi.mocked(mockClient.get).mockResolvedValue({
+      success: true,
+      data: { profiles, total: 30, page: 1, page_size: 30, total_pages: 1 },
+    });
+
+    const res = await service.listProfiles({ page: 1, pageSize: 30 } as never);
+
+    const url = new URL(String(vi.mocked(mockClient.get).mock.calls[0]?.[0]), 'http://sdk.test');
+    expect(url.pathname).toBe('/v1/device/profiles');
+    expect(url.searchParams.get('page_size')).toBe('30');
+    expect(url.searchParams.has('limit')).toBe(false);
+    expect((res.data as { profiles: unknown[] }).profiles).toHaveLength(30);
   });
 });
 
@@ -282,6 +311,18 @@ describe('DeviceService updateDevice', () => {
 
     expect(result.success).toBe(false);
     expect(result.error).toBeDefined();
+  });
+
+  it("returns the server's flat device as data", async () => {
+    vi.mocked(mockClient.put).mockResolvedValue({
+      success: true,
+      data: { id: 1, serial: 'SN002', model: 'X11' },
+    });
+
+    const result = await service.updateDevice(request);
+    const device: Device | undefined = result.data;
+
+    expect(device?.serial).toBe('SN002');
   });
 });
 

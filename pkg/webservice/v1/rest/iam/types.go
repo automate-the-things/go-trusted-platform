@@ -108,13 +108,16 @@ type UpdateGroupRequest struct {
 
 // GroupResponse is the response for group operations
 type GroupResponse struct {
-	ID          string     `json:"id"`
-	TenantID    string     `json:"tenant_id"`
-	Name        string     `json:"name,omitempty"`
-	Description string     `json:"description,omitempty"`
-	Members     []string   `json:"members,omitempty"`
-	CreatedAt   *time.Time `json:"created_at,omitempty"`
-	UpdatedAt   *time.Time `json:"updated_at,omitempty"`
+	ID          string   `json:"id"`
+	TenantID    string   `json:"tenant_id"`
+	Name        string   `json:"name,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Members     []string `json:"members,omitempty"`
+	// MembersUnavailable says why the members could not be listed; the
+	// group's metadata is still answered.
+	MembersUnavailable string     `json:"members_unavailable,omitempty"`
+	CreatedAt          *time.Time `json:"created_at,omitempty"`
+	UpdatedAt          *time.Time `json:"updated_at,omitempty"`
 }
 
 // CreateRoleRequest is the request body for creating a role
@@ -275,6 +278,36 @@ type CheckPermissionResponse struct {
 	MatchedPolicy    string `json:"matched_policy,omitempty"`
 	MatchedRule      string `json:"matched_rule,omitempty"`
 	EvaluationTimeNs int64  `json:"evaluation_time_ns"`
+}
+
+// TokenVerification is a TokenVerifier's answer for one token: whether it
+// is valid, the reason when it is not, and its claims when it is.
+type TokenVerification struct {
+	Valid     bool
+	Reason    string
+	Subject   string
+	TenantID  string
+	Scopes    []string
+	Roles     []string
+	ExpiresAt time.Time
+}
+
+// VerifyTokenRequest is the request body for verifying a token.
+type VerifyTokenRequest struct {
+	BodyTenant
+	Token string `json:"token"`
+}
+
+// VerifyTokenResponse is the verdict on a token. Claims are present only
+// for a valid token of the caller's tenant; ExpiresAt is in unix seconds.
+type VerifyTokenResponse struct {
+	Valid     bool     `json:"valid"`
+	Reason    string   `json:"reason,omitempty"`
+	Subject   string   `json:"subject,omitempty"`
+	TenantID  string   `json:"tenant_id,omitempty"`
+	Scopes    []string `json:"scopes,omitempty"`
+	Roles     []string `json:"roles,omitempty"`
+	ExpiresAt int64    `json:"expires_at,omitempty"`
 }
 
 // RegisterAppRequest is the request body for registering an application.

@@ -1030,6 +1030,21 @@ func registerTenantHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	m[platformv1.TenantService_GetTenantDEKStatus_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.GetTenantDEKStatus(ctx, req.(*platformv1.GetTenantDEKStatusRequest))
 	}
+	m[platformv1.TenantService_InitTenantBarrier_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.InitTenantBarrier(ctx, req.(*platformv1.InitTenantBarrierRequest))
+	}
+	m[platformv1.TenantService_UnsealTenantBarrier_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.UnsealTenantBarrier(ctx, req.(*platformv1.UnsealTenantBarrierRequest))
+	}
+	m[platformv1.TenantService_SealTenantBarrier_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.SealTenantBarrier(ctx, req.(*platformv1.SealTenantBarrierRequest))
+	}
+	m[platformv1.TenantService_GetTenantBarrierStatus_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.GetTenantBarrierStatus(ctx, req.(*platformv1.GetTenantBarrierStatusRequest))
+	}
+	m[platformv1.TenantService_CreateInitialAdminInvitation_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.CreateInitialAdminInvitation(ctx, req.(*platformv1.CreateInitialAdminInvitationRequest))
+	}
 }
 
 // registerPXEHandlers registers PXEService handlers.
@@ -1500,6 +1515,12 @@ func registerBMCHandlers(m map[string]handlerFunc, reg *ServiceRegistry) {
 	}
 	m[platformv1.BMCService_SetUserPassword_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.SetUserPassword(ctx, req.(*platformv1.BMCSetUserPasswordRequest))
+	}
+	m[platformv1.BMCService_EnableUser_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.EnableUser(ctx, req.(*platformv1.BMCEnableUserRequest))
+	}
+	m[platformv1.BMCService_DisableUser_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
+		return svc.DisableUser(ctx, req.(*platformv1.BMCDisableUserRequest))
 	}
 	m[platformv1.BMCService_SetUserPrivilege_FullMethodName] = func(ctx context.Context, req interface{}) (interface{}, error) {
 		return svc.SetUserPrivilege(ctx, req.(*platformv1.BMCSetUserPrivilegeRequest))

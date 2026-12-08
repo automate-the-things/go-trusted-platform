@@ -481,6 +481,19 @@ export interface UndefineNVRAMRequest {
 }
 
 /**
+ * Certify request: the IAK certifies that the key at a persistent handle
+ * is resident in this TPM (TPM2_Certify).
+ */
+export interface CertifyRequest {
+  /** Persistent handle of the key to certify */
+  keyHandle: number;
+  /** The certified key's authValue; omit when it has none */
+  keyPassword?: string;
+  /** Caller's qualifying data (base64), echoed in certifyInfo; at most 64 bytes */
+  nonce?: string;
+}
+
+/**
  * Get random request
  */
 export interface GetRandomRequest {
@@ -534,6 +547,53 @@ export interface TPMInfoResponse {
   properties: Record<string, string>;
   /** Defined NV indexes */
   nvIndexes: NVIndex[];
+}
+
+/**
+ * TPM capabilities response
+ */
+export interface TPMCapabilitiesResponse {
+  /** Algorithm names (TPM2_GetCapability) */
+  algorithms?: string[];
+  /** Command names */
+  commands?: string[];
+  /** ECC curve names */
+  eccCurves?: string[];
+}
+
+/**
+ * A provisioned key named by its persistent handle and algorithm
+ */
+export interface TPMKeyRef {
+  /** Persistent handle */
+  handle?: number;
+  /** Algorithm name */
+  algorithm?: string;
+}
+
+/**
+ * TPM platform attributes response. An attribute the TPM cannot report is
+ * false or empty; a key that is not provisioned is absent.
+ */
+export interface TPMPlatformAttributesResponse {
+  /** TPM device path */
+  device?: string;
+  /** FIPS mode */
+  isFips?: boolean;
+  /** PCRs extended */
+  pcrExtended?: boolean;
+  /** Sealing available */
+  canSeal?: boolean;
+  /** Is simulator */
+  isSimulator?: boolean;
+  /** Manufacturer */
+  manufacturer?: string;
+  /** Endorsement key */
+  ek?: TPMKeyRef;
+  /** Storage root key */
+  srk?: TPMKeyRef;
+  /** Initial attestation key */
+  iak?: TPMKeyRef;
 }
 
 /**
@@ -666,6 +726,8 @@ export interface GetAKResponse {
   handle: number;
   /** Algorithm */
   algorithm: KeyAlgorithm;
+  /** TPM name of the AK (base64) */
+  name?: string;
 }
 
 /**
@@ -698,6 +760,32 @@ export interface UnsealResponse {
   status: TPMStatus;
   /** Unsealed data (base64) */
   data?: string;
+}
+
+/**
+ * Certify response: the IAK-signed TPMS_ATTEST over the certified key
+ */
+export interface CertifyResponse {
+  /** Operation status */
+  status?: TPMStatus;
+  /** Marshalled TPMS_ATTEST the IAK signed (base64) */
+  certifyInfo?: string;
+  /** Bare signature over certifyInfo (base64): RSA bytes or DER ECDSA */
+  signature?: string;
+  /** x509.SignatureAlgorithm name the IAK signed under, e.g. "SHA256-RSAPSS" */
+  signatureAlgorithm?: string;
+  /** Marshalled TPMT_SIGNATURE (base64) */
+  certifyInfoSignature?: string;
+  /** IAK public key, PKIX DER (base64) */
+  attestingKeyPublic?: string;
+  /** Certified key's public key, PKIX DER (base64) */
+  attestedKeyPublic?: string;
+  /** IAK's marshalled TPMT_PUBLIC (base64) */
+  attestingKeyPublicArea?: string;
+  /** Certified key's marshalled TPMT_PUBLIC (base64) */
+  attestedKeyPublicArea?: string;
+  /** Qualifying data the TPM certified under (base64) */
+  nonce?: string;
 }
 
 /**

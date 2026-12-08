@@ -31,6 +31,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Loader2 } from "lucide-react";
+import { Gated } from "@/components/features/capabilities/gated";
 import { base64ToHex, textToBase64, useTPMOps, useToast } from "@/hooks";
 
 /**
@@ -45,9 +46,20 @@ function failureMessage(err: unknown): string {
   return String(err);
 }
 
+// parseKeyHandle reads a TPM handle typed as hex (0x81000001) or decimal;
+// it answers undefined for anything that is not a 32-bit handle.
+function parseKeyHandle(text: string): number | undefined {
+  const t = text.trim();
+  if (!/^(0x[0-9a-f]{1,8}|\d{1,10})$/i.test(t)) {
+    return undefined;
+  }
+  const n = Number(t);
+  return n <= 0xffffffff ? n : undefined;
+}
+
 export default function TPMCredentialPage() {
   const { toast } = useToast();
-  const { makeCredential, activateCredential, getRandom } = useTPMOps();
+  const { makeCredential, activateCredential, getRandom, getAK, certify } = useTPMOps();
 
   const [akName, setAkName] = React.useState("");
   const [secret, setSecret] = React.useState("");
@@ -56,6 +68,10 @@ export default function TPMCredentialPage() {
   const [wrappedSecret, setWrappedSecret] = React.useState("");
   const [confirmOpen, setConfirmOpen] = React.useState(false);
   const [numBytes, setNumBytes] = React.useState("32");
+  const [keyHandle, setKeyHandle] = React.useState("");
+  const [keyPassword, setKeyPassword] = React.useState("");
+  const [certifyNonce, setCertifyNonce] = React.useState("");
+  const parsedHandle = parseKeyHandle(keyHandle);
 
   const fail = (title: string) => (err: unknown) => {
     toast({
@@ -80,6 +96,20 @@ export default function TPMCredentialPage() {
     }
   };
 
+  // onUsePlatformAK fills the AK name from the platform AK (GetAK).
+  const onUsePlatformAK = async () => {
+    try {
+      const resp = await getAK.mutateAsync(undefined);
+      if (!resp.name) {
+        fail("GetAK failed")(new Error("the server returned no AK name"));
+        return;
+      }
+      setAkName(resp.name);
+    } catch (err) {
+      fail("GetAK failed")(err);
+    }
+  };
+
   const onActivate = async () => {
     setConfirmOpen(false);
     try {
@@ -98,6 +128,22 @@ export default function TPMCredentialPage() {
     }
   };
 
+  const onCertify = async () => {
+    if (parsedHandle === undefined) {
+      return;
+    }
+    try {
+      await certify.mutateAsync({
+        keyHandle: parsedHandle,
+        keyPassword: keyPassword || undefined,
+        nonce: certifyNonce ? textToBase64(certifyNonce) : undefined,
+      });
+    } catch (err) {
+      fail("Certify failed")(err);
+    }
+  };
+
+  const certified = certify.data;
   const randomBytes = getRandom.data?.randomBytes;
   const activatedSecret = activateCredential.data?.secret;
 
@@ -120,16 +166,30 @@ export default function TPMCredentialPage() {
         <CardContent className="space-y-4">
           <div className="space-y-2">
             <Label htmlFor="ak-name">AK name (base64)</Label>
-            <Input id="ak-name" value={akName} onChange={(e) => setAkName(e.target.value)} />
+            <div className="flex gap-2">
+              <Input id="ak-name" value={akName} onChange={(e) => setAkName(e.target.value)} />
+              <Gated op="GET /api/v1/tpm/ak">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={onUsePlatformAK}
+                  disabled={getAK.isLoading}
+                >
+                  Use platform AK
+                </Button>
+              </Gated>
+            </div>
           </div>
           <div className="space-y-2">
             <Label htmlFor="secret">Secret (optional)</Label>
             <Input id="secret" value={secret} onChange={(e) => setSecret(e.target.value)} />
           </div>
-          <Button onClick={onMake} disabled={!akName.trim() || makeCredential.isLoading}>
-            {makeCredential.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            Make Credential
-          </Button>
+          <Gated op="POST /api/v1/tpm/make-credential">
+            <Button onClick={onMake} disabled={!akName.trim() || makeCredential.isLoading}>
+              {makeCredential.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Make Credential
+            </Button>
+          </Gated>
           {wrappedSecret && (
             <div className="space-y-1">
               <p className="text-sm font-medium">Wrapped secret</p>
@@ -165,13 +225,15 @@ export default function TPMCredentialPage() {
               onChange={(e) => setEncryptedSecret(e.target.value)}
             />
           </div>
-          <Button
-            variant="destructive"
-            onClick={() => setConfirmOpen(true)}
-            disabled={!credentialBlob || !encryptedSecret || activateCredential.isLoading}
-          >
-            Activate Credential
-          </Button>
+          <Gated op="POST /api/v1/tpm/activate-credential">
+            <Button
+              variant="destructive"
+              onClick={() => setConfirmOpen(true)}
+              disabled={!credentialBlob || !encryptedSecret || activateCredential.isLoading}
+            >
+              Activate Credential
+            </Button>
+          </Gated>
           {activatedSecret !== undefined && (
             <div className="space-y-1">
               <p className="text-sm font-medium">Recovered secret</p>
@@ -200,14 +262,80 @@ export default function TPMCredentialPage() {
               onChange={(e) => setNumBytes(e.target.value)}
             />
           </div>
-          <Button onClick={onRandom} disabled={getRandom.isLoading}>
-            {getRandom.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            Get Random
-          </Button>
+          <Gated op="POST /api/v1/tpm/random">
+            <Button onClick={onRandom} disabled={getRandom.isLoading}>
+              {getRandom.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Get Random
+            </Button>
+          </Gated>
           {randomBytes !== undefined && (
             <code data-testid="random-bytes" className="block text-xs break-all">
               {base64ToHex(randomBytes)}
             </code>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Certify Key</CardTitle>
+          <CardDescription>
+            Have the IAK certify that a key at a persistent handle is resident in this TPM
+            (TPM2_Certify)
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="space-y-2">
+            <Label htmlFor="key-handle">Key handle</Label>
+            <Input
+              id="key-handle"
+              placeholder="0x81000001"
+              value={keyHandle}
+              onChange={(e) => setKeyHandle(e.target.value)}
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="key-password">Key password (optional)</Label>
+            <Input
+              id="key-password"
+              type="password"
+              value={keyPassword}
+              onChange={(e) => setKeyPassword(e.target.value)}
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="certify-nonce">Nonce (optional)</Label>
+            <Input
+              id="certify-nonce"
+              value={certifyNonce}
+              onChange={(e) => setCertifyNonce(e.target.value)}
+            />
+          </div>
+          <Gated op="POST /api/v1/tpm/certify">
+            <Button onClick={onCertify} disabled={parsedHandle === undefined || certify.isLoading}>
+              {certify.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Certify
+            </Button>
+          </Gated>
+          {certified?.certifyInfo !== undefined && (
+            <div className="space-y-2">
+              <div className="space-y-1">
+                <p className="text-sm font-medium">Attestation (TPMS_ATTEST)</p>
+                <code data-testid="certify-info" className="block text-xs break-all">
+                  {base64ToHex(certified.certifyInfo)}
+                </code>
+              </div>
+              <div className="space-y-1">
+                <p className="text-sm font-medium">Signature</p>
+                <code data-testid="certify-signature" className="block text-xs break-all">
+                  {base64ToHex(certified.signature ?? "")}
+                </code>
+              </div>
+              <p className="text-sm">
+                Signed under{" "}
+                <span data-testid="certify-signature-algorithm">{certified.signatureAlgorithm ?? ""}</span>
+              </p>
+            </div>
           )}
         </CardContent>
       </Card>

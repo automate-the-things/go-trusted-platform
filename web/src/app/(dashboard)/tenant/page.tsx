@@ -24,6 +24,10 @@ import { Separator } from "@/components/ui/separator";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTenant, useIAM, useApi, useToast } from "@/hooks";
 import type { Tenant, TenantSettings } from "@/types/tenant";
+import type { Invitation } from "trusted-platform-sdk";
+import { InitialAdminInvitationForm } from "@/components/features/tenant/initial-admin-invitation-form";
+import { NotEnabled } from "@/components/features/capabilities/not-enabled";
+import { useCapabilities } from "@/hooks/use-capabilities";
 
 // Extended tenant type for UI with computed settings
 interface UITenant extends Tenant {
@@ -99,6 +103,24 @@ export default function TenantPage() {
   const tenantService = useTenant();
   const iam = useIAM();
 
+  // #301: the server decides who may invite a tenant's first owner (the
+  // system tenant only); a refusal is thrown so the form shows it.
+  const createOwnerInvitation = React.useCallback(
+    async (targetTenantId: string, email: string): Promise<Invitation> => {
+      const response = await tenantService.createInitialAdminInvitation(targetTenantId, email);
+      if (!response.success || !response.data) {
+        throw new Error(response.error?.message || "Could not create the owner invitation");
+      }
+      return response.data.invitation;
+    },
+    [tenantService],
+  );
+
+  // #2033: the page reads the tenant only while the server serves it.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const getCap = capability("GET /api/v1/tenants/{id}");
+  const canRead = !capsLoading && getCap.enabled;
+
   // Fetch tenant data using SDK
   const {
     data: tenantData,
@@ -107,8 +129,9 @@ export default function TenantPage() {
     refetch: refetchTenant,
   } = useApi(
     () => tenantId ? tenantService.getTenant(tenantId) : Promise.resolve({ success: true, data: null }),
-    [tenantId],
+    [tenantId, canRead],
     {
+      enabled: canRead,
       onError: (err) => {
         toast({
           title: "Error loading tenant",
@@ -125,7 +148,8 @@ export default function TenantPage() {
     isLoading: usersLoading,
   } = useApi(
     () => tenantId ? iam.listUsers({ tenantId }) : Promise.resolve({ success: true, data: null }),
-    [tenantId]
+    [tenantId, canRead],
+    { enabled: canRead }
   );
 
   // Transform data
@@ -139,11 +163,15 @@ export default function TenantPage() {
   // Note: Invitations endpoint not yet available in SDK, using placeholder
   const pendingInvitations = 0;
 
-  const isLoading = authLoading || tenantLoading || usersLoading;
+  const isLoading = authLoading || capsLoading || tenantLoading || usersLoading;
 
   const fetchData = () => {
     refetchTenant();
   };
+
+  if (!capsLoading && !getCap.enabled) {
+    return <NotEnabled testId="tenant-not-enabled" title="Tenant" reason={getCap.reason} />;
+  }
 
   if (tenantError) {
     return (
@@ -363,6 +391,23 @@ export default function TenantPage() {
               </CardContent>
             </Card>
           </div>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Mail className="h-5 w-5" />
+                Tenant owner invitation
+              </CardTitle>
+              <CardDescription>
+                Invite the first owner of another tenant. Only the system tenant
+                can invite another tenant&apos;s first owner; the server refuses
+                anyone else.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <InitialAdminInvitationForm onSubmit={createOwnerInvitation} />
+            </CardContent>
+          </Card>
 
           <Card>
             <CardHeader>

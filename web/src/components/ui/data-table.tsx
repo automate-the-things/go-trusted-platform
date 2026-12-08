@@ -44,11 +44,21 @@ export interface DataTableProps<TData, TValue> {
   pageSize?: number
   pageSizeOptions?: number[]
   onRowClick?: (row: TData) => void
+  /**
+   * A stable row ID (e.g. the record's key). Without it selection is keyed by
+   * array index, so a refetch that removes a row hands its selection to the
+   * row that moves into its place.
+   */
+  getRowId?: (row: TData, index: number) => string
   rowActions?: (row: TData) => React.ReactNode
   bulkActions?: {
     label: string
     onClick: (rows: TData[]) => void
     variant?: "default" | "destructive"
+    /** Disables the action, e.g. when the server does not offer its op. */
+    disabled?: boolean
+    /** The action's tooltip, e.g. the reason it is disabled. */
+    title?: string
   }[]
   loading?: boolean
   emptyState?: React.ReactNode
@@ -152,6 +162,7 @@ export function DataTable<TData, TValue>({
   pageSize = 25,
   pageSizeOptions = [10, 25, 50, 100],
   onRowClick,
+  getRowId,
   bulkActions,
   loading = false,
   emptyState,
@@ -175,6 +186,7 @@ export function DataTable<TData, TValue>({
       columnFilters,
     },
     enableRowSelection: true,
+    getRowId,
     onRowSelectionChange: setRowSelection,
     onSortingChange: setSorting,
     onColumnFiltersChange: setColumnFilters,
@@ -219,6 +231,8 @@ export function DataTable<TData, TValue>({
                   key={index}
                   variant={action.variant || "default"}
                   size="sm"
+                  disabled={action.disabled}
+                  title={action.title}
                   onClick={() => action.onClick(selectedRows)}
                 >
                   {action.label} ({selectedRows.length})
@@ -333,6 +347,8 @@ export function createSelectColumn<TData>(): ColumnDef<TData> {
       <Checkbox
         checked={row.getIsSelected()}
         onCheckedChange={(value) => row.toggleSelected(!!value)}
+        // Selecting a row is not opening it: keep the click off onRowClick.
+        onClick={(e) => e.stopPropagation()}
         aria-label="Select row"
       />
     ),

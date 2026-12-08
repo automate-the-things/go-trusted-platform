@@ -2,6 +2,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// #2033: every op served; the gate itself is page.capability-gate.test.tsx.
+vi.mock('@/hooks/use-capabilities', () => ({
+  useCapabilities: () => ({ loading: false, error: undefined, capability: () => ({ enabled: true }) }),
+}));
+
 const { toast, push, service } = vi.hoisted(() => ({
   toast: vi.fn(),
   push: vi.fn(),
@@ -15,6 +20,11 @@ vi.mock('next/link', () => ({
       {children}
     </a>
   ),
+}));
+vi.mock('@/components/features/devices/device-profile-lookup', () => ({ DeviceProfileLookup: () => null }));
+vi.mock('@/components/features/devices/device-profile-edit-dialog', () => ({
+  DeviceProfileEditDialog: ({ profile }: { profile: { name?: string } | null }) =>
+    profile ? <div data-testid="edit-dialog">{profile.name}</div> : null,
 }));
 
 // useApi and useMutation are the SDK's real hooks; only the service is mocked.
@@ -32,7 +42,7 @@ vi.mock('@/lib/device-profile-networks', () => ({
   networkPhaseRows: (p: { id: string }) =>
     p.id === 'p-1'
       ? [
-          { name: 'mgmt', config: { vlan: 101 }, roles: ['enroll', 'runtime'] },
+          { name: 'mgmt', config: { vlan: 110 }, roles: ['enroll', 'runtime'] },
           { name: 'data', config: {}, roles: [] },
         ]
       : [],
@@ -228,7 +238,7 @@ describe('DeviceProfilesPage: table and stats', () => {
   it('renders network phase rows with VLAN and roles, or No networks', async () => {
     await renderLoaded();
     const edge = within(row('Edge Box'));
-    expect(edge.getByText('mgmt (VLAN 101)')).toBeTruthy();
+    expect(edge.getByText('mgmt (VLAN 110)')).toBeTruthy();
     expect(edge.getByText('enroll, runtime')).toBeTruthy();
     expect(edge.getByText('data')).toBeTruthy();
     expect(screen.getAllByText('No networks')).toHaveLength(4);
@@ -293,12 +303,13 @@ describe('DeviceProfilesPage: filters', () => {
 });
 
 describe('DeviceProfilesPage: row actions', () => {
-  it('navigates to the detail and edit pages', async () => {
+  it('navigates to the detail page and edits in a dialog', async () => {
     await renderLoaded();
     fireEvent.click(within(row('Edge Box')).getByText('View Details'));
     expect(push).toHaveBeenCalledWith('/devices/profiles/p-1');
     fireEvent.click(within(row('Edge Box')).getByText('Edit Profile'));
-    expect(push).toHaveBeenCalledWith('/devices/profiles/p-1/edit');
+    expect((await screen.findByTestId('edit-dialog')).textContent).toBe('Edge Box');
+    expect(push).not.toHaveBeenCalledWith('/devices/profiles/p-1/edit');
   });
 
   it('duplicates a profile as a copy and refetches', async () => {

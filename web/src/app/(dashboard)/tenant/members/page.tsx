@@ -15,7 +15,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { MemberTable } from "@/components/features/tenant/member-table";
 import { InvitationForm } from "@/components/features/tenant/invitation-form";
 import { useAuth } from "@/contexts/AuthContext";
-import { useIAM, useApi, useMutation, useToast } from "@/hooks";
+import { useIAM, useApi, useMutation, useToast, useInvitation } from "@/hooks";
+import { useCapabilities } from "@/hooks/use-capabilities";
+import { NotEnabled } from "@/components/features/capabilities/not-enabled";
 import type { IAMUser } from "trusted-platform-sdk";
 import type { Member, TenantRole, SendInvitationInput } from "@/types/tenant";
 
@@ -23,6 +25,24 @@ export default function MembersPage() {
   const { tenantId, isLoading: authLoading } = useAuth();
   const { toast } = useToast();
   const iam = useIAM();
+  const { create } = useInvitation();
+
+  // #2033: the page reads the members only while the server serves the list.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const usersCap = capability("GET /api/v1/iam/tenants/{tenant}/users");
+  const canList = !capsLoading && usersCap.enabled;
+  const canListRoles = canList && capability("GET /api/v1/iam/tenants/{tenant}/roles").enabled;
+
+  // #1992: invitations take one of the tenant's IAM roles.
+  const { data: rolesData } = useApi(
+    () => (tenantId ? iam.listRoles({ tenantId }) : Promise.resolve({ success: true, data: null })),
+    [tenantId, canListRoles],
+    { enabled: canListRoles },
+  );
+  const roleNames = React.useMemo(
+    () => (rolesData?.roles ?? []).map((r) => r.name).filter((name): name is string => !!name),
+    [rolesData],
+  );
 
   // Fetch members (users) for the current tenant
   const {
@@ -32,8 +52,8 @@ export default function MembersPage() {
     refetch,
   } = useApi(
     () => iam.listUsers({ tenantId: tenantId || "", page: 1, pageSize: 100 }),
-    [tenantId],
-    { enabled: !!tenantId && !authLoading }
+    [tenantId, canList],
+    { enabled: !!tenantId && !authLoading && canList }
   );
 
   // Transform IAM users to Member format for UI compatibility
@@ -114,15 +134,37 @@ export default function MembersPage() {
   };
 
   const handleSendInvitation = async (data: SendInvitationInput) => {
-    // TODO: SDK does not yet have invitation endpoints
-    console.log("Send invitation not yet implemented in SDK", data);
-    toast({
-      title: "Not available",
-      description: "Invitation functionality is not yet available",
-      variant: "destructive",
-    });
-    throw new Error("Invitation functionality not yet available");
+    try {
+      const result = await create.mutateAsync({
+        email: data.email,
+        role: data.role,
+        expiresIn: 72, // 72 hours expiration
+      });
+      // Create stores the invitation; no email is delivered. Show the
+      // token the API returned so it can be shared by hand.
+      const token = (result as { invitation?: { token?: string } } | undefined)
+        ?.invitation?.token;
+      toast({
+        title: "Invitation created",
+        description: token
+          ? `Invitation for ${data.email} created. Share this token with them: ${token}`
+          : `Invitation for ${data.email} created.`,
+        variant: "success",
+      });
+    } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : "Failed to send invitation";
+      toast({
+        title: "Failed to send invitation",
+        description: errorMessage,
+        variant: "destructive",
+      });
+      throw err;
+    }
   };
+
+  if (!capsLoading && !usersCap.enabled) {
+    return <NotEnabled testId="members-not-enabled" title="Members" reason={usersCap.reason} />;
+  }
 
   if (error) {
     return (
@@ -156,6 +198,7 @@ export default function MembersPage() {
         />
         <InvitationForm
           onSubmit={handleSendInvitation}
+          roles={roleNames}
           trigger={
             <Button>
               <UserPlus className="h-4 w-4 mr-2" />
@@ -172,7 +215,7 @@ export default function MembersPage() {
             Team Members
           </CardTitle>
           <CardDescription>
-            {isLoading || authLoading ? (
+            {isLoading || authLoading || capsLoading ? (
               <Skeleton className="h-4 w-48" />
             ) : (
               `${members.length} member${members.length !== 1 ? "s" : ""} in your tenant`
