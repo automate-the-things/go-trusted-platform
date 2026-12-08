@@ -78,6 +78,19 @@ describe("VTPMImportDialog", () => {
     expect(screen.queryByTestId("vtpm-import-error")).toBeNull();
   });
 
+  // The REST handler answers with the flat BundleResponse ({id, mode, ...}),
+  // not the SDK's declared {bundle} (#445): onImported still gets the ID, so
+  // the page refetches the list.
+  it("calls onImported with the ID of the flat REST bundle payload", async () => {
+    vtpm.importBundle.mockResolvedValue({ id: "b-flat", mode: "pre-assigned", hostname: "vm-flat" });
+    const onImported = await openDialog();
+    choose(archive());
+    fireEvent.click(screen.getByTestId("vtpm-import-submit"));
+
+    await waitFor(() => expect(onImported).toHaveBeenCalledWith(expect.objectContaining({ id: "b-flat" })));
+    expect(screen.queryByTestId("vtpm-import-error")).toBeNull();
+  });
+
   it("shows the server's message when the import is refused", async () => {
     vtpm.importBundle.mockRejectedValue(
       Object.assign(new Error("vtpm: bundle b-imported already exists"), { status: 409 }),
