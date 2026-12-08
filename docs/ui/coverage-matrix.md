@@ -221,9 +221,9 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `DeviceService.UpdateProfile` | `PUT /device/profiles/{id:[0-9]+}` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-profiles.spec.ts` | covered |
 | `DeviceService.DeleteProfile` | `DELETE /device/profiles/{id:[0-9]+}` | `(dashboard)/devices/profiles/page.tsx` | - | `devices.spec.ts` | covered |
 | `DeviceService.ListProfiles` | `GET /device/profiles` | `(dashboard)/devices/profiles/page.tsx` | - | `devices.spec.ts` | covered |
-| `DeviceService.FindProfileByMACAddress` | `GET /device/profiles/mac/{mac}` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-profiles.spec.ts` | covered |
-| `DeviceService.FindProfileBySerial` | `GET /device/profiles/serial/{serial}` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-profiles.spec.ts` | covered |
-| `DeviceService.FindMatchingProfile` | `POST /device/profiles/match` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-profiles.spec.ts` | covered |
+| `DeviceService.FindProfileByMACAddress` | `GET /device/profiles/mac/{mac}` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-lookup.spec.ts` | covered |
+| `DeviceService.FindProfileBySerial` | `GET /device/profiles/serial/{serial}` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-lookup.spec.ts` | covered |
+| `DeviceService.FindMatchingProfile` | `POST /device/profiles/match` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-lookup.spec.ts` | covered |
 | `DeviceService.CountProfiles` | `GET /device/profiles/count` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-profiles.spec.ts` | covered |
 | `DeviceService.ActivateDevice` | `POST /device/activate-json` | `(dashboard)/devices/[id]/page.tsx` | - | `real-server/device-activate.spec.ts` | covered |
 | `DeviceService.AttestDevice` | `POST /devices/{id}/attest` | `(dashboard)/devices/[id]/page.tsx` | - | `real-server/device-attestation.spec.ts` | covered |
@@ -657,26 +657,26 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
 | `TPMService.Info` | `GET /info` | `(dashboard)/tpm/lockout/page.tsx`<br>`(dashboard)/tpm/nvram/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
-| `TPMService.Provision` | `POST /provision` | `(dashboard)/tpm/provision/page.tsx` | - | `real-server/tpm-provision-quote.spec.ts` | covered |
-| `TPMService.Clear` | `POST /clear` | `(dashboard)/tpm/provision/page.tsx` | - | `real-server/tpm-provision-quote.spec.ts` | covered |
-| `TPMService.GetCapabilities` | `GET /capabilities` | `(dashboard)/tpm/provision/page.tsx` | - | `real-server/tpm-provision-quote.spec.ts` | covered |
-| `TPMService.GetPlatformAttributes` | `GET /platform` | `(dashboard)/tpm/provision/page.tsx` | - | `real-server/tpm-provision-quote.spec.ts` | covered |
-| `TPMService.CreateEK` | `POST /ek` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-keys.spec.ts` | covered |
+| `TPMService.Provision` | `POST /provision` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/provision/page.tsx` | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-provision-quote.spec.ts` | covered |
+| `TPMService.Clear` | `POST /clear` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/provision/page.tsx` | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-provision-quote.spec.ts` | covered |
+| `TPMService.GetCapabilities` | `GET /capabilities` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/provision/page.tsx` | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-provision-quote.spec.ts` | covered |
+| `TPMService.GetPlatformAttributes` | `GET /platform` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/provision/page.tsx` | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-provision-quote.spec.ts` | covered |
+| `TPMService.CreateEK` | `POST /ek` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-keys.spec.ts` | covered |
 | `TPMService.GetEK` | `GET /ek` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
 | `TPMService.GetEKCertificate` | `GET /ek/certificate` | `(dashboard)/tpm/keys/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
-| `TPMService.ImportEKCertificate` | `POST /ek/certificate` | `(dashboard)/tpm/keys/page.tsx` | - | `real-server/tpm-keys.spec.ts` | covered |
-| `TPMService.DeleteEK` | `DELETE /ek` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-keys.spec.ts` | covered |
-| `TPMService.CreateSRK` | `POST /srk` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-keys.spec.ts` | covered |
+| `TPMService.ImportEKCertificate` | `POST /ek/certificate` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx` | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-keys.spec.ts` | covered |
+| `TPMService.DeleteEK` | `DELETE /ek` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-keys.spec.ts` | covered |
+| `TPMService.CreateSRK` | `POST /srk` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-keys.spec.ts` | covered |
 | `TPMService.GetSRK` | `GET /srk` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
-| `TPMService.DeleteSRK` | `DELETE /srk` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-keys.spec.ts` | covered |
-| `TPMService.CreateAK` | `POST /ak` | `(dashboard)/tpm/quote/page.tsx` | - | `real-server/tpm-provision-quote.spec.ts` | covered |
+| `TPMService.DeleteSRK` | `DELETE /srk` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-keys.spec.ts` | covered |
+| `TPMService.CreateAK` | `POST /ak` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/quote/page.tsx` | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-provision-quote.spec.ts` | covered |
 | `TPMService.GetAK` | `GET /ak` | `(dashboard)/tpm/credential/page.tsx`<br>`(dashboard)/tpm/quote/page.tsx` | - | `real-server/tpm-ops.spec.ts`<br>`real-server/tpm-provision-quote.spec.ts` | covered |
-| `TPMService.DeleteAK` | `DELETE /ak` | `(dashboard)/tpm/keys/page.tsx` | - | `real-server/tpm-keys.spec.ts` | covered |
+| `TPMService.DeleteAK` | `DELETE /ak` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx` | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-keys.spec.ts` | covered |
 | `TPMService.Seal` | `POST /seal` | `(dashboard)/tpm/seal/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
 | `TPMService.Unseal` | `POST /unseal` | `(dashboard)/tpm/seal/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
-| `TPMService.Quote` | `POST /quote` | `(dashboard)/tpm/quote/page.tsx` | - | `real-server/tpm-provision-quote.spec.ts` | covered |
-| `TPMService.VerifyQuote` | `POST /quote/verify` | `(dashboard)/tpm/quote/page.tsx` | - | `real-server/tpm-provision-quote.spec.ts` | covered |
-| `TPMService.Certify` | `POST /certify` | `(dashboard)/tpm/keys/page.tsx` | - | `real-server/tpm-keys.spec.ts` | covered |
+| `TPMService.Quote` | `POST /quote` | `(dashboard)/tpm/quote/page.tsx` | - | `real-server/tpm-ops.spec.ts`<br>`real-server/tpm-provision-quote.spec.ts` | covered |
+| `TPMService.VerifyQuote` | `POST /quote/verify` | `(dashboard)/tpm/quote/page.tsx` | - | `real-server/tpm-ops.spec.ts`<br>`real-server/tpm-provision-quote.spec.ts` | covered |
+| `TPMService.Certify` | `POST /certify` | `(dashboard)/tpm/credential/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx` | - | `real-server/tpm-keys.spec.ts`<br>`real-server/tpm-ops.spec.ts` | covered |
 | `TPMService.GetEventLog` | `GET /eventlog` | `(dashboard)/tpm/eventlog/page.tsx` | - | `real-server/tpm-ops.spec.ts` | covered |
 | `TPMService.GetPCRs` | `GET /pcrs` | `(dashboard)/tpm/pcrs/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
 | `TPMService.ExtendPCR` | `POST /pcrs/extend` | `(dashboard)/tpm/pcrs/page.tsx` | - | `real-server/tpm-ops.spec.ts` | covered |
@@ -715,7 +715,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `VTPMService.ListTemplates` | `GET /templates` | `(dashboard)/devices/vtpm/templates/page.tsx` | - | `real-server/vtpm-templates.spec.ts` | covered |
 | `VTPMService.CloneTemplate` | `POST /templates/{id}/clone` | `(dashboard)/devices/vtpm/templates/page.tsx` | - | `real-server/vtpm-templates.spec.ts` | covered |
 | `VTPMService.ExportBundle` | `GET /bundles/{id}/export` | - | - | - | not-UI: streaming plumbing |
-| `VTPMService.ImportBundle` | `POST /bundles/import` | `(dashboard)/devices/vtpm/[id]/page.tsx`<br>`(dashboard)/devices/vtpm/page.tsx` (read-only) | - | - | partial |
+| `VTPMService.ImportBundle` | `POST /bundles/import` | `(dashboard)/devices/vtpm/page.tsx` | - | `real-server/vtpm-bundle-import.spec.ts` | covered |
 | `VTPMService.ValidateBundle` | `POST /bundles/{id}/validate` | `(dashboard)/devices/vtpm/[id]/page.tsx` | - | `real-server/vtpm-bundle-detail.spec.ts` | covered |
 | `VTPMService.GetBundlePath` | `GET /bundles/{id}/path` | `(dashboard)/devices/vtpm/[id]/page.tsx` | - | `real-server/vtpm-bundle-detail.spec.ts` | covered |
 | `VTPMService.GetTPMSocketPath` | `GET /bundles/{id}/tpm-socket` | `(dashboard)/devices/vtpm/[id]/page.tsx` | - | `real-server/vtpm-bundle-detail.spec.ts` | covered |
@@ -768,8 +768,8 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TenantService | 19 | 4 | 4 | 11 | 0 | 0 |
 | TPMService | 31 | 31 | 0 | 0 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
-| VTPMService | 23 | 13 | 9 | 0 | 1 | 0 |
-| **Total** | **532** | **352** | **32** | **58** | **54** | **36** |
+| VTPMService | 23 | 14 | 8 | 0 | 1 | 0 |
+| **Total** | **532** | **353** | **31** | **58** | **54** | **36** |
 
 ## Proposed slices
 
@@ -785,7 +785,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 8. **ComputeService (2/2): Container, ContainerMetric, VMAttestation**: 0 operations left: all 5 operations of #2045 are covered (GetContainer, ExecContainer, AttestContainer, GetContainerMetrics, VerifyVMAttestation) by (dashboard)/compute/containers/[id]/page.tsx and (dashboard)/compute/vms/[id]/page.tsx through the SDK ComputeService, visited by real-server/compute-containers.spec.ts and compute-vm-detail.spec.ts.
 9. **ConfigDeliveryService: FulfillSession, Session**: 2 operations (0 missing, 2 partial): FulfillSession, GetSession.
 10. **PlatformDaemon: Status, Liveness, Readiness, Shutdown, Version, Config…**: 14 operations (8 missing, 6 partial): GetStatus, Liveness, Readiness, Shutdown, GetVersion, GetConfig, UpdateConfig, ReloadConfig, StartService, StopService, RestartService, ListServices, GetServiceStatus, ListEntityTypes.
-11. **DeviceService (1/2): Device, DeviceBySerial, Profile, ProfileByMACAddress, ProfileBySerial, MatchingProfile…**: 14 operations, now covered or not-UI (#2048): UpdateDevice, CountDevices and FindDeviceBySerial by `real-server/devices.spec.ts`; AttestDevice and RecordAttestationCertificate by `real-server/device-attestation.spec.ts`; ActivateDevice by `real-server/device-activate.spec.ts`; UpdateProfile, CountProfiles, FindProfileByMACAddress, FindProfileBySerial and FindMatchingProfile by `real-server/device-profiles.spec.ts`; GetProfile, BootCertificate and BootDelivery are not-UI machine-facing routes. FindConfigForDevice, AssignProfileToDevice and UnassignProfileFromDevice stay with slice 12.
+11. **DeviceService (1/2): Device, DeviceBySerial, Profile, ProfileByMACAddress, ProfileBySerial, MatchingProfile…**: 14 operations, now covered or not-UI (#2048): UpdateDevice, CountDevices and FindDeviceBySerial by `real-server/devices.spec.ts`; AttestDevice and RecordAttestationCertificate by `real-server/device-attestation.spec.ts`; ActivateDevice by `real-server/device-activate.spec.ts`; UpdateProfile and CountProfiles by `real-server/device-profiles.spec.ts`; FindProfileByMACAddress, FindProfileBySerial and FindMatchingProfile by `real-server/device-lookup.spec.ts`; GetProfile, BootCertificate and BootDelivery are not-UI machine-facing routes. FindConfigForDevice, AssignProfileToDevice and UnassignProfileFromDevice stay with slice 12.
 12. **DeviceService (2/2): Template, ProfileFromTemplate, ConfigForDevice, ProfileToDevice, ProfileFromDevice**: 8 operations (3 missing, 5 partial): CreateTemplate, GetTemplate, UpdateTemplate, DeleteTemplate, CreateProfileFromTemplate, FindConfigForDevice, AssignProfileToDevice, UnassignProfileFromDevice.
 13. **EABService: Credential, CredentialByKeyID, CredentialQRCode, EnrollmentURL, CredentialUsed, ExpiredCredential**: 0 operations left: #2050 slice 1 covered CreateCredential, GetCredential, ListCredentials, RevokeCredential and DeleteCredential, slice 2 covered GetCredentialByKeyID, ValidateCredential, GetCredentialQRCode and GetEnrollmentURL (`(dashboard)/ca/eab/page.tsx`, `real-server/eab.spec.ts`), and slice 3 covered MarkCredentialUsed and CleanupExpiredCredentials (`(dashboard)/ca/eab/page.tsx`, `real-server/eab.spec.ts`).
 14. **GatewayService (1/2): GatewayMode, GatewaySnapshot, GatewayAdmittedVTEP, BGPPeer, Prefix, IPAMPool…**: 15 operations, all covered: SetGatewayMode, GetGatewaySnapshot, ListGatewaySnapshots, GetGatewayAdmittedVTEP, ListGatewayAdmittedVTEPs, ListBGPPeers, AnnouncePrefix, WithdrawPrefix, CreateIPAMPool, GetIPAMPool, UpdateIPAMPool, DeleteIPAMPool, AllocateIP, ReleaseIP, ListAllocations; (dashboard)/networking/gateway/page.tsx and (dashboard)/networking/ipam/page.tsx perform them and their real-server specs drive them, except that GetGatewayAdmittedVTEP and ListGatewayAdmittedVTEPs are gated-off (outside owner Q17, the console serves no admitted-VTEP route) (done)
@@ -805,10 +805,10 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 28. **SDNService (2/2): NetworkZone**: 0 operations left: CreateNetworkZone, UpdateNetworkZone, DeleteNetworkZone and ListNetworkZones are performed by `(dashboard)/networking/zones/page.tsx` and visited by `real-server/networking-zones.spec.ts` (#2065).
 29. **SwitchService: Port, PortStatus, PortVLAN**: 5 operations (5 missing, 0 partial): ListPorts, EnablePort, DisablePort, GetPortStatus, SetPortVLAN.
 30. **TenantService: Tenant, TenantByName, Quota, Sync, TenantDEK, TenantDEKStatus…**: 15 operations (11 missing, 4 partial): ListTenants, CreateTenant, UpdateTenant, DeleteTenant, SuspendTenant, ResumeTenant, GetTenantByName, UpdateQuotas, CheckQuota, Sync, RotateTenantDEK, GetTenantDEKStatus, InitTenantBarrier, UnsealTenantBarrier, SealTenantBarrier.
-31. **TPMService (1/2): Provision, Clear, Capability, PlatformAttribute, EK, EKCertificate…**: 15 operations (8 missing, 7 partial): Provision, Clear, GetCapabilities, GetPlatformAttributes, CreateEK, DeleteEK, ImportEKCertificate, CreateSRK, DeleteSRK, CreateAK, GetAK, DeleteAK, Quote, VerifyQuote, Certify. (done)
+31. **TPMService (1/2): Provision, Clear, Capability, PlatformAttribute, EK, EKCertificate…**: 0 operations left: all 15 operations are covered. #2068 gives Provision, Clear, GetCapabilities, GetPlatformAttributes, CreateEK, DeleteEK, ImportEKCertificate, CreateSRK, DeleteSRK, CreateAK and DeleteAK a capability-gated control on `(dashboard)/tpm/admin/page.tsx` with `real-server/tpm-admin.spec.ts`; `(dashboard)/tpm/provision/page.tsx` and `(dashboard)/tpm/quote/page.tsx` (`real-server/tpm-provision-quote.spec.ts`) and `(dashboard)/tpm/keys/page.tsx` (`real-server/tpm-keys.spec.ts`, which runs the destructive EK/SRK writes) perform them too; Quote and VerifyQuote on `(dashboard)/tpm/quote/page.tsx` and Certify on `(dashboard)/tpm/credential/page.tsx` with `real-server/tpm-ops.spec.ts`. (done)
 32. **TPMService (2/2): EventLog, PCR, Credential, Random**: covered (#2069): the 5 operations GetEventLog, ExtendPCR, MakeCredential, ActivateCredential and GetRandom, plus GetAK (its AK name fills the credential page), each through the SDK with a capability-gated control and `real-server/tpm-ops.spec.ts`.
 33. **VPNService: Peer, Status, PosturePolicy**: 8 operations (0 missing, 8 partial): EnrolPeer, ListPeers, RevokePeer, GetStatus, GetPosturePolicy, SetPosturePolicy, DeletePosturePolicy, ListPosturePolicies.
-34. **VTPMService (1/2): Bundle, Template, BundlePath, TPMSocketPath, NVRAMPath**: 1 operation left (0 missing, 1 partial): ImportBundle. (done: GetBundle, ValidateBundle, CreateTemplate, GetTemplate, DeleteTemplate, ListTemplates, CloneTemplate, GetBundlePath, GetTPMSocketPath, GetNVRAMPath)
+34. **VTPMService (1/2): Bundle, Template, BundlePath, TPMSocketPath, NVRAMPath**: 0 operations left (0 missing, 0 partial). (done: ImportBundle, GetBundle, ValidateBundle, CreateTemplate, GetTemplate, DeleteTemplate, ListTemplates, CloneTemplate, GetBundlePath, GetTPMSocketPath, GetNVRAMPath)
 35. **VTPMService (2/2): VTPM, VTPMRunning, VTPMPCR**: 8 operations (8 missing, 0 partial): StartVTPM, StopVTPM, QuoteVTPM, SealVTPM, UnsealVTPM, IsVTPMRunning, ExtendVTPMPCR, ReadVTPMPCR.
 
 ## Method and limits
@@ -837,4 +837,4 @@ Eleven rows were checked against the page source. Two disagreed and the join was
 | `KeyManagementService.ExportKey` | covered | `kms` calls `kms.exportKey` | agrees |
 | `PlatformDaemon.GetHealth` | covered | `platform/health` calls `platform.getHealth` | agrees |
 | `PlatformIAMService.CreateRole` | partial | `iam/roles/new` calls `iam.createRole`; no spec visits `/iam/roles/new` | agrees |
-| `TPMService.Quote` | partial | `tpm/quote` calls `tpm.quote`; no spec visits `/tpm/quote` | agrees |
+| `TPMService.Quote` | covered | `tpm/quote` calls `tpm.quote`; `real-server/tpm-ops.spec.ts` visits `/tpm/quote` | agrees |

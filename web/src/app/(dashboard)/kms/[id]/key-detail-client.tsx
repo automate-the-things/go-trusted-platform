@@ -20,6 +20,8 @@ import { KeyOperations } from "@/components/features/kms/key-operations";
 import { Gated } from "@/components/features/capabilities/gated";
 import { useKMS, useApi, useMutation, useToast } from "@/hooks";
 import { base64ToText, textToBase64 } from "@/hooks/use-vtpm-runtime";
+import { useCapabilities } from "@/hooks/use-capabilities";
+import { NotEnabled } from "@/components/features/capabilities/not-enabled";
 import type { KeyDetail } from "@/types/security";
 
 // Key as the KMS REST endpoint emits it: camelCase or snake_case names,
@@ -86,7 +88,7 @@ type KeyDetailView = Omit<KeyDetail, 'status'> & {
   currentVersion: number;
   versionsListed: number | null;
 };
-import { ArrowLeft, Loader2, AlertCircle, RefreshCw, Ban } from "lucide-react";
+import { ArrowLeft, Loader2, AlertCircle, RefreshCw, Ban, Trash2 } from "lucide-react";
 
 /**
  * Key Detail Page
@@ -106,9 +108,15 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
   const kms = useKMS();
   const { toast } = useToast();
 
+  // #2033 slice 6: read the key only when the server offers the key read;
+  // Rotate and Delete follow their own ops.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const readCap = capability("GET /api/v1/kms/keys/{name}");
+
   const { data: response, isLoading: loading, error, refetch } = useApi(
     () => kms.getKey(id),
-    [id]
+    [id],
+    { enabled: !capsLoading && readCap.enabled }
   );
 
   const { data: versionsResponse, error: versionsError, refetch: refetchVersions } = useApi(
@@ -240,6 +248,35 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
     statusMutation.mutate({ status: 'DISABLED' });
   };
 
+  // Delete the key through DeleteKey (DELETE /kms/keys/{name}, #2033).
+  const deleteMutation = useMutation(
+    (keyId: string) => kms.deleteKey({ keyId }),
+    {
+      onSuccess: () => {
+        toast({
+          title: "Key deleted",
+          description: `Key "${keyDetail?.name ?? id}" was deleted`,
+        });
+        refetch();
+      },
+      onError: (error) => {
+        toast({
+          title: "Key delete refused",
+          description: error.message,
+          variant: "destructive",
+        });
+      },
+    }
+  );
+
+  const handleDelete = async () => {
+    if (!keyDetail || !confirm(`Delete key "${keyDetail.name}"? This cannot be undone.`)) {
+      return;
+    }
+
+    deleteMutation.mutate(id);
+  };
+
   const handleEnable = async () => {
     if (!keyDetail || !confirm(`Enable key "${keyDetail.name}"?`)) {
       return;
@@ -298,7 +335,11 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
     }
   };
 
-  if (loading) {
+  if (!capsLoading && !readCap.enabled) {
+    return <NotEnabled testId="kms-key-not-enabled" title="Key details" reason={readCap.reason} />;
+  }
+
+  if (capsLoading || loading) {
     return (
       <div className="flex items-center justify-center min-h-[400px]">
         <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
@@ -360,6 +401,12 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
                 <Button variant="outline" size="sm" onClick={handleDisable}>
                   <Ban className="mr-2 h-4 w-4" />
                   Disable
+                </Button>
+              </Gated>
+              <Gated op="DELETE /api/v1/kms/keys/{name}">
+                <Button variant="outline" size="sm" onClick={handleDelete}>
+                  <Trash2 className="mr-2 h-4 w-4" />
+                  Delete
                 </Button>
               </Gated>
             </>

@@ -44,6 +44,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useApi, useIDevID, useTPM, useToast } from "@/hooks";
+import { useCapabilities } from "@/hooks/use-capabilities";
+import { NotEnabled } from "@/components/features/capabilities/not-enabled";
 import type { KeyAlgorithm } from "trusted-platform-sdk";
 import { errorMessage } from "@/utils/errors";
 import { TPMKeyLifecycleCard } from "@/components/features/tpm/tpm-key-lifecycle-card";
@@ -116,11 +118,27 @@ interface DetailedKey {
   certificateError: string | null;
 }
 
+const EK_OP = "GET /api/v1/tpm/ek";
+
+// The route each key type's certificate is read from (SRK and PSRK carry none).
+const CERTIFICATE_OPS: Partial<Record<string, string>> = {
+  EK: "GET /api/v1/tpm/ek/certificate",
+  IAK: "GET /api/v1/idevid/iak/certificate",
+  IDevID: "GET /api/v1/idevid/certificate",
+};
+
 export default function TPMKeysPage() {
   const { toast } = useToast();
   const tpm = useTPM();
   const idevid = useIDevID();
   const [detail, setDetail] = React.useState<DetailedKey | null>(null);
+  // #2033: read each key, and fetch each certificate, only when the server
+  // offers the route; the page is not enabled when it offers no key read.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const ekOn = !capsLoading && capability(EK_OP).enabled;
+  const srkOn = !capsLoading && capability("GET /api/v1/tpm/srk").enabled;
+  const iakOn = !capsLoading && capability("GET /api/v1/idevid/iak").enabled;
+  const idevidOn = !capsLoading && capability("GET /api/v1/idevid/info").enabled;
 
   // openDetail fetches the certificate (when this key type carries
   // one) and opens the modal. EK pulls from /tpm/ek/certificate; IAK
@@ -132,6 +150,12 @@ export default function TPMKeysPage() {
   // certificate".
   const openDetail = React.useCallback(
     async (key: TPMKey) => {
+      const certOp = CERTIFICATE_OPS[key.type];
+      const certCap = certOp ? capability(certOp) : undefined;
+      if (certCap && !certCap.enabled) {
+        setDetail({ key, certificatePem: null, certificateLoading: false, certificateError: certCap.reason ?? null });
+        return;
+      }
       setDetail({ key, certificatePem: null, certificateLoading: true, certificateError: null });
       try {
         let pem: string | null = null;
@@ -158,7 +182,7 @@ export default function TPMKeysPage() {
         });
       }
     },
-    [tpm, idevid],
+    [tpm, idevid, capability],
   );
 
   const {
@@ -169,7 +193,7 @@ export default function TPMKeysPage() {
   } = useApi(
     () => tpm.getEK().catch(() => ({ success: false, data: null })),
     [],
-    { onError: () => {} }
+    { enabled: ekOn, onError: () => {} }
   );
 
   const {
@@ -180,7 +204,7 @@ export default function TPMKeysPage() {
   } = useApi(
     () => tpm.getSRK().catch(() => ({ success: false, data: null })),
     [],
-    { onError: () => {} }
+    { enabled: srkOn, onError: () => {} }
   );
 
   // Fetch the PlatformSRK at handle 0x81000002 as a separate query.
@@ -200,7 +224,7 @@ export default function TPMKeysPage() {
         .getSRK({ handle: 0x81000002 })
         .catch(() => ({ success: false, data: null })),
     [],
-    { onError: () => {} }
+    { enabled: srkOn, onError: () => {} }
   );
 
   // Dedicated IAK fetch via the IDevIDService endpoint. This is the
@@ -217,7 +241,7 @@ export default function TPMKeysPage() {
   } = useApi(
     () => idevid.getIAKInfo().catch(() => ({ success: false, data: null })),
     [],
-    { onError: () => {} }
+    { enabled: iakOn, onError: () => {} }
   );
 
   // IDevID via the IDevIDService. Without this the Keys page only
@@ -231,10 +255,10 @@ export default function TPMKeysPage() {
   } = useApi(
     () => idevid.getIDevIDInfo().catch(() => ({ success: false, data: null })),
     [],
-    { onError: () => {} }
+    { enabled: idevidOn, onError: () => {} }
   );
 
-  const loading = ekLoading || srkLoading || psrkLoading || iakLoading || idevidLoading;
+  const loading = capsLoading || ekLoading || srkLoading || psrkLoading || iakLoading || idevidLoading;
   const error = ekError || srkError || psrkError || iakError || idevidError;
 
   const keys: TPMKey[] = React.useMemo(() => {
@@ -323,11 +347,13 @@ export default function TPMKeysPage() {
   }, [ekData, srkData, platformSRKData, iakInfo, idevidInfo]);
 
   const handleRefresh = () => {
-    refetchEK();
-    refetchSRK();
-    refetchPSRK();
-    refetchIAK();
-    refetchIDevID();
+    if (ekOn) refetchEK();
+    if (srkOn) {
+      refetchSRK();
+      refetchPSRK();
+    }
+    if (iakOn) refetchIAK();
+    if (idevidOn) refetchIDevID();
   };
 
   const getKeyTypeIcon = (type: TPMKeyType) => {
@@ -377,6 +403,10 @@ export default function TPMKeysPage() {
       idevid: keys.filter((k) => k.type === "IDevID").length,
     };
   }, [keys]);
+
+  if (!capsLoading && !ekOn && !srkOn && !iakOn && !idevidOn) {
+    return <NotEnabled testId="tpm-keys-not-enabled" title="TPM keys" reason={capability(EK_OP).reason} />;
+  }
 
   return (
     <div className="space-y-6">

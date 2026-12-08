@@ -26,6 +26,7 @@ import type {
   UnsealRequest,
   QuoteRequest,
   VerifyQuoteRequest,
+  CertifyRequest,
   GetEventLogRequest,
   GetPCRsRequest,
   DefineNVRAMRequest,
@@ -53,6 +54,7 @@ import type {
   UnsealResponse,
   QuoteResponse,
   VerifyQuoteResponse,
+  CertifyResponse,
   GetEventLogResponse,
   GetPCRsResponse,
   DefineNVRAMResponse,
@@ -66,8 +68,6 @@ import type {
   TPMMakeCredentialResponse,
   TPMActivateCredentialRequest,
   TPMActivateCredentialResponse,
-  TPMCertifyRequest,
-  TPMCertifyResponse,
   KeyAttributes,
   PCRBank,
   PCRBankName,
@@ -410,6 +410,14 @@ export class TPMService extends BaseService {
     return this.client.post<VerifyQuoteResponse>(this.buildUrl('/quote/verify'), request);
   }
 
+  /**
+   * Certify: the IAK certifies that the key at a persistent handle is
+   * resident in this TPM, over the caller's nonce (TPM2_Certify).
+   */
+  async certify(request: CertifyRequest): Promise<ApiResponse<CertifyResponse>> {
+    return this.client.post<CertifyResponse>(this.buildUrl('/certify'), request);
+  }
+
   // =========================================================================
   // Event Log and PCR Operations
   // =========================================================================
@@ -585,15 +593,4 @@ export class TPMService extends BaseService {
   // ===========================================================================
   // Certify
   // ===========================================================================
-
-  /**
-   * Certify a key (TPM2_Certify): the IAK signs that the key at keyHandle is
-   * loaded in this TPM. A refusal comes back as the error response.
-   *
-   * @param request - Persistent handle of the key, its password and a nonce
-   * @returns The signed attestation and both keys' public areas
-   */
-  async certify(request: TPMCertifyRequest): Promise<ApiResponse<TPMCertifyResponse>> {
-    return this.client.post<TPMCertifyResponse>(this.buildUrl('/certify'), request);
-  }
 }
