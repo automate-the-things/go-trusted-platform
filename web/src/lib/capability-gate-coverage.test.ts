@@ -117,6 +117,30 @@ function wrapsClient(file: string): boolean {
   return fs.readdirSync(path.dirname(file)).some((n) => n.endsWith('-client.tsx'))
 }
 
+// Pages that render only feature cards: each card holds the page's controls
+// and reads the gate itself, so the page passes when it imports every card
+// named here and each of them reads the gate. Card paths are relative to
+// web/src.
+const CARD_WRAPPERS: Record<string, string[]> = {
+  '(dashboard)/tenant/barrier/page.tsx': [
+    'components/features/tenant/tenant-barrier-card.tsx',
+    'components/features/tenant/tenant-dek-card.tsx',
+  ],
+  '(dashboard)/tenant/directory/page.tsx': ['components/features/tenant/tenant-directory-card.tsx'],
+}
+
+function importsModule(file: string, card: string): boolean {
+  const spec = '@/' + card.replace(/\.tsx?$/, '')
+  return fs.readFileSync(file, 'utf8').includes(`from '${spec}'`)
+}
+
+function wrapsGatedCards(rel: string): boolean {
+  const cards = CARD_WRAPPERS[rel]
+  if (!cards) return false
+  const file = path.join(appDir, rel)
+  return cards.every((card) => importsModule(file, card) && readsGate(path.join(srcDir, card)))
+}
+
 const pages = walk(appDir)
   .filter((f) => !isTest(f) && (path.basename(f) === 'page.tsx' || f.endsWith('-client.tsx')))
   .map((f) => path.relative(appDir, f).split(path.sep).join('/'))
@@ -144,9 +168,21 @@ describe('capability gate coverage', () => {
     const ungated = pages.filter((rel) => {
       if (rel in EXEMPT) return false
       const file = path.join(appDir, rel)
-      return !readsGate(file) && !wrapsClient(file)
+      return !readsGate(file) && !wrapsClient(file) && !wrapsGatedCards(rel)
     })
     expect(ungated, 'pages with no Gated, NotEnabled or useCapabilities, not EXEMPT').toEqual([])
+  })
+
+  it('every card wrapper is a page that exists and renders only gated cards', () => {
+    for (const [rel, cards] of Object.entries(CARD_WRAPPERS)) {
+      expect(pages, rel).toContain(rel)
+      expect(cards.length, rel).toBeGreaterThan(0)
+      for (const card of cards) {
+        expect(fs.existsSync(path.join(srcDir, card)), card).toBe(true)
+        expect(importsModule(path.join(appDir, rel), card), `${rel} imports ${card}`).toBe(true)
+        expect(readsGate(path.join(srcDir, card)), `${card} reads the gate`).toBe(true)
+      }
+    }
   })
 
   // Tenant 16:39Z ruling on plan 2033 question 1: the pages rendered before a
