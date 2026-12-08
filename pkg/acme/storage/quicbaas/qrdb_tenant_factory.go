@@ -14,7 +14,6 @@
 package quicbaas
 
 import (
-	"context"
 	"fmt"
 	"reflect"
 
@@ -59,44 +58,22 @@ func (f *QRDBTenantAwareFactory) TenantDAO() (trustedca.GenericDAO[*trustedca.AC
 
 // ForTenant returns a QRDBFactory over tenantID's own database.
 func (f *QRDBTenantAwareFactory) ForTenant(tenantID string) (trustedca.ACMEStorageFactory, error) {
-	q, _, err := f.tenantFactories(tenantID)
+	if tenantID == "" {
+		return nil, InvalidTenantIDError{}
+	}
+	store, err := f.open(tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("open ACME database of tenant %q: %w", tenantID, err)
+	}
+	objects, err := f.objects.ForTenant(tenantID)
+	if err != nil {
+		return nil, err
+	}
+	q, err := NewQRDBFactory(store, objects)
 	if err != nil {
 		return nil, err
 	}
 	return q, nil
-}
-
-// tenantFactories returns tenantID's qrdb factory and the tenant-scoped
-// object-store factory it delegates to.
-func (f *QRDBTenantAwareFactory) tenantFactories(tenantID string) (*QRDBFactory, trustedca.ACMEStorageFactory, error) {
-	if tenantID == "" {
-		return nil, nil, InvalidTenantIDError{}
-	}
-	store, err := f.open(tenantID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("open ACME database of tenant %q: %w", tenantID, err)
-	}
-	objects, err := f.objects.ForTenant(tenantID)
-	if err != nil {
-		return nil, nil, err
-	}
-	q, err := NewQRDBFactory(store, objects)
-	if err != nil {
-		return nil, nil, err
-	}
-	return q, objects, nil
-}
-
-// MigrateTenant copies tenantID's ACME objects, read through the
-// tenant-scoped object-store layout, into tenantID's own database. It is the
-// one-time per-tenant migration: entities already present are skipped, so a
-// second run copies nothing.
-func (f *QRDBTenantAwareFactory) MigrateTenant(ctx context.Context, tenantID string) (MigrationResult, error) {
-	dst, src, err := f.tenantFactories(tenantID)
-	if err != nil {
-		return MigrationResult{}, err
-	}
-	return MigrateObjectsToQRDB(ctx, src, dst)
 }
 
 // GetTenantID returns the empty string: the root factory has no tenant.
