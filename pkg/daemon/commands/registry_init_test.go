@@ -169,7 +169,7 @@ func TestRegistryStorage_MetadataEntities(t *testing.T) {
 	digest := "sha256:" + hex.EncodeToString(make([]byte, 32))
 
 	// No entity storage on this node: the KV path.
-	plain, err := registryStorage(ctx, newTestLogger(), client, nil)
+	plain, err := registryStorage(newTestLogger(), client, nil)
 	if err != nil {
 		t.Fatalf("registryStorage without entity storage: %v", err)
 	}
@@ -188,7 +188,7 @@ func TestRegistryStorage_MetadataEntities(t *testing.T) {
 	if err := meta.Start(ctx); err != nil {
 		t.Fatalf("start mock storage: %v", err)
 	}
-	s, err := registryStorage(ctx, newTestLogger(), client, meta)
+	s, err := registryStorage(newTestLogger(), client, meta)
 	if err != nil {
 		t.Fatalf("registryStorage with entity storage: %v", err)
 	}

@@ -16,7 +16,6 @@ package registry
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -207,64 +206,6 @@ func (s *QuicBaaSStorage) manifestEntityExists(ctx context.Context, ref string) 
 		return false, nil
 	}
 	return false, ErrStorageError{Operation: "manifest_exists", Key: ref, Cause: err}
-}
-
-// ImportKVMetadata copies manifests stored on the KV path (before
-// WithMetadataDAO was turned on) into RegistryManifest and RegistryTag
-// entities, so they stay readable on the entity path. A reference that
-// already has an entity is skipped: the entity is the newer write. It
-// returns how many manifests it copied, and does nothing without
-// WithMetadataDAO. The KV records are left in place; running it again
-// copies nothing.
-func (s *QuicBaaSStorage) ImportKVMetadata(ctx context.Context) (int, error) {
-	if ctx == nil {
-		return 0, ErrNilContext{Operation: "ImportKVMetadata"}
-	}
-	if s.closed.Load() {
-		return 0, ErrRegistryClosed{}
-	}
-	if s.manifests == nil {
-		return 0, nil
-	}
-
-	prefix := s.namespace + "/manifests/"
-	imported := 0
-	cursor := ""
-	for {
-		keys, next, hasMore, err := s.client.List(ctx, entityTypeManifest, prefix, registryEntityPageSize, cursor)
-		if err != nil {
-			return imported, ErrStorageError{Operation: "import_manifests", Cause: err}
-		}
-		for _, key := range keys {
-			ref := strings.TrimPrefix(key, prefix)
-			exists, err := s.manifestEntityExists(ctx, ref)
-			if err != nil {
-				return imported, err
-			}
-			if exists {
-				continue
-			}
-			data, found, err := s.client.Get(ctx, entityTypeManifest, key)
-			if err != nil {
-				return imported, ErrStorageError{Operation: "import_manifests", Key: ref, Cause: err}
-			}
-			if !found {
-				continue
-			}
-			var manifest ImageManifest
-			if err := json.Unmarshal(data, &manifest); err != nil {
-				return imported, ErrStorageError{Operation: "import_manifests", Key: ref, Cause: err}
-			}
-			if err := s.storeManifestEntity(ctx, ref, &manifest); err != nil {
-				return imported, err
-			}
-			imported++
-		}
-		if !hasMore || next == "" || next == cursor {
-			return imported, nil
-		}
-		cursor = next
-	}
 }
 
 // listManifestEntities lists manifests without a per-item Get: one
