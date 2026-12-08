@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/sha256"
-	"crypto/x509"
 	"errors"
 	"testing"
 )
@@ -175,7 +174,7 @@ func TestCheckManifestEventLog(t *testing.T) {
 	})
 
 	t.Run("an untrusted signer", func(t *testing.T) {
-		var roots *x509.CertPool = newPKI(t, p384).roots
+		roots := newPKI(t, p384).roots
 		_, err := CheckManifestEventLog(signed, digest[:], roots, signedAt, imageLog(t, img, hashes...))
 		var se *SignatureError
 		if !errors.As(err, &se) {
