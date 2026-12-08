@@ -16,6 +16,8 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { sensorsNeedingAttention, useBMCStatus, type BMCSensorReading } from '@/hooks/use-bmc-status';
+import { useCapabilities } from '@/hooks/use-capabilities';
+import { NotEnabled } from '@/components/features/capabilities/not-enabled';
 
 export interface BMCSensorsCardProps {
   profileID: string;
@@ -33,7 +35,18 @@ function statusVariant(status: string): 'destructive' | 'secondary' | 'outline' 
   return 'outline';
 }
 
+// #2033 slice 3: the card reads its op first and requests nothing while it is off.
 export function BMCSensorsCard({ profileID }: BMCSensorsCardProps) {
+  const { loading, capability } = useCapabilities();
+  const cap = capability('GET /api/v1/bmc/{profileID:[0-9]+}/sensors');
+  if (loading) return null;
+  if (!cap.enabled) {
+    return <NotEnabled testId="bmc-sensors-not-enabled" title="BMC sensors" reason={cap.reason} />;
+  }
+  return <BMCSensorsCardBody profileID={profileID} />;
+}
+
+function BMCSensorsCardBody({ profileID }: BMCSensorsCardProps) {
   const ops = useBMCStatus(profileID);
   const [readings, setReadings] = useState<BMCSensorReading[] | null>(null);
   const [error, setError] = useState<string | null>(null);
