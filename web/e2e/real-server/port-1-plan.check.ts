@@ -170,25 +170,17 @@ const trimmed: Record<string, string[]> = {
     'should show approve and deny actions for pending requests',
     'should display approve button in CSR dialog',
     'should display deny button in CSR dialog',
-    // The CRL and bundle placeholders the pages no longer render: no server
-    // behaviour behind them (route audit); ca-port.spec.ts runs the pages
-    // that now read the server. Every other case, the tenant-member ones
-    // included, runs in real-server/ca-port.spec.ts.
+    // The CRL placeholder: no server behaviour behind it (route audit).
     'should show coming soon message',
     'should show disabled generate CRL button',
     'should show disabled download CRL button',
-    'should display Certificate Bundle Management card',
-    'should display Coming Soon placeholder',
-    'should display Root CA Bundle section',
-    'should display Intermediate Bundle section',
-    'should display Full Chain section',
-    'should display three disabled download buttons',
-    'should have Root CA Bundle download button disabled',
-    'should have Intermediate Bundle download button disabled',
-    'should have Full Chain download button disabled',
-    'should display bundle sections in a grid layout',
-    'should display bundle sections with descriptions',
-    'should allow tenant owners to view CA Bundle page',
+    // CA Bundle states that need another capability list or a mocked chain:
+    // the harness cannot toggle the server's capability list per case. Every
+    // other case, the tenant-member ones included, runs in
+    // real-server/ca-port.spec.ts.
+    'should display the trust chain from the server',
+    'should show the not-enabled state when the server does not offer the bundle',
+    'should grey out Download with the reason when the bundle op is off',
   ],
   compute: [
     // Injected 503s and prose the harness cannot answer on demand, a held
