@@ -41,6 +41,9 @@ import {
   Hash,
 } from "lucide-react";
 import { useApi, useTPM, useToast } from "@/hooks";
+import { useCapabilities } from "@/hooks/use-capabilities";
+import { Gated } from "@/components/features/capabilities/gated";
+import { NotEnabled } from "@/components/features/capabilities/not-enabled";
 import type { EventLogEntry } from "trusted-platform-sdk";
 
 
@@ -64,19 +67,25 @@ const PCR_LABELS: Record<number, string> = {
   23: "Platform PCR (golden measurements)",
 };
 
+const EVENTLOG_OP = "GET /api/v1/tpm/eventlog";
+
 export default function TPMEventLogPage() {
   const { toast } = useToast();
   const tpm = useTPM();
+  // #2033: read the event log only when the server offers it.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const readCap = capability(EVENTLOG_OP);
 
   const {
     data: logData,
-    isLoading: loading,
+    isLoading: logLoading,
     error,
     refetch,
   } = useApi(
     () => tpm.getEventLog(),
     [],
     {
+      enabled: !capsLoading && readCap.enabled,
       onError: (err) => {
         toast({
           title: "Error loading event log",
@@ -96,6 +105,8 @@ export default function TPMEventLogPage() {
   // tcg-parser. The `entries` array stays empty by design and
   // the empty-state copy explains the situation; we don't
   // synthesize fake parsed rows.
+  const loading = capsLoading || logLoading;
+
   const entries: EventLogEntry[] = React.useMemo(() => logData?.entries ?? [], [logData]);
 
   const rawEventLog: string | null = logData?.eventLog ?? null;
@@ -135,6 +146,10 @@ export default function TPMEventLogPage() {
     });
   }, [rawEventLog, eventLogFormat, toast]);
 
+  if (!capsLoading && !readCap.enabled) {
+    return <NotEnabled testId="tpm-eventlog-not-enabled" title="TPM event log" reason={readCap.reason} />;
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
@@ -150,10 +165,12 @@ export default function TPMEventLogPage() {
               Download .bin
             </Button>
           )}
-          <Button variant="outline" onClick={() => refetch()} disabled={loading}>
-            <RefreshCw className={`mr-2 h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-            Refresh
-          </Button>
+          <Gated op={EVENTLOG_OP}>
+            <Button variant="outline" onClick={() => refetch()} disabled={loading}>
+              <RefreshCw className={`mr-2 h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              Refresh
+            </Button>
+          </Gated>
         </div>
       </div>
 
