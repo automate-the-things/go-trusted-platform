@@ -24,6 +24,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 )
 
 // zoneAdapters is every transport with the owner-zone offset its CRUD test
@@ -60,6 +62,23 @@ func setupZoneAdapter(t *testing.T, a SDNTestAdapter) context.Context {
 		}
 	})
 	return ctx
+}
+
+// TestSetupZoneAdapter_SkipsDroppedGRPC checks that a zone test on the gRPC
+// adapter skips, not fails, when the runner drops mTLS gRPC (#1989 Q3): the
+// adapter's Setup returns helpers.ErrGRPCMTLSDropped before it dials, so no
+// daemon is needed.
+func TestSetupZoneAdapter_SkipsDroppedGRPC(t *testing.T) {
+	t.Setenv(helpers.EnvGRPCMTLSDropped, "1")
+	var skipped bool
+	t.Run("gRPC", func(t *testing.T) {
+		defer func() { skipped = t.Skipped() }()
+		setupZoneAdapter(t, NewSDNGRPCAdapter())
+		t.Error("setupZoneAdapter returned on a dropped gRPC transport")
+	})
+	if !skipped {
+		t.Fatal("a dropped gRPC transport must skip the zone test")
+	}
 }
 
 // TestNetworkZone_CRUD creates an owner-defined zone carrying the whole
