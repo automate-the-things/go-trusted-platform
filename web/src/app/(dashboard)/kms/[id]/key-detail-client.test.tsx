@@ -26,7 +26,8 @@ const STATUS_OP = 'PUT /api/v1/kms/keys/{name}/status';
 const KEY = '/api/v1/kms/keys/app-key';
 
 function caps(off: string[] = []): Answer {
-  const capabilities = [STATUS_OP].map((op) =>
+  // main's #2033 gate reads the key only when the server lists the key read.
+  const capabilities = [STATUS_OP, 'GET /api/v1/kms/keys/{name}'].map((op) =>
     off.includes(op)
       ? { op, kind: 'route', enabled: false, reason: 'not-configured: kms' }
       : { op, kind: 'route', enabled: true },

@@ -138,8 +138,10 @@ describe('KeyDetailPage capability gate', () => {
 
   it('labels the key delete control Delete and confirms a delete', async () => {
     await renderLoaded();
-    expect(screen.queryByRole('button', { name: 'Disable' })).toBeNull();
     vi.mocked(window.confirm).mockReturnValue(false);
+    // #2057: Disable is the key status control (PUT /keys/{name}/status), not a delete.
+    fireEvent.click(button('Disable'));
+    expect(window.confirm).toHaveBeenLastCalledWith(expect.stringMatching(/^Disable key /));
     fireEvent.click(button('Delete'));
     expect(window.confirm).toHaveBeenCalledWith(expect.stringMatching(/^Delete key /));
     expect(kms.deleteKey).not.toHaveBeenCalled();
