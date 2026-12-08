@@ -1,27 +1,112 @@
-# nightly-template: v1.0 — the known-red and long-horizon jobs, off the push path.
-# nightly-template v1.14 changes taken (2026-12-04, Tenant Agent order 12:40Z,
-# ci-template v1.81): a failed job is never silent. The new `failure-issue`
-# job needs every other job and, on every schedule or dispatch run on main on
-# github.com, calls failure-issue.yml v1: a failed run opens or updates the
-# workflow's ONE issue, labelled `main-fix` and `task:ready`, on the milestone
-# "Dev complete"; the next green run closes it.
-# `scans` (scans.yml v1.1.1) passes the scan issue it wrote as its output
-# `issue`, and the failure issue links it instead of opening a second one.
-# `issues: write` is on that job only. The other jobs are unchanged.
-# v1.1 (customized, 2026-12-03, Tenant Agent order 15:33Z, ci-template v1.80):
-# the `scans` job calls the reusable scans.yml on this workflow's schedule
-# and on workflow_dispatch, on main only, on github.com only. scans.yml has
-# no cron of its own any more, so the repository keeps one nightly schedule
-# for its scans and the security scans that left ci.yml (gosec, govulncheck)
-# run once a night from here. The other jobs are unchanged.
+# nightly-template: v1.14 — the known-red and long-horizon jobs, off the push path.
+# v1.14 (2026-12-04, Tenant Agent order 12:40Z, ci-template v1.81): a
+# failed job is never silent. The new `failure-issue` job needs every other
+# job and, on every schedule or dispatch run on main on github.com, calls
+# failure-issue.yml v1: a failed run opens or updates the workflow's ONE
+# issue, listing the failed jobs, labelled `main-fix` and `task:ready`, on
+# the milestone "Dev complete"; the next green run closes it. `scans`
+# (scans.yml's deps bump and security scan) passes the scan and `security`
+# issues it wrote as its output `issue` (scans.yml v1.1.1), and the failure
+# issue links them instead of opening a second one. `issues: write` is on
+# that job only. nightly.yml has no concurrency group, so nothing cancels a
+# nightly run.
+# v1.13 (2026-12-03, Tenant Agent order 15:33Z, ci-template v1.80): a `scans`
+# job calls the reusable scans.yml (v1.1.0) on the schedule and on
+# workflow_dispatch, on `main` only, on github.com only. scans.yml has no cron
+# of its own, so the bump and the nightly security scan (`make security` and
+# `trivy image`, moved off the pull request pipeline in ci.yml v1.80) run once
+# a night from here. The job grants the union of the permissions scans.yml's
+# jobs request; a called workflow cannot raise them. The trivy job below is
+# unchanged.
+# v1.12 (2026-11-13): a timeout-minutes on the trivy job (ruling 580), so a hung run ends itself.
+# v1.11 (2026-11-08, Tenant Agent m2226 item 2, ci-template v1.34.1): the
+# GO_BUILD_PROXY chain has no trailing `direct` (dependency-resolution.md,
+# "No direct fetch, anywhere").
+# v1.10 (2026-11-08, Tenant Agent m2101 item 2): CI_IMAGE_NAMESPACE is the
+# repository Actions variable of that name; no namespace is written here.
+# v1.9 (2026-10-31, Tenant Agent m1804, ci-template v1.30 fix 2): a
+# `lint-sweeps` job runs the repository's `make -k lint-sweeps` in its
+# toolchain image, nightly and on dispatch only, when the Makefile (or a
+# tracked *.mk) defines the target; without one it prints OK and passes. A
+# repository's lint sweeps never run in ci.yml: go-qrdb's ran in its PR lint
+# job at a 72-hour p95 of 87 minutes. It runs on bigdisk and needs the
+# scripts ci.yml ships (in-toolchain-image.sh, ci-image-cache.sh,
+# trim-ci-caches.sh). timeout-minutes is CUSTOMIZE, ceil(1.5 x the 72-hour p95).
+# v1.8 (2026-10-21): GO_VERSION 1.27.1 -> 1.27.3 for GO-2026-6809 (crypto/x509,
+# fixed in go1.27.3), with the portfolio-wide toolchain bump.
+# v1.7 (handbook#44): third-party actions pinned by commit (devops.md §9).
+# v1.6 (2026-09-27, automatethethings#189): GO_VERSION 1.26.7 -> 1.27.1, in
+# lockstep with ci-template v1.13.
+# v1.5 (2026-08-28, go-blockstore #22 round 2): the "Resolve pinned trivy version"
+# step reads .trivy-version as ONE bare token via awk and FAILS on a malformed
+# file, matching the Makefile parser and install-trivy.sh. The old
+# `tr -d ' \t\n\r'` scrubbed whitespace, so `0.74 .0` silently normalised to a
+# version nobody pinned and fed it to the trivy-action `version:` inputs. Ships
+# with the refreshed install-trivy.sh (idempotency fast-path removed — an
+# existing binary is no longer trusted on its own `--version` string).
+# v1.4: pin aquasecurity/trivy-action to a commit SHA (it was `@master`, twice —
+# a mutable third-party ref executing on a runner that holds security-events:
+# write) and wire its `version:` input from .trivy-version.
+# v1.4: replace `curl .../contrib/install.sh | sh` on the Gitea path with
+# scripts/install-trivy.sh — a pinned, checksum-verified installer that ships
+# with this template and is the SAME script `make install-tools` runs.
+# v1.4: run the misconfiguration scan on BOTH hosts. v1.3 conditioned it on
+# Gitea only while the two trivy-action steps scan vuln,secret, so on the GitHub
+# mirror the "portfolio-wide" misconfig scan (devops.md §8) ran nowhere.
+# All three found 2026-08-27, go-blockstore #7 Codex review.
+# v1.3: declare `permissions: security-events: write` (plus contents: read).
+# v1.2 uploaded SARIF via codeql-action/upload-sarif with no permissions
+# block, so under read-only default token permissions on the GitHub mirror
+# the upload fails with an authorization error — only on the side nobody
+# watches (found 2026-08-27, go-blockstore #6 Codex review).
+# v1.2: declare the workflow-level env block. v1.1 referenced
+# ${{ env.GO_VERSION }} in the fips job's setup-go step without ever declaring
+# it, so setup-go received an empty version (found 2026-08-27 wiring
+# go-blockstore #6). Repos that copied v1.1 have the same latent defect.
+# v1.1: .trivyignore now SHIPS WITH this template (same directory) and MUST be
+# copied to the repo root with it — trivy treats a missing ignore file as a
+# FATAL flag error and never scans (measured go-enclave 2026-08-26, 10 HIGH
+# CVEs hidden behind the FATAL; go-enclave PR #5).
 #
 # Owner ruling 2026-08-20 (fail-fast pipeline for iteration speed): jobs that
-# are known-red with tracked issues, or that verify a slow-moving property, do
-# NOT run per push — a known-red job burning runner-minutes per push produces
-# information we already have. They run here every night on the schedule below
-# (and on demand via workflow_dispatch), and are NOT in any merge gate. When
-# their tracked issues land, a job may move back to ci.yml — that move is
-# deliberate, not automatic.
+# are known-red with tracked issues, or that verify a slow-moving property,
+# do NOT run per push — a known-red job burning 60-90 runner-minutes per push
+# produces information we already have. They run here nightly, plus on demand
+# via workflow_dispatch, and are NOT in any merge gate. When their tracked
+# issues land (FIPS: the repo's fips140=only issues; Trivy: the install/log
+# diagnosis), a job may move back to ci.yml — that move is deliberate, not
+# automatic.
+#
+# THREE FILES SHIP WITH THIS ONE and must be copied with it (v1.4):
+#   .trivyignore     → repo root   — a missing ignore file is a FATAL trivy flag
+#                                    error, not a warning (see v1.1 above)
+#   .trivy-version   → repo root   — the ONE declaration of the pinned trivy
+#                                    version, read by the workflow, the
+#                                    installer and the Makefile
+#   install-trivy.sh → scripts/    — chmod +x; also what `make install-tools`
+#                                    runs, so CI's trivy and a developer's
+#                                    cannot drift
+# A repo that copies this workflow without them has a Trivy job that either
+# never scans or installs an unverified scanner.
+#
+# CUSTOMIZE per repo: the fips job needs the repo's build deps; trivy needs
+# the repo's .trivyignore and skip-dirs. Both jobs are copied verbatim from
+# ci-template v1.8 (they are unchanged by the move).
+#
+# CUSTOMIZE (go-trusted-platform), carried forward from this repository's
+# v1.0 copy (#2884), each under the template's own CUSTOMIZE rules:
+#   - The schedule: '5 6 * * *' (06:05 UTC), owner order 2026-11-22 (#2356);
+#     the nightly hour is a CUSTOMIZE item (templates README, "Using it" 2).
+#   - env: GO_VERSION in lockstep with ci.yml's (the template's own rule),
+#     plus ci.yml's GOWORK and GOFLAGS, so the fips job builds as ci.yml does.
+#   - fips: the repository's `make test-fips` (the Makefile carries the FIPS
+#     tags, GOFIPS140 and GODEBUG=fips140=only; README "Using it" 3), in four
+#     hosted shards (CA m2061), with its build deps (cpio, libssl-dev): the
+#     template's v1.4.1 CUSTOMIZE says the job MUST mirror the repository's
+#     own unit-test invocation.
+#   - Further jobs (README "Using it" 2): rpi-image, rpi-userspace and
+#     publish-status, described where they are defined.
+#   - trivy: the repository's skip-dirs (test,examples,vbmc,web/node_modules).
 #
 # Repo-specific notes for go-trusted-platform:
 #
@@ -75,121 +160,56 @@
 #                              refuses to sign. Ruling 7 territory, owner call.
 #                              Tracked as #249.
 #
-#           FIXED in #209, kept here as the record of what these were:
-#
-#             pkg/api/noise    11 tests. `noise: X25519 is unavailable in FIPS
-#                              build`. NOT this repo's guard — pkg/api/noise
-#                              contains no build-tagged file at all. The
-#                              refusal is go-truststrap's
-#                              pkg/noiseproto/dh_fips.go, reached through
-#                              quicbaas sdk/go/xkms/trust/bootstrap. It is what
-#                              docs/04 ruling 4 intends, and the approved-curve
-#                              variant ruling 4 anticipated now EXISTS upstream
-#                              (truststrap p256proto,
-#                              TSBOOT1_P256_AESGCM_SHA256, v0.3.0-alpha) but has
-#                              not propagated: xkms still pins truststrap
-#                              v0.2.0-alpha, so no released quicbaas carries it.
-#                              Tracked upstream; nothing to fix in this repo.
-#             pkg/crypto/aesgcm
-#                              3 tests. Seal/Open moved to
-#                              NewGCMWithRandomNonce. The "drops the TPM/HSM
-#                              entropy seam — owner call" note that stood here
-#                              was moot: Seal and Open had NO production caller
-#                              (pkg/app calls only GenerateKey, which never
-#                              built a GCM), so there was no seam in use to
-#                              drop. The reader now feeds GenerateKey, which
-#                              had silently ignored it.
-#             pkg/registry     Both AES-GCM sites moved. LocalKMSClient was a
-#                              PRODUCTION fix the nightly never showed: it had
-#                              no test at all, so a path registry init wires up
-#                              (registry_init.go) was broken under FIPS and
-#                              invisible. Its wire format — nonce || ciphertext
-#                              || tag — is byte-identical before and after,
-#                              pinned by a checked-in vector. The layer envelope
-#                              moved to v2 (nonce inside the ciphertext) with NO
-#                              migration and no v1 decoder: the owner confirmed
-#                              on 2026-09-03 that no registry had been deployed,
-#                              so no v1 envelope has ever existed outside a
-#                              test. The absence of a migration is the correct
-#                              outcome, not an oversight.
-#             pkg/bmc          1 test reported, THREE actually broken. The
-#                              panic in TestDeriveKeys_HMACSHA256 aborted the
-#                              binary before TestComputeAuthHMAC_SHA256 and
-#                              TestHMACSHA256_KnownVector could run. RMCP+ now
-#                              refuses a credential below the 112-bit HMAC floor
-#                              at session open with a typed error instead of
-#                              panicking mid-handshake — the check is a RUNTIME
-#                              one, because ruling 1 makes FIPS activation a
-#                              deployment decision, so an untagged binary run
-#                              under fips140=only would otherwise still crash.
-#                              RFC 4231's vectors moved behind !fips: their keys
-#                              are 4 bytes and cannot be lengthened.
-#             pkg/store/certstore
-#                              1 test. go-xkms certstore.ToString calls sha1.Sum
-#                              for a thumbprint. Upstream, tracked; this repo
-#                              only adapts the type.
+#           FIXED in #209 (the per-package record is in git history: the
+#           v1.0 copy of this file): pkg/api/noise, pkg/crypto/aesgcm,
+#           pkg/registry, pkg/bmc and pkg/store/certstore.
 #
 #           Do NOT weaken this to fips140=on to make it green — see the
-#           template's reasoning: `on` permits non-approved algorithms, so the
-#           gate would report success while a regulated path used prohibited
-#           cryptography.
+#           template's reasoning above the job: `on` permits non-approved
+#           algorithms, so the gate would report success while a regulated
+#           path used prohibited cryptography.
 #
-#           The earlier note here blamed go-quicbaas reaching uuid.NewSHA1
-#           through go-qrdb's deterministicUUID in package init (issue #15).
-#           That no longer reproduces. What DID reproduce for weeks was a
-#           harness defect: this job overrode BUILD_TAGS on the make command
-#           line, and a command-line variable beats every `BUILD_TAGS +=` in
-#           the Makefile, so the FIPS suite silently ran without codec_json,
-#           codec_msgpack, codec_cbor, raft, pkcs8, frost or objstore. Nineteen
-#           tests failed with `no codec available for encoding` and were read
-#           as FIPS findings. The job now sets WITH_FIPS=1, which appends.
+#           A harness defect once read as FIPS findings: a BUILD_TAGS override
+#           on the make command line beats every `BUILD_TAGS +=` in the
+#           Makefile, so the suite ran without its codecs (nineteen `no codec
+#           available for encoding` failures). The FIPS tag is appended with
+#           WITH_FIPS=1, never by overriding BUILD_TAGS.
 #
-#   trivy — runs in BOTH places since #187, and neither is redundant.
-#
-#           NOT MOVED from ci.yml: devops.md §8 is normative — `trivy fs` is
-#           BLOCKING on CRITICAL/HIGH and the gate job must include the security
-#           jobs in its needs. ci-template v1.9's reason for moving it,
-#           known-red from an undiagnosed install failure, does not hold here:
-#           trivy is green in this repo and caught two live HIGH CVEs on
-#           2026-08-19. The ci.yml job stays exactly as it was, still gating.
-#
-#           ADDED here as well, advisory, because the push gate can only judge
-#           a tree at the moment someone touches it, against the database of
-#           that day. A CVE published afterwards is invisible until the next
-#           push. Measured: main carried two HIGH browserslist CVEs for over a
-#           day behind a green badge, and the first symptom was four unrelated
-#           PRs going red at once — which reads as four authors' problem rather
-#           than one stale scan (#187).
-#
-#           Unlike fips, this job is expected GREEN. A red "Nightly / Trivy"
-#           means a vulnerability was published against a tree nobody changed,
-#           which is exactly the signal #187 exists to surface.
+#   trivy — runs in BOTH places since #187, and neither is redundant: ci.yml
+#           judges a change, this job judges main's tree against today's
+#           vulnerability database. A red "Nightly / Trivy" means a
+#           vulnerability was published against a tree nobody changed (#187:
+#           main carried two HIGH browserslist CVEs for over a day behind a
+#           green badge). Expected GREEN, unlike fips.
 
 name: Nightly
 
-# Scheduled nightly by owner order 2026-11-22 (#2356): "the nightlys shouldnt
-# require any manual executiion, it should be getting run automatically!" That
-# order supersedes the 2026-10-11 no-schedule rule (and the dispatch-only
-# setup of #852) for this Nightly workflow only. The slot is `5 6 * * *`
-# (06:05 UTC). workflow_dispatch stays, so it can still be run by hand on main
-# or on a branch. Every job runs on ubuntu-latest (github.com hosted), so no
-# self-hosted runner is used at night. The workflow keeps its name, so its
-# statuses keep their `Nightly / ...` contexts.
-on:
-  workflow_dispatch:
-  schedule:
-    - cron: '5 6 * * *'
-
 permissions:
   contents: read
+  # upload-sarif needs this; without it the upload fails under read-only
+  # default token permissions on the GitHub mirror (nightly-template v1.3).
   security-events: write
 
 env:
-  GO_VERSION: "1.27.4"
-  # Builds never resolve through a workspace: first-party modules come from
-  # Gitea tags (conventions/dependency-resolution.md §2).
+  # Keep in lockstep with ci-template's GO_VERSION — the fips job's setup-go
+  # reads ${{ env.GO_VERSION }} and an undeclared value resolves to EMPTY,
+  # handing setup-go no version at all (nightly-template v1.2).
+  GO_VERSION: '1.27.4'
+  # CUSTOMIZE: as ci.yml. Builds never resolve through a workspace:
+  # first-party modules come from their tags
+  # (conventions/dependency-resolution.md §2).
   GOWORK: "off"
   GOFLAGS: "-buildvcs=false"
+
+# CUSTOMIZE: the nightly hour. Owner order 2026-11-22 (#2356): "the nightlys
+# shouldnt require any manual executiion, it should be getting run
+# automatically!" The slot is 06:05 UTC; workflow_dispatch stays, so it can
+# still be run by hand on main or on a branch. The workflow keeps its name,
+# so its statuses keep their `Nightly / ...` contexts.
+on:
+  schedule:
+    - cron: '5 6 * * *'
+  workflow_dispatch:
 
 jobs:
   # The same job runs in ci.yml on push to main. Its definition — tags,
@@ -209,10 +229,15 @@ jobs:
         shard: [0, 1, 2, 3]
     # needs: none — nightly runs standalone; build health is ci.yml's job.
     timeout-minutes: 360
+    # The template's GOFIPS140: latest and GODEBUG: fips140=only (STRICT
+    # mode, not `on`; ratified 2026-08-17: `on` still PERMITS non-approved
+    # algorithms, so a gate on it cannot fail on the thing it exists to
+    # catch) are set by `make test-fips` itself, for the build and the test
+    # alike.
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: ${{ env.GO_VERSION }}
 
@@ -229,9 +254,9 @@ jobs:
       - name: Install OpenSSL headers for the TPM simulator
         run: sudo apt-get install -y libssl-dev
 
-      # `make test-fips` mirrors the Test job's `make test` — same tags, same
-      # package scope, same exclusions — with ONLY the FIPS build tag and
-      # environment added (template v1.4.1). The Makefile carries the why.
+      # CUSTOMIZE (v1.4.1): `make test-fips` mirrors the Test job's `make
+      # test` — same tags, same package scope, same exclusions — with ONLY
+      # the FIPS build tag and environment added. The Makefile carries the why.
       - name: FIPS build and unit tests
         run: make test-fips SHARD=${{ matrix.shard }} SHARDS=4
 
@@ -254,19 +279,15 @@ jobs:
   #                               the aarch64 platformd on musl against a
   #                               swtpm in an arm64 container (minutes)
   # The full emulated first boot through firstboot sealing and platformd
-  # (`make integration-test-diskimage`) runs on every run. While this workflow
-  # had a schedule it was dispatch-only: it takes 30-60 minutes on the
-  # development host, the runner's TCG timing is unmeasured, and a job that
-  # times out reports nothing. Since #852 every run is a dispatch, so the step
-  # needs no condition of its own.
+  # (`make integration-test-diskimage`) runs on every run.
   rpi-image:
     name: Raspberry Pi image
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: ${{ env.GO_VERSION }}
 
@@ -358,9 +379,9 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: ${{ env.GO_VERSION }}
 
@@ -384,78 +405,137 @@ jobs:
       - name: aarch64 userspace suite (platformd + swtpm in an arm64 container)
         run: make integration-test-diskimage-userspace
 
-  # A workflow_dispatch run publishes no commit status of its own (nor did the
-  # `schedule` run this workflow had until #852), so without this job a red
-  # run turns nothing red anywhere and nobody finds out. This puts the result
-  # on the commit the run judged: GITHUB_SHA is the head of the ref it was
-  # dispatched on, so a dispatch on a branch marks that branch's head, not
-  # main's.
-  #
-  # It is deliberately NOT named `CI / ...`. The nightly jobs are not in any
-  # merge gate (owner ruling 2026-08-20) and `main`'s branch protection
-  # requires exactly one context, `CI / CI Gate (pull_request)`. This adds a
-  # context nothing requires: visibility, not gating.
-  #
-  # Why a separate job rather than a step inside `fips`: measured on this
-  # Gitea (1.27.1, probe matrix on run 9586), the statuses API is gated on the
-  # token holding repository WRITE, and `permissions:` understands `contents`
-  # but not `statuses` — `contents: read` + `statuses: write` returns 403
-  # ("user should have a permission to write to a repo"), a bare `contents:
-  # write` returns 201, and omitting the block entirely also returns 403
-  # because the default is read-only. So publishing a status costs
-  # `contents: write`. Confining that to a job that checks out nothing and
-  # runs one curl keeps the write token away from the job that compiles and
-  # runs the suite.
-  # Trivy runs here IN ADDITION to ci.yml, not instead of it. The two answer
-  # different questions and both are needed:
-  #
-  #   ci.yml (push + PR, BLOCKING)  "does this change introduce a
-  #                                  vulnerability?" — judges a diff.
-  #   here   (dispatched, advisory) "has a vulnerability been published since
-  #                                  anyone last touched main?" — judges the
-  #                                  tree against today's database.
-  #
-  # Since #852 there is no schedule, so the second question is answered only
-  # when someone dispatches this workflow; until then, the newest answer is
-  # ci.yml's trivy on the last push to main.
-  #
-  # Without the second, main's green Trivy badge means "no CVEs as of the last
-  # push" while everyone reads it as "no CVEs". Measured: main carried two HIGH
-  # browserslist CVEs for over a day behind a green badge, and the first symptom
-  # was four unrelated PRs going red at once — which reads as four authors'
-  # problem, not one stale scan (#187).
-  #
-  # This job is NOT a merge gate, like everything else in this file. ci.yml's
-  # blocking trivy job is untouched and remains the gate devops.md §8 requires.
-  # v1.1: the reusable scans.yml (deps-check, govulncheck, gosec, go mod
-  # verify, trivy fs, trivy image, and the ONE `security` issue). A called
-  # workflow sees this run's event and ref, so its main-only guard holds.
-  # It is not in publish-status: its issue is its signal.
+
+  # v1.9: the repository's lint sweeps (whole-tree, slow lint passes beside
+  # `make lint`), off every push and PR path (ci-standard.md §12).
+  lint-sweeps:
+    name: Lint sweeps [toolchain image]
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
+    timeout-minutes: 131      # CUSTOMIZE: ceil(1.5 x this job's 72-hour p95); go-qrdb's 87-minute sweep
+    env:
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: main
+      CI_IMAGE_NAMESPACE: ${{ vars.CI_IMAGE_NAMESPACE }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      - name: Does the Makefile define lint-sweeps?
+        id: probe
+        run: |
+          mapfile -t mk < <(git ls-files -- Makefile '*.mk')
+          if [ "${#mk[@]}" -gt 0 ] && grep -qE '^lint-sweeps[[:space:]]*:([^=]|$)' "${mk[@]}"; then
+            echo "has_target=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "OK: no lint-sweeps target in the Makefile; nothing to run"
+            echo "has_target=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Pull the toolchain image from the registry cache
+        if: ${{ steps.probe.outputs.has_target == 'true' }}
+        run: scripts/ci-image-cache.sh pull || true
+
+      - name: Build the toolchain image
+        if: ${{ steps.probe.outputs.has_target == 'true' }}
+        run: |
+          ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
+            for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+              if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
+            done )
+          bp=
+          if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
+            bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
+          fi
+          make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          rm -f "$RUNNER_TEMP/gomodauth.env"
+          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+
+      - name: Trim the CI caches
+        if: ${{ !cancelled() && steps.probe.outputs.has_target == 'true' && env.TOOLCHAIN_IMAGE != '' }}
+        run: scripts/trim-ci-caches.sh "$CI_STACK_PREFIX" "$TOOLCHAIN_IMAGE"
+
+      # -k: a sweep reports every finding in one run; it gates no merge.
+      - name: make lint-sweeps
+        if: ${{ !cancelled() && steps.probe.outputs.has_target == 'true' && env.TOOLCHAIN_IMAGE != '' }}
+        env:
+          IN_IMAGE_NETWORK: none   # CUSTOMIZE: bridge when a sweep needs the module proxy
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k lint-sweeps"
+
+      - name: Tear down
+        if: always()
+        run: rm -f "$RUNNER_TEMP/gomodauth.env"
+
+  # v1.13: the reusable scans.yml (deps bump and its ONE fix PR, then the
+  # nightly security scan and its ONE `security` issue). A called workflow
+  # sees this run's event and ref, so its own main-only guards hold.
   scans:
     name: Scans
     if: ${{ github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     permissions:
-      contents: read
-      issues: write   # the `security` issue and its label
+      contents: write       # the ONE fix commit on ci/deps-bump
+      pull-requests: write  # its ONE PR
+      issues: write         # the scan issue and the `security` issue
+      actions: write        # dispatches ci.yml on ci/deps-bump
+      packages: read        # the security job's toolchain image
     uses: ./.github/workflows/scans.yml
 
   trivy:
+    timeout-minutes: 60
     name: Trivy
     runs-on: ubuntu-latest
-    # needs: none — nightly runs standalone; build health is ci.yml's job.
-    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      # Scan flags are kept identical to ci.yml's gate ON PURPOSE: a nightly
-      # that scanned a different tree, or at a different severity, would report
-      # a state no push gate ever judges, and the two would disagree for
-      # reasons nobody could reconstruct. If ci.yml's flags change, change
-      # these in the same commit.
+      # ONE declaration of the trivy version, shared by both paths below and by
+      # the Makefile, so the scanner in CI and the scanner on a developer's
+      # machine are the same build. Bump .trivy-version, nothing else.
+      - name: Resolve pinned trivy version
+        id: trivy_version
+        # Read as ONE bare token and FAIL if the file is malformed, matching the
+        # Makefile's parser and install-trivy.sh. The old `tr -d ' \t\n\r'`
+        # scrubbed all whitespace, so `0.74 .0` normalised to `0.74.0` and fed
+        # the trivy-action `version:` inputs a version nobody pinned — CI would
+        # not catch what `make install-tools` now refuses (go-blockstore #22).
+        run: |
+          version=$(awk '{for(i=1;i<=NF;i++){n++;v=$i}} END{if(n==1)print v}' .trivy-version)
+          if [ -z "$version" ]; then
+            echo "::error::.trivy-version is malformed (empty, whitespace, or multiple tokens); refusing to resolve a scrubbed version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # CUSTOMIZE: skip-dirs — benchmark harnesses, examples, vendored
+      # adapters; nothing that ships in a release may be skipped.
+      #
+      # trivy-action is PINNED TO A FULL COMMIT SHA (v1.4). Through v1.3 this
+      # template shipped `@master`: a mutable ref on a third-party action means
+      # whoever can move that ref executes arbitrary code on the runner — and
+      # this job holds a token with security-events: write. The trailing comment
+      # names the tag the SHA came from; it is a note for humans, and moving the
+      # tag cannot change what runs.
+      #
+      # BUMPING THE PIN — the trap that eats the unwary:
+      #   git ls-remote --tags --refs https://github.com/aquasecurity/trivy-action
+      # returns, for an ANNOTATED tag, the TAG OBJECT's sha, not the commit's.
+      # v0.36.0 is annotated: the bare ref is a9c7b0f0…, the commit is
+      # ed142fd0…. Take the `^{}` (peeled) line — run `git ls-remote --tags`
+      # WITHOUT `--refs` and read the `<tag>^{}` entry. A tag-object sha pinned
+      # here does not resolve and the step fails at checkout.
       - name: Trivy scan (SARIF for code scanning)
+        # trivy-action's setup checks out aquasecurity/trivy from github.com
+        # with the runner token, which a Gitea token cannot authenticate.
         if: github.server_url == 'https://github.com'
-        uses: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
         with:
+          version: v${{ steps.trivy_version.outputs.version }}
           scan-type: fs
           scan-ref: .
           scanners: vuln,secret
@@ -467,15 +547,16 @@ jobs:
 
       - name: Upload Trivy SARIF
         if: always() && github.server_url == 'https://github.com'
-        uses: github/codeql-action/upload-sarif@v4
+        uses: github/codeql-action/upload-sarif@9f759ee644a3e7c15c1390abf49868036c00067b # v3.38.3
         with:
           sarif_file: trivy-results.sarif
-          category: trivy-fs-nightly
+          category: trivy-fs
 
-      - name: Trivy scan (fail on CRITICAL/HIGH)
+      - name: Trivy gate (fail on CRITICAL/HIGH)
         if: github.server_url == 'https://github.com'
-        uses: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
         with:
+          version: v${{ steps.trivy_version.outputs.version }}
           scan-type: fs
           scan-ref: .
           scanners: vuln,secret
@@ -485,16 +566,61 @@ jobs:
           skip-dirs: test,examples,vbmc,web/node_modules
           trivyignores: .trivyignore
 
-      # Gitea leg: trivy-action's setup step cannot authenticate to github.com
-      # from a Gitea runner, so install the CLI and run the identical scan.
-      - name: Install Trivy CLI
+      # Same gate on Gitea, via the trivy CLI installed from the release
+      # tarball (anonymous download — no github.com auth involved).
+      #
+      # Through v1.3 this piped contrib/install.sh from a MUTABLE ref straight
+      # into sh, which is arbitrary code execution on this runner for anyone who
+      # can change that file — pulling the security scanner itself through an
+      # unverified channel. scripts/install-trivy.sh (ships with this template)
+      # downloads the pinned release artifact and verifies its published SHA-256
+      # before anything executes, and it is the SAME script `make install-tools`
+      # runs, so a developer's trivy and this one cannot drift. See the script's
+      # header for what the checksum does and does NOT prove.
+      - name: Install Trivy (Gitea)
         if: github.server_url != 'https://github.com'
-        run: curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+        run: ./scripts/install-trivy.sh /usr/local/bin
 
-      - name: Trivy scan (fail on CRITICAL/HIGH)
+      - name: Trivy gate (Gitea)
         if: github.server_url != 'https://github.com'
-        run: trivy fs --scanners vuln,secret --severity CRITICAL,HIGH --exit-code 1 --skip-dirs test --skip-dirs examples --skip-dirs vbmc --skip-dirs web/node_modules .
+        run: trivy fs --scanners vuln,secret --severity CRITICAL,HIGH --exit-code 1 --format table --skip-dirs test,examples,vbmc,web/node_modules --ignorefile .trivyignore .
 
+      # Misconfiguration scanning (owner ruling 2026-08-20, task #27): devops.md
+      # §8 promises it portfolio-wide. It runs HERE in nightly — advisory exit
+      # code — so findings surface daily without a new finding class blocking
+      # merges. Promote to the PR gate per-repo once its baseline is clean.
+      #
+      # BOTH servers run it (v1.4). Through v1.3 this step was conditioned on
+      # Gitea alone while the two trivy-action steps above scan vuln,secret
+      # only, so on the GitHub mirror the "portfolio-wide" misconfig scan ran
+      # nowhere at all — a promise kept on one host and silently dropped on the
+      # other. Same scanner, same advisory exit code, same pin, on both paths.
+      - name: Trivy misconfiguration scan (advisory, GitHub)
+        if: github.server_url == 'https://github.com'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          version: v${{ steps.trivy_version.outputs.version }}
+          scan-type: fs
+          scan-ref: .
+          scanners: misconfig
+          exit-code: 0
+          format: table
+          skip-dirs: test,examples,vbmc,web/node_modules
+          trivyignores: .trivyignore
+
+      - name: Trivy misconfiguration scan (advisory, Gitea)
+        if: github.server_url != 'https://github.com'
+        run: trivy fs --scanners misconfig --exit-code 0 --format table --skip-dirs test,examples,vbmc,web/node_modules --ignorefile .trivyignore .
+
+  # CUSTOMIZE (go-trusted-platform, a further job): the nightly results as
+  # commit statuses on the commit the run judged (GITHUB_SHA), one context
+  # per signal, never folded together: `Nightly / FIPS` is expected-red (see
+  # the header) while `Nightly / Trivy` is expected-green (#187), and
+  # `Nightly / Raspberry Pi image` covers the image build, U-Boot and the
+  # aarch64 userspace suite. Deliberately NOT named `CI / ...`: the nightly
+  # jobs are in no merge gate (owner ruling 2026-08-20), so this is
+  # visibility, not gating. A separate job, so the status-writing token is
+  # never in the job that compiles and runs the suite.
   publish-status:
     timeout-minutes: 10
     name: Publish nightly status
@@ -544,27 +670,21 @@ jobs:
           echo "fips=${{ needs.fips.result }} state=${STATE}"
           publish "${STATE}" "Nightly / FIPS" "FIPS suite (not a merge gate)" || rc=1
 
-          # A SEPARATE context, never folded into the FIPS one. FIPS is
-          # expected-red today (see the header) while trivy is expected-green,
-          # so a combined status would be permanently red and the trivy signal
-          # — the whole point of #187 — would be invisible inside it.
           echo "trivy=${{ needs.trivy.result }} state=${TRIVY_STATE}"
           publish "${TRIVY_STATE}" "Nightly / Trivy" "CVEs published since the last push (not a merge gate)" || rc=1
 
-          # Its own context for the same reason: the image build, the U-Boot
-          # build and the arm64 userspace suite are one signal that must stay
-          # readable beside the two above.
-          # The userspace suite runs in its own job (rpi-userspace, native
-          # arm64) and is folded into this one status.
           echo "rpi-image=${{ needs.rpi-image.result }} rpi-userspace=${{ needs.rpi-userspace.result }} state=${RPI_STATE}"
           publish "${RPI_STATE}" "Nightly / Raspberry Pi image" "factory image build, U-Boot and the aarch64 userspace suite (not a merge gate)" || rc=1
 
           exit "$rc"
 
-  # v1.14: a failed nightly job is never silent (failure-issue.yml v1).
+  # v1.14 (ci-template v1.81): the workflow's ONE failure issue, listing the
+  # failed jobs, opened or updated by a failed run and closed by a green one;
+  # never on a pull request. CUSTOMIZE: needs every other job, this
+  # repository's further jobs included.
   failure-issue:
     name: Failure issue
-    needs: [fips, rpi-image, rpi-userspace, scans, trivy, publish-status]
+    needs: [fips, lint-sweeps, rpi-image, rpi-userspace, scans, trivy, publish-status]
     if: ${{ always() && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     permissions:
       issues: write
