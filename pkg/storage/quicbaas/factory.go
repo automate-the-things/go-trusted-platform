@@ -209,7 +209,7 @@ func (f *Factory) Start(ctx context.Context) error {
 
 	// Adopt the qrdb data store: the user, registration, invitation and
 	// WebAuthn types are served from it. Fail closed on error.
-	store, err := f.sdkClient.Client().DataStore()
+	store, err := f.qrdbDataStore()
 	if err == nil {
 		err = f.adoptQRDBStore(ctx, store)
 	}
@@ -227,6 +227,20 @@ func (f *Factory) Start(ctx context.Context) error {
 		return err
 	}
 	return nil
+}
+
+// qrdbDataStore returns the qrdb store the factory adopts. On the embedded
+// server it is the in-process qrdb node's own client store: the IAM entities
+// carry qrdb index tags (#2413), and the SDK's embedded DataStore() at the
+// pinned go-quicbaas is built without an IndexServicer, so it refuses every
+// index registration. Both stores reach the same engine and keyspace. On any
+// other transport, or when the node client is absent, it is the SDK's
+// DataStore().
+func (f *Factory) qrdbDataStore() (quicbaas.QRDBKVStore, error) {
+	if store := embeddedNodeKVStore(f.embeddedServer); store != nil {
+		return store, nil
+	}
+	return f.sdkClient.Client().DataStore()
 }
 
 // adoptQRDBStore makes the qrdb data store the factory's store for the user,
