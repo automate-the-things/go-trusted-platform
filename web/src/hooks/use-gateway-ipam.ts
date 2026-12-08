@@ -38,7 +38,13 @@ function apiFailure(error: { status?: number; message: string }): Error {
  * poolId is empty) and allocates or releases addresses, listing again after
  * each change. A refused allocate or release rejects with the HTTP status.
  */
-export function useGatewayIPAM(poolId?: string): UseGatewayIPAMResult {
+export function useGatewayIPAM(
+  poolId?: string,
+  options: { enabled?: boolean } = {}
+): UseGatewayIPAMResult {
+  // A withheld list capability (or one still loading) reads nothing, on
+  // mount or after a mutation (docs/web/engineering.md, Codex P1 #2180).
+  const enabled = options.enabled ?? true;
   const gateway = useGateway();
   const [allocations, setAllocations] = React.useState<GatewayIPAllocation[]>([]);
   const [isLoading, setIsLoading] = React.useState(true);
@@ -52,6 +58,11 @@ export function useGatewayIPAM(poolId?: string): UseGatewayIPAMResult {
   const seq = React.useRef(0);
 
   const read = React.useCallback(async () => {
+    if (!enabled) {
+      seq.current++;
+      setIsLoading(false);
+      return;
+    }
     const id = ++seq.current;
     try {
       const res = await gateway.listAllocations(poolId ? { poolId } : undefined);
@@ -66,7 +77,7 @@ export function useGatewayIPAM(poolId?: string): UseGatewayIPAMResult {
     } finally {
       if (id === seq.current) setIsLoading(false);
     }
-  }, [gateway, poolId]);
+  }, [gateway, poolId, enabled]);
 
   // A mutation awaits refetch after its request; latestRead makes that
   // refetch list the pool current when it runs, not the one it captured.

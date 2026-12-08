@@ -19,6 +19,7 @@ import {
   ProfileUnassignButton,
 } from '@/components/features/devices/profile-assignment-card';
 import { Button } from '@/components/ui/button';
+import { Gated } from '@/components/features/capabilities/gated';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -85,9 +86,12 @@ export default function FindDeviceConfigPage() {
           />
         </div>
         <div>
-          <Button type="submit" disabled={find.isLoading || blank}>
-            Find config
-          </Button>
+          {/* #2033: the lookup is offered only when the server serves FindConfigForDevice. */}
+          <Gated op="GET /api/v1/device/profiles/find-config">
+            <Button type="submit" disabled={find.isLoading || blank}>
+              Find config
+            </Button>
+          </Gated>
         </div>
       </form>
 

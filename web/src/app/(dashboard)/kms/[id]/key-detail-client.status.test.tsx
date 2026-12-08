@@ -2,6 +2,17 @@ import * as React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// #2033: these tests drive the page's controls, so the server offers every op
+// but those routes() turns off (the served listing names only the key ops).
+const { capsOff } = vi.hoisted(() => ({ capsOff: new Set<string>() }));
+vi.mock('@/hooks/use-capabilities', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/hooks/use-capabilities')>();
+  const capability = (op: string) =>
+    capsOff.has(op) ? { enabled: false, reason: 'not-configured: kms' } : { enabled: true };
+  const result = { loading: false, error: undefined, capability, reload: () => {} };
+  return { ...actual, useCapabilities: () => result };
+});
+
 import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
 import KeyDetailPage, { keyStatusFromWire } from './key-detail-client';
 
@@ -57,6 +68,8 @@ function servedMetadata(keyStatus: string): Answer {
 }
 
 function routes(status: Answer, keyStatus = 'ENABLED', off: string[] = []): Record<string, Answer> {
+  capsOff.clear();
+  off.forEach((op) => capsOff.add(op));
   return {
     'GET /api/v1/capabilities': caps(off),
     [KEY_PATH]: ok({

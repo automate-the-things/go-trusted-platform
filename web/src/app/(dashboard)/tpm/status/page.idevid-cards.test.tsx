@@ -1,6 +1,13 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+// #2033: these tests drive the page's controls, so the server offers every op.
+vi.mock('@/hooks/use-capabilities', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/hooks/use-capabilities')>();
+  const result = { loading: false, error: undefined, capability: () => ({ enabled: true }), reload: () => {} };
+  return { ...actual, useCapabilities: () => result };
+});
+
 import { ok, stubControlPlane, withControlPlane, type Answer } from "@/test/control-plane-fetch";
 import TPMStatusPage from "./page";
 

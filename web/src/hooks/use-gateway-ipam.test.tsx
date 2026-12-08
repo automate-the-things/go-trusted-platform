@@ -96,6 +96,22 @@ describe('useGatewayIPAM', () => {
     expect(sent.slice(post + 1)).toContainEqual({ method: 'GET', path: PATH, body: undefined });
   });
 
+  it('reads nothing while disabled, on mount or after a mutation (Codex P1 #2180)', async () => {
+    const sent = stubControlPlane({
+      [`GET ${PATH}`]: ok({ allocations: [A1] }),
+      [`DELETE ${PATH}`]: ok({ status: { success: true, message: 'released' } }),
+    });
+    const { result } = renderHook(() => useGatewayIPAM(undefined, { enabled: false }), {
+      wrapper: ({ children }) => withControlPlane(children),
+    });
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    await act(() => result.current.release('10.0.0.10'));
+
+    expect(sent.some((r) => r.method === 'GET' && r.path === PATH)).toBe(false);
+    expect(result.current.allocations).toEqual([]);
+  });
+
   it('releases through DELETE with ?ip= and lists again', async () => {
     const sent = stubControlPlane({
       [`GET ${PATH}`]: ok({ allocations: [A1] }),

@@ -20,6 +20,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
@@ -65,6 +66,16 @@ func decodeTemplate(t *testing.T, rec *httptest.ResponseRecorder) TemplateRespon
 
 // TestTemplateHandler_TemplateLifecycle drives create, read, rename, find,
 // list and delete through the handlers against the real template service.
+// currentUpdatedAt reads template id over GET and returns its updated_at
+// as a JSON member, ready to splice into a PUT body (F16: every PUT names
+// the updated_at it read).
+func currentUpdatedAt(t *testing.T, h *TemplateHandler, id string) string {
+	t.Helper()
+	rec := serveTemplateRoute(h.GetTemplate, http.MethodGet, "/device/templates/{id}", "/device/templates/"+id, "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	return `"updated_at":"` + decodeTemplate(t, rec).UpdatedAt.Format(time.RFC3339Nano) + `"`
+}
+
 func TestTemplateHandler_TemplateLifecycle(t *testing.T) {
 	h, _, _ := newServiceTemplateHandler(t)
 
@@ -83,7 +94,7 @@ func TestTemplateHandler_TemplateLifecycle(t *testing.T) {
 	assert.Equal(t, "LAB-", got.MatchRules.SerialPrefix)
 
 	rec = serveTemplateRoute(h.UpdateTemplate, http.MethodPut, "/device/templates/{id}", "/device/templates/7001",
-		`{"name":"workers-v2","role":"worker"}`)
+		`{"name":"workers-v2","role":"worker",`+currentUpdatedAt(t, h, "7001")+`}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, uint64(7001), decodeTemplate(t, rec).ID.Uint64(), "the path id wins over the body")
 
@@ -121,7 +132,7 @@ func TestTemplateHandler_UpdateKeepsOmittedFields(t *testing.T) {
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 
 	rec = serveTemplateRoute(h.UpdateTemplate, http.MethodPut, "/device/templates/{id}", "/device/templates/7101",
-		`{"name":"workers-v2","role":"worker"}`)
+		`{"name":"workers-v2","role":"worker",`+currentUpdatedAt(t, h, "7101")+`}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 	rec = serveTemplateRoute(h.GetTemplate, http.MethodGet, "/device/templates/{id}", "/device/templates/7101", "")
@@ -134,7 +145,7 @@ func TestTemplateHandler_UpdateKeepsOmittedFields(t *testing.T) {
 	assert.Equal(t, "52:54:00", got.MatchRules.MACPrefix)
 
 	rec = serveTemplateRoute(h.UpdateTemplate, http.MethodPut, "/device/templates/{id}", "/device/templates/7101",
-		`{"name":"workers-v3","role":"worker","match_rules":{"mac_prefix":"02:00:00"}}`)
+		`{"name":"workers-v3","role":"worker",`+currentUpdatedAt(t, h, "7101")+`,"match_rules":{"mac_prefix":"02:00:00"}}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 	rec = serveTemplateRoute(h.GetTemplate, http.MethodGet, "/device/templates/{id}", "/device/templates/7101", "")
@@ -162,7 +173,7 @@ func TestTemplateHandler_UpdateKeepsStoredBMC(t *testing.T) {
 	require.NoError(t, templates.Update(ctx, stored))
 
 	rec = serveTemplateRoute(h.UpdateTemplate, http.MethodPut, "/device/templates/{id}", "/device/templates/7102",
-		`{"name":"bmc-workers-v2","role":"worker"}`)
+		`{"name":"bmc-workers-v2","role":"worker",`+currentUpdatedAt(t, h, "7102")+`}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 	got, err := templates.Get(ctx, 7102)

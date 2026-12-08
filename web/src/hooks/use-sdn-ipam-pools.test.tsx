@@ -56,6 +56,22 @@ describe('useSDNIPAMPools', () => {
     expect(result.current.error).toBe('HTTP 403: not permitted');
   });
 
+  it('reads nothing while disabled, on mount or after a mutation (Codex P1 #2180)', async () => {
+    const sent = stubControlPlane({
+      [`GET ${PATH}`]: ok({ pools: [P1, P2] }),
+      [`DELETE ${PATH}/pool-a`]: ok({}),
+    });
+    const { result } = renderHook(() => useSDNIPAMPools(undefined, { enabled: false }), {
+      wrapper: ({ children }) => withControlPlane(children),
+    });
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    await act(() => result.current.remove('pool-a'));
+
+    expect(sent.some((r) => r.method === 'GET' && r.path === PATH)).toBe(false);
+    expect(result.current.pools).toEqual([]);
+  });
+
   it('refetch lists again', async () => {
     const sent = stubControlPlane({ [`GET ${PATH}`]: ok({ pools: [P1], count: 1 }) });
     const { result } = render();

@@ -98,13 +98,17 @@ describe('TPMKeyLifecycleCard EK', () => {
     });
     render(withControlPlane(<TPMKeyLifecycleCard />));
 
-    type('Key handle', 'zz');
-    await click('Evict EK');
-    const toast = await screen.findByText('Invalid handle: a handle is a hex (0x...) or decimal number');
-    expect(toast.getAttribute('data-variant')).toBe('destructive');
+    // The daemon refuses a zero or omitted handle, so Evict stays disabled
+    // until the field holds a persistent handle (Codex P1 #2180).
+    const evictEK = await screen.findByRole('button', { name: 'Evict EK' });
+    for (const bad of ['', 'zz', '0', '0x0', '1', '0x80000001', '0x82000000']) {
+      type('Key handle', bad);
+      await waitFor(() => expect(evictEK.hasAttribute('disabled')).toBe(true));
+    }
     expect(screen.queryByRole('dialog')).toBeNull();
 
-    type('Key handle', '');
+    type('Key handle', '0x81010001');
+    await waitFor(() => expect(evictEK.hasAttribute('disabled')).toBe(false));
     await click('Evict EK');
     await screen.findByRole('dialog');
     await click('Cancel');

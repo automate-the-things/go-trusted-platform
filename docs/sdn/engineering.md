@@ -186,8 +186,12 @@ reconcile lands.
    addresses in the zone templates are rendered in their own family, so an
    IPv6 DNS or ACME server never becomes an invalid `nw_dst`. Details:
    [`firewall/architecture.md`](firewall/architecture.md) §Table 21.
-6. **`FlushFlows` is destructive and unconditional.** It has an RPC and a CLI
-   verb; there is no per-flow filter on it.
+6. **`FlushFlows` removes only flows it has checked.** It has an RPC and a CLI
+   verb and takes no per-flow filter. It refuses a bridge carrying policy,
+   zone or another controller's rules, then deletes each checked flow by its
+   exact cookie, never with a wildcard delete, so a rule another writer
+   (gatewayd) installs between the check and the delete survives. Cookie-0
+   flows, the bridge's default NORMAL flow included, are never deleted.
 7. **A flow string is encoded completely or refused.** Every service writes
    its flows in the ovs-ofctl grammar. `pkg/sdn/ovs` (`parseMatchString`,
    `parseActions`) encodes them to OpenFlow itself, and an unknown match field

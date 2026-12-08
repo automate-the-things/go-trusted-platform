@@ -150,5 +150,6 @@ describe('GatewaySnapshotDetail', () => {
     expect(screen.getByTestId('gateway-snapshot-detail')).toBeDefined();
     expect(screen.queryByTestId('gateway-overlay-summary')).toBeNull();
     expect(screen.queryByText('192.0.2.10')).toBeNull();
+    expect(screen.queryAllByTestId('gateway-admitted-vtep-row')).toHaveLength(0);
   });
 });

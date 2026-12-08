@@ -101,6 +101,19 @@ function toWireProfile(profile: Partial<DeviceProfile>): WireProfile {
 }
 
 /**
+ * encodeJSONBytes renders a value as the base64 of its UTF-8 JSON, the
+ * form encoding/json gives a Go []byte field.
+ */
+function encodeJSONBytes(value: unknown): string {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
+  let binary = '';
+  for (const b of bytes) {
+    binary += String.fromCharCode(b);
+  }
+  return btoa(binary);
+}
+
+/**
  * Device Service class
  *
  * @example
@@ -495,9 +508,22 @@ export class DeviceService extends BaseService {
    * @returns Updated template
    */
   async updateTemplate(request: UpdateDeviceTemplateRequest): Promise<ApiResponse<DeviceTemplate>> {
+    // The client sends bodies as-is: map the camelCase fields to the
+    // snake_case keys the server reads. A missing updated_at, or one that
+    // no longer matches, is refused (409 on a stale edit, F16).
+    const { matchRules, updatedAt, config, ...rest } = request;
+    const body: Record<string, unknown> = { ...rest, updated_at: updatedAt };
+    if (matchRules !== undefined) {
+      body.match_rules = matchRules;
+    }
+    if (config !== undefined) {
+      // The handler decodes config into []byte, which JSON carries as
+      // base64: send the config object's JSON bytes that way (Codex P1 #2180).
+      body.config = encodeJSONBytes(config);
+    }
     return this.client.put<DeviceTemplate>(
       this.singularUrl(`/templates/${request.id}`),
-      request
+      body
     );
   }
 

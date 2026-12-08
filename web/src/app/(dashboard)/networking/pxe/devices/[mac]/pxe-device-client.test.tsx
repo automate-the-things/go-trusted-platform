@@ -172,26 +172,41 @@ describe('PXEDeviceClient', () => {
     expect(count(sent, 'POST /api/v1/pxe/stop')).toBe(1);
   });
 
-  it('toasts a refused state change', async () => {
-    stub({ [STATE_PATH]: refused(409, 'pxe: transition INSTALLING -> ENROLLED not allowed') });
+  it('offers only the states UpdateState accepts', async () => {
+    stub({});
     await renderPage();
 
-    fireEvent.change(screen.getByLabelText('State'), { target: { value: 'ENROLLED' } });
+    const select = screen.getByLabelText('State') as HTMLSelectElement;
+    const offered = Array.from(select.options).map((o) => o.value);
+    // DISCOVERED, ENROLLED and AUTHORIZED are reserved to RetryDevice,
+    // SetDeviceEnrolled and AuthorizeDevice; UpdateState refuses them.
+    for (const reserved of ['DISCOVERED', 'ENROLLED', 'AUTHORIZED']) {
+      expect(offered).not.toContain(reserved);
+    }
+    expect(offered).toContain(select.value);
+    expect(select.value).toBe('BOOTING');
+  });
+
+  it('toasts a refused state change', async () => {
+    stub({ [STATE_PATH]: refused(409, 'pxe: transition INSTALLING -> AUTHORIZING not allowed') });
+    await renderPage();
+
+    fireEvent.change(screen.getByLabelText('State'), { target: { value: 'AUTHORIZING' } });
     fireEvent.click(screen.getByRole('button', { name: 'Set state' }));
 
     await waitFor(() =>
       expect(
         screen
-          .getAllByText(/pxe: transition INSTALLING -> ENROLLED not allowed/)
+          .getAllByText(/pxe: transition INSTALLING -> AUTHORIZING not allowed/)
           .some((el) => el.closest('[data-variant]')?.getAttribute('data-variant') === 'destructive')
       ).toBe(true)
     );
     expect(screen.queryByText(/State updated/)).toBeNull();
     const card = screen.getByTestId('pxe-device');
-    expect(within(card).queryByText('Enrolled')).toBeNull();
+    expect(within(card).queryByText('Authorizing')).toBeNull();
     expect(within(card).getByText('Installing')).toBeTruthy();
     expect(within(screen.getByTestId('pxe-state')).getByRole('alert').textContent).toMatch(
-      /pxe: transition INSTALLING -> ENROLLED not allowed/
+      /pxe: transition INSTALLING -> AUTHORIZING not allowed/
     );
   });
 

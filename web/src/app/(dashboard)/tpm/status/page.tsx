@@ -108,7 +108,7 @@ export default function TPMStatusPage() {
   const ekOn = !capsLoading && capability("GET /api/v1/tpm/ek").enabled;
   const srkOn = !capsLoading && capability("GET /api/v1/tpm/srk").enabled;
   const iakOn = !capsLoading && capability("GET /api/v1/idevid/iak").enabled;
-  const idevidOn = !capsLoading && capability("GET /api/v1/idevid/info").enabled;
+  const idevidOn = !capsLoading && capability("GET /api/v1/idevid/exists").enabled;
 
   // Fetch TPM info using SDK
   const {

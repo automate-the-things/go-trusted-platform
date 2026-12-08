@@ -45,7 +45,13 @@ function apiFailure(error: { status?: number; message: string }): Error {
  * empty) and creates, updates or deletes pools, listing again after each
  * change. A refused change rejects with the HTTP status.
  */
-export function useSDNIPAMPools(zone?: string): UseSDNIPAMPoolsResult {
+export function useSDNIPAMPools(
+  zone?: string,
+  options: { enabled?: boolean } = {}
+): UseSDNIPAMPoolsResult {
+  // A withheld list capability (or one still loading) reads nothing, on
+  // mount or after a mutation (docs/web/engineering.md, Codex P1 #2180).
+  const enabled = options.enabled ?? true;
   const sdn = useSDN();
   const [pools, setPools] = React.useState<SDNIPAMPool[]>([]);
   const [isLoading, setIsLoading] = React.useState(true);
@@ -56,6 +62,11 @@ export function useSDNIPAMPools(zone?: string): UseSDNIPAMPoolsResult {
   const seq = React.useRef(0);
 
   const read = React.useCallback(async () => {
+    if (!enabled) {
+      seq.current++;
+      setIsLoading(false);
+      return;
+    }
     const id = ++seq.current;
     try {
       const res = await sdn.listIPAMPools(zone ? { zone } : {});
@@ -74,7 +85,7 @@ export function useSDNIPAMPools(zone?: string): UseSDNIPAMPoolsResult {
     } finally {
       if (id === seq.current) setIsLoading(false);
     }
-  }, [sdn, zone]);
+  }, [sdn, zone, enabled]);
 
   const latestRead = React.useRef(read);
   React.useLayoutEffect(() => {

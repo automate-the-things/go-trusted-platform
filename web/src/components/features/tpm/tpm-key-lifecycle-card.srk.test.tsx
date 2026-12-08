@@ -93,6 +93,7 @@ describe('TPMKeyLifecycleCard SRK', () => {
     });
     render(withControlPlane(<TPMKeyLifecycleCard />));
 
+    type('Key handle', '0x81000001');
     await click('Evict SRK');
     await screen.findByRole('dialog');
     await click('Cancel');

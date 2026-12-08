@@ -16,7 +16,23 @@ package device
 import (
 	"fmt"
 	"strings"
+	"time"
 )
+
+// ErrTemplateStale reports a template update that carries a revision
+// (UpdatedAt) another writer has since replaced: the update is refused so
+// it cannot overwrite that writer's change (Codex P1 #2180).
+type ErrTemplateStale struct {
+	ID       uint64
+	Expected time.Time
+	Stored   time.Time
+}
+
+// Error returns the error message.
+func (e ErrTemplateStale) Error() string {
+	return fmt.Sprintf("template %d was updated at %s, not %s: reload and retry",
+		e.ID, e.Stored.Format(time.RFC3339Nano), e.Expected.Format(time.RFC3339Nano))
+}
 
 // ErrProfileNotAssigned indicates the profile is not assigned to a device.
 type ErrProfileNotAssigned struct {

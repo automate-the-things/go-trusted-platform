@@ -14,6 +14,7 @@
 package tpm
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmpcr"
@@ -43,6 +44,37 @@ func validatePCRsRequest(req *platformv1.GetPCRsRequest) error {
 	bank := int32(req.GetBank())
 	if _, ok := platformv1.PCRBank_name[bank]; !ok {
 		return ErrUnknownPCRBank{Bank: bank}
+	}
+	return nil
+}
+
+// ErrUnknownPCRBankName is returned for a bank given by a name outside the
+// PCRBank enum. The REST decoder discards unknown enum names, which would
+// leave the bank PCR_BANK_UNSPECIFIED and read every bank.
+type ErrUnknownPCRBankName struct {
+	Name string
+}
+
+func (e ErrUnknownPCRBankName) Error() string {
+	return fmt.Sprintf("unknown PCR bank %q", e.Name)
+}
+
+// checkPCRBankName inspects the raw JSON body before it is decoded and
+// refuses a string bank name the PCRBank enum does not define. A numeric
+// bank is left to validatePCRsRequest; malformed JSON is left to the decoder.
+func checkPCRBankName(body []byte) error {
+	var raw struct {
+		Bank json.RawMessage `json:"bank"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil
+	}
+	var name string
+	if len(raw.Bank) == 0 || json.Unmarshal(raw.Bank, &name) != nil {
+		return nil
+	}
+	if _, ok := platformv1.PCRBank_value[name]; !ok {
+		return ErrUnknownPCRBankName{Name: name}
 	}
 	return nil
 }

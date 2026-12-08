@@ -160,14 +160,14 @@ func TestSDNService_PortActionsReachPortsOnlyOVSKnows(t *testing.T) {
 		_, err := svc.GetPortStats(ctx, &platformv1.GetPortStatsRequest{BridgeId: "br0-uuid", PortId: portID})
 		require.NoError(t, err, "GetPortStats %s", portID)
 
-		_, err = svc.SetPortState(ctx, &platformv1.SetPortStateRequest{BridgeId: "br0-uuid", PortId: portID, AdminState: "down"})
+		_, err = svc.SetPortState(withRootPeer(ctx), &platformv1.SetPortStateRequest{BridgeId: "br0-uuid", PortId: portID, AdminState: "down"})
 		require.NoError(t, err, "SetPortState %s", portID)
 	}
 
 	_, err := svc.GetPortStats(ctx, &platformv1.GetPortStatsRequest{BridgeId: "br0-uuid", PortId: "uuid-missing"})
 	assert.Equal(t, codes.NotFound, status.Code(err))
 
-	_, err = svc.SetPortState(ctx, &platformv1.SetPortStateRequest{BridgeId: "br0-uuid", PortId: "uuid-missing", AdminState: "down"})
+	_, err = svc.SetPortState(withRootPeer(ctx), &platformv1.SetPortStateRequest{BridgeId: "br0-uuid", PortId: "uuid-missing", AdminState: "down"})
 	assert.Equal(t, codes.NotFound, status.Code(err))
 }
 

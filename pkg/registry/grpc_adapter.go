@@ -232,6 +232,11 @@ func (a *GRPCAdapter) PullStream(ctx context.Context, req *grpcapi.RegistryPullR
 // the RegistryArtifact shape consumed by the gRPC service. Offset and
 // Limit apply to the visible images, after the digest-keyed copies are
 // dropped, so a page never counts an entry it does not answer.
+// registryListMaxLimit bounds one List page: a zero, negative or larger
+// limit answers this many rows and HasMore, so no request walks and
+// converts the whole registry (Codex P1 #2180). A var so tests can lower it.
+var registryListMaxLimit = 1000
+
 func (a *GRPCAdapter) List(ctx context.Context, req *grpcapi.RegistryListRequest) (*grpcapi.RegistryListResponse, error) {
 	opts := RegistryListOptions{}
 	offset, limit := 0, 0
@@ -240,6 +245,16 @@ func (a *GRPCAdapter) List(ctx context.Context, req *grpcapi.RegistryListRequest
 		offset = int(req.Offset)
 		limit = int(req.Limit)
 	}
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 || limit > registryListMaxLimit {
+		limit = registryListMaxLimit
+	}
+	// Registry.List drops the digest-keyed copies before it applies
+	// offset and limit; one row past the page tells whether more follow.
+	opts.Offset = offset
+	opts.Limit = limit + 1
 	manifests, err := a.registry.List(ctx, opts)
 	if err != nil {
 		return nil, err
@@ -261,21 +276,25 @@ func (a *GRPCAdapter) List(ctx context.Context, req *grpcapi.RegistryListRequest
 		}
 		artifacts = append(artifacts, artifact)
 	}
-	if offset < 0 {
-		offset = 0
+	hasMore := len(artifacts) > limit
+	if hasMore {
+		artifacts = artifacts[:limit]
 	}
-	if offset > len(artifacts) {
-		offset = len(artifacts)
+	// Total counts the images through this page, never the page length
+	// alone: exact on the last page, and a lower bound (one past this
+	// page) while HasMore, as the store is never read in full. A page
+	// past the end proves nothing about the offset, so it answers 0.
+	total := len(artifacts)
+	if total > 0 {
+		total += offset
 	}
-	end := len(artifacts)
-	if limit > 0 && offset+limit < end {
-		end = offset + limit
+	if hasMore {
+		total++
 	}
-	artifacts = artifacts[offset:end]
 	return &grpcapi.RegistryListResponse{
 		Artifacts: artifacts,
-		Total:     int32(len(artifacts)),
-		HasMore:   false,
+		Total:     int32(total),
+		HasMore:   hasMore,
 	}, nil
 }
 

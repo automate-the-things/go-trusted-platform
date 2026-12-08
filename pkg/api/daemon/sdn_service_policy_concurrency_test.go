@@ -405,7 +405,7 @@ func TestSDNService_FlushFlows_WaitsForPolicyApply(t *testing.T) {
 	var flushErr error
 	go func() {
 		defer close(flushDone)
-		_, flushErr = svc.FlushFlows(ctx, &platformv1.FlushFlowsRequest{BridgeId: "br0"})
+		_, flushErr = svc.FlushFlows(withRootPeer(ctx), &platformv1.FlushFlowsRequest{BridgeId: "br0"})
 	}()
 	// Give an unserialized FlushFlows the time to finish first.
 	select {
@@ -486,7 +486,7 @@ func TestSDNService_GetFlowStats_TwoRuleFlowsKeepTheirOwnCounters(t *testing.T) 
 	require.Len(t, list.GetFlows(), 2)
 	assert.NotEqual(t, list.GetFlows()[0].GetId(), list.GetFlows()[1].GetId(), "each rule needs its own flow ID")
 	for _, flow := range list.GetFlows() {
-		stats, err := svc.GetFlowStats(ctx, &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: flow.GetId()})
+		stats, err := svc.GetFlowStats(withRootPeer(ctx), &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: flow.GetId()})
 		require.NoError(t, err)
 		priority := int(flow.GetConfig().GetPriority())
 		assert.Equal(t, uint64(packets(priority)), stats.GetStats().GetPacketCount(), "flow %s (priority %d) returned another rule's counters", flow.GetId(), priority)
@@ -521,12 +521,12 @@ func TestSDNService_GetFlowStats_SharedCookieIsAmbiguous(t *testing.T) {
 	svc := newDeleteCleanupSDNService(t, mock)
 	ctx := context.Background()
 
-	_, err := svc.GetFlowStats(ctx, &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: ovs.FlowID(0xf1be000000000001)})
+	_, err := svc.GetFlowStats(withRootPeer(ctx), &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: ovs.FlowID(0xf1be000000000001)})
 	require.Error(t, err)
 	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
 	assert.Contains(t, status.Convert(err).Message(), "ambiguous")
 
-	stats, err := svc.GetFlowStats(ctx, &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: ovs.FlowID(0xf1be000000000002)})
+	stats, err := svc.GetFlowStats(withRootPeer(ctx), &platformv1.GetFlowStatsRequest{BridgeId: "br0", FlowId: ovs.FlowID(0xf1be000000000002)})
 	require.NoError(t, err)
 	assert.Equal(t, uint64(33), stats.GetStats().GetPacketCount())
 }

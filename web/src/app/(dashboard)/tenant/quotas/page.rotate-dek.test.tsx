@@ -4,6 +4,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
 import TenantQuotasPage from './page';
 
+// The quotas page reads the server capabilities (#2033); these tests are
+// about the DEK rotation, so every op is offered.
+vi.mock('@/hooks/use-capabilities', () => ({
+  useCapabilities: () => ({ loading: false, error: undefined, capability: () => ({ enabled: true }) }),
+}));
+
 // #2067: the quotas page rotates the tenant's data encryption key through the
 // SDK's TenantService.rotateDEK (POST /tenants/{id}/dek/rotate) behind an
 // inline confirm; the new key version shows on success, and a refusal reaches

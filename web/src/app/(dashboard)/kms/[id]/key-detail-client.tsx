@@ -199,6 +199,27 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
     };
   }, [response, versionsResponse, metadataResponse]);
 
+  // Delete the key through DeleteKey (DELETE /kms/keys/{name}).
+  const deleteMutation = useMutation(
+    (keyId: string) => kms.deleteKey({ keyId }),
+    {
+      onSuccess: () => {
+        toast({
+          title: "Success",
+          description: "Key deleted successfully",
+        });
+        refetch();
+      },
+      onError: (error) => {
+        toast({
+          title: "Error",
+          description: error.message,
+          variant: "destructive",
+        });
+      },
+    }
+  );
+
   // Enable or disable the key, or one of its versions, through UpdateKeyStatus
   // (PUT /kms/keys/{name}/status, #2057).
   const statusMutation = useMutation(
@@ -247,27 +268,6 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
 
     statusMutation.mutate({ status: 'DISABLED' });
   };
-
-  // Delete the key through DeleteKey (DELETE /kms/keys/{name}, #2033).
-  const deleteMutation = useMutation(
-    (keyId: string) => kms.deleteKey({ keyId }),
-    {
-      onSuccess: () => {
-        toast({
-          title: "Key deleted",
-          description: `Key "${keyDetail?.name ?? id}" was deleted`,
-        });
-        refetch();
-      },
-      onError: (error) => {
-        toast({
-          title: "Key delete refused",
-          description: error.message,
-          variant: "destructive",
-        });
-      },
-    }
-  );
 
   const handleDelete = async () => {
     if (!keyDetail || !confirm(`Delete key "${keyDetail.name}"? This cannot be undone.`)) {

@@ -44,9 +44,9 @@ export default function GatewayIPAMPage() {
   const [busy, setBusy] = React.useState(false);
   const [confirmIP, setConfirmIP] = React.useState<string | null>(null);
 
-  const ipam = useGatewayIPAM(poolId || undefined);
   const { loading: capsLoading, capability } = useCapabilities();
   const listCap = capability('GET /api/v1/gateway/ipam/allocations');
+  const ipam = useGatewayIPAM(poolId || undefined, { enabled: !capsLoading && listCap.enabled });
 
   const onAllocate = async (e: React.FormEvent) => {
     e.preventDefault();

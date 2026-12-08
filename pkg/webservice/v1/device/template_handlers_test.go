@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 )
 
@@ -309,13 +310,68 @@ func updateTemplateRequest(handler *TemplateHandler, body string) *httptest.Resp
 	return rec
 }
 
+// interleavingTemplateService runs beforeUpdate between the handler's read
+// and its write, as a second writer landing in that window would.
+type interleavingTemplateService struct {
+	device.DeviceTemplateService
+	beforeUpdate func()
+}
+
+func (s *interleavingTemplateService) Update(ctx context.Context, template *entities.DeviceTemplate) error {
+	if hook := s.beforeUpdate; hook != nil {
+		s.beforeUpdate = nil
+		hook()
+	}
+	return s.DeviceTemplateService.Update(ctx, template)
+}
+
+// TestTemplateHandler_UpdateTemplate_IndependentHandlers drives the console
+// and daemon listeners' separate handlers against one stored template: the
+// second PUT carries the revision both read, lands after the first, and is
+// a conflict rather than an overwrite (Codex P1 #2180).
+func TestTemplateHandler_UpdateTemplate_IndependentHandlers(t *testing.T) {
+	ctx := context.Background()
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
+	ds := device.NewDatastore(storage, logging.DefaultLogger())
+
+	consoleSvc, err := device.NewTemplateService(ds)
+	require.NoError(t, err)
+	daemonSvc, err := device.NewTemplateService(ds)
+	require.NoError(t, err)
+	require.NoError(t, consoleSvc.Save(ctx, &entities.DeviceTemplate{ID: 7, TenantID: "acme", Name: "n1"}))
+	read, err := consoleSvc.Get(ctx, 7)
+	require.NoError(t, err)
+	rev := read.UpdatedAt.Format(time.RFC3339Nano)
+
+	daemonHandler := &TemplateHandler{logger: logging.DefaultLogger(), responseWriter: &mockResponseWriter{}, templateService: daemonSvc}
+	var daemonCode int
+	console := &interleavingTemplateService{DeviceTemplateService: consoleSvc, beforeUpdate: func() {
+		daemonCode = updateTemplateRequest(daemonHandler, `{"name":"from-daemon","updated_at":"`+rev+`"}`).Code
+	}}
+	consoleHandler := &TemplateHandler{logger: logging.DefaultLogger(), responseWriter: &mockResponseWriter{}, templateService: console}
+
+	rec := updateTemplateRequest(consoleHandler, `{"description":"from-console","updated_at":"`+rev+`"}`)
+	assert.Equal(t, http.StatusOK, daemonCode)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+
+	got, err := daemonSvc.Get(ctx, 7)
+	require.NoError(t, err)
+	assert.Equal(t, "from-daemon", got.Name)
+	assert.Empty(t, got.Description)
+}
+
 // TestTemplateHandler_UpdateTemplate_PartialMerge covers F15: a PUT changes
 // only the keys it sends, accepts the {template:{...}} envelope, and a
 // present empty description clears the stored one.
 func TestTemplateHandler_UpdateTemplate_PartialMerge(t *testing.T) {
+	// Every PUT carries the updated_at it read (F16); these cases send
+	// the stored one so only the merge is under test.
+	cur := `"updated_at":"` + storedTemplateUpdatedAt.Format(time.RFC3339Nano) + `"`
+
 	t.Run("name only keeps role and description", func(t *testing.T) {
 		handler, svc := newStoredTemplateHandler()
-		rec := updateTemplateRequest(handler, `{"name":"n2"}`)
+		rec := updateTemplateRequest(handler, `{"name":"n2",`+cur+`}`)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		require.NotNil(t, svc.updated)
 		assert.Equal(t, "n2", svc.updated.Name)
@@ -327,7 +383,7 @@ func TestTemplateHandler_UpdateTemplate_PartialMerge(t *testing.T) {
 
 	t.Run("envelope updates description", func(t *testing.T) {
 		handler, svc := newStoredTemplateHandler()
-		rec := updateTemplateRequest(handler, `{"template":{"description":"d2"}}`)
+		rec := updateTemplateRequest(handler, `{"template":{"description":"d2",`+cur+`}}`)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		require.NotNil(t, svc.updated)
 		assert.Equal(t, "d2", svc.updated.Description)
@@ -337,7 +393,7 @@ func TestTemplateHandler_UpdateTemplate_PartialMerge(t *testing.T) {
 
 	t.Run("present empty description clears it", func(t *testing.T) {
 		handler, svc := newStoredTemplateHandler()
-		rec := updateTemplateRequest(handler, `{"description":""}`)
+		rec := updateTemplateRequest(handler, `{"description":"",`+cur+`}`)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		require.NotNil(t, svc.updated)
 		assert.Empty(t, svc.updated.Description)
@@ -346,7 +402,7 @@ func TestTemplateHandler_UpdateTemplate_PartialMerge(t *testing.T) {
 
 	t.Run("present empty role is refused", func(t *testing.T) {
 		handler, svc := newStoredTemplateHandler()
-		rec := updateTemplateRequest(handler, `{"role":""}`)
+		rec := updateTemplateRequest(handler, `{"role":"",`+cur+`}`)
 		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 		assert.Zero(t, svc.updateCalls)
 	})
@@ -375,6 +431,22 @@ func TestTemplateHandler_UpdateTemplate_StaleUpdatedAt(t *testing.T) {
 		handler, svc := newStoredTemplateHandler()
 		current := storedTemplateUpdatedAt.Format(time.RFC3339Nano)
 		rec := updateTemplateRequest(handler, `{"template":{"name":"n2","updated_at":"`+current+`"}}`)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Equal(t, 1, svc.updateCalls)
+	})
+
+	// A v1 PUT without updated_at keeps the pre-F16 contract: the update
+	// applies without the read precondition (Codex P1 #2180).
+	t.Run("missing updated_at updates", func(t *testing.T) {
+		handler, svc := newStoredTemplateHandler()
+		rec := updateTemplateRequest(handler, `{"name":"n2"}`)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Equal(t, 1, svc.updateCalls)
+	})
+
+	t.Run("missing updated_at in an envelope updates", func(t *testing.T) {
+		handler, svc := newStoredTemplateHandler()
+		rec := updateTemplateRequest(handler, `{"template":{"name":"n2"}}`)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		assert.Equal(t, 1, svc.updateCalls)
 	})

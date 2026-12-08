@@ -16,7 +16,10 @@ package device
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
@@ -326,6 +329,73 @@ func TestTemplateService_Update(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "updated-template", retrieved.Name)
 	assert.Equal(t, "Updated description", retrieved.Description)
+}
+
+// TestTemplateService_Update_StaleRevision covers two writers that read the
+// same template through independent services over one store (the console
+// and daemon REST listeners, gRPC): the second update carries the revision
+// it read, which the first one replaced, and is refused rather than
+// overwriting it (Codex P1 #2180).
+func TestTemplateService_Update_StaleRevision(t *testing.T) {
+	ds := testTemplateServiceDatastore(t)
+	ctx := context.Background()
+
+	first, err := NewTemplateService(ds)
+	require.NoError(t, err)
+	second, err := NewTemplateService(ds)
+	require.NoError(t, err)
+
+	require.NoError(t, first.Save(ctx, &entities.DeviceTemplate{ID: 310, TenantID: "tenant-1", Name: "t0"}))
+
+	readA, err := first.Get(ctx, 310)
+	require.NoError(t, err)
+	readB, err := second.Get(ctx, 310)
+	require.NoError(t, err)
+	require.False(t, readA.UpdatedAt.IsZero(), "Save stamps a revision")
+
+	readA.Name = "from-a"
+	require.NoError(t, first.Update(ctx, readA))
+
+	readB.Name = "from-b"
+	err = second.Update(ctx, readB)
+	var stale ErrTemplateStale
+	require.ErrorAs(t, err, &stale)
+
+	got, err := second.Get(ctx, 310)
+	require.NoError(t, err)
+	assert.Equal(t, "from-a", got.Name)
+}
+
+// TestTemplateService_Update_ConcurrentSameRevision races writers holding
+// one read revision: exactly one of them lands (Codex P1 #2180).
+func TestTemplateService_Update_ConcurrentSameRevision(t *testing.T) {
+	ds := testTemplateServiceDatastore(t)
+	ctx := context.Background()
+
+	seed, err := NewTemplateService(ds)
+	require.NoError(t, err)
+	require.NoError(t, seed.Save(ctx, &entities.DeviceTemplate{ID: 311, TenantID: "tenant-1", Name: "t0"}))
+	read, err := seed.Get(ctx, 311)
+	require.NoError(t, err)
+
+	const writers = 8
+	var wg sync.WaitGroup
+	var landed atomic.Int32
+	for i := 0; i < writers; i++ {
+		svc, err := NewTemplateService(ds)
+		require.NoError(t, err)
+		tpl := *read
+		tpl.Name = fmt.Sprintf("w%d", i)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if svc.Update(ctx, &tpl) == nil {
+				landed.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	assert.Equal(t, int32(1), landed.Load())
 }
 
 func TestTemplateService_Update_NotFound(t *testing.T) {

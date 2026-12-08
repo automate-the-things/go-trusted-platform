@@ -594,7 +594,7 @@ func TestSDNService_FlushFlows_ValidationErrors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			resp, err := svc.FlushFlows(ctx, tt.req)
+			resp, err := svc.FlushFlows(withRootPeer(ctx), tt.req)
 			assert.Error(t, err)
 			assert.Nil(t, resp)
 			assert.Contains(t, err.Error(), tt.errorContains)
@@ -912,7 +912,7 @@ func TestSDNService_GetFlowStats_ValidationErrors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			resp, err := svc.GetFlowStats(ctx, tt.req)
+			resp, err := svc.GetFlowStats(withRootPeer(ctx), tt.req)
 			assert.Error(t, err)
 			assert.Nil(t, resp)
 			assert.Contains(t, err.Error(), tt.errorContains)

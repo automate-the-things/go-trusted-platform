@@ -29,3 +29,13 @@ func zoneServiceSeed(a *app.App) ([]zone.ZoneConfig, *netplan.Environment) {
 	}
 	return a.SDNConfig.Zones, a.SDNConfig.Environment
 }
+
+// zoneEnforcementBridge is the bridge initSDNPolicy
+// (pkg/daemon/commands/quarantine_init.go) hands ZoneFlowManager: the
+// configured OVS bridge of an enabled SDN config, else "".
+func zoneEnforcementBridge(a *app.App) string {
+	if a == nil || a.SDNConfig == nil || !a.SDNConfig.Enabled || a.SDNConfig.OVS == nil {
+		return ""
+	}
+	return a.SDNConfig.OVS.Bridge
+}

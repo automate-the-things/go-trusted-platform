@@ -192,8 +192,14 @@ func (h *TemplateHandler) UpdateTemplate(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
+	// A PUT that names the updated_at it read is refused (409 below) when
+	// the template changed since that read (F16). updated_at stays
+	// optional on this v1 route so existing full-replacement clients keep
+	// working (Codex P1 #2180); the service still refuses a write racing
+	// another writer between this handler's read and its save.
 	var wantUpdatedAt time.Time
-	if present("updated_at") {
+	checkUpdatedAt := present("updated_at") && req.UpdatedAt != ""
+	if checkUpdatedAt {
 		if wantUpdatedAt, err = time.Parse(time.RFC3339, req.UpdatedAt); err != nil {
 			h.responseWriter.Error400(w, r, ErrInvalidRequestBody{Reason: "updated_at must be RFC3339"})
 			return
@@ -211,7 +217,7 @@ func (h *TemplateHandler) UpdateTemplate(w http.ResponseWriter, r *http.Request)
 		handleServiceErr(h.responseWriter, w, r, err)
 		return
 	}
-	if present("updated_at") && !wantUpdatedAt.Equal(stored.UpdatedAt) {
+	if checkUpdatedAt && !wantUpdatedAt.Equal(stored.UpdatedAt) {
 		h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{
 			Code:    http.StatusConflict,
 			Error:   fmt.Sprintf("template %d was updated at %s, not %s: reload and retry", id, stored.UpdatedAt.Format(time.RFC3339Nano), req.UpdatedAt),
@@ -245,7 +251,19 @@ func (h *TemplateHandler) UpdateTemplate(w http.ResponseWriter, r *http.Request)
 	}
 	// TemplateRequest carries no BMC field, so the stored config always stays.
 
+	// templateEntity carries the stored revision: the service refuses the
+	// write if another writer (the other listener's handler, gRPC) replaced
+	// it after the read above (Codex P1 #2180).
 	if err := h.templateService.Update(r.Context(), &templateEntity); err != nil {
+		var stale device.ErrTemplateStale
+		if errors.As(err, &stale) {
+			h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{
+				Code:    http.StatusConflict,
+				Error:   stale.Error(),
+				Success: false,
+			})
+			return
+		}
 		h.logger.Errorf("failed to update template: id=%d error=%v", id, err)
 		handleServiceErr(h.responseWriter, w, r, err)
 		return

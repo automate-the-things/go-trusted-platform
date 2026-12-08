@@ -122,7 +122,7 @@ export default function IPAMPage() {
     remove: removePool,
     get: getPool,
     listAllocations,
-  } = useSDNIPAMPools(zoneFilter || undefined);
+  } = useSDNIPAMPools(zoneFilter || undefined, { enabled: !capsLoading && listCap.enabled });
   // Unique zone values of the last listing feed the filter dropdown.
   const zoneOptions = React.useMemo(
     () => Array.from(new Set(pools.map((p) => p.zone).filter((z): z is string => Boolean(z)))),

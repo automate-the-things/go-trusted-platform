@@ -548,11 +548,6 @@ export interface ListGatewayStateResponse {
   gateways: GatewaySnapshot[];
 }
 
-/** Response of the admitted-VTEP list of one gateway's overlay. */
-export interface ListGatewayAdmittedVTEPsResponse {
-  admitted_vteps: GatewayAdmittedVTEP[];
-  total: number;
-}
 
 /**
  * NAT64 translator health (RFC 6146).

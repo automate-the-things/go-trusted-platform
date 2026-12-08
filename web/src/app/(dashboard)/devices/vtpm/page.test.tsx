@@ -84,6 +84,12 @@ vi.mock('@/components/ui/select', async () => {
   };
 });
 
+// Main's page also mounts the bundle import dialog (#2836), which its own
+// tests cover; it is stubbed so this file's partial dialog mock suffices.
+vi.mock('./vtpm-import-dialog', () => ({
+  VTPMImportDialog: () => <button type="button">import-bundle</button>,
+}));
+
 vi.mock('@/components/ui/dialog', async () => {
   const React = await import('react');
   const Ctx = React.createContext<{ open: boolean; onOpenChange: (o: boolean) => void }>({
@@ -261,7 +267,8 @@ describe('VTPMPage', () => {
       render(<VTPMPage />);
       const r = rows()[2];
       expect(r.name).toBe('vm-XYZ');
-      expect(r.vmName).toBeUndefined();
+      // Main's page (#2836) maps a missing hostname to an empty VM name.
+      expect(r.vmName).toBe('');
       expect(r.updatedAt).toBeUndefined();
       expect(r.ekCertificate).toBeUndefined();
       const created = Date.parse(r.createdAt);
@@ -304,11 +311,13 @@ describe('VTPMPage', () => {
       expect(rows().map((r) => r.id)).toEqual(['b-1']);
     });
 
-    it('a state filter does not drop rows client-side', () => {
+    // Main's page (#2836, page.state-filter.test.tsx) filters by state
+    // client-side; every bundle row is active, so Migrating leaves none.
+    it('a state filter drops the rows in another state client-side', () => {
       render(<VTPMPage />);
       fireEvent.click(within(screen.getByTestId('select-state')).getByRole('button', { name: 'Migrating' }));
       expect(screen.getByTestId('select-state').dataset.value).toBe('migrating');
-      expect(rows()).toHaveLength(3);
+      expect(rows()).toHaveLength(0);
     });
 
     it('choosing All states clears the state filter', () => {

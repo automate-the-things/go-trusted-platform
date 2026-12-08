@@ -39,7 +39,7 @@ func mcpPortStateSetters(svc *SDNService) map[string]func(ctx context.Context, b
 }
 
 func TestMCPSDNSetPortState_AppliesStateAndIngressPolicing(t *testing.T) {
-	ctx := context.Background()
+	ctx := withRootPeer(context.Background())
 	for name := range mcpPortStateSetters(nil) {
 		t.Run(name, func(t *testing.T) {
 			mockClient := NewConfigurableMockOVSClient()
@@ -65,7 +65,7 @@ func TestMCPSDNSetPortState_AppliesStateAndIngressPolicing(t *testing.T) {
 }
 
 func TestMCPSDNSetPortState_Errors(t *testing.T) {
-	ctx := context.Background()
+	ctx := withRootPeer(context.Background())
 	cases := []struct {
 		name   string
 		bridge string
@@ -104,7 +104,7 @@ func TestMCPSDNSetPortState_Errors(t *testing.T) {
 }
 
 func TestMCPServiceProvider_SDNCreateBridge_NilService(t *testing.T) {
-	ctx := context.Background()
+	ctx := withRootPeer(context.Background())
 	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
 
 	t.Run("returns error when SDN service is nil", func(t *testing.T) {
@@ -119,7 +119,7 @@ func TestMCPServiceProvider_SDNCreateBridge_NilService(t *testing.T) {
 }
 
 func TestMCPServiceProvider_SDNDeleteBridge_NilService(t *testing.T) {
-	ctx := context.Background()
+	ctx := withRootPeer(context.Background())
 	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
 
 	t.Run("returns error when SDN service is nil", func(t *testing.T) {
@@ -134,7 +134,7 @@ func TestMCPServiceProvider_SDNDeleteBridge_NilService(t *testing.T) {
 }
 
 func TestMCPServiceProvider_SDNAddPort_NilService(t *testing.T) {
-	ctx := context.Background()
+	ctx := withRootPeer(context.Background())
 	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
 
 	t.Run("returns error when SDN service is nil", func(t *testing.T) {
@@ -149,7 +149,7 @@ func TestMCPServiceProvider_SDNAddPort_NilService(t *testing.T) {
 }
 
 func TestMCPServiceProvider_SDNDeletePort_NilService(t *testing.T) {
-	ctx := context.Background()
+	ctx := withRootPeer(context.Background())
 	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
 
 	t.Run("returns error when SDN service is nil", func(t *testing.T) {
@@ -164,7 +164,7 @@ func TestMCPServiceProvider_SDNDeletePort_NilService(t *testing.T) {
 }
 
 func TestMCPServiceProvider_SDNAddFlow_NilService(t *testing.T) {
-	ctx := context.Background()
+	ctx := withRootPeer(context.Background())
 	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
 
 	t.Run("returns error when SDN service is nil", func(t *testing.T) {
@@ -179,7 +179,7 @@ func TestMCPServiceProvider_SDNAddFlow_NilService(t *testing.T) {
 }
 
 func TestMCPServiceProvider_SDNDeleteFlow_NilService(t *testing.T) {
-	ctx := context.Background()
+	ctx := withRootPeer(context.Background())
 	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
 
 	t.Run("returns error when SDN service is nil", func(t *testing.T) {
@@ -194,7 +194,7 @@ func TestMCPServiceProvider_SDNDeleteFlow_NilService(t *testing.T) {
 }
 
 func TestMCPServiceProvider_SDNListFlows_NilService(t *testing.T) {
-	ctx := context.Background()
+	ctx := withRootPeer(context.Background())
 	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
 
 	t.Run("returns error when SDN service is nil", func(t *testing.T) {
@@ -209,11 +209,11 @@ func TestMCPServiceProvider_SDNListFlows_NilService(t *testing.T) {
 }
 
 func TestMCPServiceProvider_SDNFlushFlows_NilService(t *testing.T) {
-	ctx := context.Background()
+	ctx := withRootPeer(context.Background())
 	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
 
 	t.Run("returns error when SDN service is nil", func(t *testing.T) {
-		_, err := provider.SDNFlushFlows(ctx, "br0")
+		_, err := provider.SDNFlushFlows(withRootPeer(ctx), "br0")
 		if err == nil {
 			t.Fatal("expected error for nil SDN service")
 		}
@@ -224,7 +224,7 @@ func TestMCPServiceProvider_SDNFlushFlows_NilService(t *testing.T) {
 }
 
 func TestMCPServiceProvider_SDNCreateVLAN_NilService(t *testing.T) {
-	ctx := context.Background()
+	ctx := withRootPeer(context.Background())
 	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
 
 	t.Run("returns error when SDN service is nil", func(t *testing.T) {
@@ -239,7 +239,7 @@ func TestMCPServiceProvider_SDNCreateVLAN_NilService(t *testing.T) {
 }
 
 func TestMCPServiceProvider_SDNDeleteVLAN_NilService(t *testing.T) {
-	ctx := context.Background()
+	ctx := withRootPeer(context.Background())
 	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
 
 	t.Run("returns error when SDN service is nil", func(t *testing.T) {
@@ -254,7 +254,7 @@ func TestMCPServiceProvider_SDNDeleteVLAN_NilService(t *testing.T) {
 }
 
 func TestMCPServiceProvider_SDNListVLANs_NilService(t *testing.T) {
-	ctx := context.Background()
+	ctx := withRootPeer(context.Background())
 	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
 
 	t.Run("returns error when SDN service is nil", func(t *testing.T) {
@@ -269,7 +269,7 @@ func TestMCPServiceProvider_SDNListVLANs_NilService(t *testing.T) {
 }
 
 func TestMCPServiceProvider_SDNGetPortStats_NilService(t *testing.T) {
-	ctx := context.Background()
+	ctx := withRootPeer(context.Background())
 	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
 
 	t.Run("returns error when SDN service is nil", func(t *testing.T) {
@@ -284,11 +284,11 @@ func TestMCPServiceProvider_SDNGetPortStats_NilService(t *testing.T) {
 }
 
 func TestMCPServiceProvider_SDNGetFlowStats_NilService(t *testing.T) {
-	ctx := context.Background()
+	ctx := withRootPeer(context.Background())
 	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
 
 	t.Run("returns error when SDN service is nil", func(t *testing.T) {
-		_, err := provider.SDNGetFlowStats(ctx, "br0", "0x1")
+		_, err := provider.SDNGetFlowStats(withRootPeer(ctx), "br0", "0x1")
 		if err == nil {
 			t.Fatal("expected error for nil SDN service")
 		}

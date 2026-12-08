@@ -275,7 +275,13 @@ export class TPMService extends BaseService {
    * @returns Delete result
    */
   async deleteEK(request: DeleteEKRequest): Promise<ApiResponse<DeleteEKResponse>> {
-    return this.client.delete<DeleteEKResponse>(this.buildUrl('/ek'), undefined, toWireDeleteKey(request));
+    // Never retried: eviction names the object by handle alone, so a retry
+    // after a lost response could evict a replacement at that handle.
+    return this.client.delete<DeleteEKResponse>(
+      this.buildUrl('/ek'),
+      { retry: { enabled: false } },
+      toWireDeleteKey(request)
+    );
   }
 
   // =========================================================================
@@ -311,7 +317,13 @@ export class TPMService extends BaseService {
    * @returns Delete result
    */
   async deleteSRK(request: DeleteSRKRequest): Promise<ApiResponse<DeleteSRKResponse>> {
-    return this.client.delete<DeleteSRKResponse>(this.buildUrl('/srk'), undefined, toWireDeleteKey(request));
+    // Never retried: eviction names the object by handle alone, so a retry
+    // after a lost response could evict a replacement at that handle.
+    return this.client.delete<DeleteSRKResponse>(
+      this.buildUrl('/srk'),
+      { retry: { enabled: false } },
+      toWireDeleteKey(request)
+    );
   }
 
   // =========================================================================
@@ -590,7 +602,4 @@ export class TPMService extends BaseService {
     return this.client.post<TPMActivateCredentialResponse>(this.buildUrl('/activate-credential'), request);
   }
 
-  // ===========================================================================
-  // Certify
-  // ===========================================================================
 }

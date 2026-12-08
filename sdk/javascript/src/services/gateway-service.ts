@@ -28,8 +28,6 @@ import type {
   ListAllocationsResponse,
   GatewaySnapshot,
   ListGatewayStateResponse,
-  GatewayAdmittedVTEP,
-  ListGatewayAdmittedVTEPsResponse,
   GetNAT64StatusResponse,
 } from '../types/gateway.js';
 
@@ -129,26 +127,6 @@ export class GatewayService extends BaseService {
    */
   async deleteState(gatewayId: string): Promise<ApiResponse<void>> {
     return this.client.delete(this.buildUrl(`/state/${encodeURIComponent(gatewayId)}`));
-  }
-
-  /**
-   * List the VTEPs one gateway admitted to its overlay.
-   * GET /v1/gateway/state/{id}/admitted-vteps
-   */
-  async listAdmittedVTEPs(gatewayId: string): Promise<ApiResponse<ListGatewayAdmittedVTEPsResponse>> {
-    return this.client.get<ListGatewayAdmittedVTEPsResponse>(
-      this.buildUrl(`/state/${encodeURIComponent(gatewayId)}/admitted-vteps`)
-    );
-  }
-
-  /**
-   * Read one VTEP a gateway admitted to its overlay.
-   * GET /v1/gateway/state/{id}/admitted-vteps/{vtep}
-   */
-  async getAdmittedVTEP(gatewayId: string, vtep: string): Promise<ApiResponse<GatewayAdmittedVTEP>> {
-    return this.client.get<GatewayAdmittedVTEP>(
-      this.buildUrl(`/state/${encodeURIComponent(gatewayId)}/admitted-vteps/${encodeURIComponent(vtep)}`)
-    );
   }
 
   // =========================================================================
@@ -277,9 +255,12 @@ export class GatewayService extends BaseService {
    */
   async releaseIP(request: ReleaseIPRequest): Promise<ApiResponse<ReleaseIPResponse>> {
     // DELETE /gateway/ipam/allocations reads the address from the `ip` query
-    // parameter (router.go releaseIP).
+    // parameter (router.go releaseIP). Never retried: the lease is named by
+    // address alone, so a retry after a lost response could release a lease
+    // reallocated to another device in between.
     return this.client.delete<ReleaseIPResponse>(
-      this.buildUrl(`/ipam/allocations?ip=${encodeURIComponent(request.ip)}`)
+      this.buildUrl(`/ipam/allocations?ip=${encodeURIComponent(request.ip)}`),
+      { retry: { enabled: false } }
     );
   }
 

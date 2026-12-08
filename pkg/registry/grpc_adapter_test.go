@@ -743,3 +743,55 @@ func TestGRPCAdapter_ListPagesCountOnlyVisibleImages(t *testing.T) {
 		t.Fatalf("List all: %d artifacts, want 3", len(all.Artifacts))
 	}
 }
+
+// TestGRPCAdapter_ListBoundsThePage pins the page bound (Codex P1 #2180):
+// a zero or oversized limit answers at most registryListMaxLimit rows and
+// says HasMore, so no caller pulls the whole registry in one request.
+func TestGRPCAdapter_ListBoundsThePage(t *testing.T) {
+	ctx := context.Background()
+	reg := newTestRegistry(t)
+	a := NewGRPCAdapter(reg)
+
+	for _, tag := range []string{"v1", "v2", "v3"} {
+		if _, err := reg.PutManifest(ctx, "alpine", tag, "application/vnd.oci.image.manifest.v1+json", ociTestManifest()); err != nil {
+			t.Fatalf("PutManifest %s: %v", tag, err)
+		}
+	}
+
+	saved := registryListMaxLimit
+	registryListMaxLimit = 2
+	t.Cleanup(func() { registryListMaxLimit = saved })
+
+	for _, req := range []*grpcapi.RegistryListRequest{
+		{},
+		{Limit: 1 << 30},
+		{Limit: -1},
+	} {
+		resp, err := a.List(ctx, req)
+		if err != nil {
+			t.Fatalf("List(%+v): %v", req, err)
+		}
+		if len(resp.Artifacts) != 2 {
+			t.Errorf("List(%+v): %d artifacts, want the bound 2", req, len(resp.Artifacts))
+		}
+		if !resp.HasMore {
+			t.Errorf("List(%+v): HasMore false with a third image left", req)
+		}
+		// While HasMore, Total is a lower bound past this page, never
+		// the page length alone.
+		if resp.Total < 3 {
+			t.Errorf("List(%+v): Total %d, want at least offset+page+1 = 3", req, resp.Total)
+		}
+	}
+
+	last, err := a.List(ctx, &grpcapi.RegistryListRequest{Limit: 2, Offset: 2})
+	if err != nil {
+		t.Fatalf("List last page: %v", err)
+	}
+	if len(last.Artifacts) != 1 || last.HasMore {
+		t.Errorf("last page: %d artifacts HasMore=%v, want 1 and false", len(last.Artifacts), last.HasMore)
+	}
+	if last.Total != 3 {
+		t.Errorf("last page: Total %d, want the exact image count 3", last.Total)
+	}
+}

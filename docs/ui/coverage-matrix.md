@@ -400,9 +400,9 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `KeyManagementService.GetKeyVersions` | `GET /keys/{name}/versions` | `(dashboard)/kms/[id]/page.tsx` | - | `real-server/kms-key-detail.spec.ts` | covered |
 | `KeyManagementService.Encrypt` | `POST /encrypt/{name}` | `(dashboard)/kms/[id]/page.tsx` | - | `kms.spec.ts` | covered |
 | `KeyManagementService.Decrypt` | `POST /decrypt/{name}` | `(dashboard)/kms/[id]/page.tsx` | - | `kms.spec.ts` | covered |
-| `KeyManagementService.BatchEncrypt` | - | `(dashboard)/kms/page.tsx` | - | `real-server/kms.spec.ts` | gated-off: the console no longer serves batch-encrypt, batch-decrypt or rewrap (no REST route), so the batch card is hidden |
-| `KeyManagementService.BatchDecrypt` | - | `(dashboard)/kms/page.tsx` | - | `real-server/kms.spec.ts` | gated-off: the console no longer serves batch-encrypt, batch-decrypt or rewrap (no REST route), so the batch card is hidden |
-| `KeyManagementService.Rewrap` | - | `(dashboard)/kms/page.tsx` | - | `real-server/kms.spec.ts` | gated-off: the console no longer serves batch-encrypt, batch-decrypt or rewrap (no REST route), so the batch card is hidden |
+| `KeyManagementService.BatchEncrypt` | `POST /batch-encrypt` | `(dashboard)/kms/page.tsx` | - | `real-server/kms.spec.ts` | covered |
+| `KeyManagementService.BatchDecrypt` | `POST /batch-decrypt` | `(dashboard)/kms/page.tsx` | - | `real-server/kms.spec.ts` | covered |
+| `KeyManagementService.Rewrap` | `POST /rewrap` | `(dashboard)/kms/page.tsx` | - | `real-server/kms.spec.ts` | covered |
 | `KeyManagementService.Sign` | `POST /sign/{name}` | `(dashboard)/kms/[id]/page.tsx` | - | `kms.spec.ts` | covered |
 | `KeyManagementService.Verify` | `POST /verify/{name}` | `(dashboard)/kms/[id]/page.tsx` | - | `kms.spec.ts` | covered |
 | `KeyManagementService.Hash` | `POST /hash` | `(dashboard)/kms/page.tsx` | - | `real-server/kms.spec.ts` | covered |
@@ -661,14 +661,14 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `TPMService.Clear` | `POST /clear` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/provision/page.tsx` | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-provision-quote.spec.ts` | covered |
 | `TPMService.GetCapabilities` | `GET /capabilities` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/provision/page.tsx` | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-provision-quote.spec.ts` | covered |
 | `TPMService.GetPlatformAttributes` | `GET /platform` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/provision/page.tsx` | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-provision-quote.spec.ts` | covered |
-| `TPMService.CreateEK` | `POST /ek` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-keys.spec.ts` | covered |
+| `TPMService.CreateEK` | `POST /ek` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-keys.spec.ts` | partial: destructive EK/SRK writes are not run against the shared real server (the spec stops at a dismissed confirm) |
 | `TPMService.GetEK` | `GET /ek` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
 | `TPMService.GetEKCertificate` | `GET /ek/certificate` | `(dashboard)/tpm/keys/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
-| `TPMService.ImportEKCertificate` | `POST /ek/certificate` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx` | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-keys.spec.ts` | covered |
-| `TPMService.DeleteEK` | `DELETE /ek` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-keys.spec.ts` | covered |
-| `TPMService.CreateSRK` | `POST /srk` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-keys.spec.ts` | covered |
+| `TPMService.ImportEKCertificate` | `POST /ek/certificate` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx` | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-keys.spec.ts` | partial: destructive EK/SRK writes are not run against the shared real server (the spec stops at a dismissed confirm) |
+| `TPMService.DeleteEK` | `DELETE /ek` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-keys.spec.ts` | partial: destructive EK/SRK writes are not run against the shared real server (the spec stops at a dismissed confirm) |
+| `TPMService.CreateSRK` | `POST /srk` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-keys.spec.ts` | partial: destructive EK/SRK writes are not run against the shared real server (the spec stops at a dismissed confirm) |
 | `TPMService.GetSRK` | `GET /srk` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
-| `TPMService.DeleteSRK` | `DELETE /srk` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-keys.spec.ts` | covered |
+| `TPMService.DeleteSRK` | `DELETE /srk` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-keys.spec.ts` | partial: destructive EK/SRK writes are not run against the shared real server (the spec stops at a dismissed confirm) |
 | `TPMService.CreateAK` | `POST /ak` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/quote/page.tsx` | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-provision-quote.spec.ts` | covered |
 | `TPMService.GetAK` | `GET /ak` | `(dashboard)/tpm/credential/page.tsx`<br>`(dashboard)/tpm/quote/page.tsx` | - | `real-server/tpm-ops.spec.ts`<br>`real-server/tpm-provision-quote.spec.ts` | covered |
 | `TPMService.DeleteAK` | `DELETE /ak` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx` | - | `real-server/tpm-admin.spec.ts`<br>`real-server/tpm-keys.spec.ts` | covered |
@@ -750,7 +750,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | PlatformIAMService | 41 | 23 | 8 | 7 | 0 | 3 |
 | IDevIDService | 20 | 20 | 0 | 0 | 0 | 0 |
 | InvitationService | 7 | 4 | 0 | 3 | 0 | 0 |
-| KeyManagementService | 23 | 18 | 3 | 0 | 0 | 2 |
+| KeyManagementService | 23 | 21 | 0 | 0 | 0 | 2 |
 | LUKSService | 10 | 0 | 0 | 0 | 10 | 0 |
 | MessagingService | 8 | 0 | 0 | 0 | 0 | 8 |
 | NTPService | 3 | 3 | 0 | 0 | 0 | 0 |
@@ -766,10 +766,10 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | SDNService | 30 | 28 | 0 | 1 | 1 | 0 |
 | SwitchService | 5 | 5 | 0 | 0 | 0 | 0 |
 | TenantService | 19 | 4 | 4 | 11 | 0 | 0 |
-| TPMService | 31 | 31 | 0 | 0 | 0 | 0 |
+| TPMService | 31 | 26 | 5 | 0 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 14 | 8 | 0 | 1 | 0 |
-| **Total** | **532** | **353** | **31** | **58** | **54** | **36** |
+| **Total** | **532** | **351** | **33** | **58** | **54** | **36** |
 
 ## Proposed slices
 
@@ -794,7 +794,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 17. **PlatformIAMService (2/2): Policy, App**: 7 operations (2 missing, 5 partial): CreatePolicy, GetPolicy, UpdatePolicy, ValidatePolicy, TestPolicy, GetApp, UpdateApp.
 18. **IDevIDService: IDevID, IAK, IAKCSR, LDevID, IDevIDCertificate, IAKCertificate…**: done. CreateLDevID on `tpm/status` (`real-server/tpm-idevid.spec.ts`). Covered by #2055: GenerateIAK, HasIAK, DeleteIAK, CreateIAKCSR, InstallIAKCertificate, DeleteIAKCertificate (`devices/idevid/iak`); HasIDevID, InstallIDevIDCertificate, GetDeviceAttributes, FlushTransientContexts, ActivateCredential (`devices/idevid/identity`).
 19. **InvitationService: Invitation, InvitationByToken, AcceptInvitation**: 3 operations (3 missing, 0 partial): GetInvitation, GetInvitationByToken, AcceptInvitation.
-20. **KeyManagementService: Key, KeyStatus, KeyVersion, Encrypt, Decrypt, Rewrap…**: 13 operations (12 missing, 1 partial): ImportKey, UpdateKeyStatus, GetKeyVersions, BatchEncrypt, BatchDecrypt, Rewrap, Hash, HMAC, VerifyHMAC, GenerateRandom, GenerateDataKey, GenerateWrappedDataKey, BackendStatus. Done except five: BatchEncrypt, BatchDecrypt and Rewrap are gated-off (the console no longer serves them, so the batch card is hidden), and HMAC and VerifyHMAC are blocked: integration on the KMS pin-bump gap (#2735).
+20. **KeyManagementService: Key, KeyStatus, KeyVersion, Encrypt, Decrypt, Rewrap…**: 13 operations (12 missing, 1 partial): ImportKey, UpdateKeyStatus, GetKeyVersions, BatchEncrypt, BatchDecrypt, Rewrap, Hash, HMAC, VerifyHMAC, GenerateRandom, GenerateDataKey, GenerateWrappedDataKey, BackendStatus. Done except two: BatchEncrypt, BatchDecrypt and Rewrap are covered by the /kms Batch and rewrap card on the console listener; HMAC and VerifyHMAC are blocked: integration on the KMS pin-bump gap (#2735).
 21. **NTPService: Status, Source, Step**: 3 operations (3 missing, 0 partial): GetStatus, ListSources, Step.
 22. **OverlayService: VTEP, VNI, Tunnel, TunnelStat, RemoteMAC, MAC…**: 8 operations (7 missing, 1 partial): ListVTEPs, GetVTEP, DeleteVNI, ListTunnels, GetTunnelStats, ListRemoteMACs, ForgetMAC, GetOverlayStatus.
 23. **DNSService: Zone, Record, DNSSECStatus, Resolve, Register**: 10 operations (5 missing, 5 partial): GetZone, UpdateZone, SignZone, AddRecord, DeleteRecord, UpdateRecord, ListRecords, GetDNSSECStatus, Resolve, Register. (done: real-server/dns.spec.ts)
@@ -805,7 +805,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 28. **SDNService (2/2): NetworkZone**: 0 operations left: CreateNetworkZone, UpdateNetworkZone, DeleteNetworkZone and ListNetworkZones are performed by `(dashboard)/networking/zones/page.tsx` and visited by `real-server/networking-zones.spec.ts` (#2065).
 29. **SwitchService: Port, PortStatus, PortVLAN**: 5 operations (5 missing, 0 partial): ListPorts, EnablePort, DisablePort, GetPortStatus, SetPortVLAN.
 30. **TenantService: Tenant, TenantByName, Quota, Sync, TenantDEK, TenantDEKStatus…**: 15 operations (11 missing, 4 partial): ListTenants, CreateTenant, UpdateTenant, DeleteTenant, SuspendTenant, ResumeTenant, GetTenantByName, UpdateQuotas, CheckQuota, Sync, RotateTenantDEK, GetTenantDEKStatus, InitTenantBarrier, UnsealTenantBarrier, SealTenantBarrier.
-31. **TPMService (1/2): Provision, Clear, Capability, PlatformAttribute, EK, EKCertificate…**: 0 operations left: all 15 operations are covered. #2068 gives Provision, Clear, GetCapabilities, GetPlatformAttributes, CreateEK, DeleteEK, ImportEKCertificate, CreateSRK, DeleteSRK, CreateAK and DeleteAK a capability-gated control on `(dashboard)/tpm/admin/page.tsx` with `real-server/tpm-admin.spec.ts`; `(dashboard)/tpm/provision/page.tsx` and `(dashboard)/tpm/quote/page.tsx` (`real-server/tpm-provision-quote.spec.ts`) and `(dashboard)/tpm/keys/page.tsx` (`real-server/tpm-keys.spec.ts`, which runs the destructive EK/SRK writes) perform them too; Quote and VerifyQuote on `(dashboard)/tpm/quote/page.tsx` and Certify on `(dashboard)/tpm/credential/page.tsx` with `real-server/tpm-ops.spec.ts`. (done)
+31. **TPMService (1/2): Provision, Clear, Capability, PlatformAttribute, EK, EKCertificate…**: 5 operations left (0 missing, 5 partial): CreateEK, DeleteEK, ImportEKCertificate, CreateSRK and DeleteSRK. #2068 gives each a capability-gated control through the SDK on `(dashboard)/tpm/admin/page.tsx`, but `real-server/tpm-admin.spec.ts` stops the destructive EK/SRK writes at a dismissed confirm (they are not run against the shared real server). Covered by #2068: Provision, Clear, GetCapabilities, GetPlatformAttributes, CreateAK, GetAK and DeleteAK on `(dashboard)/tpm/admin/page.tsx` with `real-server/tpm-admin.spec.ts`; Quote and VerifyQuote on `(dashboard)/tpm/quote/page.tsx` and Certify on `(dashboard)/tpm/credential/page.tsx` with `real-server/tpm-ops.spec.ts`; `(dashboard)/tpm/provision/page.tsx` and `(dashboard)/tpm/quote/page.tsx` (`real-server/tpm-provision-quote.spec.ts`) and `(dashboard)/tpm/keys/page.tsx` (`real-server/tpm-keys.spec.ts`, which reads the keys and offers the lifecycle controls without clicking them) perform them too.
 32. **TPMService (2/2): EventLog, PCR, Credential, Random**: covered (#2069): the 5 operations GetEventLog, ExtendPCR, MakeCredential, ActivateCredential and GetRandom, plus GetAK (its AK name fills the credential page), each through the SDK with a capability-gated control and `real-server/tpm-ops.spec.ts`.
 33. **VPNService: Peer, Status, PosturePolicy**: 8 operations (0 missing, 8 partial): EnrolPeer, ListPeers, RevokePeer, GetStatus, GetPosturePolicy, SetPosturePolicy, DeletePosturePolicy, ListPosturePolicies.
 34. **VTPMService (1/2): Bundle, Template, BundlePath, TPMSocketPath, NVRAMPath**: 0 operations left (0 missing, 0 partial). (done: ImportBundle, GetBundle, ValidateBundle, CreateTemplate, GetTemplate, DeleteTemplate, ListTemplates, CloneTemplate, GetBundlePath, GetTPMSocketPath, GetNVRAMPath)
