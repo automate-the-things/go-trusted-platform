@@ -22,6 +22,7 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/authenticode/authenticodetest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/diskimage/diskimagetest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/diskimage/measure"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/iso"
@@ -162,7 +163,7 @@ func TestPublishManifestRegistersTheSignedManifest(t *testing.T) {
 
 	reg := &fakeRegistrar{}
 	image := filepath.Join(t.TempDir(), "trusted-platform-rpi.img")
-	cfg := &BuildConfig{ManifestKey: "kms://build/manifest", KMSClients: pki.clients(), ReferenceValues: reg}
+	cfg := &BuildConfig{ManifestKey: "kms://build/manifest", KMSClients: pki.clients(), ReferenceValues: reg, Register: true}
 	path, registered, err := cfg.publishManifest(context.Background(), image, sum, target, manifestBanks())
 	if err != nil || !registered {
 		t.Fatalf("publishManifest: registered %v, err %v", registered, err)
@@ -359,11 +360,10 @@ func TestCreateRefusesASecureBootBuildWithoutAPlatformClient(t *testing.T) {
 	}
 }
 
-// TestPublishManifestSkipsRegistrationWithoutARegistrar: the pinned
-// go-quicbaas SDK has no reference-values client, so with no registrar
-// publishManifest refuses a measured build it cannot register: docs/SPEC.md:57
-// requires every image's signed manifest in the reference-values store, so a
-// missing registrar is a MeasureError, never a success (Codex P1, #1907).
+// TestPublishManifestRefusesWithoutARegistrar: a build asked to register
+// (BuildConfig.Register, create --register) with no reference-values
+// registrar is a MeasureError, never a success (Codex P1, #1907): the
+// pinned go-quicbaas SDK has no reference-values client yet.
 func TestPublishManifestRefusesWithoutARegistrar(t *testing.T) {
 	pki := newManifestPKI(t)
 	target, err := NewTarget("rpi", "")
@@ -373,7 +373,7 @@ func TestPublishManifestRefusesWithoutARegistrar(t *testing.T) {
 	digest := sha256.Sum256([]byte("the image"))
 	sum := hex.EncodeToString(digest[:])
 	image := filepath.Join(t.TempDir(), "trusted-platform-rpi.img")
-	cfg := (&BuildConfig{ManifestKey: "kms://build/manifest", KMSClients: pki.clients()}).withDefaults()
+	cfg := (&BuildConfig{ManifestKey: "kms://build/manifest", KMSClients: pki.clients(), Register: true}).withDefaults()
 	_, registered, err := cfg.publishManifest(context.Background(), image, sum, target, manifestBanks())
 	var me *MeasureError
 	if !errors.As(err, &me) || registered {
@@ -413,6 +413,7 @@ func TestCreateReportsAnUnknownTargetBeforeAMissingRegistrar(t *testing.T) {
 	cfg.ISO.SecureBoot = true
 	cfg.KMSClients = newManifestPKI(t).clients()
 	cfg.ReferenceValues = nil
+	cfg.Register = true
 	var ue *UnknownTargetError
 	res, err := Create(context.Background(), cfg)
 	if !errors.As(err, &ue) || res != nil {
@@ -424,10 +425,10 @@ func TestCreateReportsAnUnknownTargetBeforeAMissingRegistrar(t *testing.T) {
 }
 
 // TestCreateRefusesAMeasuredBuildWithoutARegistrarBeforeAssembly: a Secure
-// Boot build is the measured one and docs/SPEC.md:57 needs its manifest
-// registered, so with no reference-values registrar Create refuses it at
-// configuration, before it stages media, removes the earlier manifest or
-// assembles: the earlier image and its manifest are left untouched.
+// Boot build asked to register its manifest (BuildConfig.Register) with no
+// reference-values registrar is refused at configuration, before it stages
+// media, removes the earlier manifest or assembles: the earlier image and
+// its manifest are left untouched.
 func TestCreateRefusesAMeasuredBuildWithoutARegistrarBeforeAssembly(t *testing.T) {
 	t.Parallel()
 	rec := &diskimagetest.Runner{}
@@ -435,6 +436,7 @@ func TestCreateRefusesAMeasuredBuildWithoutARegistrarBeforeAssembly(t *testing.T
 	cfg.ISO.SecureBoot = true
 	cfg.KMSClients = newManifestPKI(t).clients()
 	cfg.ReferenceValues = nil
+	cfg.Register = true
 	if err := os.MkdirAll(filepath.Dir(cfg.Output), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -469,5 +471,74 @@ func TestCreateRefusesAMeasuredBuildWithoutARegistrarBeforeAssembly(t *testing.T
 		if !bytes.Equal(got, want) {
 			t.Errorf("%s = %q, want the earlier %q", path, got, want)
 		}
+	}
+}
+
+// TestPublishManifestWritesWithoutRegisterAndNoRegistrar: registration is
+// opt-in (docs/plans/669.md, slice 5): a measured build that does not ask
+// to register writes and verifies its signed manifest beside the image and
+// reports it unregistered, with or without a registrar (Codex P1 at
+// 6fadf6cd: the default Secure Boot build must still produce an image).
+func TestPublishManifestWritesWithoutRegisterAndNoRegistrar(t *testing.T) {
+	pki := newManifestPKI(t)
+	target, err := NewTarget("rpi", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte("the image"))
+	sum := hex.EncodeToString(digest[:])
+	for name, reg := range map[string]ReferenceValueRegistrar{"no registrar": nil, "a registrar": &fakeRegistrar{}} {
+		image := filepath.Join(t.TempDir(), "trusted-platform-rpi.img")
+		cfg := (&BuildConfig{ManifestKey: "kms://build/manifest", KMSClients: pki.clients(), ReferenceValues: reg}).withDefaults()
+		path, registered, err := cfg.publishManifest(context.Background(), image, sum, target, manifestBanks())
+		if err != nil || registered {
+			t.Fatalf("%s: registered %v, err %v, want an unregistered manifest", name, registered, err)
+		}
+		if path != ManifestPath(image) {
+			t.Errorf("%s: manifest %q, want %q", name, path, ManifestPath(image))
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("%s: no manifest beside the image: %v", name, err)
+		}
+		if f, ok := reg.(*fakeRegistrar); ok && f.sum != "" {
+			t.Errorf("%s: registered %q without Register", name, f.sum)
+		}
+	}
+}
+
+// TestCreateAcceptsASecureBootBuildWithoutARegistrar: the default build
+// (Secure Boot on, Register off, no registrar) is not refused at
+// configuration; it goes on to stage, assemble and measure.
+func TestCreateAcceptsASecureBootBuildWithoutARegistrar(t *testing.T) {
+	t.Parallel()
+	rec := &diskimagetest.Runner{}
+	cfg := buildConfigForTest(t, "qemu-virt", rec)
+	cfg.ISO.SecureBoot = true
+	cfg.ISO.GenerateKeys = false
+	cfg.KMSClients = newManifestPKI(t).clients()
+	cfg.ReferenceValues = nil
+	authenticodetest.WriteKeyPair(t, cfg.ISO.KeysDir)
+	for _, role := range []string{"PK", "KEK"} {
+		_, certPath := authenticodetest.WriteKeyPair(t, t.TempDir())
+		data, err := os.ReadFile(certPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cfg.ISO.KeysDir, role+".crt"), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := Create(context.Background(), cfg)
+	if errors.Is(err, errNoRegistrar) {
+		t.Fatalf("a default Secure Boot build was refused for its registrar: %v", err)
+	}
+	// The stand-in container writes an image with no partition table, so
+	// the build reaches measurement and stops there: past configuration.
+	var me *MeasureError
+	if !errors.As(err, &me) {
+		t.Fatalf("err %v, want the build to reach measurement", err)
+	}
+	if len(rec.Calls) == 0 {
+		t.Error("the build never ran the container")
 	}
 }

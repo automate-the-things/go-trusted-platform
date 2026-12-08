@@ -50,3 +50,26 @@ func TestProductionReferenceValuesUnavailable(t *testing.T) {
 		t.Fatalf("referenceValues() = %v, want nil until the SDK carries PutReferenceValues", reg)
 	}
 }
+
+// TestCreateRegisterFlag: registration is opt-in. create --register is off
+// by default, so a default Secure Boot build is not refused for want of a
+// registrar, and the flag reaches BuildConfig.Register with the manifest
+// key and certificate.
+func TestCreateRegisterFlag(t *testing.T) {
+	create, _, _ := NewCommand(nil).Find([]string{"create"})
+	flag := create.Flags().Lookup("register")
+	if flag == nil {
+		t.Fatal("create lacks --register")
+	}
+	if flag.DefValue != "false" {
+		t.Errorf("--register default = %s, want false", flag.DefValue)
+	}
+	for _, register := range []bool{false, true} {
+		flags := &createFlags{manifestKey: "kms://k", manifestCert: "c", register: register}
+		build := &pkgdiskimage.BuildConfig{}
+		flags.applyManifest(build)
+		if build.Register != register || build.ManifestKey != "kms://k" || build.ManifestCert != "c" {
+			t.Errorf("register %v: BuildConfig %+v", register, build)
+		}
+	}
+}
