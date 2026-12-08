@@ -568,7 +568,7 @@ The table keeps run 67833's suite times for the keys; the legs are now seven
 | 1 | `acme`, `authenticode`, `ca` | about 1 min (8.9 less `iso` 7.9) | about 2.5 min |
 | 2 | `ceremony`, `cli`, `container`, `sdn` | 3.7 min | about 5 min |
 | 3 | `daemon`, `device`, `dns`, `sdn-stress` | 5.5 min (`sdn-stress` 4.5) | about 7 min |
-| 4 | `helpers`, `ipxe`, `installer`, `e2e`, `root`, `attestation`, `fido2`, `iam`, `iso-vm`, `kms`, `luks`, `ntp`, `objectstorage` | 3.8 min (with `sdk`, since moved to `pkg/storage/quicbaas`'s unit suite; before `iso-vm`) | about 5.5 min, plus `iso-vm` (go test timeout 55 min) |
+| 4 | `helpers`, `avrenroll`, `ipxe`, `installer`, `e2e`, `root`, `attestation`, `fido2`, `iam`, `iso-vm`, `kms`, `luks`, `ntp`, `objectstorage` | 3.8 min (with `sdk`, since moved to `pkg/storage/quicbaas`'s unit suite; before `iso-vm`) | about 5.5 min, plus `iso-vm` (go test timeout 55 min) |
 | 5 | `piv`, `provision`, `proxy`, `registry`, `secrets`, `tenant`, `vpn` | part of the old leg 5's 12 min | under 10 min |
 | 6 | `vtpm`, `tpm`, `compute` | part of the old leg 5's 12 min | under 10 min |
 | 7 | `iso` | 7.9 min (with the VM tests now in `iso-vm`) | about 9 min |
