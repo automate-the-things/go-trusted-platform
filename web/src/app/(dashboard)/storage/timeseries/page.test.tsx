@@ -4,10 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import TimeSeriesPage from "./page";
 
-// #1826: the time series page shows its sample metrics, runs an aggregation
-// over the range and bucket the operator picks, deletes a metric's data and
-// explains metric creation. The client is a stable fake so the real
-// useMutation hook runs against it.
+// #1826: the time series page starts with no metrics (the service has no
+// list operation, #2033), lists each metric the operator queries, runs an
+// aggregation over the range and bucket the operator picks and deletes a
+// metric's data. The client is a stable fake so the real useMutation hook
+// runs against it.
 
 const ts = { aggregate: vi.fn(), query: vi.fn(), deleteRange: vi.fn() };
 const client = { quicBaaSTimeSeries: ts };
@@ -65,9 +66,29 @@ vi.mock("@/components/ui/select", () => {
 });
 
 function rowFor(name: string): HTMLElement {
-  const row = screen.getByText(name).closest("tr");
+  const row = screen.queryAllByText(name).map((el) => el.closest("tr")).find((tr) => tr !== null);
   if (!row) throw new Error(`no table row for ${name}`);
   return row;
+}
+
+async function openQueryDialog(metric: string) {
+  fireEvent.click(screen.getByRole("button", { name: /Query Data/ }));
+  const input = (await screen.findByLabelText("Metric Name")) as HTMLInputElement;
+  fireEvent.change(input, { target: { value: metric } });
+  return input;
+}
+
+// Queries each metric through the Query Data dialog, so the table lists it,
+// then closes the dialog.
+async function queryMetrics(...names: string[]) {
+  const input = await openQueryDialog(names[0]);
+  for (const name of names) {
+    fireEvent.change(input, { target: { value: name } });
+    fireEvent.click(screen.getByRole("button", { name: "Run Query" }));
+    await waitFor(() => rowFor(name));
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByLabelText("Metric Name")).toBeNull());
 }
 
 function selectRows(...names: string[]) {
@@ -103,25 +124,28 @@ describe("TimeSeriesPage", () => {
     vi.unstubAllGlobals();
   });
 
-  it("shows the sample metrics with their type, unit, retention and label count", async () => {
+  it("starts with no metrics and says the service does not list them", async () => {
     render(<TimeSeriesPage />);
-    const cpu = within(await screen.findByText("cpu.usage").then(() => rowFor("cpu.usage")));
-    expect(cpu.getByText("gauge")).toBeTruthy();
-    expect(cpu.getByText("percent")).toBeTruthy();
-    expect(cpu.getByText("30d")).toBeTruthy();
-    expect(cpu.getByText("1 label")).toBeTruthy();
-    expect(within(rowFor("requests.total")).getByText("counter")).toBeTruthy();
-    expect(within(rowFor("requests.total")).getByText("90d")).toBeTruthy();
-    expect(within(rowFor("request.latency")).getByText("histogram")).toBeTruthy();
+    expect(await screen.findByText("Metrics are not listed")).toBeTruthy();
+    expect(screen.getByText(/Use Query Data to read a metric by name/)).toBeTruthy();
+    expect(screen.queryByText("cpu.usage")).toBeNull();
+    expect(screen.queryByText("memory.used")).toBeNull();
+    expect(stat("Total Metrics")).toBe("0");
+    expect(screen.queryByRole("button", { name: /Refresh/ })).toBeNull();
   });
 
-  it("counts the metrics by type", async () => {
+  it("lists each queried metric once, with what the service does not report as -", async () => {
     render(<TimeSeriesPage />);
-    await screen.findByText("cpu.usage");
-    expect(stat("Total Metrics")).toBe("4");
-    expect(stat("Counters")).toBe("1");
-    expect(stat("Gauges")).toBe("2");
-    expect(stat("Histograms")).toBe("1");
+    await queryMetrics("cpu.usage", "memory.used", "cpu.usage");
+    const cpu = within(rowFor("cpu.usage"));
+    expect(cpu.getByText("0 labels")).toBeTruthy();
+    expect(cpu.getAllByText("-").length).toBeGreaterThanOrEqual(4);
+    expect(rowFor("memory.used")).toBeTruthy();
+    expect(screen.queryByText("Metrics are not listed")).toBeNull();
+    expect(stat("Total Metrics")).toBe("2");
+    expect(stat("Counters")).toBe("0");
+    expect(stat("Gauges")).toBe("0");
+    expect(stat("Histograms")).toBe("0");
   });
 
   it("refuses to query without a metric name", async () => {
@@ -138,7 +162,8 @@ describe("TimeSeriesPage", () => {
 
   it("aggregates the metric of the row over the range, by hourly average by default", async () => {
     render(<TimeSeriesPage />);
-    await screen.findByText("cpu.usage");
+    await queryMetrics("cpu.usage");
+    ts.aggregate.mockClear();
     const metric = await openQueryFor("cpu.usage");
     expect(metric.value).toBe("cpu.usage");
     fireEvent.change(screen.getByLabelText("Start Time"), { target: { value: "2026-11-01T00:00" } });
@@ -159,8 +184,7 @@ describe("TimeSeriesPage", () => {
 
   it("shows the first ten buckets, a null value and how many more there are", async () => {
     render(<TimeSeriesPage />);
-    await screen.findByText("cpu.usage");
-    await openQueryFor("memory.used");
+    await openQueryDialog("memory.used");
     fireEvent.click(screen.getByRole("button", { name: "Run Query" }));
     expect(await screen.findByText("12 buckets, 5ms execution time")).toBeTruthy();
     expect(screen.getByText("null")).toBeTruthy();
@@ -186,8 +210,7 @@ describe("TimeSeriesPage", () => {
   it("reports no buckets when the aggregation returns none", async () => {
     ts.aggregate.mockResolvedValue(ok({ executionTimeMs: 1 }));
     render(<TimeSeriesPage />);
-    await screen.findByText("cpu.usage");
-    await openQueryFor("cpu.usage");
+    await openQueryDialog("cpu.usage");
     fireEvent.click(screen.getByRole("button", { name: "Run Query" }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ description: "0 buckets returned" })));
     expect(screen.queryByText("Aggregation Result")).toBeNull();
@@ -196,19 +219,21 @@ describe("TimeSeriesPage", () => {
   it("reports a refused aggregation", async () => {
     ts.aggregate.mockResolvedValue(refused("unknown metric"));
     render(<TimeSeriesPage />);
-    await screen.findByText("cpu.usage");
-    await openQueryFor("cpu.usage");
+    await openQueryDialog("cpu.usage");
     fireEvent.click(screen.getByRole("button", { name: "Run Query" }));
     await waitFor(() =>
       expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Aggregation failed", description: "unknown metric" })),
     );
     expect(screen.queryByText("Aggregation Result")).toBeNull();
+    // A refused metric is not listed.
+    expect(screen.queryByText("cpu.usage")).toBeNull();
+    expect(screen.getByText("Metrics are not listed")).toBeTruthy();
   });
 
   it("deletes all of a metric's data only after confirmation", async () => {
     vi.stubGlobal("confirm", vi.fn().mockReturnValueOnce(false).mockReturnValue(true));
     render(<TimeSeriesPage />);
-    await screen.findByText("cpu.usage");
+    await queryMetrics("cpu.usage", "request.latency");
     const del = () => within(rowFor("request.latency")).getByRole("menuitem", { name: /Delete Data/ });
     fireEvent.click(del());
     expect(ts.deleteRange).not.toHaveBeenCalled();
@@ -226,7 +251,7 @@ describe("TimeSeriesPage", () => {
     vi.stubGlobal("confirm", vi.fn(() => true));
     ts.deleteRange.mockResolvedValueOnce(ok({})).mockResolvedValueOnce(refused("retention lock"));
     render(<TimeSeriesPage />);
-    await screen.findByText("cpu.usage");
+    await queryMetrics("cpu.usage", "request.latency");
     fireEvent.click(within(rowFor("cpu.usage")).getByRole("menuitem", { name: /Delete Data/ }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ description: "0 data points deleted" })));
     fireEvent.click(within(rowFor("cpu.usage")).getByRole("menuitem", { name: /Delete Data/ }));
@@ -235,19 +260,20 @@ describe("TimeSeriesPage", () => {
     );
   });
 
-  it("explains that metrics are created on insert and closes the dialog", async () => {
+  it("offers no Create Metric dialog and no Coming Soon toast", async () => {
     render(<TimeSeriesPage />);
-    fireEvent.click(screen.getByRole("button", { name: /Create Metric/ }));
-    fireEvent.click(await screen.findByRole("button", { name: "Got It" }));
-    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Coming Soon" })));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Got It" })).toBeNull());
+    await screen.findByText("Metrics are not listed");
+    expect(screen.queryByRole("button", { name: /Create Metric/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Learn how to create metrics/ })).toBeNull();
+    expect(screen.queryByText("Coming Soon")).toBeNull();
+    expect(toast).not.toHaveBeenCalled();
   });
 
   it("deletes nothing when the bulk delete is not confirmed", async () => {
     const confirm = vi.fn(() => false);
     vi.stubGlobal("confirm", confirm);
     render(<TimeSeriesPage />);
-    await screen.findByText("cpu.usage");
+    await queryMetrics("cpu.usage", "request.latency");
     selectRows("cpu.usage", "request.latency");
     fireEvent.click(screen.getByRole("button", { name: "Delete selected data (2)" }));
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Delete all data for 2 selected metrics?"));
@@ -261,7 +287,7 @@ describe("TimeSeriesPage", () => {
       vi.stubGlobal("confirm", vi.fn(() => true));
       ts.deleteRange.mockResolvedValueOnce(refused("retention lock")).mockResolvedValueOnce(ok({ deletedCount: 3 }));
       render(<TimeSeriesPage />);
-      await screen.findByText("cpu.usage");
+      await queryMetrics("cpu.usage", "request.latency");
       selectRows("cpu.usage", "request.latency");
       fireEvent.click(screen.getByRole("button", { name: "Delete selected data (2)" }));
       await waitFor(() => expect(ts.deleteRange).toHaveBeenCalledTimes(2));
