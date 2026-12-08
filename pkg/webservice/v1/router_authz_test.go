@@ -365,7 +365,11 @@ func newGatedTestRouter(t *testing.T, registry *testHandlerRegistry) *mux.Router
 	registry.bootHandler = &probeBootHandler{}
 	registry.mtls = middleware.NewMTLSMiddleware(logger, respWriter, x509.NewCertPool())
 	registry.adminClaim = adminClaimFixture(t, logger, respWriter)
-	registry.tenantID = "system"
+	// The configured tenant defaults to the system tenant; a test that
+	// configures another one keeps it (#2042).
+	if registry.tenantID == "" {
+		registry.tenantID = "system"
+	}
 
 	v1Router := NewRouter(logger, &stubCA{}, nil, nil, registry, respWriter)
 
