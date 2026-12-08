@@ -145,7 +145,6 @@ jobs:
           CLAUDE_REVIEW_SOCKET: ${{ vars.CLAUDE_REVIEW_SOCKET }}
           CLAUDE_REVIEW_IMAGE: ${{ vars.CLAUDE_REVIEW_IMAGE }}
         run: |
-          # shellcheck disable=SC2015 # A && B || C is intended in this script (handbook template v1.1.0)
           set -euo pipefail
           umask 077
           W=$(mktemp -d)
@@ -171,6 +170,7 @@ jobs:
           stop() { echo "$1 Claude does not review $EVENT_SHA."; echo "state=stop" >> "$GITHUB_OUTPUT"; exit 0; }
           unavailable() { echo "::error::Claude cannot review $EVENT_SHA: $1."; { echo "state=unavailable"; echo "why=$1"; } >> "$GITHUB_OUTPUT"; exit 0; }
           [ -n "$REVIEWER" ] || die "vars.CODEX_REVIEWER is not set: the reviewer account is unknown"
+          # shellcheck disable=SC2015 # a failed test runs die (or exits), which is intended
           [[ $PR_NUM =~ ^[1-9][0-9]{0,8}$ ]] && [[ $EVENT_SHA =~ ^[0-9a-f]{40}$ ]] || die "the inputs name no PR number or head"
           start=$(date +%s) quiet=0
           while :; do
@@ -212,6 +212,7 @@ jobs:
             die "cannot read CI Gate on $EVENT_SHA"
           [ "$ci" = success ] || stop "CI Gate on $EVENT_SHA is $ci, not green."
           base_sha=$(jq -r '.base.sha // empty' <<<"$pr") base_ref=$(jq -r '.base.ref // empty' <<<"$pr")
+          # shellcheck disable=SC2015 # a failed test runs die (or exits), which is intended
           [[ $base_sha =~ ^[0-9a-f]{40}$ ]] && [[ $base_ref =~ ^[A-Za-z0-9._/-]+$ ]] || die "PR $PR_NUM names no base"
           # Infra's interface, checked here so no job waits on a pool or a
           # socket that is not there.
@@ -245,7 +246,6 @@ jobs:
         env:
           GH_READ: ${{ github.token }}
         run: |
-          # shellcheck disable=SC2015 # A && B || C is intended in this script (handbook template v1.1.0)
           set -euo pipefail
           CW=$RUNNER_TEMP/claude-review
           rm -rf "$CW" "$RUNNER_TEMP/review-usage-claude"
@@ -259,6 +259,7 @@ jobs:
             case "$code" in 2??) cat "$CW/gha.out" ;; *) echo "::warning::GET $1 answered HTTP $code" >&2; return 1 ;; esac
           }
           unavailable() { echo "::warning::Claude cannot review $EVENT_SHA: $1."; { echo "verdict=unavailable"; echo "why=$1"; } >> "$GITHUB_OUTPUT"; rm -f "$CW/gha.hdr"; exit 0; }
+          # shellcheck disable=SC2015 # a failed test runs die (or exits), which is intended
           [[ $PR_NUM =~ ^[1-9][0-9]{0,8}$ ]] && [[ $EVENT_SHA =~ ^[0-9a-f]{40}$ ]] && [[ $BASE_SHA =~ ^[0-9a-f]{40}$ ]] ||
             { echo "::error::the inputs name no PR number, head or base"; exit 1; }
           pr=$(gha "/pulls/$PR_NUM") || unavailable "the pull request cannot be read"
@@ -407,7 +408,6 @@ jobs:
       - name: Post the fallback verdict
         id: post
         run: |
-          # shellcheck disable=SC2015 # A && B || C is intended in this script (handbook template v1.1.0)
           set -euo pipefail
           shopt -s inherit_errexit
           umask 077
@@ -433,6 +433,7 @@ jobs:
           }
           [ -n "$REVIEWER" ] || die "vars.CODEX_REVIEWER is not set: the reviewer account is unknown"
           [[ $ROUND =~ ^[0-9]+$ ]] || die "the wait job gave no round number"
+          # shellcheck disable=SC2015 # a failed test runs die (or exits), which is intended
           [[ $PR_NUM =~ ^[1-9][0-9]{0,8}$ ]] && [[ $EVENT_SHA =~ ^[0-9a-f]{40}$ ]] || die "the inputs name no PR number or head"
           s=$EVENT_SHA
           who="Claude review (model $CLAUDE_MODEL)"
@@ -467,6 +468,7 @@ jobs:
               {event: $e, commit_id: $s,
                body: ("<!-- codex-review:verdict head=\($s) round=\($r) -->\n\($mk)\n## \($who): \($t)\n\nHead `\($s[0:12])`, round \($r), [run](\($u)). \($why) (code-review-claude.yml v1.1.0).\n\n" + ($b[0:60000]))}' > "$WORK/review.json"
           got=$(api POST "/pulls/$PR_NUM/reviews" "$WORK/review.json")
+          # shellcheck disable=SC2015 # a failed test runs die (or exits), which is intended
           [ "$(jq -r '.state' <<<"$got")" = "$want" ] && [ "$(jq -r '.user.login' <<<"$got")" = "$REVIEWER" ] ||
             die "GitHub did not file the $who as $want under $REVIEWER"
           echo "filed=$want" >> "$GITHUB_OUTPUT"
@@ -511,7 +513,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # shellcheck disable=SC2015 # A && B || C is intended in this script (handbook template v1.1.0)
           set -euo pipefail
           umask 077
           W=$(mktemp -d)
@@ -547,6 +548,7 @@ jobs:
             fi
             exit 1
           }
+          # shellcheck disable=SC2015 # a failed test runs die (or exits), which is intended
           [[ $PR_NUM =~ ^[1-9][0-9]{0,8}$ ]] && [[ $EVENT_SHA =~ ^[0-9a-f]{40}$ ]] || die "the inputs name no PR number or head"
           case "$WAIT_RESULT:$WAIT_STATE" in
             success:review) ;;
