@@ -206,7 +206,7 @@ func runLUKSScenario(t *testing.T, ctx context.Context, cmd LUKSCommands, loop *
 	t.Run("RemoveKey", func(t *testing.T) {
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		req := &lukssdk.RemoveKeyRequest{Device: device, Slot: 1}
+		req := &lukssdk.RemoveKeyRequest{Device: device, Slot: 1, Confirm: true}
 		_, err := cmd.RemoveKey(cctx, req)
 		if err == nil {
 			return
