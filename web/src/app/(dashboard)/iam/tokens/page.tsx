@@ -32,6 +32,12 @@ import { Plus, Key, Clock, AlertCircle, Loader2, Copy, Check } from 'lucide-reac
 import { formatDistanceToNow } from 'date-fns';
 import { VerifyTokenCard } from './verify-token-card';
 import { TokenIssueCard } from './token-issue-card';
+import { Gated } from '@/components/features/capabilities/gated';
+import { NotEnabled } from '@/components/features/capabilities/not-enabled';
+import { useCapabilities } from '@/hooks/use-capabilities';
+
+/** The app delete op: the Delete row action and the bulk delete both call it. */
+const DELETE_APP_OP = 'DELETE /api/v1/iam/tenants/{tenant}/apps/{id}';
 
 /**
  * Display type for applications used as API tokens
@@ -73,6 +79,11 @@ export default function TokensPage() {
   const [newAppName, setNewAppName] = useState('');
   const [copied, setCopied] = useState(false);
 
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability('GET /api/v1/iam/tenants/{tenant}/apps');
+  const canList = !capsLoading && listCap.enabled;
+  const deleteCap = capability(DELETE_APP_OP);
+
   // Fetch applications using SDK
   const {
     data: appsData,
@@ -81,8 +92,9 @@ export default function TokensPage() {
     refetch: refetchApps,
   } = useApi(
     () => tenantId ? iam.listApps({ tenantId }) : Promise.resolve({ success: true, data: null }),
-    [tenantId],
+    [tenantId, canList],
     {
+      enabled: canList,
       onError: (err) => {
         toast({
           title: 'Error loading applications',
@@ -347,10 +359,12 @@ export default function TokensPage() {
               {
                 label: 'Rotate Secret',
                 onClick: () => handleRotateSecret(app),
+                op: 'POST /api/v1/iam/tenants/{tenant}/apps/{id}/rotate',
               },
               {
                 label: 'Delete',
                 onClick: () => handleDelete(app),
+                op: DELETE_APP_OP,
                 variant: 'destructive',
                 separator: true,
               },
@@ -361,8 +375,12 @@ export default function TokensPage() {
     },
   ], [handleRotateSecret, handleDelete]);
 
+  if (!capsLoading && !listCap.enabled) {
+    return <NotEnabled testId="tokens-not-enabled" title="API Credentials" reason={listCap.reason} />;
+  }
+
   // Show auth loading state
-  if (authLoading) {
+  if (authLoading || capsLoading) {
     return (
       <div className="container mx-auto py-6">
         <Card>
@@ -487,6 +505,8 @@ export default function TokensPage() {
                 label: 'Delete selected',
                 onClick: handleBulkDelete,
                 variant: 'destructive',
+                disabled: !deleteCap.enabled,
+                title: deleteCap.enabled ? undefined : deleteCap.reason,
               },
             ]}
           />
@@ -517,15 +537,17 @@ export default function TokensPage() {
             <Button variant="outline" onClick={() => setIsFormOpen(false)}>
               Cancel
             </Button>
-            <Button
-              onClick={handleCreateApp}
-              disabled={registerAppMutation.isLoading}
-            >
-              {registerAppMutation.isLoading && (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              )}
-              Register
-            </Button>
+            <Gated op="POST /api/v1/iam/tenants/{tenant}/apps">
+              <Button
+                onClick={handleCreateApp}
+                disabled={registerAppMutation.isLoading}
+              >
+                {registerAppMutation.isLoading && (
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                )}
+                Register
+              </Button>
+            </Gated>
           </DialogFooter>
         </DialogContent>
       </Dialog>
