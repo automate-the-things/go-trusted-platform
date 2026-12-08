@@ -199,6 +199,27 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
     };
   }, [response, versionsResponse, metadataResponse]);
 
+  // Delete the key through DeleteKey (DELETE /kms/keys/{name}).
+  const deleteMutation = useMutation(
+    (keyId: string) => kms.deleteKey({ keyId }),
+    {
+      onSuccess: () => {
+        toast({
+          title: "Success",
+          description: "Key deleted successfully",
+        });
+        refetch();
+      },
+      onError: (error) => {
+        toast({
+          title: "Error",
+          description: error.message,
+          variant: "destructive",
+        });
+      },
+    }
+  );
+
   // Enable or disable the key, or one of its versions, through UpdateKeyStatus
   // (PUT /kms/keys/{name}/status, #2057).
   const statusMutation = useMutation(
@@ -240,12 +261,20 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
     });
   };
 
+  const handleDisable = async () => {
+    if (!keyDetail || !confirm(`Disable key "${keyDetail.name}"? This will prevent its use.`)) {
+      return;
+    }
+
+    statusMutation.mutate({ status: 'DISABLED' });
+  };
+
   const handleDelete = async () => {
     if (!keyDetail || !confirm(`Delete key "${keyDetail.name}"? This cannot be undone.`)) {
       return;
     }
 
-    statusMutation.mutate({ status: 'DISABLED' });
+    deleteMutation.mutate(id);
   };
 
   const handleEnable = async () => {
