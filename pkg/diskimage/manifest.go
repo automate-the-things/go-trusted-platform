@@ -161,15 +161,19 @@ type ReferenceValueRegistrar interface {
 // client until the bump held to #1348) at configuration, before assembly;
 // the nil check here is the backstop and fails before it signs anything.
 func (c *BuildConfig) publishManifest(ctx context.Context, image, sum string, target Target, banks []measure.Bank) (string, bool, error) {
-	if c.ReferenceValues == nil {
-		// docs/SPEC.md:57: every image's signed manifest is registered in the
-		// reference-values store; a measured build that cannot register it
-		// fails rather than shipping an image no verifier can appraise.
+	if c.Register && c.ReferenceValues == nil {
+		// A build asked to register its manifest that cannot do so fails
+		// rather than reporting an image the store cannot appraise.
 		return "", false, &MeasureError{Step: "registering the measurement manifest", Err: errNoRegistrar}
 	}
 	out, err := c.writeManifest(ctx, image, sum, target, banks)
 	if err != nil {
 		return "", false, err
+	}
+	if !c.Register {
+		// Registration is opt-in: the signed, verified manifest stays
+		// beside the image to be registered later.
+		return out, false, nil
 	}
 	signed, err := os.ReadFile(out)
 	if err != nil {
@@ -181,10 +185,11 @@ func (c *BuildConfig) publishManifest(ctx context.Context, image, sum string, ta
 	return out, true, nil
 }
 
-// errNoRegistrar is why a measured build without a reference-values
-// registrar is refused, by Create before assembly (until the go-quicbaas SDK
-// bump, #1348, supplies one).
-var errNoRegistrar = errors.New("no reference-values registrar: a measured build cannot register its manifest")
+// errNoRegistrar is why a measured build asked to register its manifest
+// (BuildConfig.Register) without a reference-values registrar is refused,
+// by Create before assembly (until the go-quicbaas SDK bump, #1348,
+// supplies one).
+var errNoRegistrar = errors.New("no reference-values registrar: a measured build asked to register cannot register its manifest")
 
 // errNoCABundle: the platform CA client cannot return the CA bundle, so the
 // manifest certificate's issuer chain cannot be built.

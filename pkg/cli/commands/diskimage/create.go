@@ -72,6 +72,17 @@ type createFlags struct {
 	// ManifestCert: the KMS key that signs <image>.corim.
 	manifestKey  string
 	manifestCert string
+	// register is BuildConfig.Register: register the signed manifest in
+	// the reference-values store. Off by default.
+	register bool
+}
+
+// applyManifest sets the build's manifest signing key, certificate and
+// registration request from the create flags.
+func (f *createFlags) applyManifest(build *pkgdiskimage.BuildConfig) {
+	build.ManifestKey = f.manifestKey
+	build.ManifestCert = f.manifestCert
+	build.Register = f.register
 }
 
 // defaultPlatformConfigPaths mirror `iso create`: the single-node template
@@ -133,6 +144,7 @@ Examples:
 	f.StringVar(&flags.binariesDir, "binaries-dir", "", "Directory holding the target-architecture platformd, platformctl, platform-initrd and gatewayd (default: aarch64/ next to this binary)")
 	f.StringVar(&flags.manifestKey, "manifest-key", pkgdiskimage.DefaultManifestKey, "kms:// reference of the key that signs the image's measurement manifest, <image>.corim beside the image (default: the tenant release key)")
 	f.StringVar(&flags.manifestCert, "manifest-cert", "", "The manifest key's certificate on the platform CA, optionally pinned with #sha256:<hex> (default: the key's ID)")
+	f.BoolVar(&flags.register, "register", false, "Register the signed measurement manifest in the reference-values store (off: a build host may have no control plane yet; the manifest is always written beside the image)")
 	addMediaFlags(f, &flags.mediaFlags)
 	return cmd
 }
@@ -400,8 +412,7 @@ func runCreate(common *cli.CommonFlags, flags *createFlags) (err error) {
 	build.SizeMB = flags.sizeMB
 	build.Output = flags.output
 	build.BinariesDir = filepath.Dir(cfg.PlatformdBinary)
-	build.ManifestKey = flags.manifestKey
-	build.ManifestCert = flags.manifestCert
+	flags.applyManifest(build)
 	if build.HostInstallerBinary, err = hostInstallerBinary(); err != nil {
 		return err
 	}
@@ -444,10 +455,10 @@ func kmsClients(client *cli.LazyClient) pkgiso.KMSClientsFunc {
 // store the verifier reads, reached through the platform client. The pinned
 // go-quicbaas SDK (v0.12.0-alpha) carries no reference-values verb
 // (PutReferenceValues ships in v0.14.0-alpha, a bump held to #1348), so it
-// yields no registrar: since docs/SPEC.md:57 requires every manifest
-// registered, a measured (Secure Boot) build is refused before assembly,
-// the output left untouched, until the SDK bump (#1348). A variable so the
-// command's tests can supply a registrar.
+// yields no registrar until the SDK bump (#1348): a build run with
+// --register is refused before assembly, the output left untouched; a
+// default build writes its signed manifest beside the image, unregistered.
+// A variable so the command's tests can supply a registrar.
 var referenceValues = func(_ *cli.LazyClient) pkgdiskimage.ReferenceValueRegistrar {
 	return nil
 }
