@@ -244,7 +244,7 @@ describe("ZonesPage capability gating (#2065)", () => {
     routes();
     renderPage();
 
-    expect(await screen.findByText("Zones unavailable")).toBeTruthy();
+    expect(await screen.findByText("Network zones is not enabled on this server")).toBeTruthy();
     expect(screen.getByText("not-configured: sdn")).toBeTruthy();
     expect(callsTo("GET", "/api/v1/sdn/zones")).toHaveLength(0);
 
