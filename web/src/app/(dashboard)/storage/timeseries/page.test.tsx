@@ -18,6 +18,16 @@ const toastResult = { toast };
 const ok = (data: unknown) => ({ data });
 const refused = (message: string) => ({ error: { code: "REFUSED", message } });
 
+// The server offers every time series op here; the gate is covered in
+// page.capability-gate.test.tsx (#2033).
+vi.mock("@/hooks/use-capabilities", () => ({
+  useCapabilities: () => ({
+    loading: false,
+    error: undefined,
+    capability: () => ({ enabled: true }),
+  }),
+}));
+
 vi.mock("@/hooks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks")>()),
   usePlatformClient: () => client,
