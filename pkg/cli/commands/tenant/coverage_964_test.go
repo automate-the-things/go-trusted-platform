@@ -139,30 +139,14 @@ func TestBarrierUnsealPassphrase_ProtectedInput(t *testing.T) {
 	tenantID := srv.tenantIDByName(t, "acme")
 
 	cmd := newBarrierUnsealCommand(func() *cli.CommonFlags { return f })
-	for _, argv := range []string{"passphrase", "key"} {
+	for _, argv := range []string{"passphrase", "key", "key-hex", "key-base64"} {
 		assert.Nil(t, cmd.Flags().Lookup(argv), "--%s would put the credential in process arguments", argv)
 	}
-	// --key-hex and --key-base64 stay for existing automation, deprecated.
-	for _, argv := range []string{"key-hex", "key-base64"} {
-		fl := cmd.Flags().Lookup(argv)
-		require.NotNil(t, fl, "--%s is kept for existing scripts", argv)
-		assert.NotEmpty(t, fl.Deprecated, "--%s is deprecated", argv)
-	}
-	_, err := execUnseal(t, f, nil, "acme", "--key-hex", "0x00112233")
-	require.NoError(t, err)
-	_, err = execUnseal(t, f, nil, "acme", "--key-base64", "AAECAw==")
-	require.NoError(t, err)
-	_, err = execUnseal(t, f, nil, "acme", "--key-hex", "zz")
-	require.ErrorAs(t, err, new(ErrInvalidArguments))
-	_, err = execUnseal(t, f, nil, "acme", "--key-hex", "00", "--key-base64", "AA==")
-	require.ErrorAs(t, err, new(ErrInvalidArguments))
-	_, err = execUnseal(t, f, nil, "acme", "--key-hex", "00", "--passphrase-file", "-")
-	require.ErrorAs(t, err, new(ErrInvalidArguments))
 	assert.NotContains(t, cmd.Long, "deterministic", "no empty-key fallback is promised")
 
 	file := filepath.Join(t.TempDir(), "pp")
 	require.NoError(t, os.WriteFile(file, []byte("file-pass\n"), 0o600))
-	_, err = execUnseal(t, f, nil, "acme", "--passphrase-file", file)
+	_, err := execUnseal(t, f, nil, "acme", "--passphrase-file", file)
 	require.NoError(t, err)
 
 	_, err = execUnseal(t, f, strings.NewReader("stdin-pass\n"), "acme", "--passphrase-file", "-")
@@ -180,14 +164,14 @@ func TestBarrierUnsealPassphrase_ProtectedInput(t *testing.T) {
 	require.ErrorAs(t, err, new(ErrTenantNotFound))
 
 	reqs := srv.unsealRequests()
-	require.Len(t, reqs, 5, "one unseal RPC per accepted credential, none for a refused one or an unknown tenant")
-	for i, want := range [][]byte{{0x00, 0x11, 0x22, 0x33}, {0x00, 0x01, 0x02, 0x03}, []byte("file-pass"), []byte("stdin-pass"), []byte("typed-pass")} {
+	require.Len(t, reqs, 3, "one unseal RPC per accepted credential, none for a refused one or an unknown tenant")
+	for i, want := range [][]byte{[]byte("file-pass"), []byte("stdin-pass"), []byte("typed-pass")} {
 		assert.Equal(t, tenantID, reqs[i].GetTenantId())
 		assert.Equal(t, want, reqs[i].GetKey())
 	}
 }
 
-// TestBarrierUnsealKeyFile_ExactBytes covers F15: a legacy unseal key whose
+// TestBarrierUnsealKeyFile_ExactBytes covers F15: a binary unseal key whose
 // bytes end in LF or CR reaches the unseal RPC unchanged through --key-file.
 func TestBarrierUnsealKeyFile_ExactBytes(t *testing.T) {
 	srv, flags := startUnsealRecordingServer(t)
@@ -196,7 +180,7 @@ func TestBarrierUnsealKeyFile_ExactBytes(t *testing.T) {
 
 	cmd := newBarrierUnsealCommand(func() *cli.CommonFlags { return f })
 	fl := cmd.Flags().Lookup("key-file")
-	require.NotNil(t, fl, "--key-file carries legacy key bytes exactly")
+	require.NotNil(t, fl, "--key-file carries binary key bytes exactly")
 	assert.Empty(t, fl.Deprecated)
 
 	file := filepath.Join(t.TempDir(), "key")
@@ -209,8 +193,6 @@ func TestBarrierUnsealKeyFile_ExactBytes(t *testing.T) {
 	_, err = execUnseal(t, f, bytes.NewReader(nil), "acme", "--key-file", "-")
 	require.ErrorAs(t, err, new(ErrInvalidArguments), "an empty key is refused")
 	_, err = execUnseal(t, f, nil, "acme", "--key-file", file, "--passphrase-file", file)
-	require.ErrorAs(t, err, new(ErrInvalidArguments))
-	_, err = execUnseal(t, f, nil, "acme", "--key-file", file, "--key-hex", "00")
 	require.ErrorAs(t, err, new(ErrInvalidArguments))
 
 	reqs := srv.unsealRequests()
