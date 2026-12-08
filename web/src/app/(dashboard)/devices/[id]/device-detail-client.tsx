@@ -26,8 +26,15 @@ import { DeviceCard } from '@/components/features/devices/device-card';
 import { TPMInfo } from '@/components/features/devices/tpm-info';
 import { DeviceReportCard } from '@/components/features/attestation/device-report-card';
 import { AttestCertCard } from '@/components/features/attestation/attest-cert-card';
+import { DeviceAttestCard } from '@/components/features/attestation/device-attest-card';
+import { DeviceModelCard } from '@/components/features/devices/device-model-card';
+import { DeviceSerialCard } from '@/components/features/devices/device-serial-card';
+import { DeviceActivateCard } from '@/components/features/devices/device-activate-card';
+import { Gated } from '@/components/features/capabilities/gated';
+import { NotEnabled } from '@/components/features/capabilities/not-enabled';
 import { useToast } from '@/hooks/use-toast';
 import { useDevice, useMutation } from '@/hooks';
+import { useCapabilities } from '@/hooks/use-capabilities';
 import { useDeviceToggle } from '@/hooks/use-device-toggle';
 import {
   DEVICE_REVOKED_NO_TOGGLE,
@@ -161,12 +168,18 @@ export default function DeviceDetailPage() {
     } as DeviceDetail;
   }
 
+  // #2033 slice 2: read the device only when the server serves the get op.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const getCap = capability('GET /api/v1/devices/{id:[0-9]+}');
+  const canGet = !capsLoading && getCap.enabled;
+
   useEffect(() => {
-    if (deviceId) {
+    if (deviceId && canGet) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- the fetch was here before #2033
       fetchDevice();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [deviceId]);
+  }, [deviceId, canGet]);
 
   // Per-device attestation is the collector's cached report, rendered by
   // DeviceReportCard below with its age; "Refresh attestation" there enqueues
@@ -250,7 +263,13 @@ export default function DeviceDetailPage() {
     return <Badge variant={variant}>{label}</Badge>;
   };
 
-  if (isLoading) {
+  // Only the first load shows the spinner: a re-read after a card action keeps
+  // every card mounted, so the Activate result and the edit cards' state stay.
+  if (!capsLoading && !getCap.enabled) {
+    return <NotEnabled testId="device-not-enabled" title="Device" reason={getCap.reason} />;
+  }
+
+  if (capsLoading || (isLoading && !device)) {
     return (
       <div className="flex items-center justify-center py-12">
         <div className="text-center">
@@ -288,28 +307,38 @@ export default function DeviceDetailPage() {
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            disabled={toggle === null || toggleMutation.isLoading}
-            title={toggle === null ? DEVICE_REVOKED_NO_TOGGLE : undefined}
-            onClick={() => toggle && handleToggle(toggle)}
+          <Gated
+            op={
+              toggle === 'enable'
+                ? 'POST /api/v1/devices/{id:[0-9]+}/enable'
+                : 'POST /api/v1/devices/{id:[0-9]+}/disable'
+            }
           >
-            {toggle === 'enable' ? (
-              <>
-                <Power className="mr-2 h-4 w-4" />
-                Enable
-              </>
-            ) : (
-              <>
-                <BanIcon className="mr-2 h-4 w-4" />
-                Disable
-              </>
-            )}
-          </Button>
-          <Button variant="destructive" onClick={handleDelete}>
-            <Trash2 className="mr-2 h-4 w-4" />
-            Delete
-          </Button>
+            <Button
+              variant="outline"
+              disabled={toggle === null || toggleMutation.isLoading}
+              title={toggle === null ? DEVICE_REVOKED_NO_TOGGLE : undefined}
+              onClick={() => toggle && handleToggle(toggle)}
+            >
+              {toggle === 'enable' ? (
+                <>
+                  <Power className="mr-2 h-4 w-4" />
+                  Enable
+                </>
+              ) : (
+                <>
+                  <BanIcon className="mr-2 h-4 w-4" />
+                  Disable
+                </>
+              )}
+            </Button>
+          </Gated>
+          <Gated op="DELETE /api/v1/devices/{id:[0-9]+}">
+            <Button variant="destructive" onClick={handleDelete}>
+              <Trash2 className="mr-2 h-4 w-4" />
+              Delete
+            </Button>
+          </Gated>
         </div>
       </div>
 
@@ -319,6 +348,11 @@ export default function DeviceDetailPage() {
       </div>
 
       <DeviceReportCard deviceId={device.id} />
+
+      <DeviceModelCard deviceId={device.id} model={device.model} onSaved={fetchDevice} />
+
+      <DeviceSerialCard deviceId={device.id} serial={device.serial} onSaved={fetchDevice} />
+      <DeviceActivateCard serial={device.serial} state={device.state} model={device.model} onChecked={fetchDevice} />
 
       {device.endorsementKey && (
         <Card>
@@ -359,6 +393,8 @@ export default function DeviceDetailPage() {
       {(device.tpm || device.attestCert) && (
         <AttestCertCard deviceId={device.id} attestCert={device.attestCert} onRecorded={fetchDevice} />
       )}
+
+      {device.tpm && <DeviceAttestCard deviceId={device.id} />}
 
       <Tabs defaultValue="attestations" className="space-y-4">
         <TabsList>

@@ -29,6 +29,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	iammw "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
@@ -109,11 +110,19 @@ type PEPClient interface {
 }
 
 // IAMHandlers provides REST handlers for IAM operations
+// TokenVerifier verifies a bearer token and answers its verdict and claims.
+// It is optional: without one the verify route answers 503.
+type TokenVerifier interface {
+	Verify(ctx context.Context, token string) (*TokenVerification, error)
+}
+
 type IAMHandlers struct {
 	logger     *logging.Logger
 	iamClient  IAMClient
 	pepClient  PEPClient
 	respWriter response.HttpWriter
+	// tokenVerifier is nil until the daemon wires one (SetTokenVerifier).
+	tokenVerifier TokenVerifier
 }
 
 // NewIAMHandlers creates a new IAMHandlers instance
@@ -302,6 +311,33 @@ func (h *IAMHandlers) consistentTenant(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (h *IAMHandlers) handleError(w http.ResponseWriter, r *http.Request, err error) {
+	// The embedded transport answers an operation it does not serve with
+	// embedded.UnknownMethodError, which carries no gRPC status: normalise
+	// it to Unimplemented so it is written as 501, never 500.
+	// A backend the embedded transport has not configured (e.g. the PEP
+	// on the default embedded deployment) answers the structured
+	// SERVICE_NOT_CONFIGURED 503, never 500.
+	var notConfigured *embedded.ServiceNotConfiguredError
+	if errors.As(err, &notConfigured) {
+		protorest.WriteError(w, r, h.respWriter, &protorest.ErrServiceUnavailable{Service: notConfigured.Service})
+		return
+	}
+	if isUnknownMethod(err) && status.Code(err) != codes.Unimplemented {
+		err = status.Error(codes.Unimplemented, err.Error())
+	}
+	// The transport refusing the request type its own SDK hands it (the
+	// pinned embedded PEP/Check: *iam.checkRequestInternal) cannot serve the
+	// operation for any caller: 501, never the 400 its "invalid" text read as.
+	var badType *embedded.InvalidRequestTypeError
+	if errors.As(err, &badType) {
+		err = status.Error(codes.Unimplemented, err.Error())
+	}
+	if st, ok := status.FromError(err); ok && st.Code() == codes.Unimplemented {
+		// An operation the IAM service does not implement (e.g. policy
+		// simulation over the embedded transport) is 501, never 500.
+		protorest.WriteError(w, r, h.respWriter, err)
+		return
+	}
 	errStr := err.Error()
 	switch {
 	case strings.Contains(errStr, "not found"):
@@ -424,7 +460,13 @@ func (h *IAMHandlers) ListUsers(w http.ResponseWriter, r *http.Request) {
 		users = append(users, UserToProto(&resp.Users[i]))
 	}
 
+	// The total is the count IAM reports; IAM is not sent the offset, so the
+	// offset never enters it. Only an IAM that sends no count (the embedded
+	// one) is answered with the users this page carries.
 	total := int64(resp.Pagination.TotalCount)
+	if total == 0 {
+		total = int64(len(resp.Users))
+	}
 	protorest.WriteSuccess(w, r, h.respWriter, &platformv1.ListIAMUsersResponse{
 		Users:      users,
 		Pagination: ListPagination(limit, offset, total),
@@ -708,6 +750,60 @@ func (h *IAMHandlers) ListGroups(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// membersUnavailableReason answers why a group's members could not be
+// listed: the gRPC status message when the error carries one, else the
+// error text.
+func membersUnavailableReason(err error) string {
+	if st, ok := status.FromError(err); ok && st.Message() != "" {
+		return st.Message()
+	}
+	return err.Error()
+}
+
+// GroupMemberLister lists a group's members: the IAM SDK's
+// Group().ListMembers, or GroupMemberListingClient.ListGroupMembers.
+type GroupMemberLister func(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error)
+
+// GroupMemberListingClient is the optional interface an IAMClient adapter
+// implements when it can list a group's members. IAMClient does not require
+// it, so an adapter written against the earlier interface still satisfies
+// NewIAMRouter and NewWorkspaceRoleResolver; GetGroup then answers the group
+// with MembersNotListedReason in members_unavailable.
+type GroupMemberListingClient interface {
+	ListGroupMembers(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error)
+}
+
+// MembersNotListedReason is members_unavailable for an IAM adapter that
+// does not implement GroupMemberListingClient.
+const MembersNotListedReason = "the IAM backend does not list group members"
+
+// groupMembers answers GetGroup's membership through the adapter's optional
+// member listing, or MembersNotListedReason when it has none.
+func (h *IAMHandlers) groupMembers(ctx context.Context, tenantID, groupID string) ([]string, string) {
+	lister, ok := h.iamClient.(GroupMemberListingClient)
+	if !ok {
+		return nil, MembersNotListedReason
+	}
+	return GroupMemberIDs(ctx, lister.ListGroupMembers, tenantID, groupID)
+}
+
+// GroupMemberIDs answers the user IDs of a group's members, or, when they
+// cannot be listed, why. REST and gRPC GetGroup both answer membership
+// through it, so the two transports agree on the same group.
+func GroupMemberIDs(ctx context.Context, list GroupMemberLister, tenantID, groupID string) (ids []string, unavailable string) {
+	members, err := list(ctx, tenantID, groupID)
+	if err != nil {
+		return nil, membersUnavailableReason(err)
+	}
+	if members == nil {
+		return nil, ""
+	}
+	for _, m := range members.Members {
+		ids = append(ids, m.UserID)
+	}
+	return ids, ""
+}
+
 // GetGroup handles GET /api/v1/iam/tenants/{tenant}/groups/{id}
 func (h *IAMHandlers) GetGroup(w http.ResponseWriter, r *http.Request) {
 	tenantID := h.getTenantID(r)
@@ -731,7 +827,14 @@ func (h *IAMHandlers) GetGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respWriter.Success200(w, r, groupToResponse(group))
+	// The group record carries no members; the page's Remove rows come
+	// from the member list. A group the backend can read stays readable
+	// when its members cannot be listed (the embedded SDK does not serve
+	// IAM.Group/ListMembers): the answer keeps the metadata and says why
+	// in members_unavailable, so the detail page (and Delete) still render.
+	resp := groupToResponse(group)
+	resp.Members, resp.MembersUnavailable = h.groupMembers(ctx, tenantID, groupID)
+	h.respWriter.Success200(w, r, resp)
 }
 
 // UpdateGroup handles PUT /api/v1/iam/tenants/{tenant}/groups/{id}
@@ -1423,11 +1526,8 @@ func (h *IAMHandlers) TestPolicy(w http.ResponseWriter, r *http.Request) {
 // resource; the subject's tenant is always the request's resolved tenant.
 func (h *IAMHandlers) CheckPermission(w http.ResponseWriter, r *http.Request) {
 	if h.pepClient == nil {
-		err := ErrPEPClientMissing{}
-		h.respWriter.Write(w, r, http.StatusServiceUnavailable, restwire.WebServiceResponse{
-			Code:  http.StatusServiceUnavailable,
-			Error: err.Error(),
-		})
+		h.respWriter.Write(w, r, http.StatusServiceUnavailable,
+			response.NewServiceUnavailableResponse(pepServiceName, ErrPEPClientMissing{}.Error()))
 		return
 	}
 
@@ -1483,6 +1583,65 @@ func (h *IAMHandlers) CheckPermission(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// VerifyToken verifies a token through the wired TokenVerifier. The claims
+// of a valid token are answered only when the token belongs to the
+// resolved tenant; another tenant's token answers valid=false with the
+// reason "foreign_tenant" and no claims. Without a verifier it answers 503.
+func (h *IAMHandlers) VerifyToken(w http.ResponseWriter, r *http.Request) {
+	if h.tokenVerifier == nil {
+		err := ErrTokenVerifierMissing{}
+		h.respWriter.Write(w, r, http.StatusServiceUnavailable, restwire.WebServiceResponse{
+			Code:  http.StatusServiceUnavailable,
+			Error: err.Error(),
+		})
+		return
+	}
+
+	tenantID := h.getTenantID(r)
+	if tenantID == "" {
+		h.respWriter.Error400(w, r, ErrMissingTenantID{})
+		return
+	}
+
+	var req VerifyTokenRequest
+	if !h.decodeTenantBody(w, r, tenantID, &req) {
+		return
+	}
+	if req.Token == "" {
+		h.respWriter.Error400(w, r, ErrInvalidRequestBody{Reason: "token is required"})
+		return
+	}
+
+	ctx, cancel := h.createContext()
+	defer cancel()
+
+	v, err := h.tokenVerifier.Verify(ctx, req.Token)
+	if err != nil {
+		h.handleError(w, r, err)
+		return
+	}
+	if v == nil {
+		h.handleError(w, r, ErrTokenVerifierMissing{})
+		return
+	}
+
+	resp := &VerifyTokenResponse{Valid: v.Valid, Reason: v.Reason}
+	if v.Valid {
+		if v.TenantID != tenantID {
+			resp = &VerifyTokenResponse{Valid: false, Reason: "foreign_tenant"}
+		} else {
+			resp.Subject = v.Subject
+			resp.TenantID = v.TenantID
+			resp.Scopes = v.Scopes
+			resp.Roles = v.Roles
+			if !v.ExpiresAt.IsZero() {
+				resp.ExpiresAt = v.ExpiresAt.Unix()
+			}
+		}
+	}
+	h.respWriter.Success200(w, r, resp)
+}
+
 // toAnyMap widens a string map to the map[string]interface{} the PEP's
 // subject attributes and request context take; an empty map stays nil.
 func toAnyMap(in map[string]string) map[string]interface{} {
@@ -1521,9 +1680,11 @@ func (h *IAMHandlers) RegisterApp(w http.ResponseWriter, r *http.Request) {
 
 	req.Resolve()
 	sdkReq := &iamsdk.RegisterAppRequest{
-		Name:         req.Name,
-		RedirectURIs: req.RedirectURIs,
-		GrantTypes:   parseGrantTypes(req.GrantTypes),
+		Name:           req.Name,
+		RedirectURIs:   req.RedirectURIs,
+		GrantTypes:     parseGrantTypes(req.GrantTypes),
+		ResponseTypes:  req.ResponseTypes,
+		ResourcePrefix: req.ResourcePrefix,
 	}
 
 	app, err := h.iamClient.RegisterApp(ctx, tenantID, sdkReq)
@@ -1619,9 +1780,11 @@ func (h *IAMHandlers) UpdateApp(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	sdkReq := &iamsdk.UpdateAppRequest{
-		Name:         req.Name,
-		RedirectURIs: req.RedirectURIs,
-		GrantTypes:   parseGrantTypes(req.GrantTypes),
+		Name:           req.Name,
+		RedirectURIs:   req.RedirectURIs,
+		GrantTypes:     parseGrantTypes(req.GrantTypes),
+		ResponseTypes:  req.ResponseTypes,
+		ResourcePrefix: req.ResourcePrefix,
 	}
 
 	app, err := h.iamClient.UpdateApp(ctx, tenantID, appID, sdkReq)
@@ -1696,6 +1859,9 @@ func appToResponse(a *iamsdk.Application) AppResponse {
 		Name:         a.Name,
 		RedirectURIs: a.RedirectURIs,
 		GrantTypes:   grantTypesToStrings(a.GrantTypes),
+
+		ResponseTypes:  a.ResponseTypes,
+		ResourcePrefix: a.ResourcePrefix,
 	}
 	if !a.CreatedAt.IsZero() {
 		t := a.CreatedAt

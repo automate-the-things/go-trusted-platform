@@ -30,8 +30,12 @@ import {
 import { Input } from '@/components/ui/input';
 import { DeviceTable } from '@/components/features/devices/device-table';
 import { DeviceForm } from '@/components/features/devices/device-form';
+import { DeviceSerialLookup } from '@/components/features/devices/device-serial-lookup';
+import { Gated } from '@/components/features/capabilities/gated';
+import { NotEnabled } from '@/components/features/capabilities/not-enabled';
 import { useToast } from '@/hooks/use-toast';
 import { useAttestation, useDevice, useApi } from '@/hooks';
+import { useCapabilities } from '@/hooks/use-capabilities';
 import type { DeviceReport } from 'trusted-platform-sdk';
 import { fleetReportsState } from '@/lib/attestation-report';
 import { deriveDeviceStatus } from '@/lib/device-status';
@@ -47,6 +51,9 @@ export default function DevicesPage() {
   const attestation = useAttestation();
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [filters, setFilters] = useState<DeviceFilters>({});
+  // #2033 slice 2: the list and every control follow the server's capabilities.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability('GET /api/v1/devices');
 
   // Use the SDK's useApi hook for data fetching
   // The hook automatically refetches when filters change (via deps array)
@@ -63,6 +70,7 @@ export default function DevicesPage() {
     }),
     [filters], // Refetch when filters change
     {
+      enabled: !capsLoading && listCap.enabled,
       onError: (err) => {
         toast({
           title: 'Error',
@@ -186,13 +194,16 @@ export default function DevicesPage() {
             Manage physical and virtual devices with TPM support
           </p>
         </div>
+        <DeviceSerialLookup />
         <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-          <DialogTrigger asChild>
-            <Button>
-              <Plus className="mr-2 h-4 w-4" />
-              Register Device
-            </Button>
-          </DialogTrigger>
+          <Gated op="POST /api/v1/devices">
+            <DialogTrigger asChild>
+              <Button>
+                <Plus className="mr-2 h-4 w-4" />
+                Register Device
+              </Button>
+            </DialogTrigger>
+          </Gated>
           <DialogContent className="max-w-2xl">
             <DialogHeader>
               <DialogTitle>Register New Device</DialogTitle>
@@ -256,13 +267,15 @@ export default function DevicesPage() {
         </div>
       </div>
 
-      {isLoading ? (
+      {capsLoading || isLoading ? (
         <div className="flex items-center justify-center py-12">
           <div className="text-center">
             <div className="inline-block h-8 w-8 animate-spin rounded-full border-4 border-solid border-current border-r-transparent motion-reduce:animate-[spin_1.5s_linear_infinite]" />
             <p className="mt-2 text-sm text-muted-foreground">Loading devices...</p>
           </div>
         </div>
+      ) : !listCap.enabled ? (
+        <NotEnabled testId="devices-not-enabled" title="Devices" reason={listCap.reason} />
       ) : (
         <DeviceTable
           devices={devices}

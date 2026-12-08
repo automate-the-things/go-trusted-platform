@@ -303,6 +303,20 @@ func (s *ProfileService) Update(ctx context.Context, profile *entities.DevicePro
 		profile.Assigned = existing.Assigned
 		profile.AssignedAt = existing.AssignedAt
 	}
+	// TenantID, BMC and WorkloadPCR are not on the REST ProfileRequest, so
+	// the console's rename (#1743) rebuilds the entity without them. An
+	// omission keeps the stored value: an empty TenantID would make
+	// verifyEABBinding skip its tenant comparison, and a nil BMC breaks the
+	// next BMC enrollment. A supplied value still wins.
+	if profile.TenantID == "" {
+		profile.TenantID = existing.TenantID
+	}
+	if profile.BMC == nil {
+		profile.BMC = existing.BMC
+	}
+	if profile.WorkloadPCR == 0 {
+		profile.WorkloadPCR = existing.WorkloadPCR
+	}
 
 	return s.saveValidated(ctx, profile, "failed to update profile")
 }
@@ -404,6 +418,22 @@ func (s *ProfileService) FindProfileForDevice(ctx context.Context, dev *entities
 func isNotFoundByIndex(err error) bool {
 	var notFound quicbaas.ErrNotFoundByIndex
 	return errors.As(err, &notFound) || errors.Is(err, datastore.ErrRecordNotFound)
+}
+
+// IsProfileNotFound reports whether a ProfileService.Get error means the
+// profile does not exist (or the ID can name none), as opposed to a storage
+// fault. Callers map only these to "not found"; any other error is
+// operational and must reach the caller as such.
+func IsProfileNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	var invalid ErrInvalidProfileID
+	if errors.As(err, &invalid) {
+		return true
+	}
+	var byID quicbaas.ErrNotFound
+	return errors.As(err, &byID) || isNotFoundByIndex(err)
 }
 
 // FindConfigForDevice finds a profile for a device using resolution priority:

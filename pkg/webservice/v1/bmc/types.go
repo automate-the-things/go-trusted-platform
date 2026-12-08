@@ -67,6 +67,11 @@ type RestHandler interface {
 	// GET /api/v1/bmc/{profileID}/provision
 	ProvisionStatus(w http.ResponseWriter, r *http.Request)
 
+	// ProvisioningConfigured reports whether a bare metal provisioning
+	// backend is wired. Without one the provision routes answer 503, and
+	// the capabilities listing must report them as not configured.
+	ProvisioningConfigured() bool
+
 	// GetWebCertificate returns the metadata of the BMC's current web
 	// server TLS certificate.
 	// GET /api/v1/bmc/{profileID}/cert
@@ -93,6 +98,15 @@ type RestHandler interface {
 	// slot.
 	// PUT /api/v1/bmc/{profileID}/users/{slot}/password
 	SetUserPassword(w http.ResponseWriter, r *http.Request)
+
+	// EnableUser turns on the BMC user in the given slot.
+	// POST /api/v1/bmc/{profileID}/users/{slot}/enable
+	EnableUser(w http.ResponseWriter, r *http.Request)
+
+	// DisableUser turns off the BMC user in the given slot; the
+	// profile's own connection account is refused.
+	// POST /api/v1/bmc/{profileID}/users/{slot}/disable
+	DisableUser(w http.ResponseWriter, r *http.Request)
 
 	// SetUserPrivilege updates the channel privilege level for an
 	// existing BMC user slot.
@@ -145,6 +159,7 @@ type BMCServicer interface {
 	CreateUser(ctx context.Context, profileID uint64, user bmcpkg.User, password string) error
 	DeleteUser(ctx context.Context, profileID uint64, slot uint8) error
 	SetUserPassword(ctx context.Context, profileID uint64, slot uint8, password string) error
+	SetUserEnabled(ctx context.Context, profileID uint64, slot uint8, enabled bool) error
 	SetUserPrivilege(ctx context.Context, profileID uint64, slot, channel uint8, privilege bmcpkg.Privilege) error
 }
 

@@ -13,7 +13,13 @@ import {
 } from "@/components/features/platform";
 import { usePlatform, useApi } from "@/hooks";
 import { PlatformVersionCard } from "@/components/features/platform/platform-version-card";
+import { PlatformProbesCard } from "@/components/features/platform/platform-probes-card";
+import { PlatformEntityTypesCard } from "@/components/features/platform/platform-entity-types-card";
+import { PlatformShutdownCard } from "@/components/features/platform/platform-shutdown-card";
 import { useToast } from "@/hooks/use-toast";
+import { useCapabilities } from "@/hooks/use-capabilities";
+import { Gated } from "@/components/features/capabilities/gated";
+import { NotEnabled } from "@/components/features/capabilities/not-enabled";
 import type { SystemHealth, ServiceHealth } from "@/types/platform";
 
 /**
@@ -62,11 +68,18 @@ interface SystemInfoResponseWire {
   system?: SystemInfoWire;
 }
 
+const HEALTH_OP = "GET /api/v1/platform/health";
+
 export default function HealthPage() {
   const { toast } = useToast();
   const platform = usePlatform();
   const [autoRefresh, setAutoRefresh] = React.useState(false);
   const [lastUpdate, setLastUpdate] = React.useState<Date>(new Date());
+  // #2033: read each endpoint only when the server offers it.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const healthCap = capability(HEALTH_OP);
+  const metricsCap = capability("GET /api/v1/platform/metrics");
+  const systemCap = capability("GET /api/v1/platform/system");
 
   // Use the SDK's useApi hook for data fetching
   // This replaces manual useState + useEffect + useCallback pattern
@@ -78,6 +91,7 @@ export default function HealthPage() {
     () => platform.getHealth({ includeServices: true }),
     [],
     {
+      enabled: !capsLoading && healthCap.enabled,
       refetchInterval: autoRefresh ? 30000 : undefined,
       onSuccess: () => setLastUpdate(new Date()),
       onError: (err) => {
@@ -96,9 +110,12 @@ export default function HealthPage() {
   const { data: metricsResponse, refetch: refetchMetrics } = useApi(
     () => platform.getMetrics({ includeHistory: false }),
     [],
-    { refetchInterval: autoRefresh ? 30000 : undefined },
+    { enabled: !capsLoading && metricsCap.enabled, refetchInterval: autoRefresh ? 30000 : undefined },
   );
-  const { data: systemResponse } = useApi(() => platform.getSystemInfo(), []);
+  const { data: systemResponse } = useApi(() => platform.getSystemInfo(), [], {
+    enabled: !capsLoading && systemCap.enabled,
+  });
+  const notEnabled = !capsLoading && !healthCap.enabled;
 
   // Transform SDK PlatformHealth to local SystemHealth type
   const health: SystemHealth | null = React.useMemo(() => {
@@ -172,10 +189,10 @@ export default function HealthPage() {
 
   const handleManualRefresh = () => {
     refetch();
-    refetchMetrics();
+    if (metricsCap.enabled) refetchMetrics();
   };
 
-  if (isLoading && !health) {
+  if ((capsLoading || isLoading) && !health) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -197,27 +214,41 @@ export default function HealthPage() {
       >
         <div className="flex items-center gap-4">
           <div className="flex items-center gap-2">
-            <Switch
-              id="auto-refresh"
-              checked={autoRefresh}
-              onCheckedChange={setAutoRefresh}
-            />
+            <Gated op={HEALTH_OP}>
+              <Switch
+                id="auto-refresh"
+                checked={autoRefresh}
+                onCheckedChange={setAutoRefresh}
+              />
+            </Gated>
             <Label htmlFor="auto-refresh" className="cursor-pointer">
               Auto-refresh
             </Label>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleManualRefresh}
-            disabled={isLoading}
-          >
-            <RefreshCw className={`h-4 w-4 mr-2 ${isLoading ? "animate-spin" : ""}`} />
-            Refresh
-          </Button>
+          <Gated op={HEALTH_OP}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleManualRefresh}
+              disabled={isLoading}
+            >
+              <RefreshCw className={`h-4 w-4 mr-2 ${isLoading ? "animate-spin" : ""}`} />
+              Refresh
+            </Button>
+          </Gated>
         </div>
       </PageHeader>
       <PlatformVersionCard />
+      <PlatformProbesCard />
+
+      <div className="grid gap-4 md:grid-cols-2">
+        <PlatformEntityTypesCard />
+        <PlatformShutdownCard />
+      </div>
+
+      {notEnabled && (
+        <NotEnabled testId="platform-health-not-enabled" title="System health" reason={healthCap.reason} />
+      )}
 
       {health && (
         <>

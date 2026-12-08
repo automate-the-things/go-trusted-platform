@@ -96,9 +96,10 @@ func ServerTLSConfig(certPath, keyPath, clientCAPath string) (*tls.Config, error
 
 // ListenAndServe runs the agent on the UDP address addr until ctx is
 // done; it is the agent's whole lifecycle (cmd/deploy-agent). ready, when
-// not nil, receives the bound address once the agent listens.
-func ListenAndServe(ctx context.Context, addr string, tlsConf *tls.Config, logger *slog.Logger, ready func(net.Addr)) error {
-	srv, err := NewServer(tlsConf, logger)
+// not nil, receives the bound address once the agent listens. deployers
+// are the names the agent serves (see NewServer).
+func ListenAndServe(ctx context.Context, addr string, tlsConf *tls.Config, deployers []string, logger *slog.Logger, ready func(net.Addr)) error {
+	srv, err := NewServer(tlsConf, deployers, logger)
 	if err != nil {
 		return err
 	}

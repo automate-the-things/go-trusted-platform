@@ -29,13 +29,23 @@ import { Input } from '@/components/ui/input';
 import { VTPMTable } from '@/components/features/devices/vtpm-table';
 import { VTPMForm } from '@/components/features/devices/vtpm-form';
 import { useVTPM, useApi, useToast } from '@/hooks';
+import { Gated } from '@/components/features/capabilities/gated';
+import { useCapabilities } from '@/hooks/use-capabilities';
 import type { VTPM, VTPMFilters } from '@/types/device';
+import { VTPMImportDialog } from './vtpm-import-dialog';
+
+const IMPORT_OP = 'POST /api/v1/vtpm/bundles/import';
 
 export default function VTPMPage() {
   const { toast } = useToast();
   const vtpm = useVTPM();
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [filters, setFilters] = useState<VTPMFilters>({});
+  // #2033 item 5: the list and every control follow the server's capabilities.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability('GET /api/v1/vtpm/bundles');
+  // #2071: the import control is rendered only when the server enables it.
+  const importCap = capability(IMPORT_OP);
 
   // Fetch vTPM bundles using SDK
   const {
@@ -50,6 +60,7 @@ export default function VTPMPage() {
     }),
     [filters.state, filters.vmId, filters.search],
     {
+      enabled: !capsLoading && listCap.enabled,
       onError: (err) => {
         toast({
           title: 'Error',
@@ -63,20 +74,25 @@ export default function VTPMPage() {
   // Transform SDK bundles to local VTPM type for UI compatibility
   const vtpms: VTPM[] = useMemo(() => {
     if (!bundlesData?.bundles) return [];
-    let result = bundlesData.bundles.map((bundle) => ({
-      id: bundle.id,
-      name: bundle.manifest?.hostname || bundle.id,
-      state: 'active' as VTPM['state'],
-      vmId: bundle.id,
-      vmName: bundle.manifest?.hostname,
-      tpmVersion: '2.0',
-      createdAt: bundle.createdAt || new Date().toISOString(),
-      updatedAt: bundle.createdAt,
-      ekCertificate: bundle.manifest?.ekCertificate ? JSON.stringify(bundle.manifest.ekCertificate) : undefined,
-      aikCertificate: undefined,
-      pcrBanks: undefined,
-      pcrProfile: '',
-    }));
+    let result = bundlesData.bundles.map((bundle) => {
+      // The REST BundleResponse sends hostname at the top level and no
+      // manifest; a manifest's hostname is the fallback.
+      const hostname = bundle.hostname || bundle.manifest?.hostname || '';
+      return {
+        id: bundle.id,
+        name: hostname || bundle.id,
+        state: 'active' as VTPM['state'],
+        vmId: bundle.id,
+        vmName: hostname,
+        tpmVersion: '2.0',
+        createdAt: bundle.createdAt || new Date().toISOString(),
+        updatedAt: bundle.createdAt,
+        ekCertificate: bundle.manifest?.ekCertificate ? JSON.stringify(bundle.manifest.ekCertificate) : undefined,
+        aikCertificate: undefined,
+        pcrBanks: undefined,
+        pcrProfile: '',
+      };
+    });
 
     // Apply client-side search filter
     if (filters.search) {
@@ -92,11 +108,25 @@ export default function VTPMPage() {
       result = result.filter((v) => v.vmId?.includes(filters.vmId!));
     }
 
+    // Apply client-side state filter: the list route takes no state, so the
+    // page keeps only the rows in the chosen state.
+    if (filters.state) {
+      result = result.filter((v) => v.state === filters.state);
+    }
+
     return result;
-  }, [bundlesData, filters.search, filters.vmId]);
+  }, [bundlesData, filters.search, filters.vmId, filters.state]);
 
   const handleSuccess = () => {
     setIsDialogOpen(false);
+    fetchVTPMs();
+  };
+
+  const handleImported = (bundle: { id: string }) => {
+    toast({
+      title: 'vTPM imported',
+      description: `Bundle ${bundle.id} was imported.`,
+    });
     fetchVTPMs();
   };
 
@@ -116,26 +146,35 @@ export default function VTPMPage() {
             Manage virtual TPM instances for VMs and containers
           </p>
         </div>
-        <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-          <DialogTrigger asChild>
-            <Button>
-              <Plus className="mr-2 h-4 w-4" />
-              Create vTPM
-            </Button>
-          </DialogTrigger>
-          <DialogContent className="max-w-2xl">
-            <DialogHeader>
-              <DialogTitle>Create New vTPM Instance</DialogTitle>
-              <DialogDescription>
-                Create a virtual TPM for a VM or container
-              </DialogDescription>
-            </DialogHeader>
-            <VTPMForm
-              onSuccess={handleSuccess}
-              onCancel={() => setIsDialogOpen(false)}
-            />
-          </DialogContent>
-        </Dialog>
+        <div className="flex items-center gap-2">
+          {importCap.enabled && (
+            <Gated op={IMPORT_OP}>
+              <VTPMImportDialog onImported={handleImported} />
+            </Gated>
+          )}
+          <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
+            <Gated op="POST /api/v1/vtpm/bundles">
+              <DialogTrigger asChild>
+                <Button>
+                  <Plus className="mr-2 h-4 w-4" />
+                  Create vTPM
+                </Button>
+              </DialogTrigger>
+            </Gated>
+            <DialogContent className="max-w-2xl">
+              <DialogHeader>
+                <DialogTitle>Create New vTPM Instance</DialogTitle>
+                <DialogDescription>
+                  Create a virtual TPM for a VM or container
+                </DialogDescription>
+              </DialogHeader>
+              <VTPMForm
+                onSuccess={handleSuccess}
+                onCancel={() => setIsDialogOpen(false)}
+              />
+            </DialogContent>
+          </Dialog>
+        </div>
       </div>
 
       <div className="flex items-center gap-4 rounded-lg border border-border bg-card p-4">
@@ -179,12 +218,17 @@ export default function VTPMPage() {
         </div>
       </div>
 
-      {isLoading ? (
+      {capsLoading || isLoading ? (
         <div className="flex items-center justify-center py-12">
           <div className="text-center">
             <div className="inline-block h-8 w-8 animate-spin rounded-full border-4 border-solid border-current border-r-transparent motion-reduce:animate-[spin_1.5s_linear_infinite]" />
             <p className="mt-2 text-sm text-muted-foreground">Loading vTPM instances...</p>
           </div>
+        </div>
+      ) : !listCap.enabled ? (
+        <div data-testid="vtpm-not-enabled" className="rounded-lg border border-border bg-card p-6">
+          <div className="font-medium">vTPM bundles are not enabled on this server</div>
+          <p className="text-sm text-muted-foreground mt-1">{listCap.reason}</p>
         </div>
       ) : (
         <VTPMTable vtpms={vtpms} onVTPMChange={() => fetchVTPMs()} />

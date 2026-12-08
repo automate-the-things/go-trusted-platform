@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -30,18 +31,25 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/healthprobe"
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
 	bmcwebsvc "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/bmc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
+	restca "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/ca"
 	restgateway "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/gateway"
+	restregistry "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/registry"
+	switchapi "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/switch"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -93,6 +101,9 @@ type RESTServer struct {
 	gatewayHandlers       *restapi.GatewayHandlers
 	gatewayService        *gatewayRESTService
 	idevidService         *IDevIDGRPCService
+	iamTokens             *IAMTokenService
+	// registryMaxPushBytes overrides the image push body cap when non-zero.
+	registryMaxPushBytes int64
 }
 
 // NewRESTServer creates a new REST server for the daemon
@@ -314,34 +325,16 @@ func (s *RESTServer) SetConfigDeliveryHandler(handler configdelivery.RestHandler
 }
 
 // SetBMCHandler sets the BMC handler and registers bare metal management
-// routes on the daemon's REST API.
-func (s *RESTServer) SetBMCHandler(handler bmcwebsvc.RestHandler) {
+// routes on the daemon's REST API: the same route table the web console
+// mounts. guard checks each route's bmc:* scope; nil refuses every route.
+// A bearer-token caller must also belong to systemTenantID (bmcRESTGuard).
+func (s *RESTServer) SetBMCHandler(handler bmcwebsvc.RestHandler, guard *restapi.ScopeGuard, systemTenantID string) {
 	if handler == nil {
 		return
 	}
 	s.bmcHandler = handler
 
-	api := s.router.PathPrefix(restBasePath).Subrouter()
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/power", handler.PowerAction).Methods(http.MethodPost)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/power", handler.PowerStatus).Methods(http.MethodGet)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/boot-device", handler.SetBootDevice).Methods(http.MethodPost)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/boot-device", handler.GetBootDevice).Methods(http.MethodGet)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/virtual-media", handler.MountISO).Methods(http.MethodPost)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/virtual-media", handler.UnmountISO).Methods(http.MethodDelete)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/virtual-media", handler.VirtualMediaStatus).Methods(http.MethodGet)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/sensors", handler.GetSensors).Methods(http.MethodGet)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/system-info", handler.GetSystemInfo).Methods(http.MethodGet)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/provision", handler.Provision).Methods(http.MethodPost)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/provision", handler.ProvisionStatus).Methods(http.MethodGet)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/enroll", handler.EnrollBMC).Methods(http.MethodPost)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/cert/restore", handler.RestoreBMC).Methods(http.MethodPost)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/cert", handler.GetWebCertificate).Methods(http.MethodGet)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/cert", handler.ReplaceWebCertificate).Methods(http.MethodPut)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/users", handler.ListUsers).Methods(http.MethodGet)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/users", handler.CreateUser).Methods(http.MethodPost)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}", handler.DeleteUser).Methods(http.MethodDelete)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/password", handler.SetUserPassword).Methods(http.MethodPut)
-	api.HandleFunc("/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/privilege", handler.SetUserPrivilege).Methods(http.MethodPut)
+	_ = bmcwebsvc.RegisterRoutes(s.router.PathPrefix(restBasePath).Subrouter(), handler, bmcRESTGuard{guard: guard, systemTenantID: systemTenantID})
 
 	s.logger.Info("BMC management routes registered")
 }
@@ -451,16 +444,19 @@ func (s *RESTServer) SetDeviceHandlers(deviceSvc restapi.DeviceServiceInterface,
 // Every route runs behind guard and authorizes the caller it verified as the
 // tenant gRPC server does, with systemTenantID as the one tenant allowed to
 // act on every other (restapi.TenantHandlers). A nil guard answers 403.
-func (s *RESTServer) SetTenantHandlers(manager restapi.TenantManagerInterface, guard *restapi.ScopeGuard, systemTenantID string) {
+//
+// opts are applied after the defaults above, e.g. restapi.WithTenantInitialAdmin
+// to serve the owner-invitation route.
+func (s *RESTServer) SetTenantHandlers(manager restapi.TenantManagerInterface, guard *restapi.ScopeGuard, systemTenantID string, opts ...restapi.TenantHandlersOption) {
 	if manager == nil {
 		return
 	}
-	handlers := restapi.NewTenantHandlers(
+	handlers := restapi.NewTenantHandlers(append([]restapi.TenantHandlersOption{
 		restapi.WithTenantManager(manager),
 		restapi.WithTenantLogger(s.logger),
 		restapi.WithTenantGuard(guard),
 		restapi.WithTenantSystemTenant(systemTenantID),
-	)
+	}, opts...)...)
 	handlers.RegisterRoutes(s.router)
 	s.logger.Info("Tenant REST routes registered")
 }
@@ -488,6 +484,43 @@ func (s *RESTServer) SetComputeHandlers(compute platformv1.ComputeServiceServer,
 		return
 	}
 	restapi.NewComputeHandlers(compute, guard, s.logger).RegisterRoutes(s.router)
+}
+
+// SetRegistryHandlers mounts the image registry REST routes
+// (/api/v1/compute/images) on the daemon listener, each behind the
+// scope its gRPC RegistryService method needs: the reads need
+// registry:read, a push registry:write and a delete registry:delete.
+// A nil service mounts nothing.
+func (s *RESTServer) SetRegistryHandlers(svc grpcapi.RegistryService, guard *restapi.ScopeGuard) {
+	if svc == nil {
+		return
+	}
+	logger := logging.NewFromSlog(s.logger)
+	h := restregistry.NewHandlers(logger, svc, response.NewResponseWriter(logger, nil))
+	if s.registryMaxPushBytes > 0 {
+		h.SetMaxPushBytes(s.registryMaxPushBytes)
+	}
+	// The web listener mounts these routes through gated(ROLE_ADMIN), and
+	// docs/registry/api.md requires the admin role on
+	// /api/v1/compute/images/**: a registry scope alone does not let a
+	// caller read or mutate the platform registry here either.
+	admin := func(scope string, next http.HandlerFunc) http.HandlerFunc {
+		return guard.RequireCaller(scope, func(w http.ResponseWriter, r *http.Request, caller *platformtoken.AuthorizedContext) {
+			if caller == nil || !slices.Contains(caller.Roles, common.ROLE_ADMIN) {
+				http.Error(w, "the registry image routes require the admin role", http.StatusForbidden)
+				return
+			}
+			next(w, r)
+		})
+	}
+	sr := s.router.PathPrefix("/api/v1/compute/images").Subrouter()
+	sr.HandleFunc("", admin("registry:read", h.ListImages)).Methods(http.MethodGet)
+	sr.HandleFunc("/", admin("registry:read", h.ListImages)).Methods(http.MethodGet)
+	sr.HandleFunc("", admin("registry:write", h.PushImage)).Methods(http.MethodPost)
+	sr.HandleFunc("/", admin("registry:write", h.PushImage)).Methods(http.MethodPost)
+	sr.HandleFunc("/status", admin("registry:read", h.Status)).Methods(http.MethodGet)
+	sr.HandleFunc("/{repository:.+}", admin("registry:read", h.GetImage)).Methods(http.MethodGet)
+	sr.HandleFunc("/{repository:.+}", admin("registry:delete", h.DeleteImage)).Methods(http.MethodDelete)
 }
 
 // SetOverlayHandlers wires the overlay REST handlers onto the daemon's REST
@@ -522,8 +555,14 @@ func (s *RESTServer) SetCAHandlers(ca quicbaasca.CACertificateAuthority, guard *
 	if ca == nil {
 		return
 	}
-	adapter := restapi.NewCAAuthorityAdapter(ca)
-	if adapter == nil {
+	s.SetCAHolder(NewCAHolder(ca), guard)
+}
+
+// SetCAHolder mounts the CA REST routes on the CA held by holder, read on
+// every request, so a CA InitCA swaps into the holder is served without a
+// restart. A nil holder mounts nothing.
+func (s *RESTServer) SetCAHolder(holder *CAHolder, guard *restapi.ScopeGuard) {
+	if holder == nil {
 		return
 	}
 	var caObjStorage objectstorage.Client
@@ -534,16 +573,50 @@ func (s *RESTServer) SetCAHandlers(ca quicbaasca.CACertificateAuthority, guard *
 			caObjStorage = s.config.App.Storage
 		}
 	}
-	handlers := restapi.NewCAHandlers(adapter, s.logger, caObjStorage).WithKMS(caKMS).WithScopeGuard(guard)
+	source := func() restapi.CAServiceInterface {
+		ca := holder.Get()
+		if ca == nil {
+			// Untyped nil: a typed nil *CAAuthorityAdapter in the
+			// interface would pass the handlers' nil check.
+			return nil
+		}
+		return restapi.NewCAAuthorityAdapter(ca)
+	}
+	handlers := restapi.NewCAHandlers(nil, s.logger, caObjStorage).WithCASource(source).WithKMS(caKMS).WithScopeGuard(guard)
 	handlers.RegisterRoutes(s.router)
 	s.logger.Info("CA REST routes registered")
 
 	// Wire auth factor endpoints (AAGUID lookup, mTLS probe, cert issuance,
-	// MFA policy). These share the same CA instance as the CA handlers so
-	// certificate issuance goes through the live platform CA.
-	authFactorHandlers := restapi.NewAuthFactorHandlers(ca, s.logger)
+	// MFA policy). They read the holder on every request, so an empty holder
+	// answers 503 and a CA InitCA swaps in is served without a restart.
+	authFactorSource := func() restapi.AuthFactorCA {
+		ca := holder.Get()
+		if ca == nil {
+			// Untyped nil: a typed nil CA in the interface would pass the
+			// handlers' nil check.
+			return nil
+		}
+		return ca
+	}
+	authFactorHandlers := restapi.NewAuthFactorHandlers(nil, s.logger).WithCASource(authFactorSource)
 	authFactorHandlers.RegisterRoutes(s.router)
 	s.logger.Info("Auth factor REST routes registered")
+}
+
+// SetCALifecycle mounts POST /api/v1/ca/init, /ca/trust/install and
+// /ca/trust/uninstall on service behind the catalog scope guard (ca:create,
+// trust:write), with or without a loaded CA. A nil service mounts nothing.
+func (s *RESTServer) SetCALifecycle(service platformv1.CAServiceServer, guard *restapi.ScopeGuard) {
+	if service == nil {
+		return
+	}
+	logger := logging.NewFromSlog(s.logger)
+	h := restca.NewCAHandlers(logger, nil, response.NewResponseWriter(logger, nil)).WithService(service)
+	api := s.catalogGuardedAPI(guard)
+	api.HandleFunc("/ca/init", h.InitCA).Methods(http.MethodPost)
+	api.HandleFunc("/ca/trust/install", h.InstallCACertificates).Methods(http.MethodPost)
+	api.HandleFunc("/ca/trust/uninstall", h.UninstallCACertificates).Methods(http.MethodPost)
+	s.logger.Info("CA lifecycle REST routes registered")
 }
 
 // SetTPMHandlers mounts the physical TPM routes (/api/v1/tpm/...). Every
@@ -1275,5 +1348,38 @@ func (s *RESTServer) SetClusterService(svc platformv1.ClusterServiceServer, guar
 		return nil
 	}
 	s.logger.Info("Cluster REST routes registered")
+	return nil
+}
+
+// SetSwitchHandlers mounts the switch port routes (the switchapi router) on
+// the daemon REST listener behind the REST scope guard, each route needing
+// the scope of its SwitchService rpc. A nil guard is refused; a nil service
+// mounts nothing, since the node has no switches block.
+func (s *RESTServer) SetSwitchHandlers(svc device.SwitchServiceProvider, guard *restapi.ScopeGuard) error {
+	if guard == nil {
+		return ErrSwitchRESTUnavailable{Reason: "no REST scope guard"}
+	}
+	if svc == nil {
+		return nil
+	}
+	log := logging.NewFromSlog(s.logger)
+	// The web listener mounts the switch routes through gated(ROLE_ADMIN),
+	// and docs/switch/api.md requires the admin role on every switch REST
+	// route: the catalog guard checks switch:read/switch:write only, so the
+	// caller it authorized must also carry the admin role. No caller fails
+	// closed.
+	api := s.catalogGuardedAPI(guard)
+	api.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			caller, ok := restCaller(r)
+			if !ok || !slices.Contains(caller.Roles, common.ROLE_ADMIN) {
+				http.Error(w, "the switch routes require the admin role", http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	switchapi.NewSwitchRouter(log, svc, response.NewResponseWriter(log, nil)).RegisterRoutes(api)
+	s.logger.Info("Switch REST routes registered")
 	return nil
 }

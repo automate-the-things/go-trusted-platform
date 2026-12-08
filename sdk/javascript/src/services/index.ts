@@ -29,6 +29,26 @@ export type {
   ListNTPSourcesResponse,
   StepNTPClockResponse,
 } from './ntp-service.js';
+export { BMCService } from './bmc-service.js';
+export type {
+  BMCPowerAction,
+  BMCPowerActionResponse,
+  BMCPowerStatusResponse,
+  BMCSetBootDeviceRequest,
+  BMCSetBootDeviceResponse,
+  BMCBootDeviceResponse,
+  BMCVirtualMediaStatus,
+  BMCMountISOResponse,
+  BMCStatusResponse,
+  BMCSensorReading,
+  BMCSystemInfo,
+  BMCWebCertificate,
+  BMCUser,
+  BMCCreateUserRequest,
+  BMCPrivilegeName,
+  BMCProvisionRequest,
+  BMCProvisionResult,
+} from './bmc-service.js';
 export { GatewayService } from './gateway-service.js';
 export { IAMService } from './iam-service.js';
 export { IDevIDService } from './idevid-service.js';
@@ -42,6 +62,13 @@ export {
   type RegistryStatus,
   type RegistryTagList,
   type RegistryComponentHealth,
+  type RegistryImageSummary,
+  type RegistryImageList,
+  type ListImagesOptions,
+  type RegistryArtifact,
+  type RegistryArtifactSignature,
+  type RegistryScanResult,
+  type RegistryArtifactDetail,
 } from './registry-service.js';
 export { SDNService } from './sdn-service.js';
 export { TenantService } from './tenant-service.js';
@@ -71,6 +98,13 @@ export type {
   DeleteProxyPoolResponse,
   ReloadProxyConfigResponse,
 } from './proxy-service.js';
+export { SwitchService } from './switch-service.js';
+export type {
+  SwitchPortMode,
+  SwitchPortStatus,
+  SwitchPortActionResponse,
+  SetSwitchPortVLANResponse,
+} from './switch-service.js';
 export { InvitationService } from './invitation-service.js';
 export { EABService } from './eab-service.js';
 

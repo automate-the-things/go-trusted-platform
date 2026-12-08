@@ -21,6 +21,10 @@ import {
 import { Input } from '@/components/ui/input';
 import { useToast } from '@/hooks/use-toast';
 import { useDevice, useMutation } from '@/hooks';
+import { useCapabilities } from '@/hooks/use-capabilities';
+import { Gated } from '@/components/features/capabilities/gated';
+
+const createOp = 'POST /api/v1/devices';
 
 // The create contract stores the serial alone: a device has no display
 // name, type, description or operator-typed TPM details (#455).
@@ -69,7 +73,11 @@ export function DeviceForm({ onSuccess, onCancel }: DeviceFormProps) {
     }
   );
 
+  // #2033 slice 2: Enter in the serial field submits too, so the handler
+  // checks the create op as well as the gated button.
+  const { capability } = useCapabilities();
   const onSubmit = async (values: DeviceFormValues) => {
+    if (!capability(createOp).enabled) return;
     registerMutation.mutate(values);
   };
 
@@ -99,9 +107,11 @@ export function DeviceForm({ onSuccess, onCancel }: DeviceFormProps) {
               Cancel
             </Button>
           )}
-          <Button type="submit" disabled={registerMutation.isLoading}>
-            {registerMutation.isLoading ? 'Registering...' : 'Register Device'}
-          </Button>
+          <Gated op={createOp}>
+            <Button type="submit" disabled={registerMutation.isLoading}>
+              {registerMutation.isLoading ? 'Registering...' : 'Register Device'}
+            </Button>
+          </Gated>
         </div>
       </form>
     </Form>
