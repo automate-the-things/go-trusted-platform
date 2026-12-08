@@ -17,7 +17,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 )
 
-// TestClient_ListFacade pages a migrated type out of the qrdb facade in
+// TestClient_ListFacade pages a facade type out of the qrdb facade in
 // ascending id order, resuming after the id in the page token.
 func TestClient_ListFacade(t *testing.T) {
 	ctx := context.Background()
@@ -52,7 +52,7 @@ func TestClient_ListFacade(t *testing.T) {
 	_, _, err := c.List(ctx, "User", 2, "not-a-number", 0)
 	assert.Error(t, err)
 
-	// A non-migrated type does not read the facade: with no SDK it refuses.
+	// A non-facade type does not read the facade: with no SDK it refuses.
 	_, _, err = c.List(ctx, "Zone", 2, "", 0)
 	assert.ErrorIs(t, err, ErrServerNotStarted{})
 }
@@ -140,7 +140,7 @@ func TestClient_ListEntityTypesPagesMergedSet(t *testing.T) {
 	assert.Contains(t, names, "Device")
 }
 
-// TestClient_FacadeTypesRoundTripDAOAndClient writes the migrated types
+// TestClient_FacadeTypesRoundTripDAOAndClient writes the facade types
 // through one interface (factory DAO or Client) and reads them back through
 // the other: both must use the same facade keyspace.
 func TestClient_FacadeTypesRoundTripDAOAndClient(t *testing.T) {
@@ -173,8 +173,8 @@ func TestClient_FacadeTypesRoundTripDAOAndClient(t *testing.T) {
 
 	require.NoError(t, client.Delete(ctx, "User", id, 0))
 	_, err = userDAO.Get(ctx, id)
-	// No migration ran (the store has no guarded create), so the getter
-	// returned main's raw-key DAO, which reports a missing record its own way.
+	// UserDAO always returns the qrdb DAO, which reports the record the
+	// client deleted as not found.
 	require.Error(t, err, "DAO Get after client Delete")
 	assert.Contains(t, err.Error(), "not found", "DAO Get after client Delete: %v", err)
 	_, found, err = client.Get(ctx, "User", id, 0)
@@ -226,7 +226,7 @@ func TestClient_FacadeTypesRoundTripDAOAndClient(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []byte("wa"), blob.Bytes)
 
-	// (d) A non-migrated type still uses raw KV.
+	// (d) A non-facade type still uses raw KV.
 	require.NoError(t, client.Put(ctx, "Zone", 5, []byte(`{"id":5}`), 0))
 	zone, found, err := client.Get(ctx, "Zone", 5, 0)
 	require.NoError(t, err)
@@ -239,7 +239,7 @@ func TestClient_FacadeTypesRoundTripDAOAndClient(t *testing.T) {
 }
 
 // TestClient_FacadeCRUDUsesSlashKeys drives Put, Get, Query and Delete for a
-// migrated type against the facade store alone, with no SDK started.
+// facade type against the facade store alone, with no SDK started.
 func TestClient_FacadeCRUDUsesSlashKeys(t *testing.T) {
 	ctx := context.Background()
 	store := newCountingKVStore()
@@ -270,7 +270,7 @@ func TestClient_FacadeCRUDUsesSlashKeys(t *testing.T) {
 	require.NoError(t, c.Delete(ctx, "User", 5, 0))
 	assert.NotContains(t, store.data, "User/5")
 
-	// A non-migrated type does not touch the facade: with no SDK it refuses.
+	// A non-facade type does not touch the facade: with no SDK it refuses.
 	err = c.Put(ctx, "Zone", 1, []byte(`{"id":1}`), 0)
 	assert.ErrorIs(t, err, ErrServerNotStarted{})
 }

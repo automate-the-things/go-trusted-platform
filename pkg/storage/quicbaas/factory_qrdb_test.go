@@ -77,8 +77,8 @@ func TestFactory_AdoptQRDBStoreServesQRDBDAOs(t *testing.T) {
 // TestFactory_SharedBackendAdoptNeverOverwritesUpdate covers review
 // finding 1 at e4c80e20: two processes adopting one shared datastore must
 // not let the second adoption overwrite a user the first process updated
-// in between. Adoption copies nothing (the raw-KV migration was removed in
-// 3b3f29af08), so the update made between the two adoptions survives.
+// in between. Adoption copies nothing (there is no raw-KV migration, owner
+// ruling 1872), so the update made between the two adoptions survives.
 func TestFactory_SharedBackendAdoptNeverOverwritesUpdate(t *testing.T) {
 	ctx := context.Background()
 	shared := newCountingKVStore()
