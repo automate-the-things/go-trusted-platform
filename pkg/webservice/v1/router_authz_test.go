@@ -572,15 +572,9 @@ var pendingRoutes = map[string]string{
 	"POST /api/v1/devices/templates":                            "#121/#176 — bootstrap seeder; ruled to present admin@system over mTLS.",
 	"POST /api/v1/devices/templates/{id:[0-9]+}/create-profile": "#121/#176 — bootstrap seeder; ruled to present admin@system over mTLS. Hidden from the audit until #420 made the probe pattern-aware.",
 
-	// NOT justified — an open defect, listed here rather than in
-	// publicRoutes precisely because it is not defensible. Its caller is a
-	// booting node, but unlike every other machine-facing route this
-	// campaign left open it presents NO credential and the server checks
-	// none: the device is identified by a MAC address taken from the request
-	// body. Choosing what a booting node should present is an architecture
-	// decision, so #165 could not close it. See #238. Until then it is
-	// mounted only when the operator sets pxe.ServiceConfig.WebhookEnabled.
-	"POST /api/v1/pxe/webhook/complete": "#238 — authenticates nobody; identifies the device by an attacker-supplied MAC.",
+	// POST /api/v1/pxe/webhook/complete left this list with row #1695 slice
+	// 6: it now authenticates the booting node by its IDevID over mTLS
+	// (#238), so the probe sees it refuse an anonymous caller.
 
 	// /provisioning was split by principal in slice 3: the session views and
 	// fulfilment took the admin gate, and these stay open because a machine at

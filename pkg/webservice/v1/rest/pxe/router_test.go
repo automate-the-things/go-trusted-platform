@@ -35,6 +35,7 @@ import (
 func newRouter() (*PXERouter, *mux.Router) {
 	w := response.NewResponseWriter(logging.NewLogger(slog.LevelError, io.Discard), nil)
 	r := NewPXERouter(logging.NewLogger(slog.LevelError, io.Discard), nil, w, true)
+	r.SetMTLSMiddleware(passMTLS{})
 	parent := mux.NewRouter()
 	sub := parent.PathPrefix("/api/v1").Subrouter()
 	r.RegisterMachineFacingRoutes(sub)
@@ -68,13 +69,14 @@ func registeredPXEPaths(register func(*mux.Router)) map[string]bool {
 
 // TestRegisterMachineFacingRoutes_IsOnlyTheWebhook pins the boundary of what
 // #165 could close on this router. The webhook is the ONE PXE route with a
-// non-operator caller, and it is ungated because that caller is a booting
-// node — not because the route is safe. It presents no credential and the
-// server checks none (#238). Any other route drifting in here would be
+// non-operator caller: it takes no operator session because that caller is a
+// booting node, and authenticates it by its IDevID over mTLS instead (row
+// #1695 slice 6, #238). Any other route drifting in here would be
 // published to anonymous callers with no issue tracking it.
 func TestRegisterMachineFacingRoutes_IsOnlyTheWebhook(t *testing.T) {
 	w := response.NewResponseWriter(logging.NewLogger(slog.LevelError, io.Discard), nil)
 	r := NewPXERouter(logging.NewLogger(slog.LevelError, io.Discard), nil, w, true)
+	r.SetMTLSMiddleware(passMTLS{})
 
 	assert.Equal(t, map[string]bool{
 		"POST /api/v1/pxe/webhook/complete": true,

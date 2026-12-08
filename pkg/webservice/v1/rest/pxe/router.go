@@ -41,6 +41,9 @@ type PXERouter struct {
 	// webhookEnabled is pxe.ServiceConfig.WebhookEnabled: whether the
 	// install-completion webhook is mounted at all.
 	webhookEnabled bool
+	// mtls is the IDevID mTLS check in front of the webhook; nil leaves the
+	// webhook unmounted (row #1695 slice 6).
+	mtls middleware.MTLSMiddleware
 	router.WebServiceRouter
 }
 
@@ -150,6 +153,13 @@ func (r *PXERouter) requireScope(scope string, handler http.HandlerFunc) http.Ha
 	return r.scopeAuthorizer.RequireScope(scope)(handler)
 }
 
+// SetMTLSMiddleware wires the IDevID mTLS check the install-completion
+// webhook sits behind (row #1695 slice 6). Without it the webhook is not
+// mounted: see RegisterMachineFacingRoutes.
+func (r *PXERouter) SetMTLSMiddleware(m middleware.MTLSMiddleware) {
+	r.mtls = m
+}
+
 // RegisterMachineFacingRoutes registers the install-completion webhook, and
 // takes the UNGATED router.
 //
@@ -158,31 +168,31 @@ func (r *PXERouter) requireScope(scope string, handler http.HandlerFunc) http.Ha
 // It registers nothing unless the operator enabled the webhook
 // (pxe.ServiceConfig.WebhookEnabled, false by default): a disabled webhook is
 // an unknown path, answered 404, and the service's WebhookComplete is never
-// reached. Off is the default because of what follows.
+// reached.
 //
-// It is ungated because its caller is a booting node with no operator
-// session — and, unlike the gateway's telemetry pair or the EAB-authenticated
-// provisioning routes, **it presents no credential and the server checks
-// none**: the handler decodes the body and the service identifies the device
-// by a MAC address taken from it. `pkg/compute/pxe/config.go` declares and
-// REQUIRES a `WebhookSecret` described as "the HMAC secret for webhook
-// authentication" which nothing ever reads.
-//
-// That is tracked as #238 and is deliberately not fixed here. Choosing what a
-// booting node presents — HMAC over the body with the secret that already
-// exists, IDevID over mTLS as gatewayd uses, or a provisioning-session token
-// — is an architecture decision, and inventing one inside a gating change
-// would build a second authentication mechanism nobody ratified.
-//
-// So this method is not an endorsement: it is the boundary of what #165 can
-// close, drawn explicitly so the route is not mistaken for one this campaign
-// has certified.
+// The route takes no operator session, because its caller is a booting node,
+// but it authenticates that node by its IDevID over mTLS (docs/SPEC.md row
+// `installer`: "the install-completion webhook's caller included,
+// authenticates with its IDevID"; #238). The mTLS middleware verifies the
+// client certificate against the IDevID roots and puts the device serial on
+// the request context (middleware.ContextKeyDeviceSerial) before the handler
+// runs. When no mTLS middleware is wired the route fails closed: it is not
+// mounted, rather than published with no credential.
 func (r *PXERouter) RegisterMachineFacingRoutes(parent *mux.Router) {
 	if !r.webhookEnabled {
 		return
 	}
+	if r.mtls == nil {
+		if r.logger != nil {
+			r.logger.Warn("PXE install-completion webhook enabled but no IDevID mTLS check is wired; not mounting it")
+		}
+		return
+	}
+	mtls := r.mtls
 	sr := parent.PathPrefix(basePath).Subrouter()
-	sr.HandleFunc("/webhook/complete", r.webhookComplete).Methods("POST")
+	sr.HandleFunc("/webhook/complete", func(w http.ResponseWriter, req *http.Request) {
+		mtls.Verify(w, req, r.webhookComplete)
+	}).Methods("POST")
 }
 
 func (r *PXERouter) ensure(w http.ResponseWriter, req *http.Request) bool {
