@@ -298,6 +298,12 @@ func TestInvitationRoleLister_NilStoreRefused(t *testing.T) {
 	assert.False(t, ok)
 }
 
+// Without an App there is no embedded identity store, so the lister stays on
+// the paged role-list fallback (#2427).
+func TestEmbeddedIdentityStores_NilAppHasNoProvider(t *testing.T) {
+	assert.Nil(t, embeddedIdentityStores(nil))
+}
+
 // A failed role lookup refuses the invitation: the error is returned, never
 // an acceptance (#2427).
 func TestInvitationRoleLister_LookupErrorRefuses(t *testing.T) {
