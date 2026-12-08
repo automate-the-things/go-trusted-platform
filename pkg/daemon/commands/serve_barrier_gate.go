@@ -832,7 +832,9 @@ func runInitOnlyMode(ctx context.Context, a *app.App, logger *logging.Logger, ga
 	// but /init returns 503 ErrBarrierInitServiceUnavailable.
 	var initSvc rest.BarrierInitService
 	if sdk := a.QuicBaaSSDKClient(); sdk != nil {
-		admin := appbackends.NewAdminBundleIssuer(appbackends.PlatformCertIssuer(a.CA, sdk), appbackends.PlatformAdminIdentity(a))
+		admin := appbackends.WithAdminRoleBinder(
+			appbackends.NewAdminBundleIssuer(appbackends.PlatformCertIssuer(a.CA, sdk), appbackends.PlatformAdminIdentity(a)),
+			appbackends.PlatformAdminRoleBinder(a))
 		backend := appbackends.NewCeremonyBackend(logger, sdk, admin)
 		issuer := &barrierInitService{
 			logger:  logger,
