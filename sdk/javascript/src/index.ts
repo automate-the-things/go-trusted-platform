@@ -469,6 +469,8 @@ export type {
   ReadNVRAMRequest,
   UndefineNVRAMRequest,
   GetRandomRequest,
+  CertifyRequest,
+  CertifyResponse,
   TPMStatus,
   TPMInfoResponse,
   TPMCapabilitiesResponse,
