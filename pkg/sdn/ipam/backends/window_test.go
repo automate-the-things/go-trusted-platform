@@ -23,7 +23,7 @@ import (
 // window rule is checked against both with one table.
 func windowBackends(t *testing.T) map[string]ipam.Allocator {
 	t.Helper()
-	qb, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), nil)
+	qb, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), entityStoreConfig())
 	require.NoError(t, err)
 	return map[string]ipam.Allocator{
 		"memory":   NewMemoryBackend(),

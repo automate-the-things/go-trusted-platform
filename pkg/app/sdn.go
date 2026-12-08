@@ -25,88 +25,14 @@ import (
 	"time"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	sdnzone "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 )
-
-// sdkIPAMClient adapts a go-quicbaas SDK Client to the backends.QuicBaaSClient
-// interface required by the IPAM QuicBaaS backend.
-type sdkIPAMClient struct {
-	sdk quicbaassdk.Client
-}
-
-// IsStarted returns true when the SDK client is connected and ready.
-func (c *sdkIPAMClient) IsStarted() bool {
-	return c.sdk != nil
-}
-
-// Put stores a value with the given entity type and ID.
-func (c *sdkIPAMClient) Put(ctx context.Context, entityType string, id uint64, data []byte) error {
-	_, err := c.sdk.KV().Put(ctx, &service.PutRequest{
-		EntityType: entityType,
-		ID:         id,
-		Data:       data,
-	})
-	return err
-}
-
-// Get retrieves a value by entity type and ID.
-func (c *sdkIPAMClient) Get(ctx context.Context, entityType string, id uint64) ([]byte, bool, error) {
-	resp, err := c.sdk.KV().Get(ctx, &service.GetRequest{
-		EntityType: entityType,
-		ID:         id,
-	})
-	if err != nil {
-		// A KV Get answers a miss with a typed not-found error, never
-		// Found=false; the IPAM backend expects found=false.
-		if quicbaas.IsNotFound(err) {
-			return nil, false, nil
-		}
-		return nil, false, err
-	}
-	if resp == nil || len(resp.Data) == 0 {
-		return nil, false, nil
-	}
-	return resp.Data, true, nil
-}
-
-// Delete removes an entity by type and ID.
-func (c *sdkIPAMClient) Delete(ctx context.Context, entityType string, id uint64) error {
-	_, err := c.sdk.KV().Delete(ctx, &service.DeleteRequest{
-		EntityType: entityType,
-		ID:         id,
-	})
-	return err
-}
-
-// List retrieves entities with pagination.
-func (c *sdkIPAMClient) List(ctx context.Context, entityType string, pageSize uint64, pageToken string) ([]*service.Entity, string, error) {
-	resp, err := c.sdk.KV().List(ctx, &service.ListRequest{
-		EntityType: entityType,
-		PageSize:   pageSize,
-		PageToken:  pageToken,
-	})
-	if err != nil {
-		return nil, "", err
-	}
-	return resp.Entities, resp.NextPageToken, nil
-}
-
-// Query searches for entities using secondary indexes.
-func (c *sdkIPAMClient) Query(ctx context.Context, entityType, indexField string, value []byte) ([]*service.Entity, error) {
-	// Query is used only for index operations in the IPAM backend. The QuicBaaS
-	// SDK routes this through the Query service if available; fall back to an
-	// empty result (index lookups still work via the explicit index keys the
-	// backend maintains in Put).
-	return nil, nil
-}
 
 // OVSClient returns the OVS client, or nil if SDN is not configured.
 func (app *App) OVSClient() ovs.ClientInterface {

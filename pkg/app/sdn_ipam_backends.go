@@ -17,6 +17,10 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
+
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
@@ -38,9 +42,22 @@ func init() {
 		if sdk == nil {
 			return nil, sdn.ErrIPAMBackendUnconfigured{Backend: "quicbaas"}
 		}
-		return backends.NewQuicBaaSBackend(
-			&sdkIPAMClient{sdk: sdk},
-			&backends.QuicBaaSBackendConfig{Logger: app.Logger.Slog()},
-		)
+		return newQuicBaaSIPAMBackend(ctx, sdk, app.Logger.Slog())
 	}
+}
+
+// newQuicBaaSIPAMBackend builds the quicbaas IPAM backend on the SDK's qrdb
+// data store: pools and allocations are entities whose Name, CIDR, PoolID
+// and Address indexes the store keeps (#2418). The legacy raw records are
+// migrated once, before the backend serves requests; the raw KV adapter is
+// kept only for that migration and for the readiness check.
+func newQuicBaaSIPAMBackend(ctx context.Context, sdk quicbaassdk.Client, logger *slog.Logger) (ipam.Allocator, error) {
+	backend, err := backends.NewQuicBaaSSDKBackend(sdk, &backends.QuicBaaSBackendConfig{Logger: logger})
+	if err != nil {
+		return nil, fmt.Errorf("ipam quicbaas: %w", err)
+	}
+	if err := backend.MigrateLegacy(ctx); err != nil {
+		return nil, fmt.Errorf("ipam quicbaas: legacy migration: %w", err)
+	}
+	return backend, nil
 }
