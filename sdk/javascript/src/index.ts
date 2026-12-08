@@ -475,6 +475,8 @@ export type {
   ReadNVRAMRequest,
   UndefineNVRAMRequest,
   GetRandomRequest,
+  CertifyRequest,
+  CertifyResponse,
   TPMStatus,
   TPMInfoResponse,
   TPMCapabilitiesResponse,
@@ -1120,6 +1122,7 @@ export type {
   ExtendBundlePCRResponse,
   ReadBundlePCRResponse,
   GetBundleStateResponse,
+  ImportBundleResponse,
 } from './types/vtpm.js';
 
 // VPN types
