@@ -16,10 +16,7 @@ package dns
 import (
 	"context"
 	"crypto"
-	"crypto/sha256"
 	"crypto/x509"
-	"encoding/binary"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -30,19 +27,13 @@ import (
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	ddbcrypto "github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	storagequicbaas "github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/miekg/dns"
 )
 
 const (
-	// dnssecKeyMetadataEntityType is the entity type for DNSSEC key metadata in QuicBaaS.
-	// It names the legacy KV records written before #2419.
-	dnssecKeyMetadataEntityType = "dnssec_key_metadata"
-
-	// dnssecKeyEntityType is the qrdb entity type of DNSSECKeyMetadata. It
-	// differs from the legacy type so the DAO never decodes a legacy record.
+	// dnssecKeyEntityType is the qrdb entity type of DNSSECKeyMetadata.
 	dnssecKeyEntityType = "dnssec_keys"
 )
 
@@ -53,19 +44,17 @@ const (
 // Architecture:
 //   - Key generation: Uses QuicBaaS KMS for secure key generation and storage
 //   - Signing operations: Uses QuicBaaS Crypto client for signing
-//   - Public key storage: Stores public key metadata in QuicBaaS KV for DNSKEY construction
+//   - Public key storage: Stores public key metadata as qrdb entities for DNSKEY construction
 //
 // Note: This implementation requires that the public key be provided externally
 // during key generation since the QuicBaaS KMS SDK does not currently expose
-// public key retrieval. The public key is stored in the KV store alongside the
-// KMS key reference.
+// public key retrieval. The public key is stored in the metadata entity alongside
+// the KMS key reference.
 type QuicBaaSKMSKeyStore struct {
 	client quicbaas.Client
 
 	// meta holds the key metadata as entities on the storage/quicbaas
-	// GenericDAO (ruling 1372 row 8, #2419). It is nil only for a store
-	// built with no entity storage, which reads and writes the legacy KV
-	// records alone.
+	// GenericDAO (ruling 1372 row 8, #2419), the only metadata store.
 	meta *storagequicbaas.GenericDAO[*DNSSECKeyMetadata]
 }
 
@@ -74,8 +63,6 @@ type QuicBaaSKMSKeyStore struct {
 // (dnssecKeyMetadataID), so one tenant holds at most one key of a type per
 // zone, a save replaces it in place, and a read checks that the entity found
 // is the tuple's own, so a hash collision is refused rather than returned.
-// Before #2419 the same JSON was stored in the SDK's KV service under
-// keyIDToEntityID; those records are still read (see getKeyMetadata).
 type DNSSECKeyMetadata struct {
 	ID           uint64           `json:"id"`
 	KeyID        string           `json:"key_id"`
@@ -129,8 +116,7 @@ func dnssecKeyZone(zoneName string) string {
 }
 
 // NewQuicBaaSKMSKeyStore creates a new QuicBaaS KMS-backed DNSSEC key store.
-// The key metadata is kept as qrdb entities on the client's DataStore; a
-// client without one keeps the legacy KV records only.
+// The key metadata is kept as qrdb entities on the client's DataStore.
 func NewQuicBaaSKMSKeyStore(client quicbaas.Client) (*QuicBaaSKMSKeyStore, error) {
 	if client == nil {
 		return nil, ErrKeyStoreNil
@@ -146,17 +132,17 @@ func NewQuicBaaSKMSKeyStore(client quicbaas.Client) (*QuicBaaSKMSKeyStore, error
 }
 
 // newQuicBaaSKMSKeyStoreOn creates a key store whose metadata entities live
-// in storage; a nil storage keeps the legacy KV records only.
+// in storage. A nil storage is refused: the entities are the only store.
 func newQuicBaaSKMSKeyStoreOn(client quicbaas.Client, storage storagequicbaas.Storage) (*QuicBaaSKMSKeyStore, error) {
 	if client == nil {
 		return nil, ErrKeyStoreNil
 	}
-	store := &QuicBaaSKMSKeyStore{client: client}
-	if storage != nil {
-		store.meta = storagequicbaas.NewGenericDAO[*DNSSECKeyMetadata](storage, dnssecKeyEntityType,
-			func() *DNSSECKeyMetadata { return &DNSSECKeyMetadata{} }, logging.DefaultLogger())
+	if storage == nil {
+		return nil, &WrappedError{Msg: "DNSSEC key metadata storage is required", Err: ErrKeyStoreNil}
 	}
-	return store, nil
+	meta := storagequicbaas.NewGenericDAO[*DNSSECKeyMetadata](storage, dnssecKeyEntityType,
+		func() *DNSSECKeyMetadata { return &DNSSECKeyMetadata{} }, logging.DefaultLogger())
+	return &QuicBaaSKMSKeyStore{client: client, meta: meta}, nil
 }
 
 // abandonKey deletes the KMS key a failed generation step left behind and
@@ -284,19 +270,7 @@ func (s *QuicBaaSKMSKeyStore) publishKey(ctx context.Context, keyID string, meta
 // storeKeyMetadata saves metadata. A key generated again for the same
 // (tenant, zone, key type) replaces the KMS key of the same name, so its
 // metadata replaces the stored entity: it takes the stored entity's ID.
-func (s *QuicBaaSKMSKeyStore) storeKeyMetadata(ctx context.Context, keyID string, metadata *DNSSECKeyMetadata) error {
-	if s.meta == nil {
-		metadataJSON, err := json.Marshal(metadata)
-		if err != nil {
-			return &WrappedError{Msg: "failed to marshal metadata", Err: err}
-		}
-		_, err = s.client.KV().Put(ctx, &service.PutRequest{
-			EntityType: dnssecKeyMetadataEntityType,
-			ID:         keyIDToEntityID(keyID),
-			Data:       metadataJSON,
-		})
-		return err
-	}
+func (s *QuicBaaSKMSKeyStore) storeKeyMetadata(ctx context.Context, _ string, metadata *DNSSECKeyMetadata) error {
 	return s.saveKeyMetadata(ctx, metadata)
 }
 
@@ -417,7 +391,17 @@ func (s *QuicBaaSKMSKeyStore) KeyExists(ctx context.Context, tenantID, zoneName 
 // DeleteKey removes a key from the store for the specified tenant.
 func (s *QuicBaaSKMSKeyStore) DeleteKey(ctx context.Context, tenantID, zoneName string, keyType KeyType) error {
 	keyID := makeKeyID(tenantID, zoneName, keyType)
-	readFailed := func(err error) error {
+
+	// Read the metadata before the irreversible KMS deletion, so a failed
+	// read deletes nothing, KMS key included. The qrdb entity is found by
+	// tenant, zone and key type; an entity that belongs to another tuple
+	// is refused by the read and stays in place.
+	var entity *DNSSECKeyMetadata
+	m, err := s.findKeyMetadata(ctx, tenantID, zoneName, keyType)
+	switch {
+	case err == nil:
+		entity = m
+	case !errors.Is(err, ErrKeyMetadataNotFound):
 		return &DNSSECError{
 			Op:   "DeleteKey",
 			Zone: zoneName,
@@ -425,33 +409,8 @@ func (s *QuicBaaSKMSKeyStore) DeleteKey(ctx context.Context, tenantID, zoneName 
 		}
 	}
 
-	// Read the metadata before the irreversible KMS deletion, so a failed
-	// read deletes nothing, KMS key included. The qrdb entity is found by
-	// tenant, zone and key type; the legacy KV record is deleted only once
-	// it is confirmed to be this key's own: a record that belongs to
-	// another key stays in place, since its entity ID collides with this
-	// key's and deleting it would break that key.
-	var entity *DNSSECKeyMetadata
-	if s.meta != nil {
-		m, err := s.findKeyMetadata(ctx, tenantID, zoneName, keyType)
-		switch {
-		case err == nil:
-			entity = m
-		case !errors.Is(err, ErrKeyMetadataNotFound):
-			return readFailed(err)
-		}
-	}
-	deleteLegacy := true
-	switch _, err := s.getLegacyKeyMetadata(ctx, tenantID, zoneName, keyType); {
-	case err == nil:
-	case errors.Is(err, ErrKeyMetadataMismatch), errors.Is(err, ErrKeyMetadataNotFound):
-		deleteLegacy = false
-	default:
-		return readFailed(err)
-	}
-
 	// Delete the KMS key
-	err := s.client.Security().KMS().DeleteKey(ctx, keyID)
+	err = s.client.Security().KMS().DeleteKey(ctx, keyID)
 	if err != nil {
 		return &DNSSECError{
 			Op:   "DeleteKey",
@@ -462,25 +421,13 @@ func (s *QuicBaaSKMSKeyStore) DeleteKey(ctx context.Context, tenantID, zoneName 
 
 	// The KMS key is already deleted from here on; metadata left behind by
 	// a failed delete can be cleaned up later.
-	metadataFailed := func(err error) error {
-		return &DNSSECError{
-			Op:   "DeleteKey",
-			Zone: zoneName,
-			Err:  &WrappedError{Msg: "KMS key deleted but failed to delete metadata", Err: err},
-		}
-	}
 	if entity != nil {
 		if err := s.meta.Delete(ctx, entity); err != nil {
-			return metadataFailed(err)
-		}
-	}
-	if deleteLegacy {
-		_, err = s.client.KV().Delete(ctx, &service.DeleteRequest{
-			EntityType: dnssecKeyMetadataEntityType,
-			ID:         keyIDToEntityID(keyID),
-		})
-		if err != nil {
-			return metadataFailed(err)
+			return &DNSSECError{
+				Op:   "DeleteKey",
+				Zone: zoneName,
+				Err:  &WrappedError{Msg: "KMS key deleted but failed to delete metadata", Err: err},
+			}
 		}
 	}
 	return nil
@@ -490,32 +437,10 @@ func (s *QuicBaaSKMSKeyStore) DeleteKey(ctx context.Context, tenantID, zoneName 
 // Helper methods
 // =============================================================================
 
-// keyIDToEntityID converts a string key ID to a numeric entity ID using a hash.
-func keyIDToEntityID(keyID string) uint64 {
-	hash := sha256.Sum256([]byte(keyID))
-	return binary.BigEndian.Uint64(hash[:8])
-}
-
-// getKeyMetadata returns the metadata of the key (tenantID, zoneName,
-// keyType): the qrdb entity when there is one, else the legacy KV record
-// written before #2419. A legacy record found this way is copied into the
-// DAO, so later reads take the index; DeleteKey removes both.
+// getKeyMetadata returns the metadata entity of the key (tenantID,
+// zoneName, keyType).
 func (s *QuicBaaSKMSKeyStore) getKeyMetadata(ctx context.Context, tenantID, zoneName string, keyType KeyType) (*DNSSECKeyMetadata, error) {
-	if s.meta == nil {
-		return s.getLegacyKeyMetadata(ctx, tenantID, zoneName, keyType)
-	}
-	metadata, err := s.findKeyMetadata(ctx, tenantID, zoneName, keyType)
-	if !errors.Is(err, ErrKeyMetadataNotFound) {
-		return metadata, err
-	}
-	metadata, err = s.getLegacyKeyMetadata(ctx, tenantID, zoneName, keyType)
-	if err != nil {
-		return nil, err
-	}
-	moved := *metadata
-	// A failed copy leaves the legacy record to be read again next time.
-	_ = s.saveKeyMetadata(ctx, &moved)
-	return metadata, nil
+	return s.findKeyMetadata(ctx, tenantID, zoneName, keyType)
 }
 
 // findKeyMetadata looks the key up through the Zone index and keeps the
@@ -536,37 +461,6 @@ func (s *QuicBaaSKMSKeyStore) findKeyMetadata(ctx context.Context, tenantID, zon
 		return nil, err
 	}
 	return m, nil
-}
-
-// getLegacyKeyMetadata reads the KV record written before #2419 under the
-// hashed keyIDToEntityID.
-func (s *QuicBaaSKMSKeyStore) getLegacyKeyMetadata(ctx context.Context, tenantID, zoneName string, keyType KeyType) (*DNSSECKeyMetadata, error) {
-	entityID := keyIDToEntityID(makeKeyID(tenantID, zoneName, keyType))
-
-	resp, err := s.client.KV().Get(ctx, &service.GetRequest{
-		EntityType: dnssecKeyMetadataEntityType,
-		ID:         entityID,
-	})
-	if err != nil {
-		return nil, &WrappedError{Msg: "failed to get key metadata", Err: err}
-	}
-
-	if resp == nil || !resp.Found || len(resp.Data) == 0 {
-		return nil, ErrKeyMetadataNotFound
-	}
-
-	var metadata DNSSECKeyMetadata
-	if err := json.Unmarshal(resp.Data, &metadata); err != nil {
-		return nil, &WrappedError{Msg: "failed to unmarshal metadata", Err: err}
-	}
-
-	// The entity ID is a truncated hash of a key ID that joins tenant and
-	// zone with "_", so the record found may be another key's.
-	if err := metadata.matches(tenantID, zoneName, keyType); err != nil {
-		return nil, err
-	}
-
-	return &metadata, nil
 }
 
 // =============================================================================
