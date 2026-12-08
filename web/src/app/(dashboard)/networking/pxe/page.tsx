@@ -30,7 +30,6 @@ import { ServiceUnavailableState } from '@/components/features/platform';
 import { isServiceNotConfigured } from 'trusted-platform-sdk';
 import { usePXE, useApi, useToast, useReportedGateways, usePXEDeviceActions } from '@/hooks';
 import type { PXEDeviceInfo } from 'trusted-platform-sdk';
-import { Gated } from '@/components/features/capabilities/gated';
 import { NotEnabled } from '@/components/features/capabilities/not-enabled';
 import { useCapabilities } from '@/hooks/use-capabilities';
 

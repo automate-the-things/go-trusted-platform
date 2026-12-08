@@ -40,7 +40,6 @@ import { useIDevIDCerts, looksLikePem } from "@/hooks/use-idevid-certs";
 import { LDevIDCard } from "@/components/features/idevid/ldevid-card";
 import { IAKCertActionsCard } from "@/components/features/idevid/iak-cert-actions-card";
 import { useCapabilities } from "@/hooks/use-capabilities";
-import { Gated } from "@/components/features/capabilities/gated";
 import { NotEnabled } from "@/components/features/capabilities/not-enabled";
 import type {
   ApiResponse,
