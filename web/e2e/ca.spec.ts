@@ -1,6 +1,7 @@
 import { test, expect, Page, Route, Request } from '@playwright/test';
 import { createTenantOwnerSession } from './fixtures/auth-setup';
 import { mockTenantApi, ApiError } from './fixtures/api-mock';
+import { CA_OPS, mockCapabilities } from './fixtures/capabilities-mock';
 
 /**
  * Certificate Authority E2E Tests
@@ -186,6 +187,10 @@ export async function mockCAApi(
       ...config,
     },
   };
+
+  // The CA pages gate on GET /api/v1/capabilities and fail closed (#2033);
+  // the mocked server offers every CA op.
+  await mockCapabilities(page, CA_OPS);
 
   // Route handler for certificate list
   await page.route('**/api/v1/ca/certificates', async (route: Route, request: Request) => {
@@ -704,6 +709,7 @@ test.describe('Certificate Authority - Error States', () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
       await route.abort('timedout');
     });
+    await mockCapabilities(page, CA_OPS);
     await mockTenantApi(page);
 
     await page.goto('/ca/certificates');
@@ -714,60 +720,50 @@ test.describe('Certificate Authority - Error States', () => {
 });
 
 test.describe('Certificate Authority - CA Bundle', () => {
+  // The bundle page reads GET /api/v1/ca/bundle through the SDK once the
+  // server's capabilities offer it (#2033); it fails closed otherwise.
+  const BUNDLE_PEM =
+    '-----BEGIN CERTIFICATE-----\nMIIBroot\n-----END CERTIFICATE-----\n' +
+    '-----BEGIN CERTIFICATE-----\nMIIBintermediate\n-----END CERTIFICATE-----\n';
+
+  async function mockBundle(page: Page, ops: readonly string[] = CA_OPS): Promise<void> {
+    await mockCapabilities(page, ops);
+    await page.route('**/api/v1/ca/bundle*', (route: Route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, payload: { bundle: { pem: BUNDLE_PEM } } }),
+      })
+    );
+  }
+
   test.describe('Bundle Page Display', () => {
     test.beforeEach(async ({ page }) => {
       await createTenantOwnerSession(page.context());
       await mockTenantApi(page);
     });
 
-    test('should display Certificate Bundle Management card', async ({ page }) => {
+    test('should display the trust chain from the server', async ({ page }) => {
+      await mockBundle(page);
       await page.goto('/ca/bundle');
 
-      // Verify card title and description
-      await expect(
-        page.getByRole('heading', { name: 'Certificate Bundle Management' })
-      ).toBeVisible();
-      await expect(page.getByText('This feature is under development')).toBeVisible();
+      await expect(page.getByText('Trust Chain', { exact: true })).toBeVisible();
+      await expect(page.getByText('2 certificates in chain')).toBeVisible();
+      await expect(page.getByText('MIIBintermediate')).toBeVisible();
     });
 
-    test('should display Coming Soon placeholder', async ({ page }) => {
+    test('should show the not-enabled state when the server does not offer the bundle', async ({
+      page,
+    }) => {
+      await mockBundle(
+        page,
+        CA_OPS.filter((op) => op !== 'GET /api/v1/ca/bundle')
+      );
       await page.goto('/ca/bundle');
 
-      // Verify coming soon message
-      await expect(page.getByRole('heading', { name: 'Coming Soon' })).toBeVisible();
-      await expect(
-        page.getByText(/The CA Bundle viewer will allow you to view, download, and manage/)
-      ).toBeVisible();
-      await expect(
-        page.getByText(/certificate chains including root and intermediate CA certificates/)
-      ).toBeVisible();
-      await expect(page.getByText(/in various formats \(PEM, DER, PKCS#7\)/)).toBeVisible();
-    });
-
-    test('should display Root CA Bundle section', async ({ page }) => {
-      await page.goto('/ca/bundle');
-
-      // Verify Root CA Bundle section
-      await expect(page.getByRole('heading', { name: 'Root CA Bundle' })).toBeVisible();
-      await expect(
-        page.getByText('Download the root certificate authority bundle')
-      ).toBeVisible();
-    });
-
-    test('should display Intermediate Bundle section', async ({ page }) => {
-      await page.goto('/ca/bundle');
-
-      // Verify Intermediate Bundle section
-      await expect(page.getByRole('heading', { name: 'Intermediate Bundle' })).toBeVisible();
-      await expect(page.getByText('Download intermediate CA certificates')).toBeVisible();
-    });
-
-    test('should display Full Chain section', async ({ page }) => {
-      await page.goto('/ca/bundle');
-
-      // Verify Full Chain section
-      await expect(page.getByRole('heading', { name: 'Full Chain' })).toBeVisible();
-      await expect(page.getByText('Download the complete certificate chain')).toBeVisible();
+      const notEnabled = page.getByTestId('ca-bundle-not-enabled');
+      await expect(notEnabled).toBeVisible();
+      await expect(notEnabled).toContainText(/not enabled on this server/i);
     });
   });
 
@@ -777,87 +773,19 @@ test.describe('Certificate Authority - CA Bundle', () => {
       await mockTenantApi(page);
     });
 
-    test('should display three disabled download buttons', async ({ page }) => {
+    test('should grey out Download with the reason when the bundle op is off', async ({ page }) => {
+      await mockBundle(
+        page,
+        CA_OPS.filter((op) => op !== 'GET /api/v1/ca/bundle')
+      );
       await page.goto('/ca/bundle');
 
-      // Get all download buttons
-      const downloadButtons = page.getByRole('button', { name: 'Download' });
-
-      // Verify there are 3 download buttons
-      await expect(downloadButtons).toHaveCount(3);
-
-      // Verify all buttons are disabled
-      for (let i = 0; i < 3; i++) {
-        await expect(downloadButtons.nth(i)).toBeDisabled();
-      }
-    });
-
-    test('should have Root CA Bundle download button disabled', async ({ page }) => {
-      await page.goto('/ca/bundle');
-
-      // Find download buttons and verify the first one (Root CA Bundle) is disabled
-      const downloadButtons = page.getByRole('button', { name: 'Download' });
-      await expect(downloadButtons.first()).toBeDisabled();
-    });
-
-    test('should have Intermediate Bundle download button disabled', async ({ page }) => {
-      await page.goto('/ca/bundle');
-
-      // Find download buttons and verify the second one (Intermediate Bundle) is disabled
-      const downloadButtons = page.getByRole('button', { name: 'Download' });
-      await expect(downloadButtons.nth(1)).toBeDisabled();
-    });
-
-    test('should have Full Chain download button disabled', async ({ page }) => {
-      await page.goto('/ca/bundle');
-
-      // Find download buttons and verify the third one (Full Chain) is disabled
-      const downloadButtons = page.getByRole('button', { name: 'Download' });
-      await expect(downloadButtons.nth(2)).toBeDisabled();
+      const download = page.getByRole('button', { name: 'Download' });
+      await expect(download).toBeDisabled();
+      await expect(download).toHaveAttribute('data-capability-enabled', 'false');
+      await expect(download).toHaveAttribute('title', /.+/);
+      await expect(page.getByRole('button', { name: 'Refresh' })).toBeDisabled();
     });
   });
 
-  test.describe('Page Layout', () => {
-    test.beforeEach(async ({ page }) => {
-      await createTenantOwnerSession(page.context());
-      await mockTenantApi(page);
-    });
-
-    test('should display bundle sections in a grid layout', async ({ page }) => {
-      await page.goto('/ca/bundle');
-
-      // Verify the three bundle type sections are visible
-      await expect(page.getByRole('heading', { name: 'Root CA Bundle' })).toBeVisible();
-      await expect(page.getByRole('heading', { name: 'Intermediate Bundle' })).toBeVisible();
-      await expect(page.getByRole('heading', { name: 'Full Chain' })).toBeVisible();
-    });
-
-    test('should display bundle sections with descriptions', async ({ page }) => {
-      await page.goto('/ca/bundle');
-
-      // Verify all descriptions are visible
-      await expect(
-        page.getByText('Download the root certificate authority bundle')
-      ).toBeVisible();
-      await expect(page.getByText('Download intermediate CA certificates')).toBeVisible();
-      await expect(page.getByText('Download the complete certificate chain')).toBeVisible();
-    });
-  });
-
-  test.describe('Access Control', () => {
-    test('should allow tenant owners to view CA Bundle page', async ({ page }) => {
-      await createTenantOwnerSession(page.context());
-      await mockTenantApi(page);
-
-      await page.goto('/ca/bundle');
-
-      // Should be able to view the page (use exact match to avoid matching "Root CA Bundle")
-      await expect(
-        page.getByRole('heading', { name: 'CA Bundle', exact: true })
-      ).toBeVisible();
-      await expect(
-        page.getByRole('heading', { name: 'Certificate Bundle Management' })
-      ).toBeVisible();
-    });
-  });
 });
