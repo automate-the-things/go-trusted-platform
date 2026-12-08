@@ -12,13 +12,24 @@ import CeremonyPage from './page';
 const seen = vi.hoisted(() => ({ refreshKeys: [] as unknown[], shareMounts: 0 }));
 
 vi.mock('./ceremony-status-card', () => ({
-  CeremonyStatusCard: ({ refreshKey }: { refreshKey?: unknown }) => {
+  CeremonyStatusCard: ({ refreshKey, onRead }: { refreshKey?: unknown; onRead?: (read: unknown) => void }) => {
     seen.refreshKeys.push(refreshKey);
-    return <div data-testid="ceremony-status-card" data-refresh-key={String(refreshKey)} />;
+    return (
+      <div data-testid="ceremony-status-card" data-refresh-key={String(refreshKey)}>
+        <button
+          type="button"
+          onClick={() => onRead?.({ loading: false, status: { state: 'CEREMONY_STATE_COMPLETE' } })}
+        >
+          read complete
+        </button>
+      </div>
+    );
   },
 }));
 vi.mock('./ceremony-init-card', () => ({
-  CeremonyInitCard: () => <div data-testid="ceremony-init-card" />,
+  CeremonyInitCard: ({ statusRead }: { statusRead?: unknown }) => (
+    <div data-testid="ceremony-init-card" data-status-read={JSON.stringify(statusRead ?? null)} />
+  ),
 }));
 vi.mock('./ceremony-sign-csr-card', () => ({
   CeremonySignCSRCard: () => <div data-testid="ceremony-sign-csr-card" />,
@@ -73,5 +84,20 @@ describe('CeremonyPage', () => {
     const after = screen.getByTestId('ceremony-status-card').getAttribute('data-refresh-key');
     expect(after).not.toBe(before);
     expect(seen.shareMounts).toBe(1);
+  });
+
+  // Codex round 22 #6: the init card gets the status card's read, so it holds
+  // Init until that read says the ceremony has not run; before any read
+  // arrives the page passes a loading read, never none.
+  it('hands the status read to the init card, loading until it arrives', () => {
+    render(<CeremonyPage />);
+    const card = () => JSON.parse(screen.getByTestId('ceremony-init-card').getAttribute('data-status-read') ?? 'null');
+    expect(card()).toEqual({ loading: true });
+
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'read complete' }));
+    });
+
+    expect(card()).toEqual({ loading: false, status: { state: 'CEREMONY_STATE_COMPLETE' } });
   });
 });

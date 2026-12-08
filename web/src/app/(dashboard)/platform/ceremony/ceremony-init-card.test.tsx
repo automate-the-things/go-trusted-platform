@@ -11,6 +11,7 @@ import {
 } from '@/test/control-plane-fetch';
 import {
   CeremonyInitCard,
+  type CeremonyStatusRead,
   MAX_CEREMONY_OFFICERS,
   officerCount,
   parseSANs,
@@ -309,5 +310,63 @@ describe('CeremonyInitCard', () => {
     expect(input('SO PIN').value).toBe('so-pin-test');
     expect(screen.queryByLabelText('Admin private key')).toBeNull();
     expect(onInitialized).not.toHaveBeenCalled();
+  });
+});
+
+// Codex round 22 #6: the local bootstrap gate runs Init at first boot, so the
+// page offers Init only when the status read says the ceremony has not run,
+// and holds it while that read is loading or has failed.
+describe('CeremonyInitCard against the ceremony status read', () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  const LOCAL_GATE = /local bootstrap gate/;
+
+  function readyToInit() {
+    fill('SO PIN', 'so-pin-test');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Single admin (no officer shares)' }));
+  }
+
+  it('offers Init when the status read says the ceremony has not run', async () => {
+    stubControlPlane({ [CAPS_PATH]: caps() });
+    const read: CeremonyStatusRead = { loading: false, status: { state: 'CEREMONY_STATE_UNINITIALIZED' } as CeremonyStatusRead['status'] };
+    render(withControlPlane(<CeremonyInitCard statusRead={read} />));
+
+    const button = screen.getByRole('button', { name: 'Initialize' }) as HTMLButtonElement;
+    await offered(button);
+    readyToInit();
+    expect(button.disabled).toBe(false);
+    expect(screen.queryByText(LOCAL_GATE)).toBeNull();
+  });
+
+  const held: [string, CeremonyStatusRead][] = [
+    ['in progress', { loading: false, status: { state: 'CEREMONY_STATE_IN_PROGRESS' } as CeremonyStatusRead['status'] }],
+    ['complete', { loading: false, status: { state: 'CEREMONY_STATE_COMPLETE' } as CeremonyStatusRead['status'] }],
+    [
+      'initialized',
+      {
+        loading: false,
+        status: { state: 'CEREMONY_STATE_UNINITIALIZED', initializedAt: '2026-12-01T00:00:00Z' } as CeremonyStatusRead['status'],
+      },
+    ],
+    ['of an unknown state', { loading: false, status: {} as CeremonyStatusRead['status'] }],
+    ['loading', { loading: true }],
+    ['failed', { loading: false, error: 'forbidden' }],
+  ];
+
+  it.each(held)('holds Init when the status read is %s', async (_name, read) => {
+    const sent = stubControlPlane({ [CAPS_PATH]: caps() });
+    render(withControlPlane(<CeremonyInitCard statusRead={read} />));
+
+    const button = screen.getByRole('button', { name: 'Initialize' }) as HTMLButtonElement;
+    await offered(button);
+    readyToInit();
+    expect(button.disabled).toBe(true);
+    expect(screen.getByText(LOCAL_GATE)).toBeDefined();
+    fireEvent.click(button);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(writes(sent)).toEqual([]);
   });
 });
