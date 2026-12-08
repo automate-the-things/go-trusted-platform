@@ -13,6 +13,9 @@ const MAC = '02:00:00:00:20:62';
 const REASON = 'not-configured: pxe';
 
 const PXE_OPS = [
+  // #2033: the page reads the list and the status only while both are served.
+  'GET /api/v1/pxe/devices',
+  'GET /api/v1/pxe/status',
   'POST /api/v1/pxe/start',
   'POST /api/v1/pxe/stop',
   'POST /api/v1/pxe/devices',
