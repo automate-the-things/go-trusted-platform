@@ -4,6 +4,18 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
 import { BMCWebCertCard, certExpiryText } from './bmc-web-cert-card';
 
+// #2033: every op served; the gate itself is bmc-cards.capability-gate.test.tsx.
+// #2040: caps(off) also turns those ops off here, so the Gated controls see them off.
+const capsOff = vi.hoisted(() => ({ ops: [] as string[] }));
+vi.mock('@/hooks/use-capabilities', () => ({
+  useCapabilities: () => ({
+    loading: false,
+    error: undefined,
+    capability: (op: string) =>
+      capsOff.ops.includes(op) ? { enabled: false, reason: 'not-configured: bmc' } : { enabled: true },
+  }),
+}));
+
 // #2040: Replace certificate sends ReplaceWebCertificate through the SDK,
 // gated on the capability of its route.
 // #2039: the BMC web certificate card reads GetWebCertificate through
@@ -32,6 +44,7 @@ function fillPEMs() {
 }
 
 function caps(off: string[] = []): Answer {
+  capsOff.ops = off;
   const capabilities = CERT_OPS.map((op) =>
     off.includes(op)
       ? { op, kind: 'route', enabled: false, reason: 'not-configured: bmc' }
@@ -65,6 +78,7 @@ describe('BMCWebCertCard', () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    capsOff.ops = [];
   });
 
   it('shows the certificate on mount', async () => {
