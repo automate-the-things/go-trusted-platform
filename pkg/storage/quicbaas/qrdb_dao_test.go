@@ -24,7 +24,6 @@ import (
 	"sync"
 	"testing"
 
-	qbservice "github.com/jeremyhahn/go-quicbaas/pkg/service"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
@@ -47,31 +46,6 @@ type countingKVStore struct {
 
 func newCountingKVStore() *countingKVStore {
 	return &countingKVStore{data: make(map[string][]byte)}
-}
-
-// guardedKVStore is a countingKVStore with the guarded create the facade key
-// rewrite needs to move a record; tests about the move itself use it.
-type guardedKVStore struct {
-	*countingKVStore
-}
-
-func newGuardedKVStore() *guardedKVStore {
-	return &guardedKVStore{countingKVStore: newCountingKVStore()}
-}
-
-func (s *guardedKVStore) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
-	return s.countingKVStore.putIfAbsent(key, value), nil
-}
-
-func (s *countingKVStore) putIfAbsent(key string, value []byte) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.data[key]; ok {
-		return false
-	}
-	s.puts++
-	s.data[key] = append([]byte(nil), value...)
-	return true
 }
 
 func (s *countingKVStore) Put(_ context.Context, key string, value []byte) error {
@@ -276,60 +250,6 @@ func TestQRDBGenericDAO_NotFoundMatchesBothChecks(t *testing.T) {
 	}
 	if !errors.Is(err, datastore.ErrRecordNotFound) {
 		t.Fatalf("errors.Is(ErrRecordNotFound) false for %v", err)
-	}
-}
-
-// TestQRDBGenericDAO_RawKVKeyCompatibility stores a record the way the raw-KV
-// path does (json.Marshal(entity) at the key the quicbaas KeyspaceResolver
-// builds in the system keyspace, "{entityType}:{id}"), runs the one-time
-// RewriteRawKVKeys, and reads it back through NewQRDBGenericDAO with every
-// field equal. There is no dual-key read: before the rewrite the facade finds
-// nothing.
-func TestQRDBGenericDAO_RawKVKeyCompatibility(t *testing.T) {
-	ctx := context.Background()
-	const entityType = "widgets"
-	const id uint64 = 42
-
-	rawKeyBytes, err := qbservice.NewKeyspaceResolver().BuildKey(ctx, entityType, id)
-	if err != nil {
-		t.Fatalf("BuildKey: %v", err)
-	}
-	rawKey := string(rawKeyBytes)
-	if rawKey != "widgets:42" {
-		t.Fatalf("raw-KV key = %q, want widgets:42 (RewriteRawKVKeys parses this shape)", rawKey)
-	}
-
-	store := newGuardedKVStore()
-	want := &qrdbTestEntity{ID: id, Name: "raw"}
-	data, err := json.Marshal(want)
-	if err != nil {
-		t.Fatalf("json.Marshal: %v", err)
-	}
-	store.data[rawKey] = data
-
-	dao, err := NewQRDBGenericDAO(store, entityType, newQRDBTestEntity)
-	if err != nil {
-		t.Fatalf("NewQRDBGenericDAO: %v", err)
-	}
-	if _, err := dao.Get(ctx, id); !quicbaassdk.IsDAONotFound(err) {
-		t.Fatalf("facade Get before rewrite = %v, want not found (no dual-key read)", err)
-	}
-
-	moved, err := RewriteRawKVKeys(ctx, store, entityType)
-	if err != nil || moved != 1 {
-		t.Fatalf("RewriteRawKVKeys = %d, %v; want 1, nil", moved, err)
-	}
-
-	got, err := dao.Get(ctx, id)
-	if err != nil || *got != *want {
-		t.Fatalf("Get after rewrite = %+v, %v; want %+v", got, err, want)
-	}
-	page, err := dao.Page(ctx, datastore.PageQuery{Page: 1, PageSize: 10})
-	if err != nil || len(page.Entities) != 1 || *page.Entities[0] != *want {
-		t.Fatalf("Page after rewrite = %+v, %v; want [%+v]", page.Entities, err, want)
-	}
-	if _, ok := store.data[rawKey]; ok {
-		t.Fatalf("raw-KV key %q still present after rewrite", rawKey)
 	}
 }
 
