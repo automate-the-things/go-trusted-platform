@@ -72,6 +72,23 @@ func TestTPMAttrMultiProtocol(t *testing.T) {
 	}
 }
 
+// TestTPMAttrMultiProtocol_SkipsDroppedGRPC checks that the multi-protocol
+// attribute test skips as a whole, not fails, when the runner drops mTLS gRPC
+// (#1989 Q3): every adapter is compared to the gRPC reference reading, whose
+// Setup returns helpers.ErrGRPCMTLSDropped before it dials.
+func TestTPMAttrMultiProtocol_SkipsDroppedGRPC(t *testing.T) {
+	t.Setenv(helpers.EnvGRPCMTLSDropped, "1")
+	var skipped bool
+	t.Run("dropped", func(t *testing.T) {
+		defer func() { skipped = t.Skipped() }()
+		TestTPMAttrMultiProtocol(t)
+		t.Error("TestTPMAttrMultiProtocol returned on a dropped gRPC transport")
+	})
+	if !skipped {
+		t.Fatal("a dropped gRPC reference adapter must skip the multi-protocol test")
+	}
+}
+
 func testTPMAttrs(t *testing.T, ctx context.Context, reference *GRPCAdapter, cmd TPMAttrCommands) {
 	t.Run("Capabilities", func(t *testing.T) {
 		want, err := reference.Capabilities(ctx)
