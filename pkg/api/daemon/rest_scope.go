@@ -332,7 +332,10 @@ type restScopeAuthorization struct {
 	// read, and go-quicbaas pkg/iam's (iam.ContextWithTenant), which the
 	// embedded services read in prepareTenantContext after the embedded
 	// transport forwards the context unchanged. An empty tenant in either is
-	// system-wide.
+	// system-wide. The pkg/iam binding is an interim departure approved by
+	// owner ruling 1873 (3) until go-quicbaas #2987 gives the SDK a tenant
+	// setter the IAM layer reads; rest_scope_tenant_seam_test.go fails when
+	// it does, and then the pkg/iam import goes.
 	bindTenant bool
 }
 
