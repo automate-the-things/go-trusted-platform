@@ -15,6 +15,12 @@ vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ tenantId: 't-1', isLoading: false }),
 }));
 
+// #2033: the page reads the server's capabilities; here it offers every app op
+// (the gate itself is page.capability-gate.test.tsx's).
+vi.mock('@/hooks/use-capabilities', () => ({
+  useCapabilities: () => ({ loading: false, error: undefined, capability: () => ({ enabled: true }) }),
+}));
+
 // The Radix row menu does not open in jsdom; the row actions call
 // action.onClick(row) from DropdownMenuItem's onSelect (Radix withholds it
 // from a disabled item), so a flat menu whose click fires onSelect serves.
