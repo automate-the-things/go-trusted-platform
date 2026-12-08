@@ -98,7 +98,7 @@ func TestLUKSService_RootRequired(t *testing.T) {
 			_, err := svc.EnrollRecovery(ctx, &LUKSEnrollRecoveryRequest{Device: "/d", ExistingPassphrase: "e"})
 			return err
 		},
-		func() error { return svc.RemoveKey(ctx, &LUKSRemoveKeyRequest{Device: "/d", Slot: 1}) },
+		func() error { return svc.RemoveKey(ctx, &LUKSRemoveKeyRequest{Device: "/d", Slot: 1, Confirm: true}) },
 		func() error {
 			return svc.ChangePassphrase(ctx, &LUKSChangePassphraseRequest{Device: "/d", Slot: 1, OldPassphrase: "o", NewPassphrase: "n"})
 		},
@@ -161,7 +161,7 @@ func TestLUKSService_BackendSuccess(t *testing.T) {
 	if r, err := svc.EnrollRecovery(ctx, &LUKSEnrollRecoveryRequest{Device: "/d", ExistingPassphrase: "e"}); err != nil || r.Slot != 4 {
 		t.Errorf("EnrollRecovery: %v %+v", err, r)
 	}
-	if err := svc.RemoveKey(ctx, &LUKSRemoveKeyRequest{Device: "/d", Slot: 1}); err != nil {
+	if err := svc.RemoveKey(ctx, &LUKSRemoveKeyRequest{Device: "/d", Slot: 1, Confirm: true}); err != nil {
 		t.Errorf("RemoveKey: %v", err)
 	}
 	if ok, err := svc.TestUnlock(ctx, &LUKSTestUnlockRequest{Device: "/d", Slot: 1}); err != nil || !ok {
