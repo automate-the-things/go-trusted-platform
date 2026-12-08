@@ -125,7 +125,9 @@ func (s *poolEntityStore) delete(ctx context.Context, pool *ipam.Pool) error {
 }
 
 // uniqueConflict reports the error for a Name or CIDR held by a pool other
-// than e, or nil when neither is.
+// than e, or nil when neither is. A failed index query is returned as an
+// ipam.ErrStorageOperation, never read as "no conflict"; callers return
+// any non-nil result as is.
 func (s *poolEntityStore) uniqueConflict(ctx context.Context, e *poolEntity) error {
 	for _, c := range []struct {
 		field, value string
@@ -136,7 +138,7 @@ func (s *poolEntityStore) uniqueConflict(ctx context.Context, e *poolEntity) err
 	} {
 		holders, err := s.dao.QueryByIndex(ctx, c.field, c.value)
 		if err != nil {
-			continue
+			return &ipam.ErrStorageOperation{Operation: "query", Key: c.field, Cause: err}
 		}
 		for _, h := range holders {
 			if h.ID != e.ID {
