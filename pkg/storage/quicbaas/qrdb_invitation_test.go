@@ -45,9 +45,6 @@ func iamIndexesUnsupported(err error) bool {
 func iamInvitationDAO(t *testing.T, store quicbaassdk.QRDBKVStore) *QRDBInvitationDAO {
 	t.Helper()
 	dao, err := NewQRDBInvitationDAO(store)
-	if iamIndexesUnsupported(err) {
-		t.Skipf("blocked (#2413): the embedded store cannot register qrdb indexes: %v", err)
-	}
 	if err != nil {
 		t.Fatalf("new qrdb invitation dao: %v", err)
 	}
@@ -58,24 +55,43 @@ func iamInvitationDAO(t *testing.T, store quicbaassdk.QRDBKVStore) *QRDBInvitati
 // entity with index tags can be built on it. When this test fails, the SDK
 // has an index service: delete this test and the skip in iamInvitationDAO
 // and iamTaggedDAO, and the real-store tests below run.
-func TestQRDBIAMIndexes_PinnedStoreRefusesIndexRegistration(t *testing.T) {
-	store := startRealQRDBStore(t)
-	_, err := NewQRDBInvitationDAO(store)
-	if !iamIndexesUnsupported(err) {
-		t.Fatalf("NewQRDBInvitationDAO on the embedded store: err = %v, want %q; the store registers indexes now, remove the #2413 skips", err, iamNoIndexServicer)
+func TestQRDBIAMIndexes_FactoryAdoptsAnIndexedStore(t *testing.T) {
+	f := startRealQRDBFactory(t)
+
+	// The pinned SDK's embedded DataStore() has no IndexServicer: the
+	// factory must not adopt it for the indexed IAM types.
+	sdkStore, err := f.sdkClient.Client().DataStore()
+	if err != nil {
+		t.Fatalf("data store: %v", err)
 	}
-	_, err = NewQRDBGenericDAO(store, entityTypeUser, func() *entities.User { return &entities.User{} })
-	if !iamIndexesUnsupported(err) {
-		t.Fatalf("User DAO on the embedded store: err = %v, want %q", err, iamNoIndexServicer)
+	if _, err := NewQRDBInvitationDAO(sdkStore); !iamIndexesUnsupported(err) {
+		t.Logf("the SDK DataStore() registers indexes now (err = %v); the node-store adoption in Factory.Start can go", err)
+	}
+
+	if _, err := NewQRDBInvitationDAO(f.kvStore); err != nil {
+		t.Fatalf("NewQRDBInvitationDAO on the adopted store: %v", err)
+	}
+	if _, err := NewQRDBGenericDAO(f.kvStore, entityTypeUser, func() *entities.User { return &entities.User{} }); err != nil {
+		t.Fatalf("User DAO on the adopted store: %v", err)
+	}
+	if _, err := NewQRDBGenericDAO(f.kvStore, entityTypeRegistration, func() *entities.Registration { return &entities.Registration{} }); err != nil {
+		t.Fatalf("Registration DAO on the adopted store: %v", err)
+	}
+	for name, get := range map[string]func() (any, error){
+		"user":         func() (any, error) { return f.UserDAO() },
+		"registration": func() (any, error) { return f.RegistrationDAO() },
+		"invitation":   func() (any, error) { return f.InvitationDAO() },
+		"webauthn":     func() (any, error) { return f.WebAuthnDAO() },
+	} {
+		if _, err := get(); err != nil {
+			t.Errorf("factory %s DAO: %v", name, err)
+		}
 	}
 }
 
 func iamTaggedDAO[E entities.KeyValueEntity](t *testing.T, store quicbaassdk.QRDBKVStore, entityType string, newEntity func() E) *QRDBGenericDAO[E] {
 	t.Helper()
 	dao, err := NewQRDBGenericDAO(store, entityType, newEntity)
-	if iamIndexesUnsupported(err) {
-		t.Skipf("blocked (#2413): the embedded store cannot register qrdb indexes: %v", err)
-	}
 	if err != nil {
 		t.Fatalf("%s dao: %v", entityType, err)
 	}
@@ -271,9 +287,16 @@ func TestQRDBIAMEntities_EmailIsUniqueIgnoringCase(t *testing.T) {
 	}
 }
 
-// startRealQRDBStore returns the store the production factory adopts: the
-// embedded QuicBaaS client's DataStore(), not a test store.
+// startRealQRDBStore returns the store the production factory adopts on the
+// embedded server (the node's indexed qrdb store), not a test store.
 func startRealQRDBStore(t *testing.T) quicbaassdk.QRDBKVStore {
+	t.Helper()
+	return startRealQRDBFactory(t).kvStore
+}
+
+// startRealQRDBFactory starts a production factory on the embedded server
+// and stops it when the test ends.
+func startRealQRDBFactory(t *testing.T) *Factory {
 	t.Helper()
 	ctx := context.Background()
 	f, err := NewFactory(TestConfig(t), logging.DefaultLogger(), nil)
@@ -288,11 +311,7 @@ func startRealQRDBStore(t *testing.T) quicbaassdk.QRDBKVStore {
 		defer cancel()
 		_ = f.Stop(stopCtx)
 	})
-	store, err := f.sdkClient.Client().DataStore()
-	if err != nil {
-		t.Fatalf("data store: %v", err)
-	}
-	return store
+	return f
 }
 
 func mustPut(t *testing.T, store quicbaassdk.QRDBKVStore, key, value string) {
