@@ -517,3 +517,13 @@ func TestQuicBaaSKMSKeyStore_EntityIDCollisionIsRefused(t *testing.T) {
 	assert.Len(t, k.deleted, 1, "the new KMS key is deleted when its metadata cannot be stored")
 	assert.Equal(t, foreign, ds.GetAllData(dnssecKeyEntityType)[id], "the other tuple's entity is kept")
 }
+
+// The qrdb entities are the only metadata store: a store with no entity
+// storage is refused.
+func TestNewQuicBaaSKMSKeyStoreOn_NilStorageIsRefused(t *testing.T) {
+	k, _ := newECDSAKMS(t)
+	client := fakeKeyStoreClient{security: fakeSecurity{kms: k}, kv: &fakeKV{}}
+	store, err := newQuicBaaSKMSKeyStoreOn(client, nil)
+	assert.ErrorIs(t, err, ErrKeyStoreNil)
+	assert.Nil(t, store)
+}
