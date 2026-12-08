@@ -10,6 +10,13 @@ const gateways = vi.hoisted(() => vi.fn());
 
 vi.mock('@/hooks', () => ({
   usePXE: () => pxe,
+  usePXEDeviceActions: () => ({
+    authorize: vi.fn(),
+    quarantine: vi.fn(),
+    retry: vi.fn(),
+    remove: vi.fn(),
+    isPending: () => false,
+  }),
   useToast: () => ({ toast: vi.fn() }),
   useReportedGateways: (opts: { enabled?: boolean }) => {
     gateways(opts);

@@ -22,6 +22,16 @@ vi.mock("@/hooks", async (importOriginal) => ({
   useToast: () => ({ toast }),
 }));
 
+vi.mock("@/hooks/use-tpm-key-lifecycle", () => ({
+  useTPMKeyLifecycle: () => ({
+    createEK: vi.fn(),
+    deleteEK: vi.fn(),
+    importEKCertificate: vi.fn(),
+    createSRK: vi.fn(),
+    deleteSRK: vi.fn(),
+  }),
+}));
+
 vi.mock("@/hooks/use-capabilities", () => ({
   useCapabilities: () => ({ loading: caps.loading, error: undefined, capability }),
 }));

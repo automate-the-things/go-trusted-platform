@@ -19,7 +19,14 @@ const DECRYPT_PATH = 'POST /api/v1/kms/decrypt/key-1';
 
 function routes(extra: Record<string, Answer>): Record<string, Answer> {
   return {
-    'GET /api/v1/capabilities': ok({ capabilities: [], total: 0, enabled: 0 }),
+    // The page reads the key only when the server offers the key read (#2033).
+    'GET /api/v1/capabilities': ok({
+      capabilities: [
+        'GET /api/v1/kms/keys/{name}',
+        'POST /api/v1/kms/encrypt/{name}',
+        'POST /api/v1/kms/decrypt/{name}',
+      ].map((op) => ({ op, kind: 'route', enabled: true })),
+    }),
     'GET /api/v1/kms/keys/key-1': ok({
       key_id: 'key-1',
       name: 'payments',

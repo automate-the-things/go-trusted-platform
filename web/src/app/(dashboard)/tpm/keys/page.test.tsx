@@ -2,6 +2,13 @@ import * as React from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// #2033: these tests drive the page's controls, so the server offers every op.
+vi.mock('@/hooks/use-capabilities', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/hooks/use-capabilities')>();
+  const result = { loading: false, error: undefined, capability: () => ({ enabled: true }), reload: () => {} };
+  return { ...actual, useCapabilities: () => result };
+});
+
 import TPMKeysPage from "./page";
 
 // The View Details dialog must show the server's reason when the
