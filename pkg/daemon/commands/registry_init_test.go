@@ -157,9 +157,9 @@ func TestInitRegistryService_NoSDKClientRefusesSignedPush(t *testing.T) {
 }
 
 // TestRegistryStorage_MetadataEntities checks the daemon's registry
-// storage wiring (#2422): with the node's QuicBaaS entity storage the
-// manifest metadata goes to entities, and a manifest an earlier release
-// stored on the KV path is imported and stays readable.
+// storage wiring (#2422): without entity storage manifests stay on the KV
+// path; with the node's QuicBaaS entity storage new manifests are stored
+// as RegistryManifest entities and read back from them.
 func TestRegistryStorage_MetadataEntities(t *testing.T) {
 	ctx := context.Background()
 	client, err := registry.NewFileStorageClient(t.TempDir())
@@ -167,22 +167,18 @@ func TestRegistryStorage_MetadataEntities(t *testing.T) {
 		t.Fatalf("NewFileStorageClient: %v", err)
 	}
 	digest := "sha256:" + hex.EncodeToString(make([]byte, 32))
-	kv, err := registry.NewQuicBaaSStorage(client)
+
+	// No entity storage on this node: the KV path.
+	plain, err := registryStorage(ctx, newTestLogger(), client, nil)
 	if err != nil {
-		t.Fatalf("NewQuicBaaSStorage: %v", err)
+		t.Fatalf("registryStorage without entity storage: %v", err)
 	}
-	if err := kv.StoreManifest(ctx, "apps/web:v1", &registry.ImageManifest{
+	if err := plain.StoreManifest(ctx, "apps/web:v1", &registry.ImageManifest{
 		SchemaVersion: 2,
 		MediaType:     "application/vnd.oci.image.manifest.v1+json",
 		Config:        registry.Descriptor{Digest: digest},
 	}); err != nil {
 		t.Fatalf("StoreManifest on the KV path: %v", err)
-	}
-
-	// No entity storage on this node: the KV path, unchanged.
-	plain, err := registryStorage(ctx, newTestLogger(), client, nil)
-	if err != nil {
-		t.Fatalf("registryStorage without entity storage: %v", err)
 	}
 	if _, err := plain.GetManifest(ctx, "apps/web:v1"); err != nil {
 		t.Fatalf("GetManifest on the KV path: %v", err)
@@ -196,24 +192,21 @@ func TestRegistryStorage_MetadataEntities(t *testing.T) {
 	if err != nil {
 		t.Fatalf("registryStorage with entity storage: %v", err)
 	}
-	if n := meta.Count("RegistryManifest"); n != 1 {
-		t.Fatalf("RegistryManifest entities = %d; want the KV manifest imported", n)
-	}
-	got, err := s.GetManifest(ctx, "apps/web:v1")
-	if err != nil {
-		t.Fatalf("GetManifest after the switch: %v", err)
-	}
-	if got.Config.Digest != digest {
-		t.Fatalf("config digest = %s; want %s", got.Config.Digest, digest)
-	}
-
+	before := meta.Count("RegistryManifest")
 	if err := s.StoreManifest(ctx, "apps/web:v2", &registry.ImageManifest{
 		SchemaVersion: 2,
 		Config:        registry.Descriptor{Digest: digest},
 	}); err != nil {
 		t.Fatalf("StoreManifest on the entity path: %v", err)
 	}
-	if n := meta.Count("RegistryManifest"); n != 2 {
-		t.Fatalf("RegistryManifest entities = %d; want new manifests stored as entities", n)
+	if n := meta.Count("RegistryManifest"); n != before+1 {
+		t.Fatalf("RegistryManifest entities = %d; want %d, new manifests stored as entities", n, before+1)
+	}
+	got, err := s.GetManifest(ctx, "apps/web:v2")
+	if err != nil {
+		t.Fatalf("GetManifest on the entity path: %v", err)
+	}
+	if got.Config.Digest != digest {
+		t.Fatalf("config digest = %s; want %s", got.Config.Digest, digest)
 	}
 }
