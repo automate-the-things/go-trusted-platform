@@ -145,6 +145,7 @@ jobs:
           CLAUDE_REVIEW_SOCKET: ${{ vars.CLAUDE_REVIEW_SOCKET }}
           CLAUDE_REVIEW_IMAGE: ${{ vars.CLAUDE_REVIEW_IMAGE }}
         run: |
+          # shellcheck disable=SC2015 # A && B || C is intended in this script (handbook template v1.1.0)
           set -euo pipefail
           umask 077
           W=$(mktemp -d)
@@ -244,6 +245,7 @@ jobs:
         env:
           GH_READ: ${{ github.token }}
         run: |
+          # shellcheck disable=SC2015 # A && B || C is intended in this script (handbook template v1.1.0)
           set -euo pipefail
           CW=$RUNNER_TEMP/claude-review
           rm -rf "$CW" "$RUNNER_TEMP/review-usage-claude"
@@ -405,6 +407,7 @@ jobs:
       - name: Post the fallback verdict
         id: post
         run: |
+          # shellcheck disable=SC2015 # A && B || C is intended in this script (handbook template v1.1.0)
           set -euo pipefail
           shopt -s inherit_errexit
           umask 077
@@ -508,6 +511,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # shellcheck disable=SC2015 # A && B || C is intended in this script (handbook template v1.1.0)
           set -euo pipefail
           umask 077
           W=$(mktemp -d)
