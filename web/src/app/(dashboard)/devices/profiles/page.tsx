@@ -63,6 +63,9 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { useToast, useApi, useDevice, useMutation } from '@/hooks';
+import { useCapabilities } from '@/hooks/use-capabilities';
+import { Gated } from '@/components/features/capabilities/gated';
+import { NotEnabled } from '@/components/features/capabilities/not-enabled';
 import type { DeviceProfile, DeviceRole } from 'trusted-platform-sdk';
 import {
   ASSIGNABLE_DEVICE_ROLES,
@@ -192,6 +195,11 @@ function formatDate(dateString: string | null | undefined) {
 // Main Component
 // ============================================================================
 
+const listOp = 'GET /api/v1/device/profiles';
+const createOp = 'POST /api/v1/device/profiles';
+const updateOp = 'PUT /api/v1/device/profiles/{id:[0-9]+}';
+const deleteOp = 'DELETE /api/v1/device/profiles/{id:[0-9]+}';
+
 export default function DeviceProfilesPage() {
   const router = useRouter();
   const { toast } = useToast();
@@ -201,6 +209,11 @@ export default function DeviceProfilesPage() {
   const deviceService = useDevice();
 
   // Fetch profiles using SDK
+  // #2033 slice 2: list profiles only when the server serves the list op;
+  // the write controls follow their own ops below.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability(listOp);
+
   const {
     data: profilesData,
     isLoading,
@@ -210,6 +223,7 @@ export default function DeviceProfilesPage() {
     () => deviceService.listProfiles(),
     [],
     {
+      enabled: !capsLoading && listCap.enabled,
       onError: (err) => {
         toast({
           title: 'Error loading profiles',
@@ -397,17 +411,21 @@ export default function DeviceProfilesPage() {
         </div>
         <div className="flex items-center gap-2">
           <DeviceProfileLookup />
-          <Button variant="outline" onClick={() => refetchProfiles()} disabled={isLoading}>
-            <RefreshCw className={`mr-2 h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
-            Refresh
-          </Button>
+          <Gated op={listOp}>
+            <Button variant="outline" onClick={() => refetchProfiles()} disabled={isLoading}>
+              <RefreshCw className={`mr-2 h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
+              Refresh
+            </Button>
+          </Gated>
           <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
-            <DialogTrigger asChild>
-              <Button>
-                <Plus className="mr-2 h-4 w-4" />
-                Create Profile
-              </Button>
-            </DialogTrigger>
+            <Gated op={createOp}>
+              <DialogTrigger asChild>
+                <Button>
+                  <Plus className="mr-2 h-4 w-4" />
+                  Create Profile
+                </Button>
+              </DialogTrigger>
+            </Gated>
             <DialogContent className="max-w-lg">
               <DialogHeader>
                 <DialogTitle>Create Device Profile</DialogTitle>
@@ -561,13 +579,15 @@ export default function DeviceProfilesPage() {
       </div>
 
       {/* Profiles Table */}
-      {isLoading ? (
+      {capsLoading || isLoading ? (
         <div className="flex items-center justify-center py-12">
           <div className="text-center">
             <Loader2 className="h-8 w-8 animate-spin mx-auto" />
             <p className="mt-2 text-sm text-muted-foreground">Loading profiles...</p>
           </div>
         </div>
+      ) : !listCap.enabled ? (
+        <NotEnabled testId="profiles-not-enabled" title="Device profiles" reason={listCap.reason} />
       ) : (
         <div className="rounded-md border border-border">
           <Table>
@@ -641,22 +661,39 @@ export default function DeviceProfilesPage() {
                             <Eye className="mr-2 h-4 w-4" />
                             View Details
                           </DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => handleEditProfile(profile)}>
-                            <Pencil className="mr-2 h-4 w-4" />
-                            Edit Profile
-                          </DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => handleDuplicateProfile(profile)}>
-                            <Copy className="mr-2 h-4 w-4" />
-                            Duplicate
-                          </DropdownMenuItem>
+                          <Gated op={updateOp}>
+                            <DropdownMenuItem
+                              onClick={() => {
+                                // #2033: a disabled menu item still runs its onClick.
+                                if (capability(updateOp).enabled) handleEditProfile(profile);
+                              }}
+                            >
+                              <Pencil className="mr-2 h-4 w-4" />
+                              Edit Profile
+                            </DropdownMenuItem>
+                          </Gated>
+                          <Gated op={createOp}>
+                            <DropdownMenuItem
+                              onClick={() => {
+                                if (capability(createOp).enabled) void handleDuplicateProfile(profile);
+                              }}
+                            >
+                              <Copy className="mr-2 h-4 w-4" />
+                              Duplicate
+                            </DropdownMenuItem>
+                          </Gated>
                           <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            onClick={() => handleDeleteProfile(profile)}
-                            className="text-destructive"
-                          >
-                            <Trash2 className="mr-2 h-4 w-4" />
-                            Delete
-                          </DropdownMenuItem>
+                          <Gated op={deleteOp}>
+                            <DropdownMenuItem
+                              onClick={() => {
+                                if (capability(deleteOp).enabled) void handleDeleteProfile(profile);
+                              }}
+                              className="text-destructive"
+                            >
+                              <Trash2 className="mr-2 h-4 w-4" />
+                              Delete
+                            </DropdownMenuItem>
+                          </Gated>
                         </DropdownMenuContent>
                       </DropdownMenu>
                     </TableCell>
