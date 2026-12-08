@@ -57,6 +57,21 @@ func TestCeremonyRoutes_RefuseANonSystemTenantAdmin(t *testing.T) {
 	}
 }
 
+// The guard binds to the fixed system tenant, not to the daemon's configured
+// tenant: on a daemon configured for tenant acme, an acme admin still gets 403
+// and only a system-tenant admin is let through (#2042, Codex round 22 #1).
+func TestCeremonyRoutes_RefuseTheConfiguredNonSystemTenant(t *testing.T) {
+	acme := scopedAdmin("acme")
+	acme.tenantID = "acme"
+	status := ceremonyRoute{verb: http.MethodGet, path: "/api/v1/ceremony/status"}
+	assert.Equal(t, http.StatusForbidden, ceremonyServing(t, acme, status),
+		"GET /api/v1/ceremony/status as an admin of the configured tenant acme")
+	system := scopedAdmin("system")
+	system.tenantID = "acme"
+	assert.NotEqual(t, http.StatusForbidden, ceremonyServing(t, system, status),
+		"GET /api/v1/ceremony/status as a system admin on an acme-configured daemon")
+}
+
 // TestCeremonyRoutes_WithoutAServiceAnswer503: a daemon with no ceremony
 // service answers 503 on every ceremony route, not 404 (#2158 round 32a).
 func TestCeremonyRoutes_WithoutAServiceAnswer503(t *testing.T) {
