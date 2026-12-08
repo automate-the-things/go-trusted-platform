@@ -47,8 +47,6 @@ import type {
   TimeBucket,
 } from "trusted-platform-sdk";
 import {
-  Plus,
-  RefreshCw,
   Activity,
   TrendingUp,
   BarChart3,
@@ -69,11 +67,13 @@ interface TimeSeriesMetricUI {
   id: string;
   name: string;
   description?: string;
-  unit: string;
-  type: "counter" | "gauge" | "histogram" | "summary";
+  // The service reports none of these for a metric; a row from a query has
+  // them unset and shows "-".
+  unit?: string;
+  type?: "counter" | "gauge" | "histogram" | "summary";
   labels: Record<string, string>;
-  retention: string;
-  createdAt: string;
+  retention?: string;
+  createdAt?: string;
   dataPointCount: number;
   lastValue?: number;
   lastTimestamp?: number;
@@ -109,7 +109,6 @@ export default function TimeSeriesPage() {
   const aggregateCap = capability("POST /api/v1/quicbaas/timeseries/aggregate");
   const deleteCap = capability("POST /api/v1/quicbaas/timeseries/delete");
   const [isQueryDialogOpen, setIsQueryDialogOpen] = React.useState(false);
-  const [isCreateDialogOpen, setIsCreateDialogOpen] = React.useState(false);
   const [queryResult, setQueryResult] = React.useState<TimeSeriesQueryResponse | null>(null);
   const [aggregateResult, setAggregateResult] = React.useState<TimeSeriesAggregateResponse | null>(null);
   const [queryData, setQueryData] = React.useState<QueryFormData>(() => ({
@@ -120,56 +119,19 @@ export default function TimeSeriesPage() {
     bucket: "HOUR",
   }));
 
-  // Sample metrics for demonstration (since the service doesn't have a list operation)
-  // In production, these would be discovered through the query API or stored elsewhere
-  const sampleMetrics: TimeSeriesMetricUI[] = React.useMemo((): TimeSeriesMetricUI[] => [
-    {
-      id: "1",
-      name: "cpu.usage",
-      description: "CPU usage percentage",
-      unit: "percent",
-      type: "gauge" as const,
-      labels: { host: "server-1" },
-      retention: "30d",
-      createdAt: new Date().toISOString(),
-      dataPointCount: 0,
-    },
-    {
-      id: "2",
-      name: "memory.used",
-      description: "Memory usage in bytes",
-      unit: "bytes",
-      type: "gauge" as const,
-      labels: { host: "server-1" },
-      retention: "30d",
-      createdAt: new Date().toISOString(),
-      dataPointCount: 0,
-    },
-    {
-      id: "3",
-      name: "requests.total",
-      description: "Total HTTP requests",
-      unit: "count",
-      type: "counter" as const,
-      labels: { service: "api" },
-      retention: "90d",
-      createdAt: new Date().toISOString(),
-      dataPointCount: 0,
-    },
-    {
-      id: "4",
-      name: "request.latency",
-      description: "Request latency histogram",
-      unit: "ms",
-      type: "histogram" as const,
-      labels: { service: "api" },
-      retention: "30d",
-      createdAt: new Date().toISOString(),
-      dataPointCount: 0,
-    },
-  ], []);
-  // The sample metrics seed the table; Refresh resets to them.
-  const [metrics, setMetrics] = React.useState<TimeSeriesMetricUI[]>(sampleMetrics);
+  // The Time Series service has no list operation, so the table starts empty
+  // and lists only the metrics this page has queried successfully.
+  const [metrics, setMetrics] = React.useState<TimeSeriesMetricUI[]>([]);
+  const rememberMetric = React.useCallback((name: string, dataPointCount: number) => {
+    setMetrics((prev) => {
+      const row: TimeSeriesMetricUI = { id: name, name, labels: {}, dataPointCount };
+      const at = prev.findIndex((m) => m.name === name);
+      if (at < 0) return [...prev, row];
+      const next = [...prev];
+      next[at] = { ...prev[at], dataPointCount };
+      return next;
+    });
+  }, []);
 
   // Aggregate mutation for time-series aggregations
   const aggregateMutation = useMutation(
@@ -185,10 +147,11 @@ export default function TimeSeriesPage() {
       });
     },
     {
-      onSuccess: (data) => {
+      onSuccess: (data, variables) => {
         setAggregateResult(data);
         setQueryResult(null);
         const resultCount = data.results?.length || 0;
+        rememberMetric(variables.metric.trim(), 0);
         toast({
           title: "Aggregation completed",
           description: `${resultCount} buckets returned`,
@@ -219,10 +182,11 @@ export default function TimeSeriesPage() {
       });
     },
     {
-      onSuccess: (data) => {
+      onSuccess: (data, variables) => {
         setQueryResult(data);
         setAggregateResult(null);
         const pointCount = data.dataPoints?.length || 0;
+        rememberMetric(variables.metric.trim(), pointCount);
         toast({
           title: "Query completed",
           description: `${pointCount} data points returned`,
@@ -296,15 +260,6 @@ export default function TimeSeriesPage() {
     }).catch(() => undefined);
   };
 
-  const handleCreateMetric = async () => {
-    toast({
-      title: "Coming Soon",
-      description: "Metric creation is handled automatically when data is inserted. Use the API to insert time-series data points.",
-      variant: "default",
-    });
-    setIsCreateDialogOpen(false);
-  };
-
   const getMetricTypeIcon = (type: string) => {
     switch (type) {
       case "counter":
@@ -343,7 +298,7 @@ export default function TimeSeriesPage() {
       ),
       cell: ({ row }) => (
         <div className="flex items-center gap-2">
-          {getMetricTypeIcon(row.original.type)}
+          {getMetricTypeIcon(row.original.type ?? "")}
           <span className="font-medium">{row.original.name}</span>
         </div>
       ),
@@ -364,7 +319,7 @@ export default function TimeSeriesPage() {
       header: ({ column }) => (
         <DataTableColumnHeader column={column} title="Type" />
       ),
-      cell: ({ row }) => getMetricTypeBadge(row.original.type),
+      cell: ({ row }) => (row.original.type ? getMetricTypeBadge(row.original.type) : "-"),
     },
     {
       accessorKey: "unit",
@@ -373,7 +328,7 @@ export default function TimeSeriesPage() {
       ),
       cell: ({ row }) => (
         <code className="text-sm bg-muted px-1 rounded">
-          {row.original.unit}
+          {row.original.unit || "-"}
         </code>
       ),
     },
@@ -385,7 +340,7 @@ export default function TimeSeriesPage() {
       cell: ({ row }) => (
         <div className="flex items-center gap-1">
           <Clock className="h-3 w-3 text-muted-foreground" />
-          <span>{row.original.retention}</span>
+          <span>{row.original.retention || "-"}</span>
         </div>
       ),
     },
@@ -409,7 +364,7 @@ export default function TimeSeriesPage() {
       header: ({ column }) => (
         <DataTableColumnHeader column={column} title="Created" />
       ),
-      cell: ({ row }) => new Date(row.original.createdAt).toLocaleDateString(),
+      cell: ({ row }) => (row.original.createdAt ? new Date(row.original.createdAt).toLocaleDateString() : "-"),
     },
     {
       id: "actions",
@@ -480,10 +435,6 @@ export default function TimeSeriesPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" onClick={() => setMetrics(sampleMetrics)} disabled={false}>
-            <RefreshCw className="mr-2 h-4 w-4" />
-            Refresh
-          </Button>
           <Dialog open={isQueryDialogOpen} onOpenChange={setIsQueryDialogOpen}>
             <DialogTrigger asChild>
               <Button variant="outline">
@@ -655,48 +606,6 @@ export default function TimeSeriesPage() {
               </div>
             </DialogContent>
           </Dialog>
-          <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
-            <DialogTrigger asChild>
-              <Button>
-                <Plus className="mr-2 h-4 w-4" />
-                Create Metric
-              </Button>
-            </DialogTrigger>
-            <DialogContent className="max-w-lg">
-              <DialogHeader>
-                <DialogTitle>Create New Metric</DialogTitle>
-                <DialogDescription>
-                  Metrics are created automatically when data is inserted
-                </DialogDescription>
-              </DialogHeader>
-              <div className="space-y-4 pt-4">
-                <div className="flex items-start gap-3 p-4 bg-muted rounded-lg">
-                  <Info className="h-5 w-5 text-blue-500 mt-0.5" />
-                  <div className="space-y-2">
-                    <p className="text-sm">
-                      The Time Series service creates metrics automatically when you insert data points.
-                      Use the SDK or API to insert data:
-                    </p>
-                    <pre className="text-xs bg-background p-2 rounded overflow-x-auto">
-{`client.timeseries.insert({
-  metric: 'cpu.usage',
-  dataPoints: [
-    { timestamp: Date.now(), value: 45.2 }
-  ],
-  retention: 86400 * 30 // 30 days
-});`}
-                    </pre>
-                  </div>
-                </div>
-                <Button
-                  onClick={handleCreateMetric}
-                  className="w-full"
-                >
-                  Got It
-                </Button>
-              </div>
-            </DialogContent>
-          </Dialog>
         </div>
       </div>
 
@@ -705,7 +614,7 @@ export default function TimeSeriesPage() {
         <Info className="h-4 w-4 text-blue-500" />
         <div>
           <p className="text-sm text-blue-700 dark:text-blue-300">
-            Sample metrics are shown below. Use the Query Data button to fetch actual data from your time series database.
+            The Time Series service does not list metrics. Use the Query Data button to read a metric&apos;s data points; each metric you query is listed below.
           </p>
         </div>
       </div>
@@ -789,15 +698,10 @@ export default function TimeSeriesPage() {
             emptyState={
               <div className="flex flex-col items-center gap-2 py-8">
                 <TrendingUp className="h-12 w-12 text-muted-foreground" />
-                <p className="text-muted-foreground">No metrics found</p>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setIsCreateDialogOpen(true)}
-                >
-                  <Plus className="mr-2 h-4 w-4" />
-                  Learn how to create metrics
-                </Button>
+                <p className="text-muted-foreground">Metrics are not listed</p>
+                <p className="text-sm text-muted-foreground">
+                  The Time Series service has no list operation. Use Query Data to read a metric by name; it is listed here once queried.
+                </p>
               </div>
             }
             bulkActions={[
