@@ -168,3 +168,22 @@ func TestNewGUIBindings_ExposesTheCABinding(t *testing.T) {
 		t.Fatal("the CA binding does not share the window's connection")
 	}
 }
+
+// The permissions view calls IAMBinding.CheckPermission, so the window must
+// bind it on the shared connection.
+func TestNewGUIBindings_ExposesTheIAMBinding(t *testing.T) {
+	conn, bindings := newGUIBindings(slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	var iam *IAMBinding
+	for _, b := range bindings {
+		if found, ok := b.(*IAMBinding); ok {
+			iam = found
+		}
+	}
+	if iam == nil {
+		t.Fatalf("bindings = %T, want an *IAMBinding among them", bindings)
+	}
+	if iam.conn != conn {
+		t.Fatal("the IAM binding does not share the window's connection")
+	}
+}

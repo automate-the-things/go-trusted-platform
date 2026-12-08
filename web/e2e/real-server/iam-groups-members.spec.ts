@@ -3,7 +3,8 @@ import { expect, test } from './fixtures';
 import { createdUserId } from './fixtures/iam-user-id';
 
 /**
- * IAM group members, permission check and tenants gates against the real
+ * IAM group create and read (the new group page and the detail page), group
+ * members, permission check and tenants gates against the real
  * platformd (#2053, epic #1665).
  *
  * Each page reads the capabilities from the daemon itself, and every control
@@ -43,6 +44,7 @@ const USER_CREATE_OP = 'POST /api/v1/iam/tenants/{tenant}/users';
 const USER_DELETE_OP = 'DELETE /api/v1/iam/tenants/{tenant}/users/{id}';
 const GROUP_CREATE_OP = 'POST /api/v1/iam/tenants/{tenant}/groups';
 const GROUP_GET_OP = 'GET /api/v1/iam/tenants/{tenant}/groups/{id}';
+const GROUP_UPDATE_OP = 'PUT /api/v1/iam/tenants/{tenant}/groups/{id}';
 const GROUP_DELETE_OP = 'DELETE /api/v1/iam/tenants/{tenant}/groups/{id}';
 const MEMBER_ADD_OP = 'POST /api/v1/iam/tenants/{tenant}/groups/{id}/members/{user}';
 const MEMBER_REMOVE_OP = 'DELETE /api/v1/iam/tenants/{tenant}/groups/{id}/members/{user}';
@@ -55,6 +57,8 @@ const PERMISSION_CHECK_OP = 'POST /api/v1/iam/tenants/{tenant}/permissions/check
 const TENANT_LIST_OP = 'GET /api/v1/iam/tenants';
 const TENANT_CREATE_OP = 'POST /api/v1/iam/tenants';
 const TENANT_DELETE_OP = 'DELETE /api/v1/iam/tenants/{tenant}';
+const TENANT_UPDATE_OP = 'PUT /api/v1/iam/tenants/{tenant}';
+const TENANT_GET_OP = 'GET /api/v1/iam/tenants/{tenant}';
 // The forms the decision point accepts (CheckRequest: "type:operation" and
 // "type://path"), as the daemon's own parity tests ask.
 const CHECK_ACTION = 'device:read';
@@ -178,6 +182,103 @@ test.describe('IAM group members, permission check and tenants against the real 
     }
   });
 
+  test('group detail edits the name and description of a disposable group', async ({ adminPage, sdk, tenant }) => {
+    const caps = await capabilityList(sdk);
+    for (const op of [GROUP_CREATE_OP, GROUP_GET_OP, GROUP_UPDATE_OP, GROUP_DELETE_OP]) {
+      const e = entry(caps, op);
+      expect(e.enabled, `the spec needs ${op}: ${e.reason ?? ''}`).toBe(true);
+    }
+    const groupId = `e2e-ge-${Date.now().toString(36)}`;
+    const renamed = `E2E renamed ${groupId}`;
+    let groupCreated = false;
+    try {
+      const created = await sdk.iam.createGroup({ tenantId: tenant.id, id: groupId, name: `E2E group ${groupId}` });
+      expect(created.success, `createGroup ${groupId}: ${JSON.stringify(created.error)}`).toBe(true);
+      groupCreated = true;
+
+      await adminPage.goto(`/iam/groups/${encodeURIComponent(groupId)}`);
+      const edit = adminPage.getByRole('button', { name: 'Edit', exact: true });
+      await expect(edit).toHaveAttribute('data-capability-op', GROUP_UPDATE_OP);
+      await expect(edit).toHaveAttribute('data-capability-enabled', 'true');
+      await edit.click();
+      await expect(adminPage.getByLabel('Group name')).toHaveValue(`E2E group ${groupId}`);
+      await adminPage.getByLabel('Group name').fill(renamed);
+      await adminPage.getByLabel('Group description').fill('edited by the real-server spec');
+
+      const groupPath = `/groups/${encodeURIComponent(groupId)}`;
+      const put = adminPage.waitForResponse(
+        (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname.endsWith(groupPath),
+      );
+      await adminPage.getByRole('button', { name: 'Save', exact: true }).click();
+      const putResponse = await put;
+      expect(putResponse.ok(), `update group: HTTP ${putResponse.status()}`).toBe(true);
+      await expect(adminPage.getByText(renamed, { exact: true })).toBeVisible();
+
+      const got = await sdk.iam.getGroup(tenant.id, groupId);
+      expect(got.success, `getGroup ${groupId} after update: ${JSON.stringify(got.error)}`).toBe(true);
+      const g = payloadOf(got.data) as { name?: string; description?: string; group?: { name?: string; description?: string } };
+      expect(g.group?.name ?? g.name).toBe(renamed);
+      expect(g.group?.description ?? g.description).toBe('edited by the real-server spec');
+    } finally {
+      if (groupCreated) {
+        const deleted = await sdk.iam.deleteGroup(tenant.id, groupId);
+        expect(deleted.success, `deleteGroup ${groupId}: ${JSON.stringify(deleted.error)}`).toBe(true);
+      }
+    }
+  });
+
+  test('the new group page creates a group and its detail page shows it', async ({ adminPage, sdk, tenant }) => {
+    const caps = await capabilityList(sdk);
+    for (const op of [GROUP_CREATE_OP, GROUP_GET_OP, GROUP_DELETE_OP]) {
+      const e = entry(caps, op);
+      expect(e.enabled, `the spec needs ${op}: ${e.reason ?? ''}`).toBe(true);
+    }
+    // The page derives the id from the name (lower case, [a-z0-9-]), so this
+    // name is its own id.
+    const groupId = `e2e-gn-${Date.now().toString(36)}`;
+    let groupCreated = false;
+    try {
+      await adminPage.goto('/iam/groups/new');
+      await adminPage.getByLabel('Name *').fill(groupId);
+      await adminPage.getByLabel('Description').fill('created by the real-server spec');
+      const create = adminPage.getByRole('button', { name: 'Create Group', exact: true });
+      await expect(create).toHaveAttribute('data-capability-op', GROUP_CREATE_OP);
+      await expect(create).toHaveAttribute('data-capability-enabled', 'true');
+
+      const post = adminPage.waitForResponse(
+        (r) => r.request().method() === 'POST' && /\/api\/v1\/iam\/tenants\/[^/]+\/groups$/.test(new URL(r.url()).pathname),
+      );
+      await create.click();
+      const postResponse = await post;
+      groupCreated = postResponse.ok();
+      expect(postResponse.ok(), `create group: HTTP ${postResponse.status()}`).toBe(true);
+      await expect(adminPage).toHaveURL(/\/iam\/groups$/);
+
+      const got = await sdk.iam.getGroup(tenant.id, groupId);
+      expect(got.success, `getGroup ${groupId} after create: ${JSON.stringify(got.error)}`).toBe(true);
+      const g = payloadOf(got.data) as { name?: string; description?: string; group?: { name?: string; description?: string } };
+      expect(g.group?.name ?? g.name).toBe(groupId);
+      expect(g.group?.description ?? g.description).toBe('created by the real-server spec');
+
+      const groupPath = `/groups/${encodeURIComponent(groupId)}`;
+      const get = adminPage.waitForResponse(
+        (r) =>
+          r.request().method() === 'GET' &&
+          new URL(r.url()).pathname.startsWith('/api/') &&
+          new URL(r.url()).pathname.endsWith(groupPath),
+      );
+      await adminPage.goto(`/iam/groups/${encodeURIComponent(groupId)}`);
+      const getResponse = await get;
+      expect(getResponse.ok(), `get group: HTTP ${getResponse.status()}`).toBe(true);
+      await expect(adminPage.getByText('created by the real-server spec', { exact: true })).toBeVisible();
+    } finally {
+      if (groupCreated) {
+        const deleted = await sdk.iam.deleteGroup(tenant.id, groupId);
+        expect(deleted.success, `deleteGroup ${groupId}: ${JSON.stringify(deleted.error)}`).toBe(true);
+      }
+    }
+  });
+
   test('permissions page Check permission sends the check or shows the server reason', async ({
     adminPage,
     sdk,
@@ -254,14 +355,14 @@ test.describe('IAM group members, permission check and tenants against the real 
     }
   });
 
-  test('the system admin creates, lists and deletes a disposable tenant', async ({
+  test('the system admin creates, lists, renames and deletes a disposable tenant', async ({
     systemPage,
     systemRequest,
   }) => {
     const capsRes = await systemRequest.get('/api/v1/capabilities');
     expect(capsRes.ok(), `capabilities: HTTP ${capsRes.status()}`).toBeTruthy();
     const caps = (payloadOf(await capsRes.json()) as { capabilities?: CapabilityEntry[] }).capabilities ?? [];
-    for (const op of [TENANT_LIST_OP, TENANT_CREATE_OP, TENANT_DELETE_OP]) {
+    for (const op of [TENANT_LIST_OP, TENANT_CREATE_OP, TENANT_UPDATE_OP, TENANT_DELETE_OP]) {
       const e = entry(caps, op);
       expect(e.enabled, `the system session needs ${op}: ${e.reason ?? ''}`).toBe(true);
     }
@@ -315,6 +416,41 @@ test.describe('IAM group members, permission check and tenants against the real 
       // The create may still be in flight: wait for the API to list it.
       await expect.poll(listed, { message: `the API lists ${id} after create` }).toBe(true);
       await showTenantRow();
+
+      // UpdateTenant: rename through the row's dialog, then read it back.
+      const renamed = `E2E renamed ${id}`;
+      const rename = systemPage.getByRole('button', { name: `Rename tenant ${id}`, exact: true });
+      await expect(rename).toHaveAttribute('data-capability-op', TENANT_UPDATE_OP);
+      await expect(rename).toHaveAttribute('data-capability-enabled', 'true');
+      await rename.click();
+      const renameDialog = systemPage.getByRole('dialog');
+      await expect(renameDialog).toContainText(`Rename tenant ${id}`);
+      await renameDialog.locator('#tenant-rename-name').fill(renamed);
+      await renameDialog.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(renameDialog).toBeHidden();
+      await expect(table).toContainText(renamed);
+      await expect
+        .poll(
+          async () => {
+            const res = await systemRequest.get(`/api/v1/iam/tenants/${encodeURIComponent(id)}`);
+            if (res.status() !== 200) return `HTTP ${res.status()}`;
+            const body = (await res.json()) as { name?: string; payload?: { name?: string }; data?: { name?: string } };
+            return body.payload?.name ?? body.data?.name ?? body.name;
+          },
+          { message: `GET /iam/tenants/${id} answers the new name` },
+        )
+        .toBe(renamed);
+
+      // GetTenant: the row's details dialog reads the tenant from the server.
+      const view = systemPage.getByRole('button', { name: `View tenant ${id}`, exact: true });
+      await expect(view).toHaveAttribute('data-capability-op', TENANT_GET_OP);
+      await expect(view).toHaveAttribute('data-capability-enabled', 'true');
+      await view.click();
+      const details = systemPage.getByTestId('iam-tenant-details');
+      await expect(details).toContainText(id);
+      await expect(details).toContainText(renamed);
+      await systemPage.keyboard.press('Escape');
+      await expect(details).toBeHidden();
 
       const remove = systemPage.getByRole('button', { name: `Delete tenant ${id}`, exact: true });
       await expect(remove).toHaveAttribute('data-capability-op', TENANT_DELETE_OP);

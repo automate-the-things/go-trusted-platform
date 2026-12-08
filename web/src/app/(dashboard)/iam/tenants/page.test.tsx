@@ -20,7 +20,7 @@ vi.mock('@/hooks/use-capabilities', () => ({
 }));
 
 const h = vi.hoisted(() => ({
-  iam: { listTenants: vi.fn(), createTenant: vi.fn(), deleteTenant: vi.fn() },
+  iam: { listTenants: vi.fn(), createTenant: vi.fn(), deleteTenant: vi.fn(), updateTenant: vi.fn(), getTenant: vi.fn() },
   refetch: vi.fn(),
   toast: vi.fn(),
   // live makes the useApi mock render what the page's fetcher resolves to.
@@ -72,6 +72,8 @@ const forbidden = {
 const listOp = 'GET /api/v1/iam/tenants';
 const createOp = 'POST /api/v1/iam/tenants';
 const deleteOp = 'DELETE /api/v1/iam/tenants/{tenant}';
+const updateOp = 'PUT /api/v1/iam/tenants/{tenant}';
+const getOp = 'GET /api/v1/iam/tenants/{tenant}';
 const reason = 'not-configured: iam';
 
 function off(...ops: string[]) {
@@ -89,6 +91,8 @@ describe('TenantsPage', () => {
     h.iam.listTenants.mockResolvedValue({ data: { tenants: [] } });
     h.iam.createTenant.mockReset();
     h.iam.deleteTenant.mockReset();
+    h.iam.updateTenant.mockReset();
+    h.iam.getTenant.mockReset();
     h.refetch.mockReset();
     h.toast.mockReset();
     h.live = false;
@@ -144,6 +148,101 @@ describe('TenantsPage', () => {
     const del = screen.getByRole('button', { name: 'Delete tenant acme' }) as HTMLButtonElement;
     expect(del.getAttribute('data-capability-op')).toBe(deleteOp);
     expect(del.disabled).toBe(true);
+  });
+
+  it('renames a tenant through PUT with the typed name', async () => {
+    h.iam.updateTenant.mockResolvedValue({ data: { id: 'acme', name: 'Acme Corp' } });
+    render(<TenantsPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'Rename tenant acme' }));
+    const input = (await screen.findByLabelText('New name')) as HTMLInputElement;
+    // The dialog opens on the tenant's current name.
+    expect(input.value).toBe('Acme');
+    fireEvent.change(input, { target: { value: 'Acme Corp' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() =>
+      expect(h.iam.updateTenant).toHaveBeenCalledWith({ tenantId: 'acme', name: 'Acme Corp' }),
+    );
+    await waitFor(() => expect(h.refetch).toHaveBeenCalled());
+    expect(h.toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Tenant renamed' }));
+  });
+
+  it('shows a tenant read through GET /iam/tenants/{tenant}', async () => {
+    h.iam.getTenant.mockResolvedValue({
+      success: true,
+      data: {
+        tenant: { id: 'acme', name: 'Acme Corp', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-02-01T00:00:00Z' },
+      },
+    });
+    render(<TenantsPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'View tenant acme' }));
+
+    const details = await screen.findByTestId('iam-tenant-details');
+    expect(h.iam.getTenant).toHaveBeenCalledWith('acme');
+    // The dialog shows the server's answer, not the row it was opened from.
+    await waitFor(() => expect(details.textContent).toContain('Acme Corp'));
+    expect(details.textContent).toContain('acme');
+  });
+
+  it('accepts a tenant answered flat, without the tenant wrapper', async () => {
+    h.iam.getTenant.mockResolvedValue({ success: true, data: { id: 'acme', name: 'Acme Flat', createdAt: '', updatedAt: '' } });
+    render(<TenantsPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'View tenant acme' }));
+    const details = await screen.findByTestId('iam-tenant-details');
+    await waitFor(() => expect(details.textContent).toContain('Acme Flat'));
+  });
+
+  it('reports a get error in the details dialog', async () => {
+    h.iam.getTenant.mockResolvedValue(forbidden);
+    render(<TenantsPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'View tenant acme' }));
+    const details = await screen.findByTestId('iam-tenant-details');
+    await waitFor(() => expect(details.textContent).toContain('tenant write forbidden'));
+  });
+
+  it('gates view on the get op', () => {
+    off(getOp);
+    render(<TenantsPage />);
+    const view = screen.getByRole('button', { name: 'View tenant acme' }) as HTMLButtonElement;
+    expect(view.getAttribute('data-capability-op')).toBe(getOp);
+    expect(view.disabled).toBe(true);
+    expect(h.iam.getTenant).not.toHaveBeenCalled();
+  });
+
+  it('does not save an unchanged or empty name', async () => {
+    render(<TenantsPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'Rename tenant acme' }));
+    const input = (await screen.findByLabelText('New name')) as HTMLInputElement;
+    const save = screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.change(input, { target: { value: '  ' } });
+    expect(save.disabled).toBe(true);
+    expect(h.iam.updateTenant).not.toHaveBeenCalled();
+  });
+
+  it('gates rename on the update op', async () => {
+    off(updateOp);
+    render(<TenantsPage />);
+    const rename = screen.getByRole('button', { name: 'Rename tenant acme' }) as HTMLButtonElement;
+    expect(rename.getAttribute('data-capability-op')).toBe(updateOp);
+    expect(rename.disabled).toBe(true);
+  });
+
+  it('reports a rename error response and keeps the dialog open', async () => {
+    h.iam.updateTenant.mockResolvedValue(forbidden);
+    render(<TenantsPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'Rename tenant acme' }));
+    fireEvent.change(await screen.findByLabelText('New name'), { target: { value: 'Acme Corp' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() =>
+      expect(h.toast).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Rename tenant failed', description: 'tenant write forbidden' }),
+      ),
+    );
+    expect(h.toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'Tenant renamed' }));
+    expect((screen.getByLabelText('New name') as HTMLInputElement).value).toBe('Acme Corp');
+    expect(h.refetch).not.toHaveBeenCalled();
   });
 
   it('reports a create error response and keeps the typed inputs', async () => {

@@ -3,6 +3,10 @@
   import { daemon } from '../stores/daemon.svelte';
   import Sidebar from '../components/Sidebar.svelte';
   import StatusBar from '../components/StatusBar.svelte';
+  import Tenants from './Tenants.svelte';
+  import Permissions from './Permissions.svelte';
+  import Tokens from './Tokens.svelte';
+  import Groups from './Groups.svelte';
   import { onMount } from 'svelte';
 
   onMount(() => {
@@ -85,6 +89,11 @@
         </div>
       </div>
     {/if}
+
+    <Tenants />
+    <Permissions />
+    <Tokens />
+    <Groups />
   </main>
   <StatusBar />
 </div>

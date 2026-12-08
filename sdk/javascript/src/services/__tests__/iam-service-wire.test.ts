@@ -46,6 +46,50 @@ describe('IAMService wire shapes', () => {
     expect(mockClient.delete).toHaveBeenCalledWith('/v1/iam/tenants/t1/groups/g1/members/u-1');
   });
 
+  it('createTenant posts id and name to /tenants', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { id: 'acme', name: 'Acme' } } as never);
+
+    const res = await service.createTenant({ id: 'acme', name: 'Acme' });
+
+    // Server route: POST /api/v1/iam/tenants (rest/iam/router.go).
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/iam/tenants', { id: 'acme', name: 'Acme' });
+    expect(res.success).toBe(true);
+  });
+
+  it('createTenant sends the settings in the snake_case the server reads', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { id: 'acme' } } as never);
+
+    await service.createTenant({ id: 'acme', name: 'Acme', settings: { maxUsers: 25, mfaRequired: true } });
+
+    // rest/iam/types.go TenantSettings: max_users, mfa_required.
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/iam/tenants', {
+      id: 'acme',
+      name: 'Acme',
+      settings: { max_users: 25, mfa_required: true },
+    });
+  });
+
+  it('updateTenant puts the name and snake_case settings to /tenants/<t>', async () => {
+    vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: { id: 'a b' } } as never);
+
+    await service.updateTenant({ tenantId: 'a b', name: 'AB', settings: { mfaRequired: false } });
+
+    expect(mockClient.put).toHaveBeenCalledWith('/v1/iam/tenants/a%20b', {
+      name: 'AB',
+      settings: { mfa_required: false },
+    });
+  });
+
+  it('deleteTenant deletes /tenants/<t> with the id encoded', async () => {
+    vi.mocked(mockClient.delete).mockResolvedValue({ success: true, data: { status: { success: true } } } as never);
+
+    const res = await service.deleteTenant('a/b');
+
+    // Server route: DELETE /api/v1/iam/tenants/{tenant} (rest/iam/router.go).
+    expect(mockClient.delete).toHaveBeenCalledWith('/v1/iam/tenants/a%2Fb');
+    expect(res.success).toBe(true);
+  });
+
   it('listTenants sends the page size as limit and the offset', async () => {
     vi.mocked(mockClient.get).mockResolvedValue({ data: { tenants: [], total: 0 }, status: 200 } as never);
 
@@ -126,6 +170,60 @@ describe('IAMService wire shapes', () => {
       matchedRule: 'r1',
       evaluationTimeNs: 42,
     });
+  });
+
+  it('verifyToken posts the token to /tokens/verify and maps the snake_case verdict', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({
+      data: {
+        valid: true,
+        subject: 'u-1',
+        tenant_id: 't1',
+        scopes: ['read'],
+        roles: ['admin'],
+        expires_at: 1700000000,
+      },
+      success: true,
+      status: 200,
+    } as never);
+
+    const res = await service.verifyToken({ token: 'tok-1' });
+
+    // Server route: POST /api/v1/iam/tokens/verify (rest/iam/router.go).
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/iam/tokens/verify', { token: 'tok-1' });
+    expect(res.success).toBe(true);
+    expect(res.data).toMatchObject({
+      valid: true,
+      userId: 'u-1',
+      tenantId: 't1',
+      scopes: ['read'],
+      roles: ['admin'],
+      expiresAt: 1700000000,
+    });
+  });
+
+  it('verifyToken returns an invalid verdict with its reason', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({
+      data: { valid: false, reason: 'foreign_tenant' },
+      success: true,
+      status: 200,
+    } as never);
+
+    const res = await service.verifyToken({ token: 'tok-2' });
+
+    expect(res.data).toMatchObject({ valid: false, reason: 'foreign_tenant' });
+    expect(res.data?.userId).toBeUndefined();
+  });
+
+  it('verifyToken refuses a success with no boolean verdict', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({
+      data: {},
+      success: true,
+      status: 200,
+    } as never);
+
+    const res = await service.verifyToken({ token: 'tok-3' });
+
+    expect(res.success).toBe(false);
   });
 
   it('checkPermission answers an explicit false as a denial', async () => {
