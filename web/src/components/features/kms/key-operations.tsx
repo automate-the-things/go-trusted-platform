@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { Button } from "@/components/ui/button";
+import { Gated } from "@/components/features/capabilities/gated";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -161,6 +162,7 @@ export function KeyOperations({
                   onChange={(e) => setPlaintext(e.target.value)}
                   disabled={loading}
                 />
+                <Gated op="POST /api/v1/kms/encrypt/{name}">
                 <Button
                   onClick={handleEncrypt}
                   disabled={loading || !plaintext || !onEncrypt}
@@ -171,6 +173,7 @@ export function KeyOperations({
                     "Encrypt"
                   )}
                 </Button>
+                </Gated>
               </div>
             </div>
 
@@ -209,6 +212,7 @@ export function KeyOperations({
                       onChange={(e) => setCiphertext(e.target.value)}
                       disabled={loading}
                     />
+                    <Gated op="POST /api/v1/kms/decrypt/{name}">
                     <Button
                       onClick={handleDecrypt}
                       disabled={loading || !ciphertext || !onDecrypt}
@@ -219,6 +223,7 @@ export function KeyOperations({
                         "Decrypt"
                       )}
                     </Button>
+                    </Gated>
                   </div>
                 </div>
 
@@ -247,6 +252,7 @@ export function KeyOperations({
                   onChange={(e) => setSignData(e.target.value)}
                   disabled={loading}
                 />
+                <Gated op="POST /api/v1/kms/sign/{name}">
                 <Button
                   onClick={handleSign}
                   disabled={loading || !signData || !onSign}
@@ -257,6 +263,7 @@ export function KeyOperations({
                     "Sign"
                   )}
                 </Button>
+                </Gated>
               </div>
             </div>
 
@@ -307,6 +314,7 @@ export function KeyOperations({
                   />
                 </div>
 
+                <Gated op="POST /api/v1/kms/verify/{name}">
                 <Button
                   onClick={handleVerify}
                   disabled={
@@ -319,6 +327,7 @@ export function KeyOperations({
                   ) : null}
                   Verify Signature
                 </Button>
+                </Gated>
 
                 {verifyResult !== null && (
                   <div
