@@ -33,6 +33,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { Gated } from '@/components/features/capabilities/gated';
+import { useCapabilities } from '@/hooks/use-capabilities';
 import { useToast } from '@/hooks/use-toast';
 import { useAttestation, useDevice, useMutation } from '@/hooks';
 import type { DeviceReport } from 'trusted-platform-sdk';
@@ -45,6 +47,10 @@ import {
   type DeviceToggle,
 } from '@/lib/device-lifecycle';
 import type { Device } from '@/types/device';
+
+const DELETE_DEVICE_OP = 'DELETE /api/v1/devices/{id:[0-9]+}';
+const ENABLE_DEVICE_OP = 'POST /api/v1/devices/{id:[0-9]+}/enable';
+const DISABLE_DEVICE_OP = 'POST /api/v1/devices/{id:[0-9]+}/disable';
 
 /** How the fleet's attestation reports were fetched, for the Attestation column. */
 interface DeviceTableProps {
@@ -61,6 +67,8 @@ export function DeviceTable({ devices, onDeviceChange, reports, reportsState = '
   const deviceService = useDevice();
   const attestation = useAttestation();
   const [loadingId, setLoadingId] = useState<string | null>(null);
+  // #2033: a disabled menu item still runs its onClick, so the handler checks too.
+  const { capability } = useCapabilities();
 
   // "Refresh attestation" enqueues a collection with the control plane's
   // collector (202, never a quote); the verdict and its age come back through
@@ -296,13 +304,17 @@ export function DeviceTable({ devices, onDeviceChange, reports, reportsState = '
                         onSelect={(toggle) => handleToggle(device, toggle)}
                       />
                       <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        onClick={() => handleDelete(device)}
-                        className="text-destructive"
-                      >
-                        <Trash2 className="mr-2 h-4 w-4" />
-                        Delete
-                      </DropdownMenuItem>
+                      <Gated op={DELETE_DEVICE_OP}>
+                        <DropdownMenuItem
+                          onClick={() => {
+                            if (capability(DELETE_DEVICE_OP).enabled) void handleDelete(device);
+                          }}
+                          className="text-destructive"
+                        >
+                          <Trash2 className="mr-2 h-4 w-4" />
+                          Delete
+                        </DropdownMenuItem>
+                      </Gated>
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </TableCell>
@@ -326,6 +338,7 @@ function DeviceToggleItem({
   toggle: DeviceToggle | null;
   onSelect: (toggle: DeviceToggle) => void;
 }) {
+  const { capability } = useCapabilities();
   if (toggle === null) {
     return (
       <DropdownMenuItem disabled title={DEVICE_REVOKED_NO_TOGGLE} className="cursor-not-allowed">
@@ -334,20 +347,29 @@ function DeviceToggleItem({
       </DropdownMenuItem>
     );
   }
+  // #2033 slice 2: the item follows the lifecycle op it sends; a disabled
+  // menu item still runs its onClick, so the handler checks too.
+  const op = toggle === 'enable' ? ENABLE_DEVICE_OP : DISABLE_DEVICE_OP;
   return (
-    <DropdownMenuItem onClick={() => onSelect(toggle)}>
-      {toggle === 'enable' ? (
-        <>
-          <Power className="mr-2 h-4 w-4" />
-          Enable Device
-        </>
-      ) : (
-        <>
-          <BanIcon className="mr-2 h-4 w-4" />
-          Disable Device
-        </>
-      )}
-    </DropdownMenuItem>
+    <Gated op={op}>
+      <DropdownMenuItem
+        onClick={() => {
+          if (capability(op).enabled) onSelect(toggle);
+        }}
+      >
+        {toggle === 'enable' ? (
+          <>
+            <Power className="mr-2 h-4 w-4" />
+            Enable Device
+          </>
+        ) : (
+          <>
+            <BanIcon className="mr-2 h-4 w-4" />
+            Disable Device
+          </>
+        )}
+      </DropdownMenuItem>
+    </Gated>
   );
 }
 
