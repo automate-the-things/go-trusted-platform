@@ -74,6 +74,22 @@ func PlatformAdminIdentity(a *app.App) AdminIdentity {
 	return identity
 }
 
+// PlatformAdminRoleBinder returns the binder that gives the /init operator
+// certificate's subject the admin role in the platform's IAM. Returns nil
+// without an SDK client or QuicBaaS config, and on the embedded transport:
+// it routes neither User/FindByUsername nor User/AssignRole, and the daemon
+// already refuses PEP-authorized gRPC on embedded quicbaas.
+func PlatformAdminRoleBinder(a *app.App) AdminRoleBinder {
+	if a == nil || a.QuicBaaSConfig == nil || a.QuicBaaSConfig.IsEmbedded() {
+		return nil
+	}
+	sdk := a.QuicBaaSSDKClient()
+	if sdk == nil {
+		return nil
+	}
+	return &iamAdminRoleBinder{iam: sdk.Identity().IAM()}
+}
+
 // WireSDKBackends gives a daemon's ceremony service its production backend on
 // every transport. Runtime FIDO2 is intentionally left unwired until the SDK
 // exposes the daemon backend shape; callers receive daemon.ErrFIDO2NotConfigured
@@ -98,6 +114,7 @@ func WireSDKBackends(target SDKBackendTarget, src SDKBackendSources, logger *log
 // and the host does not start, as platformd does not.
 func WireEmbeddedHost(d *daemon.Daemon, a *app.App) error {
 	src := PlatformSDKBackendSources(a.QuicBaaSSDKClient(), a.CA, PlatformAdminIdentity(a))
+	src.Admin = WithAdminRoleBinder(src.Admin, PlatformAdminRoleBinder(a))
 	src.Cluster = PlatformClusterBackend(a)
 	return WireSDKBackends(d, src, a.Logger)
 }

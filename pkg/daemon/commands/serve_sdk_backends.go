@@ -26,6 +26,7 @@ func platformSDKBackendSources(a *app.App) appbackends.SDKBackendSources {
 		return appbackends.SDKBackendSources{}
 	}
 	src := appbackends.PlatformSDKBackendSources(a.QuicBaaSSDKClient(), a.CA, appbackends.PlatformAdminIdentity(a))
+	src.Admin = appbackends.WithAdminRoleBinder(src.Admin, appbackends.PlatformAdminRoleBinder(a))
 	src.Cluster = appbackends.PlatformClusterBackend(a)
 	return src
 }
