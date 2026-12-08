@@ -43,8 +43,9 @@ import { Badge } from '@/components/ui/badge';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { ServiceUnavailableState } from '@/components/features/platform';
 import { isServiceNotConfigured } from 'trusted-platform-sdk';
-import { usePXE, useApi, useCapabilities, useToast, useReportedGateways } from '@/hooks';
-import { CAPABILITY_NOT_OFFERED_REASON } from '@/hooks/use-capabilities';
+import { usePXE, useApi, useToast, useReportedGateways } from '@/hooks';
+import { CAPABILITY_NOT_OFFERED_REASON, useCapabilities } from '@/hooks/use-capabilities';
+import { NotEnabled } from '@/components/features/capabilities/not-enabled';
 import type { ApiResponse, PXEDeviceInfo } from 'trusted-platform-sdk';
 import { Gated } from '@/components/features/capabilities/gated';
 import { PXE_OPS, PXEDeviceDialog, pxeErrorMessage } from '@/components/features/pxe';
@@ -54,6 +55,11 @@ type PendingDeviceAction = { kind: 'authorize' | 'quarantine' | 'remove'; device
 
 /** The device the details dialog shows, by id (a row) or by MAC (Find by MAC). */
 type DeviceLookup = { deviceId: string } | { mac: string };
+
+// #2033: the page reads the devices and the status only while the server
+// serves both.
+const LIST_DEVICES_OP = 'GET /api/v1/pxe/devices';
+const STATUS_OP = 'GET /api/v1/pxe/status';
 
 export default function PXEBootPage() {
   const { toast } = useToast();
@@ -69,6 +75,16 @@ export default function PXEBootPage() {
   const [findMac, setFindMac] = useState('');
   const [busy, setBusy] = useState(false);
 
+  // #2033: the page reads the devices and the status only while the server
+  // serves both; the 503 branch below stays for a server that lists them
+  // but answers that PXE is not wired on this node.
+  const { loading: capsLoading, error: capsError, capability } = useCapabilities();
+  const listCap = capability(LIST_DEVICES_OP);
+  const statusCap = capability(STATUS_OP);
+  const readOff = !capsLoading && (!listCap.enabled || !statusCap.enabled);
+  const offReason = !listCap.enabled ? listCap.reason : statusCap.reason;
+  const canRead = !capsLoading && !readOff;
+
   // Fetch PXE devices
   const {
     data: devicesData,
@@ -77,8 +93,9 @@ export default function PXEBootPage() {
     refetch: refetchDevices,
   } = useApi(
     () => pxe.listDevices(),
-    [],
+    [canRead],
     {
+      enabled: canRead,
       onError: (err) => {
         // A structured 503 means PXE is not wired on this node (e.g.
         // a control plane, where PXE lives on the gateway role) —
@@ -103,8 +120,9 @@ export default function PXEBootPage() {
     refetch: refetchStatus,
   } = useApi(
     () => pxe.getStatus(),
-    [],
+    [canRead],
     {
+      enabled: canRead,
       onError: (err) => {
         if (isServiceNotConfigured(err)) {
           return;
@@ -120,7 +138,6 @@ export default function PXEBootPage() {
 
   // Gated off (Tenant 16:39Z, plan 2062): a capability answer that lists no
   // PXE route means this server serves no PXE, whatever the reads answer.
-  const { loading: capsLoading, error: capsError, capability } = useCapabilities();
   const pxeNotOffered =
     !capsLoading &&
     !capsError &&
@@ -133,11 +150,11 @@ export default function PXEBootPage() {
   // state. Only fetched in that branch — a node that serves PXE has no
   // use for the fleet table.
   const { gateways: gatewayReports, isLoading: gatewayReportsLoading } =
-    useReportedGateways({ enabled: pxeUnavailable });
+    useReportedGateways({ enabled: pxeUnavailable || readOff });
 
   const devices = devicesData?.devices || [];
   const status = statusData?.status || null;
-  const isLoading = devicesLoading || statusLoading;
+  const isLoading = capsLoading || devicesLoading || statusLoading;
   const error = devicesError || statusError;
 
   const fetchData = () => {
@@ -253,7 +270,7 @@ export default function PXEBootPage() {
   // PXE is not configured on this node — the expected state on a
   // control plane, where PXE is served by the gateway role. Show where
   // it DOES run instead of an error.
-  if (pxeUnavailable) {
+  if (pxeUnavailable || readOff) {
     return (
       <div className="container mx-auto py-6 space-y-6">
         <div>
@@ -262,14 +279,18 @@ export default function PXEBootPage() {
             Network boot provisioning and device management
           </p>
         </div>
-        <ServiceUnavailableState
-          service="PXE"
-          description={
-            pxeNotOffered
-              ? "This server's capabilities list offers no PXE route, so the PXE controls are gated off. In this topology, PXE network boot is served by the gateway role (gatewayd's pxe service section); gateways report their PXE state here via telemetry."
-              : "The PXE service is not configured on this node. In this topology, PXE network boot is served by the gateway role (gatewayd's pxe service section); gateways report their PXE state here via telemetry."
-          }
-        />
+        {readOff && !pxeNotOffered ? (
+          <NotEnabled testId="pxe-not-enabled" title="PXE boot" reason={offReason} />
+        ) : (
+          <ServiceUnavailableState
+            service="PXE"
+            description={
+              pxeNotOffered
+                ? "This server's capabilities list offers no PXE route, so the PXE controls are gated off. In this topology, PXE network boot is served by the gateway role (gatewayd's pxe service section); gateways report their PXE state here via telemetry."
+                : "The PXE service is not configured on this node. In this topology, PXE network boot is served by the gateway role (gatewayd's pxe service section); gateways report their PXE state here via telemetry."
+            }
+          />
+        )}
         <Card>
           <CardHeader>
             <CardTitle>Reported Gateways</CardTitle>
@@ -536,6 +557,7 @@ export default function PXEBootPage() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button>
+            <Gated op={PXE_OPS.register}>
             <Button
               disabled={!createMac.trim() || !createPort.trim() || createSubmitting}
               onClick={async () => {
@@ -572,6 +594,7 @@ export default function PXEBootPage() {
               {createSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Register
             </Button>
+            </Gated>
           </DialogFooter>
         </DialogContent>
       </Dialog>
