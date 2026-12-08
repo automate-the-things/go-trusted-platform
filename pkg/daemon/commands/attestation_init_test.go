@@ -14,6 +14,7 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -32,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
 	attestationsvc "github.com/jeremyhahn/go-trusted-platform/pkg/attestation/service"
 	attestationstore "github.com/jeremyhahn/go-trusted-platform/pkg/attestation/store"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	storagequicbaas "github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -154,6 +156,35 @@ func TestOpenAttestationStore_PicksBackend(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, events, 1)
 		assert.Equal(t, "evt-1", events[0].ID)
+	})
+}
+
+// TestAttestationSharedStorage_UnstartedFactoryWarns pins the node-local
+// fallback: a QuicBaaS factory whose storage was never started yields no
+// shared storage, so the daemon serves the FileStore, and it says so in a
+// Warn instead of silently splitting HA nodes onto local files.
+func TestAttestationSharedStorage_UnstartedFactoryWarns(t *testing.T) {
+	t.Run("no QuicBaaS factory stays quiet", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger := logging.NewLogger(slog.LevelDebug, &buf)
+		assert.Nil(t, attestationStorageFromFactory(logger, nil))
+		assert.NotContains(t, buf.String(), "node-local")
+	})
+
+	t.Run("unstarted QuicBaaS factory warns and keeps the file store", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger := logging.NewLogger(slog.LevelDebug, &buf)
+
+		shared := attestationStorageFromFactory(logger, &storagequicbaas.Factory{})
+		assert.Nil(t, shared)
+		out := buf.String()
+		assert.Contains(t, out, "QuicBaaS storage not started; attestation store is node-local")
+		assert.Contains(t, out, `"level":"WARN"`)
+
+		st, err := openAttestationStore(logger, t.TempDir(), shared)
+		require.NoError(t, err)
+		_, ok := st.(*attestationstore.FileStore)
+		assert.True(t, ok, "store = %T, want *FileStore", st)
 	})
 }
 
