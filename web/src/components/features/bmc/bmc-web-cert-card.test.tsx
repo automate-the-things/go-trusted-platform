@@ -4,6 +4,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ok, refused, stubControlPlane, withControlPlane, type Answer } from '@/test/control-plane-fetch';
 import { BMCWebCertCard, certExpiryText } from './bmc-web-cert-card';
 
+// #2033: every op served; the gate itself is bmc-cards.capability-gate.test.tsx.
+vi.mock('@/hooks/use-capabilities', () => ({
+  useCapabilities: () => ({ loading: false, error: undefined, capability: () => ({ enabled: true }) }),
+}));
+
 // #2039: the BMC web certificate card reads GetWebCertificate through
 // useBMCStatus on the real SDK client, words the days remaining and warns
 // under 30 days; a refusal reaches the operator verbatim.
