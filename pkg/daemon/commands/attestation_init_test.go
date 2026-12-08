@@ -121,66 +121,39 @@ func TestInitAttestationServices_Works(t *testing.T) {
 }
 
 // TestOpenAttestationStore_PicksBackend: without shared storage the daemon
-// keeps the node-local FileStore; with it, the daemon serves the DAO store
-// and imports the node-local files once, so a second start adds nothing and
-// a second node on the same backend reads the imported records (#2425).
+// keeps the node-local FileStore; with it, the daemon serves the DAO store,
+// so a second node on the same backend reads the same records (#2425). No
+// node-local files are imported.
 func TestOpenAttestationStore_PicksBackend(t *testing.T) {
 	t.Run("no shared storage keeps the file store", func(t *testing.T) {
-		st, err := openAttestationStore(context.Background(), newTestLogger(), t.TempDir(), nil)
+		st, err := openAttestationStore(newTestLogger(), t.TempDir(), nil)
 		require.NoError(t, err)
 		_, ok := st.(*attestationstore.FileStore)
 		assert.True(t, ok, "store = %T, want *FileStore", st)
 	})
 
-	t.Run("shared storage serves the DAO store and imports once", func(t *testing.T) {
-		root := t.TempDir()
-		fs, err := attestationstore.NewFileStore(root)
-		require.NoError(t, err)
-		base := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
-		for i, id := range []string{"evt-1", "evt-2"} {
-			require.NoError(t, fs.PutEvent(&attestationstore.Event{
-				ID:        id,
-				Kind:      attestationstore.EventKindManifestCaptured,
-				HostID:    "host-a",
-				Timestamp: base.Add(time.Duration(i) * time.Minute),
-			}))
-		}
+	t.Run("shared storage serves the DAO store", func(t *testing.T) {
 		mock := storagequicbaas.NewMockStorage()
 		require.NoError(t, mock.Start(context.Background()))
 
-		for start := 1; start <= 2; start++ {
-			st, err := openAttestationStore(context.Background(), newTestLogger(), root, mock)
-			require.NoError(t, err, "start %d", start)
-			_, ok := st.(*attestationstore.DAOStore)
-			require.True(t, ok, "start %d: store = %T, want *DAOStore", start, st)
-			events, err := st.ListEvents(attestationstore.EventFilter{})
-			require.NoError(t, err)
-			ids := make([]string, 0, len(events))
-			for _, e := range events {
-				ids = append(ids, e.ID)
-			}
-			assert.Equal(t, []string{"evt-2", "evt-1"}, ids, "start %d", start)
-		}
+		st, err := openAttestationStore(newTestLogger(), t.TempDir(), mock)
+		require.NoError(t, err)
+		_, ok := st.(*attestationstore.DAOStore)
+		require.True(t, ok, "store = %T, want *DAOStore", st)
+		require.NoError(t, st.PutEvent(&attestationstore.Event{
+			ID:        "evt-1",
+			Kind:      attestationstore.EventKindManifestCaptured,
+			HostID:    "host-a",
+			Timestamp: time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC),
+		}))
 
-		// A second node with no local files sees the first node's import.
-		other, err := openAttestationStore(context.Background(), newTestLogger(), t.TempDir(), mock)
+		// A second node on the same backend reads the first node's event.
+		other, err := openAttestationStore(newTestLogger(), t.TempDir(), mock)
 		require.NoError(t, err)
 		events, err := other.ListEvents(attestationstore.EventFilter{HostID: "host-a"})
 		require.NoError(t, err)
-		assert.Len(t, events, 2)
-	})
-
-	t.Run("a failed import refuses the store", func(t *testing.T) {
-		root := t.TempDir()
-		require.NoError(t, os.MkdirAll(filepath.Join(root, "events"), 0o700))
-		bad := filepath.Join(root, "events", "bad.json")
-		require.NoError(t, os.WriteFile(bad, []byte("{not json"), 0o600))
-		mock := storagequicbaas.NewMockStorage()
-		require.NoError(t, mock.Start(context.Background()))
-		st, err := openAttestationStore(context.Background(), newTestLogger(), root, mock)
-		require.Error(t, err)
-		assert.Nil(t, st)
-		assert.Contains(t, err.Error(), bad)
+		require.Len(t, events, 1)
+		assert.Equal(t, "evt-1", events[0].ID)
 	})
 }
 
