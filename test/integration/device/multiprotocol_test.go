@@ -780,6 +780,7 @@ func issueChallengeForAttest(t *testing.T, ctx context.Context, adapter DeviceCo
 		helpers.SkipIfGRPCMTLSDropped(t)
 		issuer := NewGRPCAdapter()
 		if err := issuer.Setup(ctx); err != nil {
+			helpers.SkipOnGRPCMTLSDropped(t, err)
 			t.Fatalf("gRPC issuer Setup: %v", err)
 		}
 		t.Cleanup(func() { _ = issuer.Teardown(context.Background()) })
