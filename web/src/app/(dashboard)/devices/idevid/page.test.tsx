@@ -2,6 +2,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// #2033: every op served; the gate itself is page.capability-gate.test.tsx.
+vi.mock('@/hooks/use-capabilities', () => ({
+  useCapabilities: () => ({ loading: false, error: undefined, capability: () => ({ enabled: true }) }),
+}));
+
 const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
 
 vi.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast }) }));
