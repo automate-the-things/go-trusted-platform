@@ -1,6 +1,12 @@
 <script lang="ts">
   import { connection } from '../stores/connection.svelte';
   import { daemon } from '../stores/daemon.svelte';
+  import Sidebar from '../components/Sidebar.svelte';
+  import StatusBar from '../components/StatusBar.svelte';
+  import Registry from './Registry.svelte';
+  import EABCredentials from './EABCredentials.svelte';
+  import Unavailable from './Unavailable.svelte';
+  import { nav } from '../stores/nav.svelte';
   import { onMount } from 'svelte';
 
   onMount(() => {
@@ -8,7 +14,16 @@
   });
 </script>
 
-<section class="dashboard">
+<div class="layout">
+  <Sidebar />
+  <main class="content">
+    {#if nav.active === 'Registry'}
+      <Registry />
+    {:else if nav.active === 'EAB Credentials'}
+      <EABCredentials />
+    {:else if nav.active !== 'Dashboard'}
+      <Unavailable name={nav.active} />
+    {:else}
     <div class="header">
       <h2>Dashboard</h2>
       <button class="primary" onclick={() => daemon.refresh()}>
@@ -81,9 +96,24 @@
         </div>
       </div>
     {/if}
-</section>
+    {/if}
+  </main>
+  <StatusBar />
+</div>
 
 <style>
+  .layout {
+    display: flex;
+    flex: 1;
+    overflow: hidden;
+  }
+
+  .content {
+    flex: 1;
+    padding: 24px;
+    overflow-y: auto;
+  }
+
   .header {
     display: flex;
     justify-content: space-between;
