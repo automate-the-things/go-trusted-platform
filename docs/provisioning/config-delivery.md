@@ -75,11 +75,45 @@ mismatch`), and an undecodable presented certificate with HTTP 400.
 
 EK matching is **enforced by default** (`ServiceParams.RequireEKMatch`, nil meaning true). With
 enforcement on, a matched profile with no prestaged EK certificate is rejected
-(there is nothing to verify against). No configuration key sets it: both production
-constructors leave it nil, so it is always enforced. Setting `RequireEKMatch`
-to false in code (the private-repo escape hatch) falls back to EK-serial / MAC matching when the
-matched profile has no prestaged EK certificate; a prestaged certificate is
-still binding even with enforcement off.
+(there is nothing to verify against). An admin relaxes it in the platform
+config:
+
+```yaml
+provisioning:
+  require-ek: false
+```
+
+Unset (or `true`) keeps it enforced; both production constructors (the
+daemon and the webservice registry) pass the key through
+`configdelivery.Settings.Apply`. With `require-ek: false` the service falls
+back to EK-serial / MAC matching when the matched profile has no prestaged
+EK certificate; a prestaged certificate is still binding even with
+enforcement off.
+
+### First Use of a Bootstrapped Node's EK
+
+A profile with `ek_first_use` set (`DeviceProfile.EKFirstUse`) and no
+prestaged EK accepts the first EK certificate its device presents, with
+enforcement on: the service pins that certificate on the profile and clears
+the flag in one save (`ProfileService.PinFirstUseEK`), so every later request
+is bound to it like a prestaged one. A first-use profile whose request
+carries no EK certificate is refused as above; a second, different EK after
+the pin fails the public-key match (403). The pin happens on the first
+`POST /api/v1/provisioning/config` or `POST /api/v1/provisioning/config/sign`
+of that device. A pin the store refuses fails the request with
+`ErrEKFirstUsePinFailed` (`configdelivery: pinning the first-use ek
+certificate on profile <id> failed: …`); its cause is
+`device.ErrEKFirstUseSpent` when a concurrent request pinned the profile
+first. The lock that orders
+pins is per process: two control-plane processes racing one profile are not
+ordered by it.
+
+The flag exists for nodes the admin brings up with `platformctl bootstrap`,
+whose EKs the admin vouches for by running it. Only the admin-gated profile
+routes set it (`ek_first_use` on `POST /api/v1/device/profiles` and the
+admin `create-profile` route); the bootstrap seeder does not set it yet, as
+its create-profile route is not admin-gated (see
+[bootstrap architecture](../bootstrap/architecture.md#phase-4--seed)).
 
 ### Prestaging the EK Certificate
 
