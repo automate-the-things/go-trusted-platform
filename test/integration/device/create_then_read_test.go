@@ -4,14 +4,14 @@ package device
 
 import (
 	"context"
-
-	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 )
 
 // unreachableTransportIssue reports the open issue that explains why an
@@ -195,12 +195,14 @@ func TestDeviceCreateAssignsDistinctIdentities(t *testing.T) {
 
 	// gRPC is the transport this asserts on because it reaches the same
 	// DeviceGRPCService.CreateDevice that Unix and QUIC OpDeviceRegister
-	// do, and it is reachable today.
-	helpers.SkipIfGRPCMTLSDropped(t) // #1989: no mTLS gRPC on the embedded transport until #2431
-	adapter := NewGRPCAdapter()
+	// do, and it is reachable today. When the runner drops mTLS gRPC
+	// (#1989 Q3, until #2431) the Unix socket reaches that same service.
+	var adapter DeviceCommands = NewGRPCAdapter()
+	if helpers.GRPCMTLSDropped() != nil {
+		adapter = NewUnixAdapter()
+	}
 	if err := adapter.Setup(ctx); err != nil {
-		helpers.SkipOnGRPCMTLSDropped(t, err)
-		t.Fatalf("gRPC setup failed, so the create path cannot be exercised: %v", err)
+		t.Fatalf("%s setup failed, so the create path cannot be exercised: %v", adapter.Name(), err)
 	}
 	t.Cleanup(func() {
 		if err := adapter.Teardown(context.Background()); err != nil {
