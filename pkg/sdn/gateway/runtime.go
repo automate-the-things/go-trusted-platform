@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/fhrp"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/edge"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/hostfw"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/nat64"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
@@ -194,6 +195,12 @@ type HostRuntime struct {
 	// PXEServer builds the boot server the pxe section runs; nil builds
 	// ipxe.NewServer (tests inject a fake).
 	PXEServer PXEServerFactory
+
+	// EdgeVerifier is the control plane's attestation verbs the edge
+	// section admits devices through. No production default: nil fails the
+	// section with ErrRuntimeMissing, since edge admits no device without
+	// the platform's verdict.
+	EdgeVerifier edge.Verifier
 	// InterfaceAddress returns the IPv4 address and prefix a provisioning
 	// section serves from on the named interface; nil reads the kernel's
 	// interface addresses.

@@ -73,6 +73,7 @@ var serviceBuilders = map[string]serviceBuilder{
 	ServiceVPNWireGuard:  buildVPNWireGuard,
 	ServiceDHCP:          buildDHCP,
 	ServicePXE:           buildPXE,
+	ServiceEdge:          buildEdge,
 }
 
 // buildVPNWireGuard is the vpn-wireguard service of the `wireguard` process
@@ -119,10 +120,7 @@ func (b *vpnWireGuardBackend) Healthy() bool { return b.Active() }
 // between the config surface and a running service. The text is what the
 // operator reads in ErrServiceUnavailable; it names the missing piece, not
 // a promise.
-var serviceRefusals = map[string]string{
-	ServiceEdge: "the edge service is planned, not implemented: device onboarding needs TPM EK, quote and " +
-		"IDevID verification through the platform SDK, and gatewayd admits no device without it",
-}
+var serviceRefusals = map[string]string{}
 
 // backedServiceHandler is the one ServiceHandler shape for every
 // config-driven service: it builds the service on Start through the
