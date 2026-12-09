@@ -365,8 +365,8 @@ func TestServiceConfig_WebhookSecretMeetsTheFIPSFloor(t *testing.T) {
 		secret  string
 		wantErr bool
 	}{
-		"13 bytes": {secret: "0123456789abc", wantErr: true},
-		"14 bytes": {secret: "0123456789abcd"},
+		"13 bytes": {secret: strings.Repeat("k", 13), wantErr: true},
+		"14 bytes": {secret: strings.Repeat("k", 14)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := testServiceConfig()
