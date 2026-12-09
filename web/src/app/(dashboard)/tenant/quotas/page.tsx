@@ -36,6 +36,12 @@ import type {
   TenantQuotasResponse,
   TenantUsageResponse,
 } from "@/types/tenant";
+import { Gated } from "@/components/features/capabilities/gated";
+import { NotEnabled } from "@/components/features/capabilities/not-enabled";
+import { useCapabilities } from "@/hooks/use-capabilities";
+
+/** The quota update op: Edit limits and the form's Save limits call it. */
+const UPDATE_QUOTAS_OP = "PUT /api/v1/tenants/{id}/quotas";
 
 // Resource usage item for display
 interface ResourceUsageItem {
@@ -159,9 +165,11 @@ function QuotaLimitsForm({
         </p>
       )}
       <div className="flex gap-2">
-        <Button type="submit" disabled={isSaving}>
-          Save limits
-        </Button>
+        <Gated op={UPDATE_QUOTAS_OP}>
+          <Button type="submit" disabled={isSaving}>
+            Save limits
+          </Button>
+        </Gated>
         <Button type="button" variant="outline" onClick={onCancel}>
           Cancel
         </Button>
@@ -174,6 +182,13 @@ export default function TenantQuotasPage() {
   const { tenantId, isLoading: authLoading } = useAuth();
   const tenant = useTenant();
 
+  // #2033: the page reads quotas and usage only while the server serves both.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const quotasCap = capability("GET /api/v1/tenants/{id}/quotas");
+  const usageCap = capability("GET /api/v1/tenants/{id}/usage");
+  const offCap = !quotasCap.enabled ? quotasCap : !usageCap.enabled ? usageCap : undefined;
+  const canRead = !capsLoading && !offCap;
+
   // Fetch quotas from SDK
   const {
     data: quotasResponse,
@@ -182,8 +197,8 @@ export default function TenantQuotasPage() {
     refetch: refetchQuotas,
   } = useApi(
     () => tenant.getQuotas(tenantId || ""),
-    [tenantId],
-    { enabled: !!tenantId && !authLoading }
+    [tenantId, canRead],
+    { enabled: !!tenantId && !authLoading && canRead }
   );
 
   // Fetch usage from SDK
@@ -194,8 +209,8 @@ export default function TenantQuotasPage() {
     refetch: refetchUsage,
   } = useApi(
     () => tenant.getUsage(tenantId || ""),
-    [tenantId],
-    { enabled: !!tenantId && !authLoading }
+    [tenantId, canRead],
+    { enabled: !!tenantId && !authLoading && canRead }
   );
 
   const isLoading = quotasLoading || usageLoading;
@@ -427,6 +442,10 @@ export default function TenantQuotasPage() {
     };
   }, [quotas, usage]);
 
+  if (!capsLoading && offCap) {
+    return <NotEnabled testId="quotas-not-enabled" title="Resource Quotas" reason={offCap.reason} />;
+  }
+
   if (error) {
     return (
       <div className="space-y-6">
@@ -470,7 +489,7 @@ export default function TenantQuotasPage() {
         }
       />
 
-      {isLoading || authLoading || !quotas || !usage ? (
+      {isLoading || authLoading || capsLoading || !quotas || !usage ? (
         <div className="space-y-6">
           {/* Summary Cards Skeleton */}
           <div className="grid gap-4 md:grid-cols-3">
@@ -725,14 +744,16 @@ export default function TenantQuotasPage() {
                 </CardDescription>
               </div>
               {!editing && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setEditing(true)}
-                >
-                  <Pencil className="h-4 w-4 mr-2" />
-                  Edit limits
-                </Button>
+                <Gated op={UPDATE_QUOTAS_OP}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setEditing(true)}
+                  >
+                    <Pencil className="h-4 w-4 mr-2" />
+                    Edit limits
+                  </Button>
+                </Gated>
               )}
             </CardHeader>
             <CardContent>

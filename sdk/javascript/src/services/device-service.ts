@@ -285,7 +285,7 @@ export class DeviceService extends BaseService {
   async listDevices(request?: ListDevicesRequest): Promise<ApiResponse<ListDevicesResponse>> {
     return this.client.get<ListDevicesResponse>(this.buildUrl('', {
       page: request?.page,
-      limit: request?.pageSize,
+      filters: { page_size: request?.pageSize },
     }));
   }
 
@@ -403,7 +403,7 @@ export class DeviceService extends BaseService {
   async listProfiles(request?: ListProfilesRequest): Promise<ApiResponse<ListProfilesResponse>> {
     return this.client.get<ListProfilesResponse>(this.singularUrl('/profiles', {
       page: request?.page,
-      limit: request?.pageSize,
+      filters: { page_size: request?.pageSize },
     }));
   }
 
@@ -520,7 +520,7 @@ export class DeviceService extends BaseService {
   async listTemplates(request?: ListDeviceTemplatesRequest): Promise<ApiResponse<DeviceTemplate[]>> {
     return this.client.get<DeviceTemplate[]>(this.singularUrl('/templates', {
       page: request?.page,
-      limit: request?.pageSize,
+      filters: { page_size: request?.pageSize },
     }));
   }
 
