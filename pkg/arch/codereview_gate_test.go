@@ -37,26 +37,56 @@ const (
 	codeReviewVerdictCase = `case "$verdict"`
 	codeReviewLabelsRead  = `.labels | if type == "array" then .[].name`
 	codeReviewOwnerHold   = `needs-owner`
+
+	// The norunner job (code-review v5.19.0) passes the required context on
+	// an approval of the head while the codex runner is absent (the re-run
+	// after a Claude approval): holds() reads the live labels and refuses
+	// needs-owner before its own verdict case.
+	codeReviewNorunnerVerdictCase = `case "$(jq -r '.state' <<<"$decided")" in`
+	codeReviewNorunnerLabelsRead  = `jq -e '.labels | type == "array"' <<<"$pr"`
 )
 
 // codeReviewGateJobs are the jobs that carry the approval gate step since
 // code-review v5.13.0: the codex job (`review`) runs the gate as its last
 // step for a head in this repository, and the hosted `gate` job runs the same
 // script for every other event. Both copies post the same verdict, so both are
-// pinned here.
-var codeReviewGateJobs = []string{"review", "gate"}
+// pinned here. v5.19.0 adds `norunner`: while the codex runner is absent it
+// posts the same context and passes on an approval of the head, so its
+// approval read is pinned too.
+var codeReviewGateJobs = []string{"review", "gate", "norunner"}
 
 // codeReviewGateWorkflowEnv lists the workflow-level env the gate script reads
 // (v5.12.14 to v5.12.17): the non-code path list, the trusted-author test and
 // the row and fix branch patterns; since v5.14.7 also the paths that are never
-// no-code (REVIEWED_PATHS, CONFIG_ONLY_EXCLUDE), without which the gate fails.
-var codeReviewGateWorkflowEnv = []string{"NON_CODE_PATHS", "ROW_BRANCH", "FIX_BRANCH", "TRUSTED_AUTHORS", "TRUSTED_PR", "REVIEWED_PATHS", "CONFIG_ONLY_EXCLUDE"}
+// no-code (REVIEWED_PATHS, CONFIG_ONLY_EXCLUDE), without which the gate fails;
+// since v5.19.0 the sensitive-path tests and the head approval
+// (SENSITIVE_REPO_SH, HEAD_APPROVAL_JQ, SENSITIVE_PATHS, SENSITIVE_WORDS,
+// SENSITIVE_PARTS, TENANT_APPROVER_ID).
+var codeReviewGateWorkflowEnv = []string{"NON_CODE_PATHS", "ROW_BRANCH", "FIX_BRANCH", "TRUSTED_AUTHORS", "TRUSTED_PR", "REVIEWED_PATHS", "CONFIG_ONLY_EXCLUDE",
+	"SENSITIVE_REPO_SH", "HEAD_APPROVAL_JQ", "SENSITIVE_PATHS", "SENSITIVE_WORDS", "SENSITIVE_PARTS", "TENANT_APPROVER_ID"}
+
+// codeReviewGateStepEnv is the env each gate job gives its step: the codex
+// and hosted gates read this run's scope and review results and the head
+// branch; norunner reads the event's action and label and the default branch.
+var codeReviewGateStepEnv = map[string][]string{
+	"review":   {"HEAD_REF", "SCOPE_RESULT", "REVIEW_RESULT", "GH_API_TOKEN"},
+	"gate":     {"HEAD_REF", "SCOPE_RESULT", "REVIEW_RESULT", "GH_API_TOKEN"},
+	"norunner": {"GH_API_TOKEN", "EVENT_ACTION", "EVENT_LABEL", "DEFAULT_BRANCH"},
+}
+
+// codeReviewGateMarkers is each gate job's live label read and verdict case.
+var codeReviewGateMarkers = map[string]struct{ labels, verdict string }{
+	"review":   {codeReviewLabelsRead, codeReviewVerdictCase},
+	"gate":     {codeReviewLabelsRead, codeReviewVerdictCase},
+	"norunner": {codeReviewNorunnerLabelsRead, codeReviewNorunnerVerdictCase},
+}
 
 // loadCodeReviewGateSteps returns the approval gate's steps of
-// code-review.yml in file order, each Env the environment the runner gives
-// it: the workflow's env, overridden by the job's, overridden by the step's.
-// It fails unless exactly one gate step is in each of codeReviewGateJobs.
-func loadCodeReviewGateSteps(t *testing.T) []ciStep {
+// code-review.yml by job, each Env the environment the runner gives it: the
+// workflow's env, overridden by the job's, overridden by the step's. It fails
+// unless exactly one gate step is in each of codeReviewGateJobs, in file
+// order, and each has the env it reads.
+func loadCodeReviewGateSteps(t *testing.T) map[string]ciStep {
 	t.Helper()
 	wf := loadCIWorkflow(t, repoRoot(t), codeReviewWorkflowFile)
 	wfEnv := map[string]string{}
@@ -66,7 +96,7 @@ func loadCodeReviewGateSteps(t *testing.T) []ciStep {
 			wfEnv[env.Content[i].Value] = env.Content[i+1].Value
 		}
 	}
-	var found []ciStep
+	found := map[string]ciStep{}
 	var jobs []string
 	for _, j := range wf.Jobs {
 		for _, s := range j.Steps {
@@ -75,12 +105,21 @@ func loadCodeReviewGateSteps(t *testing.T) []ciStep {
 				maps.Copy(env, j.Env)
 				maps.Copy(env, s.Env)
 				s.Env = env
-				found = append(found, s)
+				found[j.ID] = s
 				jobs = append(jobs, j.ID)
 			}
 		}
 	}
 	require.Equal(t, codeReviewGateJobs, jobs, "code-review.yml's approval gate steps are not one in each of %v", codeReviewGateJobs)
+	for _, id := range codeReviewGateJobs {
+		s := found[id]
+		for _, k := range codeReviewGateWorkflowEnv {
+			require.NotEmpty(t, s.Env[k], "the %s gate step at line %d gets no %s", id, s.RunLine, k)
+		}
+		for _, k := range codeReviewGateStepEnv[id] {
+			require.NotEmpty(t, s.Env[k], "the %s gate step at line %d sets no %s", id, s.RunLine, k)
+		}
+	}
 	return found
 }
 
@@ -90,48 +129,46 @@ func loadCodeReviewGateSteps(t *testing.T) []ciStep {
 func loadCodeReviewGateStep(t *testing.T) ciStep {
 	t.Helper()
 	steps := loadCodeReviewGateSteps(t)
-	require.Equal(t, steps[1].Run, steps[0].Run, "the review job's gate step runs another script than the gate job's")
-	for _, s := range steps {
-		for _, k := range codeReviewGateWorkflowEnv {
-			require.NotEmpty(t, s.Env[k], "the gate step at line %d gets no %s", s.RunLine, k)
-		}
-		for _, k := range []string{"HEAD_REF", "SCOPE_RESULT", "REVIEW_RESULT", "GH_API_TOKEN"} {
-			require.NotEmpty(t, s.Env[k], "the gate step at line %d sets no %s", s.RunLine, k)
-		}
-	}
-	return steps[1]
+	require.Equal(t, steps["gate"].Run, steps["review"].Run, "the review job's gate step runs another script than the gate job's")
+	return steps["gate"]
 }
 
 // The gate owns the required Code Review (codex) context, so an approval
 // that is already on the head must not pass it while the PR is on owner
 // hold: the gate reads the live labels and checks the holds in holds()
 // (v5.12.11), which it calls before it accepts the verdict (Codex P1, #1921).
+// v5.19.0's norunner job posts the same context, so it is held to the same
+// order through its own label read and verdict case.
 func TestCodeReviewGateReadsTheLiveLabelsBeforeTheVerdict(t *testing.T) {
-	for _, step := range loadCodeReviewGateSteps(t) {
-		checkGateLabelOrder(t, step.Run)
+	for id, step := range loadCodeReviewGateSteps(t) {
+		m := codeReviewGateMarkers[id]
+		checkGateLabelOrder(t, id, step.Run, m.labels, m.verdict)
 	}
 }
 
-// checkGateLabelOrder fails unless one gate script reads the live labels and
-// checks the owner hold before its verdict case.
-func checkGateLabelOrder(t *testing.T, run string) {
+// checkGateLabelOrder fails unless one gate script reads the live labels
+// (labelsRead) and checks the owner hold before its verdict case
+// (verdictCase).
+func checkGateLabelOrder(t *testing.T, job, run, labelsRead, verdictCase string) {
 	t.Helper()
 	// v5.12.8 dropped the gate's twin-review wait: the gate reads the twins
 	// without waiting, so only the order labels -> hold -> verdict is pinned.
-	verdict := strings.Index(run, codeReviewVerdictCase)
-	require.GreaterOrEqual(t, verdict, 0, "the gate has no verdict case")
-	labels := strings.Index(run, codeReviewLabelsRead)
-	require.GreaterOrEqual(t, labels, 0, "the gate never reads the PR's live labels")
-	require.Less(t, labels, verdict, "the gate reads the labels after it accepts the verdict")
+	verdict := strings.Index(run, verdictCase)
+	require.GreaterOrEqual(t, verdict, 0, "the %s gate has no verdict case", job)
+	labels := strings.Index(run, labelsRead)
+	require.GreaterOrEqual(t, labels, 0, "the %s gate never reads the PR's live labels", job)
+	require.Less(t, labels, verdict, "the %s gate reads the labels after it accepts the verdict", job)
 	hold := strings.Index(run[labels:], codeReviewOwnerHold)
-	require.GreaterOrEqual(t, hold, 0, "the gate does not check the labels for %s", codeReviewOwnerHold)
-	require.Less(t, labels+hold, verdict, "the gate checks %s after it accepts the verdict", codeReviewOwnerHold)
+	require.GreaterOrEqual(t, hold, 0, "the %s gate does not check the labels for %s", job, codeReviewOwnerHold)
+	require.Less(t, labels+hold, verdict, "the %s gate checks %s after it accepts the verdict", job, codeReviewOwnerHold)
 }
 
 // fakeForgeCurl answers the gate's API reads from canned bodies: one code
 // file, the head as the live head, a same-repository PR by a trusted author,
 // an APPROVED review by the reviewer on the head (or the reviews in
-// $FAKE_REVIEWS), and the labels in $FAKE_LABELS.
+// $FAKE_REVIEWS), and the labels in $FAKE_LABELS. code-review v5.19.0 also
+// reads the live PR's changed_files, the count of its files, and the default
+// branch's .github/sensitive-paths, which this repository has none of (404).
 // Any later page is empty.
 const fakeForgeCurl = `#!/usr/bin/env bash
 out= url=
@@ -148,17 +185,23 @@ if [ -n "${FAKE_FAIL:-}" ] && [[ $path == $FAKE_FAIL ]]; then
   printf 500
   exit 0
 fi
+files=${FAKE_FILES:-'[{"filename":"pkg/x/x.go"}]'}
+changed=$(jq length <<<"$files")
 case "$path" in
+  "/contents/.github/sensitive-paths?"*)
+    printf '{"message":"Not Found"}' >"$out"
+    printf 404
+    exit 0 ;;
   # The live PR: its head (in FAKE_HEAD_REPO, this repository o/r by
   # default), its base (FAKE_BASE_REF, the run's BASE_REF by default), its
   # author (FAKE_AUTHOR, a trusted agent by default) and its labels.
   "/pulls/$PR_NUM")
-    body="{\"head\":{\"sha\":\"$EVENT_SHA\",\"repo\":{\"full_name\":\"${FAKE_HEAD_REPO:-o/r}\"}},\"base\":{\"ref\":\"${FAKE_BASE_REF:-$BASE_REF}\",\"repo\":{\"full_name\":\"o/r\"}},\"user\":{\"login\":\"${FAKE_AUTHOR:-row-agent[bot]}\"},\"labels\":$FAKE_LABELS}" ;;
+    body="{\"head\":{\"sha\":\"$EVENT_SHA\",\"repo\":{\"full_name\":\"${FAKE_HEAD_REPO:-o/r}\"}},\"base\":{\"ref\":\"${FAKE_BASE_REF:-$BASE_REF}\",\"repo\":{\"full_name\":\"o/r\"}},\"user\":{\"login\":\"${FAKE_AUTHOR:-row-agent[bot]}\"},\"labels\":$FAKE_LABELS,\"changed_files\":$changed}" ;;
   # Gitea's issue labels are not paginated: every page is the full list.
   "/issues/$PR_NUM/labels?"*) body=$FAKE_LABELS ;;
   *page=1)
     case "$path" in
-      "/pulls/$PR_NUM/files?"*) body=${FAKE_FILES:-'[{"filename":"pkg/x/x.go"}]'} ;;
+      "/pulls/$PR_NUM/files?"*) body=$files ;;
       "/pulls/$PR_NUM/reviews?"*)
         [ -z "${FAKE_REVIEWS:-}" ] || { printf '%s' "$FAKE_REVIEWS" >"$out"; printf 200; exit 0; }
         body="[{\"id\":1,\"state\":\"APPROVED\",\"user\":{\"login\":\"$REVIEWER\"},\"commit_id\":\"$EVENT_SHA\",\"submitted_at\":\"2026-11-15T00:00:00Z\"}]" ;;
@@ -190,6 +233,12 @@ func TestCodeReviewGateRefusesAnApprovalOnOwnerHold(t *testing.T) {
 	const rowBranch, topicBranch = "row/12-gate", "topic/gate"
 	const changesRequested = `[{"id":1,"state":"CHANGES_REQUESTED","user":{"login":"codex"},"commit_id":"` +
 		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + `","submitted_at":"2026-11-15T00:00:00Z"}]`
+	// v5.19.0 (B1): a sensitive path (.github/ among them) passes only with
+	// the Tenant's approval of the head beside the reviewer's.
+	const tenantApproved = `[{"id":1,"state":"APPROVED","user":{"login":"codex"},"commit_id":"` +
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + `","submitted_at":"2026-11-15T00:00:00Z"},` +
+		`{"id":2,"state":"APPROVED","user":{"login":"tenant-agent[bot]","id":353751782,"type":"Bot"},"commit_id":"` +
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + `","submitted_at":"2026-11-15T00:00:01Z"}]`
 	// jobs is this run's scope and review jobs' results. The zero value is
 	// a run whose jobs succeeded.
 	type jobs struct{ scopeResult, reviewResult string }
@@ -225,7 +274,8 @@ func TestCodeReviewGateRefusesAnApprovalOnOwnerHold(t *testing.T) {
 		// reviewer's approval of the head.
 		{"a docs-only change by a trusted author", `[]`, docsOnly, "", "", jobs{}, pr{}, `[]`, true, "no code review is required"},
 		{"a CI-only change by a trusted author", `[]`, ciOnly, "", "", jobs{}, pr{}, `[]`, false, "no codex approval"},
-		{"an approved CI-only change by a trusted author", `[]`, ciOnly, "", "", jobs{}, pr{}, "", true, "codex approved"},
+		{"an approved CI-only change by a trusted author", `[]`, ciOnly, "", "", jobs{}, pr{}, "", false, "touches a sensitive path"},
+		{"a CI-only change approved by the reviewer and the Tenant", `[]`, ciOnly, "", "", jobs{}, pr{}, tenantApproved, true, "codex approved"},
 		{"a docs-only change by an untrusted author", `[]`, docsOnly, "", "", jobs{}, pr{author: "someone"}, `[]`, false, "no codex approval"},
 		{"an approved docs-only change by an untrusted author", `[]`, docsOnly, "", "", jobs{}, pr{author: "someone"}, "", true, "untrusted author"},
 		{"a docs-only change from a fork", `[]`, docsOnly, "", "", jobs{}, pr{headRepo: "fork/r"}, `[]`, false, "no codex approval"},
@@ -278,6 +328,9 @@ func TestCodeReviewGateRefusesAnApprovalOnOwnerHold(t *testing.T) {
 				"BASE_SHA=" + strings.Repeat("b", 40),
 				"BASE_REF=main",
 				"GH_API_TOKEN=x",
+				// v5.19.0: the default branch, whose .github/sensitive-paths
+				// the gate reads.
+				"CR_DEFAULT_BRANCH=main",
 				"HEAD_REF=" + or(tc.pr.headRef, rowBranch),
 				// code-review v5.12.1 and v5.12.2: the scope job and this run's
 				// review job.
@@ -306,6 +359,79 @@ func TestCodeReviewGateRefusesAnApprovalOnOwnerHold(t *testing.T) {
 			}
 			var exitErr *exec.ExitError
 			require.ErrorAs(t, runErr, &exitErr, "the gate passed:\n%s", out)
+			require.Contains(t, string(out), tc.wantOut, string(out))
+		})
+	}
+}
+
+// v5.19.0's norunner job posts the required context while the codex runner
+// is absent and passes it on an approval of the head (the re-run after a
+// Claude approval), so an owner hold must refuse it there too.
+func TestCodeReviewNorunnerRefusesAnApprovalOnOwnerHold(t *testing.T) {
+	step := loadCodeReviewGateSteps(t)["norunner"]
+	bash, err := exec.LookPath("bash")
+	require.NoError(t, err)
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("the norunner script needs jq")
+	}
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "curl"), []byte(fakeForgeCurl), 0o755))
+
+	const docsOnly = `[{"filename":"docs/x.md"}]`
+	cases := []struct {
+		name     string
+		labels   string
+		files    string // FAKE_FILES: the PR's files; code by default
+		fail     string // FAKE_FAIL: the path glob the forge answers HTTP 500
+		wantPass bool
+		wantOut  string
+	}{
+		{"an approval without the hold", `[{"name":"code-review"},{"name":"task:ready"}]`, "", "", true, "codex approved"},
+		{"an approval on owner hold", `[{"name":"code-review"},{"name":"needs-owner"}]`, "", "", false, "on hold (needs-owner)"},
+		{"an approval on owner hold beside needs-coordinator", `[{"name":"needs-coordinator"},{"name":"needs-owner"}]`, "", "", false, "on hold (needs-owner)"},
+		{"an approved docs-only change on owner hold", `[{"name":"needs-owner"}]`, docsOnly, "", false, "on hold (needs-owner)"},
+		{"a failed live PR read", `[{"name":"code-review"}]`, "", "/pulls/7", false, "cannot read /pulls/7"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, bash, "-eo", "pipefail", "-c", step.Run)
+			cmd.WaitDelay = time.Second
+			cmd.Dir = t.TempDir()
+			cmd.Env = []string{
+				"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+				"REVIEWER=codex",
+				"REPO_API=http://forge.example.invalid/api/v1/repos/o/r",
+				"PR_NUM=7",
+				"EVENT_SHA=" + strings.Repeat("a", 40),
+				"BASE_REF=main",
+				"GH_API_TOKEN=x",
+				"CR_DEFAULT_BRANCH=main",
+				// The norunner job's own env: the event and the default branch.
+				"EVENT_ACTION=synchronize",
+				"EVENT_LABEL=",
+				"DEFAULT_BRANCH=main",
+				"FAKE_REVIEWS=",
+				"FAKE_LABELS=" + tc.labels,
+				"FAKE_FILES=" + tc.files,
+				"FAKE_BASE_REF=",
+				"FAKE_FAIL=" + tc.fail,
+				"FAKE_HEAD_REPO=",
+				"FAKE_AUTHOR=",
+			}
+			for _, k := range codeReviewGateWorkflowEnv {
+				cmd.Env = append(cmd.Env, k+"="+step.Env[k])
+			}
+			out, runErr := cmd.CombinedOutput()
+			require.NoError(t, ctx.Err(), "the norunner step did not finish:\n%s", out)
+			if tc.wantPass {
+				require.NoError(t, runErr, string(out))
+				require.Contains(t, string(out), tc.wantOut)
+				return
+			}
+			var exitErr *exec.ExitError
+			require.ErrorAs(t, runErr, &exitErr, "the norunner step passed:\n%s", out)
 			require.Contains(t, string(out), tc.wantOut, string(out))
 		})
 	}

@@ -586,14 +586,16 @@ Per-request authorization (~2-5us typical):
 
 ## Platform Modes
 
-go-trusted-platform supports two mutually exclusive operational modes:
+The platform runs in Local mode today. Hybrid and P2P modes are planned with the
+letstrust.net network ([p2p/modes.md](../p2p/modes.md)):
 
 | Mode | Description | IAM Architecture |
 |------|-------------|------------------|
-| **Local** | Isolated/enterprise deployments | Server/Client (this document) |
-| **P2P** | Distributed/global deployments | Distributed IAM (see `docs/dht/`) |
+| **Local** | The deployment's own cluster | Server/Client (this document) |
+| **Hybrid** | The deployment's own cluster, joined to the network (planned) | Server/Client, as Local |
+| **P2P** | A tenant's control plane in a cell hosted by network nodes (planned) | The lower layers' IAM in the tenant's cell |
 
-This document covers **Local mode** IAM architecture. For P2P mode IAM, see the DHT documentation.
+This document covers **Local mode** IAM architecture.
 
 ## Local Control Plane IAM (Local Mode)
 
@@ -720,16 +722,16 @@ iam:
 | Node Enrollment | Planned |
 | Authorization Caching | Planned |
 
-## P2P Network IAM (P2P Mode)
+## P2P Network IAM (P2P Mode, planned)
 
-P2P mode uses a fully distributed IAM architecture with no centralized server. Key differences:
+P2P mode is planned ([p2p/modes.md](../p2p/modes.md)). IAM stays the lower
+layers' in every mode, re-exported through the go-quicbaas SDK; the platform
+keeps no IAM of its own. Differences in P2P mode:
 
-- **CA**: FROST threshold signatures (33% threshold) instead of local CA
-- **Identity**: IDevID issued by distributed FROST CA pools
-- **Authorization**: Distributed policy via DHT + reputation system
-- **OIDC**: Distributed OIDC provider
-
-For complete P2P mode IAM architecture, see:
-- `docs/dht/05-certificate-authority.md` - FROST CA design
-- `docs/dht/03-security-trust.md` - Trust model
-- `docs/dht/09-defense-reputation.md` - Reputation system
+- **CA**: the go-xkms network CA, a threshold CA whose pools hold their keys in
+  custody boundaries ([p2p/architecture.md](../p2p/architecture.md) §6)
+- **Administrators**: hardware authenticators; destructive commands carry
+  administrator signatures checked on the device
+  ([p2p/signed-objects.md](../p2p/signed-objects.md))
+- **Roles**: granted on attested capability and governed rules, never on a
+  self-reported reputation ([p2p/roles-and-score.md](../p2p/roles-and-score.md))
