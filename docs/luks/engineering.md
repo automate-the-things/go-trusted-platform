@@ -28,6 +28,18 @@
 | `SetFIDO2Handler`, `SetTPMHandler` | Late handler injection. |
 | `LUKSFIDO2Handler`, `LUKSFIDO2EnrollingHandler`, `LUKSTPMHandler` | Handler seams. The enrolling variant writes its salt into the LUKS2 token. |
 | `DefaultRootChecker()` | `os.Geteuid() == 0`. |
+| `WithLUKSLockDir(dir)` | Directory of the per-volume lock files (§5); default `/run/platform/luks-locks`. |
+
+### Staged kernel/UKI upgrade — `pkg/app/backends/luks_upgrade.go`, `pkg/config/luks.go`
+
+| Symbol | Purpose |
+|---|---|
+| `StagedUpgrade`, `NewStagedUpgrade(releaseSigner, logger, opts...)` | Verifies a staged kernel/UKI image against the release signer and swaps it in (§11). A nil signer is `ErrStagedUpgradeNoSigner`. |
+| `NewStagedUpgradeFromConfig(cfg, logger, opts...)` | Builds it from the `luks` config section; no `release-signer-cert` returns `nil, nil` (staged upgrade off). |
+| `WithStagedImageVerifier(v)` | Replaces the default Authenticode verifier (`uefi.UKIVerifier`). |
+| `(*StagedUpgrade).VerifyStagedImage(path)`, `SwapStagedImage(staged, boot)` | Verify; copy, verify the copy, rename over the boot image. Refusals wrap `ErrStagedImageRejected`. |
+| `WithLUKSStagedUpgrade(u)`, `(*LUKSBackend).StagedUpgrade()` | Hand the backend its staged upgrade; nil when off. |
+| `config.LUKS{ReleaseSignerCert}`, `(*LUKS).LoadReleaseSigner()` | The `luks.release-signer-cert` setting (a PEM certificate path, `App.LUKSConfig`). An unreadable or non-PEM file is `*config.ErrReleaseSignerCert`. |
 
 ### SDK — `sdk/go/services/luks`
 
