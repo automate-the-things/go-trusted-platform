@@ -736,7 +736,7 @@ func TestSDNEnrollmentHook_OnEnrollmentComplete(t *testing.T) {
 			event: &EnrollmentEvent{
 				Context:             context.Background(),
 				Certificate:         createEnrollmentCertificate(t, "TestOrg"),
-				ClientIP:            "192.168.1.100",
+				ClientIP:            "192.0.2.100",
 				IsTCGCSR:            true,
 				ProductSerial:       "SRV-12345",
 				ProductModel:        "TestModel",
@@ -775,7 +775,7 @@ func TestSDNEnrollmentHook_OnEnrollmentComplete(t *testing.T) {
 			name: "nil certificate",
 			event: &EnrollmentEvent{
 				Context:  context.Background(),
-				ClientIP: "192.168.1.100",
+				ClientIP: "192.0.2.100",
 				IsTCGCSR: true,
 			},
 			setupMocks: func(engine *MockPolicyEngine, dao *MockDeviceProfileDAO, hook *SDNEnrollmentHook) {
@@ -788,7 +788,7 @@ func TestSDNEnrollmentHook_OnEnrollmentComplete(t *testing.T) {
 			event: &EnrollmentEvent{
 				Context:       context.Background(),
 				Certificate:   createEnrollmentCertificate(t, "TestOrg"),
-				ClientIP:      "192.168.1.100",
+				ClientIP:      "192.0.2.100",
 				ProductSerial: "UNKNOWN-12345",
 			},
 			setupMocks: func(engine *MockPolicyEngine, dao *MockDeviceProfileDAO, hook *SDNEnrollmentHook) {
@@ -811,7 +811,7 @@ func TestSDNEnrollmentHook_OnEnrollmentComplete(t *testing.T) {
 			event: &EnrollmentEvent{
 				Context:       context.Background(),
 				Certificate:   createEnrollmentCertificate(t, "TestOrg"),
-				ClientIP:      "192.168.1.100",
+				ClientIP:      "192.0.2.100",
 				ProductSerial: "SRV-12345",
 			},
 			setupMocks: func(engine *MockPolicyEngine, dao *MockDeviceProfileDAO, hook *SDNEnrollmentHook) {
@@ -909,7 +909,7 @@ func TestSDNEnrollmentHook_OnEnrollmentComplete_PortMissDefers(t *testing.T) {
 	event := &EnrollmentEvent{
 		Context:       context.Background(),
 		Certificate:   createEnrollmentCertificate(t, "TestOrg"),
-		ClientIP:      "192.168.100.50",
+		ClientIP:      "203.0.113.50",
 		IsTCGCSR:      true,
 		ProductSerial: "SRV-99999",
 	}
@@ -1511,7 +1511,7 @@ func TestSDNEnrollmentHook_LockSerial_SerializesReenrollment(t *testing.T) {
 	event := &EnrollmentEvent{
 		Context:       context.Background(),
 		Certificate:   createEnrollmentCertificate(t, "TestOrg"),
-		ClientIP:      "192.168.1.100",
+		ClientIP:      "192.0.2.100",
 		ProductSerial: "SRV-12345",
 	}
 
@@ -1630,7 +1630,7 @@ func TestSDNEnrollmentHook_ExtractMACFromARPTable(t *testing.T) {
 		},
 		{
 			name:   "valid IP (may or may not find MAC)",
-			ipAddr: "192.168.1.1",
+			ipAddr: "192.0.2.1",
 			// Don't assert on result since ARP table contents are system-dependent
 		},
 	}
@@ -1693,7 +1693,7 @@ func TestSDNEnrollmentHook_BuildPortPolicy_ACLProtocols(t *testing.T) {
 							{
 								Priority: 100,
 								Protocol: tt.protocol,
-								SrcIP:    "10.0.0.0/8",
+								SrcIP:    "198.51.100.0/24",
 								DstIP:    "0.0.0.0/0",
 								SrcPort:  8080,
 								DstPort:  443,
@@ -1712,7 +1712,7 @@ func TestSDNEnrollmentHook_BuildPortPolicy_ACLProtocols(t *testing.T) {
 			require.Len(t, policy.ACLs, 1)
 
 			assert.Equal(t, tt.expectedIPProto, policy.ACLs[0].Match.IPProto)
-			assert.Equal(t, "10.0.0.0/8", policy.ACLs[0].Match.IPv4Src)
+			assert.Equal(t, "198.51.100.0/24", policy.ACLs[0].Match.IPv4Src)
 			assert.Equal(t, "0.0.0.0/0", policy.ACLs[0].Match.IPv4Dst)
 		})
 	}
@@ -1739,8 +1739,8 @@ func TestSDNEnrollmentHook_BuildPortPolicy_CarriesACLFields(t *testing.T) {
 			entities.DefaultPostEnrollmentNetwork: {
 				VLAN: 200,
 				ACLs: []entities.ACLConfig{
-					{Priority: 100, Protocol: "tcp", SrcIP: "0.0.0.0/0", DstIP: "10.0.200.2/32", DstPort: 443, Action: "allow"},
-					{Priority: 90, Protocol: "udp", SrcIP: "0.0.0.0/0", DstIP: "10.0.200.2/32", DstPort: 53, Action: "allow"},
+					{Priority: 100, Protocol: "tcp", SrcIP: "0.0.0.0/0", DstIP: "198.51.100.2/32", DstPort: 443, Action: "allow"},
+					{Priority: 90, Protocol: "udp", SrcIP: "0.0.0.0/0", DstIP: "198.51.100.2/32", DstPort: 53, Action: "allow"},
 				},
 			},
 		},
