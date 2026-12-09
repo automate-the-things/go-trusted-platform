@@ -229,20 +229,27 @@ func TestApplyInstallerOverridesInstallsWhatTheMediaPrefetches(t *testing.T) {
 	})
 
 	gateway := writePlatformConfig(t, "gateway:\n  enabled: true\n")
+	rpiJool := tpconfig.GatewaydPackagesFor("linux-rpi")
+	allJool := append(append([]string{}, tpconfig.GatewaydPackages...), rpiJool...)
 	for _, tc := range []struct {
 		name          string
+		arch          string
 		fips          bool
 		kernel        string
 		kernelBuiltAt string
-		jool          bool
+		jool          []string
 	}{
-		{name: "gateway on the stock kernel", jool: true},
+		{name: "gateway on the stock kernel", jool: tpconfig.GatewaydPackages},
 		{name: "gateway on a FIPS kernel", fips: true},
 		{name: "gateway on another kernel", kernel: "linux-virt"},
+		{name: "gateway on linux-rpi", arch: "arm64", kernel: "linux-rpi", jool: rpiJool},
 		{name: "gateway on a platform-built kernel", kernelBuiltAt: "/media/cdrom/kernel-artifacts/lts"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := validPlatformISOConfig()
+			if tc.arch != "" {
+				cfg.Alpine.Architecture = tc.arch
+			}
 			cfg.SetDefaults()
 			cfg.Platform.ConfigFile = gateway
 			cfg.Security.FIPS = tc.fips
@@ -254,12 +261,13 @@ func TestApplyInstallerOverridesInstallsWhatTheMediaPrefetches(t *testing.T) {
 				t.Fatal(err)
 			}
 			prefetched := CollectRequiredPackages(prefetch)
-			for _, pkg := range tpconfig.GatewaydPackages {
-				if got := slices.Contains(packages, pkg); got != tc.jool {
-					t.Errorf("%s installed = %v, want %v: %v", pkg, got, tc.jool, packages)
+			for _, pkg := range allJool {
+				want := slices.Contains(tc.jool, pkg)
+				if got := slices.Contains(packages, pkg); got != want {
+					t.Errorf("%s installed = %v, want %v: %v", pkg, got, want, packages)
 				}
-				if got := slices.Contains(prefetched, pkg); got != tc.jool {
-					t.Errorf("%s prefetched = %v, want %v", pkg, got, tc.jool)
+				if got := slices.Contains(prefetched, pkg); got != want {
+					t.Errorf("%s prefetched = %v, want %v", pkg, got, want)
 				}
 			}
 		})
