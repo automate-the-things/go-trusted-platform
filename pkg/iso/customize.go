@@ -30,7 +30,6 @@ import (
 	"gopkg.in/yaml.v2"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/authenticode"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/nbd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/diskimage/runner"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/initrd"
@@ -3079,7 +3078,7 @@ const NodeConfigFunction = `stage_node_config() {
 // cannot answer this: pkg/bootstrap/nbd, which owns the model, imports it.
 const nbdNodeShell = `platformd_nbd_node() {
     for _arg in $(cat "$1" 2>/dev/null); do
-        if [ "$_arg" = "` + disklessroot.ParamBootModel + `=` + nbd.BootModel + `" ]; then
+        if [ "$_arg" = "` + disklessroot.ParamBootModel + `=` + disklessroot.BootModelNBD + `" ]; then
             return 0
         fi
     done

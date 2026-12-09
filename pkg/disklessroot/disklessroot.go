@@ -18,6 +18,11 @@ import (
 // BootModel is the boot model of a node whose root is the diskless image.
 const BootModel = "diskless"
 
+// BootModelNBD is the boot model of a node whose root is an NBD export of the
+// boot server. It lives here, not in the NBD package, so code built without
+// the nbd tag can name it without importing NBD.
+const BootModelNBD = "diskless-nbd"
+
 // Artifact and manifest names. The squashfs and its hash tree sit in the media
 // set's directory and are fetched over HTTP; the signed manifest sits in the
 // install media under Dir, where the installer reads it.

@@ -99,10 +99,10 @@ func (i *installer) liveCmdline() string {
 func checkBootModel(liveCmdline string) (string, error) {
 	_, isNBD, err := nbd.ServerFromCmdline(liveCmdline)
 	if err != nil {
-		return "", ErrBootModel("refusing to install: invalid "+nbd.BootModel+" command line", err)
+		return "", ErrBootModel("refusing to install: invalid "+disklessroot.BootModelNBD+" command line", err)
 	}
 	if isNBD {
-		return nbd.BootModel, nil
+		return disklessroot.BootModelNBD, nil
 	}
 	model, err := disklessroot.BootModelFromCmdline(liveCmdline)
 	if err != nil {

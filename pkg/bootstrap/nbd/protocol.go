@@ -24,11 +24,16 @@
 // specification (doc/proto.md in the nbd project).
 package nbd
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
+)
 
 // BootModel is the bootstrap.yaml boot_model value for a node whose root
-// is an NBD export of this server.
-const BootModel = "diskless-nbd"
+// is an NBD export of this server. It is disklessroot.BootModelNBD, which
+// code built without the nbd tag names.
+const BootModel = disklessroot.BootModelNBD
 
 // DefaultPort is the IANA-assigned NBD port.
 const DefaultPort = 10809
