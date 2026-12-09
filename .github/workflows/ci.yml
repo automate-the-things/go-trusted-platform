@@ -1,4 +1,20 @@
-# ci-template: v1.83.0 — canonical CI for all first-party Go repos.
+# ci-template: v1.84.0 — canonical CI for all first-party Go repos.
+# v1.84.0 (2026-12-09, Tenant Agent order, ruling 1894; go-trusted-platform
+# port): under the merge queue (CI_MERGE_QUEUE `true`) a pull request whose
+# readable diff has no file matching the new CUSTOMIZE value CODE_PATTERN
+# skips the code jobs. CUSTOMIZE (go-trusted-platform): pkg/arch's
+# citiers_test pins every job's `if:` and CI Gate's classes character for
+# character, so the scope is carried by preflight's docs_only, which such a
+# PR sets true: the docs-tier jobs (image, build-go, sdkjs, race, coverage,
+# template-harness) skip and CI Gate passes them as `docs`, exactly as on a
+# docs-only PR; preflight also exports `code_paths` and sets
+# integration_paths false on it. The web and web-e2e jobs keep their own
+# web_changed scope, so a web/ lock-file bump still runs them. A grep error
+# or an unreadable diff runs every job. The template's second v1.84.0 change
+# (ci:full keeps the docs-only scope under the queue) is not taken here:
+# CI Gate passes a docs-tier skip only off the full tier, as the tier tests
+# pin, so a ci:full PR keeps every scope off as before. merge_group, push and
+# schedule runs never read CODE_PATTERN and run every job.
 # v1.83.0 (2026-12-09, Tenant Agent order 05:35Z: runner capacity limits
 # every merge; a pull request with a change request at its head runs
 # nothing until a new head arrives). `Hold a pull request run` also reads
@@ -734,6 +750,21 @@ env:
   # the Web Console unit tests (preflight's diff step), so a PR that changes
   # a file those tests read (docs/ui/coverage-matrix.md) is not docs-only.
   DOCS_TESTED_PATTERN: '^docs/(daemon|web|ui)/'
+  # v1.84.0 (Tenant Agent order, ruling 1894): under the merge queue
+  # (CI_MERGE_QUEUE `true`) a pull request that is not labelled ci:full runs
+  # the code (docs-tier) jobs only when a changed file matches this extended
+  # regex; merge_group, a push to main and a schedule run never read it.
+  # CUSTOMIZE (go-trusted-platform): unit tests here read docs/, .github/,
+  # examples/, assets/, README.md, web/src, web/e2e and sdk/javascript/src,
+  # so every tracked path stays in but web/package.json and
+  # web/package-lock.json: no Go file, Go test, Makefile target a code job
+  # runs (make build has WITH_WEB=0) or Dockerfile a code job builds reads
+  # them; the web and web-e2e jobs, which do, run on web_changed. sdk/javascript
+  # stays in (the sdkjs job is docs-tier). Any Go, proto, C or make file and
+  # any Makefile or Dockerfile matches wherever it is. A new top-level path,
+  # or a new web/ or sdk/javascript/ root file starting `pa`, is added here,
+  # or a PR touching only it runs no code job.
+  CODE_PATTERN: '^(\.|[A-Z]|assets/|build/|cmd/|configs/|docker-bake\.hcl$|docs/|examples/|go\.(mod|sum)$|internal/|logo\.png$|pkg/|public_html/|scripts/|sdk/go/|test/|testdata/)|^(web|sdk/javascript)/([^/]+/|[^p/][^/]*$|p[^a][^/]*$)|^sdk/javascript/package(-lock)?\.json$|\.(go|mod|sum|proto|c|h|mk)$|(^|/)(Makefile|Dockerfile[^/]*)$'
   # v1.26.1: the `go test` arguments of the test that proves a release still
   # builds, run alone on a docs-only PR. CUSTOMIZE: empty, this repo has no
   # releasability test yet, so the step skips.
@@ -856,6 +887,7 @@ jobs:
       # E2E runs in that PR's own run (#2369 merged on a run that skipped
       # it; Tenant 04:56Z 11-29: #2487 was Go only and skipped it).
       web_changed: ${{ steps.diff.outputs.web_changed }}
+      code_paths: ${{ steps.diff.outputs.code_paths }}   # v1.84.0: false only on a PR under the merge queue that changes no CODE_PATTERN file
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
       it_inputs: ${{ steps.diff.outputs.it_inputs }}   # CI Wave 1
       gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum (true too when the diff is unread)
@@ -1440,9 +1472,16 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
           EVENT: ${{ github.event_name }}
+          MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}   # v1.84.0
         run: |
           docs_only=false gomod=false
           web_changed=false
+          # v1.84.0: code_paths is false only on a PR under the merge queue,
+          # not labelled ci:full, whose readable diff has no file matching
+          # CODE_PATTERN (grep's no-match, never its error) and no file a Web
+          # Console unit test reads; such a PR is then docs-only here (the
+          # header) and runs no Integration.
+          code_paths=true
           # v1.76: integration_paths is false only on a ci:full PR whose
           # changed files all miss INTEGRATION_PATTERN; any doubt (the diff
           # unread or empty) runs Integration. CUSTOMIZE: CI_FULL_TIER is the
@@ -1475,6 +1514,11 @@ jobs:
                 && ! printf '%s\n' "$files" | grep -qE "$DOCS_TESTED_PATTERN"; then
                 docs_only=true
               fi
+              if [ "$CI_FULL_TIER" != true ] && [ "$MERGE_QUEUE" = true ] && [ "$web_read" != true ]; then
+                rc=0
+                printf '%s\n' "$files" | grep -qE -- "${CODE_PATTERN:-.}" || rc=$?
+                [ "$rc" != 1 ] || code_paths=false
+              fi
               # CUSTOMIZE (main CI run 46355026591): the scanner itself also sets web_changed, so its guard test runs.
               if [ "$web_read" = true ] \
                 || printf '%s\n' "$files" | grep -qxF 'scripts/web-test-read-paths.sh' \
@@ -1494,16 +1538,23 @@ jobs:
               gomod=true
             fi
           fi
+          if [ "$code_paths" = false ]; then
+            docs_only=true integration_paths=false
+          fi
           echo "docs only: $docs_only"
           echo "web changed: $web_changed"
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          echo "web_changed=$web_changed" >> "$GITHUB_OUTPUT"
+          echo "code paths: $code_paths"
           echo "integration paths: $integration_paths"
-          echo "integration_paths=$integration_paths" >> "$GITHUB_OUTPUT"
           echo "integration image inputs: $it_inputs"
-          echo "it_inputs=$it_inputs" >> "$GITHUB_OUTPUT"
           echo "go.mod or go.sum changed: $gomod"
-          echo "gomod=$gomod" >> "$GITHUB_OUTPUT"
+          {
+            echo "code_paths=$code_paths"
+            echo "docs_only=$docs_only"
+            echo "gomod=$gomod"
+            echo "integration_paths=$integration_paths"
+            echo "it_inputs=$it_inputs"
+            echo "web_changed=$web_changed"
+          } >> "$GITHUB_OUTPUT"
 
       # v1.80 (Tenant Agent order 2026-12-03 15:33Z): the merge queue runs
       # the heavy jobs only for what the pull request run did not test. A
