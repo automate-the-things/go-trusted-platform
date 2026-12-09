@@ -74,7 +74,7 @@ configuration. The seccomp filter, the address-family allow list
 | `bgp` / `transit` | `bgp` | parser | `user` (`gatewayd`) | `CAP_NET_BIND_SERVICE` | TCP 179; writes no kernel state, hands routes to `rib` |
 | `dhcp` | `dhcp` | parser | `user` (`gatewayd`) | `CAP_NET_BIND_SERVICE` | UDP 67; `SO_BINDTODEVICE` needs no capability since Linux 5.7 |
 | `pxe` | `pxe` | parser | `user` (`gatewayd`) | `CAP_NET_BIND_SERVICE` | TFTP 69, HTTP 80 |
-| `edge` | `edge` | parser | `user` (`gatewayd`) | none | outbound device verification only |
+| `edge` | `edge` | parser | `user` (`gatewayd`) | none | TCP `edge.listen` (onboarding, so a port of 1024 or above) and outbound device verification to platformd |
 | `dns` | `dns` | parser | `user` (`gatewayd`) | `CAP_NET_BIND_SERVICE` | UDP and TCP 53 (see Owner questions: it moves out of platformd) |
 | `proxy` | `proxy` | parser | `user` (`gatewayd`) | `CAP_NET_BIND_SERVICE` | 443 and the configured listeners |
 | `management-vpn` | `management-vpn` | parser | `user` (`gatewayd`) | none | its admission listener (4433) is unprivileged; peers are installed through the datapath seam |

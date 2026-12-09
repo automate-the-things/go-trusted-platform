@@ -40,19 +40,30 @@ section from neither (see *Supervised handlers* below):
 
 | Table | Type | `Start` | `IsActive` / `Health` |
 |---|---|---|---|
-| `serviceBuilders` (`overlay`, `firewall`, `nat`, `nat64`, `load-balancer`, `hostfw`, `fhrp`, `tunnels`, `transit`, `management-vpn`) | `backedServiceHandler` | builds the backend; a build or start failure returns the backend's error and leaves nothing registered | the built backend's own `Active` / `Healthy` |
-| `serviceRefusals` (`edge`, `dhcp`, `pxe`) | `refusedServiceHandler` | `ErrServiceUnavailable{Service, Reason}` | `false` / `ErrServiceUnavailable` |
+| `serviceBuilders` (`overlay`, `firewall`, `nat`, `nat64`, `load-balancer`, `hostfw`, `fhrp`, `tunnels`, `transit`, `edge`, `dhcp`, `pxe`, `management-vpn`) | `backedServiceHandler` | builds the backend; a build or start failure returns the backend's error and leaves nothing registered | the built backend's own `Active` / `Healthy` |
+| `serviceRefusals` (empty) | `refusedServiceHandler` | `ErrServiceUnavailable{Service, Reason}` | `false` / `ErrServiceUnavailable` |
 
-Every refusal reason says the service is **planned**, cites no issue number
-and names no constructor — the operator reads it in `ErrServiceUnavailable`
+The refusal table is kept, empty, for a section that has no backend yet. A
+refusal reason says the service is **planned**, cites no issue number and
+names no constructor — the operator reads it in `ErrServiceUnavailable`
 (`TestEnabledServices_EveryEntryIsBuiltOrRefused`).
 
-**No gateway path accepts a device's TPM EK, quote or IDevID.** The `edge`
-section is refused. Its former handler (`modes.NewEdgeModeHandler`) accepted
+**The gateway accepts a device's TPM evidence only through the control
+plane.** The `edge` builder (`edge_service.go`) runs `services/edge`, which
+passes the device's evidence (EK, quote and IDevID, one opaque blob) against a
+control-plane challenge to `HostRuntime.EdgeVerifier` and admits the device
+only on a verified verdict; in gatewayd the verifier is platformd's device
+service over the SDK (`commands/provisioning_runtime.go`,
+`edgeRuntimeVerifier`), and any error refuses. The `dhcp` builder
+(`dhcp_service.go`) leases through `HostRuntime.DHCPAllocator` (platformd's
+IPAM in gatewayd) and the `pxe` builder (`pxe_service.go`) runs `pkg/ipxe`'s
+boot server. `wireProvisioningRuntime` dials platformd once, and sets the
+allocator and verifier only in the process that hosts those sections. The
+`edge` section's former handler (`modes.NewEdgeModeHandler`) accepted
 any non-empty EK and quote and issued no real IDevID; with no production
 caller it was deleted, along with `DDOSProtection` (a `Start`/`Stop` flag),
 `PerPeerRateLimiter`, the PXE controller and `modes.TransitModeHandler`
-(#709). Device onboarding returns as a builder that verifies through the
+(#709). Device onboarding returned as a builder that verifies through the
 platform SDK — never as a local check.
 
 `proxy` is registered by `gatewayd serve` assembly through
@@ -62,7 +73,7 @@ lifecycle does not already fit) — never a handler type of its own, and never a
 handler that reports active without a backend.
 
 The builder ordering is `EnabledServices()` in `types.go`: firewall, nat,
-load-balancer, nat64, hostfw, tunnels, fhrp, transit, overlay, the refused
+load-balancer, nat64, hostfw, tunnels, fhrp, transit, overlay, the provisioning
 sections (edge, dhcp, pxe), then management-vpn. Tunnels start before fhrp and
 transit so VRRP groups and BGP sessions have their interfaces. A section that fails to start, refused or not,
 fails startup: the services already started are stopped again
@@ -2299,9 +2310,9 @@ handlers named after the other deprecated modes are gone (#709):
 `EdgeModeHandler` accepted any non-empty TPM EK and quote and issued no real
 IDevID, `DDOSProtection` only flipped a running flag, and neither they, the PXE
 controller nor `TransitModeHandler` had a production caller. The `edge` and
-`pxe` sections are refused at start
+`pxe` sections are built from `services/edge` and `pkg/ipxe`
 ([architecture.md](architecture.md#a-service-section-is-a-running-backend-or-a-refused-start)),
-and the `transit` section is built from the `pkg/sdn/bgp` speaker
+not from `modes/`, and the `transit` section is built from the `pkg/sdn/bgp` speaker
 (`buildTransit`, `handlers.go`). The P2P trusted network the edge handler
 anticipated is planned, not implemented.
 
