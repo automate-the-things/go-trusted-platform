@@ -1160,13 +1160,13 @@ func TestOrchestratorErrors(t *testing.T) {
 		},
 		{
 			name: "ErrHealthCheckFailed without cause",
-			err:  ErrHealthCheckFailed{Address: "10.0.0.1"},
-			want: "bootstrap: health check failed for 10.0.0.1",
+			err:  ErrHealthCheckFailed{Address: "192.0.2.1"},
+			want: "bootstrap: health check failed for 192.0.2.1",
 		},
 		{
 			name: "ErrHealthCheckFailed with cause",
-			err:  ErrHealthCheckFailed{Address: "10.0.0.1", Cause: errors.New("timeout")},
-			want: "bootstrap: health check failed for 10.0.0.1: timeout",
+			err:  ErrHealthCheckFailed{Address: "192.0.2.1", Cause: errors.New("timeout")},
+			want: "bootstrap: health check failed for 192.0.2.1: timeout",
 		},
 		{
 			name: "ErrContainerDeployFailed with cause",
