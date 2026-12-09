@@ -222,6 +222,15 @@ type unixAuthInfo struct {
 	creds UnixCredentials
 }
 
+// CredentialsAuthInfo is the AuthInfo of a connection whose peer
+// credentials the server handshake read. A transport wrapping this one
+// returns an AuthInfo that keeps the method, so the credential
+// interceptors still find the credentials.
+type CredentialsAuthInfo interface {
+	credentials.AuthInfo
+	Credentials() UnixCredentials
+}
+
 // AuthType returns the authentication type identifier.
 func (u unixAuthInfo) AuthType() string {
 	return "unix_peercred"
@@ -466,7 +475,9 @@ func extractCredentialsFromPeer(ctx context.Context) (UnixCredentials, error) {
 
 	// Check if auth info contains Unix credentials
 	if p.AuthInfo != nil {
-		if uai, ok := p.AuthInfo.(unixAuthInfo); ok {
+		// unixAuthInfo, or a wrapper of it that still carries the
+		// credentials (the gateway IPC's registered-identity binding).
+		if uai, ok := p.AuthInfo.(CredentialsAuthInfo); ok {
 			return uai.Credentials(), nil
 		}
 	}

@@ -136,6 +136,17 @@ func (c *pidfdConn) Close() error {
 	return errors.Join(c.Conn.Close(), c.pidfd.Close())
 }
 
+// PeerPidfd returns the peer's pidfd a server connection from a handshake
+// requiring it (WithRequirePeerPidfd) owns, or nil for any other
+// connection. The connection keeps ownership: the caller must not close it,
+// and it is closed when the connection is.
+func PeerPidfd(conn net.Conn) *os.File {
+	if pc, ok := conn.(*pidfdConn); ok {
+		return pc.pidfd
+	}
+	return nil
+}
+
 // WithRequirePeerPidfd makes the server handshake read the peer's pidfd and
 // carry its identity in UnixCredentials.Pidfd. A connection whose pidfd the
 // kernel does not give, or whose pidfd is not on pidfs, is refused whether or
