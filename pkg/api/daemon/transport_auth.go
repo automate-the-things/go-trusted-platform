@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -204,7 +205,7 @@ func selectQUICAuth(config *Config, shared *platformTokenValidator, pep quicbaas
 		}
 		logger.Info("QUIC server: mTLS authentication enabled")
 		opts := []quic.AuthMiddlewareOption{
-			quic.WithQUICPeerAuthenticator(mtlsPeerAuthenticator{authenticator: mtlsAuth, users: iam}),
+			quic.WithQUICPeerAuthenticator(quicCertificatePeerAuthenticator{authenticator: mtlsAuth, users: iam}),
 			quic.WithQUICRequireAuth(true),
 		}
 		switch {
@@ -263,18 +264,56 @@ func selectQUICAuth(config *Config, shared *platformTokenValidator, pep quicbaas
 	), local, nil
 }
 
-// mtlsPeerAuthenticator turns the verified client certificate of a QUIC
-// connection or REST request into the principal it acts as, through the same
+// mtlsOperatorScope is the grant of a principal authenticated by an mTLS
+// client certificate on REST and MCP. The daemon's client CA pool admits only
+// operator certificates (the admin bundle /init issues), and gRPC and REST
+// authorize such a caller for every operation without a scope check. The
+// operator certificate also holds the admin role (common.ROLE_ADMIN), so
+// admin-gated routes (the registry image routes SetRegistryHandlers mounts)
+// admit it as they admit the /init admin on the web listener; bearer tokens
+// still need the role themselves. QUIC no longer uses it: its certificate
+// principals are decided by the IAM PEP (quicCertificatePeerAuthenticator,
+// #2016); REST and MCP move in their own PRs (docs/plans/2016.md).
+const mtlsOperatorScope = "*:*"
+
+// mtlsPeerAuthenticator turns the verified client certificate of a REST or
+// MCP request into the principal it acts as, through the same
 // certificate authenticator the gRPC mTLS interceptor uses.
 type mtlsPeerAuthenticator struct {
 	authenticator auth.Authenticator
-	// users resolves the certificate's stored IAM user, whose ID becomes
-	// the peer's Subject and whose roles its Roles. Nil leaves the peer
+}
+
+// AuthenticatePeer implements restapi.PeerAuthenticator.
+func (a mtlsPeerAuthenticator) AuthenticatePeer(ctx context.Context, chain []*x509.Certificate) (*platformtoken.AuthorizedContext, error) {
+	if len(chain) == 0 {
+		return nil, quic.ErrMissingClientCertificate{}
+	}
+	identity, err := a.authenticator.Authenticate(ctx, chain[0])
+	if err != nil {
+		return nil, err
+	}
+	return &platformtoken.AuthorizedContext{
+		Subject:  identity.ID,
+		Username: identity.Name,
+		TenantID: identity.TenantID,
+		Scopes:   []string{mtlsOperatorScope},
+		Roles:    []string{common.ROLE_ADMIN},
+	}, nil
+}
+
+// quicCertificatePeerAuthenticator turns the verified client certificate of
+// a QUIC connection into the principal it acts as: the certificate's stored
+// IAM user, whose ID is the peer's Subject and whose roles its Roles. It
+// grants no scope: the IAM PEP decides every operation (#2016).
+type quicCertificatePeerAuthenticator struct {
+	authenticator auth.Authenticator
+	// users resolves the certificate's stored IAM user. Nil leaves the peer
 	// with the certificate subject and no role.
 	users quicbaassdk.IAMClient
 }
 
-func (a mtlsPeerAuthenticator) AuthenticatePeer(ctx context.Context, chain []*x509.Certificate) (*platformtoken.AuthorizedContext, error) {
+// AuthenticatePeer implements quic.PeerAuthenticator.
+func (a quicCertificatePeerAuthenticator) AuthenticatePeer(ctx context.Context, chain []*x509.Certificate) (*platformtoken.AuthorizedContext, error) {
 	if len(chain) == 0 {
 		return nil, quic.ErrMissingClientCertificate{}
 	}
@@ -284,7 +323,7 @@ func (a mtlsPeerAuthenticator) AuthenticatePeer(ctx context.Context, chain []*x5
 	}
 	if a.users == nil {
 		// No IAM: the certificate is authenticated but holds no role, so
-		// admin-gated routes refuse it and the PEP (which needs IAM)
+		// admin-gated operations refuse it and the PEP (which needs IAM)
 		// decides nothing for it (#2082 review).
 		return &platformtoken.AuthorizedContext{
 			Subject:  identity.ID,
@@ -301,9 +340,7 @@ func (a mtlsPeerAuthenticator) AuthenticatePeer(ctx context.Context, chain []*x5
 	}
 	// Subject is the IAM user ID: the PEP (CheckPeerPermission) and the
 	// handlers (resolveCallerUserID) act on this one subject. Roles are the
-	// stored user's; a certificate is no longer the platform admin by
-	// itself. The certificate carries no scopes: the IAM PEP decides every
-	// operation (#2016).
+	// stored user's; a certificate is not the platform admin by itself.
 	return &platformtoken.AuthorizedContext{
 		Subject:  user.ID,
 		Username: identity.Name,
@@ -315,12 +352,9 @@ func (a mtlsPeerAuthenticator) AuthenticatePeer(ctx context.Context, chain []*x5
 // newRESTScopeGuard builds the guard that checks each daemon REST route's
 // scope. It accepts the same credentials as QUIC: a platform token through
 // the shared validator, else a client certificate verified against the mTLS
-// client CA pool, whose principal the IAM PEP decides per route (#2016): the
-// certificate's stored IAM user and roles are checked against the route's
-// permission. Without a PEP or an IAM client every certificate caller is
-// refused, while the listener still serves bearer tokens. A credential with
-// no verifier configured is refused, so the guard never admits by default.
-func newRESTScopeGuard(config *Config, shared *platformTokenValidator, pep quicbaassdk.IAMPEPClient, iam quicbaassdk.IAMClient, logger *logging.Logger) (*restapi.ScopeGuard, error) {
+// client CA pool, admitted as the operator. A credential with no verifier
+// configured is refused, so the guard never admits by default.
+func newRESTScopeGuard(config *Config, shared *platformTokenValidator, logger *logging.Logger) (*restapi.ScopeGuard, error) {
 	var tokens restapi.TokenAuthorizer
 	// A nil *platformTokenValidator must not become a non-nil interface.
 	if shared != nil {
@@ -336,20 +370,9 @@ func newRESTScopeGuard(config *Config, shared *platformTokenValidator, pep quicb
 		if authErr != nil {
 			return nil, ErrTLSConfigFailed{Reason: "REST mTLS auth: " + authErr.Error()}
 		}
-		peers = mtlsPeerAuthenticator{authenticator: mtlsAuth, users: iam}
+		peers = mtlsPeerAuthenticator{authenticator: mtlsAuth}
 	}
-	var opts []restapi.ScopeGuardOption
-	if peers != nil {
-		switch {
-		case pep == nil:
-			logger.Warn("REST server: no IAM policy enforcement point; mTLS callers are refused")
-		case iam == nil:
-			logger.Warn("REST server: no IAM client to resolve certificate principals' roles; mTLS callers are refused")
-		default:
-			opts = append(opts, restapi.WithPeerAuthorizationChecker(&iamTokenAuthorizer{pep: pep, iam: iam}))
-		}
-	}
-	return restapi.NewScopeGuard(tokens, peers, logger.Slog(), opts...), nil
+	return restapi.NewScopeGuard(tokens, peers, logger.Slog()), nil
 }
 
 // newMCPPeerAuthenticator builds the authenticator that admits a tokenless

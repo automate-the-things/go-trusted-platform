@@ -608,6 +608,23 @@ func TestMTLSPeerAuthenticator_TrustedCertificate_IsTheOperator(t *testing.T) {
 	assert.Equal(t, "test-client", authCtx.Subject)
 	assert.Equal(t, "test-client", authCtx.Username)
 	assert.Equal(t, "Test Platform Client", authCtx.TenantID)
+	assert.True(t, authCtx.HasScope("piv:sign"), "an operator certificate holds every scope, as on gRPC and REST")
+	assert.True(t, authCtx.HasScope("ceremony:init"))
+	assert.Contains(t, authCtx.Roles, common.ROLE_ADMIN, "the operator certificate is the platform admin")
+}
+
+// TestQUICCertificatePeerAuthenticator_NoIAM_HoldsNoGrant checks that the
+// QUIC certificate principal, unlike the REST and MCP operator, carries no
+// wildcard scope and no admin role: the IAM PEP decides it (#2016).
+func TestQUICCertificatePeerAuthenticator_NoIAM_HoldsNoGrant(t *testing.T) {
+	t.Parallel()
+	bundle := testutil.GenerateTestTLSBundle(t)
+	peer := quicCertificatePeerAuthenticator{authenticator: newTestMTLSPeerAuthenticator(t, bundle.CAPool).authenticator}
+
+	authCtx, err := peer.AuthenticatePeer(context.Background(), []*x509.Certificate{leafOf(t, bundle.ClientCert), bundle.CACert})
+	require.NoError(t, err)
+	assert.Equal(t, "test-client", authCtx.Subject)
+	assert.Equal(t, "Test Platform Client", authCtx.TenantID)
 	assert.Empty(t, authCtx.Scopes, "a certificate principal carries no scopes: the IAM PEP decides its permissions (#2016)")
 	assert.NotContains(t, authCtx.Roles, common.ROLE_ADMIN,
 		"without IAM a certificate holds no role: roles come from its stored IAM user (#2082 review)")
