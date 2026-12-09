@@ -52,17 +52,14 @@ func deviceRequireNotFound(t *testing.T, err error) {
 // single-field indexes: its qrdb transport has no index servicer wired.
 const deviceNoIndexServicer = "IndexServicer must not be nil"
 
-// deviceSkipWithoutIndexServicer skips the test when the store cannot
-// register indexes (the pinned-SDK blocker) and fails on any other error.
-func deviceSkipWithoutIndexServicer(t *testing.T, err error) {
+// deviceRequireDAO fails the test when a device DAO cannot be built. The
+// acceptance tests run on the in-package fake store, which serves the qrdb
+// indexes, so a store that cannot register them fails instead of skipping.
+func deviceRequireDAO(t *testing.T, err error) {
 	t.Helper()
-	if err == nil {
-		return
+	if err != nil {
+		t.Fatalf("build device dao: %v", err)
 	}
-	if strings.Contains(err.Error(), deviceNoIndexServicer) {
-		t.Skipf("blocked at the pinned SDK: the embedded data store cannot register qrdb indexes: %v", err)
-	}
-	t.Fatal(err)
 }
 
 // The pinned embedded data store refuses index registration, so no indexed
@@ -85,18 +82,18 @@ func TestQRDBDevice_PinnedStoreHasNoIndexServicer(t *testing.T) {
 // Rows written before the DAO was built are found through the indexes.
 func TestQRDBDevice_ReadBackOfExistingRows(t *testing.T) {
 	ctx := context.Background()
-	store := startRealQRDBStore(t)
+	store := newQRDBFakeStore()
 
 	devicePutJSON(t, store, entityTypeDevice, 11, &entities.Device{ID: 11, TenantID: "ta", Serial: "SN-11", Hostname: "node-11.example", Model: "rpi5"})
 	devicePutJSON(t, store, entityTypeDeviceProfile, 21, &entities.DeviceProfile{ID: 21, TenantID: "ta", Name: "p", Model: "rpi5"})
 	devicePutJSON(t, store, entityTypeDeviceTemplate, 31, &entities.DeviceTemplate{ID: 31, TenantID: "ta", Name: "base"})
 
 	devices, err := NewQRDBDeviceDAO(store)
-	deviceSkipWithoutIndexServicer(t, err)
+	deviceRequireDAO(t, err)
 	profiles, err := NewQRDBDeviceProfileDAO(store)
-	deviceSkipWithoutIndexServicer(t, err)
+	deviceRequireDAO(t, err)
 	templates, err := NewQRDBDeviceTemplateDAO(store)
-	deviceSkipWithoutIndexServicer(t, err)
+	deviceRequireDAO(t, err)
 
 	if d, err := devices.FindBySerial(ctx, "SN-11"); err != nil || d.ID != 11 {
 		t.Fatalf("FindBySerial: %v %v", d, err)
@@ -125,8 +122,8 @@ func TestQRDBDevice_ReadBackOfExistingRows(t *testing.T) {
 // The same template name in two tenants resolves inside the asked tenant.
 func TestQRDBDevice_TemplateTenantIsolation(t *testing.T) {
 	ctx := context.Background()
-	templates, err := NewQRDBDeviceTemplateDAO(startRealQRDBStore(t))
-	deviceSkipWithoutIndexServicer(t, err)
+	templates, err := NewQRDBDeviceTemplateDAO(newQRDBFakeStore())
+	deviceRequireDAO(t, err)
 	for _, tm := range []*entities.DeviceTemplate{
 		{ID: 1, TenantID: "tenant-a", Name: "shared"},
 		{ID: 2, TenantID: "tenant-b", Name: "shared"},
@@ -149,8 +146,8 @@ func TestQRDBDevice_TemplateTenantIsolation(t *testing.T) {
 // A second device with an existing Serial is refused by the unique index.
 func TestQRDBDevice_DuplicateSerialRefused(t *testing.T) {
 	ctx := context.Background()
-	devices, err := NewQRDBDeviceDAO(startRealQRDBStore(t))
-	deviceSkipWithoutIndexServicer(t, err)
+	devices, err := NewQRDBDeviceDAO(newQRDBFakeStore())
+	deviceRequireDAO(t, err)
 	if err := devices.Save(ctx, &entities.Device{ID: 1, TenantID: "ta", Serial: "DUP"}); err != nil {
 		t.Fatalf("save first: %v", err)
 	}
@@ -165,8 +162,8 @@ func TestQRDBDevice_DuplicateSerialRefused(t *testing.T) {
 // Hostname lookups ignore case.
 func TestQRDBDevice_HostnameCaseInsensitive(t *testing.T) {
 	ctx := context.Background()
-	devices, err := NewQRDBDeviceDAO(startRealQRDBStore(t))
-	deviceSkipWithoutIndexServicer(t, err)
+	devices, err := NewQRDBDeviceDAO(newQRDBFakeStore())
+	deviceRequireDAO(t, err)
 	if err := devices.Save(ctx, &entities.Device{ID: 5, TenantID: "ta", Serial: "S5", Hostname: "Node-5.Example"}); err != nil {
 		t.Fatal(err)
 	}
@@ -180,8 +177,8 @@ func TestQRDBDevice_HostnameCaseInsensitive(t *testing.T) {
 // ListByTenant pages one tenant's devices in a stable order.
 func TestQRDBDevice_ListByTenantStablePaging(t *testing.T) {
 	ctx := context.Background()
-	devices, err := NewQRDBDeviceDAO(startRealQRDBStore(t))
-	deviceSkipWithoutIndexServicer(t, err)
+	devices, err := NewQRDBDeviceDAO(newQRDBFakeStore())
+	deviceRequireDAO(t, err)
 	for id := uint64(1); id <= 7; id++ {
 		tenant := "ta"
 		if id%3 == 0 {
