@@ -119,7 +119,8 @@ func startPXEGateway(t *testing.T, cfg *GatewayConfig) (*Gateway, error) {
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
 	gw.SetNodeMetrics(validNodeMetrics())
-	return gw, gw.Start(context.Background())
+	startErr := gw.Start(context.Background())
+	return gw, startErr
 }
 
 func TestBuildPXE_ServesHTTPAndTFTPOnConfiguredPorts(t *testing.T) {

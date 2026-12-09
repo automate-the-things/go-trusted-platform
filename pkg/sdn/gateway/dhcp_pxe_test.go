@@ -114,9 +114,8 @@ func TestDHCPServiceConfig_ValidateWithSegment(t *testing.T) {
 	}
 }
 
-// TestPXEServiceHandler_IsRefused: the PXE section is enabled but the PXE
-// controller needs a serving interface, address and DHCP range the section
-// does not carry, so the handler is a typed refusal (#568).
+// TestPXEServiceHandler_NotRegisteredWhenDisabled: a disabled pxe section
+// registers no handler, so no boot server starts.
 func TestPXEServiceHandler_NotRegisteredWhenDisabled(t *testing.T) {
 	cfg := &GatewayConfig{
 		Enabled:       true,
