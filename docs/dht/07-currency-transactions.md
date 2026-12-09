@@ -1,5 +1,6 @@
 # Currency and Transactions
 
+> **Earlier design.** The current plan is [docs/p2p/](../p2p/README.md); this page describes an earlier design.
 > **Status: NORMATIVE** · Scope: the planned `dht` feature (docs/SPEC.md:53); design only, no code exists · Last verified: 2026-10-21
 > Conflicts with this document are defects. Fix them here first.
 

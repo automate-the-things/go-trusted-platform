@@ -44,7 +44,8 @@ code, and change it in the same PR as the behavior.
 | [compute/](compute/) | VM and container orchestration |
 | [daemon/](daemon/) | The six binaries, the multi-protocol API server — **and the canonical QUIC opcode and authorization reference** |
 | [device/](device/) | Device profiles, identity and inventory |
-| [dht/](dht/) | **PLANNED** — the P2P/DHT network, design only, no implementation |
+| [dht/](dht/) | An earlier design of the P2P network; the current plan is [p2p/](p2p/README.md) |
+| [p2p/](p2p/) | **PLANNED** — the P2P network (letstrust.net): design only, no implementation |
 | [dns/](dns/) | Authoritative DNS and DNSSEC |
 | [eab/](eab/) | ACME External Account Binding |
 | [factory-image/](factory-image/) | Factory disk images — Raspberry Pi, QEMU virt, U-Boot (`platformctl diskimage`) |
@@ -190,7 +191,7 @@ platformctl compute get test-vm
 
 | Component | Description |
 |-----------|-------------|
-| [DHT](dht/) | *Planned* - Distributed hash table, cryptocurrency, content sharing |
+| [P2P network](p2p/) | *Planned* - The control plane on attested nodes of many operators (letstrust.net) |
 
 ### Developer Resources
 
@@ -269,7 +270,7 @@ Local mode is the only mode with shipping code, and it is roughly 85% complete �
 | SDN | Complete | [sdn/](sdn/) |
 | Tenant | Complete | [tenant/](tenant/) |
 | TPM | Complete | [tpm/](tpm/) |
-| **DHT** | Not Started (design only, no `pkg/dht`) | [dht/](dht/) |
+| **P2P network** | Not Started (design only) | [p2p/](p2p/) |
 | Firmware | Partial (UEFI Secure Boot, UKI, module signing, `pkg/firmware/avr/attestation`; no OTA) | [firmware/](firmware/) |
 
 See [ROADMAP.md](../ROADMAP.md) for the full picture.
