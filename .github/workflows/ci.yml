@@ -17,7 +17,7 @@
 # the lint job on a pull request whose diff changes a go.mod or go.sum (the
 # v1.74 step, restored): step `govulncheck (go.mod or go.sum changed,
 # v1.81)`, on a pull_request run when preflight's `gomod` is true (a diff
-# that cannot be read counts as a change), with the network
+# that cannot be read sets it true too, failing closed: #2883), with the network
 # (IN_IMAGE_NETWORK=bridge) for the vulnerability database. A finding exits
 # non-zero and fails the lint job, so CI Gate. Every other pull request
 # skips it and stays hermetic; the nightly scans.yml still covers main.
@@ -670,12 +670,21 @@ env:
   DOCS_ONLY_PATTERN: '(\.md$|^docs/)'
   # v1.76 (Tenant Agent order 17:34Z, item 412): a ci:full pull request runs
   # the Integration job only when a changed file matches this extended
-  # regex. CUSTOMIZE: narrow it to the paths the integration tests exercise
-  # (the packages they import, their compose files, the image inputs). The
-  # default matches every file, so every ci:full PR runs Integration. The
+  # regex. CUSTOMIZE (Refs #2896): narrowed to the paths the integration
+  # tests exercise: test/integration, the module packages that
+  # `go list -deps -test -tags "integration $(make -s print-build-tags)"
+  # ./test/integration/...` and the platformd, platformctl, gatewayd and
+  # platform-initrd (`make platform-initrd`, its INITRD_BUILD_TAGS) builds
+  # of run-integration-tests.sh reach (one pkg/, internal/ or cmd/
+  # directory each, never all of pkg/), sdk/go, the devcontainer image and
+  # compose inputs, the scripts the integration and integration-image jobs
+  # run, the config template test/integration/iso reads, the foreign-failure
+  # baseline, go.mod/go.sum, the Makefile and this workflow. A web/,
+  # sdk/javascript/, docs/ or other configs/ change no longer runs
+  # Integration on a ci:full PR. The
   # merge_group run and main never read it: they are always the full tier.
   # Here it gates the integration-image and integration jobs.
-  INTEGRATION_PATTERN: '.'
+  INTEGRATION_PATTERN: '^(test/integration/|cmd/(gatewayd|platform-initrd|platformctl|platformd)/|internal/(adapters|ca|quicbaas|xkms)/|configs/platform/templates/|pkg/(acme|api|app|appservices|attestation|auth|authenticode|barrier|bmc|boot|bootstrap|ca|cli|cluster|common|compute|config|crypto|daemon|device|diskimage|disklessroot|dns|eab|fips|firstboot|health|ima|initrd|installer|ipxe|iso|log|logging|memguard|modulesign|ntp|partition|platform|policy|provisioning|proxy|qemu|quirks|registry|rpibootsig|rpinetboot|sdn|secureboot|securewipe|security|serializer|storage|store|switch|swtpm|sysstats|tenant|testenv|testutil|tpmowner|trust|uefi|uki|util|vpn|vtpm|webserver|webservice)/|sdk/go/|build/docker/devcontainer/|build/tools-src/|scripts/(tool-pins|apt-refresh-key|apk-index-sum|touched-features|in-toolchain-image|ci-mask-lan|reap-stale-ci-stacks|ci-go-integrity)\.sh$|scripts/foreignfailures/|go\.(mod|sum)$|Makefile$|\.dockerignore$|\.github/foreign-failures\.tsv$|\.github/workflows/ci\.yml$)'
   # CI Wave 1 (DS-11236): on a pull request the image job leases, and builds
   # when missing, the integration image only when a changed file matches this
   # extended regex (preflight's it_inputs). CUSTOMIZE: the files the
@@ -820,7 +829,7 @@ jobs:
       web_changed: ${{ steps.diff.outputs.web_changed }}
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
       it_inputs: ${{ steps.diff.outputs.it_inputs }}   # CI Wave 1
-      gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum
+      gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum (true too when the diff is unread)
       verdict: ${{ steps.guard.outputs.verdict }}
       proof: ${{ steps.guard.outputs.proof }}   # v1.30
       # v1.80: the tree this run tests; on a merge_group run, the jobs a green
@@ -1331,11 +1340,12 @@ jobs:
           fi
 
       # v1.34: the full history on a PR run for the changed-files diff, one
-      # commit otherwise. No credential is left in the checkout.
+      # commit otherwise; ci:full too, since preflight diffs the PR on every
+      # pull_request run (#2883). No credential is left in the checkout.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         with:
-          fetch-depth: ${{ (github.event_name == 'pull_request' && env.CI_FULL_TIER != 'true') && '0' || '1' }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
           persist-credentials: false
 
       # CUSTOMIZE: a PR that changes a doc a unit test reads
@@ -1397,10 +1407,11 @@ jobs:
             fi
           fi
           # v1.74: gomod is true on a PR whose diff changes a go.mod or go.sum,
-          # ci:full or not, and on a PR whose diff cannot be read.
+          # ci:full or not, and true too (fail closed, #2883) when the diff cannot be read.
           if [ "$EVENT" = pull_request ]; then
             if ! names=$(git diff --name-only --no-renames "$BASE...$HEAD"); then
               gomod=true
+              echo "::warning::the PR diff cannot be read, so go.mod/go.sum changes are unknown and govulncheck runs (fail closed)"
             elif printf '%s\n' "$names" | grep -qE '(^|/)go\.(mod|sum)$'; then
               gomod=true
             fi
@@ -1701,8 +1712,8 @@ jobs:
 
       # v1.81 (Tenant Agent order 2026-12-04 12:40Z): the v1.74 step is back.
       # govulncheck runs on a pull request only when its diff changes a go.mod
-      # or go.sum (preflight output `gomod`, true too when the diff cannot be
-      # read), so a requirement change is checked before it merges; a finding
+      # or go.sum (preflight output `gomod`; an unread diff is `true` and
+      # runs it, fail closed, #2883), so a requirement change is checked before it merges; a finding
       # exits non-zero and fails this job. It reads the vulnerability
       # database, so the stage gets the network. The tag list takes commas
       # (devops.md §8).
