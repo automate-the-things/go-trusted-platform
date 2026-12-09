@@ -20,6 +20,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -598,7 +599,12 @@ func TestDaemonConsistency(t *testing.T) {
 	for _, pa := range adapters {
 		adapter := pa.adapter
 		if err := adapter.Setup(ctx); err != nil {
-			helpers.SkipOnGRPCMTLSDropped(t, err)
+			if errors.Is(err, helpers.ErrGRPCMTLSDropped) {
+				// Only the mTLS gRPC leg is dropped (#1989 Q3, until
+				// #2431); every other transport is still compared.
+				t.Logf("%s adapter: %v", adapter.Name(), err)
+				continue
+			}
 			t.Fatalf("%s adapter: setup failed; platformd must serve every protocol endpoint: %v", adapter.Name(), err)
 		}
 
