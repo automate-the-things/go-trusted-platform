@@ -303,11 +303,16 @@ func (p *QuicBaaSProxyPersistence) lookupPool(ctx context.Context, id uint64) (*
 	return storagelookup.Lookup[*ProxyPoolEntity](ctx, p.pools, id)
 }
 
-// Load walks both entity types and returns every record.
+// proxyLoadQuery pages records in ascending entity-ID order: Load returns
+// them in the order the DAO sorts them and does no sort of its own.
+var proxyLoadQuery = datastore.PageQuery{Page: 1, PageSize: proxyPersistencePageSize, SortOrder: datastore.SortAscending}
+
+// Load walks both entity types and returns every record, each type in
+// ascending entity-ID order as the DAO pages it.
 func (p *QuicBaaSProxyPersistence) Load(ctx context.Context) ([]proxy.RouteConfig, []proxy.BackendPoolConfig, error) {
 	p.legacy.reset()
 	var routes []proxy.RouteConfig
-	err := p.routes.ForEachPage(ctx, datastore.PageQuery{Page: 1, PageSize: proxyPersistencePageSize},
+	err := p.routes.ForEachPage(ctx, proxyLoadQuery,
 		func(page datastore.PageResult[*ProxyRouteEntity]) error {
 			for _, e := range page.Entities {
 				// Legacy records carry the key only inside Route.
@@ -322,7 +327,7 @@ func (p *QuicBaaSProxyPersistence) Load(ctx context.Context) ([]proxy.RouteConfi
 		return nil, nil, err
 	}
 	var pools []proxy.BackendPoolConfig
-	err = p.pools.ForEachPage(ctx, datastore.PageQuery{Page: 1, PageSize: proxyPersistencePageSize},
+	err = p.pools.ForEachPage(ctx, proxyLoadQuery,
 		func(page datastore.PageResult[*ProxyPoolEntity]) error {
 			for _, e := range page.Entities {
 				pool := e.Pool
