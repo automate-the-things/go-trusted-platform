@@ -38,7 +38,7 @@ func reconcileGatewayConfig() *GatewayConfig {
 		PortRangeStart: 1024,
 		PortRangeEnd:   65535,
 		MaxSessions:    1000,
-		InternalCIDR:   "10.0.100.0/24",
+		InternalCIDR:   "192.0.2.0/24",
 	}
 	return cfg
 }
@@ -48,14 +48,14 @@ func desiredDoc(version string) *gwstate.DesiredConfig {
 		GatewayID: "reconcile-gw",
 		Version:   version,
 		LoadBalancer: &gwstate.DesiredLoadBalancer{VIPs: []gwstate.DesiredVIP{
-			{Address: "10.100.0.10", Port: 443, Protocol: "tcp",
-				Backends: []gwstate.DesiredBackend{{Address: "10.0.1.5", Port: 8443, Weight: 2}, {Address: "10.0.1.6", Port: 8443}}},
-			{Address: "10.100.0.20", Port: 80, Protocol: "tcp",
-				Backends: []gwstate.DesiredBackend{{Address: "10.0.1.7", Port: 8080}}},
+			{Address: "198.51.100.10", Port: 443, Protocol: "tcp",
+				Backends: []gwstate.DesiredBackend{{Address: "198.51.100.105", Port: 8443, Weight: 2}, {Address: "198.51.100.106", Port: 8443}}},
+			{Address: "198.51.100.20", Port: 80, Protocol: "tcp",
+				Backends: []gwstate.DesiredBackend{{Address: "198.51.100.107", Port: 8080}}},
 		}},
 		NAT: &gwstate.DesiredNAT{
-			SNATInternalCIDR: "10.0.100.0/24",
-			DNAT:             []gwstate.DesiredDNAT{{Protocol: "tcp", External: "203.0.113.10:2222", Internal: "10.0.100.5:22"}},
+			SNATInternalCIDR: "192.0.2.0/24",
+			DNAT:             []gwstate.DesiredDNAT{{Protocol: "tcp", External: "203.0.113.10:2222", Internal: "192.0.2.5:22"}},
 		},
 	}
 }
@@ -84,16 +84,16 @@ func TestApply_BringsServicesToTheDesiredState(t *testing.T) {
 	assert.Equal(t, "rev-1", state.Version)
 	assert.Equal(t, now, state.AppliedAt)
 	assert.Empty(t, state.LastError)
-	assert.Equal(t, map[string]int{"10.100.0.10:443": 2, "10.100.0.20:80": 1}, vipAddrs(gw))
+	assert.Equal(t, map[string]int{"198.51.100.10:443": 2, "198.51.100.20:80": 1}, vipAddrs(gw))
 
 	nat, ok := gw.NATService()
 	require.True(t, ok)
 	prefix, enabled := nat.SNATPrefix()
 	assert.True(t, enabled)
-	assert.Equal(t, "10.0.100.0/24", prefix.String())
+	assert.Equal(t, "192.0.2.0/24", prefix.String())
 	rules := nat.DNATRules()
 	require.Len(t, rules, 1)
-	assert.Equal(t, "10.0.100.5:22", rules[0].Internal.String())
+	assert.Equal(t, "192.0.2.5:22", rules[0].Internal.String())
 
 	// The snapshot carries the state.
 	assert.Equal(t, "rev-1", gw.Snapshot().DesiredConfig.Version)
@@ -125,7 +125,7 @@ func TestApply_ContentVersionDrivesReapplyWhenUnset(t *testing.T) {
 	second.LoadBalancer.VIPs = second.LoadBalancer.VIPs[:1]
 	require.NoError(t, gw.Apply(context.Background(), second))
 	assert.Equal(t, second.ContentVersion(), gw.DesiredConfigState().Version)
-	assert.Equal(t, map[string]int{"10.100.0.10:443": 2}, vipAddrs(gw), "the removed VIP is gone")
+	assert.Equal(t, map[string]int{"198.51.100.10:443": 2}, vipAddrs(gw), "the removed VIP is gone")
 }
 
 func TestApply_ChangesBackendsAlgorithmAndNAT(t *testing.T) {
@@ -134,18 +134,18 @@ func TestApply_ChangesBackendsAlgorithmAndNAT(t *testing.T) {
 	require.NoError(t, gw.Apply(context.Background(), desiredDoc("rev-1")))
 
 	next := desiredDoc("rev-2")
-	next.LoadBalancer.VIPs[0].Backends = []gwstate.DesiredBackend{{Address: "10.0.1.9", Port: 8443}}
+	next.LoadBalancer.VIPs[0].Backends = []gwstate.DesiredBackend{{Address: "198.51.100.109", Port: 8443}}
 	next.LoadBalancer.VIPs[1].Algorithm = "round-robin"
 	next.NAT.SNATInternalCIDR = "10.0.101.0/24"
 	next.NAT.DNAT = []gwstate.DesiredDNAT{
-		{Protocol: "tcp", External: "203.0.113.10:2222", Internal: "10.0.100.6:22"}, // retargeted
-		{Protocol: "udp", External: "203.0.113.10:5353", Internal: "10.0.100.7:53"}, // new
+		{Protocol: "tcp", External: "203.0.113.10:2222", Internal: "192.0.2.6:22"}, // retargeted
+		{Protocol: "udp", External: "203.0.113.10:5353", Internal: "192.0.2.7:53"}, // new
 	}
 	require.NoError(t, gw.Apply(context.Background(), next))
 
-	assert.Equal(t, map[string]int{"10.100.0.10:443": 1, "10.100.0.20:80": 1}, vipAddrs(gw))
+	assert.Equal(t, map[string]int{"198.51.100.10:443": 1, "198.51.100.20:80": 1}, vipAddrs(gw))
 	svc, _ := gw.LBService()
-	status, err := svc.GetVIP("tcp", netip.MustParseAddrPort("10.100.0.20:80"))
+	status, err := svc.GetVIP("tcp", netip.MustParseAddrPort("198.51.100.20:80"))
 	require.NoError(t, err)
 	assert.Equal(t, "round-robin", status.VIP.Algorithm)
 
@@ -157,7 +157,7 @@ func TestApply_ChangesBackendsAlgorithmAndNAT(t *testing.T) {
 	for _, r := range nat.DNATRules() {
 		targets[r.Protocol+"/"+r.External.String()] = r.Internal.String()
 	}
-	assert.Equal(t, map[string]string{"tcp/203.0.113.10:2222": "10.0.100.6:22", "udp/203.0.113.10:5353": "10.0.100.7:53"}, targets)
+	assert.Equal(t, map[string]string{"tcp/203.0.113.10:2222": "192.0.2.6:22", "udp/203.0.113.10:5353": "192.0.2.7:53"}, targets)
 
 	// Disabling SNAT and clearing DNAT is a state too.
 	off := desiredDoc("rev-3")
