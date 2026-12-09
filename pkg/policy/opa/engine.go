@@ -19,9 +19,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -59,6 +62,7 @@ type OPAEngine struct {
 	policies    map[string]*PolicyBundle
 	compiler    *ast.Compiler
 	store       storage.Store
+	source      ModuleSource // modules over the directory and embedded set (#2612)
 	initialized atomic.Bool
 	mu          sync.RWMutex
 
@@ -107,28 +111,22 @@ func (e *OPAEngine) Initialize(ctx context.Context, cfg *config.PolicyConfig) er
 		}
 	}
 
+	// Load the policy set: the module source, then the directory, then the
+	// embedded set, each skipping a name already loaded.
+	e.mu.RLock()
+	src := e.source
+	e.mu.RUnlock()
+	policies, compiler, err := e.buildPolicySet(ctx, src, cfg.PolicyDir)
+	if err != nil {
+		return err
+	}
+
 	e.mu.Lock()
 	e.config = cfg
-	e.policies = make(map[string]*PolicyBundle)
+	e.policies = policies
+	e.compiler = compiler
 	e.initializedAt = e.now()
 	e.mu.Unlock()
-
-	// Load policies from directory if specified
-	if cfg.PolicyDir != "" {
-		if err := e.loadPoliciesFromDir(ctx, cfg.PolicyDir); err != nil {
-			return err
-		}
-	}
-
-	// Load embedded default policies
-	if err := e.loadEmbeddedPolicies(ctx); err != nil {
-		return err
-	}
-
-	// Compile all loaded policies
-	if err := e.recompile(); err != nil {
-		return err
-	}
 
 	e.initialized.Store(true)
 	return nil
@@ -403,28 +401,50 @@ func (e *OPAEngine) GetPolicy(name string) (*PolicyBundle, error) {
 
 // Reload reloads all policies from the configured directory.
 func (e *OPAEngine) Reload(ctx context.Context) error {
+	return e.Refresh(ctx)
+}
+
+// SetModuleSource sets the source whose modules the engine loads over the
+// policy directory and the embedded set (#2612). It is called before
+// Initialize; once the engine is initialized it returns
+// ErrEngineAlreadyInitialized.
+func (e *OPAEngine) SetModuleSource(src ModuleSource) error {
+	if e.initialized.Load() {
+		return ErrEngineAlreadyInitialized{}
+	}
+	e.mu.Lock()
+	e.source = src
+	e.mu.Unlock()
+	return nil
+}
+
+// Refresh reads the policy set again from the module source, the policy
+// directory and the embedded set. It builds and compiles the new set aside and
+// swaps it in only when the whole set compiles, so a failed refresh leaves the
+// policies in use as they were. Policies loaded with LoadPolicy are dropped.
+func (e *OPAEngine) Refresh(ctx context.Context) error {
 	if !e.initialized.Load() {
 		return ErrEngineNotInitialized{}
 	}
 
-	e.mu.Lock()
-	policyDir := e.config.PolicyDir
-	e.policies = make(map[string]*PolicyBundle)
-	e.mu.Unlock()
-
-	// Reload from directory
-	if policyDir != "" {
-		if err := e.loadPoliciesFromDir(ctx, policyDir); err != nil {
-			return err
-		}
+	e.mu.RLock()
+	src := e.source
+	policyDir := ""
+	if e.config != nil {
+		policyDir = e.config.PolicyDir
 	}
+	e.mu.RUnlock()
 
-	// Reload embedded policies
-	if err := e.loadEmbeddedPolicies(ctx); err != nil {
+	policies, compiler, err := e.buildPolicySet(ctx, src, policyDir)
+	if err != nil {
 		return err
 	}
 
-	return e.recompile()
+	e.mu.Lock()
+	e.policies = policies
+	e.compiler = compiler
+	e.mu.Unlock()
+	return nil
 }
 
 // Close releases resources held by the engine.
@@ -480,8 +500,8 @@ func (e *OPAEngine) Stats() EngineStats {
 	return stats
 }
 
-// loadPoliciesFromDir loads all .rego files from the specified directory.
-func (e *OPAEngine) loadPoliciesFromDir(ctx context.Context, dir string) error {
+// readPolicyDir parses every .rego file of dir into the set.
+func (e *OPAEngine) readPolicyDir(dir string, into map[string]*PolicyBundle) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return ErrPolicyLoadFailed{Path: dir, Reason: err.Error()}
@@ -503,44 +523,23 @@ func (e *OPAEngine) loadPoliciesFromDir(ctx context.Context, dir string) error {
 		}
 
 		name := strings.TrimSuffix(entry.Name(), regoFileExtension)
-
-		// Parse and validate
-		module, err := ast.ParseModule(name, string(content))
+		bundle, err := e.newBundle(name, content, path)
 		if err != nil {
-			return ErrInvalidPolicy{Name: name, Reason: err.Error()}
+			return err
 		}
-
-		packageName := ""
-		if module.Package != nil {
-			packageName = module.Package.Path.String()
-		}
-
-		hash := sha256.Sum256(content)
-		checksum := hex.EncodeToString(hash[:])
-
-		bundle := &PolicyBundle{
-			Name:     name,
-			Content:  string(content),
-			LoadedAt: e.now(),
-			Package:  packageName,
-			Path:     path,
-			Checksum: checksum,
-		}
-
-		e.mu.Lock()
-		e.policies[name] = bundle
-		e.mu.Unlock()
+		into[name] = bundle
 	}
 
 	return nil
 }
 
-// loadEmbeddedPolicies loads the embedded default policies.
-func (e *OPAEngine) loadEmbeddedPolicies(ctx context.Context) error {
+// readEmbeddedPolicies adds the embedded default policies the set does not
+// already hold.
+func (e *OPAEngine) readEmbeddedPolicies(into map[string]*PolicyBundle) {
 	entries, err := embeddedPolicies.ReadDir("policies")
 	if err != nil {
 		// No embedded policies is not an error
-		return nil
+		return
 	}
 
 	for _, entry := range entries {
@@ -552,74 +551,177 @@ func (e *OPAEngine) loadEmbeddedPolicies(ctx context.Context) error {
 			continue
 		}
 
+		name := strings.TrimSuffix(entry.Name(), regoFileExtension)
+
+		// Don't overwrite policies loaded from directory
+		if _, exists := into[name]; exists {
+			continue
+		}
+
 		content, err := embeddedPolicies.ReadFile("policies/" + entry.Name())
 		if err != nil {
 			continue // Skip files that can't be read
 		}
 
-		name := strings.TrimSuffix(entry.Name(), regoFileExtension)
-
-		// Don't overwrite policies loaded from directory
-		e.mu.RLock()
-		_, exists := e.policies[name]
-		e.mu.RUnlock()
-
-		if exists {
-			continue
-		}
-
-		module, err := ast.ParseModule(name, string(content))
+		bundle, err := e.newBundle(name, content, "")
 		if err != nil {
 			continue // Skip invalid embedded policies
 		}
-
-		packageName := ""
-		if module.Package != nil {
-			packageName = module.Package.Path.String()
-		}
-
-		hash := sha256.Sum256(content)
-		checksum := hex.EncodeToString(hash[:])
-
-		bundle := &PolicyBundle{
-			Name:     name,
-			Content:  string(content),
-			LoadedAt: e.now(),
-			Package:  packageName,
-			Checksum: checksum,
-		}
-
-		e.mu.Lock()
-		e.policies[name] = bundle
-		e.mu.Unlock()
+		into[name] = bundle
 	}
-
-	return nil
 }
 
-// recompile compiles all loaded policies into an AST compiler.
-func (e *OPAEngine) recompile() error {
-	e.mu.RLock()
-	modules := make(map[string]*ast.Module)
-	for name, bundle := range e.policies {
+// readSourceModules parses the modules of a ModuleSource. A module whose name
+// LoadPolicy would refuse, that is empty or that does not parse is logged and
+// skipped, so the directory or embedded module of that name stays.
+func (e *OPAEngine) readSourceModules(modules map[string][]byte) map[string]*PolicyBundle {
+	out := make(map[string]*PolicyBundle, len(modules))
+	for _, name := range slices.Sorted(maps.Keys(modules)) {
+		content := modules[name]
+		if err := validatePolicyName(name); err != nil {
+			slog.Warn("opa: stored policy module skipped", "policy", name, "error", err)
+			continue
+		}
+		if len(content) == 0 {
+			slog.Warn("opa: stored policy module skipped", "policy", name, "error", ErrEmptyPolicyContent{Name: name})
+			continue
+		}
+		bundle, err := e.newBundle(name, content, "")
+		if err != nil {
+			slog.Warn("opa: stored policy module skipped", "policy", name, "error", err)
+			continue
+		}
+		out[name] = bundle
+	}
+	return out
+}
+
+// newBundle parses one module into a PolicyBundle.
+func (e *OPAEngine) newBundle(name string, content []byte, path string) (*PolicyBundle, error) {
+	module, err := ast.ParseModule(name, string(content))
+	if err != nil {
+		return nil, ErrInvalidPolicy{Name: name, Reason: err.Error()}
+	}
+
+	packageName := ""
+	if module != nil && module.Package != nil {
+		packageName = module.Package.Path.String()
+	}
+
+	hash := sha256.Sum256(content)
+	return &PolicyBundle{
+		Name:     name,
+		Content:  string(content),
+		LoadedAt: e.now(),
+		Package:  packageName,
+		Path:     path,
+		Checksum: hex.EncodeToString(hash[:]),
+	}, nil
+}
+
+// buildPolicySet reads the engine's whole policy set aside, in the load order
+// source, then directory, then embedded, and compiles it. The directory and
+// embedded modules are the floor: an error reading or compiling them fails the
+// build. A source module that breaks the compile is logged and skipped, and the
+// floor module of that name stays.
+func (e *OPAEngine) buildPolicySet(ctx context.Context, src ModuleSource, policyDir string) (map[string]*PolicyBundle, *ast.Compiler, error) {
+	floor := make(map[string]*PolicyBundle)
+	if policyDir != "" {
+		if err := e.readPolicyDir(policyDir, floor); err != nil {
+			return nil, nil, err
+		}
+	}
+	e.readEmbeddedPolicies(floor)
+
+	var sourced map[string]*PolicyBundle
+	if src != nil {
+		modules, err := src.Modules(ctx)
+		if err != nil {
+			return nil, nil, ErrModuleSourceFailed{Reason: err.Error()}
+		}
+		sourced = e.readSourceModules(modules)
+	}
+
+	set := maps.Clone(floor)
+	maps.Copy(set, sourced)
+	compiler, err := compilePolicySet(set)
+	if err == nil || len(sourced) == 0 {
+		if err != nil {
+			return nil, nil, err
+		}
+		return set, compiler, nil
+	}
+
+	// A source module breaks the set: start again from the floor and add the
+	// source modules one at a time, keeping each that leaves the set
+	// compiling. The passes repeat while one adds a module, so a module that
+	// needs another source module is kept whatever the name order.
+	set = maps.Clone(floor)
+	if compiler, err = compilePolicySet(set); err != nil {
+		return nil, nil, err
+	}
+	pending := slices.Sorted(maps.Keys(sourced))
+	failures := make(map[string]error)
+	for progress := true; progress && len(pending) > 0; {
+		progress = false
+		rest := pending[:0]
+		for _, name := range pending {
+			prev, had := set[name]
+			set[name] = sourced[name]
+			c, cerr := compilePolicySet(set)
+			if cerr != nil {
+				if had {
+					set[name] = prev
+				} else {
+					delete(set, name)
+				}
+				failures[name] = cerr
+				rest = append(rest, name)
+				continue
+			}
+			compiler = c
+			delete(failures, name)
+			progress = true
+		}
+		pending = rest
+	}
+	for _, name := range pending {
+		slog.Warn("opa: stored policy module skipped", "policy", name, "error", failures[name])
+	}
+	return set, compiler, nil
+}
+
+// compilePolicySet parses and compiles a policy set.
+func compilePolicySet(set map[string]*PolicyBundle) (*ast.Compiler, error) {
+	modules := make(map[string]*ast.Module, len(set))
+	for name, bundle := range set {
 		module, err := ast.ParseModule(name, bundle.Content)
 		if err != nil {
-			e.mu.RUnlock()
-			return ErrPolicyCompilationFailed{Name: name, Errors: []string{err.Error()}}
+			return nil, ErrPolicyCompilationFailed{Name: name, Errors: []string{err.Error()}}
 		}
 		modules[name] = module
 	}
-	e.mu.RUnlock()
 
 	compiler := ast.NewCompiler()
 	compiler.Compile(modules)
 
 	if compiler.Failed() {
-		errors := make([]string, 0)
+		errors := make([]string, 0, len(compiler.Errors))
 		for _, err := range compiler.Errors {
 			errors = append(errors, err.Error())
 		}
-		return ErrPolicyCompilationFailed{Errors: errors}
+		return nil, ErrPolicyCompilationFailed{Errors: errors}
+	}
+	return compiler, nil
+}
+
+// recompile compiles all loaded policies into an AST compiler.
+func (e *OPAEngine) recompile() error {
+	e.mu.RLock()
+	compiler, err := compilePolicySet(e.policies)
+	e.mu.RUnlock()
+	if err != nil {
+		return err
 	}
 
 	e.mu.Lock()
