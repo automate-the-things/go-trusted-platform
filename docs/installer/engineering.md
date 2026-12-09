@@ -811,9 +811,10 @@ to the owner.
 
 `platform-initrd` runs the attach on `platform_boot_model=diskless-nbd`
 before the unlock chain (`pkg/boot/commands/boot.go`, `disklessNBDSteps`).
-The device configuration fetcher's control-plane URL, trust roots and IDevID
-key are not sourced at boot yet, so today that step refuses and the attach
-stops before the overlay (**Open**, [plan](../plans/1695.md)).
+Neither the enrollment client nor the device configuration fetcher's
+control-plane URL, trust roots and IDevID key is sourced at boot yet, so today
+the enroll-01 step refuses (`no enrollment client is configured`) and the
+attach stops before the overlay (**Open**, [plan](../plans/1695.md)).
 
 ### The installer target `nbd`
 
