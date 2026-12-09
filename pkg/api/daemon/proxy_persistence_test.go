@@ -16,6 +16,8 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -299,6 +301,52 @@ func TestQuicBaaSProxyPersistence_RoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, routes)
 	assert.Empty(t, pools)
+}
+
+// TestQuicBaaSProxyPersistence_ReloadReadsBackInIDOrder saves several routes
+// and pools under their FNV entity IDs and checks that Load returns every
+// record with equal fields, in ascending entity-ID order as paged by the
+// DAO (Load does no sort of its own).
+func TestQuicBaaSProxyPersistence_ReloadReadsBackInIDOrder(t *testing.T) {
+	ctx := context.Background()
+	p, _ := newQuicBaaSPersistenceForTest(t)
+
+	names := []string{"zeta", "alpha", "mid", "beta", "omega", "gamma"}
+	wantRoutes := map[string]proxy.RouteConfig{}
+	wantPools := map[string]proxy.BackendPoolConfig{}
+	for i, n := range names {
+		pool := testPool(n)
+		require.NoError(t, p.SavePool(ctx, pool))
+		wantPools[n] = pool
+		r := testRoute(n, n)
+		r.PathPrefix = "/" + n
+		r.Auth = proxy.AuthRequirements{Mode: proxy.AuthModeMTLS, AllowedZones: []string{fmt.Sprintf("zone-%d", i)}}
+		require.NoError(t, p.SaveRoute(ctx, r))
+		wantRoutes[n] = r
+	}
+
+	routes, pools, err := p.Load(ctx)
+	require.NoError(t, err)
+	require.Len(t, routes, len(names))
+	require.Len(t, pools, len(names))
+
+	var routeIDs, poolIDs []uint64
+	for _, r := range routes {
+		assert.Equal(t, wantRoutes[r.ID], r, "route %q reloads with equal fields", r.ID)
+		routeIDs = append(routeIDs, proxyEntityID(r.ID))
+	}
+	for _, pl := range pools {
+		assert.Equal(t, wantPools[pl.ID], pl, "pool %q reloads with equal fields", pl.ID)
+		poolIDs = append(poolIDs, proxyEntityID(pl.ID))
+	}
+	assert.True(t, slices.IsSorted(routeIDs), "routes reload in entity-ID order: %v", routeIDs)
+	assert.True(t, slices.IsSorted(poolIDs), "pools reload in entity-ID order: %v", poolIDs)
+	// The names were saved out of ID order, so a pass proves the DAO sorted.
+	var savedIDs []uint64
+	for _, n := range names {
+		savedIDs = append(savedIDs, proxyEntityID(n))
+	}
+	require.False(t, slices.IsSorted(savedIDs), "fixture must save out of ID order")
 }
 
 func TestQuicBaaSProxyPersistence_PropagatesStorageErrors(t *testing.T) {
