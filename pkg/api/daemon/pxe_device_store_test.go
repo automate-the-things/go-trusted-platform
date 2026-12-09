@@ -5,7 +5,6 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -67,8 +66,7 @@ func TestPXEDeviceStore_NoPlatformDatastore(t *testing.T) {
 }
 
 // TestDaemonPXEBackendOverPlatformDatastore: with a platform datastore the
-// daemon's PXE backend keeps its device records there, not in the pxe:
-// section's state-file, and a device that was installing before a restart
+// daemon's PXE backend keeps its device records there, and a device that was installing before a restart
 // still has its completion report accepted after it (#2028).
 func TestDaemonPXEBackendOverPlatformDatastore(t *testing.T) {
 	ctx := operatorContext()
@@ -92,8 +90,6 @@ func TestDaemonPXEBackendOverPlatformDatastore(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.NoError(t, svc.Close())
-	_, err = os.Stat(section.StatePath())
-	assert.True(t, os.IsNotExist(err), "the device records went to the state-file, not the platform datastore")
 
 	again, err := pxeGRPCServiceFromConfigWithStore(ctx, logger, pxeSectionApp(), section,
 		pxeTestFlowManager(t, &pxeRecordingPort{}), pxeDeviceStoreOver(storage, logger))
@@ -107,4 +103,16 @@ func TestDaemonPXEBackendOverPlatformDatastore(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, platformv1.ProvisioningState_PROVISIONING_STATE_INSTALL_COMPLETE, done.GetDevice().GetState())
+}
+
+// TestPXEBackend_RefusesWithoutADatastore pins the owner's change request
+// on #2927: device state persists only in the platform datastore, so an
+// enabled pxe: section on a daemon without one refuses to start.
+func TestPXEBackend_RefusesWithoutADatastore(t *testing.T) {
+	logger := logging.NewLogger(slog.LevelError, io.Discard)
+	svc, err := pxeGRPCServiceFromConfigWithStore(operatorContext(), logger, pxeSectionApp(), pxeEnabledSection(t),
+		pxeTestFlowManager(t, &pxeRecordingPort{}), nil)
+	require.Error(t, err)
+	assert.Nil(t, svc)
+	assert.ErrorIs(t, err, ErrPXENoDatastore{})
 }

@@ -137,6 +137,17 @@ transition (for example `UpdateState`) returns the
 enforcement error. A device is never recorded in a state whose zone it is
 not in.
 
+PXE device records survive a daemon restart (#2028). The daemon builds its
+PXE state manager over a device store backed by the deployment datastore
+(`pkg/compute/pxe/state_datastore.go`, wired in
+`pkg/api/daemon/pxe_device_store.go`). Every registration, state change,
+update and unregistration is written to the store before memory publishes
+it, so a write that fails changes nothing and the caller gets the error.
+On start the manager loads every stored record back, with its state and
+IDevID binding, so a machine that was mid-install when the daemon restarted
+can still report completion. Without a datastore (no quicbaas DAO factory)
+the daemon logs a warning and keeps PXE devices in memory only.
+
 ## What this feature deliberately does not do
 
 - **It does not decide whether a machine belongs.** Fulfilment does, and

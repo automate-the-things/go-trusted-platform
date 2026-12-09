@@ -63,7 +63,9 @@ func TestGatewayStartSweepsOnlyInThePrivilegedProcess(t *testing.T) {
 		return err
 	}
 
-	for _, hosted := range []string{ServiceTransit, ServiceProxy, ServiceManagementVPN, ServiceDHCP} {
+	// The hostfw child keeps CAP_NET_ADMIN but not the fhrp state
+	// directory (#2610 slice 12): it never sweeps either.
+	for _, hosted := range []string{ServiceTransit, ServiceProxy, ServiceManagementVPN, ServiceDHCP, ServiceHostFW} {
 		for _, fhrpOn := range []bool{false, true} {
 			name := hosted + "/fhrp-off"
 			if fhrpOn {

@@ -63,11 +63,7 @@ type StateManager struct {
 	// store, when set, receives every device change (#2028), written
 	// under saveMu before memory publishes it. See NewStateManagerWithStore.
 	store DeviceStore
-	// path is the state file every change is written through to, so the
-	// devices and their IDevID bindings survive a daemon restart (#2590
-	// Codex item 5). Empty keeps the state in memory only.
-	path string
-	// saveMu serialises the commit of every change: the state file is
+	// saveMu serialises the commit of every change: the datastore is
 	// written before memory publishes the change.
 	saveMu sync.Mutex
 }
@@ -138,7 +134,7 @@ func (sm *StateManager) Register(device *DeviceInfo) error {
 		version: 1,
 	}
 
-	// Writers commit under saveMu: check again, write the state file, and
+	// Writers commit under saveMu: check again, write the datastore record, and
 	// store the device only when the write succeeded.
 	sm.saveMu.Lock()
 	defer sm.saveMu.Unlock()
@@ -179,7 +175,7 @@ func (sm *StateManager) registered(deviceID, macKey string) error {
 }
 
 // commit publishes next for deviceID when the entry is still prev: under
-// saveMu it writes the state file with the candidate first and swaps memory
+// saveMu it writes the datastore record with the candidate first and swaps memory
 // only when the write succeeded, so a failed write changes nothing and a
 // restart cannot revert a published change (#2590 review round 2). ok is
 // false, with no write, when another writer moved the entry first.
@@ -225,7 +221,7 @@ func (sm *StateManager) Unregister(deviceID string) error {
 	entry := entryVal.(*deviceEntry)
 	macKey := entry.device.MACAddress.String()
 
-	// Write the state file first: a failed write removes nothing.
+	// Write the datastore record first: a failed write removes nothing.
 	if err := sm.persist(deviceID, nil); err != nil {
 		return err
 	}

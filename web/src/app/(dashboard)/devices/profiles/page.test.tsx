@@ -2,6 +2,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// #2033: every op served; the gate itself is page.capability-gate.test.tsx.
+vi.mock('@/hooks/use-capabilities', () => ({
+  useCapabilities: () => ({ loading: false, error: undefined, capability: () => ({ enabled: true }) }),
+}));
+
 const { toast, push, service } = vi.hoisted(() => ({
   toast: vi.fn(),
   push: vi.fn(),
@@ -21,6 +26,10 @@ vi.mock('@/components/features/devices/device-profile-edit-dialog', () => ({
   DeviceProfileEditDialog: ({ profile }: { profile: { name?: string } | null }) =>
     profile ? <div data-testid="edit-dialog">{profile.name}</div> : null,
 }));
+// Assign and unassign, and their capability gates, are covered by
+// page.assign.test.tsx against the real SDK client.
+vi.mock('@/components/features/devices/device-profile-assign-dialog', () => ({ DeviceProfileAssignDialog: () => null }));
+vi.mock('@/components/features/capabilities/gated', () => ({ Gated: ({ children }: { children: ReactNode }) => children }));
 
 // useApi and useMutation are the SDK's real hooks; only the service is mocked.
 vi.mock('@/hooks', async () => {
