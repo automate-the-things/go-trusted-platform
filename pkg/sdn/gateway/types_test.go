@@ -481,7 +481,7 @@ func TestEdgeConfig_Validate(t *testing.T) {
 	}{
 		{
 			name:        "valid enabled config",
-			config:      EdgeConfig{Enabled: true, MaxDevices: 100, MaxServices: 50},
+			config:      EdgeConfig{Enabled: true, Listen: "10.0.5.1:9443", MaxDevices: 100, MaxServices: 50},
 			expectError: false,
 		},
 		{
