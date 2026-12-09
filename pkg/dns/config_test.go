@@ -87,9 +87,9 @@ public:
 internal:
   port: 9053
   forwarders:
-    - 192.168.1.1
-    - 192.168.2.1
-    - 192.168.3.1
+    - 192.0.2.1
+    - 198.51.100.1
+    - 203.0.113.1
   zone:
     description: Internal zone for example.internal
     name: example.internal.
@@ -121,10 +121,10 @@ internal:
           value: ${LOCAL_IPv4}
           ttl: 3600
         - name: ns2
-          value: 192.168.2.1
+          value: 198.51.100.1
           ttl: 3600
         - name: ns3
-          value: 192.168.3.1
+          value: 203.0.113.1
           ttl: 3600
         - name: ${HOSTNAME}
           value: ${LOCAL_IPv4}
@@ -266,7 +266,7 @@ func TestConfig_HasServer_ResolverOnly_NoCoreDNS(t *testing.T) {
 	// does not indicate it should run a DNS server.
 	config := Config{
 		Resolver: &ResolverConfig{
-			Servers:  []ResolverServer{{Address: "10.0.0.1", Port: 53}},
+			Servers:  []ResolverServer{{Address: "198.51.100.1", Port: 53}},
 			Fallback: []string{"1.1.1.1:53", "8.8.8.8:53"},
 		},
 	}
