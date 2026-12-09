@@ -101,16 +101,40 @@ function toWireProfile(profile: Partial<DeviceProfile>): WireProfile {
 }
 
 /**
- * encodeJSONBytes renders a value as the base64 of its UTF-8 JSON, the
- * form encoding/json gives a Go []byte field.
+ * The body of `POST /v1/device/profiles/{id}/assign` as the server decodes it
+ * (`AssignProfileToDeviceRequest`, pkg/webservice/v1/device/template_types.go).
+ * The profile id travels in the path only: the server's `profile_id` is a
+ * uint64, which a string id would fail to decode.
  */
-function encodeJSONBytes(value: unknown): string {
-  const bytes = new TextEncoder().encode(JSON.stringify(value));
-  let binary = '';
-  for (const b of bytes) {
-    binary += String.fromCharCode(b);
+function toWireAssignProfile(request: AssignProfileToDeviceRequest): Record<string, string> {
+  const wire: Record<string, string> = {};
+  if (request.ekSerial !== undefined) {
+    wire.ek_serial = request.ekSerial;
   }
-  return btoa(binary);
+  if (request.macAddress !== undefined) {
+    wire.mac_address = request.macAddress;
+  }
+  if (request.ekCert !== undefined) {
+    wire.ek_cert = request.ekCert;
+  }
+  if (request.deviceId !== undefined) {
+    wire.device_id = request.deviceId;
+  }
+  return wire;
+}
+
+/**
+ * The body of `PUT /v1/device/templates/{id}`: `matchRules` goes out as the
+ * server's `match_rules` and `updatedAt` as `updated_at` (the server answers
+ * 409 on a stale one, F16); every other field is sent as it is given.
+ */
+function toWireTemplateUpdate(request: UpdateDeviceTemplateRequest): Record<string, unknown> {
+  const { matchRules, updatedAt, ...rest } = request;
+  const wire: Record<string, unknown> = { ...rest, updated_at: updatedAt };
+  if (matchRules !== undefined) {
+    wire.match_rules = matchRules;
+  }
+  return wire;
 }
 
 /**
@@ -508,22 +532,11 @@ export class DeviceService extends BaseService {
    * @returns Updated template
    */
   async updateTemplate(request: UpdateDeviceTemplateRequest): Promise<ApiResponse<DeviceTemplate>> {
-    // The client sends bodies as-is: map the camelCase fields to the
-    // snake_case keys the server reads. A missing updated_at, or one that
-    // no longer matches, is refused (409 on a stale edit, F16).
-    const { matchRules, updatedAt, config, ...rest } = request;
-    const body: Record<string, unknown> = { ...rest, updated_at: updatedAt };
-    if (matchRules !== undefined) {
-      body.match_rules = matchRules;
-    }
-    if (config !== undefined) {
-      // The handler decodes config into []byte, which JSON carries as
-      // base64: send the config object's JSON bytes that way (Codex P1 #2180).
-      body.config = encodeJSONBytes(config);
-    }
+    // A missing updated_at, or one that no longer matches, is refused
+    // (409 on a stale edit, F16).
     return this.client.put<DeviceTemplate>(
       this.singularUrl(`/templates/${request.id}`),
-      body
+      toWireTemplateUpdate(request)
     );
   }
 
@@ -631,33 +644,22 @@ export class DeviceService extends BaseService {
   ): Promise<ApiResponse<DeviceProfile>> {
     // The server decodes snake_case names; at least one of deviceId,
     // ekSerial or macAddress must be set, or it answers 400.
-    const body: Record<string, unknown> = { profile_id: request.profileId };
-    if (request.ekSerial !== undefined) {
-      body.ek_serial = request.ekSerial;
-    }
-    if (request.macAddress !== undefined) {
-      body.mac_address = request.macAddress;
-    }
-    if (request.ekCert !== undefined) {
-      body.ek_cert = request.ekCert;
-    }
-    if (request.deviceId !== undefined) {
-      body.device_id = request.deviceId;
-    }
     return this.client.post<DeviceProfile>(
       this.singularUrl(`/profiles/${request.profileId}/assign`),
-      body
+      toWireAssignProfile(request)
     );
   }
 
   /**
-   * Unassign a profile from its device. Clears the profile's EK serial,
-   * MAC address, prestaged EK certificate and assignment state.
+   * Unassign a profile from the device it is bound to. Clears the
+   * profile's EK serial, MAC address, prestaged EK certificate and
+   * assignment state.
+   *
+   * `POST /v1/device/profiles/{id}/unassign`, with no body.
    */
-  async unassignProfileFromDevice(profileId: number): Promise<ApiResponse<DeviceProfile>> {
+  async unassignProfileFromDevice(profileId: string): Promise<ApiResponse<DeviceProfile>> {
     return this.client.post<DeviceProfile>(
-      this.singularUrl(`/profiles/${profileId}/unassign`),
-      {}
+      this.singularUrl(`/profiles/${profileId}/unassign`)
     );
   }
 

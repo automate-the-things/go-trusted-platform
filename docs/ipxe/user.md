@@ -175,7 +175,7 @@ log you can see is a log that finished uploading.
 sudo platformctl iso test pxe --iso trusted-alpine-1.0.0-x86_64.iso
 ```
 
-This builds an isolated bridge (`pxe-br`, `10.99.99.0/24`), starts a PXE server
+This builds an isolated bridge (`pxe-br`, `198.51.100.0/24`), starts a PXE server
 on it, extracts kernel and initrd from the ISO, and boots a QEMU client. It
 **requires root** for bridge and TAP creation and says so up front.
 
