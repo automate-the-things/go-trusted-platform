@@ -141,8 +141,12 @@ var definitions = []Definition{
 			// on the datapath socket (gateway.datapath-socket) until it
 			// dials children by service (#2610 slice 5).
 			gateway.ServiceNAT64,
-			// tunnels stays: an fhrp group may name a tunnel interface, and
-			// only one process's start order puts tunnels before fhrp.
+			// tunnels stays: an fhrp group may name a tunnel interface. A
+			// tunnels child relaunched alone would find that link carrying
+			// the master's VIPs, which the manager does not adopt, and
+			// recreate it under a running fhrp; a TUN link (NonPersist)
+			// goes with the child outright. Only a relaunch of the one
+			// process sweeps the VIPs and restarts tunnels before fhrp.
 			gateway.ServiceTunnels,
 			gateway.ServiceFHRP,
 			gateway.ServiceOverlay,
