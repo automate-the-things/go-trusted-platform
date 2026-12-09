@@ -2094,12 +2094,6 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	return daemon, nil
 }
 
-// pxeGRPCServiceFromConfig builds the PXE gRPC service from the daemon's
-// optional `pxe:` section (#1694). With no section, or enabled: false, the
-// service has no backend and every call answers SERVICE_NOT_CONFIGURED. An
-// enabled section is built against the SDN network plan, initialized, and
-// set as the backend; an invalid section returns its typed error so the
-// daemon does not start.
 // provisioningDeviceScriptPortOffset is pkg/bootstrap/container's
 // DeviceScriptPortOffset: the bootstrap device-script and UKI server
 // listens on the iPXE HTTP port plus one (8081 by default).
@@ -2123,14 +2117,14 @@ func refuseProvisioningHTTPPort(port int) error {
 	return nil
 }
 
-func pxeGRPCServiceFromConfig(ctx context.Context, logger *logging.Logger, a *app.App, section *pxe.DaemonConfig, flows *policy.ZoneFlowManager) (*PXEGRPCService, error) {
-	return pxeGRPCServiceFromConfigWithStore(ctx, logger, a, section, flows, nil)
-}
-
-// pxeGRPCServiceFromConfigWithStore builds the PXE backend as
-// pxeGRPCServiceFromConfig does, keeping its device records in store, the
-// platform datastore (#2028), when store is non-nil, and in the pxe:
-// section's state-file otherwise.
+// pxeGRPCServiceFromConfigWithStore builds the PXE gRPC service from the
+// daemon's optional `pxe:` section (#1694). With no section, or enabled:
+// false, the service has no backend and every call answers
+// SERVICE_NOT_CONFIGURED. An enabled section is built against the SDN
+// network plan, keeps its device records in store, the platform datastore
+// (#2028), is initialized, and set as the backend; an invalid section, or
+// a nil store (ErrPXENoDatastore), returns its typed error so the daemon
+// does not start.
 func pxeGRPCServiceFromConfigWithStore(ctx context.Context, logger *logging.Logger, a *app.App, section *pxe.DaemonConfig, flows *policy.ZoneFlowManager, store pxe.DeviceStore) (*PXEGRPCService, error) {
 	svc := NewPXEGRPCService(logger, nil)
 	if section == nil || !section.Enabled {
@@ -2215,14 +2209,12 @@ func pxeGRPCServiceFromConfigWithStore(ctx context.Context, logger *logging.Logg
 	// and the provisioning zone's own addresses.
 	flows.AllowProvisioningServers(cfg.ACMEServerIPs, cfg.DNSServerIPs)
 	// Device state and the IDevID binding outlive a restart: the state
-	// manager writes through to the platform datastore when the daemon has
-	// one (#2028), else to the pxe: section's state-file (#1694).
-	var states *pxe.StateManager
-	if store != nil {
-		states, err = pxe.NewStateManagerWithStore(store)
-	} else {
-		states, err = pxe.NewPersistentStateManager(section.StatePath())
+	// manager writes through to the platform datastore (#2028). There is no
+	// file fallback, so an enabled backend refuses to start without one.
+	if store == nil {
+		return nil, ErrPXENoDatastore{}
 	}
+	states, err := pxe.NewStateManagerWithStore(store)
 	if err != nil {
 		return nil, err
 	}
