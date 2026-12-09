@@ -87,7 +87,7 @@ network:
   dnsmasq:
     enabled: true
     upstream-servers:
-      - 10.0.1.1:9053
+      - 198.51.100.1:9053
     local-domain: example.internal
   interfaces: []
   bridges: []
@@ -140,7 +140,7 @@ fido2:
 
 acme:
   client:
-    directory: https://10.0.1.1:9443/api/v1/acme/directory
+    directory: https://198.51.100.1:9443/api/v1/acme/directory
     # Use OS system certificate pool for CA trust.
     # The platform CA is installed to the system trust store during ISO installation
     # via /usr/local/share/ca-certificates/ and update-ca-certificates.
