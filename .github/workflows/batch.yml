@@ -13,10 +13,8 @@
 # v1.2 (2026-10-21): GO_VERSION 1.27.1 -> 1.27.3 for GO-2026-6809 (crypto/x509,
 # fixed in go1.27.3), with the portfolio-wide toolchain bump.
 #
-# Owner order 2026-10-12 10:43 EDT (relayed by the Tenant Agent 17:24Z):
-# "the fleet is still not working hard. [one host] is 21%, both [others] are
-# under 50%. we need to give them more work!" Lanes are bound by Claude
-# accounts; this workflow is work that needs none and still finds defects in
+# Lanes are bound by Claude accounts; the batch runners have CPU left over,
+# and this workflow is work that needs no account and still finds defects in
 # the release-candidate products.
 #
 # WHO RUNS IT. The project's coordinator dispatches it on `main` when the
@@ -34,9 +32,10 @@
 #              artifact on Gitea)
 # A finding that is already an open issue gets a comment, not a new issue.
 #
-# RUNNERS. `runs-on: batch`: Infrastructure registers "batch" runners with
-# capacity 8, 8 and 3 on three runner hosts. Nothing else uses
-# that label, so batch work never takes a CI slot from a pull request.
+# RUNNERS. Hosted `ubuntu-latest` (CA m2061): 4 cores and 6 hours a job.
+# fuzz, race-full and bench run as four shards; race-full and bench each take
+# a round-robin quarter of test-race's package list (`make print-race-pkgs
+# SHARD=n SHARDS=4`).
 #
 # ARTIFACTS. actions/upload-artifact v4 and later refuse any server that is
 # not github.com ("not currently supported on GHES"; Gitea presents as one),
@@ -54,6 +53,26 @@
 #                          where Infrastructure has registered one
 #   BENCH_PKGS             benchmark scope (harness modules excluded)
 # A repo with no Fuzz* targets keeps the fuzz job; it finds none and passes.
+#
+# go-trusted-platform (#860). Where this file departs from the template, and why:
+#   - FUZZ_TAGS, RACE_TAGS, RACE_PKGS and BENCH_PKGS are not literals in `env`.
+#     BUILD_TAGS is a `:=` literal plus conditional `+=` appends, so a typed
+#     list silently drops tags (every codec among them: "no codec available
+#     for encoding"), and the package scope is the Makefile's discovered set
+#     minus TEST_EXCLUDE and RACE_EXCLUDE, plus TEST_UNIT_PKGS. Each job's
+#     "Resolve" step asks the Makefile (`print-build-tags`, `print-race-pkgs`,
+#     `print-test-skip`) and writes the values to $GITHUB_ENV. RACE_PKGS is
+#     exactly `make test-race`'s set; BENCH_PKGS is the same set, so the
+#     benchmarks of excluded harness, sdk and host-bound packages stay out.
+#   - race-full passes `-skip "$RACE_SKIP"` (TEST_SKIP), as `make test-race`
+#     does; the bench job passes `-tags="$BENCH_TAGS"`, without which nothing
+#     compiles.
+#   - race-full and soak install cpio, as ci.yml's Race job does:
+#     pkg/diskimage/netboot repacks an initramfs with it.
+#   - SOAK_CMD loops `make test-race`, not an integration suite: the
+#     integration suites need the devcontainer (docs/test/integration.md), and
+#     no workflow runs them.
+#   - GO_VERSION follows ci.yml's, not ci-template's.
 
 name: Batch
 
@@ -61,13 +80,11 @@ permissions:
   contents: read
 
 env:
-  # In lockstep with ci-template's GO_VERSION.
-  GO_VERSION: '1.27.3'
-  FUZZ_TAGS: ''          # CUSTOMIZE
-  RACE_TAGS: ''          # CUSTOMIZE
-  RACE_PKGS: './...'     # CUSTOMIZE
-  SOAK_CMD: 'go test -race -count=1 -tags=integration -p 1 ./...'  # CUSTOMIZE
-  BENCH_PKGS: './...'    # CUSTOMIZE
+  # In lockstep with ci.yml's GO_VERSION.
+  GO_VERSION: '1.27.4'
+  # FUZZ_TAGS, RACE_TAGS, RACE_SKIP, RACE_PKGS, BENCH_TAGS and BENCH_PKGS are
+  # resolved from the Makefile by each job's "Resolve" step (see above).
+  SOAK_CMD: 'make test-race'  # CUSTOMIZE
 
 on:
   workflow_dispatch:
@@ -94,13 +111,13 @@ jobs:
   # Every package with Fuzz* targets; every target fuzzed for `fuzztime`.
   # The runner does not expand a matrix built from another job's output
   # (go-quicraft ci.yml), so the targets are split over a static matrix of
-  # eight shards (v1.3), and each shard fuzzes one target at a time with
-  # -parallel=4: a standard runner's 4 vCPU, 20 minutes per target.
+  # four shards, and each shard fuzzes two targets at a time with
+  # -parallel=2: 4 cores per shard, 20 minutes per pair of targets.
   fuzz:
     name: Fuzz (shard ${{ matrix.shard }}/8)
     if: inputs.jobs == 'all' || inputs.jobs == 'fuzz'
-    runs-on: ubuntu-latest  # v1.3 (ruling 999)
-    timeout-minutes: 180
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
@@ -111,6 +128,13 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: ${{ env.GO_VERSION }}
+
+      - name: Resolve FUZZ_TAGS from the Makefile
+        run: |
+          set -e
+          tags=$(make -s print-build-tags)
+          echo "FUZZ_TAGS=$tags" >> "$GITHUB_ENV"
+          echo "FUZZ_TAGS=$tags"
 
       - name: List this shard's fuzz targets
         # `go test -list` prints a package's matching tests, then its
@@ -130,11 +154,13 @@ jobs:
           FUZZTIME: ${{ inputs.fuzztime }}
         run: |
           mkdir -p fuzz-logs
-          # shellcheck disable=SC2329 # xargs calls it through bash -c
+          # xargs calls it through bash -c: shellcheck 0.11+ reports the
+          # never-invoked function as SC2329, 0.9.0 (the toolchain image) as SC2317.
+          # shellcheck disable=SC2317,SC2329
           fuzz_one() {
             pkg=$1 target=$2 log="fuzz-logs/$(echo "$pkg" | tr / _).$target.log"
             if go test -tags="$FUZZ_TAGS" -run='^$' -fuzz="^${target}\$" \
-                 -fuzztime="$FUZZTIME" -parallel=4 "$pkg" > "$log" 2>&1; then
+                 -fuzztime="$FUZZTIME" -parallel=2 "$pkg" > "$log" 2>&1; then
               echo "ok   $pkg $target"
             elif grep -q 'context deadline exceeded' "$log" &&
                  ! grep -q 'Failing input written to' "$log"; then
@@ -185,10 +211,14 @@ jobs:
 
   # The unit suite under the race detector, three times, on main.
   race-full:
-    name: Race (full, -count=3)
+    name: Race (full, -count=3, shard ${{ matrix.shard }}/4)
     if: inputs.jobs == 'all' || inputs.jobs == 'race-full'
-    runs-on: ubuntu-latest  # v1.3 (ruling 999)
-    timeout-minutes: 360      # the hosted job limit; three -race passes on 4 vCPU
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -203,12 +233,34 @@ jobs:
           sudo -n sysctl -w net.core.rmem_max=7340032 net.core.wmem_max=7340032 ||
             echo "batch: sysctl not permitted; UDP buffers left at the defaults"
 
+      - name: Install cpio for the netboot media tests
+        run: sudo apt-get update && sudo apt-get install -y cpio
+
+      # libssl-dev: pkg/app's IDevID mTLS tests run go-tpm-tools' simulator,
+      # which compiles the reference TPM with cgo against OpenSSL (#149).
+      - name: Install OpenSSL headers for the TPM simulator
+        run: sudo apt-get install -y libssl-dev
+
+      - name: Resolve RACE_TAGS, RACE_SKIP and RACE_PKGS from the Makefile
+        run: |
+          set -e
+          tags=$(make -s print-build-tags)
+          skip=$(make -s print-test-skip)
+          pkgs=$(make -s print-race-pkgs SHARD=${{ matrix.shard }} SHARDS=4)
+          {
+            echo "RACE_TAGS=$tags"
+            echo "RACE_SKIP=$skip"
+            echo "RACE_PKGS=$pkgs"
+          } >> "$GITHUB_ENV"
+          echo "RACE_TAGS=$tags"
+          echo "RACE_PKGS: $(echo "$pkgs" | wc -w) packages"
+
       - name: go test -race -count=3
         run: |
           set -o pipefail
           rc=0
           # shellcheck disable=SC2086 # RACE_PKGS is a package list
-          go test -race -count=3 -timeout=170m -tags="$RACE_TAGS" $RACE_PKGS 2>&1 | tee race.log || rc=$?
+          go test -race -count=3 -timeout=340m -tags="$RACE_TAGS" -skip "$RACE_SKIP" $RACE_PKGS 2>&1 | tee race.log || rc=$?
           grep -n 'WARNING: DATA RACE' race.log | sed 's/^/BATCH-FINDING race /' || true
           grep -E '^(--- FAIL|FAIL)' race.log | sed 's/^/BATCH-FINDING race-fail /' || true
           exit "$rc"
@@ -219,12 +271,8 @@ jobs:
   soak:
     name: Soak (${{ inputs.soak_minutes }} min)
     if: inputs.jobs == 'all' || inputs.jobs == 'soak'
-    # CUSTOMIZE: go-quicraft and go-qrdb, whose cluster suites need the
-    # raft-guest VMs, write `runs-on: raft-guest  # self-hosted: hardware:
-    # the raft-guest VMs the cluster suite runs in`; every other repository
-    # keeps ubuntu-latest (v1.3, ruling 999).
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -238,6 +286,9 @@ jobs:
         run: |
           sudo -n sysctl -w net.core.rmem_max=7340032 net.core.wmem_max=7340032 ||
             echo "batch: sysctl not permitted; UDP buffers left at the defaults"
+
+      - name: Install cpio for the netboot media tests
+        run: sudo apt-get update && sudo apt-get install -y cpio
 
       - name: Loop the integration suite
         env:
@@ -278,10 +329,14 @@ jobs:
   # Benchmarks with allocations. -count=5 gives benchstat enough samples to
   # tell a 20 % regression from noise; one sample cannot.
   bench:
-    name: Bench
+    name: Bench (shard ${{ matrix.shard }}/4)
     if: inputs.jobs == 'all' || inputs.jobs == 'bench'
-    runs-on: batch  # self-hosted: hardware: benchmarks compare samples across dispatches on one dedicated host; a shared hosted VM is noise
-    timeout-minutes: 180
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -289,20 +344,32 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
 
+      - name: Resolve BENCH_TAGS and BENCH_PKGS from the Makefile
+        run: |
+          set -e
+          tags=$(make -s print-build-tags)
+          pkgs=$(make -s print-race-pkgs SHARD=${{ matrix.shard }} SHARDS=4)
+          {
+            echo "BENCH_TAGS=$tags"
+            echo "BENCH_PKGS=$pkgs"
+          } >> "$GITHUB_ENV"
+          echo "BENCH_TAGS=$tags"
+          echo "BENCH_PKGS: $(echo "$pkgs" | wc -w) packages"
+
       - name: go test -bench=. -benchmem
         run: |
           set -o pipefail
           # shellcheck disable=SC2086 # BENCH_PKGS is a package list
-          go test -run='^$' -bench=. -benchmem -count=5 -timeout=170m $BENCH_PKGS 2>&1 | tee "bench-${GITHUB_SHA}.txt"
+          go test -run='^$' -bench=. -benchmem -count=5 -timeout=340m -tags="$BENCH_TAGS" $BENCH_PKGS 2>&1 | tee "bench-${GITHUB_SHA}-${{ matrix.shard }}.txt"
 
       - name: Post the results to the run summary
         if: always()
         run: |
           {
-            echo "## Benchmarks at ${GITHUB_SHA}"
+            echo "## Benchmarks at ${GITHUB_SHA}, shard ${{ matrix.shard }}/4"
             echo
             echo '```'
-            grep -E '^(Benchmark|goos|goarch|pkg|cpu)' "bench-${GITHUB_SHA}.txt" || true
+            grep -E '^(Benchmark|goos|goarch|pkg|cpu)' "bench-${GITHUB_SHA}-${{ matrix.shard }}.txt" || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -310,14 +377,14 @@ jobs:
         if: always() && github.server_url != 'https://github.com'
         uses: actions/upload-artifact@c6a366c94c3e0affe28c06c8df20a878f24da3cf # v3.2.2
         with:
-          name: bench-${{ github.sha }}
-          path: bench-${{ github.sha }}.txt
+          name: bench-${{ github.sha }}-${{ matrix.shard }}
+          path: bench-${{ github.sha }}-${{ matrix.shard }}.txt
           retention-days: 90
 
       - name: Upload the results (GitHub)
         if: always() && github.server_url == 'https://github.com'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: bench-${{ github.sha }}
-          path: bench-${{ github.sha }}.txt
+          name: bench-${{ github.sha }}-${{ matrix.shard }}
+          path: bench-${{ github.sha }}-${{ matrix.shard }}.txt
           retention-days: 90
