@@ -255,6 +255,7 @@ func lookupCertificateUser(ctx context.Context, iam quicbaassdk.IAMClient, tenan
 	var found *sdkiam.User
 	seenTokens := map[string]bool{}
 	pageToken := ""
+	read := 0
 	for {
 		resp, err := users.List(lookupCtx, tenantID, &sdkiam.ListUsersRequest{
 			PageSize:  certificateUserListPageSize,
@@ -263,6 +264,7 @@ func lookupCertificateUser(ctx context.Context, iam quicbaassdk.IAMClient, tenan
 		if err != nil || resp == nil {
 			return nil, false
 		}
+		read += len(resp.Users)
 		for i := range resp.Users {
 			candidate := &resp.Users[i]
 			if !match(candidate) {
@@ -276,7 +278,7 @@ func lookupCertificateUser(ctx context.Context, iam quicbaassdk.IAMClient, tenan
 		}
 		next := resp.Pagination.NextPageToken
 		if next == "" {
-			if resp.Pagination.HasMore {
+			if resp.Pagination.HasMore || resp.Pagination.TotalCount > read {
 				// More users exist but cannot be read: a later
 				// duplicate could not be ruled out.
 				return nil, false
