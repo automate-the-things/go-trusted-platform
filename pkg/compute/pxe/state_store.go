@@ -73,11 +73,11 @@ func (sm *StateManager) restore(device *DeviceInfo) error {
 	return nil
 }
 
-// persistStore writes next, the record deviceID is about to publish, to
+// persist writes next, the record deviceID is about to publish, to
 // the store, or deletes the record when next is nil. persist calls it under
 // saveMu before memory publishes the change, so a failed write changes
 // nothing and the store's order is memory's order.
-func (sm *StateManager) persistStore(deviceID string, next *DeviceInfo) error {
+func (sm *StateManager) persist(deviceID string, next *DeviceInfo) error {
 	if sm.store == nil {
 		return nil
 	}

@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy/zoneflows"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/stretchr/testify/assert"
@@ -1406,7 +1407,6 @@ func TestPXEGRPCServiceFromConfig_DaemonPXESection(t *testing.T) {
 			InstallsDir:     t.TempDir(),
 			FirmwareDir:     t.TempDir(),
 			FirmwareOffline: true,
-			StateFile:       filepath.Join(t.TempDir(), "pxe-state.json"),
 			BootEntries:     []ipxe.BootEntry{{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"}},
 		}
 		svc, err := pxeGRPCServiceFromConfig(ctx, logger, pxeSectionApp(), section, pxeTestFlowManager(t, &pxeRecordingPort{}))
@@ -1469,7 +1469,6 @@ func TestPXEGRPCServiceFromConfig_PartialZoneOverride(t *testing.T) {
 			InstallsDir:     t.TempDir(),
 			FirmwareDir:     t.TempDir(),
 			FirmwareOffline: true,
-			StateFile:       filepath.Join(t.TempDir(), "pxe-state.json"),
 			BootEntries:     []ipxe.BootEntry{{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"}},
 		}
 	}
@@ -1559,7 +1558,6 @@ func pxeEnabledSection(t *testing.T) *pxe.DaemonConfig {
 		InstallsDir:     t.TempDir(),
 		FirmwareDir:     t.TempDir(),
 		FirmwareOffline: true,
-		StateFile:       filepath.Join(t.TempDir(), "pxe-state.json"),
 		BootEntries:     []ipxe.BootEntry{{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"}},
 	}
 }
@@ -1857,29 +1855,19 @@ func TestPXEGRPC_BootingAllowsTheIPXEHTTPPort(t *testing.T) {
 	assert.True(t, allowed, "no provisioning allow rule for the iPXE HTTP port %d", ipxe.DefaultHTTPPort)
 }
 
-// TestDaemonPXEBackendPersistsDeviceState pins the daemon wiring of the
-// pxe: section's state-file: a device registered through the daemon's
-// backend is written to the state file, and a backend built again from the
-// same section restores it (#1694, #2590 review item 5).
-func TestDaemonPXEBackendPersistsDeviceState(t *testing.T) {
-	ctx := operatorContext()
-	section := pxeEnabledSection(t)
-	svc, err := pxeGRPCServiceFromConfig(ctx, logging.DefaultLogger(), pxeSectionApp(), section, pxeTestFlowManager(t, &pxeRecordingPort{}))
-	require.NoError(t, err)
-
-	reg, err := svc.RegisterDevice(ctx, &platformv1.RegisterPXEDeviceRequest{MacAddress: "00:11:22:33:44:f0", PortId: "port-1"})
-	require.NoError(t, err)
-	require.NoError(t, svc.Close())
-
-	_, err = os.Stat(section.StatePath())
-	require.NoError(t, err, "the daemon's PXE backend wrote no state file")
-
-	again, err := pxeGRPCServiceFromConfig(ctx, logging.DefaultLogger(), pxeSectionApp(), section, pxeTestFlowManager(t, &pxeRecordingPort{}))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = again.Close() })
-	got, err := again.GetDevice(ctx, &platformv1.GetPXEDeviceRequest{DeviceId: reg.GetDevice().GetId()})
-	require.NoError(t, err)
-	assert.Equal(t, reg.GetDevice().GetId(), got.GetDevice().GetId())
+// pxeGRPCServiceFromConfig builds the daemon's PXE backend as
+// pxeGRPCServiceFromConfigWithStore does, over a fresh in-memory platform
+// datastore: the backend has no other place to keep device state (#2028).
+func pxeGRPCServiceFromConfig(ctx context.Context, logger *logging.Logger, a *app.App, section *pxe.DaemonConfig, flows *policy.ZoneFlowManager) (*PXEGRPCService, error) {
+	storage := quicbaas.NewMockStorage()
+	if err := storage.Start(context.Background()); err != nil {
+		return nil, err
+	}
+	svc, err := pxeGRPCServiceFromConfigWithStore(ctx, logger, a, section, flows, pxeDeviceStoreOver(storage, logger))
+	if err != nil {
+		_ = storage.Stop(context.Background())
+	}
+	return svc, err
 }
 
 // http-port 65535 leaves no adjacent port for the device-script server

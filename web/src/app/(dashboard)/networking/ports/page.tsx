@@ -34,6 +34,15 @@ import { portState, readUint64, type SDNPortState } from '@/lib/sdn-wire';
 import { useSDNPortState } from '@/hooks/use-sdn-port-state';
 import { SDNPortAuthCard } from '@/components/features/networking/sdn-port-auth-card';
 import { SDNPortStateCard } from '@/components/features/networking/sdn-port-state-card';
+import { Gated } from '@/components/features/capabilities/gated';
+import { NotEnabled } from '@/components/features/capabilities/not-enabled';
+import { useCapabilities } from '@/hooks/use-capabilities';
+
+const LIST_BRIDGES_OP = 'GET /api/v1/sdn/bridges';
+const LIST_PORTS_OP = 'GET /api/v1/sdn/bridges/{name}/ports';
+const ADD_PORT_OP = 'POST /api/v1/sdn/bridges/{name}/ports';
+const DELETE_PORT_OP = 'DELETE /api/v1/sdn/bridges/{name}/ports/{port}';
+const SET_PORT_STATE_OP = 'PUT /api/v1/sdn/bridges/{name}/ports/{port}/state';
 
 // Types for SDN Port management
 interface SDNPort {
@@ -83,6 +92,15 @@ export default function SDNPortsPage() {
   const [toggleBusy, setToggleBusy] = useState(false);
   const portStateApi = useSDNPortState(selectedBridgeId, togglePort?.id ?? '');
 
+  // #2033: the page reads the bridges and their ports only while the server
+  // serves both lists; each write control follows its own op.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const bridgesCap = capability(LIST_BRIDGES_OP);
+  const portsCap = capability(LIST_PORTS_OP);
+  const deleteCap = capability(DELETE_PORT_OP);
+  const readCap = !bridgesCap.enabled ? bridgesCap : portsCap;
+  const canRead = !capsLoading && bridgesCap.enabled && portsCap.enabled;
+
   // Fetch bridges to get the first bridge ID
   const {
     data: bridgesData,
@@ -91,8 +109,9 @@ export default function SDNPortsPage() {
     refetch: refetchBridges,
   } = useApi(
     () => sdn.listBridges(),
-    [],
+    [canRead],
     {
+      enabled: canRead,
       onSuccess: (data) => {
         if (data.bridges && data.bridges.length > 0 && !selectedBridgeId) {
           setSelectedBridgeId(data.bridges[0].id);
@@ -116,8 +135,9 @@ export default function SDNPortsPage() {
     refetch: refetchPorts,
   } = useApi(
     () => selectedBridgeId ? sdn.listPorts({ bridgeId: selectedBridgeId }) : Promise.resolve({ success: true, data: { ports: [] } }),
-    [selectedBridgeId],
+    [selectedBridgeId, canRead],
     {
+      enabled: canRead,
       onError: (err) => {
         toast({
           title: 'Error loading ports',
@@ -151,7 +171,7 @@ export default function SDNPortsPage() {
     }));
   }, [portsData, selectedBridgeId]);
 
-  const isLoading = bridgesLoading || portsLoading;
+  const isLoading = capsLoading || bridgesLoading || portsLoading;
   const error = bridgesError || portsError;
   // platformd answers 503 when it runs without an SDN service: that is a
   // state of the server, not an error.
@@ -387,10 +407,12 @@ export default function SDNPortsPage() {
             { label: 'Edit', onClick: handleEditPort },
             {
               label: row.original.status === 'up' ? 'Disable' : 'Enable',
+              op: SET_PORT_STATE_OP,
               onClick: handleTogglePort,
             },
             {
               label: 'Delete',
+              op: DELETE_PORT_OP,
               onClick: handleDeletePort,
               variant: 'destructive',
               separator: true,
@@ -427,6 +449,10 @@ export default function SDNPortsPage() {
       });
     }
   };
+
+  if (!capsLoading && !canRead) {
+    return <NotEnabled testId="ports-not-enabled" title="SDN ports" reason={readCap.reason} />;
+  }
 
   if (notConfigured) {
     return (
@@ -535,6 +561,7 @@ export default function SDNPortsPage() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button>
+            <Gated op={ADD_PORT_OP}>
             <Button
               disabled={!createName || createSubmitting || !selectedBridgeId}
               onClick={async () => {
@@ -562,6 +589,7 @@ export default function SDNPortsPage() {
               {createSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Add
             </Button>
+            </Gated>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -733,6 +761,8 @@ export default function SDNPortsPage() {
                 label: 'Delete',
                 onClick: handleBulkDelete,
                 variant: 'destructive',
+                disabled: !deleteCap.enabled,
+                title: deleteCap.enabled ? undefined : deleteCap.reason,
               },
             ]}
             pagination

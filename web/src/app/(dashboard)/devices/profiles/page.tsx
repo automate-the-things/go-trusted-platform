@@ -23,6 +23,8 @@ import {
   Shield,
   AlertCircle,
   Loader2,
+  Link2,
+  Unlink,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -63,6 +65,9 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { useToast, useApi, useDevice, useMutation } from '@/hooks';
+import { useCapabilities } from '@/hooks/use-capabilities';
+import { Gated } from '@/components/features/capabilities/gated';
+import { NotEnabled } from '@/components/features/capabilities/not-enabled';
 import type { DeviceProfile, DeviceRole } from 'trusted-platform-sdk';
 import {
   ASSIGNABLE_DEVICE_ROLES,
@@ -74,6 +79,10 @@ import { networkPhaseRows } from '@/lib/device-profile-networks';
 import { baselineAge, baselineRegisters, baselineSourceLabel } from '@/lib/pcr-baseline';
 import { DeviceProfileLookup } from '@/components/features/devices/device-profile-lookup';
 import { DeviceProfileEditDialog } from '@/components/features/devices/device-profile-edit-dialog';
+import { DeviceProfileAssignDialog } from '@/components/features/devices/device-profile-assign-dialog';
+
+const PROFILE_ASSIGN_OP = 'POST /api/v1/device/profiles/{id:[0-9]+}/assign';
+const PROFILE_UNASSIGN_OP = 'POST /api/v1/device/profiles/{id:[0-9]+}/unassign';
 
 // ============================================================================
 // Types
@@ -192,15 +201,26 @@ function formatDate(dateString: string | null | undefined) {
 // Main Component
 // ============================================================================
 
+const listOp = 'GET /api/v1/device/profiles';
+const createOp = 'POST /api/v1/device/profiles';
+const updateOp = 'PUT /api/v1/device/profiles/{id:[0-9]+}';
+const deleteOp = 'DELETE /api/v1/device/profiles/{id:[0-9]+}';
+
 export default function DeviceProfilesPage() {
   const router = useRouter();
   const { toast } = useToast();
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [filters, setFilters] = useState<ProfileFilters>({});
   const [editing, setEditing] = useState<DeviceProfile | null>(null);
+  const [assigning, setAssigning] = useState<DeviceProfile | null>(null);
   const deviceService = useDevice();
 
   // Fetch profiles using SDK
+  // #2033 slice 2: list profiles only when the server serves the list op;
+  // the write controls follow their own ops below.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability(listOp);
+
   const {
     data: profilesData,
     isLoading,
@@ -210,6 +230,7 @@ export default function DeviceProfilesPage() {
     () => deviceService.listProfiles(),
     [],
     {
+      enabled: !capsLoading && listCap.enabled,
       onError: (err) => {
         toast({
           title: 'Error loading profiles',
@@ -276,6 +297,30 @@ export default function DeviceProfilesPage() {
     }
   );
 
+  // Unassign profile mutation: POST /profiles/{id}/unassign, no body.
+  const unassignProfileMutation = useMutation(
+    async (profileId: string) => {
+      return deviceService.unassignProfileFromDevice(profileId);
+    },
+    {
+      onSuccess: () => {
+        toast({
+          title: 'Profile unassigned',
+          description: 'The profile is no longer assigned to a device',
+          variant: 'success',
+        });
+        refetchProfiles();
+      },
+      onError: (error) => {
+        toast({
+          title: 'Error unassigning profile',
+          description: error.message,
+          variant: 'destructive',
+        });
+      },
+    }
+  );
+
   // Create profile mutation
   const createProfileMutation = useMutation(
     async (data: { name: string; model?: string; role: DeviceRole }) => {
@@ -313,6 +358,13 @@ export default function DeviceProfilesPage() {
 
   const handleEditProfile = (profile: DeviceProfile) => {
     setEditing(profile);
+  };
+
+  const handleUnassignProfile = (profile: DeviceProfile) => {
+    if (!confirm(`Unassign "${profile.name}" from its device?`)) {
+      return;
+    }
+    unassignProfileMutation.mutate(String(profile.id));
   };
 
   const handleDuplicateProfile = async (profile: DeviceProfile) => {
@@ -397,17 +449,21 @@ export default function DeviceProfilesPage() {
         </div>
         <div className="flex items-center gap-2">
           <DeviceProfileLookup />
-          <Button variant="outline" onClick={() => refetchProfiles()} disabled={isLoading}>
-            <RefreshCw className={`mr-2 h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
-            Refresh
-          </Button>
+          <Gated op={listOp}>
+            <Button variant="outline" onClick={() => refetchProfiles()} disabled={isLoading}>
+              <RefreshCw className={`mr-2 h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
+              Refresh
+            </Button>
+          </Gated>
           <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
-            <DialogTrigger asChild>
-              <Button>
-                <Plus className="mr-2 h-4 w-4" />
-                Create Profile
-              </Button>
-            </DialogTrigger>
+            <Gated op={createOp}>
+              <DialogTrigger asChild>
+                <Button>
+                  <Plus className="mr-2 h-4 w-4" />
+                  Create Profile
+                </Button>
+              </DialogTrigger>
+            </Gated>
             <DialogContent className="max-w-lg">
               <DialogHeader>
                 <DialogTitle>Create Device Profile</DialogTitle>
@@ -561,13 +617,15 @@ export default function DeviceProfilesPage() {
       </div>
 
       {/* Profiles Table */}
-      {isLoading ? (
+      {capsLoading || isLoading ? (
         <div className="flex items-center justify-center py-12">
           <div className="text-center">
             <Loader2 className="h-8 w-8 animate-spin mx-auto" />
             <p className="mt-2 text-sm text-muted-foreground">Loading profiles...</p>
           </div>
         </div>
+      ) : !listCap.enabled ? (
+        <NotEnabled testId="profiles-not-enabled" title="Device profiles" reason={listCap.reason} />
       ) : (
         <div className="rounded-md border border-border">
           <Table>
@@ -641,22 +699,62 @@ export default function DeviceProfilesPage() {
                             <Eye className="mr-2 h-4 w-4" />
                             View Details
                           </DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => handleEditProfile(profile)}>
-                            <Pencil className="mr-2 h-4 w-4" />
-                            Edit Profile
-                          </DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => handleDuplicateProfile(profile)}>
-                            <Copy className="mr-2 h-4 w-4" />
-                            Duplicate
-                          </DropdownMenuItem>
+                          <Gated op={updateOp}>
+                            <DropdownMenuItem
+                              onClick={() => {
+                                // #2033: a disabled menu item still runs its onClick.
+                                if (capability(updateOp).enabled) handleEditProfile(profile);
+                              }}
+                            >
+                              <Pencil className="mr-2 h-4 w-4" />
+                              Edit Profile
+                            </DropdownMenuItem>
+                          </Gated>
+                          <Gated op={createOp}>
+                            <DropdownMenuItem
+                              onClick={() => {
+                                if (capability(createOp).enabled) void handleDuplicateProfile(profile);
+                              }}
+                            >
+                              <Copy className="mr-2 h-4 w-4" />
+                              Duplicate
+                            </DropdownMenuItem>
+                          </Gated>
+                          <Gated op={PROFILE_ASSIGN_OP}>
+                            <DropdownMenuItem
+                              onClick={() => {
+                                if (capability(PROFILE_ASSIGN_OP).enabled) setAssigning(profile);
+                              }}
+                            >
+                              <Link2 className="mr-2 h-4 w-4" />
+                              Assign to device
+                            </DropdownMenuItem>
+                          </Gated>
+                          {profile.assigned && (
+                            <Gated op={PROFILE_UNASSIGN_OP}>
+                              <DropdownMenuItem
+                                onClick={() => {
+                                  if (capability(PROFILE_UNASSIGN_OP).enabled) void handleUnassignProfile(profile);
+                                }}
+                                disabled={unassignProfileMutation.isLoading}
+                              >
+                                <Unlink className="mr-2 h-4 w-4" />
+                                Unassign from device
+                              </DropdownMenuItem>
+                            </Gated>
+                          )}
                           <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            onClick={() => handleDeleteProfile(profile)}
-                            className="text-destructive"
-                          >
-                            <Trash2 className="mr-2 h-4 w-4" />
-                            Delete
-                          </DropdownMenuItem>
+                          <Gated op={deleteOp}>
+                            <DropdownMenuItem
+                              onClick={() => {
+                                if (capability(deleteOp).enabled) void handleDeleteProfile(profile);
+                              }}
+                              className="text-destructive"
+                            >
+                              <Trash2 className="mr-2 h-4 w-4" />
+                              Delete
+                            </DropdownMenuItem>
+                          </Gated>
                         </DropdownMenuContent>
                       </DropdownMenu>
                     </TableCell>
@@ -672,6 +770,13 @@ export default function DeviceProfilesPage() {
         open={editing !== null}
         onOpenChange={(o) => !o && setEditing(null)}
         onSaved={() => refetchProfiles()}
+      />
+      <DeviceProfileAssignDialog
+        key={assigning?.id ?? 'none'}
+        profile={assigning}
+        open={assigning !== null}
+        onOpenChange={(o) => !o && setAssigning(null)}
+        onAssigned={() => refetchProfiles()}
       />
     </div>
   );

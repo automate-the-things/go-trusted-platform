@@ -248,6 +248,82 @@ func TestStateManager_Unregister_EmptyID(t *testing.T) {
 	assert.True(t, errors.As(err, &notFoundErr))
 }
 
+// racingDeleteStore holds the first DeleteDevice until released and fails
+// every later one, as a store with a transient fault would (#2531).
+type racingDeleteStore struct {
+	*jsonDeviceStore
+	deletes atomic.Int32
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *racingDeleteStore) DeleteDevice(deviceID string) error {
+	if s.deletes.Add(1) == 1 {
+		close(s.entered)
+		<-s.release
+		return s.jsonDeviceStore.DeleteDevice(deviceID)
+	}
+	return errors.New("store unavailable")
+}
+
+// TestStateManager_Unregister_ConcurrentStoreFailureKeepsDeviceRemoved
+// proves two concurrent Unregister calls on one device remove it once: the
+// second call, whose store delete would fail, never puts back the copy the
+// first call removed, so the device stays gone in memory and after a
+// restart over the same store (#2531).
+func TestStateManager_Unregister_ConcurrentStoreFailureKeepsDeviceRemoved(t *testing.T) {
+	store := &racingDeleteStore{
+		jsonDeviceStore: newJSONDeviceStore(),
+		entered:         make(chan struct{}),
+		release:         make(chan struct{}),
+	}
+	sm, err := NewStateManagerWithStore(store)
+	require.NoError(t, err)
+	mac := mustMAC(t, "02:00:00:00:25:31")
+	require.NoError(t, sm.Register(&DeviceInfo{ID: "dev-gone", MACAddress: mac, PortID: "port-gone", State: StateDiscovered}))
+
+	errs := make(chan error, 2)
+	go func() { errs <- sm.Unregister("dev-gone") }()
+	<-store.entered
+	var started sync.WaitGroup
+	started.Add(1)
+	go func() {
+		started.Done()
+		errs <- sm.Unregister("dev-gone")
+	}()
+	started.Wait()
+	close(store.release)
+
+	var ok, notFound int
+	for range 2 {
+		err := <-errs
+		var nf ErrDeviceNotFound
+		switch {
+		case err == nil:
+			ok++
+		case errors.As(err, &nf):
+			notFound++
+		default:
+			t.Errorf("unexpected Unregister error: %v", err)
+		}
+	}
+	assert.Equal(t, 1, ok, "one call removes the device")
+	assert.Equal(t, 1, notFound, "the other finds it already removed")
+	assert.Equal(t, int32(1), store.deletes.Load(), "the store is asked to delete once")
+
+	_, err = sm.Get("dev-gone")
+	assert.Error(t, err, "memory does not keep the device")
+	_, err = sm.GetByMAC(mac)
+	assert.Error(t, err, "its MAC is released")
+	require.NoError(t, sm.Register(&DeviceInfo{ID: "dev-next", MACAddress: mustMAC(t, "02:00:00:00:25:32"), PortID: "port-gone", State: StateDiscovered}),
+		"its port is released")
+
+	restarted, err := NewStateManagerWithStore(store.jsonDeviceStore)
+	require.NoError(t, err)
+	_, err = restarted.Get("dev-gone")
+	assert.Error(t, err, "the device does not come back after a restart")
+}
+
 func TestStateManager_Unregister_NotFound(t *testing.T) {
 	sm := NewStateManager()
 
