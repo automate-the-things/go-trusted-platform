@@ -1,4 +1,49 @@
-# ci-template: v1.81.1 — canonical CI for all first-party Go repos.
+# ci-template: v1.84.0 — canonical CI for all first-party Go repos.
+# v1.84.0 (2026-12-09, Tenant Agent order, ruling 1894; go-trusted-platform
+# port): under the merge queue (CI_MERGE_QUEUE `true`) a pull request whose
+# readable diff has no file matching the new CUSTOMIZE value CODE_PATTERN
+# skips the code jobs. CUSTOMIZE (go-trusted-platform): pkg/arch's
+# citiers_test pins every job's `if:` and CI Gate's classes character for
+# character, so the scope is carried by preflight's docs_only, which such a
+# PR sets true: the docs-tier jobs (image, build-go, sdkjs, race, coverage,
+# template-harness) skip and CI Gate passes them as `docs`, exactly as on a
+# docs-only PR; preflight also exports `code_paths` and sets
+# integration_paths false on it. The web and web-e2e jobs keep their own
+# web_changed scope, so a web/ lock-file bump still runs them. A grep error
+# or an unreadable diff runs every job. The template's second v1.84.0 change
+# (ci:full keeps the docs-only scope under the queue) is not taken here:
+# CI Gate passes a docs-tier skip only off the full tier, as the tier tests
+# pin, so a ci:full PR keeps every scope off as before. merge_group, push and
+# schedule runs never read CODE_PATTERN and run every job.
+# v1.83.0 (2026-12-09, Tenant Agent order 05:35Z: runner capacity limits
+# every merge; a pull request with a change request at its head runs
+# nothing until a new head arrives). `Hold a pull request run` also reads
+# the PR's reviews on github.com and holds the run when any reviewer's
+# latest approve, change request or dismissal is a change request on this
+# head. CI Gate reports it HELD as any other hold. A review read that fails
+# holds nothing. Drafts and conflicting PRs were already held (v1.26,
+# v1.67). testdata/hold-tests.py H12-H19 hold the cases.
+# LOCAL (go-trusted-platform): scripts/reap-stale-ci-stacks.sh is the
+# bounded v6.1 (#2930: every docker call under REAP_CMD_TIMEOUT, a total
+# REAP_BUDGET, exit 0, an image whose tag-time inspect fails is kept); the
+# template's copy is still v5. apk-index-sum.sh is v3 with apk-mirror.sh
+# beside it, ci-mask-lan.sh v3.
+# v1.82.0 (2026-12-09, Tenant Agent order 03:34Z: go-xkms merged nothing for
+# three hours while 31 jobs queued on bigdisk and bigdisk-docker, and its
+# merge queue runs waited behind pull request runs; three queue pools carry
+# the `merge-queue` label and no job asked for it). On a merge_group run
+# with CI_QUEUE_RUNNER_LABEL set and valid, `Balanced runner pool (ruling
+# 1137)` now APPENDS the label to each self-hosted list it outputs and keeps
+# the pool label: [self-hosted, linux, x64, bigdisk, merge-queue] and
+# [self-hosted, linux, x64, bigdisk-docker, merge-queue]. v1.68 replaced the
+# pool label with the queue label or `<label>-docker`, which no runner
+# carried. Every other event is unchanged, as is a hosted selection. The
+# label stays a per-repository switch (unset or empty: unchanged). The
+# Infra Department sets it in a repository once that repository has
+# runners carrying both labels, because a job asking for a label no runner
+# carries waits for ever. A pull request job can still take a queue runner
+# that carries bigdisk or bigdisk-docker. Only queue jobs are limited to
+# those runners. testdata/runner-select-tests.py part Q holds the cases.
 # v1.81.1 (2026-12-04, Tenant Agent order 19:35Z, defect fix found on
 # trusted-firmware #1388, #1400 and #1402): ci.yml's pull_request trigger
 # never takes `labeled` or `unlabeled`, and CI Gate's `name:` is the literal
@@ -29,9 +74,9 @@
 # `main-fix` and `task:ready`, on the milestone "Dev complete" (without it,
 # and saying so, where it does not exist); the next green schedule run
 # closes it. It uses this run's GITHUB_TOKEN (`issues: write` on that job
-# only). nightly.yml v1.14, fuzz.yml v3, codeql.yml v1.1 and
-# toolchain-image.yml v2 take the same job. It never runs on pull_request
-# or merge_group.
+# only). nightly.yml v1.14, fuzz.yml v3, codeql.yml v1.1 (v1.2, ruling
+# 1878, also runs in the merge queue) and toolchain-image.yml v2 take the
+# same job. It never runs on pull_request or merge_group.
 # (3) cancel-in-progress is an expression, true on a pull request only:
 # false on a push, on merge_group and on schedule. A superseded pull
 # request run is still cancelled (its group is its ref, refs/pull/<n>/merge);
@@ -684,7 +729,7 @@ env:
   # Integration on a ci:full PR. The
   # merge_group run and main never read it: they are always the full tier.
   # Here it gates the integration-image and integration jobs.
-  INTEGRATION_PATTERN: '^(test/integration/|cmd/(gatewayd|platform-initrd|platformctl|platformd)/|internal/(adapters|ca|quicbaas|xkms)/|configs/platform/templates/|pkg/(acme|api|app|appservices|attestation|auth|authenticode|barrier|bmc|boot|bootstrap|ca|cli|cluster|common|compute|config|crypto|daemon|device|diskimage|disklessroot|dns|eab|fips|firstboot|health|ima|initrd|installer|ipxe|iso|log|logging|memguard|modulesign|ntp|partition|platform|policy|provisioning|proxy|qemu|quirks|registry|rpibootsig|rpinetboot|sdn|secureboot|securewipe|security|serializer|storage|store|switch|swtpm|sysstats|tenant|testenv|testutil|tpmowner|trust|uefi|uki|util|vpn|vtpm|webserver|webservice)/|sdk/go/|build/docker/devcontainer/|build/tools-src/|scripts/(tool-pins|apt-refresh-key|apk-index-sum|touched-features|in-toolchain-image|ci-mask-lan|reap-stale-ci-stacks|ci-go-integrity)\.sh$|scripts/foreignfailures/|go\.(mod|sum)$|Makefile$|\.dockerignore$|\.github/foreign-failures\.tsv$|\.github/workflows/ci\.yml$)'
+  INTEGRATION_PATTERN: '^(test/integration/|cmd/(gatewayd|platform-initrd|platformctl|platformd)/|internal/(adapters|ca|quicbaas|xkms)/|configs/platform/templates/|pkg/(acme|api|app|appservices|attestation|auth|authenticode|barrier|bmc|boot|bootstrap|ca|cli|cluster|common|compute|config|crypto|daemon|device|diskimage|disklessroot|dns|eab|fips|firstboot|health|ima|initrd|installer|ipxe|iso|log|logging|memguard|modulesign|ntp|partition|platform|policy|provisioning|proxy|qemu|quirks|registry|rpibootsig|rpinetboot|sdn|secureboot|securewipe|security|serializer|storage|store|switch|swtpm|sysstats|tenant|testenv|testutil|tpmowner|trust|uefi|uki|util|vpn|vtpm|webserver|webservice)/|sdk/go/|build/docker/devcontainer/|build/tools-src/|scripts/(tool-pins|apt-refresh-key|apk-index-sum|apk-mirror|touched-features|in-toolchain-image|ci-mask-lan|reap-stale-ci-stacks|ci-go-integrity)\.sh$|scripts/foreignfailures/|go\.(mod|sum)$|Makefile$|\.dockerignore$|\.github/foreign-failures\.tsv$|\.github/workflows/ci\.yml$)'
   # CI Wave 1 (DS-11236): on a pull request the image job leases, and builds
   # when missing, the integration image only when a changed file matches this
   # extended regex (preflight's it_inputs). CUSTOMIZE: the files the
@@ -705,6 +750,21 @@ env:
   # the Web Console unit tests (preflight's diff step), so a PR that changes
   # a file those tests read (docs/ui/coverage-matrix.md) is not docs-only.
   DOCS_TESTED_PATTERN: '^docs/(daemon|web|ui)/'
+  # v1.84.0 (Tenant Agent order, ruling 1894): under the merge queue
+  # (CI_MERGE_QUEUE `true`) a pull request that is not labelled ci:full runs
+  # the code (docs-tier) jobs only when a changed file matches this extended
+  # regex; merge_group, a push to main and a schedule run never read it.
+  # CUSTOMIZE (go-trusted-platform): unit tests here read docs/, .github/,
+  # examples/, assets/, README.md, web/src, web/e2e and sdk/javascript/src,
+  # so every tracked path stays in but web/package.json and
+  # web/package-lock.json: no Go file, Go test, Makefile target a code job
+  # runs (make build has WITH_WEB=0) or Dockerfile a code job builds reads
+  # them; the web and web-e2e jobs, which do, run on web_changed. sdk/javascript
+  # stays in (the sdkjs job is docs-tier). Any Go, proto, C or make file and
+  # any Makefile or Dockerfile matches wherever it is. A new top-level path,
+  # or a new web/ or sdk/javascript/ root file starting `pa`, is added here,
+  # or a PR touching only it runs no code job.
+  CODE_PATTERN: '^(\.|[A-Z]|assets/|build/|cmd/|configs/|docker-bake\.hcl$|docs/|examples/|go\.(mod|sum)$|internal/|logo\.png$|pkg/|public_html/|scripts/|sdk/go/|test/|testdata/)|^(web|sdk/javascript)/([^/]+/|[^p/][^/]*$|p[^a][^/]*$)|^sdk/javascript/package(-lock)?\.json$|\.(go|mod|sum|proto|c|h|mk)$|(^|/)(Makefile|Dockerfile[^/]*)$'
   # v1.26.1: the `go test` arguments of the test that proves a release still
   # builds, run alone on a docs-only PR. CUSTOMIZE: empty, this repo has no
   # releasability test yet, so the step skips.
@@ -827,6 +887,7 @@ jobs:
       # E2E runs in that PR's own run (#2369 merged on a run that skipped
       # it; Tenant 04:56Z 11-29: #2487 was Go only and skipped it).
       web_changed: ${{ steps.diff.outputs.web_changed }}
+      code_paths: ${{ steps.diff.outputs.code_paths }}   # v1.84.0: false only on a PR under the merge queue that changes no CODE_PATTERN file
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
       it_inputs: ${{ steps.diff.outputs.it_inputs }}   # CI Wave 1
       gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum (true too when the diff is unread)
@@ -856,6 +917,7 @@ jobs:
       # event payload's draft and labels and no conflict check: any doubt
       # runs the tier. It checks nothing out and runs no repository code.
       # merge_group, push, schedule and workflow_dispatch are never held.
+      # v1.83.0: so is a run whose head carries a standing change request.
       - name: Hold a pull request run (v1.67)
         id: hold
         if: ${{ github.event_name == 'pull_request' }}
@@ -866,6 +928,11 @@ jobs:
           EV_DRAFT: ${{ github.event.pull_request.draft }}
           EV_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           HOLD_LABELS: 'needs-owner'   # v1.69: needs-owner only
+          # v1.83.0 (Tenant review F2): only these reviewers' change requests
+          # hold a run (code-review.yml's allowlist and the Codex reviewer);
+          # on a public repository any account can request changes.
+          REVIEW_APPROVERS: ${{ vars.REVIEW_APPROVERS || 'jeremyhahn,automatethethings-codex-review[bot],automatethethings-agent[bot],dept-software-agent[bot]' }}
+          CODEX_REVIEWER: ${{ vars.CODEX_REVIEWER }}
         run: |
           set -uo pipefail
           draft=$EV_DRAFT state=
@@ -887,13 +954,48 @@ jobs:
               [ "$try" = 3 ] || sleep 5
             done
           fi
+          # v1.83.0: a change request standing at the head holds the run
+          # until a new head arrives: each allowlisted reviewer's latest
+          # approve, change request or dismissal counts (REVIEW_APPROVERS and
+          # CODEX_REVIEWER; any other account's review is not read), and only
+          # one on this head. Any read that fails holds nothing (any doubt
+          # runs the tier). No PR read (off github.com, a failed read): no
+          # review read, and the step goes on under bash -e (Tenant review F1).
+          changereq='' head=''
+          if [ -n "$state" ]; then
+            head=$(jq -r '.head.sha // empty' "$RUNNER_TEMP/pr.json") || head=
+          fi
+          if [ -n "$head" ]; then
+            revs='[]' page=1
+            while :; do
+              code=$(curl -sS --max-time 30 -o "$RUNNER_TEMP/reviews.json" -w '%{http_code}' \
+                -H @<(printf 'Authorization: Bearer %s\n' "$JOB_TOKEN") \
+                -H 'Accept: application/vnd.github+json' "$PR_API/reviews?per_page=100&page=$page") || code="curl exit $?"
+              if [ "$code" != 200 ] || ! jq -e 'type == "array"' "$RUNNER_TEMP/reviews.json" >/dev/null 2>&1; then
+                echo "::warning::the review read got HTTP $code: no change-request check is made"
+                revs= && break
+              fi
+              [ "$(jq length "$RUNNER_TEMP/reviews.json")" -gt 0 ] || break
+              revs=$(jq -c --argjson a "$revs" '$a + .' "$RUNNER_TEMP/reviews.json")
+              page=$((page + 1))
+            done
+            if [ -n "$revs" ]; then
+              changereq=$(jq -r --arg h "$head" --arg l "${REVIEW_APPROVERS:-},${CODEX_REVIEWER:-}" '
+                ($l | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))) as $ok
+                | [.[] | select((.user.login // "") as $u | any($ok[]; . == $u))
+                       | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")]
+                | group_by(.user.id) | map(max_by(.submitted_at // "")) | map(select(.state == "CHANGES_REQUESTED" and .commit_id == $h))
+                | map(.user.login // "?") | join(" ")' <<<"$revs")
+            fi
+          fi
           reason=
           if [ "$draft" = true ]; then reason="draft"; fi
           if [ "$state" = dirty ]; then reason="${reason:+$reason, }conflicts with the base (mergeable_state dirty)"; fi
+          if [ -n "$changereq" ]; then reason="${reason:+$reason, }changes requested at the head by $changereq"; fi
           for l in $HOLD_LABELS; do
             if grep -qxF -- "$l" <<<"$labels"; then reason="${reason:+$reason, }label $l"; fi
           done
-          echo "draft: $draft; mergeable_state: ${state:-not read}; labels: $(tr '\n' ' ' <<<"$labels")"
+          echo "draft: $draft; mergeable_state: ${state:-not read}; changes requested at the head: ${changereq:-none}; labels: $(tr '\n' ' ' <<<"$labels")"
           if [ -n "$reason" ]; then echo "::notice::held: $reason; every job skips and CI Gate reports HELD"; fi
           echo "reason=$reason" >> "$GITHUB_OUTPUT"
 
@@ -1069,6 +1171,9 @@ jobs:
       # run on refs/heads/gh-readonly-queue/* is balanced like a
       # same-repository pull request; any other non-PR event stays hosted.
       # Tests: runner-select-tests.py part V (V6, V8, V9).
+      # v1.82 (Tenant Agent order 2026-12-09 03:34Z): on a merge_group run
+      # CI_QUEUE_RUNNER_LABEL is appended to each self-hosted list, beside
+      # the pool label. Tests: part Q.
       - name: Balanced runner pool (ruling 1137)
       # CUSTOMIZE (#2128, DS-10475, not in the template): a fork's pull
       # request, and every event but a push to refs/heads/main, a pull
@@ -1077,7 +1182,8 @@ jobs:
       # ::notice naming why and makes no API call.
       # v1.68: on a merge_group run, CI_QUEUE_RUNNER_LABEL replaces the pool
       # label in each self-hosted list (<label>-docker for bigdisk-docker); a
-      # push to main never takes it.
+      # push to main never takes it. v1.82: it is appended beside the pool
+      # label instead.
         id: runner
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         env:
@@ -1113,7 +1219,8 @@ jobs:
           # v1.66's (main-only or the pool). Unset or empty: unchanged, as in
           # v1.66 (a label no runner has yet would leave the jobs waiting for
           # ever). An invalid value: unchanged, with a ::warning. A pull
-          # request and a hosted selection never take it.
+          # request and a hosted selection never take it. v1.82: appended
+          # beside the pool label, not in its place; see queued() below.
           QEXTRA=
           case "$EVENT" in
             merge_group)
@@ -1127,13 +1234,16 @@ jobs:
               fi ;;
           esac
           selfhosted() { printf '["self-hosted","linux","x64","%s"]' "$1"; }
-          # queued <runs-on JSON>: a self-hosted list replaced by the queue
-          # label, QEXTRA-docker for a host-Docker list (its pool label ends
-          # in -docker), QEXTRA for any other; a hosted value unchanged.
+          # queued <runs-on JSON>: v1.82 (Tenant Agent order 2026-12-09
+          # 03:34Z) appends the queue label to a self-hosted list and keeps
+          # its pool label: [self-hosted, linux, x64, bigdisk, QEXTRA] and
+          # [self-hosted, linux, x64, bigdisk-docker, QEXTRA]. Only a runner
+          # that carries both labels takes the job. v1.68 replaced the pool
+          # label with QEXTRA or QEXTRA-docker, which no runner carried. A
+          # hosted value is unchanged.
           queued() {
             case "$1" in
-              '['*'-docker"]') selfhosted "$QEXTRA-docker" ;;
-              '['*) selfhosted "$QEXTRA" ;;
+              '['*']') printf '%s,"%s"]' "${1%]}" "$QEXTRA" ;;
               *) printf '%s' "$1" ;;
             esac
           }
@@ -1141,7 +1251,7 @@ jobs:
             local r=$1 rd=$2
             if [ -n "$QEXTRA" ] && { [ "${r:0:1}" = "[" ] || [ "${rd:0:1}" = "[" ]; }; then
               r=$(queued "$r") rd=$(queued "$rd")
-              echo "::notice::runner selection: a merge_group run; every self-hosted job of this run runs only on the queue runner label $QEXTRA (host-Docker jobs: $QEXTRA-docker) from CI_QUEUE_RUNNER_LABEL, in place of its pool label (ci-template v1.68)"
+              echo "::notice::runner selection: a merge_group run; every self-hosted job of this run runs only on a runner with its pool label and the queue runner label $QEXTRA from CI_QUEUE_RUNNER_LABEL (ci-template v1.82)"
             fi
             echo "runner: $r; runner_docker: $rd"
             { echo "runner=$r"; echo "runner_docker=$rd"; } >> "$GITHUB_OUTPUT"
@@ -1362,9 +1472,16 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
           EVENT: ${{ github.event_name }}
+          MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}   # v1.84.0
         run: |
           docs_only=false gomod=false
           web_changed=false
+          # v1.84.0: code_paths is false only on a PR under the merge queue,
+          # not labelled ci:full, whose readable diff has no file matching
+          # CODE_PATTERN (grep's no-match, never its error) and no file a Web
+          # Console unit test reads; such a PR is then docs-only here (the
+          # header) and runs no Integration.
+          code_paths=true
           # v1.76: integration_paths is false only on a ci:full PR whose
           # changed files all miss INTEGRATION_PATTERN; any doubt (the diff
           # unread or empty) runs Integration. CUSTOMIZE: CI_FULL_TIER is the
@@ -1397,6 +1514,11 @@ jobs:
                 && ! printf '%s\n' "$files" | grep -qE "$DOCS_TESTED_PATTERN"; then
                 docs_only=true
               fi
+              if [ "$CI_FULL_TIER" != true ] && [ "$MERGE_QUEUE" = true ] && [ "$web_read" != true ]; then
+                rc=0
+                printf '%s\n' "$files" | grep -qE -- "${CODE_PATTERN:-.}" || rc=$?
+                [ "$rc" != 1 ] || code_paths=false
+              fi
               # CUSTOMIZE (main CI run 46355026591): the scanner itself also sets web_changed, so its guard test runs.
               if [ "$web_read" = true ] \
                 || printf '%s\n' "$files" | grep -qxF 'scripts/web-test-read-paths.sh' \
@@ -1416,16 +1538,23 @@ jobs:
               gomod=true
             fi
           fi
+          if [ "$code_paths" = false ]; then
+            docs_only=true integration_paths=false
+          fi
           echo "docs only: $docs_only"
           echo "web changed: $web_changed"
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          echo "web_changed=$web_changed" >> "$GITHUB_OUTPUT"
+          echo "code paths: $code_paths"
           echo "integration paths: $integration_paths"
-          echo "integration_paths=$integration_paths" >> "$GITHUB_OUTPUT"
           echo "integration image inputs: $it_inputs"
-          echo "it_inputs=$it_inputs" >> "$GITHUB_OUTPUT"
           echo "go.mod or go.sum changed: $gomod"
-          echo "gomod=$gomod" >> "$GITHUB_OUTPUT"
+          {
+            echo "code_paths=$code_paths"
+            echo "docs_only=$docs_only"
+            echo "gomod=$gomod"
+            echo "integration_paths=$integration_paths"
+            echo "it_inputs=$it_inputs"
+            echo "web_changed=$web_changed"
+          } >> "$GITHUB_OUTPUT"
 
       # v1.80 (Tenant Agent order 2026-12-03 15:33Z): the merge queue runs
       # the heavy jobs only for what the pull request run did not test. A
@@ -3933,19 +4062,22 @@ jobs:
       # ruling 1084 (2)): the carried code-review suites run against the
       # workflow on every run, so a stale suite or a drifted workflow fails CI.
       # Tenant 2026-12-05 12:07Z: v5.14.4 and v5.12.10-18 run here too.
+      # code-review v5.19.0: its suite runs here too.
       - name: Code review suites (python3 required)
         run: |
           set -eu
-          for v in 5130 5142 5144 5145 5147 5150 5152 5160 5161 51210 51211 51213 51218 5180; do
+          for v in 5130 5142 5144 5145 5147 5150 5152 5160 5161 51210 51211 51213 51218 5180 5190; do
             echo "== code-review-v$v-tests.py"
-            if [ "$v" = 51218 ] || [ "$v" = 5180 ]; then
-              # v5.12.18 and v5.18.0 take no argument: they read
-              # ../code-review.yml (v5.18.0 also ../code-review-on-ci.yml)
+            if [ "$v" = 51218 ] || [ "$v" = 5180 ] || [ "$v" = 5190 ]; then
+              # v5.12.18, v5.18.0 and v5.19.0 take no argument: they read
+              # ../code-review.yml (v5.18.0 also ../code-review-on-ci.yml,
+              # v5.19.0 also ../code-review-claude.yml and its paths fixture)
               # beside their own directory, so stage them in a temp tree.
               t=$(mktemp -d)
               mkdir "$t/testdata"
-              cp .github/workflows/code-review.yml .github/workflows/code-review-on-ci.yml "$t/"
+              cp .github/workflows/code-review.yml .github/workflows/code-review-on-ci.yml .github/workflows/code-review-claude.yml "$t/"
               cp "testdata/code-review-v$v-tests.py" "$t/testdata/"
+              if [ "$v" = 5190 ]; then cp testdata/code-review-v5190-paths.txt "$t/testdata/"; fi
               python3 -I "$t/testdata/code-review-v$v-tests.py"
               rm -rf "$t"
               continue
