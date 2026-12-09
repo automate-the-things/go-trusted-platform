@@ -60,6 +60,17 @@ type fakeOVSClient struct {
 	ovs.ClientInterface
 	bonds      []string
 	addBondErr error
+	// ports records each AddPort call as "<bridge> <port>".
+	ports      []string
+	addPortErr error
+}
+
+func (f *fakeOVSClient) AddPort(_ context.Context, bridge, name string) (*ovs.Port, error) {
+	f.ports = append(f.ports, bridge+" "+name)
+	if f.addPortErr != nil {
+		return nil, f.addPortErr
+	}
+	return &ovs.Port{Name: name}, nil
 }
 
 func (f *fakeOVSClient) GetPort(_ context.Context, name string) (*ovs.Port, error) {
