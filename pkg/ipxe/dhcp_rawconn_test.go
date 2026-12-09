@@ -976,7 +976,7 @@ func udp4Frame(ihl, udpLenField, dstPort, payloadLen int) []byte {
 	b := make([]byte, ihl+udpHeaderLen+payloadLen)
 	b[0] = 0x40 | byte(ihl/4)
 	b[9] = 17
-	copy(b[12:16], []byte{10, 99, 99, 100})
+	copy(b[12:16], []byte{198, 51, 100, 100})
 	copy(b[16:20], []byte{255, 255, 255, 255})
 	udp := b[ihl:]
 	udp[0], udp[1] = 0, 68
@@ -997,8 +997,8 @@ func TestParseUDP4_AcceptsADatagramToTheServerPort(t *testing.T) {
 	if len(payload) != 300 || payload[0] != 0xAB {
 		t.Fatalf("payload = %d bytes, want 300 of 0xAB", len(payload))
 	}
-	if src.IP.String() != "10.99.99.100" || src.Port != 68 {
-		t.Fatalf("source = %v, want 10.99.99.100:68", src)
+	if src.IP.String() != "198.51.100.100" || src.Port != 68 {
+		t.Fatalf("source = %v, want 198.51.100.100:68", src)
 	}
 }
 
@@ -1040,14 +1040,14 @@ func TestDestinationHardwareAddr(t *testing.T) {
 		t.Fatalf("broadcast must frame to the broadcast address: %v %v", hw, err)
 	}
 
-	_, err = c.destinationHardwareAddr(net.ParseIP("10.99.99.100").To4())
+	_, err = c.destinationHardwareAddr(net.ParseIP("198.51.100.100").To4())
 	var unknown *UnknownPeerError
-	if !errors.As(err, &unknown) || unknown.IP.String() != "10.99.99.100" {
+	if !errors.As(err, &unknown) || unknown.IP.String() != "198.51.100.100" {
 		t.Fatalf("a never-heard peer must be UnknownPeerError, got %v", err)
 	}
 
-	c.peers.Store("10.99.99.100", net.HardwareAddr{0x52, 0x54, 0, 0x12, 0x34, 0x56})
-	hw, err = c.destinationHardwareAddr(net.ParseIP("10.99.99.100").To4())
+	c.peers.Store("198.51.100.100", net.HardwareAddr{0x52, 0x54, 0, 0x12, 0x34, 0x56})
+	hw, err = c.destinationHardwareAddr(net.ParseIP("198.51.100.100").To4())
 	if err != nil || hw.String() != "52:54:00:12:34:56" {
 		t.Fatalf("a remembered peer must frame to its address: %v %v", hw, err)
 	}
