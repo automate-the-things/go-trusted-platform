@@ -216,13 +216,13 @@ func (p *MCPServiceProvider) EABCreateCredential(
 	if err := p.requireEABService(); err != nil {
 		return nil, err
 	}
-	tenantID, err := p.eabToolScope(ctx, tenantID)
+	scoped, err := scopeEABTenant(ctx, p.eabSystemTenantID(), tenantID)
 	if err != nil {
-		return nil, err
+		return nil, ErrEABToolFailure{Class: codes.PermissionDenied, Cause: err}
 	}
 	params := eab.GenerateParams{
 		ProfileID:  profileID,
-		TenantID:   tenantID,
+		TenantID:   scoped,
 		HMACKeyLen: hmacKeyLength,
 	}
 	if expiresInSeconds > 0 {
@@ -236,28 +236,6 @@ func (p *MCPServiceProvider) EABCreateCredential(
 	}
 	// Include HMAC key only on create per RFC 8555.
 	return eabCredentialJSON(cred, true), nil
-}
-
-// eabSystemTenant is the platform (system) tenant the provider's IAM
-// service was given; empty when there is none, so no caller is the system
-// tenant.
-func (p *MCPServiceProvider) eabSystemTenant() string {
-	if p.iam == nil {
-		return ""
-	}
-	return p.iam.systemTenantID
-}
-
-// eabToolScope applies the EAB tenant rule of the gRPC EABService
-// (scopeEABTenant) to an EAB tool call and returns the tenant the call
-// may act on: an omitted tenant is the caller's own, and the system tenant
-// may name any tenant. A refusal is a PermissionDenied tool failure.
-func (p *MCPServiceProvider) eabToolScope(ctx context.Context, tenantID string) (string, error) {
-	scoped, err := scopeEABTenant(ctx, p.eabSystemTenant(), tenantID)
-	if err != nil {
-		return "", ErrEABToolFailure{Class: codes.PermissionDenied, Cause: err}
-	}
-	return scoped, nil
 }
 
 // EABGetCredential retrieves a credential by its numeric ID. The HMAC
@@ -315,6 +293,10 @@ func (p *MCPServiceProvider) EABListCredentials(
 	if err := p.requireEABService(); err != nil {
 		return nil, err
 	}
+	tenantID, err := scopeEABTenant(ctx, p.eabSystemTenantID(), params.TenantID)
+	if err != nil {
+		return nil, ErrEABToolFailure{Class: codes.PermissionDenied, Cause: err}
+	}
 	filter := eabCredentialFilter{activeOnly: params.ActiveOnly}
 	if params.Status != "" {
 		statusFilter, known := eabStatusByName[params.Status]
@@ -327,12 +309,7 @@ func (p *MCPServiceProvider) EABListCredentials(
 		filter.status, filter.byStatus = statusFilter, true
 	}
 
-	tenantID, err := p.eabToolScope(ctx, params.TenantID)
-	if err != nil {
-		return nil, err
-	}
-	params.TenantID = tenantID
-	creds, err := collectEABCredentials(ctx, p.eabService, params.ProfileID, params.TenantID)
+	creds, err := collectEABCredentials(ctx, p.eabService, params.ProfileID, tenantID)
 	if err != nil {
 		return nil, eabServiceFailure(err)
 	}
@@ -352,7 +329,7 @@ func (p *MCPServiceProvider) EABListCredentials(
 		out = append(out, eabCredentialJSON(c, false))
 	}
 	return map[string]interface{}{
-		"tenant_id":   params.TenantID,
+		"tenant_id":   tenantID,
 		"profile_id":  strconv.FormatUint(params.ProfileID, 10),
 		"active_only": params.ActiveOnly,
 		"status":      params.Status,
@@ -426,6 +403,11 @@ func (p *MCPServiceProvider) EABValidateCredential(
 			"error_message": err.Error(),
 		}, nil
 	}
+	// Same tenant rule as gRPC ValidateCredential: a valid key of another
+	// tenant's credential is refused with no record (#2714).
+	if err := p.authorizeEABCredential(ctx, cred); err != nil {
+		return nil, err
+	}
 	return map[string]interface{}{
 		"valid":      true,
 		"credential": eabCredentialJSON(cred, false),
@@ -474,10 +456,11 @@ func (p *MCPServiceProvider) EABCleanupExpiredCredentials(ctx context.Context, t
 	if err := p.requireEABService(); err != nil {
 		return nil, err
 	}
-	tenantID, err := p.eabToolScope(ctx, tenantID)
+	scoped, err := scopeEABTenant(ctx, p.eabSystemTenantID(), tenantID)
 	if err != nil {
-		return nil, err
+		return nil, ErrEABToolFailure{Class: codes.PermissionDenied, Cause: err}
 	}
+	tenantID = scoped
 	deleted, err := cleanupExpiredEABCredentials(ctx, p.eabService, tenantID)
 	if err != nil {
 		return nil, eabServiceFailure(err)
