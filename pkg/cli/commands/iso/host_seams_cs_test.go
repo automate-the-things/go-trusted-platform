@@ -957,7 +957,7 @@ func (e *fakePXEEnv) Ready() <-chan struct{} { return e.ready }
 func (e *fakePXEEnv) Stop() error            { e.stops++; return nil }
 func (e *fakePXEEnv) Cleanup() error         { e.cleanups++; return nil }
 func (e *fakePXEEnv) TapName() string        { return "tap-pxe0" }
-func (e *fakePXEEnv) ServerIP() net.IP       { return net.IPv4(10, 99, 99, 1) }
+func (e *fakePXEEnv) ServerIP() net.IP       { return net.IPv4(198, 51, 100, 1) }
 
 type pxeFake struct {
 	env     *fakePXEEnv
