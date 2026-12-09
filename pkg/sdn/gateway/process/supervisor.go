@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
 	ipcv1 "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc/gen"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	"golang.org/x/sys/unix"
 )
 
@@ -184,6 +185,74 @@ type Supervisor struct {
 	// reconciles a section of it and is started after that apply is given
 	// it at launch.
 	desired *gwstate.DesiredConfig
+
+	// peersMu serialises every SetPeers push: each takes its snapshot of
+	// the live children and sends it while holding peersMu, so an older
+	// registration never lands after a newer one.
+	peersMu sync.Mutex
+}
+
+// identifiedChild is a Child that carries its pidfs identity: the one its
+// peers admit it by (docs/gateway/supervisor.md (f), "Caller identity").
+type identifiedChild interface {
+	Identity() peercred.PidfdIdentity
+}
+
+// peersOfLocked returns the services proc admits by registered identity:
+// the live processes that follow it, by their children's pidfs identity.
+// s.mu must be held.
+func (s *Supervisor) peersOfLocked(proc *supervised) map[string]peercred.PidfdIdentity {
+	peers := make(map[string]peercred.PidfdIdentity)
+	for _, other := range s.processes {
+		if other.def.Follows != proc.def.Name || other.child == nil {
+			continue
+		}
+		ic, ok := other.child.(identifiedChild)
+		if !ok {
+			continue
+		}
+		if id := ic.Identity(); !id.IsZero() {
+			peers[other.def.Name] = id
+		}
+	}
+	return peers
+}
+
+// pushPeers sends proc's current child its peers, returning the client it
+// sent to (nil when proc has no client).
+func (s *Supervisor) pushPeers(ctx context.Context, proc *supervised) (*ipc.Client, error) {
+	s.peersMu.Lock()
+	defer s.peersMu.Unlock()
+	s.mu.Lock()
+	client := proc.client
+	peers := s.peersOfLocked(proc)
+	s.mu.Unlock()
+	if client == nil {
+		return nil, nil
+	}
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), statusTimeout)
+	defer cancel()
+	return client, client.SetPeers(pctx, peers)
+}
+
+// pushAllPeers sends every live child its peers, after a child was
+// launched or reaped. A failed push is logged: a child that misses one
+// refuses the changed peer (fail closed) until the next push.
+func (s *Supervisor) pushAllPeers(ctx context.Context) {
+	s.mu.Lock()
+	procs := make([]*supervised, 0, len(s.processes))
+	for _, proc := range s.processes {
+		if proc.client != nil {
+			procs = append(procs, proc)
+		}
+	}
+	s.mu.Unlock()
+	for _, proc := range procs {
+		if _, err := s.pushPeers(ctx, proc); err != nil {
+			s.cfg.Logger.Warn("gatewayd supervisor: registering peers",
+				slog.String("process", proc.def.Name), slog.Any("error", err))
+		}
+	}
 }
 
 // supervised is one child process the supervisor owns.
@@ -817,6 +886,9 @@ func (s *Supervisor) launch(ctx context.Context, proc *supervised) error {
 	if wd != nil {
 		go s.watchdog(runCtx, proc, child, wd, ready, gone)
 	}
+	// The new child is a peer of the process it follows, and admits its
+	// own followers: every child is told at once.
+	s.pushAllPeers(ctx)
 
 	s.cfg.Logger.Info("gatewayd supervisor: process started",
 		slog.String("process", proc.def.Name),
@@ -842,10 +914,24 @@ func (s *Supervisor) awaitService(ctx context.Context, proc *supervised, service
 	var lastErr error
 	var detail string
 	var seen chan struct{}
+	// pushedTo is the client this wait last registered peers with: a child
+	// is not up until it knows who it admits (fail closed).
+	var pushedTo *ipc.Client
 	for {
 		s.mu.Lock()
 		client, failure, restoring, ready := proc.client, proc.failure, proc.restoring, proc.ready
 		s.mu.Unlock()
+		if client != nil && client != pushedTo {
+			sent, err := s.pushPeers(ctx, proc)
+			if err != nil {
+				lastErr = err
+			} else if sent == client {
+				pushedTo = client
+			}
+		}
+		if client != pushedTo {
+			client = nil
+		}
 		if ready == seen {
 			// Already woken by this child's READY=1: a closed channel in
 			// the select would spin the loop.
@@ -1019,6 +1105,8 @@ func (s *Supervisor) watch(ctx context.Context, proc *supervised, child Child, n
 		proc.missed, proc.missedChild = nil, nil
 		s.closeClientLocked(proc)
 		s.mu.Unlock()
+		// The reaped child is no one's peer any more.
+		s.pushAllPeers(ctx)
 		return
 	}
 	proc.child = nil
@@ -1037,6 +1125,8 @@ func (s *Supervisor) watch(ctx context.Context, proc *supervised, child Child, n
 	// after this child only, never over a replacement claimed since.
 	gen := proc.launchGen
 	s.mu.Unlock()
+	// The reaped child is no one's peer any more.
+	s.pushAllPeers(ctx)
 
 	s.runExitHook(ctx, proc, gen)
 	s.restartLoop(ctx, proc, gen, failure, cause)

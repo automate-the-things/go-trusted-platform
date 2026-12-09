@@ -1962,10 +1962,21 @@ DatapathService         ApplyDesired(ApplyDesiredRequest) -> ApplyDesiredRespons
 | Type | Purpose |
 |---|---|
 | `Server` | serves both services for one child; `Listen(path, mode, gid)`, `Serve()`, `Stop()`, `SetStartError(err)`, `SetVPNPlanes(host)` |
-| `Client` | `Status`, `Snapshot`, `ApplyDesired`, `InstallVPNPeer`, `RemoveVPNPeer`, `Close` |
+| `Client` | `Status`, `Snapshot`, `SetPeers`, `ApplyDesired`, `InstallVPNPeer`, `RemoveVPNPeer`, `Close` |
+| `Identity` | registered identity: the parent's pidfd (`NewIdentity`, `OpenParentIdentity`) and the peers `SetPeers` registers; binds each connection to its caller at the handshake and closes it when the caller exits or is unregistered |
 | `Node` | what the server drives: `GetState`, `ServiceReports`, `Snapshot`, `Apply`, `DesiredConfigState` — `*gateway.Gateway` satisfies it |
 | `VPNPlanes` | the VPN data plane host the peer RPCs reach: `InstallVPNPeer`, `RemoveVPNPeer` — `*vpn.PlaneHost` satisfies it |
-| `Policy` | `ControlUIDs` (every method) / `DatapathUIDs` (the VPN peer methods); empty means uid 0 only |
+| `Policy` | `ControlUIDs` (every method) / `DatapathUIDs` (the VPN peer methods); empty means uid 0 only. With `Identity` set: the supervisor-only methods admit the parent only, the VPN peer methods the parent or a registered peer named in `VPNPeers` |
+
+A child launched by the supervisor serves in **identity mode**
+(docs/gateway/supervisor.md (f), "Caller identity"): `gatewayd service run`
+opens its parent's pidfd before `EnterHardened`, and the server requires the
+caller's pidfd (`SO_PEERPIDFD`) on pidfs, so a caller is its process, never a
+uid or a pid a later process could hold. The supervisor registers each
+child's peers with `SetPeers` before its first `Status` and again whenever a
+child is launched or reaped. Linux 6.9 or later (pidfs) is required; on an
+older kernel `ExecLauncher` fails every launch. The paragraph below is uid
+mode, which `GatewayServicesService` keeps until platformd is the supervisor.
 
 Authentication is `SO_PEERCRED` and nothing else, through
 `pkg/util/peercred` (moved there from `pkg/api/grpc` so both platformd's Unix
