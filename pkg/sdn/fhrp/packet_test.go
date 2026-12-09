@@ -87,7 +87,7 @@ func TestUnmarshal_GoldenRoundTrip(t *testing.T) {
 }
 
 func TestUnmarshal_Rejects(t *testing.T) {
-	src, dst := netip.MustParseAddr("192.168.10.2"), netip.MustParseAddr("224.0.0.18")
+	src, dst := netip.MustParseAddr("198.51.100.2"), netip.MustParseAddr("224.0.0.18")
 	good, err := goldenVectors[0].adv.Marshal(src, dst)
 	require.NoError(t, err)
 
@@ -114,7 +114,7 @@ func TestUnmarshal_Rejects(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := src
 			if name == "wrong pseudo src" {
-				s = netip.MustParseAddr("192.168.10.3")
+				s = netip.MustParseAddr("198.51.100.3")
 			}
 			_, err := Unmarshal(c.buf, s, dst)
 			var invalid *ErrInvalidPacket
@@ -127,12 +127,12 @@ func TestUnmarshal_Rejects(t *testing.T) {
 }
 
 func TestAdvertisement_MarshalRejects(t *testing.T) {
-	src, dst := netip.MustParseAddr("192.168.10.2"), netip.MustParseAddr("224.0.0.18")
+	src, dst := netip.MustParseAddr("198.51.100.2"), netip.MustParseAddr("224.0.0.18")
 	cases := map[string]Advertisement{
-		"interval 0":      {VRID: 1, Priority: 1, MaxAdvertInterval: 0, Addresses: addrs("10.0.0.1")},
-		"interval 4096":   {VRID: 1, Priority: 1, MaxAdvertInterval: 4096, Addresses: addrs("10.0.0.1")},
+		"interval 0":      {VRID: 1, Priority: 1, MaxAdvertInterval: 0, Addresses: addrs("198.51.100.1")},
+		"interval 4096":   {VRID: 1, Priority: 1, MaxAdvertInterval: 4096, Addresses: addrs("198.51.100.1")},
 		"no addresses":    {VRID: 1, Priority: 1, MaxAdvertInterval: 100},
-		"mixed families":  {VRID: 1, Priority: 1, MaxAdvertInterval: 100, Addresses: addrs("10.0.0.1", "fd00::1")},
+		"mixed families":  {VRID: 1, Priority: 1, MaxAdvertInterval: 100, Addresses: addrs("198.51.100.1", "fd00::1")},
 		"pseudo mismatch": {VRID: 1, Priority: 1, MaxAdvertInterval: 100, Addresses: addrs("fd00::1")},
 	}
 	for name, adv := range cases {
