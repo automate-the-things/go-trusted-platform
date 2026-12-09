@@ -17,6 +17,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -75,6 +76,7 @@ func TestShippedTemplates_GatewayRoleIsTheGatewayTemplatesOnly(t *testing.T) {
 	cases := map[string]bool{
 		"supermicro/x10/gateway.yaml":         true,
 		"dell/r640/gateway.yaml":              true,
+		"raspberrypi/rpi4/gateway.yaml":       true,
 		"supermicro/x10/control-plane.yaml":   false,
 		"supermicro/x10/compute.yaml":         false,
 		"dell/r640/control-plane.yaml":        false,
@@ -145,6 +147,7 @@ func TestShippedTemplates_GatewaydPackagesOnGatewaysOnly(t *testing.T) {
 	cases := map[string]bool{
 		"supermicro/x10/gateway.yaml":         true,
 		"dell/r640/gateway.yaml":              true,
+		"raspberrypi/rpi4/gateway.yaml":       true,
 		"supermicro/x10/control-plane.yaml":   false,
 		"supermicro/x10/compute.yaml":         false,
 		"dell/r640/control-plane.yaml":        false,
@@ -161,12 +164,23 @@ func TestShippedTemplates_GatewaydPackagesOnGatewaysOnly(t *testing.T) {
 			require.NoError(t, err)
 			var doc struct {
 				OS struct {
-					Packages []string `yaml:"packages"`
+					Packages      []string `yaml:"packages"`
+					KernelPackage string   `yaml:"kernel-package"`
 				} `yaml:"os"`
 			}
 			require.NoError(t, yaml.Unmarshal(data, &doc))
-			for _, pkg := range GatewaydPackages {
-				if gateway {
+			// A gateway lists the translator built for its own kernel
+			// flavour; the absent key is linux-lts, the installer default.
+			kernel := doc.OS.KernelPackage
+			if kernel == "" {
+				kernel = "linux-lts"
+			}
+			want := GatewaydPackagesFor(kernel)
+			if gateway {
+				require.NotEmpty(t, want, kernel)
+			}
+			for _, pkg := range append(want, GatewaydPackages...) {
+				if gateway && slices.Contains(want, pkg) {
 					assert.Contains(t, doc.OS.Packages, pkg)
 				} else {
 					assert.NotContains(t, doc.OS.Packages, pkg)

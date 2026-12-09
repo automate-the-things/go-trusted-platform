@@ -236,6 +236,7 @@ func TestBuildConfigRoleBuildsTheDedicatedTemplate(t *testing.T) {
 		{"cm4", "control-plane"},
 		{"rpi4", "control-plane"},
 		{"rpi5", "control-plane"},
+		{"rpi4", "gateway"},
 	}
 	for _, b := range builds {
 		t.Run(b.model+"/"+b.role, func(t *testing.T) {
@@ -273,7 +274,7 @@ func TestBuildConfigRefusesRoleItCannotBuild(t *testing.T) {
 	t.Chdir(repoRoot)
 	bins := rpiBinaries(t)
 	cases := map[string]*createFlags{
-		"no template":     {target: "rpi", model: "rpi4", role: "gateway", binariesDir: bins},
+		"no template":     {target: "rpi", model: "cm4", role: "gateway", binariesDir: bins},
 		"model without":   {target: "rpi", model: "cm4", role: "compute", binariesDir: bins},
 		"unknown model":   {target: "rpi", model: "rpi2", role: "compute", binariesDir: bins},
 		"model as a path": {target: "rpi", model: "../supermicro/x10", role: "compute", binariesDir: bins},
