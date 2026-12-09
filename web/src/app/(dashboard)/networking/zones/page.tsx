@@ -286,32 +286,50 @@ export default function ZonesPage() {
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
   const [deleting, setDeleting] = React.useState(false);
 
-  // loadZones sets state only after the SDK call resolves, so the mount
-  // effect starts it without a synchronous setState; fetchZones (Retry,
-  // Refresh, after a write) shows the spinner first.
-  const loadZones = React.useCallback(async () => {
+  // readZones performs the list call and sets no state; applyZones stores
+  // its outcome. The mount effect sets state only in the promise callback;
+  // fetchZones (Retry, Refresh, after a write) shows the spinner first.
+  const readZones = React.useCallback(async (): Promise<
+    { zones: ZoneResponse[] } | { error: string }
+  > => {
     try {
       const response = await sdn.listNetworkZones();
       throwOnError(response);
-      setZones((response.data?.zones ?? []) as ZoneResponse[]);
-      setLoadError(null);
+      return { zones: (response.data?.zones ?? []) as ZoneResponse[] };
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : String(err));
+      return { error: err instanceof Error ? err.message : String(err) };
     }
-    setLoading(false);
   }, [sdn]);
+
+  const applyZones = React.useCallback(
+    (result: { zones: ZoneResponse[] } | { error: string }) => {
+      if ('error' in result) {
+        setLoadError(result.error);
+      } else {
+        setZones(result.zones);
+        setLoadError(null);
+      }
+      setLoading(false);
+    },
+    [],
+  );
 
   const fetchZones = React.useCallback(async () => {
     setLoading(true);
     setLoadError(null);
-    await loadZones();
-  }, [loadZones]);
+    applyZones(await readZones());
+  }, [readZones, applyZones]);
 
   React.useEffect(() => {
-    if (!capsLoading && listCap.enabled) {
-      void loadZones();
-    }
-  }, [loadZones, capsLoading, listCap.enabled]);
+    if (capsLoading || !listCap.enabled) return;
+    let live = true;
+    void readZones().then((result) => {
+      if (live) applyZones(result);
+    });
+    return () => {
+      live = false;
+    };
+  }, [readZones, applyZones, capsLoading, listCap.enabled]);
 
   // Every refetch after a mutation, and Retry/Refresh, goes through here so
   // the zones are never read while the server withholds the list op.

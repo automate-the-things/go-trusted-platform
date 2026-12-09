@@ -8,10 +8,13 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 type Reply = { error?: string; body?: unknown };
+type Answer =
+  | { success: false; error: { code: string; message: string } }
+  | { success: true; data: unknown };
 
 const { sdn, toast, replies } = vi.hoisted(() => {
   const replies: { reply: (op: string) => Reply } = { reply: () => ({}) };
-  const answer = (op: string) => {
+  const answer = (op: string): Answer => {
     const r = replies.reply(op);
     return r.error !== undefined
       ? { success: false, error: { code: 'ERROR', message: r.error } }
@@ -22,9 +25,11 @@ const { sdn, toast, replies } = vi.hoisted(() => {
     toast: vi.fn(),
     sdn: {
       listNetworkZones: vi.fn(async () => answer('list')),
-      createNetworkZone: vi.fn(async (_req: unknown) => answer('create')),
-      updateNetworkZone: vi.fn(async (_name: string, _spec: unknown) => answer('update')),
-      deleteNetworkZone: vi.fn(async (_name: string) => answer('delete')),
+      createNetworkZone: vi.fn<(req: unknown) => Promise<Answer>>(async () => answer('create')),
+      updateNetworkZone: vi.fn<(name: string, spec: unknown) => Promise<Answer>>(async () =>
+        answer('update'),
+      ),
+      deleteNetworkZone: vi.fn<(name: string) => Promise<Answer>>(async () => answer('delete')),
     },
   };
 });
