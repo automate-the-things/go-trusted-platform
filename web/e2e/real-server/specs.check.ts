@@ -194,4 +194,37 @@ assert.ok(lookup.includes('toBe(404)'), 'device-lookup.spec.ts requires a 404 fo
 assert.ok(lookup.includes('toBe(200)'), 'device-lookup.spec.ts requires a 200 for an enabled read');
 assert.doesNotMatch(lookup, /page\.route\(/, 'device-lookup.spec.ts mocks no route with page.route(');
 
+// The device templates spec (#2049) drives the five template ops against the
+// server's own answers, and the edit keeps the seeded match rules.
+const templates = fs.readFileSync(path.join(import.meta.dirname, 'device-templates.spec.ts'), 'utf8');
+assert.ok(templates.includes('sdk.device.createTemplate('), 'device-templates.spec.ts seeds a template');
+assert.ok(templates.includes("test('an edited template keeps its match rules'"), 'device-templates.spec.ts edits a template');
+assert.ok(templates.includes('toMatchObject(MATCH_RULES)'), 'device-templates.spec.ts checks the match rules survive the edit');
+assert.ok(templates.includes('toBe(200)'), 'device-templates.spec.ts requires a 200 for an enabled read');
+assert.doesNotMatch(templates, /page\.route\(/, 'device-templates.spec.ts mocks no route with page.route(');
+
+// #2049 slice 4: the find-config card resolves a profile the seed assigned
+// through the SDK, and an unknown EK serial shows the miss text.
+const findConfig = fs.readFileSync(path.join(import.meta.dirname, 'device-find-config.spec.ts'), 'utf8');
+assert.ok(findConfig.includes('sdk.device.createProfile('), 'device-find-config.spec.ts seeds a profile');
+assert.ok(findConfig.includes('sdk.device.assignProfileToDevice('), 'device-find-config.spec.ts assigns through the SDK');
+assert.ok(
+  findConfig.includes("test('an unknown EK serial shows the miss text'"),
+  'device-find-config.spec.ts checks the miss text'
+);
+assert.ok(findConfig.includes('toBe(200)'), 'device-find-config.spec.ts requires a 200 for a resolved profile');
+assert.doesNotMatch(findConfig, /page\.route\(/, 'device-find-config.spec.ts mocks no route with page.route(');
+
+// #2049 slice 5: the profiles page assigns a seeded profile to an EK serial
+// and unassigns it, each read back through the server's find-config.
+const profileAssign = fs.readFileSync(path.join(import.meta.dirname, 'device-profile-assign.spec.ts'), 'utf8');
+assert.ok(profileAssign.includes('sdk.device.createProfile('), 'device-profile-assign.spec.ts seeds a profile');
+assert.ok(
+  profileAssign.includes("test('an assigned profile is unassigned from the profiles page'"),
+  'device-profile-assign.spec.ts unassigns from the page'
+);
+assert.ok(profileAssign.includes('sdk.device.findConfigForDevice('), 'device-profile-assign.spec.ts reads the outcome back');
+assert.ok(profileAssign.includes('toBe(200)'), 'device-profile-assign.spec.ts requires a 200 for an enabled write');
+assert.doesNotMatch(profileAssign, /page\.route\(/, 'device-profile-assign.spec.ts mocks no route with page.route(');
+
 console.log('specs.check: ok');
