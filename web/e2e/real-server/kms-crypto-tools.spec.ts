@@ -29,7 +29,21 @@ const NOT_OFFERED = 'not offered by this server';
 const HMAC_WITHHELD = 'HMAC waits on the go-quicbaas pin bump (#2735)';
 
 const CREATE_KEY_OP = 'POST /api/v1/kms/keys';
-const KMS_OPS = [STATUS_OP, HASH_OP, RANDOM_OP, HMAC_OP, VERIFY_OP, DATA_KEY_OP, WRAPPED_OP, CREATE_KEY_OP];
+// The key detail page (/kms/<name>) reads the key, then its versions (#2057).
+const READ_KEY_OP = 'GET /api/v1/kms/keys/{name}';
+const KEY_VERSIONS_OP = 'GET /api/v1/kms/keys/{name}/versions';
+const KMS_OPS = [
+  STATUS_OP,
+  HASH_OP,
+  RANDOM_OP,
+  HMAC_OP,
+  VERIFY_OP,
+  DATA_KEY_OP,
+  WRAPPED_OP,
+  CREATE_KEY_OP,
+  READ_KEY_OP,
+  KEY_VERSIONS_OP,
+];
 
 // Name prefixes of the keys a test creates. When the server offers key
 // create, each test makes its own key under a unique name, requires the
@@ -39,6 +53,7 @@ const KMS_OPS = [STATUS_OP, HASH_OP, RANDOM_OP, HMAC_OP, VERIFY_OP, DATA_KEY_OP,
 const HMAC_KEY = 'e2e-crypto-tools-hmac';
 const KEK = 'e2e-crypto-tools-kek';
 const WRAPPING_KEY = 'e2e-crypto-tools-wrap';
+const VERSIONS_KEY = 'e2e-crypto-tools-versions';
 
 const hmacPath = (name: string): string => `/api/v1/kms/hmac/${name}`;
 const verifyPath = (name: string): string => `/api/v1/kms/hmac/${name}/verify`;
@@ -374,5 +389,44 @@ test.describe('KMS Crypto tools (real server)', () => {
     const r = await press(adminPage, 'Generate Wrapped Key', 'POST', WRAPPED_PATH);
     expect(r.ok()).toBe(false);
     await expectRefusal(adminPage, r, 'Wrapped data key failed', 'wrapped-key');
+  });
+
+  test("key detail lists the key's versions", async ({ adminPage, sdk }) => {
+    const caps = await kmsCapabilities(sdk);
+    test.skip(!caps[CREATE_KEY_OP].enabled || !caps[READ_KEY_OP].enabled, 'key create or key read not offered');
+    const made: string[] = [];
+    try {
+      const key = await createKey(sdk, VERSIONS_KEY, WRAP_USAGE, made);
+      const versionsCap = caps[KEY_VERSIONS_OP];
+      if (!versionsCap.enabled) {
+        // The versions op is off: the card shows the server's reason and the page asks nothing.
+        const seen: string[] = [];
+        adminPage.on('request', (req) => {
+          if (isCall(req, 'GET', `/api/v1/kms/keys/${encodeURIComponent(key)}/versions`)) seen.push(req.url());
+        });
+        await adminPage.goto(`/kms/${encodeURIComponent(key)}`);
+        const card = adminPage.getByTestId('kms-key-versions-not-enabled');
+        await expect(card).toBeVisible();
+        if (versionsCap.reason && versionsCap.reason !== NOT_OFFERED) await expect(card).toContainText(versionsCap.reason);
+        expect(seen).toEqual([]);
+        return;
+      }
+      const res = await sdk.kms.getKeyVersions({ keyId: key });
+      expect(res.success, `GetKeyVersions failed: ${JSON.stringify(res.error)}`).toBe(true);
+      const versions = res.data?.versions ?? [];
+      expect(versions.length, 'a created key has at least one version').toBeGreaterThan(0);
+      await adminPage.goto(`/kms/${encodeURIComponent(key)}`);
+      const table = adminPage.getByTestId('kms-key-versions');
+      await expect(table).toBeVisible();
+      await expect(table.locator('tbody tr')).toHaveCount(versions.length);
+      for (const v of versions) {
+        const row = adminPage.getByTestId(`kms-key-version-${v.version}`);
+        await expect(row.locator('td').nth(0)).toHaveText(String(v.version));
+        await expect(row.locator('td').nth(1)).toHaveText(v.algorithm);
+        await expect(row.locator('td').nth(2)).toHaveText(v.status);
+      }
+    } finally {
+      await deleteKeys(sdk, made);
+    }
   });
 });
