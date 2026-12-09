@@ -203,6 +203,13 @@ func TestStateManager_StoreErrors(t *testing.T) {
 	store.saveErr = errors.New("disk full")
 	assert.ErrorIs(t, sm.Transition("dev-x", StateDiscovered, ""), store.saveErr)
 	assert.ErrorIs(t, sm.UpdateDevice("dev-x", func(d *DeviceInfo) error { d.RetryCount = 1; return nil }), store.saveErr)
+	// A failed save leaves memory as it was: the store is written first,
+	// so memory never holds a state the store does not.
+	got, err := sm.Get("dev-x")
+	require.NoError(t, err)
+	assert.Equal(t, StateUnknown, got.State)
+	assert.Equal(t, 0, got.RetryCount)
+	assert.Empty(t, got.Events)
 
 	// NewStateManagerWithStore(nil) is the in-memory manager.
 	mem, err := NewStateManagerWithStore(nil)
