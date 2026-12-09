@@ -88,6 +88,7 @@ func buildDHCP(g *Gateway) (backedService, error) {
 		allocator:        host.DHCPAllocator,
 		factory:          factory,
 		interfaceAddress: interfaceAddress,
+		pxe:              g.config.PXE,
 	}, nil
 }
 
@@ -99,6 +100,9 @@ type dhcpBackend struct {
 	allocator        ipam.Allocator
 	factory          DHCPServerFactory
 	interfaceAddress func(name string) (netip.Prefix, error)
+	// pxe is the gateway's pxe section; on the same interface the
+	// server's offers point PXE clients at it.
+	pxe *PXEServiceConfig
 
 	mu     sync.Mutex
 	server dhcp.Server
@@ -140,6 +144,7 @@ func (b *dhcpBackend) Start(ctx context.Context) error {
 			Address: local.Addr(),
 			PoolID:  pool.ID,
 			Options: options,
+			PXE:     pxeOptionsFor(b.pxe, b.config.Interface, local.Addr()),
 		}},
 		DefaultLeaseDuration: b.config.LeaseDuration,
 	}

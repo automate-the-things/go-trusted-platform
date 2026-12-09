@@ -191,6 +191,9 @@ type HostRuntime struct {
 	// DHCPServer builds the DHCP server the dhcp section runs; nil builds
 	// dhcp.NewCoreDHCPServer (tests inject a fake).
 	DHCPServer DHCPServerFactory
+	// PXEServer builds the boot server the pxe section runs; nil builds
+	// ipxe.NewServer (tests inject a fake).
+	PXEServer PXEServerFactory
 	// InterfaceAddress returns the IPv4 address and prefix a provisioning
 	// section serves from on the named interface; nil reads the kernel's
 	// interface addresses.

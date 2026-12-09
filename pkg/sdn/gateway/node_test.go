@@ -721,12 +721,11 @@ func TestGateway_MeetsRequirementsWithCustomThresholds(t *testing.T) {
 func TestServiceHandler_RefusedSections(t *testing.T) {
 	cfg := baseGatewayConfig("refused-handlers")
 	cfg.Edge = &EdgeConfig{Enabled: true, MaxDevices: 100, MaxServices: 50}
-	cfg.PXE = &PXEServiceConfig{Enabled: true, HTTPPort: 8069}
 	gw, err := NewGateway(cfg)
 	if err != nil {
 		t.Fatalf("failed to create gateway: %v", err)
 	}
-	for _, name := range []string{ServiceEdge, ServicePXE} {
+	for _, name := range []string{ServiceEdge} {
 		handler, ok := gw.serviceHandlers[name]
 		if !ok {
 			t.Fatalf("%s handler not registered", name)
