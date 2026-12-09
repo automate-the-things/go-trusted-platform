@@ -17,8 +17,157 @@ package container
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/policy/opa"
 )
+
+// newSharedEngine is the platform's OPA engine: the embedded set, which holds
+// the builtin container policies.
+func newSharedEngine(t *testing.T) *opa.OPAEngine {
+	t.Helper()
+	engine := opa.NewOPAEngine()
+	if err := engine.Initialize(context.Background(), &config.PolicyConfig{Engine: config.PolicyEngineOPA}); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	t.Cleanup(func() { _ = engine.Close() })
+	return engine
+}
+
+// customModule is a directory module in the shared engine's shape: it denies
+// the "blocked" namespace and warns on the "noisy" one.
+const customModule = `package container.custom.namespaces
+import rego.v1
+
+default allow := false
+
+allow if count(deny) == 0
+
+deny contains "namespace blocked" if input.namespace == "blocked"
+
+warn contains "namespace noisy" if input.namespace == "noisy"
+
+violations contains {"rule": "deny", "message": m, "severity": "error"} if some m in deny
+
+violations contains {"rule": "warn", "message": m, "severity": "warning"} if some m in warn
+`
+
+// TestContainerPolicyEvaluator_CustomDirectory_OnSharedEngine: a directory
+// module loads into the shared engine under a container_custom_ name, its deny
+// and warn map to Denied and Warnings, and Close unloads it.
+func TestContainerPolicyEvaluator_CustomDirectory_OnSharedEngine(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "team.a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "team.a", "ns.rego"), []byte(customModule), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	engine := newSharedEngine(t)
+	evaluator, err := NewContainerPolicyEvaluator(PolicyConfig{CustomPolicyDir: dir}, engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := evaluator.LoadPolicies(ctx); err != nil {
+		t.Fatalf("LoadPolicies: %v", err)
+	}
+	const name = "container_custom_team_a_ns"
+	if _, err := engine.GetPolicy(name); err != nil {
+		t.Fatalf("GetPolicy(%s): %v", name, err)
+	}
+
+	decision, err := evaluator.Evaluate(ctx, OPAPolicyInput{Namespace: "blocked"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decision.Allow || len(decision.Denied) != 1 || decision.Denied[0] != name+": namespace blocked" {
+		t.Errorf("blocked: got %+v, want one denial from %s", decision, name)
+	}
+
+	decision, err = evaluator.Evaluate(ctx, OPAPolicyInput{Namespace: "noisy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !decision.Allow || len(decision.Warnings) != 1 || decision.Warnings[0] != name+": namespace noisy" {
+		t.Errorf("noisy: got %+v, want allowed with one warning", decision)
+	}
+
+	if err := evaluator.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.GetPolicy(name); err == nil {
+		t.Errorf("Close left %s in the shared engine", name)
+	}
+}
+
+// TestContainerPolicyEvaluator_CustomWithoutAllow_Denies: a directory module
+// in the container engine's old deny-only shape defines no allow, so the
+// shared engine's default action denies: it fails closed.
+func TestContainerPolicyEvaluator_CustomWithoutAllow_Denies(t *testing.T) {
+	dir := t.TempDir()
+	old := "package container.custom.old\nimport rego.v1\ndeny contains \"never\" if false\n"
+	if err := os.WriteFile(filepath.Join(dir, "old.rego"), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	evaluator, err := NewContainerPolicyEvaluator(PolicyConfig{CustomPolicyDir: dir}, newSharedEngine(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := evaluator.LoadPolicies(ctx); err != nil {
+		t.Fatal(err)
+	}
+	decision, err := evaluator.Evaluate(ctx, OPAPolicyInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decision.Allow || len(decision.Denied) != 1 || !strings.HasPrefix(decision.Denied[0], "container_custom_old: ") {
+		t.Errorf("got %+v, want one denial from container_custom_old", decision)
+	}
+}
+
+// TestContainerPolicyEvaluator_InvalidCustom_Refused: a directory module that
+// does not compile is refused and the evaluator loads nothing.
+func TestContainerPolicyEvaluator_InvalidCustom_Refused(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "bad.rego"), []byte("not rego!!!"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	evaluator, err := NewContainerPolicyEvaluator(PolicyConfig{CustomPolicyDir: dir}, newSharedEngine(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := evaluator.LoadPolicies(context.Background()); !errors.Is(err, ErrPolicyLoadFailed) {
+		t.Fatalf("LoadPolicies: got %v, want ErrPolicyLoadFailed", err)
+	}
+}
+
+// TestContainerPolicyEvaluator_DangerousCapabilities_Denied: two dangerous
+// capabilities give one denial each; the container engine's helper rule
+// conflicted on two, the module was skipped and the container allowed.
+func TestContainerPolicyEvaluator_DangerousCapabilities_Denied(t *testing.T) {
+	evaluator, err := NewContainerPolicyEvaluator(PolicyConfig{EnableBuiltinPolicies: true}, newSharedEngine(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := OPAPolicyInput{Container: ContainerPolicySpec{
+		Capabilities: CapabilityConfig{Add: []string{"NET_ADMIN", "SYS_ADMIN"}},
+		Resources:    ResourceLimitsInfo{MemoryLimit: 1 << 30, CPULimit: 1, HasMemoryLimit: true, HasCPULimit: true},
+	}}
+	decision, err := evaluator.Evaluate(context.Background(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decision.Allow || len(decision.Denied) != 2 {
+		t.Errorf("got %+v, want two capability denials", decision)
+	}
+}
 
 func TestPolicyDecisionMode_IsValid(t *testing.T) {
 	tests := []struct {
@@ -240,7 +389,7 @@ func TestNewContainerPolicyEvaluator(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			evaluator, err := NewContainerPolicyEvaluator(tt.config)
+			evaluator, err := NewContainerPolicyEvaluator(tt.config, newSharedEngine(t))
 			if tt.expectError && err == nil {
 				t.Error("expected error but got nil")
 			}
@@ -259,7 +408,7 @@ func TestContainerPolicyEvaluator_Evaluate_DisabledMode(t *testing.T) {
 		DecisionMode: PolicyModeDisabled,
 	}
 
-	evaluator, err := NewContainerPolicyEvaluator(config)
+	evaluator, err := NewContainerPolicyEvaluator(config, newSharedEngine(t))
 	if err != nil {
 		t.Fatalf("failed to create evaluator: %v", err)
 	}
@@ -333,7 +482,7 @@ func TestContainerPolicyEvaluator_ShouldBlock(t *testing.T) {
 				DecisionMode: tt.mode,
 			}
 
-			evaluator, err := NewContainerPolicyEvaluator(config)
+			evaluator, err := NewContainerPolicyEvaluator(config, newSharedEngine(t))
 			if err != nil {
 				t.Fatalf("failed to create evaluator: %v", err)
 			}
@@ -353,7 +502,7 @@ func TestContainerPolicyEvaluator_LoadAndEvaluate(t *testing.T) {
 		DecisionMode:          PolicyModeEnforce,
 	}
 
-	evaluator, err := NewContainerPolicyEvaluator(config)
+	evaluator, err := NewContainerPolicyEvaluator(config, newSharedEngine(t))
 	if err != nil {
 		t.Fatalf("failed to create evaluator: %v", err)
 	}
@@ -402,7 +551,7 @@ func TestContainerPolicyEvaluator_PrivilegedDenial(t *testing.T) {
 		DecisionMode:          PolicyModeEnforce,
 	}
 
-	evaluator, err := NewContainerPolicyEvaluator(config)
+	evaluator, err := NewContainerPolicyEvaluator(config, newSharedEngine(t))
 	if err != nil {
 		t.Fatalf("failed to create evaluator: %v", err)
 	}
@@ -455,7 +604,7 @@ func TestContainerPolicyEvaluator_ResourceLimitsDenial(t *testing.T) {
 		DecisionMode:          PolicyModeEnforce,
 	}
 
-	evaluator, err := NewContainerPolicyEvaluator(config)
+	evaluator, err := NewContainerPolicyEvaluator(config, newSharedEngine(t))
 	if err != nil {
 		t.Fatalf("failed to create evaluator: %v", err)
 	}
@@ -501,7 +650,7 @@ func TestContainerPolicyEvaluator_ResourceLimitsDenial(t *testing.T) {
 func TestContainerPolicyEvaluator_Close(t *testing.T) {
 	config := PolicyConfig{}
 
-	evaluator, err := NewContainerPolicyEvaluator(config)
+	evaluator, err := NewContainerPolicyEvaluator(config, newSharedEngine(t))
 	if err != nil {
 		t.Fatalf("failed to create evaluator: %v", err)
 	}
@@ -533,7 +682,7 @@ func TestContainerPolicyEvaluator_GetConfig(t *testing.T) {
 		DecisionMode:          PolicyModeAudit,
 	}
 
-	evaluator, err := NewContainerPolicyEvaluator(config)
+	evaluator, err := NewContainerPolicyEvaluator(config, newSharedEngine(t))
 	if err != nil {
 		t.Fatalf("failed to create evaluator: %v", err)
 	}
@@ -590,7 +739,7 @@ func TestContainerPolicyEvaluator_EvaluateLegacy(t *testing.T) {
 		DecisionMode:          PolicyModeEnforce,
 	}
 
-	evaluator, err := NewContainerPolicyEvaluator(config)
+	evaluator, err := NewContainerPolicyEvaluator(config, newSharedEngine(t))
 	if err != nil {
 		t.Fatalf("failed to create evaluator: %v", err)
 	}

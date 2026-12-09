@@ -124,14 +124,23 @@ initialises `policies` and an `inmem.New()` store; everything else comes from
 ### Build tag `opa` (#1691)
 
 The OPA runtime links only under the `opa` build tag, which the `Makefile`
-puts in `BUILD_TAGS`, so default builds keep OPA. `engine.go` (here) and
-`pkg/compute/container/opa_engine.go` carry `//go:build opa`. A build without
-the tag compiles `engine_noopa.go` / `opa_engine_noopa.go` instead: the same
-exported API, refusing every operation with `ErrOPANotBuilt` (a typed
-`ErrOPANotBuilt{}` here, the `container.ErrOPANotBuilt` sentinel there).
-`Close` returns nil, `IsInitialized` false, `Stats` zero, and
-`container.NewOPAEngine` returns `nil, ErrOPANotBuilt`. Both builds fail
-closed: `proxysvc.NewOPAEvaluator` propagates the `Initialize` error.
+puts in `BUILD_TAGS`, so default builds keep OPA. `engine.go` carries
+`//go:build opa`, and it is the one engine: only this package imports the
+OPA runtime, and only in `opa`-tagged files (`pkg/arch`
+`TestOPARuntime_ImportedOnlyByPolicyOPA` holds the line). A build without
+the tag compiles `engine_noopa.go` instead: the same exported API, refusing
+every operation with a typed `ErrOPANotBuilt{}`. `Close` returns nil,
+`IsInitialized` false, `Stats` zero. Every consumer fails closed:
+`proxysvc.NewOPAEvaluator` propagates the `Initialize` error, and
+`container.NewContainerPolicyEvaluator` refuses an engine that is not
+initialized with `ErrPolicyEngineNotInitialized`.
+
+The container policies (`container_image_signature`, `container_privileged`,
+`container_resource_limits`) are embedded here with the other built-ins and
+expose `allow` and `violations`; each `deny` message is an error violation
+and each `warn` message a warning. The container evaluator loads custom
+modules into the shared engine as `container_<name>` and unloads them on
+`Close`; it never closes the engine.
 
 Unexported behaviour worth knowing:
 

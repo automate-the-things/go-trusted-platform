@@ -16,6 +16,20 @@ package container.builtin.privileged
 
 import rego.v1
 
+# The shared engine reads allow and violations: allow holds when no deny
+# fires, and each deny and warn message is a violation.
+default allow := false
+
+allow if count(deny) == 0
+
+violations contains {"rule": "deny", "message": msg, "severity": "error"} if {
+    some msg in deny
+}
+
+violations contains {"rule": "warn", "message": msg, "severity": "warning"} if {
+    some msg in warn
+}
+
 # deny privileged containers without explicit approval
 deny contains msg if {
     input.container.privileged == true
@@ -38,12 +52,15 @@ warn contains msg if {
     msg := "container is running in privileged mode"
 }
 
-# deny dangerous capabilities without privileged mode
+# deny each dangerous capability requested without privileged mode. One
+# message per capability: a single-valued helper conflicted, and the
+# evaluation failed, when two were requested.
 deny contains msg if {
-    dangerous_capability_requested
+    some cap in input.container.capabilities.add
+    dangerous_capabilities[cap]
     not input.container.privileged
     not input.container.allow_privileged
-    msg := sprintf("dangerous capability %s requires explicit approval", [dangerous_cap])
+    msg := sprintf("dangerous capability %s requires explicit approval", [cap])
 }
 
 # Helper rule to check if privileged mode is explicitly allowed
@@ -67,16 +84,4 @@ dangerous_capabilities := {
     "DAC_OVERRIDE",
     "SETUID",
     "SETGID"
-}
-
-# Check if any dangerous capability is requested
-dangerous_capability_requested if {
-    some cap in input.container.capabilities.add
-    dangerous_capabilities[cap]
-}
-
-# Get the first dangerous capability for error message
-dangerous_cap := cap if {
-    some cap in input.container.capabilities.add
-    dangerous_capabilities[cap]
 }

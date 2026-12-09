@@ -1501,7 +1501,7 @@ test-fips:
 ## test-noopa: Unit tests of the !opa build: the OPA engine packages and their consumers with opa dropped from BUILD_TAGS (#1691)
 #
 # BUILD_TAGS carries opa, so `make test` and `make test-race` never compile
-# the ErrOPANotBuilt stubs (engine_noopa.go, opa_engine_noopa.go) or their
+# the ErrOPANotBuilt stub (pkg/policy/opa/engine_noopa.go) or their
 # !opa tests. This target runs every package that splits on the tag, and
 # every package that imports pkg/policy/opa, with the otherwise required
 # tags minus opa: the stubs' refusals and the consumers' behaviour without

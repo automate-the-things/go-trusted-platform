@@ -15,8 +15,17 @@ package container
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/policy/opa"
 )
 
 // PolicyDecisionMode controls enforcement behavior for policy evaluation.
@@ -50,8 +59,9 @@ func (m PolicyDecisionMode) String() string {
 
 // PolicyConfig defines policy sources and evaluation behavior.
 type PolicyConfig struct {
-	// EnableBuiltinPolicies enables the built-in security policies.
-	// Default is true.
+	// EnableBuiltinPolicies evaluates the built-in container policies of the
+	// shared OPA engine's embedded set (container_image_signature,
+	// container_privileged, container_resource_limits).
 	EnableBuiltinPolicies bool `json:"enable_builtin_policies" yaml:"enable_builtin_policies"`
 
 	// CustomPolicyDir is the directory containing custom .rego policy files.
@@ -264,38 +274,55 @@ func (d *OPAPolicyDecision) ToLegacyDecision(policyName string, input interface{
 	}
 }
 
-// ContainerPolicyEvaluator implements policy evaluation using OPA.
+// builtinContainerPolicies are the container modules of the shared OPA
+// engine's embedded set (pkg/policy/opa/policies/container_*.rego), in the
+// order they are evaluated.
+var builtinContainerPolicies = []string{
+	"container_image_signature",
+	"container_privileged",
+	"container_resource_limits",
+}
+
+// containerModulePrefix prefixes the engine name of a directory or bundle
+// module the evaluator loads.
+const containerModulePrefix = "container_"
+
+// ContainerPolicyEvaluator evaluates container admission and workload
+// compliance on the platform's OPA engine. It evaluates the builtin container
+// policies (when enabled) and the directory and bundle modules it loaded, and
+// maps each module's allow and violations to an OPAPolicyDecision: a "warn"
+// violation is a warning, any other violation, or allow false, denies.
 type ContainerPolicyEvaluator struct {
 	config PolicyConfig
 	loader *PolicyLoader
-	engine *OPAEngine
+	engine opa.PolicyEngine
+
+	mu     sync.RWMutex
+	loaded []string // engine names of the directory and bundle modules
 	closed atomic.Bool
 }
 
-// NewContainerPolicyEvaluator creates a new policy evaluator with the given configuration.
-func NewContainerPolicyEvaluator(config PolicyConfig) (*ContainerPolicyEvaluator, error) {
+// NewContainerPolicyEvaluator returns an evaluator over the platform's OPA
+// engine, which must be initialized: a binary built without the opa tag has
+// none, so it gets no evaluator.
+func NewContainerPolicyEvaluator(config PolicyConfig, engine opa.PolicyEngine) (*ContainerPolicyEvaluator, error) {
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
-
-	loader := NewPolicyLoader(config)
-
-	engine, err := NewOPAEngine()
-	if err != nil {
-		return nil, err
+	if engine == nil || !engine.IsInitialized() {
+		return nil, ErrPolicyEngineNotInitialized
 	}
-
-	evaluator := &ContainerPolicyEvaluator{
+	return &ContainerPolicyEvaluator{
 		config: config,
-		loader: loader,
+		loader: NewPolicyLoader(config),
 		engine: engine,
-	}
-
-	return evaluator, nil
+	}, nil
 }
 
-// LoadPolicies loads all policies from configured sources.
-// This must be called before Evaluate.
+// LoadPolicies loads the directory and bundle modules into the engine,
+// replacing the ones loaded before. Each loads as container_custom_<name> or
+// container_bundle_<name> and must define allow and violations as the
+// builtin container policies do; a module that does not compile is refused.
 func (e *ContainerPolicyEvaluator) LoadPolicies(ctx context.Context) error {
 	if e.closed.Load() {
 		return ErrOrchestratorClosed
@@ -306,7 +333,65 @@ func (e *ContainerPolicyEvaluator) LoadPolicies(ctx context.Context) error {
 		return err
 	}
 
-	return e.engine.LoadBundle(ctx, bundle)
+	modules := bundle.GetAllPolicies()
+	names := make([]string, 0, len(modules))
+	for name := range modules {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	loaded := make([]string, 0, len(names))
+	for _, name := range names {
+		engineName := containerModuleName(name)
+		if err := e.engine.LoadPolicy(ctx, engineName, []byte(modules[name])); err != nil {
+			return fmt.Errorf("%w: %s: %w", ErrPolicyLoadFailed, name, engineError(err))
+		}
+		loaded = append(loaded, engineName)
+	}
+	for _, stale := range e.loaded {
+		if !slices.Contains(loaded, stale) {
+			_ = e.engine.UnloadPolicy(ctx, stale)
+		}
+	}
+	e.loaded = loaded
+	return nil
+}
+
+// containerModuleName is the engine name of a loader module: "custom/a/b"
+// becomes "container_custom_a_b". Characters a policy name may not hold
+// become "_".
+func containerModuleName(name string) string {
+	return containerModulePrefix + strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
+			return r
+		default:
+			return '_'
+		}
+	}, name)
+}
+
+// policyNames is the modules Evaluate evaluates.
+func (e *ContainerPolicyEvaluator) policyNames() []string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	var names []string
+	if e.config.EnableBuiltinPolicies {
+		names = append(names, builtinContainerPolicies...)
+	}
+	return append(names, e.loaded...)
+}
+
+// engineError maps the engine's not-built error to ErrOPANotBuilt.
+func engineError(err error) error {
+	var notBuilt opa.ErrOPANotBuilt
+	if errors.As(err, &notBuilt) {
+		return ErrOPANotBuilt
+	}
+	return err
 }
 
 // Evaluate evaluates the loaded policies against the provided input.
@@ -321,13 +406,57 @@ func (e *ContainerPolicyEvaluator) Evaluate(ctx context.Context, input OPAPolicy
 		return &OPAPolicyDecision{Allow: true}, nil
 	}
 
-	// Evaluate policies
-	decision, err := e.engine.Evaluate(ctx, input)
+	inputMap, err := inputToMap(input)
 	if err != nil {
 		return nil, err
 	}
 
+	decision := &OPAPolicyDecision{
+		Allow:    true,
+		Denied:   make([]string, 0),
+		Warnings: make([]string, 0),
+	}
+	for _, name := range e.policyNames() {
+		result, err := e.engine.Evaluate(ctx, name, inputMap)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s: %w", ErrPolicyEvaluationFailed, name, engineError(err))
+		}
+		denied := false
+		for _, v := range result.Violations {
+			if v.Rule == "warn" {
+				decision.Warnings = append(decision.Warnings, name+": "+v.Message)
+				continue
+			}
+			decision.Denied = append(decision.Denied, name+": "+v.Message)
+			denied = true
+		}
+		if !result.Allowed && !denied {
+			reason := result.Reason
+			if reason == "" {
+				reason = "not allowed"
+			}
+			decision.Denied = append(decision.Denied, name+": "+reason)
+			denied = true
+		}
+		if denied {
+			decision.Allow = false
+		}
+	}
+
 	return decision, nil
+}
+
+// inputToMap is the input as the engine reads it: its JSON form.
+func inputToMap(input OPAPolicyInput) (map[string]interface{}, error) {
+	raw, err := json.Marshal(input)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]interface{}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // EvaluateLegacy evaluates policies using the legacy PolicyInput type.
@@ -434,15 +563,18 @@ func (e *ContainerPolicyEvaluator) GetConfig() PolicyConfig {
 	return e.config
 }
 
-// Close releases resources held by the evaluator.
+// Close unloads the directory and bundle modules the evaluator loaded. The
+// engine is the platform's and stays open.
 func (e *ContainerPolicyEvaluator) Close() error {
 	if e.closed.Swap(true) {
 		return nil
 	}
 
-	if e.engine != nil {
-		return e.engine.Close()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, name := range e.loaded {
+		_ = e.engine.UnloadPolicy(context.Background(), name)
 	}
-
+	e.loaded = nil
 	return nil
 }
