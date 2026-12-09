@@ -177,10 +177,10 @@ The node side is partly built:
   steps the installer only enrols and requires the export already attached
   ([installer engineering](engineering.md#attaching-before-the-install)).
 - **Open:** the steps are not yet wired in `platformctl install system`
-  (`pkg/cli/commands/install/system.go`), and the device configuration
-  source's control-plane URL, trust roots and IDevID key are not sourced at
-  boot: `platform-initrd`'s device configuration step refuses, so the attach
-  stops before the overlay. The CLI wiring waits on the same source.
+  (`pkg/cli/commands/install/system.go`), and neither the enrollment
+  client nor the device configuration source's control-plane URL, trust roots
+  and IDevID key is sourced at boot: `platform-initrd`'s enroll-01 step
+  refuses, so the attach stops before the overlay. The CLI wiring waits on the same source.
 
 ## 3. Rejected alternatives
 
@@ -366,9 +366,10 @@ the unlock chain runs, `platform-initrd` runs `initrd.AttachNBDOverlay`: it
 brings up the provisioning network, enrols with enroll-01, fetches its device
 configuration, brings up the kernel WireGuard tunnel from that configuration's
 keys and peers, and only then attaches the export as plain kernel NBD from the
-NBD server's overlay address. The step that fetches the device configuration
-is not yet sourced at boot and refuses, so today the attach stops there (the
-row's Open note, [plan](../plans/1695.md)). From there the unlock chain treats the device as the LUKS root:
+NBD server's overlay address. The enrollment client and the device
+configuration source are not yet sourced at boot, so today the attach stops at
+enroll-01, before the overlay (the row's Open note,
+[plan](../plans/1695.md)). From there the unlock chain treats the device as the LUKS root:
 `/dev/nbd0p2` is the LUKS2 root and `/dev/nbd0p1`, the metadata area, holds
 `tpm2/installer.luks` for the first boot and the seal afterwards.
 

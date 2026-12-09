@@ -299,14 +299,19 @@ type VolumeProvider interface {
 func NewLocalVolumes(dir string) (*LocalVolumes, error)
 ```
 
-`Attach` is the node's side of the negotiation below. It is specified with the
-node contract in [installer engineering](../installer/engineering.md), and its
-refusals are `ErrServerRefused`, `ErrTLSHandshake` and `ErrProtocol`.
+`Attach` is a TLS client for the negotiation below (STARTTLS, TLS 1.3 with the
+IDevID, then `NBD_OPT_GO`); its refusals are `ErrServerRefused`,
+`ErrTLSHandshake` and `ErrProtocol`. The node does not use it: since row #1695
+a `diskless-nbd` node attaches plain kernel NBD inside the WireGuard overlay
+(`initrd.AttachNBDOverlay` and `initrd.KernelNBDAttacher`,
+[installer engineering](../installer/engineering.md#the-overlay-attach)), and
+this server serving plain NBD on its overlay address is this row's open
+half.
 `ServerFromCmdline` reads `platform_nbd_server`
 ([kernel-cmdline §4](../reference/kernel-cmdline.md#nbd-root-parameter)) and
 refuses with `ErrCmdline`; the installer's `nbd` target calls it.
 `NewClientConfig` builds `Attach`'s configuration from it; nothing calls
-`NewClientConfig` or `Attach` yet.
+`NewClientConfig` or `Attach`.
 
 `Config` holds the following fields:
 
@@ -458,7 +463,7 @@ no `bootstrap.yaml` source. Until they do, a deploy whose manifest names a
 `ErrInvalidServerConfig`. The installer's `nbd` target installs a
 `diskless-nbd` node onto `/dev/nbd0` once the export is attached, and refuses
 (`ErrorTypeNBDTarget`) before it formats anything when it is not; it never
-clears this model's TPM, which holds the IDevID the export attaches with ([installer engineering](../installer/engineering.md#the-installer-target-nbd)).
+clears this model's TPM, which holds the IDevID the node enrols with before the attach ([installer engineering](../installer/engineering.md#the-installer-target-nbd)).
 
 ### The diskless-nbd runtime path
 
