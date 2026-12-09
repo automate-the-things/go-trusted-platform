@@ -53,7 +53,21 @@ func NewOPAPortDecider(engine opa.PolicyEngine) (*OPAPortDecider, error) {
 // the embedded policy set only: the decider of a process with no datastore
 // in reach. A build without the opa tag gets the engine's ErrOPANotBuilt.
 func NewEmbeddedPortDecider(ctx context.Context) (*OPAPortDecider, error) {
+	return NewPortDecider(ctx, nil)
+}
+
+// NewPortDecider returns a decider on an engine of its own whose modules are
+// those of src (the policy store) loaded over the embedded set (#2612): a
+// stored sdn_port module is the decision, and without one the embedded
+// module is. A nil src gives the embedded set only. Close releases the
+// engine.
+func NewPortDecider(ctx context.Context, src opa.ModuleSource) (*OPAPortDecider, error) {
 	engine := opa.NewOPAEngine()
+	if src != nil {
+		if err := engine.SetModuleSource(src); err != nil {
+			return nil, fmt.Errorf("sdn port decider: %w", err)
+		}
+	}
 	if err := engine.Initialize(ctx, &config.PolicyConfig{Engine: config.PolicyEngineOPA}); err != nil {
 		return nil, fmt.Errorf("sdn port decider: %w", err)
 	}
