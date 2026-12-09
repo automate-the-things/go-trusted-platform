@@ -50,6 +50,32 @@ func dhcpListeners(cfg *ServeConfig) []hostfw.Listener {
 	}}
 }
 
+// pxeTFTPDefaultPort is the TFTP port a pxe section with no tftp-port serves.
+const pxeTFTPDefaultPort = 69
+
+// runsPXE reports a pxe section this process hosts.
+func runsPXE(gwCfg *gateway.GatewayConfig) bool {
+	return runs(gwCfg, gwCfg.PXE != nil && gwCfg.PXE.Enabled, gateway.ServicePXE)
+}
+
+// pxeListeners is the pxe section's host-filter listeners: its HTTP port
+// (TCP) and TFTP port (UDP) on its interface, only in the hosting process.
+func pxeListeners(cfg *ServeConfig) []hostfw.Listener {
+	if cfg == nil || cfg.Gateway == nil || !runsPXE(cfg.Gateway) {
+		return nil
+	}
+	pxe := cfg.Gateway.PXE
+	tftp := pxe.TFTPPort
+	if tftp == 0 {
+		tftp = pxeTFTPDefaultPort
+	}
+	// PXEServiceConfig.Validate bounds both ports to 1..65535.
+	return []hostfw.Listener{
+		{Interface: pxe.Interface, Protocol: hostfw.ProtocolTCP, Port: uint16(pxe.HTTPPort), Comment: "pxe http"}, // #nosec G115 -- validated port
+		{Interface: pxe.Interface, Protocol: hostfw.ProtocolUDP, Port: uint16(tftp), Comment: "pxe tftp"},         // #nosec G115 -- validated port
+	}
+}
+
 // wireProvisioningRuntime points the dhcp section's allocator at platformd's
 // IPAM, only in the gatewayd that runs the section: a process that hosts
 // another service dials nothing for it.
