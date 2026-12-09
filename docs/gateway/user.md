@@ -362,8 +362,9 @@ These processes move: `routing` (`transit`, the BGP speaker), `proxy` (the
 authenticating reverse proxy, when `proxy:` enables it), `dhcp` and `pxe`
 each run as the service account and hold `CAP_NET_BIND_SERVICE` alone;
 `edge` runs as the service account with no capability; `datapath` (`firewall`, `nat`, `load-balancer`,
-`nat64`, `hostfw`, `tunnels`, `overlay`) stays root but keeps only
+`nat64`, `tunnels`, `fhrp`, `overlay`) stays root but keeps only
 `CAP_NET_ADMIN` and `CAP_NET_RAW`, and is the one process that opens OVSDB;
+`hostfw` stays root in a process of its own with `CAP_NET_ADMIN` alone;
 `vpn` (the management VPN) runs as the service account with no capability,
 so its admission listener needs a port of 1024 or above (the default is
 4433). A desired configuration pushed to the gateway goes to the `datapath`

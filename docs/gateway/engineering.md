@@ -1645,11 +1645,19 @@ the child's verdict, so no snapshot section needs `ServiceSnapshot`; the
 `refused_reason` of a supervised section is empty, and its reason is in the
 service's health instead.
 
-`datapath` (`firewall`, `nat`, `load-balancer`, `nat64`, `hostfw`, `tunnels`,
-`overlay`) moved last. Every other supervised process is a parser class and
-runs unprivileged; `datapath` is the one that is not. It stays uid 0 with
+`datapath` (`firewall`, `nat`, `load-balancer`, `nat64`, `tunnels`, `fhrp`,
+`overlay`) moved last. Every other supervised process but `wireguard` and
+`hostfw` is a parser class and runs unprivileged. `datapath` stays uid 0 with
 exactly `CAP_NET_ADMIN` and `CAP_NET_RAW`, because it holds the OVS runtime and
-programs the kernel (`TestSupervises_OnlyTheMovedProcessIsSupervised`). Its
+programs the kernel (`TestSupervises_OnlyTheMovedProcessIsSupervised`).
+`hostfw` runs in a kernel-class process of its own (#2610 slice 12): uid 0,
+`CAP_NET_ADMIN` alone, `AF_UNIX` and `AF_NETLINK`
+(`TestClassTable_HostFWRunsAlone`). It builds its ruleset from its own
+configuration (the tunnel names and FHRP interfaces are read from the
+configuration, not from the running services) and takes no section of the
+desired document, so the supervisor's apply and snapshot pick the one
+kernel-class process with `ReconcilesDesired` as the datapath
+(`TestApply_TheHostFWProcessIsNotTheDatapath`). Its
 sections are gateway sections, so the walk relays them, and the parent builds
 no OVS runtime and dials no OVSDB
 (`TestBuildGatewaySupervisorRelaysTheDatapathWithoutDialingOVSDB`).
@@ -1765,10 +1773,11 @@ socket no longer answers is `process.ErrProcessDown`; the parent wraps it in
 configured `local_asn` and `router_id`, rather than presenting a speaker with
 no peers.
 
-With `datapath` supervised, the `firewall`, `nat`, `hostfw`, `tunnels` (with
+With `datapath` supervised, the `firewall`, `nat`, `tunnels` (with
 `uplinks`), `overlay` and `pipeline` sections come from the datapath child's
-snapshot, read once however many of its services are enabled
-(`collectSupervisedDatapath`). Those sections have no error field, so an
+snapshot, read once however many of its services are enabled, and the
+`hostfw` section from the `hostfw` child's (`collectSupervisedDatapath`
+reads each child once). Those sections have no error field, so an
 unreadable child leaves them empty and logs `ErrSupervisedSnapshot`, while the
 `services` list reports the relays unhealthy.
 

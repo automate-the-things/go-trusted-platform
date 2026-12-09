@@ -137,8 +137,12 @@ var definitions = []Definition{
 			gateway.ServiceFirewall,
 			gateway.ServiceNAT,
 			gateway.ServiceLoadBalancer,
+			// nat64 stays: platformd reaches its status and controls only
+			// on the datapath socket (gateway.datapath-socket) until it
+			// dials children by service (#2610 slice 5).
 			gateway.ServiceNAT64,
-			gateway.ServiceHostFW,
+			// tunnels stays: an fhrp group may name a tunnel interface, and
+			// only one process's start order puts tunnels before fhrp.
 			gateway.ServiceTunnels,
 			gateway.ServiceFHRP,
 			gateway.ServiceOverlay,
@@ -158,6 +162,21 @@ var definitions = []Definition{
 		// removed groups' VIPs deletes only what it records.
 		StateDir:   gateway.FHRPStateDir,
 		StateFiles: []string{gateway.FHRPInventoryFile},
+	},
+	{
+		// The nftables host packet filter, out of the datapath (#2610
+		// slice 12, supervisor.md (b)). It replaces its one table in a
+		// netlink transaction: CAP_NET_ADMIN, AF_UNIX for its IPC and
+		// AF_NETLINK, no inet socket. Its rules come from its own
+		// configuration; it takes no section of the desired document.
+		Name:            gateway.ServiceHostFW,
+		Class:           ClassKernel,
+		Services:        []string{gateway.ServiceHostFW},
+		Capabilities:    []uintptr{unix.CAP_NET_ADMIN},
+		AddressFamilies: []uint32{unix.AF_UNIX, unix.AF_NETLINK},
+		MemoryMax:       128 << 20,
+		CPUMax:          "100000 100000",
+		Supervised:      true,
 	},
 	{
 		Name:     WireGuardProcess,
