@@ -210,6 +210,9 @@ type storedUsersIAM struct {
 	// token: the pinned SDK v0.12.0-alpha, whose transports never return
 	// one.
 	omitToken bool
+	// omitHasMore, with omitToken, makes a paged List name neither a next
+	// token nor HasMore: only TotalCount says more users remain.
+	omitHasMore bool
 	// tokensSent records the PageToken of every List request.
 	tokensSent []string
 	pagesRead  int
@@ -303,7 +306,7 @@ func (u storedUsers) List(_ context.Context, tenantID string, req *sdkiam.ListUs
 	resp := &sdkiam.ListUsersResponse{Users: all[start:end]}
 	resp.Pagination.TotalCount = len(all)
 	if end < len(all) {
-		resp.Pagination.HasMore = true
+		resp.Pagination.HasMore = !u.client.omitHasMore
 		if !u.client.omitToken {
 			resp.Pagination.NextPageToken = strconv.Itoa(end)
 		}

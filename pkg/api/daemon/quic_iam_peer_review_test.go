@@ -107,6 +107,12 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_RefusesUnfinishedPaging(t *testi
 		assert.False(t, allowed, "a first-page match with more pages unread is refused")
 		assert.Empty(t, asked)
 	})
+	t.Run("TotalCount above the users read", func(t *testing.T) {
+		dup := &sdkiam.User{ID: "7604", TenantID: "acme", Username: "ops", Lifecycle: "active"}
+		iam := &storedUsersIAM{pageSize: 1, omitToken: true, omitHasMore: true, users: []*sdkiam.User{first, dup}}
+		_, ok := lookupCertificateUser(context.Background(), iam, "acme", certificateUserMatcher("ops", false))
+		assert.False(t, ok, "a first-page match with a duplicate beyond the page is refused")
+	})
 	t.Run("a duplicate on a later page", func(t *testing.T) {
 		dup := &sdkiam.User{ID: "7603", TenantID: "acme", Username: "ops", Lifecycle: "active"}
 		iam := &storedUsersIAM{pageSize: 1, users: []*sdkiam.User{first, other, dup}}
