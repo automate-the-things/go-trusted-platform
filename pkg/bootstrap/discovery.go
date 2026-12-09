@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/quirks"
 )
 
@@ -49,13 +50,79 @@ type DiscoveredNode struct {
 	// installer config so the installed OS selects the same quirk entry the
 	// BMC side did. Nil when the node has no BMC or the BMC named nothing.
 	HardwareIdentity *quirks.Identity `json:"hardware_identity,omitempty" yaml:"hardware_identity,omitempty"`
-	// EKCert is the optional PEM-encoded TPM Endorsement Key certificate
-	// prestaged for this hardware node. Discovery cannot yet capture a
-	// hardware EK directly, so this is supplied via the prestage input and
-	// carried into the control-plane profile so EK-bound config delivery can
-	// verify the device at boot. Hardware EK-capture UX is completed by the
-	// Phase 3a prestage flow. Empty when no EK certificate was prestaged.
+	// EKCert is the PEM-encoded TPM Endorsement Key certificate the seed
+	// sends with the node's control-plane profile. Discovery does not fill
+	// it: the seeder route refuses an EK until it is gated (see
+	// docs/plans/2608.md, build notes), so the EK discovery finds is in
+	// DiscoveredEK. It shadows NodeConfig.EKCert on purpose.
 	EKCert string `json:"ek_cert,omitempty" yaml:"ek_cert,omitempty"`
+	// DiscoveredEK is the node's EK as discovery found it, from
+	// bootstrap.yaml (ek_cert or ek_cert_file) or else from the BMC. Nil
+	// when neither had one: the node is left to first use.
+	DiscoveredEK *DiscoveredEK `json:"discovered_ek,omitempty" yaml:"discovered_ek,omitempty"`
+}
+
+// EKSource names where discovery found a node's EK certificate.
+type EKSource string
+
+const (
+	// EKSourceConfig is an EK from the node's bootstrap.yaml entry.
+	EKSourceConfig EKSource = "config"
+	// EKSourceBMC is an EK the node's BMC returned.
+	EKSourceBMC EKSource = "bmc"
+)
+
+// DiscoveredEK is a node's EK certificate with where it came from and the
+// identifier the control plane knows the device by (the certificate's
+// serial, as entities.EKSerialFromCertPEM derives it).
+type DiscoveredEK struct {
+	CertPEM string   `json:"cert_pem" yaml:"cert_pem"`
+	Source  EKSource `json:"source" yaml:"source"`
+	Serial  string   `json:"serial" yaml:"serial"`
+}
+
+// newDiscoveredEK returns the EK for certPEM, or nil when certPEM is empty
+// or not a certificate (logged, so a bad BMC answer costs only the EK).
+func newDiscoveredEK(certPEM string, source EKSource, hostname string, logger *slog.Logger) *DiscoveredEK {
+	if strings.TrimSpace(certPEM) == "" {
+		return nil
+	}
+	serial, err := entities.EKSerialFromCertPEM(certPEM)
+	if err != nil {
+		logger.Warn("bootstrap: EK certificate ignored",
+			slog.String("hostname", hostname),
+			slog.String("source", string(source)),
+			slog.String("error", err.Error()))
+		return nil
+	}
+	return &DiscoveredEK{CertPEM: certPEM, Source: source, Serial: serial}
+}
+
+// configEK returns the EK the node's bootstrap.yaml entry names, or nil.
+// A file that cannot be read is logged and leaves the node without one.
+func configEK(node *NodeConfig, logger *slog.Logger) *DiscoveredEK {
+	certPEM, err := node.ResolveEKCert()
+	if err != nil {
+		logger.Warn("bootstrap: EK certificate file unreadable",
+			slog.String("hostname", node.Hostname),
+			slog.String("error", err.Error()))
+		return nil
+	}
+	return newDiscoveredEK(certPEM, EKSourceConfig, node.Hostname, logger)
+}
+
+// bmcEK asks the node's BMC for its host TPM's EK certificate. Best
+// effort: ErrEKNotExposed, the answer of every supported vendor today, and
+// any other failure leave the node without one.
+func bmcEK(ctx context.Context, client bmc.Client, hostname string, logger *slog.Logger) *DiscoveredEK {
+	raw, err := client.EKCertificate(ctx)
+	if err != nil {
+		logger.Debug("bootstrap: BMC gave no EK certificate",
+			slog.String("hostname", hostname),
+			slog.String("error", err.Error()))
+		return nil
+	}
+	return newDiscoveredEK(string(raw), EKSourceBMC, hostname, logger)
 }
 
 // discoveryResult holds the outcome of a single node's discovery goroutine.
@@ -135,6 +202,7 @@ func DiscoverNodes(ctx context.Context, nodes []NodeConfig, logger *slog.Logger,
 				NodeConfig:     *node,
 				DiscoveredMACs: append([]string(nil), node.MACs...),
 				BMCManaged:     node.IsBMCManaged(),
+				DiscoveredEK:   configEK(node, logger),
 			}
 			continue
 		}
@@ -144,6 +212,7 @@ func DiscoverNodes(ctx context.Context, nodes []NodeConfig, logger *slog.Logger,
 				NodeConfig:     *node,
 				DiscoveredMACs: append([]string(nil), node.MACs...),
 				BMCManaged:     false,
+				DiscoveredEK:   configEK(node, logger),
 			}
 			continue
 		}
@@ -258,10 +327,15 @@ func discoverBMCNode(ctx context.Context, node *NodeConfig, tlsProvider bmc.TLSP
 	// another discovery timeout.
 	var sysInfo *bmc.SystemInfo
 	var hwIdentity *quirks.Identity
+	// The EK the operator named wins; the BMC is asked only without one.
+	ek := configEK(node, logger)
 	client, clientErr := factory.NewClient(bmcConfig)
 	if clientErr == nil {
 		defer client.Close()
 		hwIdentity = readHardwareIdentity(ctx, client, node.Hostname, logger)
+		if ek == nil {
+			ek = bmcEK(ctx, client, node.Hostname, logger)
+		}
 		info, infoErr := client.GetSystemInfo(ctx)
 		if infoErr == nil {
 			sysInfo = info
@@ -282,6 +356,7 @@ func discoverBMCNode(ctx context.Context, node *NodeConfig, tlsProvider bmc.TLSP
 		SystemInfo:       sysInfo,
 		HardwareIdentity: hwIdentity,
 		BMCManaged:       true,
+		DiscoveredEK:     ek,
 	}, nil
 }
 
