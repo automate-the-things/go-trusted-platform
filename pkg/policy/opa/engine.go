@@ -23,7 +23,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -46,14 +45,6 @@ const (
 
 	// regoFileExtension is the file extension for Rego policies.
 	regoFileExtension = ".rego"
-
-	// maxPolicyNameLength is the maximum allowed policy name length.
-	maxPolicyNameLength = 256
-)
-
-var (
-	// policyNameRegex validates policy names.
-	policyNameRegex = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]*$`)
 )
 
 // OPAEngine implements the PolicyEngine interface using Open Policy Agent.
@@ -138,7 +129,7 @@ func (e *OPAEngine) LoadPolicy(ctx context.Context, name string, content []byte)
 		return ErrEngineNotInitialized{}
 	}
 
-	if err := validatePolicyName(name); err != nil {
+	if err := ValidatePolicyName(name); err != nil {
 		return err
 	}
 
@@ -578,7 +569,7 @@ func (e *OPAEngine) readSourceModules(modules map[string][]byte) map[string]*Pol
 	out := make(map[string]*PolicyBundle, len(modules))
 	for _, name := range slices.Sorted(maps.Keys(modules)) {
 		content := modules[name]
-		if err := validatePolicyName(name); err != nil {
+		if err := ValidatePolicyName(name); err != nil {
 			slog.Warn("opa: stored policy module skipped", "policy", name, "error", err)
 			continue
 		}
@@ -727,23 +718,6 @@ func (e *OPAEngine) recompile() error {
 	e.mu.Lock()
 	e.compiler = compiler
 	e.mu.Unlock()
-
-	return nil
-}
-
-// validatePolicyName validates a policy name.
-func validatePolicyName(name string) error {
-	if name == "" {
-		return ErrInvalidPolicyName{Name: name, Reason: "name cannot be empty"}
-	}
-
-	if len(name) > maxPolicyNameLength {
-		return ErrInvalidPolicyName{Name: name, Reason: "name exceeds maximum length"}
-	}
-
-	if !policyNameRegex.MatchString(name) {
-		return ErrInvalidPolicyName{Name: name, Reason: "name must start with a letter and contain only alphanumeric characters, underscores, and hyphens"}
-	}
 
 	return nil
 }
