@@ -198,7 +198,7 @@ func TestStateManager_StoreErrors(t *testing.T) {
 	assert.False(t, ok)
 
 	store.saveErr = nil
-	require.NoError(t, sm.Register(&DeviceInfo{ID: "dev-x", MACAddress: mustMAC(t, "02:00:00:00:00:1a"), PortID: "port-x"}))
+	require.NoError(t, sm.Register(&DeviceInfo{ID: "dev-x", MACAddress: mustMAC(t, "02:00:00:00:00:1a"), PortID: "port-x", State: StateUnknown}))
 
 	store.saveErr = errors.New("disk full")
 	assert.ErrorIs(t, sm.Transition("dev-x", StateDiscovered, ""), store.saveErr)

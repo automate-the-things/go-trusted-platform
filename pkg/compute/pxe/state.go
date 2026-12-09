@@ -58,6 +58,11 @@ type StateManager struct {
 	// now is the time source for every timestamp the state machine stamps.
 	// time.Now in production; tests inject a clock they step by hand (#284).
 	now func() time.Time
+
+	// store, when set, receives every device change (#2028); storeMu
+	// orders its writes. See NewStateManagerWithStore.
+	store   DeviceStore
+	storeMu sync.Mutex
 }
 
 // NewStateManager creates a new StateManager instance.
@@ -161,6 +166,17 @@ func (sm *StateManager) Register(device *DeviceInfo) error {
 		}
 	}
 
+	// A device the store did not take is not registered: after a restart
+	// it would be unknown anyway.
+	if err := sm.persist(device.ID); err != nil {
+		if device.PortID != "" {
+			sm.byPort.CompareAndDelete(device.PortID, device.ID)
+		}
+		sm.byMAC.CompareAndDelete(macKey, device.ID)
+		sm.devices.CompareAndDelete(device.ID, entry)
+		return err
+	}
+
 	return nil
 }
 
@@ -198,7 +214,7 @@ func (sm *StateManager) Unregister(deviceID string) error {
 		sm.byPort.CompareAndDelete(entry.device.PortID, deviceID)
 	}
 
-	return nil
+	return sm.persist(deviceID)
 }
 
 // Get retrieves a device by its ID.
@@ -342,7 +358,7 @@ func (sm *StateManager) transitionWithVLAN(deviceID string, newState Provisionin
 		// Attempt atomic swap
 		if sm.devices.CompareAndSwap(deviceID, currentEntry, newEntry) {
 			sm.emitEvent(event)
-			return nil
+			return sm.persist(deviceID)
 		}
 
 		// Reload and retry if CAS failed
@@ -409,7 +425,7 @@ func (sm *StateManager) UpdateDevice(deviceID string, fn func(*DeviceInfo) error
 
 		// Attempt atomic swap
 		if sm.devices.CompareAndSwap(deviceID, entry, newEntry) {
-			return nil
+			return sm.persist(deviceID)
 		}
 		// CAS failed, retry
 	}
