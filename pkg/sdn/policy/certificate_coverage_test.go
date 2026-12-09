@@ -28,7 +28,7 @@ import (
 // correctly decoded from the canonical OIDTPNetworkZone extension.
 func TestX509PolicyExtractor_ExtractZoneFromExtension(t *testing.T) {
 	t.Parallel()
-	e := NewX509PolicyExtractor()
+	e := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()), WithPolicyExtractorDecider(testPortDecider()))
 
 	t.Run("valid zone extension", func(t *testing.T) {
 		ext, err := quicbaasca.CreateNetworkZoneExtension("production")
@@ -69,7 +69,7 @@ func TestX509PolicyExtractor_ExtractZoneFromExtension(t *testing.T) {
 // ACL path since the implementation returns a default allow rule.
 func TestX509PolicyExtractor_ExtractACLsDefaultBehaviour(t *testing.T) {
 	t.Parallel()
-	e := NewX509PolicyExtractor()
+	e := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()), WithPolicyExtractorDecider(testPortDecider()))
 
 	cert := selfSignedCert(t, x509.Certificate{})
 	acls, err := e.ExtractACLs(cert)
@@ -83,7 +83,7 @@ func TestX509PolicyExtractor_ExtractACLsDefaultBehaviour(t *testing.T) {
 // org fallback for the tenant (SPEC row 122).
 func TestX509PolicyExtractor_ExtractTenantIDFromExtension(t *testing.T) {
 	t.Parallel()
-	e := NewX509PolicyExtractor()
+	e := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()), WithPolicyExtractorDecider(testPortDecider()))
 
 	t.Run("no fallback to org", func(t *testing.T) {
 		cert := selfSignedCert(t, x509.Certificate{
@@ -126,7 +126,7 @@ func TestIsZoneDeclared_Private(t *testing.T) {
 	t.Parallel()
 
 	zones := zone.Defaults()
-	e := NewX509PolicyExtractor(WithPolicyExtractorZones(zones))
+	e := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()), WithPolicyExtractorZones(zones))
 
 	// A declared zone should not fail closed.
 	ext, err := quicbaasca.CreateNetworkZoneExtension(string(zone.ZoneControlPlane))

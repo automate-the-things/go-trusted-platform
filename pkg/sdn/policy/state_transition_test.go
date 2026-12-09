@@ -132,6 +132,7 @@ func TestProvisioningToEnrolledTransition(t *testing.T) {
 	mockFC := newRecordingFlowController()
 
 	engine, err := policy.NewEngine(policy.Config{
+		Decider:        policy.PortDeciderForTest(),
 		BridgeName:     "br0",
 		FlowController: mockFC,
 	})
@@ -172,6 +173,7 @@ func TestEnrolledToAuthorizedTransition(t *testing.T) {
 	mockFC := newRecordingFlowController()
 
 	engine, err := policy.NewEngine(policy.Config{
+		Decider:        policy.PortDeciderForTest(),
 		BridgeName:     "br0",
 		FlowController: mockFC,
 	})
@@ -230,6 +232,7 @@ func TestProvisioningVLANToProductionVLANTransition(t *testing.T) {
 	mockFC := newRecordingFlowController()
 
 	engine, err := policy.NewEngine(policy.Config{
+		Decider:        policy.PortDeciderForTest(),
 		BridgeName:     "br0",
 		FlowController: mockFC,
 	})
@@ -295,6 +298,7 @@ func TestACLRulesTransition(t *testing.T) {
 	mockFC := newRecordingFlowController()
 
 	engine, err := policy.NewEngine(policy.Config{
+		Decider:        policy.PortDeciderForTest(),
 		BridgeName:     "br0",
 		FlowController: mockFC,
 	})
@@ -389,6 +393,7 @@ func TestQuarantineNetworkTransition(t *testing.T) {
 	mockFC := newRecordingFlowController()
 
 	engine, err := policy.NewEngine(policy.Config{
+		Decider:        policy.PortDeciderForTest(),
 		BridgeName:     "br0",
 		FlowController: mockFC,
 	})
@@ -474,6 +479,7 @@ func TestDeviceProfileToSDNPolicyIntegration(t *testing.T) {
 	mockFC := newRecordingFlowController()
 
 	engine, err := policy.NewEngine(policy.Config{
+		Decider:        policy.PortDeciderForTest(),
 		BridgeName:     "br0",
 		FlowController: mockFC,
 	})
@@ -702,6 +708,7 @@ func TestStateTransitionValidation(t *testing.T) {
 	mockFC := newRecordingFlowController()
 
 	engine, err := policy.NewEngine(policy.Config{
+		Decider:        policy.PortDeciderForTest(),
 		BridgeName:     "br0",
 		FlowController: mockFC,
 	})
@@ -755,6 +762,7 @@ func TestStateTransitionValidation(t *testing.T) {
 func TestE2EPhaseSequence_ProvisioningHoldsUntilEnrolled(t *testing.T) {
 	newEngine := func() *policy.Engine {
 		engine, err := policy.NewEngine(policy.Config{
+			Decider:        policy.PortDeciderForTest(),
 			BridgeName:     "br0",
 			FlowController: newRecordingFlowController(),
 		})
