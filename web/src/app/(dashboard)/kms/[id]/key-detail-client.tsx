@@ -45,6 +45,8 @@ import { ArrowLeft, Loader2, AlertCircle, RefreshCw, Ban, CheckCircle, Trash2 } 
 
 // KeyManagementService.UpdateKeyStatus as the capabilities listing names it.
 const KEY_STATUS_OP = "PUT /api/v1/kms/keys/{name}/status";
+// KeyManagementService.GetKeyVersions as the capabilities listing names it.
+const KEY_VERSIONS_OP = "GET /api/v1/kms/keys/{name}/versions";
 
 /**
  * Key Detail Page
@@ -74,6 +76,17 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
     [id],
     { enabled: !capsLoading && readCap.enabled }
   );
+
+  // #2057: KeyManagementService.GetKeyVersions, gated on its own op.
+  const versionsCap = capability(KEY_VERSIONS_OP);
+  const versionsEnabled = !capsLoading && readCap.enabled && versionsCap.enabled;
+  const {
+    data: versionsResponse,
+    isLoading: versionsLoading,
+    error: versionsError,
+    refetch: refetchVersions,
+  } = useApi(() => kms.getKeyVersions({ keyId: id }), [id], { enabled: versionsEnabled });
+  const versions = versionsResponse?.versions ?? [];
 
   // Transform server response to UI KeyDetail. The platform KMS REST
   // handler returns the key record directly (snake_case) so the older
@@ -105,13 +118,8 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
       status: (status === 'ENABLED' ? 'active' : status === 'DISABLED' ? 'disabled' : 'active') as 'active' | 'disabled' | 'pending_deletion',
       createdAt: toIso(createdRaw),
       rotationCount: 0,
-      versions: [
-        {
-          version: metadata.version ?? key.version ?? 1,
-          createdAt: toIso(createdRaw),
-          status: status === 'ENABLED' ? 'active' as const : 'inactive' as const,
-        }
-      ],
+      // The Key Versions card reads GetKeyVersions itself (#2057).
+      versions: [],
       usageHistory: [],
       metadata: metadata.tags || {},
     };
@@ -147,6 +155,9 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
           description: status === "DISABLED" ? "Key disabled successfully" : "Key enabled successfully",
         });
         refetch();
+        if (versionsEnabled) {
+          refetchVersions();
+        }
       },
       onError: (error) => {
         toast({
@@ -391,43 +402,53 @@ export default function KeyDetailPage({ params }: { params: Promise<{ id: string
       </Card>
 
       {/* Key Versions */}
-      {keyDetail.versions.length > 0 && (
+      {versionsCap.enabled ? (
         <Card>
           <CardHeader>
             <CardTitle>Key Versions</CardTitle>
-            <CardDescription>History of key rotations</CardDescription>
+            <CardDescription>Every version of this key the server holds</CardDescription>
           </CardHeader>
           <CardContent>
-            <div className="rounded-md border">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Version</TableHead>
-                    <TableHead>Created At</TableHead>
-                    <TableHead>Status</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {keyDetail.versions.map((version) => (
-                    <TableRow key={version.version}>
-                      <TableCell className="font-medium">{version.version}</TableCell>
-                      <TableCell className="text-sm">
-                        {new Date(version.createdAt).toLocaleString()}
-                      </TableCell>
-                      <TableCell>
-                        <Badge
-                          variant={version.status === "active" ? "default" : "secondary"}
-                        >
-                          {version.status}
-                        </Badge>
-                      </TableCell>
+            {versionsError ? (
+              <p className="text-sm text-destructive">Error loading key versions: {versionsError.message}</p>
+            ) : versionsLoading && versions.length === 0 ? (
+              <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+            ) : (
+              <div className="rounded-md border">
+                <Table data-testid="kms-key-versions">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Version</TableHead>
+                      <TableHead>Algorithm</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>Created At</TableHead>
+                      <TableHead>Disabled At</TableHead>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
+                  </TableHeader>
+                  <TableBody>
+                    {versions.map((v) => (
+                      <TableRow key={v.version} data-testid={`kms-key-version-${v.version}`}>
+                        <TableCell className="font-medium">{v.version}</TableCell>
+                        <TableCell className="font-mono text-sm">{v.algorithm}</TableCell>
+                        <TableCell>
+                          <Badge variant={v.status === "ENABLED" ? "default" : "secondary"}>{v.status}</Badge>
+                        </TableCell>
+                        <TableCell className="text-sm">
+                          {v.createdAt ? new Date(v.createdAt * 1000).toLocaleString() : "—"}
+                        </TableCell>
+                        <TableCell className="text-sm">
+                          {v.disabledAt ? new Date(v.disabledAt * 1000).toLocaleString() : "—"}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
           </CardContent>
         </Card>
+      ) : (
+        <NotEnabled testId="kms-key-versions-not-enabled" title="Key versions" reason={versionsCap.reason} />
       )}
 
       {/* Usage History */}
