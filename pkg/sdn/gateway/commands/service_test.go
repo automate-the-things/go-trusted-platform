@@ -964,13 +964,15 @@ func TestServeProcess_TheProxyProcessRefusesADisabledProxy(t *testing.T) {
 	assert.Nil(t, run.built, "an empty host list would host every service")
 }
 
-func TestServeProcess_TheProvisioningProcessHostsOnlyItsSections(t *testing.T) {
+func TestServeProcess_EachProvisioningProcessHostsOnlyItsSection(t *testing.T) {
+	// provisioning split into one process per service (#2610 slice 11):
+	// the dhcp child hosts dhcp alone, although pxe is enabled beside it.
 	run := newServiceRun()
 	run.handler = &fakeServiceHandler{name: gateway.ServiceDHCP}
 	run.loaded.Gateway.PXE = &gateway.PXEServiceConfig{Enabled: true, HTTPPort: 8080}
 	opts := serviceTestOptions(t)
 
-	cancel, done := startServiceProcess(t, "provisioning", run, opts)
+	cancel, done := startServiceProcess(t, gateway.ServiceDHCP, run, opts)
 	require.Eventually(t, func() bool {
 		_, active, ok := processStatus(t, opts.socket)
 		return ok && active[gateway.ServiceDHCP]
@@ -979,9 +981,9 @@ func TestServeProcess_TheProvisioningProcessHostsOnlyItsSections(t *testing.T) {
 	cancel()
 	require.NoError(t, <-done)
 	require.Len(t, run.hardened, 1)
-	assert.Equal(t, "provisioning", run.hardened[0].Name)
-	assert.Equal(t, []string{gateway.ServiceDHCP, gateway.ServicePXE}, run.built.Gateway.HostedServices,
-		"transit is enabled but belongs to the routing process; edge is not enabled")
+	assert.Equal(t, gateway.ServiceDHCP, run.hardened[0].Name)
+	assert.Equal(t, []string{gateway.ServiceDHCP}, run.built.Gateway.HostedServices,
+		"pxe and transit are enabled but belong to their own processes; edge is not enabled")
 	assert.Nil(t, run.built.Gateway.Supervisor, "a child supervises nothing")
 }
 
