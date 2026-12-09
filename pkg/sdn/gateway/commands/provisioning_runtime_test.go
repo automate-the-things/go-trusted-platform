@@ -1,0 +1,212 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package commands
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/hostfw"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+)
+
+// fakeDHCPIPAMClient is platformd's gateway IPAM API: it holds the
+// allocations, keyed by address.
+type fakeDHCPIPAMClient struct {
+	pools    []*platformv1.IPAMPool
+	held     map[string]*platformv1.IPAllocation
+	next     string
+	released []string
+}
+
+func newFakeDHCPIPAMClient() *fakeDHCPIPAMClient {
+	return &fakeDHCPIPAMClient{
+		pools: []*platformv1.IPAMPool{{
+			Id: "pool-405", Name: "provisioning", Cidr: "10.40.5.0/24", Gateway: "10.40.5.1",
+			Zone: "provisioning", RangeStart: "10.40.5.100", RangeEnd: "10.40.5.200",
+			Reserved: []string{"10.40.5.1", "10.40.5.2/31"}, DefaultLeaseDurationNanos: int64(time.Hour),
+		}},
+		held: map[string]*platformv1.IPAllocation{},
+		next: "10.40.5.100",
+	}
+}
+
+func (f *fakeDHCPIPAMClient) ListIPAMPools(_ context.Context, zone string) ([]*platformv1.IPAMPool, error) {
+	var out []*platformv1.IPAMPool
+	for _, p := range f.pools {
+		if zone == "" || p.GetZone() == zone {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeDHCPIPAMClient) GetIPAMPool(_ context.Context, id string) (*platformv1.IPAMPool, error) {
+	for _, p := range f.pools {
+		if p.GetId() == id {
+			return p, nil
+		}
+	}
+	return nil, errors.New("rpc error: code = NotFound")
+}
+
+func (f *fakeDHCPIPAMClient) AllocateIP(_ context.Context, poolID, deviceID, hostname string) (*platformv1.IPAllocation, error) {
+	allocation := &platformv1.IPAllocation{Ip: f.next, PoolId: poolID, DeviceId: deviceID, Hostname: hostname, Status: "active"}
+	f.held[f.next] = allocation
+	return allocation, nil
+}
+
+func (f *fakeDHCPIPAMClient) ReleaseIP(_ context.Context, ip string) error {
+	f.released = append(f.released, ip)
+	delete(f.held, ip)
+	return nil
+}
+
+func (f *fakeDHCPIPAMClient) ListAllocations(_ context.Context, poolID string) ([]*platformv1.IPAllocation, error) {
+	var out []*platformv1.IPAllocation
+	for _, a := range f.held {
+		if a.GetPoolId() == poolID {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+const clientMAC = "52:54:00:12:34:56"
+
+func TestDHCPRuntimeAllocator_PoolsConvertFromThePlatform(t *testing.T) {
+	alloc := newDHCPRuntimeAllocator(newFakeDHCPIPAMClient())
+	pools, err := alloc.ListPoolsByZone(context.Background(), "provisioning")
+	require.NoError(t, err)
+	require.Len(t, pools, 1)
+	pool := pools[0]
+	assert.Equal(t, "pool-405", pool.ID)
+	assert.Equal(t, netip.MustParsePrefix("10.40.5.0/24"), pool.CIDR)
+	assert.Equal(t, netip.MustParseAddr("10.40.5.1"), pool.Gateway)
+	assert.Equal(t, netip.MustParseAddr("10.40.5.100"), pool.RangeStart)
+	assert.Equal(t, netip.MustParseAddr("10.40.5.200"), pool.RangeEnd)
+	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.40.5.1/32"), netip.MustParsePrefix("10.40.5.2/31")}, pool.Reserved)
+	assert.Equal(t, time.Hour, pool.DefaultLeaseDuration)
+
+	byID, err := alloc.GetPool(context.Background(), "pool-405")
+	require.NoError(t, err)
+	assert.Equal(t, pool, byID)
+	_, err = alloc.GetPoolByName(context.Background(), "nope")
+	assert.ErrorIs(t, err, ipam.ErrPoolNotFound)
+}
+
+func TestDHCPRuntimeAllocator_BadPoolIsATypedError(t *testing.T) {
+	client := newFakeDHCPIPAMClient()
+	client.pools[0].RangeStart = "10.40.5.x"
+	_, err := newDHCPRuntimeAllocator(client).ListPoolsByZone(context.Background(), "")
+	var bad *ErrDHCPIPAMPool
+	require.True(t, errors.As(err, &bad), "got %v", err)
+	assert.Equal(t, "range_start", bad.Field)
+}
+
+func TestDHCPRuntimeAllocator_AllocateRenewRelease(t *testing.T) {
+	ctx := context.Background()
+	client := newFakeDHCPIPAMClient()
+	alloc := newDHCPRuntimeAllocator(client)
+
+	got, err := alloc.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-405", DeviceID: clientMAC, Hostname: "node-7"})
+	require.NoError(t, err)
+	ip := netip.MustParseAddr("10.40.5.100")
+	assert.Equal(t, ip, got.IP)
+	assert.Equal(t, clientMAC, got.DeviceID)
+	require.Contains(t, client.held, "10.40.5.100", "the control plane holds the allocation")
+
+	require.NoError(t, alloc.Renew(ctx, ip), "an address the control plane still holds renews")
+	held, err := alloc.GetAllocation(ctx, ip)
+	require.NoError(t, err)
+	assert.Equal(t, got, held)
+
+	delete(client.held, "10.40.5.100")
+	assert.ErrorIs(t, alloc.Renew(ctx, ip), ipam.ErrAllocationNotFound, "an address the control plane dropped does not renew")
+	_, err = alloc.GetAllocation(ctx, ip)
+	assert.ErrorIs(t, err, ipam.ErrAllocationNotFound)
+
+	got, err = alloc.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-405", DeviceID: clientMAC})
+	require.NoError(t, err)
+	require.NoError(t, alloc.Release(ctx, got.IP))
+	assert.Equal(t, []string{"10.40.5.100"}, client.released)
+	assert.NotContains(t, client.held, "10.40.5.100")
+	assert.ErrorIs(t, alloc.Renew(ctx, got.IP), ipam.ErrAllocationNotFound)
+}
+
+func TestDHCPRuntimeAllocator_RenewOfAnUnknownAddressFails(t *testing.T) {
+	alloc := newDHCPRuntimeAllocator(newFakeDHCPIPAMClient())
+	assert.ErrorIs(t, alloc.Renew(context.Background(), netip.MustParseAddr("10.40.5.150")), ipam.ErrAllocationNotFound)
+}
+
+func TestDHCPRuntimeAllocator_AllocateSpecificOnlyGrantsTheDevicesOwnAddress(t *testing.T) {
+	ctx := context.Background()
+	client := newFakeDHCPIPAMClient()
+	client.held["10.40.5.120"] = &platformv1.IPAllocation{Ip: "10.40.5.120", PoolId: "pool-405", DeviceId: clientMAC, Status: "active"}
+	client.held["10.40.5.121"] = &platformv1.IPAllocation{Ip: "10.40.5.121", PoolId: "pool-405", DeviceId: "52:54:00:aa:bb:cc", Status: "active"}
+	alloc := newDHCPRuntimeAllocator(client)
+
+	request := func(ip string) (*ipam.Allocation, error) {
+		return alloc.AllocateSpecific(ctx, &ipam.AllocationRequest{PoolID: "pool-405", DeviceID: clientMAC, RequestedIP: netip.MustParseAddr(ip)})
+	}
+
+	got, err := request("10.40.5.120")
+	require.NoError(t, err, "a rebooting client keeps the address the control plane holds for it")
+	assert.Equal(t, netip.MustParseAddr("10.40.5.120"), got.IP)
+	require.NoError(t, alloc.Renew(ctx, got.IP))
+
+	_, err = request("10.40.5.121")
+	assert.ErrorIs(t, err, ipam.ErrIPAlreadyAllocated, "another device's address is never granted")
+
+	_, err = request("10.40.5.150")
+	var unsupported *ErrDHCPIPAMUnsupported
+	assert.True(t, errors.As(err, &unsupported), "a free address is not taken by name; got %v", err)
+}
+
+func TestDHCPRuntimeAllocator_PoolAdministrationIsRefused(t *testing.T) {
+	ctx := context.Background()
+	alloc := newDHCPRuntimeAllocator(newFakeDHCPIPAMClient())
+	var unsupported *ErrDHCPIPAMUnsupported
+	assert.True(t, errors.As(alloc.CreatePool(ctx, &ipam.Pool{}), &unsupported))
+	assert.True(t, errors.As(alloc.UpdatePool(ctx, &ipam.Pool{}), &unsupported))
+	assert.True(t, errors.As(alloc.DeletePool(ctx, "pool-405"), &unsupported))
+	_, err := alloc.ExpireInactive(ctx, "pool-405")
+	assert.True(t, errors.As(err, &unsupported))
+}
+
+func TestDHCPListeners_OnlyInTheHostingProcess(t *testing.T) {
+	cfg := &ServeConfig{Gateway: &gateway.GatewayConfig{
+		DHCP: &gateway.DHCPServiceConfig{Enabled: true, Interface: "zone405", Zone: "provisioning"},
+	}}
+	assert.Equal(t, []hostfw.Listener{{Interface: "zone405", Protocol: hostfw.ProtocolUDP, Port: 67, Comment: "dhcp server"}},
+		dhcpListeners(cfg))
+
+	cfg.Gateway.HostedServices = []string{gateway.ServiceFirewall}
+	assert.Empty(t, dhcpListeners(cfg), "a process hosting another service opens no dhcp port")
+	host := &gateway.HostRuntime{}
+	require.NoError(t, wireProvisioningRuntime(context.Background(), cfg, nil, host))
+	assert.Nil(t, host.DHCPAllocator, "nor dials platformd for it")
+
+	cfg.Gateway.HostedServices = nil
+	cfg.Gateway.DHCP.Enabled = false
+	assert.Empty(t, dhcpListeners(cfg))
+}

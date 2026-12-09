@@ -356,6 +356,9 @@ func BuildGateway(ctx context.Context, cfg *ServeConfig, logger *slog.Logger) (*
 	if err != nil {
 		return nil, err
 	}
+	if err := wireProvisioningRuntime(ctx, cfg, anchor, host); err != nil {
+		return nil, err
+	}
 	gwCfg.Host = host
 
 	gw, err := gateway.NewGateway(gwCfg)
@@ -920,6 +923,11 @@ func buildHostRuntime(cfg *ServeConfig, anchor *trust.Anchor, logger *slog.Logge
 	if hub := vpnHubListeners(cfg, resolver != nil); len(hub) > 0 {
 		inventory, _ := host.Listeners.(hostfw.StaticInventory)
 		host.Listeners = append(inventory, hub...)
+	}
+	// So is the dhcp section's server port.
+	if dhcp := dhcpListeners(cfg); len(dhcp) > 0 {
+		inventory, _ := host.Listeners.(hostfw.StaticInventory)
+		host.Listeners = append(inventory, dhcp...)
 	}
 	return host, nil
 }

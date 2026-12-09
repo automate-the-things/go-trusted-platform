@@ -2666,7 +2666,7 @@ func provisioningConfig(sup gateway.ServiceSupervisor) *gateway.GatewayConfig {
 		Enabled:    true,
 		ID:         "gw-provisioning",
 		Edge:       &gateway.EdgeConfig{Enabled: true, MaxDevices: 16, MaxServices: 16},
-		DHCP:       &gateway.DHCPServiceConfig{Enabled: true, Interface: "eth1"},
+		DHCP:       &gateway.DHCPServiceConfig{Enabled: true, Interface: "eth1", Zone: "provisioning"},
 		PXE:        &gateway.PXEServiceConfig{Enabled: true, HTTPPort: 8080},
 		Supervisor: sup,
 	}
