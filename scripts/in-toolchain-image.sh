@@ -2,99 +2,90 @@
 # Run a command in the toolchain image against a COPY of the checkout.
 #
 #   usage: scripts/in-toolchain-image.sh <image> <command...>
-#   e.g.   scripts/in-toolchain-image.sh go-trusted-platform-toolchain:abc make build
+#   e.g.   scripts/in-toolchain-image.sh go-enclave-toolchain:abc make build
+#
+# in-toolchain-template: v6 (ci-template v1.36; v5 was v1.34.1). Ships beside ci.yml; copy it to
+# scripts/ with the workflow. From go-quicraft's scripts/in-toolchain-image.sh
+# (a141c3c), with the container prefix and uid taken from the environment.
 #
 # How CI runs a stage in the devcontainer image (handbook ci-standard.md §2). A
 # CI runner reaches its Docker daemon through a socket, so a bind mount would
 # resolve on the daemon's host, where the checkout does not exist. This
 # creates the container, streams the checkout into it (`.git` included: the
-# Makefile reads the tag and hash for LDFLAGS) owned by the image's non-root
-# user, then starts it and returns the command's exit status. It works the
-# same against a local daemon; on a workstation `make docker-run CMD=...`
-# (bind mount) is the shorter path.
+# releasability tests read it) owned by the image's non-root user, then starts
+# it and returns the command's exit status. It works the same against a local
+# daemon; on a workstation `make docker-run CMD=...` (bind mount) is the
+# shorter path.
 #
-# The container is hardened where a copy-in allows it: every capability
-# dropped, no-new-privileges, bounded ulimits and pids, a non-root user, no
-# network. The root filesystem is writable only because `docker cp` cannot
-# write into a read-only one.
-#
-# The pids bound counts threads (cgroup v2). 4096 was too low on the 80-thread
-# CI hosts: gosec's package loading forks `go` processes whose threads passed
-# it, and the fork failed with "resource temporarily unavailable" (2026-10-24).
-# 16384 keeps it bounded.
+# The container keeps the integration service's posture where a copy-in allows
+# it: every capability dropped, no-new-privileges, the same ulimits and pid
+# bound, a non-root user, no network. The root filesystem is writable only
+# because `docker cp` cannot write into a read-only one.
 #
 # IN_IMAGE_NETWORK=bridge gives the container a network, for the stages that
 # must reach one: `make deps-check` asks the module proxy for the newest
 # releases, and `make security` fetches the vulnerability databases. Only then
-# are GOPROXY reopened, a writable module cache used under /gocache, and the
-# forge credentials passed through, by NAME from this environment (the four
-# variables dependency-resolution.md §6 has the runner inject), so no token
-# ever appears on a command line.
+# are GOPROXY reopened, a writable module cache mounted (below; /tmp/gomodcache
+# with CI_CACHE=off), and the forge credentials passed through, by NAME from
+# this environment (the four variables dependency-resolution.md §6 has the
+# runner inject), so no token ever appears on a command line.
 #
-# IN_IMAGE_MEMORY bounds the container's memory (default 8g), and
-# --memory-swap is set to the same size, so the container gets no swap: a
-# stage that outgrows it is OOM-killed and fails, instead of swapping the
-# shared runner host. Unbounded, `make test test-sdk-go` reached 24.2 GB and
-# `make security` 17.0 GB on a runner host, which then swapped (#1178). The
-# /tmp tmpfs is charged to the same limit. Each ci.yml step sets its own
-# size. IN_IMAGE_GOMAXPROCS (default 16) caps Go's parallelism in the
-# container: GOMAXPROCS is the default of `go build -p` and `go test -p`, so
-# it bounds how many packages compile, link and test at once, which on an
-# 80-thread host is otherwise 80. It changes no package set and no test.
-# IN_IMAGE_GOMEMLIMIT (default unset) sets GOMEMLIMIT in the container, so the
-# Go GC works hard before the cgroup limit kills a large process; govulncheck's
-# symbol scan reached 16.7 GB under 16g (#1425).
-# CI_CGROUP_PARENT (default ci.slice) is the container's --cgroup-parent, so
-# the runner host's ci.slice bounds every CI container together; without it a
-# container runs in system.slice, outside that bound (#1178). Set it empty to
-# pass no --cgroup-parent (a developer host with no ci.slice).
+# v2 (ci-template v1.22, Tenant Agent m616 item 2): the caches live in named
+# volumes on the daemon's host (ci-standard.md §6), never in the container's
+# writable layer or its 3 GB /tmp: GOCACHE at /cache/gobuild and
+# GOLANGCI_LINT_CACHE at /cache/golangci for every stage, and, for a bridge
+# stage, GOMODCACHE at /cache/gomod (a no-network stage keeps the image's own
+# read-only module cache, so it still proves the image works offline). The
+# volumes are <CI_STACK_PREFIX>cache-<class>-{gobuild,golangci,gomod}, one set
+# per repo, trust class and daemon host, kept across jobs. CI_CACHE_CLASS
+# (default pr) is `main` only for a push to main, so a pull request never
+# writes a cache that main's build reads. A new volume's root is given to
+# IN_IMAGE_UID by a helper container holding CHOWN and nothing else.
+# scripts/trim-ci-caches.sh bounds their size. CI_CACHE=off mounts none (v1).
 #
-# IN_IMAGE_COPY=<host file>:<container path> copies one more file, outside the
-# checkout, into the container before it starts, owned by the run's user: the
-# trivy image step's `docker save` archive (#1272), which is kept out of the
-# checkout so no other step streams it. The container path's directory must
-# exist once the checkout is in (e.g. /src), and must not be under /tmp, whose
-# tmpfs hides what is copied before start. Unset, nothing more is copied.
+# v3 (ci-template v1.22.2, Tenant Agent m641 item 2 and m646 item 3): the
+# stage runs in this sibling container, so the sibling holds the job slot's
+# CPU bound. The job container's cgroup cpu.max gives it (rounded up; nproc
+# when the job has no quota; IN_IMAGE_CPUS overrides), and the sibling gets
+# --cpus N with GOMAXPROCS=N and GOFLAGS=-p=N. golangci-lint's default
+# concurrency follows the container CPU quota, so lint takes N with no flag.
+# A 4-CPU slot on the Dells gives 4; never a hardcoded number.
 #
-# The container is named go-trusted-platform-ci-tc-<pid>-<random>, under the
-# prefix scripts/reap-stale-ci-stacks.sh reaps, and is removed on every exit.
-# v4 (ci-template v1.29.4 and v1.29.5, Company Agent rulings 261(c) and
-# 262(a)): Go's build and link scratch
-# (TMPDIR, GOTMPDIR) is an anonymous volume on the image's /var/tmp
-# (IN_IMAGE_SCRATCH overrides), on the daemon's data disk, not the 3 GB /tmp
-# tmpfs, and removed with the container. A scratch directory that is missing or not writable fails
-# the stage by name. A bridge stage's GOPROXY puts DEVCACHE_GOPROXY (Athens)
-# first when the runner sets it: <DEVCACHE_GOPROXY>|https://proxy.golang.org,
-# so any error falls through to the public proxy.
-# v5 (ci-template v1.34.1): no `direct` entry in that chain
-# (dependency-resolution.md, "No direct fetch, anywhere"); a private path is
-# fetched by GOPRIVATE/GONOPROXY, never through GOPROXY.
-# v6 (DS-11241): the toolchain image carries no module cache. `trivy image`
-# scans it before it is published, with secret scanning on, and the test
-# fixtures and sample keys of third-party modules in a baked cache read as
-# secrets and refused the publish; the scan is unchanged. A network=none stage
-# mounts the cache read-only at /gomodcache instead, from the volume
-# go-trusted-platform-ci-mod-<key>, where <key> is the first 16 hex of a sha256
-# over go.sum, sdk/go/go.sum and every build/tools-src/*/go.sum (sorted path
-# order). A volume without /gomodcache/.complete is populated first, once per
-# go.sum set, by one bridge container of the same image (root, the GOPROXY
-# chain and forge credentials above, only the go.mod/go.sum files and
-# build/tools-src copied in), which writes .complete last; a populate that
-# fails stops the script by name. GOPROXY stays off and the network none in
-# the stage itself. Bridge stages are unchanged: they keep the writable cache
-# under /gocache. `--modcache-volume <image>` only populates and prints the
-# volume's name, for `make docker-run` (compose.yaml).
+# v4 (ci-template v1.29.4, ruling 261(c); claude-agents #379
+# comment 157032):
+# - The sibling holds the job slot's memory bound the same way (go-qrdb, from
+#   dept-infra #1337; go-trusted-platform #1182). The job container's cgroup
+#   memory.max (8g when the job has no limit; IN_IMAGE_MEMORY, a size such as
+#   12g, overrides) becomes --memory, and --memory-swap is set to the same
+#   size, so the stage gets no swap: a stage that outgrows it is OOM-killed and
+#   fails, instead of swapping the shared runner host. A 16g job slot gives 16g.
+# - Go's build and link scratch is on disk, not the 3 GB /tmp tmpfs (go-xkms
+#   #1733, 6d40166): `make coverage` links cgo test binaries in $WORK and filled
+#   /tmp (ENOSPC "final link failed") in 8 go-xkms Devcontainer jobs on
+#   2026-10-26. An anonymous volume on the image's /var/tmp (IN_IMAGE_SCRATCH
+#   overrides the path) is TMPDIR and GOTMPDIR; it is on the daemon's data disk,
+#   and cleanup's `docker rm -v` removes it. A scratch directory the image
+#   lacks, or the run's user cannot write, fails the stage by name.
+# - A bridge stage's GOPROXY puts DEVCACHE_GOPROXY (Athens, devops.md §2a)
+#   first when the runner sets it: <DEVCACHE_GOPROXY>|https://proxy.golang.org,
+#   so a miss or an unreachable cache falls through to the public proxy.
+#   GOPRIVATE travels with it, so a private path never reaches either proxy.
+#   Unset, the chain is https://proxy.golang.org. There is no `direct` entry
+#   (v5, dependency-resolution.md, "No direct fetch, anywhere"); a private
+#   path is fetched by GOPRIVATE/GONOPROXY, never through GOPROXY.
+# - v6 (ci-template v1.36): a bridge stage also takes TRIVY_DB_REPOSITORY,
+#   TRIVY_JAVA_DB_REPOSITORY and TRIVY_INSECURE when the runner sets them (the
+#   self-hosted pools name the dev-cache ghcr mirror first, the public
+#   repositories after), so trivy's databases come from the LAN.
 #
+# The container is named <CI_STACK_PREFIX>tc-<pid>-<random>, under the prefix
+# scripts/reap-stale-ci-stacks.sh reaps (default <checkout dir>-ci-, which in CI
+# is <repo>-ci-), and is removed on every exit. IN_IMAGE_UID is the non-root
+# uid the command runs as (default 10001; devcontainer.md §5: any non-root uid).
 set -euo pipefail
 
-modcache_only=
-if [ "${1:-}" = --modcache-volume ]; then
-  modcache_only=1
-  shift
-fi
-if [ "$#" -lt 1 ] || { [ -z "$modcache_only" ] && [ "$#" -lt 2 ]; }; then
+if [ "$#" -lt 2 ]; then
   echo "usage: $0 <image> <command...>" >&2
-  echo "       $0 --modcache-volume <image>" >&2
   exit 2
 fi
 image=$1
@@ -104,9 +95,46 @@ case $network in
   none | bridge) ;;
   *) echo "IN_IMAGE_NETWORK must be none or bridge: $network" >&2; exit 2 ;;
 esac
-memory=${IN_IMAGE_MEMORY:-8g}
-if ! [[ $memory =~ ^[1-9][0-9]*[mg]$ ]]; then
-  echo "IN_IMAGE_MEMORY must be a size in m or g, e.g. 16g: $memory" >&2
+
+uid=${IN_IMAGE_UID:-10001}
+case $uid in
+  "" | 0 | *[!0-9]*) echo "IN_IMAGE_UID must be a non-root numeric uid: $uid" >&2; exit 2 ;;
+esac
+prefix=${CI_STACK_PREFIX:-$(basename "$PWD")-ci-}
+name="${prefix}tc-$$-${RANDOM}"
+cache=${CI_CACHE:-on}
+case $cache in
+  on | off) ;;
+  *) echo "CI_CACHE must be on or off: $cache" >&2; exit 2 ;;
+esac
+class=${CI_CACHE_CLASS:-pr}
+case $class in
+  pr | main) ;;
+  *) echo "CI_CACHE_CLASS must be pr or main: $class" >&2; exit 2 ;;
+esac
+cpus=${IN_IMAGE_CPUS:-}
+if [ -z "$cpus" ]; then
+  quota=max period=100000
+  if [ -r /sys/fs/cgroup/cpu.max ]; then read -r quota period < /sys/fs/cgroup/cpu.max; fi
+  case $quota in
+    max | "" | *[!0-9]*) cpus=$(nproc) ;;
+    *) cpus=$(((quota + period - 1) / period)) ;;
+  esac
+fi
+case $cpus in
+  "" | 0 | *[!0-9]*) echo "IN_IMAGE_CPUS must be a positive integer: $cpus" >&2; exit 2 ;;
+esac
+memory=${IN_IMAGE_MEMORY:-}
+if [ -z "$memory" ]; then
+  limit=max
+  if [ -r /sys/fs/cgroup/memory.max ]; then read -r limit < /sys/fs/cgroup/memory.max; fi
+  case $limit in
+    max | "" | *[!0-9]*) memory=8g ;;
+    *) memory=$limit ;;
+  esac
+fi
+if ! [[ $memory =~ ^[1-9][0-9]*[mg]?$ ]]; then
+  echo "IN_IMAGE_MEMORY must be a size in bytes, m or g, e.g. 16g: $memory" >&2
   exit 2
 fi
 scratch=${IN_IMAGE_SCRATCH:-/var/tmp}
@@ -114,42 +142,15 @@ case $scratch in
   /*) ;;
   *) echo "IN_IMAGE_SCRATCH must be an absolute path: $scratch" >&2; exit 2 ;;
 esac
-gomaxprocs=${IN_IMAGE_GOMAXPROCS:-16}
-if ! [[ $gomaxprocs =~ ^[1-9][0-9]*$ ]]; then
-  echo "IN_IMAGE_GOMAXPROCS must be a positive integer: $gomaxprocs" >&2
-  exit 2
-fi
-gomemlimit=${IN_IMAGE_GOMEMLIMIT:-}
-if [ -n "$gomemlimit" ] && ! [[ $gomemlimit =~ ^[1-9][0-9]*(B|KiB|MiB|GiB|TiB)$ ]]; then
-  echo "IN_IMAGE_GOMEMLIMIT must be a Go memory limit such as 18GiB, or empty: $gomemlimit" >&2
-  exit 2
-fi
-cgroup_parent=${CI_CGROUP_PARENT-ci.slice}
-if [ -n "$cgroup_parent" ] && ! [[ $cgroup_parent =~ ^[A-Za-z0-9][A-Za-z0-9_.@:/-]*$ ]]; then
-  echo "CI_CGROUP_PARENT must be a cgroup name such as ci.slice, or empty: $cgroup_parent" >&2
-  exit 2
-fi
-copy=${IN_IMAGE_COPY:-}
-copy_src=
-copy_dest=
-if [ -n "$copy" ]; then
-  copy_src=${copy%%:*}
-  copy_dest=${copy#*:}
-  if [ "$copy_src" = "$copy" ] || [ ! -f "$copy_src" ] ||
-    ! [[ $copy_dest =~ ^/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$ ]] || [[ $copy_dest == /tmp/* ]]; then
-    echo "IN_IMAGE_COPY must be <host file>:<absolute container path outside /tmp>: $copy" >&2
-    exit 2
-  fi
-fi
-
-uid=10001
-name="go-trusted-platform-ci-tc-$$-${RANDOM}"
 args=(
   --name "$name"
+  --cpus "$cpus"
+  --env GOMAXPROCS="$cpus"
+  --env GOFLAGS="-p=$cpus"
   --init
   --cap-drop ALL
   --security-opt no-new-privileges:true
-  --pids-limit 16384
+  --pids-limit 4096
   --memory "$memory"
   --memory-swap "$memory"
   --ulimit memlock=67108864:67108864
@@ -165,129 +166,46 @@ args=(
   --workdir /src
   --env HOME=/tmp
   --env CI="${CI:-}"
-  --env GOMAXPROCS="$gomaxprocs"
 )
-[ -n "$gomemlimit" ] && args+=(--env GOMEMLIMIT="$gomemlimit")
-if [ -n "$cgroup_parent" ]; then
-  args+=(--cgroup-parent "$cgroup_parent")
+modcache=/tmp/gomodcache
+if [ "$cache" = on ]; then
+  vols="${prefix}cache-${class}"
+  docker run --rm --network none --cap-drop ALL --cap-add CHOWN \
+    --security-opt no-new-privileges:true --user 0:0 \
+    -v "$vols-gobuild:/c/gobuild" -v "$vols-golangci:/c/golangci" -v "$vols-gomod:/c/gomod" \
+    "$image" sh -c "for d in /c/*; do [ \"\$(stat -c %u:%g \"\$d\")\" = $uid:$uid ] || chown $uid:$uid \"\$d\"; done" >/dev/null
+  args+=(
+    -v "$vols-gobuild:/cache/gobuild" --env GOCACHE=/cache/gobuild
+    -v "$vols-golangci:/cache/golangci" --env GOLANGCI_LINT_CACHE=/cache/golangci
+  )
+  if [ "$network" = bridge ]; then
+    args+=(-v "$vols-gomod:/cache/gomod")
+    modcache=/cache/gomod
+  fi
 fi
 if [ "$network" = bridge ]; then
-  # The read-only module cache volume (v6) is not mounted here: it holds only
-  # the build lists of the modules go.sum names; the stages that walk
-  # further fetch more. The writable one starts empty, so a stage downloads
-  # its whole graph (gigabytes): it goes beside the build cache on disk, not
-  # in the 3g /tmp tmpfs, where it left no room for trivy's DB (#933).
-  args+=(--env "GOPROXY=${DEVCACHE_GOPROXY:+$DEVCACHE_GOPROXY|}https://proxy.golang.org" --env GOMODCACHE=/gocache/mod)
+  # The baked module cache is read-only to the run's user and holds only the
+  # root module's build list; the nested modules deps-check walks fetch more.
+  # Athens first when the runner sets DEVCACHE_GOPROXY (v4, above).
+  args+=(--env "GOPROXY=${DEVCACHE_GOPROXY:+$DEVCACHE_GOPROXY|}https://proxy.golang.org" --env "GOMODCACHE=$modcache")
   # ci-template v1.36: the Trivy database repositories the runner sets (the
   # dev-cache ghcr mirror on the LAN first, the public ones after) travel
   # with the stage, so `make security` and `trivy image` fetch the vulnerability
   # and Java databases from the LAN instead of the internet.
-  for v in GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 \
+  for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 \
     TRIVY_DB_REPOSITORY TRIVY_JAVA_DB_REPOSITORY TRIVY_INSECURE; do
     if [ -n "${!v:-}" ]; then args+=(--env "$v"); fi
   done
 fi
 
-modname="${name}-mod"
-cleanup() { docker rm -f -v "$name" "$modname" >/dev/null 2>&1 || true; }
+cleanup() { docker rm -f -v "$name" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
-# modcache_volume: the module cache volume's name for this checkout (v6):
-# go-trusted-platform-ci-mod-<the first 16 hex of a sha256 over the contents
-# of go.sum, sdk/go/go.sum and every build/tools-src/*/go.sum, in sorted path
-# order>. A file that is missing is left out.
-modcache_volume() {
-  local f files=() sorted=() sum
-  for f in go.sum sdk/go/go.sum build/tools-src/*/go.sum; do
-    if [ -f "$f" ]; then files+=("$f"); fi
-  done
-  if [ "${#files[@]}" -gt 0 ]; then
-    mapfile -t sorted < <(printf '%s\n' "${files[@]}" | LC_ALL=C sort)
-    sum=$(cat -- "${sorted[@]}" | sha256sum)
-  else
-    sum=$(printf '' | sha256sum)
-  fi
-  printf 'go-trusted-platform-ci-mod-%s\n' "${sum:0:16}"
-}
-
-# modcache_populate <volume>: make sure the volume holds the module cache.
-# A volume with /gomodcache/.complete is used as it is. Otherwise one bridge
-# container of the same image, as root, downloads the modules of go.mod,
-# sdk/go and each build/tools-src module into it (only those files are copied
-# in), verifies them, opens the cache for reading by any uid and writes
-# .complete last. Concurrent populates of one volume are safe: the go command
-# locks the cache. A populate that fails leaves no .complete and exits here.
-modcache_populate() {
-  local vol=$1 margs v fill
-  if docker volume inspect "$vol" >/dev/null 2>&1 &&
-    docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
-      -v "$vol:/gomodcache:ro" --entrypoint test "$image" -f /gomodcache/.complete; then
-    return 0
-  fi
-  echo "in-toolchain-image: populating module cache volume $vol" >&2
-  margs=(
-    --name "$modname"
-    --init
-    --cap-drop ALL
-    --security-opt no-new-privileges:true
-    --pids-limit 16384
-    --memory "$memory"
-    --memory-swap "$memory"
-    --ulimit nofile=65536:65536
-    --tmpfs "/tmp:rw,exec,nosuid,nodev,size=3g,mode=1777"
-    --network bridge
-    --user 0:0
-    --workdir /src
-    --env HOME=/tmp
-    --env GOMAXPROCS="$gomaxprocs"
-    --env GOMODCACHE=/gomodcache
-    --env GOFLAGS=-mod=readonly
-    --env "GOPROXY=${DEVCACHE_GOPROXY:+$DEVCACHE_GOPROXY|}https://proxy.golang.org"
-    -v "$vol:/gomodcache"
-  )
-  if [ -n "$cgroup_parent" ]; then margs+=(--cgroup-parent "$cgroup_parent"); fi
-  for v in GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
-    if [ -n "${!v:-}" ]; then margs+=(--env "$v"); fi
-  done
-  # shellcheck disable=SC2016 # expands in the container, not here
-  fill='set -eu; go mod download; go mod verify; (cd sdk/go && go mod download && go mod verify); for d in build/tools-src/*/; do (cd "$d" && go mod download); done; chmod -R a+rX /gomodcache; touch /gomodcache/.complete'
-  if ! { docker volume create "$vol" >/dev/null &&
-    docker create "${margs[@]}" "$image" sh -c "$fill" >/dev/null &&
-    tar -C "$PWD" --owner=0 --group=0 --numeric-owner -cf - \
-      go.mod go.sum sdk/go/go.mod sdk/go/go.sum build/tools-src |
-    docker cp -a - "$modname:/src" &&
-      docker start -a "$modname" >&2; }; then
-    echo "in-toolchain-image: module cache volume $vol: populate failed" >&2
-    exit 1
-  fi
-  docker rm -f -v "$modname" >/dev/null 2>&1 || true
-}
-
-if [ -n "$modcache_only" ]; then
-  # The volume's name on stdout, for compose.yaml's toolchain service.
-  modvol=$(modcache_volume)
-  modcache_populate "$modvol"
-  printf '%s\n' "$modvol"
-  exit 0
-fi
-if [ "$network" = none ]; then
-  # The image carries no module cache (v6): mount this checkout's, read-only.
-  # GOPROXY stays off and the network none.
-  modvol=$(modcache_volume)
-  modcache_populate "$modvol"
-  args+=(-v "$modvol:/gomodcache:ro")
-fi
-
-# The scratch directory is checked in the container first (v4), so a missing
-# or unwritable one fails the stage here by name, not later as ENOSPC or EACCES.
+# A scratch directory the image lacks, or the run's user cannot write, fails
+# the stage here by name, not later as a tool's ENOSPC or EACCES.
 # shellcheck disable=SC2016 # expands in the container, not here
 guard='[ -d "$TMPDIR" ] && [ -w "$TMPDIR" ] || { echo "in-toolchain-image: scratch directory $TMPDIR is missing or not writable" >&2; exit 2; }'
 docker create "${args[@]}" "$image" sh -c "$guard; $*" >/dev/null
 tar -C "$PWD" --owner="$uid" --group="$uid" --numeric-owner -cf - . |
   docker cp -a - "$name:/src"
-if [ -n "$copy_src" ]; then
-  tar -C "$(dirname "$copy_src")" --owner="$uid" --group="$uid" --numeric-owner \
-    --transform "s|.*|$(basename "$copy_dest")|" -cf - "$(basename "$copy_src")" |
-    docker cp -a - "$name:$(dirname "$copy_dest")"
-fi
 docker start -a "$name"
