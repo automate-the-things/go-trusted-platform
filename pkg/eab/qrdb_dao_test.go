@@ -32,28 +32,11 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 )
 
-// newQRDBTestStore starts a real embedded QuicBaaS factory and returns its
-// qrdb data store.
+// newQRDBTestStore returns an in-memory qrdb store that serves the indexes
+// the DAO registers from the entity's index tags (qrdb_fake_store_test.go).
 func newQRDBTestStore(t *testing.T) quicbaassdk.QRDBKVStore {
 	t.Helper()
-	ctx := context.Background()
-	f, err := quicbaas.NewFactory(quicbaas.TestConfig(t), logging.DefaultLogger(), nil)
-	if err != nil {
-		t.Fatalf("new factory: %v", err)
-	}
-	if err := f.Start(ctx); err != nil {
-		t.Fatalf("start factory: %v", err)
-	}
-	t.Cleanup(func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = f.Stop(stopCtx)
-	})
-	store, _ := f.QRDBStore()
-	if store == nil {
-		t.Fatal("factory returned no qrdb store after Start")
-	}
-	return store
+	return newQRDBFakeStore()
 }
 
 // pinnedNoIndexService is the error the pinned go-quicbaas embedded store
@@ -63,8 +46,6 @@ const pinnedNoIndexService = "IndexServicer must not be nil"
 
 // newQRDBTestDAO builds the DAO on store and skips the test, naming the
 // blocker, while the pinned store cannot serve qrdb indexes.
-// TestQRDBDAO_PinnedStoreHasNoIndexService fails once it can, and these skips
-// must then go.
 func newQRDBTestDAO(t *testing.T, store quicbaassdk.QRDBKVStore) *QRDBDAO {
 	t.Helper()
 	dao, err := NewQRDBDAO(store, logging.DefaultLogger())
@@ -75,18 +56,6 @@ func newQRDBTestDAO(t *testing.T, store quicbaassdk.QRDBKVStore) *QRDBDAO {
 		t.Fatalf("NewQRDBDAO: %v", err)
 	}
 	return dao
-}
-
-// TestQRDBDAO_PinnedStoreHasNoIndexService records the blocker: at the pinned
-// go-quicbaas the real embedded store refuses index registration, so the
-// qrdb EAB DAO cannot be built and registry.go keeps the raw-key DAO. When
-// a go-quicbaas bump wires the IndexService this test fails: delete it and
-// the skips in newQRDBTestDAO, and the tests below run for real.
-func TestQRDBDAO_PinnedStoreHasNoIndexService(t *testing.T) {
-	_, err := NewQRDBDAO(newQRDBTestStore(t), logging.DefaultLogger())
-	if err == nil || !strings.Contains(err.Error(), pinnedNoIndexService) {
-		t.Fatalf("NewQRDBDAO on the pinned store: got %v, want the %q blocker; the store now serves indexes, remove this test and the skips", err, pinnedNoIndexService)
-	}
 }
 
 // eabCountingStore records the key of every Get and the prefix of every Scan

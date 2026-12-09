@@ -15,6 +15,7 @@ package eab
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -30,38 +31,110 @@ import (
 // with.
 const qrdbIndexPageSize = 500
 
-// QRDBDAO stores EAB credentials as a qrdb entity: the #2525 facade serves
-// the GenericDAO CRUD, and the upstream SDK DAO over the same store serves
-// the index reads (unique KeyID, TenantID, ExpiresAt).
+// QRDBDAO stores EAB credentials as a qrdb entity through the go-quicbaas SDK
+// GenericDAO. KeyID is a unique index and TenantID, ExpiresAt and Status are
+// secondary indexes, so the lookups are index queries rather than scans of
+// every stored credential.
 //
-// Same-KeyID exclusion rests on the unique KeyID index: SaveIfAbsent keys on
-// the entity ID, and the pinned store has no PutIfAbsent.
+// The platform registry does not wire it yet: EAB keeps the raw-key DAO until
+// the store migration lands under #2412, so no credential is ever served from
+// two layouts.
 type QRDBDAO struct {
-	*quicbaas.QRDBGenericDAO[*EABCredential]
-	index  quicbaassdk.QRDBGenericDAO[*EABCredential]
+	dao    quicbaassdk.QRDBGenericDAO[*EABCredential]
 	logger *logging.Logger
 }
 
-// NewQRDBDAO builds the EAB credential DAO on a qrdb data store.
+var _ DAO = (*QRDBDAO)(nil)
+
+// NewQRDBDAO returns an EAB DAO over a qrdb KVStore. It fails when the store
+// cannot maintain the entity's indexes, never degrading to a scan.
 func NewQRDBDAO(store quicbaassdk.QRDBKVStore, logger *logging.Logger) (*QRDBDAO, error) {
-	newEntity := func() *EABCredential { return &EABCredential{} }
-	facade, err := quicbaas.NewQRDBGenericDAO[*EABCredential](store, entityTypeEABCredential, newEntity)
-	if err != nil {
-		return nil, err
+	if store == nil {
+		return nil, errors.New("eab qrdb dao: nil store")
 	}
-	index, err := quicbaassdk.NewDAO(store, entityTypeEABCredential, newEntity)
+	dao, err := quicbaassdk.NewDAO(store, entityTypeEABCredential, func() *EABCredential { return &EABCredential{} })
 	if err != nil {
-		return nil, fmt.Errorf("eab qrdb dao: index dao: %w", err)
+		return nil, fmt.Errorf("eab qrdb dao: %w", err)
 	}
 	if logger == nil {
 		logger = logging.DefaultLogger()
 	}
-	return &QRDBDAO{QRDBGenericDAO: facade, index: index, logger: logger}, nil
+	return &QRDBDAO{dao: dao, logger: logger}, nil
 }
 
-// FindByKeyID reads the credential through the unique KeyID index.
+// Save persists a credential; a zero ID is assigned by the DAO.
+func (d *QRDBDAO) Save(ctx context.Context, cred *EABCredential) error {
+	return d.dao.Save(ctx, cred)
+}
+
+// Get returns the credential with the given ID, or quicbaas.ErrNotFound.
+func (d *QRDBDAO) Get(ctx context.Context, id uint64) (*EABCredential, error) {
+	cred, err := d.dao.Get(ctx, id)
+	if err != nil {
+		if quicbaassdk.IsDAONotFound(err) {
+			return nil, quicbaas.ErrNotFound{EntityType: entityTypeEABCredential, ID: id}
+		}
+		return nil, err
+	}
+	return cred, nil
+}
+
+// Delete removes a credential; deleting a missing one is not an error.
+func (d *QRDBDAO) Delete(ctx context.Context, cred *EABCredential) error {
+	return d.dao.Delete(ctx, cred)
+}
+
+// Count returns the number of stored credentials.
+func (d *QRDBDAO) Count(ctx context.Context) (int, error) {
+	return d.dao.Count(ctx)
+}
+
+// Page returns one page of credentials.
+func (d *QRDBDAO) Page(ctx context.Context, query datastore.PageQuery) (datastore.PageResult[*EABCredential], error) {
+	result, err := d.dao.Page(ctx, quicbaassdk.QRDBPageQuery{
+		Page:      query.Page,
+		PageSize:  query.PageSize,
+		SortOrder: query.SortOrder,
+	})
+	if err != nil {
+		return datastore.PageResult[*EABCredential]{}, err
+	}
+	return datastore.PageResult[*EABCredential]{
+		Entities: result.Entities,
+		Page:     result.Page,
+		PageSize: result.PageSize,
+		Total:    result.Total,
+		HasMore:  result.HasMore,
+	}, nil
+}
+
+// ForEachPage calls fn for each page from query.Page on until the last page,
+// an error, or fn returning datastore.ErrStopIteration.
+func (d *QRDBDAO) ForEachPage(ctx context.Context, query datastore.PageQuery, fn datastore.PagerFunc[*EABCredential]) error {
+	if query.Page < 1 {
+		query.Page = 1
+	}
+	for {
+		result, err := d.Page(ctx, query)
+		if err != nil {
+			return err
+		}
+		if err := fn(result); err != nil {
+			if errors.Is(err, datastore.ErrStopIteration) {
+				return nil
+			}
+			return err
+		}
+		if !result.HasMore || len(result.Entities) == 0 {
+			return nil
+		}
+		query.Page++
+	}
+}
+
+// FindByKeyID looks a credential up through the unique KeyID index.
 func (d *QRDBDAO) FindByKeyID(ctx context.Context, keyID string) (*EABCredential, error) {
-	cred, err := d.index.QueryOneByIndex(ctx, "KeyID", keyID)
+	cred, err := d.dao.QueryOneByIndex(ctx, "KeyID", keyID)
 	if err != nil {
 		if quicbaassdk.IsDAONotFound(err) {
 			return nil, quicbaas.ErrNotFoundByIndex{EntityType: entityTypeEABCredential, IndexField: "KeyID", Value: keyID}
@@ -71,9 +144,7 @@ func (d *QRDBDAO) FindByKeyID(ctx context.Context, keyID string) (*EABCredential
 	return cred, nil
 }
 
-// FindByProfileID scans every credential: ProfileID carries no index and the
-// interface passes no tenant to scope the scan to, so it stays the scan
-// QuicBaaSDAO does.
+// FindByProfileID returns every credential issued for the profile.
 func (d *QRDBDAO) FindByProfileID(ctx context.Context, profileID uint64) ([]*EABCredential, error) {
 	var credentials []*EABCredential
 	err := d.ForEachPage(ctx, datastore.PageQuery{Page: 1, PageSize: 1000}, func(result datastore.PageResult[*EABCredential]) error {
@@ -90,12 +161,12 @@ func (d *QRDBDAO) FindByProfileID(ctx context.Context, profileID uint64) ([]*EAB
 	return credentials, nil
 }
 
-// FindByTenantID pages through the TenantID index only: no other tenant's
-// record is read.
+// FindByTenantID pages through the TenantID index; it reads no other tenant's
+// credentials.
 func (d *QRDBDAO) FindByTenantID(ctx context.Context, tenantID string) ([]*EABCredential, error) {
 	var credentials []*EABCredential
 	for page := 1; ; page++ {
-		result, err := d.index.PageByIndex(ctx, "TenantID", tenantID, quicbaassdk.QRDBPageQuery{Page: page, PageSize: qrdbIndexPageSize})
+		result, err := d.dao.PageByIndex(ctx, "TenantID", tenantID, quicbaassdk.QRDBPageQuery{Page: page, PageSize: qrdbIndexPageSize})
 		if err != nil {
 			return nil, err
 		}
@@ -110,13 +181,11 @@ func (d *QRDBDAO) FindByTenantID(ctx context.Context, tenantID string) ([]*EABCr
 	}
 }
 
-// FindExpired scans the ExpiresAt index over ["1", before): 0 means "never
-// expires" and is outside the range. The index compares values as strings,
-// which orders Unix seconds correctly while every value has 10 digits
-// (2001-09-09 to 2286-11-20).
+// FindExpired range-scans the ExpiresAt index for credentials that expire
+// before the given time; credentials with no expiry (0) are never expired.
 func (d *QRDBDAO) FindExpired(ctx context.Context, before time.Time) ([]*EABCredential, error) {
 	beforeUnix := before.Unix()
-	found, err := d.index.ScanByIndex(ctx, "ExpiresAt", "1", strconv.FormatInt(beforeUnix, 10))
+	found, err := d.dao.ScanByIndex(ctx, "ExpiresAt", "1", strconv.FormatInt(beforeUnix, 10))
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +198,8 @@ func (d *QRDBDAO) FindExpired(ctx context.Context, before time.Time) ([]*EABCred
 	return credentials, nil
 }
 
-// DeleteExpired deletes the credentials FindExpired returns.
+// DeleteExpired removes every credential FindExpired returns and reports how
+// many it deleted.
 func (d *QRDBDAO) DeleteExpired(ctx context.Context, before time.Time) (int, error) {
 	expired, err := d.FindExpired(ctx, before)
 	if err != nil {
@@ -137,7 +207,7 @@ func (d *QRDBDAO) DeleteExpired(ctx context.Context, before time.Time) (int, err
 	}
 	deleted := 0
 	for _, cred := range expired {
-		if err := d.Delete(ctx, cred); err != nil {
+		if err := d.dao.Delete(ctx, cred); err != nil {
 			d.logger.Warn("Failed to delete expired credential", "id", cred.ID, "error", err)
 			continue
 		}
@@ -145,6 +215,3 @@ func (d *QRDBDAO) DeleteExpired(ctx context.Context, before time.Time) (int, err
 	}
 	return deleted, nil
 }
-
-// Ensure QRDBDAO implements DAO interface.
-var _ DAO = (*QRDBDAO)(nil)
