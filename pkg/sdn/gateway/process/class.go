@@ -203,18 +203,44 @@ var definitions = []Definition{
 		// exposed parser — it terminates TLS from the internet.
 		Supervised: true,
 	},
+	// Third to move, the provisioning services, one process each
+	// (supervisor.md (b)): every request they parse comes from a device not
+	// yet trusted. They were one `provisioning` process; the split is
+	// mechanical and changes no service's behaviour.
 	{
-		Name:            "provisioning",
+		Name:            gateway.ServiceEdge,
 		Class:           ClassParser,
-		Services:        []string{gateway.ServiceDHCP, gateway.ServicePXE, gateway.ServiceEdge},
+		Services:        []string{gateway.ServiceEdge},
+		AddressFamilies: serviceFamilies,
+		MemoryMax:       256 << 20,
+		CPUMax:          "100000 100000",
+		Unprivileged:    true,
+		// No capability: its device verification is outbound only and it
+		// binds no port.
+		Supervised: true,
+	},
+	{
+		Name:            gateway.ServiceDHCP,
+		Class:           ClassParser,
+		Services:        []string{gateway.ServiceDHCP},
 		Capabilities:    []uintptr{unix.CAP_NET_BIND_SERVICE},
 		AddressFamilies: serviceFamilies,
 		MemoryMax:       256 << 20,
 		CPUMax:          "100000 100000",
 		Unprivileged:    true,
-		// Third to move: one capability, for the privileged ports it
-		// answers on (DHCP 67, TFTP 69, PXE over HTTP 80), and every
-		// request it parses comes from a device not yet trusted.
+		// UDP 67; SO_BINDTODEVICE needs no capability since Linux 5.7.
+		Supervised: true,
+	},
+	{
+		Name:            gateway.ServicePXE,
+		Class:           ClassParser,
+		Services:        []string{gateway.ServicePXE},
+		Capabilities:    []uintptr{unix.CAP_NET_BIND_SERVICE},
+		AddressFamilies: serviceFamilies,
+		MemoryMax:       256 << 20,
+		CPUMax:          "100000 100000",
+		Unprivileged:    true,
+		// TFTP 69 and PXE over HTTP 80.
 		Supervised: true,
 	},
 	{
