@@ -12,7 +12,8 @@
     { label: 'IAM', icon: '\uD83D\uDC64' },
     { label: 'KMS', icon: '\uD83D\uDDDD' },
     { label: 'SDN', icon: '\uD83C\uDF10' },
-    { label: 'Compute', icon: '\u26A1' },
+    { label: 'Compute', icon: '⚡' },
+    { label: 'Registry', icon: '📦' },
   ];
 </script>
 
@@ -27,7 +28,7 @@
       <button
         class="nav-item"
         class:active={nav.active === item.label}
-        onclick={() => nav.active = item.label}
+        onclick={() => nav.go(item.label)}
       >
         <span class="nav-icon">{item.icon}</span>
         <span>{item.label}</span>

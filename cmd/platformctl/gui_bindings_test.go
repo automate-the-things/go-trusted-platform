@@ -41,3 +41,23 @@ func TestNewGUIBindingsExposesIDevID(t *testing.T) {
 		t.Error("IDevIDBinding does not share the window's connection binding")
 	}
 }
+
+// The desktop window exposes the Registry binding to its frontend, sharing
+// the window's connection. Without it window.go.main.RegistryBinding is
+// undefined in the real app and the Registry view throws on mount.
+func TestNewGUIBindings_ExposesTheRegistryBinding(t *testing.T) {
+	conn, bindings := newGUIBindings(slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	var registry *RegistryBinding
+	for _, b := range bindings {
+		if found, ok := b.(*RegistryBinding); ok {
+			registry = found
+		}
+	}
+	if registry == nil {
+		t.Fatalf("bindings = %T, want a *RegistryBinding among them", bindings)
+	}
+	if registry.conn != conn {
+		t.Fatalf("registry binding conn = %p, want the window's connection %p", registry.conn, conn)
+	}
+}
