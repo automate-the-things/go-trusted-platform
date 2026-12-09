@@ -16,15 +16,19 @@ package commands
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/netip"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/edge"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/hostfw"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	sdkdevice "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/device"
 	sdkgateway "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/gateway"
 )
 
@@ -76,18 +80,104 @@ func pxeListeners(cfg *ServeConfig) []hostfw.Listener {
 	}
 }
 
+// runsEdge reports whether this process runs the edge section.
+func runsEdge(gwCfg *gateway.GatewayConfig) bool {
+	return runs(gwCfg, gwCfg.Edge != nil && gwCfg.Edge.Enabled, gateway.ServiceEdge)
+}
+
+// edgeListeners is the edge onboarding port the host filter opens, only in
+// the process that runs edge. The listen address may name no interface, so
+// the rule matches any interface.
+func edgeListeners(cfg *ServeConfig) []hostfw.Listener {
+	if cfg == nil || cfg.Gateway == nil || !runsEdge(cfg.Gateway) {
+		return nil
+	}
+	_, portText, err := net.SplitHostPort(cfg.Gateway.Edge.Listen)
+	if err != nil {
+		return nil
+	}
+	port, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil || port == 0 {
+		return nil
+	}
+	return []hostfw.Listener{{Protocol: hostfw.ProtocolTCP, Port: uint16(port), Comment: "edge onboarding"}} // #nosec G115 -- ParseUint bounds it to 16 bits
+}
+
+// edgeDeviceClient is the part of the SDK device client the edge verifier
+// uses.
+type edgeDeviceClient interface {
+	IssueAttestationChallenge(ctx context.Context, id uint64) (*platformv1.IssueAttestationChallengeResponse, error)
+	AttestDeviceWithChallenge(ctx context.Context, id uint64, challengeID string, evidence []byte) (*platformv1.AttestDeviceResponse, error)
+}
+
+// ErrEdgeVerifier is a control-plane answer the edge verifier cannot use;
+// the device is refused.
+type ErrEdgeVerifier struct {
+	DeviceID uint64
+	Reason   string
+}
+
+func (e *ErrEdgeVerifier) Error() string {
+	return fmt.Sprintf("edge verifier: device %d: %s", e.DeviceID, e.Reason)
+}
+
+// edgeRuntimeVerifier is gateway.HostRuntime.EdgeVerifier in gatewayd: it
+// passes the challenge and the evidence to platformd's device service and
+// returns its verdict. Any error or missing answer refuses the device.
+type edgeRuntimeVerifier struct {
+	client edgeDeviceClient
+}
+
+func newEdgeRuntimeVerifier(client edgeDeviceClient) *edgeRuntimeVerifier {
+	return &edgeRuntimeVerifier{client: client}
+}
+
+// Challenge issues the control plane's single-use challenge for the device.
+func (v *edgeRuntimeVerifier) Challenge(ctx context.Context, deviceID uint64) (edge.Challenge, error) {
+	resp, err := v.client.IssueAttestationChallenge(ctx, deviceID)
+	if err != nil {
+		return edge.Challenge{}, err
+	}
+	if resp == nil || resp.GetChallengeId() == "" || len(resp.GetNonce()) == 0 {
+		return edge.Challenge{}, &ErrEdgeVerifier{DeviceID: deviceID, Reason: "control plane issued no challenge"}
+	}
+	return edge.Challenge{ID: resp.GetChallengeId(), Nonce: resp.GetNonce()}, nil
+}
+
+// Attest submits the evidence against the challenge and returns the control
+// plane's verdict; a verdict is Verified only when the control plane says so.
+func (v *edgeRuntimeVerifier) Attest(ctx context.Context, deviceID uint64, challengeID string, evidence []byte) (edge.Verdict, error) {
+	resp, err := v.client.AttestDeviceWithChallenge(ctx, deviceID, challengeID, evidence)
+	if err != nil {
+		return edge.Verdict{}, err
+	}
+	if resp == nil {
+		return edge.Verdict{}, &ErrEdgeVerifier{DeviceID: deviceID, Reason: "control plane returned no verdict"}
+	}
+	return edge.Verdict{Verified: resp.GetVerified(), Message: resp.GetMessage()}, nil
+}
+
 // wireProvisioningRuntime points the dhcp section's allocator at platformd's
 // IPAM, only in the gatewayd that runs the section: a process that hosts
 // another service dials nothing for it.
 func wireProvisioningRuntime(ctx context.Context, cfg *ServeConfig, anchor *trust.Anchor, host *gateway.HostRuntime) error {
-	if host == nil || cfg == nil || cfg.Gateway == nil || !runsDHCP(cfg.Gateway) {
+	if host == nil || cfg == nil || cfg.Gateway == nil {
+		return nil
+	}
+	dhcpHere, edgeHere := runsDHCP(cfg.Gateway), runsEdge(cfg.Gateway)
+	if !dhcpHere && !edgeHere {
 		return nil
 	}
 	client, err := dialPlatformd(ctx, overlayPlatformdConfig(cfg), anchor)
 	if err != nil {
 		return err
 	}
-	host.DHCPAllocator = newDHCPRuntimeAllocator(sdkgateway.NewClientFromGRPC(client.Gateway()))
+	if dhcpHere {
+		host.DHCPAllocator = newDHCPRuntimeAllocator(sdkgateway.NewClientFromGRPC(client.Gateway()))
+	}
+	if edgeHere {
+		host.EdgeVerifier = newEdgeRuntimeVerifier(sdkdevice.NewClientFromGRPC(client.Device()))
+	}
 	return nil
 }
 

@@ -924,8 +924,10 @@ func buildHostRuntime(cfg *ServeConfig, anchor *trust.Anchor, logger *slog.Logge
 		inventory, _ := host.Listeners.(hostfw.StaticInventory)
 		host.Listeners = append(inventory, hub...)
 	}
-	// So are the dhcp section's server port and the pxe section's boot ports.
-	if served := append(dhcpListeners(cfg), pxeListeners(cfg)...); len(served) > 0 {
+	// So are the dhcp section's server port, the pxe section's boot ports and
+	// the edge section's onboarding port.
+	served := append(dhcpListeners(cfg), pxeListeners(cfg)...)
+	if served = append(served, edgeListeners(cfg)...); len(served) > 0 {
 		inventory, _ := host.Listeners.(hostfw.StaticInventory)
 		host.Listeners = append(inventory, served...)
 	}
