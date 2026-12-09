@@ -28,8 +28,11 @@ import { Input } from '@/components/ui/input';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { IDevIDTable } from '@/components/features/devices/idevid-table';
 import { IDevIDForm } from '@/components/features/devices/idevid-form';
+import { Gated } from '@/components/features/capabilities/gated';
+import { NotEnabled } from '@/components/features/capabilities/not-enabled';
 import { useToast } from '@/hooks/use-toast';
 import { useIDevID } from '@/hooks';
+import { useCapabilities } from '@/hooks/use-capabilities';
 import type { IDevID, IDevIDFilters } from '@/types/device';
 
 export default function IDevIDPage() {
@@ -40,6 +43,10 @@ export default function IDevIDPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [filters, setFilters] = useState<IDevIDFilters>({});
+  // #2033 slice 3: the list and Issue follow the server's capabilities.
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability('GET /api/v1/idevid');
+  const listEnabled = !capsLoading && listCap.enabled;
 
   const fetchIDevIDs = async () => {
     setIsLoading(true);
@@ -76,10 +83,11 @@ export default function IDevIDPage() {
   };
 
   useEffect(() => {
+    if (!listEnabled) return;
     fetchIDevIDs();
     fetchExpiringCertificates();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filters]);
+  }, [filters, listEnabled]);
 
   const handleSuccess = () => {
     setIsDialogOpen(false);
@@ -116,12 +124,14 @@ export default function IDevIDPage() {
           </Link>
         </Button>
         <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-          <DialogTrigger asChild>
-            <Button>
-              <Plus className="mr-2 h-4 w-4" />
-              Issue IDevID
-            </Button>
-          </DialogTrigger>
+          <Gated op="POST /api/v1/idevid/generate">
+            <DialogTrigger asChild>
+              <Button>
+                <Plus className="mr-2 h-4 w-4" />
+                Issue IDevID
+              </Button>
+            </DialogTrigger>
+          </Gated>
           <DialogContent className="max-w-2xl">
             <DialogHeader>
               <DialogTitle>Issue IDevID Certificate</DialogTitle>
@@ -201,7 +211,9 @@ export default function IDevIDPage() {
         </div>
       </div>
 
-      {isLoading ? (
+      {!capsLoading && !listCap.enabled ? (
+        <NotEnabled testId="idevid-not-enabled" title="IDevID" reason={listCap.reason} />
+      ) : capsLoading || isLoading ? (
         <div className="flex items-center justify-center py-12">
           <div className="text-center">
             <div className="inline-block h-8 w-8 animate-spin rounded-full border-4 border-solid border-current border-r-transparent motion-reduce:animate-[spin_1.5s_linear_infinite]" />
