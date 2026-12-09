@@ -3,6 +3,7 @@ package dhcp
 import (
 	"context"
 	"net"
+	"net/netip"
 	"testing"
 
 	"github.com/insomniacslk/dhcp/dhcpv4"
@@ -33,7 +34,7 @@ func newPXEReplyTestHandler(t *testing.T) server4.Handler {
 		WithArchitectureFilters(map[uint16]string{PXEArchIntelX86: "undionly.kpxe"}),
 		WithIPXEScript(bootScriptURL))
 	require.NoError(t, err)
-	return srv.createHandlerFunc(plugin, boot)
+	return srv.createHandlerFunc(plugin, boot, netip.Addr{})
 }
 
 func pxeClient(arch uint16) dhcpv4.Modifier {
