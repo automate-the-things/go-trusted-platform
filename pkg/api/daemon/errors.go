@@ -1432,6 +1432,15 @@ func (e ErrPXERESTUnavailable) Error() string {
 	return "PXE REST routes unavailable: " + e.Reason
 }
 
+// ErrPXENoDatastore reports that an enabled pxe: section was configured on
+// a daemon with no platform datastore: device state and IDevID bindings
+// persist only there (#2028), so the PXE backend refuses to start.
+type ErrPXENoDatastore struct{}
+
+func (ErrPXENoDatastore) Error() string {
+	return "the PXE backend needs the platform datastore"
+}
+
 // ErrTenantBarrierShamirUnsupported is returned when InitTenantBarrier asks
 // for Shamir sharing. The per-tenant barrier initializes with its
 // deterministic credential only, and the init returns no shares, so
