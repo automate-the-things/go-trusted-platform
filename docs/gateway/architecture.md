@@ -396,9 +396,15 @@ privileged ports it answers on, and every request it parses comes from a
 device not yet trusted. None of its sections has a backend yet, so its child
 hosts the refusals and the parent relays them; a backend that lands later
 lands in the child. `datapath` (`firewall`, `nat`, `load-balancer`, `nat64`,
-`hostfw`, `tunnels`, `overlay`) moved last. It is the one supervised process
-that is not unprivileged: it keeps uid 0 with exactly `CAP_NET_ADMIN` and
-`CAP_NET_RAW`, the capabilities its kernel programming needs. Every child,
+`tunnels`, `fhrp`, `overlay`) moved last. It keeps uid 0 with exactly
+`CAP_NET_ADMIN` and `CAP_NET_RAW`, the capabilities its kernel programming
+needs. `hostfw` has since left it for a kernel-class process of its own
+(#2610 slice 12): uid 0, `CAP_NET_ADMIN` alone, `AF_UNIX` and `AF_NETLINK`
+only, since it replaces one nftables table over netlink; it takes no section
+of the desired document. `nat64` and `tunnels` stay in `datapath` for now:
+platformd reaches `nat64` only on the datapath socket, and an `fhrp` group may
+name a tunnel interface, which only one process's start order guarantees is
+up first. Every child,
 whatever its class, also runs under a seccomp filter that denies the kernel
 surface no gateway service uses (module load, mounts, namespaces, `ptrace`,
 `bpf`, `io_uring`, the keyring) and refuses a socket outside the process's
@@ -607,8 +613,10 @@ an unreadable section is **omitted and logged** rather than guessed — are in
 - **It does not serve the composed platform SDK.** Gateways terminate and route.
 - **It does not decide token authorization.** It validates broker tokens offline.
 - **It does not implement the P2P trusted network.** `pkg/sdn/gateway/p2p/` is
-  libp2p peer discovery behind the `platform_p2p` build tag. The P2P/DHT
-  designs are planned work with no implementation; do not build against them.
+  libp2p peer discovery behind the `platform_p2p` build tag, which the
+  `p2p-legacy-removal` row removes. The network plan is
+  [docs/p2p/](../p2p/README.md), with no implementation yet; its anycast
+  ingress is the `anycast-ingress` row.
 - **It does not own the port authentication state machine.** That is SDN —
   [`docs/sdn/`](../sdn/).
 - **It is not configured by `GatewayMode`.** See above.
