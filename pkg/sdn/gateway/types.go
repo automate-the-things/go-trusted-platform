@@ -778,6 +778,11 @@ type EdgeConfig struct {
 	// Enabled indicates if edge service is enabled.
 	Enabled bool `yaml:"enabled" json:"enabled" mapstructure:"enabled"`
 
+	// Listen is the host:port the onboarding listener binds (TCP). Devices
+	// not yet trusted connect here and are admitted only on the control
+	// plane's attestation verdict.
+	Listen string `yaml:"listen,omitempty" json:"listen,omitempty" mapstructure:"listen"`
+
 	// MaxDevices is the maximum number of connected devices.
 	MaxDevices int `yaml:"max-devices" json:"max_devices" mapstructure:"max-devices"`
 
@@ -800,6 +805,18 @@ func (c *EdgeConfig) Validate() error {
 		return ErrConfigurationInvalid
 	}
 	if c.MaxServices <= 0 {
+		return ErrConfigurationInvalid
+	}
+	// Peer-to-peer connectivity and service discovery are design only: a
+	// section that asks for them is refused rather than run without them.
+	if c.P2PEnabled || c.ServiceDiscoveryEnabled {
+		return ErrConfigurationInvalid
+	}
+	_, port, err := net.SplitHostPort(c.Listen)
+	if err != nil {
+		return ErrConfigurationInvalid
+	}
+	if n, err := strconv.Atoi(port); err != nil || n <= 0 || n > maxPort {
 		return ErrConfigurationInvalid
 	}
 	return nil
