@@ -1,0 +1,10 @@
+# Findings gitleaks reports that are not secrets. One fingerprint per line
+# (commit:file:rule:line); each names the commit it was found in, so an
+# entry never hides a new finding.
+#
+# fa22b6b408: TestServiceConfig_WebhookSecretMeetsTheFIPSFloor's 13- and
+# 14-byte webhook secret fixtures (the digits 0-9 then a-c or a-d),
+# test values for the FIPS HMAC key-length floor. The commit is on PR #2863's
+# branch and cannot be rewritten; the test now builds them with strings.Repeat.
+fa22b6b4088282207c8233237b8ec31f2fc769e4:pkg/compute/pxe/config_test.go:generic-api-key:368
+fa22b6b4088282207c8233237b8ec31f2fc769e4:pkg/compute/pxe/config_test.go:generic-api-key:369
