@@ -53,7 +53,7 @@ func TestClient_ListFacade(t *testing.T) {
 	assert.Error(t, err)
 
 	// A non-facade type does not read the facade: with no SDK it refuses.
-	_, _, err = c.List(ctx, "Zone", 2, "", 0)
+	_, _, err = c.List(ctx, "Device", 2, "", 0)
 	assert.ErrorIs(t, err, ErrServerNotStarted{})
 }
 
@@ -227,13 +227,13 @@ func TestClient_FacadeTypesRoundTripDAOAndClient(t *testing.T) {
 	assert.Equal(t, []byte("wa"), blob.Bytes)
 
 	// (d) A non-facade type still uses raw KV.
-	require.NoError(t, client.Put(ctx, "Zone", 5, []byte(`{"id":5}`), 0))
-	zone, found, err := client.Get(ctx, "Zone", 5, 0)
+	require.NoError(t, client.Put(ctx, "Device", 5, []byte(`{"id":5}`), 0))
+	zone, found, err := client.Get(ctx, "Device", 5, 0)
 	require.NoError(t, err)
 	require.True(t, found)
 	assert.JSONEq(t, `{"id":5}`, string(zone))
-	require.NoError(t, client.Delete(ctx, "Zone", 5, 0))
-	_, found, err = client.Get(ctx, "Zone", 5, 0)
+	require.NoError(t, client.Delete(ctx, "Device", 5, 0))
+	_, found, err = client.Get(ctx, "Device", 5, 0)
 	require.NoError(t, err)
 	assert.False(t, found)
 }
@@ -271,6 +271,6 @@ func TestClient_FacadeCRUDUsesSlashKeys(t *testing.T) {
 	assert.NotContains(t, store.data, "User/5")
 
 	// A non-facade type does not touch the facade: with no SDK it refuses.
-	err = c.Put(ctx, "Zone", 1, []byte(`{"id":1}`), 0)
+	err = c.Put(ctx, "Device", 1, []byte(`{"id":1}`), 0)
 	assert.ErrorIs(t, err, ErrServerNotStarted{})
 }
