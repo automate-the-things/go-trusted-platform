@@ -63,7 +63,7 @@ var nodeShapes = []nodeShape{
 	// (configs/platform/cluster/server*.yaml: 127.0.0.1:9053).
 	{name: "ControlPlaneLoopbackUpstream", upstreamHost: "127.0.0.1"},
 	// Worker: the zone is served by the control plane over the network
-	// (configs/platform/cluster/client*.yaml: 10.0.1.1:9053).
+	// (configs/platform/cluster/client*.yaml: 198.51.100.1:9053).
 	{name: "WorkerRemoteUpstream", upstreamHost: "127.0.0.2"},
 }
 
