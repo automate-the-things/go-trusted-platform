@@ -16,6 +16,7 @@ package commands
 import (
 	"context"
 	"fmt"
+	"math"
 	"net"
 	"net/netip"
 	"strconv"
@@ -73,11 +74,16 @@ func pxeListeners(cfg *ServeConfig) []hostfw.Listener {
 	if tftp == 0 {
 		tftp = pxeTFTPDefaultPort
 	}
-	// PXEServiceConfig.Validate bounds both ports to 1..65535.
-	return []hostfw.Listener{
-		{Interface: pxe.Interface, Protocol: hostfw.ProtocolTCP, Port: uint16(pxe.HTTPPort), Comment: "pxe http"}, // #nosec G115 -- validated port
-		{Interface: pxe.Interface, Protocol: hostfw.ProtocolUDP, Port: uint16(tftp), Comment: "pxe tftp"},         // #nosec G115 -- validated port
+	// PXEServiceConfig.Validate bounds both ports to 1..65535; a port
+	// outside that range opens no listener.
+	var listeners []hostfw.Listener
+	if httpPort := pxe.HTTPPort; httpPort >= 1 && httpPort <= math.MaxUint16 {
+		listeners = append(listeners, hostfw.Listener{Interface: pxe.Interface, Protocol: hostfw.ProtocolTCP, Port: uint16(httpPort), Comment: "pxe http"})
 	}
+	if tftp >= 1 && tftp <= math.MaxUint16 {
+		listeners = append(listeners, hostfw.Listener{Interface: pxe.Interface, Protocol: hostfw.ProtocolUDP, Port: uint16(tftp), Comment: "pxe tftp"})
+	}
+	return listeners
 }
 
 // runsEdge reports whether this process runs the edge section.
@@ -97,10 +103,10 @@ func edgeListeners(cfg *ServeConfig) []hostfw.Listener {
 		return nil
 	}
 	port, err := strconv.ParseUint(portText, 10, 16)
-	if err != nil || port == 0 {
+	if err != nil || port < 1 || port > math.MaxUint16 {
 		return nil
 	}
-	return []hostfw.Listener{{Protocol: hostfw.ProtocolTCP, Port: uint16(port), Comment: "edge onboarding"}} // #nosec G115 -- ParseUint bounds it to 16 bits
+	return []hostfw.Listener{{Protocol: hostfw.ProtocolTCP, Port: uint16(port), Comment: "edge onboarding"}}
 }
 
 // edgeDeviceClient is the part of the SDK device client the edge verifier
