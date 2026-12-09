@@ -219,19 +219,30 @@ func (g *GRPCAdapter) ActivateCredential(ctx context.Context, credentialBlob, en
 // PCRValue reads one sha256 PCR over gRPC; the attribute suite uses it as
 // the reference reader for every transport's extend.
 func (g *GRPCAdapter) PCRValue(ctx context.Context, index int) ([]byte, error) {
-	resp, err := g.tpmService().GetPCRs(ctx, &pb.GetPCRsRequest{
+	return rpcPCRValue(ctx, g.Name(), g.tpmService(), index)
+}
+
+// PCRValue reads one sha256 PCR over the Unix socket; the attribute suite
+// uses it as the reference reader when mTLS gRPC is dropped (#1989 Q3).
+func (u *UnixAdapter) PCRValue(ctx context.Context, index int) ([]byte, error) {
+	return rpcPCRValue(ctx, u.Name(), u.tpmService(), index)
+}
+
+// rpcPCRValue reads one sha256 PCR with TPMService.GetPCRs.
+func rpcPCRValue(ctx context.Context, protocol string, svc pb.TPMServiceClient, index int) ([]byte, error) {
+	resp, err := svc.GetPCRs(ctx, &pb.GetPCRsRequest{
 		Indices: []uint32{uint32(index)},
 		Bank:    pb.PCRBank_PCR_BANK_SHA256,
 	})
 	if err != nil {
-		return nil, ErrCallFailed{Protocol: g.Name(), Method: "GetPCRs", Err: err}
+		return nil, ErrCallFailed{Protocol: protocol, Method: "GetPCRs", Err: err}
 	}
 	for _, value := range resp.GetPcrValues() {
 		if value.GetIndex() == uint32(index) {
 			return value.GetValue(), nil
 		}
 	}
-	return nil, ErrCallFailed{Protocol: g.Name(), Method: "GetPCRs", Err: ErrPCRNotReturned{Index: index}}
+	return nil, ErrCallFailed{Protocol: protocol, Method: "GetPCRs", Err: ErrPCRNotReturned{Index: index}}
 }
 
 // ErrPCRNotReturned is returned when GetPCRs answers without the asked index.
