@@ -12,7 +12,8 @@
     { label: 'IAM', icon: '\uD83D\uDC64' },
     { label: 'KMS', icon: '\uD83D\uDDDD' },
     { label: 'SDN', icon: '\uD83C\uDF10' },
-    { label: 'Compute', icon: '\u26A1' },
+    { label: 'Compute', icon: '⚡' },
+    { label: 'Registry', icon: '📦' },
   ];
 </script>
 
