@@ -210,3 +210,23 @@ func TestDHCPListeners_OnlyInTheHostingProcess(t *testing.T) {
 	cfg.Gateway.DHCP.Enabled = false
 	assert.Empty(t, dhcpListeners(cfg))
 }
+
+func TestPXEListeners_OnlyInTheHostingProcess(t *testing.T) {
+	cfg := &ServeConfig{Gateway: &gateway.GatewayConfig{
+		PXE: &gateway.PXEServiceConfig{Enabled: true, Interface: "zone405", HTTPPort: 8069, TFTPPort: 6969},
+	}}
+	assert.Equal(t, []hostfw.Listener{
+		{Interface: "zone405", Protocol: hostfw.ProtocolTCP, Port: 8069, Comment: "pxe http"},
+		{Interface: "zone405", Protocol: hostfw.ProtocolUDP, Port: 6969, Comment: "pxe tftp"},
+	}, pxeListeners(cfg))
+
+	cfg.Gateway.PXE.TFTPPort = 0
+	assert.Equal(t, 69, pxeListeners(cfg)[1].Port, "an unset tftp port is 69")
+
+	cfg.Gateway.HostedServices = []string{gateway.ServiceDHCP}
+	assert.Empty(t, pxeListeners(cfg), "a process hosting another service opens no pxe port")
+
+	cfg.Gateway.HostedServices = nil
+	cfg.Gateway.PXE.Enabled = false
+	assert.Empty(t, pxeListeners(cfg))
+}
