@@ -1270,19 +1270,16 @@ Recorded because a reader will otherwise assume they are covered.
    half is dropped past that) and is only as trustworthy as the BMC's SOL
    routing: a quirk entry with the wrong `SOLPayloadInstance` yields a silent
    transcript that looks exactly like a halted host.
-9. **The seed carries no EK and no first-use flag** (#2608). Discovery reads
-   each node's EK (`NodeConfig.ResolveEKCert`, then
-   `bmc.Client.EKCertificate`) into `DiscoveredNode.DiscoveredEK`, not
-   `DiscoveredNode.EKCert`, because the seeder's create-profile route is
-   unauthenticated and refuses `ek_cert` (`ErrEKCertNotAccepted`,
-   `TestSeederContract_CreateProfile_EKCertRefused`); `ek_first_use` is not
-   accepted there for the same reason. Once that route is gated on the
-   admin client certificate (`SeederParams.ClientCertificate`), or the seed
-   moves to the admin route, `discoverBMCNode` and the manual path copy
-   `DiscoveredEK.CertPEM` into `EKCert` and the seeder sets `EKFirstUse` only
-   when there is none (`TestSeeder_SetsEKFirstUse`,
-   `TestSeeder_NodeWithEK_NoFirstUse`). Until then a bootstrapped node's
-   profile needs its EK prestaged or `ek_first_use` set by an admin.
+9. **The seed needs the admin route's scope** (#2608). The seeder creates
+   each profile through the admin-gated
+   `POST /api/v1/device/templates/{id}/create-profile`, sending the EK
+   discovery read (`DiscoveredNode.DiscoveredEK`, from `ek_cert`/
+   `ek_cert_file` or the BMC) as `ek_cert`, or `ek_first_use` when there is
+   none (`TestSeeder_SetsEKFirstUse`, `TestSeeder_NodeWithEK_NoFirstUse`).
+   The ungated `/api/v1/devices/templates/{id}/create-profile` still refuses
+   `ek_cert` (`TestSeederContract_CreateProfile_EKCertRefused`). The seed
+   therefore needs the admin client certificate
+   (`SeederParams.ClientCertificate`) to carry the `device:write` scope.
 10. **No BMC returns the host TPM's EK.** The Redfish and IPMI clients answer
     `bmc.ErrEKNotExposed` without a request (Redfish `TrustedModules` has no
     certificate); only `ek_cert` / `ek_cert_file` supply one.
