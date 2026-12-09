@@ -282,6 +282,13 @@ type supervised struct {
 	startedAt time.Time
 	// restarts are the crash times inside the current window.
 	restarts []time.Time
+	// lastExit is the cause of the last unrequested exit (noteRestart);
+	// nil while there has been none. It survives a relaunch: it is the
+	// operator's answer to "why did it restart".
+	lastExit error
+	// lastStatus is the last STATUS= text the current child sent over its
+	// notify socket; cleared when a new child is published.
+	lastStatus string
 	// backoff is the current restart delay.
 	backoff time.Duration
 	// stopping is set while stopProcess is tearing the process down. The
@@ -872,6 +879,8 @@ func (s *Supervisor) launch(ctx context.Context, proc *supervised) error {
 	proc.cancel = cancel
 	proc.startedAt = s.cfg.Clock.Now()
 	proc.failure = nil
+	// STATUS= is the current child's; a new child has said nothing yet.
+	proc.lastStatus = ""
 	proc.done = make(chan struct{})
 	done := proc.done
 	s.mu.Unlock()
@@ -1670,6 +1679,7 @@ func (s *Supervisor) noteRestart(ctx context.Context, proc *supervised, gen uint
 	// then cannot be relaunched clear its own history on every pass, so the
 	// budget would never be reached and the loop would retry forever.
 	proc.startedAt = time.Time{}
+	proc.lastExit = cause
 	proc.restarts = append(withinWindow(proc.restarts, now, s.cfg.RestartWindow), now)
 	if len(proc.restarts) > s.cfg.RestartBudget {
 		proc.failure = &ErrRestartBudgetExhausted{
@@ -1958,6 +1968,9 @@ func (s *Supervisor) readNotify(process string, notify *NotifySocket, ready chan
 			s.cfg.Logger.Warn("gatewayd supervisor: unparsable notify datagram",
 				slog.String("process", process), slog.Any("error", err))
 			continue
+		}
+		if msg.HasStatus {
+			s.recordStatus(process, notify, msg.Status)
 		}
 		if msg.Status != "" {
 			s.cfg.Logger.Debug("gatewayd supervisor: process status",
@@ -2278,6 +2291,80 @@ func (s *Supervisor) ServiceHealth(service string) error {
 	return nil
 }
 
+// recordStatus keeps a STATUS= text as the process's last status, only
+// while notify is still the current child's socket: a datagram read off a
+// replaced child's socket is not the current child's status.
+func (s *Supervisor) recordStatus(process string, notify *NotifySocket, status string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if proc, ok := s.processes[process]; ok && proc.notify == notify {
+		proc.lastStatus = status
+	}
+}
+
+// ServiceProcessView implements gateway.ProcessViewer: the supervisor's
+// own view of the process that places service, read from its records and
+// the cgroup leaf, never from the child, so it answers while the child is
+// down. The error is only for a service no process places.
+func (s *Supervisor) ServiceProcessView(service string) (gateway.ProcessView, error) {
+	def, err := DefinitionForService(service)
+	if err != nil {
+		return gateway.ProcessView{}, err
+	}
+	view := gateway.ProcessView{Process: def.Name, State: gateway.ProcessStopped}
+
+	s.mu.Lock()
+	if proc, ok := s.processes[def.Name]; ok {
+		now := s.cfg.Clock.Now()
+		view.RestartsInWindow = len(withinWindow(proc.restarts, now, s.cfg.RestartWindow))
+		view.Backoff = proc.backoff
+		view.LastExit = proc.lastExit
+		view.LastStatus = proc.lastStatus
+		if proc.child != nil {
+			view.PID = proc.child.PID()
+		}
+		view.State = processState(proc)
+	}
+	s.mu.Unlock()
+
+	if s.cfg.Cgroups.Enabled() {
+		usage, err := s.cfg.Cgroups.Memory(def.Name)
+		if err != nil {
+			view.MemoryError = err
+		} else {
+			view.Memory = &gateway.ProcessMemory{
+				Current: usage.Current,
+				Peak:    usage.Peak,
+				HasPeak: usage.HasPeak,
+				Max:     usage.Max,
+				OOM:     usage.OOM,
+				OOMKill: usage.OOMKill,
+			}
+		}
+	}
+	return view, nil
+}
+
+// processState places a supervised process in the report's states. The
+// caller holds s.mu.
+func processState(proc *supervised) gateway.ProcessState {
+	var exhausted *ErrRestartBudgetExhausted
+	switch {
+	case errors.As(proc.failure, &exhausted):
+		return gateway.ProcessExhausted
+	case proc.launching || proc.restoring:
+		return gateway.ProcessStarting
+	case proc.child != nil:
+		return gateway.ProcessRunning
+	case len(proc.wanted) > 0 && proc.failure != nil:
+		return gateway.ProcessBackoff
+	case len(proc.wanted) > 0:
+		return gateway.ProcessStarting
+	default:
+		return gateway.ProcessStopped
+	}
+}
+
 // serviceView is one service's line out of a child's Status response.
 type serviceView struct {
 	found       bool
@@ -2574,3 +2661,5 @@ func (s *Supervisor) Shutdown(ctx context.Context) error {
 
 // Supervisor implements the gateway's supervisor seam.
 var _ gateway.ServiceSupervisor = (*Supervisor)(nil)
+
+var _ gateway.ProcessViewer = (*Supervisor)(nil)
