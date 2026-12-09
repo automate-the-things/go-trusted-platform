@@ -213,6 +213,7 @@ platformctl compute get test-vm
 
 ## Key Documents
 
+- [Stack Architecture](unified-architecture.md) - Every project in the stack, embedded and remote integration, and how the system scales
 - [802.1X Authentication](sdn/802.1x.md) - Certificate-based network access
 - [Reference Architecture](architecture/reference.md) - IoT hybrid cloud reference architecture
 
