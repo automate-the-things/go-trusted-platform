@@ -27,12 +27,12 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 )
 
-// qrdbIndexPageSize is the page size FindByTenantID walks the TenantID index
-// with.
+// qrdbIndexPageSize is the page size FindByTenantID and FindByProfileID walk
+// their indexes with.
 const qrdbIndexPageSize = 500
 
 // QRDBDAO stores EAB credentials as a qrdb entity through the go-quicbaas SDK
-// GenericDAO. KeyID is a unique index and TenantID, ExpiresAt and Status are
+// GenericDAO. KeyID is a unique index and TenantID, ProfileID, ExpiresAt and Status are
 // secondary indexes, so the lookups are index queries rather than scans of
 // every stored credential.
 //
@@ -144,21 +144,24 @@ func (d *QRDBDAO) FindByKeyID(ctx context.Context, keyID string) (*EABCredential
 	return cred, nil
 }
 
-// FindByProfileID returns every credential issued for the profile.
+// FindByProfileID pages through the ProfileID index; it reads no other
+// profile's credentials and scans no tenant.
 func (d *QRDBDAO) FindByProfileID(ctx context.Context, profileID uint64) ([]*EABCredential, error) {
 	var credentials []*EABCredential
-	err := d.ForEachPage(ctx, datastore.PageQuery{Page: 1, PageSize: 1000}, func(result datastore.PageResult[*EABCredential]) error {
+	for page := 1; ; page++ {
+		result, err := d.dao.PageByIndex(ctx, "ProfileID", profileID, quicbaassdk.QRDBPageQuery{Page: page, PageSize: qrdbIndexPageSize})
+		if err != nil {
+			return nil, err
+		}
 		for _, cred := range result.Entities {
 			if cred.ProfileID == profileID {
 				credentials = append(credentials, cred)
 			}
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
+		if !result.HasMore || len(result.Entities) == 0 {
+			return credentials, nil
+		}
 	}
-	return credentials, nil
 }
 
 // FindByTenantID pages through the TenantID index; it reads no other tenant's

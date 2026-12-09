@@ -29,7 +29,7 @@ type EABCredential struct {
 	// option (a)): no Secrets client is wired for EAB, and per-field
 	// encryption of this value is an upstream (go-quicbaas) ask.
 	HMACKey   []byte `yaml:"hmac_key" json:"hmac_key"`
-	ProfileID uint64 `yaml:"profile_id" json:"profile_id"`
+	ProfileID uint64 `yaml:"profile_id" json:"profile_id" index:"true"`
 	TenantID  string `yaml:"tenant_id" json:"tenant_id" index:"true"`
 	ExpiresAt int64  `yaml:"expires_at" json:"expires_at" index:"true"`
 	Status    uint8  `yaml:"status" json:"status" index:"true"`
