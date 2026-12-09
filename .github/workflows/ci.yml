@@ -1572,7 +1572,6 @@ jobs:
     env:
       # Its own builder, as the image job's (see there).
       BUILDX_BUILDER: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-      BUILDKIT_KEEP_STORAGE: 40gb
     permissions:            # v1.77: packages: read pulls the toolchain image from ghcr.io
       contents: read
       packages: read
@@ -1615,8 +1614,9 @@ jobs:
           echo "APT_REFRESH=$(scripts/apt-refresh-key.sh)" >> "$GITHUB_ENV"
 
       # Creates the builder once per daemon and reuses it after; a second
-      # create or bootstrap racing a concurrent job's is retried. The prune
-      # also bounds what a cancelled run, whose teardown never ran, left.
+      # create or bootstrap racing a concurrent job's is retried. No job
+      # clears the shared daemon's cache: that drops other jobs' pull
+      # leases (#2749); the builder is this job's own and Tear down removes it.
       - name: Prepare the project's BuildKit builder
         run: |
           docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1 ||
@@ -1624,7 +1624,6 @@ jobs:
             docker buildx inspect "$BUILDX_BUILDER" >/dev/null
           docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
             docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
-          docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE"
 
       # The forge credentials reach the build only as the gomodauth BuildKit
       # secret, from a file outside the context.
@@ -1725,7 +1724,6 @@ jobs:
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env"
-          docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE" || true
           docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
 
   # CI audit item 5: make vet and make gosec left the lint job, each to a job
@@ -1742,7 +1740,6 @@ jobs:
     env:
       # Its own builder, as the image job's (see there).
       BUILDX_BUILDER: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-      BUILDKIT_KEEP_STORAGE: 40gb
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -1778,7 +1775,6 @@ jobs:
             docker buildx inspect "$BUILDX_BUILDER" >/dev/null
           docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
             docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
-          docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE"
 
       - name: Write the module credential file
         run: |
@@ -1809,7 +1805,6 @@ jobs:
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env"
-          docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE" || true
           docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
 
   # v1.80 (Tenant Agent order 2026-12-03 15:33Z): the gosec job (CI audit
@@ -1859,7 +1854,6 @@ jobs:
       # image tags stay shared on the daemon. pkg/arch/cibuildkit_test.go
       # checks all three in ci.yml and scans.yml.
       BUILDX_BUILDER: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-      BUILDKIT_KEEP_STORAGE: 40gb
     permissions:            # v1.77: packages: read pulls the toolchain image from ghcr.io
       contents: read
       packages: read
@@ -1918,8 +1912,9 @@ jobs:
         run: echo "IT_IMAGE=$(make -s it-image IT_WARM_CACHE=0)" >> "$GITHUB_ENV"
 
       # Creates the builder once per daemon and reuses it after; a second
-      # create or bootstrap racing a concurrent job's is retried. The prune
-      # also bounds what a cancelled run, whose teardown never ran, left.
+      # create or bootstrap racing a concurrent job's is retried. No job
+      # clears the shared daemon's cache: that drops other jobs' pull
+      # leases (#2749); the builder is this job's own and Tear down removes it.
       - name: Prepare the project's BuildKit builder
         run: |
           docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1 ||
@@ -1927,7 +1922,6 @@ jobs:
             docker buildx inspect "$BUILDX_BUILDER" >/dev/null
           docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
             docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
-          docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE"
 
       # The forge credentials reach the build only as the gomodauth BuildKit
       # secret, from a file outside the context.
@@ -2067,7 +2061,6 @@ jobs:
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/it-image.tar"
           [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null 2>&1 || true
-          docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE" || true
           docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
 
   # CI audit item 2: the image job's Go builds and the sdk/go unit tests,
@@ -2087,7 +2080,6 @@ jobs:
     env:
       # The image job's project BuildKit builder (ruling 108 (b)).
       BUILDX_BUILDER: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-      BUILDKIT_KEEP_STORAGE: 40gb
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -2135,7 +2127,6 @@ jobs:
             docker buildx inspect "$BUILDX_BUILDER" >/dev/null
           docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
             docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
-          docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE"
 
       # The forge credentials reach the build only as the gomodauth BuildKit
       # secret, from a file outside the context.
@@ -2192,7 +2183,6 @@ jobs:
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env"
-          docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE" || true
           docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
 
   # v1.42 (ruling 742 (1)): the `vuln` job (CUSTOMIZE #1425, `make vuln`,
@@ -2831,7 +2821,6 @@ jobs:
     env:
       # Its own builder, as the image job's (see there).
       BUILDX_BUILDER: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-      BUILDKIT_KEEP_STORAGE: 40gb
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -2890,7 +2879,6 @@ jobs:
             docker buildx inspect "$BUILDX_BUILDER" >/dev/null
           docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
             docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
-          docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE"
 
       - name: Write the module credential file
         run: |
@@ -3126,7 +3114,6 @@ jobs:
       IT_MEMORY: 16g
       # Its own builder, as the image job's (see there).
       BUILDX_BUILDER: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-      BUILDKIT_KEEP_STORAGE: 40gb
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -3169,7 +3156,6 @@ jobs:
             docker buildx inspect "$BUILDX_BUILDER" >/dev/null
           docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
             docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
-          docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE"
 
       # The forge credentials the runner injects (dependency-resolution.md §6)
       # reach the image build only as the gomodauth BuildKit secret, from a
@@ -3461,7 +3447,6 @@ jobs:
           GO_TRUSTED_PLATFORM_IT_IMAGE="$IT_IMAGE" docker compose -f build/docker/devcontainer/compose.yaml -p "$IT_PROJECT" down --volumes --remove-orphans ||
             echo "::warning::teardown of $IT_PROJECT failed; the next job's reaper removes what is left"
           [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null 2>&1 || true
-          docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE" || true
           docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
 
   # ==========================================================================
@@ -3494,7 +3479,6 @@ jobs:
       IT_MEMORY: 16g
       # Its own builder, as the image job's (see there).
       BUILDX_BUILDER: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
-      BUILDKIT_KEEP_STORAGE: 40gb
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -3552,7 +3536,6 @@ jobs:
             docker buildx inspect "$BUILDX_BUILDER" >/dev/null
           docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
             docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
-          docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE"
 
       - name: Write the module credential file
         run: |
@@ -3658,7 +3641,6 @@ jobs:
           fi
           rm -f "$RUNNER_TEMP/soak-project"
           [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null 2>&1 || true
-          docker buildx prune --builder "$BUILDX_BUILDER" --force --keep-storage "$BUILDKIT_KEEP_STORAGE" || true
           docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
 
   # CUSTOMIZE (FIPS 140-3, #853): the one `main`-tier job. It runs on push to
@@ -3943,14 +3925,15 @@ jobs:
       - name: Code review suites (python3 required)
         run: |
           set -eu
-          for v in 5130 5142 5144 5145 5147 5150 5152 5160 5161 51210 51211 51213 51218; do
+          for v in 5130 5142 5144 5145 5147 5150 5152 5160 5161 51210 51211 51213 51218 5180; do
             echo "== code-review-v$v-tests.py"
-            if [ "$v" = 51218 ]; then
-              # v5.12.18 takes no argument: it reads ../code-review.yml
-              # beside its own directory, so stage both in a temp tree.
+            if [ "$v" = 51218 ] || [ "$v" = 5180 ]; then
+              # v5.12.18 and v5.18.0 take no argument: they read
+              # ../code-review.yml (v5.18.0 also ../code-review-on-ci.yml)
+              # beside their own directory, so stage them in a temp tree.
               t=$(mktemp -d)
               mkdir "$t/testdata"
-              cp .github/workflows/code-review.yml "$t/"
+              cp .github/workflows/code-review.yml .github/workflows/code-review-on-ci.yml "$t/"
               cp "testdata/code-review-v$v-tests.py" "$t/testdata/"
               python3 -I "$t/testdata/code-review-v$v-tests.py"
               rm -rf "$t"
