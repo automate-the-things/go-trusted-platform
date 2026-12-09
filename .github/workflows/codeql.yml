@@ -52,12 +52,17 @@ jobs:
   analyze:
     # CUSTOMIZE (per repository): the languages GitHub's default setup
     # scanned here; go builds with autobuild, the others need no build.
+    # c-cpp (Infra 12-09): the only C source is a header under
+    # build/docker/ipxe-builder/configs, scanned without a build, as default
+    # setup did.
     name: CodeQL (${{ matrix.language }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - language: actions
+            build-mode: none
+          - language: c-cpp
             build-mode: none
           - language: go
             build-mode: autobuild
