@@ -128,17 +128,19 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_RefusesUnfinishedPaging(t *testi
 	})
 }
 
-func newIAMMTLSPeerAuthenticator(t *testing.T, roots *x509.CertPool, users ...*sdkiam.User) mtlsPeerAuthenticator {
+func newIAMMTLSPeerAuthenticator(t *testing.T, roots *x509.CertPool, users ...*sdkiam.User) quicCertificatePeerAuthenticator {
 	t.Helper()
-	peer := newTestMTLSPeerAuthenticator(t, roots)
-	peer.users = &storedUsersIAM{pageSize: 10, users: users}
+	peer := quicCertificatePeerAuthenticator{authenticator: newTestMTLSPeerAuthenticator(t, roots).authenticator}
+	if users != nil {
+		peer.users = &storedUsersIAM{pageSize: 10, users: users}
+	}
 	return peer
 }
 
-// TestMTLSPeerAuthenticator_RolesFromIAM: a certificate caller carries the
+// TestQUICCertificatePeerAuthenticator_RolesFromIAM: a certificate caller carries the
 // roles of its stored IAM user, so a non-admin user is refused by an
 // admin-gated guard (the ROLE_ADMIN check rest_service.go makes).
-func TestMTLSPeerAuthenticator_RolesFromIAM(t *testing.T) {
+func TestQUICCertificatePeerAuthenticator_RolesFromIAM(t *testing.T) {
 	t.Parallel()
 	bundle := testutil.GenerateTestTLSBundle(t)
 	chain := []*x509.Certificate{leafOf(t, bundle.ClientCert), bundle.CACert}
@@ -175,7 +177,7 @@ func TestMTLSPeerAuthenticator_RolesFromIAM(t *testing.T) {
 		assert.Error(t, err)
 	})
 	t.Run("no IAM client", func(t *testing.T) {
-		peer := newTestMTLSPeerAuthenticator(t, bundle.CAPool)
+		peer := newIAMMTLSPeerAuthenticator(t, bundle.CAPool)
 		authCtx, err := peer.AuthenticatePeer(context.Background(), chain)
 		require.NoError(t, err)
 		assert.False(t, adminGuard(authCtx), "without IAM a certificate holds no role")

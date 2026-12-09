@@ -25,14 +25,12 @@ import (
 	"strings"
 	"testing"
 
-	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 )
 
@@ -186,14 +184,7 @@ func TestDaemonREST_RegistryAdmitsTheMTLSOperator(t *testing.T) {
 		reg := &deleteRecordingRegistry{}
 		guard := restapi.NewScopeGuard(roleTokens{
 			"scoped": {Scopes: []string{"registry:read", "registry:write", "registry:delete"}, Roles: []string{"operator"}},
-		}, newIAMMTLSPeerAuthenticator(t, bundle.CAPool, &sdkiam.User{
-			ID: "7901", TenantID: "Test Platform Client", Username: "test-client",
-			Lifecycle: "active", Roles: []string{common.ROLE_ADMIN},
-		}), nil,
-			// The IAM PEP decides a certificate caller's permission (#2016);
-			// the admin gate then admits the role of the certificate's
-			// stored IAM user (#2082 review).
-			restapi.WithPeerAuthorizationChecker(allowingPeerChecker{}))
+		}, newTestMTLSPeerAuthenticator(t, bundle.CAPool), nil)
 		s.SetRegistryHandlers(statusRecordingRegistry{reg}, guard)
 		return s, reg
 	}
