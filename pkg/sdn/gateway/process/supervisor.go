@@ -2494,9 +2494,9 @@ func (s *Supervisor) kernelProcessLocked(serving bool) (*supervised, error) {
 	var datapath *supervised
 	var names []string
 	for _, proc := range s.processes {
-		// The wireguard row is kernel-class too, but it hosts the VPN
-		// planes, not the datapath.
-		if proc.def.Class != ClassKernel || proc.def.Name == WireGuardProcess || (serving && proc.client == nil) {
+		// The wireguard and hostfw rows are kernel-class too, but they
+		// take no desired document: the one that does is the datapath.
+		if proc.def.Class != ClassKernel || !proc.def.ReconcilesDesired || (serving && proc.client == nil) {
 			continue
 		}
 		names = append(names, proc.def.Name)
