@@ -290,7 +290,7 @@ func startConnector(t *testing.T, path string) (net.Conn, peercred.PidfdIdentity
 	theirs := os.NewFile(uintptr(pair[1]), "connector-child")
 	t.Cleanup(func() { _ = mine.Close() })
 
-	cmd := exec.Command(os.Args[0], "-test.run=^TestIdentityHelperProcess$") // #nosec G204 -- the test binary itself
+	cmd := exec.Command(os.Args[0], "-test.run", "^TestIdentityHelperProcess$")
 	cmd.Env = append(os.Environ(), identityHelperEnv+"="+path)
 	cmd.ExtraFiles = []*os.File{theirs}
 	if err := cmd.Start(); err != nil {
