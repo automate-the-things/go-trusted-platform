@@ -54,7 +54,9 @@ func resolveMulticall(argv []string) ([]string, error) {
 func executeArgs(argv []string) error {
 	args, err := resolveMulticall(argv)
 	if err != nil {
-		fmt.Fprintln(rootCmd.ErrOrStderr(), "Error:", err)
+		// The refusal is returned either way; a failed stderr write
+		// has nowhere better to go.
+		_, _ = fmt.Fprintln(rootCmd.ErrOrStderr(), "Error:", err)
 		return err
 	}
 	rootCmd.SetArgs(args)
