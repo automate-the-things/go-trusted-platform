@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/edge"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/hostfw"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -229,4 +230,108 @@ func TestPXEListeners_OnlyInTheHostingProcess(t *testing.T) {
 	cfg.Gateway.HostedServices = nil
 	cfg.Gateway.PXE.Enabled = false
 	assert.Empty(t, pxeListeners(cfg))
+}
+
+// fakeEdgeDeviceClient stands in for the SDK device client: it records the
+// calls and answers with the response or error the test sets.
+type fakeEdgeDeviceClient struct {
+	challenge    *platformv1.IssueAttestationChallengeResponse
+	challengeErr error
+	verdict      *platformv1.AttestDeviceResponse
+	attestErr    error
+
+	attestedID       uint64
+	attestedChalID   string
+	attestedEvidence []byte
+}
+
+func (f *fakeEdgeDeviceClient) IssueAttestationChallenge(_ context.Context, _ uint64) (*platformv1.IssueAttestationChallengeResponse, error) {
+	return f.challenge, f.challengeErr
+}
+
+func (f *fakeEdgeDeviceClient) AttestDeviceWithChallenge(_ context.Context, id uint64, challengeID string, evidence []byte) (*platformv1.AttestDeviceResponse, error) {
+	f.attestedID, f.attestedChalID, f.attestedEvidence = id, challengeID, evidence
+	return f.verdict, f.attestErr
+}
+
+func TestEdgeRuntimeVerifier_PassesTheControlPlanesChallengeAndVerdict(t *testing.T) {
+	client := &fakeEdgeDeviceClient{
+		challenge: &platformv1.IssueAttestationChallengeResponse{ChallengeId: "c-1", Nonce: []byte("nonce")},
+		verdict:   &platformv1.AttestDeviceResponse{Verified: true, Message: "ok"},
+	}
+	v := newEdgeRuntimeVerifier(client)
+
+	ch, err := v.Challenge(context.Background(), 7)
+	require.NoError(t, err)
+	assert.Equal(t, edge.Challenge{ID: "c-1", Nonce: []byte("nonce")}, ch)
+
+	verdict, err := v.Attest(context.Background(), 7, "c-1", []byte("evidence"))
+	require.NoError(t, err)
+	assert.Equal(t, edge.Verdict{Verified: true, Message: "ok"}, verdict)
+	assert.Equal(t, uint64(7), client.attestedID)
+	assert.Equal(t, "c-1", client.attestedChalID)
+	assert.Equal(t, []byte("evidence"), client.attestedEvidence)
+}
+
+func TestEdgeRuntimeVerifier_RefusesOnAnyError(t *testing.T) {
+	boom := errors.New("platformd unreachable")
+	challengeFails := map[string]*fakeEdgeDeviceClient{
+		"challenge error":    {challengeErr: boom},
+		"nil challenge":      {},
+		"no challenge id":    {challenge: &platformv1.IssueAttestationChallengeResponse{Nonce: []byte("n")}},
+		"no challenge nonce": {challenge: &platformv1.IssueAttestationChallengeResponse{ChallengeId: "c"}},
+	}
+	for name, client := range challengeFails {
+		t.Run(name, func(t *testing.T) {
+			_, err := newEdgeRuntimeVerifier(client).Challenge(context.Background(), 1)
+			assert.Error(t, err)
+		})
+	}
+
+	attestFails := map[string]*fakeEdgeDeviceClient{
+		"attest error":     {attestErr: boom, verdict: &platformv1.AttestDeviceResponse{Verified: true}},
+		"nil verdict":      {},
+		"verdict not true": {verdict: &platformv1.AttestDeviceResponse{Message: "pcr mismatch"}},
+	}
+	for name, client := range attestFails {
+		t.Run(name, func(t *testing.T) {
+			verdict, err := newEdgeRuntimeVerifier(client).Attest(context.Background(), 1, "c", []byte("e"))
+			assert.False(t, verdict.Verified, "a device is never admitted on an error or a missing verdict")
+			if name != "verdict not true" {
+				assert.Error(t, err)
+			}
+		})
+	}
+}
+
+func TestEdgeListeners_OnlyInTheHostingProcess(t *testing.T) {
+	cfg := &ServeConfig{Gateway: &gateway.GatewayConfig{
+		Edge: &gateway.EdgeConfig{Enabled: true, Listen: "0.0.0.0:7443", MaxDevices: 4, MaxServices: 1},
+	}}
+	assert.Equal(t, []hostfw.Listener{
+		{Protocol: hostfw.ProtocolTCP, Port: 7443, Comment: "edge onboarding"},
+	}, edgeListeners(cfg))
+	assert.True(t, runsEdge(cfg.Gateway))
+
+	cfg.Gateway.HostedServices = []string{gateway.ServiceDHCP}
+	assert.Empty(t, edgeListeners(cfg), "a process hosting another service opens no edge port")
+	assert.False(t, runsEdge(cfg.Gateway))
+
+	cfg.Gateway.HostedServices = []string{gateway.ServiceEdge}
+	assert.Len(t, edgeListeners(cfg), 1)
+
+	cfg.Gateway.HostedServices = nil
+	cfg.Gateway.Edge.Enabled = false
+	assert.Empty(t, edgeListeners(cfg))
+}
+
+func TestWireProvisioningRuntime_NoSectionDialsNothing(t *testing.T) {
+	host := &gateway.HostRuntime{}
+	cfg := &ServeConfig{Gateway: &gateway.GatewayConfig{
+		Edge:           &gateway.EdgeConfig{Enabled: true, Listen: "0.0.0.0:7443", MaxDevices: 4, MaxServices: 1},
+		HostedServices: []string{gateway.ServicePXE},
+	}}
+	require.NoError(t, wireProvisioningRuntime(context.Background(), cfg, nil, host))
+	assert.Nil(t, host.EdgeVerifier, "a process that does not host edge gets no verifier")
+	assert.Nil(t, host.DHCPAllocator)
 }
