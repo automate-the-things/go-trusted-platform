@@ -204,6 +204,32 @@ func (e ErrKeyAlgorithmNotSupported) Error() string {
 	return fmt.Sprintf("key algorithm %s is not supported by the KMS REST routes", e.Algorithm)
 }
 
+// ErrKeyStatusNotSupported indicates a KMS UpdateKeyStatus request names a
+// status the REST route has no name for (UNSPECIFIED, PENDING_IMPORT, or a
+// value outside the proto enum); the daemon's platform.v1 service refuses
+// the same values.
+type ErrKeyStatusNotSupported struct {
+	Status string
+}
+
+// Error implements the error interface.
+func (e ErrKeyStatusNotSupported) Error() string {
+	return fmt.Sprintf("key status %s is not supported by the KMS REST status route", e.Status)
+}
+
+// ErrKeyVersionsPagingNotSupported indicates a KMS GetKeyVersions request
+// sets limit or cursor: the webservice versions route returns every version
+// in one reply and takes neither, so a paging request is refused rather than
+// answered with a list the caller would take for one page.
+type ErrKeyVersionsPagingNotSupported struct {
+	Field string
+}
+
+// Error implements the error interface.
+func (e ErrKeyVersionsPagingNotSupported) Error() string {
+	return fmt.Sprintf("REST GetKeyVersions request cannot carry %s; the route returns every version, use gRPC to page", e.Field)
+}
+
 // ErrImportKeySpecNotSupported indicates a KMS ImportKey request sets a key
 // spec field the webservice import route cannot carry (exportable or
 // deletion_protection). Sending the rest would import a key without a

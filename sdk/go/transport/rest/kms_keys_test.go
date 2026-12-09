@@ -272,6 +272,34 @@ func TestKMSAdmin_RefusedBeforeTheWire(t *testing.T) {
 			resp:    &platformv1.ImportKeyResponse{},
 			wantErr: new(ErrImportKeySpecNotSupported),
 		},
+		{
+			name:       "UpdateKeyStatusUnspecified",
+			grpcMethod: platformv1.KeyManagementService_UpdateKeyStatus_FullMethodName,
+			req:        &platformv1.UpdateKeyStatusRequest{KeyId: "kek"},
+			resp:       &platformv1.UpdateKeyStatusResponse{},
+			wantErr:    new(ErrKeyStatusNotSupported),
+		},
+		{
+			name:       "UpdateKeyStatusPendingImport",
+			grpcMethod: platformv1.KeyManagementService_UpdateKeyStatus_FullMethodName,
+			req:        &platformv1.UpdateKeyStatusRequest{KeyId: "kek", Status: platformv1.KeyStatus_KEY_STATUS_PENDING_IMPORT},
+			resp:       &platformv1.UpdateKeyStatusResponse{},
+			wantErr:    new(ErrKeyStatusNotSupported),
+		},
+		{
+			name:       "GetKeyVersionsLimit",
+			grpcMethod: platformv1.KeyManagementService_GetKeyVersions_FullMethodName,
+			req:        &platformv1.GetKeyVersionsRequest{KeyId: "kek", Limit: 50},
+			resp:       &platformv1.GetKeyVersionsResponse{},
+			wantErr:    new(ErrKeyVersionsPagingNotSupported),
+		},
+		{
+			name:       "GetKeyVersionsCursor",
+			grpcMethod: platformv1.KeyManagementService_GetKeyVersions_FullMethodName,
+			req:        &platformv1.GetKeyVersionsRequest{KeyId: "kek", Cursor: "page-2"},
+			resp:       &platformv1.GetKeyVersionsResponse{},
+			wantErr:    new(ErrKeyVersionsPagingNotSupported),
+		},
 	}
 
 	for _, tc := range cases {
@@ -287,11 +315,16 @@ func TestKMSAdmin_RefusedBeforeTheWire(t *testing.T) {
 			if strings.Contains(err.Error(), kmsAdminSecret) {
 				t.Fatal("the refusal carries the key material")
 			}
-			if encoder, ok := restRequestEncoders[tc.grpcMethod]; ok {
-				_, encodeErr := encoder(tc.req)
-				if !errors.As(encodeErr, tc.wantErr) {
-					t.Fatalf("encoder error = %T (%v), want %T", encodeErr, encodeErr, tc.wantErr)
-				}
+			encoder := restRequestEncoders[tc.grpcMethod]
+			if route, ok := templatedRouteTable[tc.grpcMethod]; ok && route.encodeBody != nil {
+				encoder = route.encodeBody
+			}
+			if encoder == nil {
+				t.Fatalf("%s has no request encoder", tc.grpcMethod)
+			}
+			_, encodeErr := encoder(tc.req)
+			if !errors.As(encodeErr, tc.wantErr) {
+				t.Fatalf("encoder error = %T (%v), want %T", encodeErr, encodeErr, tc.wantErr)
 			}
 		})
 	}
@@ -324,6 +357,22 @@ func TestKMSAdmin_RouteClaims(t *testing.T) {
 			wantMethod: http.MethodGet,
 			wantPath:   "/api/v1/kms/backend/status",
 		},
+		{
+			name:       "UpdateKeyStatus",
+			grpcMethod: platformv1.KeyManagementService_UpdateKeyStatus_FullMethodName,
+			req:        &platformv1.UpdateKeyStatusRequest{KeyId: "kek", Status: platformv1.KeyStatus_KEY_STATUS_ENABLED},
+			resp:       &platformv1.UpdateKeyStatusResponse{},
+			wantMethod: http.MethodPut,
+			wantPath:   "/api/v1/kms/keys/kek/status",
+		},
+		{
+			name:       "GetKeyVersions",
+			grpcMethod: platformv1.KeyManagementService_GetKeyVersions_FullMethodName,
+			req:        &platformv1.GetKeyVersionsRequest{KeyId: "kek"},
+			resp:       &platformv1.GetKeyVersionsResponse{},
+			wantMethod: http.MethodGet,
+			wantPath:   "/api/v1/kms/keys/kek/versions",
+		},
 	}
 
 	for _, tc := range cases {
@@ -337,6 +386,9 @@ func TestKMSAdmin_RouteClaims(t *testing.T) {
 			}
 			if len(captured.query) != 0 {
 				t.Fatalf("query = %v, want none", captured.query)
+			}
+			if _, inBody := captured.body["key_id"]; inBody {
+				t.Fatalf("body = %v carries key_id", captured.body)
 			}
 		})
 	}
@@ -400,5 +452,101 @@ func TestKMSAdmin_ImportKey_ReplyFillsHandleAndMetadata(t *testing.T) {
 	}
 	if !resp.GetStatus().GetSuccess() {
 		t.Fatalf("status = %v", resp.GetStatus())
+	}
+}
+
+// TestKMSAdmin_UpdateKeyStatus_StatusTravelsAsItsName proves each settable
+// status travels as the route's name, following the daemon's
+// platformKMSStatusToSDK, and the version is sent only when set.
+func TestKMSAdmin_UpdateKeyStatus_StatusTravelsAsItsName(t *testing.T) {
+	cases := []struct {
+		status  platformv1.KeyStatus
+		version uint64
+		want    map[string]interface{}
+	}{
+		{platformv1.KeyStatus_KEY_STATUS_ENABLED, 0, map[string]interface{}{"status": "ENABLED"}},
+		{platformv1.KeyStatus_KEY_STATUS_DISABLED, 2, map[string]interface{}{"status": "DISABLED", "version": float64(2)}},
+		{platformv1.KeyStatus_KEY_STATUS_PENDING_DELETION, 0, map[string]interface{}{"status": "PENDING_DELETION"}},
+		{platformv1.KeyStatus_KEY_STATUS_DESTROYED, 0, map[string]interface{}{"status": "DELETED"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.status.String(), func(t *testing.T) {
+			a, captured := kmsAdapter(t, `{"key_id":"kek","version":0,"status":"ENABLED"}`)
+			err := a.Connection().Invoke(context.Background(), platformv1.KeyManagementService_UpdateKeyStatus_FullMethodName,
+				&platformv1.UpdateKeyStatusRequest{KeyId: "kek", Version: tc.version, Status: tc.status},
+				&platformv1.UpdateKeyStatusResponse{})
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if !reflect.DeepEqual(captured.body, tc.want) {
+				t.Fatalf("body = %v, want %v", captured.body, tc.want)
+			}
+		})
+	}
+}
+
+// TestKMSAdmin_KeyStatus_ReplyNamesFollowTheDaemonMapping proves each status
+// name a reply carries reads as the daemon's sdkStatusToPlatformKMS reads it.
+func TestKMSAdmin_KeyStatus_ReplyNamesFollowTheDaemonMapping(t *testing.T) {
+	cases := map[string]platformv1.KeyStatus{
+		"ENABLED":          platformv1.KeyStatus_KEY_STATUS_ENABLED,
+		"ROTATING":         platformv1.KeyStatus_KEY_STATUS_ENABLED,
+		"DISABLED":         platformv1.KeyStatus_KEY_STATUS_DISABLED,
+		"COMPROMISED":      platformv1.KeyStatus_KEY_STATUS_DISABLED,
+		"PENDING_DELETION": platformv1.KeyStatus_KEY_STATUS_PENDING_DELETION,
+		"DELETED":          platformv1.KeyStatus_KEY_STATUS_DESTROYED,
+		"SOMETHING_NEW":    platformv1.KeyStatus_KEY_STATUS_UNSPECIFIED,
+	}
+	for name, want := range cases {
+		t.Run(name, func(t *testing.T) {
+			a, _ := kmsAdapter(t, `{"key_id":"kek","version":4,"status":"`+name+`"}`)
+			resp := &platformv1.UpdateKeyStatusResponse{}
+			err := a.Connection().Invoke(context.Background(), platformv1.KeyManagementService_UpdateKeyStatus_FullMethodName,
+				&platformv1.UpdateKeyStatusRequest{KeyId: "kek", Status: platformv1.KeyStatus_KEY_STATUS_ENABLED}, resp)
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if resp.GetKeyStatus() != want || resp.GetKeyId() != "kek" || resp.GetVersion() != 4 ||
+				!resp.GetStatus().GetSuccess() {
+				t.Fatalf("reply = %v, want key status %v", resp, want)
+			}
+		})
+	}
+}
+
+// TestKMSAdmin_GetKeyVersions_ReplyFillsVersionsAndKeyID proves the versions
+// reply fills every version, the key id from the request, and one page.
+func TestKMSAdmin_GetKeyVersions_ReplyFillsVersionsAndKeyID(t *testing.T) {
+	a, _ := kmsAdapter(t, `{"versions":[`+
+		`{"version":1,"status":"DISABLED","algorithm":"ECDSA-P256","created_at":"2026-01-02T03:04:05Z","disabled_at":"2026-02-03T04:05:06Z"},`+
+		`{"version":2,"status":"ROTATING","algorithm":"ECDSA-P256","created_at":"2026-02-03T04:05:06Z","disabled_at":"0001-01-01T00:00:00Z"}]}`)
+	resp := &platformv1.GetKeyVersionsResponse{}
+	if err := a.Connection().Invoke(context.Background(), platformv1.KeyManagementService_GetKeyVersions_FullMethodName,
+		&platformv1.GetKeyVersionsRequest{KeyId: "kek"}, resp); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if resp.GetKeyId() != "kek" || resp.GetHasMore() || resp.GetNextCursor() != "" || len(resp.GetVersions()) != 2 {
+		t.Fatalf("reply = %v", resp)
+	}
+	first, second := resp.GetVersions()[0], resp.GetVersions()[1]
+	if first.GetVersion() != 1 || first.GetStatus() != platformv1.KeyStatus_KEY_STATUS_DISABLED ||
+		first.GetAlgorithm() != platformv1.KMSKeyAlgorithm_KMS_KEY_ALGORITHM_ECDSA_P256 ||
+		first.GetCreatedAt() != 1767323045 || first.GetDisabledAt() != 1770091506 {
+		t.Fatalf("first = %v", first)
+	}
+	if second.GetVersion() != 2 || second.GetStatus() != platformv1.KeyStatus_KEY_STATUS_ENABLED ||
+		second.GetCreatedAt() != 1770091506 || second.GetDisabledAt() != 0 {
+		t.Fatalf("second = %v", second)
+	}
+}
+
+// TestKMSAdmin_GetKeyVersions_MalformedReply proves a reply the decoder
+// cannot read is an error, not an empty list.
+func TestKMSAdmin_GetKeyVersions_MalformedReply(t *testing.T) {
+	a, _ := kmsAdapter(t, `{"versions":"not a list"}`)
+	err := a.Connection().Invoke(context.Background(), platformv1.KeyManagementService_GetKeyVersions_FullMethodName,
+		&platformv1.GetKeyVersionsRequest{KeyId: "kek"}, &platformv1.GetKeyVersionsResponse{})
+	if err == nil {
+		t.Fatal("a malformed versions reply decoded without error")
 	}
 }
