@@ -1,6 +1,11 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+// #2033: every op served; the gate itself is page.capability-gate.test.tsx.
+vi.mock('@/hooks/use-capabilities', () => ({
+  useCapabilities: () => ({ loading: false, error: undefined, capability: () => ({ enabled: true }) }),
+}));
+
 vi.mock('@/components/features/bmc/bmc-system-card', () => ({
   BMCSystemCard: ({ profileID }: { profileID: string }) => <div data-testid="bmc-system-card">{profileID}</div>,
 }));
@@ -16,6 +21,9 @@ vi.mock('@/components/features/bmc/bmc-provision-card', () => ({
 vi.mock('@/components/features/bmc/bmc-sensors-card', () => ({
   BMCSensorsCard: ({ profileID }: { profileID: string }) => <div data-testid="bmc-sensors-card">{profileID}</div>,
 }));
+vi.mock('@/components/features/bmc/bmc-users-card', () => ({
+  BMCUsersCard: ({ profileID }: { profileID: string }) => <div data-testid="bmc-users-card">{profileID}</div>,
+}));
 vi.mock('@/components/features/bmc/bmc-web-cert-card', () => ({
   BMCWebCertCard: ({ profileID }: { profileID: string }) => <div data-testid="bmc-web-cert-card">{profileID}</div>,
 }));
@@ -29,6 +37,7 @@ const CARDS = [
   'bmc-provision-card',
   'bmc-sensors-card',
   'bmc-web-cert-card',
+  'bmc-users-card',
 ];
 
 afterEach(() => {
@@ -44,7 +53,7 @@ describe('BMCPage', () => {
     }
   });
 
-  it('renders the six BMC cards for the profile ID typed in', () => {
+  it('renders the seven BMC cards for the profile ID typed in', () => {
     render(<BMCPage />);
     fireEvent.change(screen.getByLabelText('BMC profile ID'), { target: { value: '1' } });
     for (const id of CARDS) {

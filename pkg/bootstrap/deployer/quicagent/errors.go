@@ -25,6 +25,21 @@ func (e ErrInvalidTLSConfig) Error() string {
 	return "quicagent: invalid TLS configuration: " + e.Reason
 }
 
+// ErrDeployerNotAllowed is returned when a client certificate the agent's
+// CA signed carries none of the deployer names the agent serves as a DNS
+// SAN. The agent refuses the connection before it accepts any stream.
+type ErrDeployerNotAllowed struct {
+	// Names are the DNS SANs of the client leaf; empty without one.
+	Names []string
+}
+
+func (e ErrDeployerNotAllowed) Error() string {
+	if len(e.Names) == 0 {
+		return "quicagent: deployer not allowed: the client certificate names no deployer"
+	}
+	return fmt.Sprintf("quicagent: deployer not allowed: %q is not a deployer this agent serves", e.Names)
+}
+
 // ErrConnect is returned when the client cannot reach or authenticate to
 // the agent.
 type ErrConnect struct {
