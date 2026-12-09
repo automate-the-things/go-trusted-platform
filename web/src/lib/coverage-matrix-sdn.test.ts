@@ -78,9 +78,9 @@ describe('coverage matrix: SDNService bridge and port rows (#2064)', () => {
     const bridgesSpecPath = path.resolve(process.cwd(), 'e2e/real-server/sdn-bridges.spec.ts');
     expect(fs.existsSync(bridgesSpecPath), bridgesSpec).toBe(true);
     // #2065: item 28 names both zones specs.
-    for (const spec of ['networking-zones.spec.ts', 'network-zones.spec.ts']) {
-      const specPath = path.resolve(process.cwd(), 'e2e/real-server', spec);
-      expect(fs.existsSync(specPath), spec).toBe(true);
-    }
+    const zonesSpecPath = path.resolve(process.cwd(), 'e2e/real-server/networking-zones.spec.ts');
+    expect(fs.existsSync(zonesSpecPath), 'networking-zones.spec.ts').toBe(true);
+    const zonesCapsSpecPath = path.resolve(process.cwd(), 'e2e/real-server/network-zones.spec.ts');
+    expect(fs.existsSync(zonesCapsSpecPath), 'network-zones.spec.ts').toBe(true);
   });
 });
