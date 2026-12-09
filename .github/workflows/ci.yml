@@ -670,12 +670,18 @@ env:
   DOCS_ONLY_PATTERN: '(\.md$|^docs/)'
   # v1.76 (Tenant Agent order 17:34Z, item 412): a ci:full pull request runs
   # the Integration job only when a changed file matches this extended
-  # regex. CUSTOMIZE: narrow it to the paths the integration tests exercise
-  # (the packages they import, their compose files, the image inputs). The
-  # default matches every file, so every ci:full PR runs Integration. The
+  # regex. CUSTOMIZE (Refs #2896): narrowed to the paths the integration
+  # tests exercise: test/integration, the module packages that
+  # `go list -deps -test -tags "integration $(make -s print-build-tags)"
+  # ./test/integration/...` and the platformd, platformctl and gatewayd
+  # builds of run-integration-tests.sh reach (one pkg/, internal/ or cmd/
+  # directory each, never all of pkg/), sdk/go, the devcontainer image and
+  # compose inputs and the scripts the integration job runs, go.mod/go.sum,
+  # the Makefile and this workflow. A web/, sdk/javascript/, docs/ or
+  # configs/ change no longer runs Integration on a ci:full PR. The
   # merge_group run and main never read it: they are always the full tier.
   # Here it gates the integration-image and integration jobs.
-  INTEGRATION_PATTERN: '.'
+  INTEGRATION_PATTERN: '^(test/integration/|cmd/(gatewayd|platformctl|platformd)/|internal/(adapters|ca|quicbaas|xkms)/|pkg/(acme|api|app|appservices|attestation|auth|authenticode|barrier|bmc|bootstrap|ca|cli|cluster|common|compute|config|crypto|daemon|device|diskimage|disklessroot|dns|eab|fips|firstboot|health|ima|initrd|installer|ipxe|iso|log|logging|memguard|modulesign|ntp|partition|platform|policy|provisioning|proxy|qemu|quirks|registry|rpibootsig|rpinetboot|sdn|secureboot|securewipe|security|serializer|storage|store|switch|swtpm|sysstats|tenant|testenv|testutil|tpmowner|trust|uefi|uki|util|vpn|vtpm|webserver|webservice)/|sdk/go/|build/docker/devcontainer/|build/tools-src/|scripts/(tool-pins|apt-refresh-key|apk-index-sum|touched-features|in-toolchain-image)\.sh$|scripts/foreignfailures/|go\.(mod|sum)$|Makefile$|\.dockerignore$|\.github/workflows/ci\.yml$)'
   # CI Wave 1 (DS-11236): on a pull request the image job leases, and builds
   # when missing, the integration image only when a changed file matches this
   # extended regex (preflight's it_inputs). CUSTOMIZE: the files the
