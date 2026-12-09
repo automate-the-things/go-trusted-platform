@@ -18,6 +18,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/dao"
@@ -30,6 +31,22 @@ import (
 type ErrInvalidProfileID struct{}
 
 func (e ErrInvalidProfileID) Error() string { return "device: invalid profile ID" }
+
+// ErrEKFirstUseSpent is returned by PinFirstUseEK when the profile already
+// holds an EK certificate or does not carry EKFirstUse: its first use is
+// spent, or it never had one.
+type ErrEKFirstUseSpent struct {
+	ProfileID uint64
+}
+
+func (e ErrEKFirstUseSpent) Error() string {
+	return "device: profile " + strconv.FormatUint(e.ProfileID, 10) + " has no first-use EK to pin"
+}
+
+// ErrEKCertPEMRequired is returned by PinFirstUseEK without a certificate.
+type ErrEKCertPEMRequired struct{}
+
+func (e ErrEKCertPEMRequired) Error() string { return "device: an EK certificate is required" }
 
 // ErrProfileVLANsNotDistinct is returned when a profile's provisioning
 // (enrollment) network and trusted (post-enrollment) network share a VLAN.
@@ -150,6 +167,10 @@ func validateNetworkPhases(profile *entities.DeviceProfile) error {
 // ProfileService provides business logic for device profile management.
 type ProfileService struct {
 	profileDAO dao.DeviceProfileDAO
+
+	// pinMu makes PinFirstUseEK's read-check-save one step within this
+	// process, so two requests cannot both pin a first-use profile.
+	pinMu sync.Mutex
 }
 
 // NewProfileService creates a new profile service using the provided Datastore.
@@ -494,6 +515,34 @@ func (s *ProfileService) AssignToDeviceWithEK(ctx context.Context, profileID uin
 	profile.AssignedAt = time.Now().UTC()
 
 	return s.saveValidated(ctx, profile, "failed to save profile assignment")
+}
+
+// PinFirstUseEK stores the first EK certificate a bootstrapped node presents
+// on its profile and clears EKFirstUse, in one save. It refuses with
+// ErrEKFirstUseSpent when the stored profile already holds an EK or does not
+// carry the flag, so of two racing requests only one pins. It implements
+// configdelivery.FirstUseEKPinner.
+func (s *ProfileService) PinFirstUseEK(ctx context.Context, profileID uint64, ekCertPEM string) error {
+	if profileID == 0 {
+		return ErrInvalidProfileID{}
+	}
+	if ekCertPEM == "" {
+		return ErrEKCertPEMRequired{}
+	}
+
+	s.pinMu.Lock()
+	defer s.pinMu.Unlock()
+
+	profile, err := s.profileDAO.Get(ctx, profileID)
+	if err != nil {
+		return &WrappedError{Msg: "failed to get profile for the first-use EK", Err: err}
+	}
+	if profile.EKCert != "" || !profile.EKFirstUse {
+		return ErrEKFirstUseSpent{ProfileID: profileID}
+	}
+	profile.EKCert = ekCertPEM
+	profile.EKFirstUse = false
+	return s.saveValidated(ctx, profile, "failed to save the first-use EK")
 }
 
 // UnassignFromDevice clears a profile's device binding: the EK serial, MAC

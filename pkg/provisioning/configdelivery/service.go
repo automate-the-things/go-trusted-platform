@@ -61,6 +61,8 @@ type FirstUseEKPinner interface {
 	PinFirstUseEK(ctx context.Context, profileID uint64, ekCertPEM string) error
 }
 
+var _ FirstUseEKPinner = (*device.ProfileService)(nil)
+
 // ServiceParams contains the dependencies for creating a config delivery Service.
 type ServiceParams struct {
 	ProfileService ProfileResolver
