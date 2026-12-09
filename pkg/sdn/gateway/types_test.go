@@ -1109,8 +1109,13 @@ func TestDHCPServiceConfig_Validate(t *testing.T) {
 	}{
 		{
 			name:        "valid config",
-			config:      DHCPServiceConfig{Enabled: true, Interface: "eth0"},
+			config:      DHCPServiceConfig{Enabled: true, Interface: "eth0", Zone: "provisioning"},
 			expectError: false,
+		},
+		{
+			name:        "no pool source",
+			config:      DHCPServiceConfig{Enabled: true, Interface: "eth0"},
+			expectError: true,
 		},
 		{
 			name:        "disabled skips validation",

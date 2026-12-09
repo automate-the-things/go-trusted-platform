@@ -389,8 +389,8 @@ func TestEnabledServices_EveryEntryIsBuiltOrRefused(t *testing.T) {
 			refused[name] = true
 		}
 	}
-	assert.Equal(t, map[string]bool{ServiceFirewall: true, ServiceNAT: true, ServiceLoadBalancer: true, ServiceNAT64: true, ServiceHostFW: true, ServiceTunnels: true, ServiceTransit: true, ServiceOverlay: true, ServiceManagementVPN: true}, built)
-	assert.Equal(t, map[string]bool{ServiceEdge: true, ServiceDHCP: true, ServicePXE: true}, refused)
+	assert.Equal(t, map[string]bool{ServiceFirewall: true, ServiceNAT: true, ServiceLoadBalancer: true, ServiceNAT64: true, ServiceHostFW: true, ServiceTunnels: true, ServiceTransit: true, ServiceOverlay: true, ServiceManagementVPN: true, ServiceDHCP: true}, built)
+	assert.Equal(t, map[string]bool{ServiceEdge: true, ServicePXE: true}, refused)
 	for name := range refused {
 		reason := serviceRefusals[name]
 		assert.NotEmpty(t, reason, "refusal for %s names no blocker", name)
@@ -433,7 +433,6 @@ func TestNewGateway_RegistersHandlersInDeclaredOrder(t *testing.T) {
 func TestGatewayStart_RefusedSectionIsATypedStartError(t *testing.T) {
 	sections := map[string]func(*GatewayConfig){
 		ServiceEdge: func(c *GatewayConfig) { c.Edge = &EdgeConfig{Enabled: true, MaxDevices: 100, MaxServices: 50} },
-		ServiceDHCP: func(c *GatewayConfig) { c.DHCP = &DHCPServiceConfig{Enabled: true, Interface: "eth0"} },
 		ServicePXE:  func(c *GatewayConfig) { c.PXE = &PXEServiceConfig{Enabled: true, HTTPPort: 8069} },
 	}
 	for name, enable := range sections {

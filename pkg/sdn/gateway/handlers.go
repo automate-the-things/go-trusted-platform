@@ -71,6 +71,7 @@ var serviceBuilders = map[string]serviceBuilder{
 	ServiceTransit:       buildTransit,
 	ServiceManagementVPN: buildManagementVPN,
 	ServiceVPNWireGuard:  buildVPNWireGuard,
+	ServiceDHCP:          buildDHCP,
 }
 
 // buildVPNWireGuard is the vpn-wireguard service of the `wireguard` process
@@ -120,8 +121,6 @@ func (b *vpnWireGuardBackend) Healthy() bool { return b.Active() }
 var serviceRefusals = map[string]string{
 	ServiceEdge: "the edge service is planned, not implemented: device onboarding needs TPM EK, quote and " +
 		"IDevID verification through the platform SDK, and gatewayd admits no device without it",
-	ServiceDHCP: "the DHCP service is planned, not implemented: it needs an IPAM allocator gatewayd does not " +
-		"have (GatewayRuntime carries none)",
 	ServicePXE: "the gateway PXE service is planned, not implemented; provisioning is served by platformd's " +
 		"iPXE server today",
 }

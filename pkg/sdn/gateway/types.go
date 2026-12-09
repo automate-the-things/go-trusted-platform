@@ -910,6 +910,15 @@ func (c *DHCPServiceConfig) Validate() error {
 	if c.Interface == "" {
 		return ErrConfigurationInvalid
 	}
+	// The pool comes from the control plane's IPAM: either the zone's one
+	// pool, or the pool whose dynamic range is pool-start..pool-end. A
+	// half range or neither leaves nothing to lease from.
+	if (c.PoolStart == "") != (c.PoolEnd == "") {
+		return ErrConfigurationInvalid
+	}
+	if c.Zone == "" && c.PoolStart == "" {
+		return ErrConfigurationInvalid
+	}
 	return nil
 }
 

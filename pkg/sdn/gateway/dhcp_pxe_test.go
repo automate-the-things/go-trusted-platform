@@ -16,52 +16,14 @@ package gateway
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 )
 
 // TestDHCPServiceHandler_IsRefused: the DHCP section is enabled but gatewayd
 // has no IPAM allocator to serve leases from, so the handler is a typed
 // refusal, never a service that reports running (#568).
-func TestDHCPServiceHandler_IsRefused(t *testing.T) {
-	cfg := &GatewayConfig{
-		Enabled:       true,
-		ID:            "gw-dhcp-test",
-		MinReputation: MinReputation,
-		MinAgeDays:    MinAgeDays,
-		MinUptimePct:  MinUptimePct,
-		DHCP: &DHCPServiceConfig{
-			Enabled:   true,
-			Interface: "zone405",
-			Zone:      "provisioning",
-		},
-	}
-	gw, err := NewGateway(cfg)
-	if err != nil {
-		t.Fatalf("unexpected error creating gateway: %v", err)
-	}
-	handler, ok := gw.serviceHandlers[ServiceDHCP]
-	if !ok {
-		t.Fatal("expected DHCP service handler to be registered")
-	}
-	if handler.Name() != ServiceDHCP {
-		t.Errorf("expected handler name %q, got %q", ServiceDHCP, handler.Name())
-	}
-	if handler.IsActive() {
-		t.Error("a refused service never reports active")
-	}
-	var unavailable *ErrServiceUnavailable
-	if err := handler.Start(context.Background()); !errors.As(err, &unavailable) {
-		t.Fatalf("Start = %v, want ErrServiceUnavailable", err)
-	}
-	if unavailable.Service != ServiceDHCP || !strings.Contains(unavailable.Reason, "IPAM") {
-		t.Errorf("refusal = %+v, want the dhcp section and the missing allocator named", unavailable)
-	}
-	if handler.IsActive() {
-		t.Error("a refused Start leaves the handler inactive")
-	}
-}
-
 func TestDHCPServiceHandler_NotRegisteredWhenDisabled(t *testing.T) {
 	cfg := &GatewayConfig{
 		Enabled:       true,
@@ -91,12 +53,32 @@ func TestDHCPServiceConfig_ValidateWithSegment(t *testing.T) {
 		expectErr bool
 	}{
 		{
-			name: "valid with interface",
+			name: "invalid interface without a zone or a range",
 			config: &DHCPServiceConfig{
 				Enabled:   true,
 				Interface: "bond0.201",
 			},
+			expectErr: true,
+		},
+		{
+			name: "valid with a pool range",
+			config: &DHCPServiceConfig{
+				Enabled:   true,
+				Interface: "bond0.201",
+				PoolStart: "10.0.201.100",
+				PoolEnd:   "10.0.201.200",
+			},
 			expectErr: false,
+		},
+		{
+			name: "invalid half range",
+			config: &DHCPServiceConfig{
+				Enabled:   true,
+				Interface: "bond0.201",
+				Zone:      "provisioning",
+				PoolStart: "10.0.201.100",
+			},
+			expectErr: true,
 		},
 		{
 			name: "valid with zone",
@@ -271,15 +253,11 @@ func TestGatewayConfig_HasEnabledServices_PXE(t *testing.T) {
 // start with the first refusal in declared order, and nothing is left
 // active.
 func TestGateway_DHCPAndPXETogether(t *testing.T) {
-	cfg := &GatewayConfig{
-		Enabled:       true,
-		ID:            "gw-dhcp-pxe",
-		MinReputation: MinReputation,
-		MinAgeDays:    MinAgeDays,
-		MinUptimePct:  MinUptimePct,
-		DHCP:          &DHCPServiceConfig{Enabled: true, Interface: "zone405", Zone: "provisioning"},
-		PXE:           &PXEServiceConfig{Enabled: true, HTTPPort: 8069},
-	}
+	// dhcp is declared before pxe: it starts, the refused pxe then fails the
+	// start, and the rollback stops the DHCP server it had started.
+	server := &fakeDHCPServer{}
+	cfg := dhcpTestConfig("gw-dhcp-pxe", &fakeDHCPIPAM{pools: []*ipam.Pool{provisioningPool()}}, server)
+	cfg.PXE = &PXEServiceConfig{Enabled: true, HTTPPort: 8069}
 	gw, err := NewGateway(cfg)
 	if err != nil {
 		t.Fatalf("unexpected error creating gateway: %v", err)
@@ -290,8 +268,12 @@ func TestGateway_DHCPAndPXETogether(t *testing.T) {
 	if !errors.As(err, &unavailable) {
 		t.Fatalf("Start = %v, want ErrServiceUnavailable", err)
 	}
-	if unavailable.Service != ServiceDHCP {
-		t.Errorf("first refusal = %q, want dhcp (declared before pxe)", unavailable.Service)
+	if unavailable.Service != ServicePXE {
+		t.Errorf("refusal = %q, want pxe", unavailable.Service)
+	}
+	if server.starts != 1 || server.stops != 1 || server.running {
+		t.Errorf("dhcp server starts=%d stops=%d running=%v, want started once and rolled back",
+			server.starts, server.stops, server.running)
 	}
 	if len(gw.ActiveServices()) != 0 {
 		t.Errorf("nothing may be active after a refused start, got %v", gw.ActiveServices())

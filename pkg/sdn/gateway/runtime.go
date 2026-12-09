@@ -20,7 +20,9 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/fhrp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/hostfw"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/nat64"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 	"log/slog"
+	"net/netip"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ct"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/modes"
@@ -180,6 +182,19 @@ type HostRuntime struct {
 	// SPI and the SDK secret store). Nil means a service that references a secret
 	// cannot start.
 	SecretResolver bgp.SecretResolver
+	// DHCPAllocator is the control plane's IPAM, reached through the SDK
+	// (the daemon supplies the SDK-backed allocator of the process hosting
+	// the dhcp: section). The dhcp section hands out only what it
+	// allocates: there is no gatewayd-local address store, so nil means
+	// the section cannot start (ErrRuntimeMissing).
+	DHCPAllocator ipam.Allocator
+	// DHCPServer builds the DHCP server the dhcp section runs; nil builds
+	// dhcp.NewCoreDHCPServer (tests inject a fake).
+	DHCPServer DHCPServerFactory
+	// InterfaceAddress returns the IPv4 address and prefix a provisioning
+	// section serves from on the named interface; nil reads the kernel's
+	// interface addresses.
+	InterfaceAddress func(name string) (netip.Prefix, error)
 	// Logger receives service lifecycle logs.
 	Logger *slog.Logger
 }

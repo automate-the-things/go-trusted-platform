@@ -19,7 +19,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -722,13 +721,12 @@ func TestGateway_MeetsRequirementsWithCustomThresholds(t *testing.T) {
 func TestServiceHandler_RefusedSections(t *testing.T) {
 	cfg := baseGatewayConfig("refused-handlers")
 	cfg.Edge = &EdgeConfig{Enabled: true, MaxDevices: 100, MaxServices: 50}
-	cfg.DHCP = &DHCPServiceConfig{Enabled: true, Interface: "eth0"}
 	cfg.PXE = &PXEServiceConfig{Enabled: true, HTTPPort: 8069}
 	gw, err := NewGateway(cfg)
 	if err != nil {
 		t.Fatalf("failed to create gateway: %v", err)
 	}
-	for _, name := range []string{ServiceEdge, ServiceDHCP, ServicePXE} {
+	for _, name := range []string{ServiceEdge, ServicePXE} {
 		handler, ok := gw.serviceHandlers[name]
 		if !ok {
 			t.Fatalf("%s handler not registered", name)
@@ -798,26 +796,6 @@ func TestGateway_FirewallConfig(t *testing.T) {
 
 	if !gw.HasService(ServiceFirewall) {
 		t.Error("firewall service should be active")
-	}
-}
-
-func TestGateway_DHCPConfig(t *testing.T) {
-	// DHCP is an enabled section the gateway cannot run yet: no IPAM
-	// allocator exists in gatewayd. Starting must say so, not pretend.
-	cfg := baseGatewayConfig("dhcp-gw")
-	cfg.DHCP = &DHCPServiceConfig{Enabled: true, Interface: "eth0"}
-	gw, err := NewGateway(cfg)
-	if err != nil {
-		t.Fatalf("failed to create gateway: %v", err)
-	}
-	gw.SetNodeMetrics(validNodeMetrics())
-	err = gw.Start(context.Background())
-	var unavailable *ErrServiceUnavailable
-	if !errors.As(err, &unavailable) || unavailable.Service != ServiceDHCP {
-		t.Fatalf("Start = %v, want ErrServiceUnavailable for dhcp", err)
-	}
-	if !strings.Contains(unavailable.Reason, "IPAM") {
-		t.Errorf("reason should name the missing allocator: %q", unavailable.Reason)
 	}
 }
 
