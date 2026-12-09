@@ -37,12 +37,8 @@ func TestTPMAttrMultiProtocol(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	reference := NewGRPCAdapter()
-	// Every adapter is compared to the gRPC reading, so a dropped mTLS gRPC
-	// transport skips the whole test (#1989 Q3).
-	err := reference.Setup(ctx)
-	helpers.SkipOnGRPCMTLSDropped(t, err)
-	require.NoError(t, err, "the gRPC reference adapter must connect")
+	reference := newAttrsReference()
+	require.NoError(t, reference.Setup(ctx), "the %s reference adapter must connect", reference.Name())
 	defer func() {
 		if err := reference.Teardown(); err != nil {
 			t.Logf("Warning: teardown error for the reference adapter: %v", err)
@@ -76,24 +72,37 @@ func TestTPMAttrMultiProtocol(t *testing.T) {
 	}
 }
 
-// TestTPMAttrMultiProtocol_SkipsDroppedGRPC checks that the multi-protocol
-// attribute test skips as a whole, not fails, when the runner drops mTLS gRPC
-// (#1989 Q3): every adapter is compared to the gRPC reference reading, whose
-// Setup returns helpers.ErrGRPCMTLSDropped before it dials.
-func TestTPMAttrMultiProtocol_SkipsDroppedGRPC(t *testing.T) {
+// attrsReference is the adapter every transport's reading is compared to.
+type attrsReference interface {
+	TPMAttrCommands
+	PCRValue(ctx context.Context, index int) ([]byte, error)
+}
+
+// newAttrsReference returns the gRPC adapter, or the Unix socket adapter
+// (the same TPMService) when the runner drops mTLS gRPC (#1989 Q3, until
+// #2431): only the gRPC leg skips then, every other leg still runs.
+func newAttrsReference() attrsReference {
+	if helpers.GRPCMTLSDropped() != nil {
+		return NewUnixAdapter()
+	}
+	return NewGRPCAdapter()
+}
+
+// TestNewAttrsReference_UnixWhenGRPCDropped checks that a dropped mTLS gRPC
+// transport moves the reference reading to the Unix socket instead of
+// skipping the multi-protocol test.
+func TestNewAttrsReference_UnixWhenGRPCDropped(t *testing.T) {
 	t.Setenv(helpers.EnvGRPCMTLSDropped, "1")
-	var skipped bool
-	t.Run("dropped", func(t *testing.T) {
-		defer func() { skipped = t.Skipped() }()
-		TestTPMAttrMultiProtocol(t)
-		t.Error("TestTPMAttrMultiProtocol returned on a dropped gRPC transport")
-	})
-	if !skipped {
-		t.Fatal("a dropped gRPC reference adapter must skip the multi-protocol test")
+	if _, ok := newAttrsReference().(*UnixAdapter); !ok {
+		t.Fatal("a dropped mTLS gRPC transport must read the reference over the Unix socket")
+	}
+	t.Setenv(helpers.EnvGRPCMTLSDropped, "")
+	if _, ok := newAttrsReference().(*GRPCAdapter); !ok {
+		t.Fatal("the reference reading is gRPC while mTLS gRPC is served")
 	}
 }
 
-func testTPMAttrs(t *testing.T, ctx context.Context, reference *GRPCAdapter, cmd TPMAttrCommands) {
+func testTPMAttrs(t *testing.T, ctx context.Context, reference attrsReference, cmd TPMAttrCommands) {
 	t.Run("Capabilities", func(t *testing.T) {
 		want, err := reference.Capabilities(ctx)
 		require.NoError(t, err)
