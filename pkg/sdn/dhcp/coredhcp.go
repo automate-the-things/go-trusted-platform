@@ -185,8 +185,29 @@ func (s *CoreDHCPServer) startInterfaceServer(ctx context.Context, iface *Interf
 		return &WrappedError{Msg: "failed to create IPAM plugin", Err: err}
 	}
 
+	var boot *PXEPlugin
+	if iface.PXE != nil {
+		if err := iface.PXE.Validate(); err != nil {
+			plugin.Close()
+			return &WrappedError{Msg: fmt.Sprintf("PXE options for %s", iface.Name), Err: err}
+		}
+		opts := []PXEPluginOption{
+			WithPXELogger(s.logger),
+			WithTFTPRoot(iface.PXE.TFTPRoot),
+			WithIPXEScript(iface.PXE.IPXEScript),
+		}
+		if iface.PXE.ArchitectureFilters != nil {
+			opts = append(opts, WithArchitectureFilters(iface.PXE.Clone().ArchitectureFilters))
+		}
+		boot, err = NewPXEPlugin(iface.PXE.NextServer, iface.PXE.BootFileName, opts...)
+		if err != nil {
+			plugin.Close()
+			return &WrappedError{Msg: "failed to create PXE plugin", Err: err}
+		}
+	}
+
 	// Create handler function for server4
-	handlerFunc := s.createHandlerFunc(plugin)
+	handlerFunc := s.createHandlerFunc(plugin, boot)
 
 	// Create server with listening address
 	listenAddr := fmt.Sprintf("%s:67", iface.Address.String())
@@ -240,7 +261,9 @@ func (s *CoreDHCPServer) startInterfaceServer(ctx context.Context, iface *Interf
 }
 
 // createHandlerFunc creates the DHCP handler function with statistics.
-func (s *CoreDHCPServer) createHandlerFunc(plugin *IPAMPlugin) server4.Handler {
+// createHandlerFunc answers through the IPAM plugin; boot, when not nil,
+// adds the network-boot options to the OFFER or ACK it produces.
+func (s *CoreDHCPServer) createHandlerFunc(plugin *IPAMPlugin, boot *PXEPlugin) server4.Handler {
 	// Wrap the plugin handler with statistics collection
 	return func(conn net.PacketConn, peer net.Addr, req *dhcpv4.DHCPv4) {
 		s.stats.IncPacketsReceived()
@@ -261,6 +284,12 @@ func (s *CoreDHCPServer) createHandlerFunc(plugin *IPAMPlugin) server4.Handler {
 		// flag only ends the chain: a non-nil result is the reply to send, and
 		// a nil result means the message gets none.
 		result, _ := plugin.Handler4()(req, resp)
+		if result != nil && boot != nil {
+			switch result.MessageType() {
+			case dhcpv4.MessageTypeOffer, dhcpv4.MessageTypeAck:
+				result, _ = boot.Handler4()(req, result)
+			}
+		}
 
 		if result != nil {
 			s.stats.IncPacketsSent()
