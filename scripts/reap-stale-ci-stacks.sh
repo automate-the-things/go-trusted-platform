@@ -83,6 +83,11 @@
 # whose inspect does not answer in time is kept, like a live one; an item the
 # budget leaves is the next job's reap. Either is a warning, never a failure.
 #
+# v6.1 (B1, PR #2930 review): a tag-time inspect that fails, times out or
+# prints nothing keeps the image; v6 piped it through sed, lost the exit
+# status, and `date -d ""` read the empty time as today's midnight. An empty
+# container or orphan time is kept the same way.
+#
 # A failed removal is reported and skipped: the reaper never fails the job.
 # REAP_DRY_RUN=1 prints what would be removed and removes nothing.
 set -u
@@ -149,6 +154,8 @@ stale() {
     created) t=$created ;;
     *) return 1 ;;
   esac
+  # date -d "" is today's midnight: an empty time keeps the container (v6.1).
+  [ -n "$t" ] || return 1
   t=$(date -d "$t" +%s 2>/dev/null) || return 1
   [ $((now - t)) -ge "$min_age" ]
 }
@@ -243,6 +250,7 @@ orphans=0
 # it is younger or does not parse.
 old() {
   local t
+  [ -n "$1" ] || return 1 # date -d "" is today's midnight (v6.1)
   t=$(date -d "$1" +%s 2>/dev/null) || return 1
   [ $((now - t)) -ge "$min_age" ]
 }
@@ -316,7 +324,12 @@ for ref in $refs; do
   # Go prints the tag time as "2026-10-21 00:35:47.26 +0000 UTC"; date -d
   # takes it without the fraction and the zone name. A never-tagged image
   # reports the zero time, a large negative number.
-  tagged=$(dk image inspect -f '{{.Metadata.LastTagTime}}' "$ref" 2>/dev/null | sed -E 's/\.[0-9]+//; s/ [A-Z]+$//')
+  # v6.1 (B1): a failed, timed-out or empty inspect keeps the tag.
+  if ! tagged=$(dk image inspect -f '{{.Metadata.LastTagTime}}' "$ref" 2>/dev/null) || [ -z "$tagged" ]; then
+    echo "keep  image $ref (docker image inspect gave no tag time)"
+    continue
+  fi
+  tagged=$(printf '%s\n' "$tagged" | sed -E 's/\.[0-9]+//; s/ [A-Z]+$//')
   tagged=$(date -d "$tagged" +%s 2>/dev/null) || tagged=
   case $tagged in ''|*[!0-9]*) ;; *) [ "$tagged" -le "$t" ] || t=$tagged ;; esac
   if [ $((now - t)) -lt "$image_min_age" ]; then
