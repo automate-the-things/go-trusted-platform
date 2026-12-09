@@ -361,6 +361,33 @@ func TestServicePolicy_OnlyTheWireGuardProcessServesTheVPNPlane(t *testing.T) {
 	}
 }
 
+// TestServicePolicy_IdentityModeAdmitsTheFollowersByIdentity proves a child
+// given its parent's identity serves in identity mode (docs/gateway/
+// supervisor.md (f), "Caller identity"): the wireguard socket admits the vpn
+// process that follows it as its one peer, a process nothing follows admits
+// none, and without an identity the policy stays in uid mode.
+func TestServicePolicy_IdentityModeAdmitsTheFollowersByIdentity(t *testing.T) {
+	identity, err := ipc.NewIdentity(nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = identity.Close() })
+	opts := serviceOptions{uid: 2001, gid: 2001}
+
+	wireguard, err := process.DefinitionByName(process.WireGuardProcess)
+	require.NoError(t, err)
+	policy := withIdentity(servicePolicy(wireguard, opts, nil), wireguard, identity)
+	assert.Same(t, identity, policy.Identity)
+	assert.Equal(t, []string{"vpn"}, policy.VPNPeers)
+
+	vpnDef, err := process.DefinitionByName("vpn")
+	require.NoError(t, err)
+	assert.Empty(t, withIdentity(servicePolicy(vpnDef, opts, nil), vpnDef, identity).VPNPeers,
+		"a process nothing follows admits no peer")
+
+	uidMode := withIdentity(servicePolicy(wireguard, opts, nil), wireguard, nil)
+	assert.Nil(t, uidMode.Identity)
+	assert.Empty(t, uidMode.VPNPeers)
+}
+
 // constructOnlyOVS satisfies the runtime OVS client for a test that only
 // constructs the perf service; any call on it panics.
 type constructOnlyOVS struct{ ovs.ClientInterface }
