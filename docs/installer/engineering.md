@@ -735,8 +735,8 @@ runs dracut, injects `platform-initrd`, and makes the result the UKI's
 `.initrd`. Its `--omit` list stays `crypt network network-legacy nbd nfs` for
 every boot model. dracut's `nbd` module runs `nbd-client` over dracut's own
 network stack. A `diskless-nbd` node's `platform-initrd` attaches the export
-itself (planned, [below](#attaching-before-the-install)), over the network the
-platformd module brings up. What that node does need is the kernel's NBD block
+itself ([below](#the-overlay-attach)): its own provisioning network step, then
+the WireGuard overlay, then plain kernel NBD. What that node does need is the kernel's NBD block
 driver. `dracutDrivers` (`pkg/installer/arch.go`) adds `nbd` to the
 architecture's `--add-drivers` set for `diskless-nbd` only (`bootModelDrivers`),
 and the other models' sets are unchanged (`TestDracutDriversByBootModel`).
@@ -748,80 +748,72 @@ override the per-node `network.conf`. After mounting the overlay, and before
 interface (static or DHCP) and resolver into the tmpfs upper layer, replacing
 any symlink; the shared root is never written.
 
-**`diskless-nbd` node side — install and boot of the installed UKI built, attach Planned (#689).** The NBD export server is built
-(`pkg/bootstrap/nbd`, [bootstrap engineering](../bootstrap/engineering.md#nbd-export-server-pkgbootstrapnbd)).
-So are four pieces of the node half: the `platform_nbd_server` reader
-`nbd.ServerFromCmdline`
+**`diskless-nbd` node side — install, overlay attach and boot of the installed UKI built; device configuration source at boot open (#689, row #1695).** The NBD export server is built
+(`pkg/bootstrap/nbd`, [bootstrap engineering](../bootstrap/engineering.md#nbd-export-server-pkgbootstrapnbd));
+its listener still speaks TLS inside NBD, and serving plain NBD on the overlay
+address is the bootstrap row's. The node half: the `platform_nbd_server`
+reader `nbd.ServerFromCmdline`
 ([kernel-cmdline §4](../reference/kernel-cmdline.md#nbd-root-parameter)), the
-client configuration builder `nbd.NewClientConfig`, the negotiation
-`nbd.Attach` (below), which meets the second to fourth points of this
-contract, and the installer target `nbd` (the fifth point,
-[below](#the-installer-target-nbd)). After the install, the boot server hands
-the node the UKI from its export instead of the installer
+overlay attach `initrd.AttachNBDOverlay` ([below](#the-overlay-attach)), and
+the installer target `nbd` ([below](#the-installer-target-nbd)). After the
+install, the boot server hands the node the UKI from its export instead of the
+installer
 ([bootstrap engineering](../bootstrap/engineering.md#the-diskless-nbd-runtime-path)).
-`platform-initrd` does not attach an export yet, so only the installer calls
-`nbd.ServerFromCmdline`, and nothing calls the other two. The node half below is the
-contract every slice meets:
+The bootstrap package's TLS client (`nbd.Attach`, `nbd.NewClientConfig`) stays
+in the tree for the bootstrap row; nothing in the node's attach calls it. The
+node half's contract:
 
 - The boot server's NBD address comes from the **signed** UKI `.cmdline`,
   under the same rule as the diskless root parameters: nothing on the live
   command line can name the root. Built: the installer copies no live-line
   parameter into the UKI but the debug sink (`hostUKICmdlineParams`), so a
   live `platform_nbd_server` never reaches it.
-- `platform-initrd` sends the client flag `NBD_FLAG_C_FIXED_NEWSTYLE`. Its
-  first option is `NBD_OPT_STARTTLS`, and it requires TLS 1.3. It presents
-  the IDevID certificate, whose key stays in the TPM. It verifies the server
-  certificate against the platform CA carried in the image.
-- It then sends `NBD_OPT_GO` with an empty export name, or its own IDevID
-  identity.
-- A refusal is final. These include `NBD_REP_ERR_TLS_REQD`,
-  `NBD_REP_ERR_POLICY`, `NBD_REP_ERR_UNKNOWN`, a failed handshake, or a
-  closed connection. The node never retries in plaintext and never asks for
-  another export. The boot fails closed into the recovery path.
+- The root runs as plain kernel NBD inside the kernel WireGuard overlay. The
+  tunnel, not TLS, protects it on the wire, so no NBD byte leaves before the
+  tunnel is up and the server's address is routed through it.
+- A refusal is final: a failed step stops the attach, and the node never
+  retries outside the tunnel. The boot fails closed into the recovery path.
 - The installer target `nbd` runs Phase A against the attached export instead
   of a local disk: it LUKS2-formats the export and installs onto it. The key
   is sealed to the node's TPM, as on a disk install. Built.
 
-```go
-func Attach(ctx context.Context, conn net.Conn, cfg nbd.ClientConfig) (*nbd.Export, error)
-```
-
-`ClientConfig` carries `Certificate` (the IDevID; its `PrivateKey` is the TPM
-signer), `RootCAs` (the platform CA), `ServerName` and `HandshakeTimeout`
-(default 30 s; a context deadline that comes sooner wins). A missing field is
-`nbd.ErrInvalidConfig`, returned before anything is written. `Attach` sends
-`NBD_FLAG_C_FIXED_NEWSTYLE` (and `NO_ZEROES` when the server offers it), then
-`NBD_OPT_STARTTLS`, then a TLS 1.3-only handshake, then `NBD_OPT_GO` for the
-empty export name, asking for `NBD_INFO_BLOCK_SIZE`. It returns `Export`: the
-TLS connection, now in transmission, with the size, the transmission flags and
-the block-size constraints. It owns `conn` and closes it on every error:
-
-| Outcome | Typed error |
-|---|---|
-| any `NBD_REP_ERR_*` reply to `STARTTLS` or `GO` | `nbd.ErrServerRefused{Option, Reply}` |
-| handshake failure, including a TLS alert the server sends after a TLS 1.3 handshake has completed (client certificate rejected) | `nbd.ErrTLSHandshake` |
-| not fixed newstyle, bad magic, a reply to another option, an oversized or malformed reply, `GO` acknowledged without `NBD_INFO_EXPORT`, a closed connection, the timeout, a cancelled context | `nbd.ErrProtocol` |
+### The overlay attach
 
 ```go
-func NewClientConfig(ctx context.Context, server nbd.ServerAddr, anchor *trust.Anchor, idevid tls.Certificate) (nbd.ClientConfig, error)
+func AttachNBDOverlay(ctx context.Context, steps initrd.NBDOverlaySteps) (string, error)
 ```
 
-`NewClientConfig` builds `Attach`'s configuration from the signed parameters.
-`server` is the address `ServerFromCmdline` read; its host becomes
-`ServerName`, so the boot server's certificate must carry it. `RootCAs` is the
-platform anchor's CA pool. `HandshakeTimeout` is the default. `idevid` is a
-parameter: it is the certificate the node's enrollment put in its TPM, and the
-node enrols before its first attach (#883 Q2,
-[below](#enrolling-before-the-attach)). `anchor` is a parameter too: no early-boot path reads a
-CA bundle today. The image's bundle is on the root filesystem, which for this
-model is the export itself. Nothing calls `NewClientConfig` yet.
+`AttachNBDOverlay` (`pkg/initrd/nbd_overlay.go`) runs five steps in order,
+each behind its own interface in `NBDOverlaySteps`, and returns the block
+device the export is attached on:
 
-| Input | Typed error |
-|---|---|
-| an address with no valid host or a zero port | `nbd.ErrCmdline` |
-| no anchor | `nbd.ErrInvalidConfig` (`RootCAs`) |
-| an anchor whose bundle is unreadable or holds no CA | `nbd.ErrTrustAnchor`, wrapping `trust.ErrAnchorUnavailable` or `trust.ErrAnchorEmpty` |
-| an IDevID with no certificate or no key | `nbd.ErrInvalidConfig` (`Certificate`), from `ClientConfig.Validate` |
+| Step (`NBDOverlayStep*`) | Interface | Implementation |
+|---|---|---|
+| `provisioning network` | `NBDProvisioningNetwork.Up` | `CommandProvisioningNetwork` (`nbd_overlay_network.go`): `network.conf` with `ip` and `udhcpc`; every command must succeed |
+| `enroll-01` | `NBDIdentityEnroller.Enroll` | `ACMEIdentityEnroll` (`nbd_overlay_enroll.go`), the go-quicbaas ACME client; the installer passes its own enrollment client |
+| `device configuration` | `NBDDeviceConfigSource.Fetch` | `DeliveredDeviceConfig` with `HTTPDeviceConfigFetcher` (`nbd_overlay_config.go`, `nbd_overlay_fetch.go`): the signed device configuration from configdelivery over mTLS with the IDevID the enroll step kept |
+| `overlay` | `NBDOverlayTunnel.Up` | `WireGuardOverlayTunnel` (`nbd_overlay_tunnel.go`), kernel WireGuard from the configuration's `Tunnel` |
+| `nbd` | `NBDAttacher.Attach` | `KernelNBDAttacher` (`nbd_overlay_attach.go`): dials the server's overlay address, negotiates the export as plain NBD and hands the socket to the kernel `nbd` driver over generic netlink |
+
+The overlay's keys and peers (`NBDOverlayTunnelConfig`: interface name,
+private key, own address, peer public key and endpoint, routes) and the NBD
+server and export come only from the device configuration. Before the
+overlay step the configuration must name a server and an export, and one of
+the tunnel's routes must contain the server's address. A step's failure is
+`*NBDOverlayStepError{Step, Err}`, and no later step runs, so no NBD dial
+follows a failed overlay. A step left nil is refused before the first one runs.
+
+A FIPS build offers no WireGuard (`pkg/sdn/tunnel`), and there
+`AttachNBDOverlay` returns `ErrNBDOverlayUnavailable`
+(`pkg/initrd/nbd_overlay_fips.go`) before any step: it never attaches NBD
+outside a tunnel. A FIPS data plane for this model is out of the row and goes
+to the owner.
+
+`platform-initrd` runs the attach on `platform_boot_model=diskless-nbd`
+before the unlock chain (`pkg/boot/commands/boot.go`, `disklessNBDSteps`).
+The device configuration fetcher's control-plane URL, trust roots and IDevID
+key are not sourced at boot yet, so today that step refuses and the attach
+stops before the overlay (**Open**, [plan](../plans/1695.md)).
 
 ### The installer target `nbd`
 
@@ -854,9 +846,10 @@ before `platformctl install system` runs
 ([below](#attaching-before-the-install)).
 
 Step 1, the TPM clear, does not run for this model (`nbdTargetSkips`,
-`pkg/installer/boot_firmware.go`). The node attached its export with the IDevID
-whose key the TPM holds, and a TPM2_Clear evicts it with every other owner and
-endorsement object, so the node could never attach its root again. A
+`pkg/installer/boot_firmware.go`). The node enrolled with the IDevID whose key the
+TPM holds, and fetches the device configuration that carries its overlay keys
+with it; a TPM2_Clear evicts it with every other owner and endorsement object,
+so the node could never attach its root again. A
 re-install therefore keeps whatever else the TPM holds.
 
 The UKI's root parameters come from `nbdCmdlineParams`:
@@ -867,8 +860,9 @@ that reaches it is the debug sink (`hostUKICmdlineParams`).
 
 ### Enrolling before the attach
 
-The installer enrols, then attaches (#883 Q2). The export admits a node only
-by its IDevID, so a `diskless-nbd` node holds one before its first attach.
+The installer enrols, then attaches (#883 Q2). The device configuration that
+carries the overlay keys is delivered only to an enrolled node's IDevID, so a
+`diskless-nbd` node holds one before its first attach.
 Every node except the first enrols the same way, on every architecture and
 boot model: ACME `enroll-01` or `endorse-01`, whichever
 `acme.client.enrollment.challenge` selects, through the go-quicbaas SDK's
@@ -937,25 +931,30 @@ matches only the whole word `platform_boot_model=diskless-nbd`; every other
 node scans its disks as before. The installer validates the rest of the line
 (`checkBootModel`) and checks the attachment (`useNBDTarget`).
 
-The attach itself is **Planned**. It runs in the live environment between
-`nbd_install_target` and the install, through the code `platform-initrd` uses
-(the media already carries the `platform-initrd` binary,
-`CopyPlatformInitrdBinary`), and its failure ends the script through `error`
-before `platformctl install system` runs. Until it exists, the installer's own
-checks are the refusal: no enrollment is `ErrorTypeEnrollment` and no attached
-`nbd0` is `ErrorTypeNBDTarget`, both before the TPM, a partition table or a
-key is touched, and the failed install stays in the installer
-([autoinstall](autoinstall.md#8-failure-paths)). Two things hold the attach
-back, and both hold the `platform-initrd` attach back too:
+The attach itself is `initrd.AttachNBDOverlay` ([above](#the-overlay-attach)),
+the code `platform-initrd` uses. The installer runs it inside `Install`, before
+`useNBDTarget`, when it is given the steps:
 
-1. **The handoff to the kernel.** `nbd.Attach` ends with a `crypto/tls`
-   connection. The kernel `nbd` driver takes a socket it reads and writes in
-   plaintext (`NBD_SET_SOCK`, or netlink `NBD_ATTR_SOCKETS`), and `crypto/tls`
-   cannot hand its session keys to kernel TLS.
-2. **The IDevID before the first install.** A node attaches only after
-   enrollment, with the IDevID the bootstrap CA issued through the SDK (#883).
-   The installer enrols first ([above](#enrolling-before-the-attach)), but the
-   live environment does not supply its enrollment client yet.
+```go
+func WithNBDOverlaySteps(steps initrd.NBDOverlaySteps) InstallerOption
+```
+
+`attachNBDExport` (`pkg/installer/nbd_overlay.go`) replaces the steps' enroll
+step with the installer's own enrollment client (`ACMEIdentityEnroll` over
+`WithIdentityEnroller`'s client), so the node enrols once, through one client,
+and a `DeliveredDeviceConfig` with no identity takes the IDevID from that step.
+No enrollment client is `ErrorTypeEnrollment`; a failed step, or an export
+attached anywhere but `/dev/nbd0`, is `ErrorTypeNBDTarget`. Both come before
+the TPM, a partition table or a key is touched. With no steps the installer
+only enrols and `useNBDTarget` requires the export already attached, and the
+failed install stays in the installer
+([autoinstall](autoinstall.md#8-failure-paths)).
+
+**Open:** `platformctl install system` (`pkg/cli/commands/install/system.go`)
+does not pass `WithNBDOverlaySteps` yet. It waits on the same source the boot
+lacks: the device configuration fetcher's control-plane URL, trust roots and
+IDevID key. The live environment also does not supply its enrollment client
+yet ([above](#enrolling-before-the-attach)).
 
 ### The command line under Secure Boot
 

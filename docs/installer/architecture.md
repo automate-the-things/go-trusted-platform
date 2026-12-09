@@ -35,8 +35,7 @@ Two facts make this hard, and both of them shape every decision below.
   EFI System Partition at `/boot/efi/tpm2/installer.luks`. **The TPM is not
   sealed to in this phase.** The only TPM operation the installer performs is a
   `TPM2_Clear` to remove stale hierarchy state from a previous install, and it
-  skips that on a `diskless-nbd` node, whose TPM holds the IDevID its export
-  attaches with.
+  skips that on a `diskless-nbd` node, whose TPM holds the IDevID$!1 the node enrols with before the attach.
 - **Phase B — first production boot** (`pkg/firstboot`, running inside
   `platform-initrd` under the production UKI). Opens the carrier, provisions the
   TPM, seals the LUKS key against **live** production PCRs, unlocks the root,
@@ -101,28 +100,39 @@ server exports over NBD on the provisioning segment (VLAN 405, `192.0.2.0/24`,
 pure L2 with no gateway — [sdn configuration](../sdn/configuration.md)). The root
 is NBD + LUKS + TPM (#685): the node LUKS2-encrypts its export
 and seals the key to its own TPM, so the boot server stores ciphertext only.
-The root is never NFS. The export is reached only over TLS 1.3 after
-`NBD_OPT_STARTTLS`, and the node authenticates with its IDevID certificate,
-which chains to the platform anchor. The server picks the export from that
-verified identity and from nothing the client names. The server side is built
+The root is never NFS. The node attaches the export as plain kernel NBD inside
+the SDN overlay: the WireGuard tunnel (in the kernel, its keys and peers from
+the device configuration obtained through enroll-01) protects it on the wire,
+and the node dials the NBD server's overlay address only once the tunnel is
+up. The attach runs in a fixed order: provisioning network, enroll-01, device
+configuration, overlay, NBD (`initrd.AttachNBDOverlay`,
+`pkg/initrd/nbd_overlay.go`); a failed step stops it, and no later step runs.
+A FIPS build offers no WireGuard (`pkg/sdn/tunnel`), so its
+`AttachNBDOverlay` refuses with `ErrNBDOverlayUnavailable`
+(`pkg/initrd/nbd_overlay_fips.go`) rather than attach NBD outside a tunnel; a
+FIPS data plane for this model is the owner's open decision. The server side,
+which today still serves TLS inside NBD on the provisioning segment, is the
+bootstrap row's
 ([bootstrap architecture](../bootstrap/architecture.md#nbd-export-server-diskless-nbd)).
-The node side is partly built; the attach is **Planned**:
+The node side is partly built:
 
 - **Built:** `bootstrap.yaml` accepts `boot_model: diskless-nbd` on a
   Raspberry Pi, and the bootstrap server puts `platform_boot_model=diskless-nbd`
   on that node's installer command line. The installer accepts that value only
   with exactly one well-formed `platform_nbd_server`; any other unknown model is
   still refused as its first step, before it clears the TPM or touches a disk.
-- **Built:** the node's half of the negotiation, `nbd.Attach`: STARTTLS
-  first, TLS 1.3 with the IDevID as the client certificate, `NBD_OPT_GO`, and a
-  refusal is final ([installer engineering](engineering.md)). Nothing calls it
-  yet.
+- **Built:** the overlay attach, `initrd.AttachNBDOverlay`, one function
+  over five small interfaces, one per step (`NBDProvisioningNetwork`,
+  `NBDIdentityEnroller`, `NBDDeviceConfigSource`, `NBDOverlayTunnel`,
+  `NBDAttacher`). The WireGuard keys and peers come only from the device
+  configuration; a step's failure is an `NBDOverlayStepError` naming the step
+  ([installer engineering](engineering.md#the-overlay-attach)).
 - **Built:** the bootstrap server puts `platform_nbd_server`, the export
   server's address on the provisioning segment, on that node's installer
   command line. The node reads the address only from the signed UKI
-  `.cmdline` (`nbd.ServerFromCmdline`), and builds its client configuration
-  from it, the platform anchor and its IDevID (`nbd.NewClientConfig`). The
-  installer reads the address; nothing calls `nbd.NewClientConfig` yet.
+  `.cmdline` (`nbd.ServerFromCmdline`). The bootstrap package's TLS client
+  (`nbd.Attach`, `nbd.NewClientConfig`: STARTTLS, TLS 1.3 with the IDevID)
+  stays in the tree for the bootstrap row; the row's attach does not call it.
 - **Built:** the installer target `nbd`. A `diskless-nbd` install runs Phase A
   against `/dev/nbd0` instead of the configured disk, with the same partition,
   LUKS2 and LVM steps a disk install uses. It refuses, before the TPM clear or
@@ -135,7 +145,7 @@ The node side is partly built; the attach is **Planned**:
   as GPT, whatever the profile's local-disk table, because the boot server
   reads it. The live environment's `autoinstall.sh` targets `/dev/nbd0` on this
   model and scans no local disk, and the install leaves the TPM alone: a
-  TPM2_Clear would evict the IDevID key the export attaches with.
+  TPM2_Clear would evict the IDevID key the node enrols with before the attach.
 - **Built:** the installer enrols, then attaches (#883 Q2). Every node except
   the first enrols the same way on every architecture and boot model: ACME
   `enroll-01` or `endorse-01` through the go-quicbaas SDK client that
@@ -157,12 +167,20 @@ The node side is partly built; the attach is **Planned**:
   is attached; the image's CA bundle lives on the root filesystem, which for
   this model is the export. The IDevID is the one its enrollment put in its
   TPM.
-- **Planned:** `platform-initrd` attaches the export before the unlock chain
-  runs, then unlocks it like a local LUKS root. The live environment needs the
-  same attach before `platformctl install system` runs, from the same code,
-  after the node enrols; the installer reads the attachment and never makes
-  it. Until then the installer refuses the install, before anything destructive
+- **Built:** `platform-initrd` runs the overlay attach on
+  `platform_boot_model=diskless-nbd` before the unlock chain, then unlocks the
+  export like a local LUKS root. The installer runs the same
+  `initrd.AttachNBDOverlay` inside `Install` before it takes the export
+  (`installer.WithNBDOverlaySteps`), with its own enrollment client as the
+  enroll step, so the node enrols once; nothing touches the TPM or a disk
+  unless every step succeeded and the export is on `/dev/nbd0`. Without the
+  steps the installer only enrols and requires the export already attached
   ([installer engineering](engineering.md#attaching-before-the-install)).
+- **Open:** the steps are not yet wired in `platformctl install system`
+  (`pkg/cli/commands/install/system.go`), and the device configuration
+  source's control-plane URL, trust roots and IDevID key are not sourced at
+  boot: `platform-initrd`'s device configuration step refuses, so the attach
+  stops before the overlay. The CLI wiring waits on the same source.
 
 ## 3. Rejected alternatives
 
@@ -343,13 +361,14 @@ the TPM-resident IDevID and an IAK quote bound to that connection
 carries the control plane's address (`acme.client.directory-url`) and, unless
 the OS trust store already anchors it, its CA as `ca-bundle.pem`.
 
-A `diskless-nbd` node takes the disk path once its export is attached; the
-attach is **Planned**. Before the unlock chain runs, `platform-initrd` reaches the boot server's NBD listener on the
-provisioning segment and negotiates fixed newstyle. Its first option is
-`NBD_OPT_STARTTLS`; it completes TLS 1.3 with its TPM-resident IDevID as the
-client certificate and verifies the server against the platform anchor. It then
-asks for the default export with `NBD_OPT_GO` and attaches the result as a
-block device. From there the unlock chain treats the device as the LUKS root:
+A `diskless-nbd` node takes the disk path once its export is attached. Before
+the unlock chain runs, `platform-initrd` runs `initrd.AttachNBDOverlay`: it
+brings up the provisioning network, enrols with enroll-01, fetches its device
+configuration, brings up the kernel WireGuard tunnel from that configuration's
+keys and peers, and only then attaches the export as plain kernel NBD from the
+NBD server's overlay address. The step that fetches the device configuration
+is not yet sourced at boot and refuses, so today the attach stops there (the
+row's Open note, [plan](../plans/1695.md)). From there the unlock chain treats the device as the LUKS root:
 `/dev/nbd0p2` is the LUKS2 root and `/dev/nbd0p1`, the metadata area, holds
 `tpm2/installer.luks` for the first boot and the seal afterwards.
 
@@ -430,10 +449,13 @@ life. Six boundaries, in the order they are crossed.
    governs it; `destroy` removes the keyslot and makes the TPM seal the only
    unlock path. Choosing `destroy` is choosing to have no break-glass.
 6. **The NBD root (`diskless-nbd`).** The root's ciphertext lives on the boot
-   server and crosses the provisioning segment on every read and write. TLS
-   protects it on the wire. The IDevID decides which export a node can open:
-   with no certificate, an untrusted one, or a request for another device's
-   export, the server refuses before any data is served. LUKS, with its key
+   server and crosses the provisioning segment on every read and write. The
+   WireGuard overlay protects it on the wire: the NBD session itself is plain,
+   so the node dials the server's overlay address only after the tunnel is up,
+   and a failed overlay step stops the attach before any NBD dial. The node's
+   IDevID authenticates its enroll-01 and its device configuration fetch, and
+   the overlay keys come only from that configuration. Which export a peer on
+   the overlay may open is the server side's rule (bootstrap row). LUKS, with its key
    sealed to the node's TPM, protects it at rest from the boot server itself.
    Whoever holds the boot server holds every node's ciphertext and can deny
    service, but cannot read a root.
