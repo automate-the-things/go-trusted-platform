@@ -424,7 +424,15 @@ life. Six boundaries, in the order they are crossed.
    images are built and signed centrally and staged, and the on-device dracut
    rebuild is not the upgrade path; the bound PCR set becomes configurable per
    board, default 7 and 11; the upgrade seal gets a named policy approved for
-   the predicted PCR values.
+   the predicted PCR values. *Built, no caller yet:* the file layer of the
+   `.tpmpolicy` binding record. `WriteTPMPolicyRecord` replaces it atomically
+   (temporary file in the same directory, fsync, rename, fsync of the
+   directory), so a crash leaves the old record or the new one and never a
+   partial file; it refuses an empty record. `ReadTPMPolicyRecord` returns the
+   bytes unparsed, and a missing record matches `os.ErrNotExist`
+   (`pkg/installer/tpmpolicy_record.go`). Both treat the record as opaque: its
+   codec is go-xkms's, and its writers are firstboot (#1695) and the staged
+   upgrade (#2876).
 5. **The recovery passphrase.** `escrow` moves it into the tenant secret store
    at `tenants/{tenant}/nodes/{node}/secrets/luks/recovery`, where an ACL
    governs it; `destroy` removes the keyslot and makes the TPM seal the only
