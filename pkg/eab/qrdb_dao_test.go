@@ -39,19 +39,11 @@ func newQRDBTestStore(t *testing.T) quicbaassdk.QRDBKVStore {
 	return newQRDBFakeStore()
 }
 
-// pinnedNoIndexService is the error the pinned go-quicbaas embedded store
-// returns from RegisterEntityIndexes: its qrdb transport is built without an
-// IndexService, so no entity with index tags can get a DAO on it.
-const pinnedNoIndexService = "IndexServicer must not be nil"
-
-// newQRDBTestDAO builds the DAO on store and skips the test, naming the
-// blocker, while the pinned store cannot serve qrdb indexes.
+// newQRDBTestDAO builds the DAO on store; a store that cannot serve the
+// entity's indexes fails the test, it is never skipped.
 func newQRDBTestDAO(t *testing.T, store quicbaassdk.QRDBKVStore) *QRDBDAO {
 	t.Helper()
 	dao, err := NewQRDBDAO(store, logging.DefaultLogger())
-	if err != nil && strings.Contains(err.Error(), pinnedNoIndexService) {
-		t.Skipf("blocked (#2416): the pinned go-quicbaas embedded store has no qrdb IndexService: %v", err)
-	}
 	if err != nil {
 		t.Fatalf("NewQRDBDAO: %v", err)
 	}
