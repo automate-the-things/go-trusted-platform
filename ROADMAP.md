@@ -1,7 +1,7 @@
 # go-trusted-platform roadmap
 
 > **Status: REFERENCE** · Owner: Software Department · Last verified: 2026-11-22
-> The one roadmap of this repository. [docs/SPEC.md](docs/SPEC.md) specifies the features; this file orders them and names each by its SPEC table name. The issue tracker is the backlog. Older plans are in `docs/archive/`.
+> The one roadmap of this repository. [docs/SPEC.md](docs/SPEC.md) specifies the features; this file orders them and names each by its SPEC table name. The issue tracker is the backlog.
 
 ## Mission
 The trusted-computing platform product and control plane: provisioning, node and workload attestation (Attester and Relying Party), SDN, the `gatewayd` edge gateway, the attestation-gated OCI registry, DNS, tenancy and fleet ops. Layer 5 of the stack: it embeds go-quicbaas as a library and re-exports through `sdk/go` every go-quicbaas service, with the go-qrdb database and go-xkms hardware crypto services beneath it, adding its platform services on top.
@@ -23,7 +23,6 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **ima** — Linux IMA provisioned on installed nodes — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **kms** — keys on TPM, PKCS#11, cloud KMS or software through the stack's key management — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **ntp** — trustworthy node time — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
-- **provisioning** — a bare machine becomes a trusted node with no login — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **proxy** — an attestation-aware reverse proxy — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **registry** — an OCI registry authenticated by TPM attestation — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **sdn** — the switch port enforces the zone the device's IDevID decides — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
@@ -46,6 +45,8 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **sdk** — the go-quicbaas services in the re-export manifest re-exported, the manifest enforced by an architecture test (ruling 1158) — [#1690](../../issues/1690) — open
 - **vpn** — the attested remote-access VPN: multi-protocol surface, CLI and client agent — [#584](../../issues/584) — open
 - **installer** — a booting node authenticates to the control-plane API with its IDevID over mTLS, the install-completion webhook included — [#238](../../issues/238) — open
+- **provisioning** — a bare machine becomes a trusted node with no login; PXE state in the deployment datastore — [#2028](../../issues/2028) — open
+- **release-readiness** — every test package in a CI stage, each behaviour tested once at the uppermost layer that reaches it (owner ruling 632) — [#2350](../../issues/2350) — open
 - **maintenance** — standing row for dependency updates and CI configuration (owner ruling 1234) — [#2376](../../issues/2376) — open
 
 ## Next
@@ -71,12 +72,24 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **pi-node-roles** — control-plane, compute and gateway templates for raspberrypi — [Raspberry Pi templates](configs/platform/templates/dedicated/raspberrypi/README.md) — open
 - **ha-raft-template** — the three-node control plane — [configs/platform/templates/README.md](configs/platform/templates/README.md) — open
 - **platform-agents** — the infrastructure operations profile: the platform's own agents for trusted computing, provisioning, fleet monitoring and upgrades, on the go-quicbaas profile seam (ruling 1158); not started — [SPEC Features](docs/SPEC.md#features) — open
+- **p2p-legacy-removal** — the unwired libp2p code, the `platform_p2p` tag and `WITH_P2P`, the DHT IPAM backend and its `dht` name, and the gateway's self-reported reputation, age and uptime gate removed — [docs/p2p/](docs/p2p/README.md) — open
 - **sev-snp** — SEV-SNP guest attestation reports appraised as RFC 9334 Evidence, the report and AMD chain verified by go-xkms through the go-quicbaas SDK; not started — [SPEC Features](docs/SPEC.md#features) — blocked: waits for the HPE DL380 Gen10 Plus v2 to arrive
 - **sev-snp** — SEV-SNP guests on the compute QEMU/KVM provider, with the guest's vTPM bound to its SNP report; not started — [SPEC Features](docs/SPEC.md#features) — blocked: waits for the HPE DL380 Gen10 Plus v2 to arrive
 - **sev-snp** — the DL380 as the CI runner for the SEV-SNP suites; not started — [SPEC Features](docs/SPEC.md#features) — blocked: waits for the HPE DL380 Gen10 Plus v2 to arrive
 
 ## Future
-- **dht** — trusted DHT for the public peer-to-peer hosting platform; design only — [docs/dht/](docs/dht/) — open
+- **p2p** — the platform's part of the letstrust.net peer-to-peer network, the free tier; plan, ownership and order in docs/p2p/ — [#2577](../../issues/2577) — open
+- **p2p-mode** — a tenant's control plane in a cell hosted by network nodes; design only — [docs/p2p/](docs/p2p/README.md) — open
+- **hybrid-mode** — a deployment on its own cluster that publishes records, takes network-facing certificates from the network CA and logs effects; design only — [docs/p2p/](docs/p2p/README.md) — open
+- **network-admission** — accounts with a hardware-authenticator administrator, operator onboarding, node admission on a hardware root; design only — [docs/p2p/](docs/p2p/README.md) — open
+- **device-claims** — pre-registration as a logged claim that takes effect when the bound device attests; design only — [docs/p2p/](docs/p2p/README.md) — open
+- **signed-configuration** — signed, sequence-numbered device configuration with secrets encrypted to the device key; design only — [docs/p2p/](docs/p2p/README.md) — open
+- **command-signatures** — destructive commands refused without the required administrator signatures, checked on the device; design only — [docs/p2p/](docs/p2p/README.md) — open
+- **network-search** — search over published services and resources, honouring delist entries; design only — [docs/p2p/](docs/p2p/README.md) — open
+- **roles-and-score** — node roles on attested capability and a governed rule or seat, acting on the network score; design only — [docs/p2p/](docs/p2p/README.md) — open
+- **anycast-ingress** — the anycast prefix originated by gatewayd only while healthy and attested; design only — [docs/p2p/](docs/p2p/README.md) — open
+- **launch-stages** — each network capability offered only when the governed lists allow it; design only — [docs/p2p/](docs/p2p/README.md) — open
+- **content-distribution** — content distribution over the network; no design — [docs/p2p/](docs/p2p/README.md) — open
 - **android-ota** — Android and secure OTA updates; design only — [docs/firmware/android.md](docs/firmware/android.md) — open
 - **hosted-control-plane** — hosted control plane; not started — [SPEC Features](docs/SPEC.md#features) — open
 - **hsm-device-lifecycle** — provisioning and attestation of HSM devices, the NXP FRDM-IMX95-PRO first; not started — [#884](../../issues/884) — open
