@@ -169,7 +169,7 @@ sudo platformctl iso test pxe \
 # → per-architecture script → signed kernel + initrd, unattended.
 sudo platformctl iso test pxe --architecture aarch64 \
     --kernel ./vmlinuz-lts --initrd ./initramfs-lts \
-    --args "console=ttyAMA0,115200 ip=dhcp modloop=http://10.99.99.1:8080/files/modloop-lts" \
+    --args "console=ttyAMA0,115200 ip=dhcp modloop=http://198.51.100.1:8080/files/modloop-lts" \
     --serial-log work-pxe/serial.log --expect "Welcome to Alpine"
 ```
 
@@ -187,8 +187,8 @@ way.
 sudo"*. Bridge and TAP creation cannot be done unprivileged.
 
 The isolated network it builds is `DefaultTestEnvConfig()`: bridge `pxe-br`,
-TAP `tap-pxe-client`, subnet `10.99.99.0/24`, server `10.99.99.1`, DHCP range
-`10.99.99.100`–`10.99.99.200`. Those are constants in `pkg/ipxe/testenv.go`, not
+TAP `tap-pxe-client`, subnet `198.51.100.0/24`, server `198.51.100.1`, DHCP range
+`198.51.100.100`–`198.51.100.200`. Those are constants in `pkg/ipxe/testenv.go`, not
 flags — if they collide with something on your host, change the constants.
 
 **A PXE server failure and a QEMU failure are reported together.**
