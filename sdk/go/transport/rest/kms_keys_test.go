@@ -17,6 +17,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -222,5 +223,182 @@ func TestKMSGenerateKey_UnknownAlgorithmNameAndMalformedReply(t *testing.T) {
 	var unmarshal ErrUnmarshalFailed
 	if !errors.As(err, &unmarshal) {
 		t.Fatalf("err = %v, want ErrUnmarshalFailed", err)
+	}
+}
+
+// kmsAdminSecret is key material whose text must never reach an error.
+const kmsAdminSecret = "do-not-leak-this-material"
+
+// TestKMSAdmin_RefusedBeforeTheWire proves each request a key-admin route
+// cannot carry is refused with InvalidArgument and no request leaves (#1948).
+func TestKMSAdmin_RefusedBeforeTheWire(t *testing.T) {
+	material := []byte(kmsAdminSecret)
+	cases := []struct {
+		name       string
+		grpcMethod string
+		req        proto.Message
+		resp       proto.Message
+		wantErr    interface{}
+	}{
+		{
+			name:       "ImportKeyUnnamedAlgorithm",
+			grpcMethod: platformv1.KeyManagementService_ImportKey_FullMethodName,
+			req: &platformv1.ImportKeyRequest{KeyMaterial: material, Name: "k",
+				KeySpec: &platformv1.KMSKeySpec{Algorithm: platformv1.KMSKeyAlgorithm(99)}},
+			resp:    &platformv1.ImportKeyResponse{},
+			wantErr: new(ErrKeyAlgorithmNotSupported),
+		},
+		{
+			name:       "ImportKeyUnnamedUsage",
+			grpcMethod: platformv1.KeyManagementService_ImportKey_FullMethodName,
+			req: &platformv1.ImportKeyRequest{KeyMaterial: material, Name: "k",
+				KeySpec: &platformv1.KMSKeySpec{Usage: []platformv1.KeyUsage{platformv1.KeyUsage_KEY_USAGE_DERIVE}}},
+			resp:    &platformv1.ImportKeyResponse{},
+			wantErr: new(ErrKeyUsageNotSupported),
+		},
+		{
+			name:       "ImportKeyExportable",
+			grpcMethod: platformv1.KeyManagementService_ImportKey_FullMethodName,
+			req: &platformv1.ImportKeyRequest{KeyMaterial: material, Name: "k",
+				KeySpec: &platformv1.KMSKeySpec{Exportable: true}},
+			resp:    &platformv1.ImportKeyResponse{},
+			wantErr: new(ErrImportKeySpecNotSupported),
+		},
+		{
+			name:       "ImportKeyDeletionProtection",
+			grpcMethod: platformv1.KeyManagementService_ImportKey_FullMethodName,
+			req: &platformv1.ImportKeyRequest{KeyMaterial: material, Name: "k",
+				KeySpec: &platformv1.KMSKeySpec{DeletionProtection: true}},
+			resp:    &platformv1.ImportKeyResponse{},
+			wantErr: new(ErrImportKeySpecNotSupported),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, captured := kmsAdapter(t, `{}`)
+			err := a.Connection().Invoke(context.Background(), tc.grpcMethod, tc.req, tc.resp)
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("code = %v, want InvalidArgument (err %v)", status.Code(err), err)
+			}
+			if captured.method != "" {
+				t.Fatalf("request reached the server: %s %s", captured.method, captured.path)
+			}
+			if strings.Contains(err.Error(), kmsAdminSecret) {
+				t.Fatal("the refusal carries the key material")
+			}
+			if encoder, ok := restRequestEncoders[tc.grpcMethod]; ok {
+				_, encodeErr := encoder(tc.req)
+				if !errors.As(encodeErr, tc.wantErr) {
+					t.Fatalf("encoder error = %T (%v), want %T", encodeErr, encodeErr, tc.wantErr)
+				}
+			}
+		})
+	}
+}
+
+// TestKMSAdmin_RouteClaims proves the SDK route table claims each key-admin
+// route at its path and method (#1948).
+func TestKMSAdmin_RouteClaims(t *testing.T) {
+	cases := []struct {
+		name       string
+		grpcMethod string
+		req        proto.Message
+		resp       proto.Message
+		wantMethod string
+		wantPath   string
+	}{
+		{
+			name:       "ImportKey",
+			grpcMethod: platformv1.KeyManagementService_ImportKey_FullMethodName,
+			req:        &platformv1.ImportKeyRequest{KeyMaterial: []byte{1}, Name: "k"},
+			resp:       &platformv1.ImportKeyResponse{},
+			wantMethod: http.MethodPost,
+			wantPath:   "/api/v1/kms/keys/import",
+		},
+		{
+			name:       "BackendStatus",
+			grpcMethod: platformv1.KeyManagementService_BackendStatus_FullMethodName,
+			req:        &platformv1.BackendStatusRequest{},
+			resp:       &platformv1.BackendStatusResponse{},
+			wantMethod: http.MethodGet,
+			wantPath:   "/api/v1/kms/backend/status",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, captured := kmsAdapter(t, `{}`)
+			if err := a.Connection().Invoke(context.Background(), tc.grpcMethod, tc.req, tc.resp); err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if captured.method != tc.wantMethod || captured.path != tc.wantPath {
+				t.Fatalf("route = %s %s, want %s %s", captured.method, captured.path, tc.wantMethod, tc.wantPath)
+			}
+			if len(captured.query) != 0 {
+				t.Fatalf("query = %v, want none", captured.query)
+			}
+		})
+	}
+}
+
+// TestKMSAdmin_ImportKey_BodyCarriesTheRouteNames proves the import body
+// carries the material and the algorithm and usages as the route's names.
+func TestKMSAdmin_ImportKey_BodyCarriesTheRouteNames(t *testing.T) {
+	a, captured := kmsAdapter(t, `{}`)
+	err := a.Connection().Invoke(context.Background(), platformv1.KeyManagementService_ImportKey_FullMethodName,
+		&platformv1.ImportKeyRequest{
+			KeyMaterial:   []byte("material"),
+			WrappingKeyId: "wrap",
+			Name:          "kek",
+			Description:   "imported",
+			Tags:          map[string]string{"env": "prod"},
+			KeySpec: &platformv1.KMSKeySpec{
+				Algorithm: platformv1.KMSKeyAlgorithm_KMS_KEY_ALGORITHM_AES_256,
+				Usage:     []platformv1.KeyUsage{platformv1.KeyUsage_KEY_USAGE_ENCRYPT, platformv1.KeyUsage_KEY_USAGE_DECRYPT},
+			},
+		}, &platformv1.ImportKeyResponse{})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	want := map[string]interface{}{
+		"key_material": b64("material"), "wrapping_key_id": "wrap", "name": "kek", "description": "imported",
+		"algorithm": "AES-256-GCM", "usage": []interface{}{"ENCRYPT", "DECRYPT"},
+		"tags": map[string]interface{}{"env": "prod"},
+	}
+	if !reflect.DeepEqual(captured.body, want) {
+		t.Fatalf("body = %v, want %v", captured.body, want)
+	}
+
+	a, captured = kmsAdapter(t, `{}`)
+	if err := a.Connection().Invoke(context.Background(), platformv1.KeyManagementService_ImportKey_FullMethodName,
+		&platformv1.ImportKeyRequest{KeyMaterial: []byte("m"), Name: "kek"}, &platformv1.ImportKeyResponse{}); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if want := (map[string]interface{}{"key_material": b64("m"), "name": "kek"}); !reflect.DeepEqual(captured.body, want) {
+		t.Fatalf("minimal body = %v, want %v", captured.body, want)
+	}
+}
+
+// TestKMSAdmin_ImportKey_ReplyFillsHandleAndMetadata proves the import
+// route's reply fills the handle and metadata.
+func TestKMSAdmin_ImportKey_ReplyFillsHandleAndMetadata(t *testing.T) {
+	a, _ := kmsAdapter(t, `{"key_id":"k1","version":2,"algorithm":"ECDSA-P256"}`)
+	resp := &platformv1.ImportKeyResponse{}
+	if err := a.Connection().Invoke(context.Background(), platformv1.KeyManagementService_ImportKey_FullMethodName,
+		&platformv1.ImportKeyRequest{KeyMaterial: []byte("m"), Name: "k1"}, resp); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	key, meta := resp.GetKey(), resp.GetMetadata()
+	if key.GetKeyId() != "k1" || key.GetVersion() != 2 ||
+		key.GetAlgorithm() != platformv1.KMSKeyAlgorithm_KMS_KEY_ALGORITHM_ECDSA_P256 {
+		t.Fatalf("key = %v", key)
+	}
+	if meta.GetKeyId() != "k1" || meta.GetVersion() != 2 ||
+		meta.GetAlgorithm() != platformv1.KMSKeyAlgorithm_KMS_KEY_ALGORITHM_ECDSA_P256 {
+		t.Fatalf("metadata = %v", meta)
+	}
+	if !resp.GetStatus().GetSuccess() {
+		t.Fatalf("status = %v", resp.GetStatus())
 	}
 }
