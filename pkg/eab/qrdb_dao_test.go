@@ -166,6 +166,58 @@ func TestQRDBDAO_FindByTenantID_ReadsNoOtherTenant(t *testing.T) {
 	}
 }
 
+// TestQRDBDAO_FindByProfileID_ReadsNoOtherProfile pins F4 of the #2866
+// review: a profile's credentials come from the ProfileID index, so the
+// lookup reads neither another profile's rows nor every tenant's credentials.
+func TestQRDBDAO_FindByProfileID_ReadsNoOtherProfile(t *testing.T) {
+	ctx := context.Background()
+	counting := &eabCountingStore{QRDBKVStore: newQRDBTestStore(t)}
+	dao := newQRDBTestDAO(t, counting)
+
+	otherKeys := map[string]bool{}
+	for i := 0; i < 3; i++ {
+		mine := &EABCredential{KeyID: "kid-p7-" + strconv.Itoa(i), ProfileID: 7, TenantID: "tenant-" + strconv.Itoa(i)}
+		other := &EABCredential{KeyID: "kid-p8-" + strconv.Itoa(i), ProfileID: 8, TenantID: "tenant-" + strconv.Itoa(i)}
+		if err := dao.Save(ctx, mine); err != nil {
+			t.Fatalf("save profile 7: %v", err)
+		}
+		if err := dao.Save(ctx, other); err != nil {
+			t.Fatalf("save profile 8: %v", err)
+		}
+		otherKeys[entityTypeEABCredential+"/"+strconv.FormatUint(other.ID, 10)] = true
+	}
+
+	counting.mu.Lock()
+	counting.keys = nil
+	counting.mu.Unlock()
+
+	got, err := dao.FindByProfileID(ctx, 7)
+	if err != nil {
+		t.Fatalf("FindByProfileID: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("FindByProfileID(7) = %d rows, want 3", len(got))
+	}
+	for _, c := range got {
+		if c.ProfileID != 7 {
+			t.Fatalf("profile 7 lookup returned profile %d row %d", c.ProfileID, c.ID)
+		}
+	}
+	for _, key := range counting.recorded() {
+		if otherKeys[key] || strings.HasPrefix(key, "scan:"+entityTypeEABCredential) || strings.HasPrefix(key, "list:"+entityTypeEABCredential) {
+			t.Fatalf("profile 7 lookup read %q (another profile's key or a type-wide scan)", key)
+		}
+	}
+
+	none, err := dao.FindByProfileID(ctx, 9)
+	if err != nil {
+		t.Fatalf("FindByProfileID(9): %v", err)
+	}
+	if len(none) != 0 {
+		t.Fatalf("FindByProfileID(9) = %d rows, want 0", len(none))
+	}
+}
+
 // TestQRDBDAO_SameKeyIDConcurrentSaves proves the unique KeyID index lets
 // exactly one of two concurrent new credentials with one KeyID be stored.
 // SaveIfAbsent cannot be used: it keys on the entity ID, and the pinned
