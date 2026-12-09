@@ -1657,6 +1657,90 @@ func testProfileAssignment(t *testing.T, ctx context.Context, adapter DeviceComm
 			TemplateID: templateID,
 		})
 	})
+
+	t.Run("UnassignProfileFromDevice", func(t *testing.T) {
+		unassigner, ok := adapter.(ProfileUnassigner)
+		if !ok {
+			if adapter.Name() == "CLI" {
+				t.Fatal("CLI adapter must implement ProfileUnassigner")
+			}
+			t.Skipf("%s adapter does not implement ProfileUnassigner", adapter.Name())
+		}
+
+		templateResult, err := adapter.CreateTemplate(ctx, CreateTemplateOptions{
+			TenantID:    tenantID,
+			Name:        GenerateTestTemplateName(testID + "-unassign"),
+			Description: "Template for unassignment test",
+			Role:        entities.DeviceRoleServer,
+			Config:      []byte(`{"unassign_test": true}`),
+		})
+		surface.RequireImplemented(t, err)
+		if err != nil {
+			t.Fatalf("CreateTemplate failed: %v", err)
+		}
+		templateID := fmt.Sprintf("%d", templateResult.Template.ID)
+		defer func() {
+			_, _ = adapter.DeleteTemplate(ctx, DeleteTemplateOptions{
+				TenantID:   tenantID,
+				TemplateID: templateID,
+			})
+		}()
+
+		profileResult, err := adapter.CreateProfileFromTemplate(ctx, CreateProfileFromTemplateOptions{
+			TenantID:   tenantID,
+			TemplateID: templateID,
+			Name:       GenerateTestProfileName(testID + "-unassign"),
+		})
+		if err != nil {
+			surface.RequireImplemented(t, err)
+			t.Fatalf("CreateProfileFromTemplate failed: %v", err)
+		}
+		profileID := fmt.Sprintf("%d", profileResult.Profile.ID)
+		defer func() {
+			_, _ = adapter.DeleteProfile(ctx, DeleteProfileOptions{
+				TenantID:  tenantID,
+				ProfileID: profileID,
+			})
+		}()
+
+		ekSerial := "UNASSIGN-EK-" + testID
+		if _, err := adapter.AssignProfileToDevice(ctx, AssignProfileToDeviceOptions{
+			TenantID:  tenantID,
+			ProfileID: profileID,
+			EKSerial:  ekSerial,
+		}); err != nil {
+			surface.RequireImplemented(t, err)
+			t.Fatalf("AssignProfileToDevice failed: %v", err)
+		}
+
+		if err := unassigner.UnassignProfileFromDevice(ctx, profileID); err != nil {
+			surface.RequireImplemented(t, err)
+			t.Fatalf("UnassignProfileFromDevice failed: %v", err)
+		}
+
+		getResult, err := adapter.GetProfile(ctx, GetProfileOptions{
+			TenantID:  tenantID,
+			ProfileID: profileID,
+		})
+		if err != nil {
+			surface.RequireImplemented(t, err)
+			t.Fatalf("GetProfile after unassignment failed: %v", err)
+		}
+		if getResult.Profile.Assigned {
+			t.Error("Profile should not be assigned after UnassignProfileFromDevice")
+		}
+		if getResult.Profile.EKSerial != "" {
+			t.Errorf("Profile EK serial should be cleared after unassignment, got %s",
+				getResult.Profile.EKSerial)
+		}
+
+		if _, err := adapter.FindConfigForDevice(ctx, FindConfigForDeviceOptions{
+			TenantID: tenantID,
+			EKSerial: ekSerial,
+		}); err == nil {
+			t.Error("FindConfigForDevice should miss for an unassigned EK serial")
+		}
+	})
 }
 
 // ============================================================================
