@@ -571,7 +571,7 @@ func TestTunnelConfig_Validate(t *testing.T) {
 			config: TunnelConfig{
 				Name: "gre1", Type: "gre",
 				Local: "198.51.100.4", Remote: "198.51.100.100",
-				TunnelIP: "10.255.0.1/30",
+				TunnelIP: "203.0.113.1/30",
 			},
 			expectError: false,
 		},
@@ -580,7 +580,7 @@ func TestTunnelConfig_Validate(t *testing.T) {
 			config: TunnelConfig{
 				Name: "gre2", Type: "gre",
 				Local: "198.51.100.5", Remote: "198.51.100.100",
-				TunnelIP: "10.255.0.5/30", TunnelIPv6: "2001:db8::1/64",
+				TunnelIP: "203.0.113.5/30", TunnelIPv6: "2001:db8::1/64",
 			},
 			expectError: false,
 		},
@@ -589,7 +589,7 @@ func TestTunnelConfig_Validate(t *testing.T) {
 			config: TunnelConfig{
 				Name: "", Type: "gre",
 				Local: "198.51.100.4", Remote: "198.51.100.100",
-				TunnelIP: "10.255.0.1",
+				TunnelIP: "203.0.113.1",
 			},
 			expectError: true,
 		},
@@ -598,7 +598,7 @@ func TestTunnelConfig_Validate(t *testing.T) {
 			config: TunnelConfig{
 				Name: "gre1", Type: "",
 				Local: "198.51.100.4", Remote: "198.51.100.100",
-				TunnelIP: "10.255.0.1",
+				TunnelIP: "203.0.113.1",
 			},
 			expectError: true,
 		},
@@ -607,7 +607,7 @@ func TestTunnelConfig_Validate(t *testing.T) {
 			config: TunnelConfig{
 				Name: "gre1", Type: "gre",
 				Local: "", Remote: "198.51.100.100",
-				TunnelIP: "10.255.0.1",
+				TunnelIP: "203.0.113.1",
 			},
 			expectError: true,
 		},
@@ -616,7 +616,7 @@ func TestTunnelConfig_Validate(t *testing.T) {
 			config: TunnelConfig{
 				Name: "gre1", Type: "gre",
 				Local: "198.51.100.4", Remote: "",
-				TunnelIP: "10.255.0.1",
+				TunnelIP: "203.0.113.1",
 			},
 			expectError: true,
 		},
@@ -654,7 +654,7 @@ func TestNATConfig_Validate(t *testing.T) {
 			name: "valid enabled config",
 			config: NATConfig{
 				Enabled:        true,
-				ExternalIP:     "192.168.1.1",
+				ExternalIP:     "192.0.2.1",
 				PortRangeStart: 1024,
 				PortRangeEnd:   65535,
 				MaxSessions:    10000,
@@ -671,15 +671,15 @@ func TestNATConfig_Validate(t *testing.T) {
 			config: NATConfig{
 				Enabled: true, PortRangeStart: 1024, PortRangeEnd: 65535, MaxSessions: 10000,
 				Uplinks: []NATUplinkConfig{{Name: "isp-a", Addresses: []string{"198.51.100.4"}, Default: true}, {Name: "isp-b", Addresses: []string{"192.0.2.4-192.0.2.5"}}},
-				Static:  []NATStaticConfig{{Internal: "10.4.200.10", External: "203.0.113.4"}, {Internal: "10.4.200.11", External: "192.0.2.6", Uplink: "isp-b"}},
+				Static:  []NATStaticConfig{{Internal: "198.51.100.10", External: "203.0.113.4"}, {Internal: "198.51.100.11", External: "192.0.2.6", Uplink: "isp-b"}},
 			},
 			expectError: false,
 		},
 		{
 			name: "static without uplinks",
 			config: NATConfig{
-				Enabled: true, ExternalIP: "192.168.1.1", PortRangeStart: 1024, PortRangeEnd: 65535, MaxSessions: 10000,
-				Static: []NATStaticConfig{{Internal: "10.4.200.10", External: "203.0.113.4"}},
+				Enabled: true, ExternalIP: "192.0.2.1", PortRangeStart: 1024, PortRangeEnd: 65535, MaxSessions: 10000,
+				Static: []NATStaticConfig{{Internal: "198.51.100.10", External: "203.0.113.4"}},
 			},
 			expectError: true,
 		},
@@ -712,7 +712,7 @@ func TestNATConfig_Validate(t *testing.T) {
 			config: NATConfig{
 				Enabled: true, PortRangeStart: 1024, PortRangeEnd: 65535, MaxSessions: 10000,
 				Uplinks: []NATUplinkConfig{{Name: "isp-a", Addresses: []string{"198.51.100.4"}}},
-				Static:  []NATStaticConfig{{Internal: "10.4.200.10", External: "203.0.113.4", Uplink: "starlink"}},
+				Static:  []NATStaticConfig{{Internal: "198.51.100.10", External: "203.0.113.4", Uplink: "starlink"}},
 			},
 			expectError: true,
 		},
@@ -740,7 +740,7 @@ func TestNATConfig_Validate(t *testing.T) {
 			name: "invalid port range",
 			config: NATConfig{
 				Enabled:        true,
-				ExternalIP:     "192.168.1.1",
+				ExternalIP:     "192.0.2.1",
 				PortRangeStart: 65535,
 				PortRangeEnd:   1024,
 				MaxSessions:    10000,
@@ -751,7 +751,7 @@ func TestNATConfig_Validate(t *testing.T) {
 			name: "zero max sessions",
 			config: NATConfig{
 				Enabled:        true,
-				ExternalIP:     "192.168.1.1",
+				ExternalIP:     "192.0.2.1",
 				PortRangeStart: 1024,
 				PortRangeEnd:   65535,
 				MaxSessions:    0,
