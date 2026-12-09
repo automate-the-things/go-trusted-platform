@@ -80,6 +80,7 @@ func TestSupervises_OnlyTheMovedProcessIsSupervised(t *testing.T) {
 	for _, service := range datapath.Services {
 		assert.Truef(t, sup.Supervises(service), "%s: datapath is the last process moved out (#557, R14)", service)
 	}
+	assert.True(t, sup.Supervises(gateway.ServiceHostFW), "hostfw runs in a process of its own (#2610 slice 12)")
 	assert.True(t, sup.Supervises(gateway.ServiceManagementVPN), "vpn is the fourth process moved out (#557)")
 	vpn, err := DefinitionByName("vpn")
 	require.NoError(t, err)
@@ -103,8 +104,17 @@ func TestSupervises_OnlyTheMovedProcessIsSupervised(t *testing.T) {
 			assert.Equal(t, []string{gateway.ServiceVPNWireGuard}, def.Services)
 			continue
 		}
+		if def.Class == ClassKernel && def.Name == gateway.ServiceHostFW {
+			// The host filter (#2610 slice 12) replaces one nftables table
+			// over netlink: CAP_NET_ADMIN, and no inet socket.
+			assert.False(t, def.Unprivileged, "hostfw programs the kernel and cannot drop to the service account")
+			assert.Equal(t, []uintptr{unix.CAP_NET_ADMIN}, def.Capabilities)
+			assert.ElementsMatch(t, []uint32{unix.AF_UNIX, unix.AF_NETLINK}, def.AddressFamilies)
+			assert.Equal(t, []string{gateway.ServiceHostFW}, def.Services)
+			continue
+		}
 		if def.Class == ClassKernel {
-			assert.Equal(t, "datapath", def.Name, "datapath and wireguard are the only kernel-class processes")
+			assert.Equal(t, "datapath", def.Name, "datapath, wireguard and hostfw are the only kernel-class processes")
 			assert.False(t, def.Unprivileged, "datapath programs the kernel and cannot drop to the service account")
 			assert.ElementsMatch(t, []uintptr{unix.CAP_NET_ADMIN, unix.CAP_NET_RAW}, def.Capabilities)
 			continue
@@ -185,7 +195,7 @@ func TestClassTable_OnlyTheKernelClassKeepsNetAdmin(t *testing.T) {
 		assert.NotZerof(t, def.MemoryMax, "process %q needs a memory limit", def.Name)
 		assert.NotEmptyf(t, def.CPUMax, "process %q needs a cpu limit", def.Name)
 	}
-	assert.Equal(t, 2, kernel, "two processes program the kernel: datapath and wireguard")
+	assert.Equal(t, 3, kernel, "three processes program the kernel: datapath, wireguard and hostfw")
 }
 
 func TestClassTable_EveryProcessOpensOnlyServiceFamilies(t *testing.T) {
@@ -3011,6 +3021,38 @@ func TestApply_GoesToTheDatapathProcess(t *testing.T) {
 	assert.Equal(t, "child", snap.GatewayID)
 }
 
+// hostfw is a kernel-class process of its own (#2610 slice 12) but not the
+// datapath: it takes no desired document, so with it running beside the
+// datapath the apply and the snapshot still have one owner.
+func TestApply_TheHostFWProcessIsNotTheDatapath(t *testing.T) {
+	supervisor, launcher, _ := newSupervisor(t, nil)
+	ctx := testContext(t)
+
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceHostFW))
+	var noDatapath *ErrNoDatapathProcess
+	_, err := supervisor.Apply(ctx, &gwstate.DesiredConfig{GatewayID: "gw"})
+	require.ErrorAs(t, err, &noDatapath, "hostfw alone is not the datapath")
+
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceFirewall))
+	node := launcher.node("datapath", nil)
+	node.state = gwstate.DesiredConfigState{Version: "v3"}
+	state, err := supervisor.Apply(ctx, &gwstate.DesiredConfig{GatewayID: "gw", Version: "v3"})
+	require.NoError(t, err)
+	assert.Equal(t, "v3", state.Version)
+	node.mu.Lock()
+	applied := node.applied
+	node.mu.Unlock()
+	require.NotNil(t, applied)
+
+	hostfw := launcher.node(gateway.ServiceHostFW, nil)
+	hostfw.mu.Lock()
+	assert.Nil(t, hostfw.applied, "the hostfw child is sent no document")
+	hostfw.mu.Unlock()
+
+	_, err = supervisor.Snapshot(ctx)
+	require.NoError(t, err)
+}
+
 func TestApply_ReportsTheChildFailureWithItsState(t *testing.T) {
 	supervisor, launcher, _ := newSupervisor(t, nil)
 	ctx := testContext(t)
@@ -5166,7 +5208,7 @@ func TestStartService_ConcurrentStartsOfOneProcessLaunchItOnce(t *testing.T) {
 	supervisor, launcher, _ := newSupervisor(t, nil)
 	ctx := testContext(t)
 
-	services := []string{gateway.ServiceFirewall, gateway.ServiceNAT, gateway.ServiceLoadBalancer, gateway.ServiceHostFW}
+	services := []string{gateway.ServiceFirewall, gateway.ServiceNAT, gateway.ServiceLoadBalancer, gateway.ServiceNAT64}
 	errs := make(chan error, len(services))
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -5209,7 +5251,7 @@ func TestApply_RefusesWhenTwoKernelProcessesAreRunning(t *testing.T) {
 	supervisor.mu.Lock()
 	live := supervisor.processes["datapath"]
 	second := &supervised{
-		def:    Definition{Name: "datapath-2", Class: ClassKernel},
+		def:    Definition{Name: "datapath-2", Class: ClassKernel, ReconcilesDesired: true},
 		wanted: map[string]bool{},
 		client: live.client,
 	}
