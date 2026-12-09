@@ -94,6 +94,10 @@ func testCAProtocol(t *testing.T, ctx context.Context, cmd CACommands) {
 		testCAInfo(t, ctx, cmd)
 	})
 
+	t.Run("Init", func(t *testing.T) {
+		testCAInit(t, ctx, cmd)
+	})
+
 	t.Run("IssueCertificate", func(t *testing.T) {
 		testIssueCertificate(t, ctx, cmd, prefix)
 	})
@@ -153,6 +157,48 @@ func testCAInfo(t *testing.T, ctx context.Context, cmd CACommands) {
 
 		// Root certificate should be present
 		assert.NotNil(t, result.RootCertificate, "Root certificate should be present")
+	})
+}
+
+// initAdapters are the adapters whose Init reaches platformd's InitCA: the
+// CLI runs `ca init`, which sends --force as the request's Force. The REST,
+// gRPC, QUIC, MCP and Unix adapters declare CA init a surface gap
+// (surface.ErrNoSurface), so they send nothing to assert on.
+var initAdapters = map[string]bool{
+	"CLI": true,
+}
+
+// testCAInit checks InitCA on the CA the suite's platformd already runs: a
+// plain init answers success without re-creating the CA, and a forced
+// re-initialisation is refused.
+func testCAInit(t *testing.T, ctx context.Context, cmd CACommands) {
+	if !initAdapters[cmd.Name()] {
+		t.Skipf("%s adapter: Init is a declared surface gap, it sends no InitCA to platformd", cmd.Name())
+	}
+
+	testCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+
+	t.Run("AlreadyInitialised", func(t *testing.T) {
+		info, err := cmd.Info(testCtx)
+		require.NoError(t, err, "Info should succeed")
+		require.NotNil(t, info, "Info result should not be nil")
+
+		result, err := cmd.Init(testCtx, InitOptions{})
+		require.NoError(t, err, "Init on an initialised CA should succeed")
+		require.NotNil(t, result, "Init result should not be nil")
+		assert.True(t, result.Success, "Init on an initialised CA should report success")
+
+		// The CLI prints the CA information InitCA answers with: it is
+		// the CA that was already running, not a new one.
+		assert.True(t, result.IsInitialized, "CA should still be initialised")
+		assert.Equal(t, info.CommonName, result.CommonName,
+			"Init should answer with the existing CA, not re-create it")
+	})
+
+	t.Run("RefusesForceOnInitialisedCA", func(t *testing.T) {
+		_, err := cmd.Init(testCtx, InitOptions{Force: true})
+		require.Error(t, err, "Re-initialising an existing CA (force) must be refused")
 	})
 }
 
