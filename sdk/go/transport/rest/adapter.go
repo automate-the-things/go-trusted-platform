@@ -1547,6 +1547,8 @@ var grpcMethodToRESTMap = map[string]struct {
 
 	// KMS Service
 	"/platform.v1.KeyManagementService/GenerateKey":            {"/api/v1/kms/keys", http.MethodPost},
+	"/platform.v1.KeyManagementService/ImportKey":              {"/api/v1/kms/keys/import", http.MethodPost},
+	"/platform.v1.KeyManagementService/BackendStatus":          {"/api/v1/kms/backend/status", http.MethodGet},
 	"/platform.v1.KeyManagementService/ListKeys":               {"/api/v1/kms/keys", http.MethodGet},
 	"/platform.v1.KeyManagementService/GenerateRandom":         {"/api/v1/kms/random", http.MethodPost},
 	"/platform.v1.KeyManagementService/GenerateDataKey":        {"/api/v1/kms/data-keys", http.MethodPost},

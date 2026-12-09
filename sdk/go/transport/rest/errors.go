@@ -204,6 +204,20 @@ func (e ErrKeyAlgorithmNotSupported) Error() string {
 	return fmt.Sprintf("key algorithm %s is not supported by the KMS REST routes", e.Algorithm)
 }
 
+// ErrImportKeySpecNotSupported indicates a KMS ImportKey request sets a key
+// spec field the webservice import route cannot carry (exportable or
+// deletion_protection). Sending the rest would import a key without a
+// protection the caller asked for, so the request is refused before the wire.
+// The error names the field only, never the key material.
+type ErrImportKeySpecNotSupported struct {
+	Field string
+}
+
+// Error implements the error interface.
+func (e ErrImportKeySpecNotSupported) Error() string {
+	return fmt.Sprintf("key_spec.%s is not supported by the KMS REST import route", e.Field)
+}
+
 // ErrKeyUsageNotSupported indicates a KMS GenerateKey request names a key
 // usage the REST route does not accept (it takes ENCRYPT, DECRYPT, SIGN,
 // VERIFY, WRAP and UNWRAP only).

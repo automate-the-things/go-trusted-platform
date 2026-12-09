@@ -65,9 +65,13 @@ func init() {
 		requestEncoder(platformv1.KeyManagementService_GenerateDataKey_FullMethodName, encodeKMSGenerateDataKey)
 	restRequestEncoders[platformv1.KeyManagementService_GenerateWrappedDataKey_FullMethodName] =
 		requestEncoder(platformv1.KeyManagementService_GenerateWrappedDataKey_FullMethodName, encodeKMSGenerateWrappedDataKey)
+	restRequestEncoders[platformv1.KeyManagementService_ImportKey_FullMethodName] =
+		requestEncoder(platformv1.KeyManagementService_ImportKey_FullMethodName, encodeKMSImportKey)
 
 	restResponseDecoders[platformv1.KeyManagementService_GenerateKey_FullMethodName] =
 		wireDecoder(platformv1.KeyManagementService_GenerateKey_FullMethodName, decodeKMSGenerateKey)
+	restResponseDecoders[platformv1.KeyManagementService_ImportKey_FullMethodName] =
+		wireDecoder(platformv1.KeyManagementService_ImportKey_FullMethodName, decodeKMSImportKey)
 }
 
 // encodeKMSGenerateKey flattens the key spec onto the route's top-level
@@ -174,6 +178,78 @@ func decodeKMSGenerateKey(raw []byte) (*platformv1.GenerateKeyResponse, error) {
 			Version:            reply.Version,
 			Exportable:         reply.Exportable,
 			DeletionProtection: reply.DeletionProtection,
+		},
+	}, nil
+}
+
+// encodeKMSImportKey shapes an ImportKey request into the webservice import
+// route's body: the material (base64 by encoding/json), the wrapping key,
+// name, description, tags, and the algorithm and usages as the names the
+// route parses. The route's body has no exportable or deletion_protection
+// field, so a request that sets either is refused before the wire rather
+// than importing a key without the protection asked for. No error carries
+// the key material.
+func encodeKMSImportKey(req *platformv1.ImportKeyRequest) (map[string]interface{}, error) {
+	spec := req.GetKeySpec()
+	if spec.GetExportable() {
+		return nil, ErrImportKeySpecNotSupported{Field: "exportable"}
+	}
+	if spec.GetDeletionProtection() {
+		return nil, ErrImportKeySpecNotSupported{Field: "deletion_protection"}
+	}
+	body := map[string]interface{}{
+		"key_material": req.GetKeyMaterial(),
+		"name":         req.GetName(),
+	}
+	if alg := spec.GetAlgorithm(); alg != platformv1.KMSKeyAlgorithm_KMS_KEY_ALGORITHM_UNSPECIFIED {
+		name, ok := kmsKeyAlgorithmNames[alg]
+		if !ok {
+			return nil, ErrKeyAlgorithmNotSupported{Algorithm: alg.String()}
+		}
+		body["algorithm"] = name
+	}
+	usages := make([]string, 0, len(spec.GetUsage()))
+	for _, usage := range spec.GetUsage() {
+		name, ok := kmsKeyUsageNames[usage]
+		if !ok {
+			return nil, ErrKeyUsageNotSupported{Usage: usage.String()}
+		}
+		usages = append(usages, name)
+	}
+	if len(usages) > 0 {
+		body["usage"] = usages
+	}
+	if req.GetWrappingKeyId() != "" {
+		body["wrapping_key_id"] = req.GetWrappingKeyId()
+	}
+	if req.GetDescription() != "" {
+		body["description"] = req.GetDescription()
+	}
+	if len(req.GetTags()) > 0 {
+		body["tags"] = req.GetTags()
+	}
+	return body, nil
+}
+
+// decodeKMSImportKey reads the import route's {key_id, version, algorithm}
+// reply, the shape GenerateKey's route also answers.
+func decodeKMSImportKey(raw []byte) (*platformv1.ImportKeyResponse, error) {
+	var reply kmsGeneratedKeyReply
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		return nil, ErrUnmarshalFailed{Err: err}
+	}
+	alg := kmsKeyAlgorithmsByName[reply.Algorithm]
+	return &platformv1.ImportKeyResponse{
+		Status: &platformv1.Status{Success: true},
+		Key: &platformv1.KMSKeyHandle{
+			KeyId:     reply.KeyID,
+			Version:   reply.Version,
+			Algorithm: alg,
+		},
+		Metadata: &platformv1.KMSKeyMetadata{
+			KeyId:     reply.KeyID,
+			Algorithm: alg,
+			Version:   reply.Version,
 		},
 	}, nil
 }
