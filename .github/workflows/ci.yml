@@ -1432,8 +1432,12 @@ on:
   # v1.29.3: one schedule run per repository (the concurrency group below),
   # and its bigdisk jobs skip while a main push run is in flight (the
   # schedule-guard job).
+  # #1409: the schedule is weekly, not daily: the scheduled full tier
+  # (integration included) and the soak run on this project's rotation
+  # night, Thursday night (Friday 04:00 UTC). Every push to main still runs
+  # the full tier; workflow_dispatch still runs both at any time.
   schedule:
-    - cron: '0 4 * * *'
+    - cron: '0 4 * * 5'
 
 # v1.61 (the Tenant Agent's 11:34Z order, 11-27): a push to main is grouped
 # by its sha, `main-push-{sha}`, and is never cancelled; cancel-in-progress
@@ -1473,6 +1477,15 @@ permissions:
   contents: read
 
 env:
+  # CUSTOMIZE: Go on the runner, for the jobs that run there (lint-gates,
+  # sdkjs and web for the Makefile's parse-time `go env`, fips, and
+  # scripts/foreignfailures in integration and soak). An exact patch release,
+  # never "stable". The `go` directive in every go.mod must not exceed it.
+  GO_VERSION: "1.27.4"
+  # Modules resolve from tags, never from a workspace (the Makefile and
+  # release.yml set the same).
+  GOWORK: "off"
+  GOFLAGS: "-buildvcs=false"
   COVERAGE_THRESHOLD: 90      # CUSTOMIZE: per testing-guidelines.md
   # CUSTOMIZE (v1.9.2): the repo's full build-tag set, SPACE separated — the go
   # tool's own form. Leave EMPTY if no package is tag-gated. Every analysis step
@@ -1480,7 +1493,7 @@ env:
   # twice. A tag-gated package that is not named here is analysed by NOTHING
   # while the gate still reports green (one repository had eight
   # such packages, including its whole WebAuthn implementation).
-  GO_BUILD_TAGS: ""
+  GO_BUILD_TAGS: "iam rest quic mcp cluster gms_pure_go opa raft timeseries qrdb_ts pkcs8 frost local objstore codec_json codec_msgpack codec_cbor"   # CUSTOMIZE: `make -s print-build-tags`
   # v1.23: the full tier (ci-standard.md §8). v1.41 (ruling 742 (2)): every
   # event, a pull_request included, so a PR runs every stage main runs.
   # v1.30 (fix 5): a workflow_dispatch off main is not the full tier (the
@@ -1499,14 +1512,33 @@ env:
   CI_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
   # v1.76 (Tenant Agent order 17:34Z, item 412): a ci:full pull request runs
   # the Integration job only when a changed file matches this extended
-  # regex. CUSTOMIZE: narrow it to the paths the integration tests exercise
-  # (the packages they import, their compose files, the image inputs). The
-  # default matches every file, so every ci:full PR runs Integration. The
+  # regex. CUSTOMIZE (Refs #2896): narrowed to the paths the integration
+  # tests exercise: test/integration, the module packages that
+  # `go list -deps -test -tags "integration $(make -s print-build-tags)"
+  # ./test/integration/...` and the platformd, platformctl, gatewayd and
+  # platform-initrd (`make platform-initrd`, its INITRD_BUILD_TAGS) builds
+  # of run-integration-tests.sh reach (one pkg/, internal/ or cmd/
+  # directory each, never all of pkg/), sdk/go, the devcontainer image and
+  # compose inputs, the scripts the integration and integration-image jobs
+  # run, the config template test/integration/iso reads, the foreign-failure
+  # baseline, go.mod/go.sum, the Makefile and this workflow. A web/,
+  # sdk/javascript/, docs/ or other configs/ change no longer runs
+  # Integration on a ci:full PR. The
   # merge_group run and main never read it: they are always the full tier.
-  INTEGRATION_PATTERN: '.'
+  # Here it gates the integration-image and integration jobs.
+  INTEGRATION_PATTERN: '^(test/integration/|cmd/(gatewayd|platform-initrd|platformctl|platformd)/|internal/(adapters|ca|quicbaas|xkms)/|configs/platform/templates/|pkg/(acme|api|app|appservices|attestation|auth|authenticode|barrier|bmc|boot|bootstrap|ca|cli|cluster|common|compute|config|crypto|daemon|device|diskimage|disklessroot|dns|eab|fips|firstboot|health|ima|initrd|installer|ipxe|iso|log|logging|memguard|modulesign|ntp|partition|platform|policy|provisioning|proxy|qemu|quirks|registry|rpibootsig|rpinetboot|sdn|secureboot|securewipe|security|serializer|storage|store|switch|swtpm|sysstats|tenant|testenv|testutil|tpmowner|trust|uefi|uki|util|vpn|vtpm|webserver|webservice)/|sdk/go/|build/docker/devcontainer/|build/tools-src/|scripts/(tool-pins|apt-refresh-key|apk-index-sum|touched-features|in-toolchain-image|ci-mask-lan|reap-stale-ci-stacks|ci-go-integrity)\.sh$|scripts/foreignfailures/|go\.(mod|sum)$|Makefile$|\.dockerignore$|\.github/foreign-failures\.tsv$|\.github/workflows/ci\.yml$)'
   # v1.24 (Tenant Agent m749, m751 (a)): the files a docs-only PR may touch. CUSTOMIZE: narrow it
   # in a repo that embeds or generates from docs/ (go:embed, OpenAPI, protos).
   DOCS_ONLY_PATTERN: '(\.md$|^docs/)'
+  # CUSTOMIZE: the docs/ pages unit tests read; a PR that changes one runs
+  # every PR-tier step. They are the doc-contract tests in pkg/config
+  # (docs/daemon/*.md), cmd/platformd (docs/daemon/cli.md) and pkg/webservice
+  # (docs/web/user.md). No go:embed reads docs/ or markdown.
+  # CUSTOMIZE (main CI run 46355026591): this pattern is now a static floor;
+  # the main source is the list scripts/web-test-read-paths.sh derives from
+  # the Web Console unit tests (preflight's diff step), so a PR that changes
+  # a file those tests read (docs/ui/coverage-matrix.md) is not docs-only.
+  DOCS_TESTED_PATTERN: '^docs/(daemon|web|ui)/'
   # v1.30 (fix 3): a PR runs the lint-gates job only when a changed file
   # matches this extended regex. CUSTOMIZE: narrow it to what the repository's
   # lint-gates read (scripts, workflows, generated code, go.mod). The default
@@ -1528,7 +1560,7 @@ env:
   # CI_REQUIRE_PYTHON3=1. CUSTOMIZE: `none` when the repository has no
   # wrapper; empty fails the job, so an upgrade cannot drop the harness
   # silently.
-  TEMPLATE_HARNESS_TEST: ""
+  TEMPLATE_HARNESS_TEST: "./pkg/arch -run '^TestTemplateScripts$'"   # CUSTOMIZE
   # v1.54 (ruling 1137): HOSTED_JOBS_PER_REPO and HOSTED_QUEUE_GRACE_SECONDS
   # (v1.48) are removed; the limits of `Balanced runner pool (ruling 1137)`
   # are the repository variables CI_HOSTED_SHARE, CI_SELF_HOSTED_BIGDISK and
@@ -1654,6 +1686,11 @@ jobs:
       OBJSTORE_SEAMS: ''      # CUSTOMIZE
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
+      # Tenant 15:45Z 11-28: true on a pull request that changes web/,
+      # pkg/api/rest/, pkg/api/daemon/ or pkg/webservice/, so Web Console
+      # E2E runs in that PR's own run (#2369 merged on a run that skipped
+      # it; Tenant 04:56Z 11-29: #2487 was Go only and skipped it).
+      web_changed: ${{ steps.diff.outputs.web_changed }}
       lint_gates: ${{ steps.diff.outputs.lint_gates }}   # v1.30
       gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
@@ -2264,6 +2301,26 @@ jobs:
           # changed files all miss INTEGRATION_PATTERN; any doubt (the diff
           # unread or empty) runs Integration.
           docs_only=false lint_gates=true gomod=false integration_paths=true
+          # CUSTOMIZE (main CI run 46355026591): a changed file that
+          # scripts/web-test-read-paths.sh lists (a file a Web Console unit test
+          # reads) sets web_changed and makes the PR not docs-only, as does a
+          # doc a unit test reads (DOCS_TESTED_PATTERN); a failure of the
+          # script fails this step. The scanner itself also sets web_changed,
+          # so its guard test runs.
+          web_changed=false web_read=false
+          if [ "$EVENT" = pull_request ]; then
+            tested=$(bash scripts/web-test-read-paths.sh)
+            if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
+              if [ -n "$tested" ] && printf '%s\n' "$files" | grep -qxFf <(printf '%s\n' "$tested"); then
+                web_read=true
+              fi
+              if [ "$web_read" = true ] \
+                || printf '%s\n' "$files" | grep -qxF 'scripts/web-test-read-paths.sh' \
+                || printf '%s\n' "$files" | grep -qE '^(web/|pkg/api/rest/|pkg/api/daemon/|pkg/webservice/)'; then
+                web_changed=true
+              fi
+            fi
+          fi
           if [ "$EVENT" = pull_request ] && [ "$CI_FULL_LABEL" = true ]; then
             if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
               printf '%s\n' "$files" | grep -qE "$INTEGRATION_PATTERN" || integration_paths=false
@@ -2281,7 +2338,9 @@ jobs:
           fi
           if [ "$EVENT" = pull_request ] && [ "$CI_FULL_LABEL" != true ]; then
             if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
-              if ! printf '%s\n' "$files" | grep -qvE "$DOCS_ONLY_PATTERN"; then
+              if ! printf '%s\n' "$files" | grep -qvE "$DOCS_ONLY_PATTERN" \
+                && [ "$web_read" != true ] \
+                && ! printf '%s\n' "$files" | grep -qE "$DOCS_TESTED_PATTERN"; then   # CUSTOMIZE
                 docs_only=true
               fi
               printf '%s\n' "$files" | grep -qE "$LINT_GATES_PATTERN" || lint_gates=false
@@ -2298,8 +2357,10 @@ jobs:
           fi
           echo "docs only: $docs_only; lint-gates: $lint_gates; workflows changed: $workflows; go.mod or go.sum changed: $gomod"
           echo "integration paths: $integration_paths"
+          echo "web changed: $web_changed"   # CUSTOMIZE
           {
             echo "docs_only=$docs_only"
+            echo "web_changed=$web_changed"   # CUSTOMIZE
             echo "gomod=$gomod"
             echo "integration_paths=$integration_paths"
             echo "lint_gates=$lint_gates"
@@ -3860,39 +3921,25 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/gomodauth.env"
 
-  # Integration tests run in the integration image (ci-standard.md §2), as a
-  # compose stack on the runner host started by `make integration-test`. The
-  # stack is named per run under the repo's prefix, the job reaps stale stacks
-  # first (v1.18) and keeps its own teardown last under `if: always()`.
-  # v1.23: full tier only (CI_FULL_TIER's expression). v1.41: every PR.
-  integration:
-    name: Integration [integration image]
-    # v1.26: never on a draft PR, ci:full or not. v1.29.3: on a schedule run,
-    # only on the schedule guard's `run`. v1.30: only on `run` on every event
-    # (a proven main push and a refused run skip it).
-    needs: preflight   # v1.34
-    # v1.41 (ruling 742 (2)): every PR, as main; a docs-only PR skips it, as
-    # it skips build and make coverage, and CI Gate reads it as `code`.
-    # v1.67 (Tenant Agent order 2026-12-01 18:17Z, replacing 742 (2)): CI_FULL_TIER's
-    # expression again: a pull_request runs it only when labelled ci:full;
-    # the merge_group run always does. CI Gate reads it as `full`.
-    # v1.76 (item 412): a ci:full PR also needs a changed file matching
-    # INTEGRATION_PATTERN (preflight's integration_paths, never false off a PR).
-    if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && !contains(needs.preflight.outputs.mq_skip, ',integration,') && needs.preflight.outputs.integration_paths != 'false' }}
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
-    timeout-minutes: 60       # CUSTOMIZE: ceil(1.5 x this job's 72-hour p95), ci-standard.md §12
+  # CI audit item 5: make vet and make gosec left the lint job, each to a job
+  # of its own with the lint job's runner, needs, if, env and setup steps, so
+  # the three run in parallel. None reads another's output. v1.80: the gosec
+  # job is gone (see below); vet and lint run in parallel.
+  vet:
+    name: Vet
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # v1.48
+    needs: preflight
+    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
+    if: ${{ !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',vet,') }}
+    timeout-minutes: 120
     env:
-      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
-      IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      # Its own builder, as the image job's (see there).
+      BUILDX_BUILDER: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      # v1.21.1 (Tenant Agent m605 item 8): mask the forge credentials before
-      # any other step. The runner injects them as plain environment
-      # (dependency-resolution.md §6), which the log does not mask by itself,
-      # and the token sits inside GIT_CONFIG_KEY_0's URL, so it is masked alone
-      # as well.
-      - name: Mask the forge credentials
+      # As the lint job's (see there).
+      - name: Mask the module credentials
         run: |
           for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
             val=${!v:-}
@@ -3901,8 +3948,953 @@ jobs:
             case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
           done
 
-      # Ruling 887: the LAN addresses this runner's environment names, masked
-      # before any step that builds can print one.
+      - name: Mask the LAN addresses
+        env:
+          # As the lint job's (see there).
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      - name: Reap stale CI stacks
+        run: scripts/reap-stale-ci-stacks.sh go-trusted-platform-ci-
+
+      - name: Read the package indexes
+        run: |
+          base=$(sed -n 's/^GO_IMAGE=//p' scripts/tool-pins.sh)
+          echo "APK_INDEX_SUM=$(APK_BASE_IMAGES="$base" scripts/apk-index-sum.sh)" >> "$GITHUB_ENV"
+          echo "APT_REFRESH=$(scripts/apt-refresh-key.sh)" >> "$GITHUB_ENV"
+
+      - name: Prepare the project's BuildKit builder
+        run: |
+          docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1 ||
+            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
+            docker buildx inspect "$BUILDX_BUILDER" >/dev/null
+          docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
+            docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
+
+      - name: Write the module credential file
+        run: |
+          umask 077
+          : > "$RUNNER_TEMP/gomodauth.env"
+          for v in GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
+          done
+
+      - name: Build the toolchain image
+        run: |
+          # As the lint job's (see there).
+          bp=
+          if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
+            bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
+          fi
+          make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+
+      # vet compiles the cgo TPM simulator against the image's OpenSSL headers.
+      - name: make vet
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        env:
+          IN_IMAGE_MEMORY: 12g
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make vet
+
+      - name: Tear down
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/gomodauth.env"
+          docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
+
+  # v1.80 (Tenant Agent order 2026-12-03 15:33Z): the gosec job (CI audit
+  # item 5; `make gosec` on the PR tier since v1.30 and v1.42) and its v1.74
+  # step `govulncheck (go.mod or go.sum changed, v1.74)` are removed. gosec,
+  # govulncheck, go mod verify and trivy run nightly on main in scans.yml
+  # (`make security-novuln` and `make vuln`), which opens or updates the one
+  # `security` issue on a finding. golangci-lint (`make lint`) must not
+  # enable gosec; .golangci.yml does not.
+
+  # CI audit item 2: the image job's Go builds and the sdk/go unit tests,
+  # split out so they run beside the binaries' build instead of after it.
+  # Its own toolchain image (a warm BuildKit cache makes the second build
+  # cheap); no integration image lease, which only the image job takes.
+  build-go:
+    name: Go build [packages, sdk/go]
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # v1.48
+    # The image job's `if:`: never on a draft, a docs-only PR, a run the
+    # schedule guard holds, or a fork PR (a self-hosted runner never takes
+    # untrusted code; the gate fails a skipped fork PR closed).
+    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
+    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(needs.preflight.outputs.mq_skip, ',build-go,') }}
+    needs: preflight
+    timeout-minutes: 90
+    env:
+      # The image job's project BuildKit builder (ruling 108 (b)).
+      BUILDX_BUILDER: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      # v1.27: mask the forge credential, and the token inside a credentialed
+      # URL, before any step can echo it.
+      - name: Mask the module credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # Ruling 887 (ci-template v1.53): as the image job.
+      - name: Mask the LAN addresses
+        env:
+          # v1.53: the internal registry is the Actions secret CI_IMAGE_REGISTRY,
+          # never a `vars` value (the image job says why).
+          # CUSTOMIZE: one such line per other *_REGISTRY secret this job reads
+          # (testdata/ci-mask-lan-tests.py M1 to M5).
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      - name: Reap stale CI stacks
+        run: scripts/reap-stale-ci-stacks.sh go-trusted-platform-ci-
+
+      # ci-standard.md §9: the toolchain build hashes the same package-index
+      # key the image job reads (the image job says how).
+      - name: Read the package indexes
+        id: index
+        run: |
+          base=$(sed -n 's/^GO_IMAGE=//p' scripts/tool-pins.sh)
+          sum=$(APK_BASE_IMAGES="$base" scripts/apk-index-sum.sh)
+          refresh=$(scripts/apt-refresh-key.sh)
+          echo "APK_INDEX_SUM=$sum" >> "$GITHUB_ENV"
+          echo "APT_REFRESH=$refresh" >> "$GITHUB_ENV"
+          echo "apk_index_sum=$sum" >> "$GITHUB_OUTPUT"
+          echo "apt_refresh=$refresh" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare the project's BuildKit builder
+        run: |
+          docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1 ||
+            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
+            docker buildx inspect "$BUILDX_BUILDER" >/dev/null
+          docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
+            docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
+
+      # The forge credentials reach the build only as the gomodauth BuildKit
+      # secret, from a file outside the context.
+      - name: Write the module credential file
+        run: |
+          umask 077
+          : > "$RUNNER_TEMP/gomodauth.env"
+          for v in GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
+          done
+
+      - name: Build the toolchain image
+        run: |
+          # v1.29.4 and v1.29.5: Athens first when the runner sets DEVCACHE_GOPROXY
+          # and the cache answers, `|` so any error falls through to the public
+          # proxy; "$bp" is one quoted make argument and the Makefile quotes it.
+          bp=
+          if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
+            bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
+          fi
+          make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+
+      - name: Build all packages (default tags)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
+        env:
+          IN_IMAGE_MEMORY: 12g
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" go build ./...
+
+      # CUSTOMIZE (sdk/go module): a separate module that `./...` from the
+      # root never enters. A consumer gets only the sdk/go tree from the
+      # module's tag, so sdk-consumer-check builds every SDK package from a
+      # throwaway module and fails if it reaches a root-module package (#840).
+      - name: Build sdk/go, and as a module consumer
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
+        env:
+          IN_IMAGE_MEMORY: 8g
+        run: |
+          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "cd sdk/go && go build ./..."
+          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make sdk-consumer-check
+
+      # CUSTOMIZE (test stage): test-sdk-go is the sdk/go module, which a
+      # package list does not cross into. The plain `make test` is gone (CI
+      # audit item 2): the race job's four shards run the same package set
+      # under -race, and its shard 0 runs test-noopa and the two checks
+      # `make test` ran first.
+      - name: make test-sdk-go
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
+        env:
+          IN_IMAGE_MEMORY: 8g
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make test-sdk-go
+
+      - name: Tear down
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/gomodauth.env"
+          docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
+
+  # v1.42 (ruling 742 (1)): the `vuln` job (CUSTOMIZE #1425, `make vuln`,
+  # govulncheck at 20g) is gone from this workflow: govulncheck reads the
+  # vulnerability database, so its answer changes with no change to the
+  # tree. scans.yml runs `make vuln` on main with the same limits.
+
+  # CUSTOMIZE (SDK JavaScript): sdk/javascript's vitest suite and eslint, both
+  # zero-baseline gates (#211, #231). Typecheck is not gated until #246. On
+  # the runner: the toolchain image has no Node.
+  #
+  # Job id is `sdkjs`, deliberately without a hyphen: ci-gate dereferences it
+  # as `needs.sdkjs.result`. Do not "tidy" this to `sdk-js`.
+  #
+  # Runner (ruling 999): ubuntu-latest. It still needs preflight and its if:
+  # carries the guard, as it did on the bigdisk pool.
+  sdkjs:
+    name: SDK JavaScript
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}   # v1.48
+    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
+    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',sdkjs,') }}
+    needs: preflight
+    timeout-minutes: 15
+    env:
+      GOFLAGS: -buildvcs=false -mod=readonly   # ruling 869: modules are never rewritten on the pool
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      # Ruling 887 (ci-template v1.53): the LAN addresses this runner's
+      # environment names, masked before any step that builds can print one.
+      - name: Mask the LAN addresses
+        env:
+          # v1.53: the internal registry is the Actions secret CI_IMAGE_REGISTRY,
+          # never a `vars` value. Actions prints a step's env in its log header
+          # before the run body, so an add-mask comes too late for a variable;
+          # the runner masks a secret from its first byte. A GitHub-hosted run
+          # receives none. ci-mask-lan.sh also masks the bare host name.
+          # CUSTOMIZE: one such line per other *_REGISTRY secret this job reads
+          # (testdata/ci-mask-lan-tests.py M1 to M5).
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      # Go is not used by the tests: the root Makefile evaluates `go env` at
+      # parse time for every target, and without a toolchain the log opens
+      # with noise that gets misread as the cause when something else breaks.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          cache: ${{ runner.environment != 'self-hosted' }}
+          go-version: ${{ env.GO_VERSION }}
+
+      # Pinned, like GO_VERSION. sdk/javascript declares only
+      # `engines: >=18.0.0`; 22 is the active LTS line.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: JavaScript SDK unit tests
+        # InfoSec O-3: on the pool, npm ci runs no install script (npm's
+        # ignore-scripts config, the --ignore-scripts flag as an environment
+        # setting). npm test and npm run still run the script they name.
+        env:
+          npm_config_ignore_scripts: ${{ runner.environment == 'self-hosted' }}
+        run: |
+          scripts/ci-go-integrity.sh
+          make test-sdk-js
+
+      - name: JavaScript SDK lint
+        # InfoSec O-3: as in the sdkjs job.
+        env:
+          npm_config_ignore_scripts: ${{ runner.environment == 'self-hosted' }}
+        run: |
+          scripts/ci-go-integrity.sh
+          make lint-sdk-js
+
+  # CUSTOMIZE (race): the unit suite under the race detector, minus
+  # RACE_EXCLUDE (#37). Race detection is sampling, not proof: a ratchet
+  # against reintroduction. Hosted runners (CA m2061): four shards, each a
+  # round-robin quarter of test-race's package list (Makefile SHARD/SHARDS),
+  # to fit a hosted job's 4 cores and 6 hours. Runner (ruling 999, which
+  # ends m2403 (2) / m2406 (1)'s bigdisk route): ubuntu-latest on every
+  # event. It still needs preflight and its if: carries the guard; the apt
+  # step installs cpio and libssl-dev, and the checkout token is not
+  # persisted.
+  race:
+    name: Race (shard ${{ matrix.shard }}/4)
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}   # v1.48
+    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
+    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',race,') }}
+    needs: preflight
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    env:
+      GOFLAGS: -buildvcs=false -mod=readonly   # ruling 869: modules are never rewritten on the pool
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      # Ruling 887 (ci-template v1.53): the LAN addresses this runner's
+      # environment names, masked before any step that builds can print one.
+      - name: Mask the LAN addresses
+        env:
+          # v1.53: the internal registry is the Actions secret CI_IMAGE_REGISTRY,
+          # never a `vars` value. Actions prints a step's env in its log header
+          # before the run body, so an add-mask comes too late for a variable;
+          # the runner masks a secret from its first byte. A GitHub-hosted run
+          # receives none. ci-mask-lan.sh also masks the bare host name.
+          # CUSTOMIZE: one such line per other *_REGISTRY secret this job reads
+          # (testdata/ci-mask-lan-tests.py M1 to M5).
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          cache: ${{ runner.environment != 'self-hosted' }}
+          go-version: ${{ env.GO_VERSION }}
+
+      # cpio: pkg/diskimage/netboot repacks an initramfs with it. libssl-dev:
+      # pkg/app's IDevID mTLS tests run go-tpm-tools' simulator, which
+      # compiles the reference TPM with cgo against OpenSSL (#149). The job is
+      # hosted on every event (ruling 999), so this step always runs; a
+      # self-hosted runner's image carries both.
+      - name: Install cpio and the OpenSSL headers
+        if: runner.environment == 'github-hosted'
+        run: sudo apt-get update && sudo apt-get install -y cpio libssl-dev
+
+      - name: make test-race
+        # Ruling 869 (provisional, pending InfoSec's review of M-8 and O-2):
+        # the pool's LAN-first GOPROXY, never direct, with the checksum
+        # database on and read-only module mode, which the job's integrity
+        # step checks. -buildvcs=false is kept from the workflow env.
+        env:
+          GOFLAGS: -mod=readonly -buildvcs=false
+        run: |
+          scripts/ci-go-integrity.sh
+          make test-race SHARD=${{ matrix.shard }} SHARDS=4
+
+      # CI audit item 2: the plain `make test` left the image job, because
+      # this job's four shards run the same package set under -race
+      # (RACE_EXCLUDE is ^$). What `make test` ran beyond that set runs here
+      # once, on shard 0: its two prerequisite checks and the no-opa build
+      # of the opa-gated packages (`make test` ran test-noopa on SHARD 0).
+      - name: make test-noopa (shard 0)
+        if: ${{ matrix.shard == 0 && !cancelled() }}
+        env:
+          GOFLAGS: -mod=readonly -buildvcs=false
+        run: make check-insecure-tls check-go-build-tags test-noopa
+
+  # CUSTOMIZE (coverage, CI Wave 1): the unit suite with a coverage profile
+  # and the hard gate, `make coverage-report` (COVERAGE_THRESHOLD 80, measured
+  # 80.9%; ratchet it up toward #965's 90). Modelled on the race job: same
+  # runner, if: guard, preflight need, mask, setup-go and apt steps, no
+  # matrix, since the gate needs one profile of the whole package set.
+  coverage:
+    name: Coverage [make coverage-report, 80% gate]
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}   # v1.48
+    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
+    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',coverage,') }}
+    needs: preflight
+    timeout-minutes: 120
+    env:
+      GOFLAGS: -buildvcs=false -mod=readonly   # ruling 869: modules are never rewritten on the pool
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      # Ruling 887 (ci-template v1.53), as in the race job.
+      - name: Mask the LAN addresses
+        env:
+          # CUSTOMIZE: one such line per other *_REGISTRY secret this job reads
+          # (testdata/ci-mask-lan-tests.py M1 to M5).
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          cache: ${{ runner.environment != 'self-hosted' }}
+          go-version: ${{ env.GO_VERSION }}
+
+      # cpio and libssl-dev, for the same tests as in the race job.
+      - name: Install cpio and the OpenSSL headers
+        if: runner.environment == 'github-hosted'
+        run: sudo apt-get update && sudo apt-get install -y cpio libssl-dev
+
+      - name: make coverage-report
+        # Ruling 869, as in the race job.
+        env:
+          GOFLAGS: -mod=readonly -buildvcs=false
+        run: |
+          scripts/ci-go-integrity.sh
+          make coverage-report
+
+  # ==========================================================================
+  # The full tier. These gate every push to main, the schedule, and a PR
+  # labelled `ci:full`.
+  # ==========================================================================
+
+  # CUSTOMIZE (web console): `make web-deps` installs both lockfiles and builds
+  # the SDK dist/ the console resolves, then the console's vitest suite (#450),
+  # typecheck and `next build` (#396, #438). `make web-lint` is not gated
+  # until #419 clears its baseline. On the runner: the toolchain image has no
+  # Node.
+  #
+  # Job id is `web`, one word, for the same reason `sdkjs` is.
+  #
+  # Runner (ruling 999): ubuntu-latest. It still needs preflight and its if:
+  # carries the guard, as it did on the bigdisk pool.
+  #
+  # CUSTOMIZE (main CI run 46355026591): on a pull request it also runs when
+  # preflight's web_changed is true (web/, the REST/daemon/webservice paths,
+  # or a file a Web Console unit test reads), as web-e2e does.
+  web:
+    name: Web Console
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}   # v1.48
+    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || needs.preflight.outputs.web_changed == 'true') && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',web,') }}
+    needs: preflight
+    timeout-minutes: 15
+    env:
+      GOFLAGS: -buildvcs=false -mod=readonly   # ruling 869: modules are never rewritten on the pool
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      # Ruling 887 (ci-template v1.53): the LAN addresses this runner's
+      # environment names, masked before any step that builds can print one.
+      - name: Mask the LAN addresses
+        env:
+          # v1.53: the internal registry is the Actions secret CI_IMAGE_REGISTRY,
+          # never a `vars` value. Actions prints a step's env in its log header
+          # before the run body, so an add-mask comes too late for a variable;
+          # the runner masks a secret from its first byte. A GitHub-hosted run
+          # receives none. ci-mask-lan.sh also masks the bare host name.
+          # CUSTOMIZE: one such line per other *_REGISTRY secret this job reads
+          # (testdata/ci-mask-lan-tests.py M1 to M5).
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          cache: ${{ runner.environment != 'self-hosted' }}
+          go-version: ${{ env.GO_VERSION }}
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Install from lockfiles and build the SDK the console consumes
+        # InfoSec O-3: as in the sdkjs job.
+        env:
+          npm_config_ignore_scripts: ${{ runner.environment == 'self-hosted' }}
+        run: |
+          scripts/ci-go-integrity.sh
+          make web-deps
+
+      - name: Web console unit tests
+        run: |
+          scripts/ci-go-integrity.sh
+          make web-test-unit
+
+      - name: Web console typecheck
+        run: |
+          scripts/ci-go-integrity.sh
+          make web-typecheck
+
+      - name: Web console build
+        run: |
+          scripts/ci-go-integrity.sh
+          make web-build-check
+
+  # Real-server Playwright specs (#2034, epic #1665, ruling 1031): builds the
+  # tpm_simulator platformd with the console embedded and runs
+  # web/playwright.real-server.config.ts against it. CUSTOMIZE (DS-10475):
+  # it reads the preflight runner_docker selection, hosted unless the hosted
+  # pool is full on a push to main or a same-repository pull request. The job
+  # installs chromium itself; the system packages (apt, and playwright's
+  # --with-deps, both sudo) are installed on a GitHub-hosted runner only.
+  web-e2e:
+    name: Web Console E2E
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # v1.48
+    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || needs.preflight.outputs.web_changed == 'true') && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',web-e2e,') }}
+    needs: preflight
+    timeout-minutes: 30
+    env:
+      GOFLAGS: -buildvcs=false -mod=readonly   # ruling 869: modules are never rewritten on the pool
+      # ubuntu-latest is the 26.04 image, which the pinned Playwright cannot install chromium for;
+      # its builds and apt dependency list for 24.04 run there (DS-10151).
+      PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: ubuntu24.04-x64
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      # Ruling 887 (ci-template v1.53): the LAN addresses this runner's
+      # environment names, masked before any step that builds can print one.
+      - name: Mask the LAN addresses
+        env:
+          # v1.53: the internal registry is the Actions secret CI_IMAGE_REGISTRY,
+          # never a `vars` value. Actions prints a step's env in its log header
+          # before the run body, so an add-mask comes too late for a variable;
+          # the runner masks a secret from its first byte. A GitHub-hosted run
+          # receives none. ci-mask-lan.sh also masks the bare host name.
+          # CUSTOMIZE: one such line per other *_REGISTRY secret this job reads
+          # (testdata/ci-mask-lan-tests.py M1 to M5).
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          cache: ${{ runner.environment != 'self-hosted' }}
+          go-version: ${{ env.GO_VERSION }}
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      # The tpm_simulator build compiles the reference TPM with cgo against
+      # OpenSSL (#149), as in the race job.
+      # The vTPM real-server specs create bundles, which need swtpm and
+      # swtpm_setup (pkg/swtpm, #2071).
+      - name: Install cpio, the OpenSSL headers and swtpm
+        if: runner.environment == 'github-hosted'
+        run: sudo apt-get update && sudo apt-get install -y cpio libssl-dev swtpm swtpm-tools
+
+      - name: Install from lockfiles and build the SDK the console consumes
+        # InfoSec O-3: as in the sdkjs job. No dependency lifecycle script
+        # runs on a persistent self-hosted runner (DS-10475).
+        env:
+          npm_config_ignore_scripts: ${{ runner.environment == 'self-hosted' }}
+        run: |
+          scripts/ci-go-integrity.sh
+          make web-deps
+
+      # --with-deps installs chromium's system packages through sudo, which
+      # only a GitHub-hosted runner grants. A self-hosted runner installs the
+      # browser alone, so its image must carry those packages.
+      - name: Install the Playwright chromium and its system packages
+        if: runner.environment == 'github-hosted'
+        run: cd web && npx playwright install --with-deps chromium
+
+      - name: Install the Playwright chromium
+        if: runner.environment != 'github-hosted'
+        run: cd web && npx playwright install chromium
+
+      # Codex P1 on #2382: the self-hosted install above has no --with-deps
+      # (it needs sudo), so the runner's image must carry chromium's system
+      # libraries. Launch chromium once before the specs; on failure list
+      # the libraries ldd cannot find and stop with one clear error.
+      # A self-hosted runner cannot apt install swtpm (it needs sudo), so its
+      # image must carry swtpm and swtpm_setup; stop with one clear error
+      # before the vTPM specs when either is missing (#2071).
+      - name: Check swtpm and swtpm_setup are on this runner
+        if: runner.environment != 'github-hosted'
+        # command -v swtpm_setup: the loop below checks both binaries
+        run: for b in swtpm swtpm_setup; do command -v "$b" >/dev/null || { echo "::error::$b is not installed on this self-hosted runner"; exit 1; }; done
+
+      - name: Check the Playwright chromium launches on this runner
+        if: runner.environment != 'github-hosted'
+        run: |
+          cd web
+          if ! node -e "
+            const { chromium } = require('@playwright/test');
+            (async () => {
+              console.log('chromium: ' + chromium.executablePath());
+              const browser = await chromium.launch({ headless: true });
+              await browser.close();
+            })().catch((err) => { console.error(err); process.exit(1); });
+          "; then
+            exe=$(node -e "console.log(require('@playwright/test').chromium.executablePath())")
+            echo "Libraries ldd cannot find for $exe:"
+            ldd "$exe" | grep 'not found' || true
+            echo "::error::chromium does not launch on this self-hosted runner; its image lacks the system libraries listed above (playwright install --with-deps needs sudo)"
+            exit 1
+          fi
+
+      - name: Real-server Playwright specs
+        # InfoSec O-3: make web-e2e runs web-deps and _web-embed-prepare
+        # (npm ci, npm install) again; the setting reaches them through the
+        # environment of the recursive make calls (DS-10475).
+        env:
+          npm_config_ignore_scripts: ${{ runner.environment == 'self-hosted' }}
+        run: |
+          scripts/ci-go-integrity.sh
+          make web-e2e WEB_E2E_BUILD=1
+
+      - name: Upload the Playwright report
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: web-e2e-playwright
+          path: |
+            web/playwright-report
+            web/test-results
+          if-no-files-found: ignore
+
+  # LOCAL: the integration image is built once by integration-image and every
+  # leg of the privileged multi-leg suite runs in it (#1119); the template's
+  # single integration job would drop the legs main runs.
+  # One integration image per run for every leg (#1119). Each leg used to build
+  # it itself: five `docker buildx build --load` runs of 6.5 to 7.3 minutes on
+  # main run 67833, the same image five times. This job builds and loads it
+  # once on the project's builder and hands its image id to the legs, which
+  # run in it by that id (see the integration job's lease step).
+  integration-image:
+    name: Integration image
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # v1.48
+    # v1.76 (item 412): a ci:full PR also needs a changed file matching
+    # INTEGRATION_PATTERN (preflight's integration_paths, never false off a PR).
+    # v1.80 (LOCAL): integration needs this job, so it skips only when both
+    # it and integration were proven by a green PR run of the same tree.
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && needs.preflight.outputs.integration_paths != 'false' && !(contains(needs.preflight.outputs.mq_skip, ',integration-image,') && contains(needs.preflight.outputs.mq_skip, ',integration,')) }}
+    # The job builds its own integration image (`make docker-build-it`) and
+    # reads nothing from the Devcontainer image job, as in the handbook's CI
+    # template, so it does not wait for it. It keeps the guard (preflight,
+    # v1.34) as the template has it, as on every bigdisk job.
+    needs: [preflight]
+    # A cold build on a loaded runner (#1299, run 72198): `make
+    # docker-build-it` 47.5 min + `docker save` 3.5 min + the 3.2 GB upload
+    # at about 5.7 MB/s, about 9.5 min, is about 61 min. 90 leaves margin
+    # for a slower runner; a warm runner reuses the image (#1292). On a
+    # self-hosted runner with CI_IMAGE_REGISTRY set (ruling 675) the save and
+    # upload give way to a push to the LAN registry, which takes minutes, not
+    # the uplink's 13; the 90 stays for the cold build.
+    timeout-minutes: 90
+    outputs:
+      image_id: ${{ steps.build.outputs.image_id }}
+      # The image's identity on any daemon: a hash of its layers' diff ids,
+      # which `docker save` / `docker load` and a registry push / pull keep
+      # whatever the image store.
+      image_identity: ${{ steps.build.outputs.image_identity }}
+      # Ruling 675: the tag a leg on another runner's daemon pulls the image
+      # by from the LAN registry; empty when the artifact path ran. Only the
+      # tag: GitHub Actions drops a job output holding a masked value, and
+      # the registry address is masked above, so each leg rebuilds the
+      # reference from the guarded Actions secret CI_IMAGE_REGISTRY after its
+      # own mask step.
+      image_tag: ${{ steps.push.outputs.image_tag }}
+      # The artifact a leg on another runner's daemon loads the image from
+      # when no registry carries it (GitHub-hosted runners, or a self-hosted
+      # runner with CI_IMAGE_REGISTRY unset). An output, so a re-run of the
+      # legs alone finds the attempt's artifact that built the image they
+      # lease; empty on the registry path.
+      artifact: ${{ steps.save.outputs.artifact }}
+      # The package keys this job's tag hashed, so each leg names the same
+      # tag with `make -s it-image` (ci-standard.md §9).
+      apk_index_sum: ${{ steps.index.outputs.apk_index_sum }}
+      apt_refresh: ${{ steps.index.outputs.apt_refresh }}
+    env:
+      # Its own builder, as the image job's (see there).
+      BUILDX_BUILDER: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      # Ruling 887 (ci-template v1.53): the LAN addresses this runner's
+      # environment names, masked before any step that builds can print one.
+      - name: Mask the LAN addresses
+        env:
+          # v1.53: the internal registry is the Actions secret CI_IMAGE_REGISTRY,
+          # never a `vars` value. Actions prints a step's env in its log header
+          # before the run body, so an add-mask comes too late for a variable;
+          # the runner masks a secret from its first byte. A GitHub-hosted run
+          # receives none. ci-mask-lan.sh also masks the bare host name.
+          # CUSTOMIZE: one such line per other *_REGISTRY secret this job reads
+          # (testdata/ci-mask-lan-tests.py M1 to M5).
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      # Ruling 675: IT_REGISTRY is the LAN registry (host:port) the legs pull
+      # the image from, on self-hosted runners only; empty selects the
+      # artifact path. The endpoint lives in the repository variable, never
+      # in the repo. A step sets it, as a job's env has no runner context.
+      - name: Select the integration image transport
+        env:
+          IT_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: echo "IT_REGISTRY=$IT_REGISTRY" >> "$GITHUB_ENV"
+
+      - name: Reap stale CI stacks
+        run: scripts/reap-stale-ci-stacks.sh go-trusted-platform-ci-
+
+      # ci-standard.md §9: the content tag hashes the package indexes the
+      # build resolves against. CUSTOMIZE: the Dockerfile's FROM names
+      # GO_IMAGE, which has no global ARG default, so the base comes from
+      # scripts/tool-pins.sh; it is Debian, so the sum is `none`. APT_REFRESH
+      # (scripts/apt-refresh-key.sh) is the Debian refresh key the base
+      # stage's apt layer takes. Read once here, so the tag and the build
+      # hash and build the same key.
+      - name: Read the package indexes
+        id: index
+        run: |
+          base=$(sed -n 's/^GO_IMAGE=//p' scripts/tool-pins.sh)
+          sum=$(APK_BASE_IMAGES="$base" scripts/apk-index-sum.sh)
+          refresh=$(scripts/apt-refresh-key.sh)
+          echo "APK_INDEX_SUM=$sum" >> "$GITHUB_ENV"
+          echo "APT_REFRESH=$refresh" >> "$GITHUB_ENV"
+          echo "apk_index_sum=$sum" >> "$GITHUB_OUTPUT"
+          echo "apt_refresh=$refresh" >> "$GITHUB_OUTPUT"
+
+      # The integration-legs stage, the image every leg runs in.
+      - name: Name the integration image
+        run: echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"
+
+      - name: Prepare the project's BuildKit builder
+        run: |
+          docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1 ||
+            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
+            docker buildx inspect "$BUILDX_BUILDER" >/dev/null
+          docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
+            docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
+
+      - name: Write the module credential file
+        run: |
+          umask 077
+          : > "$RUNNER_TEMP/gomodauth.env"
+          for v in GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
+          done
+
+      # CI audit item 3: on a GitHub-hosted runner every build is cold (the
+      # apt, modules, tools and warm-cache layers rebuild each run), so the
+      # lease step's build imports and exports the BuildKit layer cache in the
+      # GitHub Actions cache (type=gha). That backend reads ACTIONS_CACHE_URL
+      # and ACTIONS_RUNTIME_TOKEN, which a run step does not see; this action
+      # exports them. A self-hosted runner keeps its builder's own cache.
+      - name: Expose the Actions cache to BuildKit
+        if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
+        uses: crazy-max/ghaction-github-runtime@04d248b84655b509d8c44dc1d6f990c879747487 # v4.0.0
+
+      # ci-standard.md §9: an image the daemon already holds under this
+      # content tag is reused; a missing one is built once. The image stays
+      # on the daemon for the legs; no teardown removes it, and the reaper
+      # does once it is unused and older than its image min-age. The build
+      # streams the image to this step's `docker load` (BUILDX_CLIENT_LOAD), as
+      # a leg's fallback build does: --load imports into the daemon of the
+      # builder's node, which need not be the one this job's `docker save`
+      # asks, so a build that left no image here fails this step.
+      - name: Lease the integration image
+        id: build
+        env:
+          # CI audit item 3: docker-build-it's BuildKit cache specs (Makefile
+          # IT_CACHE_FROM / IT_CACHE_TO), on GitHub-hosted runners only; empty
+          # elsewhere, so the build is unchanged there.
+          IT_CACHE_FROM: ${{ github.server_url == 'https://github.com' && runner.environment == 'github-hosted' && 'type=gha,scope=it-image' || '' }}
+          IT_CACHE_TO: ${{ github.server_url == 'https://github.com' && runner.environment == 'github-hosted' && 'type=gha,scope=it-image,mode=max' || '' }}
+        run: |
+          lease="go-trusted-platform-ci-lease-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+          image_lock() {
+            local lock=${1:-go-trusted-platform-ci-image-lock} stale=${2:-600} base=go-trusted-platform-ci-image-lock:base held at t i
+            for ((i = 0; i < stale + 60; i++)); do
+              docker image inspect "$base" >/dev/null 2>&1 ||
+                head -c 1024 /dev/zero | docker import - "$base" >/dev/null 2>&1 || true
+              IMAGE_LOCK_ID=$(docker create --pull never --name "$lock" "$base" true 2>/dev/null) && return 0
+              IMAGE_LOCK_ID=
+              if read -r held at < <(docker container inspect -f '{{.Id}} {{.Created}}' "$lock" 2>/dev/null) &&
+                [ -n "$at" ] && t=$(date -d "$at" +%s 2>/dev/null) && [ $(($(date +%s) - t)) -ge "$stale" ]; then
+                echo "removing the stale image lock $lock (created $at)"
+                docker rm "$held" >/dev/null 2>&1 || true
+                continue
+              fi
+              sleep 1
+            done
+            echo "::error::the image lock $lock was not free within $((stale + 60)) s (stale age $stale s)"
+            return 1
+          }
+          image_unlock() {
+            [ -z "${IMAGE_LOCK_ID:-}" ] || docker rm "$IMAGE_LOCK_ID" >/dev/null 2>&1 || true
+            IMAGE_LOCK_ID=
+          }
+          take_lease() {
+            id=$(docker image inspect -f '{{.Id}}' "$IT_IMAGE" 2>/dev/null) || return 1
+            docker create --pull never --name "$lease" "$id" true >/dev/null || return 1
+            [ "$(docker image inspect -f '{{.Id}}' "$IT_IMAGE" 2>/dev/null)" = "$id" ] && return 0
+            docker rm "$lease" >/dev/null 2>&1 || true
+            return 1
+          }
+          declare -f image_lock image_unlock take_lease > "$RUNNER_TEMP/image-lock.sh"
+          trap image_unlock EXIT
+          image_lock go-trusted-platform-ci-image-lock 600 || exit 1
+          if ! take_lease; then
+            image_unlock
+            echo "integration image $IT_IMAGE is missing or went before its lease; building it once"
+            # v1.29.4 and v1.29.5: Athens first when the runner sets DEVCACHE_GOPROXY
+            # and the cache answers, `|` so any error falls through to the public
+            # proxy; "$bp" is one quoted make argument and the Makefile quotes it.
+            bp=
+            if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
+              bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
+            fi
+            make docker-build-it ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" BUILDX_CLIENT_LOAD=1 IT_CACHE_FROM="$IT_CACHE_FROM" IT_CACHE_TO="$IT_CACHE_TO"
+            image_lock go-trusted-platform-ci-image-lock 600 || exit 1
+            if ! take_lease; then
+              echo "::error::the build finished but $IT_IMAGE is not on the daemon this job uses (context $(docker context show), DOCKER_HOST=${DOCKER_HOST:-unset}); builder $BUILDX_BUILDER:"
+              docker buildx inspect "$BUILDX_BUILDER" || true
+              exit 1
+            fi
+          fi
+          image_unlock
+          echo "IT_LEASE=$lease" >> "$GITHUB_ENV"
+          echo "IT_LEASE_ID=$id" >> "$GITHUB_ENV"
+          image_id=$id
+          image_identity=$(docker image inspect -f '{{json .RootFS.Layers}}' "$image_id" | sha256sum | cut -d' ' -f1)
+          echo "image_id=$image_id" >> "$GITHUB_OUTPUT"
+          echo "image_identity=$image_identity" >> "$GITHUB_OUTPUT"
+
+      # The legs share this job's runner label, not its daemon (#1119): a leg
+      # placed on another runner pulls the image from the LAN registry
+      # (ruling 675), tagged by the image id, so the push names exactly the
+      # image this job leased. The optional secrets go, as a base64 auths entry
+      # written with umask 077 (no registry login command), into a Docker config made
+      # for this step under RUNNER_TEMP and removed at its exit: with auths in
+      # config.json the CLI keeps its file store and detects no native
+      # credential helper, so the credential never reaches the runner's own
+      # config or credential store. DOCKER_CONFIG also selects the Docker context, so that
+      # config names the runner's current context and links its contexts/:
+      # tag, push and inspect reach the same daemon. The registry tag stays: another producer of the same id
+      # on this daemon may still push it. The reaper removes it once stale
+      # and unused (scripts/reap-stale-ci-stacks.sh); the lease keeps the image.
+      - name: Push the integration image to the LAN registry
+        id: push
+        if: env.IT_REGISTRY != ''
+        env:
+          REGISTRY_USER: ${{ secrets.CI_IMAGE_REGISTRY_USER }}
+          REGISTRY_PASSWORD: ${{ secrets.CI_IMAGE_REGISTRY_PASSWORD }}
+        run: |
+          ref="$IT_REGISTRY/go-trusted-platform/it-image:${IT_LEASE_ID#sha256:}"
+          source "$RUNNER_TEMP/image-lock.sh"
+          registry_config=$(mktemp -d "$RUNNER_TEMP/docker-config.XXXXXX") || exit 1
+          trap 'image_unlock; rm -rf "$registry_config"' EXIT
+          docker_ctx=$(docker context show) || exit 1
+          docker_home=${DOCKER_CONFIG:-$HOME/.docker}
+          if [ -d "$docker_home/contexts" ]; then
+            ln -s "$docker_home/contexts" "$registry_config/contexts"
+          fi
+          json='' sep=''
+          if [ "$docker_ctx" != default ]; then
+            json="\"currentContext\": \"$docker_ctx\"" sep=", "
+          fi
+          if [ -n "$REGISTRY_USER" ] && [ -n "$REGISTRY_PASSWORD" ]; then
+            auth=$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_PASSWORD" | base64 | tr -d '\n') || exit 1
+            json="$json$sep\"auths\": {\"$IT_REGISTRY\": {\"auth\": \"$auth\"}}"
+          fi
+          if [ -n "$json" ]; then
+            (umask 077 && printf '{%s}\n' "$json" > "$registry_config/config.json") || exit 1
+          fi
+          image_lock go-trusted-platform-ci-image-lock 600 || exit 1
+          docker tag "$IT_LEASE_ID" "$ref"
+          image_unlock
+          DOCKER_CONFIG=$registry_config docker push "$ref"
+          echo "image_tag=${IT_LEASE_ID#sha256:}" >> "$GITHUB_OUTPUT"
+
+      # Without a registry (GitHub-hosted runners, or CI_IMAGE_REGISTRY unset)
+      # a leg on another runner loads the image from this artifact. Gitea
+      # uploads with v3 and github.com with v6 (see batch.yml, ARTIFACTS).
+      - name: Save the integration image
+        id: save
+        if: env.IT_REGISTRY == ''
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" != "github-hosted" ]; then
+            echo "::warning::CI_IMAGE_REGISTRY is unset: the integration image goes to the legs as a GitHub artifact over the uplink, not through the LAN registry (ruling 675)"
+          fi
+          source "$RUNNER_TEMP/image-lock.sh"
+          trap image_unlock EXIT
+          image_lock go-trusted-platform-ci-image-lock 600 || exit 1
+          docker tag "$IT_LEASE_ID" "$IT_IMAGE"
+          image_unlock
+          docker save -o "$RUNNER_TEMP/it-image.tar" "$IT_IMAGE"
+          echo "artifact=integration-image-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the integration image (Gitea)
+        if: env.IT_REGISTRY == '' && github.server_url != 'https://github.com'
+        uses: actions/upload-artifact@c6a366c94c3e0affe28c06c8df20a878f24da3cf # v3.2.2
+        with:
+          name: integration-image-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/it-image.tar
+          retention-days: 1
+
+      - name: Upload the integration image (GitHub)
+        if: env.IT_REGISTRY == '' && github.server_url == 'https://github.com'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: integration-image-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/it-image.tar
+          retention-days: 1
+
+      - name: Tear down
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/it-image.tar"
+          [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null 2>&1 || true
+          docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
+
+  # The suite runs in the devcontainer `integration` image built at this
+  # commit, under the compose service in build/docker/devcontainer/
+  # compose.yaml (ci-standard.md §2). That service is privileged, not
+  # hardened: the suite starts OVS, swtpm, qemu and loopback LUKS2 volumes
+  # (docs/test/integration.md). Each leg's compose project is
+  # go-trusted-platform-ci-<run>-<attempt>-leg<n>, the reaper runs first, and
+  # the teardown runs last under if: always().
+  integration:
+    name: Integration [build tag integration]
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # v1.48
+    # v1.26: never on a draft PR, ci:full or not. v1.29.3: on a schedule run,
+    # only on the schedule guard's `run`.
+    # v1.76 (item 412): a ci:full PR also needs a changed file matching
+    # INTEGRATION_PATTERN (preflight's integration_paths, never false off a PR).
+    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
+    # CUSTOMIZE (isolation, not staging): the privileged integration suite and
+    # the image job's unit suite starve a shared runner when they
+    # overlap. Neither consumes the other's output. `needs: image` holds
+    # through integration-image, whose image every leg runs in. v1.29.3:
+    # the guard (preflight, v1.34) as the template has it; the image job
+    # skips with the guard already.
+    needs: [integration-image, preflight]
+    # One job per leg of the suite runner's INTEGRATION_LEGS, in parallel
+    # (#1119, ruling 211 (4)): no leg is to run over 20 minutes. Each leg is
+    # its own compose project, so its platformd, OVS and swtpm sit in their
+    # own container and network namespace, on the fixed ports, beside the
+    # other legs'. pkg/arch/integration_legs_test.go fails `make test` when
+    # this list and the runner's legs disagree. A failed leg does not cancel
+    # the others; ci-gate reads the job's combined result.
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [1, 2, 3, 4, 5, 6, 7]
+    # Backstop above the 20-minute target, for a leg that hangs. A leg whose
+    # daemon lacks the image also downloads and `docker load`s the 3.2 GB
+    # artifact: about 9.5 min at the 5.7 MB/s of #1299 (run 72198) plus the
+    # load, about 13 min, rounded up to 15 above the old 60.
+    timeout-minutes: 75
+    env:
+      GOFLAGS: -buildvcs=false -mod=readonly   # ruling 869: modules are never rewritten on the pool
+      IT_PROJECT: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-leg${{ matrix.leg }}
+      IT_IMAGE_ID: ${{ needs.integration-image.outputs.image_id }}
+      IT_IMAGE_IDENTITY: ${{ needs.integration-image.outputs.image_identity }}
+      # The package keys the integration-image job's tag hashed, so `make -s
+      # it-image` names that job's tag here (ci-standard.md §9).
+      APK_INDEX_SUM: ${{ needs.integration-image.outputs.apk_index_sum }}
+      APT_REFRESH: ${{ needs.integration-image.outputs.apt_refresh }}
+      # The integration container's memory limit, swap included (Makefile
+      # IT_MEMORY; compose.yaml mem_limit). The legs peaked at 12.9 GB (#1178).
+      IT_MEMORY: 16g
+      # Its own builder, as the image job's (see there).
+      BUILDX_BUILDER: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Mask the module credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # Ruling 887 (ci-template v1.53): the LAN addresses this runner's
+      # environment names, masked before any step that builds can print one.
       - name: Mask the LAN addresses
         env:
           # v1.53: the internal registry is the Actions secret CI_IMAGE_REGISTRY,
@@ -3916,60 +4908,63 @@ jobs:
         run: scripts/ci-mask-lan.sh
 
       - name: Reap stale CI stacks
-        run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
+        run: scripts/reap-stale-ci-stacks.sh go-trusted-platform-ci-
 
-      # v1.29: the Alpine package index checksum (as in the image job).
-      - name: Read the Alpine package index
-        run: |
-          sum=$(scripts/apk-index-sum.sh)
-          echo "APK_INDEX_SUM=$sum" >> "$GITHUB_ENV"
-
-      # v1.23: the content-addressed integration image (as in the image job).
+      # The integration-image job's content tag (ci-standard.md §9), which
+      # its artifact's `docker load` restores too. Every leg shares it: no
+      # teardown removes a tag, and each leg's lease keeps the image.
       - name: Name the integration image
         run: echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"
 
-      # v1.23: a lease on the integration image (from a Codex review). A
-      # reused image can be older than REAP_IMAGE_MIN_AGE, so its age alone
-      # does not keep another run's reap step off it while this job needs it.
-      # A created, never-started container that names the image holds it,
-      # because `docker image rm` refuses an image a container uses. Tear down
-      # removes the lease; one a dead job leaves behind is a stale container,
-      # which the reap step removes after the job timeout like any other.
-      # v1.25.1: bounded, building the image once if it is missing (as in the
-      # image job); a missing image fails the step.
-      # v1.25.2: exports the leased id as IT_LEASE_ID, which the suite's step
-      # tags as IT_IMAGE before it runs (as in the image job).
-      # v1.25.3: the lease and the re-tag run under the image lock (as in the
-      # image job).
-      - name: Lease the integration image
+      - name: Prepare the project's BuildKit builder
         run: |
-          lease="${CI_STACK_PREFIX}lease-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-          # v1.25.3: the daemon's image lock, shared with the reaper (v5) and
-          # every re-tag. The next steps source these from image-lock.sh.
+          docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1 ||
+            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
+            docker buildx inspect "$BUILDX_BUILDER" >/dev/null
+          docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
+            docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
+
+      # The forge credentials the runner injects (dependency-resolution.md §6)
+      # reach the image build only as the gomodauth BuildKit secret, from a
+      # file outside the build context.
+      - name: Write the module credential file
+        run: |
+          umask 077
+          : > "$RUNNER_TEMP/gomodauth.env"
+          for v in GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
+          done
+
+      # Holds the integration-image job's image by its id for this leg: a
+      # created, never-started container names it, so the reaper keeps it.
+      # Under the image lock, the tag is pointed at that id, so the leg runs
+      # in exactly the image the job built.
+      - name: Lease the integration image on this runner's daemon
+        id: lease
+        run: |
+          lease="go-trusted-platform-ci-lease-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
           image_lock() {
-            local lock="${CI_STACK_PREFIX}image-lock" held at t i
-            for ((i = 0; i < 660; i++)); do
-              docker image inspect "$lock:base" >/dev/null 2>&1 ||
-                head -c 1024 /dev/zero | docker import - "$lock:base" >/dev/null 2>&1 || true
-              IMAGE_LOCK_ID=$(docker create --pull never --name "$lock" "$lock:base" true 2>/dev/null) && return 0
+            local lock=${1:-go-trusted-platform-ci-image-lock} stale=${2:-600} base=go-trusted-platform-ci-image-lock:base held at t i
+            for ((i = 0; i < stale + 60; i++)); do
+              docker image inspect "$base" >/dev/null 2>&1 ||
+                head -c 1024 /dev/zero | docker import - "$base" >/dev/null 2>&1 || true
+              IMAGE_LOCK_ID=$(docker create --pull never --name "$lock" "$base" true 2>/dev/null) && return 0
               IMAGE_LOCK_ID=
-              if read -r held at < <(docker inspect -f '{{.Id}} {{.Created}}' "$lock" 2>/dev/null) &&
-                t=$(date -d "$at" +%s 2>/dev/null) && [ $(($(date +%s) - t)) -ge 600 ]; then
+              if read -r held at < <(docker container inspect -f '{{.Id}} {{.Created}}' "$lock" 2>/dev/null) &&
+                [ -n "$at" ] && t=$(date -d "$at" +%s 2>/dev/null) && [ $(($(date +%s) - t)) -ge "$stale" ]; then
                 echo "removing the stale image lock $lock (created $at)"
                 docker rm "$held" >/dev/null 2>&1 || true
                 continue
               fi
               sleep 1
             done
-            echo "::error::the image lock $lock was not free within 660 s"
+            echo "::error::the image lock $lock was not free within $((stale + 60)) s (stale age $stale s)"
             return 1
           }
           image_unlock() {
             [ -z "${IMAGE_LOCK_ID:-}" ] || docker rm "$IMAGE_LOCK_ID" >/dev/null 2>&1 || true
             IMAGE_LOCK_ID=
           }
-          declare -f image_lock image_unlock > "$RUNNER_TEMP/image-lock.sh"
-          trap image_unlock EXIT
           take_lease() {
             id=$(docker image inspect -f '{{.Id}}' "$IT_IMAGE" 2>/dev/null) || return 1
             docker create --pull never --name "$lease" "$id" true >/dev/null || return 1
@@ -3977,67 +4972,253 @@ jobs:
             docker rm "$lease" >/dev/null 2>&1 || true
             return 1
           }
-          image_lock || exit 1
-          if ! take_lease; then
-            image_unlock
-            echo "integration image $IT_IMAGE is missing or went before its lease; building it once"
-            ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
-              for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
-                if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
-              done )
-            # v1.29.4: Athens first, as in the image job's build step.
-            bp=
-            if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
-              bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
-            fi
-            rc=0
-            make docker-build ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" || rc=$?
-            rm -f "$RUNNER_TEMP/gomodauth.env"
-            if [ "$rc" -ne 0 ]; then
-              echo "::error::building the integration image $IT_IMAGE failed (exit $rc)"
-              exit "$rc"
-            fi
-            image_lock || exit 1
-            if ! take_lease; then
-              echo "::error::the integration image $IT_IMAGE is missing after one rebuild, so this job holds no lease on it"
-              exit 1
-            fi
+          declare -f image_lock image_unlock take_lease > "$RUNNER_TEMP/image-lock.sh"
+          trap image_unlock EXIT
+          echo "IT_LEASE=$lease" >> "$GITHUB_ENV"
+          image_lock go-trusted-platform-ci-image-lock 600 || exit 1
+          if docker create --pull never --name "$lease" "$IT_IMAGE_ID" true >/dev/null; then
+            docker tag "$IT_IMAGE_ID" "$IT_IMAGE"
+            echo "IT_LEASE_ID=$IT_IMAGE_ID" >> "$GITHUB_ENV"
+            echo "leased=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::the integration image $IT_IMAGE_ID is not on this runner's daemon; fetching it from the LAN registry or the run's artifact"
           fi
           image_unlock
-          echo "IT_LEASE=$lease" >> "$GITHUB_ENV"
-          echo "IT_LEASE_ID=$id" >> "$GITHUB_ENV"
 
-      # CUSTOMIZE: host tuning the suite needs goes here, as in the test job.
-
-      # Ruling 901: the integration image the job leased carry no private address in their history or
-      # config, checked after the build and before any use, on a pool runner.
-      - name: Check the images carry no private address
-        if: ${{ !cancelled() && env.IT_LEASE_ID != '' && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image-history.sh "$IT_LEASE_ID"
-
-      - name: Write the module credential file
+      # Ruling 675: a leg placed on another runner's daemon (run 68296, legs
+      # 1, 2 and 4) pulls the image the image job pushed to the LAN registry,
+      # over the LAN, not the uplink. As after a load, the leg leases the id
+      # the pull gave the tag and checks the image job's layer identity. It
+      # logs in through a per-step Docker config, like the push, that keeps
+      # the runner's Docker context, so the pull and the re-tag reach the
+      # same daemon. The registry tag stays on the daemon: another leg sharing it may have
+      # pulled too and still waits on the image lock to re-tag from it. A
+      # failed pull, a failed re-tag or another image leaves the lease to
+      # the load step's fallback build, with a warning.
+      - name: Pull the integration image from the LAN registry
+        id: pull
+        if: steps.lease.outputs.leased != 'true' && needs.integration-image.outputs.image_tag != ''
+        env:
+          IT_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+          IT_IMAGE_TAG: ${{ needs.integration-image.outputs.image_tag }}
+          REGISTRY_USER: ${{ secrets.CI_IMAGE_REGISTRY_USER }}
+          REGISTRY_PASSWORD: ${{ secrets.CI_IMAGE_REGISTRY_PASSWORD }}
         run: |
-          umask 077
-          : > "$RUNNER_TEMP/gomodauth.env"
-          for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
-            if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
+          [ -n "$IT_REGISTRY" ] || { echo "::warning::this runner receives no LAN registry; building this leg's image"; exit 0; }
+          IT_IMAGE_REF="$IT_REGISTRY/go-trusted-platform/it-image:$IT_IMAGE_TAG"
+          source "$RUNNER_TEMP/image-lock.sh"
+          registry_config=$(mktemp -d "$RUNNER_TEMP/docker-config.XXXXXX") || exit 1
+          trap 'image_unlock; rm -rf "$registry_config" "${pull_log:-}"' EXIT
+          pull_log=$(mktemp "$RUNNER_TEMP/pull-log.XXXXXX") || exit 1
+          if ! docker_ctx=$(docker context show); then
+            echo "::warning::the runner's Docker context could not be read; building this leg's image"
+            exit 0
+          fi
+          docker_home=${DOCKER_CONFIG:-$HOME/.docker}
+          if [ -d "$docker_home/contexts" ]; then
+            ln -s "$docker_home/contexts" "$registry_config/contexts"
+          fi
+          json='' sep=''
+          if [ "$docker_ctx" != default ]; then
+            json="\"currentContext\": \"$docker_ctx\"" sep=", "
+          fi
+          if [ -n "$REGISTRY_USER" ] && [ -n "$REGISTRY_PASSWORD" ]; then
+            auth=$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_PASSWORD" | base64 | tr -d '\n') || true
+            json="$json$sep\"auths\": {\"${IT_IMAGE_REF%%/*}\": {\"auth\": \"$auth\"}}"
+          fi
+          if [ -n "$json" ]; then
+            (umask 077 && printf '{%s}\n' "$json" > "$registry_config/config.json") || true
+          fi
+          # One pull per digest per daemon: the legs sharing a daemon take the
+          # digest's pull lock in turn, and a leg after the first finds the
+          # image there. Containerd fails a pull that races another on its ref
+          # lock with errors a later attempt clears: 3 attempts for those.
+          case $IT_IMAGE_REF in
+            *@sha256:*) digest=${IT_IMAGE_REF##*@sha256:} ;;
+            *) digest=$(printf '%s' "$IT_IMAGE_REF" | sha256sum | cut -d' ' -f1) ;;
+          esac
+          # The reaper removes old, unleased registry references under the
+          # global image lock (#2386), so a cached reference is checked and
+          # re-tagged under that lock too; one the reaper took goes back to the
+          # pull path, at most twice.
+          image_lock go-trusted-platform-ci-image-lock 600 || exit 1
+          tries=0
+          while ! docker image inspect "$IT_IMAGE_REF" >/dev/null 2>&1 && [ "$tries" -lt 2 ]; do
+            image_unlock
+            tries=$((tries + 1))
+            image_lock "go-trusted-platform-ci-pull-${digest:0:12}" 3600 || exit 1
+            if docker image inspect "$IT_IMAGE_REF" >/dev/null 2>&1; then
+              echo "$IT_IMAGE_REF is already on this runner's daemon; not pulling it again"
+            else
+              for delay in 5 15 ''; do
+                if (set -o pipefail; DOCKER_CONFIG=$registry_config timeout 900 docker pull "$IT_IMAGE_REF" 2>&1 | tee "$pull_log"); then
+                  break
+                fi
+                if [ -z "$delay" ] || ! grep -Eq 'lease does not exist|failed to extract layer|failed to commit snapshot|failed to cleanup extract|failed commit on ref' "$pull_log"; then
+                  echo "::warning::pulling $IT_IMAGE_REF from the LAN registry failed; building this leg's image"
+                  image_unlock
+                  exit 0
+                fi
+                echo "pulling $IT_IMAGE_REF hit a transient containerd error; retrying in $delay s"
+                sleep "$delay"
+              done
+            fi
+            image_unlock
+            image_lock go-trusted-platform-ci-image-lock 600 || exit 1
           done
-
-      - name: make integration-test (integration image)
-        run: |
-          . "$RUNNER_TEMP/image-lock.sh"
-          trap image_unlock EXIT
-          image_lock || exit 1
-          docker tag "$IT_LEASE_ID" "$IT_IMAGE"
+          if ! docker tag "$IT_IMAGE_REF" "$IT_IMAGE"; then
+            echo "::warning::re-tagging $IT_IMAGE_REF as $IT_IMAGE failed; building this leg's image"
+            image_unlock
+            exit 0
+          fi
+          if pulled_id=$(docker image inspect -f '{{.Id}}' "$IT_IMAGE") &&
+            docker create --pull never --name "$IT_LEASE" "$pulled_id" true >/dev/null; then
+            pulled_identity=$(docker image inspect -f '{{json .RootFS.Layers}}' "$pulled_id" | sha256sum | cut -d' ' -f1)
+            if [ "$pulled_identity" = "$IT_IMAGE_IDENTITY" ]; then
+              echo "IT_LEASE_ID=$pulled_id" >> "$GITHUB_ENV"
+              echo "leased=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::warning::the LAN registry gave $IT_IMAGE as layers $pulled_identity, not the image job's $IT_IMAGE_IDENTITY; building this leg's image"
+              docker container rm "$IT_LEASE" >/dev/null
+            fi
+          else
+            echo "::warning::the image pulled from $IT_IMAGE_REF could not be leased; building this leg's image"
+          fi
           image_unlock
-          make integration-test MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS"
+
+      # Without a registry (GitHub-hosted runners, or CI_IMAGE_REGISTRY
+      # unset), such a leg loads the image job's `docker save` of the image.
+      - name: Download the integration image (Gitea)
+        if: steps.lease.outputs.leased != 'true' && needs.integration-image.outputs.image_tag == '' && github.server_url != 'https://github.com'
+        uses: actions/download-artifact@a9bc5e6ef2cb54c177f32aa5726adaa15e7e2d59 # v3.1.0
+        with:
+          name: ${{ needs.integration-image.outputs.artifact }}
+          path: ${{ runner.temp }}/it-image
+
+      - name: Download the integration image (GitHub)
+        # Ruling 862: hosted runners only. On the pool the image comes from the
+        # LAN registry or the lease; a failed pull fails the job rather than
+        # fetching the artifact over the owner's WAN.
+        if: steps.lease.outputs.leased != 'true' && needs.integration-image.outputs.image_tag == '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: ${{ needs.integration-image.outputs.artifact }}
+          path: ${{ runner.temp }}/it-image
+
+      # Rulings 862 and 876 (876 supersedes 675 for pool legs): on a pool
+      # runner the image job's image reaches this daemon only by the lease or
+      # the LAN registry pull, which sets leased=true only once the pulled
+      # layers match IT_IMAGE_IDENTITY. With neither (a failed pull, a failed
+      # re-tag, an identity mismatch, or no registry reference), fail here:
+      # the artifact would cross the owner's WAN, and the fallback below
+      # would build an image the image job never verified. Hosted runners and
+      # Gitea keep their paths.
+      - name: No verified integration image on this pool runner
+        if: steps.lease.outputs.leased != 'true' && steps.pull.outputs.leased != 'true' && runner.environment != 'github-hosted' && github.server_url == 'https://github.com'
+        run: |
+          echo "::error::neither the lease nor the LAN registry pull gave this pool runner the image job's integration image ($IT_IMAGE_IDENTITY): it is never fetched over the WAN nor rebuilt unverified (rulings 862, 876)"
+          exit 1
+
+      # The load keeps the image, not its id (run 70938): the id is the
+      # config digest on the classic store and the manifest digest on the
+      # containerd store, so the image job's id names nothing on a daemon
+      # whose store differs. The leg leases, under the image lock, the id of
+      # the tag the load restored, IT_IMAGE, and checks it against the image
+      # job's identity, a hash of the layers' diff ids, which every store
+      # keeps. Only a load that fails or restores another image makes the leg
+      # build, with a warning: the same commit and build arguments, another
+      # image. That build skips the warm build cache (IT_WARM_CACHE=0): the
+      # warm took a leg past its timeout (run 70938), and a leg compiles
+      # from an empty cache in less. It is the integration stage, so it is
+      # named for that stage's content tag, and a daemon that holds that tag
+      # already reuses it. It streams the image to this step's `docker load`
+      # (BUILDX_CLIENT_LOAD): --load imports into the daemon of the builder's
+      # node, which on run 68044 was not the daemon `docker create` asked.
+      # On the registry path (ruling 675) there is no artifact to load: a
+      # pull that left no lease goes straight to that fallback build.
+      - name: Load the integration image
+        if: steps.lease.outputs.leased != 'true' && steps.pull.outputs.leased != 'true'
+        env:
+          IT_IMAGE_TAG: ${{ needs.integration-image.outputs.image_tag }}
+        run: |
+          source "$RUNNER_TEMP/image-lock.sh"
+          trap image_unlock EXIT
+          # shellcheck disable=SC2034 # read by take_lease, sourced above
+          lease=$IT_LEASE
+          leased=false
+          if [ -z "$IT_IMAGE_TAG" ] && docker load -i "$RUNNER_TEMP/it-image/it-image.tar"; then
+            image_lock go-trusted-platform-ci-image-lock 600 || exit 1
+            if loaded_id=$(docker image inspect -f '{{.Id}}' "$IT_IMAGE") &&
+              docker create --pull never --name "$IT_LEASE" "$loaded_id" true >/dev/null; then
+              loaded_identity=$(docker image inspect -f '{{json .RootFS.Layers}}' "$loaded_id" | sha256sum | cut -d' ' -f1)
+              if [ "$loaded_identity" = "$IT_IMAGE_IDENTITY" ]; then
+                echo "IT_LEASE_ID=$loaded_id" >> "$GITHUB_ENV"
+                leased=true
+              else
+                echo "::warning::the run's artifact restored $IT_IMAGE as layers $loaded_identity, not the image job's $IT_IMAGE_IDENTITY"
+                docker container rm "$IT_LEASE" >/dev/null
+              fi
+            fi
+            image_unlock
+          fi
+          if [ "$leased" != true ]; then
+            IT_IMAGE=$(make -s it-image IT_WARM_CACHE=0)
+            echo "::warning::the LAN registry pull or the run's artifact left no image with the image job's layers on this runner's daemon; running this leg in $IT_IMAGE"
+            image_lock go-trusted-platform-ci-image-lock 600 || exit 1
+            if ! take_lease; then
+              image_unlock
+              # v1.29.4 and v1.29.5: Athens first when the runner sets DEVCACHE_GOPROXY
+              # and the cache answers, `|` so any error falls through to the public
+              # proxy; "$bp" is one quoted make argument and the Makefile quotes it.
+              bp=
+              if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
+                bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
+              fi
+              make docker-build-it ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" BUILDX_CLIENT_LOAD=1 IT_WARM_CACHE=0
+              image_lock go-trusted-platform-ci-image-lock 600 || exit 1
+              if ! take_lease; then
+                echo "::error::the fallback build finished but $IT_IMAGE is not on the daemon this leg uses (context $(docker context show), DOCKER_HOST=${DOCKER_HOST:-unset}); builder $BUILDX_BUILDER:"
+                docker buildx inspect "$BUILDX_BUILDER" || true
+                exit 1
+              fi
+            fi
+            image_unlock
+            echo "IT_IMAGE=$IT_IMAGE" >> "$GITHUB_ENV"
+            echo "IT_LEASE_ID=$id" >> "$GITHUB_ENV"
+          fi
+          rm -rf "$RUNNER_TEMP/it-image"
+
+      # CUSTOMIZE (ruling 125): Go on the runner for scripts/foreignfailures.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          cache: ${{ runner.environment != 'self-hosted' }}
+          go-version: ${{ env.GO_VERSION }}
+
+      # This leg's share of the runner's ALL_TARGETS
+      # (build/docker/devcontainer/run-integration-tests.sh, INTEGRATION_LEGS).
+      # CUSTOMIZE (ruling 125): IT_FOREIGN_BASELINE=1 keeps the suites' output
+      # in IT_LOG and, when they fail, makes scripts/foreignfailures the step's
+      # verdict: every failed leaf test must be a row of
+      # .github/foreign-failures.tsv, and anything the checker cannot attribute
+      # to a listed test (a build failure, a panic or timeout, an unreadable
+      # log) fails the step. ci-gate reads this job's result unchanged.
+      - name: Run integration suite leg ${{ matrix.leg }} in the integration image
+        run: |
+          scripts/ci-go-integrity.sh
+          make integration-test-leg LEG="${{ matrix.leg }}" IT_PREBUILT=1 IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" IT_FOREIGN_BASELINE=1 IT_LOG="$RUNNER_TEMP/integration-leg${{ matrix.leg }}.log"
 
       - name: Tear down
         if: always()
         run: |
-          rm -f "$RUNNER_TEMP/gomodauth.env"
-          IT_IMAGE="$IT_IMAGE" docker compose -f build/docker/devcontainer/compose.yaml -p "$IT_PROJECT" down --volumes || true
-          [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null || true
+          rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/it-image"
+          GO_TRUSTED_PLATFORM_IT_IMAGE="$IT_IMAGE" docker compose -f build/docker/devcontainer/compose.yaml -p "$IT_PROJECT" down --volumes --remove-orphans ||
+            echo "::warning::teardown of $IT_PROJECT failed; the next job's reaper removes what is left"
+          [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null 2>&1 || true
+          docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
+
+  # ==========================================================================
+  # The nightly tier
+  # ==========================================================================
 
   # Soak (v1.23, owner item 101): the integration suite looped in the
   # integration image until SOAK_MINUTES have passed, each iteration its own
@@ -4270,6 +5451,73 @@ jobs:
   #              run: ref="$IT_REGISTRY/<repo>/it-image:$IT_IMAGE_TAG"
   # testdata/job-output-handoff-tests.py H1 to H5 holds the rule; run it
   # with a copy's path to check that copy.
+
+  # LOCAL: the FIPS 140-3 job main runs on push to main (#853); CI Gate has
+  # no main tier, so only failure-issue lists it.
+  # CUSTOMIZE (FIPS 140-3, #853): the one `main`-tier job. It runs on push to
+  # main, the schedule and workflow_dispatch, and never on a pull request,
+  # `ci:full` or not (m1355 / DS-3878, DS-4613): its `if:` is not the full tier's.
+  #
+  # It is in ci-gate's `needs` (#1411, ruling 297): a push whose FIPS fails
+  # (any of its four shards) reads CI Gate failure, and its skip passes only on
+  # a pull request.
+  # pkg/arch/citiers_test.go fails `make test` if it leaves the gate, if a
+  # non-main job needs it, or if its `if:` is not exactly the one below. Its steps match nightly.yml's `fips` job;
+  # change the suite in the Makefile (`make test-fips`), not here. That target
+  # also applies the FIPS foreign-failure baseline (ruling 125,
+  # .github/foreign-failures-fips.tsv); nightly.yml's header lists what it
+  # tolerates.
+  fips:
+    name: FIPS (shard ${{ matrix.shard }}/4)
+    # Hosted runners (CA m2061): four shards of `make test-fips`, each a
+    # round-robin quarter of the package list (Makefile SHARD/SHARDS), to fit
+    # a hosted job's 4 cores and 6 hours. The job carries no module
+    # credential and no proxy setting.
+    # Runner (ruling 999, which ends m2475's route): ubuntu-latest on every
+    # event, so the apt step installs cpio and libssl-dev. The if: keeps the
+    # guarded main tier (pkg/arch/citiers_test.go mainOnlyGuardedIf).
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}   # v1.48
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    needs: preflight
+    if: ${{ github.event_name != 'pull_request' && (needs.preflight.outputs.verdict == 'run') }}
+    timeout-minutes: 60
+    env:
+      GOFLAGS: -buildvcs=false -mod=readonly   # ruling 869: modules are never rewritten on the pool
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      # Ruling 887 (ci-template v1.53): the LAN addresses this runner's
+      # environment names, masked before any step that builds can print one.
+      - name: Mask the LAN addresses
+        env:
+          # v1.53: the internal registry is the Actions secret CI_IMAGE_REGISTRY,
+          # never a `vars` value. Actions prints a step's env in its log header
+          # before the run body, so an add-mask comes too late for a variable;
+          # the runner masks a secret from its first byte. A GitHub-hosted run
+          # receives none. ci-mask-lan.sh also masks the bare host name.
+          # CUSTOMIZE: one such line per other *_REGISTRY secret this job reads
+          # (testdata/ci-mask-lan-tests.py M1 to M5).
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          cache: ${{ runner.environment != 'self-hosted' }}
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Install cpio and the OpenSSL headers
+        if: runner.environment == 'github-hosted'
+        run: sudo apt-get update && sudo apt-get install -y cpio libssl-dev
+
+      - name: FIPS build and unit tests
+        run: |
+          scripts/ci-go-integrity.sh
+          make test-fips SHARD=${{ matrix.shard }} SHARDS=4
 
   # v1.55 (2026-11-22, the Tenant Agent's 12:47Z order, owner: every piece of
   # work corresponds to a SPEC row, ruling 1136): the Row job. A pull request
@@ -4563,7 +5811,7 @@ jobs:
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs. v1.30: lint
     # joins; publish-images is the one job outside the gate (see its comment).
-    needs: [preflight, row, lint, image, lint-gates, integration, soak, template-harness, gitleaks]   # v1.34; v1.35.2 signatures.yml; v1.55 row; v1.78 template-harness; v1.80 gitleaks
+    needs: [preflight, row, lint, vet, image, build-go, lint-gates, sdkjs, race, coverage, web, web-e2e, integration-image, integration, soak, template-harness, gitleaks]   # v1.34; v1.35.2 signatures.yml; v1.55 row; v1.78 template-harness; v1.80 gitleaks; CUSTOMIZE: vet, build-go, sdkjs, race, coverage, web, web-e2e, integration-image
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -4683,8 +5931,16 @@ jobs:
           check preflight   "${{ needs.preflight.result }}" pr
           check row         "${{ needs.row.result }}" pull
           check lint        "${{ needs.lint.result }}" pr
+          check vet         "${{ needs.vet.result }}" pr
           check image       "${{ needs.image.result }}" code
+          check build-go    "${{ needs.build-go.result }}" code
           check lint-gates  "${{ needs.lint-gates.result }}" scoped
+          check sdkjs       "${{ needs.sdkjs.result }}" code
+          check race        "${{ needs.race.result }}" code
+          check coverage    "${{ needs.coverage.result }}" code
+          check web         "${{ needs.web.result }}" full
+          check web-e2e     "${{ needs.web-e2e.result }}" full
+          check integration-image "${{ needs.integration-image.result }}" full
           check integration "${{ needs.integration.result }}" full   # v1.67: the full tier
           check soak        "${{ needs.soak.result }}" nightly
           check template-harness "${{ needs.template-harness.result }}" code   # v1.78
@@ -4701,7 +5957,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, publish-images, row, lint, image, lint-gates, integration, soak, template-harness, gitleaks, ci-gate]
+    needs: [preflight, publish-images, row, lint, vet, image, build-go, lint-gates, sdkjs, race, coverage, web, web-e2e, integration-image, integration, soak, fips, template-harness, gitleaks, ci-gate]
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
