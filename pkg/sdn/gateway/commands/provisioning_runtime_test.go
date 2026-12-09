@@ -221,7 +221,7 @@ func TestPXEListeners_OnlyInTheHostingProcess(t *testing.T) {
 	}, pxeListeners(cfg))
 
 	cfg.Gateway.PXE.TFTPPort = 0
-	assert.Equal(t, 69, pxeListeners(cfg)[1].Port, "an unset tftp port is 69")
+	assert.Equal(t, uint16(69), pxeListeners(cfg)[1].Port, "an unset tftp port is 69")
 
 	cfg.Gateway.HostedServices = []string{gateway.ServiceDHCP}
 	assert.Empty(t, pxeListeners(cfg), "a process hosting another service opens no pxe port")
