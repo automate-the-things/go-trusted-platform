@@ -594,7 +594,7 @@ func (s *Supervisor) abandonLaunch(ctx context.Context, proc *supervised, child 
 // every unprivileged child binds its own control socket AFTER dropping to the
 // service uid, and creating an entry in a directory needs write on the
 // directory. At mode 0750 — the directory still owned by the root supervisor,
-// with only the group changed — routing, proxy, provisioning and vpn all get
+// with only the group changed — routing, proxy, edge, dhcp, pxe and vpn all get
 // EACCES from bind and time out in readiness, which reads as a broken child
 // rather than as a directory permission.
 //
