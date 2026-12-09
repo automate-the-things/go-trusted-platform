@@ -263,10 +263,12 @@ who arrived here can find them:
 
 **The install-complete webhook route exists only when the operator sets
 `pxe.ServiceConfig.WebhookEnabled`** (default `false`). Disabled, the path is
-not registered and answers 404 like any unknown path. Enabled, it is
-**unauthenticated**: the caller is a booting node that presents no credential,
-and the device is identified by the MAC in the request body. What a booting
-node should present is #238; `WebhookSecret` is reserved for it and unused.
+not registered and answers 404 like any unknown path. Enabled, it sits behind
+the **IDevID mTLS** check (#238, row #1695): a caller with no client
+certificate, or one that does not chain to the IDevID roots, gets `401`, and
+with no mTLS check wired the route is not mounted. The device is still
+identified by the MAC in the request body until the owner decides which record
+binds an IDevID to a PXE device. `WebhookSecret` is gone.
 
 **The `REST base` column is a locator, not the contract.** It gives the prefix a
 route hangs under; it does not give the route. The normative per-route path
@@ -366,7 +368,7 @@ the role gate alone applies.
 | `GET /api/v1/pxe/devices/{id}/events` | `GetEvents` | `pxe:read` |
 
 `POST /api/v1/pxe/webhook/complete` takes neither the admin gate nor a scope:
-its caller is a booting node, and it presents no credential (#238). It is the
+its caller is a booting node, which presents its IDevID over mTLS instead (#238, row #1695). It is the
 one PXE route wider than its RPC, `WebhookComplete`, which needs `pxe:write`. [`docs/provisioning/api.md`](../provisioning/api.md) §6
 covers the provisioning half of the control plane.
 

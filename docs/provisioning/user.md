@@ -232,9 +232,9 @@ pre-auth on gRPC: the machine proves itself inside the request (single-use
 nonce, EAB HMAC, EK-certificate binding), not with a platform token. On MCP the
 BMC, `pxe_*` and `provision_*` tools take the scopes of their gRPC twins, and
 the four device-facing `provision_*` tools are open as their gRPC methods are.
-**One open path remains:** the
-install-completion webhook `POST /api/v1/pxe/webhook/complete` presents no
-credential (#238). See [api.md](api.md) §6 and
+The install-completion webhook `POST /api/v1/pxe/webhook/complete`, off by
+default, takes the booting node's IDevID over mTLS and refuses a caller
+without one (#238, row #1695). See [api.md](api.md) §6 and
 [`docs/ipxe/api.md`](../ipxe/api.md) §5.
 
 **Test coverage.** Two provisioning integration suites do not exercise what they
