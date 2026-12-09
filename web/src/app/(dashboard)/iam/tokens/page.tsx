@@ -30,6 +30,12 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Plus, Key, Clock, AlertCircle, Loader2, Copy, Check } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
+import { Gated } from '@/components/features/capabilities/gated';
+import { NotEnabled } from '@/components/features/capabilities/not-enabled';
+import { useCapabilities } from '@/hooks/use-capabilities';
+
+/** The app delete op: the Delete row action and the bulk delete both call it. */
+const DELETE_APP_OP = 'DELETE /api/v1/iam/tenants/{tenant}/apps/{id}';
 
 /**
  * Display type for applications used as API tokens
@@ -39,6 +45,20 @@ interface DisplayApplication {
   name: string;
   grantTypes: string[];
   createdAt?: string;
+}
+
+// credentialsOf reads the one-time secret of a RegisterApp or RotateAppSecret
+// answer: the SDK hands onSuccess the envelope's payload, which the server
+// writes in snake_case ({client_id, client_secret, name}); an `app` wrapper
+// and camelCase are read too.
+function credentialsOf(result: unknown): { clientId: string; clientSecret: string; name: string } | null {
+  if (!result || typeof result !== 'object') return null;
+  const outer = result as Record<string, unknown>;
+  const rec = (outer.app && typeof outer.app === 'object' ? outer.app : outer) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  const clientSecret = str(rec.clientSecret ?? rec.client_secret);
+  if (!clientSecret) return null;
+  return { clientId: str(rec.clientId ?? rec.client_id), clientSecret, name: str(rec.name) };
 }
 
 /**
@@ -57,6 +77,11 @@ export default function TokensPage() {
   const [newAppName, setNewAppName] = useState('');
   const [copied, setCopied] = useState(false);
 
+  const { loading: capsLoading, capability } = useCapabilities();
+  const listCap = capability('GET /api/v1/iam/tenants/{tenant}/apps');
+  const canList = !capsLoading && listCap.enabled;
+  const deleteCap = capability(DELETE_APP_OP);
+
   // Fetch applications using SDK
   const {
     data: appsData,
@@ -65,8 +90,9 @@ export default function TokensPage() {
     refetch: refetchApps,
   } = useApi(
     () => tenantId ? iam.listApps({ tenantId }) : Promise.resolve({ success: true, data: null }),
-    [tenantId],
+    [tenantId, canList],
     {
+      enabled: canList,
       onError: (err) => {
         toast({
           title: 'Error loading applications',
@@ -113,14 +139,8 @@ export default function TokensPage() {
         setIsFormOpen(false);
         setNewAppName('');
         // Show the client secret in the display dialog
-        const app = result?.app;
-        if (app?.clientSecret) {
-          setDisplaySecret({
-            clientId: app.clientId,
-            clientSecret: app.clientSecret,
-            name: app.name,
-          });
-        }
+        const creds = credentialsOf(result);
+        if (creds) setDisplaySecret(creds);
       },
       onError: (error) => {
         toast({
@@ -174,13 +194,8 @@ export default function TokensPage() {
           description: 'The application secret has been rotated successfully',
           variant: 'success',
         });
-        if (result) {
-          setDisplaySecret({
-            clientId: result.clientId,
-            clientSecret: result.clientSecret,
-            name: result.name,
-          });
-        }
+        const creds = credentialsOf(result);
+        if (creds) setDisplaySecret(creds);
       },
       onError: (error) => {
         toast({
@@ -342,10 +357,12 @@ export default function TokensPage() {
               {
                 label: 'Rotate Secret',
                 onClick: () => handleRotateSecret(app),
+                op: 'POST /api/v1/iam/tenants/{tenant}/apps/{id}/rotate',
               },
               {
                 label: 'Delete',
                 onClick: () => handleDelete(app),
+                op: DELETE_APP_OP,
                 variant: 'destructive',
                 separator: true,
               },
@@ -356,8 +373,12 @@ export default function TokensPage() {
     },
   ], [handleRotateSecret, handleDelete]);
 
+  if (!capsLoading && !listCap.enabled) {
+    return <NotEnabled testId="tokens-not-enabled" title="API Credentials" reason={listCap.reason} />;
+  }
+
   // Show auth loading state
-  if (authLoading) {
+  if (authLoading || capsLoading) {
     return (
       <div className="container mx-auto py-6">
         <Card>
@@ -482,6 +503,8 @@ export default function TokensPage() {
                 label: 'Delete selected',
                 onClick: handleBulkDelete,
                 variant: 'destructive',
+                disabled: !deleteCap.enabled,
+                title: deleteCap.enabled ? undefined : deleteCap.reason,
               },
             ]}
           />
@@ -512,15 +535,17 @@ export default function TokensPage() {
             <Button variant="outline" onClick={() => setIsFormOpen(false)}>
               Cancel
             </Button>
-            <Button
-              onClick={handleCreateApp}
-              disabled={registerAppMutation.isLoading}
-            >
-              {registerAppMutation.isLoading && (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              )}
-              Register
-            </Button>
+            <Gated op="POST /api/v1/iam/tenants/{tenant}/apps">
+              <Button
+                onClick={handleCreateApp}
+                disabled={registerAppMutation.isLoading}
+              >
+                {registerAppMutation.isLoading && (
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                )}
+                Register
+              </Button>
+            </Gated>
           </DialogFooter>
         </DialogContent>
       </Dialog>
