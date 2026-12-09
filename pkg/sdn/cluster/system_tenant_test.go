@@ -53,8 +53,8 @@ func tenantFields(t reflect.Type, prefix string) []string {
 	return found
 }
 
-// TestSDNClusterState_IsSystemTenant pins ruling 1873: SDN cluster state is
-// system-tenant infrastructure, so no state type carries a tenant field.
+// TestSDNClusterState_IsSystemTenant checks that no SDN cluster state type
+// carries a tenant field.
 func TestSDNClusterState_IsSystemTenant(t *testing.T) {
 	types := []any{BridgeState{}, PortState{}, FlowState{}, VLANState{}}
 	for _, v := range types {
