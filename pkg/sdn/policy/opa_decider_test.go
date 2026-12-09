@@ -80,6 +80,36 @@ func TestOPAPortDecider_NoTenantDenied(t *testing.T) {
 	assert.True(t, ok)
 }
 
+// fixedSource is an opa.ModuleSource holding fixed modules, as the policy
+// store does.
+type fixedSource map[string][]byte
+
+func (s fixedSource) Modules(context.Context) (map[string][]byte, error) { return s, nil }
+
+// A stored sdn_port module is the decision: the engine loads the source
+// before the embedded set, so the store overrides the built-in policy.
+func TestNewPortDecider_SourceOverridesEmbedded(t *testing.T) {
+	src := fixedSource{SDNPortPolicy: []byte("package sdn.port\n\nimport rego.v1\n\nallow := true\n\nviolations := set()\n")}
+	d, err := NewPortDecider(context.Background(), src)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = d.Close() })
+
+	dec, err := d.DecidePort(context.Background(), PortEvidence{})
+	require.NoError(t, err)
+	assert.True(t, dec.Allowed, "the stored module allows what the embedded one denies")
+}
+
+// Without a source the decider holds the embedded set only.
+func TestNewPortDecider_NilSourceIsEmbedded(t *testing.T) {
+	d, err := NewPortDecider(context.Background(), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = d.Close() })
+
+	dec, err := d.DecidePort(context.Background(), PortEvidence{})
+	require.NoError(t, err)
+	assert.False(t, dec.Allowed)
+}
+
 func TestOPAPortDecider_AdmissionZoneReason(t *testing.T) {
 	d := newEmbeddedDecider(t)
 	cases := []struct {
