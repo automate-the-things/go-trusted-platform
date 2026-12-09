@@ -16,9 +16,9 @@
 #   docker compose down -v                  # Stop and remove volumes
 #
 # Network Layout:
-#   Gateways:  10.0.0.10, 10.0.0.11 (VIP: 10.0.0.1)
-#   Servers:   10.0.1.1, 10.0.1.2, 10.0.1.3
-#   Clients:   10.0.2.1, 10.0.2.2, 10.0.2.3
+#   Gateways:  192.0.2.10, 192.0.2.11 (VIP: 192.0.2.1)
+#   Servers:   198.51.100.1, 198.51.100.2, 198.51.100.3
+#   Clients:   203.0.113.1, 203.0.113.2, 203.0.113.3
 #
 # Deployment Order:
 #   1. server1 (Raft bootstrap)
@@ -32,32 +32,32 @@ networks:
     driver: bridge
     ipam:
       config:
-        - subnet: 10.0.0.0/24
-          gateway: 10.0.0.254
+        - subnet: 192.0.2.0/24
+          gateway: 192.0.2.254
 
   # Server network (controller cluster)
   server-net:
     driver: bridge
     ipam:
       config:
-        - subnet: 10.0.1.0/24
-          gateway: 10.0.1.254
+        - subnet: 198.51.100.0/24
+          gateway: 198.51.100.254
 
   # Client network (application servers)
   client-net:
     driver: bridge
     ipam:
       config:
-        - subnet: 10.0.2.0/24
-          gateway: 10.0.2.254
+        - subnet: 203.0.113.0/24
+          gateway: 203.0.113.254
 
   # Internal network (connects all tiers)
   internal-net:
     driver: bridge
     ipam:
       config:
-        - subnet: 10.0.100.0/24
-          gateway: 10.0.100.254
+        - subnet: 198.18.100.0/24
+          gateway: 198.18.100.254
 
 volumes:
   gateway1-data:
@@ -98,9 +98,9 @@ services:
     domainname: example.com
     networks:
       server-net:
-        ipv4_address: 10.0.1.1
+        ipv4_address: 198.51.100.1
       internal-net:
-        ipv4_address: 10.0.100.1
+        ipv4_address: 198.18.100.1
     ports:
       - "8443:8443"     # Public HTTPS
       - "9443:9443"     # Internal HTTPS
@@ -119,8 +119,8 @@ services:
     environment:
       <<: *common-env
       HOSTNAME: server1
-      PUBLIC_IPv4: 10.0.1.1
-      PRIVATE_IPv4: 10.0.1.1
+      PUBLIC_IPv4: 198.51.100.1
+      PRIVATE_IPv4: 198.51.100.1
       NODE_ID: 1
     working_dir: /workspace
     command: ["bash", "-c", "echo 'Building platformd...' && cd /workspace && make build 2>&1 | tail -20 && echo 'Starting server1 (Raft bootstrap)...' && /workspace/bin/platformd serve --config /workspace/configs/platform/cluster/server1.example.com.yaml --platform-dir /var/lib/trusted-platform --log-dir /var/lib/trusted-platform/log --ca-dir /var/lib/trusted-platform/ca --init --debug --raw-so-pin test --raw-pin test --enable-mtls"]
@@ -136,9 +136,9 @@ services:
     domainname: example.com
     networks:
       server-net:
-        ipv4_address: 10.0.1.2
+        ipv4_address: 198.51.100.2
       internal-net:
-        ipv4_address: 10.0.100.2
+        ipv4_address: 198.18.100.2
     ports:
       - "8444:8443"     # Public HTTPS
       - "9444:9443"     # Internal HTTPS
@@ -155,8 +155,8 @@ services:
     environment:
       <<: *common-env
       HOSTNAME: server2
-      PUBLIC_IPv4: 10.0.1.2
-      PRIVATE_IPv4: 10.0.1.2
+      PUBLIC_IPv4: 198.51.100.2
+      PRIVATE_IPv4: 198.51.100.2
       NODE_ID: 2
     working_dir: /workspace
     command: ["bash", "-c", "echo 'Building platformd...' && cd /workspace && make build 2>&1 | tail -20 && echo 'Starting server2 (Raft follower)...' && /workspace/bin/platformd serve --config /workspace/configs/platform/cluster/server2.example.com.yaml --platform-dir /var/lib/trusted-platform --log-dir /var/lib/trusted-platform/log --ca-dir /var/lib/trusted-platform/ca --init --debug --raw-so-pin test --raw-pin test --enable-mtls"]
@@ -175,9 +175,9 @@ services:
     domainname: example.com
     networks:
       server-net:
-        ipv4_address: 10.0.1.3
+        ipv4_address: 198.51.100.3
       internal-net:
-        ipv4_address: 10.0.100.3
+        ipv4_address: 198.18.100.3
     ports:
       - "8445:8443"     # Public HTTPS
       - "9445:9443"     # Internal HTTPS
@@ -194,8 +194,8 @@ services:
     environment:
       <<: *common-env
       HOSTNAME: server3
-      PUBLIC_IPv4: 10.0.1.3
-      PRIVATE_IPv4: 10.0.1.3
+      PUBLIC_IPv4: 198.51.100.3
+      PRIVATE_IPv4: 198.51.100.3
       NODE_ID: 3
     working_dir: /workspace
     command: ["bash", "-c", "echo 'Building platformd...' && cd /workspace && make build 2>&1 | tail -20 && echo 'Starting server3 (Raft follower)...' && /workspace/bin/platformd serve --config /workspace/configs/platform/cluster/server3.example.com.yaml --platform-dir /var/lib/trusted-platform --log-dir /var/lib/trusted-platform/log --ca-dir /var/lib/trusted-platform/ca --init --debug --raw-so-pin test --raw-pin test --enable-mtls"]
@@ -218,9 +218,9 @@ services:
     domainname: example.com
     networks:
       gateway-net:
-        ipv4_address: 10.0.0.10
+        ipv4_address: 192.0.2.10
       internal-net:
-        ipv4_address: 10.0.100.10
+        ipv4_address: 198.18.100.10
     ports:
       - "80:80"         # HTTP
       - "443:443"       # HTTPS
@@ -236,9 +236,9 @@ services:
     environment:
       <<: *common-env
       HOSTNAME: gateway1
-      PUBLIC_IPv4: 10.0.0.10
-      PRIVATE_IPv4: 10.0.0.10
-      ANYCAST_VIP: 10.0.0.1
+      PUBLIC_IPv4: 192.0.2.10
+      PRIVATE_IPv4: 192.0.2.10
+      ANYCAST_VIP: 192.0.2.1
     working_dir: /workspace
     command: ["bash", "-c", "echo 'Building gatewayd...' && cd /workspace && make build-gatewayd 2>&1 | tail -20 && echo 'Starting gateway1...' && /workspace/bin/gatewayd serve --config /workspace/configs/platform/cluster/gateway1.example.com.yaml --data-dir /var/lib/trusted-platform --debug --modes transit"]
     depends_on:
@@ -256,9 +256,9 @@ services:
     domainname: example.com
     networks:
       gateway-net:
-        ipv4_address: 10.0.0.11
+        ipv4_address: 192.0.2.11
       internal-net:
-        ipv4_address: 10.0.100.11
+        ipv4_address: 198.18.100.11
     ports:
       - "81:80"         # HTTP (mapped to 81 to avoid conflict)
       - "444:443"       # HTTPS (mapped to 444 to avoid conflict)
@@ -274,9 +274,9 @@ services:
     environment:
       <<: *common-env
       HOSTNAME: gateway2
-      PUBLIC_IPv4: 10.0.0.11
-      PRIVATE_IPv4: 10.0.0.11
-      ANYCAST_VIP: 10.0.0.1
+      PUBLIC_IPv4: 192.0.2.11
+      PRIVATE_IPv4: 192.0.2.11
+      ANYCAST_VIP: 192.0.2.1
     working_dir: /workspace
     command: ["bash", "-c", "echo 'Building gatewayd...' && cd /workspace && make build-gatewayd 2>&1 | tail -20 && echo 'Starting gateway2...' && /workspace/bin/gatewayd serve --config /workspace/configs/platform/cluster/gateway2.example.com.yaml --data-dir /var/lib/trusted-platform --debug --modes transit"]
     depends_on:
@@ -298,9 +298,9 @@ services:
     domainname: example.com
     networks:
       client-net:
-        ipv4_address: 10.0.2.1
+        ipv4_address: 203.0.113.1
       internal-net:
-        ipv4_address: 10.0.100.21
+        ipv4_address: 198.18.100.21
     ports:
       - "9080:9080"     # HTTP
       - "9543:9443"     # HTTPS
@@ -316,9 +316,9 @@ services:
     environment:
       <<: *common-env
       HOSTNAME: client1
-      PUBLIC_IPv4: 10.0.2.1
-      PRIVATE_IPv4: 10.0.2.1
-      PREFERRED_IP: 10.0.2.1
+      PUBLIC_IPv4: 203.0.113.1
+      PRIVATE_IPv4: 203.0.113.1
+      PREFERRED_IP: 203.0.113.1
     working_dir: /workspace
     command: ["bash", "-c", "echo 'Building platformd...' && cd /workspace && make build 2>&1 | tail -20 && echo 'Starting client1...' && /workspace/bin/platformd serve --config /workspace/configs/platform/cluster/client1.example.com.yaml --platform-dir /var/lib/trusted-platform --log-dir /var/lib/trusted-platform/log --ca-dir /var/lib/trusted-platform/ca --init --debug --raw-so-pin test --raw-pin test --enable-mtls"]
     depends_on:
@@ -336,9 +336,9 @@ services:
     domainname: example.com
     networks:
       client-net:
-        ipv4_address: 10.0.2.2
+        ipv4_address: 203.0.113.2
       internal-net:
-        ipv4_address: 10.0.100.22
+        ipv4_address: 198.18.100.22
     ports:
       - "9081:9080"     # HTTP
       - "9544:9443"     # HTTPS
@@ -354,9 +354,9 @@ services:
     environment:
       <<: *common-env
       HOSTNAME: client2
-      PUBLIC_IPv4: 10.0.2.2
-      PRIVATE_IPv4: 10.0.2.2
-      PREFERRED_IP: 10.0.2.2
+      PUBLIC_IPv4: 203.0.113.2
+      PRIVATE_IPv4: 203.0.113.2
+      PREFERRED_IP: 203.0.113.2
     working_dir: /workspace
     command: ["bash", "-c", "echo 'Building platformd...' && cd /workspace && make build 2>&1 | tail -20 && echo 'Starting client2...' && /workspace/bin/platformd serve --config /workspace/configs/platform/cluster/client2.example.com.yaml --platform-dir /var/lib/trusted-platform --log-dir /var/lib/trusted-platform/log --ca-dir /var/lib/trusted-platform/ca --init --debug --raw-so-pin test --raw-pin test --enable-mtls"]
     depends_on:
@@ -374,9 +374,9 @@ services:
     domainname: example.com
     networks:
       client-net:
-        ipv4_address: 10.0.2.3
+        ipv4_address: 203.0.113.3
       internal-net:
-        ipv4_address: 10.0.100.23
+        ipv4_address: 198.18.100.23
     ports:
       - "9082:9080"     # HTTP
       - "9545:9443"     # HTTPS
@@ -392,9 +392,9 @@ services:
     environment:
       <<: *common-env
       HOSTNAME: client3
-      PUBLIC_IPv4: 10.0.2.3
-      PRIVATE_IPv4: 10.0.2.3
-      PREFERRED_IP: 10.0.2.3
+      PUBLIC_IPv4: 203.0.113.3
+      PRIVATE_IPv4: 203.0.113.3
+      PREFERRED_IP: 203.0.113.3
     working_dir: /workspace
     command: ["bash", "-c", "echo 'Building platformd...' && cd /workspace && make build 2>&1 | tail -20 && echo 'Starting client3...' && /workspace/bin/platformd serve --config /workspace/configs/platform/cluster/client3.example.com.yaml --platform-dir /var/lib/trusted-platform --log-dir /var/lib/trusted-platform/log --ca-dir /var/lib/trusted-platform/ca --init --debug --raw-so-pin test --raw-pin test --enable-mtls"]
     depends_on:
