@@ -14,11 +14,7 @@
 package gateway
 
 import (
-	"context"
-	"errors"
 	"testing"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 )
 
 // TestDHCPServiceHandler_IsRefused: the DHCP section is enabled but gatewayd

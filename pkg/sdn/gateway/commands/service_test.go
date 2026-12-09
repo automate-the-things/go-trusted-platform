@@ -940,7 +940,9 @@ func TestServeProcess_TheProxyProcessRefusesADisabledProxy(t *testing.T) {
 func TestServeProcess_TheProvisioningProcessHostsOnlyItsSections(t *testing.T) {
 	run := newServiceRun()
 	run.handler = &fakeServiceHandler{name: gateway.ServiceDHCP}
-	run.loaded.Gateway.PXE = &gateway.PXEServiceConfig{Enabled: true, HTTPPort: 8080}
+	run.loaded.Gateway.PXE = &gateway.PXEServiceConfig{
+		Enabled: true, Interface: "eth1", KernelPath: "/srv/boot/vmlinuz", InitrdPath: "/srv/boot/initrd.img", HTTPPort: 8080,
+	}
 	opts := serviceTestOptions(t)
 
 	cancel, done := startServiceProcess(t, "provisioning", run, opts)

@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"time"
@@ -927,10 +928,21 @@ type PXEServiceConfig struct {
 	// Enabled indicates if the PXE service is enabled.
 	Enabled bool `yaml:"enabled" json:"enabled" mapstructure:"enabled"`
 
+	// Interface is the segment the boot server serves: its HTTP and TFTP
+	// listeners bind this interface's IPv4 address and nothing else, and a
+	// dhcp section on the same interface points PXE clients at it.
+	Interface string `yaml:"interface,omitempty" json:"interface,omitempty" mapstructure:"interface"`
+
+	// FirmwareDir is the directory the TFTP server loads the iPXE firmware
+	// (ipxe.efi, ipxe32.efi, undionly.kpxe, the arm64 build) from. The
+	// gateway never downloads firmware: a file missing here fails the start.
+	// Empty is pkg/ipxe's per-user or system cache directory.
+	FirmwareDir string `yaml:"firmware-dir,omitempty" json:"firmware_dir,omitempty" mapstructure:"firmware-dir"`
+
 	// HTTPPort is the HTTP server port for boot scripts and files.
 	HTTPPort int `yaml:"http-port,omitempty" json:"http_port,omitempty" mapstructure:"http-port"`
 
-	// TFTPPort is the TFTP server port for firmware delivery.
+	// TFTPPort is the TFTP server port for firmware delivery; 0 is 69.
 	TFTPPort int `yaml:"tftp-port,omitempty" json:"tftp_port,omitempty" mapstructure:"tftp-port"`
 
 	// KernelPath is the local filesystem path to the kernel image.
@@ -946,12 +958,28 @@ type PXEServiceConfig struct {
 	BootstrapStrategy string `yaml:"bootstrap-strategy,omitempty" json:"bootstrap_strategy,omitempty" mapstructure:"bootstrap-strategy"`
 }
 
+// maxPort is the highest TCP or UDP port.
+const maxPort = 65535
+
 // Validate checks if the PXE service configuration is valid.
 func (c *PXEServiceConfig) Validate() error {
 	if !c.Enabled {
 		return nil
 	}
-	if c.HTTPPort <= 0 {
+	if c.Interface == "" || c.KernelPath == "" || c.InitrdPath == "" {
+		return ErrConfigurationInvalid
+	}
+	// The boot server's HTTP handler serves one directory under /files/, so
+	// the initrd sits beside the kernel. Whether either exists is checked at
+	// start (ErrPXEBootFile).
+	if filepath.Dir(filepath.Clean(c.KernelPath)) != filepath.Dir(filepath.Clean(c.InitrdPath)) {
+		return ErrConfigurationInvalid
+	}
+	if c.HTTPPort <= 0 || c.HTTPPort > maxPort {
+		return ErrConfigurationInvalid
+	}
+	// 0 is the TFTP default, 69.
+	if c.TFTPPort < 0 || c.TFTPPort > maxPort {
 		return ErrConfigurationInvalid
 	}
 	return nil

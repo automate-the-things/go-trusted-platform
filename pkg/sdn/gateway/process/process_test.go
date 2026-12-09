@@ -2659,15 +2659,16 @@ func TestRestart_AnUnservingChildsNotifySocketIsClosed(t *testing.T) {
 }
 
 // provisioningConfig enables the three sections the provisioning process
-// hosts. None of them has a backend yet, so in process each one is a
-// refusal; sup is nil for a gateway with the process model off.
+// hosts; sup is nil for a gateway with the process model off.
 func provisioningConfig(sup gateway.ServiceSupervisor) *gateway.GatewayConfig {
 	return &gateway.GatewayConfig{
-		Enabled:    true,
-		ID:         "gw-provisioning",
-		Edge:       &gateway.EdgeConfig{Enabled: true, MaxDevices: 16, MaxServices: 16},
-		DHCP:       &gateway.DHCPServiceConfig{Enabled: true, Interface: "eth1", Zone: "provisioning"},
-		PXE:        &gateway.PXEServiceConfig{Enabled: true, HTTPPort: 8080},
+		Enabled: true,
+		ID:      "gw-provisioning",
+		Edge:    &gateway.EdgeConfig{Enabled: true, MaxDevices: 16, MaxServices: 16},
+		DHCP:    &gateway.DHCPServiceConfig{Enabled: true, Interface: "eth1", Zone: "provisioning"},
+		PXE: &gateway.PXEServiceConfig{
+			Enabled: true, Interface: "eth1", KernelPath: "/srv/boot/vmlinuz", InitrdPath: "/srv/boot/initrd.img", HTTPPort: 8080,
+		},
 		Supervisor: sup,
 	}
 }

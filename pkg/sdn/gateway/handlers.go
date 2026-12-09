@@ -72,6 +72,7 @@ var serviceBuilders = map[string]serviceBuilder{
 	ServiceManagementVPN: buildManagementVPN,
 	ServiceVPNWireGuard:  buildVPNWireGuard,
 	ServiceDHCP:          buildDHCP,
+	ServicePXE:           buildPXE,
 }
 
 // buildVPNWireGuard is the vpn-wireguard service of the `wireguard` process
@@ -121,8 +122,6 @@ func (b *vpnWireGuardBackend) Healthy() bool { return b.Active() }
 var serviceRefusals = map[string]string{
 	ServiceEdge: "the edge service is planned, not implemented: device onboarding needs TPM EK, quote and " +
 		"IDevID verification through the platform SDK, and gatewayd admits no device without it",
-	ServicePXE: "the gateway PXE service is planned, not implemented; provisioning is served by platformd's " +
-		"iPXE server today",
 }
 
 // backedServiceHandler is the one ServiceHandler shape for every
