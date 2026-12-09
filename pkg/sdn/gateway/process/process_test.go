@@ -1761,6 +1761,78 @@ func TestCrashLoop_StopsAtTheRestartBudget(t *testing.T) {
 	assert.Equal(t, 3, launcher.launchCount(), "no fourth launch after the budget is gone")
 }
 
+// The report shows a budget-exhausted process as given up, with its
+// restart count, its backoff and the exit that spent the budget (#2610
+// slice 4): the facts only the supervisor holds once no child runs.
+func TestSupervisor_ReportBudgetExhausted(t *testing.T) {
+	supervisor, launcher, _ := newSupervisor(t, func(c *Config) {
+		c.RestartBackoff = time.Millisecond
+		c.RestartBudget = 2
+	})
+	ctx := testContext(t)
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceTransit))
+
+	child := launcher.lastChild()
+	for i := 0; i < 3; i++ {
+		child.exit(errors.New("signal: killed (crash " + strconv.Itoa(i+1) + ")"))
+		if i < 2 {
+			child = awaitRelaunch(t, supervisor, launcher, "routing", i+2)
+		}
+	}
+
+	var view gateway.ProcessView
+	require.Eventually(t, func() bool {
+		var err error
+		view, err = supervisor.ServiceProcessView(gateway.ServiceTransit)
+		return err == nil && view.State == gateway.ProcessExhausted
+	}, 20*time.Second, 10*time.Millisecond, "the report says the supervisor gave up")
+	assert.Equal(t, "routing", view.Process)
+	assert.Zero(t, view.PID, "no child runs")
+	assert.Equal(t, 3, view.RestartsInWindow)
+	assert.Positive(t, view.Backoff)
+	require.Error(t, view.LastExit)
+	assert.Contains(t, view.LastExit.Error(), "crash 3", "the exit that spent the budget")
+}
+
+// A running child's view carries its pid, its last STATUS= and its leaf's
+// memory accounting; a service no process places has no view.
+func TestSupervisor_ReportCarriesTheRunningChild(t *testing.T) {
+	supervisor, launcher, _ := newSupervisor(t, nil)
+	// The notify socket admits only the child's pid: this test sends as it.
+	launcher.pid = os.Getpid()
+	ctx := testContext(t)
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceTransit))
+	child := launcher.lastChild()
+
+	notifyChild(t, launcher, "STATUS=announcing 3 prefixes")
+	var view gateway.ProcessView
+	require.Eventually(t, func() bool {
+		var err error
+		view, err = supervisor.ServiceProcessView(gateway.ServiceTransit)
+		return err == nil && view.LastStatus == "announcing 3 prefixes"
+	}, 20*time.Second, 10*time.Millisecond, "the last STATUS= reaches the report")
+	assert.Equal(t, gateway.ProcessRunning, view.State)
+	assert.Equal(t, child.PID(), view.PID)
+	assert.Zero(t, view.RestartsInWindow)
+	assert.NoError(t, view.LastExit)
+
+	root := t.TempDir()
+	leaf := filepath.Join(root, "gatewayd", "routing")
+	require.NoError(t, os.MkdirAll(leaf, 0o750))
+	writeLeafFile(t, leaf, "memory.current", "1048576\n")
+	writeLeafFile(t, leaf, "memory.events", "low 0\nhigh 0\nmax 2\noom 1\noom_kill 1\noom_group_kill 0\n")
+	original := supervisor.cfg.Cgroups
+	supervisor.cfg.Cgroups = &CgroupManager{Root: root, Parent: "gatewayd"}
+	view, err := supervisor.ServiceProcessView(gateway.ServiceTransit)
+	supervisor.cfg.Cgroups = original
+	require.NoError(t, err)
+	require.NotNil(t, view.Memory)
+	assert.Equal(t, gateway.ProcessMemory{Current: 1 << 20, Max: 2, OOM: 1, OOMKill: 1}, *view.Memory)
+
+	_, err = supervisor.ServiceProcessView("no-such-service")
+	assert.Error(t, err)
+}
+
 // recordingVPNPlanes is an ipc.VPNPlanes that records every
 // ReconcileVPNPeers request a datapath child is sent.
 type recordingVPNPlanes struct {
