@@ -8,12 +8,12 @@ const matrixPath = path.resolve(process.cwd(), '..', 'docs', 'ui', 'coverage-mat
 const lines = fs.readFileSync(matrixPath, 'utf8').split(/\r?\n/);
 
 describe('coverage matrix: DeviceService profiles', () => {
-  it('lists the profile edit and lookups as covered by the profiles page and its real-server spec', () => {
+  it('lists the profile edit and lookups as covered by the profiles page and the real-server specs that drive them', () => {
     const wants = [
       '| `DeviceService.UpdateProfile` | `PUT /device/profiles/{id:[0-9]+}` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-profiles.spec.ts` | covered |',
-      '| `DeviceService.FindProfileByMACAddress` | `GET /device/profiles/mac/{mac}` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-profiles.spec.ts` | covered |',
-      '| `DeviceService.FindProfileBySerial` | `GET /device/profiles/serial/{serial}` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-profiles.spec.ts` | covered |',
-      '| `DeviceService.FindMatchingProfile` | `POST /device/profiles/match` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-profiles.spec.ts` | covered |',
+      '| `DeviceService.FindProfileByMACAddress` | `GET /device/profiles/mac/{mac}` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-lookup.spec.ts` | covered |',
+      '| `DeviceService.FindProfileBySerial` | `GET /device/profiles/serial/{serial}` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-lookup.spec.ts` | covered |',
+      '| `DeviceService.FindMatchingProfile` | `POST /device/profiles/match` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-lookup.spec.ts` | covered |',
       '| `DeviceService.CountProfiles` | `GET /device/profiles/count` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-profiles.spec.ts` | covered |',
     ];
     for (const want of wants) {
@@ -29,7 +29,7 @@ describe('coverage matrix: DeviceService profiles', () => {
 
   it('recounts the DeviceService summary', () => {
     // Columns: Operations | covered | partial | missing | not-UI | blocked: integration
-    const want = '| DeviceService | 32 | 21 | 5 | 3 | 3 | 0 |';
+    const want = '| DeviceService | 32 | 29 | 0 | 0 | 3 | 0 |';
     expect(lines.filter((l) => l === want), want).toHaveLength(1);
   });
 
@@ -37,5 +37,6 @@ describe('coverage matrix: DeviceService profiles', () => {
     expect(fs.existsSync(path.resolve(process.cwd(), 'src/app/(dashboard)/devices/profiles/page.tsx'))).toBe(true);
     expect(fs.existsSync(path.resolve(process.cwd(), 'e2e/real-server/device-profiles.spec.ts'))).toBe(true);
     expect(fs.existsSync(path.resolve(process.cwd(), 'e2e/real-server/device-activate.spec.ts'))).toBe(true);
+    expect(fs.existsSync(path.resolve(process.cwd(), 'e2e/real-server/device-lookup.spec.ts'))).toBe(true);
   });
 });

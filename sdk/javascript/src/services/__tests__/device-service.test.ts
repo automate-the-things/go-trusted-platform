@@ -53,7 +53,8 @@ describe('DeviceService templates', () => {
       name: 'gw-default',
       description: 'gateway default',
       role: 'gateway',
-      config: { domain: 'example.com' },
+      // TemplateRequest.Config is []byte: base64 of the config bytes on the wire.
+      config: 'eyJkb21haW4iOiJleGFtcGxlLmNvbSJ9',
     };
 
     it('posts the unchanged request to the singular CRUD path, not the seeder route', async () => {
@@ -152,7 +153,13 @@ const routes: RouteCase[] = [
     method: 'assignProfileToDevice',
     verb: 'post',
     path: '/v1/device/profiles/7/assign',
-    call: (s) => s.assignProfileToDevice({ profileId: 7 } as never),
+    call: (s) => s.assignProfileToDevice({ profileId: '7' }),
+  },
+  {
+    method: 'unassignProfileFromDevice',
+    verb: 'post',
+    path: '/v1/device/profiles/7/unassign',
+    call: (s) => s.unassignProfileFromDevice('7'),
   },
   // Templates: singular.
   { method: 'createTemplate', verb: 'post', path: '/v1/device/templates', call: (s) => s.createTemplate({} as never) },
@@ -229,9 +236,33 @@ describe('DeviceService route table', () => {
     await service.listTemplates({ page: 3, pageSize: 5 } as never);
 
     expect(vi.mocked(mockClient.get).mock.calls.map((c) => c[0])).toEqual([
-      '/v1/device/profiles?page=2&limit=10',
-      '/v1/device/templates?page=3&limit=5',
+      '/v1/device/profiles?page=2&page_size=10',
+      '/v1/device/templates?page=3&page_size=5',
     ]);
+  });
+
+  it('sends page_size on listDevices, the name the server pagination reads', async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: [] });
+
+    await service.listDevices({ page: 1, pageSize: 40 } as never);
+
+    expect(vi.mocked(mockClient.get).mock.calls[0]?.[0]).toBe('/v1/devices?page=1&page_size=40');
+  });
+
+  it('asks listProfiles for a page size above the server default and gets that many back', async () => {
+    const profiles = Array.from({ length: 30 }, (_, i) => ({ id: i + 1 }));
+    vi.mocked(mockClient.get).mockResolvedValue({
+      success: true,
+      data: { profiles, total: 30, page: 1, page_size: 30, total_pages: 1 },
+    });
+
+    const res = await service.listProfiles({ page: 1, pageSize: 30 } as never);
+
+    const url = new URL(String(vi.mocked(mockClient.get).mock.calls[0]?.[0]), 'http://sdk.test');
+    expect(url.pathname).toBe('/v1/device/profiles');
+    expect(url.searchParams.get('page_size')).toBe('30');
+    expect(url.searchParams.has('limit')).toBe(false);
+    expect((res.data as { profiles: unknown[] }).profiles).toHaveLength(30);
   });
 });
 
@@ -403,6 +434,104 @@ describe('DeviceService findConfigForDevice', () => {
 
     expect(result.success).toBe(true);
     expect(result.data).toBeNull();
+  });
+});
+
+/**
+ * The server decodes AssignProfileToDeviceRequest with snake_case tags
+ * (pkg/webservice/v1/device/template_types.go) and takes the profile id from
+ * the path. A camelCase body was silently dropped, so assign by EK serial or
+ * MAC bound nothing (#2049).
+ */
+describe('DeviceService assignProfileToDevice', () => {
+  let service: DeviceService;
+  let mockClient: ApiClient;
+
+  beforeEach(() => {
+    mockClient = createMockApiClient();
+    service = new DeviceService(mockClient);
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: {} });
+  });
+
+  it('posts ek_serial, mac_address and device_id under the wire names the server decodes', async () => {
+    await service.assignProfileToDevice({
+      profileId: '7',
+      ekSerial: 'EK123',
+      macAddress: 'aa:bb:cc:dd:ee:ff',
+      deviceId: '9007199254740993',
+    });
+
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    const body = vi.mocked(mockClient.post).mock.calls[0]?.[1];
+    expect(body).toEqual({
+      ek_serial: 'EK123',
+      mac_address: 'aa:bb:cc:dd:ee:ff',
+      device_id: '9007199254740993',
+    });
+  });
+
+  it('puts the profile id in the path and leaves profile_id out of the body', async () => {
+    await service.assignProfileToDevice({ profileId: '9007199254740993', ekSerial: 'EK123' });
+
+    const call = vi.mocked(mockClient.post).mock.calls[0];
+    expect(call?.[0]).toBe('/v1/device/profiles/9007199254740993/assign');
+    const body = call?.[1] as Record<string, unknown>;
+    expect(body).toEqual({ ek_serial: 'EK123' });
+    expect('profile_id' in body).toBe(false);
+    expect('profileId' in body).toBe(false);
+  });
+});
+
+describe('DeviceService unassignProfileFromDevice', () => {
+  let service: DeviceService;
+  let mockClient: ApiClient;
+
+  beforeEach(() => {
+    mockClient = createMockApiClient();
+    service = new DeviceService(mockClient);
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: {} });
+  });
+
+  it("posts to the profile's unassign path with no body", async () => {
+    await service.unassignProfileFromDevice('9007199254740993');
+
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    const call = vi.mocked(mockClient.post).mock.calls[0];
+    expect(call?.[0]).toBe('/v1/device/profiles/9007199254740993/unassign');
+    expect(call?.[1]).toBeUndefined();
+  });
+});
+
+describe('DeviceService updateTemplate', () => {
+  let service: DeviceService;
+  let mockClient: ApiClient;
+
+  beforeEach(() => {
+    mockClient = createMockApiClient();
+    service = new DeviceService(mockClient);
+    vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: {} });
+  });
+
+  it('sends matchRules as match_rules', async () => {
+    const matchRules = { role: 'gateway' } as never;
+    await service.updateTemplate({
+      id: '42',
+      name: 'gw-default',
+      description: 'gateway default',
+      role: 'gateway',
+      config: 'eyJkb21haW4iOiJleGFtcGxlLmNvbSJ9',
+      matchRules,
+    });
+
+    const call = vi.mocked(mockClient.put).mock.calls[0];
+    expect(call?.[0]).toBe('/v1/device/templates/42');
+    const body = call?.[1] as Record<string, unknown>;
+    expect(body.match_rules).toBe(matchRules);
+    expect('matchRules' in body).toBe(false);
+    expect(body.name).toBe('gw-default');
+    expect(body.description).toBe('gateway default');
+    expect(body.role).toBe('gateway');
+    expect(body.config).toBe('eyJkb21haW4iOiJleGFtcGxlLmNvbSJ9');
   });
 });
 
