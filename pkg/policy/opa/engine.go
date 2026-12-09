@@ -328,6 +328,9 @@ func (e *OPAEngine) EvaluateWithData(ctx context.Context, policyName string, inp
 					if sev, ok := msg["severity"].(string); ok {
 						violation.Severity = ViolationSeverity(sev)
 					}
+					if details, ok := msg["details"].(map[string]interface{}); ok {
+						violation.Details = details
+					}
 					violations = append(violations, violation)
 				}
 			}
