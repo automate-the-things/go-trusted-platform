@@ -17,7 +17,7 @@
 # the lint job on a pull request whose diff changes a go.mod or go.sum (the
 # v1.74 step, restored): step `govulncheck (go.mod or go.sum changed,
 # v1.81)`, on a pull_request run when preflight's `gomod` is true (a diff
-# that cannot be read is `unknown`, not a change: #2883), with the network
+# that cannot be read sets it true too, failing closed: #2883), with the network
 # (IN_IMAGE_NETWORK=bridge) for the vulnerability database. A finding exits
 # non-zero and fails the lint job, so CI Gate. Every other pull request
 # skips it and stays hermetic; the nightly scans.yml still covers main.
@@ -820,7 +820,7 @@ jobs:
       web_changed: ${{ steps.diff.outputs.web_changed }}
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
       it_inputs: ${{ steps.diff.outputs.it_inputs }}   # CI Wave 1
-      gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum (unknown: diff unread)
+      gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum (true too when the diff is unread)
       verdict: ${{ steps.guard.outputs.verdict }}
       proof: ${{ steps.guard.outputs.proof }}   # v1.30
       # v1.80: the tree this run tests; on a merge_group run, the jobs a green
@@ -1398,11 +1398,11 @@ jobs:
             fi
           fi
           # v1.74: gomod is true on a PR whose diff changes a go.mod or go.sum,
-          # ci:full or not; unknown (govulncheck skipped) when the diff cannot be read.
+          # ci:full or not, and true too (fail closed, #2883) when the diff cannot be read.
           if [ "$EVENT" = pull_request ]; then
             if ! names=$(git diff --name-only --no-renames "$BASE...$HEAD"); then
-              gomod=unknown
-              echo "::warning::the PR diff cannot be read, so go.mod/go.sum changes are unknown and govulncheck is skipped"
+              gomod=true
+              echo "::warning::the PR diff cannot be read, so go.mod/go.sum changes are unknown and govulncheck runs (fail closed)"
             elif printf '%s\n' "$names" | grep -qE '(^|/)go\.(mod|sum)$'; then
               gomod=true
             fi
@@ -1703,8 +1703,8 @@ jobs:
 
       # v1.81 (Tenant Agent order 2026-12-04 12:40Z): the v1.74 step is back.
       # govulncheck runs on a pull request only when its diff changes a go.mod
-      # or go.sum (preflight output `gomod`; an unread diff is `unknown` and
-      # skips it, #2883), so a requirement change is checked before it merges; a finding
+      # or go.sum (preflight output `gomod`; an unread diff is `true` and
+      # runs it, fail closed, #2883), so a requirement change is checked before it merges; a finding
       # exits non-zero and fails this job. It reads the vulnerability
       # database, so the stage gets the network. The tag list takes commas
       # (devops.md §8).
