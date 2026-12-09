@@ -868,6 +868,9 @@ func (app *App) initOVSBonds(ctx context.Context) error {
 // Idempotent: returns nil if the port already exists under the same
 // name on the bridge.
 func (app *App) createOVSBond(ctx context.Context, bridge string, bond *installer.BondConfig) error {
+	if isOVSTrunkBond(bond) {
+		return app.createOVSTrunkPort(ctx, bridge, bond)
+	}
 	if len(bond.Interfaces) < 2 {
 		return &MessageError{Msg: fmt.Sprintf("OVS bond %q needs at least 2 member interfaces (got %d)", bond.Name, len(bond.Interfaces))}
 	}
@@ -889,6 +892,34 @@ func (app *App) createOVSBond(ctx context.Context, bridge string, bond *installe
 
 	if _, err := app.ovsClient.AddBond(ctx, bridge, bond.Name, bond.Interfaces, mode, bond.LACP); err != nil {
 		return &WrappedError{Msg: "ovs.AddBond", Err: err}
+	}
+	return nil
+}
+
+// isOVSTrunkBond reports whether bond is a one-member trunk: the single
+// member case the installer's network validation accepts, an explicit
+// `type: ovs` with a named `bridge`. Any other short bond is refused.
+func isOVSTrunkBond(bond *installer.BondConfig) bool {
+	return len(bond.Interfaces) == 1 &&
+		bond.Type == installer.BondTypeOVS &&
+		bond.Bridge != ""
+}
+
+// createOVSTrunkPort adds a one-member trunk bond's member to bridge as a
+// plain port (OVS refuses a bond of one). The port has no tag and no trunks
+// list, so it carries every VLAN the zone ports on the bridge are tagged
+// with. Idempotent: an existing port is kept.
+func (app *App) createOVSTrunkPort(ctx context.Context, bridge string, bond *installer.BondConfig) error {
+	member := bond.Interfaces[0]
+	if existing, err := app.ovsClient.GetPort(ctx, member); err == nil && existing != nil {
+		app.Logger.Debug("SDN: OVS trunk port already exists, skipping add",
+			slog.String("bond", bond.Name),
+			slog.String("port", member),
+			slog.String("bridge", bridge))
+		return nil
+	}
+	if _, err := app.ovsClient.AddPort(ctx, bridge, member); err != nil && !errors.Is(err, ovs.ErrPortExists) {
+		return &WrappedError{Msg: "ovs.AddPort", Err: err}
 	}
 	return nil
 }
