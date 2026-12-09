@@ -361,7 +361,7 @@ func (f *fakeNode) Snapshot() *gwstate.Snapshot {
 		GatewayID: "child",
 		BGP: gwstate.BGPState{
 			PeerCount: 1,
-			Peers:     []gwstate.BGPPeerState{{Address: "10.255.0.2", State: "established"}},
+			Peers:     []gwstate.BGPPeerState{{Address: "192.0.2.2", State: "established"}},
 		},
 	}
 }
@@ -1089,7 +1089,7 @@ func TestServiceSnapshot_ReadsTheChildOverItsControlSocket(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "child", snap.GatewayID)
 	require.Len(t, snap.BGP.Peers, 1, "the child's BGP peers cross the socket")
-	assert.Equal(t, "10.255.0.2", snap.BGP.Peers[0].Address)
+	assert.Equal(t, "192.0.2.2", snap.BGP.Peers[0].Address)
 }
 
 func TestServiceSnapshot_ReportsAChildWhoseSocketIsGone(t *testing.T) {
