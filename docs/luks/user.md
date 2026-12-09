@@ -79,7 +79,7 @@ volume and another slot must be used.
 
 ```
 platformctl luks enroll-recovery --device /dev/<device> \
-    --existing-passphrase '<existing>' --output ./recovery.key
+    --existing-passphrase '<existing>' --key-file ./recovery.key
 ```
 
 The key is written to `./recovery.key` with mode `0600` **and also printed to

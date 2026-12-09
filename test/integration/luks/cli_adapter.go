@@ -266,9 +266,15 @@ func (c *CLIAdapter) EnrollRecovery(ctx context.Context, req *lukssdk.EnrollReco
 	if req == nil {
 		req = &lukssdk.EnrollRecoveryRequest{}
 	}
+	keyDir, err := os.MkdirTemp("", "platformctl-luks-recovery-*")
+	if err != nil {
+		return nil, ErrCallFailed{Protocol: "CLI", Method: "luks enroll-recovery", Err: err}
+	}
+	defer os.RemoveAll(keyDir)
 	args := []string{"luks", "enroll-recovery", "--output", "json",
 		"--device", req.Device,
 		"--existing-passphrase", req.ExistingPassphrase,
+		"--key-file", filepath.Join(keyDir, "recovery.key"),
 	}
 	out, err := c.runCommand(ctx, args...)
 	if err != nil {

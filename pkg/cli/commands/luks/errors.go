@@ -58,12 +58,12 @@ type ErrCredentialIDRequired struct{}
 // Error implements the error interface.
 func (ErrCredentialIDRequired) Error() string { return "luks: --credential-id is required" }
 
-// ErrOutputPathRequired indicates --output was not provided for recovery enrollment.
+// ErrOutputPathRequired indicates --key-file was not provided for recovery enrollment.
 type ErrOutputPathRequired struct{}
 
 // Error implements the error interface.
 func (ErrOutputPathRequired) Error() string {
-	return "luks: --output is required for enroll-recovery"
+	return "luks: --key-file is required for enroll-recovery"
 }
 
 // ErrSlotRequired indicates --slot was not provided.
@@ -90,7 +90,7 @@ func (e ErrInvalidSlot) Error() string {
 	return fmt.Sprintf("luks: invalid --slot %d (must be 0-31)", e.Slot)
 }
 
-// ErrRecoveryKeyWrite indicates writing the recovery key to --output failed.
+// ErrRecoveryKeyWrite indicates writing the recovery key to --key-file failed.
 type ErrRecoveryKeyWrite struct {
 	Path  string
 	Cause error
