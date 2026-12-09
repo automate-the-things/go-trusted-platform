@@ -412,25 +412,19 @@ var ipamBackendFactory = map[string]func(ctx context.Context, app *App) (ipam.Al
 |                   QUICBAAS BACKEND                                 |
 +------------------------------------------------------------------+
 |                                                                    |
-|  Entity Types:                                                     |
-|  +--------------------+  +--------------------+                    |
-|  | ipam_pool          |  | ipam_allocation    |                    |
-|  | ID: FNV-1a hash    |  | ID: FNV-1a(IP)     |                    |
-|  | Data: JSON pool    |  | Data: JSON alloc   |                    |
-|  +--------------------+  +--------------------+                    |
+|  qrdb entity types (indexes kept by the store):                    |
+|  +------------------------+  +------------------------------+     |
+|  | ipam_pool_entity       |  | ipam_allocation_entity       |     |
+|  | ID: FNV-1a(pool ID)    |  | ID: FNV-1a(IP)               |     |
+|  | Name: unique index     |  | Address: unique index        |     |
+|  | CIDR: unique index     |  | PoolID: index                |     |
+|  | Pool: JSON pool        |  | Allocation: JSON alloc       |     |
+|  +------------------------+  +------------------------------+     |
 |                                                                    |
-|  Index Types:                                                      |
-|  +--------------------+                                            |
-|  | ipam_index         |                                            |
-|  | Key: "name:NAME"   |  -> Pool ID                                |
-|  | Key: "cidr:CIDR"   |  -> Pool ID                                |
-|  +--------------------+                                            |
-|                                                                    |
-|  QuicBaaSClient operations (by entity type + uint64 ID):           |
-|  - Put / Get / Delete                                              |
-|  - List: paginated scan                                            |
-|  - Query: secondary-index lookup                                   |
-|  No compare-and-swap: Allocate is read-then-Put                    |
+|  No hand index rows: name, CIDR and per-pool lookups are           |
+|  QueryByIndex on the entity store, which refuses a write that      |
+|  breaks a unique index.                                            |
+|  No compare-and-swap yet: Allocate is read-then-Put (#2735)        |
 |                                                                    |
 +------------------------------------------------------------------+
 ```
