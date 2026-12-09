@@ -61,11 +61,11 @@ type Factory struct {
 	// Lazy-initialized DAOs
 	userDAO          datastore.UserDAO
 	registrationDAO  datastore.RegistrationDAO
-	invitationDAO    *InvitationDAO
+	invitationDAO    datastore.InvitationDAO
 	webAuthnDAO      datastore.WebAuthnDAO
 	deviceDAO        *DeviceDAO
 	deviceProfileDAO *DeviceProfileDAO
-	zoneDAO          *ZoneDAO
+	zoneDAO          dnsdao.ZoneDAO
 
 	mu     sync.RWMutex
 	closed bool
@@ -207,7 +207,8 @@ func (f *Factory) Start(ctx context.Context) error {
 
 	f.storage = sdkStorage
 
-	// Adopt the qrdb data store: the user, registration and WebAuthn types
+	// Adopt the qrdb data store: the user, registration, WebAuthn,
+	// invitation and DNS zone types
 	// are served from it. Fail closed on error.
 	store, err := f.sdkClient.Client().DataStore()
 	if err == nil {
@@ -351,8 +352,16 @@ func (f *Factory) InvitationDAO() (datastore.InvitationDAO, error) {
 		return nil, ErrStorageNotStarted{}
 	}
 
+	if f.kvStore == nil {
+		return nil, ErrStorageNotStarted{}
+	}
+
 	if f.invitationDAO == nil {
-		f.invitationDAO = NewInvitationDAO(f.storage, f.logger)
+		dao, err := NewQRDBInvitationDAO(f.kvStore)
+		if err != nil {
+			return nil, err
+		}
+		f.invitationDAO = dao
 	}
 	return f.invitationDAO, nil
 }
@@ -435,8 +444,16 @@ func (f *Factory) ZoneDAO() (dnsdao.ZoneDAO, error) {
 		return nil, ErrStorageNotStarted{}
 	}
 
+	if f.kvStore == nil {
+		return nil, ErrStorageNotStarted{}
+	}
+
 	if f.zoneDAO == nil {
-		f.zoneDAO = NewZoneDAO(f.storage, f.logger)
+		dao, err := NewQRDBZoneDAO(f.kvStore)
+		if err != nil {
+			return nil, err
+		}
+		f.zoneDAO = dao
 	}
 	return f.zoneDAO, nil
 }
