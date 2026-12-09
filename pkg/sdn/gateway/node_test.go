@@ -719,8 +719,9 @@ func TestGateway_MeetsRequirementsWithCustomThresholds(t *testing.T) {
 // cannot run, and their handlers say so with a typed error instead of
 // flipping a bool.
 func TestServiceHandler_RefusedSections(t *testing.T) {
+	refuseSectionForTest(t, ServiceEdge)
 	cfg := baseGatewayConfig("refused-handlers")
-	cfg.Edge = &EdgeConfig{Enabled: true, MaxDevices: 100, MaxServices: 50}
+	cfg.Edge = &EdgeConfig{Enabled: true, Listen: "127.0.0.1:9443", MaxDevices: 100, MaxServices: 50}
 	gw, err := NewGateway(cfg)
 	if err != nil {
 		t.Fatalf("failed to create gateway: %v", err)
