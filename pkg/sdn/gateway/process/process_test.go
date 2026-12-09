@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
 	ipcv1 "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc/gen"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 )
 
 // ---------------------------------------------------------------------------
@@ -265,6 +266,27 @@ type fakeNode struct {
 	// the reply being built as one of them.
 	startingPolls int
 	starting      bool
+	// server is the current child's IPC server; peersAtStatus records,
+	// for every status question, whether that server had been given its
+	// peers (SetPeers) and which.
+	server        *ipc.Server
+	peersAtStatus []peersSeen
+}
+
+// peersSeen is the registration a child's server held when it answered.
+type peersSeen struct {
+	set   bool
+	peers map[string]peercred.PidfdIdentity
+}
+
+// firstStatusPeers is the registration the current child's server held at
+// its first status question.
+func (f *fakeNode) firstStatusPeers(t *testing.T) peersSeen {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	require.NotEmpty(t, f.peersAtStatus, "the child was never asked its status")
+	return f.peersAtStatus[0]
 }
 
 // heldCall holds one call to a fake in the child mid-flight, so a test can
@@ -318,6 +340,10 @@ func (f *fakeNode) GetState() gateway.GatewayState {
 
 func (f *fakeNode) ServiceReports() []gateway.ServiceReport {
 	f.mu.Lock()
+	if f.server != nil {
+		peers, set := f.server.Peers()
+		f.peersAtStatus = append(f.peersAtStatus, peersSeen{set: set, peers: peers})
+	}
 	var held *heldCall
 	if f.holdStatusAfter > 0 {
 		f.holdStatusAfter--
@@ -411,9 +437,17 @@ type fakeChild struct {
 	stubborn bool
 	// launcher receives this child's events for the ordered log.
 	launcher *fakeLauncher
+	// seq numbers the launch, so each child has its own identity even
+	// where every child reports one pid.
+	seq uint64
 }
 
 func (c *fakeChild) PID() int { return c.pid }
+
+// Identity stands for the pidfs inode of the child's pidfd: one per child.
+func (c *fakeChild) Identity() peercred.PidfdIdentity {
+	return peercred.PidfdIdentity{Dev: 0xfeed, Ino: c.seq}
+}
 
 func (c *fakeChild) Wait() error {
 	<-c.done
@@ -560,6 +594,7 @@ func (l *fakeLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 	}
 	l.nextPID++
 	pid := l.nextPID
+	seq := uint64(l.nextPID)
 	if l.pid != 0 {
 		pid = l.pid
 	}
@@ -604,7 +639,10 @@ func (l *fakeLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 	listenGate := l.listenGate
 	l.listenGate = nil
 	l.mu.Unlock()
-	child := &fakeChild{pid: pid, server: server, done: make(chan struct{}), stubborn: stubborn, launcher: l}
+	node.mu.Lock()
+	node.server = server
+	node.mu.Unlock()
+	child := &fakeChild{pid: pid, server: server, done: make(chan struct{}), stubborn: stubborn, launcher: l, seq: seq}
 	serve := func() {
 		if err := server.Serve(); err != nil {
 			l.t.Errorf("child %s serve: %v", spec.Definition.Name, err)
@@ -2918,6 +2956,40 @@ func TestSupervisor_WireGuardCrashRelaunchesVPNFollower(t *testing.T) {
 	require.NoError(t, supervisor.ServiceHealth(gateway.ServiceManagementVPN))
 	require.NoError(t, supervisor.ServiceHealth(gateway.ServiceVPNWireGuard))
 	require.NoError(t, supervisor.ServiceHealth(gateway.ServiceNAT))
+}
+
+// TestSupervisor_PushesSetPeersBeforeReadiness proves the supervisor gives
+// each child its registrations (docs/gateway/supervisor.md (f), "Caller
+// identity") before it asks the child whether it is ready, and pushes them
+// again on every launch and reap: the wireguard child admits the vpn child
+// it hosts the VPN plane for while that child runs, and no longer once it is
+// reaped.
+func TestSupervisor_PushesSetPeersBeforeReadiness(t *testing.T) {
+	supervisor, launcher, _ := newSupervisor(t, nil)
+	ctx := testContext(t)
+	startDatapath(t, ctx, supervisor, launcher, "")
+	datapath := launcher.node("datapath", nil).firstStatusPeers(t)
+	require.True(t, datapath.set, "the datapath child was asked its status before it was given its peers")
+
+	wgChild := startWireGuard(t, ctx, supervisor, launcher)
+	wg := launcher.node(WireGuardProcess, nil).firstStatusPeers(t)
+	require.True(t, wg.set, "the wireguard child was asked its status before it was given its peers")
+	assert.Empty(t, wg.peers, "no follower of the wireguard process runs yet")
+
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceManagementVPN))
+	vpnChild := launcher.lastChild()
+	require.True(t, launcher.node("vpn", nil).firstStatusPeers(t).set,
+		"the vpn child was asked its status before it was given its peers")
+	require.Eventually(t, func() bool {
+		peers, set := wgChild.server.Peers()
+		return set && reflect.DeepEqual(peers, map[string]peercred.PidfdIdentity{"vpn": vpnChild.Identity()})
+	}, 5*time.Second, 5*time.Millisecond, "the wireguard child admits the launched vpn child by its identity")
+
+	require.NoError(t, supervisor.StopService(ctx, gateway.ServiceManagementVPN))
+	require.Eventually(t, func() bool {
+		peers, set := wgChild.server.Peers()
+		return set && len(peers) == 0
+	}, 5*time.Second, 5*time.Millisecond, "the reaped vpn child's registration is withdrawn")
 }
 
 func TestRelaunch_AVPNRelaunchWhoseServiceFailsToStartIsRetried(t *testing.T) {
