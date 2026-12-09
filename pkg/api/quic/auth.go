@@ -159,6 +159,29 @@ type peerPrincipalContextKey struct{}
 
 type peerPrincipal struct {
 	checker PeerAuthorizationChecker
+	// guarded is the permission GuardRequest's PEP check already allowed
+	// for this request, empty until it does; a handler's sub-opcode check
+	// of the same permission reuses that decision.
+	guarded OpcodePermission
+}
+
+// contextWithPeerDecision records on a certificate principal's context that
+// GuardRequest allowed perm. A context with no certificate principal is
+// returned unchanged.
+func contextWithPeerDecision(ctx context.Context, perm OpcodePermission) context.Context {
+	p, ok := ctx.Value(peerPrincipalContextKey{}).(peerPrincipal)
+	if !ok {
+		return ctx
+	}
+	p.guarded = OpcodePermission{Resource: perm.Resource, Action: perm.Action}
+	return context.WithValue(ctx, peerPrincipalContextKey{}, p)
+}
+
+// peerDecidedByGuard reports whether GuardRequest already allowed
+// resource:action for the certificate principal in ctx.
+func peerDecidedByGuard(ctx context.Context, resource, action string) bool {
+	p, ok := ctx.Value(peerPrincipalContextKey{}).(peerPrincipal)
+	return ok && p.guarded.Resource != "" && p.guarded.Resource == resource && p.guarded.Action == action
 }
 
 // contextWithPeerPrincipal marks ctx as carrying a certificate principal
@@ -253,7 +276,9 @@ func (m *AuthMiddleware) GuardRequest(ctx context.Context, req *quicwire.Request
 	if resp := m.AuthorizeRequest(ctx, perm.Resource, perm.Action); resp != nil {
 		return ctx, resp
 	}
-	return ctx, nil
+	// A certificate principal's handler checks the same permission again
+	// (AuthorizeSubOpcode): it reuses this decision, not a second PEP call.
+	return contextWithPeerDecision(ctx, perm), nil
 }
 
 // AuthenticateRequest validates the token in a request.
