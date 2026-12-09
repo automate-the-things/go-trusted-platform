@@ -325,6 +325,25 @@ func TestEdgeListeners_OnlyInTheHostingProcess(t *testing.T) {
 	assert.Empty(t, edgeListeners(cfg))
 }
 
+func TestListeners_AnOutOfRangePortOpensNoListener(t *testing.T) {
+	pxe := &ServeConfig{Gateway: &gateway.GatewayConfig{
+		PXE: &gateway.PXEServiceConfig{Enabled: true, Interface: "zone405", HTTPPort: 65536, TFTPPort: -1},
+	}}
+	assert.Empty(t, pxeListeners(pxe), "ports outside 1..65535 open no pxe listener")
+
+	pxe.Gateway.PXE.HTTPPort = 65535
+	assert.Equal(t, []hostfw.Listener{
+		{Interface: "zone405", Protocol: hostfw.ProtocolTCP, Port: 65535, Comment: "pxe http"},
+	}, pxeListeners(pxe), "only the in-range port opens")
+
+	for _, listen := range []string{"0.0.0.0:0", "0.0.0.0:65536", "0.0.0.0:-1"} {
+		edge := &ServeConfig{Gateway: &gateway.GatewayConfig{
+			Edge: &gateway.EdgeConfig{Enabled: true, Listen: listen, MaxDevices: 4, MaxServices: 1},
+		}}
+		assert.Empty(t, edgeListeners(edge), "listen %s opens no edge port", listen)
+	}
+}
+
 func TestWireProvisioningRuntime_NoSectionDialsNothing(t *testing.T) {
 	host := &gateway.HostRuntime{}
 	cfg := &ServeConfig{Gateway: &gateway.GatewayConfig{

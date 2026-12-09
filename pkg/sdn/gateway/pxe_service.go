@@ -209,7 +209,7 @@ func checkPXEBootFile(path string) error {
 	if !info.Mode().IsRegular() {
 		return &ErrPXEBootFile{Path: path, Reason: "is not a regular file"}
 	}
-	f, err := os.Open(path) // #nosec G304 -- the operator's configured boot file
+	f, err := os.Open(filepath.Clean(path))
 	if err != nil {
 		return &ErrPXEBootFile{Path: path, Reason: "cannot be opened", Cause: err}
 	}
