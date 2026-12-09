@@ -111,7 +111,7 @@ allow-to: [management]
 		assertInvalidField(t, cfg.WithDefaults().Validate(), "wireguard.key-ref")
 
 		cfg = testConfig()
-		cfg.WireGuard.Address = netip.MustParsePrefix("10.99.0.1/24")
+		cfg.WireGuard.Address = netip.MustParsePrefix("203.0.113.1/24")
 		assertInvalidField(t, cfg.WithDefaults().Validate(), "wireguard.address")
 	})
 	t.Run("an invalid route in YAML is refused", func(t *testing.T) {
