@@ -199,3 +199,94 @@ func TestPoolEntityStore_ListPagesThroughDAO(t *testing.T) {
 		t.Fatalf("list returned %d pools (%d distinct), want %d", len(pools), len(seen), n)
 	}
 }
+
+// faultingWriteKV fails the next write once armed: before it reaches the
+// store (the write is lost) or after it (the reply is lost).
+type faultingWriteKV struct {
+	memKVCore
+	armed      bool
+	afterWrite bool
+}
+
+var errInjectedWrite = errors.New("injected write fault")
+
+func (k *faultingWriteKV) fault(write func() error) error {
+	if !k.armed {
+		return write()
+	}
+	k.armed = false
+	if k.afterWrite {
+		if err := write(); err != nil {
+			return err
+		}
+	}
+	return errInjectedWrite
+}
+
+func (k *faultingWriteKV) Put(ctx context.Context, key string, value []byte) error {
+	return k.fault(func() error { return k.memKVCore.Put(ctx, key, value) })
+}
+
+func (k *faultingWriteKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	var stored bool
+	err := k.fault(func() error {
+		var err error
+		stored, err = k.memKVCore.PutIfAbsent(ctx, key, value)
+		return err
+	})
+	return stored, err
+}
+
+func (k *faultingWriteKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	var swapped bool
+	err := k.fault(func() error {
+		var err error
+		swapped, err = k.memKVCore.CompareAndSwap(ctx, key, expected, next)
+		return err
+	})
+	return swapped, err
+}
+
+// A pool create that fails part-way leaves no pool without its name and
+// CIDR index, and no index entry without its pool: the three lookups agree,
+// and a pool the failed create did not store can be created again.
+func TestPoolEntityStore_FailedCreateLeavesNoDrift(t *testing.T) {
+	for name, afterWrite := range map[string]bool{"write lost": false, "reply lost": true} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			kv := &faultingWriteKV{memKVCore: newMemKV()}
+			s, err := newPoolEntityStore(toQRDBStore(kv))
+			if err != nil {
+				t.Fatalf("newPoolEntityStore: %v", err)
+			}
+			kv.armed, kv.afterWrite = true, afterWrite
+			if err := s.create(ctx, entityTestPool("p1", "mgmt", "10.0.0.0/24")); err == nil {
+				t.Fatal("create with a write fault: want an error")
+			}
+
+			_, byID := s.get(ctx, "p1")
+			_, byName := s.getByName(ctx, "mgmt")
+			_, byCIDR := s.getByCIDR(ctx, netip.MustParsePrefix("10.0.0.0/24"))
+			found := byID == nil
+			for lookup, err := range map[string]error{"id": byID, "name": byName, "cidr": byCIDR} {
+				if err != nil && !errors.Is(err, ipam.ErrPoolNotFound) {
+					t.Fatalf("by %s: %v", lookup, err)
+				}
+				if (err == nil) != found {
+					t.Fatalf("drift: by id found=%v, by %s err=%v", found, lookup, err)
+				}
+			}
+			if found != afterWrite {
+				t.Fatalf("pool stored=%v, want %v", found, afterWrite)
+			}
+			if !found {
+				if err := s.create(ctx, entityTestPool("p1", "mgmt", "10.0.0.0/24")); err != nil {
+					t.Fatalf("retry create: %v", err)
+				}
+				if _, err := s.getByName(ctx, "mgmt"); err != nil {
+					t.Fatalf("by name after retry: %v", err)
+				}
+			}
+		})
+	}
+}
