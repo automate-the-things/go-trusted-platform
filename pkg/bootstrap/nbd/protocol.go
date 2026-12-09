@@ -11,17 +11,11 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package nbd is the boot server's NBD-over-TLS export server for
-// diskless-nbd nodes (#689). A node attaches its root as a block device
-// exported over the NBD fixed-newstyle protocol; TLS is mandatory, the
-// client authenticates with its IDevID certificate verified against the
-// platform anchor, and the export is chosen by that verified identity
-// alone. Attach is the node's side of the same negotiation. The design is
-// in docs/bootstrap/architecture.md and the contract in
-// docs/bootstrap/engineering.md §2.
-//
+//go:build nbd
+
 // The wire constants below are the NBD protocol's, from the upstream
 // specification (doc/proto.md in the nbd project).
+
 package nbd
 
 import (

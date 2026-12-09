@@ -22,9 +22,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/nbd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/volume"
 )
+
+// defaultNBDPort is nbd.DefaultPort, the IANA NBD port, named here so the
+// config builds without the nbd tag; a tagged test holds the two equal.
+const defaultNBDPort = 10809
 
 const (
 	// DefaultHTTPPort is the default HTTP server port.
@@ -317,7 +320,7 @@ func (c *ServerConfig) ApplyDefaults() {
 		c.APKMirror = DefaultAPKMirror
 	}
 	if c.NBD.ListenAddr == "" && c.DHCPConfig.ServerIP != "" {
-		c.NBD.ListenAddr = net.JoinHostPort(c.DHCPConfig.ServerIP, strconv.Itoa(nbd.DefaultPort))
+		c.NBD.ListenAddr = net.JoinHostPort(c.DHCPConfig.ServerIP, strconv.Itoa(defaultNBDPort))
 	}
 	if c.NBD.VolumeDir == "" {
 		c.NBD.VolumeDir = filepath.Join(c.DataDir, nbdVolumeSubdir)

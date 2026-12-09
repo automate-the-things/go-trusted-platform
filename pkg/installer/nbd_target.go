@@ -11,6 +11,8 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
+//go:build nbd
+
 package installer
 
 import (
@@ -100,6 +102,19 @@ func checkNBDAttached(sysfsRoot, device string) error {
 // exists only once platform-initrd has attached it.
 func nbdCmdlineParams(server nbd.ServerAddr) []string {
 	return []string{disklessroot.ParamBootModel + "=" + nbd.BootModel, server.Arg()}
+}
+
+// nbdRootFromCmdline reads a diskless-nbd root from the live command line:
+// the parameters the installed UKI carries for it (nbdCmdlineParams) and the
+// server, for the log. isNBD is false, with no error, when the command line
+// selects another boot model; an invalid diskless-nbd command line is an
+// error. nbd_off.go holds the twin a build without the nbd tag compiles.
+func nbdRootFromCmdline(liveCmdline string) (params []string, server string, isNBD bool, err error) {
+	addr, isNBD, err := nbd.ServerFromCmdline(liveCmdline)
+	if err != nil || !isNBD {
+		return nil, "", isNBD, err
+	}
+	return nbdCmdlineParams(addr), addr.String(), true, nil
 }
 
 // espFstabSource names the partition the installed system mounts at
