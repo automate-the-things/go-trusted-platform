@@ -758,3 +758,49 @@ func TestNetworkConfig_Validate_BondInterfaces(t *testing.T) {
 		assert.Contains(t, err.Error(), "at least two member interfaces are required")
 	})
 }
+
+// A one-member bond is a one-port trunk only when it is explicitly an OVS
+// bond on a named bridge; every other one-member bond keeps today's refusal.
+func TestNetworkConfig_OneMemberOVSBondIsATrunk(t *testing.T) {
+	trunk := BondConfig{
+		Name:       "trunk0",
+		Type:       BondTypeOVS,
+		Bridge:     "br-fabric",
+		Mode:       "active-backup",
+		Interfaces: []string{"eth0"},
+	}
+
+	t.Run("accepted with type ovs and a bridge", func(t *testing.T) {
+		assert.True(t, trunk.IsOVSTrunk())
+		nc := &NetworkConfig{Bonds: []BondConfig{trunk}}
+		assert.NoError(t, nc.Validate(nil))
+	})
+
+	refused := map[string]func(b *BondConfig){
+		"no type":          func(b *BondConfig) { b.Type = "" },
+		"linux bond type":  func(b *BondConfig) { b.Type = BondTypeLinux },
+		"no bridge":        func(b *BondConfig) { b.Bridge = "" },
+		"no member at all": func(b *BondConfig) { b.Interfaces = nil },
+		"linux, no bridge": func(b *BondConfig) { b.Type, b.Bridge = BondTypeLinux, "" },
+	}
+	for name, mutate := range refused {
+		t.Run("refused with "+name, func(t *testing.T) {
+			b := trunk
+			b.Interfaces = append([]string(nil), trunk.Interfaces...)
+			mutate(&b)
+			assert.False(t, b.IsOVSTrunk())
+			err := (&NetworkConfig{Bonds: []BondConfig{b}}).Validate(nil)
+			if !assert.Error(t, err) {
+				return
+			}
+			assert.Contains(t, err.Error(), "bond trunk0: at least two member interfaces are required")
+		})
+	}
+
+	t.Run("two members are a bond, not a trunk", func(t *testing.T) {
+		b := trunk
+		b.Interfaces = []string{"eth0", "eth1"}
+		assert.False(t, b.IsOVSTrunk())
+		assert.NoError(t, (&NetworkConfig{Bonds: []BondConfig{b}}).Validate(nil))
+	})
+}

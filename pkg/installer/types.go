@@ -1002,6 +1002,16 @@ type BondConfig struct {
 	AutoStart bool `yaml:"auto-start" json:"auto_start" mapstructure:"auto-start"`
 }
 
+// IsOVSTrunk reports whether the bond is a one-port trunk rather than a
+// bond: exactly one member interface, `type: ovs` set explicitly and a
+// named `bridge`. Such an entry is added to its bridge as a plain OVS port
+// (OVS refuses a bond of one) and carries the bond's `vlans` as zone ports,
+// which is how a one-port board such as a Raspberry Pi 4 gateway puts its
+// zones on br-fabric. An untyped or Linux bond of one stays refused.
+func (b BondConfig) IsOVSTrunk() bool {
+	return len(b.Interfaces) == 1 && b.Type == BondTypeOVS && b.Bridge != ""
+}
+
 // VLANConfig defines a VLAN interface configuration
 type VLANConfig struct {
 	// VLAN interface name (e.g., "eth0.100", "vlan100")
@@ -1086,7 +1096,7 @@ func (nc *NetworkConfig) Validate(plan *netplan.Plan) error {
 		if bond.Name == "" {
 			return ErrInvalidConfig(fmt.Sprintf("bond %d: name is required", i))
 		}
-		if len(bond.Interfaces) < 2 {
+		if len(bond.Interfaces) < 2 && !bond.IsOVSTrunk() {
 			return ErrInvalidConfig(fmt.Sprintf("bond %s: at least two member interfaces are required", bond.Name))
 		}
 		if bond.Mode == "" {
