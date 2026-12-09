@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/go-tpm/tpm2"
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns"
@@ -111,6 +112,20 @@ type FirstbootSealStrategy struct {
 }
 
 // NewFirstbootSealStrategy creates a new first boot sealing strategy
+// sealConsole is where the seal workflow reports a step that stops it: the
+// console on the device (platformctl firstboot runs under OpenRC with its
+// output on /dev/console). A test swaps it to read the report.
+var sealConsole io.Writer = os.Stderr
+
+// sealStepFailed reports err on the console before Unlock returns it. A
+// return before STEP 4 otherwise left the serial log ending at the last
+// step banner, with the reason only in a caller's error chain (#2720).
+func sealStepFailed(err error) error {
+	_, _ = fmt.Fprintf(sealConsole, "[FIRSTBOOT-SEAL] ERROR: %v\n", err)
+	_, _ = fmt.Fprintf(sealConsole, "[FIRSTBOOT-SEAL] Firstboot stopped before sealing; the installer container is kept\n")
+	return err
+}
+
 func NewFirstbootSealStrategy(executor *Executor, luksHandler luks.Handler, logger *logging.Logger) *FirstbootSealStrategy {
 	return &FirstbootSealStrategy{
 		executor: executor,
@@ -187,7 +202,7 @@ func (s *FirstbootSealStrategy) Unlock(ctx context.Context, volume *luks.VolumeC
 	efiPath := s.getEFIPath()
 	wasMounted, err := s.ensureEFIMountedRW()
 	if err != nil {
-		return &WrappedError{Msg: "failed to mount EFI partition", Err: err}
+		return sealStepFailed(&WrappedError{Msg: "failed to mount EFI partition", Err: err})
 	}
 	defer func() {
 		if !wasMounted {
@@ -204,7 +219,7 @@ func (s *FirstbootSealStrategy) Unlock(ctx context.Context, volume *luks.VolumeC
 
 	loopDev, err := s.openInstaller(installerPath)
 	if err != nil {
-		return &WrappedError{Msg: "failed to open installer", Err: err}
+		return sealStepFailed(&WrappedError{Msg: "failed to open installer", Err: err})
 	}
 	// Forensic dump: every entry into Unlock() leaves a snapshot of the
 	// kernel ring buffer, block-device topology, and LUKS state inside the
@@ -239,12 +254,12 @@ func (s *FirstbootSealStrategy) Unlock(ctx context.Context, volume *luks.VolumeC
 
 	luksKey, err := os.ReadFile(luksKeyPath)
 	if err != nil {
-		return &WrappedError{Msg: "failed to read LUKS key", Err: err}
+		return sealStepFailed(&WrappedError{Msg: "failed to read LUKS key", Err: err})
 	}
 	defer clearBytes(luksKey)
 
 	if len(luksKey) != 32 {
-		return &MessageError{Msg: fmt.Sprintf("invalid LUKS key size: expected 32, got %d", len(luksKey))}
+		return sealStepFailed(&MessageError{Msg: fmt.Sprintf("invalid LUKS key size: expected 32, got %d", len(luksKey))})
 	}
 	fmt.Fprintf(os.Stderr, "[FIRSTBOOT-SEAL] LUKS key read (32 bytes)\n")
 
@@ -421,7 +436,7 @@ func (s *FirstbootSealStrategy) Unlock(ctx context.Context, volume *luks.VolumeC
 			Timeout:       volume.Timeout,
 		}
 		if err := s.luks.Open(ctx, volume.DevicePath, volume.MappingName, luksKey, openOpts); err != nil {
-			return &WrappedError{Msg: "luks unlock failed", Err: err}
+			return sealStepFailed(&WrappedError{Msg: "luks unlock failed", Err: err})
 		}
 		fmt.Fprintf(os.Stderr, "[FIRSTBOOT-SEAL] LUKS root partition unlocked\n")
 	}
@@ -1327,8 +1342,17 @@ func (s *FirstbootSealStrategy) sealKeyToTPM(ctx context.Context, key []byte, ef
 
 	// Seal with PCR policy on the object
 	fmt.Fprintf(os.Stderr, "[FIRSTBOOT-SEAL] Sealing key to TPM with PCR policy...\n")
+	// TPMPolicy hands the resolved seal-pcrs selection (installer
+	// seal-pcrs first, then the firstboot config) to the seal. go-xkms
+	// v0.17.0-alpha does not bind it yet: with PlatformPolicy set,
+	// sealKeyInternal replaces the object's AuthPolicy with the platform
+	// policy digest (platform PCR + auth value), and the keyed-hash
+	// template keeps UserWithAuth. The PCR 7/11 binding the SPEC asks for
+	// needs the go-xkms named policy (go-xkms #1443) and a matching
+	// initrd unseal; see docs/plans/1695.md (#1695).
 	sealOpts := &xkmssdk.SealOptions{
 		KeyAttributes: pcrAttrs,
+		TPMPolicy:     sealPCRPolicy(pcrSelection),
 		Backend:       nil, // Use default backend
 	}
 	sealedData, err := s.executor.TPM().Seal(ctx, key, sealOpts)
@@ -1383,6 +1407,20 @@ func (s *FirstbootSealStrategy) sealKeyToTPM(ctx context.Context, key []byte, ef
 	s.deleteUpgradeSeals(efiPath)
 
 	return nil
+}
+
+// sealPCRPolicy returns the TPM seal policy that binds the sealed object to
+// the given PCRs in the SHA-256 bank.
+func sealPCRPolicy(pcrs []uint) *xkmssdk.TPMSealPolicy {
+	return &xkmssdk.TPMSealPolicy{
+		PCRSelection: tpm2.TPMLPCRSelection{
+			PCRSelections: []tpm2.TPMSPCRSelection{{
+				Hash:      tpm2.TPMAlgSHA256,
+				PCRSelect: tpm2.PCClientCompatible.PCRs(pcrs...),
+			}},
+		},
+		HashAlg: tpm2.TPMAlgSHA256,
+	}
 }
 
 // formatPCRBanksContent renders the authoritative pcr-banks file. The

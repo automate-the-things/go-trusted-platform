@@ -29,6 +29,7 @@ package arch
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -194,4 +195,29 @@ func TestCIBuildKitBuildersCatchBreaks(t *testing.T) {
 			require.Contains(t, strings.Join(problems, "\n"), tc.want)
 		})
 	}
+}
+
+// ciDockerPrune matches a docker command that clears daemon state: image,
+// system, builder, buildx, network or volume prune. On a shared daemon any of
+// them drops the pull leases of every other job there (#2749).
+var ciDockerPrune = regexp.MustCompile(`\bdocker\b[^#\n]*\bprune\b`)
+
+// TestCIWorkflowsRunNoDockerPrune keeps every docker prune out of the
+// workflows and the Makefile CI runs: a job removes only what it made, by
+// name, and the hosts reclaim disk themselves.
+func TestCIWorkflowsRunNoDockerPrune(t *testing.T) {
+	root := repoRoot(t)
+	for _, file := range []string{ciWorkflowFile, scansWorkflowFile, "Makefile"} {
+		data, err := os.ReadFile(filepath.Join(root, file))
+		require.NoError(t, err)
+		for i, line := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "#") {
+				continue
+			}
+			require.False(t, ciDockerPrune.MatchString(line), "%s:%d runs a docker prune: %s", file, i+1, strings.TrimSpace(line))
+		}
+	}
+	require.True(t, ciDockerPrune.MatchString(`docker buildx prune --builder "$BUILDX_BUILDER" --force`))
+	require.True(t, ciDockerPrune.MatchString("docker image prune -f"))
+	require.False(t, ciDockerPrune.MatchString("find . -name .git -prune -o -print"))
 }
