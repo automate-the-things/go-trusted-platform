@@ -29,7 +29,7 @@ func TestMemoryBackend_PoolZoneRoundTrip(t *testing.T) {
 	pool := &ipam.Pool{
 		ID:   "zone-pool",
 		Name: "zone-pool",
-		CIDR: netip.MustParsePrefix("10.50.0.0/24"),
+		CIDR: netip.MustParsePrefix("192.0.2.0/24"),
 		Zone: "control-plane",
 	}
 	if err := backend.CreatePool(ctx, pool); err != nil {
@@ -55,7 +55,7 @@ func TestMemoryBackend_AllocationZoneStampedFromPool(t *testing.T) {
 	pool := &ipam.Pool{
 		ID:   "stamp-pool",
 		Name: "stamp-pool",
-		CIDR: netip.MustParsePrefix("10.51.0.0/24"),
+		CIDR: netip.MustParsePrefix("192.0.2.0/24"),
 		Zone: "provisioning",
 	}
 	if err := backend.CreatePool(ctx, pool); err != nil {
@@ -85,7 +85,7 @@ func TestMemoryBackend_AllocationSpecificZoneStampedFromPool(t *testing.T) {
 	pool := &ipam.Pool{
 		ID:   "specific-zone-pool",
 		Name: "specific-zone-pool",
-		CIDR: netip.MustParsePrefix("10.52.0.0/24"),
+		CIDR: netip.MustParsePrefix("192.0.2.0/24"),
 		Zone: "management",
 	}
 	if err := backend.CreatePool(ctx, pool); err != nil {
@@ -95,7 +95,7 @@ func TestMemoryBackend_AllocationSpecificZoneStampedFromPool(t *testing.T) {
 	alloc, err := backend.AllocateSpecific(ctx, &ipam.AllocationRequest{
 		PoolID:      "specific-zone-pool",
 		DeviceID:    "dev-02",
-		RequestedIP: netip.MustParseAddr("10.52.0.5"),
+		RequestedIP: netip.MustParseAddr("192.0.2.5"),
 	})
 	if err != nil {
 		t.Fatalf("AllocateSpecific: %v", err)
@@ -190,7 +190,7 @@ func TestMemoryBackend_PoolZoneEmptyWhenNotSet(t *testing.T) {
 	pool := &ipam.Pool{
 		ID:   "no-zone",
 		Name: "no-zone",
-		CIDR: netip.MustParsePrefix("10.70.0.0/24"),
+		CIDR: netip.MustParsePrefix("192.0.2.0/24"),
 		// Zone intentionally omitted
 	}
 	if err := backend.CreatePool(ctx, pool); err != nil {
@@ -234,7 +234,7 @@ func TestQuicBaaSBackend_PoolZoneRoundTrip(t *testing.T) {
 	pool := &ipam.Pool{
 		ID:   "qb-zone-pool",
 		Name: "qb-zone-pool",
-		CIDR: netip.MustParsePrefix("172.16.10.0/24"),
+		CIDR: netip.MustParsePrefix("192.0.2.0/24"),
 		Zone: "storage",
 	}
 	if err := backend.CreatePool(ctx, pool); err != nil {
@@ -263,7 +263,7 @@ func TestQuicBaaSBackend_AllocationZoneStampedFromPool(t *testing.T) {
 	pool := &ipam.Pool{
 		ID:   "qb-stamp-pool",
 		Name: "qb-stamp-pool",
-		CIDR: netip.MustParsePrefix("172.16.20.0/24"),
+		CIDR: netip.MustParsePrefix("192.0.2.0/24"),
 		Zone: "tenant",
 	}
 	if err := backend.CreatePool(ctx, pool); err != nil {
@@ -297,9 +297,9 @@ func TestQuicBaaSBackend_ListPoolsByZone(t *testing.T) {
 		cidr string
 		zone string
 	}{
-		{"qb-trusted-1", "172.16.100.0/24", "control-plane"},
-		{"qb-trusted-2", "172.16.101.0/24", "control-plane"},
-		{"qb-prov-1", "172.16.102.0/24", "provisioning"},
+		{"qb-trusted-1", "192.0.2.0/24", "control-plane"},
+		{"qb-trusted-2", "198.51.100.0/24", "control-plane"},
+		{"qb-prov-1", "203.0.113.0/24", "provisioning"},
 	} {
 		if err := backend.CreatePool(ctx, &ipam.Pool{
 			ID:   p.id,
