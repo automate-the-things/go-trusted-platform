@@ -194,3 +194,24 @@ func nbdServerAddr(config *ServerConfig) (nbd.ServerAddr, error) {
 	}
 	return addr, nil
 }
+
+// validate checks the settings the export server cannot start without.
+// The volume size and identities are checked again by nbd.Config.
+func (c NBDConfig) validate() error {
+	if _, _, err := net.SplitHostPort(c.ListenAddr); err != nil {
+		return ErrInvalidServerConfig{Field: "nbd.listen_addr", Reason: "must be host:port"}
+	}
+	if c.VolumeSize <= 0 {
+		return ErrInvalidServerConfig{Field: "nbd.volume_size", Reason: "must be set when the manifest has a diskless-nbd node"}
+	}
+	if c.CAFile == "" {
+		return ErrInvalidServerConfig{Field: "nbd.ca_file", Reason: "must name the platform CA bundle"}
+	}
+	if c.CertFile == "" {
+		return ErrInvalidServerConfig{Field: "nbd.cert_file", Reason: "must not be empty"}
+	}
+	if c.KeyFile == "" {
+		return ErrInvalidServerConfig{Field: "nbd.key_file", Reason: "must not be empty"}
+	}
+	return nil
+}

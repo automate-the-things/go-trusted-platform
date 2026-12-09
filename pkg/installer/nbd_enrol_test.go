@@ -127,7 +127,7 @@ func TestEnrollNBDIdentity_Refused(t *testing.T) {
 // /dev/nbd0 as the target: the export admits only the IDevID.
 func TestInstall_DisklessNBDEnrolsBeforeItUsesTheExport(t *testing.T) {
 	r := newInstallRecorder(t, nbdLiveCmdline)
-	r.installer.sysfsRoot = attachedNBDSysfs(t)
+	setNBDSysfsRoot(t, attachedNBDSysfs(t))
 	enroller := enrolledNode(t)
 	enroller.onEnroll = func() {
 		assert.Equal(t, "/dev/sda", r.installer.config.Disk.Device, "the export was taken as the target before enrollment")
@@ -150,7 +150,7 @@ func TestInstall_DisklessNBDEnrolsBeforeItUsesTheExport(t *testing.T) {
 func TestInstall_EnrollmentFailureTouchesNoDisk(t *testing.T) {
 	cause := errors.New("endorse-01: EAB rejected")
 	r := newInstallRecorder(t, nbdLiveCmdline)
-	r.installer.sysfsRoot = attachedNBDSysfs(t)
+	setNBDSysfsRoot(t, attachedNBDSysfs(t))
 	r.installer.enroller = &recordingEnroller{err: cause}
 	r.disk.On("CreatePartitionTable", mock.Anything, mock.Anything).Return(errors.New("disk touched")).Maybe()
 
@@ -167,7 +167,7 @@ func TestInstall_EnrollmentFailureTouchesNoDisk(t *testing.T) {
 // refusal, ErrorTypeNBDTarget, not an enrollment failure.
 func TestInstall_AttachRefusalAfterEnrollmentIsItsOwnError(t *testing.T) {
 	r := newInstallRecorder(t, nbdLiveCmdline)
-	r.installer.sysfsRoot = fakeNBDSysfs(t, map[string]string{"size": "16777216\n"})
+	setNBDSysfsRoot(t, fakeNBDSysfs(t, map[string]string{"size": "16777216\n"}))
 	enroller := enrolledNode(t)
 	r.installer.enroller = enroller
 

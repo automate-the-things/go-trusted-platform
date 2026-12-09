@@ -62,9 +62,14 @@ func (i *installer) useNBDTarget() error {
 	return nil
 }
 
+// nbdSysfsRoot overrides where a diskless-nbd target's attachment is
+// read, for tests; empty means /sys. It lives here, not on installer, so
+// a build without the nbd tag carries no NBD state.
+var nbdSysfsRoot string
+
 func (i *installer) sysfsPath() string {
-	if i.sysfsRoot != "" {
-		return i.sysfsRoot
+	if nbdSysfsRoot != "" {
+		return nbdSysfsRoot
 	}
 	return defaultSysfsRoot
 }
