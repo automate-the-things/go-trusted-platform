@@ -2796,13 +2796,26 @@ func TestClassTable_ProvisioningKeepsOnlyNetBindService(t *testing.T) {
 	// DHCP (67), TFTP (69) and PXE over HTTP (80) are privileged ports;
 	// nothing the provisioning services do programs the kernel or needs a
 	// raw socket, so a capability beyond the bind is one a parser of
-	// untrusted devices' requests must not hold.
-	def, err := DefinitionByName("provisioning")
-	require.NoError(t, err)
-	assert.Equal(t, []uintptr{unix.CAP_NET_BIND_SERVICE}, def.Capabilities)
-	assert.Equal(t, ClassParser, def.Class)
-	assert.True(t, def.Unprivileged)
-	assert.True(t, def.Supervised)
+	// untrusted devices' requests must not hold. edge binds nothing (its
+	// device verification is outbound only), so it keeps no capability.
+	for _, tc := range []struct {
+		name string
+		caps []uintptr
+	}{
+		{gateway.ServiceDHCP, []uintptr{unix.CAP_NET_BIND_SERVICE}},
+		{gateway.ServicePXE, []uintptr{unix.CAP_NET_BIND_SERVICE}},
+		{gateway.ServiceEdge, nil},
+	} {
+		def, err := DefinitionByName(tc.name)
+		require.NoErrorf(t, err, "%s", tc.name)
+		assert.Equalf(t, tc.caps, def.Capabilities, "%s", tc.name)
+		assert.Equalf(t, []string{tc.name}, def.Services, "%s: one process per service", tc.name)
+		assert.Equalf(t, ClassParser, def.Class, "%s", tc.name)
+		assert.Truef(t, def.Unprivileged, "%s", tc.name)
+		assert.Truef(t, def.Supervised, "%s", tc.name)
+	}
+	_, err := DefinitionByName("provisioning")
+	assert.Error(t, err, "the grouped process is gone")
 }
 
 func TestProvisioning_TheParentRelaysEverySectionToItsChild(t *testing.T) {
@@ -2821,7 +2834,8 @@ func TestProvisioning_TheParentRelaysEverySectionToItsChild(t *testing.T) {
 		launched = append(launched, spec.Definition.Name)
 	}
 	launcher.mu.Unlock()
-	assert.Equal(t, []string{"provisioning"}, launched, "one child hosts all three sections")
+	assert.ElementsMatch(t, []string{gateway.ServiceDHCP, gateway.ServicePXE, gateway.ServiceEdge}, launched,
+		"each section has its own child")
 
 	reports := gw.ServiceReports()
 	require.Len(t, reports, 3)
@@ -2831,7 +2845,9 @@ func TestProvisioning_TheParentRelaysEverySectionToItsChild(t *testing.T) {
 	}
 
 	require.NoError(t, gw.Stop(ctx))
-	assert.False(t, supervisor.ServiceActive(gateway.ServiceDHCP), "the child stops with its last service")
+	for _, service := range []string{gateway.ServiceDHCP, gateway.ServicePXE, gateway.ServiceEdge} {
+		assert.Falsef(t, supervisor.ServiceActive(service), "%s: the child stops with its service", service)
+	}
 }
 
 func TestProvisioning_WithoutTheModelTheSectionsAreRefusedInProcess(t *testing.T) {
@@ -2853,6 +2869,8 @@ func TestProvisioning_ADeadChildIsUnhealthyAndRestartedUntilTheBudgetIsSpent(t *
 	ctx := testContext(t)
 	gw := newProvisioningGateway(t, provisioningConfig(supervisor))
 	require.NoError(t, gw.Start(ctx))
+	started := launcher.launchCount()
+	require.Equal(t, 3, started, "one child per provisioning section")
 
 	// Hold the relaunch at the launcher, so the window between the crash
 	// and its replacement can be observed rather than raced.
@@ -2862,26 +2880,31 @@ func TestProvisioning_ADeadChildIsUnhealthyAndRestartedUntilTheBudgetIsSpent(t *
 	gate, launched := launcher.gate, launcher.launched
 	launcher.mu.Unlock()
 
-	launcher.lastChild().exit(errors.New("signal: killed"))
+	processChild(t, supervisor, gateway.ServiceDHCP).exit(errors.New("signal: killed"))
 	select {
 	case <-launched:
 	case <-time.After(20 * time.Second):
 		t.Fatal("the dead child was never relaunched")
 	}
 	for _, report := range gw.ServiceReports() {
-		assert.Falsef(t, report.Active, "%s: its child is dead", report.Name)
+		if report.Name != gateway.ServiceDHCP {
+			assert.Truef(t, report.Active, "%s: only the dhcp child died", report.Name)
+			assert.NoErrorf(t, report.Health, "%s: only the dhcp child died", report.Name)
+			continue
+		}
+		assert.False(t, report.Active, "dhcp: its child is dead")
 		var unhealthy *gateway.ErrServiceUnhealthy
-		require.ErrorAsf(t, report.Health, &unhealthy, "%s", report.Name)
+		require.ErrorAs(t, report.Health, &unhealthy)
 		var down *ErrProcessDown
-		require.ErrorAsf(t, report.Health, &down, "%s", report.Name)
-		assert.Equal(t, "provisioning", down.Process)
+		require.ErrorAs(t, report.Health, &down)
+		assert.Equal(t, gateway.ServiceDHCP, down.Process)
 	}
 
 	launcher.mu.Lock()
 	launcher.gate, launcher.launched = nil, nil
 	launcher.mu.Unlock()
 	close(gate)
-	child := awaitRelaunch(t, supervisor, launcher, "provisioning", 2)
+	child := awaitRelaunch(t, supervisor, launcher, gateway.ServiceDHCP, started+1)
 	require.Eventually(t, func() bool {
 		for _, report := range gw.ServiceReports() {
 			if !report.Active || report.Health != nil {
@@ -2889,26 +2912,44 @@ func TestProvisioning_ADeadChildIsUnhealthyAndRestartedUntilTheBudgetIsSpent(t *
 			}
 		}
 		return true
-	}, 20*time.Second, 10*time.Millisecond, "the restarted child serves the same sections")
+	}, 20*time.Second, 10*time.Millisecond, "the restarted child serves the same section")
 
 	// Two more crashes inside the window: the second is the third against
 	// a budget of two, and the supervisor stops relaunching.
 	child.exit(errors.New("signal: killed"))
-	child = awaitRelaunch(t, supervisor, launcher, "provisioning", 3)
+	child = awaitRelaunch(t, supervisor, launcher, gateway.ServiceDHCP, started+2)
 	child.exit(errors.New("signal: killed"))
 
 	var exhausted *ErrRestartBudgetExhausted
 	require.Eventually(t, func() bool {
 		for _, report := range gw.ServiceReports() {
-			if !errors.As(report.Health, &exhausted) {
-				return false
+			if report.Name == gateway.ServiceDHCP && errors.As(report.Health, &exhausted) {
+				return true
 			}
 		}
-		return true
-	}, 20*time.Second, 10*time.Millisecond, "every provisioning section reports the spent budget")
-	assert.Equal(t, "provisioning", exhausted.Process)
-	assert.Equal(t, 3, launcher.launchCount(), "no launch after the budget is gone")
+		return false
+	}, 20*time.Second, 10*time.Millisecond, "the dhcp section reports the spent budget")
+	assert.Equal(t, gateway.ServiceDHCP, exhausted.Process)
+	for _, report := range gw.ServiceReports() {
+		if report.Name != gateway.ServiceDHCP {
+			assert.Truef(t, report.Active, "%s: its own child is untouched", report.Name)
+			assert.NoErrorf(t, report.Health, "%s: its own child is untouched", report.Name)
+		}
+	}
+	assert.Equal(t, started+2, launcher.launchCount(), "no launch after the budget is gone")
 	require.NoError(t, gw.Stop(ctx), "a process over its budget still stops cleanly")
+}
+
+// processChild is the child the supervisor currently runs for process.
+func processChild(t *testing.T, s *Supervisor, process string) *fakeChild {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	proc, ok := s.processes[process]
+	require.Truef(t, ok, "no process %s", process)
+	child, ok := proc.child.(*fakeChild)
+	require.Truef(t, ok, "process %s runs no fake child", process)
+	return child
 }
 
 func TestLongUptime_ClearsTheCrashHistory(t *testing.T) {
