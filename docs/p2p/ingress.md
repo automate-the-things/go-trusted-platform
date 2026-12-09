@@ -1,6 +1,6 @@
 # P2P network — Anycast ingress
 
-> **Status: NORMATIVE** · Scope: row `anycast-ingress` (*proposed*, `future`) · Last verified: 2026-12-09
+> **Status: NORMATIVE** · Scope: row `anycast-ingress` (`future`) · Last verified: 2026-12-09
 > Conflicts with this document are defects. Fix them here first.
 > Design only. Public repositories never carry the company's ASN, its allocated networks, host names or addresses; this page describes them and never writes them.
 

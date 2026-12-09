@@ -1,6 +1,6 @@
 # P2P network — Account to provisioned device
 
-> **Status: NORMATIVE** · Scope: row `device-claims` (*proposed*, `future`) and the device flow in every mode · Last verified: 2026-12-09
+> **Status: NORMATIVE** · Scope: row `device-claims` (`future`) and the device flow in every mode · Last verified: 2026-12-09
 > Conflicts with this document are defects. Fix them here first.
 > Design only. See [ownership.md](ownership.md) for the seams.
 

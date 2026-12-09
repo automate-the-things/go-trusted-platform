@@ -1,8 +1,8 @@
 # P2P network (letstrust.net)
 
-> **Status: NORMATIVE** · Scope: the peer-to-peer network and the platform's part of it; SPEC row `dht` (future) · Last verified: 2026-12-09
+> **Status: NORMATIVE** · Scope: the peer-to-peer network and the platform's part of it; SPEC row `p2p` (future) · Last verified: 2026-12-09
 > Conflicts with this document are defects. Fix them here first.
-> Design only: nothing here is built, and no code is written for it until its SPEC rows exist ([implementation-order.md](implementation-order.md)). Questions that need the owner are in [open-decisions.md](open-decisions.md).
+> Design only: nothing here is built. Each part is its own row in the [SPEC](../SPEC.md), and a row is built only once its provider and re-export rows exist ([implementation-order.md](implementation-order.md)). Questions that need the owner are in [open-decisions.md](open-decisions.md).
 
 ---
 

@@ -1,6 +1,6 @@
 # P2P network — Signed configuration and signed commands
 
-> **Status: NORMATIVE** · Scope: rows `signed-configuration` and `command-signatures` (*proposed*, `future`), in every mode · Last verified: 2026-12-09
+> **Status: NORMATIVE** · Scope: rows `signed-configuration` and `command-signatures` (`future`), in every mode · Last verified: 2026-12-09
 > Conflicts with this document are defects. Fix them here first.
 > Design only. Both close a requirement the platform's [SPEC](../SPEC.md) already states (configuration signed by the CA, each secret encrypted to the device key) and serve Local mode as much as the network.
 
@@ -10,7 +10,7 @@ A hosting replica, a gateway or a stolen API session can change neither a
 device's configuration nor issue it a destructive command, because the device
 checks the signature itself.
 
-## 1. Signed configuration (`signed-configuration`, *proposed*)
+## 1. Signed configuration (`signed-configuration`)
 
 Provider: go-xkms `device-configuration`, extended ([ownership.md](ownership.md) §4),
 re-exported by go-quicbaas. Device-side verification on small devices:
@@ -49,7 +49,7 @@ current configuration and reports the typed error on its session.
 | Object major supported by the device | unsupported version |
 | Every secret decrypts | secret undecryptable |
 
-## 2. Signed commands (`command-signatures`, *proposed*)
+## 2. Signed commands (`command-signatures`)
 
 Provider: go-xkms `operation-signatures` (*proposed*), re-exported by
 go-quicbaas. Signing and verification are go-xkms's; the administrator key set

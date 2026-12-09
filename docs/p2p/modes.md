@@ -1,6 +1,6 @@
 # P2P network — Modes
 
-> **Status: NORMATIVE** · Scope: rows `p2p-mode` and `hybrid-mode` (*proposed*, `future`) · Last verified: 2026-12-09
+> **Status: NORMATIVE** · Scope: rows `p2p-mode` and `hybrid-mode` (`future`) · Last verified: 2026-12-09
 > Conflicts with this document are defects. Fix them here first.
 > Design only. See [ownership.md](ownership.md) for the seams.
 
@@ -22,7 +22,7 @@ by one provider. These pages do not change its row.
 Today's product, unchanged. A Local deployment needs nothing from the network
 and publishes nothing.
 
-## 3. Hybrid (`hybrid-mode`, *proposed*)
+## 3. Hybrid (`hybrid-mode`)
 
 A deployment keeps its own cluster and data and joins the network to:
 
@@ -46,7 +46,7 @@ Co-signers on ordinary hardware with a TPM qualify only if their key use is
 bound to a governed measurement. The co-signer set is governed, so Hybrid
 co-signers joining or leaving change `n` only by vote.
 
-## 4. P2P (`p2p-mode`, *proposed*)
+## 4. P2P (`p2p-mode`)
 
 The tenant runs no server. Its control-plane state is a cell
 ([architecture.md](architecture.md) §7) with three to five replicas on attested

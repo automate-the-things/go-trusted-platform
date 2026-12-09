@@ -44,7 +44,6 @@ code, and change it in the same PR as the behavior.
 | [compute/](compute/) | VM and container orchestration |
 | [daemon/](daemon/) | The six binaries, the multi-protocol API server — **and the canonical QUIC opcode and authorization reference** |
 | [device/](device/) | Device profiles, identity and inventory |
-| [dht/](dht/) | An earlier design of the P2P network; the current plan is [p2p/](p2p/README.md) |
 | [p2p/](p2p/) | **PLANNED** — the P2P network (letstrust.net): design only, no implementation |
 | [dns/](dns/) | Authoritative DNS and DNSSEC |
 | [eab/](eab/) | ACME External Account Binding |
@@ -81,7 +80,7 @@ picture. Other feature folders link to it rather than repeating it.
 
 ### The remaining directories are not features
 
-`api/`, `architecture/`, `archive/`, `assets/`, `cli/`, `configuration/`,
+`api/`, `architecture/`, `assets/`, `cli/`, `configuration/`,
 `operations/`, `plans/`, `reference/`, `roadmap/`, `test/` and
 `testing/` are cross-cutting sections and collections, not capabilities, so the
 five-file layout does not apply to them. They still predate the convention and

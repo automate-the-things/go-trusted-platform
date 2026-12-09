@@ -1,8 +1,8 @@
 # P2P network — Ownership and seams
 
-> **Status: NORMATIVE** · Scope: the peer-to-peer network; SPEC row `dht` (future) · Last verified: 2026-12-09
+> **Status: NORMATIVE** · Scope: the peer-to-peer network; SPEC row `p2p` (future) · Last verified: 2026-12-09
 > Conflicts with this document are defects. Fix them here first.
-> Row names marked *proposed* are not in any SPEC yet; the owner writes row text. The owning project's SPEC is the source of truth for its rows.
+> Lower-project row names marked *proposed* are not in their SPEC yet; the owner writes row text. The platform's rows are in its [SPEC](../SPEC.md). The owning project's SPEC is the source of truth for its rows.
 
 ---
 
@@ -37,7 +37,7 @@ provider row in its owning project, re-exported by go-quicbaas.
 Each seam is three rows: the provider's row, the go-quicbaas re-export row and
 the platform's consumer row.
 
-| Capability | Provider row | go-quicbaas re-export | Platform consumer (*proposed*) |
+| Capability | Provider row | go-quicbaas re-export | Platform consumer |
 |---|---|---|---|
 | Directory records | go-qrdb `directory-discovery` (*proposed*), over the directory routing library | `service-registry` published scope (changed, *proposed*) | `p2p-mode`, `network-search` |
 | Cells on other operators' nodes | go-qrdb `tenant-isolated-by-default`, `strict-tenant-isolation` (in progress), `tenant-log-encryption`, `placement-constraints`, `ephemeral-replica-join` (*proposed*) | placement re-export (*proposed*) | `p2p-mode` |
@@ -66,7 +66,7 @@ the platform's consumer row.
 | go-xkms | `transparency-log`, `tpm-policies`, `attestation-verifier` in progress; `device-configuration`, `continuous-attestation` planned; `post-quantum`, `frost-threshold-signing` shipped | go-qrdb pin moves past the checkpoint signing seam. `threshold-ca`, `ca-suites`, `confidential-vm-verifier`, `log-entry-kinds`, `governance`, `custody-binding`, `cose-ml-dsa`, `operation-signatures`; `device-configuration` extended |
 | go-quicbaas | `service-registry` shipped (tenant-private); `transparency-log` planned; `attestation` | `service-registry` gains a published scope; re-exports for every provider row above |
 | trusted-firmware | `optee-trustzone`, `optee-vault-ta` future; the trusted application holds no keys | `signed-object-verification`; a signing command only on the owner's word (open decision D14) |
-| go-trusted-platform | `dht` future; `hosted-control-plane` future; `sev-snp` planned; old-design code (§6) | `p2p-legacy-removal`, `p2p-mode`, `hybrid-mode`, `network-admission`, `device-claims`, `signed-configuration`, `command-signatures`, `network-search`, `roles-and-score`, `anycast-ingress`, `launch-stages`, `content-distribution` (all *proposed*) |
+| go-trusted-platform | `p2p` future; `p2p-legacy-removal` planned; `p2p-mode`, `hybrid-mode`, `network-admission`, `device-claims`, `signed-configuration`, `command-signatures`, `network-search`, `roles-and-score`, `anycast-ingress`, `launch-stages`, `content-distribution` future; `hosted-control-plane` future; `sev-snp` planned; old-design code (§6) | Each platform row built once its provider and re-export rows exist |
 | go-vulnscan, trusted-posture | Scanner and scoring platform | Posture evidence and scores ([roles-and-score.md](roles-and-score.md) §4); seam rows open (open decision D17) |
 
 ## 4. Provider rows that change
@@ -109,6 +109,8 @@ the platform's consumer row.
 | libp2p modules in `go.mod` | | Hold the platform's QUIC library at an older release |
 | Gateway reputation, age and uptime gate | `pkg/sdn/gateway/types.go` (`MinReputation`, `MinAgeDays`, `MinUptimePct`), `pkg/sdn/gateway/node.go`, `pkg/sdn/gateway/commands/assembly.go` | Compiled into the default gateway and served on REST, gRPC, the CLI and the SDK wire type; a node sets its own figures, so it controls nothing |
 
-All of it is removed by `p2p-legacy-removal` (*proposed*), with the documents
-that describe it: nothing in the new design replaces it by interface. The
+All of it is removed by `p2p-legacy-removal` (planned), with the documents
+that describe it (in [gateway](../gateway/), [IPAM](../sdn/ipam/) and
+[build tags](../configuration/build-tags.md)): nothing in the new design
+replaces it by interface. The
 timing is open decision D3.

@@ -8,9 +8,8 @@
 
 ## 1. Rules
 
-- Bottom-up. A platform row is written only after the provider and re-export
-  rows it consumes exist in their SPECs; a platform row is built only after
-  they ship.
+- Bottom-up. A platform row is built only after the provider and re-export
+  rows it consumes exist in their SPECs and ship.
 - Each owning project writes its own design page first; a name it uses resolves
   in its SPEC or its code.
 - Row text is the owner's. Rows are drafted as seam pairs and go to the owner
@@ -18,9 +17,10 @@
 - Network work takes only capacity that release-candidate work cannot use.
   letstrust.com opens after the platform runs stable and production-ready in
   colocation.
-- The platform's [SPEC](../SPEC.md) says the platform never builds the P2P
-  network beyond design. Until that line changes (open decision D2), only steps
-  A and, on the owner's word, B and C run here.
+- The platform's [SPEC](../SPEC.md) Boundaries: the platform never builds the
+  network's directory, cell engine, CA, trust log, governance store, key
+  registry or search index of its own; its part is the rows whose Detail is
+  this folder, each built only once its provider and re-export rows exist.
 
 ## 2. Lower-layer prerequisites
 
@@ -40,9 +40,9 @@
 | 12 | go-quicbaas | Re-exports of 9 and 11; the tenant isolation type passed through, never left empty | C |
 | 13 | go-quicbaas | Re-exports of 5 to 7 and 10; the registry's published scope; search (if D8 places it here) | D, E |
 
-A tenant created today through go-quicbaas or the platform lands on go-qrdb's
-shared-store default because no isolation type is passed. Prerequisites 5 and
-12 end that before any cell exists.
+go-qrdb has no shared tenant store: every tenant, the system tenant included,
+has its own isolated store, protected from every other tenant. Prerequisites 5
+and 12 complete that in go-qrdb and go-quicbaas before any cell exists.
 
 ## 3. Build steps
 

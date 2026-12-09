@@ -1,6 +1,6 @@
 # P2P network — Architecture
 
-> **Status: NORMATIVE** · Scope: the peer-to-peer network; SPEC row `dht` (future) · Last verified: 2026-12-09
+> **Status: NORMATIVE** · Scope: the peer-to-peer network; SPEC row `p2p` (future) · Last verified: 2026-12-09
 > Conflicts with this document are defects. Fix them here first.
 > Design only. Ownership of each part is in [ownership.md](ownership.md); the formats every part shares are in [contract.md](contract.md).
 
@@ -48,8 +48,11 @@ the go-quicbaas SDK.
            │ trusted-firmware (device-side verification, secure-world signing)
 ```
 
-go-xkms and go-quicbaas run embedded in the platform's process or as their own
-clusters over a remote transport, as in any deployment. The network's roles
+The platform embeds go-quicbaas as a library. go-quicbaas reaches go-xkms (every
+operation: keys, the CA, signing, sealing, attestation) and go-qrdb each through
+one client, embedded in its process or as a dedicated cluster over a remote
+transport; the remote form is scheduled after go-quicbaas's current
+dev-complete set. The network's roles
 (cell host, CA issuer, log node, co-signer, gateway) are assigned per node by
 [roles-and-score.md](roles-and-score.md), whichever way a node runs them.
 
@@ -68,7 +71,8 @@ network-model page:
 Facts that constrain the answer: go-qrdb has no cross-cluster federation; a
 Raft group has at most 64 voters and changes one member at a time; a feature
 activates only when every node of a cluster advertises it; system records live
-in the system shard, which every node of a cluster replicates.
+in the system tenant, an isolated store protected from every other tenant,
+which every node of a cluster replicates.
 
 ## 4. Who must agree on what
 

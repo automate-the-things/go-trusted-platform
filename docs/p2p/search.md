@@ -1,6 +1,6 @@
 # P2P network — Search
 
-> **Status: NORMATIVE** · Scope: row `network-search` (*proposed*, `future`) · Last verified: 2026-12-09
+> **Status: NORMATIVE** · Scope: row `network-search` (`future`) · Last verified: 2026-12-09
 > Conflicts with this document are defects. Fix them here first.
 > Design only. Which project builds the index is open decision D8; the requirements below bind wherever it lives.
 

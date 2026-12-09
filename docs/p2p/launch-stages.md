@@ -1,6 +1,6 @@
 # P2P network — Launch stages
 
-> **Status: NORMATIVE** · Scope: row `launch-stages` (*proposed*, `future`) · Last verified: 2026-12-09
+> **Status: NORMATIVE** · Scope: row `launch-stages` (`future`) · Last verified: 2026-12-09
 > Conflicts with this document are defects. Fix them here first.
 > Design only. Numeric criteria marked D16 are open decisions ([open-decisions.md](open-decisions.md)).
 

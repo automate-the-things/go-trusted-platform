@@ -1,6 +1,6 @@
 # P2P network — Accounts, operators and nodes
 
-> **Status: NORMATIVE** · Scope: rows `network-admission` and `p2p-mode` (*proposed*, `future`) · Last verified: 2026-12-09
+> **Status: NORMATIVE** · Scope: rows `network-admission` and `p2p-mode` (`future`) · Last verified: 2026-12-09
 > Conflicts with this document are defects. Fix them here first.
 > Design only. Identities, factors and certificates are the lower layers'; this page states the flows the platform runs over them.
 
