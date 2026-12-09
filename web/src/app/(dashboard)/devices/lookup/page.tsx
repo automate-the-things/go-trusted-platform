@@ -27,6 +27,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Loader2 } from "lucide-react";
 import { Gated } from "@/components/features/capabilities/gated";
+import { DeviceConfigLookup } from "@/components/features/devices/device-config-lookup";
 import { useCapabilities } from "@/hooks/use-capabilities";
 import { useApi, useDevice } from "@/hooks";
 
@@ -36,6 +37,7 @@ const OP_DEVICE_SERIAL = "GET /api/v1/devices/serial/{serial}";
 const OP_PROFILE_SERIAL = "GET /api/v1/device/profiles/serial/{serial}";
 const OP_PROFILE_MAC = "GET /api/v1/device/profiles/mac/{mac}";
 const OP_PROFILE_MATCH = "POST /api/v1/device/profiles/match";
+const OP_FIND_CONFIG = "GET /api/v1/device/profiles/find-config";
 
 /** One lookup's outcome: what the server found, or why it found nothing. */
 type Lookup<T> =
@@ -335,6 +337,8 @@ export default function DeviceLookupPage() {
           />
         </CardContent>
       </Card>
+
+      <DeviceConfigLookup op={OP_FIND_CONFIG} />
 
       {busy && <span data-testid="lookup-loading" className="sr-only">Loading</span>}
     </div>
