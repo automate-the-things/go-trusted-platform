@@ -122,6 +122,8 @@ func TestRaspberryPiGatewayTemplate_ZonePortsOnTheTrunk(t *testing.T) {
 	assert.Equal(t, "br-fabric", trunk.Bridge)
 	assert.Equal(t, []string{"eth0"}, trunk.Interfaces)
 
+	require.NotNil(t, a.SDNConfig)
+	require.NoError(t, a.SDNConfig.Validate(), "the plan the zone ports are numbered from")
 	got, err := a.zoneAddresses()
 	require.NoError(t, err)
 	want := []zoneAddress{

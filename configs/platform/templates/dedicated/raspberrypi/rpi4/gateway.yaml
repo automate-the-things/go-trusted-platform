@@ -1,0 +1,912 @@
+# =============================================================================
+# Raspberry Pi 4 - Gateway Template (dedicated profile)
+#
+# The gateway role of the dedicated profile on a Raspberry Pi 4 Model B,
+# shipped as a factory SD-card image:
+#
+#   platformctl diskimage create --target rpi --model rpi4 --role gateway
+#
+# Derived from dedicated/supermicro/x10/gateway.yaml (the role) and
+# rpi4/compute.yaml (the board). The README beside this file lists every
+# difference from the x10 gateway template. No hardware run yet.
+#
+# DEPLOYMENT PROFILE: dedicated
+#   3-node layout: 1 control-plane, 1 gateway (this role), 1 compute.
+#   Non-HA reference architecture -- QuicBaaS runs in standalone embedded
+#   mode with storage-backend=file and no Raft consensus.
+#
+# HARDWARE: a Pi 4 with a second Ethernet adapter on USB 3. The built-in
+#   port (eth0) is the switch trunk on br-fabric; the USB adapter (eth1) is
+#   the single WAN uplink (gatewayd.yaml gateway.uplinks). There is no second
+#   uplink, so the x10's two-ISP failover is absent.
+#
+# NETWORK: the trunk is a one-member ovs bond on br-fabric, a plain OVS port
+#   that carries every VLAN. The zone addresses are OVS internal ports on
+#   br-fabric (never Linux 802.1Q interfaces), so routed traffic crosses the
+#   zone-matrix and NAT64 pipelines.
+#
+# BOOT: RPi firmware -> U-Boot (TPM + TCG2 + Secure Boot preseeded) -> signed
+#   UKI -> platform-initrd -> firstboot, from the SD card.
+#
+# GATEWAY SERVICES:
+#   - TLS termination and reverse proxy
+#   - Stateful firewall
+#   - BGP routing and GRE tunnels
+#   - NAT, load balancer
+#   - Virtual host routing
+#
+# TRUST MODEL: The platform CA bundle (diskimage create --ca-bundle) is baked
+#   into the factory image and installed to the system trust store via
+#   update-ca-certificates during Phase A. Runtime trust bootstrap
+#   (DANE/Noise/SPKI) is intentionally absent; acme.client.system-cert-pool=true
+#   means ACME uses the system trust store established at image build time.
+#
+# DEPLOYER: Before using this template, update the following for your environment:
+#   - IP addresses (10.4.x.x: the block-4 example of the reference network
+#     design, 10.4.0.0/16 with VLANs 400-408; also PREFERRED_IP)
+#   - Domain names (gw.example.com, example.internal)
+#   - TPM serial number (idevid.serial: the Pi's serial from /proc/cpuinfo)
+#   - ACME directory URL
+#   - BGP ASN, peer IP, and GRE tunnel endpoint
+#   - WebAuthn origins and CORS origins
+# =============================================================================
+
+debug: false
+debug-secrets: false
+platform-dir: /var/lib/trusted-platform
+config-dir: /etc/trusted-platform
+log-dir: /var/log/trusted-platform
+ca-dir: /var/lib/trusted-platform/ca
+domain: gw.example.com
+hostmaster: hostmaster@gw.example.com
+tenant-id: platform
+pin-seal-policy: true
+
+secrets:
+  enabled: true
+  auto-generate: true
+  local-kms: true
+  migrate-to-kms: true
+  update-config-file: true
+
+platform:
+  # Vault-style persistent auto-generation via QuicBaaS EnsureSecret.
+  # First boot generates per spec (length + encoding) and persists at
+  # the path; every subsequent boot returns the same stable bytes via
+  # a distributed lock in the SecretsService. Paths are short-form —
+  # tenant and node identifiers are implicitly prepended at resolution
+  # time from platform.tenant_id and the node hostname.
+  so-pin: "kms://platform/so-pin?ensure=true&len=8&enc=numeric"
+  user-pin: "kms://platform/user-pin?ensure=true&len=6&enc=numeric"
+
+
+# =============================================================================
+# INSTALLATION CONFIGURATION (System Manifest)
+# =============================================================================
+
+# Disk configuration for system installation
+disk:
+  # The SD card (the build host uses a loop device). The Pi firmware reads
+  # only an MBR; p1 is FAT32 (type 0x0c, boot flag).
+  device: /dev/mmcblk0
+  partition-table: mbr
+  efi-partition-size: 538
+  root-filesystem: lvm
+  lvm-volume-group: vg0
+  lvm-logical-volume: root
+  encryption:
+    version: luks2
+    cipher: aes-xts-plain64
+    key-size: 512
+    hash: sha256
+    pbkdf: argon2id
+    mapped-name: cryptroot
+    tpm:
+      enabled: true
+      # See control-plane.yaml for the full rationale of this destructive
+      # default. In short: fresh-hardware reference deploys assume the TPM
+      # may be in a stuck state from a prior failed run, and platformd
+      # cannot provision PIN seals against a TPM with non-empty hierarchy
+      # auths. firstboot issues TPM2_Clear via LOCKOUT (empty auth)
+      # BEFORE platformd starts so provisioning succeeds.
+      # See: docs/installer/factory-reset.md
+      factory-reset-on-firstboot: true
+
+# Operating system configuration
+os:
+  os: alpine
+  version: "3.22.2"
+  architecture: aarch64
+  # The Alpine Raspberry Pi kernel (EFI stub, tpm_tis_spi).
+  kernel-package: linux-rpi
+  hostname: gateway
+  packages:
+    - bash
+    - vim
+    - curl
+    - wget
+    - htop
+    - lsblk
+    - parted
+    - e2fsprogs
+    - lvm2
+    - tpm2-tools
+    - dracut
+    - openvswitch
+    - openvswitch-openrc
+    - chrony
+    - chrony-openrc
+    # The NAT64 kernel translator gateway.nat64 drives (#603), built for
+    # linux-rpi (config.GatewaydPackagesFor). The module follows the
+    # kernel: a linux-rpi upgrade that outruns jool-modules-rpi leaves it
+    # unloadable, and gatewayd refuses the nat64: section.
+    - jool-modules-rpi
+    - jool-tools
+    - jool-tools-openrc
+  # eth0 is the SoC's GENET (built in); the WAN adapter on USB 3 is one of
+  # the two common USB 3 gigabit chipsets: Realtek RTL8153 (r8152) or
+  # ASIX AX88179 (ax88179_178a). No 8021q: the gateway has no Linux VLAN
+  # interface.
+  kernel-modules:
+    - r8152
+    - ax88179_178a
+    - openvswitch
+    - vxlan
+  filesystem-type: lvm
+  fips: false
+  lockdown: true
+  lockdown-mode: confidentiality
+  tpm-auto-upgrade-seal: true
+  enable-fido2: false
+  ima:
+    enabled: false
+    policy: tcb
+    hash-algorithm: sha256
+    evm: false
+    appraise-mode: off
+    audit-enabled: true
+
+# Network configuration for installed system
+network:
+  dns:
+    nameservers:
+      - 127.0.0.1
+    search-domains:
+      - example.internal
+  dnsmasq:
+    enabled: true
+    upstream-servers:
+      - "/example.internal/10.4.6.10#9053"
+      - "10.4.6.10#8053"
+    local-domain: example.internal
+  # Host addressing by role (reference network, "Host addressing"): a
+  # gateway routes and NATs by role, so it is exempt from the forwarding
+  # and addressing rules. It holds node address .2 on every zone it routes
+  # (transit, fabric, quarantine, provisioning, control-plane, backup) and
+  # answers for the zones' gateway address .1 until a second gateway makes
+  # .1 a VRRP address. Its platform-VRF address lives in a Linux VRF.
+  role: gateway
+  ip-forward: true
+  platform-vrf:
+    address: 10.4.144.2/32
+  bridges:
+    # br-fabric carries the physical trunk. The host's zone addresses are
+    # OVS internal ports on it; the VLANs it only passes through to guests
+    # get no host address.
+    - name: br-fabric
+      type: ovs
+      interfaces:
+        - bond0
+      stp: false
+      auto-start: true
+  bonds:
+    - name: bond0
+      # A one-member ovs bond is the switch trunk, not a bond: platformd
+      # adds the member to br-fabric as a plain OVS port (no tag, no trunks,
+      # so it carries every VLAN), because OVS refuses a bond of one. It is
+      # accepted only with type: ovs written out and a bridge named here.
+      type: ovs
+      bridge: br-fabric
+      # Validation requires a mode on every bond; a trunk port of one never
+      # becomes an OVS bond, so the mode (and LACP) is not applied.
+      mode: active-backup
+      interfaces:
+        - eth0
+      # Port class gateway (reference switch port model): the switch trunk
+      # carries 400, 401, 404-406 and 408, tagged only. It is the only
+      # class that carries transit.
+      vlans:
+        - zone: transit
+          ipv4-address: 10.4.0.2/24
+          auto-start: true
+        - zone: fabric
+          ipv4-address: 10.4.1.2/24
+          auto-start: true
+        - zone: quarantine
+          ipv4-address: 10.4.4.2/24
+          auto-start: true
+        - zone: provisioning
+          ipv4-address: 192.0.2.2/24
+          auto-start: true
+        - zone: control-plane
+          ipv4-address: 10.4.6.2/24
+          auto-start: true
+        - zone: backup
+          ipv4-address: 10.4.8.2/24
+          auto-start: true
+      auto-start: true
+  # The USB adapter (eth1) is the WAN uplink; gatewayd owns its address
+  # (gatewayd.yaml gateway.uplinks), so the installer leaves it unconfigured
+  # here. No Linux VLAN interfaces: every zone address is on br-fabric.
+  vlans: []
+  wait-online: true
+  wait-timeout: 30
+
+# UKI (Unified Kernel Image) configuration
+uki:
+  cmdline: "root=/dev/mapper/vg0-root ro quiet"
+  kernel-path: /boot/vmlinuz-rpi
+  initramfs-path: /boot/initramfs-rpi
+
+# Factory image: the installer runs on the build host against a loop-mounted
+# image (install-target), and the node boots through U-Boot, which carries the
+# Secure Boot keys preseeded (boot.firmware). The hardware identity selects the
+# Raspberry Pi pkg/quirks entry (console=ttyAMA0,115200 console=tty1 rootwait).
+install-target: image
+boot:
+  firmware: uboot
+hardware-manufacturer: Raspberry Pi
+hardware-model: Raspberry Pi 4 Model B
+
+# Secure Boot key management. PK/KEK are TPM-resident (store: tpm2); the DB key
+# is CP-KMS software-backed and signs the UKI + kernel modules via remote
+# hash-signing (resign-mode: remote) so the DB key never leaves the server. Key
+# material is referenced by kms:// URI; the KMS picks the backend from `store`.
+# See docs/firmware/secure-boot.md.
+secure-boot:
+  enabled: true
+  enforce: false
+  resign-mode: remote
+  pk:  { cn: "Trusted Platform Secure Boot PK",  store: tpm2,     key-uri: kms://platform/secureboot/pk,  cert-uri: kms://platform/secureboot/pk-cert }
+  kek: { cn: "Trusted Platform Secure Boot KEK", store: tpm2,     key-uri: kms://platform/secureboot/kek, cert-uri: kms://platform/secureboot/kek-cert }
+  db:  { cn: "Trusted Platform Secure Boot DB",  store: software, key-uri: kms://platform/secureboot/db,  cert-uri: kms://platform/secureboot/db-cert }
+
+# Enable TPM-based LUKS key sealing
+enable-tpm-sealing: true
+
+# PCR registers to seal LUKS keys against
+# This is THE SINGLE SOURCE OF TRUTH for seal PCRs used by:
+# - Installer (initial LUKS key sealing)
+# - Initrd firstboot (writes to pcr-banks file)
+# - Initrd boot (reads from config or pcr-banks file)
+#
+# PCRs on the Raspberry Pi (U-Boot EFI_TCG2_PROTOCOL; the VideoCore firmware
+# measures nothing):
+#   0: U-Boot version (EV_S_CRTM_VERSION)
+#   4: the loaded EFI application - the UKI
+#   7: Secure Boot variables and the db entry that verified the UKI
+#   9: the initrd, extended by the Linux EFI stub
+#   10: Linux IMA - DON'T USE for LUKS (changes on every boot)
+seal-pcrs:
+  - 0
+  - 4
+  - 7
+  - 9
+
+# FIDO2 configuration
+enable-fido2-enrollment: false
+fido2:
+  relying-party-id: gw.example.com
+  keyslot: 3
+  user-presence-required: true
+  timeout: 60
+
+
+# =============================================================================
+# DNS CONFIGURATION
+# =============================================================================
+
+# Platform-wide DNS resolver configuration.
+# Gateway nodes do not run CoreDNS but need a resolver pointing to the CP's
+# public DNS. All DNS consumers (bootstrap, ACME, installer) use this as the
+# platform-wide default.
+dns:
+  resolver:
+    servers:
+      - address: "10.4.6.10"
+        port: 8053
+    search-domains:
+      - example.internal
+    fallback:
+      - "1.1.1.1:53"
+      - "8.8.8.8:53"
+    local-forwarder:
+      enabled: true
+      listen: "127.0.0.1:53"
+      cache-size: 1000
+
+
+# =============================================================================
+# TIME SYNCHRONIZATION (NTP)
+# =============================================================================
+#
+# Time is a trust primitive on this platform: TPM attestation freshness, ACME
+# (RFC 8555) issuance, DANE/DNSSEC signature windows, and JWT exp/nbf are all
+# meaningless against a wrong clock. platformd does NOT implement NTP: chrony
+# runs as a packaged OpenRC service and platformd renders chrony.conf, manages
+# the service, and reads sync state from its control socket. The Pi 4 has no
+# RTC, so the startup gate below matters more here than on the x10.
+#
+# Removing this section entirely makes platformd leave chrony alone.
+
+# Device liveness reporting: the node periodically POSTs
+# /api/v1/device/heartbeat to the control plane over mTLS, driving the
+# Devices dashboard's Online/Offline status. Default identity is the
+# TPM-backed IDevID; fleets whose IDevID keys are RESTRICTED (which
+# cannot sign a TLS handshake) set cert-file/key-file to a dedicated
+# client certificate (CN = device serial) enrolled from the CP CA.
+heartbeat:
+  enabled: true
+  interval: 60s
+
+ntp:
+  enabled: true
+  # Nodes consume time from the control plane over NTS. The control plane
+  # by NAME, not by address (RFC 8915 key establishment verifies the
+  # NTS-KE certificate against it; see x10/gateway.yaml for the full
+  # rationale, #509).
+  mode: consume
+  consume:
+    upstream:
+      - address: cp.example.internal
+        prefer: true
+        iburst: true
+        nts: true
+    startup-gate:
+      block-until-synced: true
+      timeout: 120s
+      on-timeout: warn-and-continue
+  rtc:
+    write-back: true
+
+
+# =============================================================================
+# ACME CLIENT CONFIGURATION
+# =============================================================================
+
+acme:
+  client:
+    directory: https://cp.example.internal:9443/api/v1/acme/directory
+    # Use OS system certificate pool for CA trust: the platform CA is in the
+    # system trust store from the factory image.
+    system-cert-pool: true
+    enrollment:
+      challenge: enroll-01
+      ip: ${PREFERRED_IP}
+    account:
+      email: hostmaster@gw.example.com
+      key:
+        algorithm: RSA
+        cn: acme-account
+        debug: true
+        hash: SHA-256
+        password: "kms://acme/account-key/password?ensure=true&len=32&enc=raw"
+        platform-policy: true
+        rsa:
+          size: 2048
+        signature-algorithm: SHA256-RSAPSS
+        store: software
+      register: true
+
+
+# =============================================================================
+# PLATFORM CA (gatewayd's platform anchor)
+# =============================================================================
+
+# The platform CA bundle, delivered by provisioning. Every platform service
+# gatewayd talks to presents a certificate the platform CA issued and is
+# verified against this bundle. Without it the secret store refuses to
+# assemble (secrets.ErrTrustRequired) and gatewayd does not start.
+platform-ca-file: /etc/gatewayd/cp-ca.pem
+
+# =============================================================================
+# TRUST CONFIGURATION (BMC Trust Bootstrap)
+# =============================================================================
+
+# Verification policy for what the platform CA did NOT issue: BMC endpoints.
+# Each strategy is attempted in order; the first to succeed is used. A Pi has
+# no BMC of its own; the section is kept so gatewayd verifies the BMCs it
+# talks to the same way the x10 gateway does.
+trust:
+  bmc:
+    strategies: [dane, spki, tofu, ca-file]
+    dane:
+      dns-server: "10.4.6.10:8053"   # CP public DNS
+
+# =============================================================================
+# DATASTORE CONFIGURATION
+# =============================================================================
+
+# QuicBaaS runs in STANDALONE EMBEDDED MODE (non-HA reference architecture).
+# No join-addresses means Raft consensus is NOT engaged.
+quicbaas:
+  data-dir: /var/lib/trusted-platform/quicbaas
+  storage-backend: file
+  node-id: 1
+  cache-size: 67108864
+  log-level: warn
+  consistency-level: linearizable
+  request-timeout: 30s
+  # Required for qrdb first-boot to seed IAM (system tenant, roles, admin
+  # certificate). The bootstrap seeder overwrites this placeholder with the
+  # deployment's platform.internal_domain.
+  spiffe-trust-domain: example.internal
+
+
+# =============================================================================
+# SDN CONFIGURATION
+# =============================================================================
+
+sdn:
+  enabled: true
+  controller: false
+  # The environment numbers every zone (docs/architecture/reference-network.md):
+  # the zone at offset n is VLAN E*100+n with IPv4 10.E.n.0/24 and IPv6
+  # <ula>:<VLAN digits>::/64, and overlay network n is VNI E*100000+n.
+  # Block 4 is the reference example. A non-reference site overrides single
+  # zones under `overrides:` (vlan, subnet, subnet6) instead of renumbering.
+  environment:
+    id: 4
+    base: 10.0.0.0/8
+    # The deployment's RFC 4193 ULA /48. Generate your own random global
+    # ID; this one is the reference document's example.
+    ula: fd12:3456:789a::/48
+    # Management and provisioning use the documentation reference ranges.
+    overrides:
+      - {zone: management, subnet: 198.51.100.0/24}
+      - {zone: provisioning, subnet: 192.0.2.0/24}
+  ovs:
+    socket: /var/run/openvswitch/db.sock
+    # br-fabric carries the physical trunk and the host's zone addresses.
+    bridge: br-fabric
+    datapath: system
+    protocols:
+      - OpenFlow13
+      - OpenFlow15
+  ipam:
+    backend: quicbaas
+    pools: []
+  dhcp:
+    enabled: false
+  overlay:
+    enabled: true
+    vxlan-port: 4789
+    # The VTEP sits on the fabric zone (VLAN 401): its host address is the
+    # zone401 internal port platformd creates on br-fabric for the bond0
+    # fabric entry above. Without IPsec both keys are required; an overlay
+    # missing either refuses to start (#93).
+    underlay-interface: zone401
+    vtep-address: 10.4.1.2
+  gateway:
+    enabled: true
+
+
+# =============================================================================
+# TPM CONFIGURATION
+# =============================================================================
+
+tpm:
+  # TPM target selection — resolved by the platform's single TPM resolver
+  # (pkg/vtpm ResolveTPMTarget). Explicit configuration always wins and a
+  # hardware target NEVER silently downgrades to a software TPM:
+  #   device: /dev/tpmrm0    -> REAL HARDWARE TPM (SLB9670 on SPI0 CE1; fails closed if absent)
+  #   device: auto           -> detect at runtime (swtpm socket, then /dev/tpmrm0, then /dev/tpm0)
+  device: /dev/tpmrm0
+  simulator: false
+  encrypt-sessions: false
+  entropy: false
+  hash: SHA-256
+  ek:
+    debug: true
+    handle: 0x81010001
+    hash: SHA-256
+    password:
+    rsa:
+      size: 2048
+  ssrk:
+    debug: true
+    handle: 0x81000001
+    hierarchy-auth:
+    password:
+    platform-policy: false
+    rsa:
+      size: 2048
+  iak:
+    auth:
+    debug: true
+    hash: SHA-256
+    handle: 0x81010002
+    password:
+    rsa:
+      size: 2048
+    signature-algorithm: SHA256-RSA
+  idevid:
+    model: Raspberry Pi 4 Model B
+    serial: rpi4-gateway-01
+    cert-handle: 0x01C90000
+    debug: true
+    handle: 0x81020000
+    hash: SHA-256
+    pad: true
+    password:
+    rsa:
+      size: 2048
+    signature-algorithm: SHA256-RSA
+  platform-pcr: 23
+  platform-pcr-bank: sha256
+  # Golden PCRs for platform policy (separate from seal-pcrs)
+  # NOTE: PCR 10 (IMA) changes on every boot - DO NOT include for LUKS unlock!
+  golden-pcrs: [7, 9]
+  platform-srk:
+    srk-handle: 0x81000002
+    srk-auth: "kms://tpm/platform-srk/srk-auth?ensure=true&len=32&enc=raw"
+    platform-policy: true
+
+
+# =============================================================================
+# CERTIFICATE AUTHORITY CONFIGURATION
+# =============================================================================
+
+certificate-authority:
+  platform-ca: 1
+  auto-import-issuing-ca: true
+  system-cert-pool: true
+  default-validity: 365
+  default-idevid-cn: default-device-id
+  sans-include-localhost: true
+  require-password: true
+  quantum-safe: true
+  identity:
+    - # Root Certificate Authority
+      is-root: true
+      key-algorithm: RSA
+      key-size: 2048
+      keystore-type: software
+      keystores:
+        software:
+          platform-policy: true
+        tpm2:
+          srk-handle: 0x81000003
+          srk-auth: "kms://ca/root/tpm2/srk-auth?ensure=true&len=32&enc=raw"
+          platform-policy: true
+      keys:
+        # PKCS #8 RSA w/ PSS
+        - algorithm: RSA
+          rsa:
+            size: 2048
+          signature-algorithm: SHA256-RSA
+          hash: SHA-256
+          store: software
+          password: "kms://ca/root/keys/0/password?ensure=true&len=32&enc=base64"
+          platform-policy: true
+          debug: true
+
+        # PKCS #8 ECDSA
+        - algorithm: ECDSA
+          ecc:
+            curve: P-256
+          signature-algorithm: ECDSA-SHA256
+          hash: SHA-256
+          store: software
+          password: "kms://ca/root/keys/1/password?ensure=true&len=32&enc=base64"
+          platform-policy: true
+          debug: true
+
+      valid: 50
+      subject:
+        cn: root-ca.gw.example.com
+        organization: Trusted Platform
+        country: US
+        province: Kernel
+        locality: Hypervisor
+        address: 123 Example Street
+        postal-code: 12345
+      sans:
+        dns:
+          - root-ca.gw.example.com
+        email:
+          - hostmaster@gw.example.com
+
+    - # Intermediate Certificate Authority
+      key-algorithm: RSA
+      key-size: 2048
+      keystore-type: software
+      keystores:
+        software:
+          platform-policy: true
+        tpm2:
+          srk-handle: 0x81000004
+          srk-auth: "kms://ca/issuing/tpm2/srk-auth?ensure=true&len=32&enc=raw"
+          platform-policy: true
+      keys:
+        - # PKCS #8 RSA
+          algorithm: RSA
+          rsa:
+            size: 2048
+          signature-algorithm: SHA256-RSA
+          hash: SHA-256
+          store: software
+          password: "kms://ca/issuing/keys/0/password?ensure=true&len=32&enc=base64"
+          platform-policy: true
+          debug: true
+
+        # PKCS #8 ECDSA
+        - algorithm: ECDSA
+          ecc:
+            curve: P-256
+          signature-algorithm: ECDSA-SHA256
+          hash: SHA-256
+          store: software
+          password: "kms://ca/issuing/keys/1/password?ensure=true&len=32&enc=base64"
+          platform-policy: true
+          debug: true
+      valid: 10
+      subject:
+        cn: ca01.gw.example.com
+        organization: Trusted Platform
+        country: US
+        province: Kernel
+        locality: Hypervisor
+        address: 123 Example Street
+        postal-code: 12345
+      sans:
+        dns:
+          - ca01.gw.example.com
+        email:
+          - hostmaster@gw.example.com
+
+
+# =============================================================================
+# GATEWAY CONFIGURATION
+# =============================================================================
+
+gateway:
+  enabled: true
+  id: gateway-standalone
+  node-id: 1
+  tier: datacenter
+  min-reputation: 0.85
+  min-age-days: 175
+  min-uptime-pct: 95.0
+  # The control-plane zone's gateway address (.1); a second gateway (#596)
+  # makes it a VRRP address shared by the pair.
+  anycast-ip: "10.4.6.1"
+  # The one WAN uplink: the USB 3 Ethernet adapter. The built-in port is the
+  # data trunk on br-fabric (network.bonds).
+  uplinks:
+    - name: eth1
+      mtu: 1500
+
+  # Stateful firewall
+  firewall:
+    enabled: true
+    default-policy: deny
+
+  # BGP routing (placeholder ASN and peer): one session, over the one uplink.
+  bgp:
+    asn: 64512
+    router-id: 10.4.6.2
+    listen-port: 179
+    peers:
+      - name: relay-ispa
+        address: 10.4.128.3
+        asn: 64512
+        families:
+          - ipv4-unicast
+          - ipv6-unicast
+        # Session authentication is by reference, never by value (see
+        # x10/gateway.yaml for the TCP-AO and TCP-MD5 options).
+    announce:
+      ipv4: []
+      ipv6: []
+
+  # One tunnel to the transit relay (placeholder endpoints). The inner
+  # address is a /31 from the environment's tunnel point-to-point range
+  # (10.4.128.0/22; 10.4.128.0/31 is the reserved gateway HA sync link).
+  tunnels:
+    - name: gre-primary
+      type: gre
+      local: 192.0.2.1
+      remote: 198.51.100.1
+      tunnel-ip: 10.4.128.2/31
+
+  # DHCP on the provisioning zone (VLAN 405), off: gatewayd has no DHCP or
+  # PXE service builder yet (it refuses to start a section it cannot run).
+  dhcp:
+    enabled: false
+    interface: zone405
+    zone: provisioning
+
+  # PXE boot server (off for the same reason as DHCP)
+  pxe:
+    enabled: false
+    http-port: 8069
+    tftp-port: 69
+    kernel-path: /var/lib/trusted-platform/pxe/vmlinuz
+    initrd-path: /var/lib/trusted-platform/pxe/initramfs
+    config-server-url: "https://cp-provisioning.example.internal:9443/api/v1/devices/config"
+
+  # NAT gateway
+  nat:
+    enabled: true
+    external-ip: 192.0.2.1
+    port-range-start: 1024
+    port-range-end: 65535
+    max-sessions: 65536
+
+  # Load balancer (disabled by default)
+  load-balancer:
+    enabled: false
+    algorithm: round-robin
+    health-check-interval: 5s
+    health-check-timeout: 3s
+    max-backends: 10
+
+
+# =============================================================================
+# GATEWAYD CONTROL-PLANE REPORTER (#66)
+# =============================================================================
+# platformd does not decode this section. Firstboot projects it — with the
+# gateway:, sdn:, trust: and proxy: sections above — into
+# /etc/gatewayd/config.yaml, which is what gatewayd reads. gateway-id MUST
+# equal gateway.id and the Common Name of the client certificate the control
+# plane issued for this gateway.
+
+control-plane:
+  enabled: true
+  base-url: https://cp.example.internal:8443
+  gateway-id: gateway-standalone
+  interval: 30s
+  cert-file: /etc/gatewayd/client.pem
+  key-file: /etc/gatewayd/client-key.pem
+  ca-file: /etc/gatewayd/cp-ca.pem
+
+
+# =============================================================================
+# GATEWAYD SECRET STORE (#592)
+# =============================================================================
+# platformd does not decode this section; firstboot projects it into
+# /etc/gatewayd/config.yaml with the sections above. It makes every kms://
+# reference gatewayd reads resolvable. It needs platform-ca-file: and the
+# control-plane: cert-file and key-file pair (both set above).
+
+secret-store:
+  quicbaas-addr: cp.example.internal:9443
+  # unix | rest | quic | mcp; empty (or grpc) auto-detects from the address
+  quicbaas-transport: grpc
+  timeout: 10s
+
+# =============================================================================
+# WEBSERVICES CONFIGURATION (Gateway - Reverse Proxy)
+# =============================================================================
+
+webservices:
+  # Public webservice - internet facing with TLS termination. An EDGE
+  # surface (#571): virtual-host reverse proxies and the HTTP->HTTPS
+  # redirect only.
+  - name: public
+    surface: edge
+    home: /var/lib/trusted-platform/public_html
+    port: 80
+    tls-port: 443
+    index: index.html
+    acme:
+      enabled: true
+      directory: https://cp.example.internal:9443/api/v1/acme/directory
+      terms-of-service: /tos.html
+      challenges:
+        - http-01
+        - dns-01
+    jwt:
+      expiration: 60
+      issuer: trusted-platform
+    cors:
+      allowed-origins:
+        - https://gw.example.com
+        - https://cp.example.com
+      allowed-methods:
+        - GET
+        - POST
+        - PUT
+        - DELETE
+        - OPTIONS
+      allowed-headers:
+        - "*"
+      allow-credentials: true
+    key:
+      algorithm: ECDSA
+      ecc:
+        curve: P-256
+      signature-algorithm: ECDSA-SHA256
+      hash: SHA-256
+      store: software
+      password: "kms://webservices/0/key/password?ensure=true&len=32&enc=raw"
+      platform-policy: true
+      debug: true
+    certificate:
+      # Issued by the internal control-plane ACME directory via http-01, then
+      # cross-signed by a public ACME directory (see x10/gateway.yaml).
+      acme:
+        challenge: http-01
+        authz-type: dns
+        authz-value: gw.example.com
+        renew: 15
+        cross-sign:
+          directory: https://acme-staging-v02.api.letsencrypt.org/directory
+          challenge: http-01
+      subject:
+        cn: gw.example.com
+        organization: Trusted Platform
+        country: US
+        province: Florida
+        locality: West Palm Beach
+        address: 123 Automation Street
+        postal-code: 12345
+      sans:
+        dns:
+          - gw.example.com
+          - "*.example.com"
+        email:
+          - hostmaster@gw.example.com
+
+  # Internal webservice - internal network facing
+  - name: internal
+    home: /var/lib/trusted-platform/public_html
+    port: 9080
+    tls-port: 9443
+    index: index.html
+    jwt:
+      expiration: 60
+      issuer: trusted-platform
+    cors:
+      allowed-origins:
+        - https://gw.example.internal
+        - https://cp.example.internal
+      allowed-methods:
+        - GET
+        - POST
+        - PUT
+        - DELETE
+        - OPTIONS
+      allowed-headers:
+        - "*"
+      allow-credentials: true
+    key:
+      algorithm: ECDSA
+      ecc:
+        curve: P-256
+      signature-algorithm: ECDSA-SHA256
+      hash: SHA-256
+      store: software
+      password: "kms://webservices/1/key/password?ensure=true&len=32&enc=raw"
+      platform-policy: true
+      debug: true
+    certificate:
+      # The node's CP-ISSUED identity (device-attest-01), so the reporting
+      # collector's mTLS chains to the platform anchor.
+      acme:
+        challenge: device-attest-01
+      subject:
+        cn: gw.example.internal
+        organization: Trusted Platform
+        country: US
+        province: Florida
+        locality: West Palm Beach
+        address: 123 Automation Street
+        postal-code: 12345
+      sans:
+        dns:
+          - gw.example.internal
+          - "*.example.internal"
+        email:
+          - hostmaster@gw.example.com

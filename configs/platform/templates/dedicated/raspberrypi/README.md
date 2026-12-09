@@ -2,8 +2,8 @@
 
 A Raspberry Pi 4 — or, experimentally, a Pi 5 — as a **compute** node of the
 dedicated profile, joining the x86 control plane and gateway of [`supermicro/x10/`](../supermicro/x10/),
-and a Compute Module 4 or a Pi 4 as a standalone **control plane**
-([below](#control-plane)). It ships as a factory SD-card image, not an
+a Compute Module 4 or a Pi 4 as a standalone **control plane**
+([below](#control-plane)), and a Pi 4 as the **gateway** ([below](#gateway)). It ships as a factory SD-card image, not an
 installer ISO:
 
 ```sh
@@ -15,7 +15,9 @@ platformctl diskimage create --target rpi --model rpi4 --role compute \
 [`rpi5/compute.yaml`](./rpi5/compute.yaml) with `--model rpi5`;
 `--role control-plane` builds [`cm4/control-plane.yaml`](./cm4/control-plane.yaml)
 with `--model cm4`, [`rpi4/control-plane.yaml`](./rpi4/control-plane.yaml), or
-[`rpi5/control-plane.yaml`](./rpi5/control-plane.yaml) with `--model rpi5`.
+[`rpi5/control-plane.yaml`](./rpi5/control-plane.yaml) with `--model rpi5`;
+`--role gateway` builds [`rpi4/gateway.yaml`](./rpi4/gateway.yaml) with
+`--model rpi4` only.
 A model the builder does not know, a role that is not `gateway`,
 `control-plane` or `compute`, or a role or model with no file here, is refused
 (`ErrRoleTemplate`); the build never falls back to the single-node image. The image pipeline is
@@ -30,7 +32,8 @@ prerequisites (SLB9670 TPM HAT, serial console) are those of
 | control-plane | `cm4/control-plane.yaml` | Builds; loads and validates against the reference network; standalone, no hardware run yet ([below](#control-plane)) |
 | control-plane | `rpi4/control-plane.yaml` | As `cm4`, for a Pi 4 Model B |
 | control-plane | `rpi5/control-plane.yaml` | **Experimental**: as `rpi4`, for a Pi 5; builds, loads and validates; TPM, console and Ethernet unvalidated on a Pi 5 ([below](#raspberry-pi-5-experimental)) |
-| gateway | none | Not supported on a one-port Pi (below) |
+| gateway | `rpi4/gateway.yaml` + `rpi4/gatewayd.yaml` | Builds; loads and validates against the reference network; one WAN uplink on a USB 3 adapter; no hardware run yet ([below](#gateway)) |
+| gateway | none for `cm4`, `rpi5` | Refused (`ErrRoleTemplate`) |
 
 ## What `rpi4/compute.yaml` changes against `supermicro/x10/compute.yaml`
 
@@ -221,19 +224,50 @@ and its node-side status in
 [docs/installer/engineering.md](../../../../../docs/installer/engineering.md)
 (`diskless-nbd` node side).
 
-## Why there is no gateway template
+## Gateway
 
-The gateway's firewall, zone-matrix and NAT64 pipelines classify on the VLAN
-tag of traffic entering `br-fabric` (`pkg/sdn/gateway/zoneflows/generators.go`,
-`CompileMatrixRules` and `CompileStatefulMatrixRules`;
-`pkg/sdn/gateway/nat64/service.go`). The zone ports that carry those tags are
-created only from a bond's VLANs (`pkg/app/sdn.go`), and a bond needs two
-members (`pkg/installer/types.go`). A Pi 4 or Pi 5 has one port, so its zone addresses
-can only be Linux 802.1Q interfaces, and routed traffic between them would
-bypass the pipelines — a gateway that forwards without enforcing. The x10
-`gatewayd.yaml` also takes two WAN NICs, and `jool-modules-lts` (the NAT64
-translator, `pkg/config/gateway_role.go`) is built for `linux-lts`, not
-`linux-rpi`.
+`rpi4/gateway.yaml` (platformd) and `rpi4/gatewayd.yaml` (the edge daemon,
+projected to `/etc/gatewayd/config.yaml`) are the x10 gateway pair with the
+Pi rows of the compute table above. No hardware run yet.
+
+```sh
+platformctl diskimage create --target rpi --model rpi4 --role gateway \
+  --overrides node.yaml --ca-bundle cp-ca.pem
+```
+
+Hardware: a Pi 4 Model B with the SLB9670 TPM HAT, and a second Ethernet
+port on a USB 3 adapter (Realtek RTL8153 or ASIX AX88179; `os.kernel-modules`
+loads `r8152` and `ax88179_178a`). The built-in port, `eth0`, is the switch
+trunk (port class `gateway`); the USB adapter, `eth1`, is the WAN uplink.
+
+| Key | x10 | rpi4 | Why |
+|---|---|---|---|
+| `network.bonds` | `bond0`: `eth6`, `eth7`, `balance-tcp`, LACP | `bond0`: `eth0` only, `type: ovs`, `bridge: br-fabric` | a one-member `ovs` bond is a plain OVS trunk port, not a bond (`pkg/installer/types.go` `IsOVSTrunk`, `pkg/app/sdn.go` `createOVSTrunkPort`); `mode` is required by validation and not applied |
+| zone addresses | `.2` on transit, fabric, quarantine, provisioning, control-plane, backup | the same six | OVS internal ports `zone4NN` on `br-fabric`, never Linux 802.1Q interfaces, so routed traffic crosses the zone-matrix and NAT64 pipelines |
+| `os.kernel-modules` | `igb`, `ixgbe`, `e1000e`, `i40e`, `ice`, `openvswitch`, `vxlan` | `r8152`, `ax88179_178a`, `openvswitch`, `vxlan` | GENET is built in; no `8021q` |
+| `os.packages` | `jool-modules-lts` | `jool-modules-rpi` | `config.GatewaydPackagesFor("linux-rpi")` |
+| `gateway.uplinks` | `eth0`, `eth1` | `eth1` | one WAN uplink |
+| BGP peers, tunnels | `relay-ispa` + `relay-ispb`, two GRE tunnels | `relay-ispa`, one GRE tunnel | reduced to the one uplink |
+| `gatewayd.yaml` `routing-uplinks`, `hostfw` | two ISPs, both WAN links | `isp-a` on `eth1` only | the same |
+| `tpm.idevid` model / serial | `SuperMicro X10` / `sm-edge-01` | `Raspberry Pi 4 Model B` / `rpi4-gateway-01` | override with `/proc/cpuinfo`'s serial |
+
+The disk, OS, UKI, `install-target`, `boot.firmware`, hardware names and
+`seal-pcrs` rows are those of the compute table. Everything else — role
+`gateway`, `ip-forward: true`, the platform-VRF address, the firewall, NAT,
+SDN environment 4 with the VTEP on `zone401`, the control-plane reporter and
+secret store, the webservices — is the x10 gateway unchanged.
+
+What it does not have:
+
+- **No second uplink.** The x10's two-ISP failover is absent: one tunnel,
+  one BGP session, one routing table.
+- **NAT64 is off**, as on the x10. The image installs `jool-modules-rpi`,
+  `jool-tools` and `jool-tools-openrc`; uncommenting `nat64:` in
+  `gatewayd.yaml` turns it on. The module is built for one `linux-rpi`
+  release, so a kernel upgrade that outruns it leaves the module unloadable
+  and gatewayd refuses the section.
+- **No `cm4` or `rpi5` gateway.** A CM4 carrier or a Pi 5 with a second port
+  would need its own template and a hardware run.
 
 ## Control plane
 

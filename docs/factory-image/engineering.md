@@ -36,6 +36,7 @@
 | `pkg/authenticode/pe.go` | `embedSignature`: `WIN_CERTIFICATE.dwLength` is header + DER and the 8-byte padding stays outside it (what `sbsign` writes; mbedTLS rejects the alternative, see §10) |
 | `configs/platform/templates/single-node/raspberrypi/rpi4/default.yaml` | the Raspberry Pi 4 template `create --target rpi` picks up (`raspberrypi/README.md` lists what differs from the x86 template) |
 | `configs/platform/templates/dedicated/raspberrypi/rpi4/compute.yaml` | the Raspberry Pi 4 compute node of the dedicated profile, built with `create --target rpi --role compute` (`dedicated/raspberrypi/README.md` lists what differs from the x10 compute template) |
+| `configs/platform/templates/dedicated/raspberrypi/rpi4/gateway.yaml`, `rpi4/gatewayd.yaml` | the Raspberry Pi 4 gateway of the dedicated profile (platformd and gatewayd), built with `create --target rpi --model rpi4 --role gateway`; one WAN uplink on a USB 3 adapter (`dedicated/raspberrypi/README.md`, "Gateway") |
 | `configs/platform/templates/dedicated/raspberrypi/rpi5/compute.yaml` | the same compute node on a Raspberry Pi 5, **experimental** (`create --target rpi --model rpi5 --role compute`); its header and `dedicated/raspberrypi/README.md` list what is unvalidated |
 | `test/integration/diskimage/` | `suite_test.go` (inputs from `DISKIMAGE_IMAGE`, `DISKIMAGE_RPI_IMAGE`, `DISKIMAGE_UBOOT`, `DISKIMAGE_WORK_DIR`; `MissingInputError`), `image_test.go`, `uboot_test.go`, `firstboot_test.go`; `userspace/` (the arm64 container suite) |
 | `pkg/installer/boot_firmware.go` | `InstallTarget`, `BootFirmwareType`, `BootConfig`, `bootFirmwares`, `imageTargetSkips` (contract in [installer engineering.md](../installer/engineering.md) §2, invariant 3) |
@@ -268,7 +269,8 @@ when it exists — `rpi4` ships one — else
 `configs/platform/templates/single-node/default.yaml`), or, with `--role
 <role>`, `configs/platform/templates/dedicated/raspberrypi/<model>/<role>.yaml`
 (`rpi4/compute.yaml`, the experimental `rpi5/compute.yaml`, and
-`cm4/control-plane.yaml` and `rpi4/control-plane.yaml` ship; a model
+`cm4/control-plane.yaml`, `rpi4/control-plane.yaml` and the experimental
+`rpi5/control-plane.yaml`, and `rpi4/gateway.yaml` ship; a model
 the builder does not know or a missing file is `ErrRoleTemplate`, never a
 fallback to single-node). It is deep-merged with `--overrides`. The target's `InstallerOverrides` are then applied on top:
 
