@@ -187,6 +187,18 @@ func (e ErrUEFIBootClearUnsupported) Unwrap() error {
 	return e.Cause
 }
 
+// ErrEKNotExposed indicates the BMC offers no way to read the host TPM's
+// Endorsement Key certificate. Redfish has no standard property for it and
+// IPMI has no command, so a caller falls back to an operator-supplied EK
+// or to first use. Protocol names the client that answered.
+type ErrEKNotExposed struct {
+	Protocol string
+}
+
+func (e ErrEKNotExposed) Error() string {
+	return fmt.Sprintf("bmc: %s BMC does not expose the host TPM EK certificate", e.Protocol)
+}
+
 // ErrInventory indicates a failure retrieving BMC inventory data.
 type ErrInventory struct {
 	Cause error

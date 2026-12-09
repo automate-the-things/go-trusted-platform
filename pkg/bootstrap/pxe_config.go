@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/container"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/deployer"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
@@ -811,6 +812,46 @@ type NodeConfig struct {
 	// carries its class from the switch phase onward: a hypervisor trunk's
 	// native VLAN is provisioning, so no post-enrollment move is needed.
 	SwitchPort string `yaml:"switch_port,omitempty" json:"switch_port,omitempty"`
+
+	// EKCert is the PEM-encoded Endorsement Key certificate of the node's
+	// TPM, when the operator has it (read on the device with `platformctl
+	// tpm ek`, or from the vendor). EKCertFile names a file holding it
+	// instead, relative to bootstrap.yaml; LoadBootstrapConfig makes the
+	// path absolute and ResolveEKCert reads it. One of the two at most.
+	// Discovery takes this EK before asking the BMC for one.
+	EKCert     string `yaml:"ek_cert,omitempty"`
+	EKCertFile string `yaml:"ek_cert_file,omitempty"`
+}
+
+// ResolveEKCert returns the node's EK certificate PEM from ek_cert or the
+// file ek_cert_file names, or "" when the node has neither.
+func (n *NodeConfig) ResolveEKCert() (string, error) {
+	if n.EKCert != "" || n.EKCertFile == "" {
+		return n.EKCert, nil
+	}
+	raw, err := os.ReadFile(n.EKCertFile)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", ErrConfigFileNotFound{Path: n.EKCertFile}
+		}
+		return "", ErrInvalidEKCert{Hostname: n.Hostname, Cause: err}
+	}
+	return string(raw), nil
+}
+
+// validateEKCert holds ek_cert and ek_cert_file to one at most, and an
+// inline ek_cert to a parseable certificate. A file is checked when it is
+// read: ValidateDefinition reads no files.
+func (n *NodeConfig) validateEKCert() error {
+	if n.EKCert != "" && n.EKCertFile != "" {
+		return ErrEKCertConflict{Hostname: n.Hostname}
+	}
+	if n.EKCert != "" {
+		if _, err := entities.ParseEKCertPEM(n.EKCert); err != nil {
+			return ErrInvalidEKCert{Hostname: n.Hostname, Cause: err}
+		}
+	}
+	return nil
 }
 
 // EffectiveBootMethod returns the BootMethod with empty normalised to "pxe".
@@ -903,6 +944,8 @@ type nodeConfigYAML struct {
 	Serial           string                      `yaml:"serial,omitempty"`
 	BootModel        string                      `yaml:"boot_model,omitempty"`
 	SwitchPort       string                      `yaml:"switch_port,omitempty"`
+	EKCert           string                      `yaml:"ek_cert,omitempty"`
+	EKCertFile       string                      `yaml:"ek_cert_file,omitempty"`
 }
 
 // UnmarshalYAML accepts both the new `macs:` slice and the legacy `mac:`
@@ -934,6 +977,8 @@ func (n *NodeConfig) UnmarshalYAML(value *yaml.Node) error {
 	n.Architecture = shadow.Architecture
 	n.Serial = shadow.Serial
 	n.BootModel = shadow.BootModel
+	n.EKCert = shadow.EKCert
+	n.EKCertFile = shadow.EKCertFile
 	n.MACs = append([]string(nil), shadow.MACs...)
 	if shadow.MAC != "" {
 		found := false
@@ -1154,6 +1199,12 @@ func LoadBootstrapConfig(path string) (*BootstrapConfig, error) {
 			return nil, err
 		}
 
+		// An EK certificate file is named relative to bootstrap.yaml,
+		// like an overrides file; it is read when discovery needs it.
+		if node.EKCertFile != "" && !filepath.IsAbs(node.EKCertFile) {
+			node.EKCertFile = filepath.Join(bootstrapDir, node.EKCertFile)
+		}
+
 		if node.OverridesFile == "" {
 			continue
 		}
@@ -1309,6 +1360,9 @@ func (c *BootstrapConfig) ValidateDefinition() error {
 		}
 
 		if err := node.validatePlatform(); err != nil {
+			return err
+		}
+		if err := node.validateEKCert(); err != nil {
 			return err
 		}
 
