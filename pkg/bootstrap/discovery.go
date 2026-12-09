@@ -51,10 +51,10 @@ type DiscoveredNode struct {
 	// BMC side did. Nil when the node has no BMC or the BMC named nothing.
 	HardwareIdentity *quirks.Identity `json:"hardware_identity,omitempty" yaml:"hardware_identity,omitempty"`
 	// EKCert is the PEM-encoded TPM Endorsement Key certificate the seed
-	// sends with the node's control-plane profile. Discovery does not fill
-	// it: the seeder route refuses an EK until it is gated (see
-	// docs/plans/2608.md, build notes), so the EK discovery finds is in
-	// DiscoveredEK. It shadows NodeConfig.EKCert on purpose.
+	// sends with the node's control-plane profile when set; discovery does
+	// not fill it and records the EK it finds in DiscoveredEK, which the
+	// seeder sends when this is empty. It shadows NodeConfig.EKCert on
+	// purpose.
 	EKCert string `json:"ek_cert,omitempty" yaml:"ek_cert,omitempty"`
 	// DiscoveredEK is the node's EK as discovery found it, from
 	// bootstrap.yaml (ek_cert or ek_cert_file) or else from the BMC. Nil
