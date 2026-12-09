@@ -471,6 +471,10 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 	}
 
 	existing, err := s.stateManager.GetByMAC(mac)
+	var notFound ErrDeviceNotFound
+	if err != nil && !errors.As(err, &notFound) {
+		return nil, err
+	}
 	if err == nil && existing != nil {
 		return nil, ErrDeviceAlreadyExists{
 			DeviceID:   existing.ID,
@@ -478,7 +482,11 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 		}
 	}
 
-	if holder, held := s.stateManager.DeviceIDByPort(portID); held {
+	holder, held, err := s.stateManager.lookupPort(portID)
+	if err != nil {
+		return nil, err
+	}
+	if held {
 		return nil, ErrPortInUse{PortID: portID, DeviceID: holder}
 	}
 
@@ -600,7 +608,7 @@ func (s *service) ListDevices(ctx context.Context, filter *DeviceFilter) ([]*Dev
 		return nil, ErrServiceNotInitialized{}
 	}
 
-	return s.stateManager.List(filter), nil
+	return s.stateManager.ListDevices(filter)
 }
 
 // RemoveDevice removes a device from the service.

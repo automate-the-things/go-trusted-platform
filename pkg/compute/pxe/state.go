@@ -184,19 +184,32 @@ func (sm *StateManager) Register(device *DeviceInfo) error {
 	return nil
 }
 
-// DeviceIDByPort returns the ID of the device that holds portID.
+// DeviceIDByPort returns the ID of the device that holds portID. It reports
+// no holder when a store-backed manager cannot read its store; lookupPort
+// returns that error.
 func (sm *StateManager) DeviceIDByPort(portID string) (string, bool) {
-	if portID == "" {
+	id, ok, err := sm.lookupPort(portID)
+	if err != nil {
 		return "", false
 	}
-	if id, ok, stored := sm.portStored(portID); stored {
-		return id, ok
+	return id, ok
+}
+
+// lookupPort returns the ID of the device that holds portID. A
+// store-backed manager reads the store and returns its error when the
+// read fails; it never answers from the cached port index then.
+func (sm *StateManager) lookupPort(portID string) (string, bool, error) {
+	if portID == "" {
+		return "", false, nil
+	}
+	if id, ok, stored, err := sm.portStored(portID); stored {
+		return id, ok, err
 	}
 	id, ok := sm.byPort.Load(portID)
 	if !ok {
-		return "", false
+		return "", false, nil
 	}
-	return id.(string), true
+	return id.(string), true, nil
 }
 
 // Unregister removes a device from the state manager.
@@ -278,16 +291,30 @@ func (sm *StateManager) GetByMAC(mac net.HardwareAddr) (*DeviceInfo, error) {
 }
 
 // List returns devices matching the provided filter.
-// If filter is nil, all devices are returned.
+// If filter is nil, all devices are returned. A store-backed manager that
+// cannot read its store returns none; ListDevices returns that error.
 func (sm *StateManager) List(filter *DeviceFilter) []*DeviceInfo {
+	devices, err := sm.ListDevices(filter)
+	if err != nil {
+		return nil
+	}
+	return devices
+}
+
+// ListDevices returns devices matching the provided filter, as List does,
+// and the store's error when a store-backed manager cannot read it: it
+// never answers from the cache after a store failure.
+func (sm *StateManager) ListDevices(filter *DeviceFilter) ([]*DeviceInfo, error) {
 	// sync.Map.Range has no stable order between calls, so the matching
 	// devices are collected and sorted by ID before the page bounds are
 	// applied: adjacent pages of an unchanged inventory cover each device
 	// exactly once.
-	// A store-backed manager queries the store's indexes instead.
 	// A store-backed manager queries the store's indexes instead; the cache
 	// scan below stops at once then.
-	matched, stored := sm.listStored(filter)
+	matched, stored, err := sm.listStored(filter)
+	if err != nil {
+		return nil, err
+	}
 	sm.devices.Range(func(key, value interface{}) bool {
 		if stored {
 			return false
@@ -320,7 +347,7 @@ func (sm *StateManager) List(filter *DeviceFilter) []*DeviceInfo {
 	for _, device := range matched {
 		results = append(results, copyDeviceInfo(device))
 	}
-	return results
+	return results, nil
 }
 
 // Transition changes a device's state and emits an event.
@@ -526,8 +553,12 @@ func copyEvent(event *ProvisioningEvent) *ProvisioningEvent {
 
 // Count returns the total number of devices being tracked.
 func (sm *StateManager) Count() int {
-	// A store-backed manager counts the devices on the shared store.
-	if matched, stored := sm.listStored(nil); stored {
+	// A store-backed manager counts the devices on the shared store, and
+	// none when it cannot read it (never the cache).
+	if matched, stored, err := sm.listStored(nil); stored {
+		if err != nil {
+			return 0
+		}
 		return len(matched)
 	}
 	var count int64
@@ -540,8 +571,12 @@ func (sm *StateManager) Count() int {
 
 // CountByState returns the number of devices in a specific provisioning state.
 func (sm *StateManager) CountByState(state ProvisioningState) int {
-	// A store-backed manager counts through the store's state index.
-	if matched, stored := sm.listStored(&DeviceFilter{State: state}); stored {
+	// A store-backed manager counts through the store's state index, and
+	// none when it cannot read it (never the cache).
+	if matched, stored, err := sm.listStored(&DeviceFilter{State: state}); stored {
+		if err != nil {
+			return 0
+		}
 		return len(matched)
 	}
 	var count int64

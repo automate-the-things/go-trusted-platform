@@ -221,11 +221,12 @@ func (sm *StateManager) loadEntry(deviceID string) (*deviceEntry, error) {
 
 // listStored answers List from the store's state and tenant indexes, so a
 // manager lists every device on the shared store, not only those it has
-// cached. Newer records refresh the cache. It reports false without a
-// store or when the query fails; List then falls back to the cache.
-func (sm *StateManager) listStored(filter *DeviceFilter) ([]*DeviceInfo, bool) {
+// cached. Newer records refresh the cache. stored is false only without a
+// store; a failed query is returned as err, and the caller must not answer
+// from the cache then.
+func (sm *StateManager) listStored(filter *DeviceFilter) (matched []*DeviceInfo, stored bool, err error) {
 	if sm.store == nil {
-		return nil, false
+		return nil, false, nil
 	}
 	var state ProvisioningState
 	var tenant string
@@ -234,13 +235,13 @@ func (sm *StateManager) listStored(filter *DeviceFilter) ([]*DeviceInfo, bool) {
 	}
 	recs, err := sm.store.Query(context.Background(), state, tenant)
 	if err != nil {
-		return nil, false
+		return nil, true, err
 	}
-	matched := make([]*DeviceInfo, 0, len(recs))
+	matched = make([]*DeviceInfo, 0, len(recs))
 	for _, rec := range recs {
 		entry, err := entryFromRecord(rec)
 		if err != nil {
-			return nil, false
+			return nil, true, err
 		}
 		sm.cacheNewer(rec.ID, entry)
 		if filter != nil && !filter.Matches(entry.device) {
@@ -248,21 +249,21 @@ func (sm *StateManager) listStored(filter *DeviceFilter) ([]*DeviceInfo, bool) {
 		}
 		matched = append(matched, entry.device)
 	}
-	return matched, true
+	return matched, true, nil
 }
 
 // portStored resolves a switch port to a device ID from the shared store, so
 // a peer manager or a restarted process sees ports registered elsewhere and
-// drops ports of devices unregistered elsewhere. stored is false for an
-// in-memory manager or when the store cannot be read; the caller then falls
-// back to the in-memory port index.
-func (sm *StateManager) portStored(portID string) (id string, ok, stored bool) {
+// drops ports of devices unregistered elsewhere. stored is false only for
+// an in-memory manager, whose caller reads its port index; a store that
+// cannot be read is returned as err, never answered from that index.
+func (sm *StateManager) portStored(portID string) (id string, ok, stored bool, err error) {
 	if sm.store == nil {
-		return "", false, false
+		return "", false, false, nil
 	}
 	recs, err := sm.store.List(context.Background())
 	if err != nil {
-		return "", false, false
+		return "", false, true, err
 	}
 	for _, rec := range recs {
 		if rec.Device == nil || rec.Device.PortID != portID {
@@ -271,15 +272,16 @@ func (sm *StateManager) portStored(portID string) (id string, ok, stored bool) {
 		if entry, err := entryFromRecord(rec); err == nil {
 			sm.cacheNewer(rec.ID, entry)
 		}
-		return rec.ID, true, true
+		return rec.ID, true, true, nil
 	}
-	return "", false, true
+	return "", false, true, nil
 }
 
 // getStored reads one device from the durable store, so a peer manager or one
 // rebuilt after a restart sees devices another manager registered or changed.
-// stored is false when the manager has no store or the read failed, and the
-// caller falls back to its cache; a device the store does not hold is dropped
+// stored is false only when the manager has no store, and the caller reads
+// its cache; a failed read is returned as err, never answered from the
+// cache; a device the store does not hold is dropped
 // from the cache and reported not found.
 func (sm *StateManager) getStored(read func(ctx context.Context) (*PXEDevice, error), deviceID string) (dev *DeviceInfo, stored bool, err error) {
 	if sm.store == nil {
@@ -294,11 +296,11 @@ func (sm *StateManager) getStored(read func(ctx context.Context) (*PXEDevice, er
 			}
 			return nil, true, nf
 		}
-		return nil, false, nil
+		return nil, true, err
 	}
 	entry, err := entryFromRecord(rec)
 	if err != nil {
-		return nil, false, nil
+		return nil, true, err
 	}
 	sm.cacheNewer(rec.ID, entry)
 	return copyDeviceInfo(entry.device), true, nil
