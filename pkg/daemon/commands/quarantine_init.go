@@ -252,7 +252,17 @@ func initSDNPolicy(a *app.App, slogger *slog.Logger) *sdnPolicyComponents {
 		zfm = nil
 	}
 
+	// The port decision is the evidence engine's sdn_port policy (#2612).
+	// TODO(#2612 slice 5): give the engine the policy store as its source.
+	decider, err := policy.NewEmbeddedPortDecider(context.Background())
+	if err != nil {
+		slogger.Error("sdn policy: port decider unavailable, flow policy not initialized",
+			slog.String("error", err.Error()))
+		return nil
+	}
+
 	eng, err := policy.NewEngine(policy.Config{
+		Decider:         decider,
 		BridgeName:      bridgeName,
 		FlowController:  fc,
 		PortController:  fc,

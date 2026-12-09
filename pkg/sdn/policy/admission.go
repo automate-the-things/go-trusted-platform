@@ -14,6 +14,7 @@
 package policy
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
@@ -33,7 +34,8 @@ func (e ErrAdmissionZone) Error() string {
 	return fmt.Sprintf("policy: a device cannot be admitted onto zone %q: %s", e.Zone, e.Reason)
 }
 
-// Admission refusal reasons.
+// Admission refusal reasons, as the sdn_port policy gives them in its
+// admission_zone violation (ErrAdmissionZone.Reason).
 const (
 	admissionUndeclared = "the zone is not declared"
 	admissionOOB        = "it is the out-of-band zone (BMCs only)"
@@ -45,7 +47,9 @@ const (
 
 // ValidateAdmissionZone decides whether a device may be admitted as an access
 // port onto zone z, the zone its profile names explicitly, given the resolved
-// zone set. It is the one place the rule lives:
+// zone set. The rule lives in the evidence engine's sdn_port policy
+// (pkg/policy/opa/policies/sdn_port.rego, #2612), which d evaluates; a nil
+// d, or a decider error, refuses the zone. The rule:
 //
 //   - the zone must be declared;
 //   - never the out-of-band zone (management), transit or fabric;
@@ -56,40 +60,18 @@ const (
 //     the privileged_access audit;
 //   - any other zone (storage, backup, hypervisor, an owner-defined zone) is
 //     allowed.
-func ValidateAdmissionZone(zones []zone.ZoneConfig, z zone.Zone) error {
-	var cfg *zone.ZoneConfig
-	for i := range zones {
-		if zones[i].Name == z {
-			cfg = &zones[i]
-			break
-		}
+func ValidateAdmissionZone(ctx context.Context, d PortDecider, zones []zone.ZoneConfig, z zone.Zone) error {
+	if d == nil {
+		return ErrPortDeciderRequired
 	}
-	if cfg == nil {
-		return ErrAdmissionZone{Zone: z, Reason: admissionUndeclared}
+	// The question names no certificate: only the admission_zone verdict
+	// is read, so the absent tenant is not a refusal here.
+	decision, err := d.DecidePort(ctx, PortEvidence{Zones: zones, AdmissionZone: z})
+	if err != nil {
+		return &WrappedError{Msg: "port decision failed", Err: err}
 	}
-
-	refusals := []struct {
-		refused bool
-		reason  string
-	}{
-		{cfg.OOB, admissionOOB},
-		{z == zone.ZoneTransit, admissionTransit},
-		{z == zone.ZoneFabric, admissionFabric},
-		{cfg.LifecycleRole != "", admissionLifecycle},
-	}
-	for _, r := range refusals {
-		if r.refused {
-			return ErrAdmissionZone{Zone: z, Reason: r.reason}
-		}
-	}
-
-	if z == zone.ZoneControlPlane {
-		for _, p := range zone.PrivilegedPaths(zones) {
-			if p.To == zone.ZoneControlPlane {
-				return nil
-			}
-		}
-		return ErrAdmissionZone{Zone: z, Reason: admissionControl}
+	if v, ok := decision.Violation(PortRuleAdmissionZone); ok {
+		return ErrAdmissionZone{Zone: z, Reason: v.Message}
 	}
 	return nil
 }
@@ -98,9 +80,26 @@ func ValidateAdmissionZone(zones []zone.ZoneConfig, z zone.Zone) error {
 // resolved zone set. A manager configured without a zone set uses the
 // built-in zones, which open no privileged path.
 func (m *ZoneFlowManager) ValidateAdmissionZone(z zone.Zone) error {
-	zones := m.zones
+	m.mu.RLock()
+	zones, d := m.zones, m.decider
+	m.mu.RUnlock()
 	if len(zones) == 0 {
 		zones = zone.Defaults()
 	}
-	return ValidateAdmissionZone(zones, z)
+	return ValidateAdmissionZone(context.Background(), d, zones, z)
+}
+
+// SetPortDecider sets the PortDecider ValidateAdmissionZone asks (#2612).
+// Without one every admission zone is refused with ErrPortDeciderRequired.
+func (m *ZoneFlowManager) SetPortDecider(d PortDecider) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.decider = d
+}
+
+// portDecider returns the PortDecider set on the manager, if any.
+func (m *ZoneFlowManager) portDecider() PortDecider {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.decider
 }
