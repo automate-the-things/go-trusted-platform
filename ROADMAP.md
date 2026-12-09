@@ -57,9 +57,9 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **daemon** — MCP refuses anonymous enumeration and every tool has a permission — [#412](../../issues/412) — open
 - **installer** — root seal on `luks-root` and offline unseal from the `.tpmpolicy` binding record — [#720](../../issues/720) — blocked: waits on the go-quicbaas tag that carries go-xkms#1443 step 3
 - **luks** — the LUKS service on a real backend — [#647](../../issues/647) — open
-- **policy-engines** — `pkg/sdn/policy` folded into one of the two engines (access → go-qrdb ABAC through the SDK, evidence → OPA) — [docs/sdn/](docs/sdn/) — open
-- **policy-engines** — Rego policies held in the datastore and served through the go-quicbaas SDK, with the embedded set as the floor; ruled option A: go-qrdb ABAC answers every access question, OPA every evidence question including image admission and workload compliance — [docs/security/](docs/security/) — open
-- **policy-engines** — OPA behind one build tag, so a binary that evaluates no evidence omits it (as the NBD build tag) — [docs/security/](docs/security/) — open
+- **policy-engines** — `pkg/sdn/policy` folded into one of the two engines (access → go-qrdb ABAC through the SDK, evidence → OPA): the port decision is the `sdn_port` policy on the shared OPA engine — [#2612](../../issues/2612) — in review: [PR #2919](../../pulls/2919)
+- **policy-engines** — Rego policies held in the datastore (`pkg/policy/store` on the go-quicbaas platform store), with the embedded set as the floor; ruled option A: go-qrdb ABAC answers every access question, OPA every evidence question including image admission and workload compliance — [#2612](../../issues/2612) — in review: [PR #2919](../../pulls/2919)
+- **policy-engines** — OPA behind one build tag, so a binary that evaluates no evidence omits it (as the NBD build tag); only `pkg/policy/opa` imports the OPA runtime — [#2612](../../issues/2612) — in review: [PR #2919](../../pulls/2919)
 - **tenant** — tenant VRFs and the platform-services VRF — [#721](../../issues/721) — blocked: waits on #709
 - **bootstrap** — the seed model with control-plane, gateway and compute templates, the EK policy and EK retrieval through the BMC or the device — [#883](../../issues/883) — open
 - **device-enrollment** — enrollment from pre-defined device configurations through enroll-01 and endorse-01, continuously attested — [#883](../../issues/883) — open
