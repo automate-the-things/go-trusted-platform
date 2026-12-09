@@ -232,7 +232,8 @@ func (s *Supervisor) pushPeers(ctx context.Context, proc *supervised) (*ipc.Clie
 	}
 	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), statusTimeout)
 	defer cancel()
-	return client, client.SetPeers(pctx, peers)
+	err := client.SetPeers(pctx, peers)
+	return client, err
 }
 
 // pushAllPeers sends every live child its peers, after a child was
