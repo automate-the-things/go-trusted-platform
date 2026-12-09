@@ -95,10 +95,6 @@ type installer struct {
 	// tests; empty means /proc/cmdline.
 	cmdlineFile string
 
-	// sysfsRoot overrides where a diskless-nbd target's attachment is read
-	// for tests; empty means /sys.
-	sysfsRoot string
-
 	// bootModel is the boot model Install's step 0 read from the live
 	// command line: "" (disk), diskless or diskless-nbd.
 	bootModel string

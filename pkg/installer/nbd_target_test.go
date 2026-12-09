@@ -46,6 +46,15 @@ func fakeNBDSysfs(t *testing.T, files map[string]string) string {
 	return root
 }
 
+// setNBDSysfsRoot points the diskless-nbd attachment check at root for
+// the test and restores the default when it ends.
+func setNBDSysfsRoot(t *testing.T, root string) {
+	t.Helper()
+	prev := nbdSysfsRoot
+	nbdSysfsRoot = root
+	t.Cleanup(func() { nbdSysfsRoot = prev })
+}
+
 func attachedNBDSysfs(t *testing.T) string {
 	return fakeNBDSysfs(t, map[string]string{"pid": "412\n", "size": "16777216\n"})
 }
@@ -82,7 +91,7 @@ func TestCheckNBDAttached_Refused(t *testing.T) {
 // installer writes the seal artifacts. The OS step then sees the export.
 func TestInstall_DisklessNBDInstallsOntoTheExport(t *testing.T) {
 	r := newInstallRecorder(t, nbdLiveCmdline)
-	r.installer.sysfsRoot = attachedNBDSysfs(t)
+	setNBDSysfsRoot(t, attachedNBDSysfs(t))
 	enroller := enrolledNode(t)
 	r.installer.enroller = enroller
 	// A Pi profile partitions its local disk MBR; the export is GPT anyway.
@@ -136,7 +145,7 @@ func TestInstall_RefusesAnUnusableNBDTargetBeforeAnythingDestructive(t *testing.
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newInstallRecorder(t, nbdLiveCmdline)
-			r.installer.sysfsRoot = fakeNBDSysfs(t, tc.files)
+			setNBDSysfsRoot(t, fakeNBDSysfs(t, tc.files))
 			r.installer.enroller = enrolledNode(t)
 			r.installer.config.Disk.PartitionTable = PartitionTableMBR
 			if tc.unencrypted {
@@ -164,7 +173,7 @@ func TestInstall_RefusesAnUnusableNBDTargetBeforeAnythingDestructive(t *testing.
 // so an absent one does not stop it and its configured device is kept.
 func TestInstall_DiskNodeIgnoresNBD(t *testing.T) {
 	r := newInstallRecorder(t, "console=ttyS0 alpine_start=autoinstall platform_nbd_server=10.0.0.1:10809")
-	r.installer.sysfsRoot = fakeNBDSysfs(t, nil)
+	setNBDSysfsRoot(t, fakeNBDSysfs(t, nil))
 	enroller := &recordingEnroller{err: errors.New("a disk node does not enrol in the installer")}
 	r.installer.enroller = enroller
 	r.disk.On("CreatePartitionTable", mock.Anything, PartitionTableGPT).Return(errors.New("disk error"))
