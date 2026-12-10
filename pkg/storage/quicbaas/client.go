@@ -493,20 +493,28 @@ func (c *Client) List(ctx context.Context, entityType string, pageSize uint64, p
 	return entities, resp.NextPageToken, nil
 }
 
+// ErrFacadeIndexQuery is Client.Query's refusal for an entity type served by
+// the qrdb facade: those types are looked up by index through their qrdb DAO
+// (the DAO's index query), never by Client.Query.
+type ErrFacadeIndexQuery struct {
+	EntityType string
+	IndexField string
+}
+
+func (e ErrFacadeIndexQuery) Error() string {
+	return fmt.Sprintf("quicbaas client: query %s by %q: index queries on a qrdb facade type go through its qrdb DAO", e.EntityType, e.IndexField)
+}
+
 // Query searches for entities using secondary indexes.
 // shardID specifies which Raft shard handles this operation (0 = default shard).
+// A facade entity type (User, Registration, WebAuthn, Invitation) is refused
+// with ErrFacadeIndexQuery: its index lookups go through its qrdb DAO.
 func (c *Client) Query(ctx context.Context, entityType, indexField string, value []byte, shardID uint64) ([]*service.Entity, error) {
-	if store := c.facadeStoreFor(entityType); store != nil {
-		// Same first-1000, no-filter behaviour as the raw-KV path below.
-		entities, _, err := listFacade(c.ensureDeadline(ctx), store, entityType, 1000, "")
-		if err != nil {
-			var opErr ErrOperationFailed
-			if errors.As(err, &opErr) {
-				err = opErr.Cause
-			}
-			return nil, ErrOperationFailed{Operation: "query", Cause: err}
-		}
-		return entities, nil
+	if c.facadeStoreFor(entityType) != nil {
+		// A facade type is indexed by the qrdb DAOs; answering here with
+		// unfiltered rows would hand callers records that do not match
+		// indexField/value (another tenant's invitation, for one).
+		return nil, ErrFacadeIndexQuery{EntityType: entityType, IndexField: indexField}
 	}
 
 	sdk := c.SDK()

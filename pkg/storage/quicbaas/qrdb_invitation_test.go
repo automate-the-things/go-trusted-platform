@@ -38,10 +38,8 @@ func iamIndexesUnsupported(err error) bool {
 	return err != nil && strings.Contains(err.Error(), iamNoIndexServicer)
 }
 
-// iamInvitationDAO builds the DAO over store. On the pinned store index
-// registration fails, and the test is skipped with that reason;
-// TestQRDBIAMIndexes_PinnedStoreRefusesIndexRegistration fails as soon as
-// an SDK bump fixes it, so the skips cannot outlive the blocker.
+// iamInvitationDAO builds the DAO over store and fails the test when the
+// store refuses it (the indexed node store the factory adopts accepts it).
 func iamInvitationDAO(t *testing.T, store quicbaassdk.QRDBKVStore) *QRDBInvitationDAO {
 	t.Helper()
 	dao, err := NewQRDBInvitationDAO(store)
@@ -51,10 +49,11 @@ func iamInvitationDAO(t *testing.T, store quicbaassdk.QRDBKVStore) *QRDBInvitati
 	return dao
 }
 
-// The pinned embedded store refuses index registration, so no DAO of an
-// entity with index tags can be built on it. When this test fails, the SDK
-// has an index service: delete this test and the skip in iamInvitationDAO
-// and iamTaggedDAO, and the real-store tests below run.
+// The pinned SDK's embedded DataStore() refuses index registration, so the
+// factory adopts the node's indexed qrdb store instead: every indexed IAM DAO
+// builds on the adopted store and the factory serves all four IAM DAOs. When
+// the SDK store stops refusing, this test fails: the adoption in Factory.Start
+// can then go.
 func TestQRDBIAMIndexes_FactoryAdoptsAnIndexedStore(t *testing.T) {
 	f := startRealQRDBFactory(t)
 
@@ -65,7 +64,7 @@ func TestQRDBIAMIndexes_FactoryAdoptsAnIndexedStore(t *testing.T) {
 		t.Fatalf("data store: %v", err)
 	}
 	if _, err := NewQRDBInvitationDAO(sdkStore); !iamIndexesUnsupported(err) {
-		t.Logf("the SDK DataStore() registers indexes now (err = %v); the node-store adoption in Factory.Start can go", err)
+		t.Errorf("NewQRDBInvitationDAO on the SDK DataStore(): err = %v, want %q; if the SDK registers indexes now, the node-store adoption in Factory.Start can go", err, iamNoIndexServicer)
 	}
 
 	if _, err := NewQRDBInvitationDAO(f.kvStore); err != nil {
@@ -160,7 +159,7 @@ func TestQRDBInvitationDAO_IndexesRowsWrittenBeforeTheDAO(t *testing.T) {
 	if got.ID != 7 {
 		t.Fatalf("GetByToken id = %d, want 7", got.ID)
 	}
-	got, err = dao.GetByEmail(ctx, "Before@Example.com")
+	got, err = dao.GetByEmail(ctx, "tenant-a", "Before@Example.com")
 	if err != nil {
 		t.Fatalf("GetByEmail of a row written before the DAO: %v", err)
 	}
@@ -174,7 +173,9 @@ func TestQRDBInvitationDAO_NotFoundIsErrNotFoundByIndex(t *testing.T) {
 	ctx := context.Background()
 	for field, lookup := range map[string]func(context.Context, string) (*entities.Invitation, error){
 		"Token": dao.GetByToken,
-		"Email": dao.GetByEmail,
+		"Email": func(ctx context.Context, email string) (*entities.Invitation, error) {
+			return dao.GetByEmail(ctx, "tenant-a", email)
+		},
 	} {
 		_, err := lookup(ctx, "missing")
 		var nf ErrNotFoundByIndex
@@ -190,12 +191,63 @@ func TestQRDBInvitationDAO_NotFoundIsErrNotFoundByIndex(t *testing.T) {
 func TestQRDBInvitationDAO_GetByEmailIgnoresCase(t *testing.T) {
 	dao := iamInvitationDAO(t, startRealQRDBStore(t))
 	iamSave(t, dao, iamInvitation(1, "tenant-a", "tok-1", "Alice@Example.COM", entities.InvitationStatusPending, time.Now().Add(time.Hour)))
-	got, err := dao.GetByEmail(context.Background(), "alice@example.com")
+	got, err := dao.GetByEmail(context.Background(), "tenant-a", "alice@example.com")
 	if err != nil {
 		t.Fatalf("GetByEmail lower case: %v", err)
 	}
 	if got.ID != 1 || got.Email != "Alice@Example.COM" {
 		t.Fatalf("GetByEmail = id %d email %q", got.ID, got.Email)
+	}
+}
+
+// The Email index is not unique: two tenants can invite one address, and one
+// tenant can hold an expired and a pending invitation for it. GetByEmail
+// answers only with the asking tenant's pending invitation.
+func TestQRDBInvitationDAO_GetByEmailStaysInTheTenant(t *testing.T) {
+	dao := iamInvitationDAO(t, startRealQRDBStore(t))
+	ctx := context.Background()
+	future := time.Now().Add(time.Hour)
+	past := time.Now().Add(-time.Hour)
+	iamSave(t, dao,
+		// One address, two tenants.
+		iamInvitation(1, "tenant-b", "tok-b1", "shared@example.com", entities.InvitationStatusPending, future),
+		iamInvitation(2, "tenant-a", "tok-a2", "Shared@Example.com", entities.InvitationStatusPending, future),
+		// One address, one tenant: expired (by status and by time) and pending.
+		iamInvitation(3, "tenant-a", "tok-a3", "twice@example.com", entities.InvitationStatusExpired, past),
+		iamInvitation(4, "tenant-a", "tok-a4", "twice@example.com", entities.InvitationStatusPending, past),
+		iamInvitation(5, "tenant-a", "tok-a5", "twice@example.com", entities.InvitationStatusPending, future),
+		iamInvitation(6, "tenant-a", "tok-a6", "twice@example.com", entities.InvitationStatusAccepted, future),
+		// Only another tenant invited this address.
+		iamInvitation(7, "tenant-b", "tok-b7", "only-b@example.com", entities.InvitationStatusPending, future),
+	)
+
+	for _, tc := range []struct {
+		tenant, email string
+		want          uint64
+	}{
+		{"tenant-a", "shared@example.com", 2},
+		{"tenant-b", "shared@example.com", 1},
+		{"tenant-a", "twice@example.com", 5},
+	} {
+		got, err := dao.GetByEmail(ctx, tc.tenant, tc.email)
+		if err != nil {
+			t.Fatalf("GetByEmail(%s, %s): %v", tc.tenant, tc.email, err)
+		}
+		if got.ID != tc.want || got.TenantID != tc.tenant {
+			t.Fatalf("GetByEmail(%s, %s) = id %d tenant %s, want id %d", tc.tenant, tc.email, got.ID, got.TenantID, tc.want)
+		}
+	}
+
+	for _, tc := range []struct{ tenant, email string }{
+		{"tenant-a", "only-b@example.com"},
+		{"tenant-b", "twice@example.com"},
+		{"tenant-c", "shared@example.com"},
+	} {
+		got, err := dao.GetByEmail(ctx, tc.tenant, tc.email)
+		var nf ErrNotFoundByIndex
+		if !errors.As(err, &nf) {
+			t.Fatalf("GetByEmail(%s, %s) = %+v, %v; want ErrNotFoundByIndex", tc.tenant, tc.email, got, err)
+		}
 	}
 }
 

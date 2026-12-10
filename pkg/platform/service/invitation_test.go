@@ -60,8 +60,8 @@ func (m *MockInvitationDAO) GetByToken(ctx context.Context, token string) (*enti
 	return args.Get(0).(*entities.Invitation), args.Error(1)
 }
 
-func (m *MockInvitationDAO) GetByEmail(ctx context.Context, email string) (*entities.Invitation, error) {
-	args := m.Called(ctx, email)
+func (m *MockInvitationDAO) GetByEmail(ctx context.Context, tenantID, email string) (*entities.Invitation, error) {
+	args := m.Called(ctx, tenantID, email)
 	if args.Get(0) == nil {
 		return nil, args.Error(1)
 	}

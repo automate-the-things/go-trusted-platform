@@ -15,6 +15,7 @@ package quicbaas
 
 import (
 	"context"
+	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
@@ -102,35 +103,41 @@ func (d *InvitationDAO) getInvitationByTokenScan(ctx context.Context, token stri
 
 // GetByEmail retrieves an invitation by email address using a secondary index query.
 // If no secondary index exists, falls back to scanning all invitations.
-func (d *InvitationDAO) GetByEmail(ctx context.Context, email string) (*entities.Invitation, error) {
+func (d *InvitationDAO) GetByEmail(ctx context.Context, tenantID, email string) (*entities.Invitation, error) {
 	ctx, cancel := context.WithTimeout(ctx, d.requestTimeout)
 	defer cancel()
 
-	// Try secondary index query first
+	// Try secondary index query first. The Email index is not unique (one
+	// address can be invited by several tenants), so every result is decoded
+	// and the tenant's pending invitation chosen.
 	results, err := d.storage.Query(ctx, entityTypeInvitation, "Email", []byte(email), d.shardID)
 	if err != nil {
 		// Fall back to scanning all invitations
-		return d.getInvitationByEmailScan(ctx, email)
+		return d.getInvitationByEmailScan(ctx, tenantID, email)
 	}
 
-	// If Query returns empty results, fall back to scan
-	// This happens when QuicBaaS doesn't have a secondary index on the Email field
-	if len(results) == 0 {
-		return d.getInvitationByEmailScan(ctx, email)
+	candidates := make([]*entities.Invitation, 0, len(results))
+	for _, result := range results {
+		var invitation entities.Invitation
+		if err := datastore.DecodeEntity(result.Data, &invitation); err != nil {
+			return nil, ErrDeserializationFailed{EntityType: entityTypeInvitation, Cause: err}
+		}
+		candidates = append(candidates, &invitation)
+	}
+	if invitation := selectPendingInvitation(candidates, tenantID, email, time.Now()); invitation != nil {
+		return invitation, nil
 	}
 
-	var invitation entities.Invitation
-	if err := datastore.DecodeEntity(results[0].Data, &invitation); err != nil {
-		return nil, ErrDeserializationFailed{EntityType: entityTypeInvitation, Cause: err}
-	}
-
-	return &invitation, nil
+	// No match among the Query results: QuicBaaS may have no secondary index
+	// on the Email field, so fall back to the scan.
+	return d.getInvitationByEmailScan(ctx, tenantID, email)
 }
 
 // getInvitationByEmailScan scans all invitations and finds one by email.
 // This is a fallback when secondary index query is not available.
-func (d *InvitationDAO) getInvitationByEmailScan(ctx context.Context, email string) (*entities.Invitation, error) {
+func (d *InvitationDAO) getInvitationByEmailScan(ctx context.Context, tenantID, email string) (*entities.Invitation, error) {
 	pageToken := ""
+	var candidates []*entities.Invitation
 
 	for {
 		svcEntities, nextToken, err := d.storage.List(ctx, entityTypeInvitation, 1000, pageToken, d.shardID)
@@ -145,8 +152,8 @@ func (d *InvitationDAO) getInvitationByEmailScan(ctx context.Context, email stri
 				continue
 			}
 
-			if invitation.Email == email {
-				return &invitation, nil
+			if invitation.TenantID == tenantID && invitation.Email == email {
+				candidates = append(candidates, &invitation)
 			}
 		}
 
@@ -156,6 +163,9 @@ func (d *InvitationDAO) getInvitationByEmailScan(ctx context.Context, email stri
 		pageToken = nextToken
 	}
 
+	if invitation := selectPendingInvitation(candidates, tenantID, email, time.Now()); invitation != nil {
+		return invitation, nil
+	}
 	return nil, ErrNotFoundByIndex{EntityType: entityTypeInvitation, IndexField: "Email", Value: email}
 }
 
