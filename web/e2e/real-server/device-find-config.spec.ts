@@ -205,6 +205,8 @@ test.describe('Find config page', () => {
       await sdk.device.deleteTemplate(templateId);
     }
   });
+});
+
 /**
  * The find-config card of /devices/lookup against the real platformd (#2049,
  * DeviceService slice 4, UI epic #1665): FindConfigForDevice, GET

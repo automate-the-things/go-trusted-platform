@@ -131,6 +131,7 @@ function EditTemplateForm({ templateId, template, onBack }: EditTemplateFormProp
         role,
         config: template.config,
         matchRules: template.match_rules,
+        updatedAt: template.updated_at,
       }),
     {
       onSuccess: () => {

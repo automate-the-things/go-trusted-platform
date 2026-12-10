@@ -340,6 +340,10 @@ test.describe('Device templates page', () => {
     } finally {
       if (profileId) await sdk.device.deleteProfile(profileId);
       await sdk.device.deleteTemplate(templateId);
+    }
+  });
+});
+
 /**
  * The device template pages against the real platformd (#2049, DeviceService
  * slice 3, UI epic #1665): CreateTemplate, GetTemplate, UpdateTemplate,

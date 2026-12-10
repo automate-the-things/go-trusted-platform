@@ -62,7 +62,7 @@ describe('ProfileAssignmentCard', () => {
       {
         method: 'POST',
         path: '/api/v1/device/profiles/12/assign',
-        body: { profile_id: 12, mac_address: '02:00:00:00:00:01' },
+        body: { mac_address: '02:00:00:00:00:01' },
       },
     ]);
     expect(onAssigned).toHaveBeenCalledTimes(1);
@@ -133,7 +133,7 @@ describe('ProfileUnassignButton', () => {
       fireEvent.click(within(dialog).getByRole('button', { name: 'Unassign' }));
     });
 
-    expect(sent).toEqual([{ method: 'POST', path: '/api/v1/device/profiles/12/unassign', body: {} }]);
+    expect(sent).toEqual([{ method: 'POST', path: '/api/v1/device/profiles/12/unassign', body: undefined }]);
     expect(onUnassigned).toHaveBeenCalledTimes(1);
     expect(onUnassigned.mock.calls[0][0]).toMatchObject({ id: '12', assigned: false });
     expect(screen.getAllByTestId('toast').some((t) => t.textContent?.includes('Profile unassigned'))).toBe(true);
