@@ -10,7 +10,7 @@ Container lifecycle management with TPM-based attestation and policy enforcement
 The Container Orchestrator provides:
 
 - Embedded Podman container management with TPM-based attestation
-- Configurable service mode (embedded in platformd or standalone systemd/rc)
+- Configurable service mode (embedded in platformd or standalone, supervised by the go-quicbaas node agent)
 - Multi-protocol API exposure (REST, gRPC, QUIC, MCP, Unix Socket)
 - OPA policy enforcement with built-in and custom policies
 - Image signing/verification with Platform CA
@@ -109,10 +109,8 @@ Key wiring facts:
   and is applied by `buildContainerSpec` before measurement; the runtime and
   manager carry no TPM default of their own, so there is no way to hand a
   container the host TPM outside its measured configuration.
-- Standalone service mode launches the measured configuration. The systemd unit
-  and OpenRC script are emitted from the same effective launch configuration the
-  podman backend receives (`newLaunchConfig` -> `podmanRunArgs`), so a container
-  supervised by an init system is the container that was measured.
+- platformd generates no systemd unit or OpenRC script. Containers start
+  through the go-quicbaas node agent (ruling 1917).
 - OVS networking activates only when the OVS socket is detected (same
   gating as the SDN service); port authentication additionally requires
   `PortAuthEnabled` plus a policy engine.
@@ -695,7 +693,7 @@ func (n *SDNNetworkManager) SetupContainerNetwork(ctx context.Context,
 
 | Aspect | Embedded | Standalone |
 |--------|----------|------------|
-| Manager | platformd directly | systemd/OpenRC service |
+| Manager | platformd directly | go-quicbaas node agent |
 | Lifetime | Tied to platformd | Survives platformd restarts |
 | TPM Access | Shared context | IPC with platformd |
 | Use Case | Sidecars, tightly-coupled | Databases, long-running |
@@ -716,7 +714,6 @@ type ServiceConfig struct {
 }
 
 type StandaloneConfig struct {
-    InitSystemOverride string    // Override auto-detection
     ServicePath        string    // Custom service file path
     Restart            string    // always, on-failure, no
     After              []string  // Service dependencies
@@ -726,89 +723,11 @@ type StandaloneConfig struct {
 }
 ```
 
-### Init System Auto-Detection
+### Supervision
 
-`InitSystemDetector.Detect` maps an OS name to an init system. The device
-profile has no OS field, so `DetectFromDeviceProfile` passes the profile's
-`model`:
-
-```go
-var osInitSystemDefaults = map[string]InitSystem{
-    // OpenRC-based
-    "alpine": InitSystemRC,
-    "gentoo": InitSystemRC,
-    "artix":  InitSystemRC,
-
-    // systemd-based
-    "debian":   InitSystemSystemd,
-    "ubuntu":   InitSystemSystemd,
-    "fedora":   InitSystemSystemd,
-    "centos":   InitSystemSystemd,
-    "rhel":     InitSystemSystemd,
-    "rocky":    InitSystemSystemd,
-    "alma":     InitSystemSystemd,
-    "arch":     InitSystemSystemd,
-    "opensuse": InitSystemSystemd,
-    "suse":     InitSystemSystemd,
-}
-```
-
-### Auto-Detection Flow
-
-```
-1. Container config has mode: standalone
-2. Check if init_system override is set
-   - If set -> use that
-   - If not set -> continue to auto-detect
-3. Look up the lowercased OS name in osInitSystemDefaults
-   - "alpine" -> "rc"
-   - "debian" -> "systemd"
-4. If OS not in map, try pattern matching
-5. If still unknown, runtime detect (/run/systemd/system exists?)
-6. Generate appropriate service file
-```
-
-### Generated systemd Unit
-
-```ini
-[Unit]
-Description=Container web-api managed by go-trusted-platform
-After=network-online.target platformd.service
-Wants=platformd.service
-
-[Service]
-Type=simple
-ExecStartPre=/usr/bin/podman pull registry.example.com/api:v1.2
-ExecStart=/usr/bin/podman run --name web-api --rm registry.example.com/api:v1.2
-ExecStop=/usr/bin/podman stop web-api
-Restart=always
-MemoryMax=2G
-CPUQuota=200%
-
-[Install]
-WantedBy=multi-user.target
-```
-
-### Generated OpenRC Script
-
-```sh
-#!/sbin/openrc-run
-
-name="container-web-api"
-description="Container web-api managed by go-trusted-platform"
-command="/usr/bin/podman"
-command_args="run --name web-api --rm registry.example.com/api:v1.2"
-command_background="yes"
-pidfile="/run/${RC_SVCNAME}.pid"
-
-depend() {
-    need net platformd
-}
-
-stop() {
-    /usr/bin/podman stop web-api
-}
-```
+platformd generates no systemd unit or OpenRC script for a container.
+Supervision belongs to the go-quicbaas node agent: containers start through
+the node agent (ruling 1917).
 
 ## Package Structure
 
@@ -826,7 +745,6 @@ pkg/compute/container/
 ├── podman_adapter_ops.go   # Podman adapter operations
 ├── config.go               # Configuration types and validation
 ├── launch_config.go        # Effective launch configuration (newLaunchConfig)
-├── launch_command.go       # podman run arguments (podmanRunArgs)
 ├── lifecycle.go            # Rich Orchestrator engine (lifecycle, logs, attest)
 ├── exec.go                 # Container exec
 ├── attestation.go          # Event-log attestation (PCR 14 aggregate)
@@ -837,10 +755,6 @@ pkg/compute/container/
 ├── policies/               # Built-in .rego policies
 ├── image.go                # Image signing/verification
 ├── network.go              # SDN/OVS/OpenFlow/VLAN integration
-├── service.go              # Service file generation
-├── systemd_generator.go    # systemd unit generator
-├── rc_generator.go         # OpenRC script generator
-├── init_detector.go        # OS-based init system auto-detection
 ├── errors.go               # Typed error definitions
 └── *_test.go               # Unit tests
 ```
@@ -862,8 +776,6 @@ var (
     ErrPCRMismatch             = errors.New("PCR value mismatch")
     ErrQuoteVerificationFailed = errors.New("quote verification failed")
     ErrNetworkSetupFailed      = errors.New("network setup failed")
-    ErrServiceFileGeneration   = errors.New("service file generation failed")
-    ErrUnsupportedInitSystem   = errors.New("unsupported init system")
     ErrImageManagerUnavailable = errors.New("image manager unavailable")
 )
 ```

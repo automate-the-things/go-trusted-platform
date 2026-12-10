@@ -812,7 +812,7 @@ Containers can run in two service modes:
 | Mode | Description | Use Case |
 |------|-------------|----------|
 | **Embedded** | platformd manages container directly | Sidecars, tightly-coupled services |
-| **Standalone** | Runs as systemd/rc service | Databases, long-running services |
+| **Standalone** | Supervised by the go-quicbaas node agent | Databases, long-running services |
 
 **Embedded Mode:**
 - Container lifecycle tied to platformd
@@ -820,8 +820,8 @@ Containers can run in two service modes:
 - Lower overhead, simpler management
 
 **Standalone Mode:**
-- platformd generates and manages service files
+- Container starts through the go-quicbaas node agent (ruling 1917);
+  platformd generates no systemd unit or OpenRC script
 - Container survives platformd restarts
-- Init system auto-detected from OS (systemd/OpenRC)
 
 See [Container Orchestrator](container-orchestrator.md) for detailed documentation.
