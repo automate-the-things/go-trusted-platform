@@ -90,6 +90,30 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **anycast-ingress** — the anycast prefix originated by gatewayd only while healthy and attested; design only — [docs/p2p/](docs/p2p/README.md) — open
 - **launch-stages** — each network capability offered only when the governed lists allow it; design only — [docs/p2p/](docs/p2p/README.md) — open
 - **content-distribution** — content distribution over the network; no design — [docs/p2p/](docs/p2p/README.md) — open
+- **workload-host-role** — the network role for hosting another party's units, granted by rule on confidential hardware and lapsing with it; design only — [docs/workload-host-role/](docs/workload-host-role/README.md) — open
+- **attested-capability-records** — a provider node's TEE type, processor generation and TCB level as Verifier-written attributes, usable as placement labels; design only — [docs/attested-capability-records/](docs/attested-capability-records/README.md) — open
+- **cross-provider-placement** — a service's instances and a tenant's Raft groups spread over independent providers; design only — [docs/cross-provider-placement/](docs/cross-provider-placement/README.md) — open
+- **signed-usage-records** — allocation records signed by provider and consumer in a provable log, evidence only with settlement outside the network; design only — [docs/signed-usage-records/](docs/signed-usage-records/README.md) — open
+- **service-vip** — a stable, balanced address and DNS name per service in the tenant's VRF — [docs/service-vip/](docs/service-vip/README.md) — open
+- **service-ingress** — HTTP routes declared per service, through gatewayd's reverse proxy with ACME certificates — [docs/service-ingress/](docs/service-ingress/README.md) — open
+- **workload-network-policy** — selector policy at each instance's port, default deny, ports admitted on attestation — [docs/workload-network-policy/](docs/workload-network-policy/README.md) — open
+- **confidential-node** — a platform node as a tenant-dedicated confidential VM with everything that touches tenant data inside the guest — [docs/confidential-node/](docs/confidential-node/README.md) — open
+- **confidential-recovery** — tenant state recovered by attestation alone, upgrades widened only by logged signed measurements, cold start by custodian quorum — [docs/confidential-recovery/](docs/confidential-recovery/README.md) — open
+- **tdx** — Intel TDX confidential guests with the same node lifecycle as sev-snp — [docs/tdx/](docs/tdx/README.md) — open
+- **attestation-api** — the auditor bundle: evidence, reference values, verdict and log proofs, checked offline — [docs/attestation-api/](docs/attestation-api/README.md) — open
+- **descriptor-apply** — platformctl apply, diff and prune over signed native descriptors — [docs/descriptor-apply/](docs/descriptor-apply/README.md) — open
+- **kubernetes-assess** — platformctl kube assess: per-object classification and an image report — [docs/kubernetes-assess/](docs/kubernetes-assess/README.md) — open
+- **kubernetes-import** — platformctl kube import: documented kinds to native descriptors — [docs/kubernetes-import/](docs/kubernetes-import/README.md) — open
+- **kubernetes-api** — the tenant's unmodified upstream control plane, with every Pod realised as a unit instance — [docs/kubernetes-api/](docs/kubernetes-api/README.md) — open
+- **kubernetes-controllers** — thin watchers that map Kubernetes objects onto the platform's own rows — [docs/kubernetes-controllers/](docs/kubernetes-controllers/README.md) — open
+- **kubernetes-compatibility** — the published kind matrix, chart corpus result and end-to-end pass list — [docs/kubernetes-compatibility/](docs/kubernetes-compatibility/README.md) — open
+- **kubernetes-node-image** — a signed node image per supported minor, with attested join and no bootstrap token — [docs/kubernetes-node-image/](docs/kubernetes-node-image/README.md) — open
+- **kubernetes-cluster** — create, scale and delete a tenant's cluster on its own control nodes — [docs/kubernetes-cluster/](docs/kubernetes-cluster/README.md) — open
+- **kubernetes-network** — Pod and service ranges from the tenant's IPAM, routed by the SDN with no CNI plugin or kube-proxy — [docs/kubernetes-network/](docs/kubernetes-network/README.md) — open
+- **kubernetes-csi** — a CSI facade over platform volumes, opened as LUKS2 inside the guest — [docs/kubernetes-csi/](docs/kubernetes-csi/README.md) — open
+- **kubernetes-dns** — the cluster zone served by the platform DNS — [docs/kubernetes-dns/](docs/kubernetes-dns/README.md) — open
+- **kubernetes-upgrade** — control-plane upgrades as releases, nodes replaced, version skew refused — [docs/kubernetes-upgrade/](docs/kubernetes-upgrade/README.md) — open
+- **kubernetes-conformance** — the CNCF conformance suite run per supported minor in a scheduled job, results published — [docs/kubernetes-conformance/](docs/kubernetes-conformance/README.md) — open
 - **android-ota** — Android and secure OTA updates; design only — [docs/firmware/android.md](docs/firmware/android.md) — open
 - **hosted-control-plane** — hosted control plane; not started — [SPEC Features](docs/SPEC.md#features) — open
 - **hsm-device-lifecycle** — provisioning and attestation of HSM devices, the NXP FRDM-IMX95-PRO first; not started — [#884](../../issues/884) — open
