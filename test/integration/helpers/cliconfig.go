@@ -40,16 +40,27 @@ const CLIContextName = "integration-test"
 // services itself (docs/kms/cli.md §3). It goes to grpcAddr with the harness
 // TLS files, not to socketPath: the quicbaas SDK requires TLS on every
 // transport, and platformd's Unix socket is plaintext with peer credentials.
+//
+// When the harness dropped the mTLS gRPC leg (GRPCMTLSDropped, grpcdrop.go:
+// the embedded quicbaas transport cannot answer the PEP's principal lookup,
+// User/FindByUsername, so platformd refuses PEP-authorized mTLS gRPC), the
+// context names only socket_path: no grpc_addr and no quicbaas_* lines, so
+// every verb goes over the Unix socket and a verb that needs the quicbaas TLS
+// connection fails closed with "no quicbaas address" instead of dialling a
+// listener that refuses it (#3000).
 func WriteLocalCLIConfig(dir, socketPath, grpcAddr string) (string, error) {
+	if GRPCMTLSDropped() != nil {
+		grpcAddr = ""
+	}
 	content := "current_context: " + CLIContextName + "\n" +
 		"contexts:\n" +
 		"  - name: " + CLIContextName + "\n" +
 		"    type: local\n" +
 		"    local:\n" +
-		"      socket_path: " + socketPath + "\n" +
-		"      grpc_addr: " + grpcAddr + "\n"
+		"      socket_path: " + socketPath + "\n"
 	if grpcAddr != "" {
-		content += "      quicbaas_addr: " + grpcAddr + "\n" +
+		content += "      grpc_addr: " + grpcAddr + "\n" +
+			"      quicbaas_addr: " + grpcAddr + "\n" +
 			"      quicbaas_transport: grpc\n" +
 			localContextFileLine("quicbaas_ca_cert", os.Getenv(EnvCACert)) +
 			localContextFileLine("quicbaas_client_cert", os.Getenv(EnvClientCert)) +
