@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"syscall"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/nbd"
 )
@@ -16,9 +17,10 @@ import (
 // driver over generic netlink, so no nbd-client and no process holding the
 // socket outlives the initrd.
 type KernelNBDAttacher struct {
-	// Dial opens the TCP connection; nil uses a net.Dialer. It runs only
-	// after the overlay step brought the tunnel up, so the socket routes
-	// through it.
+	// Dial opens the TCP connection; nil uses nbdOverlayDialer, a
+	// net.Dialer whose socket is bound (SO_BINDTODEVICE) to the overlay
+	// interface, so a more specific route on another interface can never
+	// carry the cleartext NBD stream.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 	// Negotiate runs the NBD handshake; nil uses nbd.AttachPlain.
 	Negotiate func(ctx context.Context, conn net.Conn, export string) (*nbd.Export, error)
@@ -29,13 +31,16 @@ type KernelNBDAttacher struct {
 
 // Attach implements NBDAttacher. The process closes its own socket on every
 // return: on success the kernel holds its own reference to it.
-func (a *KernelNBDAttacher) Attach(ctx context.Context, server netip.AddrPort, export string) (string, error) {
+func (a *KernelNBDAttacher) Attach(ctx context.Context, iface string, server netip.AddrPort, export string) (string, error) {
 	if export == "" {
 		return "", &MessageError{Msg: "diskless-nbd NBD step: the device configuration names no export"}
 	}
+	if iface == "" {
+		return "", &MessageError{Msg: "diskless-nbd NBD step: no overlay interface to bind the NBD socket to"}
+	}
 	dial := a.Dial
 	if dial == nil {
-		dial = (&net.Dialer{}).DialContext
+		dial = nbdOverlayDialer(iface).DialContext
 	}
 	negotiate := a.Negotiate
 	if negotiate == nil {
@@ -62,4 +67,24 @@ func (a *KernelNBDAttacher) Attach(ctx context.Context, server netip.AddrPort, e
 		return "", fmt.Errorf("hand NBD export %q to the kernel: %w", export, err)
 	}
 	return fmt.Sprintf("/dev/nbd%d", index), nil
+}
+
+// nbdOverlayDialer returns the dialer the NBD step uses: its Control hook
+// binds the socket to iface before connect, so the kernel never routes it
+// out of any other interface.
+func nbdOverlayDialer(iface string) *net.Dialer {
+	return &net.Dialer{
+		Control: func(_, _ string, c syscall.RawConn) error {
+			var bindErr error
+			if err := c.Control(func(fd uintptr) {
+				bindErr = nbdBindToDevice(fd, iface)
+			}); err != nil {
+				return err
+			}
+			if bindErr != nil {
+				return fmt.Errorf("bind NBD socket to overlay interface %q: %w", iface, bindErr)
+			}
+			return nil
+		},
+	}
 }

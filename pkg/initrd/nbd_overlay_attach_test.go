@@ -75,7 +75,7 @@ var testNBDServer = netip.MustParseAddrPort("10.200.0.1:10809")
 // socket to the kernel driver, and names the device the kernel picked.
 func TestKernelNBDAttacher_HandsNegotiatedSocketToKernel(t *testing.T) {
 	f := &fakeKernelNBD{index: 3}
-	dev, err := f.attacher(t).Attach(t.Context(), testNBDServer, "node-7")
+	dev, err := f.attacher(t).Attach(t.Context(), "wg-nbd0", testNBDServer, "node-7")
 	if err != nil {
 		t.Fatalf("Attach: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestKernelNBDAttacher_StopsBeforeKernel(t *testing.T) {
 		{"negotiate", &fakeKernelNBD{negErr: negErr}, negErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := tc.f.attacher(t).Attach(t.Context(), testNBDServer, "node-7")
+			_, err := tc.f.attacher(t).Attach(t.Context(), "wg-nbd0", testNBDServer, "node-7")
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("Attach error %v, want %v", err, tc.want)
 			}
@@ -129,7 +129,7 @@ func TestKernelNBDAttacher_StopsBeforeKernel(t *testing.T) {
 func TestKernelNBDAttacher_KernelRefusalClosesSocket(t *testing.T) {
 	kernelErr := errors.New("nbd module not loaded")
 	f := &fakeKernelNBD{connectErr: kernelErr}
-	_, err := f.attacher(t).Attach(t.Context(), testNBDServer, "node-7")
+	_, err := f.attacher(t).Attach(t.Context(), "wg-nbd0", testNBDServer, "node-7")
 	if !errors.Is(err, kernelErr) {
 		t.Fatalf("Attach error %v, want %v", err, kernelErr)
 	}
@@ -142,11 +142,58 @@ func TestKernelNBDAttacher_KernelRefusalClosesSocket(t *testing.T) {
 // without an export name.
 func TestKernelNBDAttacher_RefusesEmptyExport(t *testing.T) {
 	f := &fakeKernelNBD{}
-	if _, err := f.attacher(t).Attach(t.Context(), testNBDServer, ""); err == nil {
+	if _, err := f.attacher(t).Attach(t.Context(), "wg-nbd0", testNBDServer, ""); err == nil {
 		t.Fatal("Attach accepted an empty export")
 	}
 	if f.dialAddr != "" {
 		t.Fatal("dialled without an export name")
+	}
+}
+
+func TestKernelNBDAttacher_RefusesEmptyInterface(t *testing.T) {
+	f := &fakeKernelNBD{}
+	if _, err := f.attacher(t).Attach(t.Context(), "", testNBDServer, "node-7"); err == nil {
+		t.Fatal("Attach accepted an empty overlay interface")
+	}
+	if f.dialAddr != "" {
+		t.Fatal("dialled without an overlay interface to bind to")
+	}
+}
+
+// fakeRawConn runs Control's function on a made-up descriptor, so the
+// dialer's Control hook is exercised without opening a socket.
+type fakeRawConn struct{ fd uintptr }
+
+func (c fakeRawConn) Control(f func(uintptr)) error { f(c.fd); return nil }
+func (fakeRawConn) Read(func(uintptr) bool) error   { return nil }
+func (fakeRawConn) Write(func(uintptr) bool) error  { return nil }
+
+func TestNBDOverlayDialer_BindsSocketToOverlayInterface(t *testing.T) {
+	var gotFD uintptr
+	var gotIface string
+	bindErr := errors.New("bind refused")
+	var ret error
+	orig := nbdBindToDevice
+	nbdBindToDevice = func(fd uintptr, iface string) error {
+		gotFD, gotIface = fd, iface
+		return ret
+	}
+	t.Cleanup(func() { nbdBindToDevice = orig })
+
+	d := nbdOverlayDialer("wg-nbd0")
+	if d.Control == nil {
+		t.Fatal("NBD dialer has no Control hook: the socket would follow the routing table")
+	}
+	if err := d.Control("tcp4", "10.99.0.1:10809", fakeRawConn{fd: 42}); err != nil {
+		t.Fatalf("Control: %v", err)
+	}
+	if gotFD != 42 || gotIface != "wg-nbd0" {
+		t.Errorf("bound fd %d to %q, want fd 42 to %q", gotFD, gotIface, "wg-nbd0")
+	}
+
+	ret = bindErr
+	if err := d.Control("tcp4", "10.99.0.1:10809", fakeRawConn{fd: 42}); !errors.Is(err, bindErr) {
+		t.Errorf("Control error = %v, want the bind failure", err)
 	}
 }
 

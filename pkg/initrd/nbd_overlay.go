@@ -75,7 +75,9 @@ type NBDOverlayTunnel interface {
 // NBDAttacher attaches a kernel NBD device to export on server and returns
 // the block device path.
 type NBDAttacher interface {
-	Attach(ctx context.Context, server netip.AddrPort, export string) (string, error)
+	// Attach binds its socket to the overlay interface iface, so NBD never
+	// leaves through another interface whatever the routing table says.
+	Attach(ctx context.Context, iface string, server netip.AddrPort, export string) (string, error)
 }
 
 // NBDOverlaySteps wires one implementation per attach step.
@@ -135,7 +137,7 @@ func AttachNBDOverlay(ctx context.Context, steps NBDOverlaySteps) (dev string, e
 	if err := steps.Overlay.Up(cfg.Tunnel); err != nil {
 		return "", &NBDOverlayStepError{Step: NBDOverlayStepOverlay, Err: err}
 	}
-	dev, err = steps.NBD.Attach(ctx, cfg.NBDServer, cfg.Export)
+	dev, err = steps.NBD.Attach(ctx, cfg.Tunnel.Name, cfg.NBDServer, cfg.Export)
 	if err != nil {
 		return "", &NBDOverlayStepError{Step: NBDOverlayStepNBD, Err: err}
 	}
@@ -152,6 +154,11 @@ func (c *NBDOverlayDeviceConfig) validate() error {
 	}
 	if c.Export == "" {
 		return &MessageError{Msg: "device configuration names no NBD export"}
+	}
+	if c.Tunnel.Name == "" {
+		// NBD is bound to the overlay interface by name; without one it
+		// could leave through the provisioning interface in cleartext.
+		return &MessageError{Msg: "device configuration names no overlay interface"}
 	}
 	server := c.NBDServer.Addr().Unmap()
 	for _, route := range c.Tunnel.Routes {
