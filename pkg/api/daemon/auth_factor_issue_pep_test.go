@@ -48,8 +48,9 @@ func issueCertStatus(t *testing.T, appService any, bearer string) int {
 	require.NoError(t, err)
 	server.SetAuthFactorPEP(pep)
 	server.SetCAHandlers(&fakeRESTCA{}, restapi.NewScopeGuard(roleTokens{
-		"operator": {TenantID: "acme"},
-		"viewer":   {TenantID: "acme"},
+		"operator":      {TenantID: sysTenant},
+		"viewer":        {TenantID: sysTenant},
+		"acme-operator": {TenantID: "acme"},
 	}, nil, nil))
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/users/alice/factors/mtls/issue-cert", strings.NewReader(`{"csr_pem":`))
@@ -66,7 +67,8 @@ func issueCertStatus(t *testing.T, appService any, bearer string) int {
 func TestIssueCert_ThePolicyEngineDecidesOverTheEmbeddedTransport(t *testing.T) {
 	engine := quiciam.NewPolicyEngine(quiciam.PolicyEngineOptions{
 		RBACAuthorizer: stubRBACAuthorizer{allowed: map[string]bool{
-			"operator|acme|user_authfactors:add": true,
+			"operator|" + sysTenant + "|user_authfactors:add": true,
+			"acme-operator|acme|user_authfactors:add":         true,
 		}},
 	})
 	app := stubIAMProviderService{engine: engine}
@@ -75,6 +77,8 @@ func TestIssueCert_ThePolicyEngineDecidesOverTheEmbeddedTransport(t *testing.T) 
 		"the engine admits the operator, so the request reaches the body check")
 	assert.Equal(t, http.StatusForbidden, issueCertStatus(t, app, "viewer"),
 		"the engine refuses a caller without user_authfactors:add")
+	assert.Equal(t, http.StatusForbidden, issueCertStatus(t, app, "acme-operator"),
+		"the engine cannot bind another tenant, so that caller is refused undecided")
 }
 
 // TestIssueCert_WithoutAPolicyEngineTheEmbeddedSDKPEPFailsClosed: with no app

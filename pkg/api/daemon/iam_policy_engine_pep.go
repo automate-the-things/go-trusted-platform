@@ -18,7 +18,6 @@ import (
 	"errors"
 	"time"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	quiciam "github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
@@ -33,6 +32,10 @@ var (
 	// errPolicyEngineNoTenant refuses a check that names no tenant, so an
 	// unbound check never evaluates as the system tenant.
 	errPolicyEngineNoTenant = errors.New("iam policy engine: check names no tenant")
+	// errPolicyEngineTenantUnbindable refuses a check for a tenant other than
+	// the system tenant: the SDK cannot bind that tenant for the engine's
+	// role lookup, so the check would be decided against the wrong tenant.
+	errPolicyEngineTenantUnbindable = errors.New("iam policy engine: only the system tenant can be checked (the SDK cannot bind another tenant for the engine)")
 )
 
 // policyEnginePEP is an SDK PEPClient answered by the app's own IAM policy
@@ -58,9 +61,14 @@ func (p policyEnginePEP) Check(ctx context.Context, req *sdkiam.CheckRequest) (*
 	if tenantID == "" {
 		tenantID = req.TenantID
 	}
-	// The engine's RBAC authorizer reads the target tenant from the context
-	// and treats an unbound context as the system tenant, so bind the
-	// request's tenant (or the subject's own) before evaluating.
+	// The engine's RBAC authorizer (go-qrdb) resolves the roles it decides on
+	// from the tenant bound on the context, and an unbound context resolves
+	// to the system tenant. The pinned go-quicbaas SDK offers no way to bind
+	// go-qrdb's tenant (its transport and iam ContextWithTenant use other
+	// keys), and the platform may not import go-qrdb (pkg/arch layer guard).
+	// So the engine answers only for the system tenant, which the unbound
+	// context already names; any other tenant is refused rather than decided
+	// against the system tenant's roles.
 	target := req.TenantID
 	if target == "" {
 		target = tenantID
@@ -68,7 +76,9 @@ func (p policyEnginePEP) Check(ctx context.Context, req *sdkiam.CheckRequest) (*
 	if target == "" {
 		return nil, errPolicyEngineNoTenant
 	}
-	ctx = qrdbsdk.ContextWithTenant(ctx, target)
+	if !quicbaassdk.IsSystemTenant(target) {
+		return nil, errPolicyEngineTenantUnbindable
+	}
 	resp, err := p.engine.Evaluate(ctx, &quiciam.CheckRequest{
 		Subject: quiciam.Subject{
 			ID:            req.Subject.ID,
