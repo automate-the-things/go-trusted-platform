@@ -102,7 +102,23 @@ func TestKnownGap_OtherErrorIsNotMasked(t *testing.T) {
 	}
 }
 
+func TestKnownGap_RESTIsEmbeddedWhenMTLSGRPCIsDropped(t *testing.T) {
+	t.Setenv(EnvGRPCMTLSDropped, "1")
+	err := errors.New(`REST adapter error [POST /api/v1/iam/tenants/t/groups/g/members/u]: status 501 (status: 501, body: {"code":501,"error":"rpc error: code = Unimplemented desc = embedded: unknown method: quicbaas.IAM.Group/AddMember"})`)
+	rec := &recordingTB{TB: t}
+	if !KnownGap(rec, "REST", MethodIAMGroupAddMember, err) {
+		t.Error("REST with mTLS gRPC dropped: KnownGap = false, want true")
+	}
+	if KnownGap(rec, "REST", MethodIAMGroupAddMember, errors.New("status 500: boom")) {
+		t.Error("REST with mTLS gRPC dropped: other error masked")
+	}
+	if len(rec.failures) != 0 {
+		t.Errorf("recorded failures %q, want none", rec.failures)
+	}
+}
+
 func TestKnownGap_NonEmbeddedAdapterIsNotMasked(t *testing.T) {
+	t.Setenv(EnvGRPCMTLSDropped, "")
 	err := errors.New("rpc error: code = Internal desc = UNIMPLEMENTED: embedded: unknown method: quicbaas.IAM.User/AssignRole")
 	for _, adapter := range []string{"REST", "gRPC", "QUIC", "MCP"} {
 		rec := &recordingTB{TB: t}
