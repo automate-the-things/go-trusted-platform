@@ -7,7 +7,7 @@
 // then the Linux EFI stub) over the build's own inputs. Which PCRs the
 // manifest carries, and the exact event sequences, are to be settled by
 // replaying a live event log on the QEMU virt stand-in (docs/plans/669.md
-// slice 5b, the follow-up PR).
+// slice 5b; make integration-test-diskimage-eventlog).
 package measure
 
 import (

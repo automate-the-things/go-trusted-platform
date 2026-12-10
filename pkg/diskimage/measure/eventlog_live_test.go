@@ -4,42 +4,37 @@ package measure
 
 import (
 	"crypto"
-	"errors"
-	"io/fs"
 	"os"
 	"sort"
 	"testing"
 )
 
 // givenEventLogPath is the firmware event log the test is given: the path in
-// DISKIMAGE_EVENTLOG (a log copied out of a booted guest), or else the
-// kernel's binary_bios_measurements.
-func givenEventLogPath() string {
-	if p := os.Getenv("DISKIMAGE_EVENTLOG"); p != "" {
-		return p
+// DISKIMAGE_EVENTLOG (a log copied out of a booted guest). The test fails
+// when it is not set: the build tag says the log is there.
+func givenEventLogPath(t *testing.T) string {
+	t.Helper()
+	p := os.Getenv("DISKIMAGE_EVENTLOG")
+	if p == "" {
+		t.Fatal("DISKIMAGE_EVENTLOG is not set: the eventlog_live tests need a firmware event log")
 	}
-	return "/sys/kernel/security/tpm0/binary_bios_measurements"
+	return p
 }
 
 // TestEventLogReplayAgreesWithCheckEventLog parses the firmware event log it
 // is given, replays every bank it carries (PCR 0 seeded from its
 // StartupLocality record) and checks CheckEventLog accepts that same replay.
 // It checks only that the parser, the replay and CheckEventLog agree on a
-// firmware-written log. It uses neither Predict nor a manifest, so it does
-// not check an image's predicted PCRs against a boot: that check is the
-// follow-up PR (row/669-live-eventlog) for the factory-image row of
-// docs/SPEC.md (factory-image/architecture.md §8). No CI job runs it; run it
-// with -tags eventlog_live and DISKIMAGE_EVENTLOG.
+// firmware-written log. It uses neither Predict nor a manifest: the check of
+// an image's predicted PCRs against a boot is
+// TestBootEventLogMatchesTheSignedManifest. make
+// integration-test-diskimage-eventlog runs both with -tags eventlog_live; a
+// missing or unreadable event log fails them.
 func TestEventLogReplayAgreesWithCheckEventLog(t *testing.T) {
-	path := givenEventLogPath()
+	path := givenEventLogPath(t)
 	raw, err := os.ReadFile(path)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		t.Skipf("no event log at %s", path)
-	case errors.Is(err, fs.ErrPermission):
-		t.Skipf("event log %s is not readable: %v", path, err)
-	case err != nil:
-		t.Fatal(err)
+	if err != nil {
+		t.Fatalf("reading the event log %s: %v", path, err)
 	}
 	events, err := ParseEventLog(raw)
 	if err != nil {
