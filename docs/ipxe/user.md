@@ -286,10 +286,10 @@ deployer:
 nodes:
   - hostname: pi-01
     role: worker
-    macs: ["dc:a6:32:01:36:c2"]
+    macs: ["dc:a6:32:00:53:01"]
     platform: raspberrypi
     model: rpi4
-    serial: 9ffefdef
+    serial: a1b2c3d4
     boot_model: sd
 ```
 
@@ -301,14 +301,14 @@ it from a host on the provisioning segment
 make netboot-media
 platformctl bootstrap run --config ./bootstrap.yaml --dry-run
 platformctl bootstrap run --config ./bootstrap.yaml
-sudo platformctl bootstrap probe rpi --interface eth1 --serial 9ffefdef --mac dc:a6:32:01:36:c2
+sudo platformctl bootstrap probe rpi --interface eth1 --serial a1b2c3d4 --mac dc:a6:32:00:53:01
 ```
 
 A Pi has no BMC: power it on yourself. In order:
 
 1. Serial: the firmware log of the bootloader's network boot, which fetches
    `start4.elf`, `config.txt`, `fixup4.dat`, `bcm2711-rpi-4-b.dtb`,
-   `overlays/*.dtbo` and `kernel8.img` over TFTP, trying `9ffefdef/` before
+   `overlays/*.dtbo` and `kernel8.img` over TFTP, trying `a1b2c3d4/` before
    the root. These are the files the probe listed.
 2. Serial: the U-Boot banner. U-Boot's `bootflow scan` asks DHCP again and
    loads the db-signed arm64 iPXE, `snponly-aarch64.efi`.
