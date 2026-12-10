@@ -45,7 +45,7 @@ func (f *fakeTPM) KeyAttributes(handle xkmssdk.TPMHandle) (*xkmssdk.KeyAttribute
 	if f.keyAttrsErr != nil {
 		return nil, f.keyAttrsErr
 	}
-	return &xkmssdk.KeyAttributes{CN: "parent", PlatformPolicy: true}, nil
+	return &xkmssdk.KeyAttributes{CN: "parent", TPMPolicy: xkmssdk.TPMPolicyPlatform}, nil
 }
 
 func (f *fakeTPM) Seal(_ context.Context, data []byte, opts *xkmssdk.SealOptions) (*xkmssdk.SealedData, error) {
@@ -248,8 +248,8 @@ func TestExecutor_CreateSealedObjects(t *testing.T) {
 			if c.wantCN != "" && attrs.CN != c.wantCN {
 				t.Errorf("sealed object CN = %q, want %q", attrs.CN, c.wantCN)
 			}
-			if attrs.PlatformPolicy != c.wantObjPolicy {
-				t.Errorf("sealed object platform policy = %v, want %v", attrs.PlatformPolicy, c.wantObjPolicy)
+			if (attrs.TPMPolicy == xkmssdk.TPMPolicyPlatform) != c.wantObjPolicy {
+				t.Errorf("sealed object platform policy = %v, want %v", (attrs.TPMPolicy == xkmssdk.TPMPolicyPlatform), c.wantObjPolicy)
 			}
 			if string(tpm.sealedKey) != string(key) {
 				t.Error("the key handed to Seal is not the caller's key")
@@ -266,7 +266,7 @@ func TestExecutor_CreatePlatformKeystoreSealedObjects_ParentPolicyFromConfig(t *
 	}
 	// The fake returns a parent with PlatformPolicy=true; the configured
 	// platform-srk policy (false) must override it.
-	if tpm.sealOpts.KeyAttributes.Parent.PlatformPolicy {
+	if tpm.sealOpts.KeyAttributes.Parent.TPMPolicy == xkmssdk.TPMPolicyPlatform {
 		t.Error("parent platform policy should follow tpm.platform-srk.platform-policy (false)")
 	}
 }
@@ -366,10 +366,10 @@ func TestFirstbootSealStrategy_SealKeyToTPM_Success(t *testing.T) {
 		}
 	}
 	attrs := tpm.sealOpts.KeyAttributes
-	if attrs.CN != "luks-root" || !attrs.PlatformPolicy {
-		t.Errorf("sealed object = %q policy=%v, want luks-root bound to the PCR policy", attrs.CN, attrs.PlatformPolicy)
+	if attrs.CN != "luks-root" || attrs.TPMPolicy != xkmssdk.TPMPolicyPlatform {
+		t.Errorf("sealed object = %q policy=%v, want luks-root bound to the PCR policy", attrs.CN, (attrs.TPMPolicy == xkmssdk.TPMPolicyPlatform))
 	}
-	if attrs.Parent.PlatformPolicy {
+	if attrs.Parent.TPMPolicy == xkmssdk.TPMPolicyPlatform {
 		t.Error("parent policy should follow the configured platform-srk policy (false)")
 	}
 }

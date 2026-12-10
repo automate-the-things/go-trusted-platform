@@ -492,7 +492,7 @@ func TestPlatformKeyStore_Initialize_WithPlatformPolicy(t *testing.T) {
 		createSRKFunc: func(attrs *xkmssdk.KeyAttributes) error {
 			createSRKCalled = true
 			// Verify platform policy is set
-			assert.True(t, attrs.PlatformPolicy)
+			assert.True(t, (attrs.TPMPolicy == xkmssdk.TPMPolicyPlatform))
 			return nil
 		},
 	}
