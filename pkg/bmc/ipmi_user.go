@@ -273,7 +273,11 @@ func (m *ipmiUserManager) CreateUser(ctx context.Context, u User, password Secre
 	}
 	// IPMI zero-pads the password field, so a NUL byte would store a
 	// truncated secret, and an all-NUL one a blank secret on an enabled user.
-	if password != nil && password.Size() > 0 {
+	// A non-nil Secret that is not alive (destroyed, or its memory lock
+	// failed) is refused before anything is written: it reports Size 0, so
+	// finishCreate would otherwise skip the password write and leave the
+	// slot's old password in place.
+	if password != nil {
 		if err := refuseNULPassword(password); err != nil {
 			return err
 		}

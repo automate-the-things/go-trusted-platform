@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -694,6 +695,45 @@ func TestCreateUser_EnabledWithoutPasswordWritesNothing(t *testing.T) {
 			t.Fatalf("disabled name-only user sent %d disables, want 1", disables)
 		}
 	})
+}
+
+// TestCreateUser_DeadPasswordWritesNothing: a non-nil password that is not
+// alive (destroyed, or whose memory lock failed) is refused before any write,
+// on a disabled create too, so the slot never keeps its old password while
+// the caller believes it set a new one.
+func TestCreateUser_DeadPasswordWritesNothing(t *testing.T) {
+	lockErr := errors.New("mlock limit")
+	destroyed := NewSecret([]byte("hunter2"))
+	destroyed.Destroy()
+	cases := []struct {
+		name    string
+		pwd     func(t *testing.T) Secret
+		wantErr error
+	}{
+		{name: "destroyed", pwd: func(*testing.T) Secret { return destroyed }, wantErr: ErrSecretDestroyed},
+		{name: "lock_failed", pwd: func(t *testing.T) Secret { return lockFailedSecret(t, lockErr, "hunter2") }, wantErr: lockErr},
+	}
+	for _, tc := range cases {
+		for _, enabled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/enabled=%v", tc.name, enabled), func(t *testing.T) {
+				m := newMock()
+				err := newUM(m).CreateUser(context.Background(), User{
+					Slot: 5, Username: "bob", Enabled: enabled, Privilege: PrivilegeOperator,
+				}, tc.pwd(t))
+				// An enabled create is refused earlier, as needing a
+				// password; a disabled one reaches the Secret's own error.
+				if err == nil {
+					t.Fatal("CreateUser succeeded with a dead password")
+				}
+				if !enabled && !errors.Is(err, tc.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tc.wantErr)
+				}
+				if len(m.calls) != 0 {
+					t.Fatalf("want no BMC write, got %d calls (first cmd 0x%02x)", len(m.calls), m.calls[0].cmd)
+				}
+			})
+		}
+	}
 }
 
 func TestCreateUser_PartialFailureLeavesTheSlot(t *testing.T) {

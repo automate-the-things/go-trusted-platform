@@ -285,6 +285,7 @@ func GenerateRandomPassword(n int) (Secret, error) {
 		out[written] = passwordAlphabet[b%alphaLen]
 		written++
 	}
-	// out is copied into the locked buffer and zeroed by memguard.New.
+	// NewSecret copies out into the locked buffer and wipes out, on a lock
+	// failure too.
 	return NewSecret(out), nil
 }
