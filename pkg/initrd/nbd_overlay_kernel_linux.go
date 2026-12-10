@@ -84,9 +84,6 @@ func sendNBDConnect(familyID uint16, fd uint32, export *nbd.Export) (int, error)
 	return nbdConnectIndex(msgs)
 }
 
-// nbdConnectRequest builds the NBD_CMD_CONNECT request. It carries an I/O
-// timeout: without one, a request on a lost tunnel waits forever and root
-// I/O hangs without bound; with it, the kernel fails the request.
 // nbdSocketFD range-checks a socket descriptor once, before it is carried
 // as the kernel's u32 NBD_SOCK_FD attribute: one above MaxInt32 is refused.
 func nbdSocketFD(fd uintptr) (uint32, error) {
@@ -96,6 +93,9 @@ func nbdSocketFD(fd uintptr) (uint32, error) {
 	return uint32(fd), nil
 }
 
+// nbdConnectRequest builds the NBD_CMD_CONNECT request. It carries an I/O
+// timeout: without one, a request on a lost tunnel waits forever and root
+// I/O hangs without bound; with it, the kernel fails the request.
 func nbdConnectRequest(familyID uint16, fd uint32, export *nbd.Export) *nl.NetlinkRequest {
 	req := nl.NewNetlinkRequest(int(familyID), unix.NLM_F_ACK)
 	req.AddData(&nl.Genlmsg{Command: nbdCmdConnect, Version: nbdGenlVersion})

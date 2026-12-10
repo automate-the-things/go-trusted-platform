@@ -171,16 +171,27 @@ func (f *HTTPDeviceConfigFetcher) call(ctx context.Context, client *http.Client,
 	defer func() { _ = res.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, maxDeviceConfigResponse))
 	if err != nil {
+		clear(raw)
 		return nil, err
 	}
+	return decodeDeviceConfigResponse(res.StatusCode, raw)
+}
+
+// decodeDeviceConfigResponse decodes one device-configuration response. The
+// response carries the overlay private key in base64, so raw and the
+// envelope's payload copy are zeroed before it returns, whether or not the
+// response decodes; the returned payload's Config is its own copy.
+func decodeDeviceConfigResponse(status int, raw []byte) (*deviceConfigPayload, error) {
+	defer clear(raw)
 	var env deviceConfigEnvelope
+	defer func() { clear(env.Payload) }()
 	decodeErr := json.Unmarshal(raw, &env)
-	if res.StatusCode != http.StatusOK || (decodeErr == nil && !env.Success) {
-		msg := http.StatusText(res.StatusCode)
+	if status != http.StatusOK || (decodeErr == nil && !env.Success) {
+		msg := http.StatusText(status)
 		if decodeErr == nil && env.Error != "" {
 			msg = env.Error
 		}
-		return nil, &MessageError{Msg: fmt.Sprintf("HTTP %d: %s", res.StatusCode, msg)}
+		return nil, &MessageError{Msg: fmt.Sprintf("HTTP %d: %s", status, msg)}
 	}
 	if decodeErr != nil {
 		return nil, fmt.Errorf("decode response: %w", decodeErr)

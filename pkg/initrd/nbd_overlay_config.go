@@ -68,8 +68,10 @@ func (d *DeliveredDeviceConfig) Fetch(ctx context.Context) (*NBDOverlayDeviceCon
 		return nil, fmt.Errorf("device configuration: %w", err)
 	}
 	// The document carries the overlay private key in base64; the parsed
-	// configuration holds its own decoded copy, so the document is zeroed
-	// whether or not it parses.
+	// configuration holds its own decoded copy, so this buffer is zeroed
+	// whether or not it parses (the fetcher zeroes its own response buffers).
+	// The key's base64 text that json decodes into a Go string is immutable
+	// and cannot be zeroed: it is left to the garbage collector.
 	defer clear(raw)
 	return ParseNBDOverlayDeviceConfig(raw)
 }
