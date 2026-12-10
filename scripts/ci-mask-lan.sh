@@ -22,12 +22,20 @@
 # prints a step's env in its log header before the run body, so no add-mask
 # can cover a variable in time. A _REGISTRY_OWNER or other non-host name is
 # not scanned.
+# v3 (2026-11-22, the Tenant Agent's 15:28Z order, item 2; Codex on go-xkms
+# #2340, fixed in go-qrdb #1680): DNS names are case-insensitive and may be
+# written fully qualified, so cache.INTERNAL and registry.lan. are internal.
+# The host is classified from a copy, lowercased with one terminal dot
+# removed; the masks keep the entry's own spelling, which is what a log line
+# repeats.
 #
 #   usage: scripts/ci-mask-lan.sh
 set -euo pipefail
 
 private() {
-	case $1 in
+	local h=${1,,}
+	h=${h%.}
+	case $h in
 	10.* | 192.168.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].*) return 0 ;;
 	'' | direct | off) return 1 ;;
 	*.internal | *.lan | *.local | *.localdomain | *.home.arpa | *.corp) return 0 ;;
