@@ -199,10 +199,16 @@
             </div>
             <div class="actions">
               <button
-                disabled={busy}
-                onclick={() => ask('Generate an IAK? It replaces any IAK the TPM holds.', generateIAK)}
+                disabled={busy || hasIAK}
+                title={hasIAK ? 'The TPM already holds an IAK; the daemon refuses another.' : undefined}
+                onclick={() => ask('Generate an IAK? The TPM holds none; the daemon refuses this once one is held.', generateIAK)}
               >Generate IAK</button>
             </div>
+            {#if hasIAK}
+              <p class="hint" data-testid="generate-iak-reason">
+                Generate IAK is off: the TPM already holds an IAK, and the daemon refuses another.
+              </p>
+            {/if}
           </div>
         </div>
 

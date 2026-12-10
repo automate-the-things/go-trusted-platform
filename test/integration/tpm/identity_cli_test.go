@@ -160,17 +160,25 @@ func TestIdentityCLI(t *testing.T) {
 		installRoundTrip(ctx, t, adapter, "IDevID", idevid, adapter.IDevIDCert, adapter.IDevIDInstall)
 	})
 
+	// CreateLDevID with an IDevID certificate held writes a persistent key
+	// at 0x81010102 on the shared daemon, so this file does not drive that
+	// case; it drives the refusal, and only on a daemon whose status shows
+	// no IDevID certificate (docs/plans/2055.md, Risks).
+	if idevid.CertPresent {
+		return
+	}
 	t.Run("LDevIDCreate", func(t *testing.T) {
-		if idevid.CertPresent {
-			// With an IDevID certificate CreateLDevID writes a persistent key
-			// at 0x81010102 on the shared daemon; docs/plans/2055.md holds
-			// this case until the daemon's state at start is read from a run.
-			t.Skip("IDevID certificate present: the LDevID write waits for the daemon state at start (docs/plans/2055.md, Risks)")
-		}
-		// No IDevID certificate: CreateLDevID refuses before it creates a key
+		// Pin the daemon's state at the start of the case: no IDevID
+		// certificate, so CreateLDevID refuses before it creates a key
 		// (no CA configured, or no proven IDevID) and writes nothing.
+		start, err := adapter.Status(ctx)
+		require.NoError(t, err)
+		pinned, ok := start.Object("IDevID")
+		require.True(t, ok)
+		require.False(t, pinned.CertPresent, "the daemon holds no IDevID certificate at the start of the case")
+
 		out := filepath.Join(t.TempDir(), "ldevid.pem")
-		_, err := adapter.LDevIDCreate(ctx, "identity-cli-ldevid", out)
+		_, err = adapter.LDevIDCreate(ctx, "identity-cli-ldevid", out)
 		require.Error(t, err, "tpm idevid ldevid create exits non-zero without an IDevID certificate")
 		assert.Contains(t, err.Error(), "failed to create LDevID")
 		assert.NoFileExists(t, out, "a refused LDevID writes no certificate")
