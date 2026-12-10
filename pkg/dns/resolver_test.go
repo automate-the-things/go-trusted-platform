@@ -24,12 +24,12 @@ import (
 func TestPrimaryServer_WithServers(t *testing.T) {
 	cfg := &ResolverConfig{
 		Servers: []ResolverServer{
-			{Address: "10.0.0.1", Port: 8053},
-			{Address: "10.0.0.2", Port: 53},
+			{Address: "198.51.100.1", Port: 8053},
+			{Address: "198.51.100.2", Port: 53},
 		},
 	}
 	result := cfg.PrimaryServer()
-	assert.Equal(t, "10.0.0.1:8053", result)
+	assert.Equal(t, "198.51.100.1:8053", result)
 }
 
 func TestPrimaryServer_Empty(t *testing.T) {
@@ -41,11 +41,11 @@ func TestPrimaryServer_Empty(t *testing.T) {
 func TestPrimaryServerDnsmasq_Format(t *testing.T) {
 	cfg := &ResolverConfig{
 		Servers: []ResolverServer{
-			{Address: "192.168.1.1", Port: 8053},
+			{Address: "192.0.2.1", Port: 8053},
 		},
 	}
 	result := cfg.PrimaryServerDnsmasq()
-	assert.Equal(t, "192.168.1.1#8053", result)
+	assert.Equal(t, "192.0.2.1#8053", result)
 }
 
 func TestPrimaryServerDnsmasq_Empty(t *testing.T) {
@@ -57,7 +57,7 @@ func TestPrimaryServerDnsmasq_Empty(t *testing.T) {
 func TestNameservers_WithLocalForwarder(t *testing.T) {
 	cfg := &ResolverConfig{
 		Servers: []ResolverServer{
-			{Address: "10.0.0.1", Port: 8053},
+			{Address: "198.51.100.1", Port: 8053},
 		},
 		LocalForwarder: &LocalForwarderConfig{
 			Enabled:   true,
@@ -72,25 +72,25 @@ func TestNameservers_WithLocalForwarder(t *testing.T) {
 func TestNameservers_WithoutLocalForwarder(t *testing.T) {
 	cfg := &ResolverConfig{
 		Servers: []ResolverServer{
-			{Address: "10.0.0.1", Port: 53},
-			{Address: "10.0.0.2", Port: 53},
+			{Address: "198.51.100.1", Port: 53},
+			{Address: "198.51.100.2", Port: 53},
 		},
 	}
 	result := cfg.Nameservers()
-	assert.Equal(t, []string{"10.0.0.1", "10.0.0.2"}, result)
+	assert.Equal(t, []string{"198.51.100.1", "198.51.100.2"}, result)
 }
 
 func TestNameservers_WithDisabledLocalForwarder(t *testing.T) {
 	cfg := &ResolverConfig{
 		Servers: []ResolverServer{
-			{Address: "10.0.0.1", Port: 8053},
+			{Address: "198.51.100.1", Port: 8053},
 		},
 		LocalForwarder: &LocalForwarderConfig{
 			Enabled: false,
 		},
 	}
 	result := cfg.Nameservers()
-	assert.Equal(t, []string{"10.0.0.1"}, result)
+	assert.Equal(t, []string{"198.51.100.1"}, result)
 }
 
 func TestNameservers_Empty(t *testing.T) {
@@ -185,7 +185,7 @@ func TestValidate_InvalidPortZero(t *testing.T) {
 func TestValidate_InvalidPortTooHigh(t *testing.T) {
 	cfg := &ResolverConfig{
 		Servers: []ResolverServer{
-			{Address: "10.0.0.1", Port: 70000},
+			{Address: "198.51.100.1", Port: 70000},
 		},
 	}
 	err := cfg.Validate()
@@ -198,7 +198,7 @@ func TestValidate_InvalidPortTooHigh(t *testing.T) {
 func TestValidate_InvalidPortNegative(t *testing.T) {
 	cfg := &ResolverConfig{
 		Servers: []ResolverServer{
-			{Address: "10.0.0.1", Port: -1},
+			{Address: "198.51.100.1", Port: -1},
 		},
 	}
 	err := cfg.Validate()
@@ -268,9 +268,9 @@ func TestResolverErrorMessages(t *testing.T) {
 	})
 
 	t.Run("ErrInvalidResolverPort", func(t *testing.T) {
-		err := ErrInvalidResolverPort{Address: "10.0.0.1", Port: 99999}
+		err := ErrInvalidResolverPort{Address: "198.51.100.1", Port: 99999}
 		assert.Contains(t, err.Error(), "99999")
-		assert.Contains(t, err.Error(), "10.0.0.1")
+		assert.Contains(t, err.Error(), "198.51.100.1")
 	})
 
 	t.Run("ErrInvalidResolverAddress", func(t *testing.T) {
