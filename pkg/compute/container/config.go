@@ -203,11 +203,6 @@ type ServiceConfig struct {
 
 // StandaloneConfig contains configuration for standalone service mode.
 type StandaloneConfig struct {
-	// InitSystemOverride overrides the auto-detected init system.
-	// Values: "systemd", "rc", "runit"
-	// If empty, the init system is auto-detected from the OS.
-	InitSystemOverride string `json:"init_system,omitempty" yaml:"init_system,omitempty"`
-
 	// ServicePath is the path where the service file is written.
 	// If empty, a default path is used based on the init system.
 	ServicePath string `json:"service_path,omitempty" yaml:"service_path,omitempty"`
@@ -619,18 +614,6 @@ func (c *ServiceConfig) Validate() error {
 func (c *StandaloneConfig) Validate() error {
 	if c == nil {
 		return nil
-	}
-
-	// Validate init system override if specified
-	if c.InitSystemOverride != "" {
-		validInitSystems := map[string]bool{
-			"systemd": true,
-			"rc":      true,
-			"runit":   true,
-		}
-		if !validInitSystems[c.InitSystemOverride] {
-			return ErrUnsupportedInitSystem
-		}
 	}
 
 	// Validate restart policy if specified
