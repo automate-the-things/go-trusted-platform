@@ -9,4 +9,4 @@ The relying-party view for a tenant's auditor, on native units, Pods and hosted 
 
 ## Acceptance
 
-Serve an auditor a bundle per node or unit instance (the evidence, the reference values it was appraised against, the verdict and the transparency-log proofs) that the published open-source verifier checks offline without trusting the provider.
+Serve an operator or an auditor, on the platform API, the manifest bundle of go-xkms `manifest-bundle-verifier` per node, unit instance or service, which the published open-source verifier checks offline without trusting the provider; the per-service read in front of a workload is `manifest-endpoint`, in the same bundle format.
