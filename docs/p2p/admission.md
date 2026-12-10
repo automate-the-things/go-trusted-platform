@@ -35,7 +35,7 @@ authenticator lost, a quorum of recovery shares enrols a new administrator.
 With both lost, the tenant is lost: no operator can open the cell.
 
 Account limits (accounts per client address and per authenticator, cells per
-tenant) are governed parameters; their first values are open decision D16.
+tenant) are governed parameters; their first values are set in each owning project's engineering page from the stage 0 load tests and then voted onto the governed list.
 
 ## 2. Operators
 
@@ -86,8 +86,12 @@ suspended until the governed grace window passes ([ingress.md](ingress.md) §4).
 
 ## 4. Qualifying hardware
 
-Which hardware classes qualify for admission is a governed list. Its first
-content is open decision D7. Whatever qualifies must stop one cloud account
+Which hardware classes qualify for admission is a governed list. A class is a
+value from go-xkms's registry of evidence formats; a new hardware platform is
+a new registered format with its trust anchor and reference values, with no
+change to admission. The cell-host and workload-host roles require a
+confidential class. Which classes are first on the list for each role is open
+decision D7. Whatever qualifies must stop one cloud account
 from minting many nodes: a virtual TPM qualifies only inside a confidential VM
 whose report the verifier appraises.
 
