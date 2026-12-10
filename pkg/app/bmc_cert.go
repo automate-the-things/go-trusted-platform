@@ -97,6 +97,57 @@ type bmcDeployer interface {
 // Empty KeyConfig defaults to ECDSA P-256 — the recommended baseline
 // for BMC certs: fast, compact, widely supported by modern BMC
 // firmware.
+// toCommonKeyConfig converts the bmc-local key block (pkg/bmc imports no
+// core package, #2994) to the core's common.KeyConfig. nil maps to nil.
+func toCommonKeyConfig(k *bmc.KeyConfig) *common.KeyConfig {
+	if k == nil {
+		return nil
+	}
+	out := &common.KeyConfig{
+		CN:                 k.CN,
+		Debug:              k.Debug,
+		Hash:               k.Hash,
+		KeyAlgorithm:       k.KeyAlgorithm,
+		Password:           k.Password,
+		PlatformPolicy:     k.PlatformPolicy,
+		SignatureAlgorithm: k.SignatureAlgorithm,
+		StoreType:          k.StoreType,
+		Exportable:         k.Exportable,
+	}
+	if k.PasswordCache != nil {
+		out.PasswordCache = &common.PasswordCacheConfig{Enabled: k.PasswordCache.Enabled, TTL: k.PasswordCache.TTL}
+	}
+	if k.ECCConfig != nil {
+		out.ECCConfig = &common.ECCConfig{Curve: k.ECCConfig.Curve}
+	}
+	if k.RSAConfig != nil {
+		out.RSAConfig = &common.RSAConfig{KeySize: k.RSAConfig.KeySize}
+	}
+	if k.AESConfig != nil {
+		out.AESConfig = &common.AESConfig{KeySize: k.AESConfig.KeySize, NonceSize: k.AESConfig.NonceSize}
+	}
+	return out
+}
+
+// toCommonIdentity converts the bmc-local certificate block to the core's
+// common.Identity. nil maps to nil.
+func toCommonIdentity(id *bmc.Identity) *common.Identity {
+	if id == nil {
+		return nil
+	}
+	out := &common.Identity{SANS: id.SANS, Subject: id.Subject, Valid: id.Valid}
+	if id.ACME != nil {
+		out.ACME = &common.ACMEIdentityConfig{
+			Challenge:  id.ACME.Challenge,
+			AuthzType:  id.ACME.AuthzType,
+			AuthzValue: id.ACME.AuthzValue,
+			Renew:      id.ACME.Renew,
+			CrossSign:  id.ACME.CrossSign,
+		}
+	}
+	return out
+}
+
 func generateBMCKeyPair(keyCfg *common.KeyConfig) (crypto.Signer, *memguard.MemoryEnclave, error) {
 	alg := "ECDSA"
 	curve := "P-256"
@@ -423,7 +474,7 @@ func issueBMCCertificateCore(
 		return nil, ErrMissingLocalCAIssuer
 	}
 
-	privKey, keyPEM, err := generateBMCKeyPair(bmcCfg.Key)
+	privKey, keyPEM, err := generateBMCKeyPair(toCommonKeyConfig(bmcCfg.Key))
 	if err != nil {
 		return nil, err
 	}

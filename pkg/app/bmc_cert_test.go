@@ -270,7 +270,7 @@ func TestNamedCurve(t *testing.T) {
 func TestBuildBMCSubjectAltNames_ExplicitSANS(t *testing.T) {
 	sans := &quicbaasca.CASubjectAlternativeNames{DNS: []string{"a", "b"}}
 	cfg := &bmc.Config{
-		Certificate: &common.Identity{
+		Certificate: &bmc.Identity{
 			SANS:    sans,
 			Subject: quicbaasca.CASubject{CommonName: "ignored"},
 		},
@@ -283,7 +283,7 @@ func TestBuildBMCSubjectAltNames_ExplicitSANS(t *testing.T) {
 
 func TestBuildBMCSubjectAltNames_DerivedFromCN(t *testing.T) {
 	cfg := &bmc.Config{
-		Certificate: &common.Identity{
+		Certificate: &bmc.Identity{
 			Subject: quicbaasca.CASubject{CommonName: "bmc01.internal"},
 		},
 	}
@@ -363,7 +363,7 @@ func TestBuildBMCCSR_SignsWithPrivKey(t *testing.T) {
 func TestBuildBMCCSR_IncludesIPs(t *testing.T) {
 	priv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	cfg := &bmc.Config{
-		Certificate: &common.Identity{
+		Certificate: &bmc.Identity{
 			Subject: quicbaasca.CASubject{CommonName: "bmc01.internal"},
 			SANS: &quicbaasca.CASubjectAlternativeNames{
 				DNS: []string{"bmc01.internal"},
@@ -415,7 +415,7 @@ func TestBuildBMCACMERequest_OK(t *testing.T) {
 }
 
 func TestBuildBMCACMERequest_MissingACME(t *testing.T) {
-	cfg := &bmc.Config{Certificate: &common.Identity{Subject: quicbaasca.CASubject{CommonName: "x"}}}
+	cfg := &bmc.Config{Certificate: &bmc.Identity{Subject: quicbaasca.CASubject{CommonName: "x"}}}
 	_, err := buildBMCACMERequest(context.Background(), cfg, nil, &fakeDNS{}, 60, nil)
 	if !errors.Is(err, ErrMissingACMEConfig) {
 		t.Errorf("err = %v, want ErrMissingACMEConfig", err)
@@ -710,15 +710,15 @@ func minimalCertConfig(cn string) *bmc.Config {
 		Username: "admin",
 		Password: "x",
 		Protocol: bmc.ProtocolIPMI,
-		Certificate: &common.Identity{
+		Certificate: &bmc.Identity{
 			Subject: quicbaasca.CASubject{CommonName: cn},
-			ACME: &common.ACMEIdentityConfig{
+			ACME: &bmc.ACMEConfig{
 				AuthzType:  "dns",
 				AuthzValue: cn,
 				Challenge:  "dns-01",
 			},
 		},
-		Key: &common.KeyConfig{
+		Key: &bmc.KeyConfig{
 			KeyAlgorithm: "ECDSA",
 			CN:           cn,
 		},
