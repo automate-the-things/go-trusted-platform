@@ -27,8 +27,9 @@
   and the API front door's first request.
 - On a site's unicast address: every long-lived session (device sessions,
   administrator sessions, Raft between nodes).
-- At stages 0 to 2 only company sites announce. Whether operators ever announce
-  the company's prefix is open decision D11.
+- At stages 0 to 2 only company sites announce. Operators announcing the
+  network's prefix is outside committed scope until a routing-registry and
+  legal review.
 
 ## 3. From anycast to a site address
 
@@ -82,7 +83,7 @@ reusing the pattern that admits and revokes overlay endpoints on a fresh verdict
 - Pre-authentication limits per client address use go-qrdb's `rate-limit`
   mechanism, configured in the transport that owns each listener.
 - Per-identity limits apply after authentication. All limits are governed
-  parameters; their first values are open decision D16.
+  parameters; their first values are set in each owning project's engineering page from the stage 0 load tests and then voted onto the governed list.
 
 ## 7. Bootstrap and reachability
 

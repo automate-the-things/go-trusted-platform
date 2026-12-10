@@ -50,6 +50,17 @@ type fakeSupervisor struct {
 
 	// unsupervised are the services that have not moved out of process.
 	unsupervised map[string]bool
+
+	// views are the supervisor views ServiceProcessView returns.
+	views map[string]ProcessView
+}
+
+func (f *fakeSupervisor) ServiceProcessView(service string) (ProcessView, error) {
+	view, ok := f.views[service]
+	if !ok {
+		return ProcessView{}, errors.New("no process places " + service)
+	}
+	return view, nil
 }
 
 func newFakeSupervisor() *fakeSupervisor {
@@ -62,6 +73,8 @@ func newFakeSupervisor() *fakeSupervisor {
 		snapshots: map[string]*gwstate.Snapshot{},
 
 		unsupervised: map[string]bool{},
+
+		views: map[string]ProcessView{},
 	}
 }
 
@@ -547,4 +560,46 @@ func TestServiceReports_OneEntryPerHandlerInRegistrationOrder(t *testing.T) {
 	assert.True(t, reports[0].Active)
 	assert.NoError(t, reports[0].Health)
 	assert.Error(t, reports[2].Health)
+}
+
+// The row's "restart with backoff, sd_notify-style readiness and health"
+// is only visible to an operator through the report: a supervised service
+// carries its process's supervisor view (#2610 slice 4), and a service
+// that still runs in-process carries none rather than an invented one.
+func TestServiceReports_CarrySupervisorView(t *testing.T) {
+	sup := newFakeSupervisor()
+	sup.unsupervised[ServiceManagementVPN] = true
+	view := ProcessView{
+		Process:          "datapath",
+		State:            ProcessBackoff,
+		PID:              0,
+		RestartsInWindow: 2,
+		Backoff:          4 * time.Second,
+		LastExit:         errors.New("signal: killed"),
+		LastStatus:       "programming flows",
+		Memory:           &ProcessMemory{Current: 1 << 20, Peak: 8 << 20, HasPeak: true, OOMKill: 1},
+	}
+	sup.views[ServiceFirewall] = view
+	sup.views[ServiceNAT] = ProcessView{Process: "datapath", State: ProcessRunning, PID: 4242}
+	gw := newSupervisedGateway(t, sup)
+
+	byName := map[string]ServiceReport{}
+	for _, report := range gw.ServiceReports() {
+		byName[report.Name] = report
+	}
+	require.NotNil(t, byName[ServiceFirewall].Process)
+	assert.Equal(t, view, *byName[ServiceFirewall].Process)
+	require.NotNil(t, byName[ServiceNAT].Process)
+	assert.Equal(t, ProcessRunning, byName[ServiceNAT].Process.State)
+	assert.Equal(t, 4242, byName[ServiceNAT].Process.PID)
+	assert.Nil(t, byName[ServiceManagementVPN].Process, "an in-process service has no supervisor view")
+
+	// A supervisor that cannot say (an unplaced service) leaves the view
+	// out; the report's Active and Health still say what is known.
+	delete(sup.views, ServiceNAT)
+	for _, report := range gw.ServiceReports() {
+		if report.Name == ServiceNAT {
+			assert.Nil(t, report.Process)
+		}
+	}
 }

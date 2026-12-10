@@ -62,6 +62,52 @@ func TestClassTable_DatapathStartsTunnelsBeforeFHRP(t *testing.T) {
 	require.GreaterOrEqual(t, slices.Index(got, gateway.ServiceTunnels), 0)
 }
 
+// Slice 12 of #2610 (supervisor.md (b)): hostfw leaves the datapath for a
+// kernel-class process of its own that keeps CAP_NET_ADMIN alone. It
+// replaces one nftables table over netlink, so it opens AF_UNIX for its IPC
+// and AF_NETLINK and nothing else; it reconciles no section of the desired
+// document and keeps no state directory.
+func TestClassTable_HostFWRunsAlone(t *testing.T) {
+	def, err := DefinitionForService(gateway.ServiceHostFW)
+	require.NoError(t, err)
+	assert.Equal(t, gateway.ServiceHostFW, def.Name)
+	assert.Equal(t, ClassKernel, def.Class)
+	assert.Equal(t, []string{gateway.ServiceHostFW}, def.Services)
+	assert.Equal(t, []uintptr{unix.CAP_NET_ADMIN}, def.Capabilities)
+	assert.ElementsMatch(t, []uint32{unix.AF_UNIX, unix.AF_NETLINK}, def.AddressFamilies)
+	assert.True(t, def.Supervised)
+	assert.False(t, def.Unprivileged, "a kernel-class process stays root with its bounded capability")
+	assert.False(t, def.ReconcilesDesired, "the desired document has no hostfw section")
+	assert.Empty(t, def.StateDir)
+	assert.Empty(t, def.Follows)
+
+	// No lower than the share of the datapath's limits it had: one of the
+	// eight services the datapath hosted.
+	datapath, err := DefinitionByName("datapath")
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, def.MemoryMax, datapath.MemoryMax/8)
+	assert.NotEmpty(t, def.CPUMax)
+}
+
+// nat64 and tunnels stay in the datapath until what keeps them there moves
+// (docs/plans/2610.md, slice 12 build note): platformd reaches nat64 only on
+// the datapath socket, and fhrp groups naming a tunnel interface need tunnels
+// started first in the same process.
+func TestClassTable_DatapathHostsTheServicesThatNeedIt(t *testing.T) {
+	datapath, err := DefinitionByName("datapath")
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		gateway.ServiceFirewall,
+		gateway.ServiceNAT,
+		gateway.ServiceLoadBalancer,
+		gateway.ServiceNAT64,
+		gateway.ServiceTunnels,
+		gateway.ServiceFHRP,
+		gateway.ServiceOverlay,
+	}, datapath.Services)
+	assert.NotContains(t, datapath.Services, gateway.ServiceHostFW)
+}
+
 // The datapath hosts the FHRP speaker, whose announcer sends the IPv4
 // takeover's gratuitous ARP over AF_PACKET; no other process may open it.
 func TestClassTable_DatapathOpensAFPacket(t *testing.T) {

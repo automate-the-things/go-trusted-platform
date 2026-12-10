@@ -126,7 +126,7 @@ const testManifest = `nodes:
   - mac: "aa:bb:cc:dd:ee:01"
     role: "control-plane"
     hostname: "cp-01"
-  - mac: "dc:a6:32:01:36:c2"
+  - mac: "dc:a6:32:00:53:01"
     role: "worker"
     hostname: "pi-01"
     architecture: "arm64"
@@ -187,7 +187,7 @@ func TestHandleDeviceBootScript_RaspberryPiNodeBootsItsSet(t *testing.T) {
 	server, err := newTestContainer(t, testManifest, piSet(), virtSet())
 	require.NoError(t, err)
 
-	code, body := deviceScript(t, server, "/boot/device/dc-a6-32-01-36-c2.ipxe")
+	code, body := deviceScript(t, server, "/boot/device/dc-a6-32-00-53-01.ipxe")
 	require.Equal(t, http.StatusOK, code, "iPXE's dashed ${mac:hexhyp} resolves")
 	assert.Contains(t, body, "kernel http://198.51.100.1:8080/data/media/aarch64-rpi/vmlinuz-rpi ")
 	assert.Contains(t, body, "initrd http://198.51.100.1:8080/data/media/aarch64-rpi/initramfs-rpi")
@@ -228,9 +228,9 @@ func TestDeviceBootInfo_MatchesTheIPXERoute(t *testing.T) {
 	// script: the same lookup, the same generator.
 	server, err := newTestContainer(t, testManifest, piSet(), virtSet())
 	require.NoError(t, err)
-	info, err := server.deviceBootInfo("dc:a6:32:01:36:c2")
+	info, err := server.deviceBootInfo("dc:a6:32:00:53:01")
 	require.NoError(t, err)
-	_, body := deviceScript(t, server, "/boot/device/dc:a6:32:01:36:c2.ipxe")
+	_, body := deviceScript(t, server, "/boot/device/dc:a6:32:00:53:01.ipxe")
 	assert.Equal(t, server.scriptGen.GenerateScript(info), body)
 
 	_, err = server.deviceBootInfo("00:00:00:00:00:00")
@@ -451,7 +451,7 @@ func TestNodeBootArgs_DisklessNBDNode(t *testing.T) {
 	selector := disklessroot.ParamBootModel + "=" + nbd.BootModel
 	server := nbd.ParamServer + "=198.51.100.1:10809"
 
-	args, err := nodeBootArgs(&ManifestEntry{MAC: "dc:a6:32:01:36:c2", Hostname: "nbd-01", BootModel: nbd.BootModel}, set, config)
+	args, err := nodeBootArgs(&ManifestEntry{MAC: "dc:a6:32:00:53:01", Hostname: "nbd-01", BootModel: nbd.BootModel}, set, config)
 	require.NoError(t, err, "an NBD root needs no diskless root in the set")
 	assert.True(t, strings.HasSuffix(args, " "+selector+" "+server), "the node is told its boot model and the export server's listener: %s", args)
 	assert.Contains(t, args, "alpine_start=autoinstall", "it boots the set's installer, which installs onto the export")
@@ -475,7 +475,7 @@ func TestNodeBootArgs_DisklessNBDNode(t *testing.T) {
 }
 
 func TestNodeBootArgs_NBDServerAddress(t *testing.T) {
-	entry := &ManifestEntry{MAC: "dc:a6:32:01:36:c2", Hostname: "nbd-01", BootModel: nbd.BootModel}
+	entry := &ManifestEntry{MAC: "dc:a6:32:00:53:01", Hostname: "nbd-01", BootModel: nbd.BootModel}
 	tests := []struct {
 		listenAddr string
 		want       string
@@ -495,7 +495,7 @@ func TestNodeBootArgs_NBDServerAddress(t *testing.T) {
 }
 
 func TestNodeBootArgs_NBDServerAddressUnknown(t *testing.T) {
-	entry := &ManifestEntry{MAC: "dc:a6:32:01:36:c2", Hostname: "nbd-01", BootModel: nbd.BootModel}
+	entry := &ManifestEntry{MAC: "dc:a6:32:00:53:01", Hostname: "nbd-01", BootModel: nbd.BootModel}
 	for _, config := range []*ServerConfig{
 		{},                                     // no listener and no provisioning address
 		{NBD: NBDConfig{ListenAddr: ":10809"}}, // a wildcard bind and no provisioning address
@@ -646,11 +646,11 @@ func TestExtractMACFromPath(t *testing.T) {
 
 func TestExtractMACFromPath_InstalledUKIRoute(t *testing.T) {
 	for path, want := range map[string]string{
-		"/boot/uki/DC-A6-32-01-36-C2.efi":    "dc:a6:32:01:36:c2",
-		"/boot/uki/dc:a6:32:01:36:c2.efi":    "dc:a6:32:01:36:c2",
-		"/boot/uki/dc:a6:32:01:36:c2.ipxe":   "",
+		"/boot/uki/DC-A6-32-00-53-01.efi":    "dc:a6:32:00:53:01",
+		"/boot/uki/dc:a6:32:00:53:01.efi":    "dc:a6:32:00:53:01",
+		"/boot/uki/dc:a6:32:00:53:01.ipxe":   "",
 		"/boot/uki/../tpm2/installer.luks":   "",
-		"/boot/device/dc:a6:32:01:36:c2.efi": "",
+		"/boot/device/dc:a6:32:00:53:01.efi": "",
 	} {
 		if got := extractMACFromPath(path, installedUKIRoute, installedUKISuffix); got != want {
 			t.Errorf("extractMACFromPath(%q) = %q, want %q", path, got, want)
