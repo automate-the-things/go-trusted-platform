@@ -34,6 +34,47 @@ func NewEABBinding(logger *slog.Logger, conn *ConnectionBinding) *EABBinding {
 	return &EABBinding{logger: logger, conn: conn}
 }
 
+// EABCapability says whether the server offers one EAB operation and, when it
+// does not, why. Op carries the operation names of the server's
+// /api/v1/capabilities answer, so the desktop view and the web page gate the
+// same controls.
+type EABCapability struct {
+	Op      string `json:"op"`
+	Enabled bool   `json:"enabled"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// eabOps are the EAB operations the desktop view offers, by capability name.
+var eabOps = []string{
+	"GET /api/v1/eab/credentials",
+	"POST /api/v1/eab/credentials",
+	"GET /api/v1/eab/credentials/{id:[0-9]+}",
+	"POST /api/v1/eab/credentials/{id:[0-9]+}/revoke",
+	"DELETE /api/v1/eab/credentials/{id:[0-9]+}",
+	"GET /api/v1/eab/credentials/key/{key}",
+	"POST /api/v1/eab/credentials/validate",
+	"GET /api/v1/eab/credentials/{id:[0-9]+}/qrcode",
+	"GET /api/v1/eab/credentials/{id:[0-9]+}/url",
+	"POST /api/v1/eab/credentials/{id:[0-9]+}/used",
+	"POST /api/v1/eab/credentials/cleanup",
+}
+
+// Capabilities reports, per EAB operation, whether the connected server
+// serves it; a refused operation carries the reason (no connection, or no
+// EAB service on the server). The view disables the control and shows it.
+func (b *EABBinding) Capabilities() []EABCapability {
+	_, err := b.eabClient()
+	caps := make([]EABCapability, 0, len(eabOps))
+	for _, op := range eabOps {
+		c := EABCapability{Op: op, Enabled: err == nil}
+		if err != nil {
+			c.Reason = err.Error()
+		}
+		caps = append(caps, c)
+	}
+	return caps
+}
+
 // eabClient returns the connection's EAB service client, or an error when
 // there is no connection or the connection does not serve EAB.
 func (b *EABBinding) eabClient() (platformv1.EABServiceClient, error) {

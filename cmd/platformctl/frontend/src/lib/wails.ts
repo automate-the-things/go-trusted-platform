@@ -60,6 +60,14 @@ export interface EABBindingInterface {
   GetCredentialQRCode(id: number, size: number): Promise<string>;
   GetEnrollmentURL(id: number, path: string): Promise<string>;
   CleanupExpiredCredentials(tenantID: string): Promise<number>;
+  Capabilities(): Promise<EABCapability[]>;
+}
+
+/** One EAB operation the server offers or refuses, with the reason. */
+export interface EABCapability {
+  op: string;
+  enabled: boolean;
+  reason?: string;
 }
 
 /** RegistryBinding (cmd/platformctl/bindings_registry.go): RegistryService ops. */

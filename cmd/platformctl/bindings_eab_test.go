@@ -637,6 +637,33 @@ func TestEABBinding_NeedsAConnection(t *testing.T) {
 	}
 }
 
+// Every EAB operation is offered over a connection that serves EAB.
+func TestEABBinding_CapabilitiesEnabledWithTheService(t *testing.T) {
+	caps := eabBindingOver(t, &eabServer{}).Capabilities()
+	if len(caps) != len(eabOps) {
+		t.Fatalf("capabilities = %d, want %d", len(caps), len(eabOps))
+	}
+	for _, c := range caps {
+		if !c.Enabled || c.Reason != "" {
+			t.Fatalf("capability %v, want enabled with no reason", c)
+		}
+	}
+}
+
+// With no connection every EAB operation is refused with the reason.
+func TestEABBinding_CapabilitiesRefusedWithTheReason(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	caps := NewEABBinding(logger, NewConnectionBinding(logger)).Capabilities()
+	if len(caps) != len(eabOps) {
+		t.Fatalf("capabilities = %d, want %d", len(caps), len(eabOps))
+	}
+	for _, c := range caps {
+		if c.Enabled || c.Reason == "" {
+			t.Fatalf("capability %v, want refused with a reason", c)
+		}
+	}
+}
+
 // The desktop window exposes the EAB binding to its frontend, sharing the
 // window's connection.
 func TestNewGUIBindings_ExposesTheEABBinding(t *testing.T) {
