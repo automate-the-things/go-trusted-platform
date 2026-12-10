@@ -20,6 +20,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -145,6 +146,46 @@ func TestContainerPolicyEvaluator_InvalidCustom_Refused(t *testing.T) {
 	}
 	if err := evaluator.LoadPolicies(context.Background()); !errors.Is(err, ErrPolicyLoadFailed) {
 		t.Fatalf("LoadPolicies: got %v, want ErrPolicyLoadFailed", err)
+	}
+}
+
+// A load that fails part-way leaves none of its modules loaded: module A
+// loads, B fails, and A is neither evaluated nor left behind by Close.
+func TestContainerPolicyEvaluator_LoadPolicies_AllOrNone(t *testing.T) {
+	dir := t.TempDir()
+	for _, sub := range []string{"a", "b"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a", "ns.rego"), []byte(customModule), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b", "bad.rego"), []byte("not rego!!!"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	engine := newSharedEngine(t)
+	evaluator, err := NewContainerPolicyEvaluator(PolicyConfig{CustomPolicyDir: dir}, engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := evaluator.LoadPolicies(ctx); !errors.Is(err, ErrPolicyLoadFailed) {
+		t.Fatalf("LoadPolicies: got %v, want ErrPolicyLoadFailed", err)
+	}
+	const name = "container_custom_a_ns"
+	if _, err := engine.GetPolicy(name); err == nil {
+		t.Fatalf("a failed load left %s in the shared engine", name)
+	}
+	decision, err := evaluator.Evaluate(ctx, OPAPolicyInput{Namespace: "blocked"})
+	if err == nil && slices.Contains(decision.Denied, name+": namespace blocked") {
+		t.Errorf("a failed load's module was evaluated: %+v", decision)
+	}
+	if err := evaluator.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.GetPolicy(name); err == nil {
+		t.Errorf("Close left %s in the shared engine", name)
 	}
 }
 

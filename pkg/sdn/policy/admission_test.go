@@ -60,6 +60,23 @@ func TestValidateAdmissionZone_Refused(t *testing.T) {
 	}
 }
 
+// allowAllDecider admits every port: a decider silent on the admission zone.
+type allowAllDecider struct{}
+
+func (allowAllDecider) DecidePort(context.Context, PortEvidence) (*PortDecision, error) {
+	return &PortDecision{Allowed: true}, nil
+}
+
+// TestValidateAdmissionZone_EmptyRefused refuses an empty zone before the
+// decider is asked, even when the decider would admit it.
+func TestValidateAdmissionZone_EmptyRefused(t *testing.T) {
+	err := ValidateAdmissionZone(context.Background(), allowAllDecider{}, zone.Defaults(), "")
+	var target ErrAdmissionZone
+	require.True(t, errors.As(err, &target), "got %v", err)
+	assert.Equal(t, zone.Zone(""), target.Zone)
+	assert.Equal(t, admissionUndeclared, target.Reason)
+}
+
 // TestValidateAdmissionZone_ControlPlaneBehindPrivilegedPath admits onto
 // control-plane only when the zone set opens an audited path into it.
 func TestValidateAdmissionZone_ControlPlaneBehindPrivilegedPath(t *testing.T) {
