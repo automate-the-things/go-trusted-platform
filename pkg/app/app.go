@@ -39,6 +39,7 @@ import (
 	"gopkg.in/yaml.v2"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-trusted-platform/internal/platformpolicy"
 
 	// QuicBaaS ObjectStorage client
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
@@ -3725,7 +3726,7 @@ func (app *App) initWebServiceKeyAttributes(ctx context.Context, wsConfig *v1.Co
 	// Set up PlatformPassword before any certificate operations if PlatformPolicy is enabled.
 	// This is needed both for loading existing certs and creating new ones.
 	var platformPassword xkmssdk.Password
-	if keyAttrs.PlatformPolicy && app.TPM != nil && app.PlatformKS != nil {
+	if platformpolicy.Enabled(keyAttrs) && app.TPM != nil && app.PlatformKS != nil {
 		// Ensure parent SRK attributes are set
 		if keyAttrs.Parent == nil {
 			keyAttrs.Parent = app.PlatformKS.SRKAttributes()
