@@ -14,321 +14,81 @@
 package pxe
 
 import (
-	"context"
-	"errors"
 	"fmt"
-	"net"
 	"time"
 )
 
-// pxeSystemTenant is the tenant a PXE device carries until enrolment. The
-// owner/TA answer on system-tenant families (row #2424) may replace it with a
-// tenant carried from discovery; until then every device is system-tenant.
-const pxeSystemTenant = "system"
+// DeviceStore persists PXE device records so they outlive the process
+// (docs/SPEC.md:23: platform state lives in the deployment datastore, #2028).
+// A record is the whole DeviceInfo: lifecycle state, retry count, event
+// history and the identity binding (certificate serial) travel together.
+type DeviceStore interface {
+	// SaveDevice writes the device record, replacing any record with its ID.
+	SaveDevice(device *DeviceInfo) error
+	// DeleteDevice removes the record with deviceID; a missing record is no error.
+	DeleteDevice(deviceID string) error
+	// LoadDevices returns every stored record.
+	LoadDevices() ([]*DeviceInfo, error)
+}
 
-// NewStateManager returns a StateManager whose devices live on a
-// durable qrdb KV store. Every device on the store is loaded at construction,
-// so a manager rebuilt on the same store (a restart, or another cluster
-// member) sees each device with its state and version. Register, Transition,
-// UpdateDevice and Unregister write through the store, and a state change is
-// a store CompareAndSwap on the device version: on a conflict the manager
-// re-reads the stored record and re-validates the transition.
-//
-// NewMemoryStateManager keeps the in-memory map only, for tests.
-func NewStateManager(ctx context.Context, kv DeviceKV) (*StateManager, error) {
-	store, err := newDeviceStore(kv)
-	if err != nil {
-		return nil, err
-	}
+// NewStateManagerWithStore creates a StateManager that writes every device
+// change through to store and starts from the records already in it. A nil
+// store gives the in-memory manager of NewStateManager.
+func NewStateManagerWithStore(store DeviceStore) (*StateManager, error) {
 	sm := newStateManager(time.Now)
-	sm.store = store
-	recs, err := store.List(ctx)
+	if store == nil {
+		return sm, nil
+	}
+	devices, err := store.LoadDevices()
 	if err != nil {
-		return nil, fmt.Errorf("pxe: load devices: %w", err)
+		return nil, fmt.Errorf("pxe: load device records: %w", err)
 	}
-	for _, rec := range recs {
-		entry, err := entryFromRecord(rec)
-		if err != nil {
-			return nil, err
-		}
-		sm.devices.Store(rec.ID, entry)
-		sm.byMAC.Store(entry.device.MACAddress.String(), rec.ID)
-		if entry.device.PortID != "" {
-			sm.byPort.Store(entry.device.PortID, rec.ID)
+	for _, device := range devices {
+		if err := sm.restore(device); err != nil {
+			return nil, fmt.Errorf("pxe: restore device record: %w", err)
 		}
 	}
+	sm.store = store
 	return sm, nil
 }
 
-// entryFromRecord turns a stored record into a cache entry.
-func entryFromRecord(rec *PXEDevice) (*deviceEntry, error) {
-	dev := rec.Device
-	if dev == nil {
-		dev = &DeviceInfo{ID: rec.ID}
+// restore puts a stored record back in the maps as it was saved: no
+// timestamps are stamped and no event is recorded.
+func (sm *StateManager) restore(device *DeviceInfo) error {
+	if device == nil || device.ID == "" || len(device.MACAddress) == 0 {
+		return ErrInvalidConfiguration{Field: "device record", Reason: "record has no ID or MAC address"}
 	}
-	dev.ID = rec.ID
-	dev.State = rec.State
-	if len(dev.MACAddress) == 0 {
-		hw, err := net.ParseMAC(rec.MAC)
-		if err != nil {
-			return nil, ErrInvalidMACAddress{MACAddress: rec.MAC, Reason: err.Error()}
-		}
-		dev.MACAddress = hw
+	macKey := device.MACAddress.String()
+	if _, loaded := sm.devices.LoadOrStore(device.ID, &deviceEntry{device: copyDeviceInfo(device), version: 1}); loaded {
+		return ErrDeviceAlreadyExists{DeviceID: device.ID}
 	}
-	return &deviceEntry{device: dev, version: uint64(rec.Version), tenantID: rec.TenantID}, nil
-}
-
-// recordFromEntry turns a cache entry into the record the store keeps.
-func recordFromEntry(e *deviceEntry) *PXEDevice {
-	tenant := e.tenantID
-	if tenant == "" {
-		tenant = pxeSystemTenant
+	if holder, loaded := sm.byMAC.LoadOrStore(macKey, device.ID); loaded {
+		return ErrDeviceAlreadyExists{DeviceID: holder.(string), MACAddress: macKey}
 	}
-	return &PXEDevice{
-		ID:       e.device.ID,
-		MAC:      e.device.MACAddress.String(),
-		State:    e.device.State,
-		TenantID: tenant,
-		Version:  int64(e.version),
-		Device:   e.device,
-	}
-}
-
-// tenant returns the entry's owning tenant, the system tenant when unset.
-func (e *deviceEntry) tenant() string {
-	if e.tenantID == "" {
-		return pxeSystemTenant
-	}
-	return e.tenantID
-}
-
-// SetTenant assigns deviceID to tenantID (enrolment moves a device off the
-// system tenant). The change is a versioned compare-and-swap like any other
-// device write, so it is durable on a store-backed manager.
-func (sm *StateManager) SetTenant(deviceID, tenantID string) error {
-	if tenantID == "" {
-		return ErrInvalidConfiguration{Field: "tenant", Reason: "tenant ID is empty"}
-	}
-	if deviceID == "" {
-		return ErrDeviceNotFound{DeviceID: deviceID}
-	}
-	const maxRetries = 10
-	for attempt := 0; attempt < maxRetries; attempt++ {
-		entry, err := sm.loadEntry(deviceID)
-		if err != nil {
-			return err
-		}
-		if entry.tenant() == tenantID {
-			return nil
-		}
-		updated := copyDeviceInfo(entry.device)
-		updated.UpdatedAt = sm.now()
-		next := &deviceEntry{device: updated, version: entry.version + 1, tenantID: tenantID}
-		swapped, err := sm.swapEntry(deviceID, entry, next)
-		if err != nil {
-			return err
-		}
-		if swapped {
-			return nil
+	if device.PortID != "" {
+		if holder, loaded := sm.byPort.LoadOrStore(device.PortID, device.ID); loaded {
+			return ErrPortInUse{PortID: device.PortID, DeviceID: holder.(string)}
 		}
 	}
-	return ErrMaxRetriesExceeded{
-		Operation:  "SetTenant",
-		MaxRetries: maxRetries,
-		Reason:     "concurrent modification prevented update",
-	}
-}
-
-// swapEntry replaces cur with next for deviceID. Without a store it is the
-// in-memory CompareAndSwap. With a store the store's version CAS decides:
-// on a version conflict the cache is refreshed from the store and swapEntry
-// reports false so the caller re-reads and retries.
-func (sm *StateManager) swapEntry(deviceID string, cur, next *deviceEntry) (bool, error) {
-	if next.tenantID == "" {
-		next.tenantID = cur.tenantID
-	}
-	if sm.store == nil {
-		return sm.devices.CompareAndSwap(deviceID, cur, next), nil
-	}
-	ctx := context.Background()
-	rec := recordFromEntry(next)
-	err := sm.store.CompareAndSwap(ctx, rec, int64(cur.version))
-	var conflict ErrVersionConflict
-	switch {
-	case err == nil:
-		next.version = uint64(rec.Version)
-		sm.cacheNewer(deviceID, next)
-		return true, nil
-	case errors.As(err, &conflict):
-		return false, sm.refresh(ctx, deviceID)
-	default:
-		var nf ErrDeviceNotFound
-		if errors.As(err, &nf) {
-			sm.dropCached(deviceID)
-		}
-		return false, err
-	}
-}
-
-// refresh re-reads deviceID from the store into the cache. A device gone from
-// the store is dropped from the cache.
-func (sm *StateManager) refresh(ctx context.Context, deviceID string) error {
-	rec, err := sm.store.Get(ctx, deviceID)
-	if err != nil {
-		var nf ErrDeviceNotFound
-		if errors.As(err, &nf) {
-			sm.dropCached(deviceID)
-			return nil
-		}
-		return err
-	}
-	entry, err := entryFromRecord(rec)
-	if err != nil {
-		return err
-	}
-	sm.cacheNewer(deviceID, entry)
 	return nil
 }
 
-// loadEntry returns the device's current entry for a write. A store-backed
-// manager reads it from the shared store, so a peer manager that never cached
-// the device still finds it (and a device deleted by a peer is not found); the
-// in-memory manager reads its map.
-func (sm *StateManager) loadEntry(deviceID string) (*deviceEntry, error) {
+// persist writes next, the record deviceID is about to publish, to
+// the store, or deletes the record when next is nil. persist calls it under
+// saveMu before memory publishes the change, so a failed write changes
+// nothing and the store's order is memory's order.
+func (sm *StateManager) persist(deviceID string, next *DeviceInfo) error {
 	if sm.store == nil {
-		val, ok := sm.devices.Load(deviceID)
-		if !ok {
-			return nil, ErrDeviceNotFound{DeviceID: deviceID}
+		return nil
+	}
+	if next == nil {
+		if err := sm.store.DeleteDevice(deviceID); err != nil {
+			return fmt.Errorf("pxe: delete device record %s: %w", deviceID, err)
 		}
-		return val.(*deviceEntry), nil
+		return nil
 	}
-	rec, err := sm.store.Get(context.Background(), deviceID)
-	if err != nil {
-		var nf ErrDeviceNotFound
-		if errors.As(err, &nf) {
-			sm.dropCached(deviceID)
-			return nil, ErrDeviceNotFound{DeviceID: deviceID}
-		}
-		return nil, err
+	if err := sm.store.SaveDevice(copyDeviceInfo(next)); err != nil {
+		return fmt.Errorf("pxe: save device record %s: %w", deviceID, err)
 	}
-	entry, err := entryFromRecord(rec)
-	if err != nil {
-		return nil, err
-	}
-	sm.cacheNewer(deviceID, entry)
-	return entry, nil
-}
-
-// listStored answers List from the store's state and tenant indexes, so a
-// manager lists every device on the shared store, not only those it has
-// cached. Newer records refresh the cache. stored is false only without a
-// store; a failed query is returned as err, and the caller must not answer
-// from the cache then.
-func (sm *StateManager) listStored(filter *DeviceFilter) (matched []*DeviceInfo, stored bool, err error) {
-	if sm.store == nil {
-		return nil, false, nil
-	}
-	var state ProvisioningState
-	var tenant string
-	if filter != nil {
-		state, tenant = filter.State, filter.TenantID
-	}
-	recs, err := sm.store.Query(context.Background(), state, tenant)
-	if err != nil {
-		return nil, true, err
-	}
-	matched = make([]*DeviceInfo, 0, len(recs))
-	for _, rec := range recs {
-		entry, err := entryFromRecord(rec)
-		if err != nil {
-			return nil, true, err
-		}
-		sm.cacheNewer(rec.ID, entry)
-		if filter != nil && !filter.Matches(entry.device) {
-			continue
-		}
-		matched = append(matched, entry.device)
-	}
-	return matched, true, nil
-}
-
-// portStored resolves a switch port to a device ID from the shared store, so
-// a peer manager or a restarted process sees ports registered elsewhere and
-// drops ports of devices unregistered elsewhere. stored is false only for
-// an in-memory manager, whose caller reads its port index; a store that
-// cannot be read is returned as err, never answered from that index.
-func (sm *StateManager) portStored(portID string) (id string, ok, stored bool, err error) {
-	if sm.store == nil {
-		return "", false, false, nil
-	}
-	recs, err := sm.store.List(context.Background())
-	if err != nil {
-		return "", false, true, err
-	}
-	for _, rec := range recs {
-		if rec.Device == nil || rec.Device.PortID != portID {
-			continue
-		}
-		if entry, err := entryFromRecord(rec); err == nil {
-			sm.cacheNewer(rec.ID, entry)
-		}
-		return rec.ID, true, true, nil
-	}
-	return "", false, true, nil
-}
-
-// getStored reads one device from the durable store, so a peer manager or one
-// rebuilt after a restart sees devices another manager registered or changed.
-// stored is false only when the manager has no store, and the caller reads
-// its cache; a failed read is returned as err, never answered from the
-// cache; a device the store does not hold is dropped
-// from the cache and reported not found.
-func (sm *StateManager) getStored(read func(ctx context.Context) (*PXEDevice, error), deviceID string) (dev *DeviceInfo, stored bool, err error) {
-	if sm.store == nil {
-		return nil, false, nil
-	}
-	rec, err := read(context.Background())
-	if err != nil {
-		var nf ErrDeviceNotFound
-		if errors.As(err, &nf) {
-			if deviceID != "" {
-				sm.dropCached(deviceID)
-			}
-			return nil, true, nf
-		}
-		return nil, true, err
-	}
-	entry, err := entryFromRecord(rec)
-	if err != nil {
-		return nil, true, err
-	}
-	sm.cacheNewer(rec.ID, entry)
-	return copyDeviceInfo(entry.device), true, nil
-}
-
-// cacheNewer stores e for id unless the cache already holds that version or a
-// newer one. It never re-adds a device the cache no longer has.
-func (sm *StateManager) cacheNewer(id string, e *deviceEntry) {
-	for {
-		cur, ok := sm.devices.Load(id)
-		if !ok || cur.(*deviceEntry).version >= e.version {
-			return
-		}
-		if sm.devices.CompareAndSwap(id, cur, e) {
-			return
-		}
-	}
-}
-
-// dropCached removes id and its indexes from the cache.
-func (sm *StateManager) dropCached(id string) {
-	val, ok := sm.devices.LoadAndDelete(id)
-	if !ok {
-		return
-	}
-	dev := val.(*deviceEntry).device
-	sm.byMAC.CompareAndDelete(dev.MACAddress.String(), id)
-	if dev.PortID != "" {
-		sm.byPort.CompareAndDelete(dev.PortID, id)
-	}
+	return nil
 }

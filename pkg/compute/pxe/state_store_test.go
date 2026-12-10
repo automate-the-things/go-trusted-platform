@@ -14,262 +14,205 @@
 package pxe
 
 import (
-	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
+	"sort"
+	"sync"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-func newStoreTestDeviceInfo(t *testing.T, id, mac string) *DeviceInfo {
-	t.Helper()
-	hw, err := net.ParseMAC(mac)
+// jsonDeviceStore is a DeviceStore that keeps each record as JSON, the way
+// a datastore serialises it, so a field that does not survive the round
+// trip fails the restart test (#2028).
+type jsonDeviceStore struct {
+	mu      sync.Mutex
+	records map[string][]byte
+	saveErr error
+	loadErr error
+}
+
+func newJSONDeviceStore() *jsonDeviceStore {
+	return &jsonDeviceStore{records: make(map[string][]byte)}
+}
+
+func (s *jsonDeviceStore) SaveDevice(device *DeviceInfo) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.saveErr != nil {
+		return s.saveErr
+	}
+	data, err := json.Marshal(device)
 	if err != nil {
-		t.Fatalf("ParseMAC(%q): %v", mac, err)
+		return err
 	}
-	return &DeviceInfo{ID: id, MACAddress: hw, State: StateDiscovered}
+	s.records[device.ID] = data
+	return nil
 }
 
-func newStoreBackedManager(t *testing.T, kv DeviceKV) *StateManager {
+func (s *jsonDeviceStore) DeleteDevice(deviceID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.records, deviceID)
+	return nil
+}
+
+func (s *jsonDeviceStore) LoadDevices() ([]*DeviceInfo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loadErr != nil {
+		return nil, s.loadErr
+	}
+	ids := make([]string, 0, len(s.records))
+	for id := range s.records {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	devices := make([]*DeviceInfo, 0, len(ids))
+	for _, id := range ids {
+		var d DeviceInfo
+		if err := json.Unmarshal(s.records[id], &d); err != nil {
+			return nil, err
+		}
+		devices = append(devices, &d)
+	}
+	return devices, nil
+}
+
+func mustMAC(t *testing.T, s string) net.HardwareAddr {
 	t.Helper()
-	sm, err := NewStateManager(context.Background(), kv)
-	if err != nil {
-		t.Fatalf("NewStateManager: %v", err)
-	}
-	return sm
+	mac, err := net.ParseMAC(s)
+	require.NoError(t, err)
+	return mac
 }
 
-func managerVersion(t *testing.T, sm *StateManager, id string) uint64 {
-	t.Helper()
-	v, ok := sm.devices.Load(id)
-	if !ok {
-		t.Fatalf("device %s not in the manager", id)
-	}
-	return v.(*deviceEntry).version
-}
+// TestStateManager_RestartOverSameStore drives devices through registration,
+// transitions, a retry and an identity binding, then starts a second state
+// manager over the same store and finds every device as it was (#2028).
+func TestStateManager_RestartOverSameStore(t *testing.T) {
+	store := newJSONDeviceStore()
 
-// TestStateManagerStore_SurvivesRestart registers and transitions a device on
-// a store-backed manager, rebuilds a manager on the same store (a simulated
-// restart) and expects the device with the same state and version.
-func TestStateManagerStore_SurvivesRestart(t *testing.T) {
-	kv := newMemDeviceKV()
-	sm1 := newStoreBackedManager(t, kv)
-	if err := sm1.Register(newStoreTestDeviceInfo(t, "dev-r1", "aa:bb:cc:00:00:01")); err != nil {
-		t.Fatalf("Register: %v", err)
+	sm, err := NewStateManagerWithStore(store)
+	require.NoError(t, err)
+
+	enrolled := &DeviceInfo{ID: "dev-a", MACAddress: mustMAC(t, "02:00:00:00:00:0a"), PortID: "port-a", State: StateUnknown}
+	retried := &DeviceInfo{ID: "dev-b", MACAddress: mustMAC(t, "02:00:00:00:00:0b"), PortID: "port-b", State: StateUnknown}
+	gone := &DeviceInfo{ID: "dev-c", MACAddress: mustMAC(t, "02:00:00:00:00:0c"), State: StateUnknown}
+	for _, d := range []*DeviceInfo{enrolled, retried, gone} {
+		require.NoError(t, sm.Register(d))
 	}
-	if err := sm1.Transition("dev-r1", StateBooting, "pxe request"); err != nil {
-		t.Fatalf("Transition: %v", err)
+
+	for _, st := range []ProvisioningState{StateDiscovered, StateBooting, StateInstalling, StateInstallComplete, StateEnrolling} {
+		require.NoError(t, sm.Transition("dev-a", st, "step"))
 	}
-	if err := sm1.UpdateDevice("dev-r1", func(d *DeviceInfo) error {
-		d.CertificateSerial = "node-r1"
+	require.NoError(t, sm.UpdateDevice("dev-a", func(d *DeviceInfo) error {
+		d.CertificateSerial = "1f:2e:3d"
+		d.CurrentVLAN = 42
 		return nil
-	}); err != nil {
-		t.Fatalf("UpdateDevice: %v", err)
-	}
-	want := managerVersion(t, sm1, "dev-r1")
-	if want != 3 {
-		t.Fatalf("version before restart = %d, want 3", want)
-	}
+	}))
 
-	sm2 := newStoreBackedManager(t, kv)
-	got, err := sm2.Get("dev-r1")
-	if err != nil {
-		t.Fatalf("Get after restart: %v", err)
-	}
-	if got.State != StateBooting || got.CertificateSerial != "node-r1" {
-		t.Fatalf("after restart: state=%q serial=%q, want %q node-r1", got.State, got.CertificateSerial, StateBooting)
-	}
-	if v := managerVersion(t, sm2, "dev-r1"); v != want {
-		t.Fatalf("version after restart = %d, want %d", v, want)
-	}
-	hw, _ := net.ParseMAC("aa:bb:cc:00:00:01")
-	if byMAC, err := sm2.GetByMAC(hw); err != nil || byMAC.ID != "dev-r1" {
-		t.Fatalf("GetByMAC after restart: %v, %v", byMAC, err)
-	}
-	if sm2.Count() != 1 {
-		t.Fatalf("Count after restart = %d, want 1", sm2.Count())
-	}
-}
+	require.NoError(t, sm.Transition("dev-b", StateDiscovered, ""))
+	require.NoError(t, sm.Transition("dev-b", StateFailed, "boot timeout"))
+	require.NoError(t, sm.UpdateDevice("dev-b", func(d *DeviceInfo) error {
+		d.RetryCount++
+		return nil
+	}))
+	require.NoError(t, sm.Transition("dev-b", StateQuarantined, "too many retries"))
 
-// TestStateManagerStore_StaleManagerRevalidates runs two managers on one store
-// (two cluster members). Both see the device at version 1; the first
-// transition wins, and the second manager's same transition re-reads the store
-// and is refused as no longer valid instead of overwriting it.
-func TestStateManagerStore_StaleManagerRevalidates(t *testing.T) {
-	kv := newMemDeviceKV()
-	sm1 := newStoreBackedManager(t, kv)
-	if err := sm1.Register(newStoreTestDeviceInfo(t, "dev-r2", "aa:bb:cc:00:00:02")); err != nil {
-		t.Fatalf("Register: %v", err)
-	}
-	sm2 := newStoreBackedManager(t, kv)
+	require.NoError(t, sm.Unregister("dev-c"))
 
-	if err := sm1.Transition("dev-r2", StateBooting, "first"); err != nil {
-		t.Fatalf("first Transition: %v", err)
-	}
-	err := sm2.Transition("dev-r2", StateBooting, "second")
-	var bad ErrInvalidStateTransition
-	if !errors.As(err, &bad) {
-		t.Fatalf("stale Transition: got %v, want ErrInvalidStateTransition", err)
-	}
-	// The stale manager picked up the stored record.
-	if v := managerVersion(t, sm2, "dev-r2"); v != 2 {
-		t.Fatalf("stale manager version = %d, want 2", v)
-	}
-	// A valid transition from the stale manager now succeeds on version 2.
-	if err := sm2.Transition("dev-r2", StateInstalling, "third"); err != nil {
-		t.Fatalf("Transition after refresh: %v", err)
-	}
-	sm3 := newStoreBackedManager(t, kv)
-	got, err := sm3.Get("dev-r2")
-	if err != nil || got.State != StateInstalling {
-		t.Fatalf("stored device: %v, %v; want %q", got, err, StateInstalling)
-	}
-}
+	before := sm.List(nil)
+	require.Len(t, before, 2)
 
-// TestStateManagerStore_DuplicateMACAcrossManagers expects a MAC claimed
-// through one manager to be refused through another on the same store.
-func TestStateManagerStore_DuplicateMACAcrossManagers(t *testing.T) {
-	kv := newMemDeviceKV()
-	sm1 := newStoreBackedManager(t, kv)
-	sm2 := newStoreBackedManager(t, kv)
-	if err := sm1.Register(newStoreTestDeviceInfo(t, "dev-r3", "aa:bb:cc:00:00:03")); err != nil {
-		t.Fatalf("Register: %v", err)
-	}
-	err := sm2.Register(newStoreTestDeviceInfo(t, "dev-r4", "aa:bb:cc:00:00:03"))
-	var exists ErrDeviceAlreadyExists
-	if !errors.As(err, &exists) {
-		t.Fatalf("duplicate MAC: got %v, want ErrDeviceAlreadyExists", err)
-	}
-	if _, err := sm2.Get("dev-r4"); err == nil {
-		t.Fatal("refused device left in the manager")
-	}
-}
+	// Restart: a fresh state manager over the same store.
+	restarted, err := NewStateManagerWithStore(store)
+	require.NoError(t, err)
+	after := restarted.List(nil)
+	require.Len(t, after, 2, "the unregistered device must not come back")
 
-// TestStateManagerStore_UnregisterIsDurable expects an unregistered device to
-// stay gone after a restart and its MAC to be free again.
-func TestStateManagerStore_UnregisterIsDurable(t *testing.T) {
-	kv := newMemDeviceKV()
-	sm1 := newStoreBackedManager(t, kv)
-	if err := sm1.Register(newStoreTestDeviceInfo(t, "dev-r5", "aa:bb:cc:00:00:05")); err != nil {
-		t.Fatalf("Register: %v", err)
-	}
-	if err := sm1.Unregister("dev-r5"); err != nil {
-		t.Fatalf("Unregister: %v", err)
-	}
-	sm2 := newStoreBackedManager(t, kv)
-	if sm2.Count() != 0 {
-		t.Fatalf("Count after restart = %d, want 0", sm2.Count())
-	}
-	if err := sm2.Register(newStoreTestDeviceInfo(t, "dev-r6", "aa:bb:cc:00:00:05")); err != nil {
-		t.Fatalf("Register on released MAC: %v", err)
-	}
-}
-
-func TestNewStateManager_NilKV(t *testing.T) {
-	if _, err := NewStateManager(context.Background(), nil); err == nil {
-		t.Fatal("NewStateManager(nil) returned no error")
-	}
-}
-
-// TestNewStateManager_TakesTheDAO expects the state manager constructor to
-// keep its devices on the DAO it is given: a device registered through it is
-// on the store, so a second manager on the same store sees it.
-func TestNewStateManager_TakesTheDAO(t *testing.T) {
-	ctx := context.Background()
-	kv := newMemDeviceKV()
-	sm, err := NewStateManager(ctx, kv)
-	if err != nil {
-		t.Fatalf("NewStateManager: %v", err)
-	}
-	if err := sm.Register(newStoreTestDeviceInfo(t, "dev-dao", "aa:bb:cc:00:0d:a0")); err != nil {
-		t.Fatalf("Register: %v", err)
-	}
-	stored := 0
-	if err := kv.Scan(ctx, "", func(string, []byte) error { stored++; return nil }); err != nil {
-		t.Fatalf("Scan: %v", err)
-	}
-	if stored == 0 {
-		t.Fatal("Register through NewStateManager wrote nothing to the DAO")
-	}
-	other, err := NewStateManager(ctx, kv)
-	if err != nil {
-		t.Fatalf("NewStateManager (restart): %v", err)
-	}
-	if _, err := other.Get("dev-dao"); err != nil {
-		t.Fatalf("Get through a second manager on the same DAO: %v", err)
-	}
-}
-
-// listIDs returns the device IDs List gives for filter, in List order.
-func listIDs(sm *StateManager, filter *DeviceFilter) []string {
-	var ids []string
-	for _, d := range sm.List(filter) {
-		ids = append(ids, d.ID)
-	}
-	return ids
-}
-
-func TestStateManagerStore_ListTenantScoped(t *testing.T) {
-	kv := newMemDeviceKV()
-	sm1 := newStoreBackedManager(t, kv)
-	for i, id := range []string{"dev-t1", "dev-t2", "dev-t3"} {
-		mac := fmt.Sprintf("aa:bb:cc:00:01:%02x", i+1)
-		if err := sm1.Register(newStoreTestDeviceInfo(t, id, mac)); err != nil {
-			t.Fatalf("Register %s: %v", id, err)
+	for i, want := range before {
+		got := after[i]
+		assert.Equal(t, want.ID, got.ID)
+		assert.Equal(t, want.MACAddress.String(), got.MACAddress.String())
+		assert.Equal(t, want.PortID, got.PortID)
+		assert.Equal(t, want.State, got.State)
+		assert.Equal(t, want.StateReason, got.StateReason)
+		assert.Equal(t, want.RetryCount, got.RetryCount)
+		assert.Equal(t, want.CertificateSerial, got.CertificateSerial)
+		assert.Equal(t, want.CurrentVLAN, got.CurrentVLAN)
+		assert.True(t, want.StateChangedAt.Equal(got.StateChangedAt), "StateChangedAt of %s", want.ID)
+		require.Len(t, got.Events, len(want.Events), "events of %s", want.ID)
+		for j := range want.Events {
+			assert.Equal(t, want.Events[j].ID, got.Events[j].ID)
+			assert.Equal(t, want.Events[j].FromState, got.Events[j].FromState)
+			assert.Equal(t, want.Events[j].ToState, got.Events[j].ToState)
+			assert.Equal(t, want.Events[j].EventType, got.Events[j].EventType)
 		}
 	}
-	if err := sm1.SetTenant("dev-t2", "tenant-a"); err != nil {
-		t.Fatalf("SetTenant: %v", err)
-	}
-	if err := sm1.SetTenant("dev-t3", "tenant-b"); err != nil {
-		t.Fatalf("SetTenant: %v", err)
-	}
-	// A later transition keeps the tenant.
-	if err := sm1.Transition("dev-t2", StateBooting, "pxe request"); err != nil {
-		t.Fatalf("Transition: %v", err)
-	}
 
-	sm2 := newStoreBackedManager(t, kv)
-	for _, sm := range []*StateManager{sm1, sm2} {
-		if got := listIDs(sm, &DeviceFilter{TenantID: "tenant-a"}); len(got) != 1 || got[0] != "dev-t2" {
-			t.Fatalf("tenant-a = %v, want [dev-t2]", got)
-		}
-		if got := listIDs(sm, &DeviceFilter{TenantID: pxeSystemTenant}); len(got) != 1 || got[0] != "dev-t1" {
-			t.Fatalf("system = %v, want [dev-t1]", got)
-		}
-		if got := listIDs(sm, &DeviceFilter{TenantID: "tenant-b", State: StateBooting}); len(got) != 0 {
-			t.Fatalf("tenant-b booting = %v, want none", got)
-		}
-		if got := listIDs(sm, nil); len(got) != 3 {
-			t.Fatalf("unfiltered = %v, want 3 devices", got)
-		}
-	}
-	if v := managerVersion(t, sm2, "dev-t2"); v != 3 {
-		t.Fatalf("dev-t2 version = %d, want 3", v)
-	}
+	// The MAC and port indexes are rebuilt with the devices.
+	byMAC, err := restarted.GetByMAC(mustMAC(t, "02:00:00:00:00:0a"))
+	require.NoError(t, err)
+	assert.Equal(t, "dev-a", byMAC.ID)
+	holder, ok := restarted.DeviceIDByPort("port-b")
+	require.True(t, ok)
+	assert.Equal(t, "dev-b", holder)
+	_, err = restarted.Get("dev-c")
+	assert.Error(t, err)
+
+	// The reloaded state machine carries on from the persisted state.
+	require.NoError(t, restarted.Transition("dev-a", StateEnrolled, "completion report"))
+	require.NoError(t, restarted.Transition("dev-b", StateDiscovered, "retry"))
+	err = restarted.Register(&DeviceInfo{ID: "dev-d", MACAddress: mustMAC(t, "02:00:00:00:00:0a")})
+	assert.Error(t, err, "a reloaded MAC is still owned by its device")
+
+	third, err := NewStateManagerWithStore(store)
+	require.NoError(t, err)
+	got, err := third.Get("dev-a")
+	require.NoError(t, err)
+	assert.Equal(t, StateEnrolled, got.State)
+	assert.Equal(t, "1f:2e:3d", got.CertificateSerial)
 }
 
-func TestStateManager_SetTenantInMemory(t *testing.T) {
-	sm := NewMemoryStateManager()
-	if err := sm.Register(newStoreTestDeviceInfo(t, "dev-m1", "aa:bb:cc:00:02:01")); err != nil {
-		t.Fatalf("Register: %v", err)
-	}
-	if err := sm.SetTenant("dev-m1", ""); err == nil {
-		t.Fatal("SetTenant with an empty tenant succeeded")
-	}
-	if err := sm.SetTenant("missing", "tenant-a"); err == nil {
-		t.Fatal("SetTenant on a missing device succeeded")
-	}
-	if err := sm.SetTenant("dev-m1", "tenant-a"); err != nil {
-		t.Fatalf("SetTenant: %v", err)
-	}
-	if err := sm.UpdateDevice("dev-m1", func(d *DeviceInfo) error { d.CertificateSerial = "s"; return nil }); err != nil {
-		t.Fatalf("UpdateDevice: %v", err)
-	}
-	if got := listIDs(sm, &DeviceFilter{TenantID: "tenant-a"}); len(got) != 1 {
-		t.Fatalf("tenant-a = %v, want [dev-m1]", got)
-	}
-	if got := listIDs(sm, &DeviceFilter{TenantID: pxeSystemTenant}); len(got) != 0 {
-		t.Fatalf("system = %v, want none", got)
-	}
+// TestStateManager_StoreErrors: a load failure stops the start, and a save
+// failure at registration leaves no device behind.
+func TestStateManager_StoreErrors(t *testing.T) {
+	store := newJSONDeviceStore()
+	store.loadErr = errors.New("datastore down")
+	_, err := NewStateManagerWithStore(store)
+	require.Error(t, err)
+
+	store.loadErr = nil
+	sm, err := NewStateManagerWithStore(store)
+	require.NoError(t, err)
+
+	store.saveErr = errors.New("disk full")
+	err = sm.Register(&DeviceInfo{ID: "dev-x", MACAddress: mustMAC(t, "02:00:00:00:00:1a"), PortID: "port-x"})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, store.saveErr)
+	assert.Equal(t, 0, sm.Count())
+	_, ok := sm.DeviceIDByPort("port-x")
+	assert.False(t, ok)
+
+	store.saveErr = nil
+	require.NoError(t, sm.Register(&DeviceInfo{ID: "dev-x", MACAddress: mustMAC(t, "02:00:00:00:00:1a"), PortID: "port-x", State: StateUnknown}))
+
+	store.saveErr = errors.New("disk full")
+	assert.ErrorIs(t, sm.Transition("dev-x", StateDiscovered, ""), store.saveErr)
+	assert.ErrorIs(t, sm.UpdateDevice("dev-x", func(d *DeviceInfo) error { d.RetryCount = 1; return nil }), store.saveErr)
+	// A failed save leaves memory as it was: the store is written first,
+	// so memory never holds a state the store does not.
+	got, err := sm.Get("dev-x")
+	require.NoError(t, err)
+	assert.Equal(t, StateUnknown, got.State)
+	assert.Equal(t, 0, got.RetryCount)
+	assert.Empty(t, got.Events)
+
+	// NewStateManagerWithStore(nil) is the in-memory manager.
+	mem, err := NewStateManagerWithStore(nil)
+	require.NoError(t, err)
+	require.NoError(t, mem.Register(&DeviceInfo{ID: "m", MACAddress: mustMAC(t, "02:00:00:00:00:2a")}))
 }
