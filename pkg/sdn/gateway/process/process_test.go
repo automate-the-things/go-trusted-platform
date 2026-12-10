@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
 	ipcv1 "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc/gen"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 )
 
 // ---------------------------------------------------------------------------
@@ -79,6 +80,7 @@ func TestSupervises_OnlyTheMovedProcessIsSupervised(t *testing.T) {
 	for _, service := range datapath.Services {
 		assert.Truef(t, sup.Supervises(service), "%s: datapath is the last process moved out (#557, R14)", service)
 	}
+	assert.True(t, sup.Supervises(gateway.ServiceHostFW), "hostfw runs in a process of its own (#2610 slice 12)")
 	assert.True(t, sup.Supervises(gateway.ServiceManagementVPN), "vpn is the fourth process moved out (#557)")
 	vpn, err := DefinitionByName("vpn")
 	require.NoError(t, err)
@@ -102,8 +104,17 @@ func TestSupervises_OnlyTheMovedProcessIsSupervised(t *testing.T) {
 			assert.Equal(t, []string{gateway.ServiceVPNWireGuard}, def.Services)
 			continue
 		}
+		if def.Class == ClassKernel && def.Name == gateway.ServiceHostFW {
+			// The host filter (#2610 slice 12) replaces one nftables table
+			// over netlink: CAP_NET_ADMIN, and no inet socket.
+			assert.False(t, def.Unprivileged, "hostfw programs the kernel and cannot drop to the service account")
+			assert.Equal(t, []uintptr{unix.CAP_NET_ADMIN}, def.Capabilities)
+			assert.ElementsMatch(t, []uint32{unix.AF_UNIX, unix.AF_NETLINK}, def.AddressFamilies)
+			assert.Equal(t, []string{gateway.ServiceHostFW}, def.Services)
+			continue
+		}
 		if def.Class == ClassKernel {
-			assert.Equal(t, "datapath", def.Name, "datapath and wireguard are the only kernel-class processes")
+			assert.Equal(t, "datapath", def.Name, "datapath, wireguard and hostfw are the only kernel-class processes")
 			assert.False(t, def.Unprivileged, "datapath programs the kernel and cannot drop to the service account")
 			assert.ElementsMatch(t, []uintptr{unix.CAP_NET_ADMIN, unix.CAP_NET_RAW}, def.Capabilities)
 			continue
@@ -184,7 +195,7 @@ func TestClassTable_OnlyTheKernelClassKeepsNetAdmin(t *testing.T) {
 		assert.NotZerof(t, def.MemoryMax, "process %q needs a memory limit", def.Name)
 		assert.NotEmptyf(t, def.CPUMax, "process %q needs a cpu limit", def.Name)
 	}
-	assert.Equal(t, 2, kernel, "two processes program the kernel: datapath and wireguard")
+	assert.Equal(t, 3, kernel, "three processes program the kernel: datapath, wireguard and hostfw")
 }
 
 func TestClassTable_EveryProcessOpensOnlyServiceFamilies(t *testing.T) {
@@ -265,6 +276,27 @@ type fakeNode struct {
 	// the reply being built as one of them.
 	startingPolls int
 	starting      bool
+	// server is the current child's IPC server; peersAtStatus records,
+	// for every status question, whether that server had been given its
+	// peers (SetPeers) and which.
+	server        *ipc.Server
+	peersAtStatus []peersSeen
+}
+
+// peersSeen is the registration a child's server held when it answered.
+type peersSeen struct {
+	set   bool
+	peers map[string]peercred.PidfdIdentity
+}
+
+// firstStatusPeers is the registration the current child's server held at
+// its first status question.
+func (f *fakeNode) firstStatusPeers(t *testing.T) peersSeen {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	require.NotEmpty(t, f.peersAtStatus, "the child was never asked its status")
+	return f.peersAtStatus[0]
 }
 
 // heldCall holds one call to a fake in the child mid-flight, so a test can
@@ -318,6 +350,10 @@ func (f *fakeNode) GetState() gateway.GatewayState {
 
 func (f *fakeNode) ServiceReports() []gateway.ServiceReport {
 	f.mu.Lock()
+	if f.server != nil {
+		peers, set := f.server.Peers()
+		f.peersAtStatus = append(f.peersAtStatus, peersSeen{set: set, peers: peers})
+	}
 	var held *heldCall
 	if f.holdStatusAfter > 0 {
 		f.holdStatusAfter--
@@ -411,9 +447,17 @@ type fakeChild struct {
 	stubborn bool
 	// launcher receives this child's events for the ordered log.
 	launcher *fakeLauncher
+	// seq numbers the launch, so each child has its own identity even
+	// where every child reports one pid.
+	seq uint64
 }
 
 func (c *fakeChild) PID() int { return c.pid }
+
+// Identity stands for the pidfs inode of the child's pidfd: one per child.
+func (c *fakeChild) Identity() peercred.PidfdIdentity {
+	return peercred.PidfdIdentity{Dev: 0xfeed, Ino: c.seq}
+}
 
 func (c *fakeChild) Wait() error {
 	<-c.done
@@ -560,6 +604,7 @@ func (l *fakeLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 	}
 	l.nextPID++
 	pid := l.nextPID
+	seq := uint64(l.nextPID)
 	if l.pid != 0 {
 		pid = l.pid
 	}
@@ -604,7 +649,10 @@ func (l *fakeLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 	listenGate := l.listenGate
 	l.listenGate = nil
 	l.mu.Unlock()
-	child := &fakeChild{pid: pid, server: server, done: make(chan struct{}), stubborn: stubborn, launcher: l}
+	node.mu.Lock()
+	node.server = server
+	node.mu.Unlock()
+	child := &fakeChild{pid: pid, server: server, done: make(chan struct{}), stubborn: stubborn, launcher: l, seq: seq}
 	serve := func() {
 		if err := server.Serve(); err != nil {
 			l.t.Errorf("child %s serve: %v", spec.Definition.Name, err)
@@ -1723,6 +1771,78 @@ func TestCrashLoop_StopsAtTheRestartBudget(t *testing.T) {
 	assert.Equal(t, 3, launcher.launchCount(), "no fourth launch after the budget is gone")
 }
 
+// The report shows a budget-exhausted process as given up, with its
+// restart count, its backoff and the exit that spent the budget (#2610
+// slice 4): the facts only the supervisor holds once no child runs.
+func TestSupervisor_ReportBudgetExhausted(t *testing.T) {
+	supervisor, launcher, _ := newSupervisor(t, func(c *Config) {
+		c.RestartBackoff = time.Millisecond
+		c.RestartBudget = 2
+	})
+	ctx := testContext(t)
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceTransit))
+
+	child := launcher.lastChild()
+	for i := 0; i < 3; i++ {
+		child.exit(errors.New("signal: killed (crash " + strconv.Itoa(i+1) + ")"))
+		if i < 2 {
+			child = awaitRelaunch(t, supervisor, launcher, "routing", i+2)
+		}
+	}
+
+	var view gateway.ProcessView
+	require.Eventually(t, func() bool {
+		var err error
+		view, err = supervisor.ServiceProcessView(gateway.ServiceTransit)
+		return err == nil && view.State == gateway.ProcessExhausted
+	}, 20*time.Second, 10*time.Millisecond, "the report says the supervisor gave up")
+	assert.Equal(t, "routing", view.Process)
+	assert.Zero(t, view.PID, "no child runs")
+	assert.Equal(t, 3, view.RestartsInWindow)
+	assert.Positive(t, view.Backoff)
+	require.Error(t, view.LastExit)
+	assert.Contains(t, view.LastExit.Error(), "crash 3", "the exit that spent the budget")
+}
+
+// A running child's view carries its pid, its last STATUS= and its leaf's
+// memory accounting; a service no process places has no view.
+func TestSupervisor_ReportCarriesTheRunningChild(t *testing.T) {
+	supervisor, launcher, _ := newSupervisor(t, nil)
+	// The notify socket admits only the child's pid: this test sends as it.
+	launcher.pid = os.Getpid()
+	ctx := testContext(t)
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceTransit))
+	child := launcher.lastChild()
+
+	notifyChild(t, launcher, "STATUS=announcing 3 prefixes")
+	var view gateway.ProcessView
+	require.Eventually(t, func() bool {
+		var err error
+		view, err = supervisor.ServiceProcessView(gateway.ServiceTransit)
+		return err == nil && view.LastStatus == "announcing 3 prefixes"
+	}, 20*time.Second, 10*time.Millisecond, "the last STATUS= reaches the report")
+	assert.Equal(t, gateway.ProcessRunning, view.State)
+	assert.Equal(t, child.PID(), view.PID)
+	assert.Zero(t, view.RestartsInWindow)
+	assert.NoError(t, view.LastExit)
+
+	root := t.TempDir()
+	leaf := filepath.Join(root, "gatewayd", "routing")
+	require.NoError(t, os.MkdirAll(leaf, 0o750))
+	writeLeafFile(t, leaf, "memory.current", "1048576\n")
+	writeLeafFile(t, leaf, "memory.events", "low 0\nhigh 0\nmax 2\noom 1\noom_kill 1\noom_group_kill 0\n")
+	original := supervisor.cfg.Cgroups
+	supervisor.cfg.Cgroups = &CgroupManager{Root: root, Parent: "gatewayd"}
+	view, err := supervisor.ServiceProcessView(gateway.ServiceTransit)
+	supervisor.cfg.Cgroups = original
+	require.NoError(t, err)
+	require.NotNil(t, view.Memory)
+	assert.Equal(t, gateway.ProcessMemory{Current: 1 << 20, Max: 2, OOM: 1, OOMKill: 1}, *view.Memory)
+
+	_, err = supervisor.ServiceProcessView("no-such-service")
+	assert.Error(t, err)
+}
+
 // recordingVPNPlanes is an ipc.VPNPlanes that records every
 // ReconcileVPNPeers request a datapath child is sent.
 type recordingVPNPlanes struct {
@@ -2659,15 +2779,16 @@ func TestRestart_AnUnservingChildsNotifySocketIsClosed(t *testing.T) {
 }
 
 // provisioningConfig enables the three sections the provisioning process
-// hosts. None of them has a backend yet, so in process each one is a
-// refusal; sup is nil for a gateway with the process model off.
+// hosts; sup is nil for a gateway with the process model off.
 func provisioningConfig(sup gateway.ServiceSupervisor) *gateway.GatewayConfig {
 	return &gateway.GatewayConfig{
-		Enabled:    true,
-		ID:         "gw-provisioning",
-		Edge:       &gateway.EdgeConfig{Enabled: true, MaxDevices: 16, MaxServices: 16},
-		DHCP:       &gateway.DHCPServiceConfig{Enabled: true, Interface: "eth1"},
-		PXE:        &gateway.PXEServiceConfig{Enabled: true, HTTPPort: 8080},
+		Enabled: true,
+		ID:      "gw-provisioning",
+		Edge:    &gateway.EdgeConfig{Enabled: true, Listen: "127.0.0.1:9443", MaxDevices: 16, MaxServices: 16},
+		DHCP:    &gateway.DHCPServiceConfig{Enabled: true, Interface: "eth1", Zone: "provisioning"},
+		PXE: &gateway.PXEServiceConfig{
+			Enabled: true, Interface: "eth1", KernelPath: "/srv/boot/vmlinuz", InitrdPath: "/srv/boot/initrd.img", HTTPPort: 8080,
+		},
 		Supervisor: sup,
 	}
 }
@@ -2686,13 +2807,26 @@ func TestClassTable_ProvisioningKeepsOnlyNetBindService(t *testing.T) {
 	// DHCP (67), TFTP (69) and PXE over HTTP (80) are privileged ports;
 	// nothing the provisioning services do programs the kernel or needs a
 	// raw socket, so a capability beyond the bind is one a parser of
-	// untrusted devices' requests must not hold.
-	def, err := DefinitionByName("provisioning")
-	require.NoError(t, err)
-	assert.Equal(t, []uintptr{unix.CAP_NET_BIND_SERVICE}, def.Capabilities)
-	assert.Equal(t, ClassParser, def.Class)
-	assert.True(t, def.Unprivileged)
-	assert.True(t, def.Supervised)
+	// untrusted devices' requests must not hold. edge binds nothing (its
+	// device verification is outbound only), so it keeps no capability.
+	for _, tc := range []struct {
+		name string
+		caps []uintptr
+	}{
+		{gateway.ServiceDHCP, []uintptr{unix.CAP_NET_BIND_SERVICE}},
+		{gateway.ServicePXE, []uintptr{unix.CAP_NET_BIND_SERVICE}},
+		{gateway.ServiceEdge, nil},
+	} {
+		def, err := DefinitionByName(tc.name)
+		require.NoErrorf(t, err, "%s", tc.name)
+		assert.Equalf(t, tc.caps, def.Capabilities, "%s", tc.name)
+		assert.Equalf(t, []string{tc.name}, def.Services, "%s: one process per service", tc.name)
+		assert.Equalf(t, ClassParser, def.Class, "%s", tc.name)
+		assert.Truef(t, def.Unprivileged, "%s", tc.name)
+		assert.Truef(t, def.Supervised, "%s", tc.name)
+	}
+	_, err := DefinitionByName("provisioning")
+	assert.Error(t, err, "the grouped process is gone")
 }
 
 func TestProvisioning_TheParentRelaysEverySectionToItsChild(t *testing.T) {
@@ -2711,7 +2845,8 @@ func TestProvisioning_TheParentRelaysEverySectionToItsChild(t *testing.T) {
 		launched = append(launched, spec.Definition.Name)
 	}
 	launcher.mu.Unlock()
-	assert.Equal(t, []string{"provisioning"}, launched, "one child hosts all three sections")
+	assert.ElementsMatch(t, []string{gateway.ServiceDHCP, gateway.ServicePXE, gateway.ServiceEdge}, launched,
+		"each section has its own child")
 
 	reports := gw.ServiceReports()
 	require.Len(t, reports, 3)
@@ -2721,18 +2856,23 @@ func TestProvisioning_TheParentRelaysEverySectionToItsChild(t *testing.T) {
 	}
 
 	require.NoError(t, gw.Stop(ctx))
-	assert.False(t, supervisor.ServiceActive(gateway.ServiceDHCP), "the child stops with its last service")
+	for _, service := range []string{gateway.ServiceDHCP, gateway.ServicePXE, gateway.ServiceEdge} {
+		assert.Falsef(t, supervisor.ServiceActive(service), "%s: the child stops with its service", service)
+	}
 }
 
-func TestProvisioning_WithoutTheModelTheSectionsAreRefusedInProcess(t *testing.T) {
+func TestProvisioning_WithoutTheModelTheSectionsAreBuiltInProcess(t *testing.T) {
 	gw := newProvisioningGateway(t, provisioningConfig(nil))
 
 	err := gw.Start(testContext(t))
 
+	// With the model off the sections are built in this process; with no
+	// host runtime injected the first one the walk reaches fails its start.
+	var missing *gateway.ErrRuntimeMissing
+	require.ErrorAs(t, err, &missing, "with the model off the section is built in process")
+	assert.Equal(t, gateway.ServiceEdge, missing.Service, "the first provisioning section the walk reaches")
 	var unavailable *gateway.ErrServiceUnavailable
-	require.ErrorAs(t, err, &unavailable, "with the model off the in-process refusal stops the start, as before")
-	assert.Equal(t, gateway.ServiceEdge, unavailable.Service, "the first provisioning section the walk reaches")
-	assert.NotEmpty(t, unavailable.Reason)
+	assert.NotErrorAs(t, err, &unavailable, "no provisioning section is a refusal any more")
 }
 
 func TestProvisioning_ADeadChildIsUnhealthyAndRestartedUntilTheBudgetIsSpent(t *testing.T) {
@@ -2743,6 +2883,8 @@ func TestProvisioning_ADeadChildIsUnhealthyAndRestartedUntilTheBudgetIsSpent(t *
 	ctx := testContext(t)
 	gw := newProvisioningGateway(t, provisioningConfig(supervisor))
 	require.NoError(t, gw.Start(ctx))
+	started := launcher.launchCount()
+	require.Equal(t, 3, started, "one child per provisioning section")
 
 	// Hold the relaunch at the launcher, so the window between the crash
 	// and its replacement can be observed rather than raced.
@@ -2752,26 +2894,31 @@ func TestProvisioning_ADeadChildIsUnhealthyAndRestartedUntilTheBudgetIsSpent(t *
 	gate, launched := launcher.gate, launcher.launched
 	launcher.mu.Unlock()
 
-	launcher.lastChild().exit(errors.New("signal: killed"))
+	processChild(t, supervisor, gateway.ServiceDHCP).exit(errors.New("signal: killed"))
 	select {
 	case <-launched:
 	case <-time.After(20 * time.Second):
 		t.Fatal("the dead child was never relaunched")
 	}
 	for _, report := range gw.ServiceReports() {
-		assert.Falsef(t, report.Active, "%s: its child is dead", report.Name)
+		if report.Name != gateway.ServiceDHCP {
+			assert.Truef(t, report.Active, "%s: only the dhcp child died", report.Name)
+			assert.NoErrorf(t, report.Health, "%s: only the dhcp child died", report.Name)
+			continue
+		}
+		assert.False(t, report.Active, "dhcp: its child is dead")
 		var unhealthy *gateway.ErrServiceUnhealthy
-		require.ErrorAsf(t, report.Health, &unhealthy, "%s", report.Name)
+		require.ErrorAs(t, report.Health, &unhealthy)
 		var down *ErrProcessDown
-		require.ErrorAsf(t, report.Health, &down, "%s", report.Name)
-		assert.Equal(t, "provisioning", down.Process)
+		require.ErrorAs(t, report.Health, &down)
+		assert.Equal(t, gateway.ServiceDHCP, down.Process)
 	}
 
 	launcher.mu.Lock()
 	launcher.gate, launcher.launched = nil, nil
 	launcher.mu.Unlock()
 	close(gate)
-	child := awaitRelaunch(t, supervisor, launcher, "provisioning", 2)
+	child := awaitRelaunch(t, supervisor, launcher, gateway.ServiceDHCP, started+1)
 	require.Eventually(t, func() bool {
 		for _, report := range gw.ServiceReports() {
 			if !report.Active || report.Health != nil {
@@ -2779,26 +2926,44 @@ func TestProvisioning_ADeadChildIsUnhealthyAndRestartedUntilTheBudgetIsSpent(t *
 			}
 		}
 		return true
-	}, 20*time.Second, 10*time.Millisecond, "the restarted child serves the same sections")
+	}, 20*time.Second, 10*time.Millisecond, "the restarted child serves the same section")
 
 	// Two more crashes inside the window: the second is the third against
 	// a budget of two, and the supervisor stops relaunching.
 	child.exit(errors.New("signal: killed"))
-	child = awaitRelaunch(t, supervisor, launcher, "provisioning", 3)
+	child = awaitRelaunch(t, supervisor, launcher, gateway.ServiceDHCP, started+2)
 	child.exit(errors.New("signal: killed"))
 
 	var exhausted *ErrRestartBudgetExhausted
 	require.Eventually(t, func() bool {
 		for _, report := range gw.ServiceReports() {
-			if !errors.As(report.Health, &exhausted) {
-				return false
+			if report.Name == gateway.ServiceDHCP && errors.As(report.Health, &exhausted) {
+				return true
 			}
 		}
-		return true
-	}, 20*time.Second, 10*time.Millisecond, "every provisioning section reports the spent budget")
-	assert.Equal(t, "provisioning", exhausted.Process)
-	assert.Equal(t, 3, launcher.launchCount(), "no launch after the budget is gone")
+		return false
+	}, 20*time.Second, 10*time.Millisecond, "the dhcp section reports the spent budget")
+	assert.Equal(t, gateway.ServiceDHCP, exhausted.Process)
+	for _, report := range gw.ServiceReports() {
+		if report.Name != gateway.ServiceDHCP {
+			assert.Truef(t, report.Active, "%s: its own child is untouched", report.Name)
+			assert.NoErrorf(t, report.Health, "%s: its own child is untouched", report.Name)
+		}
+	}
+	assert.Equal(t, started+2, launcher.launchCount(), "no launch after the budget is gone")
 	require.NoError(t, gw.Stop(ctx), "a process over its budget still stops cleanly")
+}
+
+// processChild is the child the supervisor currently runs for process.
+func processChild(t *testing.T, s *Supervisor, process string) *fakeChild {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	proc, ok := s.processes[process]
+	require.Truef(t, ok, "no process %s", process)
+	child, ok := proc.child.(*fakeChild)
+	require.Truef(t, ok, "process %s runs no fake child", process)
+	return child
 }
 
 func TestLongUptime_ClearsTheCrashHistory(t *testing.T) {
@@ -2860,6 +3025,38 @@ func TestApply_GoesToTheDatapathProcess(t *testing.T) {
 	assert.Equal(t, "child", snap.GatewayID)
 }
 
+// hostfw is a kernel-class process of its own (#2610 slice 12) but not the
+// datapath: it takes no desired document, so with it running beside the
+// datapath the apply and the snapshot still have one owner.
+func TestApply_TheHostFWProcessIsNotTheDatapath(t *testing.T) {
+	supervisor, launcher, _ := newSupervisor(t, nil)
+	ctx := testContext(t)
+
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceHostFW))
+	var noDatapath *ErrNoDatapathProcess
+	_, err := supervisor.Apply(ctx, &gwstate.DesiredConfig{GatewayID: "gw"})
+	require.ErrorAs(t, err, &noDatapath, "hostfw alone is not the datapath")
+
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceFirewall))
+	node := launcher.node("datapath", nil)
+	node.state = gwstate.DesiredConfigState{Version: "v3"}
+	state, err := supervisor.Apply(ctx, &gwstate.DesiredConfig{GatewayID: "gw", Version: "v3"})
+	require.NoError(t, err)
+	assert.Equal(t, "v3", state.Version)
+	node.mu.Lock()
+	applied := node.applied
+	node.mu.Unlock()
+	require.NotNil(t, applied)
+
+	hostfw := launcher.node(gateway.ServiceHostFW, nil)
+	hostfw.mu.Lock()
+	assert.Nil(t, hostfw.applied, "the hostfw child is sent no document")
+	hostfw.mu.Unlock()
+
+	_, err = supervisor.Snapshot(ctx)
+	require.NoError(t, err)
+}
+
 func TestApply_ReportsTheChildFailureWithItsState(t *testing.T) {
 	supervisor, launcher, _ := newSupervisor(t, nil)
 	ctx := testContext(t)
@@ -2918,6 +3115,40 @@ func TestSupervisor_WireGuardCrashRelaunchesVPNFollower(t *testing.T) {
 	require.NoError(t, supervisor.ServiceHealth(gateway.ServiceManagementVPN))
 	require.NoError(t, supervisor.ServiceHealth(gateway.ServiceVPNWireGuard))
 	require.NoError(t, supervisor.ServiceHealth(gateway.ServiceNAT))
+}
+
+// TestSupervisor_PushesSetPeersBeforeReadiness proves the supervisor gives
+// each child its registrations (docs/gateway/supervisor.md (f), "Caller
+// identity") before it asks the child whether it is ready, and pushes them
+// again on every launch and reap: the wireguard child admits the vpn child
+// it hosts the VPN plane for while that child runs, and no longer once it is
+// reaped.
+func TestSupervisor_PushesSetPeersBeforeReadiness(t *testing.T) {
+	supervisor, launcher, _ := newSupervisor(t, nil)
+	ctx := testContext(t)
+	startDatapath(t, ctx, supervisor, launcher, "")
+	datapath := launcher.node("datapath", nil).firstStatusPeers(t)
+	require.True(t, datapath.set, "the datapath child was asked its status before it was given its peers")
+
+	wgChild := startWireGuard(t, ctx, supervisor, launcher)
+	wg := launcher.node(WireGuardProcess, nil).firstStatusPeers(t)
+	require.True(t, wg.set, "the wireguard child was asked its status before it was given its peers")
+	assert.Empty(t, wg.peers, "no follower of the wireguard process runs yet")
+
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceManagementVPN))
+	vpnChild := launcher.lastChild()
+	require.True(t, launcher.node("vpn", nil).firstStatusPeers(t).set,
+		"the vpn child was asked its status before it was given its peers")
+	require.Eventually(t, func() bool {
+		peers, set := wgChild.server.Peers()
+		return set && reflect.DeepEqual(peers, map[string]peercred.PidfdIdentity{"vpn": vpnChild.Identity()})
+	}, 5*time.Second, 5*time.Millisecond, "the wireguard child admits the launched vpn child by its identity")
+
+	require.NoError(t, supervisor.StopService(ctx, gateway.ServiceManagementVPN))
+	require.Eventually(t, func() bool {
+		peers, set := wgChild.server.Peers()
+		return set && len(peers) == 0
+	}, 5*time.Second, 5*time.Millisecond, "the reaped vpn child's registration is withdrawn")
 }
 
 func TestRelaunch_AVPNRelaunchWhoseServiceFailsToStartIsRetried(t *testing.T) {
@@ -4981,7 +5212,7 @@ func TestStartService_ConcurrentStartsOfOneProcessLaunchItOnce(t *testing.T) {
 	supervisor, launcher, _ := newSupervisor(t, nil)
 	ctx := testContext(t)
 
-	services := []string{gateway.ServiceFirewall, gateway.ServiceNAT, gateway.ServiceLoadBalancer, gateway.ServiceHostFW}
+	services := []string{gateway.ServiceFirewall, gateway.ServiceNAT, gateway.ServiceLoadBalancer, gateway.ServiceNAT64}
 	errs := make(chan error, len(services))
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -5024,7 +5255,7 @@ func TestApply_RefusesWhenTwoKernelProcessesAreRunning(t *testing.T) {
 	supervisor.mu.Lock()
 	live := supervisor.processes["datapath"]
 	second := &supervised{
-		def:    Definition{Name: "datapath-2", Class: ClassKernel},
+		def:    Definition{Name: "datapath-2", Class: ClassKernel, ReconcilesDesired: true},
 		wanted: map[string]bool{},
 		client: live.client,
 	}
