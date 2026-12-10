@@ -201,17 +201,19 @@ platformctl luks enroll-recovery --device /dev/<device> \
 
 ### `luks remove-key`
 
-Destructive: the keyslot is wiped.
+Destructive: the keyslot is wiped. Without `--confirm` the CLI refuses with
+`ErrConfirmRequired` and sends no request.
 
 | Flag | Type | Default | Required |
 |---|---|---|---|
 | `--device` | string | auto-detect | no |
 | `--slot` | int32, `0`–`31` | `-1` (unset) | yes |
+| `--confirm` | bool | `false` | yes |
 
 Output: `removed`.
 
 ```
-platformctl luks remove-key --device /dev/<device> --slot 3
+platformctl luks remove-key --device /dev/<device> --slot 3 --confirm
 ```
 
 ### `luks test-unlock`
@@ -257,6 +259,7 @@ platformctl luks change-passphrase --device /dev/<device> --slot 0 \
 | `ErrOutputPathRequired` | `luks: --key-file is required for enroll-recovery` |
 | `ErrSlotRequired` | `luks: --slot is required` |
 | `ErrInvalidSlot` | `luks: invalid --slot <n> (must be 0-31)` |
+| `ErrConfirmRequired` | `luks: remove-key is destructive; pass --confirm to proceed` |
 | `ErrRecoveryKeyWrite` | the recovery-key file could not be written |
 
 ---
