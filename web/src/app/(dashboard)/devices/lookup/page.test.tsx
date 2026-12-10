@@ -17,9 +17,10 @@ const DEVICE_SERIAL = 'GET /api/v1/devices/serial/{serial}';
 const PROFILE_SERIAL = 'GET /api/v1/device/profiles/serial/{serial}';
 const PROFILE_MAC = 'GET /api/v1/device/profiles/mac/{mac}';
 const PROFILE_MATCH = 'POST /api/v1/device/profiles/match';
+const FIND_CONFIG = 'GET /api/v1/device/profiles/find-config';
 const CAPS_PATH = 'GET /api/v1/capabilities';
 
-const OPS = [COUNT_DEVICES, COUNT_PROFILES, DEVICE_SERIAL, PROFILE_SERIAL, PROFILE_MAC, PROFILE_MATCH];
+const OPS = [COUNT_DEVICES, COUNT_PROFILES, DEVICE_SERIAL, PROFILE_SERIAL, PROFILE_MAC, PROFILE_MATCH, FIND_CONFIG];
 
 function caps(off: string[] = []): Answer {
   const capabilities = OPS.map((op) =>
@@ -171,6 +172,21 @@ describe('DeviceLookupPage', () => {
     expect((await screen.findByTestId('match-profile-name')).textContent).toBe('worker-profile');
   });
 
+  it('finds the profile configured for an EK serial', async () => {
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      [`${FIND_CONFIG}?ek_serial=EK1`]: ok(profile),
+    });
+    renderPage();
+
+    fireEvent.change(inputOf('EK serial'), { target: { value: 'EK1' } });
+    await waitEnabled('Find config');
+    await click('Find config');
+
+    expect((await screen.findByTestId('config-profile-name')).textContent).toBe('worker-profile');
+    expect(sent.some((r) => r.method === 'GET' && r.path === '/api/v1/device/profiles/find-config')).toBe(true);
+  });
+
   it('withholds the controls and reads the server does not offer', async () => {
     const sent = stubControlPlane({
       [CAPS_PATH]: caps(OPS),
@@ -184,8 +200,9 @@ describe('DeviceLookupPage', () => {
     fireEvent.change(inputOf('Serial number'), { target: { value: 'SN1' } });
     fireEvent.change(inputOf('MAC address'), { target: { value: 'aa:bb:cc:dd:ee:ff' } });
     fireEvent.change(inputOf('Match serial number'), { target: { value: 'SN1' } });
+    fireEvent.change(inputOf('EK serial'), { target: { value: 'EK1' } });
 
-    for (const name of ['Find by serial', 'Find by MAC', 'Match profile']) {
+    for (const name of ['Find by serial', 'Find by MAC', 'Match profile', 'Find config']) {
       await waitFor(() => {
         const button = screen.getByRole('button', { name }) as HTMLButtonElement;
         expect(button.getAttribute('data-capability-enabled')).toBe('false');

@@ -79,13 +79,13 @@ func TestRaspberryPiEEPROMStage(t *testing.T) {
 			cfg.ProxyDHCP = mode.proxy
 			cfg.LocalFilesDir = filepath.Join(in.workDir, "pxe-files")
 			require.NoError(t, os.MkdirAll(cfg.LocalFilesDir, 0o755))
-			cfg.BootEntries = []ipxe.BootEntry{{Name: "unused", Description: "unused", Kernel: "http://10.99.99.1:8080/files/none"}}
+			cfg.BootEntries = []ipxe.BootEntry{{Name: "unused", Description: "unused", Kernel: "http://198.51.100.1:8080/files/none"}}
 			startPXEEnv(t, ctx, cfg, logger)
 
 			// The Pi: its own network namespace on the bridge, as a board
 			// on the segment is, driven through the operator's command. A
 			// probe on the server's own host would talk to it over
-			// loopback, where the harness NAT (-s 10.99.99.0/24 ! -o pxe-br
+			// loopback, where the harness NAT (-s 198.51.100.0/24 ! -o pxe-br
 			// MASQUERADE) rewrites the TFTP reply's source and the client
 			// rightly drops it — a topology no Pi is ever in.
 			ns := attachProbeNamespace(t, cfg.BridgeName)
@@ -94,7 +94,7 @@ func TestRaspberryPiEEPROMStage(t *testing.T) {
 			report := runProbeCLI(t, probeCtx, in.platformctl, ns, pi)
 
 			assert.Equal(t, mode.proxy, report.Offer.Proxy)
-			assert.Equal(t, "10.99.99.1", report.Offer.TFTPServer, "siaddr names the environment's server")
+			assert.Equal(t, "198.51.100.1", report.Offer.TFTPServer, "siaddr names the environment's server")
 			opt43, err := hex.DecodeString(report.Offer.Option43)
 			require.NoError(t, err)
 			assert.True(t, rpinetboot.Option43Matches(opt43, rpinetboot.Option43Match))
@@ -192,7 +192,7 @@ const (
 	probeNamespace = "rpi-probe"
 	probeVeth      = "veth-rpi"
 	probeVethPeer  = "veth-rpi-br"
-	probeAddress   = "10.99.99.50/24"
+	probeAddress   = "198.51.100.50/24"
 )
 
 // attachProbeNamespace creates a network namespace joined to bridge by a
