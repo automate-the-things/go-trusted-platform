@@ -231,3 +231,38 @@ func TestHTTPDeviceConfigFetcher_Refuses(t *testing.T) {
 		}
 	})
 }
+
+// A device-configuration response carries the overlay private key in
+// base64: the response buffer is zeroed once it is decoded, whether or not
+// it decodes, and the returned configuration does not share its memory.
+func TestDecodeDeviceConfigResponse_ZeroesTheResponseBuffer(t *testing.T) {
+	const config = `{"diskless_nbd":{"overlay":{"private_key":"c2VjcmV0"}}}`
+	cases := []struct {
+		name    string
+		status  int
+		body    string
+		wantErr bool
+	}{
+		{"delivered", http.StatusOK, `{"success":true,"payload":{"status":"ok","config":` + config + `}}`, false},
+		{"refused", http.StatusForbidden, `{"success":false,"error":"denied","payload":{"config":` + config + `}}`, true},
+		{"undecodable payload", http.StatusOK, `{"success":true,"payload":{"config":` + config + `,"status":1}}`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte(tc.body)
+			payload, err := decodeDeviceConfigResponse(tc.status, raw)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, want error %v", err, tc.wantErr)
+			}
+			if !bytes.Equal(raw, make([]byte, len(raw))) {
+				t.Fatalf("response buffer not zeroed: %q", raw)
+			}
+			if tc.wantErr {
+				return
+			}
+			if string(payload.Config) != config {
+				t.Fatalf("config = %q, want %q", payload.Config, config)
+			}
+		})
+	}
+}
