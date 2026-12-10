@@ -28,7 +28,6 @@ func createTestUser(opts ...func(*sdkiam.User)) *sdkiam.User {
 		Email:       "test@example.com",
 		DisplayName: "Test User",
 		Roles:       []string{"admin", "user"},
-		Groups:      []string{"developers", "ops"},
 		Metadata:    map[string]string{"department": "engineering", "level": "senior"},
 	}
 	for _, opt := range opts {
@@ -36,6 +35,10 @@ func createTestUser(opts ...func(*sdkiam.User)) *sdkiam.User {
 	}
 	return user
 }
+
+// testGroups are the group memberships the session tests hand
+// NewIAMSession: iam.User carries no groups since go-quicbaas v0.16.2-alpha.
+var testGroups = []string{"developers", "ops"}
 
 // TestNewIAMSession tests the NewIAMSession constructor.
 func TestNewIAMSession(t *testing.T) {
@@ -87,11 +90,11 @@ func TestNewIAMSession(t *testing.T) {
 
 	t.Run("copies_groups_correctly", func(t *testing.T) {
 		user := createTestUser()
-		session := NewIAMSession(user)
+		session := NewIAMSession(user, testGroups...)
 
 		groups := session.Groups()
-		if len(groups) != len(user.Groups) {
-			t.Errorf("expected %d groups, got %d", len(user.Groups), len(groups))
+		if len(groups) != len(testGroups) {
+			t.Errorf("expected %d groups, got %d", len(testGroups), len(groups))
 		}
 
 		// Verify the groups are a copy and not the same slice
@@ -274,10 +277,7 @@ func TestIAMSession_HasAnyRole(t *testing.T) {
 // TestIAMSession_HasGroup tests the HasGroup method.
 func TestIAMSession_HasGroup(t *testing.T) {
 	t.Parallel()
-	user := createTestUser(func(u *sdkiam.User) {
-		u.Groups = []string{"developers", "ops", "security"}
-	})
-	session := NewIAMSession(user)
+	session := NewIAMSession(createTestUser(), "developers", "ops", "security")
 
 	t.Run("returns_true_for_existing_group", func(t *testing.T) {
 		if !session.HasGroup("developers") {
@@ -388,7 +388,9 @@ func TestIAMSession_ToSubject(t *testing.T) {
 		user := createTestUser(func(u *sdkiam.User) {
 			u.Metadata = map[string]string{"key": "value"}
 		})
-		session := NewIAMSessionWithMFA(user, true, mfaTime)
+		session := NewIAMSession(user, testGroups...)
+		session.(*iamSession).mfaVerified = true
+		session.(*iamSession).mfaTimestamp = mfaTime
 
 		subject := session.ToSubject()
 
@@ -404,8 +406,8 @@ func TestIAMSession_ToSubject(t *testing.T) {
 		if len(subject.Roles) != len(user.Roles) {
 			t.Errorf("expected %d roles, got %d", len(user.Roles), len(subject.Roles))
 		}
-		if len(subject.Groups) != len(user.Groups) {
-			t.Errorf("expected %d groups, got %d", len(user.Groups), len(subject.Groups))
+		if len(subject.Groups) != len(testGroups) {
+			t.Errorf("expected %d groups, got %d", len(testGroups), len(subject.Groups))
 		}
 	})
 
