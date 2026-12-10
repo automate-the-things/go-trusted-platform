@@ -18,10 +18,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
-	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ipxe"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -35,15 +39,12 @@ func TestDefaultServiceConfig(t *testing.T) {
 	assert.Equal(t, testQuarantineVLAN, cfg.QuarantineVLAN)
 	assert.Equal(t, testProvisioningVLAN, cfg.ProvisioningVLAN)
 	assert.NotNil(t, cfg.Firmware)
-	assert.Equal(t, "", cfg.RegistryAddr)
-	assert.Equal(t, DefaultISORef, cfg.DefaultISORef)
 	assert.Nil(t, cfg.ACMEServerIPs)
 	assert.Nil(t, cfg.DNSServerIPs)
 	assert.Equal(t, DefaultMaxRetries, cfg.MaxRetries)
-	assert.Equal(t, DefaultInstallTimeout, cfg.InstallTimeout)
-	assert.Equal(t, DefaultEnrollmentTimeout, cfg.EnrollmentTimeout)
 	assert.True(t, cfg.EnableAutoQuarantine)
 	assert.False(t, cfg.WebhookEnabled)
+	assert.Equal(t, "", cfg.WebhookSecret)
 }
 
 func TestDefaultFirmwareConfig(t *testing.T) {
@@ -144,52 +145,6 @@ func TestServiceConfig_Validate_SameVLANs(t *testing.T) {
 	assert.Contains(t, err.Error(), "different")
 }
 
-func TestServiceConfig_Validate_InvalidInstallTimeout(t *testing.T) {
-	tests := []struct {
-		name    string
-		timeout time.Duration
-	}{
-		{"zero", 0},
-		{"negative", -1 * time.Second},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg := testServiceConfig()
-			cfg.BridgeName = "br-int"
-			cfg.InstallTimeout = tt.timeout
-
-			err := cfg.Validate()
-			assert.Error(t, err)
-			assert.True(t, errors.Is(err, ErrInvalidTimeout))
-			assert.Contains(t, err.Error(), "InstallTimeout")
-		})
-	}
-}
-
-func TestServiceConfig_Validate_InvalidEnrollmentTimeout(t *testing.T) {
-	tests := []struct {
-		name    string
-		timeout time.Duration
-	}{
-		{"zero", 0},
-		{"negative", -1 * time.Second},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg := testServiceConfig()
-			cfg.BridgeName = "br-int"
-			cfg.EnrollmentTimeout = tt.timeout
-
-			err := cfg.Validate()
-			assert.Error(t, err)
-			assert.True(t, errors.Is(err, ErrInvalidTimeout))
-			assert.Contains(t, err.Error(), "EnrollmentTimeout")
-		})
-	}
-}
-
 func TestServiceConfig_Validate_NegativeMaxRetries(t *testing.T) {
 	cfg := testServiceConfig()
 	cfg.BridgeName = "br-int"
@@ -201,17 +156,26 @@ func TestServiceConfig_Validate_NegativeMaxRetries(t *testing.T) {
 	assert.Contains(t, err.Error(), "MaxRetries")
 }
 
-// TestPXEConfig_NoWebhookSecret pins row #1695 slice 6: the install-completion
-// webhook authenticates its caller by IDevID over mTLS, so the shared
-// WebhookSecret goes, and enabling the webhook needs no secret.
-func TestPXEConfig_NoWebhookSecret(t *testing.T) {
-	_, has := reflect.TypeOf(ServiceConfig{}).FieldByName("WebhookSecret")
-	assert.False(t, has, "ServiceConfig must not carry a WebhookSecret")
-
+func TestServiceConfig_Validate_WebhookEnabledNoSecret(t *testing.T) {
 	cfg := testServiceConfig()
 	cfg.BridgeName = "br-int"
 	cfg.WebhookEnabled = true
-	assert.NoError(t, cfg.Validate())
+	cfg.WebhookSecret = ""
+
+	err := cfg.Validate()
+	assert.Error(t, err)
+	assert.True(t, errors.Is(err, ErrInvalidConfig))
+	assert.Contains(t, err.Error(), "WebhookSecret")
+}
+
+func TestServiceConfig_Validate_WebhookEnabledWithSecret(t *testing.T) {
+	cfg := testServiceConfig()
+	cfg.BridgeName = "br-int"
+	cfg.WebhookEnabled = true
+	cfg.WebhookSecret = "validate-enabled-webhook-secret-32b"
+
+	err := cfg.Validate()
+	assert.NoError(t, err)
 }
 
 func TestServiceConfig_Validate_NilFirmwareConfig(t *testing.T) {
@@ -382,15 +346,207 @@ func TestServiceConfig_WithAllFieldsSet(t *testing.T) {
 		QuarantineVLAN:       10,
 		ProvisioningVLAN:     20,
 		Firmware:             DefaultFirmwareConfig(),
-		RegistryAddr:         "registry.example.com:5000",
-		DefaultISORef:        "iso/custom:v1.0",
 		MaxRetries:           5,
-		InstallTimeout:       45 * time.Minute,
-		EnrollmentTimeout:    10 * time.Minute,
 		EnableAutoQuarantine: false,
 		WebhookEnabled:       true,
+		WebhookSecret:        "service-config-webhook-secret-32b",
 	}
 
 	err := cfg.Validate()
 	assert.NoError(t, err)
+}
+
+// TestServiceConfig_WebhookSecretMeetsTheFIPSFloor: the webhook secret is an
+// HMAC-SHA256 key, and FIPS 140-only mode panics in crypto/hmac on a key
+// shorter than 112 bits (14 bytes). Validate refuses a 13-byte secret and
+// admits a 14-byte one.
+func TestServiceConfig_WebhookSecretMeetsTheFIPSFloor(t *testing.T) {
+	for name, c := range map[string]struct {
+		secret  string
+		wantErr bool
+	}{
+		"13 bytes": {secret: strings.Repeat("k", 13), wantErr: true},
+		"14 bytes": {secret: strings.Repeat("k", 14)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := testServiceConfig()
+			cfg.BridgeName = "br-int"
+			cfg.WebhookEnabled = true
+			cfg.WebhookSecret = c.secret
+			err := cfg.Validate()
+			if !c.wantErr {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.ErrorIs(t, err, ErrInvalidConfig)
+			assert.Contains(t, err.Error(), "112 bits")
+		})
+	}
+}
+
+// TestServiceConfig_WebhookSecretMessageNamesTheHMAC: the secret is now the
+// key the webhook verifies every report with (#240), so the message says
+// what it is for instead of warning that it protects nothing.
+func TestServiceConfig_WebhookSecretMessageNamesTheHMAC(t *testing.T) {
+	cfg := testServiceConfig()
+	cfg.BridgeName = "br-int"
+	cfg.WebhookEnabled = true
+	cfg.WebhookSecret = ""
+
+	err := cfg.Validate()
+	require.Error(t, err)
+
+	msg := err.Error()
+	assert.Contains(t, msg, "HMAC")
+	assert.NotContains(t, msg, "not yet enforced")
+}
+
+// TestDaemonPXEConfigDefaultsOff pins the daemon's pxe: section (#1694): no
+// section or enabled: false names no backend, a valid enabled section builds
+// a ServiceConfig that passes Validate, and an invalid enabled section is a
+// typed error, never a silent fallback to no backend.
+func TestDaemonPXEConfigDefaultsOff(t *testing.T) {
+	plan, err := netplan.New(netplan.Environment{ID: 4}, zone.Defaults())
+	require.NoError(t, err)
+
+	t.Run("no section", func(t *testing.T) {
+		var section *DaemonConfig
+		cfg, err := section.ToServiceConfig(plan)
+		require.NoError(t, err)
+		assert.Nil(t, cfg)
+	})
+
+	t.Run("zero value and enabled false", func(t *testing.T) {
+		for _, section := range []*DaemonConfig{{}, {Enabled: false, BridgeName: "br-pxe"}} {
+			cfg, err := section.ToServiceConfig(plan)
+			require.NoError(t, err)
+			assert.Nil(t, cfg)
+		}
+	})
+
+	t.Run("valid enabled section", func(t *testing.T) {
+		section := &DaemonConfig{
+			Enabled:         true,
+			BridgeName:      "br-pxe",
+			MaxRetries:      func() *int { n := 5; return &n }(),
+			WebhookEnabled:  true,
+			WebhookSecret:   "pxe-daemon-section-webhook-secret-32b",
+			LocalFilesDir:   "/srv/pxe/files",
+			InstallsDir:     "/srv/pxe/installs",
+			FirmwareDir:     "/srv/pxe/firmware",
+			FirmwareOffline: true,
+			BootEntries:     []ipxe.BootEntry{{Name: "default", Kernel: "http://example.com/kernel"}},
+		}
+		cfg, err := section.ToServiceConfig(plan)
+		require.NoError(t, err)
+		require.NotNil(t, cfg)
+		require.NoError(t, cfg.Validate())
+		quarantine, err := plan.MustZone(zone.ZoneQuarantine)
+		require.NoError(t, err)
+		assert.Equal(t, quarantine.VLAN, cfg.QuarantineVLAN)
+		assert.Equal(t, "br-pxe", cfg.BridgeName)
+		assert.Equal(t, 5, cfg.MaxRetries)
+		assert.True(t, cfg.WebhookEnabled)
+		assert.Equal(t, "pxe-daemon-section-webhook-secret-32b", cfg.WebhookSecret)
+		assert.Equal(t, "/srv/pxe/files", cfg.IPXEConfig.LocalFilesDir)
+		assert.Equal(t, "/srv/pxe/installs", cfg.IPXEConfig.InstallsDir)
+		assert.Equal(t, "/srv/pxe/firmware", cfg.IPXEConfig.FirmwareDir)
+		assert.True(t, cfg.IPXEConfig.FirmwareOffline)
+		assert.Len(t, cfg.IPXEConfig.BootEntries, 1)
+	})
+
+	t.Run("enabled section keeps the defaults it does not name", func(t *testing.T) {
+		cfg, err := (&DaemonConfig{Enabled: true, BridgeName: "br-pxe"}).ToServiceConfig(plan)
+		require.NoError(t, err)
+		require.NotNil(t, cfg)
+		assert.Equal(t, DefaultMaxRetries, cfg.MaxRetries)
+		assert.True(t, cfg.IPXEConfig.DeviceFacing, "platformd's listener is device-facing")
+		assert.False(t, cfg.IPXEConfig.UnauthenticatedConfigWrites)
+		assert.Empty(t, cfg.IPXEConfig.ProxyAllowedHosts)
+	})
+
+	t.Run("proxy-allowed-hosts reach the listener", func(t *testing.T) {
+		cfg, err := (&DaemonConfig{Enabled: true, BridgeName: "br-pxe", ProxyAllowedHosts: []string{"mirror.example.com"}}).ToServiceConfig(plan)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"mirror.example.com"}, cfg.IPXEConfig.ProxyAllowedHosts)
+	})
+
+	t.Run("invalid enabled section", func(t *testing.T) {
+		cfg, err := (&DaemonConfig{Enabled: true}).ToServiceConfig(plan)
+		require.Error(t, err)
+		assert.Nil(t, cfg)
+		assert.True(t, errors.Is(err, ErrInvalidConfig), "missing bridge-name: %v", err)
+
+		cfg, err = (&DaemonConfig{Enabled: true, BridgeName: "br-pxe", WebhookEnabled: true}).ToServiceConfig(plan)
+		require.Error(t, err)
+		assert.Nil(t, cfg)
+		assert.True(t, errors.Is(err, ErrInvalidConfig), "webhook without a secret: %v", err)
+	})
+
+	t.Run("enabled section without a network plan", func(t *testing.T) {
+		cfg, err := (&DaemonConfig{Enabled: true, BridgeName: "br-pxe"}).ToServiceConfig(nil)
+		assert.Nil(t, cfg)
+		var want ErrNetworkPlanRequired
+		assert.True(t, errors.As(err, &want), "got %v", err)
+	})
+}
+
+// TestDaemonPXEConfigHasNoInertSettings pins the removal of the pxe settings
+// that nothing read (Codex round 5 on PR #2590): install-timeout,
+// enrollment-timeout, registry-addr and default-iso-ref were accepted and
+// silently ignored. A setting may come back only with the code that honours it.
+func TestDaemonPXEConfigHasNoInertSettings(t *testing.T) {
+	removed := map[string]bool{
+		"install-timeout":    true,
+		"enrollment-timeout": true,
+		"registry-addr":      true,
+		"default-iso-ref":    true,
+	}
+	typ := reflect.TypeOf(DaemonConfig{})
+	for i := 0; i < typ.NumField(); i++ {
+		field := typ.Field(i)
+		for _, tag := range []string{"yaml", "json", "mapstructure"} {
+			name, _, _ := strings.Cut(field.Tag.Get(tag), ",")
+			assert.False(t, removed[name], "DaemonConfig.%s carries the removed %s key %q", field.Name, tag, name)
+		}
+	}
+	for _, name := range []string{"InstallTimeout", "EnrollmentTimeout", "RegistryAddr", "DefaultISORef"} {
+		_, onDaemon := typ.FieldByName(name)
+		assert.False(t, onDaemon, "DaemonConfig.%s is back without a reader", name)
+		// The Go surface stays (deprecated) so existing callers compile.
+		_, onService := reflect.TypeOf(ServiceConfig{}).FieldByName(name)
+		assert.True(t, onService, "ServiceConfig.%s must stay for existing Go callers", name)
+	}
+}
+
+// An existing Go caller that sets the deprecated fields and constants
+// still compiles and validates.
+func TestServiceConfigDeprecatedFieldsStillCompile(t *testing.T) {
+	cfg := &ServiceConfig{
+		RegistryAddr:      "registry.example:5000",
+		DefaultISORef:     DefaultISORef,
+		InstallTimeout:    DefaultInstallTimeout,
+		EnrollmentTimeout: DefaultEnrollmentTimeout,
+	}
+	assert.Equal(t, "iso/platform:latest", cfg.DefaultISORef)
+	assert.Positive(t, cfg.InstallTimeout)
+	assert.Positive(t, cfg.EnrollmentTimeout)
+}
+
+// An explicit max-retries: 0 permits no retry; an absent key keeps the default.
+func TestDaemonConfigMaxRetriesExplicitZero(t *testing.T) {
+	plan, err := netplan.New(netplan.Environment{ID: 4}, zone.Defaults())
+	require.NoError(t, err)
+
+	var section DaemonConfig
+	require.NoError(t, yaml.Unmarshal([]byte("enabled: true\nbridge-name: br0\nmax-retries: 0\n"), &section))
+	require.NotNil(t, section.MaxRetries, "an explicit max-retries: 0 is kept as present")
+	cfg, err := section.ToServiceConfig(plan)
+	require.NoError(t, err)
+	assert.Equal(t, 0, cfg.MaxRetries)
+
+	cfg, err = (&DaemonConfig{Enabled: true, BridgeName: "br0"}).ToServiceConfig(plan)
+	assert.NoError(t, err)
+	assert.Equal(t, DefaultMaxRetries, cfg.MaxRetries)
 }

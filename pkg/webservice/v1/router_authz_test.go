@@ -341,8 +341,10 @@ func newGatedTestRouter(t *testing.T, registry *testHandlerRegistry) *mux.Router
 	registry.configDelivery = &stubConfigDelivery{}
 	registry.pxeService = &stubPXEServer{}
 	// The audit covers every route the platform can serve, so it mounts
-	// the install-completion webhook too; operators turn it on (#238).
+	// the install-completion webhook too; operators turn it on. With a
+	// secret set it still refuses a report that carries no HMAC (#240).
 	registry.pxeWebhookEnabled = true
+	registry.pxeWebhookSecret = "audit-webhook-secret"
 	registry.attestationService = &stubAttestationServer{}
 	registry.deviceGRPCService = &stubDeviceGRPCServer{}
 	registry.deviceTemplateService = &stubDeviceTemplateService{}
@@ -571,10 +573,6 @@ var pendingRoutes = map[string]string{
 	// only on the provisioning surface, never on the full one (#177).
 	"POST /api/v1/devices/templates":                            "#121/#176 — bootstrap seeder; ruled to present admin@system over mTLS.",
 	"POST /api/v1/devices/templates/{id:[0-9]+}/create-profile": "#121/#176 — bootstrap seeder; ruled to present admin@system over mTLS. Hidden from the audit until #420 made the probe pattern-aware.",
-
-	// POST /api/v1/pxe/webhook/complete left this list with row #1695 slice
-	// 6: it now authenticates the booting node by its IDevID over mTLS
-	// (#238), so the probe sees it refuse an anonymous caller.
 
 	// /provisioning was split by principal in slice 3: the session views and
 	// fulfilment took the admin gate, and these stay open because a machine at

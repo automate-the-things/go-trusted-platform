@@ -85,24 +85,14 @@ fifteen methods; it now maps all fifteen (`docs/ipxe/api.md` §4).
 isolated state rather than being left in an ambiguous one. `Retry` is how it
 comes back.
 
-**The install-completion webhook takes the caller's IDevID (row #1695).**
-`POST /api/v1/pxe/webhook/complete` is mounted only when the operator enabled
-it (`pxe.ServiceConfig.WebhookEnabled`, false by default, so `404`), off the
-operator gate, and behind the IDevID mTLS check
-(`PXERouter.SetMTLSMiddleware`, `RegisterMachineFacingRoutes`): a request
-with no TLS, no client certificate, a certificate that does not chain to the
-IDevID roots, or no device serial in it is refused with `401` before the
-handler runs. With no mTLS check wired, the route is not mounted at all. The
-HMAC secret `WebhookSecret` is gone from `pxe.ServiceConfig`. The device is
-still taken from the MAC in the body, not from the verified certificate: no
-record yet links an IDevID to a PXE device, and which identifier binds the
-two is the owner's open decision ([plan](../plans/1695.md)).
-
 **`WebhookComplete` is an input, not a truth.** It is the machine reporting that
 installation finished; the state machine decides what that means. Its REST route
 is registered only when `pxe.ServiceConfig.WebhookEnabled` is true (default
-false), and is then unauthenticated — see [`docs/ipxe/api.md`](../ipxe/api.md)
-§4 and #238.
+false), and then admits only a report HMAC-signed with
+`pxe.ServiceConfig.WebhookSecret` (#240) and sent over a verified mTLS device
+client certificate whose SHA-256 is the IDevID fingerprint recorded for the
+reported MAC's device (ruling 673) — see [`docs/ipxe/api.md`](../ipxe/api.md)
+§4 for both checks and their refusals.
 
 ---
 
@@ -202,10 +192,11 @@ PXE service refuses (`FailedPrecondition`) `409` (#665), and a token without
 alone applies.
 
 `NotifyInstallComplete` is the same operation as the booting node's
-`POST /api/v1/pxe/webhook/complete`. That webhook takes the booting node's
-IDevID over mTLS ([§2](#2-pxe-device-lifecycle)). The
-gateway route is a second path for a gateway, not a node: it takes the admin
-gate and the scope. The EAB check was not used, because it authenticates a device
+`POST /api/v1/pxe/webhook/complete`. That webhook presents an HMAC of the body
+under the shared `WebhookSecret` (#240) and a verified mTLS device client
+certificate matching the IDevID fingerprint recorded for the device
+([`docs/ipxe/api.md`](../ipxe/api.md) §4). The gateway route takes the admin gate
+and the scope. The EAB check was not used, because it authenticates a device
 on its own first contact, not a gateway reporting on a device.
 
 **Note the near-duplicate naming.** `ProvisioningGateway.RegisterPXEDevice` and
