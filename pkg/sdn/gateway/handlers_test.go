@@ -358,7 +358,7 @@ func TestEnabledServices_EveryEntryIsBuiltOrRefused(t *testing.T) {
 		Overlay:       validOverlayServiceConfig(),
 		Edge:          &EdgeConfig{Enabled: true},
 		DHCP:          &DHCPServiceConfig{Enabled: true},
-		PXE:           &PXEServiceConfig{Enabled: true, HTTPPort: 8069},
+		PXE:           &PXEServiceConfig{Enabled: true, Interface: "zone405", KernelPath: "/srv/boot/vmlinuz", InitrdPath: "/srv/boot/initrd.img", HTTPPort: 8069},
 		ManagementVPN: validVPNServiceConfig(),
 		NAT64: &NAT64Config{
 			Enabled:        true,
@@ -389,8 +389,9 @@ func TestEnabledServices_EveryEntryIsBuiltOrRefused(t *testing.T) {
 			refused[name] = true
 		}
 	}
-	assert.Equal(t, map[string]bool{ServiceFirewall: true, ServiceNAT: true, ServiceLoadBalancer: true, ServiceNAT64: true, ServiceHostFW: true, ServiceTunnels: true, ServiceTransit: true, ServiceOverlay: true, ServiceManagementVPN: true}, built)
-	assert.Equal(t, map[string]bool{ServiceEdge: true, ServiceDHCP: true, ServicePXE: true}, refused)
+	assert.Equal(t, map[string]bool{ServiceFirewall: true, ServiceNAT: true, ServiceLoadBalancer: true, ServiceNAT64: true, ServiceHostFW: true, ServiceTunnels: true, ServiceTransit: true, ServiceOverlay: true, ServiceManagementVPN: true, ServiceDHCP: true, ServicePXE: true, ServiceEdge: true}, built)
+	assert.Empty(t, refused, "every section the row names is a running backend")
+	assert.Empty(t, serviceRefusals, "the refusal table stays, empty")
 	for name := range refused {
 		reason := serviceRefusals[name]
 		assert.NotEmpty(t, reason, "refusal for %s names no blocker", name)
@@ -430,11 +431,28 @@ func TestNewGateway_RegistersHandlersInDeclaredOrder(t *testing.T) {
 // an enabled section with no builder fails Start with an error naming the
 // section and the blocker, and the gateway is left in the error state with
 // no pipeline behind.
+// refuseSectionForTest moves a section from the builder table to the
+// refusal table for one test, so the refusal path keeps its coverage while
+// every real section has a builder. Never use it in a parallel test.
+func refuseSectionForTest(t *testing.T, name string) {
+	t.Helper()
+	build, hadBuilder := serviceBuilders[name]
+	delete(serviceBuilders, name)
+	serviceRefusals[name] = "the " + name + " service is planned, not implemented in this test"
+	t.Cleanup(func() {
+		delete(serviceRefusals, name)
+		if hadBuilder {
+			serviceBuilders[name] = build
+		}
+	})
+}
+
 func TestGatewayStart_RefusedSectionIsATypedStartError(t *testing.T) {
+	refuseSectionForTest(t, ServiceEdge)
 	sections := map[string]func(*GatewayConfig){
-		ServiceEdge: func(c *GatewayConfig) { c.Edge = &EdgeConfig{Enabled: true, MaxDevices: 100, MaxServices: 50} },
-		ServiceDHCP: func(c *GatewayConfig) { c.DHCP = &DHCPServiceConfig{Enabled: true, Interface: "eth0"} },
-		ServicePXE:  func(c *GatewayConfig) { c.PXE = &PXEServiceConfig{Enabled: true, HTTPPort: 8069} },
+		ServiceEdge: func(c *GatewayConfig) {
+			c.Edge = &EdgeConfig{Enabled: true, Listen: "127.0.0.1:9443", MaxDevices: 100, MaxServices: 50}
+		},
 	}
 	for name, enable := range sections {
 		t.Run(name, func(t *testing.T) {
@@ -458,8 +476,9 @@ func TestGatewayStart_RefusedSectionIsATypedStartError(t *testing.T) {
 }
 
 func TestGatewayStart_RefusedSectionRollsBackTheStartedOnes(t *testing.T) {
+	refuseSectionForTest(t, ServiceEdge)
 	cfg := firewallGatewayConfig()
-	cfg.Edge = &EdgeConfig{Enabled: true, MaxDevices: 100, MaxServices: 50}
+	cfg.Edge = &EdgeConfig{Enabled: true, Listen: "127.0.0.1:9443", MaxDevices: 100, MaxServices: 50}
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
 	gw.SetNodeMetrics(validNodeMetrics())
