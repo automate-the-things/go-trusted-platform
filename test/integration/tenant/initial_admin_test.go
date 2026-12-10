@@ -32,14 +32,19 @@ var noInviterRefusals = []string{
 	"not a stored IAM user to record as the inviter",
 }
 
+// unixLeg is the Unix-socket adapter's Name, the only leg skipIfNoInviter
+// may skip.
+const unixLeg = "Unix"
+
 // skipIfNoInviter skips the Unix-socket adapter leg of the multi-protocol test
 // when it met the question 5 refusal, and only that refusal on only that leg
 // (docs/plans/301.md l.58-59, l.224-226). Every other leg, and the CLI test
 // TestTenantCLI_InviteOwner that the plan names as the question 5 guard, fails
-// on any error, the inviter refusal included.
+// on any error, the inviter refusal included. It is a no-op for any leg
+// but unixLeg, so a caller passing another leg's name cannot hide its failure.
 func skipIfNoInviter(t *testing.T, leg string, err error) {
 	t.Helper()
-	if err == nil {
+	if err == nil || leg != unixLeg {
 		return
 	}
 	for _, msg := range noInviterRefusals {
@@ -114,7 +119,6 @@ func TestTenantCLI_InviteOwner(t *testing.T) {
 		Email:     email,
 		ExpiresIn: 48 * time.Hour,
 	})
-	skipIfNoInviter(t, cli.Name(), err)
 	require.NoError(t, err, "tenant invite-owner")
 	requireOwnerInvitation(t, inv, tenant.ID, email, 48*time.Hour)
 }
@@ -185,13 +189,18 @@ func TestTenantInviteOwner_MultiProtocol(t *testing.T) {
 				Email:     email,
 				ExpiresIn: 24 * time.Hour,
 			})
-			skipIfNoInviter(t, adapter.Name(), err)
+			if adapter.Name() == unixLeg {
+				skipIfNoInviter(t, adapter.Name(), err)
+			}
 			require.NoError(t, err, "%s: CreateInitialAdminInvitation", adapter.Name())
 			requireOwnerInvitation(t, inv, tenant.ID, email, 24*time.Hour)
 
 			_, err = adapter.CreateInitialAdminInvitation(ctx, tenant.ID, InitialAdminInvitationOptions{})
 			require.Error(t, err, "%s: an invitation with no email is refused", adapter.Name())
+			// gRPC and Unix wrap errNoInvitation; QUIC and MCP carry only its
+			// message, so check both forms on every leg.
 			require.False(t, errors.Is(err, errNoInvitation), "%s: the refusal comes from the server, not an empty answer", adapter.Name())
+			require.NotContains(t, err.Error(), errNoInvitation.Error(), "%s: the refusal comes from the server, not an empty answer", adapter.Name())
 		})
 	}
 }
