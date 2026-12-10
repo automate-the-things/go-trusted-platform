@@ -85,12 +85,13 @@ func (a *CLIAdapter) Setup(ctx context.Context) error {
 	if err != nil {
 		return ErrCLINotFound{Path: a.cliPath}
 	}
-	var dir, path string
-	if a.overGRPC {
-		dir, path, err = writeTempGRPCCLIConfig(GetGRPCEndpoint())
-	} else {
-		dir, path, err = helpers.WriteTempLocalCLIConfig(GetSocketPath(), GetGRPCEndpoint())
-	}
+	write := a.pickConfigWriter(
+		func() (string, string, error) { return writeTempGRPCCLIConfig(GetGRPCEndpoint()) },
+		func() (string, string, error) {
+			return helpers.WriteTempLocalCLIConfig(GetSocketPath(), GetGRPCEndpoint())
+		},
+	)
+	dir, path, err := write()
 	if err != nil {
 		return err
 	}
