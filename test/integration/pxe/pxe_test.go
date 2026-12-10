@@ -29,6 +29,7 @@ package pxe
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -65,8 +66,8 @@ func TestPXEMultiProtocol(t *testing.T) {
 	// The daemon only initializes the PXE backend and never starts it, and
 	// testGetStatus requires it running, so this suite starts it itself
 	// whichever test runs first.
-	starter := NewGRPCAdapter()
-	helpers.RequireAdapterSetup(t, "pxe", starter.Name(), starter.Setup(ctx))
+	starter, err := setupPXEStarter(ctx)
+	helpers.RequireAdapterSetup(t, "pxe", starter.Name(), err)
 	defer func() {
 		if err := starter.Teardown(); err != nil {
 			t.Logf("Warning: teardown error for %s: %v", starter.Name(), err)
@@ -88,6 +89,21 @@ func TestPXEMultiProtocol(t *testing.T) {
 			testPXEProtocol(t, ctx, adapter)
 		})
 	}
+}
+
+// setupPXEStarter sets up the adapter the suite starts the PXE service
+// through: gRPC, or the Unix socket when the run drops mTLS gRPC
+// (helpers.ErrGRPCMTLSDropped). A dropped gRPC starter must not take the
+// other transports down with it: the gate's zero-transport check would fail
+// a suite that never tried them.
+func setupPXEStarter(ctx context.Context) (*SDKAdapter, error) {
+	starter := NewGRPCAdapter()
+	err := starter.Setup(ctx)
+	if !errors.Is(err, helpers.ErrGRPCMTLSDropped) {
+		return starter, err
+	}
+	starter = NewUnixAdapter()
+	return starter, starter.Setup(ctx)
 }
 
 // testPXEProtocol runs the complete PXE provisioning test suite against a single
