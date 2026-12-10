@@ -59,7 +59,7 @@ func TestService_RemoveAndReRegisterWhileRegistrationPending(t *testing.T) {
 	}
 	s := &service{
 		logger:       logging.DefaultLogger(),
-		stateManager: NewMemoryStateManager(),
+		stateManager: NewStateManager(),
 		vlanManager:  vi,
 		config:       createTestConfig(),
 	}

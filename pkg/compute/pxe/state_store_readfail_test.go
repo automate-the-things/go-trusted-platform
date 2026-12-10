@@ -37,7 +37,7 @@ func (f *failingReadKV) Scan(ctx context.Context, prefix string, fn func(key str
 func TestStateManager_StoreReadFailureIsReturned(t *testing.T) {
 	ctx := context.Background()
 	kv := &failingReadKV{memDeviceKV: newMemDeviceKV()}
-	sm, err := NewStateManager(ctx, kv)
+	sm, err := NewKVStateManager(ctx, kv)
 	if err != nil {
 		t.Fatalf("NewStateManager: %v", err)
 	}
@@ -87,7 +87,7 @@ func TestStateManager_StoreReadFailureIsReturned(t *testing.T) {
 func TestService_ListDevicesStoreFailure(t *testing.T) {
 	ctx := context.Background()
 	kv := &failingReadKV{memDeviceKV: newMemDeviceKV()}
-	sm, err := NewStateManager(ctx, kv)
+	sm, err := NewKVStateManager(ctx, kv)
 	if err != nil {
 		t.Fatalf("NewStateManager: %v", err)
 	}
