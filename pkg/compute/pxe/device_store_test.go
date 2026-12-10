@@ -262,6 +262,73 @@ func TestDeviceStore_DeleteReleasesMAC(t *testing.T) {
 	}
 }
 
+// TestDeviceStore_ReclaimsOrphanMACClaim seeds a MAC claim whose device record
+// is missing (a writer stopped between claim and record) and checks that a
+// Create for that MAC takes the claim over.
+func TestDeviceStore_ReclaimsOrphanMACClaim(t *testing.T) {
+	ctx := context.Background()
+	kv := newMemDeviceKV()
+	mac := "aa:bb:cc:dd:ee:08"
+	kv.data[macKey(mac)] = []byte("dev-crashed")
+	s, err := newDeviceStore(kv)
+	if err != nil {
+		t.Fatalf("newDeviceStore: %v", err)
+	}
+	if err := s.Create(ctx, newTestDevice("dev-8", mac)); err != nil {
+		t.Fatalf("Create on orphan MAC claim: %v", err)
+	}
+	got, err := s.GetByMAC(ctx, mac)
+	if err != nil {
+		t.Fatalf("GetByMAC: %v", err)
+	}
+	if got.ID != "dev-8" {
+		t.Fatalf("GetByMAC: got ID %q, want dev-8", got.ID)
+	}
+	// A live claim is still refused.
+	var exists ErrDeviceAlreadyExists
+	if err := s.Create(ctx, newTestDevice("dev-9", mac)); !errors.As(err, &exists) {
+		t.Fatalf("Create on live MAC claim: got %v, want ErrDeviceAlreadyExists", err)
+	}
+}
+
+// failMACReleaseKV fails the first CompareAndDelete on a MAC claim key.
+type failMACReleaseKV struct {
+	*memDeviceKV
+	failed bool
+}
+
+func (f *failMACReleaseKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if !f.failed && strings.HasPrefix(key, pxeMACKeyPrefix) {
+		f.failed = true
+		return false, errors.New("injected release failure")
+	}
+	return f.memDeviceKV.CompareAndDelete(ctx, key, expected)
+}
+
+// TestDeviceStore_FailedMACReleaseRecovers checks that a Delete whose MAC
+// release fails does not leave the MAC unregisterable.
+func TestDeviceStore_FailedMACReleaseRecovers(t *testing.T) {
+	ctx := context.Background()
+	kv := &failMACReleaseKV{memDeviceKV: newMemDeviceKV()}
+	s, err := newDeviceStore(kv)
+	if err != nil {
+		t.Fatalf("newDeviceStore: %v", err)
+	}
+	mac := "aa:bb:cc:dd:ee:0a"
+	if err := s.Create(ctx, newTestDevice("dev-10", mac)); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := s.Delete(ctx, "dev-10"); err == nil {
+		t.Fatal("Delete: want the injected release error, got nil")
+	}
+	if !kv.failed {
+		t.Fatal("the MAC release failure was not injected")
+	}
+	if err := s.Create(ctx, newTestDevice("dev-11", mac)); err != nil {
+		t.Fatalf("Create after failed MAC release: %v", err)
+	}
+}
+
 func TestNewDeviceStore_NilKV(t *testing.T) {
 	if _, err := newDeviceStore(nil); err == nil {
 		t.Fatal("newDeviceStore(nil) returned no error")
