@@ -27,6 +27,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 )
 
 func trustTestLeaf(t *testing.T) *x509.Certificate {
@@ -145,6 +146,73 @@ func TestBMCCertTrust_AfterReplaceMovesPinAndEnrollment(t *testing.T) {
 	}
 	if devs[0].BMCEnrollment.PinSPKISHA256 != "keep" {
 		t.Fatal("another BMC's enrollment was changed")
+	}
+}
+
+// pagedTrustTestDevices returns a device lister that pages its store the
+// way the datastore does (25 a page), with the 10.0.0.5 BMC on page 2.
+func pagedTrustTestDevices() (func(context.Context) ([]*entities.Device, error), *entities.Device) {
+	var store []*entities.Device
+	for i := 1; i <= 30; i++ {
+		store = append(store, &entities.Device{ID: uint64(i), BMCEnrollment: &entities.BMCEnrollment{Host: "10.0.1.1", PinSPKISHA256: "keep"}})
+	}
+	target := store[27]
+	target.BMCEnrollment = &entities.BMCEnrollment{Host: "10.0.0.5", DNSName: "node-01-bmc.internal.", PinSPKISHA256: "old"}
+	list := func(ctx context.Context) ([]*entities.Device, error) {
+		return allDevicePages(ctx, func(_ context.Context, q datastore.PageQuery) ([]*entities.Device, bool, error) {
+			start := (q.Page - 1) * q.PageSize
+			if start >= len(store) {
+				return nil, false, nil
+			}
+			end := start + q.PageSize
+			if end > len(store) {
+				end = len(store)
+			}
+			return store[start:end], end < len(store), nil
+		})
+	}
+	return list, target
+}
+
+func TestBMCCertTrust_FindsDevicePastPageOne(t *testing.T) {
+	list, target := pagedTrustTestDevices()
+
+	// Restore resolves its device from the same lister.
+	dev, err := restoreDeviceForHost(list, "10.0.0.5")(context.Background(), 0)
+	if err != nil || dev != target {
+		t.Fatalf("restore device = %v, %v; want ID %d", dev, err, target.ID)
+	}
+
+	rec := &trustTestRecorder{}
+	core := newTrustTestCore(rec, nil)
+	core.devices = list
+	leaf := trustTestLeaf(t)
+	if err := core.AfterReplace(context.Background(), 7, &bmc.Config{Address: "10.0.0.5"}, leaf); err != nil {
+		t.Fatalf("AfterReplace: %v", err)
+	}
+	if len(rec.saved) != 1 || rec.saved[0] != target {
+		t.Fatalf("saved = %v", rec.saved)
+	}
+	enr := target.BMCEnrollment
+	if enr.PinSPKISHA256 != certSPKISHA256(leaf) || enr.CertSerial != "4242" || !enr.CertNotAfter.Equal(leaf.NotAfter) {
+		t.Fatalf("enrollment not moved: %+v", enr)
+	}
+}
+
+func TestAllDevicePages_StopsOnEmptyPageAndPropagatesError(t *testing.T) {
+	calls := 0
+	devs, err := allDevicePages(context.Background(), func(context.Context, datastore.PageQuery) ([]*entities.Device, bool, error) {
+		calls++
+		return nil, true, nil
+	})
+	if err != nil || len(devs) != 0 || calls != 1 {
+		t.Fatalf("devs=%v err=%v calls=%d", devs, err, calls)
+	}
+	boom := errors.New("boom")
+	if _, err := allDevicePages(context.Background(), func(context.Context, datastore.PageQuery) ([]*entities.Device, bool, error) {
+		return nil, false, boom
+	}); !errors.Is(err, boom) {
+		t.Fatalf("err = %v", err)
 	}
 }
 

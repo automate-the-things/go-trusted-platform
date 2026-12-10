@@ -988,6 +988,10 @@ func (s *BMCGRPCService) toGRPCError(operation string, err error) error {
 	if errors.As(err, &connAccount) {
 		return status.Error(codes.FailedPrecondition, connAccount.Error())
 	}
+	var hostMismatch bmc.ErrEnrollDeviceHostMismatch
+	if errors.As(err, &hostMismatch) {
+		return status.Error(codes.FailedPrecondition, hostMismatch.Error())
+	}
 	// A Redfish toggle the service accepted as a task that had not ended
 	// when the request's deadline did: the change may still complete.
 	var pending bmc.ErrRedfishPending

@@ -151,9 +151,33 @@ func (app *App) listDevicesForBMCTrust(ctx context.Context) ([]*entities.Device,
 	if svc == nil {
 		return nil, nil
 	}
-	page, err := svc.Page(ctx, datastore.NewPageQuery())
-	if err != nil {
-		return nil, err
+	return allDevicePages(ctx, func(ctx context.Context, q datastore.PageQuery) ([]*entities.Device, bool, error) {
+		page, err := svc.Page(ctx, q)
+		if err != nil {
+			return nil, false, err
+		}
+		return page.Entities, page.HasMore, nil
+	})
+}
+
+// allDevicePages reads every page from page: the device a trust change
+// or an enrollment targets can sit past page 1. It stops at an empty page
+// or one that reports no more pages.
+func allDevicePages(
+	ctx context.Context,
+	page func(ctx context.Context, q datastore.PageQuery) ([]*entities.Device, bool, error),
+) ([]*entities.Device, error) {
+	var devices []*entities.Device
+	q := datastore.NewPageQuery()
+	for {
+		ents, more, err := page(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		devices = append(devices, ents...)
+		if !more || len(ents) == 0 {
+			return devices, nil
+		}
+		q.Page++
 	}
-	return page.Entities, nil
 }
