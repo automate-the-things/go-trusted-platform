@@ -48,10 +48,16 @@ func TestServiceCommandSubcommands(t *testing.T) {
 
 	expectedSubcommands := []string{
 		"list",
-		"start",
-		"stop",
-		"restart",
 		"status",
+	}
+
+	// Ruling 1917: process control belongs to the go-quicbaas node agent.
+	for _, removed := range []string{"start", "stop", "restart"} {
+		for _, subcmd := range cmd.Commands() {
+			if subcmd.Name() == removed {
+				t.Errorf("subcommand %s must not exist (ruling 1917)", removed)
+			}
+		}
 	}
 
 	commands := cmd.Commands()
@@ -91,78 +97,6 @@ func TestNewServiceListCommand(t *testing.T) {
 	}
 }
 
-func TestNewServiceStartCommand(t *testing.T) {
-	cmd := newServiceStartCommand(func() *cli.CommonFlags {
-		return &cli.CommonFlags{}
-	})
-
-	if cmd == nil {
-		t.Fatal("newServiceStartCommand returned nil")
-	}
-
-	if cmd.Use != "start <service-type>" {
-		t.Errorf("expected Use to be 'start <service-type>', got %s", cmd.Use)
-	}
-
-	if cmd.RunE == nil {
-		t.Error("RunE should not be nil")
-	}
-}
-
-func TestNewServiceStopCommand(t *testing.T) {
-	cmd := newServiceStopCommand(func() *cli.CommonFlags {
-		return &cli.CommonFlags{}
-	})
-
-	if cmd == nil {
-		t.Fatal("newServiceStopCommand returned nil")
-	}
-
-	if cmd.Use != "stop <service-type>" {
-		t.Errorf("expected Use to be 'stop <service-type>', got %s", cmd.Use)
-	}
-
-	// Verify flags
-	forceFlag := cmd.Flags().Lookup("force")
-	if forceFlag == nil {
-		t.Fatal("force flag not found")
-	}
-	if forceFlag.Shorthand != "f" {
-		t.Errorf("expected force flag shorthand to be 'f', got %s", forceFlag.Shorthand)
-	}
-
-	timeoutFlag := cmd.Flags().Lookup("timeout")
-	if timeoutFlag == nil {
-		t.Fatal("timeout flag not found")
-	}
-	if timeoutFlag.Shorthand != "t" {
-		t.Errorf("expected timeout flag shorthand to be 't', got %s", timeoutFlag.Shorthand)
-	}
-}
-
-func TestNewServiceRestartCommand(t *testing.T) {
-	cmd := newServiceRestartCommand(func() *cli.CommonFlags {
-		return &cli.CommonFlags{}
-	})
-
-	if cmd == nil {
-		t.Fatal("newServiceRestartCommand returned nil")
-	}
-
-	if cmd.Use != "restart <service-type>" {
-		t.Errorf("expected Use to be 'restart <service-type>', got %s", cmd.Use)
-	}
-
-	// Verify timeout flag
-	timeoutFlag := cmd.Flags().Lookup("timeout")
-	if timeoutFlag == nil {
-		t.Fatal("timeout flag not found")
-	}
-	if timeoutFlag.Shorthand != "t" {
-		t.Errorf("expected timeout flag shorthand to be 't', got %s", timeoutFlag.Shorthand)
-	}
-}
-
 func TestNewServiceStatusCommand(t *testing.T) {
 	cmd := newServiceStatusCommand(func() *cli.CommonFlags {
 		return &cli.CommonFlags{}
@@ -187,9 +121,6 @@ func TestServiceCommandStructures(t *testing.T) {
 		cmdFunc func(func() *cli.CommonFlags) *cobra.Command
 	}{
 		{"list", newServiceListCommand},
-		{"start", newServiceStartCommand},
-		{"stop", newServiceStopCommand},
-		{"restart", newServiceRestartCommand},
 		{"status", newServiceStatusCommand},
 	}
 
@@ -213,9 +144,6 @@ func TestServiceCommandArgs(t *testing.T) {
 		expectsArgs bool
 	}{
 		{"list", newServiceListCommand, false},
-		{"start", newServiceStartCommand, true},
-		{"stop", newServiceStopCommand, true},
-		{"restart", newServiceRestartCommand, true},
 		{"status", newServiceStatusCommand, true},
 	}
 
@@ -250,51 +178,6 @@ func TestServiceListRunEWithNoConnection(t *testing.T) {
 	}
 }
 
-func TestServiceStartRunEWithNoConnection(t *testing.T) {
-	cmd := newServiceStartCommand(func() *cli.CommonFlags {
-		return &cli.CommonFlags{
-			GetContext: func() (*cli.Context, error) {
-				return nil, cli.ErrContextNotFound{Context: "test"}
-			},
-		}
-	})
-
-	err := cmd.RunE(cmd, []string{"tpm"})
-	if err == nil {
-		t.Error("expected error when connection fails")
-	}
-}
-
-func TestServiceStopRunEWithNoConnection(t *testing.T) {
-	cmd := newServiceStopCommand(func() *cli.CommonFlags {
-		return &cli.CommonFlags{
-			GetContext: func() (*cli.Context, error) {
-				return nil, cli.ErrContextNotFound{Context: "test"}
-			},
-		}
-	})
-
-	err := cmd.RunE(cmd, []string{"tpm"})
-	if err == nil {
-		t.Error("expected error when connection fails")
-	}
-}
-
-func TestServiceRestartRunEWithNoConnection(t *testing.T) {
-	cmd := newServiceRestartCommand(func() *cli.CommonFlags {
-		return &cli.CommonFlags{
-			GetContext: func() (*cli.Context, error) {
-				return nil, cli.ErrContextNotFound{Context: "test"}
-			},
-		}
-	})
-
-	err := cmd.RunE(cmd, []string{"tpm"})
-	if err == nil {
-		t.Error("expected error when connection fails")
-	}
-}
-
 func TestServiceStatusRunEWithNoConnection(t *testing.T) {
 	cmd := newServiceStatusCommand(func() *cli.CommonFlags {
 		return &cli.CommonFlags{
@@ -315,36 +198,10 @@ func TestServiceCommandLongDescription(t *testing.T) {
 		return &cli.CommonFlags{}
 	})
 
-	expectedLong := "Start, stop, restart, and query platform services"
+	expectedLong := "List and query platform services. Process control (start, stop,\n" +
+		"restart) belongs to the go-quicbaas node agent (ruling 1917)."
 	if cmd.Long != expectedLong {
 		t.Errorf("unexpected Long description: got %s, want %s", cmd.Long, expectedLong)
-	}
-}
-
-func TestServiceStopForceFlagDefaults(t *testing.T) {
-	cmd := newServiceStopCommand(func() *cli.CommonFlags {
-		return &cli.CommonFlags{}
-	})
-
-	forceFlag := cmd.Flags().Lookup("force")
-	if forceFlag.DefValue != "false" {
-		t.Errorf("expected force flag default to be false, got %s", forceFlag.DefValue)
-	}
-
-	timeoutFlag := cmd.Flags().Lookup("timeout")
-	if timeoutFlag.DefValue != "30" {
-		t.Errorf("expected timeout flag default to be 30, got %s", timeoutFlag.DefValue)
-	}
-}
-
-func TestServiceRestartTimeoutFlagDefault(t *testing.T) {
-	cmd := newServiceRestartCommand(func() *cli.CommonFlags {
-		return &cli.CommonFlags{}
-	})
-
-	timeoutFlag := cmd.Flags().Lookup("timeout")
-	if timeoutFlag.DefValue != "30" {
-		t.Errorf("expected timeout flag default to be 30, got %s", timeoutFlag.DefValue)
 	}
 }
 
@@ -355,9 +212,6 @@ func TestServiceSubcommandShortDescriptions(t *testing.T) {
 		expectedShort string
 	}{
 		{"list", newServiceListCommand, "List all services"},
-		{"start", newServiceStartCommand, "Start a service"},
-		{"stop", newServiceStopCommand, "Stop a service"},
-		{"restart", newServiceRestartCommand, "Restart a service"},
 		{"status", newServiceStatusCommand, "Get service status"},
 	}
 
@@ -371,33 +225,6 @@ func TestServiceSubcommandShortDescriptions(t *testing.T) {
 				t.Errorf("expected Short '%s', got '%s'", tt.expectedShort, cmd.Short)
 			}
 		})
-	}
-}
-
-func TestServiceStopFlagUsages(t *testing.T) {
-	cmd := newServiceStopCommand(func() *cli.CommonFlags {
-		return &cli.CommonFlags{}
-	})
-
-	forceFlag := cmd.Flags().Lookup("force")
-	if forceFlag.Usage != "force stop the service" {
-		t.Errorf("unexpected force flag usage: %s", forceFlag.Usage)
-	}
-
-	timeoutFlag := cmd.Flags().Lookup("timeout")
-	if timeoutFlag.Usage != "timeout in seconds" {
-		t.Errorf("unexpected timeout flag usage: %s", timeoutFlag.Usage)
-	}
-}
-
-func TestServiceRestartFlagUsage(t *testing.T) {
-	cmd := newServiceRestartCommand(func() *cli.CommonFlags {
-		return &cli.CommonFlags{}
-	})
-
-	timeoutFlag := cmd.Flags().Lookup("timeout")
-	if timeoutFlag.Usage != "timeout in seconds" {
-		t.Errorf("unexpected timeout flag usage: %s", timeoutFlag.Usage)
 	}
 }
 

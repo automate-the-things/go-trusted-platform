@@ -24,9 +24,6 @@ import (
 type ServicesManager interface {
 	ListServices(ctx context.Context, req *platformv1.ListServicesRequest) (*platformv1.ListServicesResponse, error)
 	GetServiceStatus(ctx context.Context, req *platformv1.GetServiceStatusRequest) (*platformv1.GetServiceStatusResponse, error)
-	StartService(ctx context.Context, req *platformv1.StartServiceRequest) (*platformv1.StartServiceResponse, error)
-	StopService(ctx context.Context, req *platformv1.StopServiceRequest) (*platformv1.StopServiceResponse, error)
-	RestartService(ctx context.Context, req *platformv1.RestartServiceRequest) (*platformv1.RestartServiceResponse, error)
 }
 
 // ProtocolConfig provides protocol configuration information

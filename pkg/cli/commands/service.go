@@ -22,27 +22,16 @@ import (
 	daemonsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/daemon"
 )
 
-// serviceActionResponse is the structured response for service action commands
-// (start, stop, restart) when JSON or YAML output format is requested.
-type serviceActionResponse struct {
-	Service string `json:"service" yaml:"service"`
-	Action  string `json:"action" yaml:"action"`
-	Success bool   `json:"success" yaml:"success"`
-	Message string `json:"message" yaml:"message"`
-}
-
 // NewServiceCommand creates the service management command
 func NewServiceCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "service",
 		Short: "Manage platform services",
-		Long:  "Start, stop, restart, and query platform services",
+		Long: "List and query platform services. Process control (start, stop,\n" +
+			"restart) belongs to the go-quicbaas node agent (ruling 1917).",
 	}
 
 	cmd.AddCommand(newServiceListCommand(getFlags))
-	cmd.AddCommand(newServiceStartCommand(getFlags))
-	cmd.AddCommand(newServiceStopCommand(getFlags))
-	cmd.AddCommand(newServiceRestartCommand(getFlags))
 	cmd.AddCommand(newServiceStatusCommand(getFlags))
 
 	return cmd
@@ -59,62 +48,6 @@ func newServiceListCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 			return runServiceList(flags)
 		},
 	}
-}
-
-// newServiceStartCommand creates the service start subcommand
-func newServiceStartCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
-	return &cobra.Command{
-		Use:   "start <service-type>",
-		Short: "Start a service",
-		Long:  "Start a platform service (tpm, sdn, compute, dns, acme, webservice, attestation)",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			flags := getFlags()
-			return runServiceStart(flags, args[0])
-		},
-	}
-}
-
-// newServiceStopCommand creates the service stop subcommand
-func newServiceStopCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
-	var force bool
-	var timeout uint32
-
-	cmd := &cobra.Command{
-		Use:   "stop <service-type>",
-		Short: "Stop a service",
-		Long:  "Stop a platform service (tpm, sdn, compute, dns, acme, webservice, attestation)",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			flags := getFlags()
-			return runServiceStop(flags, args[0], force, timeout)
-		},
-	}
-
-	cmd.Flags().BoolVarP(&force, "force", "f", false, "force stop the service")
-	cmd.Flags().Uint32VarP(&timeout, "timeout", "t", 30, "timeout in seconds")
-
-	return cmd
-}
-
-// newServiceRestartCommand creates the service restart subcommand
-func newServiceRestartCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
-	var timeout uint32
-
-	cmd := &cobra.Command{
-		Use:   "restart <service-type>",
-		Short: "Restart a service",
-		Long:  "Restart a platform service (tpm, sdn, compute, dns, acme, webservice, attestation)",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			flags := getFlags()
-			return runServiceRestart(flags, args[0], timeout)
-		},
-	}
-
-	cmd.Flags().Uint32VarP(&timeout, "timeout", "t", 30, "timeout in seconds")
-
-	return cmd
 }
 
 // newServiceStatusCommand creates the service status subcommand
@@ -168,88 +101,6 @@ func runServiceList(flags *cli.CommonFlags) error {
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
-	}
-}
-
-func runServiceStart(flags *cli.CommonFlags, serviceType string) error {
-	base, err := cli.NewBaseCommand(flags)
-	if err != nil {
-		return err
-	}
-	defer base.Close()
-
-	daemonClient := daemonsvc.NewClientFromGRPC(base.Client().Daemon())
-
-	ctx := base.Context()
-	_, err = daemonClient.StartServiceDomain(ctx, serviceType)
-	if err != nil {
-		return err
-	}
-
-	printer := base.Printer()
-	message := fmt.Sprintf("Service %s started successfully", serviceType)
-	return printServiceAction(printer, flags.OutputFormat, serviceType, "start", message)
-}
-
-func runServiceStop(flags *cli.CommonFlags, serviceType string, force bool, timeout uint32) error {
-	base, err := cli.NewBaseCommand(flags)
-	if err != nil {
-		return err
-	}
-	defer base.Close()
-
-	daemonClient := daemonsvc.NewClientFromGRPC(base.Client().Daemon())
-
-	ctx := base.Context()
-	err = daemonClient.StopServiceDomain(ctx, serviceType, force, timeout)
-	if err != nil {
-		return err
-	}
-
-	printer := base.Printer()
-	message := fmt.Sprintf("Service %s stopped successfully", serviceType)
-	return printServiceAction(printer, flags.OutputFormat, serviceType, "stop", message)
-}
-
-func runServiceRestart(flags *cli.CommonFlags, serviceType string, timeout uint32) error {
-	base, err := cli.NewBaseCommand(flags)
-	if err != nil {
-		return err
-	}
-	defer base.Close()
-
-	daemonClient := daemonsvc.NewClientFromGRPC(base.Client().Daemon())
-
-	ctx := base.Context()
-	_, err = daemonClient.RestartServiceDomain(ctx, serviceType, timeout)
-	if err != nil {
-		return err
-	}
-
-	printer := base.Printer()
-	message := fmt.Sprintf("Service %s restarted successfully", serviceType)
-	return printServiceAction(printer, flags.OutputFormat, serviceType, "restart", message)
-}
-
-// printServiceAction outputs a service action result in the requested format.
-// For JSON/YAML, it prints a structured serviceActionResponse. For table
-// format, it prints a human-readable success message.
-func printServiceAction(printer *cli.Printer, format cli.OutputFormat, service, action, message string) error {
-	switch format {
-	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(serviceActionResponse{
-			Service: service,
-			Action:  action,
-			Success: true,
-			Message: message,
-		})
-
-	case cli.OutputFormatTable:
-		printer.PrintSuccess(message)
-		return nil
-
-	default:
-		return cli.ErrInvalidOutputFormat{Format: string(format)}
 	}
 }
 

@@ -264,21 +264,6 @@ func TestPlatformRouter_ServiceEndpoints(t *testing.T) {
 			method: http.MethodGet,
 			path:   "/api/v1/platform/services/tpm",
 		},
-		{
-			name:   "start service",
-			method: http.MethodPost,
-			path:   "/api/v1/platform/services/tpm/start",
-		},
-		{
-			name:   "stop service",
-			method: http.MethodPost,
-			path:   "/api/v1/platform/services/tpm/stop",
-		},
-		{
-			name:   "restart service",
-			method: http.MethodPost,
-			path:   "/api/v1/platform/services/tpm/restart",
-		},
 	}
 
 	for _, tc := range tests {

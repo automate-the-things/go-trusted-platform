@@ -486,18 +486,6 @@ func (f *fixedServices) GetServiceStatus(_ context.Context, req *platformv1.GetS
 	return &platformv1.GetServiceStatusResponse{Service: f.svc}, nil
 }
 
-func (f *fixedServices) StartService(context.Context, *platformv1.StartServiceRequest) (*platformv1.StartServiceResponse, error) {
-	return &platformv1.StartServiceResponse{}, nil
-}
-
-func (f *fixedServices) StopService(context.Context, *platformv1.StopServiceRequest) (*platformv1.StopServiceResponse, error) {
-	return &platformv1.StopServiceResponse{}, nil
-}
-
-func (f *fixedServices) RestartService(context.Context, *platformv1.RestartServiceRequest) (*platformv1.RestartServiceResponse, error) {
-	return &platformv1.RestartServiceResponse{}, nil
-}
-
 func runningCA() *platformv1.ServiceInfo {
 	return &platformv1.ServiceInfo{
 		Name:      "ca",
