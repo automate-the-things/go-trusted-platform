@@ -257,7 +257,7 @@ func TestAttributesFromConfig(t *testing.T) {
 	require.Equal(t, tpm2.TPMHTPersistent, rsa.TPMAttributes.HandleType)
 	require.Equal(t, 2048, rsa.RSAAttributes.KeySize)
 	require.Nil(t, rsa.Password, "an empty password stays nil")
-	require.False(t, rsa.PlatformPolicy)
+	require.False(t, (rsa.TPMPolicy == xkmssdk.TPMPolicyPlatform))
 
 	ecc, err := AttributesFromConfig(&xkmssdk.EKConfig{
 		CN:             "ek-device",
@@ -272,7 +272,7 @@ func TestAttributesFromConfig(t *testing.T) {
 	require.Equal(t, tpm2.TPMAlgECC, ecc.TPMAttributes.Template.Type)
 	require.Equal(t, elliptic.P256(), ecc.ECCAttributes.Curve)
 	require.Equal(t, "ek-pin", string(ecc.Password.Bytes()))
-	require.True(t, ecc.PlatformPolicy, "CreateEK applies the policy digest when asked")
+	require.True(t, (ecc.TPMPolicy == xkmssdk.TPMPolicyPlatform), "CreateEK applies the policy digest when asked")
 	require.Nil(t, ecc.TPMAttributes.HierarchyAuth, "an empty hierarchy auth stays nil")
 }
 

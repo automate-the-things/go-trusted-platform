@@ -81,7 +81,7 @@ func (f *cov964aTPM) KeyAttributes(handle xkmssdk.TPMHandle) (*xkmssdk.KeyAttrib
 	if f.attrsErr != nil {
 		return nil, f.attrsErr
 	}
-	return &xkmssdk.KeyAttributes{CN: "platform-srk", PlatformPolicy: true}, nil
+	return &xkmssdk.KeyAttributes{CN: "platform-srk", TPMPolicy: xkmssdk.TPMPolicyPlatform}, nil
 }
 
 func (f *cov964aTPM) Seal(_ context.Context, data []byte, opts *xkmssdk.SealOptions) (*xkmssdk.SealedData, error) {
@@ -251,14 +251,14 @@ func cov964aAssertSealAttrs(t *testing.T, attrs *xkmssdk.KeyAttributes, parentPo
 	if attrs.KeyType != xkmssdk.KeyTypeHMAC {
 		t.Errorf("KeyType = %v, want HMAC", attrs.KeyType)
 	}
-	if attrs.PlatformPolicy {
+	if attrs.TPMPolicy == xkmssdk.TPMPolicyPlatform {
 		t.Error("sealed object PlatformPolicy = true, want false")
 	}
 	if attrs.Parent == nil {
 		t.Fatal("Parent attributes not set")
 	}
-	if attrs.Parent.PlatformPolicy != parentPolicy {
-		t.Errorf("parent PlatformPolicy = %v, want %v", attrs.Parent.PlatformPolicy, parentPolicy)
+	if (attrs.Parent.TPMPolicy == xkmssdk.TPMPolicyPlatform) != parentPolicy {
+		t.Errorf("parent PlatformPolicy = %v, want %v", (attrs.Parent.TPMPolicy == xkmssdk.TPMPolicyPlatform), parentPolicy)
 	}
 }
 
