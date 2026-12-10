@@ -317,12 +317,16 @@ describe('DeviceService updateTemplate', () => {
   });
 
   it('sends config as the base64 JSON bytes the handler decodes into []byte (Codex P1 #2180)', async () => {
+    // config is the base64 string the server returned for the template's
+    // []byte field; the SDK sends it back unchanged.
+    const json = new TextEncoder().encode(JSON.stringify({ hostname: 'edge-ü', ports: [1, 2] }));
+    const config = btoa(String.fromCharCode(...json));
     await service.updateTemplate({
       id: '7',
       name: 'n2',
-      config: { hostname: 'edge-ü', ports: [1, 2] },
+      config,
       updatedAt: '2026-12-01T10:00:00Z',
-    } as never);
+    });
 
     const [, body] = vi.mocked(mockClient.put).mock.calls[0] as [string, Record<string, unknown>];
     expect(typeof body.config).toBe('string');
@@ -576,6 +580,7 @@ describe('DeviceService updateTemplate', () => {
       role: 'gateway',
       config: 'eyJkb21haW4iOiJleGFtcGxlLmNvbSJ9',
       matchRules,
+      updatedAt: '2026-12-01T10:00:00Z',
     });
 
     const call = vi.mocked(mockClient.put).mock.calls[0];
