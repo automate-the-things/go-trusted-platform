@@ -151,18 +151,16 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **plugin-commands** — plugin command tables rendered in `platformctl` — DC: [docs/plugin-commands/](docs/plugin-commands/README.md) — open
 - **pq-everywhere** — every cryptographic choice an identifier from the allowed set, post-quantum and hybrid included — DC: [docs/pq-everywhere/](docs/pq-everywhere/README.md) — open
 - **pq-manifest-classes** — the algorithm class of every signature and key establishment in the manifest — DC: [docs/pq-manifest-classes/](docs/pq-manifest-classes/README.md) — open
-- **device-claims** — pre-registration as a logged claim that takes effect when the bound device attests — [docs/p2p/](docs/p2p/README.md) — open
-- **signed-configuration** — signed, sequence-numbered device configuration with secrets encrypted to the device key — [docs/p2p/](docs/p2p/README.md) — open
-- **command-signatures** — destructive commands refused without the required administrator signatures, checked on the device — [docs/p2p/](docs/p2p/README.md) — open
+
+## Future
+- **device-claims** — pre-registration as a logged claim that takes effect when the bound device attests; design only — [docs/p2p/](docs/p2p/README.md) — open
+- **signed-configuration** — signed, sequence-numbered device configuration with secrets encrypted to the device key; design only — [docs/p2p/](docs/p2p/README.md) — open
+- **command-signatures** — destructive commands refused without the required administrator signatures, checked on the device; design only — [docs/p2p/](docs/p2p/README.md) — open
 - **content-distribution** — content distribution over the network; no design — [docs/p2p/](docs/p2p/README.md) — open
-- **android-ota** — Android and secure OTA updates — [docs/firmware/android.md](docs/firmware/android.md) — open
+- **android-ota** — Android and secure OTA updates; design only — [docs/firmware/android.md](docs/firmware/android.md) — open
 - **hosted-control-plane** — hosted control plane; not started — [SPEC Features](docs/SPEC.md#features) — open
 - **hsm-device-lifecycle** — provisioning and attestation of HSM devices, the NXP FRDM-IMX95-PRO first; not started — [#884](../../issues/884) — open
 - **jetson-orin-node** — the NVIDIA Jetson Orin as a robotics compute node; not started — [SPEC Features](docs/SPEC.md#features) — blocked: waits for a borrowed unit
-
-## Future
-
-No future feature. SPEC.md lists none.
 
 ## Dependencies
 - Upstream go-quicbaas: pinned v0.12.0-alpha; needed the tag that carries [go-xkms#1443](../../../go-xkms/issues/1443) step 3, [go-xkms#1442](../../../go-xkms/issues/1442) and the [go-quicbaas#1171](../../../go-quicbaas/issues/1171) re-exports (#720, #682, #688), [go-quicbaas#1150](../../../go-quicbaas/issues/1150) (#175, #232, #412), and the release that composes trusted-firmware's `xkms` adapter after [trusted-firmware#28](../../../trusted-firmware/issues/28) phases B and C (#771, #772).
