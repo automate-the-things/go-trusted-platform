@@ -437,6 +437,50 @@ func (e *ErrStateDir) Error() string {
 
 func (e *ErrStateDir) Unwrap() error { return e.Cause }
 
+// ErrUnknownProducer: a retention event names a producer that is not
+// configured.
+type ErrUnknownProducer struct {
+	Producer string
+}
+
+func (e *ErrUnknownProducer) Error() string {
+	return fmt.Sprintf("gatewayd supervisor: retention record: producer %q is not configured", e.Producer)
+}
+
+// ErrRibRunning: the supervisor was asked to enforce a deadline while a rib
+// runs; rib enforces, and the two never write at the same time.
+type ErrRibRunning struct{}
+
+func (e *ErrRibRunning) Error() string {
+	return "gatewayd supervisor: retention record: rib is running and enforces the deadlines"
+}
+
+// ErrRetentionRecord: the retention record could not be read or written.
+type ErrRetentionRecord struct {
+	Path  string
+	Op    string
+	Cause error
+}
+
+func (e *ErrRetentionRecord) Error() string {
+	return fmt.Sprintf("gatewayd supervisor: retention record %s %q: %v", e.Op, e.Path, e.Cause)
+}
+
+func (e *ErrRetentionRecord) Unwrap() error { return e.Cause }
+
+// ErrRetentionDelete: deleting a producer's routes or rules by protocol at
+// its deadline failed.
+type ErrRetentionDelete struct {
+	Producer string
+	Cause    error
+}
+
+func (e *ErrRetentionDelete) Error() string {
+	return fmt.Sprintf("gatewayd supervisor: delete routes of producer %q at its deadline: %v", e.Producer, e.Cause)
+}
+
+func (e *ErrRetentionDelete) Unwrap() error { return e.Cause }
+
 // ErrStateFileSymlink reports a state file the supervisor would hand to a
 // process's credentials that is a symlink. It is not followed: its target
 // could be any file root can change.
