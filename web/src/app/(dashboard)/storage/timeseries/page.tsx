@@ -54,7 +54,6 @@ import {
   MoreHorizontal,
   Clock,
   Search,
-  LineChart,
   Gauge,
   Hash,
   Info,
@@ -122,11 +121,15 @@ export default function TimeSeriesPage() {
   // The Time Series service has no list operation, so the table starts empty
   // and lists only the metrics this page has queried successfully.
   const [metrics, setMetrics] = React.useState<TimeSeriesMetricUI[]>([]);
-  const rememberMetric = React.useCallback((name: string, dataPointCount: number) => {
+  // A query passes the count it got back; an aggregate passes none, so an
+  // existing row keeps its count and a new row starts at 0.
+  const rememberMetric = React.useCallback((name: string, dataPointCount?: number) => {
     setMetrics((prev) => {
-      const row: TimeSeriesMetricUI = { id: name, name, labels: {}, dataPointCount };
       const at = prev.findIndex((m) => m.name === name);
-      if (at < 0) return [...prev, row];
+      if (at < 0) {
+        return [...prev, { id: name, name, labels: {}, dataPointCount: dataPointCount ?? 0 }];
+      }
+      if (dataPointCount === undefined) return prev;
       const next = [...prev];
       next[at] = { ...prev[at], dataPointCount };
       return next;
@@ -151,7 +154,7 @@ export default function TimeSeriesPage() {
         setAggregateResult(data);
         setQueryResult(null);
         const resultCount = data.results?.length || 0;
-        rememberMetric(variables.metric.trim(), 0);
+        rememberMetric(variables.metric.trim());
         toast({
           title: "Aggregation completed",
           description: `${resultCount} buckets returned`,
@@ -260,35 +263,6 @@ export default function TimeSeriesPage() {
     }).catch(() => undefined);
   };
 
-  const getMetricTypeIcon = (type: string) => {
-    switch (type) {
-      case "counter":
-        return <Hash className="h-4 w-4" />;
-      case "gauge":
-        return <Gauge className="h-4 w-4" />;
-      case "histogram":
-        return <BarChart3 className="h-4 w-4" />;
-      case "summary":
-        return <LineChart className="h-4 w-4" />;
-      default:
-        return <Activity className="h-4 w-4" />;
-    }
-  };
-
-  const getMetricTypeBadge = (type: string) => {
-    const variants: Record<string, "default" | "secondary" | "outline" | "destructive"> = {
-      counter: "default",
-      gauge: "secondary",
-      histogram: "outline",
-      summary: "destructive",
-    };
-    return (
-      <Badge variant={variants[type] || "default"}>
-        {type}
-      </Badge>
-    );
-  };
-
   const columns: ColumnDef<TimeSeriesMetricUI>[] = [
     createSelectColumn<TimeSeriesMetricUI>(),
     {
@@ -298,10 +272,17 @@ export default function TimeSeriesPage() {
       ),
       cell: ({ row }) => (
         <div className="flex items-center gap-2">
-          {getMetricTypeIcon(row.original.type ?? "")}
+          <Activity className="h-4 w-4" />
           <span className="font-medium">{row.original.name}</span>
         </div>
       ),
+    },
+    {
+      accessorKey: "dataPointCount",
+      header: ({ column }) => (
+        <DataTableColumnHeader column={column} title="Data Points" />
+      ),
+      cell: ({ row }) => <span data-testid="data-point-count">{row.original.dataPointCount}</span>,
     },
     {
       accessorKey: "description",
@@ -319,7 +300,7 @@ export default function TimeSeriesPage() {
       header: ({ column }) => (
         <DataTableColumnHeader column={column} title="Type" />
       ),
-      cell: ({ row }) => (row.original.type ? getMetricTypeBadge(row.original.type) : "-"),
+      cell: ({ row }) => row.original.type || "-",
     },
     {
       accessorKey: "unit",
@@ -405,9 +386,6 @@ export default function TimeSeriesPage() {
 
   // Calculate statistics
   const totalMetrics = metrics.length;
-  const counterCount = metrics.filter((m) => m.type === "counter").length;
-  const gaugeCount = metrics.filter((m) => m.type === "gauge").length;
-  const histogramCount = metrics.filter((m) => m.type === "histogram").length;
 
   if (capsLoading) {
     return null;
@@ -641,7 +619,7 @@ export default function TimeSeriesPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold text-blue-600 dark:text-blue-400">
-              {counterCount}
+              -
             </div>
             <p className="text-xs text-muted-foreground">
               Monotonic counters
@@ -656,7 +634,7 @@ export default function TimeSeriesPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold text-green-600 dark:text-green-400">
-              {gaugeCount}
+              -
             </div>
             <p className="text-xs text-muted-foreground">
               Current values
@@ -671,7 +649,7 @@ export default function TimeSeriesPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold text-purple-600 dark:text-purple-400">
-              {histogramCount}
+              -
             </div>
             <p className="text-xs text-muted-foreground">
               Distribution metrics

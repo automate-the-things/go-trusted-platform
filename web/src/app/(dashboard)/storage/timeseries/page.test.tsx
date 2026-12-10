@@ -143,9 +143,29 @@ describe("TimeSeriesPage", () => {
     expect(rowFor("memory.used")).toBeTruthy();
     expect(screen.queryByText("Metrics are not listed")).toBeNull();
     expect(stat("Total Metrics")).toBe("2");
-    expect(stat("Counters")).toBe("0");
-    expect(stat("Gauges")).toBe("0");
-    expect(stat("Histograms")).toBe("0");
+    expect(stat("Counters")).toBe("-");
+    expect(stat("Gauges")).toBe("-");
+    expect(stat("Histograms")).toBe("-");
+  });
+
+  it("keeps a queried metric's data-point count when the metric is then aggregated", async () => {
+    ts.query.mockResolvedValue(ok({
+      dataPoints: Array.from({ length: 12 }, (_, i) => ({ timestamp: 1_700_000_000_000 + i, value: i })),
+    }));
+    render(<TimeSeriesPage />);
+    await openQueryDialog("cpu.usage");
+    const aggregation = screen.getAllByRole("combobox")[0] as HTMLSelectElement;
+    // No aggregation picked: the page runs a raw query.
+    fireEvent.change(aggregation, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Run Query" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Query completed", description: "12 data points returned" })));
+    await waitFor(() => expect(within(rowFor("cpu.usage")).getByTestId("data-point-count").textContent).toBe("12"));
+    fireEvent.change(aggregation, { target: { value: "AVG" } });
+    fireEvent.click(screen.getByRole("button", { name: "Run Query" }));
+    await waitFor(() => expect(ts.aggregate).toHaveBeenCalled());
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Aggregation completed" })));
+    expect(ts.query).toHaveBeenCalledTimes(1);
+    expect(within(rowFor("cpu.usage")).getByTestId("data-point-count").textContent).toBe("12");
   });
 
   it("refuses to query without a metric name", async () => {
