@@ -80,7 +80,7 @@ func (o issueBMCCertificateOptions) resolveACMEIssuer() ACMEIssuer {
 // bmcDeployer is the narrow interface the deployment step uses.
 // *bmc.AutoCertManager satisfies this.
 type bmcDeployer interface {
-	ReplaceWebCertificate(ctx context.Context, certPEM []byte, keyPEM *memguard.MemoryEnclave) error
+	ReplaceWebCertificate(ctx context.Context, certPEM []byte, keyPEM bmc.Secret) error
 	GetWebCertificate(ctx context.Context) (*x509.Certificate, error)
 	Close() error
 }

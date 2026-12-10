@@ -36,7 +36,6 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
 // --- fakes ---
@@ -115,7 +114,7 @@ type fakeDeployer struct {
 	closeCalls   int
 }
 
-func (d *fakeDeployer) ReplaceWebCertificate(_ context.Context, certPEM []byte, keyPEM *memguard.MemoryEnclave) error {
+func (d *fakeDeployer) ReplaceWebCertificate(_ context.Context, certPEM []byte, keyPEM bmc.Secret) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.replaceCalls++
