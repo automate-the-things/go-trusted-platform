@@ -6,6 +6,11 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/initrd"
 )
 
+// attachNBDOverlay is initrd.AttachNBDOverlay. It is a variable only so the
+// FIPS build's tests (where the real attach refuses before any step) can run
+// the installer's attach tests with their fake steps.
+var attachNBDOverlay = initrd.AttachNBDOverlay
+
 // WithNBDOverlaySteps supplies the diskless-nbd attach the live environment
 // runs before the install takes the export (docs/plans/1695.md slice 5): the
 // same initrd.AttachNBDOverlay the initrd runs at boot, in the same order
@@ -40,7 +45,7 @@ func (i *installer) attachNBDExport(ctx context.Context) error {
 		withIdentity.Identity = enroll
 		steps.Config = &withIdentity
 	}
-	device, err := initrd.AttachNBDOverlay(ctx, steps)
+	device, err := attachNBDOverlay(ctx, steps)
 	if err != nil {
 		return ErrNBDTarget("refusing to install", err)
 	}
