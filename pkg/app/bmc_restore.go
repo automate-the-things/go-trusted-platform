@@ -285,7 +285,8 @@ func runRestoreCore(
 	// Step 2: pin-delete — remove the stored SPKI pin.
 	// ----------------------------------------------------------------
 	newPin := ""
-	if core.pinUpdater != nil {
+	switch {
+	case core.pinUpdater != nil:
 		spki := certSPKISHA256(newCert)
 		if pinErr := core.pinUpdater(ctx, host, 443, spki, certDERSHA256(newCert)); pinErr != nil {
 			result.Steps = append(result.Steps, BMCEnrollStep{
@@ -301,13 +302,13 @@ func runRestoreCore(
 				Detail: fmt.Sprintf("TOFU SPKI pin for %s:443 moved to the restored certificate", host),
 			})
 		}
-	} else if core.pinDeleter == nil {
+	case core.pinDeleter == nil:
 		result.Steps = append(result.Steps, BMCEnrollStep{
 			Name:   "pin-delete",
 			OK:     true,
 			Detail: "skipped (no TOFU pin store available)",
 		})
-	} else {
+	default:
 		if pinErr := core.pinDeleter(ctx, host, 443); pinErr != nil {
 			// Non-fatal: the resolver will detect the new self-signed cert on
 			// next connection and update the TOFU pin automatically.
