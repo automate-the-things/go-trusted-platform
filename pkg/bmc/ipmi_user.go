@@ -20,8 +20,6 @@ import (
 	"io"
 	"log/slog"
 	"strings"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
 // IPMI 2.0 user management commands (NetFn 0x06 = App).
@@ -239,7 +237,7 @@ func (m *ipmiUserManager) ListUsers(_ context.Context) ([]User, error) {
 // It checks ctx before every write and stops when ctx has ended: before the
 // name write it returns ctx.Err() with nothing written; after it, the stop
 // follows the failure path above.
-func (m *ipmiUserManager) CreateUser(ctx context.Context, u User, password *memguard.MemoryEnclave) error {
+func (m *ipmiUserManager) CreateUser(ctx context.Context, u User, password Secret) error {
 	if err := validateSlot(u.Slot); err != nil {
 		return err
 	}
@@ -275,7 +273,7 @@ func (m *ipmiUserManager) CreateUser(ctx context.Context, u User, password *memg
 	}
 	// IPMI zero-pads the password field, so a NUL byte would store a
 	// truncated secret, and an all-NUL one a blank secret on an enabled user.
-	if password != nil {
+	if password != nil && password.Size() > 0 {
 		if err := refuseNULPassword(password); err != nil {
 			return err
 		}
@@ -313,7 +311,7 @@ func (m *ipmiUserManager) CreateUser(ctx context.Context, u User, password *memg
 // finishCreate sets the password, the channel access and the IPMI enable
 // flag (set for an Enabled user, cleared otherwise) of a slot whose name
 // CreateUser has written. It stops before any write once ctx has ended.
-func (m *ipmiUserManager) finishCreate(ctx context.Context, u User, password *memguard.MemoryEnclave) error {
+func (m *ipmiUserManager) finishCreate(ctx context.Context, u User, password Secret) error {
 	if password != nil && password.Size() > 0 {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -376,7 +374,7 @@ func (m *ipmiUserManager) leaveFailedCreate(u User) error {
 // Empty passwords are rejected since they are interpreted as "disable" by
 // some BMCs and "no change" by others; callers wanting to disable should call
 // SetUserPrivilege with PrivilegeNoAccess.
-func (m *ipmiUserManager) SetUserPassword(_ context.Context, slot uint8, password *memguard.MemoryEnclave) error {
+func (m *ipmiUserManager) SetUserPassword(_ context.Context, slot uint8, password Secret) error {
 	if err := validateSlot(slot); err != nil {
 		return err
 	}
@@ -411,7 +409,7 @@ func (m *ipmiUserManager) SetUserEnabled(ctx context.Context, slot uint8, enable
 
 // refuseNULPassword returns ErrInvalidConfig when password contains a NUL
 // byte, which IPMI's zero-padded password field cannot carry.
-func refuseNULPassword(password *memguard.MemoryEnclave) error {
+func refuseNULPassword(password Secret) error {
 	hasNUL := false
 	if err := password.Open(func(pw []byte) error {
 		hasNUL = bytes.IndexByte(pw, 0) >= 0
@@ -525,7 +523,7 @@ func (m *ipmiUserManager) setUserName(slot uint8, name string) error {
 // The password byte slice in req is built and immediately sent; we wipe
 // it on return as a defense in depth, even though copies will exist
 // inside the RMCP+ encryption path.
-func (m *ipmiUserManager) setUserPassword(slot uint8, op byte, password *memguard.MemoryEnclave) error {
+func (m *ipmiUserManager) setUserPassword(slot uint8, op byte, password Secret) error {
 	if password.Size() > ipmiMaxPasswordLen {
 		return ErrInvalidConfig{Field: "password", Reason: "password exceeds 20 bytes"}
 	}
