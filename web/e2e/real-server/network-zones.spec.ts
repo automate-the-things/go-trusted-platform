@@ -35,18 +35,9 @@ const CREATE_OP = 'POST /api/v1/sdn/zones';
 const UPDATE_OP = 'PUT /api/v1/sdn/zones/{name}';
 const DELETE_OP = 'DELETE /api/v1/sdn/zones/{name}';
 
-// The nine built-in underlay zones (zones/page.tsx BUILTIN_ZONES).
-const BUILTIN_ZONES = [
-  'transit',
-  'fabric',
-  'management',
-  'hypervisor',
-  'quarantine',
-  'provisioning',
-  'control-plane',
-  'storage',
-  'backup',
-];
+// The built-ins the server never omits (zones/page.tsx
+// REQUIRED_BUILTIN_ZONES): they may be tuned, never deleted.
+const REQUIRED_BUILTIN_ZONES = ['fabric', 'quarantine', 'provisioning', 'control-plane'];
 
 test.describe('Network Zones page against the real platformd', () => {
   test("the zone controls follow the server's answer", async ({ adminPage, sdk }) => {
@@ -90,14 +81,15 @@ test.describe('Network Zones page against the real platformd', () => {
       await expect(createButton).toHaveAttribute('title', create.reason ?? '');
     }
 
-    // A built-in zone row, when the daemon lists one: Override (Edit)
-    // follows the PUT answer, and the row offers no Delete.
+    // A required built-in zone row, when the daemon lists one: Override
+    // (Edit) follows the PUT answer, and a required built-in offers no
+    // Delete (the other built-ins do).
     const body = (await zones.json()) as {
       zones?: { name: string }[];
       payload?: { zones?: { name: string }[] };
     };
     const names = (body.payload?.zones ?? body.zones ?? []).map((z) => z.name);
-    const builtin = names.find((n) => BUILTIN_ZONES.includes(n));
+    const builtin = names.find((n) => REQUIRED_BUILTIN_ZONES.includes(n));
     if (!builtin) return;
 
     const row = adminPage.getByRole('row').filter({ hasText: builtin }).first();
