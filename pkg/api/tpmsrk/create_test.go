@@ -26,7 +26,17 @@ import (
 	"google.golang.org/grpc/status"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	xkmstypes "github.com/jeremyhahn/go-xkms/pkg/types"
 )
+
+// secret wraps a literal auth value the way the TPM config now carries it.
+func secret(s string) *xkmstypes.SecretValue {
+	v, err := xkmstypes.NewLiteralSecretValue([]byte(s))
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
 
 const testSSRKHandle = tpm2.TPMHandle(0x81000001)
 
@@ -80,7 +90,7 @@ func emptySSRKHandle(cfg *xkmssdk.TPMConfig) *createTPM {
 // tpm.ssrk rather than reading it back.
 func TestCreate_EmptyHandleCreatesFromConfig(t *testing.T) {
 	tpm := emptySSRKHandle(&xkmssdk.TPMConfig{
-		SSRK: &xkmssdk.SRKConfig{Handle: uint32(testSSRKHandle), HierarchyAuth: "so-pin"},
+		SSRK: &xkmssdk.SRKConfig{Handle: uint32(testSSRKHandle), HierarchyAuth: secret("so-pin")},
 	})
 
 	got, err := Create(tpm)
@@ -94,18 +104,24 @@ func TestCreate_EmptyHandleCreatesFromConfig(t *testing.T) {
 	assert.Nil(t, got.Parent, "no bus encryption, no salting parent")
 }
 
-func TestCreate_EncryptSessionParentsOnTheEK(t *testing.T) {
+// TestPersist_EncryptSessionParentsOnTheEK: with bus encryption asked for,
+// Persist salts the session on the EK. Create no longer asks for it: go-xkms
+// v0.49.1-alpha dropped TPMConfig.EncryptSession and CreateSRK salts its
+// hierarchy session against the EK itself (#2735).
+func TestPersist_EncryptSessionParentsOnTheEK(t *testing.T) {
 	ek := &xkmssdk.KeyAttributes{CN: "ek"}
 	tpm := emptySSRKHandle(&xkmssdk.TPMConfig{
-		EncryptSession: true,
-		SSRK:           &xkmssdk.SRKConfig{Handle: uint32(testSSRKHandle)},
+		SSRK: &xkmssdk.SRKConfig{Handle: uint32(testSSRKHandle)},
 	})
 	tpm.ekAttrs = ek
 
-	got, err := Create(tpm)
-
+	got, err := Persist(tpm, tpm.cfg.SSRK, true)
 	require.NoError(t, err)
 	assert.Same(t, ek, got.Parent)
+
+	got, err = Create(tpm)
+	require.NoError(t, err)
+	assert.Nil(t, got.Parent, "Create leaves session salting to CreateSRK")
 }
 
 func TestCreate_OccupiedHandleIsAlreadyExists(t *testing.T) {
@@ -138,23 +154,17 @@ func TestCreate_NotConfigured(t *testing.T) {
 }
 
 func TestCreate_PropagatesBackendErrors(t *testing.T) {
-	ekErr := errors.New("EK config is nil")
 	createErr := errors.New("TPM_RC_BAD_AUTH")
-	encrypting := &xkmssdk.TPMConfig{EncryptSession: true, SSRK: &xkmssdk.SRKConfig{Handle: uint32(testSSRKHandle)}}
 	plain := &xkmssdk.TPMConfig{SSRK: &xkmssdk.SRKConfig{Handle: uint32(testSSRKHandle)}}
-	cases := map[string]struct {
-		tpm  *createTPM
-		want error
-	}{
-		"EKAttributes": {tpm: &createTPM{cfg: encrypting, readErr: errAbsent, ekErr: ekErr}, want: ekErr},
-		"CreateSRK":    {tpm: &createTPM{cfg: plain, readErr: errAbsent, createErr: createErr}, want: createErr},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			_, err := Create(tc.tpm)
-			require.ErrorIs(t, err, tc.want)
-		})
-	}
+	_, err := Create(&createTPM{cfg: plain, readErr: errAbsent, createErr: createErr})
+	require.ErrorIs(t, err, createErr)
+}
+
+func TestPersist_EncryptSessionPropagatesEKError(t *testing.T) {
+	ekErr := errors.New("EK config is nil")
+	cfg := &xkmssdk.TPMConfig{SSRK: &xkmssdk.SRKConfig{Handle: uint32(testSSRKHandle)}}
+	_, err := Persist(&createTPM{cfg: cfg, readErr: errAbsent, ekErr: ekErr}, cfg.SSRK, true)
+	require.ErrorIs(t, err, ekErr)
 }
 
 func TestCreate_NilTPM(t *testing.T) {
@@ -166,7 +176,7 @@ func TestCreate_NilTPM(t *testing.T) {
 // persistedSSRK is a TPM holding the Shared SRK at the configured handle.
 func persistedSSRK() *createTPM {
 	return &createTPM{cfg: &xkmssdk.TPMConfig{
-		SSRK: &xkmssdk.SRKConfig{Handle: uint32(testSSRKHandle), HierarchyAuth: "so-pin"},
+		SSRK: &xkmssdk.SRKConfig{Handle: uint32(testSSRKHandle), HierarchyAuth: secret("so-pin")},
 	}}
 }
 
@@ -271,7 +281,7 @@ func TestAttributesFromConfig(t *testing.T) {
 	rsa, err := AttributesFromConfig(&xkmssdk.SRKConfig{
 		Handle:        uint32(testSSRKHandle),
 		RSAConfig:     &xkmssdk.RSAConfig{KeySize: 2048},
-		HierarchyAuth: "so-pin",
+		HierarchyAuth: secret("so-pin"),
 	})
 	require.NoError(t, err)
 	require.Equal(t, x509.RSA, rsa.KeyAlgorithm)
@@ -288,7 +298,7 @@ func TestAttributesFromConfig(t *testing.T) {
 		CN:        "ssrk",
 		Handle:    uint32(testSSRKHandle),
 		ECCConfig: &xkmssdk.ECCConfig{Curve: "P-256"},
-		Password:  "srk-pin",
+		Password:  secret("srk-pin"),
 	})
 	require.NoError(t, err)
 	require.Equal(t, x509.ECDSA, ecc.KeyAlgorithm)
