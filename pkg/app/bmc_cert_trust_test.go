@@ -165,7 +165,7 @@ func TestBMCCertTrust_AfterReplaceReportsPinErrorAndStillMovesEnrollment(t *test
 }
 
 func TestApp_BMCCertTrustTransitionIsWired(t *testing.T) {
-	var tr bmc.CertTrustTransition = (&App{}).BMCCertTrustTransition()
+	tr := (&App{}).BMCCertTrustTransition()
 	if tr == nil {
 		t.Fatal("BMCCertTrustTransition returned nil")
 	}
