@@ -29,17 +29,17 @@ function blankToUndefined(value: string | undefined): string | undefined {
 }
 
 /**
- * sdkProfileId turns a profile id (a string on the wire) into the number
- * the SDK takes, refusing one a JavaScript number cannot carry exactly: an
- * id past 2^53 would otherwise reach a different profile.
+ * sdkProfileId checks a profile id before it goes into the request path.
+ * Ids are strings end to end (they are minted above 2^53, so a JavaScript
+ * number would reach a different profile): this refuses anything that is
+ * not a run of decimal digits and passes the trimmed string on unchanged.
  */
-function sdkProfileId(profileId: string): number {
+function sdkProfileId(profileId: string): string {
   const trimmed = profileId.trim();
-  const id = Number(trimmed);
-  if (trimmed === '' || !/^[0-9]+$/.test(trimmed) || !Number.isSafeInteger(id)) {
-    throw new Error(`profile id ${JSON.stringify(trimmed)} is not a whole number the client can send exactly`);
+  if (!/^[0-9]+$/.test(trimmed)) {
+    throw new Error(`profile id ${JSON.stringify(trimmed)} is not a whole number`);
   }
-  return id;
+  return trimmed;
 }
 
 /**

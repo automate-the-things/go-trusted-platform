@@ -84,6 +84,7 @@ describe('EditTemplateClient', () => {
       role: 'edge',
       config: CONFIG,
       match_rules: MATCH_RULES,
+      updated_at: '2026-01-01T00:00:00Z',
     });
     await waitFor(() => expect(push).toHaveBeenCalledWith('/devices/templates/42'));
   });

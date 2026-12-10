@@ -125,7 +125,7 @@ describe('FindDeviceConfigPage', () => {
       fireEvent.click(within(dialog).getByRole('button', { name: 'Unassign' }));
     });
 
-    expect(sent).toContainEqual({ method: 'POST', path: '/api/v1/device/profiles/12/unassign', body: {} });
+    expect(sent).toContainEqual({ method: 'POST', path: '/api/v1/device/profiles/12/unassign', body: undefined });
     await screen.findByText('Not assigned');
     expect(screen.getByText('edge-gw')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Unassign' })).toBeNull();

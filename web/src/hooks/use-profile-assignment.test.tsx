@@ -49,7 +49,7 @@ describe('useProfileAssignment', () => {
       {
         method: 'POST',
         path: '/api/v1/device/profiles/12/assign',
-        body: { profile_id: 12, ek_serial: 'EK-1', device_id: '42' },
+        body: { ek_serial: 'EK-1', device_id: '42' },
       },
     ]);
     expect(profile).toMatchObject({ id: '12', name: 'edge-gw' });
@@ -79,13 +79,32 @@ describe('useProfileAssignment', () => {
     expect(result.current.assign.error?.message).toContain('device identity required');
   });
 
-  it('refuses a profile id the SDK number cannot carry, sending nothing', async () => {
+  it('sends a profile id past 2^53 exactly as the server wrote it', async () => {
+    const sent = stubControlPlane({
+      'POST /api/v1/device/profiles/9007199254740993/assign': PROFILE,
+    });
+    const { result } = renderAssignment();
+
+    await act(async () => {
+      await result.current.assign.mutateAsync({ profileId: ' 9007199254740993 ', deviceId: '42' });
+    });
+
+    expect(sent).toEqual([
+      {
+        method: 'POST',
+        path: '/api/v1/device/profiles/9007199254740993/assign',
+        body: { device_id: '42' },
+      },
+    ]);
+  });
+
+  it('refuses a profile id that is not a whole number, sending nothing', async () => {
     const sent = stubControlPlane({});
     const { result } = renderAssignment();
 
     await act(async () => {
       await expect(
-        result.current.assign.mutateAsync({ profileId: '9007199254740993', deviceId: '42' })
+        result.current.assign.mutateAsync({ profileId: '12/../7', deviceId: '42' })
       ).rejects.toThrow(/profile id/);
     });
 
