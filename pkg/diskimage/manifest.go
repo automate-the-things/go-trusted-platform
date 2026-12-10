@@ -157,9 +157,11 @@ type ReferenceValueRegistrar interface {
 // it through c.ReferenceValues. It reports whether the manifest was
 // registered; a registration failure is a MeasureError. docs/SPEC.md:57
 // requires every manifest registered, so Create refuses a measured build
-// with no registrar (the pinned go-quicbaas SDK has no reference-values
-// client until the bump held to #1348) at configuration, before assembly;
-// the nil check here is the backstop and fails before it signs anything.
+// that sets Register with no registrar (the pinned go-quicbaas SDK has no
+// reference-values client until the bump held to #1348) at configuration,
+// before assembly; a build without Register is not refused and keeps the
+// signed manifest beside the image to be registered later. The nil check
+// here is the backstop and fails before it signs anything.
 func (c *BuildConfig) publishManifest(ctx context.Context, image, sum string, target Target, banks []measure.Bank) (string, bool, error) {
 	if c.Register && c.ReferenceValues == nil {
 		// A build asked to register its manifest that cannot do so fails

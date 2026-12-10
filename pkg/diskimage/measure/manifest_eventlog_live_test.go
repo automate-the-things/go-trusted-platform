@@ -22,19 +22,20 @@ import (
 //   - DISKIMAGE_EVENTLOG: the guest's binary_bios_measurements, copied out
 //     after a boot.
 //
-// The CI job that boots the qemu-virt image under swtpm sets these (the next
-// slice); nothing runs it yet.
+// make integration-test-diskimage-eventlog boots the qemu-virt image under
+// swtpm, sets these and runs it with -tags eventlog_live; an unset variable
+// or a missing file fails it.
 func TestBootEventLogMatchesTheSignedManifest(t *testing.T) {
 	imagePath := os.Getenv("DISKIMAGE_IMAGE")
 	rootsPath := os.Getenv("DISKIMAGE_MANIFEST_ROOTS")
 	logPath := os.Getenv("DISKIMAGE_EVENTLOG")
 	switch {
 	case imagePath == "":
-		t.Skip("DISKIMAGE_IMAGE is not set")
+		t.Fatal("DISKIMAGE_IMAGE is not set")
 	case rootsPath == "":
-		t.Skip("DISKIMAGE_MANIFEST_ROOTS is not set")
+		t.Fatal("DISKIMAGE_MANIFEST_ROOTS is not set")
 	case logPath == "":
-		t.Skip("DISKIMAGE_EVENTLOG is not set")
+		t.Fatal("DISKIMAGE_EVENTLOG is not set")
 	}
 	manifestPath := os.Getenv("DISKIMAGE_MANIFEST")
 	if manifestPath == "" {

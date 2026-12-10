@@ -338,10 +338,11 @@ What persists: the image, the staged media directory, the U-Boot output
 > `<image>.corim` for a measured image, signed by default with the tenant
 > release key (`kms://release-signer`; `--manifest-key` names another). The
 > event-log comparator is built (`measure.CheckEventLog`: parse a TCG2
-> event log, replay it per bank, compare with the predicted PCRs). The QEMU
-> boot that feeds it a live log, and registration, are not built yet;
-> [docs/plans/669.md](../plans/669.md) slices 5b and 6 build them. Until then a node's quote is checked against its
-> device profile's `PCRBaseline` table.
+> event log, replay it per bank, compare with the predicted PCRs), and so is the
+> QEMU live-log boot that feeds it (`make integration-test-diskimage-eventlog`).
+> Registration is not wired yet ([docs/plans/669.md](../plans/669.md) slice 6);
+> until then a node's quote is checked against its device profile's
+> `PCRBaseline` table.
 
 The SPEC row says every image, an upgrade included, is built and signed
 centrally. It also says every image carries a **measurement manifest**: a
@@ -413,8 +414,9 @@ The key is a KMS key, given as a `kms://` reference, as the DB key in
 `resign-mode: remote` and the HTTP boot fleet key already are. Its
 certificate chains to the platform CA. A media-staged `file://` key is
 refused for the manifest, as `refusePrivateKeys` refuses one for a network
-set. Every build that produces a UKI writes a manifest: the SD-card image,
-a netboot media set, and an upgrade.
+set. Every measured image `diskimage.Create` assembles writes a manifest:
+today that is the SD-card image. A netboot media set and an upgrade write
+none yet (see "Netboot sets and upgrades" below).
 
 **Registered.** Registration is opt-in: `platformctl diskimage create
 --register` (`BuildConfig.Register`) registers the manifest with

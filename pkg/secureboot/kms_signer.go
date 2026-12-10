@@ -43,10 +43,12 @@ type CertificateGetter interface {
 	GetCertificate(ctx context.Context, in *platformv1.GetCertificateRequest, opts ...grpc.CallOption) (*platformv1.GetCertificateResponse, error)
 }
 
-// CABundleGetter is the optional slice of the platform CA service client that
-// returns the CA's PEM bundle (intermediates included), from which a KMS-held
-// key's issuer chain is built. platform.Client.CA() satisfies it; a
-// CertificateGetter that does not is treated as a CA with no intermediates.
+// CABundleGetter is the slice of the platform CA service client that returns
+// the CA's PEM bundle (intermediates included), from which a KMS-held key's
+// issuer chain is built. platform.Client.CA() satisfies it. A
+// CertificateGetter that does not is refused: the disk-image manifest chain
+// (manifestChain in pkg/diskimage) fails with errNoCABundle rather than
+// treating it as a CA with no intermediates.
 type CABundleGetter interface {
 	GetCABundle(ctx context.Context, in *platformv1.GetCABundleRequest, opts ...grpc.CallOption) (*platformv1.GetCABundleResponse, error)
 }
