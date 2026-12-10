@@ -315,8 +315,8 @@ Firmware sources — `https://boot.ipxe.org/x86_64-efi/ipxe.efi`,
 `/var/cache/go-trusted-platform/firmware/`.
 
 `DefaultTestEnvConfig()` builds an isolated bridge: `pxe-br` /
-`tap-pxe-client`, subnet `10.99.99.0/24`, server and gateway `10.99.99.1`,
-DHCP range `10.99.99.100`–`10.99.99.200`, DNS `8.8.8.8`, ports 8080 and 69,
+`tap-pxe-client`, subnet `198.51.100.0/24`, server and gateway `198.51.100.1`,
+DHCP range `198.51.100.100`–`198.51.100.200`, DNS `8.8.8.8`, ports 8080 and 69,
 `LocalFilesDir` `/var/lib/ipxe`. `TestEnvConfig.Validate` rejects a server IP or
 either range endpoint outside the subnet, and an interface name over the
 kernel's 15 characters. The environment's DHCP server is the one `Server`
@@ -360,7 +360,8 @@ field.
 | `/proxy/…` with a non-HTTPS scheme | 400 | closed on scheme |
 | `/proxy/https/…` to any host | Fetched, TLS verified, relayed | **open** — no host allowlist |
 | `/config/mac/…` malformed path or `..` | 400 | closed on shape |
-| `/config/mac/…` from any client | Read or written, unauthenticated | **open** |
+| `PUT /config/mac/…` | 403, unless the listener set `UnauthenticatedConfigWrites` (bootstrap container only); reads and the install index are 403 on a `DeviceFacing` listener too | closed on platformd's PXE listener |
+| `GET /config/mac/…` from any client | Read, unauthenticated | **open** |
 | `/installs/…` upload over 16 MiB | Rejected | closed |
 | `/installs/…` upload | Written via `.partial` + atomic rename | closed on partial reads |
 | DHCP request from a non-PXE client | Ignored unless `DHCPRespondToAll` | **closed by default** |

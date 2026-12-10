@@ -61,9 +61,9 @@ func TestNewCorefileWithForwarders_EmptyList(t *testing.T) {
 
 func TestNewCorefileWithForwarders_SingleForwarder(t *testing.T) {
 	port := 53
-	forwarders := []string{"192.168.1.1"}
+	forwarders := []string{"192.0.2.1"}
 	result := NewCorefileWithForwarders(port, forwarders)
 
 	assert.Contains(t, result, ".:53")
-	assert.Contains(t, result, "forward . 192.168.1.1")
+	assert.Contains(t, result, "forward . 192.0.2.1")
 }
