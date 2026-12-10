@@ -28,6 +28,12 @@ service ProcessControlService {
   rpc Status(StatusRequest) returns (StatusResponse);
   // Snapshot returns the child's gwstate.Snapshot.
   rpc Snapshot(SnapshotRequest) returns (SnapshotResponse);
+  // SetPeers replaces the services this process admits by registered
+  // identity (docs/gateway/supervisor.md (f), "Caller identity"): each
+  // connection binds at accept to the peer whose pidfs inode matches the
+  // connecting process's pidfd. Supervisor-only; the supervisor sends it
+  // before it asks the child's status and again on every launch and reap.
+  rpc SetPeers(SetPeersRequest) returns (SetPeersResponse);
 }
 
 // DatapathService is the narrow surface the kernel-programming process exposes to
@@ -127,6 +133,24 @@ message SnapshotResponse {
   // snapshot_json is a gwstate.Snapshot.
   bytes snapshot_json = 1;
 }
+
+// Peer is one registered service: the process the supervisor launched for
+// it, named by the pidfs inode of the pidfd the supervisor took at fork.
+message Peer {
+  // name is the service's process name (process.Definition.Name).
+  string name = 1;
+  // dev and ino are the pidfd's st_dev and st_ino.
+  uint64 dev = 2;
+  uint64 ino = 3;
+}
+
+message SetPeersRequest {
+  // peers is the whole registration; it replaces the previous one. Names
+  // and identities are each unique and an identity is never zero.
+  repeated Peer peers = 1;
+}
+
+message SetPeersResponse {}
 
 message ApplyDesiredRequest {
   // desired_json is a gwstate.DesiredConfig.
