@@ -687,8 +687,8 @@ func (h *QUICServiceHandler) HandleRequest(ctx context.Context, req *quicwire.Re
 	case req.Opcode >= quicwire.OpCertIssue && req.Opcode <= quicwire.OpCertGetOCSP:
 		return h.handleCertificate(ctx, req)
 
-	// Daemon Management Operations (0x89-0x8F)
-	case req.Opcode >= quicwire.OpDaemonStatus && req.Opcode <= quicwire.OpDaemonRestartService:
+	// Daemon Management Operations (0x89-0x8C; 0x8D-0x8F are retired)
+	case req.Opcode >= quicwire.OpDaemonStatus && req.Opcode <= quicwire.OpDaemonGetService:
 		return h.handleDaemonOperation(ctx, req)
 
 	// Daemon ListProtocols (0x98)
@@ -1111,12 +1111,6 @@ func (h *QUICServiceHandler) handleDaemonOperation(ctx context.Context, req *qui
 		return h.handleDaemonListServices(ctx, req)
 	case quicwire.OpDaemonGetService:
 		return h.handleDaemonGetService(ctx, req)
-	case quicwire.OpDaemonStartService:
-		return h.handleDaemonStartService(ctx, req)
-	case quicwire.OpDaemonStopService:
-		return h.handleDaemonStopService(ctx, req)
-	case quicwire.OpDaemonRestartService:
-		return h.handleDaemonRestartService(ctx, req)
 	case quicwire.OpDaemonListProtocols:
 		return h.handleDaemonListProtocols(ctx, req)
 	default:
@@ -1254,117 +1248,6 @@ func (h *QUICServiceHandler) handleDaemonGetService(ctx context.Context, req *qu
 	info := convertServiceInfoToQUIC(statusResp.Service)
 
 	payload, encErr := quicwire.EncodePayload(&info)
-	if encErr != nil {
-		return h.errorResponse(quicwire.StatusInternalError, ErrQUICEncodingFailed{Cause: encErr})
-	}
-
-	return &quicwire.Response{
-		Status:  quicwire.StatusOK,
-		Payload: payload,
-	}
-}
-
-// handleDaemonStartService starts a managed service
-func (h *QUICServiceHandler) handleDaemonStartService(ctx context.Context, req *quicwire.Request) *quicwire.Response {
-	var svcReq QUICDaemonServiceRequest
-	if err := quicwire.DecodePayload(req.Payload, &svcReq); err != nil {
-		return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICDecodingFailed{Cause: err})
-	}
-
-	if svcReq.Name == "" {
-		return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICMissingField{Field: "name"})
-	}
-
-	svcType := serviceTypeFromName(svcReq.Name)
-	_, err := h.daemonService.StartService(ctx, &platformv1.StartServiceRequest{
-		Service: svcType,
-	})
-	if err != nil {
-		return h.grpcDelegateErrorToQUIC("DaemonStartService", err)
-	}
-
-	resp := &QUICDaemonServiceActionResponse{
-		Service: svcReq.Name,
-		Action:  "start",
-		Success: true,
-		Message: "service started successfully",
-	}
-
-	payload, encErr := quicwire.EncodePayload(resp)
-	if encErr != nil {
-		return h.errorResponse(quicwire.StatusInternalError, ErrQUICEncodingFailed{Cause: encErr})
-	}
-
-	return &quicwire.Response{
-		Status:  quicwire.StatusOK,
-		Payload: payload,
-	}
-}
-
-// handleDaemonStopService stops a managed service
-func (h *QUICServiceHandler) handleDaemonStopService(ctx context.Context, req *quicwire.Request) *quicwire.Response {
-	var svcReq QUICDaemonServiceRequest
-	if err := quicwire.DecodePayload(req.Payload, &svcReq); err != nil {
-		return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICDecodingFailed{Cause: err})
-	}
-
-	if svcReq.Name == "" {
-		return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICMissingField{Field: "name"})
-	}
-
-	svcType := serviceTypeFromName(svcReq.Name)
-	_, err := h.daemonService.StopService(ctx, &platformv1.StopServiceRequest{
-		Service: svcType,
-	})
-	if err != nil {
-		return h.grpcDelegateErrorToQUIC("DaemonStopService", err)
-	}
-
-	resp := &QUICDaemonServiceActionResponse{
-		Service: svcReq.Name,
-		Action:  "stop",
-		Success: true,
-		Message: "service stopped successfully",
-	}
-
-	payload, encErr := quicwire.EncodePayload(resp)
-	if encErr != nil {
-		return h.errorResponse(quicwire.StatusInternalError, ErrQUICEncodingFailed{Cause: encErr})
-	}
-
-	return &quicwire.Response{
-		Status:  quicwire.StatusOK,
-		Payload: payload,
-	}
-}
-
-// handleDaemonRestartService restarts a managed service
-func (h *QUICServiceHandler) handleDaemonRestartService(ctx context.Context, req *quicwire.Request) *quicwire.Response {
-	var svcReq QUICDaemonServiceRequest
-	if err := quicwire.DecodePayload(req.Payload, &svcReq); err != nil {
-		return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICDecodingFailed{Cause: err})
-	}
-
-	if svcReq.Name == "" {
-		return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICMissingField{Field: "name"})
-	}
-
-	svcType := serviceTypeFromName(svcReq.Name)
-	_, err := h.daemonService.RestartService(ctx, &platformv1.RestartServiceRequest{
-		Service: svcType,
-	})
-	if err != nil {
-		return h.grpcDelegateErrorToQUIC("DaemonRestartService", err)
-	}
-
-	resp := &QUICDaemonServiceActionResponse{
-		Service: svcReq.Name,
-		Action:  "restart",
-		Success: true,
-		Message: "service restarted successfully",
-	}
-
-	payload, encErr := quicwire.EncodePayload(resp)
 	if encErr != nil {
 		return h.errorResponse(quicwire.StatusInternalError, ErrQUICEncodingFailed{Cause: encErr})
 	}

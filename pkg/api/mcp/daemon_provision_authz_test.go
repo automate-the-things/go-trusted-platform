@@ -31,10 +31,6 @@ var daemonProvisionToolScopes = map[string]string{
 	"platform_daemon_list_protocols": "platform:read",
 	"platform_daemon_get_service":    "platform:read",
 
-	"platform_daemon_start_service":   "platform:write",
-	"platform_daemon_stop_service":    "platform:write",
-	"platform_daemon_restart_service": "platform:write",
-
 	"provision_list_sessions":   "provisioning:read",
 	"provision_get_session":     "provisioning:read",
 	"provision_fulfill_session": "provisioning:write",
@@ -51,17 +47,14 @@ var provisionOpenTools = map[string]string{
 
 // daemonProvisionStubCall is the call each scoped tool's handler records.
 var daemonProvisionStubCall = map[string]string{
-	"platform_daemon_status":          "platform_daemon_status",
-	"platform_daemon_version":         "platform_daemon_version",
-	"platform_daemon_list_services":   "platform_daemon_list_services",
-	"platform_daemon_list_protocols":  "platform_daemon_list_protocols",
-	"platform_daemon_get_service":     "platform_daemon_get_service",
-	"platform_daemon_start_service":   "platform_daemon_start_service",
-	"platform_daemon_stop_service":    "platform_daemon_stop_service",
-	"platform_daemon_restart_service": "platform_daemon_restart_service",
-	"provision_list_sessions":         "list_sessions",
-	"provision_get_session":           "get_session",
-	"provision_fulfill_session":       "fulfill_session",
+	"platform_daemon_status":         "platform_daemon_status",
+	"platform_daemon_version":        "platform_daemon_version",
+	"platform_daemon_list_services":  "platform_daemon_list_services",
+	"platform_daemon_list_protocols": "platform_daemon_list_protocols",
+	"platform_daemon_get_service":    "platform_daemon_get_service",
+	"provision_list_sessions":        "list_sessions",
+	"provision_get_session":          "get_session",
+	"provision_fulfill_session":      "fulfill_session",
 }
 
 // daemonProvisionServer returns a server whose caller holds only scope, and
@@ -86,9 +79,6 @@ func daemonProvisionServer(scope string) (*Server, *provisionStubProvider) {
 	mock.daemonListServicesFunc = record("platform_daemon_list_services")
 	mock.daemonListProtocolsFunc = record("platform_daemon_list_protocols")
 	mock.daemonGetServiceFunc = recordNamed("platform_daemon_get_service")
-	mock.daemonStartServiceFunc = recordNamed("platform_daemon_start_service")
-	mock.daemonStopServiceFunc = recordNamed("platform_daemon_stop_service")
-	mock.daemonRestartServiceFunc = recordNamed("platform_daemon_restart_service")
 
 	svc := &provisionCombinedProvider{mockServiceProvider: mock, provisionStubProvider: stub}
 	server := NewServer(svc, nil, newTestLogger())

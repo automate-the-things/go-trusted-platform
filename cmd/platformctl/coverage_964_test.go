@@ -205,9 +205,6 @@ func cov964Calls(s *cov964Set) []cov964Call {
 		{"Daemon.GetStatus", func() error { return cov964Err(s.daemon.GetStatus()) }},
 		{"Daemon.GetHealth", func() error { return cov964Err(s.daemon.GetHealth(true)) }},
 		{"Daemon.ListServices", func() error { _, err := s.daemon.ListServices(); return err }},
-		{"Daemon.StartService", func() error { return s.daemon.StartService("tpm") }},
-		{"Daemon.StopService", func() error { return s.daemon.StopService("tpm") }},
-		{"Daemon.RestartService", func() error { return s.daemon.RestartService("tpm") }},
 		{"Daemon.GetServiceStatus", func() error { return cov964Err(s.daemon.GetServiceStatus("tpm")) }},
 		// Device.
 		{"Device.CreateDevice", func() error {
@@ -646,9 +643,6 @@ func TestCov964_BadInputIsRefusedBeforeTheCall(t *testing.T) {
 		{"KMS.Verify data", func() error { return cov964Err(s.kms.Verify("k", "!!", "aGk=", "sha256")) }, field("data")},
 		{"KMS.Verify signature", func() error { return cov964Err(s.kms.Verify("k", "aGk=", "!!", "sha256")) }, field("signature")},
 		{"KMS.Verify hash", func() error { return cov964Err(s.kms.Verify("k", "aGk=", "aGk=", "md4")) }, field("hashAlgorithm")},
-		{"Daemon.StartService", func() error { return s.daemon.StartService("bogus") }, isService},
-		{"Daemon.StopService", func() error { return s.daemon.StopService("bogus") }, isService},
-		{"Daemon.RestartService", func() error { return s.daemon.RestartService("bogus") }, isService},
 		{"Daemon.GetServiceStatus", func() error { return cov964Err(s.daemon.GetServiceStatus("bogus")) }, isService},
 		{"DNS.AddRecord type", func() error { return cov964Err(s.dns.AddRecord("z.", "w", "ZZZ", "v", 1)) }, isRecord},
 		{"DNS.AddRecord unspecified", func() error {
@@ -1502,18 +1496,6 @@ func (f *cov964DaemonServer) ListServices(_ context.Context, r *platformv1.ListS
 	f.got = r
 	return &platformv1.ListServicesResponse{Services: []*platformv1.ServiceInfo{f.service}}, nil
 }
-func (f *cov964DaemonServer) StartService(_ context.Context, r *platformv1.StartServiceRequest) (*platformv1.StartServiceResponse, error) {
-	f.got = r
-	return &platformv1.StartServiceResponse{}, nil
-}
-func (f *cov964DaemonServer) StopService(_ context.Context, r *platformv1.StopServiceRequest) (*platformv1.StopServiceResponse, error) {
-	f.got = r
-	return &platformv1.StopServiceResponse{}, nil
-}
-func (f *cov964DaemonServer) RestartService(_ context.Context, r *platformv1.RestartServiceRequest) (*platformv1.RestartServiceResponse, error) {
-	f.got = r
-	return &platformv1.RestartServiceResponse{}, nil
-}
 func (f *cov964DaemonServer) GetServiceStatus(_ context.Context, r *platformv1.GetServiceStatusRequest) (*platformv1.GetServiceStatusResponse, error) {
 	f.got = r
 	if r.GetService() == platformv1.ServiceType_SERVICE_TYPE_TPM {
@@ -1620,29 +1602,4 @@ func TestCov964_DaemonMapsTheAnswer(t *testing.T) {
 		}
 		cov964SameMap(t, got, map[string]interface{}{"type": "unspecified", "status": "unknown"})
 	})
-}
-
-// Start, stop and restart name the service the caller asked for.
-func TestCov964_DaemonServiceControlNamesTheService(t *testing.T) {
-	b, fake := cov964DaemonOver(t)
-	tpm := platformv1.ServiceType_SERVICE_TYPE_TPM
-	tests := []struct {
-		name string
-		call func(string) error
-		want proto.Message
-	}{
-		{"StartService", b.StartService, &platformv1.StartServiceRequest{Service: tpm}},
-		{"StopService", b.StopService, &platformv1.StopServiceRequest{Service: tpm}},
-		{"RestartService", b.RestartService, &platformv1.RestartServiceRequest{Service: tpm}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := tc.call("tpm"); err != nil {
-				t.Fatal(err)
-			}
-			if !proto.Equal(fake.got, tc.want) {
-				t.Fatalf("request = %v, want %v", fake.got, tc.want)
-			}
-		})
-	}
 }

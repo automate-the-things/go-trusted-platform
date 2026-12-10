@@ -184,18 +184,12 @@ func (r *PlatformRouter) registerStatusRoutes(router *mux.Router) {
 // registerServiceRoutes registers service management endpoints
 // GET    /api/v1/platform/services              - List all services
 // GET    /api/v1/platform/services/{service}    - Get service status
-// POST   /api/v1/platform/services/{service}/start   - Start a service
-// POST   /api/v1/platform/services/{service}/stop    - Stop a service
-// POST   /api/v1/platform/services/{service}/restart - Restart a service
 func (r *PlatformRouter) registerServiceRoutes(router *mux.Router) {
 	// Service collection routes
 	router.HandleFunc("/services", r.handlers.ListServices).Methods("GET")
 
 	// Service instance routes
 	router.HandleFunc("/services/{service}", r.handlers.GetService).Methods("GET")
-	router.HandleFunc("/services/{service}/start", r.handlers.StartService).Methods("POST")
-	router.HandleFunc("/services/{service}/stop", r.handlers.StopService).Methods("POST")
-	router.HandleFunc("/services/{service}/restart", r.handlers.RestartService).Methods("POST")
 
 	// POST /api/v1/platform/shutdown - Shut the daemon down (202, runs after the reply)
 	r.shutdownRoute = router.HandleFunc("/shutdown", r.handlers.Shutdown).Methods("POST")
