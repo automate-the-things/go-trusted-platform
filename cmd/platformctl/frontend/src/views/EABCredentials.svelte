@@ -2,15 +2,36 @@
   // Desktop view of the EAB (ACME External Account Binding) service: every
   // EABService operation goes through the Go EABBinding (#2050).
   import { onMount } from 'svelte';
-  import { getEABBinding, type EABCredential, type ProtoTimestamp } from '../lib/wails';
+  import {
+    getEABBinding,
+    type EABCapability,
+    type EABCredential,
+    type ProtoTimestamp,
+  } from '../lib/wails';
 
   const statusNames = ['UNSPECIFIED', 'ACTIVE', 'REVOKED', 'EXPIRED', 'USED'];
+
+  // Capability names, as the server's /api/v1/capabilities and the web
+  // page's EAB view name them.
+  const LIST_OP = 'GET /api/v1/eab/credentials';
+  const CREATE_OP = 'POST /api/v1/eab/credentials';
+  const GET_OP = 'GET /api/v1/eab/credentials/{id:[0-9]+}';
+  const REVOKE_OP = 'POST /api/v1/eab/credentials/{id:[0-9]+}/revoke';
+  const DELETE_OP = 'DELETE /api/v1/eab/credentials/{id:[0-9]+}';
+  const KEY_OP = 'GET /api/v1/eab/credentials/key/{key}';
+  const VALIDATE_OP = 'POST /api/v1/eab/credentials/validate';
+  const QRCODE_OP = 'GET /api/v1/eab/credentials/{id:[0-9]+}/qrcode';
+  const URL_OP = 'GET /api/v1/eab/credentials/{id:[0-9]+}/url';
+  const USED_OP = 'POST /api/v1/eab/credentials/{id:[0-9]+}/used';
+  const CLEANUP_OP = 'POST /api/v1/eab/credentials/cleanup';
 
   let tenant = $state('');
   let activeOnly = $state(false);
   let credentials = $state<EABCredential[]>([]);
   let error = $state('');
   let notice = $state('');
+  // Until the capabilities arrive every control stays disabled.
+  let capabilities = $state<Record<string, EABCapability> | null>(null);
 
   let profileID = $state<number | null>(null);
   let createTenant = $state('');
@@ -29,6 +50,18 @@
   let qrCodes = $state<Record<number, string>>({});
   let urls = $state<Record<number, string>>({});
 
+  function can(op: string): boolean {
+    return capabilities?.[op]?.enabled === true;
+  }
+
+  // why is the server's reason for a refused control, shown as its title and
+  // in the view's refusal list.
+  function why(op: string): string | undefined {
+    if (can(op)) return undefined;
+    if (!capabilities) return 'Checking the server for this operation';
+    return capabilities[op]?.reason || 'The server does not offer this operation';
+  }
+
   function statusName(s?: number): string {
     return statusNames[s ?? 0] ?? String(s);
   }
@@ -39,6 +72,8 @@
 
   async function run(action: () => Promise<void>) {
     error = '';
+    // A notice belongs to the action that set it; the next action clears it.
+    notice = '';
     try {
       await action();
     } catch (err) {
@@ -80,12 +115,18 @@
       validation = resp?.valid ? 'Valid' : `Invalid: ${resp?.error_message ?? 'unknown reason'}`;
     });
 
-  const cleanupExpired = () =>
-    run(async () => {
-      const n = await getEABBinding().CleanupExpiredCredentials(tenant);
+  const cleanupExpired = () => {
+    const t = tenant.trim();
+    const question = t
+      ? `Delete the expired EAB credentials of tenant ${t}?`
+      : 'Delete the expired EAB credentials of every tenant?';
+    if (!window.confirm(question)) return;
+    return run(async () => {
+      const n = await getEABBinding().CleanupExpiredCredentials(t);
       notice = `Removed ${n} expired credentials`;
       await load();
     });
+  };
 
   const qrCode = (id: number) =>
     run(async () => {
@@ -97,26 +138,43 @@
       urls[id] = await getEABBinding().GetEnrollmentURL(id, '');
     });
 
-  const markUsed = (id: number) =>
-    run(async () => {
-      await getEABBinding().MarkCredentialUsed(id);
+  const markUsed = (cred: EABCredential) => {
+    if (!window.confirm(`Mark EAB credential ${cred.key_id} used? ACME clients can no longer bind with it.`)) return;
+    return run(async () => {
+      await getEABBinding().MarkCredentialUsed(Number(cred.id ?? 0));
       await load();
     });
+  };
 
-  const revoke = (id: number) =>
-    run(async () => {
-      await getEABBinding().RevokeCredential(id, 0);
+  const revoke = (cred: EABCredential) => {
+    if (!window.confirm(`Revoke EAB credential ${cred.key_id}? ACME clients can no longer bind with it.`)) return;
+    return run(async () => {
+      // The server records the caller as the revoker; the revoker ID sent
+      // here (0) is not used.
+      await getEABBinding().RevokeCredential(Number(cred.id ?? 0), 0);
       await load();
     });
+  };
 
-  const remove = (id: number) =>
-    run(async () => {
-      await getEABBinding().DeleteCredential(id);
+  const remove = (cred: EABCredential) => {
+    if (!window.confirm(`Delete EAB credential ${cred.key_id}? This cannot be undone.`)) return;
+    return run(async () => {
+      await getEABBinding().DeleteCredential(Number(cred.id ?? 0));
       await load();
     });
+  };
+
+  // done clears the shown-once HMAC key from the view.
+  const done = () => {
+    created = null;
+  };
 
   onMount(() => {
-    refresh();
+    run(async () => {
+      const caps = (await getEABBinding().Capabilities()) ?? [];
+      capabilities = Object.fromEntries(caps.map((c) => [c.op, c]));
+      if (can(LIST_OP)) await load();
+    });
   });
 </script>
 
@@ -126,10 +184,14 @@
     <div class="filters">
       <label>Tenant <input bind:value={tenant} /></label>
       <label><input type="checkbox" bind:checked={activeOnly} />Active only</label>
-      <button class="primary" onclick={refresh}>Refresh</button>
-      <button onclick={cleanupExpired}>Clean up expired</button>
+      <button class="primary" onclick={refresh} disabled={!can(LIST_OP)} title={why(LIST_OP)}>Refresh</button>
+      <button onclick={cleanupExpired} disabled={!can(CLEANUP_OP)} title={why(CLEANUP_OP)}>Clean up expired</button>
     </div>
   </div>
+
+  {#if capabilities && !can(LIST_OP)}
+    <div class="notice" data-testid="eab-list-withheld">{why(LIST_OP)}</div>
+  {/if}
 
   {#if error}
     <div class="error-banner">{error}</div>
@@ -153,11 +215,11 @@
           <td>{statusName(cred.status)}</td>
           <td>{when(cred.expires_at)}</td>
           <td class="actions">
-            <button aria-label={`QR code for credential ${id}`} onclick={() => qrCode(id)}>QR</button>
-            <button aria-label={`Enrollment URL for credential ${id}`} onclick={() => enrollmentURL(id)}>URL</button>
-            <button aria-label={`Mark credential ${id} used`} onclick={() => markUsed(id)}>Used</button>
-            <button aria-label={`Revoke credential ${id}`} onclick={() => revoke(id)}>Revoke</button>
-            <button aria-label={`Delete credential ${id}`} onclick={() => remove(id)}>Delete</button>
+            <button aria-label={`QR code for credential ${id}`} disabled={!can(QRCODE_OP)} title={why(QRCODE_OP)} onclick={() => qrCode(id)}>QR</button>
+            <button aria-label={`Enrollment URL for credential ${id}`} disabled={!can(URL_OP)} title={why(URL_OP)} onclick={() => enrollmentURL(id)}>URL</button>
+            <button aria-label={`Mark credential ${id} used`} disabled={!can(USED_OP)} title={why(USED_OP)} onclick={() => markUsed(cred)}>Used</button>
+            <button aria-label={`Revoke credential ${id}`} disabled={!can(REVOKE_OP)} title={why(REVOKE_OP)} onclick={() => revoke(cred)}>Revoke</button>
+            <button aria-label={`Delete credential ${id}`} disabled={!can(DELETE_OP)} title={why(DELETE_OP)} onclick={() => remove(cred)}>Delete</button>
             {#if qrCodes[id]}
               <img src={qrCodes[id]} alt={`QR code for credential ${id}`} />
             {/if}
@@ -179,18 +241,19 @@
       <label>Credential tenant <input bind:value={createTenant} /></label>
       <label>Expires in (seconds) <input type="number" min="0" bind:value={expiresIn} /></label>
       <label>HMAC key length <input type="number" min="0" bind:value={hmacLength} /></label>
-      <button type="submit" class="primary">Create</button>
+      <button type="submit" class="primary" disabled={!can(CREATE_OP)} title={why(CREATE_OP)}>Create</button>
       {#if created}
         <p>Key ID <code>{created.key_id}</code>, HMAC key (shown once) <code>{created.hmac_key}</code></p>
+        <button type="button" onclick={done}>Done</button>
       {/if}
     </form>
 
     <form onsubmit={(e) => e.preventDefault()}>
       <h3>Look up</h3>
       <label>Credential ID <input type="number" min="1" bind:value={lookupID} /></label>
-      <button type="button" onclick={getByID}>Get by ID</button>
+      <button type="button" onclick={getByID} disabled={!can(GET_OP)} title={why(GET_OP)}>Get by ID</button>
       <label>Key ID <input bind:value={lookupKeyID} /></label>
-      <button type="button" onclick={getByKeyID}>Get by key ID</button>
+      <button type="button" onclick={getByKeyID} disabled={!can(KEY_OP)} title={why(KEY_OP)}>Get by key ID</button>
       {#if found}
         <p><code>{found.key_id}</code> {statusName(found.status)}, expires {when(found.expires_at)}</p>
       {/if}
@@ -200,7 +263,7 @@
       <h3>Validate</h3>
       <label>Validate key ID <input bind:value={validateKeyID} /></label>
       <label>HMAC key <input type="password" bind:value={validateHMAC} /></label>
-      <button type="submit">Validate</button>
+      <button type="submit" disabled={!can(VALIDATE_OP)} title={why(VALIDATE_OP)}>Validate</button>
       {#if validation}
         <p>{validation}</p>
       {/if}
