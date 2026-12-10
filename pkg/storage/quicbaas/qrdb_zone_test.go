@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbkvstore "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
@@ -50,20 +51,34 @@ func startRealQRDBStore(t *testing.T) quicbaassdk.QRDBKVStore {
 	return store
 }
 
-// zoneQRDBDAO builds a QRDBZoneDAO over store or fails the test.
-func zoneQRDBDAO(t *testing.T, store quicbaassdk.QRDBKVStore) *QRDBZoneDAO {
+// zoneQRDBDAO builds a QRDBZoneDAO over a store that serves secondary
+// indexes, or fails the test. go-qrdb's MemoryKVStore maintains its indexes
+// on the write path as a real index-serving store does, so the acceptance
+// tests below exercise the DAO's index contract without the pinned embedded
+// store, which serves none (see TestQRDBZoneDAO_PinnedStoreRefusesIndexes).
+func zoneQRDBDAO(t *testing.T) *QRDBZoneDAO {
 	t.Helper()
-	dao, err := NewQRDBZoneDAO(store)
-	if err != nil && strings.Contains(err.Error(), "IndexServicer must not be nil") {
-		// The pinned embedded store (go-quicbaas DataStore) has no index
-		// service, so no DAO of an indexed entity can be built on it. The
-		// factory never serves this DAO there (zoneQRDBIndexesServed is false).
-		t.Skipf("blocker: the pinned qrdb store has no index service: %v", err)
-	}
+	dao, err := NewQRDBZoneDAO(qrdbkvstore.NewMemoryKVStore())
 	if err != nil {
 		t.Fatalf("new qrdb zone dao: %v", err)
 	}
 	return dao
+}
+
+// The pinned embedded store (go-quicbaas DataStore) serves no secondary
+// indexes, so the factory does not serve the zone DAO there. This tripwire
+// fails once the pinned SDK serves them, so the switch is flipped with the
+// bump.
+func TestQRDBZoneDAO_PinnedStoreRefusesIndexes(t *testing.T) {
+	if zoneQRDBIndexesServed {
+		t.Fatal("zoneQRDBIndexesServed is true: remove this tripwire")
+	}
+	_, err := NewQRDBZoneDAO(startRealQRDBStore(t))
+	if err == nil || !strings.Contains(err.Error(), "IndexServicer must not be nil") {
+		t.Fatalf("NewQRDBZoneDAO on the pinned store = %v, want the IndexServicer refusal; "+
+			"the pinned SDK now serves indexes: set zoneQRDBIndexesServed to true in "+
+			"factory.go with this SDK bump and remove this tripwire", err)
+	}
 }
 
 // zoneQRDBSave saves a zone with the given ID, name and tenant.
@@ -82,11 +97,11 @@ func zoneQRDBIsNotFound(err error) bool {
 	return errors.As(err, &nf) && nf.EntityType == entityTypeZone && nf.IndexField == "Name"
 }
 
-// A zone written at its raw key before the DAO exists is found by name: the
-// index is backfilled for rows that already exist.
+// A zone saved through the DAO is found by name in any case, and a name with
+// no zone reports ErrNotFoundByIndex.
 func TestQRDBZoneDAO_GetByName_CaseInsensitive(t *testing.T) {
 	ctx := context.Background()
-	dao := zoneQRDBDAO(t, startRealQRDBStore(t))
+	dao := zoneQRDBDAO(t)
 	zoneQRDBSave(t, dao, 4201, "case.example.com.", "tenant-a")
 
 	got, err := dao.GetByName(ctx, "CASE.Example.COM.")
@@ -106,7 +121,7 @@ func TestQRDBZoneDAO_GetByName_CaseInsensitive(t *testing.T) {
 // in another case, cannot save a second zone with the name.
 func TestQRDBZoneDAO_Save_RefusesDuplicateNameAcrossTenants(t *testing.T) {
 	ctx := context.Background()
-	dao := zoneQRDBDAO(t, startRealQRDBStore(t))
+	dao := zoneQRDBDAO(t)
 	zoneQRDBSave(t, dao, 4301, "unique.example.com.", "tenant-a")
 
 	dup := &entities.Zone{ID: 4302, Name: "unique.example.com.", TenantID: "tenant-b", TTL: 300}
@@ -130,7 +145,7 @@ func TestQRDBZoneDAO_Save_RefusesDuplicateNameAcrossTenants(t *testing.T) {
 // Tenant B can neither get nor list tenant A's zone.
 func TestQRDBZoneDAO_TenantScopedLookups(t *testing.T) {
 	ctx := context.Background()
-	dao := zoneQRDBDAO(t, startRealQRDBStore(t))
+	dao := zoneQRDBDAO(t)
 	zoneQRDBSave(t, dao, 4401, "a.example.com.", "tenant-a")
 	zoneQRDBSave(t, dao, 4402, "b.example.com.", "tenant-b")
 
@@ -143,7 +158,10 @@ func TestQRDBZoneDAO_TenantScopedLookups(t *testing.T) {
 	}
 	_, missingErr := dao.GetByNameForTenant(ctx, "tenant-b", "none.example.com.")
 	_, foreignErr := dao.GetByNameForTenant(ctx, "tenant-b", "a.example.com.")
-	if missingErr == nil || foreignErr == nil || missingErr.Error() != foreignErr.Error() {
+	// Each error names the zone asked for; with the names aligned, a foreign
+	// zone's error must read exactly as a missing zone's.
+	if !zoneQRDBIsNotFound(missingErr) || !zoneQRDBIsNotFound(foreignErr) ||
+		strings.ReplaceAll(missingErr.Error(), "none.example.com.", "a.example.com.") != foreignErr.Error() {
 		t.Fatalf("foreign zone error %v differs from missing zone error %v", foreignErr, missingErr)
 	}
 

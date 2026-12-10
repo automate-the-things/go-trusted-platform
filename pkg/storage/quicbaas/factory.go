@@ -217,9 +217,7 @@ func (f *Factory) Start(ctx context.Context) error {
 		f.storage = nil
 		stopCtx := context.Background()
 		sdkStorage.Stop(stopCtx)
-		if f.sdkClient != nil {
-			f.sdkClient.Close()
-		}
+		f.sdkClient.Close()
 		f.client.Stop(stopCtx)
 		if f.config.IsEmbedded() && f.embeddedServer != nil {
 			f.embeddedServer.Stop(stopCtx)
