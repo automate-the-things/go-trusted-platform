@@ -20,8 +20,11 @@ package tenant
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
@@ -34,13 +37,60 @@ func NewCLIAdapter() *CLIAdapter {
 	}
 }
 
+// NewCLIAdapterOverGRPC creates a CLI adapter whose platformctl context is a
+// remote context on platformd's gRPC listener, authenticated with the harness
+// admin mTLS credential. The local context dials the Unix socket, whose
+// caller has no IAM user to record as an inviter (docs/plans/301.md question
+// 5), so the owner-invitation tests drive the CLI through this one.
+func NewCLIAdapterOverGRPC() *CLIAdapter {
+	return &CLIAdapter{
+		cliPath:  GetCLIPath(),
+		overGRPC: true,
+	}
+}
+
+// writeTempGRPCCLIConfig writes, into a new temporary directory, a platformctl
+// config whose current context is a remote gRPC context on grpcAddr with the
+// harness admin mTLS files, and returns the directory and the file's path.
+func writeTempGRPCCLIConfig(grpcAddr string) (dir, path string, err error) {
+	for _, env := range []string{helpers.EnvCACert, helpers.EnvClientCert, helpers.EnvClientKey} {
+		if os.Getenv(env) == "" {
+			return "", "", fmt.Errorf("remote CLI context: %s is not set", env)
+		}
+	}
+	dir, err = os.MkdirTemp("", "platformctl-config-*")
+	if err != nil {
+		return "", "", err
+	}
+	content := "current_context: " + helpers.CLIContextName + "\n" +
+		"contexts:\n" +
+		"  - name: " + helpers.CLIContextName + "\n" +
+		"    type: remote\n" +
+		"    remote:\n" +
+		"      server: " + grpcAddr + "\n" +
+		"      protocol: grpc\n" +
+		"      ca_cert: " + os.Getenv(helpers.EnvCACert) + "\n" +
+		"      client_cert: " + os.Getenv(helpers.EnvClientCert) + "\n" +
+		"      client_key: " + os.Getenv(helpers.EnvClientKey) + "\n"
+	path = filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		return "", "", errors.Join(err, os.RemoveAll(dir))
+	}
+	return dir, path, nil
+}
+
 // Setup prepares the CLI adapter
 func (a *CLIAdapter) Setup(ctx context.Context) error {
 	_, err := exec.LookPath(a.cliPath)
 	if err != nil {
 		return ErrCLINotFound{Path: a.cliPath}
 	}
-	dir, path, err := helpers.WriteTempLocalCLIConfig(GetSocketPath(), GetGRPCEndpoint())
+	var dir, path string
+	if a.overGRPC {
+		dir, path, err = writeTempGRPCCLIConfig(GetGRPCEndpoint())
+	} else {
+		dir, path, err = helpers.WriteTempLocalCLIConfig(GetSocketPath(), GetGRPCEndpoint())
+	}
 	if err != nil {
 		return err
 	}
