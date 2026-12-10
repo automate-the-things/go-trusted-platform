@@ -15,6 +15,7 @@
 # CI Gate passes a docs-tier skip only off the full tier, as the tier tests
 # pin, so a ci:full PR keeps every scope off as before. merge_group, push and
 # schedule runs never read CODE_PATTERN and run every job.
+# v1.84.0 (gtp wiring, Tenant 01:58Z owner order): the code jobs, integration, the lint job's releasability step and CI Gate read code_paths (this file has no build-tag assertion step).
 # v1.83.0 (2026-12-09, Tenant Agent order 05:35Z: runner capacity limits
 # every merge; a pull request with a change request at its head runs
 # nothing until a new head arrives). `Hold a pull request run` also reads
@@ -1833,8 +1834,9 @@ jobs:
 
       # v1.26.1: a docs-only PR skips the test stage, so it runs the
       # releasability test alone; any other run gets it from the test stage.
+      # v1.84.0: so does a PR whose diff misses CODE_PATTERN.
       - name: Releasability test (docs-only PR)
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.RELEASABILITY_TEST != '' && needs.preflight.outputs.docs_only == 'true' }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.RELEASABILITY_TEST != '' && (needs.preflight.outputs.docs_only == 'true' || needs.preflight.outputs.code_paths == 'false') }}
         env:
           IN_IMAGE_MEMORY: 8g
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "go test -count=1 -tags \"\$(make -s print-build-tags)\" $RELEASABILITY_TEST"
@@ -1978,7 +1980,7 @@ jobs:
     # schedule guard's `run`; v1.30: only on `run` on every event, and never
     # on a docs-only PR.
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(needs.preflight.outputs.mq_skip, ',image,') }}
+    if: ${{ needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(needs.preflight.outputs.mq_skip, ',image,') }}
     needs: preflight   # v1.29.3
     # CUSTOMIZE: the binaries build here; go build ./..., sdk/go and its unit
     # tests are the build-go job, the unit suite the race job and lint the
@@ -2214,7 +2216,7 @@ jobs:
     # schedule guard holds, or a fork PR (a self-hosted runner never takes
     # untrusted code; the gate fails a skipped fork PR closed).
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(needs.preflight.outputs.mq_skip, ',build-go,') }}
+    if: ${{ needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(needs.preflight.outputs.mq_skip, ',build-go,') }}
     needs: preflight
     timeout-minutes: 90
     env:
@@ -2526,7 +2528,7 @@ jobs:
     name: SDK JavaScript
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}   # v1.48
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',sdkjs,') }}
+    if: ${{ needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',sdkjs,') }}
     needs: preflight
     timeout-minutes: 15
     env:
@@ -2595,7 +2597,7 @@ jobs:
     name: Race (shard ${{ matrix.shard }}/4)
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}   # v1.48
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',race,') }}
+    if: ${{ needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',race,') }}
     needs: preflight
     timeout-minutes: 60
     strategy:
@@ -2668,7 +2670,7 @@ jobs:
     name: Coverage [make coverage-report, 80% gate]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}   # v1.48
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',coverage,') }}
+    if: ${{ needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',coverage,') }}
     needs: preflight
     timeout-minutes: 120
     env:
@@ -3216,7 +3218,8 @@ jobs:
     # v1.76 (item 412): a ci:full PR also needs a changed file matching
     # INTEGRATION_PATTERN (preflight's integration_paths, never false off a PR).
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
+    # v1.84.0: so does a PR under the merge queue whose diff misses CODE_PATTERN.
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && needs.preflight.outputs.integration_paths != 'false' && needs.preflight.outputs.code_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
     # CUSTOMIZE (isolation, not staging): the privileged integration suite and
     # the image job's unit suite starve a shared runner when they
     # overlap. Neither consumes the other's output. `needs: image` holds
@@ -3994,7 +3997,7 @@ jobs:
     needs: [preflight]
     runs-on: ubuntu-latest   # v1.78: hosted on every event (as preflight, v1.76)
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',template-harness,') }}
+    if: ${{ needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',template-harness,') }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -4223,6 +4226,8 @@ jobs:
           DOCS_ONLY: ${{ needs.preflight.outputs.docs_only }}
           # v1.76: false only on a ci:full PR whose diff misses INTEGRATION_PATTERN.
           INTEGRATION_SEL: ${{ needs.preflight.outputs.integration_paths != 'false' }}
+          # v1.84.0: false only on a PR under the merge queue whose diff misses CODE_PATTERN (a code job skips on it).
+          CODE_SEL: ${{ needs.preflight.outputs.code_paths != 'false' }}
           # v1.24: a `nightly` job runs on schedule and workflow_dispatch only.
           NIGHTLY: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
           # v1.67: a draft is held by preflight first; this stays as the
@@ -4308,8 +4313,13 @@ jobs:
                 elif [ "$tier" = full ] && [ "$PULL_REQUEST" = true ] && [ "$INTEGRATION_SEL" != true ] \
                   && { [ "$name" = integration-image ] || [ "$name" = integration ]; }; then
                   echo "SKIP $name (no changed file matches INTEGRATION_PATTERN - passes)"
+                # v1.84.0: integration also skips on a PR whose diff misses CODE_PATTERN.
+                elif [ "$tier" = full ] && [ "$PULL_REQUEST" = true ] && [ "$CODE_SEL" != true ] && [ "$name" = integration ]; then
+                  echo "SKIP $name (no changed file matches INTEGRATION_PATTERN, or the diff is docs-only or misses CODE_PATTERN - passes)"
                 elif [ "$tier" = docs ] && [ "$DOCS_ONLY" = true ] && [ "$FULL_TIER" = false ]; then
                   echo "SKIP $name (docs-only PR - passes)"
+                elif [ "$tier" = docs ] && [ "$PULL_REQUEST" = true ] && [ "$CODE_SEL" != true ]; then
+                  echo "SKIP $name (no changed file matches CODE_PATTERN; the merge queue runs it - passes)"
                 elif [ "$tier" = nightly ] && [ "$NIGHTLY" != true ]; then
                   echo "SKIP $name (nightly and dispatch only - passes)"
                 elif [ "$tier" = main ] && [ "$PULL_REQUEST" = true ]; then
