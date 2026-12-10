@@ -3,6 +3,9 @@
   import { daemon } from '../stores/daemon.svelte';
   import Sidebar from '../components/Sidebar.svelte';
   import StatusBar from '../components/StatusBar.svelte';
+  import Registry from './Registry.svelte';
+  import Unavailable from './Unavailable.svelte';
+  import { nav } from '../stores/nav.svelte';
   import Tenants from './Tenants.svelte';
   import Permissions from './Permissions.svelte';
   import Tokens from './Tokens.svelte';
@@ -17,6 +20,16 @@
 <div class="layout">
   <Sidebar />
   <main class="content">
+    {#if nav.active === 'Registry'}
+      <Registry />
+    {:else if nav.active === 'IAM'}
+      <Tenants />
+      <Permissions />
+      <Tokens />
+      <Groups />
+    {:else if nav.active !== 'Dashboard'}
+      <Unavailable name={nav.active} />
+    {:else}
     <div class="header">
       <h2>Dashboard</h2>
       <button class="primary" onclick={() => daemon.refresh()}>
@@ -89,11 +102,7 @@
         </div>
       </div>
     {/if}
-
-    <Tenants />
-    <Permissions />
-    <Tokens />
-    <Groups />
+    {/if}
   </main>
   <StatusBar />
 </div>
