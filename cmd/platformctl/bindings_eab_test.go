@@ -484,15 +484,28 @@ func TestEABBinding_CreateCredentialReturnsTheCredential(t *testing.T) {
 	}
 }
 
-func TestEABBinding_CreateCredentialNeedsAProfileAndTenant(t *testing.T) {
+// The tenant is optional, as on the server and the web form: an empty tenant
+// is sent as is and the server picks the caller's.
+func TestEABBinding_CreateCredentialTakesNoTenant(t *testing.T) {
+	server := &eabServer{crt: &platformv1.CreateEABCredentialResponse{
+		Credential: &platformv1.EABCredential{Id: 9, KeyId: "kid-9", HmacKey: "c2VjcmV0"},
+	}}
+	binding := eabBindingOver(t, server)
+
+	if _, err := binding.CreateCredential(3, "", 0, 0); err != nil {
+		t.Fatalf("CreateCredential with no tenant: %v", err)
+	}
+	if got := server.gotCrt; got.GetProfileId() != 3 || got.GetTenantId() != "" {
+		t.Fatalf("request = %v, want profile 3 and no tenant", got)
+	}
+}
+
+func TestEABBinding_CreateCredentialNeedsAProfile(t *testing.T) {
 	server := &eabServer{}
 	binding := eabBindingOver(t, server)
 
 	if _, err := binding.CreateCredential(0, "tenant-a", 0, 0); !errors.Is(err, ErrEABProfileRequired) {
 		t.Fatalf("no profile: err = %v, want ErrEABProfileRequired", err)
-	}
-	if _, err := binding.CreateCredential(3, "", 0, 0); !errors.Is(err, ErrEABTenantRequired) {
-		t.Fatalf("no tenant: err = %v, want ErrEABTenantRequired", err)
 	}
 	if _, err := binding.CreateCredential(3, "tenant-a", -1, 0); !errors.Is(err, ErrEABNegativeExpiry) {
 		t.Fatalf("negative expiry: err = %v, want ErrEABNegativeExpiry", err)

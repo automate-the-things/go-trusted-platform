@@ -185,15 +185,13 @@ func (b *EABBinding) ValidateCredential(keyID, hmacKey string) (*platformv1.Vali
 }
 
 // CreateCredential creates an EAB credential for a profile and tenant
-// (EABService.CreateCredential). expiresInSeconds 0 means no expiry and
+// (EABService.CreateCredential). The tenant is optional, as on the server
+// and the web form: empty leaves it to the server. expiresInSeconds 0 means no expiry and
 // hmacKeyLength 0 takes the server's default. The returned credential carries
 // its HMAC key, which the server shows only at creation.
 func (b *EABBinding) CreateCredential(profileID uint64, tenantID string, expiresInSeconds int64, hmacKeyLength int32) (*platformv1.EABCredential, error) {
 	if profileID == 0 {
 		return nil, ErrEABProfileRequired
-	}
-	if tenantID == "" {
-		return nil, ErrEABTenantRequired
 	}
 	if expiresInSeconds < 0 {
 		return nil, ErrEABNegativeExpiry
@@ -346,10 +344,6 @@ var ErrEABValidWithoutCredential = errors.New("platformctl: the EAB service repo
 // ErrEABProfileRequired is returned when a credential is created with no
 // profile ID.
 var ErrEABProfileRequired = errors.New("platformctl: an EAB profile ID is required")
-
-// ErrEABTenantRequired is returned when a credential is created with no
-// tenant ID.
-var ErrEABTenantRequired = errors.New("platformctl: an EAB tenant ID is required")
 
 // ErrEABNegativeExpiry is returned when a credential is created with a
 // negative expiry.
