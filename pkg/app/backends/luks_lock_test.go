@@ -15,6 +15,8 @@ package backends
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -176,4 +178,65 @@ func TestLUKSBackend_LockFileIsNotTheDevice(t *testing.T) {
 	if _, err := luks2.ListKeyslots(device); err != nil {
 		t.Fatalf("luks2.ListKeyslots with the volume lock held: %v", err)
 	}
+}
+
+func TestLUKSBackend_LockRefusesUnsafeLockPaths(t *testing.T) {
+	const key = "/dev/unsafe-lock-test"
+
+	t.Run("group-writable directory", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Chmod(dir, 0o770); err != nil {
+			t.Fatal(err)
+		}
+		b := newTestLUKSBackend(t, WithLUKSLockDir(dir))
+		if f, err := b.lockVolumeFile(context.Background(), key); err == nil {
+			_ = f.Close()
+			t.Fatal("lockVolumeFile accepted a group-writable lock directory")
+		}
+	})
+
+	t.Run("symlinked directory", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "locks")
+		if err := os.Symlink(t.TempDir(), link); err != nil {
+			t.Fatal(err)
+		}
+		b := newTestLUKSBackend(t, WithLUKSLockDir(link))
+		if f, err := b.lockVolumeFile(context.Background(), key); err == nil {
+			_ = f.Close()
+			t.Fatal("lockVolumeFile accepted a symlinked lock directory")
+		}
+	})
+
+	t.Run("symlinked lock file", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(t.TempDir(), "target")
+		sum := sha256.Sum256([]byte(key))
+		if err := os.Symlink(target, filepath.Join(dir, hex.EncodeToString(sum[:])+".lock")); err != nil {
+			t.Fatal(err)
+		}
+		b := newTestLUKSBackend(t, WithLUKSLockDir(dir))
+		if f, err := b.lockVolumeFile(context.Background(), key); err == nil {
+			_ = f.Close()
+			t.Fatal("lockVolumeFile followed a symlinked lock file")
+		}
+		if _, err := os.Lstat(target); !os.IsNotExist(err) {
+			t.Fatalf("symlink target was created: %v", err)
+		}
+	})
+
+	t.Run("private directory", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		b := newTestLUKSBackend(t, WithLUKSLockDir(dir))
+		f, err := b.lockVolumeFile(context.Background(), key)
+		if err != nil {
+			t.Fatalf("lockVolumeFile: %v", err)
+		}
+		_ = f.Close()
+	})
 }

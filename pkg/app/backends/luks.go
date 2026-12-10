@@ -233,9 +233,13 @@ func (b *LUKSBackend) lockVolumeFile(ctx context.Context, key string) (*os.File,
 	if err := os.MkdirAll(b.lockDir, 0o700); err != nil {
 		return nil, fmt.Errorf("luks: create lock directory: %w", err)
 	}
+	if err := checkLUKSLockDir(b.lockDir); err != nil {
+		return nil, err
+	}
 	sum := sha256.Sum256([]byte(key))
 	path := filepath.Join(b.lockDir, hex.EncodeToString(sum[:])+".lock")
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	// O_NOFOLLOW: a symlink planted at the lock path is refused, not followed.
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("luks: open volume lock file: %w", err)
 	}
@@ -257,6 +261,27 @@ func (b *LUKSBackend) lockVolumeFile(ctx context.Context, key string) (*os.File,
 		case <-ticker.C:
 		}
 	}
+}
+
+// checkLUKSLockDir refuses a lock directory that is a symlink, is not a
+// directory, is not owned by the effective user, or is writable by group or
+// others: anyone who can write there could swap the lock files and break the
+// cross-process keyslot serialisation.
+func checkLUKSLockDir(dir string) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("luks: stat lock directory: %w", err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return fmt.Errorf("luks: lock directory %s is not a directory", dir)
+	}
+	if perm := fi.Mode().Perm(); perm&0o022 != 0 {
+		return fmt.Errorf("luks: lock directory %s is writable by group or others (mode %#o)", dir, perm)
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Geteuid() {
+		return fmt.Errorf("luks: lock directory %s is not owned by uid %d", dir, os.Geteuid())
+	}
+	return nil
 }
 
 // luksKDFCost is a fixed keyslot KDF cost (see LUKSBackend.kdfCost): the
