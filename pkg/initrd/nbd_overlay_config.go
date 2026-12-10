@@ -67,13 +67,25 @@ func (d *DeliveredDeviceConfig) Fetch(ctx context.Context) (*NBDOverlayDeviceCon
 	if err != nil {
 		return nil, fmt.Errorf("device configuration: %w", err)
 	}
+	// The document carries the overlay private key in base64; the parsed
+	// configuration holds its own decoded copy, so the document is zeroed
+	// whether or not it parses.
+	defer clear(raw)
 	return ParseNBDOverlayDeviceConfig(raw)
 }
 
 // ParseNBDOverlayDeviceConfig decodes the "diskless_nbd" object of a
 // delivered device configuration.
-func ParseNBDOverlayDeviceConfig(raw []byte) (*NBDOverlayDeviceConfig, error) {
+func ParseNBDOverlayDeviceConfig(raw []byte) (cfg *NBDOverlayDeviceConfig, err error) {
 	var doc deliveredNBDOverlay
+	var priv []byte
+	// A configuration refused after the private key was decoded leaves no
+	// copy of the key behind.
+	defer func() {
+		if err != nil {
+			clear(priv)
+		}
+	}()
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("device configuration: decode: %w", err)
 	}
@@ -95,7 +107,7 @@ func ParseNBDOverlayDeviceConfig(raw []byte) (*NBDOverlayDeviceConfig, error) {
 	if !nbdNetIface.MatchString(name) {
 		return nil, bad("overlay interface", nil)
 	}
-	priv, err := decodeWireGuardKey(in.Overlay.PrivateKey)
+	priv, err = decodeWireGuardKey(in.Overlay.PrivateKey)
 	if err != nil {
 		return nil, bad("overlay private_key", err)
 	}
@@ -143,6 +155,7 @@ func decodeWireGuardKey(s string) ([]byte, error) {
 		return nil, err
 	}
 	if len(k) != wireGuardKeyLen {
+		clear(k)
 		return nil, fmt.Errorf("key is %d bytes, want %d", len(k), wireGuardKeyLen)
 	}
 	return k, nil

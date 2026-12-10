@@ -105,7 +105,7 @@ func (e *NBDOverlayStepError) Unwrap() error { return e.Err }
 // overlay is up and routes the server: plain NBD is only as private as the
 // tunnel. The overlay keys and peers and the NBD server come only from the
 // device configuration obtained through enroll-01.
-func AttachNBDOverlay(ctx context.Context, steps NBDOverlaySteps) (string, error) {
+func AttachNBDOverlay(ctx context.Context, steps NBDOverlaySteps) (dev string, err error) {
 	if !nbdOverlayAvailable {
 		return "", ErrNBDOverlayUnavailable
 	}
@@ -123,13 +123,19 @@ func AttachNBDOverlay(ctx context.Context, steps NBDOverlaySteps) (string, error
 	if err != nil {
 		return "", &NBDOverlayStepError{Step: NBDOverlayStepConfig, Err: err}
 	}
+	// A failed attach leaves no copy of the overlay private key behind.
+	defer func() {
+		if err != nil && cfg != nil {
+			clear(cfg.Tunnel.PrivateKey)
+		}
+	}()
 	if err := cfg.validate(); err != nil {
 		return "", &NBDOverlayStepError{Step: NBDOverlayStepConfig, Err: err}
 	}
 	if err := steps.Overlay.Up(cfg.Tunnel); err != nil {
 		return "", &NBDOverlayStepError{Step: NBDOverlayStepOverlay, Err: err}
 	}
-	dev, err := steps.NBD.Attach(ctx, cfg.NBDServer, cfg.Export)
+	dev, err = steps.NBD.Attach(ctx, cfg.NBDServer, cfg.Export)
 	if err != nil {
 		return "", &NBDOverlayStepError{Step: NBDOverlayStepNBD, Err: err}
 	}
