@@ -11,31 +11,28 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
+//go:build opa
+
 package commands
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/policy/opa"
 	policystore "github.com/jeremyhahn/go-trusted-platform/pkg/policy/store"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 )
 
 // testPortDecider is the port decider of the tests that build a
-// policy.Engine: the embedded sdn_port policy. A build without the opa tag
-// has no engine to decide with, so those tests skip.
+// policy.Engine: the embedded sdn_port policy. It builds with the opa tag;
+// without it, port_decider_noopa_test.go fails the caller.
 func testPortDecider(t *testing.T) policy.PortDecider {
 	t.Helper()
 	d, err := policy.NewEmbeddedPortDecider(context.Background())
-	if errors.As(err, new(opa.ErrOPANotBuilt)) {
-		t.Skip("the SDN port decision needs the opa build tag")
-	}
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = d.Close() })
 	return d
@@ -44,7 +41,6 @@ func testPortDecider(t *testing.T) policy.PortDecider {
 // Without a platform store the port decider is the embedded policy: a
 // certificate without a tenant is denied.
 func TestNewSDNPortDecider_NoStoreIsEmbedded(t *testing.T) {
-	testPortDecider(t) // skips a build without opa
 	d, err := newSDNPortDecider(context.Background(), nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = d.Close() })
@@ -57,7 +53,6 @@ func TestNewSDNPortDecider_NoStoreIsEmbedded(t *testing.T) {
 // With a platform store the policy store is the engine's source: a stored
 // sdn_port module is the decision (#2612).
 func TestNewSDNPortDecider_StoreIsTheSource(t *testing.T) {
-	testPortDecider(t) // skips a build without opa
 	ctx := context.Background()
 	storage := quicbaas.NewMockStorage()
 	require.NoError(t, storage.Start(ctx))

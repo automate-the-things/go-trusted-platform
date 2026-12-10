@@ -11,28 +11,25 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
+//go:build opa
+
 package compute
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/policy/opa"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
 )
 
 // embeddedPortDecider is the port decider of the tests that build a
-// policy.Engine: the embedded sdn_port policy (#2612). A build without the
-// opa tag has no engine to decide with, so those tests skip.
+// policy.Engine: the embedded sdn_port policy (#2612). It builds with the
+// opa tag; without it, port_decider_noopa_test.go fails the caller.
 func embeddedPortDecider(t *testing.T) policy.PortDecider {
 	t.Helper()
 	d, err := policy.NewEmbeddedPortDecider(context.Background())
-	if errors.As(err, new(opa.ErrOPANotBuilt)) {
-		t.Skip("the SDN port decision needs the opa build tag")
-	}
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = d.Close() })
 	return d
