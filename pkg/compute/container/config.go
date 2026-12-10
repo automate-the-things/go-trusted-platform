@@ -30,9 +30,10 @@ const (
 	// Shares TPM/attestation context with platformd.
 	ServiceModeEmbedded ContainerServiceMode = "embedded"
 
-	// ServiceModeStandalone means the container runs as an independent systemd/rc service.
-	// platformd generates and manages the service file.
-	// Container survives platformd restarts.
+	// ServiceModeStandalone means the container runs independently of
+	// platformd and survives its restarts. platformd generates no init-system
+	// unit for it: containers start through the go-quicbaas node agent
+	// (ruling 1917).
 	ServiceModeStandalone ContainerServiceMode = "standalone"
 )
 
@@ -876,8 +877,7 @@ func (c *ContainerConfig) ToOrchestratorContainerSpec() *OrchestratorContainerSp
 // Resource limits are the one field carried on the launch configuration and
 // deliberately left out of the digest: they bound what a workload may consume,
 // which cannot change what it runs or what it can reach. They are applied by
-// every launch path — the podman backend and a generated systemd unit or rc
-// script alike — so no supervisor runs a differently constrained container.
+// the podman backend.
 //
 // Every field that changes what the container can do maps to a real SDK field
 // and is hashed: Privileged to ContainerSpec.Privileged, Capabilities.Add and
