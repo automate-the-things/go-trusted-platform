@@ -717,8 +717,9 @@ which wraps the rich container `Orchestrator` engine behind the platform-wide
 `VerifyImage`) for API-layer capability assertions. Container workload
 attestation uses `container.HostTPMProvider`, an adapter from the go-xkms SDK
 `TrustedPlatformModule` (the host TPM, `App.TPM`) to the
-`orchestration.HostTPM` interface (PCR 14 extend, SHA-256 bank reads,
-IAK-signed quotes, quote signature verification).
+`orchestration.HostTPM` interface (PCR extend, SHA-256 bank reads,
+IAK-signed quotes, quote signature verification). The interface names no
+register. Container launches are specified to be measured only through go-quicbaas `measured-launch`, into its one launch register (row `attestation`); the register and log described here are the platform's own container attestor, which is removed when that seam lands.
 
 VM RPCs (snapshots, vTPM attestation) reach the daemon through the same
 single compute-orchestrator slot; because the container orchestrator does not
@@ -800,7 +801,7 @@ Containers share the same SDN/OVS/OpenFlow network model as VMs:
 ```
 
 Network features:
-- Same security groups apply to VMs and containers
+- Security groups apply to containers; the VM path has none
 - VLAN isolation per workload
 - OpenFlow policies control container traffic
 - Physical NICs can be managed under OVS for host traffic control

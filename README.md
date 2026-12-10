@@ -11,6 +11,8 @@ This software is intended for use by OEM device manufacturers, enterprise admini
 
 This software may be used as a program, toolkit, and/or library for building custom platforms and services based on Trusted, Confidential Computing technologies.
 
+The platform embeds go-quicbaas as a library. go-quicbaas embeds go-xkms (keys, CA, attestation) and go-qrdb (the datastore), or reaches each as a dedicated cluster over a remote transport through the same client, so key storage and the datastore can scale apart from the platform (go-quicbaas rows `remote-xkms` and `remote-qrdb`). The workload model and the Kubernetes entry paths are in [docs/kubernetes/architecture.md](docs/kubernetes/architecture.md).
+
 
 ## Features
 
@@ -30,7 +32,7 @@ Key capabilities include:
 
 These are designed but not yet implemented. They are documented here so the design is discoverable, not because the code ships today:
 
-- **DHT Network** (roadmap) - Decentralized operations with cryptocurrency and content sharing. The design lives in [docs/dht/](docs/dht/); there is no `pkg/dht`. The only P2P code today is libp2p peer discovery in `pkg/sdn/gateway/p2p/`, compiled only under the `platform_p2p` build tag.
+- **P2P network (letstrust.net)** (design) - The platform's control plane on attested nodes run by many operators: the free tier of LetsTrust. The plan lives in [docs/p2p/](docs/p2p/README.md). The only P2P code today is unwired libp2p peer discovery in `pkg/sdn/gateway/p2p/`, compiled only under the `platform_p2p` build tag, which the `p2p-legacy-removal` row removes.
 - **Firmware Support** (roadmap) - AVR, Raspberry Pi, and Android with secure OTA updates. See [docs/firmware/](docs/firmware/) and [ROADMAP.md](ROADMAP.md); it is at Phase 0 - Planned. There is no `pkg/firmware`.
 
 For what is complete and what remains, see [ROADMAP.md](ROADMAP.md).
