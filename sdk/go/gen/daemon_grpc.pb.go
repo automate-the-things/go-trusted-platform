@@ -28,9 +28,6 @@ const (
 	PlatformDaemon_GetConfig_FullMethodName        = "/platform.v1.PlatformDaemon/GetConfig"
 	PlatformDaemon_UpdateConfig_FullMethodName     = "/platform.v1.PlatformDaemon/UpdateConfig"
 	PlatformDaemon_ReloadConfig_FullMethodName     = "/platform.v1.PlatformDaemon/ReloadConfig"
-	PlatformDaemon_StartService_FullMethodName     = "/platform.v1.PlatformDaemon/StartService"
-	PlatformDaemon_StopService_FullMethodName      = "/platform.v1.PlatformDaemon/StopService"
-	PlatformDaemon_RestartService_FullMethodName   = "/platform.v1.PlatformDaemon/RestartService"
 	PlatformDaemon_GetServiceStatus_FullMethodName = "/platform.v1.PlatformDaemon/GetServiceStatus"
 	PlatformDaemon_ListServices_FullMethodName     = "/platform.v1.PlatformDaemon/ListServices"
 	PlatformDaemon_StreamEvents_FullMethodName     = "/platform.v1.PlatformDaemon/StreamEvents"
@@ -61,9 +58,9 @@ type PlatformDaemonClient interface {
 	UpdateConfig(ctx context.Context, in *UpdateConfigRequest, opts ...grpc.CallOption) (*UpdateConfigResponse, error)
 	ReloadConfig(ctx context.Context, in *ReloadConfigRequest, opts ...grpc.CallOption) (*ReloadConfigResponse, error)
 	// Service management
-	StartService(ctx context.Context, in *StartServiceRequest, opts ...grpc.CallOption) (*StartServiceResponse, error)
-	StopService(ctx context.Context, in *StopServiceRequest, opts ...grpc.CallOption) (*StopServiceResponse, error)
-	RestartService(ctx context.Context, in *RestartServiceRequest, opts ...grpc.CallOption) (*RestartServiceResponse, error)
+	// StartService, StopService and RestartService were removed under
+	// ruling 1917: process control belongs to the go-quicbaas node agent,
+	// and no platformd subsystem can be stopped and started in process.
 	GetServiceStatus(ctx context.Context, in *GetServiceStatusRequest, opts ...grpc.CallOption) (*GetServiceStatusResponse, error)
 	ListServices(ctx context.Context, in *ListServicesRequest, opts ...grpc.CallOption) (*ListServicesResponse, error)
 	// Event streaming
@@ -167,36 +164,6 @@ func (c *platformDaemonClient) ReloadConfig(ctx context.Context, in *ReloadConfi
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ReloadConfigResponse)
 	err := c.cc.Invoke(ctx, PlatformDaemon_ReloadConfig_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *platformDaemonClient) StartService(ctx context.Context, in *StartServiceRequest, opts ...grpc.CallOption) (*StartServiceResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(StartServiceResponse)
-	err := c.cc.Invoke(ctx, PlatformDaemon_StartService_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *platformDaemonClient) StopService(ctx context.Context, in *StopServiceRequest, opts ...grpc.CallOption) (*StopServiceResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(StopServiceResponse)
-	err := c.cc.Invoke(ctx, PlatformDaemon_StopService_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *platformDaemonClient) RestartService(ctx context.Context, in *RestartServiceRequest, opts ...grpc.CallOption) (*RestartServiceResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(RestartServiceResponse)
-	err := c.cc.Invoke(ctx, PlatformDaemon_RestartService_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -330,9 +297,9 @@ type PlatformDaemonServer interface {
 	UpdateConfig(context.Context, *UpdateConfigRequest) (*UpdateConfigResponse, error)
 	ReloadConfig(context.Context, *ReloadConfigRequest) (*ReloadConfigResponse, error)
 	// Service management
-	StartService(context.Context, *StartServiceRequest) (*StartServiceResponse, error)
-	StopService(context.Context, *StopServiceRequest) (*StopServiceResponse, error)
-	RestartService(context.Context, *RestartServiceRequest) (*RestartServiceResponse, error)
+	// StartService, StopService and RestartService were removed under
+	// ruling 1917: process control belongs to the go-quicbaas node agent,
+	// and no platformd subsystem can be stopped and started in process.
 	GetServiceStatus(context.Context, *GetServiceStatusRequest) (*GetServiceStatusResponse, error)
 	ListServices(context.Context, *ListServicesRequest) (*ListServicesResponse, error)
 	// Event streaming
@@ -378,15 +345,6 @@ func (UnimplementedPlatformDaemonServer) UpdateConfig(context.Context, *UpdateCo
 }
 func (UnimplementedPlatformDaemonServer) ReloadConfig(context.Context, *ReloadConfigRequest) (*ReloadConfigResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ReloadConfig not implemented")
-}
-func (UnimplementedPlatformDaemonServer) StartService(context.Context, *StartServiceRequest) (*StartServiceResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method StartService not implemented")
-}
-func (UnimplementedPlatformDaemonServer) StopService(context.Context, *StopServiceRequest) (*StopServiceResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method StopService not implemented")
-}
-func (UnimplementedPlatformDaemonServer) RestartService(context.Context, *RestartServiceRequest) (*RestartServiceResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method RestartService not implemented")
 }
 func (UnimplementedPlatformDaemonServer) GetServiceStatus(context.Context, *GetServiceStatusRequest) (*GetServiceStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetServiceStatus not implemented")
@@ -592,60 +550,6 @@ func _PlatformDaemon_ReloadConfig_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
-func _PlatformDaemon_StartService_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(StartServiceRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(PlatformDaemonServer).StartService(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: PlatformDaemon_StartService_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(PlatformDaemonServer).StartService(ctx, req.(*StartServiceRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _PlatformDaemon_StopService_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(StopServiceRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(PlatformDaemonServer).StopService(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: PlatformDaemon_StopService_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(PlatformDaemonServer).StopService(ctx, req.(*StopServiceRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _PlatformDaemon_RestartService_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(RestartServiceRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(PlatformDaemonServer).RestartService(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: PlatformDaemon_RestartService_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(PlatformDaemonServer).RestartService(ctx, req.(*RestartServiceRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
 func _PlatformDaemon_GetServiceStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetServiceStatusRequest)
 	if err := dec(in); err != nil {
@@ -786,18 +690,6 @@ var PlatformDaemon_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReloadConfig",
 			Handler:    _PlatformDaemon_ReloadConfig_Handler,
-		},
-		{
-			MethodName: "StartService",
-			Handler:    _PlatformDaemon_StartService_Handler,
-		},
-		{
-			MethodName: "StopService",
-			Handler:    _PlatformDaemon_StopService_Handler,
-		},
-		{
-			MethodName: "RestartService",
-			Handler:    _PlatformDaemon_RestartService_Handler,
 		},
 		{
 			MethodName: "GetServiceStatus",
