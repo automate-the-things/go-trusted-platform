@@ -154,12 +154,13 @@ certificate as inline PEM in `ek_cert`, or as a path in `ek_cert_file`
 when the file loads; a file that does not parse is logged at discovery and
 the node has no EK. Without either, discovery asks the node's BMC, and no
 supported BMC returns it yet. `bootstrap discover` shows what it found. The
-seed does not send the EK yet ([architecture](architecture.md#phase-4--seed)),
-so with the control plane's `provisioning.require-ek` left on (the default) a
-bootstrapped node fetches its EK-bound config only once you prestage its EK
-on its profile (`platformctl device profile update <id> --ek-cert <pem>`) or
-set `ek_first_use` on it
+seed prestages the EK on the node's profile; a node with no EK gets
+`ek_first_use` instead, and the control plane pins the first EK the node
+presents when it fetches its config, with `provisioning.require-ek` left on
+(the default)
 ([config delivery](../provisioning/config-delivery.md#first-use-of-a-bootstrapped-nodes-ek)).
+To bind a known EK later, prestage it on the profile
+(`platformctl device profile update <id> --ek-cert <pem>`).
 
 ---
 

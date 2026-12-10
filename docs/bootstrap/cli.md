@@ -208,8 +208,9 @@ and where it came from, `<serial> (config)` for the node's `ek_cert` or
 `ek_cert_file` in `bootstrap.yaml` and `<serial> (bmc)` for one its BMC
 returned, or `none`. No supported BMC returns the host TPM's EK yet, so a
 node shows `none` unless `bootstrap.yaml` names one; read it on the node with
-`platformctl tpm ek` and point `ek_cert_file` at the PEM. The EK is reported
-only: the seed does not send it yet ([architecture](architecture.md#phase-4--seed)).
+`platformctl tpm ek` and point `ek_cert_file` at the PEM. The seed prestages
+the EK on the node's profile, or marks a node with `none` for first use
+([architecture](architecture.md#phase-4--seed)).
 
 ---
 

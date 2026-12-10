@@ -172,7 +172,8 @@ TPM's EK today (Redfish `TrustedModules` carries no certificate), so the
 Redfish and IPMI clients answer `ErrEKNotExposed` without a request and the
 node has no EK unless the operator supplied one; reading it from the device
 is `platformctl tpm ek` into `ek_cert_file`. `platformctl bootstrap discover`
-prints it. The EK is reported, not yet seeded: see Phase 4.
+prints it. The seed prestages it on the node's profile, or marks the profile
+for first use when there is none: see Phase 4.
 
 ### Phase 1 · Switch (optional)
 
@@ -399,19 +400,18 @@ Templates for the three node roles ship for every dedicated server board
 holds it). The Raspberry Pi boards ship control-plane and compute only; the
 reference architecture has no Pi gateway.
 
-**EKs on the seed: open.** The seeder posts to the unauthenticated
-`POST /api/v1/devices/templates/{id}/create-profile`, which refuses
-`ek_cert` (`ErrEKCertNotAccepted`) and does not take `ek_first_use`: on an
-ungated route either would let any caller that reaches the control plane
-choose which EK a profile trusts. So the seed carries neither yet, and a
-bootstrapped node's profile has no EK; with `provisioning.require-ek`
-enforced (the default) it cannot fetch an EK-bound config until an admin
-prestages its EK or sets `ek_first_use` on the admin-gated profile route
+**EKs on the seed.** The seeder creates each profile through the admin-gated
+`POST /api/v1/device/templates/{id}/create-profile` (`device:write`), with
+the firstboot admin client certificate it presents. A node with a discovered
+EK gets it as `ek_cert`, prestaged on the profile; a node without one gets
+`ek_first_use: true`, and config delivery pins the first EK the node presents
 ([config delivery](../provisioning/config-delivery.md#first-use-of-a-bootstrapped-nodes-ek)).
-Gating the seeder route on the admin client certificate the seeder already
-presents, or moving the seed to the admin route, is pending an owner
-decision; after it the seed sends the discovered EK, or `ek_first_use` when
-there is none.
+The unauthenticated `POST /api/v1/devices/templates/{id}/create-profile`
+still refuses `ek_cert` (`ErrEKCertNotAccepted`) and never sets
+`ek_first_use`: on an ungated route either would let any caller that reaches
+the control plane choose which EK a profile trusts. Moving the seed to the
+admin route is an auth change pending an owner decision
+([plan](../plans/2608.md)).
 
 The node reads its profile's config back at boot with
 `GET /api/v1/devices/config?mac=…` (or `?serial=…`). The route is
