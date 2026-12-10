@@ -442,9 +442,6 @@ func ParseTrustedRoots(entries [][]byte) ([]*x509.Certificate, error) {
 	return roots, nil
 }
 
-// parseTrustedRoot parses one DER anchor and refuses an end-entity
-// certificate: a leaf that anchors itself verifies as a one-certificate
-// chain, which carries no issuer to ask about its revocation.
 // decodePEMAtBoundary decodes the PEM block that starts at data, after
 // leading whitespace only. pem.Decode searches forward for a decodable
 // block, so a malformed block, or stray text, ahead of a valid one would
@@ -468,6 +465,9 @@ func decodePEMAtBoundary(data []byte) (*pem.Block, []byte, error) {
 	return block, rest, nil
 }
 
+// parseTrustedRoot parses one DER anchor and refuses an end-entity
+// certificate: a leaf that anchors itself verifies as a one-certificate
+// chain, which carries no issuer to ask about its revocation.
 func parseTrustedRoot(i int, der []byte) (*x509.Certificate, error) {
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
@@ -548,12 +548,6 @@ func chainsAt(ca PlatformCA, extraRoots []*x509.Certificate, cert *x509.Certific
 	return chains, nil
 }
 
-// Verify verifies req.Cert against the platform CA's root and intermediate
-// plus req.TrustedRoots. A chain counts only when the leaf's usages are
-// permitted by every issuer on it (TCG usages included) and, when
-// revocation is requested, when none of its certificates below the anchor
-// is revoked by an authoritative source (resolve; nil uses
-// PlatformResolver(ca, nil)).
 // timeFailedPlatformChains returns the chains of cert to the platform CA
 // (no caller-supplied roots) at a time inside cert's validity window, when
 // chain validation failed only on time. Any other failure returns nil.
@@ -744,6 +738,12 @@ func platformPathsAbove(ca PlatformCA, anchor *x509.Certificate) ([][]*x509.Cert
 	return nil, nil
 }
 
+// Verify verifies req.Cert against the platform CA's root and intermediate
+// plus req.TrustedRoots. A chain counts only when the leaf's usages are
+// permitted by every issuer on it (TCG usages included) and, when
+// revocation is requested, when none of its certificates below the anchor
+// is revoked by an authoritative source (resolve; nil uses
+// PlatformResolver(ca, nil)).
 func Verify(ctx context.Context, ca PlatformCA, resolve Resolver, req Request) Result {
 	var res Result
 	if resolve == nil {
