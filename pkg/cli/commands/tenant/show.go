@@ -92,6 +92,8 @@ func lookupError(operation, name string, err error) error {
 	if status.Code(err) == codes.NotFound {
 		return ErrTenantNotFound{Name: name}
 	}
+	// TenantID carries the tenant's name here: the verb was given a name and
+	// the lookup failed before any id was known.
 	return ErrOperationFailed{Operation: operation, TenantID: name, Err: err}
 }
 

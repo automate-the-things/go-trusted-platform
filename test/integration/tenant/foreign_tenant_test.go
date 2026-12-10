@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -254,24 +253,15 @@ func TestForeignTenant_InviteOwnerRefused(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), foreignTenantTimeout)
 	defer cancel()
 
-	unix := NewUnixAdapter()
-	require.NoError(t, unix.Setup(ctx), "Unix setup")
-	// A cleanup, not a defer: the cleanups below use this connection.
-	t.Cleanup(func() {
-		require.NoError(t, unix.Teardown(context.Background()), "Unix teardown")
-	})
-	// A fresh IAM tenant per run: TestForeignTenant_IAM deletes
-	// helpers.ForeignTenantID at its cleanup, and IAM refuses to reuse the id
-	// of a deleted tenant in the same server.
-	foreignID := "foreign-invite-" + uuid.New().String()[:8]
-	ensureIAMTenant(t, ctx, platformv1.NewPlatformIAMServiceClient(unix.conn), foreignID)
-
 	admin := NewGRPCAdapter()
 	require.NoError(t, admin.Setup(ctx), "admin gRPC setup")
 	t.Cleanup(func() { _ = admin.Teardown(context.Background()) })
 	target := createInviteTarget(t, ctx, admin, "foreign-invite")
 
-	targets := []string{target.ID, foreignID}
+	// target is a tenant the caller is not bound to; helpers.ForeignTenantID
+	// is the tenant its credential (helpers.TenantTLSConfig,
+	// TenantQUICTLSConfig, NewTenantHTTPClient) is bound to, the caller's own.
+	targets := []string{target.ID, helpers.ForeignTenantID}
 
 	t.Run("gRPC", func(t *testing.T) {
 		adapter := NewGRPCAdapterWithTLS(helpers.TenantTLSConfig())
