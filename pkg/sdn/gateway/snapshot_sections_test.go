@@ -200,9 +200,10 @@ func TestSnapshot_ReportsEveryDatapathSection(t *testing.T) {
 
 func TestSnapshot_ServicesNotRunningContributeNoSection(t *testing.T) {
 	// A gateway that has not started runs nothing: the sections are absent
-	// and the refused DHCP section still names its blocker.
+	// and the refused edge section still names its blocker.
+	refuseSectionForTest(t, ServiceEdge)
 	cfg := validConfig()
-	cfg.DHCP = &DHCPServiceConfig{Enabled: true, Interface: "eth0"}
+	cfg.Edge = &EdgeConfig{Enabled: true, Listen: "127.0.0.1:9443", MaxDevices: 100, MaxServices: 50}
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
 
@@ -218,14 +219,14 @@ func TestSnapshot_ServicesNotRunningContributeNoSection(t *testing.T) {
 	// A refused section still reports itself, with the blocker.
 	var dhcp *gwstate.ServiceState
 	for i := range snap.Services {
-		if snap.Services[i].Name == ServiceDHCP {
+		if snap.Services[i].Name == ServiceEdge {
 			dhcp = &snap.Services[i]
 		}
 	}
 	require.NotNil(t, dhcp, "a refused section is reported, never dropped")
 	assert.False(t, dhcp.Active)
 	assert.False(t, dhcp.Healthy)
-	assert.Contains(t, dhcp.RefusedReason, "IPAM allocator")
+	assert.Contains(t, dhcp.RefusedReason, "planned")
 }
 
 // statusOnlyOverlay is a running overlay service that reports a fixed status
