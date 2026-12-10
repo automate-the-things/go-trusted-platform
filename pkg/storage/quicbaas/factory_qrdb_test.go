@@ -22,7 +22,7 @@ import (
 func TestFactory_AdoptQRDBStoreServesQRDBDAOs(t *testing.T) {
 	ctx := context.Background()
 	client := &Client{}
-	f := &Factory{storage: NewMockStorage(), logger: logging.DefaultLogger(), client: client}
+	f := &Factory{storage: startedMockStorage(t), logger: logging.DefaultLogger(), client: client}
 	store := newCountingKVStore()
 
 	require.NoError(t, f.adoptQRDBStore(ctx, store))
@@ -82,7 +82,7 @@ func TestFactory_AdoptQRDBStoreServesQRDBDAOs(t *testing.T) {
 func TestFactory_InvitationDAOServesQRDBFacade(t *testing.T) {
 	ctx := context.Background()
 	client := &Client{config: &Config{RequestTimeout: 5 * time.Second}, logger: logging.DefaultLogger()}
-	f := &Factory{storage: NewMockStorage(), logger: logging.DefaultLogger(), client: client}
+	f := &Factory{storage: startedMockStorage(t), logger: logging.DefaultLogger(), client: client}
 	store := newCountingKVStore()
 	require.NoError(t, f.adoptQRDBStore(ctx, store))
 
