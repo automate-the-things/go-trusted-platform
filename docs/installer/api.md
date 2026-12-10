@@ -158,7 +158,7 @@ named. **Do not treat this table as the installer's API.**
 | Remote Secure Boot digest signing | Config delivery (`ConfigDeliveryService.SignDigest`) | [`docs/provisioning/api.md`](../provisioning/api.md) §3 — gRPC, QUIC (`0xCF`) and MCP; **no REST** |
 | Fetch a per-node install config before enrolment | Config delivery (`FetchConfig`, `GetNonce`) | [`docs/provisioning/api.md`](../provisioning/api.md) §3 |
 | Authorize / quarantine / retry a machine being provisioned | `PXEService` | [`docs/provisioning/api.md`](../provisioning/api.md) §2 |
-| Report install completion | `PXEService.WebhookComplete`, `POST /api/v1/pxe/webhook/complete`: mounted only when enabled, behind IDevID mTLS (no or an untrusted client certificate is `401`); the device still comes from the body's MAC (row #1695 Open) | [`docs/provisioning/api.md`](../provisioning/api.md) §2 |
+| Report install completion | `PXEService.WebhookComplete`, `POST /api/v1/pxe/webhook/complete`: mounted only when enabled; it needs an HMAC under `WebhookSecret`, a client certificate the listener verified (`401` otherwise) and a certificate whose fingerprint is the one recorded for the reported MAC's device (`403` otherwise) (#2927) | [`docs/provisioning/api.md`](../provisioning/api.md) §2 |
 | Upload the install log | iPXE HTTP server, `PUT /installs/{hostname}/{filename}` | [`docs/ipxe/api.md`](../ipxe/api.md) §3 |
 | Serve the network boot | iPXE DHCP/TFTP/HTTP | [`docs/ipxe/api.md`](../ipxe/api.md) |
 | Running-system LUKS operations | `LUKSService`, QUIC `0x9C` | [`docs/daemon/api.md`](../daemon/api.md) §4 |
