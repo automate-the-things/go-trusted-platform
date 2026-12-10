@@ -55,7 +55,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **auth** — users held in go-quicbaas IAM, no user store of the platform's own; the daemon REST plane authenticates and authorises only through the go-quicbaas SDK (IAM, JWT, WebAuthn, PIV, mTLS, RBAC/ABAC), with no auth model, route guard or token format of its own — [#644](../../issues/644) — open
 - **bootstrap** — the FIPS Noise bootstrap listener — [#518](../../issues/518) — open
 - **daemon** — MCP refuses anonymous enumeration and every tool has a permission — [#412](../../issues/412) — open
-- **daemon** — the platform's API served as a module of the unified node, so one front door authenticates, authorizes and audits platform and plugin surfaces — [#175](../../issues/175) — open
+- **daemon** — the platform's API served as a module of the unified node, so one front door authenticates, authorizes and audits platform and plugin surfaces — DC: [SPEC Features](docs/SPEC.md#features) — open
 - **installer** — root seal on `luks-root` and offline unseal from the `.tpmpolicy` binding record — [#720](../../issues/720) — blocked: waits on the go-quicbaas tag that carries go-xkms#1443 step 3
 - **registry** — the daemon starts the registry with TLS and the attestation gate on and no registry key on disk; the copy is removed when go-quicbaas `oci-registry` lands — [SPEC Features](docs/SPEC.md#features) — open
 - **luks** — the LUKS service on a real backend — [#647](../../issues/647) — open
