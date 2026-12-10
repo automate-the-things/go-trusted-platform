@@ -111,9 +111,13 @@ ordered by it.
 The flag exists for nodes the admin brings up with `platformctl bootstrap`,
 whose EKs the admin vouches for by running it. Only the admin-gated profile
 routes set it (`ek_first_use` on `POST /api/v1/device/profiles` and the
-admin `create-profile` route); the bootstrap seeder does not set it yet, as
-its create-profile route is not admin-gated (see
-[bootstrap architecture](../bootstrap/architecture.md#phase-4--seed)).
+admin `create-profile` route). The bootstrap seeder sets it, through the
+admin `create-profile` route, on each node it found no EK for (see
+[bootstrap architecture](../bootstrap/architecture.md#phase-4--seed)); the
+unauthenticated `/api/v1/devices/templates/{id}/create-profile` route never
+does. A reseed overwrites a profile with the same ID (the ID is derived from
+the hostname), so a node whose EK was already pinned gets `ek_first_use: true`
+and no EK again, and pins whichever EK next presents itself.
 
 ### Prestaging the EK Certificate
 
