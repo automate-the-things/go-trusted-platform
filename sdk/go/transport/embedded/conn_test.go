@@ -228,10 +228,11 @@ func TestMethodCount(t *testing.T) {
 		t.Error("expected MethodCount() > 0 for registry with Daemon service")
 	}
 
-	// The daemon service registers 15 unary methods (excluding streaming),
-	// Liveness and Readiness among them.
-	if count != 15 {
-		t.Errorf("expected 15 daemon methods, got %d", count)
+	// The daemon service registers 12 unary methods (excluding streaming),
+	// Liveness and Readiness among them; StartService, StopService and
+	// RestartService are gone (ruling 1917).
+	if count != 12 {
+		t.Errorf("expected 12 daemon methods, got %d", count)
 	}
 }
 

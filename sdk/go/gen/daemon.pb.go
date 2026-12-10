@@ -1929,318 +1929,6 @@ func (x *ReloadConfigResponse) GetReloadedSections() []string {
 }
 
 // Service request/response
-type StartServiceRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Service       ServiceType            `protobuf:"varint,1,opt,name=service,proto3,enum=platform.v1.ServiceType" json:"service,omitempty"`
-	Options       map[string]string      `protobuf:"bytes,2,rep,name=options,proto3" json:"options,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *StartServiceRequest) Reset() {
-	*x = StartServiceRequest{}
-	mi := &file_daemon_proto_msgTypes[25]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *StartServiceRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*StartServiceRequest) ProtoMessage() {}
-
-func (x *StartServiceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[25]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use StartServiceRequest.ProtoReflect.Descriptor instead.
-func (*StartServiceRequest) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{25}
-}
-
-func (x *StartServiceRequest) GetService() ServiceType {
-	if x != nil {
-		return x.Service
-	}
-	return ServiceType_SERVICE_TYPE_UNSPECIFIED
-}
-
-func (x *StartServiceRequest) GetOptions() map[string]string {
-	if x != nil {
-		return x.Options
-	}
-	return nil
-}
-
-type StartServiceResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Status        *Status                `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
-	Service       *ServiceInfo           `protobuf:"bytes,2,opt,name=service,proto3" json:"service,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *StartServiceResponse) Reset() {
-	*x = StartServiceResponse{}
-	mi := &file_daemon_proto_msgTypes[26]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *StartServiceResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*StartServiceResponse) ProtoMessage() {}
-
-func (x *StartServiceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[26]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use StartServiceResponse.ProtoReflect.Descriptor instead.
-func (*StartServiceResponse) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{26}
-}
-
-func (x *StartServiceResponse) GetStatus() *Status {
-	if x != nil {
-		return x.Status
-	}
-	return nil
-}
-
-func (x *StartServiceResponse) GetService() *ServiceInfo {
-	if x != nil {
-		return x.Service
-	}
-	return nil
-}
-
-type StopServiceRequest struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	Service        ServiceType            `protobuf:"varint,1,opt,name=service,proto3,enum=platform.v1.ServiceType" json:"service,omitempty"`
-	Force          bool                   `protobuf:"varint,2,opt,name=force,proto3" json:"force,omitempty"`
-	TimeoutSeconds uint32                 `protobuf:"varint,3,opt,name=timeout_seconds,json=timeoutSeconds,proto3" json:"timeout_seconds,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *StopServiceRequest) Reset() {
-	*x = StopServiceRequest{}
-	mi := &file_daemon_proto_msgTypes[27]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *StopServiceRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*StopServiceRequest) ProtoMessage() {}
-
-func (x *StopServiceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[27]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use StopServiceRequest.ProtoReflect.Descriptor instead.
-func (*StopServiceRequest) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{27}
-}
-
-func (x *StopServiceRequest) GetService() ServiceType {
-	if x != nil {
-		return x.Service
-	}
-	return ServiceType_SERVICE_TYPE_UNSPECIFIED
-}
-
-func (x *StopServiceRequest) GetForce() bool {
-	if x != nil {
-		return x.Force
-	}
-	return false
-}
-
-func (x *StopServiceRequest) GetTimeoutSeconds() uint32 {
-	if x != nil {
-		return x.TimeoutSeconds
-	}
-	return 0
-}
-
-type StopServiceResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Status        *Status                `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *StopServiceResponse) Reset() {
-	*x = StopServiceResponse{}
-	mi := &file_daemon_proto_msgTypes[28]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *StopServiceResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*StopServiceResponse) ProtoMessage() {}
-
-func (x *StopServiceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[28]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use StopServiceResponse.ProtoReflect.Descriptor instead.
-func (*StopServiceResponse) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{28}
-}
-
-func (x *StopServiceResponse) GetStatus() *Status {
-	if x != nil {
-		return x.Status
-	}
-	return nil
-}
-
-type RestartServiceRequest struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	Service        ServiceType            `protobuf:"varint,1,opt,name=service,proto3,enum=platform.v1.ServiceType" json:"service,omitempty"`
-	TimeoutSeconds uint32                 `protobuf:"varint,2,opt,name=timeout_seconds,json=timeoutSeconds,proto3" json:"timeout_seconds,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *RestartServiceRequest) Reset() {
-	*x = RestartServiceRequest{}
-	mi := &file_daemon_proto_msgTypes[29]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RestartServiceRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RestartServiceRequest) ProtoMessage() {}
-
-func (x *RestartServiceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[29]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RestartServiceRequest.ProtoReflect.Descriptor instead.
-func (*RestartServiceRequest) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{29}
-}
-
-func (x *RestartServiceRequest) GetService() ServiceType {
-	if x != nil {
-		return x.Service
-	}
-	return ServiceType_SERVICE_TYPE_UNSPECIFIED
-}
-
-func (x *RestartServiceRequest) GetTimeoutSeconds() uint32 {
-	if x != nil {
-		return x.TimeoutSeconds
-	}
-	return 0
-}
-
-type RestartServiceResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Status        *Status                `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
-	Service       *ServiceInfo           `protobuf:"bytes,2,opt,name=service,proto3" json:"service,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *RestartServiceResponse) Reset() {
-	*x = RestartServiceResponse{}
-	mi := &file_daemon_proto_msgTypes[30]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RestartServiceResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RestartServiceResponse) ProtoMessage() {}
-
-func (x *RestartServiceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[30]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RestartServiceResponse.ProtoReflect.Descriptor instead.
-func (*RestartServiceResponse) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{30}
-}
-
-func (x *RestartServiceResponse) GetStatus() *Status {
-	if x != nil {
-		return x.Status
-	}
-	return nil
-}
-
-func (x *RestartServiceResponse) GetService() *ServiceInfo {
-	if x != nil {
-		return x.Service
-	}
-	return nil
-}
-
 type GetServiceStatusRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Service       ServiceType            `protobuf:"varint,1,opt,name=service,proto3,enum=platform.v1.ServiceType" json:"service,omitempty"`
@@ -2250,7 +1938,7 @@ type GetServiceStatusRequest struct {
 
 func (x *GetServiceStatusRequest) Reset() {
 	*x = GetServiceStatusRequest{}
-	mi := &file_daemon_proto_msgTypes[31]
+	mi := &file_daemon_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2262,7 +1950,7 @@ func (x *GetServiceStatusRequest) String() string {
 func (*GetServiceStatusRequest) ProtoMessage() {}
 
 func (x *GetServiceStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[31]
+	mi := &file_daemon_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2275,7 +1963,7 @@ func (x *GetServiceStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetServiceStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetServiceStatusRequest) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{31}
+	return file_daemon_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *GetServiceStatusRequest) GetService() ServiceType {
@@ -2294,7 +1982,7 @@ type GetServiceStatusResponse struct {
 
 func (x *GetServiceStatusResponse) Reset() {
 	*x = GetServiceStatusResponse{}
-	mi := &file_daemon_proto_msgTypes[32]
+	mi := &file_daemon_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2306,7 +1994,7 @@ func (x *GetServiceStatusResponse) String() string {
 func (*GetServiceStatusResponse) ProtoMessage() {}
 
 func (x *GetServiceStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[32]
+	mi := &file_daemon_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2319,7 +2007,7 @@ func (x *GetServiceStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetServiceStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetServiceStatusResponse) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{32}
+	return file_daemon_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *GetServiceStatusResponse) GetService() *ServiceInfo {
@@ -2339,7 +2027,7 @@ type ListServicesRequest struct {
 
 func (x *ListServicesRequest) Reset() {
 	*x = ListServicesRequest{}
-	mi := &file_daemon_proto_msgTypes[33]
+	mi := &file_daemon_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2351,7 +2039,7 @@ func (x *ListServicesRequest) String() string {
 func (*ListServicesRequest) ProtoMessage() {}
 
 func (x *ListServicesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[33]
+	mi := &file_daemon_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2364,7 +2052,7 @@ func (x *ListServicesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListServicesRequest.ProtoReflect.Descriptor instead.
 func (*ListServicesRequest) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{33}
+	return file_daemon_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *ListServicesRequest) GetTypes() []ServiceType {
@@ -2390,7 +2078,7 @@ type ListServicesResponse struct {
 
 func (x *ListServicesResponse) Reset() {
 	*x = ListServicesResponse{}
-	mi := &file_daemon_proto_msgTypes[34]
+	mi := &file_daemon_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2402,7 +2090,7 @@ func (x *ListServicesResponse) String() string {
 func (*ListServicesResponse) ProtoMessage() {}
 
 func (x *ListServicesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[34]
+	mi := &file_daemon_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2415,7 +2103,7 @@ func (x *ListServicesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListServicesResponse.ProtoReflect.Descriptor instead.
 func (*ListServicesResponse) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{34}
+	return file_daemon_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *ListServicesResponse) GetServices() []*ServiceInfo {
@@ -2438,7 +2126,7 @@ type StreamEventsRequest struct {
 
 func (x *StreamEventsRequest) Reset() {
 	*x = StreamEventsRequest{}
-	mi := &file_daemon_proto_msgTypes[35]
+	mi := &file_daemon_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2450,7 +2138,7 @@ func (x *StreamEventsRequest) String() string {
 func (*StreamEventsRequest) ProtoMessage() {}
 
 func (x *StreamEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[35]
+	mi := &file_daemon_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2463,7 +2151,7 @@ func (x *StreamEventsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamEventsRequest.ProtoReflect.Descriptor instead.
 func (*StreamEventsRequest) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{35}
+	return file_daemon_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *StreamEventsRequest) GetTypes() []EventType {
@@ -2508,7 +2196,7 @@ type StreamLogsRequest struct {
 
 func (x *StreamLogsRequest) Reset() {
 	*x = StreamLogsRequest{}
-	mi := &file_daemon_proto_msgTypes[36]
+	mi := &file_daemon_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2520,7 +2208,7 @@ func (x *StreamLogsRequest) String() string {
 func (*StreamLogsRequest) ProtoMessage() {}
 
 func (x *StreamLogsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[36]
+	mi := &file_daemon_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2533,7 +2221,7 @@ func (x *StreamLogsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamLogsRequest.ProtoReflect.Descriptor instead.
 func (*StreamLogsRequest) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{36}
+	return file_daemon_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *StreamLogsRequest) GetService() ServiceType {
@@ -2583,7 +2271,7 @@ type StreamMetricsRequest struct {
 
 func (x *StreamMetricsRequest) Reset() {
 	*x = StreamMetricsRequest{}
-	mi := &file_daemon_proto_msgTypes[37]
+	mi := &file_daemon_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2595,7 +2283,7 @@ func (x *StreamMetricsRequest) String() string {
 func (*StreamMetricsRequest) ProtoMessage() {}
 
 func (x *StreamMetricsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[37]
+	mi := &file_daemon_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2608,7 +2296,7 @@ func (x *StreamMetricsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamMetricsRequest.ProtoReflect.Descriptor instead.
 func (*StreamMetricsRequest) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{37}
+	return file_daemon_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *StreamMetricsRequest) GetMetricNames() []string {
@@ -2645,7 +2333,7 @@ type EntityTypeInfo struct {
 
 func (x *EntityTypeInfo) Reset() {
 	*x = EntityTypeInfo{}
-	mi := &file_daemon_proto_msgTypes[38]
+	mi := &file_daemon_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2657,7 +2345,7 @@ func (x *EntityTypeInfo) String() string {
 func (*EntityTypeInfo) ProtoMessage() {}
 
 func (x *EntityTypeInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[38]
+	mi := &file_daemon_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2670,7 +2358,7 @@ func (x *EntityTypeInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EntityTypeInfo.ProtoReflect.Descriptor instead.
 func (*EntityTypeInfo) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{38}
+	return file_daemon_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *EntityTypeInfo) GetName() string {
@@ -2703,7 +2391,7 @@ type ListEntityTypesRequest struct {
 
 func (x *ListEntityTypesRequest) Reset() {
 	*x = ListEntityTypesRequest{}
-	mi := &file_daemon_proto_msgTypes[39]
+	mi := &file_daemon_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2715,7 +2403,7 @@ func (x *ListEntityTypesRequest) String() string {
 func (*ListEntityTypesRequest) ProtoMessage() {}
 
 func (x *ListEntityTypesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[39]
+	mi := &file_daemon_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2728,7 +2416,7 @@ func (x *ListEntityTypesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListEntityTypesRequest.ProtoReflect.Descriptor instead.
 func (*ListEntityTypesRequest) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{39}
+	return file_daemon_proto_rawDescGZIP(), []int{33}
 }
 
 type ListEntityTypesResponse struct {
@@ -2743,7 +2431,7 @@ type ListEntityTypesResponse struct {
 
 func (x *ListEntityTypesResponse) Reset() {
 	*x = ListEntityTypesResponse{}
-	mi := &file_daemon_proto_msgTypes[40]
+	mi := &file_daemon_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2755,7 +2443,7 @@ func (x *ListEntityTypesResponse) String() string {
 func (*ListEntityTypesResponse) ProtoMessage() {}
 
 func (x *ListEntityTypesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[40]
+	mi := &file_daemon_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2768,7 +2456,7 @@ func (x *ListEntityTypesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListEntityTypesResponse.ProtoReflect.Descriptor instead.
 func (*ListEntityTypesResponse) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{40}
+	return file_daemon_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *ListEntityTypesResponse) GetEntityTypes() []*EntityTypeInfo {
@@ -2810,7 +2498,7 @@ type DumpEntityTypeRequest struct {
 
 func (x *DumpEntityTypeRequest) Reset() {
 	*x = DumpEntityTypeRequest{}
-	mi := &file_daemon_proto_msgTypes[41]
+	mi := &file_daemon_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2822,7 +2510,7 @@ func (x *DumpEntityTypeRequest) String() string {
 func (*DumpEntityTypeRequest) ProtoMessage() {}
 
 func (x *DumpEntityTypeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[41]
+	mi := &file_daemon_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2835,7 +2523,7 @@ func (x *DumpEntityTypeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DumpEntityTypeRequest.ProtoReflect.Descriptor instead.
 func (*DumpEntityTypeRequest) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{41}
+	return file_daemon_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *DumpEntityTypeRequest) GetEntityType() string {
@@ -2870,7 +2558,7 @@ type DumpEntityTypeResponse struct {
 
 func (x *DumpEntityTypeResponse) Reset() {
 	*x = DumpEntityTypeResponse{}
-	mi := &file_daemon_proto_msgTypes[42]
+	mi := &file_daemon_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2882,7 +2570,7 @@ func (x *DumpEntityTypeResponse) String() string {
 func (*DumpEntityTypeResponse) ProtoMessage() {}
 
 func (x *DumpEntityTypeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[42]
+	mi := &file_daemon_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2895,7 +2583,7 @@ func (x *DumpEntityTypeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DumpEntityTypeResponse.ProtoReflect.Descriptor instead.
 func (*DumpEntityTypeResponse) Descriptor() ([]byte, []int) {
-	return file_daemon_proto_rawDescGZIP(), []int{42}
+	return file_daemon_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *DumpEntityTypeResponse) GetEntityType() string {
@@ -3049,28 +2737,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\x13ReloadConfigRequest\"p\n" +
 	"\x14ReloadConfigResponse\x12+\n" +
 	"\x06status\x18\x01 \x01(\v2\x13.platform.v1.StatusR\x06status\x12+\n" +
-	"\x11reloaded_sections\x18\x02 \x03(\tR\x10reloadedSections\"\xce\x01\n" +
-	"\x13StartServiceRequest\x122\n" +
-	"\aservice\x18\x01 \x01(\x0e2\x18.platform.v1.ServiceTypeR\aservice\x12G\n" +
-	"\aoptions\x18\x02 \x03(\v2-.platform.v1.StartServiceRequest.OptionsEntryR\aoptions\x1a:\n" +
-	"\fOptionsEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"w\n" +
-	"\x14StartServiceResponse\x12+\n" +
-	"\x06status\x18\x01 \x01(\v2\x13.platform.v1.StatusR\x06status\x122\n" +
-	"\aservice\x18\x02 \x01(\v2\x18.platform.v1.ServiceInfoR\aservice\"\x87\x01\n" +
-	"\x12StopServiceRequest\x122\n" +
-	"\aservice\x18\x01 \x01(\x0e2\x18.platform.v1.ServiceTypeR\aservice\x12\x14\n" +
-	"\x05force\x18\x02 \x01(\bR\x05force\x12'\n" +
-	"\x0ftimeout_seconds\x18\x03 \x01(\rR\x0etimeoutSeconds\"B\n" +
-	"\x13StopServiceResponse\x12+\n" +
-	"\x06status\x18\x01 \x01(\v2\x13.platform.v1.StatusR\x06status\"t\n" +
-	"\x15RestartServiceRequest\x122\n" +
-	"\aservice\x18\x01 \x01(\x0e2\x18.platform.v1.ServiceTypeR\aservice\x12'\n" +
-	"\x0ftimeout_seconds\x18\x02 \x01(\rR\x0etimeoutSeconds\"y\n" +
-	"\x16RestartServiceResponse\x12+\n" +
-	"\x06status\x18\x01 \x01(\v2\x13.platform.v1.StatusR\x06status\x122\n" +
-	"\aservice\x18\x02 \x01(\v2\x18.platform.v1.ServiceInfoR\aservice\"M\n" +
+	"\x11reloaded_sections\x18\x02 \x03(\tR\x10reloadedSections\"M\n" +
 	"\x17GetServiceStatusRequest\x122\n" +
 	"\aservice\x18\x01 \x01(\x0e2\x18.platform.v1.ServiceTypeR\aservice\"N\n" +
 	"\x18GetServiceStatusResponse\x122\n" +
@@ -3183,7 +2850,8 @@ const file_daemon_proto_rawDesc = "" +
 	"\x13METRIC_TYPE_COUNTER\x10\x01\x12\x15\n" +
 	"\x11METRIC_TYPE_GAUGE\x10\x02\x12\x19\n" +
 	"\x15METRIC_TYPE_HISTOGRAM\x10\x03\x12\x17\n" +
-	"\x13METRIC_TYPE_SUMMARY\x10\x042\x9c\f\n" +
+	"\x13METRIC_TYPE_SUMMARY\x10\x042\x9a\n" +
+	"\n" +
 	"\x0ePlatformDaemon\x12J\n" +
 	"\tGetStatus\x12\x1d.platform.v1.GetStatusRequest\x1a\x1e.platform.v1.GetStatusResponse\x12J\n" +
 	"\tGetHealth\x12\x1d.platform.v1.GetHealthRequest\x1a\x1e.platform.v1.GetHealthResponse\x12G\n" +
@@ -3194,10 +2862,7 @@ const file_daemon_proto_rawDesc = "" +
 	"GetVersion\x12\x1e.platform.v1.GetVersionRequest\x1a\x1f.platform.v1.GetVersionResponse\x12J\n" +
 	"\tGetConfig\x12\x1d.platform.v1.GetConfigRequest\x1a\x1e.platform.v1.GetConfigResponse\x12S\n" +
 	"\fUpdateConfig\x12 .platform.v1.UpdateConfigRequest\x1a!.platform.v1.UpdateConfigResponse\x12S\n" +
-	"\fReloadConfig\x12 .platform.v1.ReloadConfigRequest\x1a!.platform.v1.ReloadConfigResponse\x12S\n" +
-	"\fStartService\x12 .platform.v1.StartServiceRequest\x1a!.platform.v1.StartServiceResponse\x12P\n" +
-	"\vStopService\x12\x1f.platform.v1.StopServiceRequest\x1a .platform.v1.StopServiceResponse\x12Y\n" +
-	"\x0eRestartService\x12\".platform.v1.RestartServiceRequest\x1a#.platform.v1.RestartServiceResponse\x12_\n" +
+	"\fReloadConfig\x12 .platform.v1.ReloadConfigRequest\x1a!.platform.v1.ReloadConfigResponse\x12_\n" +
 	"\x10GetServiceStatus\x12$.platform.v1.GetServiceStatusRequest\x1a%.platform.v1.GetServiceStatusResponse\x12S\n" +
 	"\fListServices\x12 .platform.v1.ListServicesRequest\x1a!.platform.v1.ListServicesResponse\x12F\n" +
 	"\fStreamEvents\x12 .platform.v1.StreamEventsRequest\x1a\x12.platform.v1.Event0\x01\x12E\n" +
@@ -3220,7 +2885,7 @@ func file_daemon_proto_rawDescGZIP() []byte {
 }
 
 var file_daemon_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
-var file_daemon_proto_msgTypes = make([]protoimpl.MessageInfo, 50)
+var file_daemon_proto_msgTypes = make([]protoimpl.MessageInfo, 43)
 var file_daemon_proto_goTypes = []any{
 	(SystemStatus)(0),                // 0: platform.v1.SystemStatus
 	(ServiceType)(0),                 // 1: platform.v1.ServiceType
@@ -3253,136 +2918,114 @@ var file_daemon_proto_goTypes = []any{
 	(*UpdateConfigResponse)(nil),     // 28: platform.v1.UpdateConfigResponse
 	(*ReloadConfigRequest)(nil),      // 29: platform.v1.ReloadConfigRequest
 	(*ReloadConfigResponse)(nil),     // 30: platform.v1.ReloadConfigResponse
-	(*StartServiceRequest)(nil),      // 31: platform.v1.StartServiceRequest
-	(*StartServiceResponse)(nil),     // 32: platform.v1.StartServiceResponse
-	(*StopServiceRequest)(nil),       // 33: platform.v1.StopServiceRequest
-	(*StopServiceResponse)(nil),      // 34: platform.v1.StopServiceResponse
-	(*RestartServiceRequest)(nil),    // 35: platform.v1.RestartServiceRequest
-	(*RestartServiceResponse)(nil),   // 36: platform.v1.RestartServiceResponse
-	(*GetServiceStatusRequest)(nil),  // 37: platform.v1.GetServiceStatusRequest
-	(*GetServiceStatusResponse)(nil), // 38: platform.v1.GetServiceStatusResponse
-	(*ListServicesRequest)(nil),      // 39: platform.v1.ListServicesRequest
-	(*ListServicesResponse)(nil),     // 40: platform.v1.ListServicesResponse
-	(*StreamEventsRequest)(nil),      // 41: platform.v1.StreamEventsRequest
-	(*StreamLogsRequest)(nil),        // 42: platform.v1.StreamLogsRequest
-	(*StreamMetricsRequest)(nil),     // 43: platform.v1.StreamMetricsRequest
-	(*EntityTypeInfo)(nil),           // 44: platform.v1.EntityTypeInfo
-	(*ListEntityTypesRequest)(nil),   // 45: platform.v1.ListEntityTypesRequest
-	(*ListEntityTypesResponse)(nil),  // 46: platform.v1.ListEntityTypesResponse
-	(*DumpEntityTypeRequest)(nil),    // 47: platform.v1.DumpEntityTypeRequest
-	(*DumpEntityTypeResponse)(nil),   // 48: platform.v1.DumpEntityTypeResponse
-	nil,                              // 49: platform.v1.ServiceInfo.MetadataEntry
-	nil,                              // 50: platform.v1.Event.MetadataEntry
-	nil,                              // 51: platform.v1.MetricData.LabelsEntry
-	nil,                              // 52: platform.v1.ConfigSection.ValuesEntry
-	nil,                              // 53: platform.v1.GetVersionResponse.ComponentsEntry
-	nil,                              // 54: platform.v1.StartServiceRequest.OptionsEntry
-	nil,                              // 55: platform.v1.StreamMetricsRequest.LabelSelectorEntry
-	(*timestamppb.Timestamp)(nil),    // 56: google.protobuf.Timestamp
-	(TPMVersion)(0),                  // 57: platform.v1.TPMVersion
-	(HealthStatus)(0),                // 58: platform.v1.HealthStatus
-	(*ComponentHealth)(nil),          // 59: platform.v1.ComponentHealth
-	(*Status)(nil),                   // 60: platform.v1.Status
-	(*LogEntry)(nil),                 // 61: platform.v1.LogEntry
+	(*GetServiceStatusRequest)(nil),  // 31: platform.v1.GetServiceStatusRequest
+	(*GetServiceStatusResponse)(nil), // 32: platform.v1.GetServiceStatusResponse
+	(*ListServicesRequest)(nil),      // 33: platform.v1.ListServicesRequest
+	(*ListServicesResponse)(nil),     // 34: platform.v1.ListServicesResponse
+	(*StreamEventsRequest)(nil),      // 35: platform.v1.StreamEventsRequest
+	(*StreamLogsRequest)(nil),        // 36: platform.v1.StreamLogsRequest
+	(*StreamMetricsRequest)(nil),     // 37: platform.v1.StreamMetricsRequest
+	(*EntityTypeInfo)(nil),           // 38: platform.v1.EntityTypeInfo
+	(*ListEntityTypesRequest)(nil),   // 39: platform.v1.ListEntityTypesRequest
+	(*ListEntityTypesResponse)(nil),  // 40: platform.v1.ListEntityTypesResponse
+	(*DumpEntityTypeRequest)(nil),    // 41: platform.v1.DumpEntityTypeRequest
+	(*DumpEntityTypeResponse)(nil),   // 42: platform.v1.DumpEntityTypeResponse
+	nil,                              // 43: platform.v1.ServiceInfo.MetadataEntry
+	nil,                              // 44: platform.v1.Event.MetadataEntry
+	nil,                              // 45: platform.v1.MetricData.LabelsEntry
+	nil,                              // 46: platform.v1.ConfigSection.ValuesEntry
+	nil,                              // 47: platform.v1.GetVersionResponse.ComponentsEntry
+	nil,                              // 48: platform.v1.StreamMetricsRequest.LabelSelectorEntry
+	(*timestamppb.Timestamp)(nil),    // 49: google.protobuf.Timestamp
+	(TPMVersion)(0),                  // 50: platform.v1.TPMVersion
+	(HealthStatus)(0),                // 51: platform.v1.HealthStatus
+	(*ComponentHealth)(nil),          // 52: platform.v1.ComponentHealth
+	(*Status)(nil),                   // 53: platform.v1.Status
+	(*LogEntry)(nil),                 // 54: platform.v1.LogEntry
 }
 var file_daemon_proto_depIdxs = []int32{
 	8,  // 0: platform.v1.PlatformInfo.tpm_info:type_name -> platform.v1.TPMInfo
 	7,  // 1: platform.v1.PlatformInfo.system_info:type_name -> platform.v1.SystemInfo
-	56, // 2: platform.v1.SystemInfo.boot_time:type_name -> google.protobuf.Timestamp
-	57, // 3: platform.v1.TPMInfo.version:type_name -> platform.v1.TPMVersion
+	49, // 2: platform.v1.SystemInfo.boot_time:type_name -> google.protobuf.Timestamp
+	50, // 3: platform.v1.TPMInfo.version:type_name -> platform.v1.TPMVersion
 	1,  // 4: platform.v1.ServiceInfo.type:type_name -> platform.v1.ServiceType
 	2,  // 5: platform.v1.ServiceInfo.status:type_name -> platform.v1.ServiceStatus
-	56, // 6: platform.v1.ServiceInfo.started_at:type_name -> google.protobuf.Timestamp
-	58, // 7: platform.v1.ServiceInfo.health:type_name -> platform.v1.HealthStatus
-	49, // 8: platform.v1.ServiceInfo.metadata:type_name -> platform.v1.ServiceInfo.MetadataEntry
+	49, // 6: platform.v1.ServiceInfo.started_at:type_name -> google.protobuf.Timestamp
+	51, // 7: platform.v1.ServiceInfo.health:type_name -> platform.v1.HealthStatus
+	43, // 8: platform.v1.ServiceInfo.metadata:type_name -> platform.v1.ServiceInfo.MetadataEntry
 	3,  // 9: platform.v1.Event.type:type_name -> platform.v1.EventType
 	4,  // 10: platform.v1.Event.severity:type_name -> platform.v1.EventSeverity
-	56, // 11: platform.v1.Event.timestamp:type_name -> google.protobuf.Timestamp
-	50, // 12: platform.v1.Event.metadata:type_name -> platform.v1.Event.MetadataEntry
+	49, // 11: platform.v1.Event.timestamp:type_name -> google.protobuf.Timestamp
+	44, // 12: platform.v1.Event.metadata:type_name -> platform.v1.Event.MetadataEntry
 	5,  // 13: platform.v1.MetricData.type:type_name -> platform.v1.MetricType
-	56, // 14: platform.v1.MetricData.timestamp:type_name -> google.protobuf.Timestamp
-	51, // 15: platform.v1.MetricData.labels:type_name -> platform.v1.MetricData.LabelsEntry
-	52, // 16: platform.v1.ConfigSection.values:type_name -> platform.v1.ConfigSection.ValuesEntry
+	49, // 14: platform.v1.MetricData.timestamp:type_name -> google.protobuf.Timestamp
+	45, // 15: platform.v1.MetricData.labels:type_name -> platform.v1.MetricData.LabelsEntry
+	46, // 16: platform.v1.ConfigSection.values:type_name -> platform.v1.ConfigSection.ValuesEntry
 	0,  // 17: platform.v1.GetStatusResponse.status:type_name -> platform.v1.SystemStatus
 	6,  // 18: platform.v1.GetStatusResponse.info:type_name -> platform.v1.PlatformInfo
 	9,  // 19: platform.v1.GetStatusResponse.services:type_name -> platform.v1.ServiceInfo
-	56, // 20: platform.v1.GetStatusResponse.timestamp:type_name -> google.protobuf.Timestamp
-	58, // 21: platform.v1.GetHealthResponse.status:type_name -> platform.v1.HealthStatus
-	59, // 22: platform.v1.GetHealthResponse.components:type_name -> platform.v1.ComponentHealth
-	56, // 23: platform.v1.GetHealthResponse.timestamp:type_name -> google.protobuf.Timestamp
-	56, // 24: platform.v1.LivenessResponse.timestamp:type_name -> google.protobuf.Timestamp
-	58, // 25: platform.v1.ReadinessResponse.status:type_name -> platform.v1.HealthStatus
-	56, // 26: platform.v1.ReadinessResponse.timestamp:type_name -> google.protobuf.Timestamp
-	60, // 27: platform.v1.ShutdownResponse.status:type_name -> platform.v1.Status
-	53, // 28: platform.v1.GetVersionResponse.components:type_name -> platform.v1.GetVersionResponse.ComponentsEntry
+	49, // 20: platform.v1.GetStatusResponse.timestamp:type_name -> google.protobuf.Timestamp
+	51, // 21: platform.v1.GetHealthResponse.status:type_name -> platform.v1.HealthStatus
+	52, // 22: platform.v1.GetHealthResponse.components:type_name -> platform.v1.ComponentHealth
+	49, // 23: platform.v1.GetHealthResponse.timestamp:type_name -> google.protobuf.Timestamp
+	49, // 24: platform.v1.LivenessResponse.timestamp:type_name -> google.protobuf.Timestamp
+	51, // 25: platform.v1.ReadinessResponse.status:type_name -> platform.v1.HealthStatus
+	49, // 26: platform.v1.ReadinessResponse.timestamp:type_name -> google.protobuf.Timestamp
+	53, // 27: platform.v1.ShutdownResponse.status:type_name -> platform.v1.Status
+	47, // 28: platform.v1.GetVersionResponse.components:type_name -> platform.v1.GetVersionResponse.ComponentsEntry
 	12, // 29: platform.v1.GetConfigResponse.sections:type_name -> platform.v1.ConfigSection
 	12, // 30: platform.v1.UpdateConfigRequest.section:type_name -> platform.v1.ConfigSection
-	60, // 31: platform.v1.UpdateConfigResponse.status:type_name -> platform.v1.Status
-	60, // 32: platform.v1.ReloadConfigResponse.status:type_name -> platform.v1.Status
-	1,  // 33: platform.v1.StartServiceRequest.service:type_name -> platform.v1.ServiceType
-	54, // 34: platform.v1.StartServiceRequest.options:type_name -> platform.v1.StartServiceRequest.OptionsEntry
-	60, // 35: platform.v1.StartServiceResponse.status:type_name -> platform.v1.Status
-	9,  // 36: platform.v1.StartServiceResponse.service:type_name -> platform.v1.ServiceInfo
-	1,  // 37: platform.v1.StopServiceRequest.service:type_name -> platform.v1.ServiceType
-	60, // 38: platform.v1.StopServiceResponse.status:type_name -> platform.v1.Status
-	1,  // 39: platform.v1.RestartServiceRequest.service:type_name -> platform.v1.ServiceType
-	60, // 40: platform.v1.RestartServiceResponse.status:type_name -> platform.v1.Status
-	9,  // 41: platform.v1.RestartServiceResponse.service:type_name -> platform.v1.ServiceInfo
-	1,  // 42: platform.v1.GetServiceStatusRequest.service:type_name -> platform.v1.ServiceType
-	9,  // 43: platform.v1.GetServiceStatusResponse.service:type_name -> platform.v1.ServiceInfo
-	1,  // 44: platform.v1.ListServicesRequest.types:type_name -> platform.v1.ServiceType
-	2,  // 45: platform.v1.ListServicesRequest.statuses:type_name -> platform.v1.ServiceStatus
-	9,  // 46: platform.v1.ListServicesResponse.services:type_name -> platform.v1.ServiceInfo
-	3,  // 47: platform.v1.StreamEventsRequest.types:type_name -> platform.v1.EventType
-	4,  // 48: platform.v1.StreamEventsRequest.min_severity:type_name -> platform.v1.EventSeverity
-	56, // 49: platform.v1.StreamEventsRequest.since:type_name -> google.protobuf.Timestamp
-	1,  // 50: platform.v1.StreamLogsRequest.service:type_name -> platform.v1.ServiceType
-	56, // 51: platform.v1.StreamLogsRequest.since:type_name -> google.protobuf.Timestamp
-	55, // 52: platform.v1.StreamMetricsRequest.label_selector:type_name -> platform.v1.StreamMetricsRequest.LabelSelectorEntry
-	44, // 53: platform.v1.ListEntityTypesResponse.entity_types:type_name -> platform.v1.EntityTypeInfo
-	13, // 54: platform.v1.PlatformDaemon.GetStatus:input_type -> platform.v1.GetStatusRequest
-	15, // 55: platform.v1.PlatformDaemon.GetHealth:input_type -> platform.v1.GetHealthRequest
-	17, // 56: platform.v1.PlatformDaemon.Liveness:input_type -> platform.v1.LivenessRequest
-	19, // 57: platform.v1.PlatformDaemon.Readiness:input_type -> platform.v1.ReadinessRequest
-	21, // 58: platform.v1.PlatformDaemon.Shutdown:input_type -> platform.v1.ShutdownRequest
-	23, // 59: platform.v1.PlatformDaemon.GetVersion:input_type -> platform.v1.GetVersionRequest
-	25, // 60: platform.v1.PlatformDaemon.GetConfig:input_type -> platform.v1.GetConfigRequest
-	27, // 61: platform.v1.PlatformDaemon.UpdateConfig:input_type -> platform.v1.UpdateConfigRequest
-	29, // 62: platform.v1.PlatformDaemon.ReloadConfig:input_type -> platform.v1.ReloadConfigRequest
-	31, // 63: platform.v1.PlatformDaemon.StartService:input_type -> platform.v1.StartServiceRequest
-	33, // 64: platform.v1.PlatformDaemon.StopService:input_type -> platform.v1.StopServiceRequest
-	35, // 65: platform.v1.PlatformDaemon.RestartService:input_type -> platform.v1.RestartServiceRequest
-	37, // 66: platform.v1.PlatformDaemon.GetServiceStatus:input_type -> platform.v1.GetServiceStatusRequest
-	39, // 67: platform.v1.PlatformDaemon.ListServices:input_type -> platform.v1.ListServicesRequest
-	41, // 68: platform.v1.PlatformDaemon.StreamEvents:input_type -> platform.v1.StreamEventsRequest
-	42, // 69: platform.v1.PlatformDaemon.StreamLogs:input_type -> platform.v1.StreamLogsRequest
-	43, // 70: platform.v1.PlatformDaemon.StreamMetrics:input_type -> platform.v1.StreamMetricsRequest
-	45, // 71: platform.v1.PlatformDaemon.ListEntityTypes:input_type -> platform.v1.ListEntityTypesRequest
-	47, // 72: platform.v1.PlatformDaemon.DumpEntityType:input_type -> platform.v1.DumpEntityTypeRequest
-	14, // 73: platform.v1.PlatformDaemon.GetStatus:output_type -> platform.v1.GetStatusResponse
-	16, // 74: platform.v1.PlatformDaemon.GetHealth:output_type -> platform.v1.GetHealthResponse
-	18, // 75: platform.v1.PlatformDaemon.Liveness:output_type -> platform.v1.LivenessResponse
-	20, // 76: platform.v1.PlatformDaemon.Readiness:output_type -> platform.v1.ReadinessResponse
-	22, // 77: platform.v1.PlatformDaemon.Shutdown:output_type -> platform.v1.ShutdownResponse
-	24, // 78: platform.v1.PlatformDaemon.GetVersion:output_type -> platform.v1.GetVersionResponse
-	26, // 79: platform.v1.PlatformDaemon.GetConfig:output_type -> platform.v1.GetConfigResponse
-	28, // 80: platform.v1.PlatformDaemon.UpdateConfig:output_type -> platform.v1.UpdateConfigResponse
-	30, // 81: platform.v1.PlatformDaemon.ReloadConfig:output_type -> platform.v1.ReloadConfigResponse
-	32, // 82: platform.v1.PlatformDaemon.StartService:output_type -> platform.v1.StartServiceResponse
-	34, // 83: platform.v1.PlatformDaemon.StopService:output_type -> platform.v1.StopServiceResponse
-	36, // 84: platform.v1.PlatformDaemon.RestartService:output_type -> platform.v1.RestartServiceResponse
-	38, // 85: platform.v1.PlatformDaemon.GetServiceStatus:output_type -> platform.v1.GetServiceStatusResponse
-	40, // 86: platform.v1.PlatformDaemon.ListServices:output_type -> platform.v1.ListServicesResponse
-	10, // 87: platform.v1.PlatformDaemon.StreamEvents:output_type -> platform.v1.Event
-	61, // 88: platform.v1.PlatformDaemon.StreamLogs:output_type -> platform.v1.LogEntry
-	11, // 89: platform.v1.PlatformDaemon.StreamMetrics:output_type -> platform.v1.MetricData
-	46, // 90: platform.v1.PlatformDaemon.ListEntityTypes:output_type -> platform.v1.ListEntityTypesResponse
-	48, // 91: platform.v1.PlatformDaemon.DumpEntityType:output_type -> platform.v1.DumpEntityTypeResponse
-	73, // [73:92] is the sub-list for method output_type
-	54, // [54:73] is the sub-list for method input_type
-	54, // [54:54] is the sub-list for extension type_name
-	54, // [54:54] is the sub-list for extension extendee
-	0,  // [0:54] is the sub-list for field type_name
+	53, // 31: platform.v1.UpdateConfigResponse.status:type_name -> platform.v1.Status
+	53, // 32: platform.v1.ReloadConfigResponse.status:type_name -> platform.v1.Status
+	1,  // 33: platform.v1.GetServiceStatusRequest.service:type_name -> platform.v1.ServiceType
+	9,  // 34: platform.v1.GetServiceStatusResponse.service:type_name -> platform.v1.ServiceInfo
+	1,  // 35: platform.v1.ListServicesRequest.types:type_name -> platform.v1.ServiceType
+	2,  // 36: platform.v1.ListServicesRequest.statuses:type_name -> platform.v1.ServiceStatus
+	9,  // 37: platform.v1.ListServicesResponse.services:type_name -> platform.v1.ServiceInfo
+	3,  // 38: platform.v1.StreamEventsRequest.types:type_name -> platform.v1.EventType
+	4,  // 39: platform.v1.StreamEventsRequest.min_severity:type_name -> platform.v1.EventSeverity
+	49, // 40: platform.v1.StreamEventsRequest.since:type_name -> google.protobuf.Timestamp
+	1,  // 41: platform.v1.StreamLogsRequest.service:type_name -> platform.v1.ServiceType
+	49, // 42: platform.v1.StreamLogsRequest.since:type_name -> google.protobuf.Timestamp
+	48, // 43: platform.v1.StreamMetricsRequest.label_selector:type_name -> platform.v1.StreamMetricsRequest.LabelSelectorEntry
+	38, // 44: platform.v1.ListEntityTypesResponse.entity_types:type_name -> platform.v1.EntityTypeInfo
+	13, // 45: platform.v1.PlatformDaemon.GetStatus:input_type -> platform.v1.GetStatusRequest
+	15, // 46: platform.v1.PlatformDaemon.GetHealth:input_type -> platform.v1.GetHealthRequest
+	17, // 47: platform.v1.PlatformDaemon.Liveness:input_type -> platform.v1.LivenessRequest
+	19, // 48: platform.v1.PlatformDaemon.Readiness:input_type -> platform.v1.ReadinessRequest
+	21, // 49: platform.v1.PlatformDaemon.Shutdown:input_type -> platform.v1.ShutdownRequest
+	23, // 50: platform.v1.PlatformDaemon.GetVersion:input_type -> platform.v1.GetVersionRequest
+	25, // 51: platform.v1.PlatformDaemon.GetConfig:input_type -> platform.v1.GetConfigRequest
+	27, // 52: platform.v1.PlatformDaemon.UpdateConfig:input_type -> platform.v1.UpdateConfigRequest
+	29, // 53: platform.v1.PlatformDaemon.ReloadConfig:input_type -> platform.v1.ReloadConfigRequest
+	31, // 54: platform.v1.PlatformDaemon.GetServiceStatus:input_type -> platform.v1.GetServiceStatusRequest
+	33, // 55: platform.v1.PlatformDaemon.ListServices:input_type -> platform.v1.ListServicesRequest
+	35, // 56: platform.v1.PlatformDaemon.StreamEvents:input_type -> platform.v1.StreamEventsRequest
+	36, // 57: platform.v1.PlatformDaemon.StreamLogs:input_type -> platform.v1.StreamLogsRequest
+	37, // 58: platform.v1.PlatformDaemon.StreamMetrics:input_type -> platform.v1.StreamMetricsRequest
+	39, // 59: platform.v1.PlatformDaemon.ListEntityTypes:input_type -> platform.v1.ListEntityTypesRequest
+	41, // 60: platform.v1.PlatformDaemon.DumpEntityType:input_type -> platform.v1.DumpEntityTypeRequest
+	14, // 61: platform.v1.PlatformDaemon.GetStatus:output_type -> platform.v1.GetStatusResponse
+	16, // 62: platform.v1.PlatformDaemon.GetHealth:output_type -> platform.v1.GetHealthResponse
+	18, // 63: platform.v1.PlatformDaemon.Liveness:output_type -> platform.v1.LivenessResponse
+	20, // 64: platform.v1.PlatformDaemon.Readiness:output_type -> platform.v1.ReadinessResponse
+	22, // 65: platform.v1.PlatformDaemon.Shutdown:output_type -> platform.v1.ShutdownResponse
+	24, // 66: platform.v1.PlatformDaemon.GetVersion:output_type -> platform.v1.GetVersionResponse
+	26, // 67: platform.v1.PlatformDaemon.GetConfig:output_type -> platform.v1.GetConfigResponse
+	28, // 68: platform.v1.PlatformDaemon.UpdateConfig:output_type -> platform.v1.UpdateConfigResponse
+	30, // 69: platform.v1.PlatformDaemon.ReloadConfig:output_type -> platform.v1.ReloadConfigResponse
+	32, // 70: platform.v1.PlatformDaemon.GetServiceStatus:output_type -> platform.v1.GetServiceStatusResponse
+	34, // 71: platform.v1.PlatformDaemon.ListServices:output_type -> platform.v1.ListServicesResponse
+	10, // 72: platform.v1.PlatformDaemon.StreamEvents:output_type -> platform.v1.Event
+	54, // 73: platform.v1.PlatformDaemon.StreamLogs:output_type -> platform.v1.LogEntry
+	11, // 74: platform.v1.PlatformDaemon.StreamMetrics:output_type -> platform.v1.MetricData
+	40, // 75: platform.v1.PlatformDaemon.ListEntityTypes:output_type -> platform.v1.ListEntityTypesResponse
+	42, // 76: platform.v1.PlatformDaemon.DumpEntityType:output_type -> platform.v1.DumpEntityTypeResponse
+	61, // [61:77] is the sub-list for method output_type
+	45, // [45:61] is the sub-list for method input_type
+	45, // [45:45] is the sub-list for extension type_name
+	45, // [45:45] is the sub-list for extension extendee
+	0,  // [0:45] is the sub-list for field type_name
 }
 
 func init() { file_daemon_proto_init() }
@@ -3400,7 +3043,7 @@ func file_daemon_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_daemon_proto_rawDesc), len(file_daemon_proto_rawDesc)),
 			NumEnums:      6,
-			NumMessages:   50,
+			NumMessages:   43,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

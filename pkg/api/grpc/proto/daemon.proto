@@ -29,9 +29,9 @@ service PlatformDaemon {
   rpc ReloadConfig(ReloadConfigRequest) returns (ReloadConfigResponse);
 
   // Service management
-  rpc StartService(StartServiceRequest) returns (StartServiceResponse);
-  rpc StopService(StopServiceRequest) returns (StopServiceResponse);
-  rpc RestartService(RestartServiceRequest) returns (RestartServiceResponse);
+  // StartService, StopService and RestartService were removed under
+  // ruling 1917: process control belongs to the go-quicbaas node agent,
+  // and no platformd subsystem can be stopped and started in process.
   rpc GetServiceStatus(GetServiceStatusRequest) returns (GetServiceStatusResponse);
   rpc ListServices(ListServicesRequest) returns (ListServicesResponse);
 
@@ -282,36 +282,6 @@ message ReloadConfigResponse {
 }
 
 // Service request/response
-message StartServiceRequest {
-  ServiceType service = 1;
-  map<string, string> options = 2;
-}
-
-message StartServiceResponse {
-  Status status = 1;
-  ServiceInfo service = 2;
-}
-
-message StopServiceRequest {
-  ServiceType service = 1;
-  bool force = 2;
-  uint32 timeout_seconds = 3;
-}
-
-message StopServiceResponse {
-  Status status = 1;
-}
-
-message RestartServiceRequest {
-  ServiceType service = 1;
-  uint32 timeout_seconds = 2;
-}
-
-message RestartServiceResponse {
-  Status status = 1;
-  ServiceInfo service = 2;
-}
-
 message GetServiceStatusRequest {
   ServiceType service = 1;
 }

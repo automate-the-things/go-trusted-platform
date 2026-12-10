@@ -77,24 +77,6 @@ func TestErrShutdownFailed(t *testing.T) {
 	})
 }
 
-func TestErrRestartFailed(t *testing.T) {
-	cause := errors.New("service dependency failed")
-	err := &ErrRestartFailed{Cause: cause}
-
-	t.Run("Error returns formatted message", func(t *testing.T) {
-		msg := err.Error()
-		if !strings.Contains(msg, "failed to restart platform") {
-			t.Errorf("Error() = %v, should contain expected message", msg)
-		}
-	})
-
-	t.Run("Unwrap returns cause", func(t *testing.T) {
-		if err.Unwrap() != cause {
-			t.Errorf("Unwrap() = %v, want %v", err.Unwrap(), cause)
-		}
-	})
-}
-
 func TestErrGetVersionFailed(t *testing.T) {
 	cause := errors.New("rpc error")
 	err := &ErrGetVersionFailed{Cause: cause}
@@ -204,60 +186,6 @@ func TestErrReloadConfigFailed(t *testing.T) {
 	t.Run("Error returns formatted message", func(t *testing.T) {
 		msg := err.Error()
 		if !strings.Contains(msg, "failed to reload configuration") {
-			t.Errorf("Error() = %v, should contain expected message", msg)
-		}
-	})
-
-	t.Run("Unwrap returns cause", func(t *testing.T) {
-		if err.Unwrap() != cause {
-			t.Errorf("Unwrap() = %v, want %v", err.Unwrap(), cause)
-		}
-	})
-}
-
-func TestErrStartServiceFailed(t *testing.T) {
-	cause := errors.New("port in use")
-	err := &ErrStartServiceFailed{Service: "webservice", Cause: cause}
-
-	t.Run("Error returns formatted message", func(t *testing.T) {
-		msg := err.Error()
-		if !strings.Contains(msg, "failed to start service webservice") {
-			t.Errorf("Error() = %v, should contain expected message", msg)
-		}
-	})
-
-	t.Run("Unwrap returns cause", func(t *testing.T) {
-		if err.Unwrap() != cause {
-			t.Errorf("Unwrap() = %v, want %v", err.Unwrap(), cause)
-		}
-	})
-}
-
-func TestErrStopServiceFailed(t *testing.T) {
-	cause := errors.New("timeout")
-	err := &ErrStopServiceFailed{Service: "tpm", Cause: cause}
-
-	t.Run("Error returns formatted message", func(t *testing.T) {
-		msg := err.Error()
-		if !strings.Contains(msg, "failed to stop service tpm") {
-			t.Errorf("Error() = %v, should contain expected message", msg)
-		}
-	})
-
-	t.Run("Unwrap returns cause", func(t *testing.T) {
-		if err.Unwrap() != cause {
-			t.Errorf("Unwrap() = %v, want %v", err.Unwrap(), cause)
-		}
-	})
-}
-
-func TestErrRestartServiceFailed(t *testing.T) {
-	cause := errors.New("dependency failed")
-	err := &ErrRestartServiceFailed{Service: "sdn", Cause: cause}
-
-	t.Run("Error returns formatted message", func(t *testing.T) {
-		msg := err.Error()
-		if !strings.Contains(msg, "failed to restart service sdn") {
 			t.Errorf("Error() = %v, should contain expected message", msg)
 		}
 	})
