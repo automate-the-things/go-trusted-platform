@@ -365,12 +365,14 @@ const (
 	ciLayerIdentity   = `docker image inspect -f '{{json .RootFS.Layers}}'`
 	ciIdentityCompare = `= "$IT_IMAGE_IDENTITY" ]`
 	ciIdentityOutput  = "image_identity=$("
-	ciColdBuild       = "IT_WARM_CACHE=0"
 
 	reasonImageIDLease      = "leases the image job's daemon-local IT_IMAGE_ID after the load; another image store gives the loaded image another id"
 	reasonNoLayerCompare    = "does not compare the loaded image's layer identity with IT_IMAGE_IDENTITY"
 	reasonIdentityNotLayers = "computes image_identity from something other than the layers' diff ids, which only those keep across image stores"
-	reasonWarmFallback      = "builds the fallback image with the warm build cache, which took a leg past its timeout"
+	reasonLegBuild          = "builds the integration image in a leg; the integration-image job is the run's only image build and a leg without its image fails closed (#2995)"
+	// ciLegFailClosed ends the Load step's error for a leg left with no
+	// image: the leg exits 1 after it and builds nothing (#2995).
+	ciLegFailClosed = `and a leg never builds the image (#2995)"`
 )
 
 // legLoadFindings reports each way a workflow's artifact load or the
@@ -389,8 +391,8 @@ func legLoadFindings(wf ciWorkflow) []error {
 					finding(step.RunLine+i, reasonIdentityNotLayers)
 				case loads && strings.Contains(line, ciImageIDLease):
 					finding(step.RunLine+i, reasonImageIDLease)
-				case loads && strings.Contains(line, dockerBuildIt) && !strings.Contains(line, ciColdBuild):
-					finding(step.RunLine+i, reasonWarmFallback)
+				case loads && strings.Contains(line, dockerBuildIt):
+					finding(step.RunLine+i, reasonLegBuild)
 				}
 			}
 			if loads && (!strings.Contains(step.Run, ciLayerIdentity) || !strings.Contains(step.Run, ciIdentityCompare)) {
@@ -441,10 +443,12 @@ func TestLegLoadFindingsRejectStoreDependentLoads(t *testing.T) {
 			reason: reasonIdentityNotLayers,
 		},
 		{
-			name:   "fallback build warms the cache",
-			old:    "BUILDX_CLIENT_LOAD=1 " + ciColdBuild,
-			new:    "BUILDX_CLIENT_LOAD=1",
-			reason: reasonWarmFallback,
+			// #2995: a leg whose load left no image fails closed; a
+			// per-leg build in its place, cold cache or not, is a finding.
+			name:   "a leg builds the image",
+			old:    ciLegFailClosed,
+			new:    ciLegFailClosed + "\n            make docker-build-it IT_IMAGE=\"$IT_IMAGE\" BUILDX_CLIENT_LOAD=1 IT_WARM_CACHE=0",
+			reason: reasonLegBuild,
 		},
 	}
 	for _, tc := range cases {
@@ -508,7 +512,7 @@ const (
 	// ciPullRetagGuard re-tags under a guard whose else warns and leaves the
 	// lease to the load step's fallback build.
 	ciPullRetagGuard = `if ! docker tag "$IT_IMAGE_REF" "$IT_IMAGE"; then`
-	ciPullRetagWarn  = "::warning::re-tagging $IT_IMAGE_REF as $IT_IMAGE failed; building this leg's image"
+	ciPullRetagWarn  = "::warning::re-tagging $IT_IMAGE_REF as $IT_IMAGE failed; the leg takes the run's artifact or fails"
 )
 
 // ciRawStep is a workflow step as the registry check reads it.

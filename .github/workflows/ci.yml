@@ -3375,14 +3375,14 @@ jobs:
           REGISTRY_USER: ${{ secrets.CI_IMAGE_REGISTRY_USER }}
           REGISTRY_PASSWORD: ${{ secrets.CI_IMAGE_REGISTRY_PASSWORD }}
         run: |
-          [ -n "$IT_REGISTRY" ] || { echo "::warning::this runner receives no LAN registry; building this leg's image"; exit 0; }
+          [ -n "$IT_REGISTRY" ] || { echo "::warning::this runner receives no LAN registry; the leg takes the run's artifact or fails"; exit 0; }
           IT_IMAGE_REF="$IT_REGISTRY/go-trusted-platform/it-image:$IT_IMAGE_TAG"
           source "$RUNNER_TEMP/image-lock.sh"
           registry_config=$(mktemp -d "$RUNNER_TEMP/docker-config.XXXXXX") || exit 1
           trap 'image_unlock; rm -rf "$registry_config" "${pull_log:-}"' EXIT
           pull_log=$(mktemp "$RUNNER_TEMP/pull-log.XXXXXX") || exit 1
           if ! docker_ctx=$(docker context show); then
-            echo "::warning::the runner's Docker context could not be read; building this leg's image"
+            echo "::warning::the runner's Docker context could not be read; the leg takes the run's artifact or fails"
             exit 0
           fi
           docker_home=${DOCKER_CONFIG:-$HOME/.docker}
@@ -3426,7 +3426,7 @@ jobs:
                   break
                 fi
                 if [ -z "$delay" ] || ! grep -Eq 'lease does not exist|failed to extract layer|failed to commit snapshot|failed to cleanup extract|failed commit on ref' "$pull_log"; then
-                  echo "::warning::pulling $IT_IMAGE_REF from the LAN registry failed; building this leg's image"
+                  echo "::warning::pulling $IT_IMAGE_REF from the LAN registry failed; the leg takes the run's artifact or fails"
                   image_unlock
                   exit 0
                 fi
@@ -3438,7 +3438,7 @@ jobs:
             image_lock go-trusted-platform-ci-image-lock 600 || exit 1
           done
           if ! docker tag "$IT_IMAGE_REF" "$IT_IMAGE"; then
-            echo "::warning::re-tagging $IT_IMAGE_REF as $IT_IMAGE failed; building this leg's image"
+            echo "::warning::re-tagging $IT_IMAGE_REF as $IT_IMAGE failed; the leg takes the run's artifact or fails"
             image_unlock
             exit 0
           fi
@@ -3449,11 +3449,11 @@ jobs:
               echo "IT_LEASE_ID=$pulled_id" >> "$GITHUB_ENV"
               echo "leased=true" >> "$GITHUB_OUTPUT"
             else
-              echo "::warning::the LAN registry gave $IT_IMAGE as layers $pulled_identity, not the image job's $IT_IMAGE_IDENTITY; building this leg's image"
+              echo "::warning::the LAN registry gave $IT_IMAGE as layers $pulled_identity, not the image job's $IT_IMAGE_IDENTITY; the leg takes the run's artifact or fails"
               docker container rm "$IT_LEASE" >/dev/null
             fi
           else
-            echo "::warning::the image pulled from $IT_IMAGE_REF could not be leased; building this leg's image"
+            echo "::warning::the image pulled from $IT_IMAGE_REF could not be leased; the leg takes the run's artifact or fails"
           fi
           image_unlock
 
