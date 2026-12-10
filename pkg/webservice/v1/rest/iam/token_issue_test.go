@@ -1,7 +1,6 @@
 package iam
 
 import (
-	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -10,11 +9,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestTokenIssueRevokeREST pins #2053: PlatformIAMService.CreateToken and
-// RevokeToken have REST routes, and both answer 501 with the server's
-// reason (tokens are issued by the OIDC login flow, docs/iam/api.md §6), so
-// the web console can gate its token controls off with that reason.
-func TestTokenIssueRevokeREST(t *testing.T) {
+// TestTokenIssueRevokeRESTAbsent pins #2053: REST serves no token issue or
+// revoke route. Tokens are issued by the OIDC login flow (docs/iam/api.md
+// §6) and the IAM service has no revocation, so POST /iam/tokens and
+// DELETE /iam/tokens/{id} are not registered and answer 404 or 405, never
+// a 501 stub.
+func TestTokenIssueRevokeRESTAbsent(t *testing.T) {
 	tests := []struct {
 		name   string
 		method string
@@ -41,10 +41,7 @@ func TestTokenIssueRevokeREST(t *testing.T) {
 			raw, err := io.ReadAll(resp.Body)
 			require.NoError(t, err)
 
-			require.Equal(t, http.StatusNotImplemented, resp.StatusCode, "body: %s", raw)
-			envelope := map[string]any{}
-			require.NoError(t, json.Unmarshal(raw, &envelope), "body: %s", raw)
-			require.Equal(t, ErrTokenOperationUnimplemented{Op: tc.name}.Error(), envelope["error"])
+			require.Contains(t, []int{http.StatusNotFound, http.StatusMethodNotAllowed}, resp.StatusCode, "body: %s", raw)
 		})
 	}
 }
