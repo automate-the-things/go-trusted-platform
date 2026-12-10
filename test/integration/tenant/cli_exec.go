@@ -107,6 +107,20 @@ func (a *CLIAdapter) Teardown(ctx context.Context) error {
 	return os.RemoveAll(a.configDir)
 }
 
+// cliConfigWriter writes a CLI config and returns its directory and path.
+type cliConfigWriter func() (dir, path string, err error)
+
+// pickConfigWriter returns the writer Setup runs: remote, which writes a
+// context that dials platformd's gRPC listener with the harness admin
+// credential, for an adapter built over gRPC; otherwise local, which writes
+// the local context on the Unix socket.
+func (a *CLIAdapter) pickConfigWriter(remote, local cliConfigWriter) cliConfigWriter {
+	if a.overGRPC {
+		return remote
+	}
+	return local
+}
+
 // runCommand executes a CLI command and returns its stdout. Stderr is kept
 // apart so warnings never corrupt JSON output, and reported on failure.
 func (a *CLIAdapter) runCommand(ctx context.Context, args ...string) ([]byte, error) {

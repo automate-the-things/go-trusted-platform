@@ -171,3 +171,16 @@ func TestCLIAdapterTeardown_NoConfigDir(t *testing.T) {
 	_, err = os.Stat(cwd)
 	assert.NoError(t, err, "Teardown without a config dir must not remove anything")
 }
+
+func TestCLIAdapterPickConfigWriter(t *testing.T) {
+	remote := func() (string, string, error) { return "remote", "", nil }
+	local := func() (string, string, error) { return "local", "", nil }
+
+	dir, _, err := (&CLIAdapter{overGRPC: true}).pickConfigWriter(remote, local)()
+	require.NoError(t, err)
+	assert.Equal(t, "remote", dir, "an adapter over gRPC must write the remote context")
+
+	dir, _, err = (&CLIAdapter{}).pickConfigWriter(remote, local)()
+	require.NoError(t, err)
+	assert.Equal(t, "local", dir, "the default adapter must write the local Unix-socket context")
+}
