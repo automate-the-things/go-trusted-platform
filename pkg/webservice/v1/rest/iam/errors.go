@@ -281,19 +281,6 @@ func (e ErrTokenVerifierMissing) Error() string {
 	return "rest/iam: no token verifier is wired to verify tokens"
 }
 
-// ErrTokenOperationUnimplemented is the reason POST /iam/tokens (CreateToken)
-// and DELETE /iam/tokens/{id} (RevokeToken) answer 501: the platform issues
-// tokens only through the OIDC login flow (docs/iam/api.md §6) and the
-// pinned IAM SDK refuses both methods, so there is nothing to mint or revoke
-// a token through. The web console shows this reason on its gated controls.
-type ErrTokenOperationUnimplemented struct {
-	Op string
-}
-
-func (e ErrTokenOperationUnimplemented) Error() string {
-	return "rest/iam: " + e.Op + " is not implemented: tokens are issued by the OIDC login flow, and the pinned IAM service exposes no token issue or revoke"
-}
-
 // ErrRoleClientMissing is returned when role references are resolved without
 // an IAM role client to read the tenant's roles through.
 type ErrRoleClientMissing struct{}

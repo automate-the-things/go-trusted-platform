@@ -1642,25 +1642,6 @@ func (h *IAMHandlers) VerifyToken(w http.ResponseWriter, r *http.Request) {
 	h.respWriter.Success200(w, r, resp)
 }
 
-// CreateToken handles POST /iam/tokens. It answers 501 with
-// ErrTokenOperationUnimplemented: token issuance is the OIDC login flow.
-func (h *IAMHandlers) CreateToken(w http.ResponseWriter, r *http.Request) {
-	h.writeTokenUnimplemented(w, r, "CreateToken")
-}
-
-// RevokeToken handles DELETE /iam/tokens/{id}. It answers 501 with
-// ErrTokenOperationUnimplemented: the IAM service has no token revocation.
-func (h *IAMHandlers) RevokeToken(w http.ResponseWriter, r *http.Request) {
-	h.writeTokenUnimplemented(w, r, "RevokeToken")
-}
-
-func (h *IAMHandlers) writeTokenUnimplemented(w http.ResponseWriter, r *http.Request, op string) {
-	h.respWriter.Write(w, r, http.StatusNotImplemented, restwire.WebServiceResponse{
-		Code:  http.StatusNotImplemented,
-		Error: ErrTokenOperationUnimplemented{Op: op}.Error(),
-	})
-}
-
 // toAnyMap widens a string map to the map[string]interface{} the PEP's
 // subject attributes and request context take; an empty map stays nil.
 func toAnyMap(in map[string]string) map[string]interface{} {
