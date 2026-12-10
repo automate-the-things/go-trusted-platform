@@ -9,4 +9,4 @@ The node of full Kubernetes. The CRI endpoint is go-quicbaas `kubernetes-cri`; a
 
 ## Acceptance
 
-Build a signed node image per supported Kubernetes minor carrying the upstream kubelet configured for the go-quicbaas CRI endpoint and no other container runtime, with its reference values registered; a node of that image boots as a confidential VM and joins only after appraisal, with its kubelet certificates issued through ACME and no bootstrap token.
+Build a signed node image per supported Kubernetes minor (the three newest upstream minors, none older than 1.36) carrying the upstream kubelet with `containerRuntimeEndpoint` set to the go-quicbaas CRI endpoint and no other container runtime, with its reference values registered; a node of that image boots as a confidential VM and joins only after appraisal, with its kubelet certificates issued through ACME and no bootstrap token; on minors that serve the stable pod certificate API, Pods receive their workload identity as pod certificates from go-xkms (`kubernetes-pod-certificates`).

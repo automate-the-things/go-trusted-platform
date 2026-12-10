@@ -9,4 +9,4 @@ Extends the network's resource records with attributes the Verifier (go-xkms, th
 
 ## Acceptance
 
-Record a provider node's TEE type, processor generation and firmware (TCB) level as attested attributes the Verifier writes from the node's appraised evidence, shown apart from the provider's own statements such as capacity and usable as placement labels; an attribute the evidence does not support is never shown as attested.
+Record a provider node's TEE type, processor generation, firmware (TCB) level and node-image measurement as attested attributes the Verifier writes from the node's appraised evidence, each naming the attestation result it comes from, in the capability record of the network contract (`docs/p2p/contract.md`); show them apart from the provider's own statements (capacity, site, jurisdiction, operator) and expose them as placement labels; an attribute the evidence does not support is never shown as attested, and a record past its validity yields no label.

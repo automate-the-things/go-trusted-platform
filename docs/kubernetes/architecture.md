@@ -13,8 +13,8 @@ A unit is one sandbox (one address, one identity, one shared network namespace) 
 The three ways in are drivers of that one primitive, not three stacks:
 
 1. **Native.** The go-quicbaas service descriptor and its rollout controller create units.
-2. **Kubernetes manifests and API.** (a) `platformctl kube import` turns manifests and rendered Helm charts into native descriptors. (b) An **API front**: an unmodified upstream `kube-apiserver`, `kube-controller-manager` and `kube-scheduler` per tenant, backed by the tenant's go-qrdb database, with a platform provider that realises every Pod as a unit. `kubectl`, Helm and GitOps tools work; the tenant manages no nodes.
-3. **Full upstream Kubernetes.** The unmodified upstream `kubelet` on the tenant's confidential nodes, configured to use the CRI endpoint served by the go-quicbaas node agent, so every container the kubelet starts is a unit container. The control plane is the same as in 2(b).
+2. **Kubernetes manifests and API.** (a) `platformctl kube import` turns manifests and rendered Helm charts into native descriptors. (b) An **API-compatible front** (the API front below): an unmodified upstream `kube-apiserver`, `kube-controller-manager` and `kube-scheduler` per tenant, backed by the tenant's go-qrdb database, with a platform provider that realises every Pod as a unit on a virtual node. `kubectl`, Helm and GitOps tools work; the tenant manages no nodes. It is a compatibility tier: it is described as compatible, never as conformant.
+3. **Full upstream Kubernetes.** The unmodified upstream `kubelet` on the tenant's confidential nodes, with its `containerRuntimeEndpoint` configuration field set to the CRI endpoint served by the go-quicbaas node agent, so every container the kubelet starts is a unit container. The control plane is the same as in 2(b). A conformance run applies only to this path: full Kubernetes on kubelet nodes.
 
 Full Kubernetes is offered only with the go-quicbaas CRI endpoint. A node image with another container runtime is never offered: the cluster could then start a container the tenant's signed policy does not admit, and no workload would be attested.
 
@@ -59,7 +59,7 @@ The platform's own services never deploy through Kubernetes. Kubernetes is somet
  |   SERVICE PLANE: service descriptor -> Release -> unit instances . one rollout controller        |
  |   placement engine . service registry . policy engine . OCI registry . scheduler (jobs)          |
  |   NODE AGENT: container runtime (in-process) . sandbox . measured launch                         |
- |               CRI endpoint (full Kubernetes only) . volume attach . host TPM seam                |
+ |               CRI endpoint (full Kubernetes only) . volume attach . launch register              |
  +--------------------------------------------------------------------------------------------------+
         | embedded, or remote to a dedicated cluster
  +-----------------------------------------------+   +----------------------------------------------+
@@ -73,26 +73,26 @@ The platform's own services never deploy through Kubernetes. Kubernetes is somet
                                                        | L1 go-quicraft: Raft over QUIC, mTLS,
                                                        |    post-quantum hybrid key exchange
  HARDWARE ROOTS: TPM 2.0 (bare metal) . SEV-SNP / TDX (confidential VMs) . TrustZone, DICE, firmware TPM
- Below go-xkms: go-enclave (protected memory, confidential-VM key protector), go-luks2 (LUKS2)
+ Below go-xkms: go-enclave (protected memory, confinement detection), go-luks2 (LUKS2)
 
   *  unmodified upstream binaries, run as measured units
 ```
 
-Every arrow down goes through the lower layer's Go SDK only. The platform reaches go-xkms and go-qrdb only through go-quicbaas.
+Every arrow down goes through the lower layer's Go SDK only. The platform reaches go-xkms and go-qrdb only through go-quicbaas. go-quicbaas embeds go-xkms and go-qrdb, or reaches each as a dedicated cluster through the same client (go-quicbaas `remote-xkms`, `remote-qrdb`). The confidential-VM attester and key protector are go-xkms code; go-enclave supplies protected memory and tells a process whether it runs inside a hardware boundary.
 
-Kubernetes-specific code sits in four places: etcd semantics in go-qrdb; the Kubernetes certificate profiles, KMS v2 plugin and token signer in go-xkms; the CRI endpoint in the go-quicbaas node agent; everything else in this repository. Each is in a nested module or a separate binary, so no daemon (`platformd`, `quicbaasd`, `xkmsd`) links a `k8s.io` module.
+Kubernetes-specific code sits in four places: etcd semantics in go-qrdb; the Kubernetes certificate profiles, KMS v2 plugin, token signer and pod-certificate signer in go-xkms; the CRI endpoint in the go-quicbaas node agent; everything else in this repository. Each is in a nested module or a separate binary, so no daemon (`platformd`, `quicbaasd`, `xkmsd`) links a `k8s.io` module.
 
 ## 4. Trust model
 
 ### 4.1 Roles
 
-Roles follow the RATS architecture (RFC 9334).
+Roles follow the RATS architecture (RFC 9334). Key release and certificate issuance use the background-check model: the caller sends evidence to go-xkms, which appraises it and decides in one call. The stored attestation result then serves as a passport for later calls inside its validity. The protocol is the evidence and key-release protocol (go-xkms `docs/attested-key-release/engineering.md`).
 
 | Role | Who |
 |---|---|
-| Attester | The node agent on each node, through the host TPM seam; inside a confidential VM, the guest's SEV-SNP report or TDX quote |
+| Attester | The node agent on each node, through the launch register seam (go-quicbaas `measured-launch`, `measurement-register`); inside a confidential VM the evidence, an SEV-SNP report or a TDX quote, is produced inside the guest |
 | Verifier | go-xkms: appraisal against endorsements and signed CoRIM reference values, per tenant |
-| Evidence | TPM quotes with event logs, SNP reports, TD quotes, DICE chains with UCCS claims, and the node measurement log |
+| Evidence | By hardware class: a TPM quote with its event log (`tpm`); an SEV-SNP report, with a vTPM quote only when the report binds the vTPM key (`sev-snp`); a TDX quote with its runtime registers (`tdx`); a DICE chain with UCCS claims for devices (`trustzone` and microcontroller classes); and the node measurement log. Devices, TPM nodes and confidential VMs share the enrollment protocol and the Verifier; each class has its own evidence format |
 | Endorsements | Vendor and manufacturer chains (TPM EK and IDevID, AMD and Intel chains, DICE roots) in go-xkms's purpose-classified root store, per tenant |
 | Reference values | Signed CoRIM documents in go-xkms's reference-values store, per tenant, replicated in go-qrdb, signed by the tenant's release signing key. Node-image values come from the platform's image pipeline; release values from the build that produced the image |
 | Attestation results | Stored by go-xkms; consumed by go-quicbaas for admission and by the SDN for port admission |
@@ -104,15 +104,16 @@ Roles follow the RATS architecture (RFC 9334).
 |---|---|---|
 | Bare-metal node: firmware, bootloader, kernel image, IMA | TPM PCRs; the root disk key is sealed to the TPM policy | the platform installer, `ima` |
 | Confidential VM: guest firmware, kernel, initrd, command line, node image root hash | The SNP launch measurement or the TDX MRTD and RTMRs, signed by the CPU vendor's key; the host is outside the trusted base | `sev-snp`, `tdx`, `confidential-node` |
-| ARM device: boot chain and application | DICE layers and UCCS claims, or a firmware TPM | trusted-firmware |
-| Each container start: image digest, configuration digest, launch policy digest, trust label | The node measurement log and an application register. Inside a confidential VM this register is one the guest owns (an SNP-bound vTPM or a TDX RTMR); the host's software TPM does not count | go-quicbaas measured launch |
-| Policy exceptions (an audited allow-unsigned grant, a privileged class) | The same log, so the exception is in the evidence | go-quicbaas measured launch |
+| ARM device: boot chain and application | DICE layers and UCCS claims. A device whose boot chain extends no register attests its identity through a firmware TPM endorsed after a secure-enclave attestation, not a boot record | trusted-firmware, trusted-imx95 |
+| Each container start: image digest, configuration digest, launch policy digest, trust label | The node measurement log and the launch register named by the constant `MeasurementPCRDefault` (go-quicbaas `pkg/orchestration`): one register and one implementation per node. The platform records container launches only through it. Inside a confidential VM the register is one the guest owns (an SNP-bound vTPM or a TDX runtime register, go-quicbaas `measurement-register`); the host's software TPM does not count | go-quicbaas `measured-launch` |
+| Policy exceptions (an audited allow-unsigned grant, a privileged class) | The same log, so the exception is in the evidence | go-quicbaas `measured-launch` |
 
 The log is append-only for the life of the boot. Evidence from a node states everything the node has started since it booted, not only what runs now.
 
 ### 4.3 What is attested to whom
 
-- A node attests to go-xkms before it joins: no bootstrap token, no shared secret. Its identity certificate is issued through ACME after appraisal.
+- A node attests to go-xkms before it joins: no bootstrap token, no shared secret. Its identity certificate is issued through ACME after appraisal. A node of the key service's own cluster gets its node certificate the same way (go-xkms `attested-cluster-join`).
+- A confidential guest's evidence is produced inside the guest. A quote the host takes from a guest's software TPM is refused for a confidential node.
 - A unit is attested by its node: the node agent, itself part of the measured node image, records the unit's launch measurement and presents node evidence whose log contains it. A unit is as trustworthy as the node image and the log; it is hardware-isolated on its own only when it has its own confidential VM ([§4.5](#45-isolation-per-node-confidential-vms-by-default)).
 - The tenant's auditor fetches the evidence, the reference values it was appraised against, the verdict and the transparency-log proofs, and verifies them offline with the open-source verifier (`attestation-api`).
 
@@ -125,12 +126,14 @@ go-xkms releases keys to a remote attester against appraised evidence (go-xkms `
 | Node identity certificate | The node | Appraisal of the node's evidence against the tenant's reference values; renewal re-appraises |
 | Unit identity (short-lived x509-SVID) | The node agent, for one unit instance | The node's current attestation result is affirming and its log holds that release's launch measurement; the certificate references the attestation result |
 | A secret a unit references | That unit instance | The same condition, and the secret's release policy names the service identity |
-| A volume key (LUKS2) | The node agent of the node that mounts the volume, opened inside the guest | The same condition, and the volume's release policy; the host and the storage layer see ciphertext only |
+| A volume credential (LUKS2 keyslot) | The node agent of the node that mounts the volume, opened inside the guest (go-xkms `luks-key-release`) | The same condition, and the volume's release policy; the host and the storage layer hold ciphertext and the LUKS2 header |
 | An image layer key | The node agent pulling the image | The same condition, and the image's release policy ([§9](#9-encrypted-images-with-in-guest-pull)) |
-| Kubernetes cluster keys (CA, service-account signer, secrets-encryption key) | Never released: they stay in go-xkms and are used through signing, the KMS v2 plugin and the external signer | Caller identity of the tenant's control-plane units |
-| A tenant store's barrier key on a confidential node | The node | Node appraisal, or sealing to the guest measurement as a node-local cache only ([§4.8](#48-recovery)) |
+| Kubernetes cluster keys (CA, service-account signer, pod-certificate signer, secrets-encryption key) | Never released: they stay in go-xkms and are used through signing, the KMS v2 plugin, the external service-account signer and the pod-certificate signer | Caller identity of the tenant's control-plane units |
+| A tenant store's barrier key on a confidential node | The node, which initialises its own key from the signed init statement; no member hands a key to another | A key held in go-xkms is released on node appraisal; sealing to the guest measurement is a node-local cache only ([§4.8](#48-recovery)) |
 
 A release policy can also require that the node's log holds no policy exception since boot (no unsigned image, no privileged class). That gives the tenant a per-key answer to "what else has run next to my workload".
+
+A released key is wrapped to a public key the evidence binds and is unwrapped into protected memory. On a confidential node the node agent and the embedded key and data services refuse to request or hold a released key unless go-enclave's confinement check reports that the process runs inside the hardware boundary.
 
 ### 4.5 Isolation: per-node confidential VMs by default
 
@@ -149,7 +152,7 @@ The default for native units and for Pods is **one confidential VM per node, eac
 
 Rejected: per-unit CVMs as the default (cost, and lost Kubernetes semantics, for a threat, the tenant's own administrator, that signed policy already bounds); shared multi-tenant confidential nodes (a kernel escape would cross tenants).
 
-A node carries attested attributes: platform class (`sev-snp`, `tdx`, `trustzone`, `tpm`), processor generation and firmware (TCB) level, written by the Verifier from the node's evidence, never by the node. A native descriptor constrains placement on them through placement constraints. Because placement alone is advisory, the workload's key-release policy names the platform class too, and that is what binds. A Pod uses a node selector on the same labels, or a runtime class per TEE type.
+A node carries attested attributes: platform class (`sev-snp`, `tdx`, `trustzone`, `tpm`), processor generation and firmware (TCB) level, written by the Verifier from the node's evidence, never by the node. A native descriptor constrains placement on them through placement constraints. Because placement alone is advisory, the workload's key-release policy names the platform class too, and that is what binds. A Pod uses a node selector on the same labels, or a runtime class per TEE type. SEV-SNP is the first confidential class (`sev-snp`); TDX follows as its own row (`tdx`).
 
 Confidential nodes are never live-migrated. A host is drained and its nodes are replaced by freshly attested ones. Live migration would add a migration agent to the trusted base and move sealed state before the tenant's Verifier has appraised the destination; replicated units and Raft groups make replacement cheap, and recovery ([§4.8](#48-recovery)) is then the only path. The platform's VM migration verb is refused for confidential nodes.
 
@@ -165,7 +168,9 @@ The claim for full Kubernetes on the platform, and the only one made:
 
 > Unmodified upstream Kubernetes binaries. Every container the cluster starts is admitted by the tenant's signed policy and recorded in hardware-rooted evidence; identities, secrets and volume keys are released only against that evidence; the provider cannot read the tenant's memory, disks or cluster state; the cluster's CA, token-signing and encryption keys never leave go-xkms.
 
-Not claimed on any path: that the upstream control plane is verified code; that a cluster administrator is excluded. The API front is described as **compatible**, never conformant. No path is described as conformant or certified except on the evidence of a published passing conformance run (`kubernetes-conformance`).
+Not claimed on any path: that the upstream control plane is verified code; that a cluster administrator is excluded; that a volume's blocks are protected against modification or rollback by whoever holds the storage, except where go-luks2 `integrity` is enabled ([§5.2](#52-storage)).
+
+The API-compatible front is a compatibility tier: it is described as **compatible**, never as conformant, and its evidence is the published matrix, chart corpus and end-to-end pass list ([§6.3](#63-api-front)). Its nodes are virtual, so a conformance run does not apply to it. A conformance run applies only to full Kubernetes on kubelet nodes, and the only statement made about that path is the published result of a passing run (`kubernetes-conformance`). No path is described as certified.
 
 A node without confidential hardware is attested, not confidential, and is never called confidential.
 
@@ -174,7 +179,7 @@ A node without confidential hardware is attested, not confidential, and is never
 | Property | What provides it | Limit |
 |---|---|---|
 | Confidentiality | In use: the confidential VM (SEV-SNP, TDX). At rest: the go-qrdb tenant barrier and DEK, LUKS2 volumes opened in the guest. In transit: go-quicraft QUIC with mutual TLS, encrypted node tunnels, SVID mutual TLS | Only on confidential hardware |
-| Integrity | Measured boot and launch measurement, signed images with provenance, default-deny launch policy, signed policy documents, the transparency log, authenticated encryption at rest | The shared node kernel ([§4.6](#46-claims-and-non-claims)) |
+| Integrity | Measured boot and launch measurement, signed images with provenance, default-deny launch policy, signed policy documents, the transparency log | The shared node kernel ([§4.6](#46-claims-and-non-claims)). A volume is confidential, not integrity-protected ([§5.2](#52-storage)) |
 | Availability | Raft groups over three or more nodes on different hosts, replicas with anti-affinity, a second gateway | A host can always stop a guest: availability is a service level backed by replication, never a cryptographic claim |
 | Attestability | Node evidence to the tenant's Verifier, per-unit launch measurements, the auditor bundle | A unit is attested through its node unless it has its own guest |
 | Recoverability | [§4.8](#48-recovery) | |
@@ -184,10 +189,11 @@ A node without confidential hardware is attested, not confidential, and is never
 Sealed state survives node loss, host change and upgrade without widening who can unseal it.
 
 - Sealing to one TEE identity (a key derived from the guest measurement) is bound to one processor and one image measurement. It survives a restart on the same host and nothing else. It is used only as a node-local cache protector, never as the only copy of a key.
-- The durable rule is a go-xkms release policy: a state key (tenant barrier key, volume key) is wrapped under a tenant key in the tenant's go-xkms and released to any node whose fresh evidence matches the tenant's signed reference values. The parties that can unseal are fixed by two things only, the tenant's reference-value signing key and the vendor endorsement chain, and do not change when a node dies or a host is replaced.
+- The durable rule is a go-xkms release policy: a state key (tenant barrier key, volume key) is wrapped under a tenant key in the tenant's go-xkms and released to any node whose fresh evidence matches the tenant's signed reference values. The parties that can unseal are fixed by two things only, the tenant's reference-value signing key and the vendor endorsement chain, and do not change when a node dies or a host is replaced. For a volume the released secret is a keyslot credential: revoking or rotating it is a keyslot operation, and the volume key itself changes in place only with go-luks2 `online-key-rotation`.
 - **Node loss.** A replacement node boots the same image, attests, and either takes state from its Raft group or re-attaches the volume and is released its key.
 - **Upgrade.** The new image's reference values are signed by the tenant's release key, and the signing is in the transparency log before any node of that image is released a key. An upgrade widens the set by exactly one logged, tenant-signed measurement; the old one is retired the same way.
-- **The tenant's go-xkms.** A joining key node is admitted by the live members after appraisal and receives the barrier key from them. After the loss of every key node there is no member left to appraise: a cold start needs the tenant's custodian quorum (Shamir custody, with shares on the custodians' hardware factors or a tenant-held HSM appliance). The provider is in neither path.
+- **A joining data node.** It initialises its own barrier key from the signed init statement; no live member hands a key over. A node enters a tenant's serving set only while it is admitted on its attestation result, and a key held in go-xkms is released to it on appraisal (go-qrdb `serving-set-placement`).
+- **The tenant's go-xkms.** A joining key node gets its node certificate only after its evidence is appraised and unseals its own barrier with a released key (go-xkms `attested-cluster-join`). After the loss of every key node there is no member left to appraise: a cold start needs the tenant's custodian quorum (Shamir custody, with shares on the custodians' hardware factors or a tenant-held HSM appliance). The provider is in neither path.
 
 Rejected: a provider-held recovery key (it widens the set to the provider); moving sealed state by exporting keys to a destination before it attests.
 
@@ -195,24 +201,26 @@ Rejected: a provider-held recovery key (it widens the set to the provider); movi
 
 ### 5.1 Network
 
-- **Addressing.** Every unit instance, native or Pod, gets one address from the tenant's IPAM in the tenant's VRF, attached as an OVS port by the node agent's sandbox step. A namespace may have its own range. There is no overlay inside the platform's EVPN/VXLAN overlay. (`kubernetes-network`)
+- **Addressing.** Every unit instance, native or Pod, gets one address from the tenant's IPAM in the tenant's VRF, attached as an OVS port by the node agent's sandbox step through the go-quicbaas `SandboxNetworkAttacher` seam, which the platform implements. A port is attached by tenant network, never by VLAN, and a port whose policy flows fail to install is removed. A namespace may have its own range. There is no overlay inside the platform's EVPN/VXLAN overlay. (`kubernetes-network`)
 - **Service address.** A stable virtual address per service in the tenant VRF, balanced over ready instances by OpenFlow on each node, with endpoints from the service registry. A Kubernetes ClusterIP is this address; so is a native service's. A headless service resolves to its ready instances. (`service-vip`)
-- **Policy.** One model: selectors over unit labels, namespaces and service identities, default deny, compiled to OpenFlow at the instance's port. A port is admitted only for an instance whose launch is in an affirming attestation result. Kubernetes NetworkPolicy translates into it; there is no second enforcer in the guest. (`workload-network-policy`)
+- **Policy.** One model, the policy model (go-quicbaas `docs/service-policy/engineering.md`): selectors over unit labels, namespaces and service identities, default deny, compiled to OpenFlow at the instance's port. go-quicbaas signs, stores and serves the documents; the platform compiles and enforces them and keeps no policy store. Security groups are expressed in the same model. A port is admitted only for an instance whose launch is in an affirming attestation result. Kubernetes NetworkPolicy translates into it; there is no second enforcer in the guest. (`workload-network-policy`)
 - **Edge.** Load balancers and ingress through gatewayd; certificates by ACME; names through the platform DNS with DNSSEC. For a tenant on confidential nodes, TLS terminates in a reverse-proxy unit on the tenant's own nodes, holding a key from the tenant's go-xkms; the provider's edge gateway balances at the transport layer and never holds a tenant key or sees tenant plaintext. (`service-ingress`)
 - **Encryption in transit.** Between confidential nodes the underlay is untrusted, so node-to-node tunnels are encrypted and keyed from node identities (IPsec in FIPS builds, WireGuard otherwise). Service-to-service mutual TLS uses the unit SVIDs; a workload that cannot do it is fronted by the trusted reverse proxy (`proxy`).
 - No CNI plugin and no kube-proxy: the CRI runtime attaches the sandbox to the SDN itself.
+- **Dependencies.** The service address, the selector policy, the Pod network and confidential nodes are built on tenant VRFs (`tenant`) and the EVPN/VXLAN overlay service (`gateway`).
 
 ### 5.2 Storage
 
-- A volume is a go-blockstore volume through go-qrdb's volume provider, attached to the node as a block device. On a confidential node the node agent opens it as LUKS2 inside the guest (go-luks2 through go-xkms); the volume key is wrapped by a tenant key in go-xkms and released on evidence. The host and the storage backend hold ciphertext.
+- A volume is a go-blockstore volume through go-qrdb's volume provider, attached to the node as a block device. On a confidential node the node agent opens it as LUKS2 (AES-XTS) inside the guest through go-xkms `luks-key-release`: the keyslot credential is released on the node's evidence and held in protected memory and the kernel keyring only. The host and the storage backend hold ciphertext and the LUKS2 header.
+- A volume is confidential, not integrity-protected: whoever holds the storage cannot read it, and block integrity and rollback protection come only with go-luks2 `integrity`. A volume on a confidential node is not live-migrated.
 - Per-instance volumes follow the instance ordinal; StatefulSet claims map to them.
 - Full Kubernetes uses a CSI driver that is a facade: controller calls map to the platform volume row, node calls to the same open-and-mount step (`kubernetes-csi`). The API front calls the volume row directly.
 - Out of scope: shared read-write-many volumes and snapshots through the Kubernetes API. Shared data goes through object storage.
 
 ### 5.3 Identity and authorization
 
-- **One workload identity**: an x509-SVID `spiffe://<tenant>/svc/<name>.<namespace>`, the tenant CA as trust bundle, issued to an instance only on evidence, valid for hours, renewal re-appraised. Native units and Pods get the same certificate at the same path in the unit.
-- **Pods also get** the Kubernetes projected token for API-server access, signed in go-xkms. The token's subject and the SVID name the same service, so a relying party may accept either.
+- **One workload identity**: an x509-SVID `spiffe://<tenant>/svc/<name>.<namespace>`, the tenant CA as trust bundle, issued to an instance only on evidence, valid for one hour by default and 24 hours at most, renewal re-appraised. Native units and Pods get the same certificate at the same path in the unit. The contract is workload identity (go-xkms `docs/attested-workload-identity/engineering.md`). On full Kubernetes, on minors that serve the stable pod certificate API, the same identity also reaches a Pod as a pod certificate issued by go-xkms as an outside signer (go-xkms `kubernetes-pod-certificates`).
+- **Pods also get** the Kubernetes projected token for API-server access, signed in go-xkms through the API server's external service-account signer. The token's subject and the SVID name the same service, so a relying party may accept either.
 - **Authorization.** Platform APIs: go-qrdb's RBAC and ABAC decision point, one decision point. Network level: the selector policy by identity. HTTP level, for workloads without their own authorization: the trusted reverse proxy. Kubernetes RBAC governs only the tenant's Kubernetes API and cannot widen launch, key-release or network policy set outside it.
 - **People**: the platform's IAM (WebAuthn, FIDO2, PIV, OIDC) for native and Kubernetes access alike, with a `kubectl` credential plugin in `platformctl`.
 
@@ -229,9 +237,9 @@ The go-quicbaas service descriptor creates units; `platformctl apply` submits it
 
 ### 6.3 API front
 
-One per tenant, inside the tenant's boundary. (`kubernetes-api`, `kubernetes-controllers`)
+The API-compatible front: one per tenant, inside the tenant's boundary. It is a compatibility tier and makes no conformance claim. (`kubernetes-api`, `kubernetes-controllers`)
 
-- **Datastore**: the tenant's go-qrdb database with the etcd listener, on the tenant's own control nodes.
+- **Datastore**: the tenant's go-qrdb database with the etcd listener, on the tenant's own three control nodes. The API server uses a subset of the etcd API, and go-qrdb serves that subset exactly: create-if-absent and revision-compared transactions at one revision; ranged reads with a count, a limit and typed errors for a compacted or a future revision; watches with previous values, and progress notifications that are never ahead of delivered events; leases; compaction driven by the API server itself; member list; a status call that reports an etcd version the API server accepts; and a clean `Unimplemented` answer for the range-stream call, so the API server falls back to paging.
 - **Control-plane units**: `kube-apiserver`, `kube-controller-manager` and `kube-scheduler` as measured services from signed upstream images. Certificates, the service-account signer and secrets encryption come from go-xkms.
 - **Provider**: registers one virtual node per platform node of the tenant, so scheduler decisions (selectors, affinity, spread, DaemonSets) keep their meaning; creates, updates and deletes a unit instance per Pod on the named node; reports status; serves logs, exec and port-forward through the node agent under launch policy.
 - **Controllers**: thin watchers that call platform rows. Service and EndpointSlice to `service-vip` and the gatewayd load balancer; Ingress and HTTPRoute to `service-ingress`; NetworkPolicy to `workload-network-policy`; PersistentVolumeClaim to the volume row; Node objects from platform nodes.
@@ -258,35 +266,38 @@ Works: custom resource definitions, operators and admission webhooks that run as
 
 1. A matrix by kind and field: supported, supported with a stated difference, refused; each line backed by a test.
 2. A fixed corpus of widely used public Helm charts installed unmodified with `helm install`; the list and the result, failures with the reason.
-3. The upstream end-to-end suite run against the API front, with a skip list and a reason per skipped test. The claim is the count and the list, nothing more.
+3. The upstream end-to-end suite run against the API front, with a skip list and a reason per skipped test. The claim is the count and the list, nothing more; it is never presented as a conformance result.
 
 ### 6.4 Full Kubernetes
 
 | Component | Project | Requirement |
 |---|---|---|
-| Datastore semantics | go-qrdb | Atomic transactions at one revision with etcd's absent-key semantics, consistent list and pagination, watch with `prev_kv`, ranges and progress, status with version, lease expiry events, linearizable reads; proved by the upstream storage tests and a linearizability check under faults |
-| Datastore placement | go-qrdb | A tenant's Raft groups have replicas only on nodes the tenant names (`replica-filter`) |
+| Datastore semantics | go-qrdb | The etcd subset of [§6.3](#63-api-front) (`etcd-txn`, `etcd-range-delete`, `etcd-watch`, `etcd-status`); proved by the upstream storage tests and a linearizability check under faults (`etcd-kubernetes-conformance`) |
+| Datastore placement | go-qrdb | Every Raft group of a tenant, its home group included, has replicas only on nodes the tenant's signed placement policy admits (`serving-set-placement`) |
 | Cluster PKI | go-xkms | A per-cluster intermediate under the tenant CA, a front-proxy CA, client and serving profiles, renewal by ACME |
-| Secrets at rest | go-xkms | KMS v2 plugin |
-| Token signing | go-xkms | Service-account tokens signed in go-xkms through the API server's external signer |
+| Secrets at rest | go-xkms | KMS v2 plugin on a Unix socket, within the interface's size limits; the key identifier changes on rotation (`kubernetes-kms-plugin`) |
+| Token signing | go-xkms | Service-account tokens signed in go-xkms through the API server's external service-account signer, stable from Kubernetes 1.36 (`kubernetes-token-signer`) |
+| Pod identity | go-xkms | The workload identity delivered to a Pod as a pod certificate issued by go-xkms as an outside signer, on minors that serve the stable pod certificate API (`kubernetes-pod-certificates`) |
 | Key release, workload identity, confidential-VM appraisal | go-xkms | `attested-key-release`, `attested-workload-identity`, `confidential-vm-appraisal` |
-| CRI | go-quicbaas | Runtime and image services over the node agent's runtime: sandboxes, measured container start, exec, attach, port-forward, logs, stats; validated by the upstream CRI test suite |
-| Node image | go-trusted-platform | A signed image per supported Kubernetes minor: the upstream kubelet and the node agent with the CRI endpoint, no other runtime; reference values registered (`kubernetes-node-image`) |
+| CRI | go-quicbaas | The runtime service, the image service, container and sandbox stats, and the streaming server for exec, attach and port-forward, over the node agent's runtime: sandboxes, measured container start, logs. Proved by the upstream CRI test suite, then by the node conformance tests, before any cluster-level run (`kubernetes-cri`) |
+| Node image | go-trusted-platform | A signed image per supported Kubernetes minor: the upstream kubelet with `containerRuntimeEndpoint` set to the node agent's CRI endpoint, no other runtime; reference values registered (`kubernetes-node-image`) |
 | Attested join | go-trusted-platform | A node joins after appraisal; kubelet client and serving certificates through ACME; no bootstrap token (`kubernetes-node-image`) |
 | Cluster lifecycle | go-trusted-platform | Create, scale and delete a tenant cluster; an admin kubeconfig (`kubernetes-cluster`) |
 | Controllers, DNS | go-trusted-platform | The same as the API front |
 | Pod network | go-trusted-platform | Pod addresses from the tenant's IPAM, routed in the tenant VRF by the OVS instance inside the guest (`kubernetes-network`) |
 | Volumes | go-trusted-platform | The CSI facade; LUKS2 opened in the guest; key released on evidence (`kubernetes-csi`) |
 | Upgrades | go-trusted-platform | The control plane as a release; nodes by cordon, drain and replacement; version skew refused (`kubernetes-upgrade`) |
-| Conformance | go-trusted-platform | The CNCF conformance suite run per supported minor in a scheduled job, result published (`kubernetes-conformance`) |
+| Conformance | go-trusted-platform | The upstream conformance suite run against this path, on kubelet nodes, per supported minor in a scheduled job, result published (`kubernetes-conformance`) |
 
-The platform supports the three newest upstream Kubernetes minors, as unmodified upstream binaries.
+The platform supports the three newest upstream minors, none older than 1.36, as unmodified upstream binaries.
 
 ### 6.5 Where a tenant's control plane and datastore run
 
-A tenant that uses the API front or full Kubernetes has control nodes of its own: confidential VMs running the platform node software, admitted by attestation. The tenant's Raft groups, the etcd-enabled database included, have replicas only on those nodes (go-qrdb `replica-filter`). The API server talks to the etcd listener on its own node. Tenant plaintext, the tenant barrier key and the cluster's state stay inside the tenant's confidential VMs, and the deployment keeps one cluster engine. A tenant has three control nodes.
+A tenant that uses the API front or full Kubernetes has control nodes of its own: confidential VMs running the platform node software, admitted by attestation. Every Raft group of the tenant, its home group and the etcd-enabled database included, has replicas only on those nodes, the tenant's serving set (go-qrdb `serving-set-placement`, `strict-tenant-isolation`). The API server talks to the etcd listener on its own node. A node outside the serving set relays a tenant connection unterminated and never terminates, authenticates or forwards on behalf for it. Tenant plaintext, the tenant barrier key and the cluster's state stay inside the tenant's confidential VMs, and the deployment keeps one cluster engine. A tenant cluster has three control nodes.
 
-Rejected: the provider's nodes holding the tenant's groups (plaintext outside the boundary); a separate go-qrdb cluster per tenant (a second engine per deployment).
+A node of the same cluster outside a tenant's serving set holds the residual list go-qrdb `serving-set-placement` states: the tenant's identifier and display name, its isolation type, plan and usage counters, the placement of its groups, its public CA certificate, and the tenant name in relayed connections. That is the shared-network isolation class. A tenant for which the residual is not acceptable takes the `dedicated-cluster` class: a cluster engine of its own with no shared system store (`tenant-isolation-class`).
+
+Rejected: the provider's nodes holding the tenant's groups (plaintext outside the boundary); a separate go-qrdb cluster per tenant as the default (a second engine per deployment; it is the `dedicated-cluster` class).
 
 ## 7. Kubernetes to native mapping
 
@@ -333,7 +344,7 @@ Rejected: the provider's nodes holding the tenant's groups (plaintext outside th
 
 ## 8. Placement on the unit model
 
-A service descriptor declares placement in the placement engine's own terms (constraints, affinity, anti-affinity, spread, strategy), applied per instance with the service as the group. Attested node attributes ([§4.5](#45-isolation-per-node-confidential-vms-by-default)) and provider attributes ([§12](#12-the-platform-on-the-peer-to-peer-network)) are labels in the same vocabulary. An importer and the API front map onto that one vocabulary.
+A service descriptor declares placement in the placement engine's own terms (constraints, affinity, anti-affinity, spread, strategy), applied per instance with the service as the group. Attested node attributes ([§4.5](#45-isolation-per-node-confidential-vms-by-default)) and provider attributes ([§12](#12-the-platform-on-the-peer-to-peer-network)) are labels in the same vocabulary. An importer and the API front map onto that one vocabulary. Fleet-role placement (go-quicbaas `declarative-placement`), which places a workload class on hosts, reads the same attested capability labels.
 
 ## 9. Encrypted images with in-guest pull
 
@@ -341,11 +352,11 @@ The registry is inside the trust boundary and supports encrypted images pulled i
 
 | Part | Design | Project |
 |---|---|---|
-| Format | The OCI encrypted-layer format: each layer encrypted with its own symmetric key, the layer's media type marked encrypted, the wrapped layer key in the layer's annotations; the image configuration, which lists the digest of every plaintext layer, stays readable | go-quicbaas |
-| Key wrapping | A layer key is wrapped by a named tenant image key held in go-xkms and never exported; wrapping is a go-xkms call, not a key file or a recipient public key on disk | go-xkms `image-key-wrap` |
+| Format | The ocicrypt encrypted-layer format (`+encrypted` layer media types, wrapped keys in layer annotations), with the ocicrypt key-provider protocol as the seam to go-xkms: each layer encrypted with its own symmetric key, the layer's media type marked encrypted, the wrapped layer key in the layer's annotations; the image configuration, which lists the digest of every plaintext layer, stays readable | go-quicbaas |
+| Key wrapping | A layer key is wrapped by a named tenant image key held in go-xkms and never exported; wrapping is a go-xkms call through the key-provider protocol, not a key file or a recipient public key on disk. Layer keys exist only in go-xkms and in the node agent's process | go-xkms `image-key-wrap` |
 | Signing | The signature and provenance cover the manifest of the encrypted image, so they are verified before any key is asked for. The launch measurement records that manifest digest; the configuration it names binds the plaintext layers | go-xkms image signing, go-quicbaas measured launch |
-| Registry | Runs as a unit on the tenant's nodes. Stores encrypted layers and annotations as opaque blobs and never holds a layer key. Blobs are encrypted at rest under the tenant's DEK; encrypted layers may also be mirrored or cached on storage outside the boundary without exposing content | go-quicbaas `oci-registry` |
-| Pull | In the node agent's process: fetch over mutual TLS; verify signature and provenance; ask go-xkms to unwrap each layer key, a key release against the node's evidence and the image's release policy; decrypt; check each plaintext layer against the signed configuration; unpack onto the node's LUKS2 scratch volume. On a confidential node all of it is inside the guest | go-quicbaas `container-runtime`, `image-encryption` |
+| Registry | The one registry of the stack. Runs as a unit on the tenant's nodes. Stores and serves a manifest as the exact bytes pushed, stores encrypted layers and annotations as opaque blobs, and never holds a layer key. Blobs are encrypted at rest under the tenant's DEK; encrypted layers may also be mirrored or cached on storage outside the boundary without exposing content | go-quicbaas `oci-registry` |
+| Pull | In the node agent's process: fetch over mutual TLS; verify the manifest's signature and provenance before any layer is fetched; ask go-xkms to unwrap each layer key, a key release against the node's evidence and the image's release policy; decrypt; check each plaintext layer against the signed configuration; unpack onto the node's LUKS2 scratch volume. On a confidential node all of it is inside the guest | go-quicbaas `container-runtime`, `image-encryption` |
 | Push | The build encrypts before pushing, or the tenant's registry-side builder, itself a measured unit, encrypts on the way in. A tenant setting refuses unencrypted layers | go-quicbaas |
 | Kubernetes paths | The same pull: on the API front the provider starts units through the node agent; on full Kubernetes the CRI image service is the node agent. No other component pulls an image | go-quicbaas |
 
@@ -360,13 +371,13 @@ All Kubernetes support sits behind one shared build tag, `kubernetes`, so an opt
 | Project | Behind `kubernetes` | Default |
 |---|---|---|
 | go-qrdb | Nothing. The etcd listener keeps its own tag, `qrdb_etcd`; etcd correctness is part of that feature. The upstream storage suites are test-only files under a test tag | unchanged |
-| go-xkms | The KMS v2 plugin, the external token signer adapter, the Kubernetes certificate profiles | off |
+| go-xkms | The KMS v2 plugin, the external token signer adapter, the pod-certificate signer, the Kubernetes certificate profiles | off |
 | go-quicbaas | The CRI endpoint in the node agent | off |
-| go-trusted-platform | `platformctl kube` (assess, import, cluster), the API front's provider, the controllers, the CSI facade, cluster lifecycle, the node-image recipes, the compatibility and conformance jobs | on in the server build; off in device and appliance profiles |
+| go-trusted-platform | `platformctl kube` (assess, import, cluster; `kubernetes-commands`), the API front's provider, the controllers, the CSI facade, cluster lifecycle, the node-image recipes, the compatibility and conformance jobs | on in the server build; off in device and appliance profiles |
 
 Never behind it: the unit model (sandbox, composition, scale, health, jobs, config), key release and identity on evidence, image encryption, the policy engine, the service address, ingress, selector policy, volumes, confidential nodes, the attestation API, the native descriptor and `platformctl apply`. Those are the platform; Kubernetes is one way in.
 
-The tag complements the separate-binary rule of [§3](#3-layers): the provider, controllers and CSI facade are separate binaries from a nested module, so `platformd` never links the Kubernetes client libraries even with the tag on; the tag removes the verbs, commands and adapters from the daemons and CLIs. Both tag states compile in CI. The upstream storage tests, the chart corpus and the conformance suite are scheduled jobs.
+The tag complements the separate-binary rule of [§3](#3-layers): the provider, controllers and CSI facade are separate binaries from a nested module, so `platformd` never links the Kubernetes client libraries even with the tag on; the tag removes the verbs, commands and adapters from the daemons and CLIs. `platformctl kube` reads manifests and rendered charts without linking a Kubernetes module; a live cluster is read by a separate binary that `platformctl` invokes as a plugin. Both tag states compile in CI. The upstream storage tests, the chart corpus and the conformance suite are scheduled jobs.
 
 Rejected: no tag (every build, appliances included, carries the Kubernetes surface and its dependencies); one tag per Kubernetes feature (combinations to keep compiling with no requirement behind them); a project-prefixed tag per repository (one feature, one name).
 
@@ -376,7 +387,7 @@ Rejected: no tag (every build, appliances included, carries the Kubernetes surfa
 
 The go-quicbaas service descriptor is the canonical format: signed, complete on its own, and the only thing the service plane stores. Kubernetes formats are an input: compiled into it by import, or served as themselves by the API front, where each Pod becomes a unit instance.
 
-The native descriptor uses Kubernetes' envelope (`apiVersion`, `kind`, `metadata`, `spec`) under the platform's own API group, and the same field names and meanings as a Pod specification wherever the concept is the same: containers, image, command, environment, resources, probes, volumes and mounts. What Kubernetes has no place for is typed and first-class: the signature envelope and provenance, launch policy and measurement, TEE type and isolation class, key-release policy, the tenant, exposure through the platform's gateway. A reader who knows Kubernetes can read it; a Kubernetes manifest translates into it almost field for field; it does not present itself as a Kubernetes object, and the native kind for a long-running workload is not named `Service`.
+The native descriptor uses Kubernetes' envelope (`apiVersion`, `kind`, `metadata`, `spec`) under the platform's own API group, and the same field names and meanings as a Pod specification wherever the concept is the same: containers, image, command, environment, resources, probes, volumes and mounts. The schema is the unit and native descriptor schema (go-quicbaas `docs/native-descriptor/engineering.md`). What Kubernetes has no place for is typed and first-class: the signature envelope and provenance, launch policy and measurement, TEE type and isolation class, key-release policy, the tenant, exposure through the platform's gateway. A reader who knows Kubernetes can read it; a Kubernetes manifest translates into it almost field for field; it does not present itself as a Kubernetes object, and the native kind for a long-running workload is not named `Service`.
 
 On the API front, where an object must stay a Kubernetes object, trust settings travel as a small set of documented annotations and runtime classes, with per-namespace defaults set in native policy documents. They only select among what the tenant's signed policy already admits.
 
@@ -390,6 +401,16 @@ The infrastructure-as-code path, with or without the `kubernetes` tag, is the si
 - `platformctl diff` shows desired against running state; `platformctl apply --prune` removes what the repository no longer declares. Nothing runs that is not in signed desired state, so drift is a detectable fault.
 - A tool whose state file lives outside the platform is not the workload path: that file would be a second, unsigned record of desired state outside the attested system.
 
+The deployment is layered, and every object kind has exactly one writer class, recorded on the object (go-quicbaas `writer-class`, `platform-writer-class`). The host layer writes no platform object: it supplies machines, disks, addresses, the node's configuration file and delivery of the seed, through OpenTofu with stock providers and the node module (go-quicbaas `node-package`), or through `platformctl bootstrap` on bare metal.
+
+| Writer class | Writes | Through |
+|---|---|---|
+| seed | Cluster-wide settings, the first tenants with their first administrator, the automation principal | A signed seed applied once at first boot (go-quicbaas `seed`, `seed-bootstrap`) |
+| api | Infrastructure objects: tenants and quotas, roles, assignments, policies, identities, projects; later the platform's own kinds: compute hosts, node pools, networks, gateway objects, DNS zones, volumes, tenant clusters (`platform-iac-contract`, `platform-writer-class`) | An OpenTofu provider over the public SDK, or the SDK itself |
+| descriptor | Workloads: services, jobs, service policy, volumes a service claims, exposure | The signed native descriptor only |
+
+The provider has no resource that applies a descriptor, `apply --prune` removes only descriptor objects, and a delete from another writer class is refused.
+
 ## 12. The platform on the peer-to-peer network
 
 The platform runs on the letstrust.net peer-to-peer network ([../p2p/README.md](../p2p/README.md)) as a place where trusted hosting providers and consumers meet, and it is the network's own secure backbone.
@@ -400,11 +421,11 @@ The platform runs on the letstrust.net peer-to-peer network ([../p2p/README.md](
 |---|---|
 | Node admission | A provider's node is admitted only by hardware attestation (`network-admission`) |
 | A role for hosting workloads | A rule role, **workload host**: granted by rule (a qualifying confidential hardware class, the governed node-image measurement, a minimum score), lapsing the moment the node stops meeting it, enforced by go-quicbaas placement (`workload-host-role`) |
-| Verifiable provider capability | A node's attested attributes (TEE type, processor generation, firmware TCB level) are taken from its appraised evidence and written by the Verifier; capacity is the provider's statement and is shown as such. They are the same node labels as TEE selection, so a descriptor or a Pod selects a provider's hardware the way it selects a TEE type (`attested-capability-records`) |
+| Verifiable provider capability | A node's attested attributes (TEE type, processor generation, firmware TCB level) are taken from its appraised evidence and written by the Verifier; capacity is the provider's statement and is shown as such. They are the same node labels as TEE selection, so a descriptor or a Pod selects a provider's hardware the way it selects a TEE type. The record is the capability record of the network contract ([../p2p/contract.md](../p2p/contract.md)) (`attested-capability-records`) |
 | A consumer verifies a provider without trusting its operator | The consumer's own Verifier, in the consumer's cell, appraises the node's fresh evidence against the governed measurement and the vendor endorsement chain before any key is released to it; the operator signs nothing that is trusted. The auditor bundle is the same for a hosted node |
-| Tenant data never readable by a provider | A workload host is a confidential node; state keys by release on evidence; encrypted images; TLS terminated inside the tenant's nodes. A node without confidential hardware cannot hold the workload-host role for another party's workloads |
-| Placement across independent providers | Operator, site, hardware vendor and jurisdiction as topology labels in the placement engine, so a service spreads its instances over operators with the spread constraint and a tenant's Raft groups through `replica-filter`; nodes at different providers join one tenant VRF through the encrypted node tunnels (`cross-provider-placement`) |
-| Metering | Usage records of what was allocated (node class, memory, storage, time) and when, signed by the provider's node, countersigned by the consumer's control plane, appended to a log both can prove. Evidence only: the network carries no coin, payment, escrow or reward, and settlement happens outside it (`signed-usage-records`) |
+| Tenant data never readable by a provider | A workload host is a confidential node; state keys by release on evidence; encrypted images; TLS terminated inside the tenant's nodes. A node without confidential hardware cannot hold the workload-host role for another party's workloads. Encrypting a tenant's Raft log does not by itself exclude the hosting operator, because every replica applies entries in memory: a replica on another operator's node needs the dedicated log under the tenant's key (go-qrdb `strict-tenant-isolation`), a confidential node, and the tenant key released on appraisal |
+| Placement across independent providers | Operator, site, hardware vendor and jurisdiction as topology labels in the placement engine, so a service spreads its instances over operators with the spread constraint and a tenant's Raft groups through go-qrdb `serving-set-placement`; nodes at different providers join one tenant VRF through the encrypted node tunnels (`cross-provider-placement`) |
+| Metering | Usage records of what was allocated (node class, memory, storage, time) and when, signed by the provider's node, countersigned by the consumer's control plane, appended to a log both can prove. Evidence only: the network carries no coin, payment, escrow or reward, and settlement happens outside it. The record is the usage record of the network contract ([../p2p/contract.md](../p2p/contract.md)) (`signed-usage-records`) |
 
 ### 12.2 What the workload architecture gives the network
 
@@ -439,9 +460,9 @@ Each stage is built bottom-up, lower projects first.
 | 0. Seams | The go-quicbaas `services`, `container-runtime`, `declarative-placement` and `oci-registry` rows shaped for the unit model (container list with roles, instance records, rollout by generation, namespaced names, a sandbox-first runtime, a staged pull, encrypted layers stored opaque), with one container and one replica per service; go-qrdb `etcd-txn` | go-quicbaas, go-qrdb | none |
 | 1. Native complete | Scale, composition, health, jobs, config; key release and identity on evidence; encrypted images; the native descriptor with apply, diff and prune; service address, ingress, selector policy; the auditor bundle | go-xkms, go-quicbaas, go-trusted-platform | stage 0 |
 | 2. Assess and import | The assess report, the importer, the kind matrix | go-trusted-platform | stage 1 |
-| 3. Confidential nodes | SEV-SNP guests with verifier-side appraisal, the node agent, OVS and LUKS2 in the guest, in-guest pull, recovery by attestation, encrypted node tunnels; then TDX. The workload-host role builds on this stage | go-enclave, go-xkms, go-trusted-platform | confidential hardware; runs beside stages 1 and 2 |
-| 4. API front | etcd semantics proved; Kubernetes PKI, KMS plugin, token signer; provider and controllers; the chart corpus | go-qrdb, go-xkms, go-trusted-platform | stage 1; stage 3 for the confidential claim |
-| 5. Full Kubernetes | CRI, node image, attested join, cluster lifecycle, CSI facade, upgrades, the conformance run | go-quicbaas, go-trusted-platform | stage 4 |
+| 3. Confidential nodes | SEV-SNP guests with verifier-side appraisal, attested cluster join, the node agent, OVS and LUKS2 in the guest, in-guest pull, recovery by attestation, encrypted node tunnels; TDX later, as its own acceptance. The workload-host role builds on this stage | go-enclave, go-xkms, go-trusted-platform | confidential hardware; runs beside stages 1 and 2 |
+| 4. API front | etcd semantics proved; Kubernetes PKI, KMS plugin, token signer; provider and controllers; the compatibility evidence | go-qrdb, go-xkms, go-trusted-platform | stage 1; stage 3 for the confidential claim |
+| 5. Full Kubernetes | CRI, node image, attested join, pod certificates, cluster lifecycle, CSI facade, upgrades, the conformance run | go-quicbaas, go-trusted-platform | stage 4 |
 
 No stage makes a confidential claim before the SEV-SNP node passes on real hardware.
 
@@ -461,9 +482,11 @@ No stage makes a confidential claim before the SEV-SNP node passes on real hardw
 | One confidential VM per node, tenant-dedicated, by default | Per-unit CVMs by default; shared confidential nodes | [§4.5](#45-isolation-per-node-confidential-vms-by-default) |
 | Nodes replaced with re-attestation, never live-migrated | Live migration of confidential guests | [§4.5](#45-isolation-per-node-confidential-vms-by-default) |
 | Recovery by key release on evidence; custodian quorum for cold start | A provider recovery key; sealing only to one TEE | [§4.8](#48-recovery) |
+| A tenant's groups confined to its serving set on the shared network, with a dedicated cluster as the stronger isolation class | A cluster per tenant for every tenant | [§6.5](#65-where-a-tenants-control-plane-and-datastore-run) |
+| One writer class per object kind: seed, API, descriptor | A provider resource that applies a descriptor | [§11.2](#112-infrastructure-as-code) |
 | One shared `kubernetes` build tag | No tag; a tag per feature | [§10](#10-the-kubernetes-build-tag) |
 | One canonical signed native descriptor in Kubernetes' envelope and field names, Kubernetes formats as input | Kubernetes formats only; an unrelated dialect | [§11.1](#111-one-canonical-descriptor) |
-| The OCI encrypted-layer format, layer keys wrapped in go-xkms, pull inside the guest | A format of our own; registry-side decryption; host-side pull | [§9](#9-encrypted-images-with-in-guest-pull) |
+| The ocicrypt encrypted-layer format, layer keys wrapped in go-xkms through the key-provider protocol, pull inside the guest | A format of our own; registry-side decryption; host-side pull | [§9](#9-encrypted-images-with-in-guest-pull) |
 
 ## 16. Approaches compared
 
@@ -473,6 +496,7 @@ The comparisons below describe approaches as this design uses them; they are not
 |---|---|---|
 | Confidential computing as protection of data in use by a hardware-based, attested trusted execution environment | The word "confidential" is used only for SEV-SNP, TDX and TrustZone tiers | Nothing |
 | RATS roles, CoRIM reference values, EAT and UCCS evidence | The stack's attestation model and the formats of the auditor bundle | Nothing |
+| A key broker that challenges, takes evidence and returns a resource wrapped to a key the evidence binds | The shape of the evidence and key-release protocol | The broker, the Verifier, the key store and the reference-values store are one service; no second wire protocol is served |
 | A runtime class per isolation level, a lightweight VM per pod | The isolation class on the unit | The default is a container on a tenant-dedicated confidential node; a VM per unit is a later class. The class names of such runtimes may be accepted as aliases |
 | Pods in TEEs with an in-guest agent, in-guest image pull and a key broker releasing secrets on evidence | Key release on evidence; pull inside the boundary; policy enforced below the orchestrator | The control plane is inside the tenant's boundary; policy, Verifier, key service and transparency log are one system with the datastore and the SDN; per-unit guests are optional |
 | A whole Kubernetes cluster inside confidential VMs with encrypted node networking and encrypting storage | The whole-cluster boundary of [§6.5](#65-where-a-tenants-control-plane-and-datastore-run) | Per-container measurement, signed launch policy and per-workload key release; the datastore, key service, load balancer and DNS are inside and part of the same attested system |
@@ -486,7 +510,18 @@ The rows that specify this architecture, by project. Each project's SPEC is the 
 
 | Project | Rows |
 |---|---|
-| go-qrdb | `etcd-txn`, `etcd-range-delete`, `etcd-watch`, `etcd-status`, `etcd-kubernetes-conformance`, `replica-filter` |
-| go-xkms | `attested-key-release`, `attested-workload-identity`, `confidential-vm-appraisal`, `image-key-wrap`, `kubernetes-pki`, `kubernetes-kms-plugin`, `kubernetes-token-signer` |
-| go-quicbaas | `services`, `container-runtime`, `declarative-placement`, `oci-registry` (shaped for the unit model); `native-descriptor`, `service-scale`, `unit-composition`, `unit-health`, `service-jobs`, `unit-config`, `unit-identity`, `unit-isolation`, `image-encryption`, `kubernetes-cri`, `kubernetes-build-tag` |
-| go-trusted-platform | [`service-vip`](../service-vip/README.md), [`service-ingress`](../service-ingress/README.md), [`workload-network-policy`](../workload-network-policy/README.md), [`confidential-node`](../confidential-node/README.md), [`confidential-recovery`](../confidential-recovery/README.md), [`tdx`](../tdx/README.md), [`attestation-api`](../attestation-api/README.md), [`descriptor-apply`](../descriptor-apply/README.md), [`kubernetes-assess`](../kubernetes-assess/README.md), [`kubernetes-import`](../kubernetes-import/README.md), [`kubernetes-api`](../kubernetes-api/README.md), [`kubernetes-controllers`](../kubernetes-controllers/README.md), [`kubernetes-compatibility`](../kubernetes-compatibility/README.md), [`kubernetes-node-image`](../kubernetes-node-image/README.md), [`kubernetes-cluster`](../kubernetes-cluster/README.md), [`kubernetes-network`](../kubernetes-network/README.md), [`kubernetes-csi`](../kubernetes-csi/README.md), [`kubernetes-dns`](../kubernetes-dns/README.md), [`kubernetes-upgrade`](../kubernetes-upgrade/README.md), [`kubernetes-conformance`](../kubernetes-conformance/README.md), [`workload-host-role`](../workload-host-role/README.md), [`attested-capability-records`](../attested-capability-records/README.md), [`cross-provider-placement`](../cross-provider-placement/README.md), [`signed-usage-records`](../signed-usage-records/README.md); with `sev-snp` and `volume` |
+| go-qrdb | `etcd-txn`, `etcd-range-delete`, `etcd-watch`, `etcd-status`, `etcd-kubernetes-conformance`, `serving-set-placement`, `firstboot-seed`; with `etcd-compatibility`, `strict-tenant-isolation` and `replica-forwarding` |
+| go-xkms | `attested-key-release`, `attested-workload-identity`, `confidential-vm-appraisal`, `attested-cluster-join`, `luks-key-release`, `image-key-wrap`, `kubernetes-pki`, `kubernetes-kms-plugin`, `kubernetes-token-signer`, `kubernetes-pod-certificates`, `ele-endorsement`, `seed-signing`, `state-key-provider`, `ca-continuity` |
+| go-quicbaas | `services`, `container-runtime`, `declarative-placement`, `oci-registry`, `service-policy`, `measured-launch`, `orchestration-volumes`, `deployment` (shaped for the unit model and the deploy path); `native-descriptor`, `service-scale`, `unit-composition`, `unit-health`, `service-jobs`, `unit-config`, `unit-identity`, `unit-isolation`, `image-encryption`, `kubernetes-cri`, `kubernetes-build-tag`, `measurement-register`, `remote-xkms`, `remote-qrdb`, `node-package`, `seed`, `iac-contract`, `writer-class`, `state-backend`, `iac-contract-extended`, `fleet-node-enrolment`, `openapi-generated` |
+| go-luks2 | `integrity`, `online-key-rotation` |
+| go-trusted-platform | [`service-vip`](../service-vip/README.md), [`service-ingress`](../service-ingress/README.md), [`workload-network-policy`](../workload-network-policy/README.md), [`confidential-node`](../confidential-node/README.md), [`confidential-recovery`](../confidential-recovery/README.md), [`tdx`](../tdx/README.md), [`attestation-api`](../attestation-api/README.md), [`descriptor-apply`](../descriptor-apply/README.md), [`kubernetes-assess`](../kubernetes-assess/README.md), [`kubernetes-import`](../kubernetes-import/README.md), [`kubernetes-api`](../kubernetes-api/README.md), [`kubernetes-controllers`](../kubernetes-controllers/README.md), [`kubernetes-compatibility`](../kubernetes-compatibility/README.md), [`kubernetes-node-image`](../kubernetes-node-image/README.md), [`kubernetes-cluster`](../kubernetes-cluster/README.md), [`kubernetes-network`](../kubernetes-network/README.md), [`kubernetes-csi`](../kubernetes-csi/README.md), [`kubernetes-dns`](../kubernetes-dns/README.md), [`kubernetes-upgrade`](../kubernetes-upgrade/README.md), [`kubernetes-conformance`](../kubernetes-conformance/README.md), [`kubernetes-commands`](../kubernetes-commands/README.md), [`tenant-isolation-class`](../tenant-isolation-class/README.md), [`seed-bootstrap`](../seed-bootstrap/README.md), [`seed-trust-measurement`](../seed-trust-measurement/README.md), [`platform-iac-contract`](../platform-iac-contract/README.md), [`platform-writer-class`](../platform-writer-class/README.md), [`platform-provider-seam`](../platform-provider-seam/README.md), [`provider-onboarding-module`](../provider-onboarding-module/README.md), `public-surface-stability`, [`workload-host-role`](../workload-host-role/README.md), [`attested-capability-records`](../attested-capability-records/README.md), [`cross-provider-placement`](../cross-provider-placement/README.md), [`signed-usage-records`](../signed-usage-records/README.md); with `sev-snp`, `volume`, `registry`, `compute` and `attestation` |
+
+The contracts the rows cite, each written once:
+
+| Contract | Where |
+|---|---|
+| Unit and native descriptor schema | go-quicbaas `docs/native-descriptor/engineering.md` |
+| Policy model | go-quicbaas `docs/service-policy/engineering.md` |
+| Evidence and key-release protocol | go-xkms `docs/attested-key-release/engineering.md` |
+| Workload identity | go-xkms `docs/attested-workload-identity/engineering.md` |
+| Provider capability record and usage record | [../p2p/contract.md](../p2p/contract.md) |

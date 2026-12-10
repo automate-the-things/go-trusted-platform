@@ -9,4 +9,4 @@ The evidence behind the API front's compatibility statement. The claim is the pu
 
 ## Acceptance
 
-Publish the kind-and-field matrix (supported, supported with a stated difference, refused), the result of installing a fixed corpus of public Helm charts unmodified, and the upstream end-to-end pass list with a reason for every skipped test, each produced by a scheduled CI job.
+Publish the API-compatible front's evidence: the kind-and-field matrix (supported, supported with a stated difference, refused), the result of installing a fixed corpus of public Helm charts unmodified, and the upstream end-to-end pass list with a reason for every skipped test, each produced by a scheduled CI job. The evidence is the counts and the lists; it is never presented as a conformance result.

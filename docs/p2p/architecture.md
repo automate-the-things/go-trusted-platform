@@ -208,10 +208,15 @@ forms.
   rung: a dedicated Raft group per database, in the tenant's own isolated
   store. The rung is set when the tenant is created and cannot change once the
   tenant holds data.
-- The rung's Raft log is encrypted under the tenant's key before another
-  operator hosts a cell (go-qrdb `tenant-log-encryption`).
+- Before another operator hosts a cell replica, three conditions hold: every
+  Raft group of the tenant logs to a dedicated log under the tenant's key
+  (go-qrdb `strict-tenant-isolation`), the hosting node is a confidential
+  node, and the tenant key is released to it only on appraisal. Log
+  encryption alone does not exclude the hosting operator, because every
+  replica applies entries in memory.
 - Placement is constrained by operator, site, hardware vendor and jurisdiction
-  through go-qrdb's replica filter, chosen unpredictably and verifiably.
+  through go-qrdb `serving-set-placement`, chosen unpredictably and
+  verifiably.
 - Replicas are ephemeral: a replica joins with a fresh attestation and takes
   state from the group, never from its own disk.
 - Reconfiguration is logged and gated on attestation, one member at a time.

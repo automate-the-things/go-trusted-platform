@@ -24,7 +24,6 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **kms** — keys on TPM, PKCS#11, cloud KMS or software through the stack's key management — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **ntp** — trustworthy node time — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **proxy** — an attestation-aware reverse proxy — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
-- **registry** — an OCI registry authenticated by TPM attestation — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **sdn** — the switch port enforces the zone the device's IDevID decides — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **secrets** — secret URIs resolved in configuration — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **security** — rate limiters, input validators and the embedded OPA engine — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
@@ -57,6 +56,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **bootstrap** — the FIPS Noise bootstrap listener — [#518](../../issues/518) — open
 - **daemon** — MCP refuses anonymous enumeration and every tool has a permission — [#412](../../issues/412) — open
 - **installer** — root seal on `luks-root` and offline unseal from the `.tpmpolicy` binding record — [#720](../../issues/720) — blocked: waits on the go-quicbaas tag that carries go-xkms#1443 step 3
+- **registry** — the daemon starts the registry with TLS and the attestation gate on and no registry key on disk; the copy is removed when go-quicbaas `oci-registry` lands — [SPEC Features](docs/SPEC.md#features) — open
 - **luks** — the LUKS service on a real backend — [#647](../../issues/647) — open
 - **policy-engines** — `pkg/sdn/policy` folded into one of the two engines (access → go-qrdb ABAC through the SDK, evidence → OPA) — [docs/sdn/](docs/sdn/) — open
 - **policy-engines** — Rego policies held in the datastore and served through the go-quicbaas SDK, with the embedded set as the floor; ruled option A: go-qrdb ABAC answers every access question, OPA every evidence question including image admission and workload compliance — [docs/security/](docs/security/) — open
@@ -72,6 +72,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **pi-node-roles** — control-plane, compute and gateway templates for raspberrypi — [Raspberry Pi templates](configs/platform/templates/dedicated/raspberrypi/README.md) — open
 - **ha-raft-template** — the three-node control plane — [configs/platform/templates/README.md](configs/platform/templates/README.md) — open
 - **platform-agents** — the infrastructure operations profile: the platform's own agents for trusted computing, provisioning, fleet monitoring and upgrades, on the go-quicbaas profile seam (ruling 1158); not started — [SPEC Features](docs/SPEC.md#features) — open
+- **public-surface-stability** — every public surface listed with its version and guarded against incompatible change from the version 1 release-candidate freeze — [SPEC Features](docs/SPEC.md#features) — open
 - **p2p-legacy-removal** — the unwired libp2p code, the `platform_p2p` tag and `WITH_P2P`, the DHT IPAM backend and its `dht` name, and the gateway's self-reported reputation, age and uptime gate removed — [docs/p2p/](docs/p2p/README.md) — open
 - **sev-snp** — SEV-SNP guest attestation reports appraised as RFC 9334 Evidence, the report and AMD chain verified by go-xkms through the go-quicbaas SDK; not started — [SPEC Features](docs/SPEC.md#features) — blocked: waits for the HPE DL380 Gen10 Plus v2 to arrive
 - **sev-snp** — SEV-SNP guests on the compute QEMU/KVM provider, with the guest's vTPM bound to its SNP report; not started — [SPEC Features](docs/SPEC.md#features) — blocked: waits for the HPE DL380 Gen10 Plus v2 to arrive
@@ -114,6 +115,14 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **kubernetes-dns** — the cluster zone served by the platform DNS — [docs/kubernetes-dns/](docs/kubernetes-dns/README.md) — open
 - **kubernetes-upgrade** — control-plane upgrades as releases, nodes replaced, version skew refused — [docs/kubernetes-upgrade/](docs/kubernetes-upgrade/README.md) — open
 - **kubernetes-conformance** — the CNCF conformance suite run per supported minor in a scheduled job, results published — [docs/kubernetes-conformance/](docs/kubernetes-conformance/README.md) — open
+- **kubernetes-commands** — the `platformctl kube` command group behind the `kubernetes` tag, with no Kubernetes module linked into `platformctl`; design only — [docs/kubernetes-commands/](docs/kubernetes-commands/README.md) — open
+- **tenant-isolation-class** — two tenant isolation classes: confined to a serving set on the shared network, or a dedicated cluster; design only — [docs/tenant-isolation-class/](docs/tenant-isolation-class/README.md) — open
+- **seed-bootstrap** — platformctl bootstrap hydrates the control plane with the stack's one signed seed kind; design only — [docs/seed-bootstrap/](docs/seed-bootstrap/README.md) — open
+- **seed-trust-measurement** — the seed trust key in the measured boot configuration and the reference values; design only — [docs/seed-trust-measurement/](docs/seed-trust-measurement/README.md) — open
+- **platform-iac-contract** — every platform object kind meets the infrastructure-as-code contract on every transport and in the SDK; design only — [docs/platform-iac-contract/](docs/platform-iac-contract/README.md) — open
+- **platform-writer-class** — every platform object records one writer class and refuses a change from another; design only — [docs/platform-writer-class/](docs/platform-writer-class/README.md) — open
+- **platform-provider-seam** — the SDK surface the platform's OpenTofu provider consumes; design only — [docs/platform-provider-seam/](docs/platform-provider-seam/README.md) — open
+- **provider-onboarding-module** — one module a hosting provider applies once, ending with its node's capability record published; design only — [docs/provider-onboarding-module/](docs/provider-onboarding-module/README.md) — open
 - **android-ota** — Android and secure OTA updates; design only — [docs/firmware/android.md](docs/firmware/android.md) — open
 - **hosted-control-plane** — hosted control plane; not started — [SPEC Features](docs/SPEC.md#features) — open
 - **hsm-device-lifecycle** — provisioning and attestation of HSM devices, the NXP FRDM-IMX95-PRO first; not started — [#884](../../issues/884) — open

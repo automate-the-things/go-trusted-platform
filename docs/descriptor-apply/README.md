@@ -9,4 +9,4 @@ The command half of the infrastructure-as-code path; the stored desired state an
 
 ## Acceptance
 
-`platformctl apply -f` submits a set of descriptors signed with the tenant's release key, `platformctl diff` shows desired against running state, and `platformctl apply --prune` removes what the set no longer declares; an unsigned or wrongly signed descriptor is refused, and the commands work in a build without the `kubernetes` tag.
+`platformctl apply -f` sends a descriptor set signed with the tenant's release key to the descriptor service on every transport, `platformctl diff` shows desired against running state, and `platformctl apply --prune` removes what the set no longer declares; the commands print what the go-quicbaas service plane reports, and the platform keeps no desired state of its own. An unsigned or wrongly signed descriptor is refused, and the commands work in a build without the `kubernetes` tag. Seam: go-quicbaas `native-descriptor`; the schema is the unit and native descriptor schema (go-quicbaas `docs/native-descriptor/engineering.md`).

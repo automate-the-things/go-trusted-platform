@@ -9,4 +9,4 @@ The CRI runtime attaches each sandbox to the SDN; the platform routes it in the 
 
 ## Acceptance
 
-Take Pod and service ranges from the tenant's IPAM so they never overlap in the tenant's VRF, and let Pods reach each other across nodes through the in-guest OVS instance with no second overlay, no CNI plugin and no kube-proxy.
+Take Pod and service ranges from the tenant's IPAM so they never overlap in the tenant's VRF, and let Pods reach each other across nodes through the in-guest OVS instance, attached through the go-quicbaas `SandboxNetworkAttacher` seam, with no second overlay, no CNI plugin and no kube-proxy. Depends on tenant VRFs (`tenant`) and the overlay service (`gateway`).

@@ -31,11 +31,11 @@
 | 3 | go-quicraft | `fault-model`, `formal-model` | D |
 | 4 | go-qrdb | The network-model page (settles open decision D1), before any other network page in go-qrdb, go-xkms or here | A |
 | 5 | go-qrdb | Per-tenant isolated stores: `tenant-isolated-by-default` (no shared tenant store; every tenant in its own store, in every build) and `strict-tenant-isolation` complete | D |
-| 6 | go-qrdb | `tenant-log-encryption`, `ephemeral-replica-join`, `placement-constraints`, `governed-activation`, `log-cosigning`, the network-wide log, `rolling-upgrades`, `wire-version` | D |
+| 6 | go-qrdb | `strict-tenant-isolation` (the dedicated log under the tenant's key), `ephemeral-replica-join`, `serving-set-placement`, `governed-activation`, `log-cosigning`, the network-wide log, `rolling-upgrades`, `wire-version` | D |
 | 7 | go-qrdb | `directory-discovery`, over the routing library | E |
 | 8 | Directory routing library | Repository, layer, SPEC, the library | E |
 | 9 | go-xkms | go-qrdb pin moved; `transparency-log` complete; `device-configuration` extended; `operation-signatures` | C |
-| 10 | go-xkms | `log-entry-kinds`, `governance`, `threshold-ca`, `ca-suites`, `custody-binding`, `confidential-vm-verifier`, `cose-ml-dsa`, `continuous-attestation` | D |
+| 10 | go-xkms | `log-entry-kinds`, `governance`, `threshold-ca`, `ca-suites`, `custody-binding`, `confidential-vm-appraisal`, `cose-ml-dsa`, `continuous-attestation` | D |
 | 11 | trusted-firmware | `signed-object-verification`; the signing command only on the owner's word (D14) | C, D |
 | 12 | go-quicbaas | Re-exports of 9 and 11; the tenant isolation type passed through, never left empty | C |
 | 13 | go-quicbaas | Re-exports of 5 to 7 and 10; the registry's published scope; search (if D8 places it here) | D, E |

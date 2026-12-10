@@ -9,4 +9,4 @@ The second confidential-VM hardware type, after SEV-SNP. The verifier side is go
 
 ## Acceptance
 
-Attest and run Intel TDX confidential guests with the same node lifecycle as `sev-snp`: the TD quote is appraised by go-xkms through the go-quicbaas SDK, launch measurements go to a guest-owned register, and a TDX node meets the `confidential-node` requirements.
+Attest and run Intel TDX confidential guests with the same node lifecycle as `sev-snp`, after it: the TD quote is appraised by go-xkms through the go-quicbaas SDK, launch measurements go to a TDX runtime register through go-quicbaas `measurement-register`, a TDX node meets the `confidential-node` requirements, and the `vm` evidence policy's confidential-VM input is set from the appraised platform class, never from the instance's own statement.

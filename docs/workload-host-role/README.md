@@ -9,4 +9,4 @@ A rule role on the peer-to-peer network for nodes that host other parties' units
 
 ## Acceptance
 
-Grant a node the workload-host role by rule (a qualifying confidential hardware class, the governed node-image measurement, a minimum score), withdraw it the moment the node stops meeting the rule, and place another party's units only on nodes that hold it; a node without confidential hardware never holds it.
+Grant a node the workload-host role by rule (a qualifying confidential hardware class, the governed node-image measurement, a minimum score), read from the node's capability record in the network contract (`docs/p2p/contract.md`), withdraw it the moment the node's verdict fails or goes stale, and place another party's units only on nodes that hold it; a node without confidential hardware never holds it. go-quicbaas placement enforces the role; the platform reads and presents it.

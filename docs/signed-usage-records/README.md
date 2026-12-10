@@ -9,4 +9,4 @@ Gives providers and consumers a shared, provable record of what was allocated. I
 
 ## Acceptance
 
-Record each allocation (node class, memory, storage, time) as a usage record signed by the provider's node and countersigned by the consumer's control plane, appended to a log in which both can prove inclusion; the records are evidence only, settlement happens outside the network, and the network carries no payment.
+Record each allocation (allocation class, memory, storage, interval) as the usage record of the network contract (`docs/p2p/contract.md`): signed by the provider's node, countersigned by the consumer's control plane, chained to the previous record and appended to a log in which both can prove inclusion; the records are evidence only and carry no price, settlement happens outside the network, and the network carries no payment.

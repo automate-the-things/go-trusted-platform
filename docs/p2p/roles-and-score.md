@@ -15,6 +15,7 @@
 | Log node | Holds the trust log's Raft group | Seat |
 | CA issuer | Holds a CA share or a pool key | Seat |
 | Scanner | Runs posture scans (§4) | Rule |
+| Workload host | Runs another party's units | Rule |
 | Gateway | Serves first contact on the anycast address | Seat |
 | Governance | Votes on governed lists | Seat |
 
@@ -29,8 +30,14 @@
   measurement. A seat is removed by a vote, or lapses with the node's
   admission ([admission.md](admission.md) §3).
 - **Enforcement.** The capability's owner refuses a node without the role:
-  go-qrdb placement for cell hosts, go-xkms for co-signers, issuers and log
-  nodes, `gatewayd` for gateways ([launch-stages.md](launch-stages.md) §4).
+  go-qrdb placement for cell hosts, go-quicbaas placement for workload hosts,
+  go-xkms for co-signers, issuers and log nodes, `gatewayd` for gateways
+  ([launch-stages.md](launch-stages.md) §4).
+- **Workload hosts.** The rule's hardware class is a confidential class
+  (`sev-snp` or `tdx`), read with the node-image measurement from the node's
+  capability record ([contract.md](contract.md) §12). A node without
+  confidential hardware never holds the role, and no other party's unit is
+  placed on a node without it (row `workload-host-role`).
 
 ## 2. The score
 
