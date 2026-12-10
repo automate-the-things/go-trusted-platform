@@ -189,6 +189,49 @@ func TestContainerPolicyEvaluator_LoadPolicies_AllOrNone(t *testing.T) {
 	}
 }
 
+// A reload that fails keeps the earlier set in force: custom a is loaded,
+// then a reload with a unchanged and a broken b fails, and a still denies.
+func TestContainerPolicyEvaluator_LoadPolicies_FailedReloadKeepsEarlierSet(t *testing.T) {
+	dir := t.TempDir()
+	for _, sub := range []string{"a", "b"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a", "ns.rego"), []byte(customModule), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	engine := newSharedEngine(t)
+	evaluator, err := NewContainerPolicyEvaluator(PolicyConfig{CustomPolicyDir: dir}, engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer evaluator.Close()
+	ctx := context.Background()
+	if err := evaluator.LoadPolicies(ctx); err != nil {
+		t.Fatalf("first LoadPolicies: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "b", "bad.rego"), []byte("not rego!!!"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := evaluator.LoadPolicies(ctx); !errors.Is(err, ErrPolicyLoadFailed) {
+		t.Fatalf("reload: got %v, want ErrPolicyLoadFailed", err)
+	}
+
+	const name = "container_custom_a_ns"
+	if _, err := engine.GetPolicy(name); err != nil {
+		t.Fatalf("a failed reload removed %s from the shared engine: %v", name, err)
+	}
+	decision, err := evaluator.Evaluate(ctx, OPAPolicyInput{Namespace: "blocked"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decision.Allow || !slices.Contains(decision.Denied, name+": namespace blocked") {
+		t.Errorf("after a failed reload: got %+v, want a denial from %s", decision, name)
+	}
+}
+
 // TestContainerPolicyEvaluator_DangerousCapabilities_Denied: two dangerous
 // capabilities give one denial each; the container engine's helper rule
 // conflicted on two, the module was skipped and the container allowed.
