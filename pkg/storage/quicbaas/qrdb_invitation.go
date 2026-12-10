@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
@@ -62,9 +63,54 @@ func (d *QRDBInvitationDAO) GetByToken(ctx context.Context, token string) (*enti
 	return d.queryOne(ctx, "Token", token)
 }
 
-// GetByEmail returns the invitation for email; the Email index folds case.
-func (d *QRDBInvitationDAO) GetByEmail(ctx context.Context, email string) (*entities.Invitation, error) {
-	return d.queryOne(ctx, "Email", email)
+// GetByEmail returns tenantID's pending invitation for email; the Email index
+// folds case. The Email index is not unique: one address can be invited by
+// several tenants and more than once by one tenant, so every entry for the
+// address is read and the pending one of tenantID is chosen (see
+// selectPendingInvitation). An invitation of another tenant is never returned.
+func (d *QRDBInvitationDAO) GetByEmail(ctx context.Context, tenantID, email string) (*entities.Invitation, error) {
+	var candidates []*entities.Invitation
+	for page := 1; ; page++ {
+		result, err := d.dao.PageByIndex(ctx, "Email", email, quicbaassdk.QRDBPageQuery{
+			Page:     page,
+			PageSize: qrdbInvitationPageSize,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("qrdb invitation dao: page Email: %w", err)
+		}
+		candidates = append(candidates, result.Entities...)
+		if len(result.Entities) < qrdbInvitationPageSize || page*qrdbInvitationPageSize >= result.Total {
+			break
+		}
+	}
+	if invitation := selectPendingInvitation(candidates, tenantID, email, time.Now()); invitation != nil {
+		return invitation, nil
+	}
+	return nil, ErrNotFoundByIndex{EntityType: entityTypeInvitation, IndexField: "Email", Value: email}
+}
+
+// selectPendingInvitation returns, among candidates, the invitation of
+// tenantID for email (case folded) whose status is pending and which has not
+// expired at now. When several qualify, the most recently created wins (then
+// the highest ID). It returns nil when none qualifies.
+func selectPendingInvitation(candidates []*entities.Invitation, tenantID, email string, now time.Time) *entities.Invitation {
+	var chosen *entities.Invitation
+	for _, invitation := range candidates {
+		if invitation == nil || invitation.TenantID != tenantID || !strings.EqualFold(invitation.Email, email) {
+			continue
+		}
+		if invitation.Status != entities.InvitationStatusPending {
+			continue
+		}
+		if !invitation.ExpiresAt.IsZero() && !invitation.ExpiresAt.After(now) {
+			continue
+		}
+		if chosen == nil || invitation.CreatedAt.After(chosen.CreatedAt) ||
+			(invitation.CreatedAt.Equal(chosen.CreatedAt) && invitation.ID > chosen.ID) {
+			chosen = invitation
+		}
+	}
+	return chosen
 }
 
 func (d *QRDBInvitationDAO) queryOne(ctx context.Context, field, value string) (*entities.Invitation, error) {

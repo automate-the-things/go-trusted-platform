@@ -66,7 +66,7 @@ type stubInvitationDAO struct{ stubDAO[*entities.Invitation] }
 func (s stubInvitationDAO) GetByToken(ctx context.Context, token string) (*entities.Invitation, error) {
 	return nil, datastore.ErrRecordNotFound
 }
-func (s stubInvitationDAO) GetByEmail(ctx context.Context, email string) (*entities.Invitation, error) {
+func (s stubInvitationDAO) GetByEmail(ctx context.Context, tenantID, email string) (*entities.Invitation, error) {
 	return nil, datastore.ErrRecordNotFound
 }
 func (s stubInvitationDAO) GetByTenant(ctx context.Context, tenantID string) ([]*entities.Invitation, error) {

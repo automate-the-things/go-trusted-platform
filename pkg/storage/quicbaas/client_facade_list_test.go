@@ -198,13 +198,13 @@ func TestClient_FacadeTypesRoundTripDAOAndClient(t *testing.T) {
 	}
 	assert.Contains(t, listedIDs, uint64(77))
 
+	// A facade type's index lookups go through its qrdb DAO; Client.Query
+	// refuses rather than return rows that ignore the index value.
 	queried, err := client.Query(ctx, "User", "email", []byte("client@example.com"), 0)
-	require.NoError(t, err)
-	queriedIDs := make([]uint64, 0, len(queried))
-	for _, e := range queried {
-		queriedIDs = append(queriedIDs, e.ID)
-	}
-	assert.Contains(t, queriedIDs, uint64(77))
+	var refused ErrFacadeIndexQuery
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, ErrFacadeIndexQuery{EntityType: "User", IndexField: "email"}, refused)
+	assert.Nil(t, queried)
 
 	// (c) Registration and WebAuthn.
 	regDAO, err := factory.RegistrationDAO()
@@ -261,10 +261,15 @@ func TestClient_FacadeCRUDUsesSlashKeys(t *testing.T) {
 	assert.False(t, found)
 	assert.Nil(t, data)
 
-	queried, err := c.Query(ctx, "User", "id", nil, 0)
-	require.NoError(t, err)
-	require.Len(t, queried, 1)
-	assert.Equal(t, uint64(5), queried[0].ID)
+	// Query on a facade type is refused for every facade type, before any
+	// read of the store.
+	for _, typ := range facadeEntityTypes {
+		queried, err := c.Query(ctx, typ, "Email", []byte("x@example.com"), 0)
+		var refused ErrFacadeIndexQuery
+		require.ErrorAs(t, err, &refused, "Query(%s)", typ)
+		assert.Equal(t, typ, refused.EntityType)
+		assert.Nil(t, queried)
+	}
 
 	require.NoError(t, c.Delete(ctx, "User", 5, 0))
 	assert.NotContains(t, store.data, "User/5")

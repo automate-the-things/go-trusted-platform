@@ -1226,13 +1226,13 @@ func TestInvitationDAO_GetByEmail_InvalidJSON_Skipped(t *testing.T) {
 
 	mock.SetData(entityTypeInvitation, 1, []byte("not-json"))
 
-	inv := &dsentities.Invitation{ID: 2, Token: "tok", Email: "target@test.com"}
+	inv := &dsentities.Invitation{ID: 2, Token: "tok", TenantID: "t1", Email: "target@test.com", Status: dsentities.InvitationStatusPending}
 	data, _ := json.Marshal(inv)
 	mock.SetData(entityTypeInvitation, 2, data)
 
 	mock.QueryError = errors.New("no index")
 
-	retrieved, err := dao.GetByEmail(ctx, "target@test.com")
+	retrieved, err := dao.GetByEmail(ctx, "t1", "target@test.com")
 	require.NoError(t, err)
 	assert.Equal(t, "target@test.com", retrieved.Email)
 }
