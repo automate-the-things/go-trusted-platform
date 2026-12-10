@@ -2779,15 +2779,16 @@ func TestRestart_AnUnservingChildsNotifySocketIsClosed(t *testing.T) {
 }
 
 // provisioningConfig enables the three sections the provisioning process
-// hosts. None of them has a backend yet, so in process each one is a
-// refusal; sup is nil for a gateway with the process model off.
+// hosts; sup is nil for a gateway with the process model off.
 func provisioningConfig(sup gateway.ServiceSupervisor) *gateway.GatewayConfig {
 	return &gateway.GatewayConfig{
-		Enabled:    true,
-		ID:         "gw-provisioning",
-		Edge:       &gateway.EdgeConfig{Enabled: true, MaxDevices: 16, MaxServices: 16},
-		DHCP:       &gateway.DHCPServiceConfig{Enabled: true, Interface: "eth1"},
-		PXE:        &gateway.PXEServiceConfig{Enabled: true, HTTPPort: 8080},
+		Enabled: true,
+		ID:      "gw-provisioning",
+		Edge:    &gateway.EdgeConfig{Enabled: true, Listen: "127.0.0.1:9443", MaxDevices: 16, MaxServices: 16},
+		DHCP:    &gateway.DHCPServiceConfig{Enabled: true, Interface: "eth1", Zone: "provisioning"},
+		PXE: &gateway.PXEServiceConfig{
+			Enabled: true, Interface: "eth1", KernelPath: "/srv/boot/vmlinuz", InitrdPath: "/srv/boot/initrd.img", HTTPPort: 8080,
+		},
 		Supervisor: sup,
 	}
 }
@@ -2860,15 +2861,18 @@ func TestProvisioning_TheParentRelaysEverySectionToItsChild(t *testing.T) {
 	}
 }
 
-func TestProvisioning_WithoutTheModelTheSectionsAreRefusedInProcess(t *testing.T) {
+func TestProvisioning_WithoutTheModelTheSectionsAreBuiltInProcess(t *testing.T) {
 	gw := newProvisioningGateway(t, provisioningConfig(nil))
 
 	err := gw.Start(testContext(t))
 
+	// With the model off the sections are built in this process; with no
+	// host runtime injected the first one the walk reaches fails its start.
+	var missing *gateway.ErrRuntimeMissing
+	require.ErrorAs(t, err, &missing, "with the model off the section is built in process")
+	assert.Equal(t, gateway.ServiceEdge, missing.Service, "the first provisioning section the walk reaches")
 	var unavailable *gateway.ErrServiceUnavailable
-	require.ErrorAs(t, err, &unavailable, "with the model off the in-process refusal stops the start, as before")
-	assert.Equal(t, gateway.ServiceEdge, unavailable.Service, "the first provisioning section the walk reaches")
-	assert.NotEmpty(t, unavailable.Reason)
+	assert.NotErrorAs(t, err, &unavailable, "no provisioning section is a refusal any more")
 }
 
 func TestProvisioning_ADeadChildIsUnhealthyAndRestartedUntilTheBudgetIsSpent(t *testing.T) {
