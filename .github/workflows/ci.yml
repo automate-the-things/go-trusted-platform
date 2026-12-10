@@ -15,6 +15,7 @@
 # CI Gate passes a docs-tier skip only off the full tier, as the tier tests
 # pin, so a ci:full PR keeps every scope off as before. merge_group, push and
 # schedule runs never read CODE_PATTERN and run every job.
+# ruling 1906: the image job no longer builds the unused integration image, and integration-image no longer exports a GitHub Actions BuildKit cache nothing hit.
 # v1.83.0 (2026-12-09, Tenant Agent order 05:35Z: runner capacity limits
 # every merge; a pull request with a change request at its head runs
 # nothing until a new head arrives). `Hold a pull request run` also reads
@@ -2046,11 +2047,6 @@ jobs:
           echo "apk_index_sum=$sum" >> "$GITHUB_OUTPUT"
           echo "apt_refresh=$refresh" >> "$GITHUB_OUTPUT"
 
-      # CUSTOMIZE: IT_WARM_CACHE=0 names the integration stage, the image
-      # `trivy image` scans (make docker-build-integration).
-      - name: Name the integration image
-        run: echo "IT_IMAGE=$(make -s it-image IT_WARM_CACHE=0)" >> "$GITHUB_ENV"
-
       # Creates the builder once per daemon and reuses it after; a second
       # create or bootstrap racing a concurrent job's is retried. No job
       # clears the shared daemon's cache: that drops other jobs' pull
@@ -2072,78 +2068,6 @@ jobs:
           for v in GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
             if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
           done
-
-      # ci-standard.md §9: an image the daemon already holds under this
-      # content tag is reused; a missing one is built once. The lease, a
-      # created container on the image id, spans only that build and the
-      # `docker save` trivy scans: the release step below ends it before the
-      # toolchain build and the suites, so the reaper is never kept
-      # from an image for the hours they take.
-      # CI Wave 1: on a pull request, only when an IT_INPUTS_PATTERN file
-      # changed (preflight's it_inputs); IT_LEASE then stays unset, which the
-      # release and tear-down steps tolerate.
-      - name: Lease the integration image
-        if: ${{ needs.preflight.outputs.it_inputs != 'false' }}
-        run: |
-          lease="go-trusted-platform-ci-lease-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-          image_lock() {
-            local lock=${1:-go-trusted-platform-ci-image-lock} stale=${2:-600} base=go-trusted-platform-ci-image-lock:base held at t i
-            for ((i = 0; i < stale + 60; i++)); do
-              docker image inspect "$base" >/dev/null 2>&1 ||
-                head -c 1024 /dev/zero | docker import - "$base" >/dev/null 2>&1 || true
-              IMAGE_LOCK_ID=$(docker create --pull never --name "$lock" "$base" true 2>/dev/null) && return 0
-              IMAGE_LOCK_ID=
-              if read -r held at < <(docker container inspect -f '{{.Id}} {{.Created}}' "$lock" 2>/dev/null) &&
-                [ -n "$at" ] && t=$(date -d "$at" +%s 2>/dev/null) && [ $(($(date +%s) - t)) -ge "$stale" ]; then
-                echo "removing the stale image lock $lock (created $at)"
-                docker rm "$held" >/dev/null 2>&1 || true
-                continue
-              fi
-              sleep 1
-            done
-            echo "::error::the image lock $lock was not free within $((stale + 60)) s (stale age $stale s)"
-            return 1
-          }
-          image_unlock() {
-            [ -z "${IMAGE_LOCK_ID:-}" ] || docker rm "$IMAGE_LOCK_ID" >/dev/null 2>&1 || true
-            IMAGE_LOCK_ID=
-          }
-          take_lease() {
-            id=$(docker image inspect -f '{{.Id}}' "$IT_IMAGE" 2>/dev/null) || return 1
-            docker create --pull never --name "$lease" "$id" true >/dev/null || return 1
-            [ "$(docker image inspect -f '{{.Id}}' "$IT_IMAGE" 2>/dev/null)" = "$id" ] && return 0
-            docker rm "$lease" >/dev/null 2>&1 || true
-            return 1
-          }
-          declare -f image_lock image_unlock take_lease > "$RUNNER_TEMP/image-lock.sh"
-          trap image_unlock EXIT
-          image_lock go-trusted-platform-ci-image-lock 600 || exit 1
-          if ! take_lease; then
-            image_unlock
-            echo "integration image $IT_IMAGE is missing or went before its lease; building it once"
-            # v1.29.4 and v1.29.5: Athens first when the runner sets DEVCACHE_GOPROXY
-            # and the cache answers, `|` so any error falls through to the public
-            # proxy; "$bp" is one quoted make argument and the Makefile quotes it.
-            bp=
-            if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
-              bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
-            fi
-            make docker-build-integration ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE"
-            image_lock go-trusted-platform-ci-image-lock 600 || exit 1
-            if ! take_lease; then
-              echo "::error::the integration image $IT_IMAGE is missing after one rebuild, so this job holds no lease on it"
-              exit 1
-            fi
-          fi
-          image_unlock
-          echo "IT_LEASE=$lease" >> "$GITHUB_ENV"
-          echo "IT_LEASE_ID=$id" >> "$GITHUB_ENV"
-
-      - name: Release the integration image lease
-        if: always()
-        run: |
-          [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null
-          echo "IT_LEASE=" >> "$GITHUB_ENV"
 
       # v1.30 (fix 1): the registry cache first. A miss, or an unreachable
       # registry, falls through to the local build below.
@@ -2200,7 +2124,6 @@ jobs:
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/it-image.tar"
-          [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null 2>&1 || true
           docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
 
   # CI audit item 2: the image job's Go builds and the sdk/go unit tests,
@@ -3028,16 +2951,6 @@ jobs:
             if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
           done
 
-      # CI audit item 3: on a GitHub-hosted runner every build is cold (the
-      # apt, modules, tools and warm-cache layers rebuild each run), so the
-      # lease step's build imports and exports the BuildKit layer cache in the
-      # GitHub Actions cache (type=gha). That backend reads ACTIONS_CACHE_URL
-      # and ACTIONS_RUNTIME_TOKEN, which a run step does not see; this action
-      # exports them. A self-hosted runner keeps its builder's own cache.
-      - name: Expose the Actions cache to BuildKit
-        if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
-        uses: crazy-max/ghaction-github-runtime@04d248b84655b509d8c44dc1d6f990c879747487 # v4.0.0
-
       # ci-standard.md §9: an image the daemon already holds under this
       # content tag is reused; a missing one is built once. The image stays
       # on the daemon for the legs; no teardown removes it, and the reaper
@@ -3048,12 +2961,6 @@ jobs:
       # asks, so a build that left no image here fails this step.
       - name: Lease the integration image
         id: build
-        env:
-          # CI audit item 3: docker-build-it's BuildKit cache specs (Makefile
-          # IT_CACHE_FROM / IT_CACHE_TO), on GitHub-hosted runners only; empty
-          # elsewhere, so the build is unchanged there.
-          IT_CACHE_FROM: ${{ github.server_url == 'https://github.com' && runner.environment == 'github-hosted' && 'type=gha,scope=it-image' || '' }}
-          IT_CACHE_TO: ${{ github.server_url == 'https://github.com' && runner.environment == 'github-hosted' && 'type=gha,scope=it-image,mode=max' || '' }}
         run: |
           lease="go-trusted-platform-ci-lease-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
           image_lock() {
@@ -3098,7 +3005,7 @@ jobs:
             if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
               bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
             fi
-            make docker-build-it ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" BUILDX_CLIENT_LOAD=1 IT_CACHE_FROM="$IT_CACHE_FROM" IT_CACHE_TO="$IT_CACHE_TO"
+            make docker-build-it ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" BUILDX_CLIENT_LOAD=1
             image_lock go-trusted-platform-ci-image-lock 600 || exit 1
             if ! take_lease; then
               echo "::error::the build finished but $IT_IMAGE is not on the daemon this job uses (context $(docker context show), DOCKER_HOST=${DOCKER_HOST:-unset}); builder $BUILDX_BUILDER:"

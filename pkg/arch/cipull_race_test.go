@@ -530,7 +530,7 @@ func ciImageLockFn(t *testing.T) string {
 }
 
 // ciShellFn returns the shell function name as ci.yml defines it, checking
-// that its four copies agree.
+// that its three copies agree.
 func ciShellFn(t *testing.T, name string) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ciWorkflowFile))
@@ -551,7 +551,7 @@ func ciShellFn(t *testing.T, name string) string {
 		}
 		copies = append(copies, fn.String())
 	}
-	require.Len(t, copies, 4, "ci.yml defines %s in four steps", name)
+	require.Len(t, copies, 3, "ci.yml defines %s in three steps", name)
 	for i, c := range copies[1:] {
 		require.Equal(t, copies[0], c, "%s copy %d differs from the first", name, i+2)
 	}
