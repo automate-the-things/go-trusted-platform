@@ -796,7 +796,11 @@ func (a *RESTAdapter) FindConfigForDevice(ctx context.Context, opts FindConfigFo
 func (a *RESTAdapter) AssignProfileToDevice(ctx context.Context, opts AssignProfileToDeviceOptions) (*AssignProfileToDeviceResult, error) {
 	path := fmt.Sprintf("/api/v1/device/profiles/%s/assign", opts.ProfileID)
 
-	body, err := a.doRequest(ctx, http.MethodPost, path, opts)
+	req, err := restAssignProfileBody(opts)
+	if err != nil {
+		return nil, err
+	}
+	body, err := a.doRequest(ctx, http.MethodPost, path, req)
 	if err != nil {
 		return nil, err
 	}
@@ -806,6 +810,19 @@ func (a *RESTAdapter) AssignProfileToDevice(ctx context.Context, opts AssignProf
 		return nil, err
 	}
 	return &AssignProfileToDeviceResult{Profile: profile}, nil
+}
+
+// restAssignProfileBody builds the REST assignment body from opts in the
+// handler's own request type: AssignProfileToDeviceRequest decodes
+// profile_id as a JSON number (uint64), so the adapter's string profile ID
+// is parsed before it is sent (#3000). The tenant travels in the request's
+// tenant scope, not in this body.
+func restAssignProfileBody(opts AssignProfileToDeviceOptions) (wsdevice.AssignProfileToDeviceRequest, error) {
+	id, err := strconv.ParseUint(opts.ProfileID, 10, 64)
+	if err != nil {
+		return wsdevice.AssignProfileToDeviceRequest{}, fmt.Errorf("AssignProfileToDevice: profile id %q is not a uint64: %w", opts.ProfileID, err)
+	}
+	return wsdevice.AssignProfileToDeviceRequest{ProfileID: id, EKSerial: opts.EKSerial}, nil
 }
 
 // restLifecycleEnvelope is the success envelope around a disable or enable
