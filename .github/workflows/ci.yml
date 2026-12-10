@@ -3028,6 +3028,28 @@ jobs:
             if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
           done
 
+      # #2896: the tag of the BuildKit layer cache on the LAN registry, a hash
+      # of the inputs of the stages before `COPY . /workspace` (tools,
+      # modules, base-os, base, toolchain and integration's early layers): the
+      # Dockerfile, the tool pins, the module sums, build/tools-src, the
+      # devcontainer scripts the integration stage copies, and the package
+      # keys. Blob ids from the index, so no file is read twice. A failure
+      # leaves the key empty, which builds without the cache.
+      - name: Key the integration layer cache
+        id: itcache
+        if: env.IT_REGISTRY != ''
+        run: |
+          set -o pipefail
+          if ! key=$({
+            git ls-files -s -- build/docker/devcontainer/Dockerfile scripts/tool-pins.sh go.mod go.sum sdk/go/go.mod sdk/go/go.sum build/tools-src build/docker/devcontainer/swtpm-provision.sh build/docker/devcontainer/wait-for.sh build/docker/devcontainer/entrypoint.sh
+            echo "APT_REFRESH=$APT_REFRESH"
+            echo "APK_INDEX_SUM=$APK_INDEX_SUM"
+          } | sha256sum | cut -c1-32); then
+            echo "::warning::could not key the integration layer cache; building without it"
+            key=
+          fi
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
       # #2896: the integration-legs stage's Go build cache, which its BuildKit
       # cache mount loses with this run's own builder. Keyed on the Go version
       # (scripts/tool-pins.sh GO_IMAGE) and go.sum, plus the run id so each
@@ -3067,7 +3089,10 @@ jobs:
       # lease step's build imports and exports the BuildKit layer cache in the
       # GitHub Actions cache (type=gha). That backend reads ACTIONS_CACHE_URL
       # and ACTIONS_RUNTIME_TOKEN, which a run step does not see; this action
-      # exports them. A self-hosted runner keeps its builder's own cache.
+      # exports them. A self-hosted runner does not keep its builder's cache
+      # either: each run creates its own builder and Tear down removes it, so
+      # there the build uses a registry layer cache on the LAN registry
+      # (#2896, see the lease step).
       - name: Expose the Actions cache to BuildKit
         if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
         uses: crazy-max/ghaction-github-runtime@04d248b84655b509d8c44dc1d6f990c879747487 # v4.0.0
@@ -3084,10 +3109,18 @@ jobs:
         id: build
         env:
           # CI audit item 3: docker-build-it's BuildKit cache specs (Makefile
-          # IT_CACHE_FROM / IT_CACHE_TO), on GitHub-hosted runners only; empty
-          # elsewhere, so the build is unchanged there.
+          # IT_CACHE_FROM / IT_CACHE_TO), type=gha on GitHub-hosted runners.
+          # Empty elsewhere here; on a self-hosted runner with the LAN registry
+          # the run body sets type=registry specs (#2896).
           IT_CACHE_FROM: ${{ github.server_url == 'https://github.com' && runner.environment == 'github-hosted' && 'type=gha,scope=it-image' || '' }}
           IT_CACHE_TO: ${{ github.server_url == 'https://github.com' && runner.environment == 'github-hosted' && 'type=gha,scope=it-image,mode=max' || '' }}
+          # #2896: the layer cache tag (empty: no registry cache), and whether
+          # this run may write it: merge_group and a push to main only, never
+          # a pull request.
+          IT_LAYER_CACHE_KEY: ${{ steps.itcache.outputs.key }}
+          IT_LAYER_CACHE_WRITE: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && '1' || '' }}
+          REGISTRY_USER: ${{ secrets.CI_IMAGE_REGISTRY_USER }}
+          REGISTRY_PASSWORD: ${{ secrets.CI_IMAGE_REGISTRY_PASSWORD }}
           # #2896: the restored Go build cache; empty off github.com.
           IT_GOCACHE_CONTEXT: ${{ steps.itgocache.outputs.dir }}
         run: |
@@ -3134,7 +3167,45 @@ jobs:
             if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
               bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
             fi
-            make docker-build-it ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" BUILDX_CLIENT_LOAD=1 IT_CACHE_FROM="$IT_CACHE_FROM" IT_CACHE_TO="$IT_CACHE_TO" IT_GOCACHE_CONTEXT="$IT_GOCACHE_CONTEXT"
+            # #2896: a self-hosted runner's builder is new each run, so the
+            # stages before `COPY . /workspace` come from a registry layer cache
+            # on the LAN registry. The build's registry credential goes, as the
+            # push step's, into a Docker config made for this build under
+            # RUNNER_TEMP (no registry login command), which links the runner's
+            # contexts/ and buildx/ so the build reaches this run's builder and
+            # daemon. A missing cache tag or an unreachable registry costs a
+            # cold build, never the job: BuildKit warns on a failed import, and
+            # ignore-error=true makes a failed export a warning.
+            registry_config=
+            if [ -z "$IT_CACHE_FROM" ] && [ -n "${IT_REGISTRY:-}" ] && [ -n "$IT_LAYER_CACHE_KEY" ]; then
+              cache_ref="$IT_REGISTRY/go-trusted-platform/it-cache:$IT_LAYER_CACHE_KEY"
+              IT_CACHE_FROM="type=registry,ref=$cache_ref"
+              if [ "$IT_LAYER_CACHE_WRITE" = 1 ]; then
+                IT_CACHE_TO="type=registry,ref=$cache_ref,mode=max,ignore-error=true"
+              fi
+              registry_config=$(mktemp -d "$RUNNER_TEMP/docker-config.XXXXXX") || exit 1
+              trap 'image_unlock; rm -rf "$registry_config"' EXIT
+              docker_ctx=$(docker context show) || exit 1
+              docker_home=${DOCKER_CONFIG:-$HOME/.docker}
+              for d in contexts buildx; do
+                if [ -d "$docker_home/$d" ]; then
+                  ln -s "$docker_home/$d" "$registry_config/$d"
+                fi
+              done
+              json='' sep=''
+              if [ "$docker_ctx" != default ]; then
+                json="\"currentContext\": \"$docker_ctx\"" sep=", "
+              fi
+              if [ -n "$REGISTRY_USER" ] && [ -n "$REGISTRY_PASSWORD" ]; then
+                auth=$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_PASSWORD" | base64 | tr -d '\n') || exit 1
+                json="$json$sep\"auths\": {\"$IT_REGISTRY\": {\"auth\": \"$auth\"}}"
+              fi
+              if [ -n "$json" ]; then
+                (umask 077 && printf '{%s}\n' "$json" > "$registry_config/config.json") || exit 1
+              fi
+            fi
+            ${registry_config:+env DOCKER_CONFIG="$registry_config"} make docker-build-it ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" BUILDX_CLIENT_LOAD=1 IT_CACHE_FROM="$IT_CACHE_FROM" IT_CACHE_TO="$IT_CACHE_TO" IT_GOCACHE_CONTEXT="$IT_GOCACHE_CONTEXT"
+            [ -z "$registry_config" ] || rm -rf "$registry_config"
             echo "IT_BUILT=1" >> "$GITHUB_ENV"
             image_lock go-trusted-platform-ci-image-lock 600 || exit 1
             if ! take_lease; then
