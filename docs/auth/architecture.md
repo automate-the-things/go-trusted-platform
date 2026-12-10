@@ -842,14 +842,13 @@ gated. In every case the giveaway was reading the **handler**, not the prefix.
 | `/gateway` | `/gateway/telemetry`, `/gateway/desired-config/{id}`, `/gateway/vpn-leases/**` | A **verified mTLS client certificate**, bound to `gateway_id` |
 | `/provisioning` | `/provisioning/{config,config/nonce,sign}` | **EAB**, plus the EK for the signing route |
 | `/invitations` | `/invitations/{accept,token/{token}}` | The **invitation token itself** — an invitee has no session by construction |
-| `/pxe` | `/pxe/webhook/complete` | A **verified IDevID mTLS client certificate** (row #1695; nothing until then, #238) |
+| `/pxe` | `/pxe/webhook/complete` | An **HMAC-SHA256 of the body** under `pxe.ServiceConfig.WebhookSecret` (#240) **and** a verified mTLS device client certificate whose SHA-256 is the IDevID fingerprint recorded for the reported MAC's device (ruling 673); see [`docs/ipxe/api.md`](../ipxe/api.md) §4 |
 
 **Two of these would have caused an outage** had the prefix been gated:
 `/gateway` stops every gateway in the fleet reporting, and `/invitations`
-makes invitations unacceptable. `/pxe` was the opposite failure — its
-machine-facing half had no credential to preserve, so it could not be gated
-*or* left as it was without a decision; row #1695 put it behind the node's
-IDevID.
+makes invitations unacceptable. `/pxe` is the opposite failure — its
+machine-facing half has no credential to preserve, so it cannot be gated
+*or* left as it is without a decision.
 
 Three rules follow, and slice 3 opens with them:
 
@@ -1101,7 +1100,7 @@ all three routers carry a half whose caller has no operator session.
 |---|---|---|
 | `invitation` | list, create, read, delete, revoke | `GET /invitations/token/{token}`, `POST /invitations/accept` — **the invitation token is the credential**; the invitee has no session, which is the point of an invitation |
 | `device` | device and profile CRUD, templates, profile assignment, provisioning **session** views and fulfilment | `/device/{profile,activate,heartbeat}` — **verified mTLS client certificate**; `/provisioning/{config,config/nonce}` — **EAB**; `/provisioning/sign` — **EAB + EK**; `/provisioning/sessions/{id}/poll` — polled by the client while it waits |
-| `pxe` | service start/stop/status, and the device lifecycle including **authorize**, **quarantine**, **retry** and the provisioning-state write | `POST /pxe/webhook/complete` — **verified IDevID mTLS client certificate**; see below |
+| `pxe` | service start/stop/status, and the device lifecycle including **authorize**, **quarantine**, **retry** and the provisioning-state write | `POST /pxe/webhook/complete` — **an HMAC-SHA256 of the body** under `pxe.ServiceConfig.WebhookSecret` **and** a verified mTLS device client certificate matching the device's recorded IDevID fingerprint; see below |
 
 Two of these are worth stating plainly.
 
@@ -1110,16 +1109,21 @@ Two of these are worth stating plainly.
 one, which decides what configuration that machine boots with. It is now
 `admin`.
 
-**The PXE webhook takes the booting node's IDevID (#238, row #1695).** Its
-caller is a booting node, so it cannot take a role gate. It is mounted only
-when enabled (`pxe.ServiceConfig.WebhookEnabled`) and then only behind the
-IDevID mTLS middleware (`pkg/webservice/v1/middleware/mtls.go`): no client
-certificate, one that does not chain to the IDevID roots, or one with no
-device serial answers `401`, and with no middleware wired the route is not
-mounted. The unused `WebhookSecret` is gone from `pkg/compute/pxe/config.go`.
-The device is still identified by the MAC in the request body, not by the
-verified certificate: which record binds an IDevID to a PXE device is the
-owner's open decision ([plan](../plans/1695.md)).
+**The PXE webhook authenticates its caller with a shared secret (#240) and the device's certificate (ruling 673).** Its
+caller is a booting node, so it cannot take a role gate. It was left open by
+this campaign — the device identified by a MAC from the body, and the
+`WebhookSecret` that `pkg/compute/pxe/config.go` required read by nothing.
+Every report now carries `X-PXE-Webhook-Signature: sha256=<hex>`, the
+HMAC-SHA256 of the raw body under that secret, checked in constant time before
+the body is decoded (`pkg/webservice/v1/rest/pxe/webhook_auth.go`). A missing
+or wrong signature answers `401`, and an enabled webhook with no secret
+refuses every report. The secret proves possession, not which machine sent the
+report, so a signed report must also arrive over a verified mTLS client
+certificate whose lower-case hex SHA-256 is the IDevID fingerprint recorded for
+the device registered under the reported MAC: no client certificate answers
+`401`, an unknown MAC, a device with no fingerprint recorded, or another
+device's certificate `403`. The full refusal list is in
+[`docs/ipxe/api.md`](../ipxe/api.md) §4.
 
 #### #171: the unverified decoders are deleted, not corrected
 
@@ -1144,9 +1148,9 @@ a different carrier.
 
 Measured from the built route table (#165, #420) rather than
 from this section's earlier prose, which had gone stale twice: **six routes
-answer a request carrying no credential**, with every optional route mounted
-or not (eight until #177 took `GET /devices/config` off the table, seven until
-row #1695 put the PXE webhook behind IDevID mTLS). Every
+answer a request carrying no credential**, whether or not the optional routes
+are mounted (seven until #240 put an HMAC on the PXE webhook, eight until #177
+took `GET /devices/config` off the table). Every
 one is either blocked on a decision that is not a lane's or authenticated in
 its handler by design.
 

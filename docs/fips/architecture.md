@@ -102,3 +102,8 @@ mode). Until it is built, an operator sets `GODEBUG` by hand
   `pkg/crypto/argon2` is Argon2id whatever the mode. **Planned (#26).**
 - It does not yet offer an approved suite for the Noise bootstrap listener. A
   FIPS build refuses the only suite it has. **Planned (#518).**
+- It does not boot a `diskless-nbd` node. That node's root block device runs
+  over the WireGuard overlay (SPEC `installer` row), which a FIPS build does not
+  link, so the attach is refused with a typed error and no NBD is sent outside
+  the overlay. The refusal is accepted (owner ruling 1873); a FIPS-approved
+  tunnel is a later row (#2874).

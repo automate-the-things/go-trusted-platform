@@ -38,12 +38,18 @@ type PXERouter struct {
 	// scopeAuthorizer is the per-route scope check the operator and gateway
 	// routes take on top of the admin gate; nil leaves them on the gate.
 	scopeAuthorizer middleware.ScopeAuthorizer
+	// systemTenant is the session guard that admits only the system tenant:
+	// the PXE device store is platform-wide, with no tenant filter.
+	systemTenant func(http.Handler) http.Handler
 	// webhookEnabled is pxe.ServiceConfig.WebhookEnabled: whether the
 	// install-completion webhook is mounted at all.
 	webhookEnabled bool
-	// mtls is the IDevID mTLS check in front of the webhook; nil leaves the
-	// webhook unmounted (row #1695 slice 6).
-	mtls middleware.MTLSMiddleware
+	// webhookSecret is pxe.ServiceConfig.WebhookSecret: the HMAC key every
+	// install-completion report is verified with (webhook_auth.go).
+	webhookSecret []byte
+	// webhookIdentity, when set, replaces the PXE device-record lookup the
+	// webhook binds its caller's client certificate to (webhook_auth.go).
+	webhookIdentity WebhookIdentity
 	router.WebServiceRouter
 }
 
@@ -145,19 +151,26 @@ func (r *PXERouter) SetScopeAuthorizer(authorizer middleware.ScopeAuthorizer) {
 	r.scopeAuthorizer = authorizer
 }
 
-// requireScope wraps handler in the scope check when one is configured.
-func (r *PXERouter) requireScope(scope string, handler http.HandlerFunc) http.Handler {
-	if r.scopeAuthorizer == nil {
-		return handler
-	}
-	return r.scopeAuthorizer.RequireScope(scope)(handler)
+// SetSystemTenantGuard supplies the session guard every operator and
+// gateway route takes, admitting only the system tenant (#1896 Codex r10).
+// A router without one refuses every operator and gateway route.
+func (r *PXERouter) SetSystemTenantGuard(guard func(http.Handler) http.Handler) {
+	r.systemTenant = guard
 }
 
-// SetMTLSMiddleware wires the IDevID mTLS check the install-completion
-// webhook sits behind (row #1695 slice 6). Without it the webhook is not
-// mounted: see RegisterMachineFacingRoutes.
-func (r *PXERouter) SetMTLSMiddleware(m middleware.MTLSMiddleware) {
-	r.mtls = m
+// requireScope wraps handler in the system-tenant guard and, when one is
+// configured, the scope check. Without a guard it refuses (fail closed): the
+// PXE device store is platform-wide, so only the system tenant may reach it.
+func (r *PXERouter) requireScope(scope string, handler http.HandlerFunc) http.Handler {
+	if r.systemTenant == nil {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		})
+	}
+	if r.scopeAuthorizer == nil {
+		return r.systemTenant(handler)
+	}
+	return r.systemTenant(r.scopeAuthorizer.RequireScope(scope)(handler))
 }
 
 // RegisterMachineFacingRoutes registers the install-completion webhook, and
@@ -168,31 +181,26 @@ func (r *PXERouter) SetMTLSMiddleware(m middleware.MTLSMiddleware) {
 // It registers nothing unless the operator enabled the webhook
 // (pxe.ServiceConfig.WebhookEnabled, false by default): a disabled webhook is
 // an unknown path, answered 404, and the service's WebhookComplete is never
-// reached.
+// reached. Off is the default because of what follows.
 //
-// The route takes no operator session, because its caller is a booting node,
-// but it authenticates that node by its IDevID over mTLS (docs/SPEC.md row
-// `installer`: "the install-completion webhook's caller included,
-// authenticates with its IDevID"; #238). The mTLS middleware verifies the
-// client certificate against the IDevID roots and puts the device serial on
-// the request context (middleware.ContextKeyDeviceSerial) before the handler
-// runs. When no mTLS middleware is wired the route fails closed: it is not
-// mounted, rather than published with no credential.
+// It is off the operator gate because its caller is a booting node with no
+// operator session. It authenticates the node instead (#240): every report
+// carries WebhookSignatureHeader, the HMAC-SHA256 of the body under
+// pxe.ServiceConfig.WebhookSecret (SetWebhookSecret), checked in constant
+// time before the body is decoded. A missing or wrong signature answers 401,
+// and an enabled webhook with no secret refuses every report.
+//
+// The HMAC alone does not bind the report to one machine, so the caller
+// must also present a client certificate the listener verified (401
+// otherwise) whose SHA-256 fingerprint is the certificate's recorded on the reported MAC's
+// PXE device (403 otherwise): a node reports only for itself (SPEC
+// installer row). Replay protection is #238.
 func (r *PXERouter) RegisterMachineFacingRoutes(parent *mux.Router) {
 	if !r.webhookEnabled {
 		return
 	}
-	if r.mtls == nil {
-		if r.logger != nil {
-			r.logger.Warn("PXE install-completion webhook enabled but no IDevID mTLS check is wired; not mounting it")
-		}
-		return
-	}
-	mtls := r.mtls
 	sr := parent.PathPrefix(basePath).Subrouter()
-	sr.HandleFunc("/webhook/complete", func(w http.ResponseWriter, req *http.Request) {
-		mtls.Verify(w, req, r.webhookComplete)
-	}).Methods("POST")
+	sr.HandleFunc("/webhook/complete", r.verifyWebhook(r.webhookComplete)).Methods("POST")
 }
 
 func (r *PXERouter) ensure(w http.ResponseWriter, req *http.Request) bool {
@@ -414,9 +422,8 @@ func (r *PXERouter) webhookComplete(w http.ResponseWriter, req *http.Request) {
 		r.respWriter.Error400(w, req, err)
 		return
 	}
-	resp, err := r.server.WebhookComplete(req.Context(), pbReq)
-	if err != nil {
-		protorest.WriteError(w, req, r.respWriter, err)
+	resp, ok := r.completeWebhook(w, req, pbReq)
+	if !ok {
 		return
 	}
 	protorest.WriteSuccess(w, req, r.respWriter, resp)
