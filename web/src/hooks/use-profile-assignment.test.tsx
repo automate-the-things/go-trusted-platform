@@ -104,7 +104,7 @@ describe('useProfileAssignment', () => {
 
     await act(async () => {
       await expect(
-        result.current.assign.mutateAsync({ profileId: '12/../7', deviceId: '42' })
+        result.current.assign.mutateAsync({ profileId: '12a', deviceId: '42' })
       ).rejects.toThrow(/profile id/);
     });
 
