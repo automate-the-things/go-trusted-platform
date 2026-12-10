@@ -247,9 +247,14 @@ func (f *Factory) qrdbDataStore() (quicbaas.QRDBKVStore, error) {
 // registration, invitation and WebAuthn DAOs and points the client's facade at it, so
 // those types are read and written only at their slash-separated qrdb keys.
 // The store stays sealed until the barrier gate unseals it after Start.
-func (f *Factory) adoptQRDBStore(_ context.Context, store quicbaas.QRDBKVStore) error {
+func (f *Factory) adoptQRDBStore(ctx context.Context, store quicbaas.QRDBKVStore) error {
 	if store == nil {
 		return fmt.Errorf("adopt qrdb store: store cannot be nil")
+	}
+	// Copy the raw-KV IAM records written before adoption into their qrdb
+	// keys first; f.storage still reads the raw KV store. Fail closed.
+	if err := backfillQRDBStore(ctx, f.storage, store); err != nil {
+		return fmt.Errorf("adopt qrdb store: %w", err)
 	}
 	f.kvStore = store
 	if f.client != nil {
