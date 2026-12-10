@@ -1579,6 +1579,12 @@ lint-sdk-js:
 	@echo "Linting JavaScript SDK..."
 	cd sdk/javascript && npm ci && npm run lint
 
+.PHONY: typecheck-sdk-js
+## typecheck-sdk-js: Typecheck the JavaScript SDK (sdk/javascript tsc --noEmit)
+typecheck-sdk-js:
+	@echo "Typechecking JavaScript SDK..."
+	cd sdk/javascript && npm ci && npm run typecheck
+
 .PHONY: test-legacy
 test-legacy: test-crypto test-webservice
 
@@ -2961,7 +2967,10 @@ coverage-vtpm:
 # - pkg/compute/podman$$: Requires OCI runtime
 # - pkg/cli$$: Config loading depends on system state
 # - pkg/app$$: Platform initialization requires TPM, KMS, DNS, stores
-# - pkg/webservice$$: Webserver startup requires TLS, CA
+# - pkg/webservice$$: STALE as of 2026-12-08 (#2880) — "webserver startup
+#   requires TLS, CA" does not hold for this package's own tests, which need no
+#   host TLS or CA and run in about 0.1 s. Re-added to the unit suite through
+#   TEST_UNIT_PKGS below (#2880).
 # - pkg/dns$$: DNSSEC requires XKMS/QuicBaaS key stores
 # - pkg/webservice/v1$$: STALE as of 2026-09-02 (#153) — "handler registry setup
 #   needs running server" does not hold for this package's own tests, which build
@@ -3075,7 +3084,8 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # pkg/firstboot added 2026-10-31 (#964 step e): the tests swap every host seam
 # (commands, mounts, LUKS, TPM detection, host sync) and root file access under
 # t.TempDir(), so they need no root, TPM, device or mount.
-TEST_UNIT_PKGS := ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/integration/bmc/vbmc/ ./test/integration/bmc/rmcpsim/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
+# pkg/webservice added 2026-12-08 (#2880): its tests need no host TLS or CA.
+TEST_UNIT_PKGS := ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/integration/bmc/vbmc/ ./test/integration/bmc/rmcpsim/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
 
 # RACE_EXCLUDE: packages with data races that are KNOWN and TRACKED. The race
 # gate must be green to be a gate, so a package lands here only with an issue
