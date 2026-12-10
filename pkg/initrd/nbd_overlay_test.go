@@ -28,6 +28,7 @@ type overlayRecorder struct {
 	gotTunnel NBDOverlayTunnelConfig
 	gotServer netip.AddrPort
 	gotExport string
+	gotIface  string
 }
 
 var errOverlayStep = errors.New("step failed")
@@ -62,7 +63,8 @@ func (t overlayTunnelRecorder) Up(cfg NBDOverlayTunnelConfig) error {
 
 type overlayNBDRecorder struct{ r *overlayRecorder }
 
-func (n overlayNBDRecorder) Attach(ctx context.Context, server netip.AddrPort, export string) (string, error) {
+func (n overlayNBDRecorder) Attach(ctx context.Context, iface string, server netip.AddrPort, export string) (string, error) {
+	n.r.gotIface = iface
 	n.r.gotServer = server
 	n.r.gotExport = export
 	if err := n.r.step(NBDOverlayStepNBD); err != nil {
@@ -168,6 +170,9 @@ func TestNBDOverlayAttach_KeysFromDeviceConfigOnly(t *testing.T) {
 		!slices.Equal(r.gotTunnel.Routes, want.Tunnel.Routes) {
 		t.Errorf("overlay config %+v is not the device configuration's %+v", r.gotTunnel, want.Tunnel)
 	}
+	if r.gotIface != want.Tunnel.Name {
+		t.Errorf("NBD attach bound to %q, want the overlay interface %q", r.gotIface, want.Tunnel.Name)
+	}
 	if r.gotServer != want.NBDServer || r.gotExport != want.Export {
 		t.Errorf("NBD attach to %v %q, want %v %q", r.gotServer, r.gotExport, want.NBDServer, want.Export)
 	}
@@ -209,6 +214,12 @@ func TestNBDOverlayAttach_RefusesServerOutsideOverlay(t *testing.T) {
 			return c
 		},
 		"no configuration": func(*NBDOverlayDeviceConfig) *NBDOverlayDeviceConfig { return nil },
+		// The server is inside a tunnel route, but with no interface name
+		// the NBD socket could not be bound to the overlay.
+		"no overlay interface": func(c *NBDOverlayDeviceConfig) *NBDOverlayDeviceConfig {
+			c.Tunnel.Name = ""
+			return c
+		},
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
