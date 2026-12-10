@@ -838,6 +838,12 @@ func (h *handler) writeBMCError(w http.ResponseWriter, r *http.Request, profileI
 		h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{Code: http.StatusConflict, Error: connAccount.Error(), Success: false})
 		return
 	}
+	// An enrollment naming a device enrolled at another BMC host.
+	var hostMismatch bmcpkg.ErrEnrollDeviceHostMismatch
+	if errors.As(err, &hostMismatch) {
+		h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{Code: http.StatusConflict, Error: hostMismatch.Error(), Success: false})
+		return
+	}
 	// A Redfish toggle accepted as a task that had not ended by the
 	// request's deadline: the outcome is unknown, as gRPC's
 	// DeadlineExceeded says.

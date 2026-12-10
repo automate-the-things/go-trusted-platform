@@ -83,6 +83,11 @@ func resolveEnrollDevice(
 		if dev == nil {
 			return nil, ErrBMCEnrollDeviceLoad{DeviceID: deviceID, Cause: &MessageError{Msg: "device not found"}}
 		}
+		// A device already enrolled at another BMC host is refused: the
+		// stamp would silently move its enrollment to this host.
+		if dev.BMCEnrollment != nil && dev.BMCEnrollment.Host != "" && dev.BMCEnrollment.Host != host {
+			return nil, bmc.ErrEnrollDeviceHostMismatch{DeviceID: deviceID, EnrolledHost: dev.BMCEnrollment.Host, Host: host}
+		}
 		return dev, nil
 	}
 	devs, err := list(ctx)

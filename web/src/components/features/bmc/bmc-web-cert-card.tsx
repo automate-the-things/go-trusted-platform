@@ -15,9 +15,12 @@
  * it; a refusal is shown verbatim and the inputs are kept. The private key
  * lives only in its input until the request is sent, then is cleared.
  *
- * The card offers no Restore factory certificate and no enrollment: each
- * changes the certificate the platform pins without moving the pin, the
- * TLSA records and the enrollment (Codex P1, #2514).
+ * Restore factory certificate (`POST /bmc/{profileID}/cert/restore`) and
+ * Enroll (`POST /bmc/{profileID}/enroll`) are each gated on their route's
+ * capability and ask first. The server moves the pin, the TLSA records and
+ * the device enrollment with the certificate on both (Codex P1, #2514), and
+ * refuses an enrollment naming a device enrolled at another BMC host; a
+ * refusal is shown verbatim.
  */
 
 import { useCallback, useEffect, useState } from 'react';
