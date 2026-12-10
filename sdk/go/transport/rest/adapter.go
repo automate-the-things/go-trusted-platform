@@ -19,7 +19,10 @@ package rest
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,6 +61,43 @@ type Adapter struct {
 	tlsConfig  *tls.Config
 	token      atomic.Value // stores auth token as string
 	timeout    time.Duration
+	// webhookKey signs PXE install-completion reports (WithPXEWebhookKey).
+	webhookKey []byte
+}
+
+// pxeWebhookCompletePath is the machine-facing route whose body the
+// daemon verifies against X-PXE-Webhook-Signature.
+const (
+	pxeWebhookCompletePath    = "/api/v1/pxe/webhook/complete"
+	pxeWebhookSignatureHeader = "X-PXE-Webhook-Signature"
+)
+
+// signPXEWebhookBody is the signature the PXE router verifies: "sha256="
+// followed by the hex HMAC-SHA256 of the request body under the key.
+func signPXEWebhookBody(key, body []byte) string {
+	if len(key) < MinPXEWebhookKeyLen {
+		return ""
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write(body)
+	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+// MinPXEWebhookKeyLen is the shortest PXE webhook key Connect accepts: 14
+// bytes, 112 bits, the HMAC key floor of FIPS 140-3 (NIST SP 800-131A).
+// crypto/hmac panics on a shorter key in FIPS 140-only mode.
+const MinPXEWebhookKeyLen = 14
+
+// ErrPXEWebhookKeyShort is Connect's answer to a PXE webhook key of 1 to
+// MinPXEWebhookKeyLen-1 bytes. No key at all still means no webhook signing.
+type ErrPXEWebhookKeyShort struct {
+	// Len is the key's length in bytes.
+	Len int
+}
+
+func (e ErrPXEWebhookKeyShort) Error() string {
+	return fmt.Sprintf("rest: the PXE webhook key is %d bytes, under the %d-byte (112 bits) HMAC key floor",
+		e.Len, MinPXEWebhookKeyLen)
 }
 
 // Connect establishes a REST connection to the platform daemon.
@@ -68,6 +108,10 @@ func Connect(ctx context.Context, opts *platform.Options) (transport.Adapter, er
 
 	if opts.RESTAddr == "" {
 		return nil, platform.ErrEmptyAddress
+	}
+
+	if n := len(opts.PXEWebhookKey); n > 0 && n < MinPXEWebhookKeyLen {
+		return nil, ErrPXEWebhookKeyShort{Len: n}
 	}
 
 	// The daemon's REST server only listens on TLS (#32), so a plaintext
@@ -104,6 +148,7 @@ func Connect(ctx context.Context, opts *platform.Options) (transport.Adapter, er
 		baseURL:    baseURL,
 		tlsConfig:  tlsConfig,
 		timeout:    timeout,
+		webhookKey: append([]byte(nil), opts.PXEWebhookKey...),
 	}
 	a.connected.Store(true)
 	if opts.BearerToken != "" {
@@ -291,8 +336,10 @@ func (a *Adapter) do(ctx context.Context, client *http.Client, method, path stri
 	url := a.baseURL + path
 
 	var bodyReader io.Reader
+	var bodyBytes []byte
 	if body != nil {
-		bodyBytes, err := json.Marshal(body)
+		var err error
+		bodyBytes, err = json.Marshal(body)
 		if err != nil {
 			return ErrMarshalFailed{Err: err}
 		}
@@ -309,6 +356,11 @@ func (a *Adapter) do(ctx context.Context, client *http.Client, method, path stri
 
 	if token := a.GetToken(); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	// The install-completion webhook admits only HMAC-signed reports; the
+	// signature covers exactly the bytes sent.
+	if method == http.MethodPost && path == pxeWebhookCompletePath && len(a.webhookKey) > 0 {
+		req.Header.Set(pxeWebhookSignatureHeader, signPXEWebhookBody(a.webhookKey, bodyBytes))
 	}
 
 	resp, err := client.Do(req)
