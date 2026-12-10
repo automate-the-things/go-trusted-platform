@@ -733,7 +733,6 @@ env:
     go-trusted-platform pkg/proxy/
     go-trusted-platform pkg/sdn/gateway/proxysvc/
     go-trusted-platform pkg/policy/opa/
-    go-trusted-platform pkg/image/
     go-trusted-platform pkg/compute/container/
     go-signal pkg/devicecheck/apple/apple_root_ca.pem
     go-luks2 pkg/luks2/
