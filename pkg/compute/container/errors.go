@@ -130,24 +130,6 @@ var (
 	ErrOpenFlowRuleFailed = errors.New("OpenFlow rule installation failed")
 )
 
-// Service errors
-var (
-	// ErrServiceError is returned when service management fails.
-	ErrServiceError = errors.New("service error")
-
-	// ErrUnsupportedInitSystem is returned when the init system is not supported.
-	ErrUnsupportedInitSystem = errors.New("unsupported init system")
-
-	// ErrServiceFileGeneration is returned when service file generation fails.
-	ErrServiceFileGeneration = errors.New("service file generation failed")
-
-	// ErrServiceStart is returned when starting a service fails.
-	ErrServiceStart = errors.New("service start failed")
-
-	// ErrServiceStop is returned when stopping a service fails.
-	ErrServiceStop = errors.New("service stop failed")
-)
-
 // Image errors
 var (
 	// ErrImageNotFound is returned when a container image cannot be found.

@@ -454,34 +454,6 @@ func TestStandaloneConfig_Validate(t *testing.T) {
 			wantErr: nil,
 		},
 		{
-			name: "valid systemd override",
-			config: &StandaloneConfig{
-				InitSystemOverride: "systemd",
-			},
-			wantErr: nil,
-		},
-		{
-			name: "valid rc override",
-			config: &StandaloneConfig{
-				InitSystemOverride: "rc",
-			},
-			wantErr: nil,
-		},
-		{
-			name: "valid runit override",
-			config: &StandaloneConfig{
-				InitSystemOverride: "runit",
-			},
-			wantErr: nil,
-		},
-		{
-			name: "invalid init system",
-			config: &StandaloneConfig{
-				InitSystemOverride: "invalid",
-			},
-			wantErr: ErrUnsupportedInitSystem,
-		},
-		{
 			name: "valid restart always",
 			config: &StandaloneConfig{
 				Restart: "always",
