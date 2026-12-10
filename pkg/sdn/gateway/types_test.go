@@ -481,7 +481,7 @@ func TestEdgeConfig_Validate(t *testing.T) {
 	}{
 		{
 			name:        "valid enabled config",
-			config:      EdgeConfig{Enabled: true, MaxDevices: 100, MaxServices: 50},
+			config:      EdgeConfig{Enabled: true, Listen: "10.0.5.1:9443", MaxDevices: 100, MaxServices: 50},
 			expectError: false,
 		},
 		{
@@ -1109,8 +1109,13 @@ func TestDHCPServiceConfig_Validate(t *testing.T) {
 	}{
 		{
 			name:        "valid config",
-			config:      DHCPServiceConfig{Enabled: true, Interface: "eth0"},
+			config:      DHCPServiceConfig{Enabled: true, Interface: "eth0", Zone: "provisioning"},
 			expectError: false,
+		},
+		{
+			name:        "no pool source",
+			config:      DHCPServiceConfig{Enabled: true, Interface: "eth0"},
+			expectError: true,
 		},
 		{
 			name:        "disabled skips validation",
