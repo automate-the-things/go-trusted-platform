@@ -239,7 +239,7 @@ func stageTree(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	files := map[string]string{
-		"9ffefdef/start4.elf":        "ELF from the device directory",
+		"a1b2c3d4/start4.elf":        "ELF from the device directory",
 		"start4.elf":                 "ELF from the root",
 		"config.txt":                 "arm_64bit=1\ndtoverlay=disable-bt\ndtoverlay=tpm-soft-spi\nkernel=kernel8.img\n",
 		"fixup4.dat":                 "fixup",
@@ -294,7 +294,7 @@ func TestProbe_FullDHCPServer(t *testing.T) {
 	require.NotNil(t, report.Lease, "the offer carried an address, so the bootloader took the lease")
 	assert.Equal(t, "198.51.100.100", report.Lease.IP.String())
 	assert.Equal(t, "198.51.100.1", report.Lease.Router.String())
-	assert.Equal(t, "9ffefdef/", report.Prefix)
+	assert.Equal(t, "a1b2c3d4/", report.Prefix)
 
 	names := make([]string, 0, len(report.Files))
 	paths := make([]string, 0, len(report.Files))
@@ -303,7 +303,7 @@ func TestProbe_FullDHCPServer(t *testing.T) {
 		paths = append(paths, f.Path)
 	}
 	assert.Equal(t, []string{"start4.elf", "config.txt", "fixup4.dat", "bcm2711-rpi-4-b.dtb", "overlays/disable-bt.dtbo", "overlays/tpm-soft-spi.dtbo", "cmdline.txt", "kernel8.img"}, names, "the bootloader's order")
-	assert.Equal(t, "9ffefdef/start4.elf", paths[0], "the device directory is tried first")
+	assert.Equal(t, "a1b2c3d4/start4.elf", paths[0], "the device directory is tried first")
 	assert.Equal(t, "config.txt", paths[1], "and the root when the device directory lacks the file")
 	sum := sha256.Sum256([]byte("ELF from the device directory"))
 	assert.Equal(t, hex.EncodeToString(sum[:]), report.Files[0].SHA256)
@@ -501,12 +501,12 @@ func TestProbe_StalledTFTPServer(t *testing.T) {
 	report, err := Probe(context.Background(), opts)
 	var tftpErr *TFTPError
 	require.ErrorAs(t, err, &tftpErr)
-	assert.Equal(t, "9ffefdef/start4.elf", tftpErr.File)
+	assert.Equal(t, "a1b2c3d4/start4.elf", tftpErr.File)
 	var timeout *TimeoutError
 	require.ErrorAs(t, err, &timeout)
-	assert.Equal(t, "tftp 9ffefdef/start4.elf", timeout.What)
+	assert.Equal(t, "tftp a1b2c3d4/start4.elf", timeout.What)
 	require.Len(t, report.Files, 1)
-	assert.Equal(t, "9ffefdef/start4.elf", report.Files[0].Path)
+	assert.Equal(t, "a1b2c3d4/start4.elf", report.Files[0].Path)
 }
 
 func TestOptions_DefaultsAreTheBootloaders(t *testing.T) {

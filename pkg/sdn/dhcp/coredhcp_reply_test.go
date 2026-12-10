@@ -47,7 +47,7 @@ func newReplyTestHandler(t *testing.T) (*CoreDHCPServer, server4.Handler) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, plugin.Close()) })
 
-	handler := srv.createHandlerFunc(plugin)
+	handler := srv.createHandlerFunc(plugin, nil, netip.Addr{})
 	return srv, handler
 }
 
