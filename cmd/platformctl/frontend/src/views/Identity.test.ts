@@ -105,6 +105,17 @@ describe('Identity', () => {
     );
   });
 
+  it('disables Generate IAK with its reason while the TPM holds an IAK: the daemon refuses another', async () => {
+    idevid.HasIAK.mockResolvedValue({ exists: true });
+    await renderLoaded();
+    expect(screen.getByTestId('iak-exists').textContent).toBe('Present');
+    const generate = screen.getByRole('button', { name: 'Generate IAK' }) as HTMLButtonElement;
+    expect(generate.disabled).toBe(true);
+    expect(screen.getByTestId('generate-iak-reason').textContent).toContain('already holds an IAK');
+    await fireEvent.click(generate);
+    expect(idevid.GenerateIAK).not.toHaveBeenCalled();
+  });
+
   it('offers no Delete IAK control: the daemon refuses DeleteIAK on every transport', async () => {
     await renderLoaded();
     expect(screen.queryByRole('button', { name: 'Delete IAK' })).toBeNull();

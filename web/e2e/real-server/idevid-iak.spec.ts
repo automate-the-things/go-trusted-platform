@@ -12,7 +12,8 @@ import { pemFromWire, unwrapPayload } from './fixtures/wire';
  * server answered the page itself, or with the server's capabilities
  * listing read through the SDK. "IAK writes" performs the writes on the
  * test daemon's TPM simulator (Tenant ruling 16:35Z on #2055) as the admin:
- * Generate IAK (accepted), Delete certificate (accepted when the SDK read a
+ * Generate IAK (refused with 409 AlreadyExists: the daemon holds the IAK it
+ * set up at start), Delete certificate (accepted when the SDK read a
  * certificate before it, refused when there was none), Install certificate
  * (a text with no PEM certificate refused; the certificate read before the
  * delete accepted and read back) and Delete IAK (always refused, the IAK

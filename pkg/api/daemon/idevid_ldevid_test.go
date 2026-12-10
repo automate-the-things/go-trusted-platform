@@ -357,7 +357,7 @@ func TestCreateLDevID_CASigningFails(t *testing.T) {
 func TestCreateLDevID_PlatformKeyStoreUnavailable(t *testing.T) {
 	// A TPM with no platform key store wired is a configuration
 	// precondition the caller cannot retry past, not a transient outage:
-	// the daemon answers FailedPrecondition (REST 412), never Unavailable.
+	// the daemon answers FailedPrecondition (REST 409), never Unavailable.
 	svc := newLDevIDTestService(t)
 	tpm := ldevidHappyTPM(t)
 	tpm.pksNil = true
