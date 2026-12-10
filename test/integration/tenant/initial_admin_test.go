@@ -108,7 +108,9 @@ func TestTenantCLI_InviteOwner(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), initialAdminTimeout)
 	defer cancel()
 
-	cli := NewCLIAdapter()
+	// Over gRPC with the admin credential: the local context's Unix-socket
+	// caller has no IAM user to record as the inviter (question 5).
+	cli := NewCLIAdapterOverGRPC()
 	require.NoError(t, cli.Setup(ctx), "CLI setup")
 	t.Cleanup(func() { _ = cli.Teardown(context.Background()) })
 
@@ -165,7 +167,7 @@ func TestTenantInviteOwner_MultiProtocol(t *testing.T) {
 	defer cancel()
 
 	adapters := []TenantCommands{
-		NewCLIAdapter(),
+		NewCLIAdapterOverGRPC(),
 		NewGRPCAdapter(),
 		NewRESTAdapter(),
 		NewQUICAdapter(),

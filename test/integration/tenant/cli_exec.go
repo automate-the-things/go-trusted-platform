@@ -92,7 +92,11 @@ type CLIAdapter struct {
 	cliPath    string
 	configDir  string
 	configPath string
-	names      sync.Map
+	// overGRPC makes Setup write a remote context that dials platformd's
+	// gRPC listener with the harness admin mTLS credential instead of the
+	// local context's Unix socket (NewCLIAdapterOverGRPC).
+	overGRPC bool
+	names    sync.Map
 }
 
 // Teardown removes the CLI config directory Setup wrote.
