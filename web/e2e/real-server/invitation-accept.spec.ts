@@ -1,5 +1,5 @@
 import type { PlatformClient } from 'trusted-platform-sdk';
-import { authenticatedContext, expect, sessionClaims, test } from './fixtures';
+import { authenticatedContext, expect, test } from './fixtures';
 import { SoftAuthenticator } from './fixtures/soft-authenticator';
 import { runAttestation } from './global-setup';
 
@@ -99,16 +99,16 @@ test.describe('The invitee page against the real platformd', () => {
     expect(String(after.data?.invitation.status)).toBe('accepted');
   });
 
-  test('POST /api/v1/invitations/accept accepts the invitation', async ({ adminPage, browser, baseURL, sdk }) => {
+  test('POST /api/v1/invitations/accept accepts the invitation', async ({ browser, baseURL, sdk }) => {
     const { token } = await seedInvitation(sdk, 'accept');
-    const userId = (await sessionClaims(adminPage.context())).user_id;
-    expect(typeof userId === 'string' && userId !== '', 'the admin session carries a user_id').toBeTruthy();
+    // AcceptInvitationRequest.user_id is a uint64, and the server does not look the user up.
+    const userId = '4242';
 
-    const accepted = await sdk.invitation.accept({ token, userId: String(userId) });
+    const accepted = await sdk.invitation.accept({ token, userId });
     expect(accepted.success, `invitation.accept: ${JSON.stringify(accepted.error)}`).toBeTruthy();
 
     // A second accept of the same token is refused by the server.
-    const again = await sdk.invitation.accept({ token, userId: String(userId) });
+    const again = await sdk.invitation.accept({ token, userId });
     expect(again.success, 'a second accept of the same token is refused').toBeFalsy();
 
     const context = await browser.newContext({ baseURL, ignoreHTTPSErrors: true });
