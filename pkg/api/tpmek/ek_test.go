@@ -27,7 +27,17 @@ import (
 	"google.golang.org/grpc/status"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	xkmstypes "github.com/jeremyhahn/go-xkms/pkg/types"
 )
+
+// secret wraps a literal auth value the way the TPM config now carries it.
+func secret(s string) *xkmstypes.SecretValue {
+	v, err := xkmstypes.NewLiteralSecretValue([]byte(s))
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
 
 const testEKHandle = tpm2.TPMHandle(0x81010001)
 
@@ -73,7 +83,7 @@ func configuredEK() *xkmssdk.TPMConfig {
 	return &xkmssdk.TPMConfig{EK: &xkmssdk.EKConfig{
 		Handle:        uint32(testEKHandle),
 		CertHandle:    0x01C00002,
-		HierarchyAuth: "endorsement-pin",
+		HierarchyAuth: secret("endorsement-pin"),
 		RSAConfig:     &xkmssdk.RSAConfig{KeySize: 2048},
 	}}
 }
@@ -263,7 +273,7 @@ func TestAttributesFromConfig(t *testing.T) {
 		CN:             "ek-device",
 		Handle:         uint32(testEKHandle),
 		ECCConfig:      &xkmssdk.ECCConfig{Curve: "P-256"},
-		Password:       "ek-pin",
+		Password:       secret("ek-pin"),
 		PlatformPolicy: true,
 	})
 	require.NoError(t, err)
