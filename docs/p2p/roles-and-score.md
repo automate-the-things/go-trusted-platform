@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Scope: row `roles-and-score` (`future`) · Last verified: 2026-12-09
 > Conflicts with this document are defects. Fix them here first.
-> Design only. Where the score function lives is open decision D8; the requirements below bind wherever it lives.
+> Design only. The score function lives with the log in go-xkms; decisions and presentation are the platform's.
 
 ---
 
@@ -34,7 +34,7 @@
   go-xkms for co-signers, issuers and log nodes, `gatewayd` for gateways
   ([launch-stages.md](launch-stages.md) §4).
 - **Workload hosts.** The rule's hardware class is a confidential class
-  (`sev-snp` or `tdx`), read with the node-image measurement from the node's
+  (among the shipped evidence formats, `sev-snp` or `tdx`), read with the node-image measurement from the node's
   capability record ([contract.md](contract.md) §12). A node without
   confidential hardware never holds the role, and no other party's unit is
   placed on a node without it (row `workload-host-role`).
@@ -53,8 +53,10 @@ recomputes it; no node reports its own.
 | Many nodes, one party | The operator score is computed over all of its nodes, so running more nodes does not raise it |
 
 Uses: the minimum score in role rules (§1); ranking in search
-([search.md](search.md)); placement preference among qualifying hosts. What a
-high score buys an operator, and so why it hosts, is open decision D10.
+([search.md](search.md)); placement preference among qualifying hosts. An
+operator hosts for paid hosting settled outside the network, evidenced by
+usage records ([contract.md](contract.md) §13); the network carries no coin
+or payment.
 
 ## 3. What the platform does
 
@@ -84,6 +86,5 @@ scan says what is wrong with it now.
   share; its digest is logged. Findings stay private to the tenant.
 - **Ownership.** The scanner is go-vulnscan; the scoring platform is
   trusted-posture. Intake and appraisal fit go-xkms's verifier-appraisal seam;
-  the gates and the manifest are the platform's. Their seam rows, who may scan
-  a tenant's devices and what a hosting operator sees of findings are open
-  decision D17.
+  the gates and the manifest are the platform's. Their seam rows are drafted
+  in trusted-posture and go-xkms; findings are private to the tenant.

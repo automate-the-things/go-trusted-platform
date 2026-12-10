@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Scope: the peer-to-peer network; SPEC row `p2p` (future) · Last verified: 2026-12-09
 > Conflicts with this document are defects. Fix them here first.
-> Lower-project row names marked *proposed* are not in their SPEC yet; the owner writes row text. The platform's rows are in its [SPEC](../SPEC.md). The owning project's SPEC is the source of truth for its rows.
+> Lower-project row names marked *proposed* are not in their SPEC yet; each owning project's SPEC fixes its row text. The platform's rows are in its [SPEC](../SPEC.md). The owning project's SPEC is the source of truth for its rows.
 
 ---
 
@@ -48,8 +48,8 @@ the platform's consumer row.
 | Governance | go-xkms `governance` (*proposed*) | governance re-export (*proposed*) | `roles-and-score`, `launch-stages` |
 | Signed device configuration | go-xkms `device-configuration` (planned; extended, see §4) | configuration re-export (*proposed*) | `signed-configuration` |
 | Signed destructive commands | go-xkms `operation-signatures` (*proposed*) | `operation-signatures` re-export (*proposed*) | `command-signatures` |
-| Network score | open decision D8 (recommended: go-xkms `network-score`, *proposed*) | score re-export (*proposed*) | `roles-and-score` |
-| Search index | open decision D8 (recommended: go-quicbaas `directory-search`, *proposed*) | (provider is go-quicbaas) | `network-search` |
+| Network score | go-xkms `network-score` (*proposed*), with the log | score re-export (*proposed*) | `roles-and-score` |
+| Search index | go-quicbaas `directory-search` (*proposed*), with the registry | (provider is go-quicbaas) | `network-search` |
 | Continuous attestation | go-xkms `continuous-attestation` (planned), `confidential-vm-appraisal` (future) | `attestation` | `network-admission`, `roles-and-score` |
 | Device-side verification on small devices | trusted-firmware `signed-object-verification` (*proposed*) | (device side, no re-export) | `signed-configuration`, `command-signatures` |
 
@@ -58,16 +58,16 @@ the platform's consumer row.
 | Project | Exists | New or changed |
 |---|---|---|
 | go-enclave | `confiner-sev-snp` in progress; `confiner` future | Nothing new |
-| go-frost | Five RFC 9591 suites, refresh, repair, identifiable abort; its first SPEC is a draft | SPEC lands first; `dkg` (round functions from go-frostdkg), `resharing`; identifiable abort is the default for pools; memory through go-enclave (open decision D17) |
+| go-frost | Five RFC 9591 suites, refresh, repair, identifiable abort; its first SPEC is a draft | SPEC lands first; `dkg` (round functions from go-frostdkg), `resharing`; identifiable abort is the default for pools; memory through go-enclave |
 | go-frostdkg | No SPEC; no transport runs the DKG; refresh and repair duplicate go-frost | Round functions move to go-frost; duplicates removed |
 | go-quicraft | `compatibility`, `membership-changes`, `pq-key-exchange` shipped | `fault-model` (disk rollback included), `formal-model` (membership change) |
 | go-qrdb | `verifiable-log`, `rate-limit`, `attested-caller`, `cluster-verification` shipped; `strict-tenant-isolation` in progress; `rolling-upgrades`, `wire-version` planned | The network-model page first. `tenant-isolated-by-default` (every tenant in its own store; no shared store); `serving-set-placement`, `ephemeral-replica-join`, `governed-activation`, `log-cosigning`, the network-wide log, `directory-discovery` |
 | Directory routing library (new, Layer 0) | Nothing | A repository, a layer and a registry row in the handbook; Kademlia over the stack's QUIC; knows nothing about record content |
 | go-xkms | `transparency-log`, `tpm-policies`, `attestation-verifier` in progress; `device-configuration`, `continuous-attestation` planned; `post-quantum`, `frost-threshold-signing` shipped | go-qrdb pin moves past the checkpoint signing seam. `threshold-ca`, `ca-suites`, `confidential-vm-appraisal`, `log-entry-kinds`, `governance`, `custody-binding`, `cose-ml-dsa`, `operation-signatures`; `device-configuration` extended |
 | go-quicbaas | `service-registry` shipped (tenant-private); `transparency-log` planned; `attestation` | `service-registry` gains a published scope; re-exports for every provider row above |
-| trusted-firmware | `optee-trustzone`, `optee-vault-ta` future; the trusted application holds no keys | `signed-object-verification`; a signing command only on the owner's word (open decision D14) |
+| trusted-firmware | `optee-trustzone`, `optee-vault-ta` future; the trusted application holds no keys | `signed-object-verification`; a signing command serving go-xkms only, as a change to its SPEC |
 | go-trusted-platform | `p2p` future; `p2p-legacy-removal` planned; `p2p-mode`, `hybrid-mode`, `network-admission`, `device-claims`, `signed-configuration`, `command-signatures`, `network-search`, `roles-and-score`, `anycast-ingress`, `launch-stages`, `content-distribution` future; `hosted-control-plane` future; `sev-snp` planned; old-design code (§6) | Each platform row built once its provider and re-export rows exist |
-| go-vulnscan, trusted-posture | Scanner and scoring platform | Posture evidence and scores ([roles-and-score.md](roles-and-score.md) §4); seam rows open (open decision D17) |
+| go-vulnscan, trusted-posture | Scanner and scoring platform | Posture evidence and scores ([roles-and-score.md](roles-and-score.md) §4); seam rows drafted in trusted-posture and go-xkms, with findings private to the tenant |
 
 ## 4. Provider rows that change
 
@@ -112,5 +112,6 @@ the platform's consumer row.
 All of it is removed by `p2p-legacy-removal` (planned), with the documents
 that describe it (in [gateway](../gateway/), [IPAM](../sdn/ipam/) and
 [build tags](../configuration/build-tags.md)): nothing in the new design
-replaces it by interface. The
-timing is open decision D3.
+replaces it by interface. It
+is removed as step B of [implementation-order.md](implementation-order.md),
+after the current release candidate is cut.

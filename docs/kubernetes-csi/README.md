@@ -9,4 +9,4 @@ Controller calls map to the volume row, node calls to the node agent's open-and-
 
 ## Acceptance
 
-A CSI driver provisions, attaches and mounts platform volumes and opens each as LUKS2 (AES-XTS) inside the guest through go-xkms `luks-key-release`, with the credential released on the node's evidence, so the host and the storage backend hold ciphertext and the LUKS2 header only. The volume is confidential; block integrity and rollback protection are provided only where go-luks2 `integrity` is enabled.
+A CSI driver provisions, attaches and mounts platform volumes and opens each as LUKS2, with its cipher and integrity mode as parameters recorded with the volume per the cryptographic agility contract (go-xkms `docs/crypto-agility/engineering.md`) (default: AES-XTS with no integrity mode), inside the guest through go-xkms `luks-key-release`, with the credential released on the node's evidence, so the host and the storage backend hold ciphertext and the LUKS2 header only. With the default the volume is confidential only; block integrity and rollback protection come with an integrity mode (go-luks2 `integrity`).

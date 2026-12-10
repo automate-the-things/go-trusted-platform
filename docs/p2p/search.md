@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Scope: row `network-search` (`future`) · Last verified: 2026-12-09
 > Conflicts with this document are defects. Fix them here first.
-> Design only. Which project builds the index is open decision D8; the requirements below bind wherever it lives.
+> Design only. The index is built with the registry in go-quicbaas; the platform presents it.
 
 ---
 

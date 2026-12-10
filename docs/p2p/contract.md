@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Scope: every signed object, record and wire protocol of the peer-to-peer network, in every project · Last verified: 2026-12-09
 > Conflicts with this document are defects. Fix them here first.
-> Formats change freely until launch stage 1 and are frozen from it ([launch-stages.md](launch-stages.md)). Adopting this contract as a handbook convention is open decision D17.
+> Formats change freely until launch stage 1 and are frozen from it ([launch-stages.md](launch-stages.md)).
 
 ---
 
@@ -119,7 +119,7 @@ A device can stay offline for years and boot against a much newer network.
 - Suites live in a governed list. Identifiers and digests carry their hash
   algorithm. Checkpoints are co-signed in every active suite.
 - Record size, lifetimes, quotas and thresholds are governed parameters, not
-  constants. Their first values are open decision D16.
+  constants. Their first values are set in each owning project's engineering page from the stage 0 load tests and then voted onto the governed list.
 
 ## 11. Proof
 
@@ -137,7 +137,11 @@ result. It is the source of the workload-host rule
 shows ([search.md](search.md)) and of placement labels.
 
 The record's format version is the major version in the envelope's protected
-header (§2); a verifier refuses a major it does not serve.
+header (§2); a verifier refuses a major it does not serve. Signature and hash
+algorithm identifiers follow the cryptographic agility contract (go-xkms
+`docs/crypto-agility/engineering.md`). A new hardware platform is a new
+registered evidence format with its trust anchor and reference values; this
+record's format does not change.
 
 The provider's own statements stay in its `resource-record`, which the node
 signs. The capability record cites that record and never copies a statement
@@ -148,7 +152,7 @@ into an attested field.
 | `node` | The envelope the node enrolled with | Digest of the node's identity public key, with its hash algorithm |
 | `operator` | The node's admission certificate | The operator account that admitted the node |
 | `attestation_result` | The Verifier | Identifier of the attestation result every attested field below comes from |
-| `platform_class` | Appraised evidence | One of `tpm`, `sev-snp`, `tdx`, `trustzone` |
+| `platform_class` | Appraised evidence | A value from go-xkms's registry of evidence formats; its shipped entries are `tpm`, `sev-snp`, `tdx` and `trustzone` |
 | `hardware_vendor` | The endorsement chain the evidence verified against | The vendor named by the chain's root |
 | `processor_generation` | Appraised evidence | The generation the evidence identifies; absent when the evidence does not identify one |
 | `tcb` | Appraised evidence | The firmware (TCB) level the evidence reports, in the class's own form |
@@ -190,7 +194,8 @@ What a provider's node allocated to a consumer, and when. Object type
 the network settles nothing, and it carries no payment.
 
 The record's format version is the major version in the envelope's protected
-header (§2).
+header (§2). Signature and hash algorithm identifiers follow the cryptographic
+agility contract (go-xkms `docs/crypto-agility/engineering.md`).
 
 | Field | Rule |
 |---|---|

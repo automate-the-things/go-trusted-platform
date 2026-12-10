@@ -59,14 +59,15 @@ dev-complete set. The network's roles
 ## 3. Network model
 
 Many clusters, joined by the directory and the trust log. Each operator or
-site runs its own cluster with one engine. How a cell is hosted is open
-decision D1 ([open-decisions.md](open-decisions.md)), settled by go-qrdb's
-network-model page:
+site runs its own cluster with one engine. A cell lives in one hosting cluster
+whose member nodes belong to several operators and are admitted by the trust
+log; many such clusters are joined by the directory and the log. This holds
+for stages 0 to 2. go-qrdb's network-model page states what each member learns
+from the system tenant's records and how one slow or hostile member is kept
+from blocking the cluster.
 
-- (a) a cell's replica set spans several operators' clusters, if go-qrdb shows
-  this without a second engine on any node; or
-- (b) a cell lives in one hosting cluster whose member nodes belong to several
-  operators and are admitted by the trust log.
+Rejected: a cell's replica set spanning several operators' clusters (go-qrdb
+has no cross-cluster federation, and it would put a second engine on a node).
 
 Facts that constrain the answer: go-qrdb has no cross-cluster federation; a
 Raft group has at most 64 voters and changes one member at a time; a feature
@@ -120,7 +121,7 @@ measured image with no operator shell.
 |---|---|
 | SEV-SNP or TDX confidential VM | A verifier in go-xkms, a sealed guest image, capable hardware |
 | TPM | Key use bound to the governed image measurement by an authorized policy |
-| Arm TrustZone | A signing command in the trusted application, serving go-xkms (open decision D14) |
+| Arm TrustZone | A signing command in the trusted application, serving go-xkms only, as a change to the trusted-firmware SPEC |
 | PKCS#11 HSM, secure element | Attested key origin bound to the governed measurement |
 
 go-enclave handles memory in every layer but does not by itself meet the rule:
@@ -199,8 +200,12 @@ forms.
   recovery key split threshold-of-N).
 - A lost CA share is repaired from the others (go-frost share repair).
 - Removing a replica rotates the tenant keys it held.
-- Recovery of the trust log and of the governance key set is designed in
-  go-xkms's governance page before stage 1 (open decision D13).
+- Governance operations (the genesis ceremony, custody of the first keys,
+  emergency retirement of a compromised measurement, recovery of the trust log
+  and of the governance key set) are designed in go-xkms's governance page
+  before stage 0. An emergency retirement is a vote that takes effect at once.
+  A cold start needs the custodian quorum; no hosting provider holds a
+  recovery key.
 
 ## 7. Cells
 
@@ -250,7 +255,7 @@ forms.
   Direct Anonymous Attestation (TCG, ISO/IEC 20008) replaces it once the
   hardware in use is confirmed to support it.
 - A device identifier on the public log is keyed by the tenant, so it does not
-  link a device across tenants and cannot be enumerated (open decision D6).
+  link a device across tenants and cannot be enumerated.
 - What an observer learns about where a tenant's cell lives is stated in
   go-qrdb's network-model page.
 - Selective-disclosure credentials are adopted at a pinned revision only after
