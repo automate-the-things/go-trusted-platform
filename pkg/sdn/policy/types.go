@@ -294,7 +294,6 @@ type CertificateValidator interface {
 	CheckExpiry(cert *x509.Certificate, threshold time.Duration) error
 }
 
-// PolicyExtractor defines the interface for extracting policy from certificates.
 // PortEvidence is what a port admission decision is judged from: the
 // certificate's facts and the resolved zone set (#2612).
 type PortEvidence struct {
@@ -351,6 +350,7 @@ type PortDecider interface {
 	DecidePort(ctx context.Context, evidence PortEvidence) (*PortDecision, error)
 }
 
+// PolicyExtractor defines the interface for extracting policy from certificates.
 type PolicyExtractor interface {
 	// ExtractPolicy extracts policy information from a certificate.
 	ExtractPolicy(cert *x509.Certificate) (*PortPolicy, error)

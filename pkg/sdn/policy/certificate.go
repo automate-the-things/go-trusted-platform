@@ -206,7 +206,8 @@ func (e *X509PolicyExtractor) getDefaultACLs() []ACLRule {
 	}
 }
 
-// isZoneDeclared reports whether z is present in the configured resolved zone set.
+// setDecider hands the extractor the engine's port decider when it has none
+// of its own.
 func (e *X509PolicyExtractor) setDecider(d PortDecider) {
 	if e.decider == nil {
 		e.decider = d

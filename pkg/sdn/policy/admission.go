@@ -64,6 +64,11 @@ func ValidateAdmissionZone(ctx context.Context, d PortDecider, zones []zone.Zone
 	if d == nil {
 		return ErrPortDeciderRequired
 	}
+	// An empty zone names no declared zone: refuse it before asking the
+	// decider, so a decider that is silent on it cannot admit it.
+	if z == "" {
+		return ErrAdmissionZone{Zone: z, Reason: admissionUndeclared}
+	}
 	// The question names no certificate: only the admission_zone verdict
 	// is read, so the absent tenant is not a refusal here.
 	decision, err := d.DecidePort(ctx, PortEvidence{Zones: zones, AdmissionZone: z})

@@ -347,6 +347,15 @@ func (e *ContainerPolicyEvaluator) LoadPolicies(ctx context.Context) error {
 	for _, name := range names {
 		engineName := containerModuleName(name)
 		if err := e.engine.LoadPolicy(ctx, engineName, []byte(modules[name])); err != nil {
+			// All or none: unload what this call loaded, so no half-loaded
+			// set is evaluated, and keep e.loaded naming only what is still
+			// loaded so Close can unload it.
+			for _, done := range loaded {
+				_ = e.engine.UnloadPolicy(ctx, done)
+			}
+			e.loaded = slices.DeleteFunc(e.loaded, func(n string) bool {
+				return slices.Contains(loaded, n)
+			})
 			return fmt.Errorf("%w: %s: %w", ErrPolicyLoadFailed, name, engineError(err))
 		}
 		loaded = append(loaded, engineName)
