@@ -1881,7 +1881,6 @@ func initializeTPM(tpmConfig *xkmssdk.TPMConfig, logger *logging.Logger) (xkmssd
 		Backend:      backend,
 		BlobStore:    nil,
 		CertStore:    nil,
-		SignerStore:  nil,
 	}
 
 	var tpmModule xkmssdk.TrustedPlatformModule

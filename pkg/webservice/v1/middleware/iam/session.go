@@ -22,6 +22,7 @@ import (
 // iamSession implements the IAMSession interface wrapping a QuicBaaS IAM User.
 type iamSession struct {
 	user                *iamsdk.User
+	groups              []string
 	mfaVerified         bool
 	mfaTimestamp        time.Time
 	roleSet             map[string]struct{}
@@ -32,22 +33,28 @@ type iamSession struct {
 }
 
 // NewIAMSession creates a new IAM session from a QuicBaaS IAM User.
-func NewIAMSession(user *iamsdk.User) IAMSession {
+//
+// groups are the user's group memberships. go-quicbaas v0.16.2-alpha
+// dropped iam.User.Groups, so a caller that knows them (a token's groups
+// claim, a group listing) hands them in here; without them the session has
+// no groups.
+func NewIAMSession(user *iamsdk.User, groups ...string) IAMSession {
 	if user == nil {
 		return nil
 	}
 
 	session := &iamSession{
 		user:     user,
+		groups:   append([]string(nil), groups...),
 		roleSet:  make(map[string]struct{}, len(user.Roles)),
-		groupSet: make(map[string]struct{}, len(user.Groups)),
+		groupSet: make(map[string]struct{}, len(groups)),
 	}
 
 	// Pre-compute role and group sets for O(1) lookups
 	for _, role := range user.Roles {
 		session.roleSet[role] = struct{}{}
 	}
-	for _, group := range user.Groups {
+	for _, group := range groups {
 		session.groupSet[group] = struct{}{}
 	}
 
@@ -142,8 +149,8 @@ func (s *iamSession) Groups() []string {
 		return nil
 	}
 	// Return a copy to prevent modification
-	groups := make([]string, len(s.user.Groups))
-	copy(groups, s.user.Groups)
+	groups := make([]string, len(s.groups))
+	copy(groups, s.groups)
 	return groups
 }
 
@@ -230,7 +237,7 @@ func (s *iamSession) ToSubject() *iamsdk.CheckSubject {
 		ID:         s.user.ID,
 		TenantID:   s.user.TenantID,
 		Roles:      s.user.Roles,
-		Groups:     s.user.Groups,
+		Groups:     s.groups,
 		Attributes: attrs,
 	}
 
