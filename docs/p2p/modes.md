@@ -37,9 +37,9 @@ Each reaches the platform through the go-quicbaas SDK. A Hybrid deployment never
 hosts another tenant's cell.
 
 The deployment keeps its own go-xkms CA for its tenants and devices. What the
-network CA issues to a Hybrid deployment is open decision D4; the
-recommendation is network-facing identities only (its admission certificate,
-its published records' signing keys), with no cross-signing, so a device
+network CA issues to a Hybrid deployment is network-facing identities only
+(its admission certificate, its published records' signing keys), with no
+cross-signing, so a device
 enrolled in Local mode keeps trusting what it trusted.
 
 Co-signers on ordinary hardware with a TPM qualify only if their key use is
