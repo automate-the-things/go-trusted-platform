@@ -156,17 +156,57 @@ gateway is reporting.
 
 An enabled section reports **active** only while its backend is running:
 `overlay`, `firewall`, `nat`, `nat64`, `load-balancer`, `hostfw`, `tunnels`,
-`transit` (or a `bgp:` section), `proxy` and `management-vpn` have backends
-today; `management-vpn` also needs the assembly's VPN runtime, which gatewayd
-does not supply yet ([../vpn/user.md](../vpn/user.md)). Enabling
-`edge`, `dhcp` or `pxe` stops the daemon at startup with
-`gateway service "<name>" is enabled but cannot run: <reason>` — those sections
-have no implementation behind them yet and the gateway refuses to claim
-otherwise. When `overlay` is enabled, gatewayd admits only VTEPs backed by IPAM
+`transit` (or a `bgp:` section), `edge`, `dhcp`, `pxe`, `proxy` and
+`management-vpn` have backends today; `management-vpn` also needs the
+assembly's VPN runtime, which gatewayd does not supply yet
+([../vpn/user.md](../vpn/user.md)). `edge` and `dhcp` need platformd: gatewayd
+dials it once at startup in the process that runs either, and a section whose
+control-plane runtime is missing stops the daemon with
+`gateway service "<name>" is enabled but cannot run: <reason>`. When `overlay` is enabled, gatewayd admits only VTEPs backed by IPAM
 fabric reservations and fresh platform attestation verdicts; revoked or failed
 verdicts withdraw decap. When `proxy` is enabled, the host packet filter
 (`hostfw`) admits exactly the proxy's fixed listener ports and nothing else the
 daemon opens.
+
+### Provisioning devices (`dhcp:`, `pxe:`, `edge:`)
+
+```yaml
+gateway:
+  dhcp:
+    enabled: true
+    interface: zone405        # the segment the server answers on (UDP 67)
+    zone: zone405             # the control-plane IPAM pool's zone, or:
+    # pool-start: 10.40.5.100 # with pool-end: the pool whose dynamic range
+    # pool-end: 10.40.5.199   # is exactly this range
+    lease-duration: 1h
+  pxe:
+    enabled: true
+    interface: zone405        # boot server binds this interface's IPv4 address
+    http-port: 8069
+    tftp-port: 69             # 0 is 69
+    kernel-path: /var/lib/gatewayd/boot/vmlinuz
+    initrd-path: /var/lib/gatewayd/boot/initramfs   # same directory as the kernel
+  edge:
+    enabled: true
+    listen: 0.0.0.0:7443      # onboarding listener (TCP)
+    max-devices: 64           # sessions open at once; more are refused
+    max-services: 1
+```
+
+- **`dhcp`** leases from the control plane's IPAM: platformd holds every
+  address, so two gateways never hand out the same address. A request the control plane cannot confirm is NAKed and
+  the client starts over. A section with neither `zone` nor both `pool-start`
+  and `pool-end` is a configuration error.
+- **`pxe`** serves the kernel and initrd over HTTP and TFTP on the interface's
+  address only. With `dhcp` on the same interface, DHCP offers point PXE
+  clients at it.
+- **`edge`** admits a device only when the control plane verifies its TPM
+  evidence (EK, quote and IDevID) against a fresh challenge; any error refuses
+  the device. The exchange is in [api.md §10a](api.md#10a-edge-onboarding-exchange).
+  `p2p: true` and `service-discovery: true` are refused: they are designs, not
+  implemented.
+
+The host filter opens each section's ports only in the process that runs it.
 
 ### IPv6-only clients (`nat64:`)
 

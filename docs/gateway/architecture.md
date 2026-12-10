@@ -124,7 +124,8 @@ packet path, the section shape and the follow-up issues are in
 | Supervisor seam | `pkg/sdn/gateway/supervised.go` | `ServiceSupervisor`, the handler that relays a section to a child process, and `ServiceReports` |
 | Supervisor IPC | `pkg/sdn/gateway/ipc/` | gRPC over a Unix socket, `SO_PEERCRED` uid policy; the contract is `ipc/proto/ipc.proto` |
 | Deprecated mode compatibility | `pkg/sdn/gateway/compat.go` | Do not build on it |
-| Overlay mode | `pkg/sdn/gateway/modes/` — `overlay.go`, `overlay_evpn.go`, `overlay_flows.go`, `overlay_flowtable.go`, `overlay_nd.go`, `errors.go` | The only mode handler. `transit` runs the `pkg/sdn/bgp` speaker from `handlers.go`; `edge`, `dhcp` and `pxe` are refused |
+| Overlay mode | `pkg/sdn/gateway/modes/` — `overlay.go`, `overlay_evpn.go`, `overlay_flows.go`, `overlay_flowtable.go`, `overlay_nd.go`, `errors.go` | The only mode handler. `transit` runs the `pkg/sdn/bgp` speaker from `handlers.go`; `edge`, `dhcp` and `pxe` are built by `edge_service.go`, `dhcp_service.go` and `pxe_service.go` |
+| Edge onboarding | `pkg/sdn/gateway/services/edge/` | Challenge, evidence and verdict exchange; admission fails closed |
 | Management VPN builder | `pkg/sdn/gateway/vpn_service.go` | `buildManagementVPN`, the builder-table entry for `management-vpn` |
 | Pipeline ownership | `pkg/sdn/gateway/pipeline.go` | The base pipeline's `CookiePipeline` and `ErrPipelineOwned` when another gateway holds the bridge |
 | Firewall, load balancer, perf | `pkg/sdn/gateway/services/{firewall,loadbalancer,perf}` | |
@@ -335,9 +336,9 @@ the refusal table. There is no third kind.
 | `transit` (or a `bgp` section) | `pkg/sdn/bgp` speaker with secrets resolved through `HostRuntime.SecretResolver`, every configured neighbour added | the speaker is in [docs/bgp/](../bgp/architecture.md) |
 | `proxy` | registered by `gatewayd serve` assembly (`proxysvc`), not by the table | — |
 | `overlay` | `modes.NewOverlayModeHandler` with runtime OVS/OpenFlow, IPAM fabric reservations, device lookup and attestation verdict reader | the overlay handler forwards over a flow-based VXLAN port ([engineering.md §5a](engineering.md#5a-the-overlay-mode-handler-in-modes)). The config schema carries the local VTEP, underlay, access port, overlay ASN, RR peers and verdict freshness window. Admission is backed by IPAM fabric allocations plus platform attestation verdicts; revoked or failed verdicts withdraw decap. `TerminalOverlay` hands the OpenFlow table defaults to the overlay handler. The EVPN overlay is required; lighting a public address block depends on it plus gateway HA (planned) |
-| `edge` | — | device onboarding verifies the TPM EK, quote and IDevID through the platform SDK; until it does, gatewayd admits no device (#553) |
-| `dhcp` | — | gatewayd has no IPAM allocator (#553) |
-| `pxe` | — | a gateway PXE service is planned; platformd's iPXE server provisions today (#553) |
+| `edge` | `services/edge` onboarding listener on `edge.listen`: a device is challenged and admitted only on the control plane's verified verdict, through `HostRuntime.EdgeVerifier` (gatewayd: platformd's device service over the SDK); the exchange is [api.md §10a](api.md#10a-edge-onboarding-exchange) | `p2p` and `service-discovery` are refused by `Validate` (design only); a nil `EdgeVerifier` fails `ErrRuntimeMissing` |
+| `dhcp` | `pkg/sdn/dhcp` DHCPv4 server on the section interface over `HostRuntime.DHCPAllocator` (gatewayd: platformd's IPAM over the SDK; the control plane holds every lease) | a nil `DHCPAllocator` fails `ErrRuntimeMissing` |
+| `pxe` | `pkg/ipxe` boot server (HTTP and TFTP) on the section interface's address, serving the configured kernel and initrd; with `dhcp` on the same interface the DHCP offer points PXE clients at it | — |
 | `management-vpn` | `services/vpn` admission service over the planes and collaborators `GatewayRuntime.VPN` carries, and its mTLS admission listener on `management_vpn.listener`, opened after the service starts and closed first on stop, in the process that runs the service (the supervised `vpn` child under a `process:` supervisor, `gatewayd serve` otherwise); enrolments and tenant posture policies arrive as the desired-config `vpn` section | the gatewayd assembly supplies no `VPNRuntime` yet: the person-factor verifier has no SDK verb ([../vpn/engineering.md §1](../vpn/engineering.md)), so the service fails `ErrRuntimeMissing` |
 
 A `backedServiceHandler` builds its backend on `Start` and drops it on `Stop`,
