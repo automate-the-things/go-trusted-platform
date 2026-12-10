@@ -29,7 +29,7 @@ func (a *externalAllocator) Release(_ context.Context, _ net.HardwareAddr) error
 }
 
 func (a *externalAllocator) GetLease(_ context.Context, mac net.HardwareAddr) (*ipxe.Lease, error) {
-	return &ipxe.Lease{IP: a.ip, MAC: mac, ExpiresAt: time.Unix(0, 0).Add(time.Hour)}, nil
+	return &ipxe.Lease{IP: a.ip, MAC: mac, ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
 func (a *externalAllocator) Renew(_ context.Context, _ net.HardwareAddr) error {
