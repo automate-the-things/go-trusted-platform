@@ -562,17 +562,10 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 |---|---|---|---|---|---|
 | `RegistryService.Push` | `POST /` | - | - | - | not-UI: streaming plumbing |
 | `RegistryService.Pull` | - | - | - | - | not-UI: streaming plumbing |
-<<<<<<< HEAD
-| `RegistryService.List` | `GET /{name:.+}/tags/list` | `(dashboard)/compute/registry/page.tsx` | - | `registry.spec.ts` | covered |
-| `RegistryService.Inspect` | `GET /compute/images/{repository:.+}` | `(dashboard)/compute/registry/page.tsx` | - | `registry-seeded.spec.ts` | covered |
-| `RegistryService.Delete` | `DELETE /{name:.+}/manifests/{reference}` | `(dashboard)/compute/registry/page.tsx` | - | `registry-seeded.spec.ts` | covered |
-| `RegistryService.Status` | `GET /status` | `(dashboard)/compute/registry/page.tsx` | - | `registry.spec.ts` | covered |
-=======
 | `RegistryService.List` | `GET /compute/images`; tags `GET /v2/{name:.+}/tags/list` | `/compute/registry` | `Registry.svelte` | `registry-seeded.spec.ts` | covered |
 | `RegistryService.Inspect` | `GET /compute/images/{repository:.+}` | `/compute/registry` | `Registry.svelte` | `registry-seeded.spec.ts` | covered |
 | `RegistryService.Delete` | `DELETE /v2/{name:.+}/manifests/{reference}` | `/compute/registry` | `Registry.svelte` | `registry-seeded.spec.ts` | covered |
 | `RegistryService.Status` | `GET /compute/images/status` | `/compute/registry` | `Registry.svelte` | `registry-seeded.spec.ts` | covered |
->>>>>>> origin/main
 
 ## SchedulerService (`scheduler.proto`)
 
@@ -776,11 +769,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TPMService | 31 | 26 | 5 | 0 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 14 | 8 | 0 | 1 | 0 |
-<<<<<<< HEAD
-| **Total** | **532** | **351** | **33** | **58** | **54** | **36** |
-=======
-| **Total** | **532** | **324** | **34** | **87** | **53** | **34** |
->>>>>>> origin/main
+| **Total** | **532** | **359** | **28** | **55** | **54** | **36** |
 
 ## Proposed slices
 
@@ -811,13 +800,8 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 23. **DNSService: Zone, Record, DNSSECStatus, Resolve, Register**: 10 operations (5 missing, 5 partial): GetZone, UpdateZone, SignZone, AddRecord, DeleteRecord, UpdateRecord, ListRecords, GetDNSSECStatus, Resolve, Register. (done: real-server/dns.spec.ts)
 24. **ProxyService: Route, Pool, ProxyConfig, ProxyStatus, ZoneMatrix**: 0 operations left: all 14 operations of #2061 are covered (CreateRoute, GetRoute, UpdateRoute, DeleteRoute, ListRoutes, GetProxyStatus and ReloadProxyConfig by (dashboard)/networking/proxy/page.tsx, visited by real-server/proxy-routes.spec.ts; CreatePool, GetPool, UpdatePool, DeletePool, ListPools, GetProxyConfig and GetZoneMatrix by (dashboard)/networking/proxy/pools/page.tsx, visited by real-server/proxy-pools.spec.ts) through the SDK ProxyService.
 25. **PXEService: Device, DeviceByMAC, State, DeviceEnrolled, Authorize, Quarantine…**: 12 operations (11 missing, 1 partial): GetDevice, RemoveDevice, GetDeviceByMAC, UpdateState, SetDeviceEnrolled, Authorize, Quarantine, Retry, GetEvents, StartService, StopService, WebhookComplete.
-<<<<<<< HEAD
-26. **RegistryService: List, Inspect, Delete, Status**: 0 operations left: all 4 operations are covered on `/compute/registry` (List through the Images card and the tags list, Inspect, Delete behind the confirm and the read-only check, Status), checked by `real-server/registry-seeded.spec.ts`; Push and Pull are not-UI (streaming plumbing).
-27. **SDNService (1/2): Bridge, Port, PortState, Flow, PortAuth, PortStat…**: 1 operation left (1 missing): ApplyPolicy. FlushFlows (`POST /bridges/{name}/flows/flush`) and GetFlowStats (`GET /bridges/{name}/flows/{flow}/stats`) are performed by (dashboard)/networking/flows/page.tsx and covered by real-server/sdn-flows.spec.ts. The policies page creates through CreatePolicy, which refuses a taken ID instead of replacing that policy; the bridge, port, flow and policy reads and writes of #2043 are covered.
-=======
 26. **RegistryService: List, Inspect, Delete, Status**: 0 operations left: all 4 operations are covered on `/compute/registry` (List through the Images card and the tags list, Inspect, Delete behind the confirm and the read-only check, Status), checked by `real-server/registry-seeded.spec.ts`, and in platformctl on the Registry view (`Registry.svelte`); Push and Pull are not-UI (streaming plumbing).
-27. **SDNService (1/2): Bridge, Port, PortState, Flow, PortAuth, PortStat…**: 3 operations left (3 missing): FlushFlows, GetFlowStats, ApplyPolicy. FlushFlows and GetFlowStats have no REST route: a bridge-wide flush and per-flow counters need a service/API row with their authorization and failure contracts first. The policies page creates through CreatePolicy, which refuses a taken ID instead of replacing that policy; the bridge, port, flow and policy reads and writes of #2043 are covered.
->>>>>>> origin/main
+27. **SDNService (1/2): Bridge, Port, PortState, Flow, PortAuth, PortStat…**: 1 operation left (1 missing): ApplyPolicy. FlushFlows (`POST /bridges/{name}/flows/flush`) and GetFlowStats (`GET /bridges/{name}/flows/{flow}/stats`) are performed by (dashboard)/networking/flows/page.tsx and covered by real-server/sdn-flows.spec.ts. The policies page creates through CreatePolicy, which refuses a taken ID instead of replacing that policy; the bridge, port, flow and policy reads and writes of #2043 are covered.
 28. **SDNService (2/2): NetworkZone**: 0 operations left: CreateNetworkZone, UpdateNetworkZone, DeleteNetworkZone and ListNetworkZones are performed by `(dashboard)/networking/zones/page.tsx` and visited by `real-server/networking-zones.spec.ts` (#2065).
 29. **SwitchService: Port, PortStatus, PortVLAN**: 5 operations (5 missing, 0 partial): ListPorts, EnablePort, DisablePort, GetPortStatus, SetPortVLAN.
 30. **TenantService: Tenant, TenantByName, Quota, Sync, TenantDEK, TenantDEKStatus…**: 15 operations (11 missing, 4 partial): ListTenants, CreateTenant, UpdateTenant, DeleteTenant, SuspendTenant, ResumeTenant, GetTenantByName, UpdateQuotas, CheckQuota, Sync, RotateTenantDEK, GetTenantDEKStatus, InitTenantBarrier, UnsealTenantBarrier, SealTenantBarrier.
