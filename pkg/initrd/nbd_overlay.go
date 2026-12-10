@@ -12,6 +12,11 @@ import (
 // and its root is not attached as cleartext NBD instead.
 var ErrNBDOverlayUnavailable = errors.New("diskless-nbd attach: the WireGuard overlay is not available in this build")
 
+// nbdOverlayAvailable gates AttachNBDOverlay. It starts as the build's
+// nbdOverlayBuildAvailable (false in FIPS builds); it is a variable only so
+// this package's tests can drive the attach with fake steps in every build.
+var nbdOverlayAvailable = nbdOverlayBuildAvailable
+
 // The steps of a diskless-nbd root attach, in the order docs/SPEC.md
 // (installer row, #1695) fixes: provisioning network, enroll-01, device
 // configuration, overlay, NBD.

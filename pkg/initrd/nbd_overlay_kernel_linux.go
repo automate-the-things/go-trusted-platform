@@ -5,6 +5,7 @@ package initrd
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/bits"
 	"net"
 	"syscall"
@@ -61,7 +62,12 @@ func kernelNBDConnect(conn net.Conn, export *nbd.Export) (int, error) {
 		sendErr error
 	)
 	ctrlErr := raw.Control(func(fd uintptr) {
-		index, sendErr = sendNBDConnect(family.ID, int(fd), export) // #nosec G115 -- a socket descriptor fits an int
+		sockFD, fdErr := nbdSocketFD(fd)
+		if fdErr != nil {
+			sendErr = fdErr
+			return
+		}
+		index, sendErr = sendNBDConnect(family.ID, sockFD, export)
 	})
 	if ctrlErr != nil {
 		return 0, ctrlErr
@@ -69,7 +75,7 @@ func kernelNBDConnect(conn net.Conn, export *nbd.Export) (int, error) {
 	return index, sendErr
 }
 
-func sendNBDConnect(familyID uint16, fd int, export *nbd.Export) (int, error) {
+func sendNBDConnect(familyID uint16, fd uint32, export *nbd.Export) (int, error) {
 	req := nbdConnectRequest(familyID, fd, export)
 	msgs, err := req.Execute(unix.NETLINK_GENERIC, familyID)
 	if err != nil {
@@ -81,7 +87,16 @@ func sendNBDConnect(familyID uint16, fd int, export *nbd.Export) (int, error) {
 // nbdConnectRequest builds the NBD_CMD_CONNECT request. It carries an I/O
 // timeout: without one, a request on a lost tunnel waits forever and root
 // I/O hangs without bound; with it, the kernel fails the request.
-func nbdConnectRequest(familyID uint16, fd int, export *nbd.Export) *nl.NetlinkRequest {
+// nbdSocketFD range-checks a socket descriptor once, before it is carried
+// as the kernel's u32 NBD_SOCK_FD attribute: one above MaxInt32 is refused.
+func nbdSocketFD(fd uintptr) (uint32, error) {
+	if fd > math.MaxInt32 {
+		return 0, fmt.Errorf("socket descriptor %d is out of range for NBD_SOCK_FD", fd)
+	}
+	return uint32(fd), nil
+}
+
+func nbdConnectRequest(familyID uint16, fd uint32, export *nbd.Export) *nl.NetlinkRequest {
 	req := nl.NewNetlinkRequest(int(familyID), unix.NLM_F_ACK)
 	req.AddData(&nl.Genlmsg{Command: nbdCmdConnect, Version: nbdGenlVersion})
 	req.AddData(nl.NewRtAttr(nbdAttrSizeBytes, nl.Uint64Attr(export.Size)))
@@ -92,7 +107,7 @@ func nbdConnectRequest(familyID uint16, fd int, export *nbd.Export) *nl.NetlinkR
 	req.AddData(nl.NewRtAttr(nbdAttrServerFlags, nl.Uint64Attr(uint64(export.Flags))))
 	sockets := nl.NewRtAttr(nbdAttrSockets|int(nl.NLA_F_NESTED), nil)
 	item := sockets.AddRtAttr(nbdSockItem|int(nl.NLA_F_NESTED), nil)
-	item.AddRtAttr(nbdSockFD, nl.Uint32Attr(uint32(fd))) // #nosec G115 -- a descriptor is non-negative
+	item.AddRtAttr(nbdSockFD, nl.Uint32Attr(fd))
 	req.AddData(sockets)
 	return req
 }

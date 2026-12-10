@@ -308,7 +308,13 @@ func readOptionReply(r io.Reader, option uint32) (serverReply, error) {
 // goExport sends NBD_OPT_GO for the empty export name, asking for the block
 // size constraints, and collects the information up to the final ACK.
 func goExport(conn net.Conn, name string) (*Export, error) {
-	request := binary.BigEndian.AppendUint32(nil, uint32(len(name))) // #nosec G115 -- name length is bounded by the caller
+	// An empty name asks for the server's default export; a name over the
+	// protocol's 4096-byte limit is refused before its length is encoded.
+	if len(name) > maxPlainExportName {
+		return nil, ErrProtocol{Reason: "NBD export name is longer than 4096 bytes"}
+	}
+	nameLen := uint32(len(name))
+	request := binary.BigEndian.AppendUint32(nil, nameLen)
 	request = append(request, name...)
 	request = binary.BigEndian.AppendUint16(request, 1)
 	request = binary.BigEndian.AppendUint16(request, infoBlockSize)

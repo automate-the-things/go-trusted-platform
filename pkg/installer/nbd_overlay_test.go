@@ -1,5 +1,3 @@
-//go:build !fips
-
 package installer
 
 import (
@@ -22,6 +20,7 @@ type overlaySteps struct {
 	order      []string
 	overlayErr error
 	device     string
+	iface      string
 }
 
 type overlayNetwork struct{ s *overlaySteps }
@@ -58,8 +57,9 @@ func (o overlayTunnel) Up(initrd.NBDOverlayTunnelConfig) error {
 
 type overlayNBD struct{ s *overlaySteps }
 
-func (a overlayNBD) Attach(context.Context, netip.AddrPort, string) (string, error) {
+func (a overlayNBD) Attach(_ context.Context, iface string, _ netip.AddrPort, _ string) (string, error) {
 	a.s.order = append(a.s.order, "nbd")
+	a.s.iface = iface
 	return a.s.device, nil
 }
 
@@ -86,6 +86,7 @@ func TestInstall_DisklessNBD_AttachesOverlayBeforeTheExport(t *testing.T) {
 
 	require.ErrorContains(t, err, "stop at the disk")
 	assert.Equal(t, []string{"network", "enroll", "config", "overlay", "nbd"}, steps.order)
+	assert.Equal(t, "wg-prov", steps.iface, "the NBD attach is bound to the device configuration's overlay interface")
 	assert.Equal(t, 1, enroller.calls, "the installer's enrollment client is the attach's enroll step, run once")
 	assert.Equal(t, nbdTargetDevice, r.installer.config.Disk.Device)
 }
