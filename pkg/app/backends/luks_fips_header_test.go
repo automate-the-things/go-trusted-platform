@@ -199,15 +199,19 @@ func TestLUKSBackend_FIPSActive_ChangePassphraseKeepsPBKDF2(t *testing.T) {
 // Without FIPS activation the go-luks2 default (argon2id) applies, so the
 // tests above cannot pass because every keyslot is PBKDF2 anyway.
 func TestLUKSBackend_FIPSInactive_LibraryDefault(t *testing.T) {
-	if luksFIPSActive() {
-		t.Skip("FIPS is active in this process")
-	}
+	// The test asserts the keyslot KDF for whichever FIPS mode this process
+	// runs in: an approved PBKDF2 keyslot under FIPS, otherwise the library
+	// default argon2id.
 	device := newLUKSImage(t)
 	res, err := newFIPSTestLUKSBackend(t).EnrollPassphrase(context.Background(), &daemon.LUKSEnrollPassphraseRequest{
 		Device: device, ExistingPassphrase: testLUKSPassphrase, NewPassphrase: "default-kdf-passphrase",
 	})
 	if err != nil {
 		t.Fatalf("EnrollPassphrase: %v", err)
+	}
+	if luksFIPSActive() {
+		requireApprovedPBKDF2(t, device, res.Slot)
+		return
 	}
 	if kdf := keyslotKDF(t, device, res.Slot); kdf.Type != fips.KDFArgon2id {
 		t.Fatalf("keyslot KDF without FIPS = %q, want the library default %q", kdf.Type, fips.KDFArgon2id)
