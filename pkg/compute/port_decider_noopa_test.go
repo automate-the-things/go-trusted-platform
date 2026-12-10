@@ -23,8 +23,10 @@ import (
 
 // embeddedPortDecider fails the caller in a build without the opa tag: there is no
 // engine to take the SDN port decision. Run these tests with -tags opa.
+// It marks the test failed and returns no decider, which the caller's
+// NewEngine refuses (t.Errorf, not t.Fatal: the caller stops itself).
 func embeddedPortDecider(t *testing.T) policy.PortDecider {
 	t.Helper()
-	t.Fatal("the SDN port decision needs the opa build tag")
+	t.Errorf("the SDN port decision needs the opa build tag")
 	return nil
 }
