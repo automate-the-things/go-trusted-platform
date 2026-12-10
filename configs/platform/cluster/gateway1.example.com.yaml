@@ -85,7 +85,7 @@ network:
   dnsmasq:
     enabled: true
     upstream-servers:
-      - 10.0.1.1:9053  # Server1 internal DNS
+      - 198.51.100.1:9053  # Server1 internal DNS
     local-domain: example.internal
   interfaces: []
   bridges: []
@@ -341,8 +341,8 @@ gateway:
   min-reputation: 0.85
   min-age-days: 175
   min-uptime-pct: 95.0
-  anycast-ip: "10.0.0.1"
-  node-ip: "10.0.0.10"
+  anycast-ip: "192.0.2.1"
+  node-ip: "192.0.2.10"
   ipv6-pool: ""
   ipv4-pool: ""
   uplinks:
