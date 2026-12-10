@@ -32,6 +32,9 @@ import (
 // the harness TLS, and not the /run/quicbaas.sock default nothing in the
 // devcontainer serves.
 func TestCreateTestConfigPointsQuicBaaSAtPlatformd(t *testing.T) {
+	// A run with mTLS gRPC dropped names no quicbaas address (#3000); this
+	// test pins the context of a run that serves it.
+	t.Setenv(helpers.EnvGRPCMTLSDropped, "")
 	t.Setenv(helpers.EnvCACert, "/certs/ca.crt")
 	adapter := &CLIAdapter{socketPath: "/run/platformd-it.sock", grpcEndpoint: "127.0.0.1:10443"}
 	require.NoError(t, adapter.createTestConfig())
