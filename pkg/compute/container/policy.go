@@ -343,19 +343,30 @@ func (e *ContainerPolicyEvaluator) LoadPolicies(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
+	// Keep the content of every module now in force, so a reload that
+	// fails part way can put the earlier set back exactly.
+	previous := make(map[string][]byte, len(e.loaded))
+	for _, n := range e.loaded {
+		if p, err := e.engine.GetPolicy(n); err == nil && p != nil {
+			previous[n] = []byte(p.Content)
+		}
+	}
+
 	loaded := make([]string, 0, len(names))
 	for _, name := range names {
 		engineName := containerModuleName(name)
 		if err := e.engine.LoadPolicy(ctx, engineName, []byte(modules[name])); err != nil {
-			// All or none: unload what this call loaded, so no half-loaded
-			// set is evaluated, and keep e.loaded naming only what is still
-			// loaded so Close can unload it.
-			for _, done := range loaded {
-				_ = e.engine.UnloadPolicy(ctx, done)
+			// The earlier set stays in force: every module this call
+			// replaced (and the failing one, if it was loaded before) gets
+			// its earlier content back, modules new in this call are
+			// unloaded, and e.loaded keeps naming the earlier set.
+			for _, done := range append(loaded, engineName) {
+				if old, ok := previous[done]; ok {
+					_ = e.engine.LoadPolicy(ctx, done, old)
+				} else if done != engineName {
+					_ = e.engine.UnloadPolicy(ctx, done)
+				}
 			}
-			e.loaded = slices.DeleteFunc(e.loaded, func(n string) bool {
-				return slices.Contains(loaded, n)
-			})
 			return fmt.Errorf("%w: %s: %w", ErrPolicyLoadFailed, name, engineError(err))
 		}
 		loaded = append(loaded, engineName)
