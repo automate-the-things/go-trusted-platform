@@ -87,7 +87,7 @@ Field names per transport:
 | EnrollFIDO2 | `device`, `existing_passphrase`, `credential_id`, `require_pin`, `require_uv` | first three | `slot`, `token_id` |
 | EnrollTPM | `device`, `existing_passphrase`, `pcrs` (int list), `handle` | first two | `slot`, `token_id` |
 | EnrollRecovery | `device`, `existing_passphrase` | both | `slot`, `recovery_key` |
-| RemoveKey | `device`, `slot` | both | `removed` |
+| RemoveKey | `device`, `slot`, `confirm` (bool, must be `true`) | all | `removed` |
 | TestUnlock | `device`, `slot` | both | `unlocked` |
 | ChangePassphrase | `device`, `slot`, `old_passphrase`, `new_passphrase` | all | `changed` |
 

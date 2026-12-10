@@ -103,7 +103,7 @@ platformctl luks change-passphrase --device /dev/<device> --slot 0 \
 
 ```
 platformctl luks test-unlock --device /dev/<device> --slot 3
-platformctl luks remove-key  --device /dev/<device> --slot 3
+platformctl luks remove-key  --device /dev/<device> --slot 3 --confirm
 ```
 
 `remove-key` wipes the slot and cannot be undone. Make sure another slot you

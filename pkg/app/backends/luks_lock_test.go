@@ -34,7 +34,7 @@ import (
 func TestLUKSBackend_ConcurrentEnrollmentGetsDistinctSlots(t *testing.T) {
 	const n = 4
 	device := newLUKSImage(t)
-	b := newTestLUKSBackend()
+	b := newTestLUKSBackend(t)
 
 	passphrases := make([]string, n)
 	slots := make([]int32, n)
@@ -97,7 +97,7 @@ func TestLUKSVolumeKey_AliasesShareOneKey(t *testing.T) {
 
 func TestLUKSBackend_LockDeviceCancelWhileHeld(t *testing.T) {
 	device := newLUKSImage(t)
-	b := newTestLUKSBackend()
+	b := newTestLUKSBackend(t)
 
 	unlock, err := b.lockDevice(context.Background(), device)
 	if err != nil {
@@ -129,8 +129,8 @@ func TestLUKSBackend_LockDeviceCancelWhileHeld(t *testing.T) {
 func TestLUKSBackend_LockDeviceAcrossBackends(t *testing.T) {
 	device := newLUKSImage(t)
 	dir := t.TempDir()
-	a := newTestLUKSBackend(WithLUKSLockDir(dir))
-	b := newTestLUKSBackend(WithLUKSLockDir(dir))
+	a := newTestLUKSBackend(t, WithLUKSLockDir(dir))
+	b := newTestLUKSBackend(t, WithLUKSLockDir(dir))
 
 	unlock, err := a.lockDevice(context.Background(), device)
 	if err != nil {
@@ -165,7 +165,7 @@ func TestLUKSBackend_LockDeviceAcrossBackends(t *testing.T) {
 // so holding our lock must leave luks2 calls on the device working.
 func TestLUKSBackend_LockFileIsNotTheDevice(t *testing.T) {
 	device := newLUKSImage(t)
-	a := newTestLUKSBackend(WithLUKSLockDir(t.TempDir()))
+	a := newTestLUKSBackend(t, WithLUKSLockDir(t.TempDir()))
 
 	unlock, err := a.lockDevice(context.Background(), device)
 	if err != nil {

@@ -53,8 +53,9 @@ func underFIPS140(t *testing.T) bool {
 
 // newFIPSTestLUKSBackend is newTestLUKSBackend with a cheap KDF cost but no
 // KDF type, so the keyslot's KDF is the one the FIPS policy resolves.
-func newFIPSTestLUKSBackend(opts ...LUKSBackendOption) *LUKSBackend {
-	b := newTestLUKSBackend(opts...)
+func newFIPSTestLUKSBackend(t testing.TB, opts ...LUKSBackendOption) *LUKSBackend {
+	t.Helper()
+	b := newTestLUKSBackend(t, opts...)
 	b.kdfCost.kdfType = ""
 	b.kdfCost.hash = ""
 	return b
@@ -92,7 +93,7 @@ func TestLUKSBackend_FIPSActive_EnrollPassphraseWritesPBKDF2(t *testing.T) {
 		return
 	}
 	device := newLUKSImage(t)
-	res, err := newFIPSTestLUKSBackend().EnrollPassphrase(context.Background(), &daemon.LUKSEnrollPassphraseRequest{
+	res, err := newFIPSTestLUKSBackend(t).EnrollPassphrase(context.Background(), &daemon.LUKSEnrollPassphraseRequest{
 		Device: device, ExistingPassphrase: testLUKSPassphrase, NewPassphrase: "fips-passphrase",
 	})
 	if err != nil {
@@ -106,7 +107,7 @@ func TestLUKSBackend_FIPSActive_EnrollRecoveryWritesPBKDF2(t *testing.T) {
 		return
 	}
 	device := newLUKSImage(t)
-	res, err := newFIPSTestLUKSBackend().EnrollRecovery(context.Background(), &daemon.LUKSEnrollRecoveryRequest{
+	res, err := newFIPSTestLUKSBackend(t).EnrollRecovery(context.Background(), &daemon.LUKSEnrollRecoveryRequest{
 		Device: device, ExistingPassphrase: testLUKSPassphrase,
 	})
 	if err != nil {
@@ -120,7 +121,7 @@ func TestLUKSBackend_FIPSActive_EnrollFIDO2WritesPBKDF2(t *testing.T) {
 		return
 	}
 	device := newLUKSImage(t)
-	b := newFIPSTestLUKSBackend(WithLUKSFIDO2Handler(&stubFIDO2Key{key: []byte("fido2-hmac-secret-derived-key-32")}))
+	b := newFIPSTestLUKSBackend(t, WithLUKSFIDO2Handler(&stubFIDO2Key{key: []byte("fido2-hmac-secret-derived-key-32")}))
 	res, err := b.EnrollFIDO2(context.Background(), &daemon.LUKSEnrollFIDO2Request{
 		Device: device, ExistingPassphrase: testLUKSPassphrase, CredentialID: "Y3JlZA",
 	})
@@ -135,7 +136,7 @@ func TestLUKSBackend_FIPSActive_EnrollTPMWritesPBKDF2(t *testing.T) {
 		return
 	}
 	device := newLUKSImage(t)
-	b := newFIPSTestLUKSBackend(WithLUKSTPMHandler(&stubTPMSealer{
+	b := newFIPSTestLUKSBackend(t, WithLUKSTPMHandler(&stubTPMSealer{
 		passphrase: []byte("tpm-sealed-volume-passphrase"),
 		token:      []byte(`{"type":"tpm2","tpm2-blob":"YmxvYg","keyslots":[]}`),
 	}))
@@ -156,7 +157,7 @@ func TestLUKSBackend_FIPSActive_Argon2RequestRefused(t *testing.T) {
 	}
 	device := newLUKSImage(t)
 	before := keyslotIDs(t, device)
-	b := newFIPSTestLUKSBackend()
+	b := newFIPSTestLUKSBackend(t)
 	b.kdfCost.kdfType = fips.KDFArgon2id
 	_, err := b.EnrollPassphrase(context.Background(), &daemon.LUKSEnrollPassphraseRequest{
 		Device: device, ExistingPassphrase: testLUKSPassphrase, NewPassphrase: "argon2-passphrase",
@@ -177,7 +178,7 @@ func TestLUKSBackend_FIPSActive_ChangePassphraseKeepsPBKDF2(t *testing.T) {
 		return
 	}
 	device := newLUKSImage(t)
-	b := newFIPSTestLUKSBackend()
+	b := newFIPSTestLUKSBackend(t)
 	res, err := b.EnrollPassphrase(context.Background(), &daemon.LUKSEnrollPassphraseRequest{
 		Device: device, ExistingPassphrase: testLUKSPassphrase, NewPassphrase: "fips-old-passphrase",
 	})
@@ -202,7 +203,7 @@ func TestLUKSBackend_FIPSInactive_LibraryDefault(t *testing.T) {
 		t.Skip("FIPS is active in this process")
 	}
 	device := newLUKSImage(t)
-	res, err := newFIPSTestLUKSBackend().EnrollPassphrase(context.Background(), &daemon.LUKSEnrollPassphraseRequest{
+	res, err := newFIPSTestLUKSBackend(t).EnrollPassphrase(context.Background(), &daemon.LUKSEnrollPassphraseRequest{
 		Device: device, ExistingPassphrase: testLUKSPassphrase, NewPassphrase: "default-kdf-passphrase",
 	})
 	if err != nil {

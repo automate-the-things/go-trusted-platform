@@ -90,8 +90,10 @@ func PlatformAdminIdentity(a *app.App) AdminIdentity {
 //
 // The LUKS service gets the go-luks2 backend and the effective-UID root
 // checker, so passphrase, recovery, remove and change operations reach the
-// volume header when platformd runs as root. FIDO2 and TPM keyslot enrolment
-// handlers are not wired here and keep answering "not wired".
+// volume header when platformd runs as root. FIDO2 keyslot enrolment gets the
+// default FIDO2 handler unless LUKSOptions set one; only the TPM handler stays
+// unwired here (it is set only through LUKSOptions) and keeps answering
+// "not wired".
 func WireSDKBackends(target SDKBackendTarget, src SDKBackendSources, logger *logging.Logger) error {
 	if src.SDK == nil {
 		return ErrCeremonyBackendRequiresSDK{}
