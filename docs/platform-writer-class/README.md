@@ -9,4 +9,4 @@ One writer class per object kind: the seed, the API (and a provider over it), or
 
 ## Acceptance
 
-Every platform object records its writer class through the same record as go-quicbaas `writer-class` (`seed`, `api`, `descriptor`); no object has two managers; a delete or update from another class is refused with a typed error. Follows the go-quicbaas first slice (`node-package`, `seed`, `iac-contract`, `writer-class`).
+Every platform object records its writer class through the same record as go-quicbaas `writer-class` (`seed`, `api`, `descriptor`, `controller`, with the owner reference); no object has two managers; a delete or update from another class is refused with a typed error. Depends on go-quicbaas `node-package`, `seed`, `iac-contract` and `writer-class`.

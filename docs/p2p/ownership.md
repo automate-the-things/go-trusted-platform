@@ -40,7 +40,7 @@ the platform's consumer row.
 | Capability | Provider row | go-quicbaas re-export | Platform consumer |
 |---|---|---|---|
 | Directory records | go-qrdb `directory-discovery` (*proposed*), over the directory routing library | `service-registry` published scope (changed, *proposed*) | `p2p-mode`, `network-search` |
-| Cells on other operators' nodes | go-qrdb `tenant-isolated-by-default`, `strict-tenant-isolation` (in progress; it carries the dedicated log under the tenant's key), `serving-set-placement` (future), `ephemeral-replica-join` (*proposed*) | placement re-export (*proposed*) | `p2p-mode` |
+| Cells on other operators' nodes | go-qrdb `tenant-isolated-by-default`, `strict-tenant-isolation` (in progress; it carries the dedicated log under the tenant's key), `serving-set-placement` (planned), `ephemeral-replica-join` (*proposed*) | placement re-export (*proposed*) | `p2p-mode` |
 | Governed activation | go-qrdb `governed-activation` (*proposed*) | activation re-export (*proposed*) | `launch-stages` |
 | Node admission | go-xkms network CA and ACME `device-attest-01`, `log-entry-kinds` (*proposed*) | admission re-export (*proposed*) | `network-admission` |
 | Threshold CA | go-xkms `threshold-ca`, `ca-suites` (*proposed*) | threshold CA re-export (*proposed*) | `p2p-mode`, `hybrid-mode` |
@@ -50,7 +50,7 @@ the platform's consumer row.
 | Signed destructive commands | go-xkms `operation-signatures` (*proposed*) | `operation-signatures` re-export (*proposed*) | `command-signatures` |
 | Network score | go-xkms `network-score` (*proposed*), with the log | score re-export (*proposed*) | `roles-and-score` |
 | Search index | go-quicbaas `directory-search` (*proposed*), with the registry | (provider is go-quicbaas) | `network-search` |
-| Continuous attestation | go-xkms `continuous-attestation` (planned), `confidential-vm-appraisal` (future) | `attestation` | `network-admission`, `roles-and-score` |
+| Continuous attestation | go-xkms `continuous-attestation` (planned), `confidential-vm-appraisal` (planned) | `attestation` | `network-admission`, `roles-and-score` |
 | Device-side verification on small devices | trusted-firmware `signed-object-verification` (*proposed*) | (device side, no re-export) | `signed-configuration`, `command-signatures` |
 
 ## 3. Work by project, bottom-up
@@ -66,7 +66,7 @@ the platform's consumer row.
 | go-xkms | `transparency-log`, `tpm-policies`, `attestation-verifier` in progress; `device-configuration`, `continuous-attestation` planned; `post-quantum`, `frost-threshold-signing` shipped | go-qrdb pin moves past the checkpoint signing seam. `threshold-ca`, `ca-suites`, `confidential-vm-appraisal`, `log-entry-kinds`, `governance`, `custody-binding`, `cose-ml-dsa`, `operation-signatures`; `device-configuration` extended |
 | go-quicbaas | `service-registry` shipped (tenant-private); `transparency-log` planned; `attestation` | `service-registry` gains a published scope; re-exports for every provider row above |
 | trusted-firmware | `optee-trustzone`, `optee-vault-ta` future; the trusted application holds no keys | `signed-object-verification`; a signing command serving go-xkms only, as a change to its SPEC |
-| go-trusted-platform | `p2p` future; `p2p-legacy-removal` planned; `p2p-mode`, `hybrid-mode`, `network-admission`, `device-claims`, `signed-configuration`, `command-signatures`, `network-search`, `roles-and-score`, `anycast-ingress`, `launch-stages`, `content-distribution` future; `hosted-control-plane` future; `sev-snp` planned; old-design code (§6) | Each platform row built once its provider and re-export rows exist |
+| go-trusted-platform | `p2p` future; `p2p-legacy-removal` planned; `p2p-mode`, `hybrid-mode`, `network-admission`, `device-claims`, `signed-configuration`, `command-signatures`, `roles-and-score`, `anycast-ingress`, `launch-stages`, `content-distribution` future; `network-search` planned; `hosted-control-plane` future; `sev-snp` planned; old-design code (§6) | Each platform row built once its provider and re-export rows exist |
 | go-vulnscan, trusted-posture | Scanner and scoring platform | Posture evidence and scores ([roles-and-score.md](roles-and-score.md) §4); seam rows drafted in trusted-posture and go-xkms, with findings private to the tenant |
 
 ## 4. Provider rows that change

@@ -9,4 +9,4 @@ Requirement for evidence, not a claim. It applies to full Kubernetes on kubelet 
 
 ## Acceptance
 
-Run the upstream Kubernetes conformance suite against full Kubernetes on kubelet nodes (a tenant cluster of three control nodes and kubelet workers) for each supported minor in a scheduled job and publish each result; the API-compatible front is never the subject of the run. The only statement made is the published result of a passing run, and nothing is described as certified.
+Run the upstream Kubernetes conformance suite against full Kubernetes on kubelet nodes (a tenant cluster of three control nodes and kubelet workers) for each supported minor in a scheduled job and publish each result; the API-compatible front is never the subject of the run. The run is evidence: the only statement made is the published result of a passing run.

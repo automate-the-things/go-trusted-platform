@@ -9,4 +9,4 @@ The SDK surface a provider is written against. The provider is a separate reposi
 
 ## Acceptance
 
-The OpenTofu provider for platform objects, `terraform-provider-trustedplatform`, consumes only go-trusted-platform `sdk/go`; every kind of `platform-iac-contract` is reachable through that surface with no other import, and the provider has no resource that applies a descriptor. The provider's own rows live in its repository. Follows the go-quicbaas first slice (`node-package`, `seed`, `iac-contract`, `writer-class`).
+The OpenTofu provider for platform objects, `terraform-provider-trustedplatform`, consumes only go-trusted-platform `sdk/go`; every kind of `platform-iac-contract` is reachable through that surface with no other import, and the provider has no resource that applies a descriptor. The provider's own rows live in its repository. Depends on go-quicbaas `node-package`, `seed`, `iac-contract` and `writer-class`.

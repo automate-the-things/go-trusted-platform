@@ -1,6 +1,6 @@
 # P2P network — Search
 
-> **Status: NORMATIVE** · Scope: row `network-search` (`future`) · Last verified: 2026-12-09
+> **Status: NORMATIVE** · Scope: row `network-search` (`planned`) · Last verified: 2026-12-09
 > Conflicts with this document are defects. Fix them here first.
 > Design only. The index is built with the registry in go-quicbaas; the platform presents it.
 
