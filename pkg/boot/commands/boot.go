@@ -67,12 +67,12 @@ var (
 	// attachDisklessNBD attaches a diskless-nbd node's root block device
 	// inside the SDN overlay (provisioning network, enroll-01, device
 	// configuration, overlay, NBD) and returns the device the unlock chain
-	// opens. Only the provisioning network step is wired so far (from the
-	// ESP's network.conf, DHCP on eth0 without one); until enroll-01, the
-	// device configuration, the overlay and NBD are, the default refuses
-	// with the attach's "every step must be wired" error
-	// (ErrNBDOverlayUnavailable on a fips build) rather than boot without
-	// the overlay.
+	// opens. Every step is non-nil, so the attach runs the provisioning
+	// network step (from the ESP's network.conf, DHCP on eth0 without one)
+	// and then stops at enroll-01, whose client is not wired yet: the
+	// default refuses with the enroll-01 step's error rather than boot
+	// without the overlay (ErrNBDOverlayUnavailable on a fips build, before
+	// any step runs).
 	attachDisklessNBD = func(ctx context.Context) (string, error) {
 		return platforminitrd.AttachNBDOverlay(ctx, disklessNBDSteps())
 	}

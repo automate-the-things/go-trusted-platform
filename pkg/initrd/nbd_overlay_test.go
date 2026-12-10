@@ -173,6 +173,22 @@ func TestNBDOverlayAttach_KeysFromDeviceConfigOnly(t *testing.T) {
 	}
 }
 
+// A failed attach must not leave the overlay private key in memory: the
+// configuration the attach fetched has its key zeroed on the way out.
+func TestNBDOverlayAttach_FailureZeroesThePrivateKey(t *testing.T) {
+	requireNBDOverlay(t)
+	r, steps := newOverlayRecorder(NBDOverlayStepOverlay)
+	if _, err := AttachNBDOverlay(context.Background(), steps); err == nil {
+		t.Fatal("AttachNBDOverlay succeeded with a failing overlay step")
+	}
+	if len(r.cfg.Tunnel.PrivateKey) == 0 {
+		t.Fatal("the test configuration carries no private key")
+	}
+	if !bytes.Equal(r.cfg.Tunnel.PrivateKey, make([]byte, len(r.cfg.Tunnel.PrivateKey))) {
+		t.Errorf("private key %x left after a failed attach", r.cfg.Tunnel.PrivateKey)
+	}
+}
+
 // TestNBDOverlayAttach_RefusesServerOutsideOverlay proves the attach refuses a
 // device configuration whose NBD server is not routed through the overlay
 // (plain NBD outside the tunnel would be cleartext), and a missing one,

@@ -26,12 +26,18 @@ const (
 	nbdAttrIndex          = 1
 	nbdAttrSizeBytes      = 2
 	nbdAttrBlockSizeBytes = 3
+	nbdAttrTimeout        = 4
 	nbdAttrServerFlags    = 5
 	nbdAttrSockets        = 7
 
 	nbdSockItem = 1
 	nbdSockFD   = 1
 )
+
+// nbdIOTimeoutSeconds is NBD_ATTR_TIMEOUT on the connect: an NBD request
+// with no reply after this long fails instead of blocking root I/O forever
+// when the overlay tunnel is lost.
+const nbdIOTimeoutSeconds = 30
 
 // kernelNBDConnect sends NBD_CMD_CONNECT with conn's socket and returns the
 // device index the kernel chose. The kernel takes its own reference to the
@@ -64,9 +70,22 @@ func kernelNBDConnect(conn net.Conn, export *nbd.Export) (int, error) {
 }
 
 func sendNBDConnect(familyID uint16, fd int, export *nbd.Export) (int, error) {
+	req := nbdConnectRequest(familyID, fd, export)
+	msgs, err := req.Execute(unix.NETLINK_GENERIC, familyID)
+	if err != nil {
+		return 0, fmt.Errorf("NBD_CMD_CONNECT: %w", err)
+	}
+	return nbdConnectIndex(msgs)
+}
+
+// nbdConnectRequest builds the NBD_CMD_CONNECT request. It carries an I/O
+// timeout: without one, a request on a lost tunnel waits forever and root
+// I/O hangs without bound; with it, the kernel fails the request.
+func nbdConnectRequest(familyID uint16, fd int, export *nbd.Export) *nl.NetlinkRequest {
 	req := nl.NewNetlinkRequest(int(familyID), unix.NLM_F_ACK)
 	req.AddData(&nl.Genlmsg{Command: nbdCmdConnect, Version: nbdGenlVersion})
 	req.AddData(nl.NewRtAttr(nbdAttrSizeBytes, nl.Uint64Attr(export.Size)))
+	req.AddData(nl.NewRtAttr(nbdAttrTimeout, nl.Uint64Attr(nbdIOTimeoutSeconds)))
 	if bs := nbdBlockSize(export); bs != 0 {
 		req.AddData(nl.NewRtAttr(nbdAttrBlockSizeBytes, nl.Uint64Attr(bs)))
 	}
@@ -75,11 +94,11 @@ func sendNBDConnect(familyID uint16, fd int, export *nbd.Export) (int, error) {
 	item := sockets.AddRtAttr(nbdSockItem|int(nl.NLA_F_NESTED), nil)
 	item.AddRtAttr(nbdSockFD, nl.Uint32Attr(uint32(fd))) // #nosec G115 -- a descriptor is non-negative
 	req.AddData(sockets)
+	return req
+}
 
-	msgs, err := req.Execute(unix.NETLINK_GENERIC, familyID)
-	if err != nil {
-		return 0, fmt.Errorf("NBD_CMD_CONNECT: %w", err)
-	}
+// nbdConnectIndex reads the device index from the NBD_CMD_CONNECT reply.
+func nbdConnectIndex(msgs [][]byte) (int, error) {
 	for _, m := range msgs {
 		if len(m) < nl.SizeofGenlmsg {
 			continue
