@@ -35,7 +35,7 @@ Two independent measurement sources feed it: the **TPM event log** (firmware and
 bootloader, early PCRs) and **Linux IMA** (files the kernel opened, PCR 10),
 plus the platform's own **workload chain** (default PCR 14), which is a Merkle
 structure so tampering with the log is detectable rather than merely
-implausible.
+implausible. Container launches are specified to be measured only through go-quicbaas `measured-launch`, into its one launch register (row `attestation`); the register and log described here are the platform's own container attestor, which is removed when that seam lands.
 
 ### Alternatives rejected
 
