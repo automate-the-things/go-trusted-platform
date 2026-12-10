@@ -88,11 +88,11 @@ const (
 	// character: the tier's own condition and the schedule guard.
 	// docsOnlyGuardedIf (2026-11-10, m2406): race on the bigdisk runner.
 	prTierGuardedIf   = "${{ " + draftGuard + " && (" + scheduleGuardExpr + ") }}"
-	docsOnlyGuardedIf = "${{ needs.preflight.outputs.docs_only != 'true' && " + draftGuard + " && (" + scheduleGuardExpr + ") }}"
+	docsOnlyGuardedIf = "${{ needs.preflight.outputs.docs_only != 'true' && " + codePathsExpr + " && " + draftGuard + " && (" + scheduleGuardExpr + ") }}"
 	// docsOnlyGuardedSameRepoIf is docsOnlyGuardedIf plus the fork guard
 	// the image job carries (#2076): its waived self-hosted runner only
 	// serves pushes and same-repository pull requests.
-	docsOnlyGuardedSameRepoIf = "${{ needs.preflight.outputs.docs_only != 'true' && " + draftGuard + " && (" + scheduleGuardExpr + ") && (" + sameRepoExpr + ") }}"
+	docsOnlyGuardedSameRepoIf = "${{ needs.preflight.outputs.docs_only != 'true' && " + codePathsExpr + " && " + draftGuard + " && (" + scheduleGuardExpr + ") && (" + sameRepoExpr + ") }}"
 	fullTierGuardedIf         = "${{ (" + fullTierExpr + ") && " + draftGuard + " && (" + scheduleGuardExpr + ") }}"
 	// webFullTierGuardedIf is fullTierGuardedIf that also runs on a pull
 	// request whose diff touches web/, pkg/api/rest/, pkg/api/daemon/ or
@@ -106,7 +106,15 @@ const (
 	// v1.76, preflight's integration_paths, never false off a pull request):
 	// the integration-image and integration jobs.
 	integrationFullTierGuardedIf = "${{ (" + fullTierExpr + ") && " + draftGuard + " && (" + scheduleGuardExpr + ") && needs.preflight.outputs.integration_paths != 'false' }}"
-	nightlyGuardedIf             = "${{ (" + nightlyExpr + ") && " + scheduleGuardExpr + " }}"
+	// integrationCodeFullTierGuardedIf is integrationFullTierGuardedIf that
+	// also skips a pull request under the merge queue whose diff misses
+	// CODE_PATTERN (ci-template v1.84.0, preflight's code_paths, never false
+	// off a pull request): the integration job.
+	integrationCodeFullTierGuardedIf = "${{ (" + fullTierExpr + ") && " + draftGuard + " && (" + scheduleGuardExpr + ") && needs.preflight.outputs.integration_paths != 'false' && " + codePathsExpr + " }}"
+	// codePathsExpr skips a code job on a pull request under the merge queue
+	// whose diff misses CODE_PATTERN (ci-template v1.84.0).
+	codePathsExpr    = "needs.preflight.outputs.code_paths != 'false'"
+	nightlyGuardedIf = "${{ (" + nightlyExpr + ") && " + scheduleGuardExpr + " }}"
 
 	// scheduleEnv and scheduleGuardEnv are the gate's schedule flag and the
 	// guard's verdict: on a schedule run the gate fails on any verdict but
@@ -274,28 +282,30 @@ var tierByIf = map[string]string{
 	nightlyIf:    tierNightly,
 	mainOnlyIf:   tierMain,
 
-	prTierGuardedIf:              tierPR,
-	docsOnlyGuardedIf:            tierDocs,
-	docsOnlyGuardedSameRepoIf:    tierDocs,
-	fullTierGuardedIf:            tierFull,
-	webFullTierGuardedIf:         tierFull,
-	integrationFullTierGuardedIf: tierFull,
-	mainOnlyGuardedIf:            tierMain,
-	nightlyGuardedIf:             tierNightly,
-	diffTierGuardedIf:            tierDiff,
+	prTierGuardedIf:                  tierPR,
+	docsOnlyGuardedIf:                tierDocs,
+	docsOnlyGuardedSameRepoIf:        tierDocs,
+	fullTierGuardedIf:                tierFull,
+	webFullTierGuardedIf:             tierFull,
+	integrationFullTierGuardedIf:     tierFull,
+	integrationCodeFullTierGuardedIf: tierFull,
+	mainOnlyGuardedIf:                tierMain,
+	nightlyGuardedIf:                 tierNightly,
+	diffTierGuardedIf:                tierDiff,
 }
 
 // scheduleGuardedIf holds the `if:`s that read the schedule guard's verdict.
 var scheduleGuardedIf = map[string]bool{
-	prTierGuardedIf:              true,
-	docsOnlyGuardedIf:            true,
-	docsOnlyGuardedSameRepoIf:    true,
-	fullTierGuardedIf:            true,
-	webFullTierGuardedIf:         true,
-	integrationFullTierGuardedIf: true,
-	mainOnlyGuardedIf:            true,
-	nightlyGuardedIf:             true,
-	diffTierGuardedIf:            true,
+	prTierGuardedIf:                  true,
+	docsOnlyGuardedIf:                true,
+	docsOnlyGuardedSameRepoIf:        true,
+	fullTierGuardedIf:                true,
+	webFullTierGuardedIf:             true,
+	integrationFullTierGuardedIf:     true,
+	integrationCodeFullTierGuardedIf: true,
+	mainOnlyGuardedIf:                true,
+	nightlyGuardedIf:                 true,
+	diffTierGuardedIf:                true,
 }
 
 // gatedTiers are the tiers a gate `check` line may carry.
@@ -1096,6 +1106,30 @@ func TestCIGateScriptPassesASkipOnlyForAnUnselectedTier(t *testing.T) {
 				nightlyEnv + "=" + tc.nightly,
 			}
 			runGateScript(t, bash, step, checks, env, tc.results, tc.wantPass)
+		})
+	}
+
+	// ci-template v1.84.0: a docs-tier job skips on a pull request whose
+	// diff misses CODE_PATTERN (CODE_SEL false), and only there.
+	codeCases := []struct {
+		name     string
+		codeSel  string
+		wantPass bool
+	}{
+		{"a docs-tier job skipped on a PR whose diff misses CODE_PATTERN", "false", true},
+		{"a docs-tier job skipped on a PR whose diff matches CODE_PATTERN", "true", false},
+	}
+	for _, tc := range codeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := []string{
+				fullTierEnv + "=false",
+				docsOnlyEnv + "=false",
+				draftEnv + "=false",
+				nightlyEnv + "=false",
+				pullRequestEnv + "=true",
+				"CODE_SEL=" + tc.codeSel,
+			}
+			runGateScript(t, bash, step, checks, env, map[string]string{docsVar: "skipped"}, tc.wantPass)
 		})
 	}
 }
