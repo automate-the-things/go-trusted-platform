@@ -224,8 +224,7 @@ func newSoftwareCeremonyCA(t *testing.T) xkmssdk.TrustedCA {
 				SignatureAlgorithm: "SHA256-RSAPSS",
 				RSAConfig:          &xkmssdk.KeyRSAConfig{KeySize: 2048},
 			}},
-			KeystoreType: xkmssdk.StoreSoftware,
-			IsRoot:       true,
+			IsRoot: true,
 		}},
 		KeyStoreFactory: func(string) (xkmsbackend.Backend, error) {
 			pkcs8, err := xkmssdk.NewPKCS8Backend(&xkmssdk.PKCS8BackendConfig{
