@@ -45,7 +45,7 @@ done. Lower projects hold the design of their own parts and link here.
 | [ingress.md](ingress.md) | Anycast first contact, the move to site addresses, withdraw rules, denial of service |
 | [launch-stages.md](launch-stages.md) | Testnet to open governance; entry and exit criteria; gates; where each gate is enforced |
 | [implementation-order.md](implementation-order.md) | The build steps and the lower-layer prerequisites of each |
-| [open-decisions.md](open-decisions.md) | Decisions the owner has not made, each with a recommendation |
+| [open-decisions.md](open-decisions.md) | Decisions not yet made, each with a recommendation |
 
 ## Rules that bind the design
 
