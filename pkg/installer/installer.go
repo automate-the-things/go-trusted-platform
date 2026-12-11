@@ -33,7 +33,6 @@ import (
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/authenticode"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/nbd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/fips"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -95,10 +94,6 @@ type installer struct {
 	// cmdlineFile overrides where the live kernel command line is read for
 	// tests; empty means /proc/cmdline.
 	cmdlineFile string
-
-	// sysfsRoot overrides where a diskless-nbd target's attachment is read
-	// for tests; empty means /sys.
-	sysfsRoot string
 
 	// bootModel is the boot model Install's step 0 read from the live
 	// command line: "" (disk), diskless or diskless-nbd.
@@ -263,7 +258,7 @@ func (i *installer) Install(ctx context.Context) (err error) {
 		return err
 	}
 	i.bootModel = bootModel
-	if bootModel == nbd.BootModel {
+	if bootModel == disklessroot.BootModelNBD {
 		if err := i.enrollNBDIdentity(ctx); err != nil {
 			return err
 		}

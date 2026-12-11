@@ -80,10 +80,10 @@ func runDiscover(configPath string, commonFlags *cli.CommonFlags) error {
 // printDiscoveredNodes prints a table of discovered node MAC addresses.
 func printDiscoveredNodes(nodes []bootstrap.DiscoveredNode) {
 	fmt.Fprintf(os.Stdout, "\nDiscovered Nodes (%d)\n", len(nodes))
-	fmt.Fprintf(os.Stdout, "  %-20s %-15s %-18s %-10s %s\n",
-		"HOSTNAME", "ROLE", "MAC", "BMC", "SYSTEM INFO")
-	fmt.Fprintf(os.Stdout, "  %-20s %-15s %-18s %-10s %s\n",
-		"--------", "----", "---", "---", "-----------")
+	fmt.Fprintf(os.Stdout, "  %-20s %-15s %-18s %-10s %-25s %s\n",
+		"HOSTNAME", "ROLE", "MAC", "BMC", "SYSTEM INFO", "EK")
+	fmt.Fprintf(os.Stdout, "  %-20s %-15s %-18s %-10s %-25s %s\n",
+		"--------", "----", "---", "---", "-----------", "--")
 
 	for i := range nodes {
 		n := &nodes[i]
@@ -95,8 +95,17 @@ func printDiscoveredNodes(nodes []bootstrap.DiscoveredNode) {
 		if n.SystemInfo != nil {
 			sysInfo = n.SystemInfo.Manufacturer + " " + n.SystemInfo.Product
 		}
-		fmt.Fprintf(os.Stdout, "  %-20s %-15s %-18s %-10s %s\n",
-			n.Hostname, n.Role, joinMACs(n.DiscoveredMACs), bmcStr, sysInfo)
+		fmt.Fprintf(os.Stdout, "  %-20s %-15s %-18s %-10s %-25s %s\n",
+			n.Hostname, n.Role, joinMACs(n.DiscoveredMACs), bmcStr, sysInfo, discoveredEKLabel(n.DiscoveredEK))
 	}
 	fmt.Fprintln(os.Stdout)
+}
+
+// discoveredEKLabel names a node's EK by its serial and where discovery
+// found it, or "none" when it found none.
+func discoveredEKLabel(ek *bootstrap.DiscoveredEK) string {
+	if ek == nil {
+		return "none"
+	}
+	return fmt.Sprintf("%s (%s)", ek.Serial, ek.Source)
 }
