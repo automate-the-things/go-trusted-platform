@@ -26,10 +26,8 @@ export default defineConfig({
     // --localstorage-file and shadows jsdom's window.localStorage (#1871).
     // The flag is gated: Node 20 does not know it and refuses to start the
     // worker, so it is passed only where the running Node accepts it.
-    poolOptions: {
-      forks: { execArgv: webStorageExecArgv },
-      threads: { execArgv: webStorageExecArgv },
-    },
+    // Since Vitest 4, execArgv is a top-level test option for every pool.
+    execArgv: webStorageExecArgv,
     // The SDK is linked from ../sdk/javascript, which has its own dev copy of
     // react. Externalized, its hooks would import that second React and fail
     // with "Invalid hook call". Inlining runs it through Vite, where `dedupe`
