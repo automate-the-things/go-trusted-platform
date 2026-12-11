@@ -15,6 +15,12 @@ package daemon
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"testing"
 	"time"
@@ -35,6 +41,65 @@ type fakeCeremonyBackend struct {
 	completeCalled  int
 	signCSRCalled   int
 	claimShareCalls int
+}
+
+// ceremonyTestCSRPEM returns a PEM CSR self-signed by a fresh P-256 key.
+func ceremonyTestCSRPEM(t *testing.T, cn string) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: cn}}, key)
+	if err != nil {
+		t.Fatalf("create CSR: %v", err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))
+}
+
+// TestCeremonyService_InitRefusesInvalidOfficersBeforeBackend pins that a
+// duplicate officer username or an unusable CSR is refused before the backend
+// mints any credential: Initialize must never be called.
+func TestCeremonyService_InitRefusesInvalidOfficersBeforeBackend(t *testing.T) {
+	good := func(name string) CeremonyOfficer {
+		return CeremonyOfficer{Username: name, CSRPEM: ceremonyTestCSRPEM(t, name)}
+	}
+	// A CSR whose signature does not verify: flip the last signature byte.
+	block, _ := pem.Decode([]byte(ceremonyTestCSRPEM(t, "carol")))
+	block.Bytes[len(block.Bytes)-1] ^= 0xff
+	badSig := string(pem.EncodeToMemory(block))
+	garbageDER := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: []byte("not der")}))
+
+	cases := map[string][]CeremonyOfficer{
+		"duplicate username": {good("alice"), good("alice")},
+		"not PEM":            {good("alice"), {Username: "bob", CSRPEM: "CSR-B"}},
+		"PEM not a CSR":      {good("alice"), {Username: "bob", CSRPEM: garbageDER}},
+		"bad signature":      {good("alice"), {Username: "carol", CSRPEM: badSig}},
+	}
+	for name, officers := range cases {
+		t.Run(name, func(t *testing.T) {
+			backend := &fakeCeremonyBackend{}
+			svc := NewCeremonyService(nil, backend)
+			_, err := svc.Init(context.Background(), &CeremonyInitRequest{Threshold: "2-of-2", Officers: officers})
+			if !errors.Is(err, ErrCeremonyInvalidInit) {
+				t.Fatalf("err = %v, want ErrCeremonyInvalidInit", err)
+			}
+			if backend.initCalled != 0 {
+				t.Fatalf("Initialize called %d times, want 0", backend.initCalled)
+			}
+		})
+	}
+
+	t.Run("valid officers reach the backend", func(t *testing.T) {
+		backend := &fakeCeremonyBackend{}
+		svc := NewCeremonyService(nil, backend)
+		if _, err := svc.Init(context.Background(), &CeremonyInitRequest{Threshold: "2-of-2", Officers: []CeremonyOfficer{good("alice"), good("bob")}}); err != nil {
+			t.Fatalf("Init: %v", err)
+		}
+		if backend.initCalled != 1 {
+			t.Fatalf("Initialize called %d times, want 1", backend.initCalled)
+		}
+	})
 }
 
 func (f *fakeCeremonyBackend) Initialize(ctx context.Context, req *CeremonyInitRequest) (*CeremonyInitResult, error) {

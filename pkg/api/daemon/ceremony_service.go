@@ -15,7 +15,10 @@ package daemon
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -37,6 +40,12 @@ var ErrCeremonyChallengeRequired = errors.New("ceremony: nonce and signature are
 
 // ErrCeremonyCSRRequired indicates the CSR payload was missing.
 var ErrCeremonyCSRRequired = errors.New("ceremony: csr_pem is required")
+
+// ErrCeremonyInvalidInit is matched (errors.Is) by every backend error that
+// rejects an Initialize request as malformed, such as a bad M-of-N threshold
+// or an officer list that does not hold N officers. The transports map it to
+// InvalidArgument / HTTP 400.
+var ErrCeremonyInvalidInit = errors.New("ceremony: invalid initialize request")
 
 // ErrCeremonySignatureInvalid indicates the supplied challenge signature
 // could not be decoded.
@@ -238,6 +247,24 @@ type CeremonyService struct {
 // When backend is nil the service returns ErrCeremonyNotConfigured for every
 // method — this is the expected behavior on nodes where the ceremony role is
 // not present (for example non-control-plane nodes).
+// verifyCeremonyOfficerCSR mirrors the pre-unseal gate's verifyOfficerCSR
+// (pkg/daemon/commands, which imports this package): the CSR must be a PEM
+// block that parses as a certificate request whose self-signature verifies.
+func verifyCeremonyOfficerCSR(csrPEM string) error {
+	block, _ := pem.Decode([]byte(csrPEM))
+	if block == nil {
+		return errors.New("CSR is not PEM")
+	}
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		return fmt.Errorf("parse CSR: %w", err)
+	}
+	if err := csr.CheckSignature(); err != nil {
+		return fmt.Errorf("CSR signature: %w", err)
+	}
+	return nil
+}
+
 func NewCeremonyService(logger *logging.Logger, backend CeremonyBackend) *CeremonyService {
 	return &CeremonyService{
 		logger:  logger,
@@ -264,6 +291,27 @@ func (s *CeremonyService) SetBackend(b CeremonyBackend) {
 func (s *CeremonyService) Init(ctx context.Context, req *CeremonyInitRequest) (*CeremonyInitResult, error) {
 	if req == nil {
 		req = &CeremonyInitRequest{}
+	}
+	// Each officer of an M-of-N init receives a custodian certificate signed
+	// from its CSR: both the username and the CSR are required.
+	// The same set is checked as the pre-unseal gate checks it
+	// (validateInitOfficers): unique usernames and a self-signed CSR each,
+	// before the backend mints any credential.
+	seen := make(map[string]struct{}, len(req.Officers))
+	for i, o := range req.Officers {
+		if o.Username == "" {
+			return nil, ErrCeremonyOfficerRequired
+		}
+		if o.CSRPEM == "" {
+			return nil, ErrCeremonyCSRRequired
+		}
+		if _, dup := seen[o.Username]; dup {
+			return nil, fmt.Errorf("%w: officer[%d]: duplicate username %q", ErrCeremonyInvalidInit, i, o.Username)
+		}
+		seen[o.Username] = struct{}{}
+		if err := verifyCeremonyOfficerCSR(o.CSRPEM); err != nil {
+			return nil, fmt.Errorf("%w: officer[%d] %q: %v", ErrCeremonyInvalidInit, i, o.Username, err)
+		}
 	}
 	b := s.Backend()
 	if b == nil {

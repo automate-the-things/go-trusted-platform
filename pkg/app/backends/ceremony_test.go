@@ -16,12 +16,16 @@ package backends
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // fakeQuicbaasClient routes BarrierCeremonyMgmt().Ceremony() to a fake
@@ -285,17 +289,18 @@ func TestMapCeremonyState(t *testing.T) {
 
 func TestThresholdQuorum(t *testing.T) {
 	cases := []struct {
-		in   string
-		want int
+		in    string
+		want  int
+		total int
 	}{
-		{"3-of-5", 3},
-		{"2-of-3", 2},
-		{"1-of-1", 1},
-		{"10-of-25", 10},
+		{"3-of-5", 3, 5},
+		{"2-of-3", 2, 3},
+		{"2-of-2", 2, 2},
+		{"10-of-16", 10, 16},
 	}
 	for _, tc := range cases {
-		if got := thresholdQuorum(tc.in); got != tc.want {
-			t.Errorf("thresholdQuorum(%q) = %d, want %d", tc.in, got, tc.want)
+		if got, total, err := thresholdQuorum(tc.in); got != tc.want || total != tc.total || err != nil {
+			t.Errorf("thresholdQuorum(%q) = %d, %d, %v; want %d, %d, nil", tc.in, got, total, err, tc.want, tc.total)
 		}
 	}
 }
@@ -303,10 +308,69 @@ func TestThresholdQuorum(t *testing.T) {
 // TestThresholdQuorum_Malformed falls back to zero, the ceremony's
 // single-admin mode, for any spec that is not "M-of-N".
 func TestThresholdQuorum_Malformed(t *testing.T) {
-	for _, in := range []string{"", "garbage", "x-of-5", "-1-of-3", "3of5"} {
-		if got := thresholdQuorum(in); got != 0 {
-			t.Errorf("thresholdQuorum(%q) = %d, want 0", in, got)
+	if got, total, err := thresholdQuorum(""); got != 0 || total != 0 || err != nil {
+		t.Errorf("thresholdQuorum(\"\") = %d, %d, %v; want 0, 0, nil (single-admin)", got, total, err)
+	}
+	for _, in := range []string{"garbage", "x-of-5", "-1-of-3", "3of5", "0-of-3", "4-of-3", "+3-of-5", "3-of-x", "1-of-5", "1-of-1", "2-of-1"} {
+		got, _, err := thresholdQuorum(in)
+		var bad *ErrInvalidCeremonyThreshold
+		if !errors.As(err, &bad) {
+			t.Errorf("thresholdQuorum(%q) = %d, %v; want *ErrInvalidCeremonyThreshold", in, got, err)
+			continue
 		}
+		if bad.Spec != in {
+			t.Errorf("thresholdQuorum(%q) error Spec = %q", in, bad.Spec)
+		}
+	}
+}
+
+func TestCeremonyBackend_Initialize_RefusesMalformedThreshold(t *testing.T) {
+	var calls []string
+	ceremony := &fakeQRDBCeremony{
+		calls: &calls,
+		resp:  &quicbaassdk.QRDBCeremonyInitializeResponse{SPKIPin: "pin", State: "enrolling"},
+	}
+	issuer := &fakeAdminIssuer{calls: &calls, bundle: &AdminBundle{CertPEM: "CERT", KeyPEM: "KEY"}}
+	b := NewCeremonyBackend(logging.DefaultLogger(), &fakeQuicbaasClient{ceremony: ceremony}, issuer)
+
+	_, err := b.Initialize(context.Background(), &daemon.CeremonyInitRequest{
+		SOPIN:     "so",
+		UserPIN:   "user",
+		Threshold: "garbage",
+	})
+	var bad *ErrInvalidCeremonyThreshold
+	if !errors.As(err, &bad) {
+		t.Fatalf("Initialize error = %v, want *ErrInvalidCeremonyThreshold", err)
+	}
+	if len(calls) != 0 {
+		t.Errorf("calls = %v, want none: a malformed threshold must be refused before any minting or ceremony call", calls)
+	}
+}
+
+// TestCeremonyBackend_Initialize_RefusesQuorumOfOne pins that a 1-of-N
+// threshold is refused before any call: upstream go-qrdb selects M-of-N only
+// when Threshold >= 2 and silently runs single-admin otherwise, so a quorum of
+// one would create a ceremony without officer shares.
+func TestCeremonyBackend_Initialize_RefusesQuorumOfOne(t *testing.T) {
+	var calls []string
+	ceremony := &fakeQRDBCeremony{
+		calls: &calls,
+		resp:  &quicbaassdk.QRDBCeremonyInitializeResponse{SPKIPin: "pin", State: "enrolling"},
+	}
+	issuer := &fakeAdminIssuer{calls: &calls, bundle: &AdminBundle{CertPEM: "CERT", KeyPEM: "KEY"}}
+	b := NewCeremonyBackend(logging.DefaultLogger(), &fakeQuicbaasClient{ceremony: ceremony}, issuer)
+
+	_, err := b.Initialize(context.Background(), &daemon.CeremonyInitRequest{
+		SOPIN:     "so",
+		UserPIN:   "user",
+		Threshold: "1-of-5",
+	})
+	var bad *ErrInvalidCeremonyThreshold
+	if !errors.As(err, &bad) {
+		t.Fatalf("Initialize error = %v, want *ErrInvalidCeremonyThreshold", err)
+	}
+	if len(calls) != 0 {
+		t.Errorf("calls = %v, want none: a quorum of one must be refused before any minting or ceremony call", calls)
 	}
 }
 
@@ -346,6 +410,76 @@ func TestCeremonyBackend_Initialize_ForwardsOfficersAndQuorum(t *testing.T) {
 	}
 }
 
+// TestCeremonyBackend_Initialize_OfficerMaximum pins the supported officer
+// maximum: exactly MaxCeremonyOfficers officers initialize, one more is
+// refused with *ErrCeremonyTooManyOfficers before any credential is minted.
+func TestCeremonyBackend_Initialize_OfficerMaximum(t *testing.T) {
+	if MaxCeremonyOfficers != 16 {
+		t.Fatalf("MaxCeremonyOfficers = %d, want 16", MaxCeremonyOfficers)
+	}
+	officers := func(n int) []daemon.CeremonyOfficer {
+		out := make([]daemon.CeremonyOfficer, n)
+		for i := range out {
+			out[i] = daemon.CeremonyOfficer{Username: fmt.Sprintf("officer%d", i), CSRPEM: fmt.Sprintf("csr-%d", i)}
+		}
+		return out
+	}
+	newBackend := func(calls *[]string) (*fakeQRDBCeremony, *CeremonyBackend) {
+		ceremony := &fakeQRDBCeremony{
+			calls: calls,
+			resp:  &quicbaassdk.QRDBCeremonyInitializeResponse{SPKIPin: "pin", State: "enrolling"},
+		}
+		issuer := &fakeAdminIssuer{calls: calls, bundle: &AdminBundle{CertPEM: "CERT", KeyPEM: "KEY"}}
+		return ceremony, NewCeremonyBackend(logging.DefaultLogger(), &fakeQuicbaasClient{ceremony: ceremony}, issuer)
+	}
+
+	t.Run("at the maximum", func(t *testing.T) {
+		var calls []string
+		ceremony, b := newBackend(&calls)
+		spec := fmt.Sprintf("2-of-%d", MaxCeremonyOfficers)
+		if _, err := b.Initialize(context.Background(), &daemon.CeremonyInitRequest{
+			SOPIN: "so", UserPIN: "user", Threshold: spec, Officers: officers(MaxCeremonyOfficers),
+		}); err != nil {
+			t.Fatalf("Initialize(%q, %d officers): %v", spec, MaxCeremonyOfficers, err)
+		}
+		if len(ceremony.req.Officers) != MaxCeremonyOfficers {
+			t.Errorf("ceremony Officers = %d, want %d", len(ceremony.req.Officers), MaxCeremonyOfficers)
+		}
+	})
+
+	over := MaxCeremonyOfficers + 1
+	cases := []struct {
+		name      string
+		threshold string
+		officers  int
+	}{
+		{"threshold N over the maximum", fmt.Sprintf("2-of-%d", over), over},
+		{"officer list over the maximum", "2-of-3", over},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			_, b := newBackend(&calls)
+			_, err := b.Initialize(context.Background(), &daemon.CeremonyInitRequest{
+				SOPIN: "so", UserPIN: "user", Threshold: tc.threshold, Officers: officers(tc.officers),
+			})
+			var tooMany *ErrCeremonyTooManyOfficers
+			if !errors.As(err, &tooMany) {
+				t.Fatalf("Initialize(%q, %d officers) error = %v, want *ErrCeremonyTooManyOfficers", tc.threshold, tc.officers, err)
+			}
+			if tooMany.Max != MaxCeremonyOfficers || tooMany.Got != over {
+				t.Errorf("ErrCeremonyTooManyOfficers = %+v, want Max=%d Got=%d", *tooMany, MaxCeremonyOfficers, over)
+			}
+			if !errors.Is(err, daemon.ErrCeremonyInvalidInit) {
+				t.Errorf("error %v is not daemon.ErrCeremonyInvalidInit", err)
+			}
+			if len(calls) != 0 {
+				t.Errorf("calls = %v, want none: too many officers must be refused before any minting or ceremony call", calls)
+			}
+		})
+	}
+}
+
 // TestCeremonyBackend_Initialize_SingleAdminSendsNoOfficers keeps a
 // single-admin init on the ceremony's single-admin path: no threshold and no
 // officer list.
@@ -360,6 +494,106 @@ func TestCeremonyBackend_Initialize_SingleAdminSendsNoOfficers(t *testing.T) {
 	}
 	if ceremony.req.Threshold != 0 || ceremony.req.Officers != nil {
 		t.Errorf("single-admin request carried threshold %d and officers %v", ceremony.req.Threshold, ceremony.req.Officers)
+	}
+}
+
+// TestCeremonyBackend_Initialize_RefusesOfficerCountOtherThanN pins that an
+// init whose officer list does not hold exactly N officers is refused before
+// any call: go-qrdb splits into len(Officers) shares, so "2-of-5" with two
+// officers would silently create a 2-of-2 ceremony, and a single-admin init
+// carries no officers at all.
+func TestCeremonyBackend_Initialize_RefusesOfficerCountOtherThanN(t *testing.T) {
+	officers := func(n int) []daemon.CeremonyOfficer {
+		out := make([]daemon.CeremonyOfficer, n)
+		for i := range out {
+			out[i] = daemon.CeremonyOfficer{Username: fmt.Sprintf("officer%d", i), CSRPEM: fmt.Sprintf("csr-%d", i)}
+		}
+		return out
+	}
+	cases := []struct {
+		name      string
+		threshold string
+		officers  int
+		want      int
+	}{
+		{"2-of-5 with two officers", "2-of-5", 2, 5},
+		{"2-of-3 with four officers", "2-of-3", 4, 3},
+		{"single-admin with one officer", "", 1, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			ceremony := &fakeQRDBCeremony{
+				calls: &calls,
+				resp:  &quicbaassdk.QRDBCeremonyInitializeResponse{SPKIPin: "pin", State: "enrolling"},
+			}
+			issuer := &fakeAdminIssuer{calls: &calls, bundle: &AdminBundle{CertPEM: "CERT", KeyPEM: "KEY"}}
+			b := NewCeremonyBackend(logging.DefaultLogger(), &fakeQuicbaasClient{ceremony: ceremony}, issuer)
+
+			_, err := b.Initialize(context.Background(), &daemon.CeremonyInitRequest{
+				SOPIN:     "so",
+				UserPIN:   "user",
+				Threshold: tc.threshold,
+				Officers:  officers(tc.officers),
+			})
+			var mismatch *ErrCeremonyOfficerCount
+			if !errors.As(err, &mismatch) {
+				t.Fatalf("Initialize(%q, %d officers) error = %v, want *ErrCeremonyOfficerCount", tc.threshold, tc.officers, err)
+			}
+			if mismatch.Want != tc.want || mismatch.Got != tc.officers {
+				t.Errorf("ErrCeremonyOfficerCount = %+v, want Want=%d Got=%d", *mismatch, tc.want, tc.officers)
+			}
+			if len(calls) != 0 {
+				t.Errorf("calls = %v, want none: an officer count other than N must be refused before any minting or ceremony call", calls)
+			}
+		})
+	}
+}
+
+// TestCeremonyBackend_Initialize_ValidationErrorsAreInvalidArgument drives
+// the real backend through the daemon's ceremony service and gRPC mapping: a
+// bad threshold and an officer count other than N must reach the client as
+// InvalidArgument, not Internal.
+func TestCeremonyBackend_Initialize_ValidationErrorsAreInvalidArgument(t *testing.T) {
+	officers := func(n int) []*platformv1.CeremonyInitOfficer {
+		out := make([]*platformv1.CeremonyInitOfficer, n)
+		for i := range out {
+			out[i] = &platformv1.CeremonyInitOfficer{Username: fmt.Sprintf("officer%d", i), CsrPem: fmt.Sprintf("csr-%d", i)}
+		}
+		return out
+	}
+	cases := []struct {
+		name      string
+		threshold string
+		officers  int
+	}{
+		{"quorum of one", "1-of-3", 3},
+		{"3-of-5 with two officers", "3-of-5", 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			ceremony := &fakeQRDBCeremony{
+				calls: &calls,
+				resp:  &quicbaassdk.QRDBCeremonyInitializeResponse{SPKIPin: "pin", State: "enrolling"},
+			}
+			issuer := &fakeAdminIssuer{calls: &calls, bundle: &AdminBundle{CertPEM: "CERT", KeyPEM: "KEY"}}
+			b := NewCeremonyBackend(logging.DefaultLogger(), &fakeQuicbaasClient{ceremony: ceremony}, issuer)
+
+			_, err := b.Initialize(context.Background(), &daemon.CeremonyInitRequest{SOPIN: "so", Threshold: tc.threshold, Officers: make([]daemon.CeremonyOfficer, tc.officers)})
+			if !errors.Is(err, daemon.ErrCeremonyInvalidInit) {
+				t.Errorf("backend error = %v, want one matching daemon.ErrCeremonyInvalidInit", err)
+			}
+
+			svc := daemon.NewCeremonyGRPCService(logging.DefaultLogger(), daemon.NewCeremonyService(logging.DefaultLogger(), b))
+			_, err = svc.Init(context.Background(), &platformv1.CeremonyInitRequest{SoPin: "so", Threshold: tc.threshold, Officers: officers(tc.officers)})
+			if st, _ := status.FromError(err); st.Code() != codes.InvalidArgument {
+				t.Errorf("gRPC status = %v (%v), want InvalidArgument", st.Code(), err)
+			}
+			if len(calls) != 0 {
+				t.Errorf("calls = %v, want none", calls)
+			}
+		})
 	}
 }
 

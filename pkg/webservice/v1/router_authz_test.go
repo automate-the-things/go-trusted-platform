@@ -149,6 +149,10 @@ type stubEABServer struct {
 	platformv1.UnimplementedEABServiceServer
 }
 
+type stubCeremonyServer struct {
+	platformv1.UnimplementedCeremonyServiceServer
+}
+
 type stubNTPServer struct {
 	platformv1.UnimplementedNTPServiceServer
 }
@@ -317,6 +321,9 @@ func newGatedTestRouter(t *testing.T, registry *testHandlerRegistry) *mux.Router
 	registry.kmsSecrets = &stubSecretsClient{}
 	registry.platformRouter = restplatform.NewPlatformRouter(logger, respWriter)
 	registry.computeService = &stubComputeServer{}
+	if !registry.withoutCeremony {
+		registry.ceremonyService = &stubCeremonyServer{}
+	}
 	registry.registryService = &stubRegistryService{}
 	registry.dnsService = &stubDNSService{}
 	registry.eabService = &stubEABServer{}
@@ -360,7 +367,11 @@ func newGatedTestRouter(t *testing.T, registry *testHandlerRegistry) *mux.Router
 	registry.bootHandler = &probeBootHandler{}
 	registry.mtls = middleware.NewMTLSMiddleware(logger, respWriter, x509.NewCertPool())
 	registry.adminClaim = adminClaimFixture(t, logger, respWriter)
-	registry.tenantID = "system"
+	// The configured tenant defaults to the system tenant; a test that
+	// configures another one keeps it (#2042).
+	if registry.tenantID == "" {
+		registry.tenantID = "system"
+	}
 
 	v1Router := NewRouter(logger, &stubCA{}, nil, nil, registry, respWriter)
 

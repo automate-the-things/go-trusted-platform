@@ -15,12 +15,17 @@ package daemon
 
 import (
 	"context"
+	"fmt"
+
 	"encoding/base64"
 	"errors"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // The existing test files in this package (ceremony_service_test.go,
@@ -406,6 +411,126 @@ func TestPhase35Provider_CeremonyDelegation(t *testing.T) {
 	}
 	if cb.lastSignCSR == nil || cb.lastSignCSR.Role != CeremonyRoleAdmin {
 		t.Errorf("CeremonySignCSR: bad args: %+v", cb.lastSignCSR)
+	}
+}
+
+// TestPhase35Provider_CeremonyInitOfficers checks that the MCP officers list
+// reaches the backend request: an M-of-N init needs exactly N officers.
+func TestPhase35Provider_CeremonyInitOfficers(t *testing.T) {
+	csrA, csrB := ceremonyTestCSRPEM(t, "alice"), ceremonyTestCSRPEM(t, "bob")
+	cb := &recordingCeremonyBackend{inner: &fakeCeremonyBackend{}}
+	p := NewMCPServiceProvider(&MCPServiceProviderConfig{})
+	p.SetPhase35Services(Phase35Services{Ceremony: NewCeremonyService(nil, cb)})
+
+	if _, err := p.CeremonyInit(context.Background(), map[string]interface{}{
+		"so_pin":    "1234",
+		"threshold": "2-of-2",
+		"officers": []interface{}{
+			map[string]interface{}{"username": "alice", "csr_pem": csrA},
+			map[string]interface{}{"username": "bob", "csr_pem": csrB},
+		},
+	}); err != nil {
+		t.Fatalf("CeremonyInit: %v", err)
+	}
+	if cb.lastInit == nil {
+		t.Fatal("CeremonyInit: backend not called")
+	}
+	want := []CeremonyOfficer{{Username: "alice", CSRPEM: csrA}, {Username: "bob", CSRPEM: csrB}}
+	if len(cb.lastInit.Officers) != len(want) {
+		t.Fatalf("CeremonyInit: officers = %+v, want %+v", cb.lastInit.Officers, want)
+	}
+	for i := range want {
+		if cb.lastInit.Officers[i] != want[i] {
+			t.Errorf("officer %d = %+v, want %+v", i, cb.lastInit.Officers[i], want[i])
+		}
+	}
+}
+
+// TestPhase35Provider_CeremonyInitMalformedOfficers checks that a malformed
+// officers list is refused with InvalidArgument (MCP InvalidParams) and never
+// reaches the backend, so it cannot turn into a single-admin init.
+func TestPhase35Provider_CeremonyInitMalformedOfficers(t *testing.T) {
+	cases := map[string]interface{}{
+		"not a list":        "alice",
+		"list of strings":   []interface{}{"alice", "bob"},
+		"one non-object":    []interface{}{map[string]interface{}{"username": "alice", "csr_pem": "CSR-A"}, 42},
+		"object not a list": map[string]interface{}{"username": "alice"},
+		"nil entry in list": []interface{}{nil},
+		"list of numbers":   []interface{}{1, 2},
+	}
+	for name, officers := range cases {
+		t.Run(name, func(t *testing.T) {
+			cb := &recordingCeremonyBackend{inner: &fakeCeremonyBackend{}}
+			p := NewMCPServiceProvider(&MCPServiceProviderConfig{})
+			p.SetPhase35Services(Phase35Services{Ceremony: NewCeremonyService(nil, cb)})
+
+			_, err := p.CeremonyInit(context.Background(), map[string]interface{}{
+				"so_pin":    "1234",
+				"threshold": "2-of-2",
+				"officers":  officers,
+			})
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("CeremonyInit: want InvalidArgument, got %v", err)
+			}
+			if cb.lastInit != nil {
+				t.Fatalf("CeremonyInit: backend called with %+v", cb.lastInit)
+			}
+		})
+	}
+}
+
+// TestPhase35Provider_CeremonyInitMalformedThreshold pins that a present but
+// non-string threshold is refused as InvalidArgument before Init runs: it
+// must never fall through to the empty-threshold single-admin path.
+func TestPhase35Provider_CeremonyInitMalformedThreshold(t *testing.T) {
+	cases := map[string]interface{}{
+		"number": 2,
+		"float":  2.0,
+		"bool":   true,
+		"list":   []interface{}{"2-of-3"},
+		"object": map[string]interface{}{"m": 2, "n": 3},
+		// An explicit JSON null is present input, not an omitted key.
+		"null": nil,
+	}
+	for name, threshold := range cases {
+		t.Run(name, func(t *testing.T) {
+			cb := &recordingCeremonyBackend{inner: &fakeCeremonyBackend{}}
+			p := NewMCPServiceProvider(&MCPServiceProviderConfig{})
+			p.SetPhase35Services(Phase35Services{Ceremony: NewCeremonyService(nil, cb)})
+			_, err := p.CeremonyInit(context.Background(), map[string]interface{}{
+				"so_pin":    "so",
+				"user_pin":  "user",
+				"threshold": threshold,
+			})
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("threshold %v: code = %v (err %v), want InvalidArgument", threshold, status.Code(err), err)
+			}
+			if cb.lastInit != nil {
+				t.Fatalf("threshold %v: backend Initialize called, want refusal before Init", threshold)
+			}
+		})
+	}
+}
+
+// TestPhase35Provider_CeremonyInitInvalidInitIsInvalidParams pins that a
+// backend refusal matching ErrCeremonyInvalidInit reaches MCP clients through
+// tools/call with the InvalidArgument JSON-RPC code, as REST and gRPC classify
+// it, not as InternalError.
+func TestPhase35Provider_CeremonyInitInvalidInitIsInvalidParams(t *testing.T) {
+	cb := &fakeCeremonyBackend{
+		initFn: func(context.Context, *CeremonyInitRequest) (*CeremonyInitResult, error) {
+			return nil, fmt.Errorf("threshold 3-of-2 exceeds officer count: %w", ErrCeremonyInvalidInit)
+		},
+	}
+	p := NewMCPServiceProvider(&MCPServiceProviderConfig{})
+	p.SetPhase35Services(Phase35Services{Ceremony: NewCeremonyService(nil, cb)})
+	resp := callMCPTool(t, p, "ceremony:write", "platform_ceremony_init", map[string]interface{}{
+		"so_pin":    "so",
+		"user_pin":  "user",
+		"threshold": "3-of-2",
+	})
+	if got, want := mcpToolErrorCode(t, resp), mcpwire.CodeForClass(codes.InvalidArgument); got != want {
+		t.Fatalf("tools/call error code = %d, want %d (InvalidArgument)", got, want)
 	}
 }
 
