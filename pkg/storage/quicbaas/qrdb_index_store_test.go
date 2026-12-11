@@ -245,7 +245,7 @@ func (s *indexServingStore[I]) RegisterEntityIndexes(entityType string, indexes 
 			prefix: prefix,
 			fields: fields,
 			unique: unique.IsValid() && unique.Kind() == reflect.Bool && unique.Bool(),
-			fold:   !(caseSensitive.IsValid() && caseSensitive.Kind() == reflect.Bool && caseSensitive.Bool()),
+			fold:   !caseSensitive.IsValid() || caseSensitive.Kind() != reflect.Bool || !caseSensitive.Bool(),
 		}
 	}
 	return nil
