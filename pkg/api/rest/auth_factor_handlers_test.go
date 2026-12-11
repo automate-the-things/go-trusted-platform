@@ -30,6 +30,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -643,6 +644,21 @@ func TestIssueCert_BindsTheCertificateToTheTargetAccount(t *testing.T) {
 		{name: "an IP SAN", target: "user-abc",
 			csr:        &x509.CertificateRequest{IPAddresses: []net.IP{net.ParseIP("10.0.0.1")}},
 			wantStatus: http.StatusBadRequest, wantErr: ErrCSRNotBound{Reason: "a client certificate carries no DNS, IP or URI SAN"}.Error()},
+		{name: "a URI SAN", target: "user-abc",
+			csr:        &x509.CertificateRequest{URIs: []*url.URL{{Scheme: "spiffe", Host: "tenant-a", Path: "/alice"}}},
+			wantStatus: http.StatusBadRequest, wantErr: ErrCSRNotBound{Reason: "a client certificate carries no DNS, IP or URI SAN"}.Error()},
+		{name: "a SERIALNUMBER naming another account", target: "user-abc",
+			csr: &x509.CertificateRequest{Subject: pkix.Name{
+				CommonName: "abc", OrganizationalUnit: []string{"tenant-a"}, SerialNumber: "alice"}},
+			wantStatus: http.StatusBadRequest, wantErr: ErrCSRNotBound{Reason: "subject names an attribute other than CN and OU"}.Error()},
+		{name: "a SERIALNUMBER naming another account to a CA that copies the subject", target: "user-abc",
+			csr: &x509.CertificateRequest{Subject: pkix.Name{
+				CommonName: "abc", OrganizationalUnit: []string{"tenant-a"}, SerialNumber: "alice"}},
+			ignoreSubject: true,
+			wantStatus:    http.StatusBadRequest, wantErr: ErrCSRNotBound{Reason: "subject names an attribute other than CN and OU"}.Error()},
+		{name: "an O naming another tenant", target: "user-abc",
+			csr:        &x509.CertificateRequest{Subject: pkix.Name{Organization: []string{"tenant-b"}}},
+			wantStatus: http.StatusBadRequest, wantErr: ErrCSRNotBound{Reason: "subject names an attribute other than CN and OU"}.Error()},
 		{name: "a pending account", target: "pending-1",
 			csr: &x509.CertificateRequest{}, wantStatus: http.StatusForbidden, wantErr: ErrForbiddenUserID{}.Error()},
 		{name: "an account with no lifecycle", target: "nostate-1",

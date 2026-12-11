@@ -17,6 +17,7 @@ package rest
 import (
 	"context"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/json"
 	"encoding/pem"
 	"log/slog"
@@ -636,12 +637,26 @@ func (h *AuthFactorHandlers) issueTarget(ctx context.Context, tenantID, userID s
 }
 
 // csrBoundTo refuses a CSR that names any identity but the target account:
-// its CN, when set, must be the username; each OU the tenant; each email SAN
-// the account's email; and it may carry no DNS, IP or URI SAN. The CA copies
-// a CSR's SANs onto the certificate, and certificate principals resolve an
+// its subject may name no attribute but CN and OU (a SERIALNUMBER, O,
+// emailAddress or any other attribute is refused, since a certificate's
+// identity field is configurable and a CA may copy the CSR subject); its CN,
+// when set, must be the username; each OU the tenant; each email SAN the
+// account's email; and it may carry no DNS, IP or URI SAN. The CA copies a
+// CSR's SANs onto the certificate, and certificate principals resolve an
 // email SAN before the CN, so an unchecked SAN would let the holder
 // authenticate as another account.
+// The only subject attributes a client certificate CSR may name.
+var (
+	oidCommonName         = asn1.ObjectIdentifier{2, 5, 4, 3}
+	oidOrganizationalUnit = asn1.ObjectIdentifier{2, 5, 4, 11}
+)
+
 func csrBoundTo(csr *x509.CertificateRequest, user *sdkiam.User, tenantID string) error {
+	for _, name := range csr.Subject.Names {
+		if !name.Type.Equal(oidCommonName) && !name.Type.Equal(oidOrganizationalUnit) {
+			return ErrCSRNotBound{Reason: "subject names an attribute other than CN and OU"}
+		}
+	}
 	if cn := csr.Subject.CommonName; cn != "" && cn != user.Username {
 		return ErrCSRNotBound{Reason: "subject CN is not the account's username"}
 	}
