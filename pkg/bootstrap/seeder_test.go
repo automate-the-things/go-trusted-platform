@@ -165,8 +165,8 @@ name: control-plane-template
 version: "2.0"
 # Network configuration
 network:
-  cidr: "10.0.0.0/24"  # management network
-  gateway: "10.0.0.1"
+  cidr: "192.0.2.0/24"  # management network
+  gateway: "192.0.2.1"
 `
 	if err := os.WriteFile(templatePath, []byte(yamlContent), 0644); err != nil {
 		t.Fatalf("failed to write template: %v", err)
@@ -245,8 +245,8 @@ network:
 	if !ok {
 		t.Fatal("expected network to be a map")
 	}
-	if network["cidr"] != "10.0.0.0/24" {
-		t.Errorf("expected cidr '10.0.0.0/24', got %v", network["cidr"])
+	if network["cidr"] != "192.0.2.0/24" {
+		t.Errorf("expected cidr '192.0.2.0/24', got %v", network["cidr"])
 	}
 }
 
