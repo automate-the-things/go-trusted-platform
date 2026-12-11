@@ -85,18 +85,6 @@ type bmcDeployer interface {
 	Close() error
 }
 
-// generateBMCKeyPair produces a fresh keypair for BMC TLS cert
-// issuance. The key lives only in platformd memory long enough to
-// build a CSR and ship PEM to the BMC; it is NOT persisted in the
-// platform KMS. Each renewal generates a fresh key.
-//
-// Supported algorithms:
-//   - "ECDSA" / "EC" (default) with curves "P-256" (default), "P-384", "P-521"
-//   - "RSA" with configurable KeySize (default 2048)
-//
-// Empty KeyConfig defaults to ECDSA P-256 — the recommended baseline
-// for BMC certs: fast, compact, widely supported by modern BMC
-// firmware.
 // toCommonKeyConfig converts the bmc-local key block (pkg/bmc imports no
 // core package, #2994) to the core's common.KeyConfig. nil maps to nil.
 func toCommonKeyConfig(k *bmc.KeyConfig) *common.KeyConfig {
@@ -129,25 +117,18 @@ func toCommonKeyConfig(k *bmc.KeyConfig) *common.KeyConfig {
 	return out
 }
 
-// toCommonIdentity converts the bmc-local certificate block to the core's
-// common.Identity. nil maps to nil.
-func toCommonIdentity(id *bmc.Identity) *common.Identity {
-	if id == nil {
-		return nil
-	}
-	out := &common.Identity{SANS: id.SANS, Subject: id.Subject, Valid: id.Valid}
-	if id.ACME != nil {
-		out.ACME = &common.ACMEIdentityConfig{
-			Challenge:  id.ACME.Challenge,
-			AuthzType:  id.ACME.AuthzType,
-			AuthzValue: id.ACME.AuthzValue,
-			Renew:      id.ACME.Renew,
-			CrossSign:  id.ACME.CrossSign,
-		}
-	}
-	return out
-}
-
+// generateBMCKeyPair produces a fresh keypair for BMC TLS cert
+// issuance. The key lives only in platformd memory long enough to
+// build a CSR and ship PEM to the BMC; it is NOT persisted in the
+// platform KMS. Each renewal generates a fresh key.
+//
+// Supported algorithms:
+//   - "ECDSA" / "EC" (default) with curves "P-256" (default), "P-384", "P-521"
+//   - "RSA" with configurable KeySize (default 2048)
+//
+// Empty KeyConfig defaults to ECDSA P-256 — the recommended baseline
+// for BMC certs: fast, compact, widely supported by modern BMC
+// firmware.
 func generateBMCKeyPair(keyCfg *common.KeyConfig) (crypto.Signer, *memguard.MemoryEnclave, error) {
 	alg := "ECDSA"
 	curve := "P-256"

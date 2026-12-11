@@ -3,7 +3,6 @@ package app
 import (
 	"testing"
 
-	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/stretchr/testify/require"
@@ -55,29 +54,6 @@ func TestToCommonKeyConfig(t *testing.T) {
 	require.Equal(t, &common.KeyConfig{CN: "x"}, toCommonKeyConfig(&bmc.KeyConfig{CN: "x"}))
 }
 
-func TestToCommonIdentity(t *testing.T) {
-	require.Nil(t, toCommonIdentity(nil))
-	in := &bmc.Identity{
-		ACME: &bmc.ACMEConfig{
-			Challenge: "dns-01", AuthzType: "dns", AuthzValue: "bmc.example", Renew: 15,
-			CrossSign: &trustedca.ACMECrossSignConfig{DirectoryURL: "https://acme.example/directory"},
-		},
-		SANS:    &trustedca.CASubjectAlternativeNames{DNS: []string{"bmc.example"}},
-		Subject: trustedca.CASubject{CommonName: "bmc.example"},
-		Valid:   30,
-	}
-	require.Equal(t, &common.Identity{
-		ACME: &common.ACMEIdentityConfig{
-			Challenge: "dns-01", AuthzType: "dns", AuthzValue: "bmc.example", Renew: 15,
-			CrossSign: in.ACME.CrossSign,
-		},
-		SANS:    in.SANS,
-		Subject: in.Subject,
-		Valid:   30,
-	}, toCommonIdentity(in))
-	require.Equal(t, &common.Identity{Valid: 1}, toCommonIdentity(&bmc.Identity{Valid: 1}))
-}
-
 // TestBMCIdentityYAMLMatchesCommon unmarshals one BMC certificate and key
 // YAML into bmc.Config and into the core's common types: converted, the bmc
 // values equal the common ones field for field (#2994: YAML unchanged).
@@ -121,6 +97,15 @@ key:
 	}
 	require.NoError(t, yaml.Unmarshal([]byte(doc), &c))
 	require.NotNil(t, c.Certificate.ACME.CrossSign)
-	require.Equal(t, c.Certificate, toCommonIdentity(b.Certificate))
+	require.Equal(t, c.Certificate.Subject, b.Certificate.Subject)
+	require.Equal(t, c.Certificate.SANS, b.Certificate.SANS)
+	require.Equal(t, c.Certificate.Valid, b.Certificate.Valid)
+	require.Equal(t, &common.ACMEIdentityConfig{
+		Challenge:  b.Certificate.ACME.Challenge,
+		AuthzType:  b.Certificate.ACME.AuthzType,
+		AuthzValue: b.Certificate.ACME.AuthzValue,
+		Renew:      b.Certificate.ACME.Renew,
+		CrossSign:  b.Certificate.ACME.CrossSign,
+	}, c.Certificate.ACME)
 	require.Equal(t, c.Key, toCommonKeyConfig(b.Key))
 }
