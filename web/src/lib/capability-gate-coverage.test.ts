@@ -66,9 +66,6 @@ const EXEMPT: Record<string, string> = {
 // slice 7 empties the list and drops it.
 const PENDING: string[] = [
   // slice 4: IAM and tenant
-  '(dashboard)/iam/apps/[clientId]/app-detail-client.tsx',
-  '(dashboard)/iam/policies/[name]/policy-detail-client.tsx',
-  '(dashboard)/iam/tokens/page.tsx',
   '(dashboard)/tenant/page.tsx',
   '(dashboard)/tenant/members/page.tsx',
   '(dashboard)/tenant/quotas/page.tsx',
