@@ -32,10 +32,10 @@ func piWorker() NodeConfig {
 	return NodeConfig{
 		Hostname: "pi1",
 		Role:     RoleWorker,
-		MACs:     []string{"dc:a6:32:01:36:c2"},
+		MACs:     []string{"dc:a6:32:00:53:01"},
 		Platform: PlatformRaspberryPi,
 		Model:    "rpi4",
-		Serial:   "9ffefdef",
+		Serial:   "a1b2c3d4",
 	}
 }
 
@@ -127,7 +127,7 @@ func TestNodePlatform_ValidRaspberryPi(t *testing.T) {
 	assert.Equal(t, BootModelSD, pi.EffectiveBootModel(), "and to the SD-card boot model")
 	serial, ok := pi.PiSerial()
 	require.True(t, ok)
-	assert.Equal(t, uint32(0x9ffefdef), serial)
+	assert.Equal(t, uint32(0xa1b2c3d4), serial)
 
 	generic := &cfg.Nodes[0]
 	assert.False(t, generic.IsRaspberryPi())
@@ -240,17 +240,17 @@ func TestNodePlatform_YAMLKeys(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal([]byte(`
 hostname: pi1
 role: worker
-macs: ["dc:a6:32:01:36:c2"]
+macs: ["dc:a6:32:00:53:01"]
 platform: raspberrypi
 model: cm4
 architecture: aarch64
-serial: 9ffefdef
+serial: a1b2c3d4
 boot_model: sd
 `), &node))
 	assert.Equal(t, PlatformRaspberryPi, node.Platform)
 	assert.Equal(t, "cm4", node.Model)
 	assert.Equal(t, ArchitectureAArch64, node.Architecture)
-	assert.Equal(t, "9ffefdef", node.Serial)
+	assert.Equal(t, "a1b2c3d4", node.Serial)
 	assert.Equal(t, BootModelSD, node.BootModel)
 }
 
