@@ -51,9 +51,9 @@ func startRealQRDBStore(t *testing.T) quicbaassdk.QRDBKVStore {
 }
 
 // zoneQRDBDAO builds a QRDBZoneDAO over a store that serves secondary
-// indexes, or fails the test. go-qrdb's MemoryKVStore maintains its indexes
-// on the write path as a real index-serving store does, so the acceptance
-// tests below exercise the DAO's index contract without the pinned embedded
+// indexes, or fails the test. The store is newIndexServingStore, the
+// in-package double in qrdb_index_store_test.go, which answers index lookups
+// by scanning the stored values at query time, so the acceptance tests below exercise the DAO's index contract without the pinned embedded
 // store, which serves none (see TestQRDBZoneDAO_PinnedStoreRefusesIndexes).
 func zoneQRDBDAO(t *testing.T) *QRDBZoneDAO {
 	t.Helper()
