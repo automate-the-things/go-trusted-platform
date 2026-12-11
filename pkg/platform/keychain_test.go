@@ -1491,9 +1491,6 @@ func (m *mockTPM) ReadHandle(handle tpm2.TPMHandle) (tpm2.TPM2BName, tpm2.TPMTPu
 	return tpm2.TPM2BName{}, tpm2.TPMTPublic{}, nil
 }
 func (m *mockTPM) ReadPCRs(pcrList []uint) ([]xkmssdk.PCRBank, error) { return nil, nil }
-func (m *mockTPM) RSADecrypt(handle tpm2.TPMHandle, name tpm2.TPM2BName, blob []byte) ([]byte, error) {
-	return nil, nil
-}
 func (m *mockTPM) RSAEncrypt(handle tpm2.TPMHandle, name tpm2.TPM2BName, message []byte) ([]byte, error) {
 	return nil, nil
 }
@@ -1659,6 +1656,9 @@ func (m *mockPlatformKeyStorer) SetAuthReady(ready bool)                        
 
 // mockKeyStore implements xkmssdk.ServiceBackend interface for testing
 type mockKeyStore struct {
+	// ServiceBackend supplies methods this fake does not stub
+	// (SignerStore and later go-xkms additions); calling one panics.
+	xkmssdk.ServiceBackend
 	closeErr error
 }
 
