@@ -42,7 +42,7 @@ func init() {
 		if sdk == nil {
 			return nil, sdn.ErrIPAMBackendUnconfigured{Backend: "quicbaas"}
 		}
-		return newQuicBaaSIPAMBackend(ctx, sdk, app.Logger.Slog())
+		return newQuicBaaSIPAMBackend(sdk, app.Logger.Slog())
 	}
 }
 
@@ -51,7 +51,7 @@ func init() {
 // and Address indexes the store keeps (#2418). There is no migration of the
 // retired raw records (owner ruling 1872): a deployment is wiped and
 // redeployed. The raw KV adapter is kept only for the readiness check.
-func newQuicBaaSIPAMBackend(ctx context.Context, sdk quicbaassdk.Client, logger *slog.Logger) (ipam.Allocator, error) {
+func newQuicBaaSIPAMBackend(sdk quicbaassdk.Client, logger *slog.Logger) (ipam.Allocator, error) {
 	backend, err := backends.NewQuicBaaSSDKBackend(sdk, &backends.QuicBaaSBackendConfig{Logger: logger})
 	if err != nil {
 		return nil, fmt.Errorf("ipam quicbaas: %w", err)
