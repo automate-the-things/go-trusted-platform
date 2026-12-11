@@ -63,6 +63,9 @@ func newContainerOrchestratorForConfig(_ context.Context, cfg *compute.Orchestra
 				opts = append(opts, WithComputeTPMProvider(tpmProvider))
 			}
 		}
+		if deps.HostAppraiser != nil {
+			opts = append(opts, WithComputeHostAppraiser(deps.HostAppraiser, deps.ReferenceValues))
+		}
 	}
 
 	return NewComputeOrchestrator(&local, logger, opts...)
