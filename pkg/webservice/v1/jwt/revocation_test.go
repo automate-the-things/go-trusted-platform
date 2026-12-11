@@ -483,6 +483,36 @@ func TestRefresh_SignedPastTheRefreshWindowIsRefused(t *testing.T) {
 	}
 }
 
+// A token that names no login session is not refreshed: the refresh would
+// start a new session a logout with the presented token could not revoke.
+func TestRefresh_ATokenWithoutASessionIsRefused(t *testing.T) {
+	t.Parallel()
+	handler := newHandlerForLoginTest(t)
+	handler.SetPrincipalResolver(&fakePrincipals{tenants: map[string]map[string][]string{
+		"tenant-a": {backboneSubject: {"admin"}},
+	}})
+	platform, err := handler.jwtService.GenerateToken(entities.NewUser("sidless@example.com"))
+	require.NoError(t, err)
+
+	for name, bearer := range map[string]string{
+		"platform": platform,
+		"backbone": issueBackboneBearer(t, handler),
+	} {
+		token, err := handler.jwtService.ParseTokenString(bearer)
+		require.NoError(t, err, name)
+		claims, ok := token.Claims.(*TokenClaims)
+		require.True(t, ok, name)
+		require.NotEmpty(t, claims.SessionID, "%s: a minted token names its session", name)
+		claims.SessionID = ""
+		sidless, err := jwt.NewWithClaims(handler.jwtService.signingMethod, claims).SignedString(handler.jwtService.signer)
+		require.NoError(t, err, name)
+
+		rec := httptest.NewRecorder()
+		handler.RefreshToken(rec, bearerRequest(http.MethodPost, "/login/refresh", sidless))
+		assert.Equal(t, http.StatusUnauthorized, rec.Code, "%s: a session-less token is not refreshed", name)
+	}
+}
+
 // TestRevocation_ASessionRevocationOutlivesATokenMintedJustAfterTheLogout
 // pins the expiry side of #1906 Codex P1: a refresh that passed its last
 // revocation check just before the logout signs a token whose expiry is

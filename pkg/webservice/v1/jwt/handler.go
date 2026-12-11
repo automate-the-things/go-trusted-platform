@@ -204,6 +204,16 @@ func (handler *RestHandler) RefreshToken(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// Every token this signer mints carries its login session id. One
+	// without (minted before sessions existed) would refresh into a new
+	// session, which a logout with the presented token could not revoke:
+	// it is refused and the user signs in again (#1906 review).
+	if claims.SessionID == "" {
+		handler.logger.Debugf("rest/jwt: refresh refused: the token names no session")
+		handler.responseWriter.Error401(w, r, ErrInvalidToken)
+		return
+	}
+
 	handler.logger.Debugf("rest/jwt: claims: %+v", claims)
 
 	// Re-read the user and mint from THAT, not from the presented token's
