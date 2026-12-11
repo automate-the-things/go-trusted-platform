@@ -32,8 +32,19 @@ import (
 	"github.com/google/go-tpm-tools/simulator"
 	"github.com/google/go-tpm/tpm2/transport"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	xkmstypes "github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/require"
 )
+
+// hierarchyAuth wraps a literal TPM hierarchy password the way the TPM
+// config now carries it.
+func hierarchyAuth(s string) *xkmstypes.SecretValue {
+	v, err := xkmstypes.NewLiteralSecretValue([]byte(s))
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
 
 // newSimulatedHostTPM opens go-tpm-tools' simulator the way openXKMSTPM opens
 // the host TPM, with no key backend, and mints an IDevID on it.
@@ -86,7 +97,7 @@ func simulatedHostTPMConfig() *xkmssdk.TPMConfig {
 		EK: &xkmssdk.EKConfig{
 			CertHandle:    0x01C00002,
 			Handle:        0x81010001,
-			HierarchyAuth: xkmssdk.DEFAULT_PASSWORD,
+			HierarchyAuth: hierarchyAuth(xkmssdk.DEFAULT_PASSWORD),
 			RSAConfig:     rsa2048(),
 		},
 		IdentityProvisioningStrategy: "IAK_IDEVID_SINGLE_PASS",
@@ -113,7 +124,7 @@ func simulatedHostTPMConfig() *xkmssdk.TPMConfig {
 		GoldenPCRs:      []uint{0, 7},
 		SSRK: &xkmssdk.SRKConfig{
 			Handle:        0x81000001,
-			HierarchyAuth: xkmssdk.DEFAULT_PASSWORD,
+			HierarchyAuth: hierarchyAuth(xkmssdk.DEFAULT_PASSWORD),
 			KeyAlgorithm:  x509.RSA.String(),
 			RSAConfig:     rsa2048(),
 		},
