@@ -152,7 +152,6 @@ async function openCAInfo(page: Page): Promise<void> {
   await expect(page.getByRole('heading', { name: 'CA Info', exact: true })).toBeVisible();
 }
 
-/** Withheld: the button is disabled with the server's reason and a click sends nothing. */
 /** A negative Verify answer: a refusal the page shows, or an Invalid verdict. */
 async function expectRefusedOrInvalid(page: Page, r: Response): Promise<void> {
   if (!r.ok()) {
@@ -171,6 +170,7 @@ async function expectRefusedOrInvalid(page: Page, r: Response): Promise<void> {
   for (const w of answer.warnings ?? []) await expect(verdict).toContainText(w);
 }
 
+/** Withheld: the button is disabled with the server's reason and a click sends nothing. */
 async function expectWithheld(page: Page, name: string, cap: Capability, path: string): Promise<void> {
   const seen: string[] = [];
   page.on('request', (req) => {
