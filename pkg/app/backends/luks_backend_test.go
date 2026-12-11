@@ -620,14 +620,16 @@ func TestLUKSBackendOptions(t *testing.T) {
 		}
 	})
 	t.Run("defaults fill unset handlers", func(t *testing.T) {
-		// Both default handlers open their hardware lazily, so building
-		// them touches no device.
+		// The default FIDO2 handler opens its hardware lazily, so building
+		// it touches no device. The go-xkms v0.49 TPM sealer needs a
+		// TrustedPlatformModule, so there is no default TPM handler: EnrollTPM
+		// answers ErrLUKSTPMNotWired until one is injected.
 		b := NewLUKSBackend(nil, WithDefaultLUKSHandlers())
 		if _, ok := b.fido2.(LUKSFIDO2EnrollingHandler); !ok {
 			t.Fatalf("fido2 handler = %T, want the default enrolling handler", b.fido2)
 		}
-		if b.tpm == nil {
-			t.Fatal("tpm handler = nil, want the default TPM sealer")
+		if b.tpm != nil {
+			t.Fatalf("tpm handler = %T, want none without a TPM", b.tpm)
 		}
 	})
 }
