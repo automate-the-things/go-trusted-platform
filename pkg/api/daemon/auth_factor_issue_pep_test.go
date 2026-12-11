@@ -48,9 +48,9 @@ func issueCertStatus(t *testing.T, appService any, bearer string) int {
 	require.NoError(t, err)
 	server.SetAuthFactorPEP(pep)
 	server.SetCAHandlers(&fakeRESTCA{}, restapi.NewScopeGuard(roleTokens{
-		"operator":      {TenantID: sysTenant},
-		"viewer":        {TenantID: sysTenant},
-		"acme-operator": {TenantID: "acme"},
+		"operator":      {TenantID: sysTenant, Scopes: []string{"user_authfactors:add"}},
+		"viewer":        {TenantID: sysTenant, Scopes: []string{"user_authfactors:add"}},
+		"acme-operator": {TenantID: "acme", Scopes: []string{"user_authfactors:add"}},
 	}, nil, nil))
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/users/alice/factors/mtls/issue-cert", strings.NewReader(`{"csr_pem":`))

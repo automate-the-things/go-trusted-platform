@@ -259,6 +259,8 @@ const (
 	// user_authfactors:add permission.
 	authFactorResource  = "user_authfactors"
 	authFactorAddAction = "add"
+	// authFactorScope is the token scope a bearer must carry to issue.
+	authFactorScope = authFactorResource + ":" + authFactorAddAction
 	// authFactorPEPTimeout bounds one IAM decision.
 	authFactorPEPTimeout = 5 * time.Second
 )
@@ -499,6 +501,17 @@ func (h *AuthFactorHandlers) issueAuthorized(r *http.Request) bool {
 	caller, err := h.guard.identify(r)
 	if err != nil || caller == nil || caller.Subject == "" || caller.TenantID == "" {
 		return false
+	}
+	// A bearer carries the scopes it was issued with: a scoped-down token
+	// held by a factor administrator must not borrow the holder's full
+	// permission, so the token itself must grant user_authfactors:add as
+	// well as the PEP allowing the holder.
+	if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+		if scopeErr := caller.RequireScope(authFactorScope); scopeErr != nil {
+			h.logger.Warn("auth-factor issuance refused: the bearer does not grant the scope",
+				"subject", caller.Subject, "scope", authFactorScope)
+			return false
+		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), authFactorPEPTimeout)
 	defer cancel()

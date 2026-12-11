@@ -390,10 +390,17 @@ func TestAuthFactorHandlers_WithCASource_FollowsTheSwap(t *testing.T) {
 }
 
 func (aliceTokens) AuthorizeToken(_ context.Context, token, _, _, _, _ string) (*platformtoken.AuthorizedContext, error) {
-	if token != "alice-token" {
-		return nil, errors.New("unknown token")
+	switch token {
+	case "alice-token":
+		return &platformtoken.AuthorizedContext{Subject: "alice", TenantID: "tenant-a", Roles: []string{"member"},
+			Scopes: []string{"user_authfactors:add"}}, nil
+	case "alice-scoped-down":
+		// Alice's own token, scoped down to read only: the PEP would allow
+		// alice, but this bearer does not grant user_authfactors:add.
+		return &platformtoken.AuthorizedContext{Subject: "alice", TenantID: "tenant-a", Roles: []string{"member"},
+			Scopes: []string{"users:read"}}, nil
 	}
-	return &platformtoken.AuthorizedContext{Subject: "alice", TenantID: "tenant-a", Roles: []string{"member"}}, nil
+	return nil, errors.New("unknown token")
 }
 
 // fakeAuthFactorPEP records every Check request and answers allowed/err.
@@ -463,6 +470,7 @@ func TestIssueCert_DecidedByPEP(t *testing.T) {
 		{name: "pep allows", pep: &fakeAuthFactorPEP{allowed: true}, bearer: "alice-token", wantStatus: http.StatusCreated, wantAsked: true},
 		{name: "pep denies", pep: &fakeAuthFactorPEP{}, bearer: "alice-token", wantStatus: http.StatusForbidden, wantAsked: true},
 		{name: "pep errors", pep: &fakeAuthFactorPEP{err: errors.New("iam unavailable")}, bearer: "alice-token", wantStatus: http.StatusForbidden, wantAsked: true},
+		{name: "scoped-down bearer, pep would allow", pep: &fakeAuthFactorPEP{allowed: true}, bearer: "alice-scoped-down", wantStatus: http.StatusForbidden},
 		{name: "certificate CN/OU admin only", pep: &fakeAuthFactorPEP{allowed: true}, tls: adminCertificateTLS, wantStatus: http.StatusForbidden},
 		{name: "no principal no tls", pep: &fakeAuthFactorPEP{allowed: true}, wantStatus: http.StatusForbidden},
 		{name: "no authorization configured", pep: &fakeAuthFactorPEP{allowed: true}, noGuard: true, bearer: "alice-token", wantStatus: http.StatusForbidden},
