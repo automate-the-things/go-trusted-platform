@@ -509,12 +509,14 @@ func (f *fakeAuthFactorUsers) Get(_ context.Context, tenantID, userID string) (*
 // newTenantAUsers holds alice (ID alice and user-abc) in tenant-a and bob
 // in tenant-b.
 func newTenantAUsers() *fakeAuthFactorUsers {
-	alice := &sdkiam.User{ID: "alice", TenantID: "tenant-a", Username: "alice", Email: "alice@example.com"}
-	abc := &sdkiam.User{ID: "user-abc", TenantID: "tenant-a", Username: "abc", Email: "abc@example.com"}
+	alice := &sdkiam.User{ID: "alice", TenantID: "tenant-a", Username: "alice", Email: "alice@example.com", Lifecycle: "active"}
+	abc := &sdkiam.User{ID: "user-abc", TenantID: "tenant-a", Username: "abc", Email: "abc@example.com", Lifecycle: "active"}
 	return &fakeAuthFactorUsers{users: map[string]*sdkiam.User{
-		"tenant-a/alice":    alice,
-		"tenant-a/user-abc": abc,
-		"tenant-b/bob":      {ID: "bob", TenantID: "tenant-b", Username: "bob"},
+		"tenant-a/alice":     alice,
+		"tenant-a/user-abc":  abc,
+		"tenant-a/pending-1": {ID: "pending-1", TenantID: "tenant-a", Username: "pending", Lifecycle: "pending"},
+		"tenant-a/nostate-1": {ID: "nostate-1", TenantID: "tenant-a", Username: "nostate", Status: sdkiam.UserStatusActive},
+		"tenant-b/bob":       {ID: "bob", TenantID: "tenant-b", Username: "bob", Lifecycle: "active"},
 	}}
 }
 
@@ -641,6 +643,10 @@ func TestIssueCert_BindsTheCertificateToTheTargetAccount(t *testing.T) {
 		{name: "an IP SAN", target: "user-abc",
 			csr:        &x509.CertificateRequest{IPAddresses: []net.IP{net.ParseIP("10.0.0.1")}},
 			wantStatus: http.StatusBadRequest, wantErr: ErrCSRNotBound{Reason: "a client certificate carries no DNS, IP or URI SAN"}.Error()},
+		{name: "a pending account", target: "pending-1",
+			csr: &x509.CertificateRequest{}, wantStatus: http.StatusForbidden, wantErr: ErrForbiddenUserID{}.Error()},
+		{name: "an account with no lifecycle", target: "nostate-1",
+			csr: &x509.CertificateRequest{}, wantStatus: http.StatusForbidden, wantErr: ErrForbiddenUserID{}.Error()},
 		{name: "a user of another tenant", target: "bob",
 			csr: &x509.CertificateRequest{}, wantStatus: http.StatusForbidden, wantErr: ErrForbiddenUserID{}.Error()},
 		{name: "an unknown user", target: "nobody",
