@@ -86,6 +86,8 @@ declare -A TARGET_PACKAGES=(
     [authenticode]="./test/integration/authenticode/..."
     [cli]="./test/integration/cli/..."
     [compute]="./test/integration/compute/..."
+    [compute-vm]="./test/integration/compute/..."
+    [compute-vm-power]="./test/integration/compute/..."
     [container]="./test/integration/container/..."
     [daemon]="./test/integration/daemon/..."
     [dns]="./test/integration/dns/..."
@@ -131,12 +133,16 @@ declare -A TARGET_RUN=(
     [testenv-enrollment]='^TestEnrollmentIntegration$'
     [ipxe-dhcp]='.*DHCP.*'
     [iso-vm]='^TestISOVMTests$'
+    [compute-vm]='^TestQEMUOrchestrator'
+    [compute-vm-power]='^TestQEMUOrchestrator(Start|Stop|SuspendResumeReboot)$'
 )
 
 # Per-target go test -skip: the tests a target leaves to a slice of its own.
 # iso leaves TestISOVMTests to iso-vm.
 declare -A TARGET_SKIP=(
     [iso]='^TestISOVMTests$'
+    [compute]='^TestQEMUOrchestrator'
+    [compute-vm]='^TestQEMUOrchestrator(Start|Stop|SuspendResumeReboot)$'
 )
 
 # Per-target environment, NAME=value words passed to `env` before go test.
@@ -187,6 +193,8 @@ declare -A TARGET_TIMEOUTS=(
     [testenv-enrollment]="40m"
     [e2e]="50m"
     [compute]="30m"
+    [compute-vm]="30m"
+    [compute-vm-power]="30m"
     [pxe]="15m"
 )
 
@@ -234,14 +242,17 @@ declare -A TARGET_NO_DAEMON=(
 # container orchestrator the container suite needs (one orchestrator serves
 # both), so it answers every VM spec "not supported" (#949). `all` ends with
 # it, after tpm, on a fresh swtpm and a platformd started on the local QEMU
-# provider, as the compute target does.
+# provider, as the compute target does. compute-vm and compute-vm-power, the
+# compute package's TestQEMUOrchestrator tests, are in the list: they drive the
+# orchestrator directly, not platformd, and compute skips them.
 # sdn-stress needs no daemon but is not in TARGET_NO_DAEMON: the daemon-free
 # suites run all at once, and its generators would starve them the way they
 # starved sdn. In the daemon-backed list it runs alone, after sdn.
 ALL_TARGETS=(
     helpers ipxe installer e2e
     root acme attestation authenticode ca ceremony cli
-    container daemon device dns fido2 iam iso iso-vm kms luks
+    container compute-vm compute-vm-power daemon device dns fido2 iam iso
+    iso-vm kms luks
     ntp objectstorage piv provision proxy registry sdn
     sdn-stress secrets tenant vpn vtpm tpm pxe
 )
@@ -258,20 +269,20 @@ declare -A TARGET_OWN_DAEMON=(
 # (pkg/arch/integration_legs_test.go). `leg-<n>` runs leg n the way `all` runs
 # everything: its daemon-free suites at once, then its daemon-backed ones in
 # ALL_TARGETS order, so tpm stays last on its daemon, and compute after them on
-# a restarted one. The legs are balanced by CI's measured job times
-# (docs/test/integration.md, "Legs"); iso and sdn, the two longest, are apart,
-# and iso-vm, the iso suite's VM tests, runs in leg 4, apart from both.
-# There are seven legs (CI audit item 4): the old leg 5 (piv to compute) took
-# 13.7 to 21.3 min, so vtpm, tpm and compute have their own leg 6, and iso,
-# the longest single suite, has leg 7 to itself.
+# a restarted one. The legs are balanced by the suites' measured times
+# (docs/test/integration.md, "Legs"): each leg's suites take 2.5 to 3.5
+# minutes, about 7 minutes a job with the image load and the bring-up. The two
+# longest suites, iso-vm and compute (its multi-protocol tests), have a leg
+# each; compute's QEMU orchestrator tests run apart from it as compute-vm and
+# compute-vm-power. iso and sdn are apart, and pxe is never with tpm.
 INTEGRATION_LEGS=(
-    "acme authenticode ca"
-    "ceremony cli container sdn"
-    "daemon device dns sdn-stress pxe"
-    "helpers ipxe installer e2e root attestation fido2 iam iso-vm kms luks ntp objectstorage"
-    "piv provision proxy registry secrets tenant vpn"
-    "vtpm tpm compute"
-    "iso"
+    "iso-vm"
+    "compute"
+    "acme authenticode ca compute-vm"
+    "compute-vm-power daemon device dns pxe"
+    "ceremony cli container sdn vtpm tpm"
+    "iso piv provision proxy registry secrets tenant vpn"
+    "helpers ipxe installer e2e root attestation fido2 iam kms luks ntp objectstorage sdn-stress"
 )
 
 RUN_TARGET="all"

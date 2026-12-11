@@ -2053,6 +2053,16 @@ integration-test-cli: build-devcontainer
 integration-test-compute: build-devcontainer
 	$(call run-integration-suite,compute)
 
+## integration-test-compute-vm: Run the compute suite's QEMU orchestrator tests, less the power-cycle ones, in devcontainer
+.PHONY: integration-test-compute-vm
+integration-test-compute-vm: build-devcontainer
+	$(call run-integration-suite,compute-vm)
+
+## integration-test-compute-vm-power: Run the compute suite's QEMU orchestrator Start, Stop and SuspendResumeReboot tests in devcontainer
+.PHONY: integration-test-compute-vm-power
+integration-test-compute-vm-power: build-devcontainer
+	$(call run-integration-suite,compute-vm-power)
+
 ## integration-test-container: Run the container suite (test/integration/container) in devcontainer
 .PHONY: integration-test-container
 integration-test-container: build-devcontainer
