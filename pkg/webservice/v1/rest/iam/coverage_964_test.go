@@ -88,32 +88,32 @@ func (c *cov964Users) Delete(_ context.Context, _, userID string) error {
 // group ID to its member user IDs.
 type cov964Groups struct {
 	iamsdk.GroupClient
-	groups  map[string]*iamsdk.Group
+	groups  map[string]*Group
 	members map[string][]string
 }
 
-func (c *cov964Groups) Create(_ context.Context, tenantID string, _ *iamsdk.CreateGroupRequest) (*iamsdk.Group, error) {
-	g := &iamsdk.Group{ID: "group-new", TenantID: tenantID}
+func (c *cov964Groups) Create(_ context.Context, tenantID string, _ *CreateGroupRequest) (*Group, error) {
+	g := &Group{ID: "group-new", TenantID: tenantID}
 	c.groups[g.ID] = g
 	return g, nil
 }
 
-func (c *cov964Groups) Get(_ context.Context, _, groupID string) (*iamsdk.Group, error) {
+func (c *cov964Groups) Get(_ context.Context, _, groupID string) (*Group, error) {
 	if g, ok := c.groups[groupID]; ok {
 		return g, nil
 	}
 	return nil, cov964NotFound{Kind: "group", ID: groupID}
 }
 
-func (c *cov964Groups) List(_ context.Context, _ string, _ *iamsdk.ListGroupsRequest) (*iamsdk.ListGroupsResponse, error) {
-	resp := &iamsdk.ListGroupsResponse{}
+func (c *cov964Groups) List(_ context.Context, _ string, _ *ListGroupsRequest) (*ListGroupsResponse, error) {
+	resp := &ListGroupsResponse{}
 	for _, g := range c.groups {
 		resp.Groups = append(resp.Groups, *g)
 	}
 	return resp, nil
 }
 
-func (c *cov964Groups) Update(ctx context.Context, tenantID, groupID string, _ *iamsdk.UpdateGroupRequest) (*iamsdk.Group, error) {
+func (c *cov964Groups) Update(ctx context.Context, tenantID, groupID string, _ *UpdateGroupRequest) (*Group, error) {
 	return c.Get(ctx, tenantID, groupID)
 }
 
@@ -446,7 +446,7 @@ func cov964NewClient() *cov964Client {
 			"user-1": {ID: "user-1", TenantID: "tenant-a", Email: "ada@example.com"},
 		}},
 		groups: &cov964Groups{
-			groups:  map[string]*iamsdk.Group{"group-1": {ID: "group-1", TenantID: "tenant-a", Name: "ops"}},
+			groups:  map[string]*Group{"group-1": {ID: "group-1", TenantID: "tenant-a", Name: "ops"}},
 			members: map[string][]string{},
 		},
 		roles: &cov964Roles{roles: map[string]*iamsdk.Role{
@@ -540,12 +540,12 @@ func TestCov964Adapter_DelegatesUserGroupRoleApp(t *testing.T) {
 		{
 			name: "UpdateGroup",
 			call: func(a *QuicBaaSIAMAdapter, _ *cov964Client) (any, error) {
-				return a.UpdateGroup(ctx, "tenant-a", "group-1", &iamsdk.UpdateGroupRequest{})
+				return a.UpdateGroup(ctx, "tenant-a", "group-1", &UpdateGroupRequest{})
 			},
 			want: func(c *cov964Client) any { return c.groups.groups["group-1"] },
 			kind: "group",
 			absent: func(a *QuicBaaSIAMAdapter) error {
-				_, err := a.UpdateGroup(ctx, "tenant-a", "missing", &iamsdk.UpdateGroupRequest{})
+				_, err := a.UpdateGroup(ctx, "tenant-a", "missing", &UpdateGroupRequest{})
 				return err
 			},
 		},
@@ -626,10 +626,10 @@ func TestCov964Adapter_CreatesListsAndDeletes(t *testing.T) {
 	require.NoError(t, adapter.DeleteUser(ctx, "tenant-a", "user-1"))
 	cov964RequireNotFound(t, adapter.DeleteUser(ctx, "tenant-a", "user-1"), "user", "user-1")
 
-	group, err := adapter.CreateGroup(ctx, "tenant-a", &iamsdk.CreateGroupRequest{})
+	group, err := adapter.CreateGroup(ctx, "tenant-a", &CreateGroupRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, "tenant-a", group.TenantID)
-	groups, err := adapter.ListGroups(ctx, "tenant-a", &iamsdk.ListGroupsRequest{})
+	groups, err := adapter.ListGroups(ctx, "tenant-a", &ListGroupsRequest{})
 	require.NoError(t, err)
 	assert.Len(t, groups.Groups, 2)
 	require.NoError(t, adapter.AddGroupMember(ctx, "tenant-a", "group-1", "user-9"))

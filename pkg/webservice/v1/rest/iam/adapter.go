@@ -245,40 +245,41 @@ func (a *QuicBaaSIAMAdapter) RevokeRole(ctx context.Context, tenantID, userID, r
 }
 
 // -----------------------------------------------------------------------------
-// Group operations.
+// Group operations: the go-quicbaas v0.16.2 IAM SDK has no groups, so every
+// call answers errGroupsUnsupported (an SDK unimplemented error).
 // -----------------------------------------------------------------------------
 
-func (a *QuicBaaSIAMAdapter) CreateGroup(ctx context.Context, tenantID string, req *iamsdk.CreateGroupRequest) (*iamsdk.Group, error) {
-	return a.client.Group().Create(ctx, tenantID, req)
+func (a *QuicBaaSIAMAdapter) CreateGroup(ctx context.Context, tenantID string, req *CreateGroupRequest) (*Group, error) {
+	return nil, errGroupsUnsupported("CreateGroup")
 }
 
-func (a *QuicBaaSIAMAdapter) GetGroup(ctx context.Context, tenantID, groupID string) (*iamsdk.Group, error) {
-	return a.client.Group().Get(ctx, tenantID, groupID)
+func (a *QuicBaaSIAMAdapter) GetGroup(ctx context.Context, tenantID, groupID string) (*Group, error) {
+	return nil, errGroupsUnsupported("GetGroup")
 }
 
-func (a *QuicBaaSIAMAdapter) ListGroups(ctx context.Context, tenantID string, req *iamsdk.ListGroupsRequest) (*iamsdk.ListGroupsResponse, error) {
-	return a.client.Group().List(ctx, tenantID, req)
+func (a *QuicBaaSIAMAdapter) ListGroups(ctx context.Context, tenantID string, req *ListGroupsRequest) (*ListGroupsResponse, error) {
+	return nil, errGroupsUnsupported("ListGroups")
 }
 
-func (a *QuicBaaSIAMAdapter) UpdateGroup(ctx context.Context, tenantID, groupID string, req *iamsdk.UpdateGroupRequest) (*iamsdk.Group, error) {
-	return a.client.Group().Update(ctx, tenantID, groupID, req)
+func (a *QuicBaaSIAMAdapter) UpdateGroup(ctx context.Context, tenantID, groupID string, req *UpdateGroupRequest) (*Group, error) {
+	return nil, errGroupsUnsupported("UpdateGroup")
 }
 
 func (a *QuicBaaSIAMAdapter) DeleteGroup(ctx context.Context, tenantID, groupID string) error {
-	return a.client.Group().Delete(ctx, tenantID, groupID)
+	return errGroupsUnsupported("DeleteGroup")
 }
 
 func (a *QuicBaaSIAMAdapter) AddGroupMember(ctx context.Context, tenantID, groupID, userID string) error {
-	return a.client.Group().AddMember(ctx, tenantID, groupID, userID)
+	return errGroupsUnsupported("AddGroupMember")
 }
 
 func (a *QuicBaaSIAMAdapter) RemoveGroupMember(ctx context.Context, tenantID, groupID, userID string) error {
-	return a.client.Group().RemoveMember(ctx, tenantID, groupID, userID)
+	return errGroupsUnsupported("RemoveGroupMember")
 }
 
-// ListGroupMembers answers the members of the group.
-func (a *QuicBaaSIAMAdapter) ListGroupMembers(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error) {
-	return a.client.Group().ListMembers(ctx, tenantID, groupID)
+// ListGroupMembers answers errGroupsUnsupported.
+func (a *QuicBaaSIAMAdapter) ListGroupMembers(ctx context.Context, tenantID, groupID string) (*ListMembersResponse, error) {
+	return nil, errGroupsUnsupported("ListGroupMembers")
 }
 
 // -----------------------------------------------------------------------------

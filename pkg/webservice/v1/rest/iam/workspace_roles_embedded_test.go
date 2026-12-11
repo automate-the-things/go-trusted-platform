@@ -130,7 +130,7 @@ func TestWorkspaceRoleResolverRefusesAnIncompleteEmbeddedListing(t *testing.T) {
 func TestEmbeddedGetGroupAnswersTheGroupWhenMembersAreUnavailable(t *testing.T) {
 	const tenantID = "groups-e2e"
 	adapter := newEmbeddedIAMAdapter(t, tenantID, 0)
-	group, err := adapter.CreateGroup(context.Background(), tenantID, &iamsdk.CreateGroupRequest{
+	group, err := adapter.CreateGroup(context.Background(), tenantID, &CreateGroupRequest{
 		ID:   "engineering",
 		Name: "engineering",
 	})
@@ -174,7 +174,7 @@ func TestEmbeddedGroupMemberWritesAnswer501WhenUnsupported(t *testing.T) {
 	ctx := context.Background()
 	adapter := newEmbeddedIAMAdapter(t, tenantID, 0)
 	for _, id := range []string{"ops", "probe"} {
-		if _, err := adapter.CreateGroup(ctx, tenantID, &iamsdk.CreateGroupRequest{ID: id, Name: id}); err != nil {
+		if _, err := adapter.CreateGroup(ctx, tenantID, &CreateGroupRequest{ID: id, Name: id}); err != nil {
 			t.Fatalf("CreateGroup %s: %v", id, err)
 		}
 	}
