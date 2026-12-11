@@ -203,6 +203,36 @@ func TestIntegrationRunner_ISOVMTestsRunInTheirOwnTarget(t *testing.T) {
 	}
 }
 
+// TestIntegrationRunner_ComputeQEMUTestsRunInTheirOwnTargets pins the compute
+// split (#2896): the compute package's TestQEMUOrchestrator tests drive the
+// orchestrator directly, not platformd, and took 276 of compute's 467 s, so
+// they run as compute-vm and compute-vm-power in other legs, and compute
+// skips them. Every TestQEMUOrchestrator test is in exactly one of the two:
+// compute-vm runs the prefix less the three power-cycle tests, and
+// compute-vm-power runs those three.
+func TestIntegrationRunner_ComputeQEMUTestsRunInTheirOwnTargets(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), integrationRunnerPath))
+	require.NoError(t, err)
+	for _, target := range []string{"compute", "compute-vm", "compute-vm-power"} {
+		require.Equal(t, `"./test/integration/compute/..."`, runnerMapEntry(string(data), "TARGET_PACKAGES", target),
+			"%s runs the compute package", target)
+	}
+
+	const power = "^TestQEMUOrchestrator(Start|Stop|SuspendResumeReboot)$"
+	for _, c := range []struct {
+		target string
+		want   []string
+	}{
+		{"compute", []string{"-timeout", "30m", "-skip", "^TestQEMUOrchestrator"}},
+		{"compute-vm", []string{"-timeout", "30m", "-run", "^TestQEMUOrchestrator", "-skip", power}},
+		{"compute-vm-power", []string{"-timeout", "30m", "-run", power}},
+	} {
+		out, err := runIntegrationRunner(t, "go-test-args", c.target)
+		require.NoError(t, err, out)
+		require.Equal(t, c.want, strings.Fields(out), "go test arguments of %s", c.target)
+	}
+}
+
 // TestIntegrationRunner_PXERunsInALegOnItsOwnDaemon pins the pxe leg
 // (#1896): pxe is in ALL_TARGETS and in exactly one leg, a leg without tpm,
 // and it runs after the shared-daemon suites on a platformd restarted with
