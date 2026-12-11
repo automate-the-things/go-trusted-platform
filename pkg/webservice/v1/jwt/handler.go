@@ -18,6 +18,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/gorilla/mux"
@@ -62,7 +63,18 @@ type RestHandler struct {
 	// cannot be refreshed: refresh fails closed rather than falling back
 	// to the platform user store.
 	principals PrincipalResolver
+	// now is the refresh path's clock (time.Now when nil); tests inject
+	// one to step past sessionRefreshWindow.
+	now func() time.Time
 	TokenHandler
+}
+
+// clock answers the handler's current time.
+func (handler *RestHandler) clock() time.Time {
+	if handler.now != nil {
+		return handler.now()
+	}
+	return time.Now()
 }
 
 // PrincipalResolver reads the principal a backbone session names from the
@@ -223,7 +235,8 @@ func (handler *RestHandler) RefreshToken(w http.ResponseWriter, r *http.Request)
 		handler.responseWriter.Error401(w, r, ErrInvalidToken)
 		return
 	}
-	if !handler.stillLive(w, r, token) {
+	checked, live := handler.stillLive(w, r, token)
+	if !live {
 		return
 	}
 
@@ -232,6 +245,9 @@ func (handler *RestHandler) RefreshToken(w http.ResponseWriter, r *http.Request)
 	tokenString, err := handler.jwtService.GenerateSessionToken(user, claims.SessionID)
 	if err != nil {
 		handler.responseWriter.Error500(w, r, err)
+		return
+	}
+	if !handler.mintedInWindow(w, r, checked) {
 		return
 	}
 
@@ -244,9 +260,25 @@ func (handler *RestHandler) RefreshToken(w http.ResponseWriter, r *http.Request)
 // answers 401 when a logout revoked its session meanwhile: the check at
 // the top of the refresh ran before the read, and a token minted now
 // would belong to a signed-out session (#1906 Codex).
-func (handler *RestHandler) stillLive(w http.ResponseWriter, r *http.Request, token *jwt.Token) bool {
+func (handler *RestHandler) stillLive(w http.ResponseWriter, r *http.Request, token *jwt.Token) (time.Time, bool) {
 	if err := handler.jwtService.Verify(token); err != nil {
 		handler.logger.Debugf("rest/jwt: refresh refused after the IAM read: %v", err)
+		handler.responseWriter.Error401(w, r, ErrInvalidToken)
+		return time.Time{}, false
+	}
+	return handler.clock(), true
+}
+
+// mintedInWindow enforces the bound sessionRevocationExpiry assumes: a
+// refreshed token is signed within sessionRefreshWindow of the session's
+// last revocation check (checked, from stillLive). A session revoked
+// after that check stays revoked for the token lifetime plus that window,
+// so a token signed later could outlive the revocation; it is discarded
+// and the refresh refused (401).
+func (handler *RestHandler) mintedInWindow(w http.ResponseWriter, r *http.Request, checked time.Time) bool {
+	if elapsed := handler.clock().Sub(checked); elapsed > sessionRefreshWindow {
+		handler.logger.Warnf("rest/jwt: refresh refused: the token was signed %s after the revocation check (window %s)",
+			elapsed, sessionRefreshWindow)
 		handler.responseWriter.Error401(w, r, ErrInvalidToken)
 		return false
 	}
@@ -279,7 +311,8 @@ func (handler *RestHandler) refreshBackboneSession(w http.ResponseWriter, r *htt
 		handler.responseWriter.Error401(w, r, ErrInvalidToken)
 		return
 	}
-	if !handler.stillLive(w, r, token) {
+	checked, live := handler.stillLive(w, r, token)
+	if !live {
 		return
 	}
 	// The refreshed token stays in the presented token's login session,
@@ -291,6 +324,9 @@ func (handler *RestHandler) refreshBackboneSession(w http.ResponseWriter, r *htt
 	}, claims.SessionID)
 	if err != nil {
 		handler.responseWriter.Error500(w, r, err)
+		return
+	}
+	if !handler.mintedInWindow(w, r, checked) {
 		return
 	}
 	handler.responseWriter.Success200(w, r, tokenString)
