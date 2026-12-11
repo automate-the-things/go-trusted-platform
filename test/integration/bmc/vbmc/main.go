@@ -100,7 +100,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jeremyhahn/go-trusted-platform/test/integration/bmc/rmcpsim"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc/rmcpsim"
 )
 
 // config captures the vBMC runtime settings, pulled from env vars at

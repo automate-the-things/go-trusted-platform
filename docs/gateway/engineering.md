@@ -40,19 +40,30 @@ section from neither (see *Supervised handlers* below):
 
 | Table | Type | `Start` | `IsActive` / `Health` |
 |---|---|---|---|
-| `serviceBuilders` (`overlay`, `firewall`, `nat`, `nat64`, `load-balancer`, `hostfw`, `fhrp`, `tunnels`, `transit`, `management-vpn`) | `backedServiceHandler` | builds the backend; a build or start failure returns the backend's error and leaves nothing registered | the built backend's own `Active` / `Healthy` |
-| `serviceRefusals` (`edge`, `dhcp`, `pxe`) | `refusedServiceHandler` | `ErrServiceUnavailable{Service, Reason}` | `false` / `ErrServiceUnavailable` |
+| `serviceBuilders` (`overlay`, `firewall`, `nat`, `nat64`, `load-balancer`, `hostfw`, `fhrp`, `tunnels`, `transit`, `edge`, `dhcp`, `pxe`, `management-vpn`) | `backedServiceHandler` | builds the backend; a build or start failure returns the backend's error and leaves nothing registered | the built backend's own `Active` / `Healthy` |
+| `serviceRefusals` (empty) | `refusedServiceHandler` | `ErrServiceUnavailable{Service, Reason}` | `false` / `ErrServiceUnavailable` |
 
-Every refusal reason says the service is **planned**, cites no issue number
-and names no constructor — the operator reads it in `ErrServiceUnavailable`
+The refusal table is kept, empty, for a section that has no backend yet. A
+refusal reason says the service is **planned**, cites no issue number and
+names no constructor — the operator reads it in `ErrServiceUnavailable`
 (`TestEnabledServices_EveryEntryIsBuiltOrRefused`).
 
-**No gateway path accepts a device's TPM EK, quote or IDevID.** The `edge`
-section is refused. Its former handler (`modes.NewEdgeModeHandler`) accepted
+**The gateway accepts a device's TPM evidence only through the control
+plane.** The `edge` builder (`edge_service.go`) runs `services/edge`, which
+passes the device's evidence (EK, quote and IDevID, one opaque blob) against a
+control-plane challenge to `HostRuntime.EdgeVerifier` and admits the device
+only on a verified verdict; in gatewayd the verifier is platformd's device
+service over the SDK (`commands/provisioning_runtime.go`,
+`edgeRuntimeVerifier`), and any error refuses. The `dhcp` builder
+(`dhcp_service.go`) leases through `HostRuntime.DHCPAllocator` (platformd's
+IPAM in gatewayd) and the `pxe` builder (`pxe_service.go`) runs `pkg/ipxe`'s
+boot server. `wireProvisioningRuntime` dials platformd once, and sets the
+allocator and verifier only in the process that hosts those sections. The
+`edge` section's former handler (`modes.NewEdgeModeHandler`) accepted
 any non-empty EK and quote and issued no real IDevID; with no production
 caller it was deleted, along with `DDOSProtection` (a `Start`/`Stop` flag),
 `PerPeerRateLimiter`, the PXE controller and `modes.TransitModeHandler`
-(#709). Device onboarding returns as a builder that verifies through the
+(#709). Device onboarding returned as a builder that verifies through the
 platform SDK — never as a local check.
 
 `proxy` is registered by `gatewayd serve` assembly through
@@ -62,7 +73,7 @@ lifecycle does not already fit) — never a handler type of its own, and never a
 handler that reports active without a backend.
 
 The builder ordering is `EnabledServices()` in `types.go`: firewall, nat,
-load-balancer, nat64, hostfw, tunnels, fhrp, transit, overlay, the refused
+load-balancer, nat64, hostfw, tunnels, fhrp, transit, overlay, the provisioning
 sections (edge, dhcp, pxe), then management-vpn. Tunnels start before fhrp and
 transit so VRRP groups and BGP sessions have their interfaces. A section that fails to start, refused or not,
 fails startup: the services already started are stopped again
@@ -1645,11 +1656,19 @@ the child's verdict, so no snapshot section needs `ServiceSnapshot`; the
 `refused_reason` of a supervised section is empty, and its reason is in the
 service's health instead.
 
-`datapath` (`firewall`, `nat`, `load-balancer`, `nat64`, `hostfw`, `tunnels`,
-`overlay`) moved last. Every other supervised process is a parser class and
-runs unprivileged; `datapath` is the one that is not. It stays uid 0 with
+`datapath` (`firewall`, `nat`, `load-balancer`, `nat64`, `tunnels`, `fhrp`,
+`overlay`) moved last. Every other supervised process but `wireguard` and
+`hostfw` is a parser class and runs unprivileged. `datapath` stays uid 0 with
 exactly `CAP_NET_ADMIN` and `CAP_NET_RAW`, because it holds the OVS runtime and
-programs the kernel (`TestSupervises_OnlyTheMovedProcessIsSupervised`). Its
+programs the kernel (`TestSupervises_OnlyTheMovedProcessIsSupervised`).
+`hostfw` runs in a kernel-class process of its own (#2610 slice 12): uid 0,
+`CAP_NET_ADMIN` alone, `AF_UNIX` and `AF_NETLINK`
+(`TestClassTable_HostFWRunsAlone`). It builds its ruleset from its own
+configuration (the tunnel names and FHRP interfaces are read from the
+configuration, not from the running services) and takes no section of the
+desired document, so the supervisor's apply and snapshot pick the one
+kernel-class process with `ReconcilesDesired` as the datapath
+(`TestApply_TheHostFWProcessIsNotTheDatapath`). Its
 sections are gateway sections, so the walk relays them, and the parent builds
 no OVS runtime and dials no OVSDB
 (`TestBuildGatewaySupervisorRelaysTheDatapathWithoutDialingOVSDB`).
@@ -1765,10 +1784,11 @@ socket no longer answers is `process.ErrProcessDown`; the parent wraps it in
 configured `local_asn` and `router_id`, rather than presenting a speaker with
 no peers.
 
-With `datapath` supervised, the `firewall`, `nat`, `hostfw`, `tunnels` (with
+With `datapath` supervised, the `firewall`, `nat`, `tunnels` (with
 `uplinks`), `overlay` and `pipeline` sections come from the datapath child's
-snapshot, read once however many of its services are enabled
-(`collectSupervisedDatapath`). Those sections have no error field, so an
+snapshot, read once however many of its services are enabled, and the
+`hostfw` section from the `hostfw` child's (`collectSupervisedDatapath`
+reads each child once). Those sections have no error field, so an
 unreadable child leaves them empty and logs `ErrSupervisedSnapshot`, while the
 `services` list reports the relays unhealthy.
 
@@ -1962,10 +1982,21 @@ DatapathService         ApplyDesired(ApplyDesiredRequest) -> ApplyDesiredRespons
 | Type | Purpose |
 |---|---|
 | `Server` | serves both services for one child; `Listen(path, mode, gid)`, `Serve()`, `Stop()`, `SetStartError(err)`, `SetVPNPlanes(host)` |
-| `Client` | `Status`, `Snapshot`, `ApplyDesired`, `InstallVPNPeer`, `RemoveVPNPeer`, `Close` |
+| `Client` | `Status`, `Snapshot`, `SetPeers`, `ApplyDesired`, `InstallVPNPeer`, `RemoveVPNPeer`, `Close` |
+| `Identity` | registered identity: the parent's pidfd (`NewIdentity`, `OpenParentIdentity`) and the peers `SetPeers` registers; binds each connection to its caller at the handshake and closes it when the caller exits or is unregistered |
 | `Node` | what the server drives: `GetState`, `ServiceReports`, `Snapshot`, `Apply`, `DesiredConfigState` — `*gateway.Gateway` satisfies it |
 | `VPNPlanes` | the VPN data plane host the peer RPCs reach: `InstallVPNPeer`, `RemoveVPNPeer` — `*vpn.PlaneHost` satisfies it |
-| `Policy` | `ControlUIDs` (every method) / `DatapathUIDs` (the VPN peer methods); empty means uid 0 only |
+| `Policy` | `ControlUIDs` (every method) / `DatapathUIDs` (the VPN peer methods); empty means uid 0 only. With `Identity` set: the supervisor-only methods admit the parent only, the VPN peer methods the parent or a registered peer named in `VPNPeers` |
+
+A child launched by the supervisor serves in **identity mode**
+(docs/gateway/supervisor.md (f), "Caller identity"): `gatewayd service run`
+opens its parent's pidfd before `EnterHardened`, and the server requires the
+caller's pidfd (`SO_PEERPIDFD`) on pidfs, so a caller is its process, never a
+uid or a pid a later process could hold. The supervisor registers each
+child's peers with `SetPeers` before its first `Status` and again whenever a
+child is launched or reaped. Linux 6.9 or later (pidfs) is required; on an
+older kernel `ExecLauncher` fails every launch. The paragraph below is uid
+mode, which `GatewayServicesService` keeps until platformd is the supervisor.
 
 Authentication is `SO_PEERCRED` and nothing else, through
 `pkg/util/peercred` (moved there from `pkg/api/grpc` so both platformd's Unix
@@ -2299,9 +2330,9 @@ handlers named after the other deprecated modes are gone (#709):
 `EdgeModeHandler` accepted any non-empty TPM EK and quote and issued no real
 IDevID, `DDOSProtection` only flipped a running flag, and neither they, the PXE
 controller nor `TransitModeHandler` had a production caller. The `edge` and
-`pxe` sections are refused at start
+`pxe` sections are built from `services/edge` and `pkg/ipxe`
 ([architecture.md](architecture.md#a-service-section-is-a-running-backend-or-a-refused-start)),
-and the `transit` section is built from the `pkg/sdn/bgp` speaker
+not from `modes/`, and the `transit` section is built from the `pkg/sdn/bgp` speaker
 (`buildTransit`, `handlers.go`). The P2P trusted network the edge handler
 anticipated is planned, not implemented.
 

@@ -31,7 +31,7 @@ import (
 )
 
 // bootNodeExample is the shipped VLAN 405 boot-node example.
-const bootNodeExample = "../../configs/bootstrap/edge-01-vlan405.example.yaml"
+const bootNodeExample = "../../configs/bootstrap/pi-netboot.example.yaml"
 
 // bootNodeAddress is edge-01's address on VLAN 405: the boot server and, until
 // the CM4 is proven, the control plane.
@@ -75,7 +75,7 @@ func writeBootNodeVariant(t *testing.T, old, repl string) string {
 
 	exampleDir, err := filepath.Abs(filepath.Dir(bootNodeExample))
 	require.NoError(t, err)
-	for _, rel := range []string{"../platform/templates/", "edge-01-vlan405-pi.overrides.yaml"} {
+	for _, rel := range []string{"../platform/templates/", "pi-netboot.overrides.yaml"} {
 		require.Contains(t, variant, rel)
 		abs := filepath.Join(exampleDir, rel)
 		if strings.HasSuffix(rel, "/") {
@@ -139,9 +139,9 @@ func TestBootNodeVLAN405Example(t *testing.T) {
 	assert.Equal(t, []string{bootNodeAddress}, cp.StaticIPv4s())
 	assert.Equal(t, d.BootstrapServerIP, cp.StaticIPv4s()[0], "the control plane shares the boot server's address")
 	assert.Equal(t, map[string][]string{
-		"node-01": {"dc:a6:32:50:76:60"},
-		"node-02": {"dc:a6:32:50:76:18"},
-		"node-03": {"dc:a6:32:50:75:43"},
+		"node-01": {"00:00:5e:00:53:01"},
+		"node-02": {"00:00:5e:00:53:02"},
+		"node-03": {"00:00:5e:00:53:03"},
 	}, workers)
 
 	// Both templates the example names ship beside it.

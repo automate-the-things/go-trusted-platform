@@ -30,7 +30,6 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
 // CGI endpoint paths on X10/X11 ATEN BMC firmware.
@@ -60,7 +59,7 @@ const (
 type CertManager struct {
 	cfg        *bmc.Config
 	username   string
-	password   *memguard.MemoryEnclave
+	password   bmc.Secret
 	httpClient *http.Client
 	logger     *slog.Logger
 
@@ -95,7 +94,7 @@ func NewCertManager(cfg *bmc.Config, logger *slog.Logger) (*CertManager, error) 
 	return &CertManager{
 		cfg:      cfg,
 		username: cfg.Username,
-		password: memguard.NewMemoryEnclaveFromString(cfg.Password),
+		password: bmc.NewSecretFromString(cfg.Password),
 		httpClient: &http.Client{
 			Timeout: 60 * time.Second,
 			Transport: &http.Transport{
@@ -144,7 +143,7 @@ func (m *CertManager) GetWebCertificate(ctx context.Context) (*x509.Certificate,
 // ReplaceWebCertificate uploads a new SSL cert+key to the BMC via the
 // CGI upload endpoint, optionally validates the pair via op.cgi, and
 // resets the BMC to activate the new certificate.
-func (m *CertManager) ReplaceWebCertificate(ctx context.Context, certPEM []byte, keyPEM *memguard.MemoryEnclave) error {
+func (m *CertManager) ReplaceWebCertificate(ctx context.Context, certPEM []byte, keyPEM bmc.Secret) error {
 	if len(certPEM) == 0 {
 		return ErrInvalidInput{Field: "certPEM", Reason: "certificate PEM is empty"}
 	}
@@ -228,7 +227,7 @@ func (m *CertManager) login(ctx context.Context) (string, error) {
 // uploadSSL performs the multipart POST to /cgi/upload_ssl.cgi. The
 // assembled multipart body is wiped from memory after the request
 // completes.
-func (m *CertManager) uploadSSL(ctx context.Context, sid string, certPEM []byte, keyPEM *memguard.MemoryEnclave) error {
+func (m *CertManager) uploadSSL(ctx context.Context, sid string, certPEM []byte, keyPEM bmc.Secret) error {
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 

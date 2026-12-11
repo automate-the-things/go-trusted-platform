@@ -76,6 +76,13 @@ deployer:
   known_hosts_path: <install-dir>/known_hosts
   container_runtime: docker
   container_image: registry.example.com/platform/bootstrap-pxe:1.0.0
+  # Or, with no SSH on the deploy host, through the QUIC deploy agent
+  # (docs/bootstrap/remote-deploy.md; the default in a FIPS build), in
+  # place of user, ssh_key and known_hosts_path:
+  # transport: quic
+  # agent_cert: <install-dir>/deployer.crt
+  # agent_key: <install-dir>/deployer.key
+  # agent_ca: <install-dir>/agent-ca.pem
 
 environment:                # required — the reference-network environment
   id: 4                     # E: VLANs 400-499, 10.4.0.0/16, VNIs 4xxxxx
@@ -220,7 +227,7 @@ combined with `deployer.bootstrap_gateway`; the file is refused at load if both
 are set.
 
 **Example: edge-01 serving the Pi rack on VLAN 405.**
-[`configs/bootstrap/edge-01-vlan405.example.yaml`](../../configs/bootstrap/edge-01-vlan405.example.yaml)
+[`configs/bootstrap/pi-netboot.example.yaml`](../../configs/bootstrap/pi-netboot.example.yaml)
 puts both settings together: a boot node on `bond0.405` (`192.0.2.1`), DHCP
 `192.0.2.100`–`192.0.2.200` with no router, and the rack Pis netbooted diskless
 as workers from the rpi4 compute template, so the netboot media build needs a
@@ -231,7 +238,7 @@ plane is edge-01 itself: platformd standalone at `192.0.2.1` from
 does not install it. The CM4 entry is kept commented out; it replaces edge-01
 when it takes over, since a deployment has one control plane or an odd number
 of three or more. The Pis share
-[`edge-01-vlan405-pi.overrides.yaml`](../../configs/bootstrap/edge-01-vlan405-pi.overrides.yaml),
+[`pi-netboot.overrides.yaml`](../../configs/bootstrap/pi-netboot.overrides.yaml),
 which points the template's DNS at `192.0.2.1` and sets `install-target: disk`,
 because the template is the factory SD image and its `image` target would
 ignore the boot server's `platform_boot_model=diskless`. Bootstrap refuses a
