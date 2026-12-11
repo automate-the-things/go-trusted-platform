@@ -63,10 +63,10 @@ type IAMClient interface {
 	RevokeRole(ctx context.Context, tenantID, userID, roleID string) error
 
 	// Group operations
-	CreateGroup(ctx context.Context, tenantID string, req *iamsdk.CreateGroupRequest) (*iamsdk.Group, error)
-	GetGroup(ctx context.Context, tenantID, groupID string) (*iamsdk.Group, error)
-	ListGroups(ctx context.Context, tenantID string, req *iamsdk.ListGroupsRequest) (*iamsdk.ListGroupsResponse, error)
-	UpdateGroup(ctx context.Context, tenantID, groupID string, req *iamsdk.UpdateGroupRequest) (*iamsdk.Group, error)
+	CreateGroup(ctx context.Context, tenantID string, req *CreateGroupRequest) (*Group, error)
+	GetGroup(ctx context.Context, tenantID, groupID string) (*Group, error)
+	ListGroups(ctx context.Context, tenantID string, req *ListGroupsRequest) (*ListGroupsResponse, error)
+	UpdateGroup(ctx context.Context, tenantID, groupID string, req *UpdateGroupRequest) (*Group, error)
 	DeleteGroup(ctx context.Context, tenantID, groupID string) error
 	AddGroupMember(ctx context.Context, tenantID, groupID, userID string) error
 	RemoveGroupMember(ctx context.Context, tenantID, groupID, userID string) error
@@ -695,7 +695,7 @@ func (h *IAMHandlers) CreateGroup(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := h.createContext()
 	defer cancel()
 
-	sdkReq := &iamsdk.CreateGroupRequest{
+	sdkReq := &CreateGroupRequest{
 		ID:          req.ID,
 		Name:        req.Name,
 		Description: req.Description,
@@ -726,7 +726,7 @@ func (h *IAMHandlers) ListGroups(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := h.createContext()
 	defer cancel()
 
-	sdkReq := &iamsdk.ListGroupsRequest{
+	sdkReq := &ListGroupsRequest{
 		PageSize: int(limit),
 	}
 
@@ -762,7 +762,7 @@ func membersUnavailableReason(err error) string {
 
 // GroupMemberLister lists a group's members: the IAM SDK's
 // Group().ListMembers, or GroupMemberListingClient.ListGroupMembers.
-type GroupMemberLister func(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error)
+type GroupMemberLister func(ctx context.Context, tenantID, groupID string) (*ListMembersResponse, error)
 
 // GroupMemberListingClient is the optional interface an IAMClient adapter
 // implements when it can list a group's members. IAMClient does not require
@@ -770,7 +770,7 @@ type GroupMemberLister func(ctx context.Context, tenantID, groupID string) (*iam
 // NewIAMRouter and NewWorkspaceRoleResolver; GetGroup then answers the group
 // with MembersNotListedReason in members_unavailable.
 type GroupMemberListingClient interface {
-	ListGroupMembers(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error)
+	ListGroupMembers(ctx context.Context, tenantID, groupID string) (*ListMembersResponse, error)
 }
 
 // MembersNotListedReason is members_unavailable for an IAM adapter that
@@ -859,7 +859,7 @@ func (h *IAMHandlers) UpdateGroup(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := h.createContext()
 	defer cancel()
 
-	sdkReq := &iamsdk.UpdateGroupRequest{
+	sdkReq := &UpdateGroupRequest{
 		Name:        req.Name,
 		Description: req.Description,
 	}
@@ -970,7 +970,7 @@ func (h *IAMHandlers) RemoveGroupMember(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-func groupToResponse(g *iamsdk.Group) GroupResponse {
+func groupToResponse(g *Group) GroupResponse {
 	resp := GroupResponse{
 		ID:          g.ID,
 		TenantID:    g.TenantID,
