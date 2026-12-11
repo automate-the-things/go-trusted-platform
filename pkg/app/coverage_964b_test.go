@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/platform"
@@ -102,11 +103,20 @@ func TestCoverage964b_EnrollBMC(t *testing.T) {
 		_, err := (&App{Logger: logging.DefaultLogger()}).EnrollBMC(ctx, 1, &bmc.Config{Address: "127.0.0.1"}, nil)
 		require.ErrorAs(t, err, new(ErrBMCEnrollNoTrustResolver))
 	})
+	t.Run("no device named or enrolled is refused before the BMC is touched", func(t *testing.T) {
+		a := newDANEHarness(t)
+		a.trustResolver = &fakeResolver{tlsErr: errHarnessTLS}
+		result, err := a.EnrollBMC(ctx, 3, harnessBMCConfig(), nil)
+		require.ErrorAs(t, err, new(ErrBMCEnrollNoDevice))
+		require.Nil(t, result)
+	})
 	t.Run("trust failure stops the ceremony at its first step", func(t *testing.T) {
 		a := newDANEHarness(t)
 		a.trustResolver = &fakeResolver{tlsErr: errHarnessTLS}
+		require.NoError(t, a.saveDeviceForEnroll(ctx, &entities.Device{ID: 7}))
 		cfg := harnessBMCConfig()
-		result, err := a.EnrollBMC(ctx, 7, cfg, nil)
+		// 3 is the BMC profile ID; the enrollment names device 7.
+		result, err := a.EnrollBMC(ctx, 3, cfg, &BMCEnrollOptions{DeviceID: 7})
 		require.ErrorIs(t, err, errHarnessTLS)
 		require.NotNil(t, result)
 		require.Equal(t, uint64(7), result.DeviceID)
