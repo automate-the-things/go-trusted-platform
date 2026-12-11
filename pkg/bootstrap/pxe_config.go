@@ -606,6 +606,21 @@ func (d *DeployerConfig) validateTransport() error {
 // parameter (validateTransportForMode).
 var fipsProcess = fips140.Enabled
 
+// SetFIPSProcessForTesting replaces the FIPS 140-3 mode probe of this
+// package and of package deployer, and returns a function that restores
+// both. It is for the TestMain of a dependent package (the bootstrap CLI)
+// whose fixtures deploy over SSH, so those tests keep the non-FIPS
+// transport rule under `make test-fips`; production code never calls it.
+func SetFIPSProcessForTesting(enabled func() bool) (restore func()) {
+	prev := fipsProcess
+	fipsProcess = enabled
+	restoreDeployer := deployer.SetFIPSProcessForTesting(enabled)
+	return func() {
+		fipsProcess = prev
+		restoreDeployer()
+	}
+}
+
 func (d *DeployerConfig) validateTransportForMode(fips bool) error {
 	if err := validateExplicitPort("deployer.agent_port", d.AgentPort); err != nil {
 		return err

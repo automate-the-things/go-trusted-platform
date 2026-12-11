@@ -348,6 +348,17 @@ func (c *DeployConfig) ApplyDefaults() {
 // the mode as a parameter (applyDefaultsForMode).
 var fipsProcess = fips140.Enabled
 
+// SetFIPSProcessForTesting replaces the FIPS 140-3 mode probe this package
+// uses to pick the default transport, and returns a function that restores
+// it. It is for the TestMain of a dependent package whose fixtures deploy
+// over SSH, so those tests keep the non-FIPS rule under `make test-fips`;
+// production code never calls it.
+func SetFIPSProcessForTesting(enabled func() bool) (restore func()) {
+	prev := fipsProcess
+	fipsProcess = enabled
+	return func() { fipsProcess = prev }
+}
+
 func DefaultTransportForMode(fips bool) string {
 	if fips {
 		return TransportQUIC
