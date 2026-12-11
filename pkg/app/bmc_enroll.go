@@ -28,6 +28,7 @@ import (
 	bmccredentials "github.com/jeremyhahn/go-trusted-platform/pkg/bmc/credentials"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
 )
 
@@ -86,7 +87,7 @@ func resolveEnrollDevice(
 			return nil, ErrBMCEnrollDeviceLoad{DeviceID: deviceID, Cause: err}
 		}
 		if dev == nil {
-			return nil, ErrBMCEnrollDeviceLoad{DeviceID: deviceID, Cause: &MessageError{Msg: "device not found"}}
+			return nil, ErrBMCEnrollDeviceLoad{DeviceID: deviceID, Cause: fmt.Errorf("device not found: %w", datastore.ErrRecordNotFound)}
 		}
 		// A device already enrolled at another BMC host is refused: the
 		// stamp would silently move its enrollment to this host.
