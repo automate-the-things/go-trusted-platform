@@ -51,14 +51,19 @@ test.describe('Network Zones page against the real platformd', () => {
     const createButton = adminPage.getByTestId('zone-create');
 
     if (!list.enabled) {
-      // List off: the page shows the server's reason and no table, and
-      // withholds Create Zone with the same reason.
+      // List off: the page shows the server's reason in the zones-not-enabled
+      // card, renders no table and no Create Zone, and offers only Refresh,
+      // disabled with the same reason.
       const card = adminPage.getByTestId('zones-not-enabled');
       await expect(card).toBeVisible();
       await expect(card).toContainText(list.reason ?? '');
       await expect(adminPage.getByTestId('zones-table')).toHaveCount(0);
-      await expect(createButton).toHaveAttribute('data-capability-enabled', 'false');
-      await expect(createButton).toBeDisabled();
+      await expect(createButton).toHaveCount(0);
+      const refresh = adminPage.getByRole('button', { name: 'Refresh zones' });
+      await expect(refresh).toBeVisible();
+      await expect(refresh).toBeDisabled();
+      await expect(refresh).toHaveAttribute('data-capability-enabled', 'false');
+      await expect(refresh).toHaveAttribute('title', list.reason ?? '');
       return;
     }
 
