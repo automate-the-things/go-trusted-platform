@@ -245,11 +245,11 @@ func TestFleetContainerAttestor_Admitted(t *testing.T) {
 
 	require.Equal(t, 1, f.inner.calls)
 	assert.Equal(t, "42", f.inner.got.DeviceID)
-	assert.Equal(t, "device-profile/9", f.inner.got.ReferenceValues, "the policy names the reference values")
+	assert.Equal(t, "device-profile-9", f.inner.got.ReferenceValues, "the policy names the reference values")
 
 	require.Len(t, f.appraiser.got, 1, "one appraisal by the Verifier")
 	evidence := f.appraiser.got[0]
-	assert.Equal(t, "device-profile/9", evidence.ReferenceValues)
+	assert.Equal(t, "device-profile-9", evidence.ReferenceValues)
 	assert.Equal(t, []byte("nonce"), evidence.Nonce)
 	assert.Equal(t, []byte("quoted"), evidence.Quoted)
 	assert.Equal(t, []byte("signature"), evidence.Signature)
@@ -280,7 +280,7 @@ func TestFleetContainerAttestor_DriftDetected(t *testing.T) {
 	assert.Nil(t, resp)
 	var drift ErrFleetHostDrift
 	require.ErrorAs(t, err, &drift)
-	assert.Equal(t, "device-profile/9", drift.ReferenceValues)
+	assert.Equal(t, "device-profile-9", drift.ReferenceValues)
 	assert.Equal(t, driftAppraisal().Failures, drift.Failures)
 	assert.NoError(t, drift.QuarantineErr)
 	assert.NoError(t, drift.ReattestErr)
@@ -293,7 +293,7 @@ func TestFleetContainerAttestor_DriftDetected(t *testing.T) {
 	assert.Equal(t, verdict.DeviceVerdict{
 		DeviceID: fleetLocalID, TenantID: "tenant-a", HostID: "cp-01", Serial: "SN-42",
 		Passed: false, Cryptographic: true,
-		Reason:         `container attestation: the Verifier found the host's evidence wrong against reference values "device-profile/9"`,
+		Reason:         `container attestation: the Verifier found the host's evidence wrong against reference values "device-profile-9"`,
 		BaselineSource: "signed", ProfileID: 9, AttestedAt: f.now,
 	}, v, "a cryptographic failure is what the quarantine observer acts on")
 	assert.Equal(t, []string{"42"}, f.reattest.ids)
@@ -309,7 +309,7 @@ func TestFleetContainerAttestor_DriftDetectedByTheRuntimeAppraisal(t *testing.T)
 	f := newFleetFixture()
 	drift := driftAppraisal()
 	f.inner.resp, f.inner.err = nil, upstreamError{cause: &orchestration.HostAppraisalError{
-		Image: "img", ReferenceValues: "device-profile/9", CryptographicFailure: true, Failures: drift.Failures,
+		Image: "img", ReferenceValues: "device-profile-9", CryptographicFailure: true, Failures: drift.Failures,
 	}}
 
 	_, err := f.attestor(t).AttestContainer(context.Background(), &service.AttestContainerRequest{Image: "img"})
@@ -414,7 +414,7 @@ func TestFleetContainerAttestor_Refused(t *testing.T) {
 	var refused ErrFleetAppraisalRefused
 	require.ErrorAs(t, err, &refused)
 	assert.Equal(t, fleetLocalID, refused.DeviceID)
-	assert.Equal(t, "device-profile/9", refused.ReferenceValues)
+	assert.Equal(t, "device-profile-9", refused.ReferenceValues)
 	assert.False(t, errors.As(err, &ErrFleetHostDrift{}), "missing evidence is not drift")
 	assert.Empty(t, f.verdicts.verdicts, "absence of evidence is not failed attestation")
 	assert.Empty(t, f.reattest.ids)
@@ -427,7 +427,7 @@ func TestFleetContainerAttestor_RefusedWhenTheAppraisalCannotRun(t *testing.T) {
 		"appraiser error": func(f *fleetFixture) { f.appraiser.err = offline },
 		"no verdict":      func(f *fleetFixture) { f.appraiser.appraisal = nil },
 		"runtime refusal": func(f *fleetFixture) {
-			f.inner.resp, f.inner.err = nil, &orchestration.HostAppraisalError{Image: "img", ReferenceValues: "device-profile/9"}
+			f.inner.resp, f.inner.err = nil, &orchestration.HostAppraisalError{Image: "img", ReferenceValues: "device-profile-9"}
 		},
 	}
 	for name, arrange := range cases {
