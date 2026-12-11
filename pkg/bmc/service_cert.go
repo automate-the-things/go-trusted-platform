@@ -16,8 +16,6 @@ package bmc
 import (
 	"context"
 	"time"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
 // certManagerFor builds a CertificateManager for the given profile. The
@@ -56,7 +54,7 @@ func (s *Service) GetWebCertificate(ctx context.Context, profileID uint64) (*Cer
 }
 
 // ReplaceWebCertificate uploads certPEM and keyPEM to the BMC identified
-// by profileID. The keyPEM bytes are wrapped in a *memguard.MemoryEnclave for
+// by profileID. The keyPEM bytes are wrapped in a Secret for
 // the duration of the operation. The caller's keyPEM slice is NOT
 // scrubbed by this method — callers responsible for sensitive material
 // should zero it after the call returns.
@@ -67,7 +65,7 @@ func (s *Service) ReplaceWebCertificate(ctx context.Context, profileID uint64, c
 	}
 	defer mgr.Close()
 
-	keySecret := memguard.NewMemoryEnclave(append([]byte(nil), keyPEM...))
+	keySecret := NewSecret(append([]byte(nil), keyPEM...))
 	defer keySecret.Destroy()
 
 	return mgr.ReplaceWebCertificate(ctx, certPEM, keySecret)
