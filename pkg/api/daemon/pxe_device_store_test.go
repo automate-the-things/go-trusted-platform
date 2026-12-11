@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -53,6 +54,53 @@ func TestPXEDeviceStore_RestartOverSamePlatformDatastore(t *testing.T) {
 	assert.Equal(t, "20:28", got.CertificateSerial)
 	assert.Equal(t, mac.String(), got.MACAddress.String())
 	require.NoError(t, restarted.Transition("dev-1", pxe.StateEnrolled, "completion report"))
+}
+
+// TestPXEWebhook_CompletesAfterRestartOverPlatformDatastore: a machine that
+// enrolled and was installing when the daemon restarted is still bound to
+// its IDevID after the restart. Its signed install-complete report,
+// authenticated with that IDevID, succeeds; one with another certificate is
+// refused (#2028).
+func TestPXEWebhook_CompletesAfterRestartOverPlatformDatastore(t *testing.T) {
+	ctx := context.Background()
+	logger := logging.NewLogger(slog.LevelError, io.Discard)
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
+	t.Cleanup(func() { _ = storage.Stop(ctx) })
+	backendOver := func() pxe.Service {
+		store := pxeDeviceStoreOver(storage, logger)
+		require.NotNil(t, store)
+		return newWebhookIdentityService(t, pxe.WithDeviceStore(store))
+	}
+	cert := webhookIdentityCert(t)
+
+	before := backendOver()
+	device, err := before.RegisterDevice(ctx, webhookIdentityMAC, "port-1")
+	require.NoError(t, err)
+	require.NoError(t, before.UpdateDeviceState(ctx, device.ID, pxe.StateBooting, "booting"))
+	require.NoError(t, before.UpdateDeviceState(ctx, device.ID, pxe.StateInstalling, "installing"))
+	require.NoError(t, before.RecordIDevIDFingerprint(ctx, device.ID, webhookIdentityFingerprint(cert)))
+	require.NoError(t, before.Close())
+
+	// Restart: a new backend over the same platform datastore.
+	f := webhookIdentityFixtureFor(backendOver(), device.ID)
+	got, err := f.svc.GetDevice(ctx, device.ID)
+	require.NoError(t, err)
+	assert.Equal(t, pxe.StateInstalling, got.State)
+	assert.Equal(t, webhookIdentityFingerprint(cert), got.IDevIDFingerprint, "the IDevID binding survives the restart")
+
+	rec := f.report(webhookIdentityCert(t))
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	assert.Equal(t, pxe.StateInstalling, f.state(t))
+
+	rec = f.report(cert)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, pxe.StateInstallComplete, f.state(t))
+
+	// The completion is persisted too.
+	after, err := backendOver().GetDevice(ctx, device.ID)
+	require.NoError(t, err)
+	assert.Equal(t, pxe.StateInstallComplete, after.State)
 }
 
 // TestPXEDeviceStore_NoPlatformDatastore: with no quicbaas DAO factory the
