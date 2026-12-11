@@ -15,6 +15,7 @@ package commands
 
 import (
 	"context"
+	"crypto"
 	"errors"
 	"log/slog"
 	"testing"
@@ -99,6 +100,18 @@ var errAttestorInitNoRuntime = errors.New("no container runtime binary")
 
 // attestorInitDeps returns complete dependencies for device 42 with a
 // golden PCR 0, and the fake runtime attestor they build.
+// attestorInitAppraiser stands in for the go-quicbaas Verifier; the fake
+// runtime attestor never calls it, so it only has to be present.
+type attestorInitAppraiser struct{}
+
+func (attestorInitAppraiser) ReferencePCRs(context.Context, string, crypto.Hash) ([]uint32, error) {
+	return []uint32{0}, nil
+}
+
+func (attestorInitAppraiser) AppraiseHost(context.Context, *orchestration.HostEvidence) (*orchestration.HostAppraisal, error) {
+	return &orchestration.HostAppraisal{Verified: true}, nil
+}
+
 func attestorInitDeps() (containerAttestorDeps, *attestorInitRuntime) {
 	runtime := &attestorInitRuntime{}
 	deps := containerAttestorDeps{
@@ -108,8 +121,9 @@ func attestorInitDeps() (containerAttestorDeps, *attestorInitRuntime) {
 			Values: map[int][]byte{0: {0xaa}},
 			Source: entities.BaselineSourceSigned,
 		}}},
-		Verdicts: attestorInitVerdicts{},
-		Self:     &controlPlaneSelfDevice{DeviceID: "42"},
+		Verdicts:  attestorInitVerdicts{},
+		Self:      &controlPlaneSelfDevice{DeviceID: "42"},
+		Appraiser: attestorInitAppraiser{},
 		NewRuntimeAttestor: func(orchestration.HostTPM, orchestration.HostAppraiser, *slog.Logger) (service.ContainerAttestor, error) {
 			return runtime, nil
 		},
@@ -128,14 +142,23 @@ func TestNewFleetContainerAttestor_AttestsThisHostAgainstItsBaseline(t *testing.
 	assert.True(t, resp.Attested)
 	assert.Equal(t, "42", resp.DeviceID)
 	require.NotNil(t, runtime.got)
-	assert.Equal(t, []byte{0xaa}, runtime.got.ExpectedPCRs[0])
+	assert.Equal(t, "device-profile/9", runtime.got.ReferenceValues,
+		"the profile's reference values are what the Verifier appraises against")
 }
 
 // attestDrift runs one container attestation whose quote drifts from the
 // baseline, with the real attestation service as the verdict recorder.
 func attestDrift(t *testing.T, deps containerAttestorDeps, runtime *attestorInitRuntime) container.ErrFleetHostDrift {
 	t.Helper()
-	runtime.err = &orchestration.PCRMismatchError{Index: 0, Expected: []byte{0xaa}, Actual: []byte{0xde, 0xad}}
+	runtime.err = &orchestration.HostAppraisalError{
+		Image:                "registry.test/app:1",
+		ReferenceValues:      "device-profile/9",
+		CryptographicFailure: true,
+		Failures: []orchestration.HostAppraisalFailure{{
+			Check: "baseline", Outcome: "forged", Reason: "PCR 0 diverges",
+			PCRs: []orchestration.PCRDivergence{{Index: 0, Expected: [][]byte{{0xaa}}, Quoted: []byte{0xde, 0xad}}},
+		}},
+	}
 	fleet, err := newFleetContainerAttestor(slog.New(slog.DiscardHandler), deps)
 	require.NoError(t, err)
 
@@ -158,7 +181,7 @@ func TestContainerAttestor_DriftQuarantinesWithoutSDN(t *testing.T) {
 
 	assert.Equal(t, entities.DeviceStateQuarantined, devices.dev.State)
 	assert.Equal(t, entities.DeviceStateActivated, devices.dev.PriorState)
-	assert.Contains(t, devices.dev.StateReason, "PCR 0 differs")
+	assert.Contains(t, devices.dev.StateReason, `reference values "device-profile/9"`)
 }
 
 func TestContainerAttestor_DriftQuarantinesADeviceWithNoSDNPort(t *testing.T) {
@@ -192,7 +215,7 @@ func TestContainerAttestor_DriftLeavesTheSDNQuarantineInPlace(t *testing.T) {
 	assert.Equal(t, entities.DeviceStateQuarantined, dev.State)
 	assert.Equal(t, entities.DeviceStateActivated, dev.PriorState,
 		"the SDN quarantine ran first and its record of the prior state stands")
-	assert.Equal(t, "container attestation: PCR 0 differs from the profile's golden baseline", dev.StateReason)
+	assert.Equal(t, `container attestation: the Verifier found the host's evidence wrong against reference values "device-profile/9"`, dev.StateReason)
 }
 
 func TestNewFleetContainerAttestor_Refusals(t *testing.T) {

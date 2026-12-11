@@ -263,7 +263,7 @@ func newFleetContainerAttestor(logger *slog.Logger, deps containerAttestorDeps) 
 		return nil, ErrContainerAttestorPrerequisite{Missing: "a runtime attestor"}
 	}
 	if deps.Appraiser == nil {
-		return nil, ErrContainerAttestorPrerequisite{Missing: "a host appraiser (go-quicbaas Verifier)"}
+		return nil, ErrContainerAttestorPrerequisite{Missing: "host appraiser (go-quicbaas Verifier)"}
 	}
 	referenceValuesFor := deps.ReferenceValuesFor
 	if referenceValuesFor == nil {
