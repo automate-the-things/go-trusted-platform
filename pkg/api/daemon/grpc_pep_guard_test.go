@@ -40,6 +40,9 @@ func TestValidateGRPCAuthorization_RejectsEmbeddedPEPPath(t *testing.T) {
 		"absent quicbaas section is the embedded default": func(c *Config) {
 			c.App.QuicBaaSConfig = nil
 		},
+		// mTLS callers are PEP-authorized since #1989, so --enable-mtls
+		// on embedded quicbaas would answer every call Unavailable.
+		"mTLS on embedded quicbaas": func(c *Config) { c.EnableMTLS = true },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -54,7 +57,7 @@ func TestValidateGRPCAuthorization_RejectsEmbeddedPEPPath(t *testing.T) {
 			if want.Transport != transportGRPCTCP {
 				t.Errorf("Transport = %q, want %q", want.Transport, transportGRPCTCP)
 			}
-			for _, remedy := range []string{"platform-token", "--enable-mtls"} {
+			for _, remedy := range []string{"platform-token", "remote quicbaas"} {
 				if !strings.Contains(err.Error(), remedy) {
 					t.Errorf("error %q does not name the %s alternative", err, remedy)
 				}
@@ -65,7 +68,10 @@ func TestValidateGRPCAuthorization_RejectsEmbeddedPEPPath(t *testing.T) {
 
 func TestValidateGRPCAuthorization_AcceptsWorkingModes(t *testing.T) {
 	cases := map[string]func(*Config){
-		"mTLS enabled":            func(c *Config) { c.EnableMTLS = true },
+		"mTLS with a remote quicbaas backend": func(c *Config) {
+			c.EnableMTLS = true
+			c.App.QuicBaaSConfig.Transport = quicbaas.TransportGRPC
+		},
 		"platform tokens enabled": func(c *Config) { c.PlatformToken.Enabled = true },
 		"remote quicbaas transport": func(c *Config) {
 			c.App.QuicBaaSConfig.Transport = quicbaas.TransportGRPC

@@ -77,8 +77,11 @@ func PlatformAdminIdentity(a *app.App) AdminIdentity {
 // PlatformAdminRoleBinder returns the binder that gives the /init operator
 // certificate's subject the admin role in the platform's IAM. Returns nil
 // without an SDK client or QuicBaaS config, and on the embedded transport:
-// it routes neither User/FindByUsername nor User/AssignRole, and the daemon
-// already refuses PEP-authorized gRPC on embedded quicbaas.
+// it routes neither User/FindByUsername nor User/AssignRole. The daemon
+// refuses PEP-authorized gRPC TCP on embedded quicbaas at startup, mTLS
+// included (daemon Config.validateGRPCAuthorization); only platform tokens
+// or the testing-only SkipIAMValidation opt-out start it there, and neither
+// needs this binder.
 func PlatformAdminRoleBinder(a *app.App) AdminRoleBinder {
 	if a == nil || a.QuicBaaSConfig == nil || a.QuicBaaSConfig.IsEmbedded() {
 		return nil

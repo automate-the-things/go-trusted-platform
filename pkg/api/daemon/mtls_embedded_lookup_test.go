@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
@@ -28,52 +29,52 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
 )
 
-func (f *mtlsFakeUsers) List(ctx context.Context, tenantID string, req *sdkiam.ListUsersRequest) (*sdkiam.ListUsersResponse, error) {
+// mtlsUnimplementedUsers is an SDK user client whose transport serves
+// neither User/GetByEmail nor User/FindByUsername.
+type mtlsUnimplementedUsers struct {
+	calls int
+}
+
+func (f *mtlsUnimplementedUsers) GetByEmail(ctx context.Context, tenantID, email string) (*sdkiam.User, error) {
 	f.calls++
-	if f.err != nil {
-		return nil, f.err
-	}
-	resp := &sdkiam.ListUsersResponse{}
-	for _, u := range f.byUsername {
-		resp.Users = append(resp.Users, *u)
-	}
-	return resp, nil
+	return nil, sdkembedded.NewUnknownMethodError("quicbaas.IAM.User", "GetByEmail")
 }
 
-// mtlsEmbeddedFakeUsers serves User/List but answers User/FindByUsername
-// with the embedded transport's unknown-method error.
-type mtlsEmbeddedFakeUsers struct {
-	mtlsFakeUsers
-}
-
-func (f *mtlsEmbeddedFakeUsers) FindByUsername(ctx context.Context, tenantID, username string) (*sdkiam.User, error) {
+func (f *mtlsUnimplementedUsers) FindByUsername(ctx context.Context, tenantID, username string) (*sdkiam.User, error) {
 	f.calls++
-	return nil, sdkembedded.NewUnknownMethodError("quicbaas.IAM.User", "FindByUsername")
+	return nil, status.Error(codes.Unimplemented, "unknown method FindByUsername")
 }
 
-func TestResolveMTLSPrincipalEmbeddedFallsBackToList(t *testing.T) {
-	identity := &auth.Identity{ID: "alice", TenantID: "t1"}
-	users := &mtlsEmbeddedFakeUsers{mtlsFakeUsers{byUsername: map[string]*sdkiam.User{
-		"bob":   {ID: "u-bob", TenantID: "t1", Username: "bob"},
-		"alice": {ID: "u-alice", TenantID: "t1", Username: "alice", Roles: []string{"r1"}},
-	}}}
-	p, err := resolveMTLSPrincipal(context.Background(), users, identity)
-	if err != nil {
-		t.Fatalf("resolveMTLSPrincipal: %v", err)
+// An SDK transport that does not serve the lookup fails it with an error
+// naming the go-quicbaas SDK dependency; there is no User/List fallback.
+func TestResolveMTLSPrincipalUnimplementedLookupNamesSDK(t *testing.T) {
+	cases := map[string]struct {
+		identity *auth.Identity
+		method   string
+	}{
+		"username lookup": {&auth.Identity{ID: "alice", TenantID: "t1"}, "User/FindByUsername"},
+		"email lookup":    {&auth.Identity{ID: "alice", TenantID: "t1", Email: "a@x"}, "User/GetByEmail"},
 	}
-	if p.Subject != "u-alice" || p.TenantID != "t1" || len(p.Roles) != 1 || p.Roles[0] != "r1" {
-		t.Fatalf("principal = %+v, want u-alice in t1 with role r1", p)
-	}
-
-	var nf ErrMTLSUserNotFound
-	_, err = resolveMTLSPrincipal(context.Background(), users, &auth.Identity{ID: "carol", TenantID: "t1"})
-	if !errors.As(err, &nf) {
-		t.Fatalf("unknown username: err = %v, want ErrMTLSUserNotFound", err)
-	}
-
-	users.err = errors.New("list down")
-	if _, err := resolveMTLSPrincipal(context.Background(), users, identity); err == nil || errors.As(err, &nf) {
-		t.Fatalf("list failure: err = %v, want the list error", err)
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			users := &mtlsUnimplementedUsers{}
+			_, err := resolveMTLSPrincipal(context.Background(), users, c.identity)
+			if err == nil {
+				t.Fatal("resolveMTLSPrincipal succeeded, want the SDK dependency error")
+			}
+			var nf ErrMTLSUserNotFound
+			if errors.As(err, &nf) {
+				t.Fatalf("err = %v, want a lookup failure, not ErrMTLSUserNotFound", err)
+			}
+			for _, want := range []string{"go-quicbaas SDK", c.method} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not name %q", err, want)
+				}
+			}
+			if users.calls != 1 {
+				t.Errorf("lookup calls = %d, want 1 (no fallback)", users.calls)
+			}
+		})
 	}
 }
 
