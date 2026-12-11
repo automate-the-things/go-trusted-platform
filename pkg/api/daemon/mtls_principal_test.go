@@ -162,6 +162,29 @@ func TestIAMCertificatePrincipals_GrantsThePrincipalsRolePermissions(t *testing.
 	assert.Equal(t, "tenant-a", users.lastTenantID, "the principal is looked up in the certificate's tenant")
 }
 
+// The certificate path applies the same lifecycle rule as login and refresh
+// (iamuser.RefusedLifecycle): a pending (invited) account is admitted, and a
+// lifecycle the platform does not know is refused.
+func TestIAMCertificatePrincipals_AppliesTheOneLifecycleRule(t *testing.T) {
+	t.Parallel()
+	users, roles := newCertPrincipalDirectory()
+	users.users["tenant-a/invited"] = &sdkiam.User{ID: "u-invited", TenantID: "tenant-a", Username: "invited",
+		Lifecycle: "pending", Roles: []string{"device"}}
+	users.users["tenant-a/frozen"] = &sdkiam.User{ID: "u-frozen", TenantID: "tenant-a", Username: "frozen",
+		Lifecycle: "frozen", Roles: []string{"device"}}
+	resolver := newTestIAMCertificatePrincipals(t, users, roles, allowAllPEP())
+	resolver.catalog = []string{"device:read"}
+
+	principal, err := resolver.ResolveCertificatePrincipal(context.Background(),
+		&auth.Identity{ID: "invited", TenantID: "tenant-a"})
+	require.NoError(t, err, "a pending account logs in, so its certificate resolves too")
+	assert.Equal(t, "u-invited", principal.Subject)
+
+	_, err = resolver.ResolveCertificatePrincipal(context.Background(),
+		&auth.Identity{ID: "frozen", TenantID: "tenant-a"})
+	require.Error(t, err, "an unknown lifecycle is refused")
+}
+
 // TestIAMCertificatePrincipals_ResolvesOnTheEmbeddedTransport drives the
 // resolver through the real SDK client over the pinned embedded transport,
 // which registers neither User/FindByUsername nor User/GetByEmail: a CN and

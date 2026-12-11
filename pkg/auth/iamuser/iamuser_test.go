@@ -111,7 +111,9 @@ func TestActiveRefusesEveryStateButActive(t *testing.T) {
 	}
 
 	assert.False(t, iamuser.Active(nil))
-	assert.False(t, iamuser.Active(&sdkiam.User{Lifecycle: "pending"}))
+	assert.True(t, iamuser.Active(&sdkiam.User{Lifecycle: "pending"}), "an invited account is admitted on every path")
+	assert.False(t, iamuser.Active(&sdkiam.User{Lifecycle: "deleting"}))
+	assert.False(t, iamuser.Active(&sdkiam.User{Lifecycle: "frozen"}), "a lifecycle the platform does not know is refused")
 	assert.False(t, iamuser.Active(&sdkiam.User{Status: sdkiam.UserStatusSuspended}))
 	assert.True(t, iamuser.Active(&sdkiam.User{Status: sdkiam.UserStatusActive}))
 }
