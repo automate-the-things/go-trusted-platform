@@ -120,7 +120,9 @@ func sessionRevocationExpiry(token *jwt.Token, lifetime time.Duration, now time.
 }
 
 // sessionRefreshWindow bounds the time between a refresh's last
-// revocation check and the signing of the token it mints.
+// revocation check and the signing of the token it mints. The refresh
+// handler enforces it (RestHandler.mintedInWindow): a token signed later
+// is discarded and the refresh refused.
 const sessionRefreshWindow = time.Minute
 
 // revoke records the token and forgets every entry whose token has

@@ -439,6 +439,50 @@ func TestRevocation_ARefreshInFlightAcrossALogoutMintsNoLiveToken(t *testing.T) 
 	}
 }
 
+// A session revocation outlives the token lifetime by sessionRefreshWindow
+// only, so a refresh whose token is signed more than that window after its
+// last revocation check is refused, the token it signed discarded. Within
+// the window the refresh succeeds.
+func TestRefresh_SignedPastTheRefreshWindowIsRefused(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		step time.Duration
+		want int
+	}{
+		"within the window": {step: sessionRefreshWindow, want: http.StatusOK},
+		"past the window":   {step: sessionRefreshWindow + time.Second, want: http.StatusUnauthorized},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			handler := newHandlerForLoginTest(t)
+			handler.SetPrincipalResolver(&fakePrincipals{tenants: map[string]map[string][]string{
+				"tenant-a": {backboneSubject: {"admin"}},
+			}})
+			bearer := issueBackboneBearer(t, handler)
+			start := time.Now()
+			calls := 0
+			// The first reading is the revocation check, every later one
+			// is after the token was signed.
+			handler.now = func() time.Time {
+				calls++
+				if calls == 1 {
+					return start
+				}
+				return start.Add(tc.step)
+			}
+
+			rec := httptest.NewRecorder()
+			handler.RefreshToken(rec, bearerRequest(http.MethodPost, "/login/refresh", bearer))
+
+			assert.Equal(t, tc.want, rec.Code)
+			assert.GreaterOrEqual(t, calls, 2, "the clock is read at the check and after the signing")
+			if tc.want != http.StatusOK {
+				assert.NotContains(t, rec.Body.String(), "eyJ", "no token is returned")
+			}
+		})
+	}
+}
+
 // TestRevocation_ASessionRevocationOutlivesATokenMintedJustAfterTheLogout
 // pins the expiry side of #1906 Codex P1: a refresh that passed its last
 // revocation check just before the logout signs a token whose expiry is
