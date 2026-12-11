@@ -232,7 +232,7 @@ func runEnroll(
 // Returns nil when no override flag was explicitly set so the server uses the
 // profile's stored enrollment config defaults unchanged.
 func buildEnrollOptions(cmd *cobra.Command, flags *enrollFlags) (*bmcsvc.EnrollOptions, error) {
-	overrideNames := []string{"replace-certificate", "rotate-password", "dns-register", "dane-publish"}
+	overrideNames := []string{"device-id", "replace-certificate", "rotate-password", "dns-register", "dane-publish"}
 	anyChanged := false
 	for _, name := range overrideNames {
 		if cmd.Flags().Changed(name) {
@@ -245,6 +245,13 @@ func buildEnrollOptions(cmd *cobra.Command, flags *enrollFlags) (*bmcsvc.EnrollO
 	}
 
 	opts := &bmcsvc.EnrollOptions{}
+	if cmd.Flags().Changed("device-id") {
+		id, err := strconv.ParseUint(flags.deviceID, 10, 64)
+		if err != nil {
+			return nil, ErrDeviceIDParseFailed{Value: flags.deviceID, Cause: err}
+		}
+		opts.DeviceID = id
+	}
 	if cmd.Flags().Changed("replace-certificate") {
 		v := flags.replaceCertificate
 		opts.ReplaceCertificate = &v
