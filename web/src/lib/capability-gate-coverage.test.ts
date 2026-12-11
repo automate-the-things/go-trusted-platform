@@ -73,10 +73,7 @@ const PENDING: string[] = [
   // slice 5: networking
   // slice 6: KMS, CA and storage
   // slice 7: platform and TPM reads
-  '(dashboard)/platform/health/page.tsx',
   '(dashboard)/platform/logs/page.tsx',
-  '(dashboard)/platform/services/page.tsx',
-  '(dashboard)/tpm/eventlog/page.tsx',
   '(dashboard)/tpm/keys/page.tsx',
   '(dashboard)/tpm/status/page.tsx',
 ]
