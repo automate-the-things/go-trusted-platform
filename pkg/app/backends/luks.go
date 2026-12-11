@@ -348,6 +348,11 @@ func WithLUKSTPMHandler(h LUKSTPMHandler) LUKSBackendOption {
 // WithLUKSLockDir sets the directory of per-volume keyslot lock files
 // (default /run/platform/luks-locks). Every backend that mutates the same
 // volumes must use the same directory.
+//
+// Only the directory itself is checked (not a symlink, a directory, owned by
+// the effective uid, not writable by group or others). Its ancestors are not:
+// a caller that sets a directory must choose one whose ancestors only root or
+// the effective uid can write, as the default's are.
 func WithLUKSLockDir(dir string) LUKSBackendOption {
 	return func(b *LUKSBackend) { b.lockDir = dir }
 }
