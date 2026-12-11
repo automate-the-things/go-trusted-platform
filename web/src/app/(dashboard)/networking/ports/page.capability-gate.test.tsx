@@ -23,9 +23,10 @@ vi.mock('@/hooks', async () => {
     ) => {
       const off = opts?.enabled === false;
       if (!off) fn();
-      // eslint-disable-next-line react-hooks/rules-of-hooks
+      const onSuccess = opts?.onSuccess;
       useEffect(() => {
-        if (!off) opts?.onSuccess?.(data);
+        if (!off) onSuccess?.(data);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [off]);
       return off
         ? { data: undefined, isLoading: false, error: null, refetch: vi.fn() }
