@@ -1100,6 +1100,9 @@ func TestHandlerRefreshToken_BackboneSessionFailsClosed(t *testing.T) {
 func TestCreateSession_ResolvesABackboneSession(t *testing.T) {
 	t.Parallel()
 	handler := newHandlerForLoginTest(t)
+	handler.SetPrincipalResolver(&fakePrincipals{tenants: map[string]map[string][]string{
+		"tenant-a": {backboneSubject: {"operator"}},
+	}})
 	users := handler.userService.(*MockUserService)
 	users.On("GetByEmail", mock.Anything, backboneSubject).Return(backboneUser("tenant-a"), nil)
 	rec := httptest.NewRecorder()
@@ -1109,11 +1112,66 @@ func TestCreateSession_ResolvesABackboneSession(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, session)
 	users.AssertNotCalled(t, "Get", mock.Anything, mock.Anything)
+	user := session.(*service.ServiceSession).User()
+	assert.True(t, user.HasRole("operator"), "the session carries the roles IAM holds")
+	assert.False(t, user.HasRole("admin"), "the platform record's roles are not the session's")
+}
+
+// A backbone session opens only for a principal its IAM tenant still
+// admits, and never for a signed-out token.
+func TestCreateSession_BackboneSessionFailsClosedOnIAM(t *testing.T) {
+	for name, principals := range map[string]PrincipalResolver{
+		"no IAM read wired":     nil,
+		"the user is gone":      &fakePrincipals{},
+		"another tenant's user": &fakePrincipals{tenants: map[string]map[string][]string{"tenant-b": {backboneSubject: {"admin"}}}},
+		"IAM cannot be reached": &fakePrincipals{err: errors.New("iam unavailable")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			handler := newHandlerForLoginTest(t)
+			handler.userService.(*MockUserService).
+				On("GetByEmail", mock.Anything, backboneSubject).Return(backboneUser("tenant-a"), nil).Maybe()
+			if principals != nil {
+				handler.SetPrincipalResolver(principals)
+			}
+			rec := httptest.NewRecorder()
+
+			session, err := handler.CreateSession(rec, backboneSessionRequest(t, handler, "/session"))
+
+			assert.Error(t, err)
+			assert.Nil(t, session)
+			assert.Equal(t, http.StatusUnauthorized, rec.Code)
+		})
+	}
+}
+
+func TestCreateSession_ASignedOutTokenOpensNoSession(t *testing.T) {
+	t.Parallel()
+	handler := newHandlerForLoginTest(t)
+	handler.SetPrincipalResolver(&fakePrincipals{tenants: map[string]map[string][]string{
+		"tenant-a": {backboneSubject: {"admin"}},
+	}})
+	handler.userService.(*MockUserService).
+		On("GetByEmail", mock.Anything, backboneSubject).Return(backboneUser("tenant-a"), nil).Maybe()
+	req := backboneSessionRequest(t, handler, "/session")
+	token, _, err := handler.jwtService.ParseToken(req)
+	require.NoError(t, err)
+	require.NoError(t, handler.jwtService.Revoke(token))
+	rec := httptest.NewRecorder()
+
+	session, err := handler.CreateSession(rec, req)
+
+	assert.ErrorIs(t, err, ErrTokenRevoked)
+	assert.Nil(t, session)
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 }
 
 func TestCreateSession_BackboneSessionRefusesAnotherTenantsUser(t *testing.T) {
 	t.Parallel()
 	handler := newHandlerForLoginTest(t)
+	handler.SetPrincipalResolver(&fakePrincipals{tenants: map[string]map[string][]string{
+		"tenant-a": {backboneSubject: {"admin"}},
+	}})
 	handler.userService.(*MockUserService).
 		On("GetByEmail", mock.Anything, backboneSubject).Return(backboneUser("tenant-b"), nil)
 	rec := httptest.NewRecorder()
