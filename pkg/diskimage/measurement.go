@@ -18,6 +18,11 @@ import (
 // and the image gets no measurement manifest.
 const UnmeasuredSecureBootOff = "Secure Boot is off: PCR 7 has no db authority to predict, so the image has no measurement manifest"
 
+// UnsignedNoManifestKey is Result.Unsigned for a measured build with no
+// BuildConfig.ManifestKey: manifest signing is opt-in, so the image is
+// measured but no manifest is signed or written beside it.
+const UnsignedNoManifestKey = "no manifest key named (--manifest-key): the image is measured but no signed measurement manifest was written"
+
 // MeasureError reports a finished image whose PCRs could not be predicted.
 // A missing input unwraps to a measure.MissingInputError naming its PCR.
 type MeasureError struct {

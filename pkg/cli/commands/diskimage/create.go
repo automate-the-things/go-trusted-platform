@@ -142,7 +142,7 @@ Examples:
 	f.IntVar(&flags.sizeMB, "size", pkgdiskimage.DefaultSizeMB, "Image size in MB")
 	f.StringVar(&flags.output, "output", "", "Output image path (default <work-dir>/trusted-platform-<target>.img)")
 	f.StringVar(&flags.binariesDir, "binaries-dir", "", "Directory holding the target-architecture platformd, platformctl, platform-initrd and gatewayd (default: aarch64/ next to this binary)")
-	f.StringVar(&flags.manifestKey, "manifest-key", pkgdiskimage.DefaultManifestKey, "kms:// reference of the key that signs the image's measurement manifest, <image>.corim beside the image (default: the tenant release key)")
+	f.StringVar(&flags.manifestKey, "manifest-key", "", "kms:// reference of the key that signs the image's measurement manifest, <image>.corim beside the image, e.g. kms://release-signer; the platform is reached before the build starts (default: none, no manifest is signed and no platform is needed)")
 	f.StringVar(&flags.manifestCert, "manifest-cert", "", "The manifest key's certificate on the platform CA, optionally pinned with #sha256:<hex> (default: the key's ID)")
 	f.BoolVar(&flags.register, "register", false, "Register the signed measurement manifest in the reference-values store (off: a build host may have no control plane yet; the manifest is always written beside the image)")
 	addMediaFlags(f, &flags.mediaFlags)
@@ -435,6 +435,8 @@ func printManifestLine(w io.Writer, result *pkgdiskimage.Result) {
 		fmt.Fprintf(w, "  Measurement manifest: %s (NOT registered in the reference-values store)\n", result.Manifest)
 	case result.Unmeasured != "":
 		fmt.Fprintf(w, "  Measurement manifest: none (%s)\n", result.Unmeasured)
+	case result.Unsigned != "":
+		fmt.Fprintf(w, "  Measurement manifest: none (%s)\n", result.Unsigned)
 	}
 }
 
@@ -454,10 +456,10 @@ func kmsClients(client *cli.LazyClient) pkgiso.KMSClientsFunc {
 // registers its signed manifest through: the go-quicbaas reference-values
 // store the verifier reads, reached through the platform client. The pinned
 // go-quicbaas SDK (v0.12.0-alpha) carries no reference-values verb
-// (PutReferenceValues ships in v0.14.0-alpha, a bump held to #1348), so it
-// yields no registrar until the SDK bump (#1348): a build run with
-// --register is refused before assembly, the output left untouched; a
-// default build writes its signed manifest beside the image, unregistered.
+// (PutReferenceValues ships in a later SDK; the adoption is #906/#937), so
+// it yields no registrar until that adoption: a build run with --register
+// is refused before assembly, the output left untouched; a build with
+// --manifest-key writes its signed manifest beside the image, unregistered.
 // A variable so the command's tests can supply a registrar.
 var referenceValues = func(_ *cli.LazyClient) pkgdiskimage.ReferenceValueRegistrar {
 	return nil
