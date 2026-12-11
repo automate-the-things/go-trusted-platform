@@ -18,7 +18,6 @@ import (
 	"errors"
 	"slices"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/dao"
@@ -41,6 +40,16 @@ type ErrEKFirstUseSpent struct {
 
 func (e ErrEKFirstUseSpent) Error() string {
 	return "device: profile " + strconv.FormatUint(e.ProfileID, 10) + " has no first-use EK to pin"
+}
+
+// ErrEKFirstUseUnguarded is returned by PinFirstUseEK when the profile store
+// has no guarded create, so a once-per-cluster pin cannot be assured.
+type ErrEKFirstUseUnguarded struct {
+	ProfileID uint64
+}
+
+func (e ErrEKFirstUseUnguarded) Error() string {
+	return "device: profile " + strconv.FormatUint(e.ProfileID, 10) + " first-use EK pin has no guarded store write"
 }
 
 // ErrEKCertPEMRequired is returned by PinFirstUseEK without a certificate.
@@ -168,9 +177,11 @@ func validateNetworkPhases(profile *entities.DeviceProfile) error {
 type ProfileService struct {
 	profileDAO dao.DeviceProfileDAO
 
-	// pinMu makes PinFirstUseEK's read-check-save one step within this
-	// process, so two requests cannot both pin a first-use profile.
-	pinMu sync.Mutex
+	// firstUse guards PinFirstUseEK across every process sharing the
+	// store: a guarded create of the profile's first-use pin key, taken
+	// before the save, which only one caller cluster-wide can win. Nil
+	// when the store has no guarded create; PinFirstUseEK then refuses.
+	firstUse quicbaas.GuardedCreator
 }
 
 // NewProfileService creates a new profile service using the provided Datastore.
@@ -181,8 +192,10 @@ func NewProfileService(ds *Datastore) (*ProfileService, error) {
 		return nil, &WrappedError{Msg: "failed to get profile DAO", Err: err}
 	}
 
+	firstUse, _ := ds.storage.(quicbaas.GuardedCreator)
 	return &ProfileService{
 		profileDAO: profileDAO,
+		firstUse:   firstUse,
 	}, nil
 }
 
@@ -522,10 +535,22 @@ func (s *ProfileService) AssignToDeviceWithEK(ctx context.Context, profileID uin
 	return s.saveValidated(ctx, profile, "failed to save profile assignment")
 }
 
+// FirstUseEKPinKey is the store key PinFirstUseEK creates, with a guarded
+// create, to claim a profile's first use: whoever creates it pins the EK.
+func FirstUseEKPinKey(profileID uint64) string {
+	return "/gtp/device/profiles/" + strconv.FormatUint(profileID, 10) + "/ek-first-use"
+}
+
 // PinFirstUseEK stores the first EK certificate a bootstrapped node presents
-// on its profile and clears EKFirstUse, in one save. It refuses with
-// ErrEKFirstUseSpent when the stored profile already holds an EK or does not
-// carry the flag, so of two racing requests only one pins. It implements
+// on its profile and clears EKFirstUse. It refuses with ErrEKFirstUseSpent
+// when the stored profile already holds an EK or does not carry the flag,
+// and when another caller has already claimed the profile's first use. The
+// claim is a guarded create of FirstUseEKPinKey in the shared store, taken
+// before the save: the store creates the key for one caller only, so of two
+// racing requests, in one process or on two control-plane nodes, only one
+// pins. The key is never released, so a claim whose save then fails leaves
+// the profile unpinned and refusing; it fails closed. A store without a
+// guarded create refuses with ErrEKFirstUseUnguarded. It implements
 // configdelivery.FirstUseEKPinner.
 func (s *ProfileService) PinFirstUseEK(ctx context.Context, profileID uint64, ekCertPEM string) error {
 	if profileID == 0 {
@@ -534,15 +559,22 @@ func (s *ProfileService) PinFirstUseEK(ctx context.Context, profileID uint64, ek
 	if ekCertPEM == "" {
 		return ErrEKCertPEMRequired{}
 	}
-
-	s.pinMu.Lock()
-	defer s.pinMu.Unlock()
+	if s.firstUse == nil {
+		return ErrEKFirstUseUnguarded{ProfileID: profileID}
+	}
 
 	profile, err := s.profileDAO.Get(ctx, profileID)
 	if err != nil {
 		return &WrappedError{Msg: "failed to get profile for the first-use EK", Err: err}
 	}
 	if profile.EKCert != "" || !profile.EKFirstUse {
+		return ErrEKFirstUseSpent{ProfileID: profileID}
+	}
+	claimed, err := s.firstUse.PutIfAbsent(ctx, FirstUseEKPinKey(profileID), []byte(ekCertPEM))
+	if err != nil {
+		return &WrappedError{Msg: "failed to claim the first-use EK", Err: err}
+	}
+	if !claimed {
 		return ErrEKFirstUseSpent{ProfileID: profileID}
 	}
 	profile.EKCert = ekCertPEM
