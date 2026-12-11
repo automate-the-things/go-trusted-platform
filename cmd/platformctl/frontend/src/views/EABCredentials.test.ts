@@ -124,7 +124,7 @@ describe('EABCredentials', () => {
   it('row actions call the binding with the credential ID', async () => {
     await renderLoaded();
     await fireEvent.click(screen.getByRole('button', { name: 'QR code for credential 7' }));
-    expect(eab.GetCredentialQRCode).toHaveBeenCalledWith(7, 0);
+    expect(eab.GetCredentialQRCode).toHaveBeenCalledWith(7, 256);
     const img = (await screen.findByAltText('QR code for credential 7')) as HTMLImageElement;
     expect(img.src).toBe('data:image/png;base64,AAAA');
 

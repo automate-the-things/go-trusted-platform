@@ -134,7 +134,7 @@
 
   const qrCode = (id: number) =>
     run(async () => {
-      qrCodes[id] = await getEABBinding().GetCredentialQRCode(id, 0);
+      qrCodes[id] = await getEABBinding().GetCredentialQRCode(id, 256);
     });
 
   const enrollmentURL = (id: number) =>
