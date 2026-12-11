@@ -35,6 +35,16 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { useToast } from '@/hooks/use-toast';
 import { useIDevID, useMutation } from '@/hooks';
+import { useCapabilities } from '@/hooks/use-capabilities';
+import { Gated } from '@/components/features/capabilities/gated';
+import { NotEnabled } from '@/components/features/capabilities/not-enabled';
+
+// #2033 slice 3: the ops this page's reads and controls request.
+const infoOp = 'GET /api/v1/idevid/info';
+const generateOp = 'POST /api/v1/idevid/generate';
+const deleteOp = 'DELETE /api/v1/idevid';
+const revokeOp = 'DELETE /api/v1/idevid/certificate';
+const downloadOp = 'GET /api/v1/idevid/certificate';
 import type { IDevIDDetail } from '@/types/device';
 
 export default function IDevIDDetailPage() {
@@ -44,6 +54,11 @@ export default function IDevIDDetailPage() {
   const { toast } = useToast();
   const idevidService = useIDevID();
   const idevIdId = resolveDynamicId(params, pathname, 'idevid');
+  const { loading: capsLoading, capability } = useCapabilities();
+  const infoCap = capability(infoOp);
+  const infoEnabled = !capsLoading && infoCap.enabled;
+  // Renew deletes the key then generates a new one: it needs both ops.
+  const renewOff = [capability(generateOp), capability(deleteOp)].find((c) => !c.enabled);
 
   const [idevid, setIDevID] = useState<IDevIDDetail | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -78,11 +93,11 @@ export default function IDevIDDetailPage() {
   };
 
   useEffect(() => {
-    if (idevIdId) {
+    if (idevIdId && infoEnabled) {
       fetchIDevID();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [idevIdId]);
+  }, [idevIdId, infoEnabled]);
 
   const renewMutation = useMutation(
     async (_: void) => {
@@ -224,7 +239,11 @@ export default function IDevIDDetailPage() {
     return daysUntilExpiry <= 30 && daysUntilExpiry > 0;
   };
 
-  if (isLoading) {
+  if (!capsLoading && !infoCap.enabled) {
+    return <NotEnabled testId="idevid-detail-not-enabled" title="IDevID" reason={infoCap.reason} />;
+  }
+
+  if (capsLoading || isLoading) {
     return (
       <div className="flex items-center justify-center py-12">
         <div className="text-center">
@@ -260,20 +279,31 @@ export default function IDevIDDetailPage() {
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" onClick={handleDownload}>
-            <Download className="mr-2 h-4 w-4" />
-            Download
-          </Button>
+          <Gated op={downloadOp}>
+            <Button variant="outline" onClick={handleDownload}>
+              <Download className="mr-2 h-4 w-4" />
+              Download
+            </Button>
+          </Gated>
           {idevid.status === 'active' && (
             <>
-              <Button variant="outline" onClick={handleRenew}>
+              <Button
+                variant="outline"
+                onClick={handleRenew}
+                disabled={renewOff !== undefined}
+                title={renewOff?.reason}
+                data-capability-op={`${deleteOp}, ${generateOp}`}
+                data-capability-enabled={renewOff === undefined ? 'true' : 'false'}
+              >
                 <RefreshCw className="mr-2 h-4 w-4" />
                 Renew
               </Button>
-              <Button variant="destructive" onClick={handleRevoke}>
-                <XCircle className="mr-2 h-4 w-4" />
-                Revoke
-              </Button>
+              <Gated op={revokeOp}>
+                <Button variant="destructive" onClick={handleRevoke}>
+                  <XCircle className="mr-2 h-4 w-4" />
+                  Revoke
+                </Button>
+              </Gated>
             </>
           )}
         </div>
