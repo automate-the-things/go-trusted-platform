@@ -53,6 +53,10 @@ var (
 	// that type until a new one is generated.
 	ErrRolloverKeyDeleted = errors.New("dnssec: rollover deleted the current key but generated no replacement")
 
+	// ErrKeyTagZero is returned when every key generated for a zone had key
+	// tag 0, which miekg/dns refuses to sign with ("dns: bad key").
+	ErrKeyTagZero = errors.New("dnssec: every generated key had key tag 0")
+
 	// ErrSigningFailed is returned when zone signing fails.
 	ErrSigningFailed = errors.New("dnssec: zone signing failed")
 
