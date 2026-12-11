@@ -175,6 +175,8 @@ func TestBFDConfig_DefaultsAndFloor(t *testing.T) {
 
 func TestPrefixMatch_Validate(t *testing.T) {
 	require.NoError(t, (&PrefixMatch{Prefix: netip.MustParsePrefix("192.0.2.0/24"), MaxLength: 24}).Validate())
+	require.NoError(t, (&PrefixMatch{Prefix: netip.MustParsePrefix("192.0.2.0/24"), MaxLength: 28}).Validate(),
+		"a max-length longer than the prefix is the normal prefix-list range")
 	require.Error(t, (&PrefixMatch{}).Validate())
 	require.Error(t, (&PrefixMatch{Prefix: netip.MustParsePrefix("192.0.2.0/24"), MaxLength: 8}).Validate())
 	require.Error(t, (&PrefixMatch{Prefix: netip.MustParsePrefix("192.0.2.0/24"), MaxLength: 40}).Validate())

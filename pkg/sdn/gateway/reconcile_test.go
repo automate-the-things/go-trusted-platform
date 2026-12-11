@@ -136,7 +136,7 @@ func TestApply_ChangesBackendsAlgorithmAndNAT(t *testing.T) {
 	next := desiredDoc("rev-2")
 	next.LoadBalancer.VIPs[0].Backends = []gwstate.DesiredBackend{{Address: "198.51.100.109", Port: 8443}}
 	next.LoadBalancer.VIPs[1].Algorithm = "round-robin"
-	next.NAT.SNATInternalCIDR = "10.0.101.0/24"
+	next.NAT.SNATInternalCIDR = "192.0.2.128/25"
 	next.NAT.DNAT = []gwstate.DesiredDNAT{
 		{Protocol: "tcp", External: "203.0.113.10:2222", Internal: "192.0.2.6:22"}, // retargeted
 		{Protocol: "udp", External: "203.0.113.10:5353", Internal: "192.0.2.7:53"}, // new
@@ -152,7 +152,7 @@ func TestApply_ChangesBackendsAlgorithmAndNAT(t *testing.T) {
 	nat, _ := gw.NATService()
 	prefix, enabled := nat.SNATPrefix()
 	assert.True(t, enabled)
-	assert.Equal(t, "10.0.101.0/24", prefix.String())
+	assert.Equal(t, "192.0.2.128/25", prefix.String())
 	targets := map[string]string{}
 	for _, r := range nat.DNATRules() {
 		targets[r.Protocol+"/"+r.External.String()] = r.Internal.String()
