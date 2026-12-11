@@ -118,10 +118,10 @@ func TestMemoryBackend_ListPoolsByZone(t *testing.T) {
 		cidr string
 		zone string
 	}{
-		{"pool-a", "10.60.0.0/24", "control-plane"},
-		{"pool-b", "10.61.0.0/24", "provisioning"},
-		{"pool-c", "10.62.0.0/24", "control-plane"},
-		{"pool-d", "10.63.0.0/24", ""},
+		{"pool-a", "192.0.2.0/26", "control-plane"},
+		{"pool-b", "192.0.2.64/26", "provisioning"},
+		{"pool-c", "192.0.2.128/26", "control-plane"},
+		{"pool-d", "192.0.2.192/26", ""},
 	}
 
 	for _, p := range pools {

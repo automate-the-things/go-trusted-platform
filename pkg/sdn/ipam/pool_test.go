@@ -279,7 +279,7 @@ func TestContainsIP(t *testing.T) {
 		{"IPv4 not contains", "192.0.2.0/24", "198.51.100.1", false},
 		{"IPv4 boundary low", "192.0.2.0/24", "192.0.2.0", true},
 		{"IPv4 boundary high", "192.0.2.0/24", "192.0.2.255", true},
-		{"IPv4 just outside", "192.168.1.0/24", "192.168.2.0", false},
+		{"IPv4 just outside", "192.0.2.0/25", "192.0.2.128", false},
 		{"IPv6 contains", "2001:db8::/32", "2001:db8::1", true},
 		{"IPv6 not contains", "2001:db8::/32", "2001:db9::1", false},
 	}
