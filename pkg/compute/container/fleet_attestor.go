@@ -68,6 +68,13 @@ type FleetAttestorConfig struct {
 	Devices FleetDeviceRegistry
 	// Baselines resolves the golden PCR baseline from the device profile.
 	Baselines FleetBaselineResolver
+	// Appraiser is go-quicbaas's Verifier: it appraises the host evidence
+	// against the reference values stored under a name. The platform keeps
+	// no PCR comparison of its own.
+	Appraiser orchestration.HostAppraiser
+	// ReferenceValuesFor is the platform policy: the name of the reference
+	// values a device profile is appraised against.
+	ReferenceValuesFor func(*entities.DeviceProfile) (string, error)
 	// Verdicts records the drift verdict.
 	Verdicts FleetVerdictRecorder
 	// Reattest requests an immediate re-attestation after drift.
