@@ -18,8 +18,6 @@ import (
 	"crypto/rand"
 	"log/slog"
 	"time"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
 // DefaultRotationInterval is the default cadence for scheduled BMC
@@ -40,7 +38,7 @@ const passwordAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01
 // PasswordGenerator produces fresh password material for rotation. It
 // is called once per rotation attempt. Implementations must return
 // cryptographically random bytes held in locked memory.
-type PasswordGenerator func() (*memguard.MemoryEnclave, error)
+type PasswordGenerator func() (Secret, error)
 
 // UserManagerFactory opens a UserManager session bound to a specific
 // set of credentials. Rotation needs two independent sessions in a
@@ -94,7 +92,7 @@ func NewRotationEngine(opts RotationOptions) (*RotationEngine, error) {
 	}
 	gen := opts.Generate
 	if gen == nil {
-		gen = func() (*memguard.MemoryEnclave, error) {
+		gen = func() (Secret, error) {
 			return GenerateRandomPassword(DefaultPasswordLength)
 		}
 	}
@@ -255,7 +253,7 @@ func (e *RotationEngine) log(msg string, args ...any) {
 // special characters in passwords (observed on several X10 ATEN
 // revisions). Length is capped at 20 bytes to match the IPMI 2.0
 // long-form Set User Password limit.
-func GenerateRandomPassword(n int) (*memguard.MemoryEnclave, error) {
+func GenerateRandomPassword(n int) (Secret, error) {
 	if n <= 0 {
 		return nil, ErrInvalidRotationConfig{Field: "length", Reason: "must be positive"}
 	}
@@ -287,6 +285,7 @@ func GenerateRandomPassword(n int) (*memguard.MemoryEnclave, error) {
 		out[written] = passwordAlphabet[b%alphaLen]
 		written++
 	}
-	// out is copied into the locked buffer and zeroed by memguard.New.
-	return memguard.NewMemoryEnclave(out), nil
+	// NewSecret copies out into the locked buffer and wipes out, on a lock
+	// failure too.
+	return NewSecret(out), nil
 }
