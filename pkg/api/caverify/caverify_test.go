@@ -341,6 +341,63 @@ func TestIssuingCASource_StaleCRLIsUndetermined(t *testing.T) {
 	}
 }
 
+// A serial revoked before a reload reads as not revoked in memory; with no
+// store record and no published CRL that negative is no answer at all.
+func TestIssuingCASource_InMemoryOnlyIsUndetermined(t *testing.T) {
+	root := issue(t, "Reload Root", nil, true, nil, nil)
+	leaf := issue(t, "reload.example.com", root, false, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, nil)
+	// The in-memory map forgot the revocation at the reload.
+	ca := &fakeCA{root: root.cert, issuing: root.cert, revoked: map[string]bool{}}
+
+	revoked, err := issuingCASource(ca, nil, root.cert)(context.Background(), leaf.cert)
+	if err == nil || revoked {
+		t.Fatalf("in-memory only: revoked=%v err=%v, want undetermined (an error)", revoked, err)
+	}
+}
+
+// The durable twins of the in-memory case: the store record or the
+// published CRL decides, whatever the in-memory map says.
+func TestIssuingCASource_DurableSourceDecides(t *testing.T) {
+	root := issue(t, "Durable Root", nil, true, nil, nil)
+	leaf := issue(t, "durable.example.com", root, false, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, nil)
+	ca := &fakeCA{root: root.cert, issuing: root.cert, revoked: map[string]bool{}}
+	ctx := context.Background()
+	now := time.Now()
+	crlListing := func(serials ...*big.Int) []byte {
+		t.Helper()
+		var entries []x509.RevocationListEntry
+		for _, s := range serials {
+			entries = append(entries, x509.RevocationListEntry{SerialNumber: s, RevocationTime: now.Add(-time.Minute)})
+		}
+		der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+			Number: big.NewInt(1), ThisUpdate: now.Add(-time.Hour), NextUpdate: now.Add(time.Hour),
+			RevokedCertificateEntries: entries,
+		}, root.cert, root.key)
+		if err != nil {
+			t.Fatalf("CreateRevocationList: %v", err)
+		}
+		return der
+	}
+
+	withRecord := storesOf(map[string]fakeStore{"Durable Root": {RevocationRecordKey(leaf.cert.SerialNumber): true}})
+	if revoked, err := issuingCASource(ca, withRecord, root.cert)(ctx, leaf.cert); err != nil || !revoked {
+		t.Errorf("store record: revoked=%v err=%v, want revoked", revoked, err)
+	}
+	noRecord := storesOf(map[string]fakeStore{"Durable Root": {}})
+	if revoked, err := issuingCASource(ca, noRecord, root.cert)(ctx, leaf.cert); err != nil || revoked {
+		t.Errorf("no store record: revoked=%v err=%v, want not revoked", revoked, err)
+	}
+
+	listed := &crlCA{fakeCA: ca, der: crlListing(leaf.cert.SerialNumber)}
+	if revoked, err := issuingCASource(listed, nil, root.cert)(ctx, leaf.cert); err != nil || !revoked {
+		t.Errorf("CRL lists serial: revoked=%v err=%v, want revoked", revoked, err)
+	}
+	unlisted := &crlCA{fakeCA: ca, der: crlListing(big.NewInt(1))}
+	if revoked, err := issuingCASource(unlisted, nil, root.cert)(ctx, leaf.cert); err != nil || revoked {
+		t.Errorf("CRL without serial: revoked=%v err=%v, want not revoked", revoked, err)
+	}
+}
+
 // crlWithoutNextUpdate signs an empty v2 CRL that omits the optional
 // nextUpdate field (RFC 5280 5.1.2.5), which x509.CreateRevocationList
 // cannot produce.
