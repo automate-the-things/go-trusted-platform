@@ -16,7 +16,7 @@ import (
 
 func TestErrLeaseConflict(t *testing.T) {
 	t.Run("Error message format", func(t *testing.T) {
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 		existingMAC, _ := net.ParseMAC("00:11:22:33:44:55")
 		requestedMAC, _ := net.ParseMAC("66:77:88:99:AA:BB")
 
@@ -27,7 +27,7 @@ func TestErrLeaseConflict(t *testing.T) {
 		}
 
 		msg := err.Error()
-		assert.Contains(t, msg, "192.168.1.100")
+		assert.Contains(t, msg, "192.0.2.100")
 		assert.Contains(t, msg, "00:11:22:33:44:55")
 		assert.Contains(t, msg, "66:77:88:99:aa:bb")
 		assert.Contains(t, msg, "lease conflict")
@@ -208,7 +208,7 @@ func TestIsLeaseError(t *testing.T) {
 		{
 			name: "ErrLeaseConflict",
 			err: &ErrLeaseConflict{
-				IP:           netip.MustParseAddr("192.168.1.1"),
+				IP:           netip.MustParseAddr("192.0.2.1"),
 				ExistingMAC:  net.HardwareAddr{0, 1, 2, 3, 4, 5},
 				RequestedMAC: net.HardwareAddr{5, 4, 3, 2, 1, 0},
 			},

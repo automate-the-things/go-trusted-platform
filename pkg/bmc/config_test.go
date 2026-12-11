@@ -41,7 +41,7 @@ func TestConfig_Validate(t *testing.T) {
 		{
 			name: "valid config",
 			config: &Config{
-				Address:  "192.168.1.100",
+				Address:  "192.0.2.100",
 				Port:     623,
 				Username: "admin",
 				Password: "pass",
@@ -61,7 +61,7 @@ func TestConfig_Validate(t *testing.T) {
 		{
 			name: "port too low",
 			config: &Config{
-				Address:  "192.168.1.100",
+				Address:  "192.0.2.100",
 				Port:     0,
 				Protocol: ProtocolIPMI,
 			},
@@ -71,7 +71,7 @@ func TestConfig_Validate(t *testing.T) {
 		{
 			name: "port too high",
 			config: &Config{
-				Address:  "192.168.1.100",
+				Address:  "192.0.2.100",
 				Port:     70000,
 				Protocol: ProtocolIPMI,
 			},
@@ -81,7 +81,7 @@ func TestConfig_Validate(t *testing.T) {
 		{
 			name: "invalid protocol",
 			config: &Config{
-				Address:  "192.168.1.100",
+				Address:  "192.0.2.100",
 				Port:     623,
 				Protocol: Protocol("telnet"),
 			},
@@ -91,7 +91,7 @@ func TestConfig_Validate(t *testing.T) {
 		{
 			name: "valid redfish config",
 			config: &Config{
-				Address:  "10.0.0.1",
+				Address:  "198.51.100.1",
 				Port:     443,
 				Username: "root",
 				Password: "secret",
@@ -127,7 +127,7 @@ func TestConfig_Validate(t *testing.T) {
 // Address/Port/Protocol so tests can focus on the cert-block branches.
 func baseValidCfg() *Config {
 	return &Config{
-		Address:  "192.168.1.100",
+		Address:  "192.0.2.100",
 		Port:     623,
 		Username: "admin",
 		Password: "pass",
@@ -308,8 +308,8 @@ func TestConfig_Endpoint(t *testing.T) {
 	}{
 		{
 			name:   "standard IPMI endpoint",
-			config: &Config{Address: "192.168.1.100", Port: 623},
-			want:   "192.168.1.100:623",
+			config: &Config{Address: "192.0.2.100", Port: 623},
+			want:   "192.0.2.100:623",
 		},
 		{
 			name:   "redfish endpoint",

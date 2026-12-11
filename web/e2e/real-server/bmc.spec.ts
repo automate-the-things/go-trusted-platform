@@ -8,9 +8,10 @@ import { unwrapPayload } from './fixtures/wire';
  * show the server's refusal for a BMC profile the test daemon does not have:
  * power state, system info, sensors, web certificate, boot device, virtual
  * media (Mount ISO stays disabled), provision status and users, each read
- * through the SDK BMCService. No control is clicked: the spec reads, it never
- * powers, boots, mounts, provisions, creates or deletes a user, or replaces,
- * restores the web certificate.
+ * through the SDK BMCService. The spec never powers, boots, mounts,
+ * provisions, or creates or deletes a user; the two writes it sends, a
+ * Replace certificate with placeholder text and a Restore factory
+ * certificate, are refused by the server for the unknown profile.
  */
 
 // A BMC profile ID the test daemon has no profile for.
@@ -110,6 +111,8 @@ test.describe('BMC page', () => {
       'DELETE /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}',
       'PUT /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/password',
       'PUT /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/privilege',
+      'POST /api/v1/bmc/{profileID:[0-9]+}/users/{slot}/enable',
+      'POST /api/v1/bmc/{profileID:[0-9]+}/users/{slot}/disable',
     ]) {
       expect(enabled.has(op), `GET /api/v1/capabilities answers ${op}`).toBe(true);
     }
@@ -124,15 +127,74 @@ test.describe('BMC page', () => {
     }
     await expect(adminPage.getByText('Reading users')).toHaveCount(0);
     await expect(adminPage.getByTestId('bmc-users')).toHaveCount(0);
+    // Enable and Disable live on a listed user's row: with no row there is
+    // none to click, so nothing is enabled or disabled.
+    await expect(adminPage.getByRole('button', { name: 'Enable', exact: true })).toHaveCount(0);
+    await expect(adminPage.getByRole('button', { name: 'Disable', exact: true })).toHaveCount(0);
   });
 
-  test('the card offers no certificate write', async ({ adminPage }) => {
-    await openBMCPage(adminPage);
+  test('Enroll BMC is gated and refused for an unknown profile', async ({ adminPage }) => {
+    const enabled = await openBMCPage(adminPage);
 
-    // Restore, Replace and Enroll change the certificate the platform pins
-    // without moving the pin, TLSA records and enrollment (Codex P1, #2514).
-    await expect(adminPage.getByRole('button', { name: 'Restore factory certificate', exact: true })).toHaveCount(0);
-    await expect(adminPage.getByRole('button', { name: 'Replace certificate', exact: true })).toHaveCount(0);
-    await expect(adminPage.getByRole('button', { name: 'Enroll BMC', exact: true })).toHaveCount(0);
+    // #2040: the enrollment pins the BMC certificate on the named device or
+    // the device enrolled at the BMC host, or is refused; it sits behind the gate.
+    const enrollOp = 'POST /api/v1/bmc/{profileID:[0-9]+}/enroll';
+    expect(enabled.has(enrollOp), `GET /api/v1/capabilities answers ${enrollOp}`).toBe(true);
+    const enroll = adminPage.getByRole('button', { name: 'Enroll BMC', exact: true });
+    await expect(enroll).toHaveAttribute('data-capability-op', enrollOp);
+    if (enabled.get(enrollOp) !== true) {
+      await expect(enroll).toBeDisabled();
+      return;
+    }
+    await expect(enroll).toBeEnabled();
+    adminPage.once('dialog', (dialog) => void dialog.accept());
+    await enroll.click();
+    await expect(adminPage.getByTestId('bmc-enroll-error')).toContainText('Enrollment refused:');
+    await expect(adminPage.getByTestId('bmc-enroll-result')).toHaveCount(0);
+  });
+
+  test('Restore factory certificate is gated and refused for an unknown profile', async ({ adminPage }) => {
+    const enabled = await openBMCPage(adminPage);
+
+    // #2040: the restore pins the restored certificate on the profile's
+    // enrolled device or is refused, so the card offers it behind the gate.
+    const restoreOp = 'POST /api/v1/bmc/{profileID:[0-9]+}/cert/restore';
+    expect(enabled.has(restoreOp), `GET /api/v1/capabilities answers ${restoreOp}`).toBe(true);
+    const restore = adminPage.getByRole('button', { name: 'Restore factory certificate', exact: true });
+    await expect(restore).toHaveAttribute('data-capability-op', restoreOp);
+    if (enabled.get(restoreOp) !== true) {
+      await expect(restore).toBeDisabled();
+      return;
+    }
+    await expect(restore).toBeEnabled();
+    adminPage.once('dialog', (dialog) => void dialog.accept());
+    await restore.click();
+    await expect(adminPage.getByTestId('bmc-restore-error')).toContainText('Restore refused:');
+    await expect(adminPage.getByTestId('bmc-restore-result')).toHaveCount(0);
+  });
+
+  test('Replace certificate is gated and refused for an unknown profile', async ({ adminPage }) => {
+    const enabled = await openBMCPage(adminPage);
+
+    // #2040: the replace runs the trust transition or is refused, so the card
+    // offers it, gated on the server's own capability answer.
+    const replaceOp = 'PUT /api/v1/bmc/{profileID:[0-9]+}/cert';
+    expect(enabled.has(replaceOp), `GET /api/v1/capabilities answers ${replaceOp}`).toBe(true);
+    const replace = adminPage.getByRole('button', { name: 'Replace certificate', exact: true });
+    await expect(replace).toHaveAttribute('data-capability-op', replaceOp);
+    await expect(replace).toBeDisabled();
+
+    // Placeholder text, not a certificate: the server refuses it for a
+    // profile it does not have, and no BMC trust moves.
+    await adminPage.getByLabel('Certificate PEM', { exact: true }).fill('not-a-certificate');
+    await adminPage.getByLabel('Private key PEM', { exact: true }).fill('not-a-key');
+    if (enabled.get(replaceOp) !== true) {
+      await expect(replace).toBeDisabled();
+      return;
+    }
+    await expect(replace).toBeEnabled();
+    await replace.click();
+    await expect(adminPage.getByTestId('bmc-cert-replace-error')).toContainText('Replace refused:');
+    await expect(adminPage.getByTestId('bmc-cert-replaced')).toHaveCount(0);
   });
 });
