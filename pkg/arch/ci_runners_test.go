@@ -271,11 +271,15 @@ const (
 	// v1.66: a merge_group run reaches the balance only on its queue ref.
 	selectionQueueGuard = "refs/heads/gh-readonly-queue/*) ;;\n"
 	selectionTie        = `[ "$SQ" -le "$HQ" ] && pick=self`
-	// selectionPoolGate is ci-template v1.64's hosted default: unless the
-	// repository variable CI_RUNNER_POOL is `balanced` the step emits the
-	// hosted label for both outputs and exits, before the event case, the
-	// v1.63 main-only labels or any API call.
-	selectionPoolGate = `if [ "${POOL:-}" != balanced ]; then`
+	// selectionPoolGate is the hosted value of ci-template v1.86.1's
+	// CI_RUNNER_POOL (v1.64: every value but `balanced`): under `hosted` the
+	// step emits the hosted label for both outputs and exits, before the
+	// event case, the v1.63 main-only labels or any API call.
+	selectionPoolGate = `if [ "$POOL" = hosted ]; then`
+	// selectionPoolValues is v1.86.1's value check: CI_RUNNER_POOL is
+	// hosted, self-hosted or balanced; any other value fails the step with
+	// an ::error:: (exit 1) before the hosted default.
+	selectionPoolValues = "case \"${POOL:-}\" in\n  hosted | self-hosted | balanced) ;;\n  *)\n"
 	// ci-template v1.67: preflight's first step holds a pull request run
 	// (a draft, a conflict with the base, a hold label); the guard follows
 	// it and sets `held`, and the selection, after both, skips on `held`.
@@ -517,6 +521,12 @@ func selectionProblems(body []byte) []string {
 	} else if gate, _, _ := strings.Cut(run[pool:], "\nfi\n"); !strings.Contains(gate, `emit "$HOSTED" "$HOSTED"`) || !strings.Contains(gate, "exit 0") {
 		problems = append(problems, "the selection step's v1.64 hosted default does not emit the hosted label and exit")
 	}
+	// v1.86.1: the value check comes before the hosted default and fails.
+	if vc := strings.Index(run, selectionPoolValues); vc < 0 || (pool >= 0 && vc > pool) {
+		problems = append(problems, "the selection step's run lacks "+strconv.Quote(selectionPoolValues)+" before the hosted default: CI_RUNNER_POOL is hosted, self-hosted or balanced (ci-template v1.86.1)")
+	} else if arm, _, _ := strings.Cut(run[vc+len(selectionPoolValues):], ";;"); !strings.Contains(arm, "::error::") || !strings.Contains(arm, "exit 1") {
+		problems = append(problems, "the selection step's CI_RUNNER_POOL check does not fail with an ::error:: on another value (ci-template v1.86.1)")
+	}
 	if arms := eventArms(allowList); !slices.Equal(arms, selectionEventArms) {
 		problems = append(problems, fmt.Sprintf("the selection step's event case has the arms %q, want %q: only a push to refs/heads/main, a pull request from this repository or a merge queue run may reach a self-hosted runner (DS-10475, v1.66)", arms, selectionEventArms))
 	}
@@ -683,6 +693,13 @@ func TestSelectionProblems_Mutations(t *testing.T) {
 		{"the hosted default that no longer exits", func(b string) string {
 			return inSelectionStep(t, b, "emit \"$HOSTED\" \"$HOSTED\"\n            exit 0\n          fi\n          # v1.52", "emit \"$HOSTED\" \"$HOSTED\"\n          fi\n          # v1.52")
 		}, "does not emit the hosted label and exit"},
+		// ci-template v1.86.1: another CI_RUNNER_POOL value fails the step.
+		{"the CI_RUNNER_POOL value check dropped", func(b string) string {
+			return inSelectionStep(t, b, "hosted | self-hosted | balanced) ;;", "hosted | self-hosted | balanced | *) ;;")
+		}, "before the hosted default"},
+		{"another CI_RUNNER_POOL value no longer fails", func(b string) string {
+			return inSelectionStep(t, b, "(ci-template v1.86.1)\"\n              exit 1 ;;", "(ci-template v1.86.1)\"\n              exit 0 ;;")
+		}, "does not fail with an ::error::"},
 		{"POOL read from another variable", func(b string) string {
 			return inSelectionStep(t, b, "POOL: "+selectionPoolEnv, "POOL: ${{ vars.CI_RUNNER_POOL_X }}")
 		}, "env POOL is not"},
