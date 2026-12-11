@@ -120,9 +120,17 @@ func (handler *RestHandler) CreateSession(
 	handler.logger.Debugf("url: %s, method: %s, remoteAddress: %s, requestUri: %s",
 		r.URL.Path, r.Method, r.RemoteAddr, r.RequestURI)
 
-	_, claims, err := handler.jwtService.ParseToken(r)
+	token, claims, err := handler.jwtService.ParseToken(r)
 	if err != nil {
 		handler.responseWriter.Error401(w, r, err)
+		return nil, err
+	}
+	// The same verification a protected route runs: audience, and the
+	// token's and its session's revocation (#1906 review). A signed-out
+	// token opens no session.
+	if err := handler.jwtService.Verify(token); err != nil {
+		handler.logger.Debugf("rest/jwt: session refused: %v", err)
+		handler.responseWriter.Error401(w, r, ErrInvalidToken)
 		return nil, err
 	}
 
@@ -139,10 +147,33 @@ func (handler *RestHandler) CreateSession(
 		requestedServiceID, _ = strconv.ParseUint(serviceIDParam, 10, 64)
 	}
 
+	// A backbone session's principal is IAM's: its tenant must still
+	// admit it (an active account) and its roles are the ones IAM holds
+	// now, as at refresh (#646: one user store).
+	var iamRoles []string
+	if claims.UID == "" {
+		roles, err := handler.backbonePrincipal(r.Context(), claims)
+		if err != nil {
+			handler.responseWriter.Error401(w, r, ErrInvalidToken)
+			return nil, err
+		}
+		iamRoles = roles
+	}
+
 	user, err := handler.sessionUser(r.Context(), claims)
 	if err != nil {
 		handler.responseWriter.Error400(w, r, err)
 		return nil, err
+	}
+	if claims.UID == "" {
+		// The platform record names the account's id only; its roles
+		// are replaced by IAM's.
+		scoped := *user
+		scoped.Roles = nil
+		for _, name := range iamRoles {
+			scoped.AddRole(&entities.Role{Name: name})
+		}
+		user = &scoped
 	}
 
 	return service.CreateSession(
@@ -532,4 +563,25 @@ func (handler *RestHandler) sessionUser(ctx context.Context, claims *TokenClaims
 		return nil, ErrInvalidUserClaim
 	}
 	return user, nil
+}
+
+// backbonePrincipal reads a backbone session's principal from its IAM
+// tenant and answers the roles IAM holds now. It fails closed: with no
+// IAM read wired, a session naming no subject or tenant, a principal the
+// tenant does not hold or does not admit, or an IAM failure.
+func (handler *RestHandler) backbonePrincipal(ctx context.Context, claims *TokenClaims) ([]string, error) {
+	if handler.principals == nil {
+		return nil, ErrInvalidUserClaim
+	}
+	if claims.Subject == "" || claims.TenantID == "" {
+		return nil, ErrInvalidUserClaim
+	}
+	roles, found, err := handler.principals.Principal(ctx, claims.TenantID, claims.Subject)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, ErrInvalidUserClaim
+	}
+	return roles, nil
 }
