@@ -391,7 +391,10 @@ func legLoadFindings(wf ciWorkflow) []error {
 					finding(step.RunLine+i, reasonIdentityNotLayers)
 				case loads && strings.Contains(line, ciImageIDLease):
 					finding(step.RunLine+i, reasonImageIDLease)
-				case loads && strings.Contains(line, dockerBuildIt):
+				case job.ID == ciLegJob && strings.Contains(line, dockerBuildIt):
+					// #2995: no step of a leg builds the image, whether
+					// or not it loads one; the integration-image job is
+					// the run's one image build.
 					finding(step.RunLine+i, reasonLegBuild)
 				}
 			}
@@ -448,6 +451,13 @@ func TestLegLoadFindingsRejectStoreDependentLoads(t *testing.T) {
 			name:   "a leg builds the image",
 			old:    ciLegFailClosed,
 			new:    ciLegFailClosed + "\n            make docker-build-it IT_IMAGE=\"$IT_IMAGE\" BUILDX_CLIENT_LOAD=1 IT_WARM_CACHE=0",
+			reason: reasonLegBuild,
+		},
+		{
+			// A build in a leg step that loads nothing is a finding too.
+			name:   "another leg step builds the image",
+			old:    `rebuilt unverified (rulings 862, 876)"`,
+			new:    `rebuilt unverified (rulings 862, 876)"` + "\n          make docker-build-it IT_IMAGE=\"$IT_IMAGE\" IT_WARM_CACHE=0",
 			reason: reasonLegBuild,
 		},
 	}
