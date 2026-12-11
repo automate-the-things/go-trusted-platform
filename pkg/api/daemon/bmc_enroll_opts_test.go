@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	bmcwebsvc "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/bmc"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 // The REST enroll adapter hands the device the caller named to the App, so
@@ -32,5 +33,16 @@ func TestRestEnrollOptsToApp_DeviceID(t *testing.T) {
 	}
 	if restEnrollOptsToApp(nil).DeviceID != 0 {
 		t.Fatal("nil options name a device")
+	}
+}
+
+// TestProtoEnrollOptsToApp_DeviceID verifies the gRPC (and QUIC/MCP)
+// enroll request names the device the enrollment is stamped on.
+func TestProtoEnrollOptsToApp_DeviceID(t *testing.T) {
+	if got := protoEnrollOptsToApp(&platformv1.BMCEnrollRequest{ProfileId: 7, DeviceId: 20}); got.DeviceID != 20 {
+		t.Fatalf("DeviceID = %d, want 20", got.DeviceID)
+	}
+	if got := protoEnrollOptsToApp(&platformv1.BMCEnrollRequest{ProfileId: 7}); got.DeviceID != 0 {
+		t.Fatalf("unset device_id: DeviceID = %d, want 0", got.DeviceID)
 	}
 }
