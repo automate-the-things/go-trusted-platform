@@ -30,8 +30,8 @@ func TestErrRateLimitExceeded_Error(t *testing.T) {
 		},
 		{
 			name:     "with ip key",
-			err:      ErrRateLimitExceeded{Key: "192.168.1.1"},
-			expected: "rate limit exceeded for key: 192.168.1.1",
+			err:      ErrRateLimitExceeded{Key: "198.51.100.1"},
+			expected: "rate limit exceeded for key: 198.51.100.1",
 		},
 		{
 			name:     "empty key",

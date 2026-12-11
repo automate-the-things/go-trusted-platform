@@ -91,7 +91,7 @@ func loadBMCConfig(ctx context.Context, profileSvc device.DeviceProfileService, 
 // fields are passed through so profile defaults remain in effect when
 // the caller omits a flag.
 func protoEnrollOptsToApp(req *platformv1.BMCEnrollRequest) *app.BMCEnrollOptions {
-	opts := &app.BMCEnrollOptions{}
+	opts := &app.BMCEnrollOptions{DeviceID: req.GetDeviceId()}
 	if req.ReplaceCertificate != nil {
 		v := req.GetReplaceCertificate()
 		opts.ReplaceCertificate = &v

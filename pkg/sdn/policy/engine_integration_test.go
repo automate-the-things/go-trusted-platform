@@ -411,7 +411,7 @@ func TestApplyPolicy_CompleteFlow(t *testing.T) {
 			{
 				Priority: 100,
 				Match: FlowMatch{
-					IPv4Dst: "10.0.0.0/24",
+					IPv4Dst: "198.51.100.0/24",
 				},
 				Action: FlowAction{
 					Type: FlowActionAllow,
