@@ -110,7 +110,7 @@ func attestorInitDeps() (containerAttestorDeps, *attestorInitRuntime) {
 		}}},
 		Verdicts: attestorInitVerdicts{},
 		Self:     &controlPlaneSelfDevice{DeviceID: "42"},
-		NewRuntimeAttestor: func(orchestration.HostTPM, *slog.Logger) (service.ContainerAttestor, error) {
+		NewRuntimeAttestor: func(orchestration.HostTPM, orchestration.HostAppraiser, *slog.Logger) (service.ContainerAttestor, error) {
 			return runtime, nil
 		},
 	}
@@ -228,7 +228,7 @@ func TestNewFleetContainerAttestor_Refusals(t *testing.T) {
 		{
 			name: "runtime attestor cannot be built",
 			mutate: func(d *containerAttestorDeps) {
-				d.NewRuntimeAttestor = func(orchestration.HostTPM, *slog.Logger) (service.ContainerAttestor, error) {
+				d.NewRuntimeAttestor = func(orchestration.HostTPM, orchestration.HostAppraiser, *slog.Logger) (service.ContainerAttestor, error) {
 					return nil, errAttestorInitNoRuntime
 				}
 			},
