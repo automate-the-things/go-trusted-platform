@@ -354,24 +354,24 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 |---|---|---|---|---|---|
 | `IDevIDService.GenerateIDevID` | `POST /generate` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx` | - | `real-server/device-idevid-port.spec.ts` | covered |
 | `IDevIDService.GetIDevIDInfo` | `GET /info` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
-| `IDevIDService.HasIDevID` | `GET /exists` | `(dashboard)/devices/idevid/identity/page.tsx` | - | `real-server/idevid-identity.spec.ts` | covered |
+| `IDevIDService.HasIDevID` | `GET /exists` | `(dashboard)/devices/idevid/identity/page.tsx` | `Identity.svelte` | `real-server/idevid-identity.spec.ts` | covered |
 | `IDevIDService.DeleteIDevID` | `DELETE /tpm/idevid` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx` | - | `real-server/device-idevid-port.spec.ts` | covered |
-| `IDevIDService.GenerateIAK` | `POST /iak/generate` | `(dashboard)/devices/idevid/iak/page.tsx` | - | `real-server/idevid-iak.spec.ts` | covered |
+| `IDevIDService.GenerateIAK` | `POST /iak/generate` | `(dashboard)/devices/idevid/iak/page.tsx` | `Identity.svelte` | `real-server/idevid-iak.spec.ts` | covered |
 | `IDevIDService.GetIAKInfo` | `GET /iak` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
-| `IDevIDService.HasIAK` | `GET /iak/exists` | `(dashboard)/devices/idevid/iak/page.tsx` | - | `real-server/idevid-iak.spec.ts` | covered |
+| `IDevIDService.HasIAK` | `GET /iak/exists` | `(dashboard)/devices/idevid/iak/page.tsx` | `Identity.svelte` | `real-server/idevid-iak.spec.ts` | covered |
 | `IDevIDService.DeleteIAK` | `DELETE /iak` | `(dashboard)/devices/idevid/iak/page.tsx` | - | `real-server/idevid-iak.spec.ts` | covered |
 | `IDevIDService.CreateIDevIDCSR` | `POST /csr` | `(dashboard)/devices/idevid/page.tsx` | - | `real-server/device-idevid-port.spec.ts` | covered |
-| `IDevIDService.CreateIAKCSR` | `POST /iak/csr` | `(dashboard)/devices/idevid/iak/page.tsx` | - | `real-server/idevid-iak.spec.ts` | covered |
-| `IDevIDService.CreateLDevID` | `POST /ldevid` | - | - | - | missing |
-| `IDevIDService.InstallIDevIDCertificate` | `POST /certificate` | `(dashboard)/devices/idevid/identity/page.tsx` | - | `real-server/idevid-identity.spec.ts` | covered |
-| `IDevIDService.InstallIAKCertificate` | `POST /iak/certificate` | `(dashboard)/devices/idevid/iak/page.tsx` | - | `real-server/idevid-iak.spec.ts` | covered |
+| `IDevIDService.CreateIAKCSR` | `POST /iak/csr` | `(dashboard)/devices/idevid/iak/page.tsx` | `Identity.svelte` | `real-server/idevid-iak.spec.ts` | covered |
+| `IDevIDService.CreateLDevID` | `POST /ldevid` | `(dashboard)/devices/idevid/identity/page.tsx` | `Identity.svelte` | `real-server/idevid-identity.spec.ts` | covered |
+| `IDevIDService.InstallIDevIDCertificate` | `POST /certificate` | `(dashboard)/devices/idevid/identity/page.tsx` | `Identity.svelte` | `real-server/idevid-identity.spec.ts` | covered |
+| `IDevIDService.InstallIAKCertificate` | `POST /iak/certificate` | `(dashboard)/devices/idevid/iak/page.tsx` | `Identity.svelte` | `real-server/idevid-iak.spec.ts` | covered |
 | `IDevIDService.GetIDevIDCertificate` | `GET /certificate` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx` | - | `real-server/device-idevid-port.spec.ts`<br>`tpm-attestation.spec.ts` | covered |
 | `IDevIDService.GetIAKCertificate` | `GET /iak/certificate` | `(dashboard)/tpm/keys/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
 | `IDevIDService.DeleteIDevIDCertificate` | `DELETE /certificate` | `(dashboard)/devices/idevid/[id]/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx` | - | `real-server/device-idevid-port.spec.ts` | covered |
-| `IDevIDService.DeleteIAKCertificate` | `DELETE /iak/certificate` | `(dashboard)/devices/idevid/iak/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx` (read-only) | - | `real-server/idevid-iak.spec.ts` | covered |
-| `IDevIDService.GetDeviceAttributes` | `GET /attributes` | `(dashboard)/devices/idevid/identity/page.tsx` | - | `real-server/idevid-identity.spec.ts` | covered |
-| `IDevIDService.FlushTransientContexts` | `POST /flush` | `(dashboard)/devices/idevid/identity/page.tsx` | - | `real-server/idevid-identity.spec.ts` | covered |
-| `IDevIDService.ActivateCredential` | `POST /activate-credential` | `(dashboard)/devices/idevid/identity/page.tsx` | - | `real-server/idevid-identity.spec.ts` | covered |
+| `IDevIDService.DeleteIAKCertificate` | `DELETE /iak/certificate` | `(dashboard)/devices/idevid/iak/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx` (read-only) | `Identity.svelte` | `real-server/idevid-iak.spec.ts` | covered |
+| `IDevIDService.GetDeviceAttributes` | `GET /attributes` | `(dashboard)/devices/idevid/identity/page.tsx` | `Identity.svelte` | `real-server/idevid-identity.spec.ts` | covered |
+| `IDevIDService.FlushTransientContexts` | `POST /flush` | `(dashboard)/devices/idevid/identity/page.tsx` | `Identity.svelte` | `real-server/idevid-identity.spec.ts` | covered |
+| `IDevIDService.ActivateCredential` | `POST /activate-credential` | `(dashboard)/devices/idevid/identity/page.tsx` | `Identity.svelte` | `real-server/idevid-identity.spec.ts` | covered |
 
 ## InvitationService (`invitation.proto`)
 
@@ -748,7 +748,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | FIDO2Service | 5 | 0 | 0 | 0 | 5 | 0 |
 | GatewayService | 29 | 7 | 6 | 16 | 0 | 0 |
 | PlatformIAMService | 41 | 23 | 8 | 7 | 0 | 3 |
-| IDevIDService | 20 | 19 | 0 | 1 | 0 | 0 |
+| IDevIDService | 20 | 20 | 0 | 0 | 0 | 0 |
 | InvitationService | 7 | 7 | 0 | 0 | 0 | 0 |
 | KeyManagementService | 23 | 10 | 1 | 12 | 0 | 0 |
 | LUKSService | 10 | 0 | 0 | 0 | 10 | 0 |
@@ -769,7 +769,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TPMService | 31 | 26 | 5 | 0 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 14 | 8 | 0 | 1 | 0 |
-| **Total** | **532** | **332** | **34** | **79** | **53** | **34** |
+| **Total** | **532** | **333** | **34** | **78** | **53** | **34** |
 
 ## Proposed slices
 
@@ -792,7 +792,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 15. **GatewayService (2/2): VIP, VIPBackend, LBStatus, NAT64Status, PerfFlow, PerfDatapath…**: 10 operations (10 missing, 0 partial): AddVIP, RemoveVIP, GetVIP, ListVIPs, SetVIPBackends, GetLBStatus, GetNAT64Status, GetPerfFlows, GetPerfDatapath, GetPerfConntrack.
 16. **PlatformIAMService (1/2): Group, GroupMember, Permission, Token, Tenant**: 8 operations (5 missing, 3 partial): CreateGroup, GetGroup, UpdateGroup, CreateToken, RevokeToken, VerifyToken, GetTenant, UpdateTenant. Reclassified by #2053 (6 operations): CreateTenant, ListTenants and DeleteTenant are covered by (dashboard)/iam/tenants/page.tsx; AddGroupMember, RemoveGroupMember and CheckPermission have their controls in (dashboard)/iam/groups/[id]/group-detail-client.tsx and (dashboard)/iam/permissions/page.tsx but are blocked: integration on the embedded backend; all six are visited by real-server/iam-groups-members.spec.ts.
 17. **PlatformIAMService (2/2): Policy, App**: 7 operations (2 missing, 5 partial): CreatePolicy, GetPolicy, UpdatePolicy, ValidatePolicy, TestPolicy, GetApp, UpdateApp.
-18. **IDevIDService: IDevID, IAK, IAKCSR, LDevID, IDevIDCertificate, IAKCertificate…**: 1 operation left (1 missing): CreateLDevID (no SDK method yet). Covered by #2055: GenerateIAK, HasIAK, DeleteIAK, CreateIAKCSR, InstallIAKCertificate, DeleteIAKCertificate (`devices/idevid/iak`); HasIDevID, InstallIDevIDCertificate, GetDeviceAttributes, FlushTransientContexts, ActivateCredential (`devices/idevid/identity`).
+18. **IDevIDService: IDevID, IAK, IAKCSR, LDevID, IDevIDCertificate, IAKCertificate…**: 0 operations left: all 12 operations of #2055 are covered (GenerateIAK, HasIAK, DeleteIAK, CreateIAKCSR, InstallIAKCertificate and DeleteIAKCertificate by (dashboard)/devices/idevid/iak/page.tsx, visited by real-server/idevid-iak.spec.ts; HasIDevID, InstallIDevIDCertificate, GetDeviceAttributes, FlushTransientContexts, ActivateCredential and CreateLDevID by (dashboard)/devices/idevid/identity/page.tsx, visited by real-server/idevid-identity.spec.ts) through the SDK IDevIDService.
 19. **InvitationService: Invitation, InvitationByToken, AcceptInvitation**: 0 operations left: all 3 operations of #2056 are covered. GetInvitation is covered (#2056) by the View Details action of (dashboard)/tenant/invitations/page.tsx through the SDK InvitationService, visited by real-server/invitations.spec.ts. GetInvitationByToken is covered (#2056) by the invitee summary on auth/webauthn/page.tsx (the invite link's join page), visited by real-server/invitation-accept.spec.ts. AcceptInvitation is covered (#2056) by the accept control of the invitee summary on auth/webauthn/page.tsx through the SDK InvitationService, visited by real-server/invitation-accept.spec.ts.
 20. **KeyManagementService: Key, KeyStatus, KeyVersion, Encrypt, Decrypt, Rewrap…**: 13 operations (12 missing, 1 partial): ImportKey, UpdateKeyStatus, GetKeyVersions, BatchEncrypt, BatchDecrypt, Rewrap, Hash, HMAC, VerifyHMAC, GenerateRandom, GenerateDataKey, GenerateWrappedDataKey, BackendStatus.
 21. **NTPService: Status, Source, Step**: 3 operations (3 missing, 0 partial): GetStatus, ListSources, Step.
@@ -817,6 +817,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 - REST: route registrations (`HandleFunc` / `Handle` with `Methods`) under `pkg/webservice`, matched to an operation by handler name (exact, `Get` prefix, or containment of at least six characters) within the area's router package. Routes with a differently named handler (for example the VPN router's `enrolPeer`) still match by containment; routes whose handler shares no name with the operation show `-`.
 - Web: a page performs an operation when it, or a feature component, `@/lib` module or sibling file it imports (three levels deep), calls the SDK method for that operation on a service hook (`useIAM()`, `useKMS()`, ...), on `usePlatformClient()`, or through the list hooks `useDeviceTemplates`, `useInvitationList`, `useProvisioningSessions`, `useDeviceToggle`, `useReportedGateways`. SDK methods match by name (with the area noun dropped, so `ca.getBundle` is `CAService.GetCABundle`) or by the SDK method's path ending in the matched REST route.
 - `PlatformDaemon` rows use the web SDK's `platform` service (`/platform/*` pages) and the platformctl `Dashboard.svelte` view (version, status, health, service list and start/stop/restart through the daemon binding).
+- `IDevIDService` rows of eleven #2055 operations (HasIDevID, HasIAK, GenerateIAK, InstallIDevIDCertificate, GetDeviceAttributes, CreateIAKCSR, InstallIAKCertificate, DeleteIAKCertificate, CreateLDevID, FlushTransientContexts and ActivateCredential) name the platformctl `Identity.svelte` view (IDevID binding); DeleteIAK names none, as the daemon refuses it on every transport and the view ships no control for it.
 - Specs: a spec covers a page when it calls `page.goto` on the page's route (dynamic segments match any value). Specs that only mock an API route are not counted. A bare spec name is under `web/e2e/`, a `real-server/` name under `web/e2e/real-server/`; every cited spec exists (`web/src/lib/coverage-matrix-specs.test.ts`). The mocked specs ported to the real-server harness (#2036) are cited by their `real-server/*-port.spec.ts` replacements; the cases those ports could not keep are listed under "Gaps for the route audit" in `docs/plans/1665-port-1.md`.
 - `not-UI` services: `ProvisioningGateway` (gatewayd to platformd), `ConfigDeliveryService` device-side calls (`GetNonce`, `FetchConfig`, `SignDigest`, `PollSession`), `BarrierService` (root unseal on the local socket), `FIDO2Service`, `PIVService` and `LUKSService` (host-local hardware and volumes), and server or bidirectional streams without a page.
 - The `/storage/*` pages call the go-quicbaas stub routes; their operations are `blocked: integration` and the pages are not listed against them.
