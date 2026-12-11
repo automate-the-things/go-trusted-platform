@@ -719,22 +719,26 @@ choose_platformd_ports() {
     echo "platformd ports: REST ${PLATFORMD_REST_PORT}, gRPC ${PLATFORMD_GRPC_PORT}, QUIC ${PLATFORMD_QUIC_PORT}/udp, MCP ${PLATFORMD_MCP_PORT}; OVSDB ${OVSDB_TCP_PORT}"
 }
 
-build_binaries() {
-    echo "=== Building platformd and platformctl ==="
-
-    # Detect a Go workspace setup: when /sources/go.work exists
-    # the host has mounted a multi-repo go workspace into the container, and
-    # the build must run from the in-workspace path of go-trusted-platform
-    # so the `use ./go-trusted-platform` directive resolves. Otherwise fall
-    # back to the legacy /workspace cwd. This keeps the legacy single-mount
-    # path working unchanged while supporting the barrier-gate / cold-start
-    # targets that need local source replaces for go-xkms, go-quicbaas etc.
+# Detect a Go workspace setup: when /sources/go.work exists
+# the host has mounted a multi-repo go workspace into the container, and
+# the build must run from the in-workspace path of go-trusted-platform
+# so the `use ./go-trusted-platform` directive resolves. Otherwise fall
+# back to the legacy /workspace cwd. This keeps the legacy single-mount
+# path working unchanged while supporting the barrier-gate / cold-start
+# targets that need local source replaces for go-xkms, go-quicbaas etc.
+select_platform_build_dir() {
     PLATFORM_BUILD_DIR="/workspace"
     if [ -f /sources/go.work ] && [ -d /sources/go-trusted-platform ]; then
         PLATFORM_BUILD_DIR="/sources/go-trusted-platform"
         export GOTOOLCHAIN="${GOTOOLCHAIN:-auto}"
         echo "Detected go workspace; building from $PLATFORM_BUILD_DIR (GOTOOLCHAIN=$GOTOOLCHAIN)"
     fi
+}
+
+build_binaries() {
+    echo "=== Building platformd and platformctl ==="
+
+    select_platform_build_dir
     cd "$PLATFORM_BUILD_DIR" || exit 1
 
     # Pre-download ALL module dependencies before building or testing.
@@ -904,6 +908,59 @@ prepare_gatewayd_supervision() {
 # A test package that does not compile is reported and left out: its suite
 # fails with the file:line in the leg that runs it, as it would without the warm
 # cache.
+# warm_target <target> <out-dir>: compile the target's test binaries into
+# the build cache. One go command builds every package of the target, so the
+# package graph compiles in parallel (go test -c -o <dir>/ writes one
+# <pkg>.test per package). When it fails, the per-package loop names each
+# package whose test binary does not compile.
+warm_target() {
+    local target="$1" out="$2" pkg pkgs=()
+    compile_check "$target" || return 0
+    read -r -a pkgs <<< "${TARGET_PACKAGES[$target]}"
+    mapfile -t pkgs < <(go list -tags "${BUILD_TAGS}" "${pkgs[@]}")
+    [ "${#pkgs[@]}" -gt 0 ] || return 0
+    mkdir -p "${out}"
+    if go test -c -tags "${BUILD_TAGS}" -o "${out}/" "${pkgs[@]}"; then
+        rm -rf "${out}"
+        return 0
+    fi
+    for pkg in "${pkgs[@]}"; do
+        if ! go test -c -tags "${BUILD_TAGS}" -o "${out}/one.test" "$pkg"; then
+            echo "WARNING: the test binary of $pkg ($target) does not compile"
+        fi
+        rm -f "${out}/one.test"
+    done
+    rm -rf "${out}"
+}
+
+# warm_test_binaries <out-root>: warm_target every target, IT_WARM_JOBS
+# (default 1) at a time, each into its own output directory; a target's log
+# prints when it finishes. One go command already uses every CPU: on a
+# 4-CPU hosted runner, 4 targets at once beside the daemon build took the
+# warm stage from 17.3 to 19.9 minutes, so more is for larger hosts only.
+warm_test_binaries() {
+    local out_root="$1" max="${IT_WARM_JOBS:-1}" target pid running=0
+    local -A log_of=()
+    for target in "${ALL_TARGETS[@]}" compute; do
+        while [ "$running" -ge "$max" ]; do
+            pid=""
+            wait -n -p pid "${!log_of[@]}"
+            [ -n "$pid" ] || continue
+            cat "${log_of[$pid]}"
+            unset "log_of[$pid]"
+            running=$((running - 1))
+        done
+        warm_target "$target" "${out_root}/${target}" \
+            > "${out_root}/${target}.log" 2>&1 &
+        log_of[$!]="${out_root}/${target}.log"
+        running=$((running + 1))
+    done
+    for pid in "${!log_of[@]}"; do
+        wait "$pid"
+        cat "${log_of[$pid]}"
+    done
+}
+
 warm_build_cache() {
     local image_cache="${GOCACHE:-$(go env GOCACHE)}"
     local stamp=""
@@ -914,21 +971,16 @@ warm_build_cache() {
         export GOCACHE="${WARM_CACHE_DIR}"
     fi
     echo "=== Warming the build cache (${GOCACHE}) ==="
+    # The daemon binaries, then the test binaries from the build directory
+    # build_binaries picked.
     build_binaries
     prepare_iso_customize
-
-    local test_bin target pkg pkgs=()
-    test_bin="$(mktemp -u)"
-    for target in "${ALL_TARGETS[@]}" compute; do
-        compile_check "$target" || continue
-        read -r -a pkgs <<< "${TARGET_PACKAGES[$target]}"
-        for pkg in $(go list -tags "${BUILD_TAGS}" "${pkgs[@]}"); do
-            if ! go test -c -tags "${BUILD_TAGS}" -o "${test_bin}" "$pkg"; then
-                echo "WARNING: the test binary of $pkg ($target) does not compile"
-            fi
-            rm -f "${test_bin}"
-        done
-    done
+    select_platform_build_dir
+    cd "$PLATFORM_BUILD_DIR" || exit 1
+    local out_root
+    out_root="$(mktemp -d)"
+    warm_test_binaries "${out_root}"
+    rm -rf "${out_root}"
     # The binaries are rebuilt from the cache by each run, into its own /tmp.
     rm -f /tmp/platformd /tmp/platformctl /tmp/gatewayd /tmp/platform-initrd
 
