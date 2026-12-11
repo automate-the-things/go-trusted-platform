@@ -150,8 +150,8 @@ func TestErrorMessages(t *testing.T) {
 		},
 		{
 			name: "Redfish not a service root",
-			err:  ErrRedfishNotServiceRoot{Address: "10.0.0.5"},
-			want: "bmc: 10.0.0.5 did not answer " + redfishServiceRootPath + " as a Redfish service root",
+			err:  ErrRedfishNotServiceRoot{Address: "198.51.100.5"},
+			want: "bmc: 198.51.100.5 did not answer " + redfishServiceRootPath + " as a Redfish service root",
 		},
 		{
 			name:  "Redfish transport init",
