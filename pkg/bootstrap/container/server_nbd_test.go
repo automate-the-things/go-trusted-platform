@@ -33,7 +33,7 @@ func TestNodeBootArgs_DisklessNBDNode(t *testing.T) {
 	selector := disklessroot.ParamBootModel + "=" + nbd.BootModel
 	server := nbd.ParamServer + "=192.168.1.1:10809"
 
-	args, err := nodeBootArgs(&ManifestEntry{MAC: "dc:a6:32:01:36:c2", Hostname: "nbd-01", BootModel: nbd.BootModel}, set, config)
+	args, err := nodeBootArgs(&ManifestEntry{MAC: "dc:a6:32:00:53:01", Hostname: "nbd-01", BootModel: nbd.BootModel}, set, config)
 	require.NoError(t, err, "an NBD root needs no diskless root in the set")
 	assert.True(t, strings.HasSuffix(args, " "+selector+" "+server), "the node is told its boot model and the export server's listener: %s", args)
 	assert.Contains(t, args, "alpine_start=autoinstall", "it boots the set's installer, which installs onto the export")
@@ -57,7 +57,7 @@ func TestNodeBootArgs_DisklessNBDNode(t *testing.T) {
 }
 
 func TestNodeBootArgs_NBDServerAddress(t *testing.T) {
-	entry := &ManifestEntry{MAC: "dc:a6:32:01:36:c2", Hostname: "nbd-01", BootModel: nbd.BootModel}
+	entry := &ManifestEntry{MAC: "dc:a6:32:00:53:01", Hostname: "nbd-01", BootModel: nbd.BootModel}
 	tests := []struct {
 		listenAddr string
 		want       string
@@ -77,7 +77,7 @@ func TestNodeBootArgs_NBDServerAddress(t *testing.T) {
 }
 
 func TestNodeBootArgs_NBDServerAddressUnknown(t *testing.T) {
-	entry := &ManifestEntry{MAC: "dc:a6:32:01:36:c2", Hostname: "nbd-01", BootModel: nbd.BootModel}
+	entry := &ManifestEntry{MAC: "dc:a6:32:00:53:01", Hostname: "nbd-01", BootModel: nbd.BootModel}
 	for _, config := range []*ServerConfig{
 		{},                                     // no listener and no provisioning address
 		{NBD: NBDConfig{ListenAddr: ":10809"}}, // a wildcard bind and no provisioning address
