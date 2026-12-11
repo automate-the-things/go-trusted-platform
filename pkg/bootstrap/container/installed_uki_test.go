@@ -32,7 +32,7 @@ import (
 
 const (
 	// nbdNodeMAC is nbd-01 in nbdManifest, an x86_64 node by default.
-	nbdNodeMAC = "dc:a6:32:01:36:c2"
+	nbdNodeMAC = "dc:a6:32:00:53:01"
 	// diskNodeMAC is cp-01 in nbdManifest, a disk node.
 	diskNodeMAC = "aa:bb:cc:dd:ee:01"
 )

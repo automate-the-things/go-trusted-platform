@@ -45,7 +45,7 @@ const nbdManifest = `nodes:
   - mac: "aa:bb:cc:dd:ee:01"
     role: "control-plane"
     hostname: "cp-01"
-  - mac: "dc:a6:32:01:36:c2"
+  - mac: "dc:a6:32:00:53:01"
     role: "worker"
     hostname: "nbd-01"
     boot_model: "diskless-nbd"
@@ -161,7 +161,7 @@ func TestServerConfig_ApplyDefaults_NBDNoServerIP(t *testing.T) {
 }
 
 func TestNewNBDServer(t *testing.T) {
-	manifest := &Manifest{Nodes: []ManifestEntry{{MAC: "dc:a6:32:01:36:c2", Hostname: "nbd-01", BootModel: nbd.BootModel}}}
+	manifest := &Manifest{Nodes: []ManifestEntry{{MAC: "dc:a6:32:00:53:01", Hostname: "nbd-01", BootModel: nbd.BootModel}}}
 	config := &ServerConfig{NBD: validNBDConfig(t)}
 
 	server, err := newNBDServer(config, manifest, testLogger())
@@ -202,7 +202,7 @@ func TestNBDVolumes_RefusesAnEmptyVolumeDir(t *testing.T) {
 }
 
 func TestNewNBDServer_Errors(t *testing.T) {
-	manifest := &Manifest{Nodes: []ManifestEntry{{MAC: "dc:a6:32:01:36:c2", Hostname: "nbd-01", BootModel: nbd.BootModel}}}
+	manifest := &Manifest{Nodes: []ManifestEntry{{MAC: "dc:a6:32:00:53:01", Hostname: "nbd-01", BootModel: nbd.BootModel}}}
 
 	t.Run("incomplete config", func(t *testing.T) {
 		config := &ServerConfig{NBD: validNBDConfig(t)}
