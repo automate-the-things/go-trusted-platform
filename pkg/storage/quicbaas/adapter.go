@@ -186,6 +186,63 @@ func (d *GenericDAO[E]) Get(ctx context.Context, id uint64) (E, error) {
 	return entity, nil
 }
 
+// compareAndUpdateAttempts bounds CompareAndUpdate's reads when another
+// writer keeps changing the entity between its read and its save.
+const compareAndUpdateAttempts = 3
+
+// CompareAndUpdate reads the entity, lets mutate change it, and saves the
+// result only while the stored entity is still the one read: one
+// compare-and-set on the store (ConditionalStorage), so the read-check-save
+// is atomic across every process that shares the store. When another writer
+// got there first it reads again and calls mutate on the new state, up to
+// compareAndUpdateAttempts times, then returns ErrConcurrentUpdate. An error
+// from mutate aborts with nothing written and is returned as is. On a store
+// without compare-and-set it writes nothing and returns
+// ErrConditionalSaveUnsupported.
+func (d *GenericDAO[E]) CompareAndUpdate(ctx context.Context, id uint64, mutate func(E) error) error {
+	if err := d.checkContext(ctx, "CompareAndUpdate"); err != nil {
+		return err
+	}
+	conditional, ok := d.storage.(ConditionalStorage)
+	if !ok {
+		return ErrConditionalSaveUnsupported{EntityType: d.entityType}
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, d.requestTimeout)
+	defer cancel()
+
+	for range compareAndUpdateAttempts {
+		stored, found, err := conditional.Get(ctx, d.entityType, id, d.shardID)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return ErrNotFound{EntityType: d.entityType, ID: id}
+		}
+		entity := d.newEntity()
+		if err := datastore.DecodeEntity(stored, entity); err != nil {
+			return ErrDeserializationFailed{EntityType: d.entityType, Cause: err}
+		}
+		if err := mutate(entity); err != nil {
+			return err
+		}
+		entity.SetEntityID(id)
+		data, err := json.Marshal(entity)
+		if err != nil {
+			return ErrSerializationFailed{EntityType: d.entityType, Cause: err}
+		}
+		written, err := conditional.PutIfUnchanged(ctx, d.entityType, id, stored, data, d.shardID)
+		if err != nil {
+			return err
+		}
+		if written {
+			d.logger.Debug("Entity updated", "type", d.entityType, "id", id, "shardID", d.shardID)
+			return nil
+		}
+	}
+	return ErrConcurrentUpdate{EntityType: d.entityType, ID: id}
+}
+
 // Delete removes an entity from QuicBaaS.
 func (d *GenericDAO[E]) Delete(ctx context.Context, entity E) error {
 	if err := d.checkContext(ctx, "Delete"); err != nil {

@@ -18,7 +18,6 @@ import (
 	"errors"
 	"slices"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/dao"
@@ -41,6 +40,14 @@ type ErrEKFirstUseSpent struct {
 
 func (e ErrEKFirstUseSpent) Error() string {
 	return "device: profile " + strconv.FormatUint(e.ProfileID, 10) + " has no first-use EK to pin"
+}
+
+// profileCompareAndUpdater is the conditional save PinFirstUseEK needs: a
+// read-modify-write that stores only while the profile is still the one read,
+// atomically across every control-plane process sharing the store. The
+// quicbaas DeviceProfileDAO has it (GenericDAO.CompareAndUpdate).
+type profileCompareAndUpdater interface {
+	CompareAndUpdate(ctx context.Context, id uint64, mutate func(*entities.DeviceProfile) error) error
 }
 
 // ErrEKCertPEMRequired is returned by PinFirstUseEK without a certificate.
@@ -167,10 +174,6 @@ func validateNetworkPhases(profile *entities.DeviceProfile) error {
 // ProfileService provides business logic for device profile management.
 type ProfileService struct {
 	profileDAO dao.DeviceProfileDAO
-
-	// pinMu makes PinFirstUseEK's read-check-save one step within this
-	// process, so two requests cannot both pin a first-use profile.
-	pinMu sync.Mutex
 }
 
 // NewProfileService creates a new profile service using the provided Datastore.
@@ -523,9 +526,13 @@ func (s *ProfileService) AssignToDeviceWithEK(ctx context.Context, profileID uin
 }
 
 // PinFirstUseEK stores the first EK certificate a bootstrapped node presents
-// on its profile and clears EKFirstUse, in one save. It refuses with
-// ErrEKFirstUseSpent when the stored profile already holds an EK or does not
-// carry the flag, so of two racing requests only one pins. It implements
+// on its profile and clears EKFirstUse, in one conditional save: the store
+// writes only while the profile is still the one read, so of two racing
+// requests only one pins, whichever control-plane process each reaches. It
+// refuses with ErrEKFirstUseSpent when the stored profile already holds an EK
+// or does not carry the flag. On a profile DAO or store without a conditional
+// save it pins nothing and returns an error: a lock in one process would not
+// stop a second process pinning. It implements
 // configdelivery.FirstUseEKPinner.
 func (s *ProfileService) PinFirstUseEK(ctx context.Context, profileID uint64, ekCertPEM string) error {
 	if profileID == 0 {
@@ -535,19 +542,43 @@ func (s *ProfileService) PinFirstUseEK(ctx context.Context, profileID uint64, ek
 		return ErrEKCertPEMRequired{}
 	}
 
-	s.pinMu.Lock()
-	defer s.pinMu.Unlock()
-
-	profile, err := s.profileDAO.Get(ctx, profileID)
-	if err != nil {
-		return &WrappedError{Msg: "failed to get profile for the first-use EK", Err: err}
+	updater, ok := s.profileDAO.(profileCompareAndUpdater)
+	if !ok {
+		return &WrappedError{
+			Msg: "failed to pin the first-use EK",
+			Err: quicbaas.ErrConditionalSaveUnsupported{EntityType: "device profile"},
+		}
 	}
+
+	// mutateErr is the check's own refusal (spent, or an invalid profile),
+	// returned as is; anything else is the store's.
+	var mutateErr error
+	err := updater.CompareAndUpdate(ctx, profileID, func(profile *entities.DeviceProfile) error {
+		mutateErr = pinFirstUseEK(profile, profileID, ekCertPEM)
+		return mutateErr
+	})
+	if err == nil {
+		return nil
+	}
+	if mutateErr != nil {
+		return mutateErr
+	}
+	return &WrappedError{Msg: "failed to pin the first-use EK", Err: err}
+}
+
+// pinFirstUseEK is PinFirstUseEK's check and change on the profile as read:
+// it refuses a spent profile, sets the EK, clears the flag, and runs the
+// validation every profile save runs (saveValidated).
+func pinFirstUseEK(profile *entities.DeviceProfile, profileID uint64, ekCertPEM string) error {
 	if profile.EKCert != "" || !profile.EKFirstUse {
 		return ErrEKFirstUseSpent{ProfileID: profileID}
 	}
 	profile.EKCert = ekCertPEM
 	profile.EKFirstUse = false
-	return s.saveValidated(ctx, profile, "failed to save the first-use EK")
+	if err := validateNetworkPhases(profile); err != nil {
+		return err
+	}
+	return profile.ValidateDICEFields()
 }
 
 // UnassignFromDevice clears a profile's device binding: the EK serial, MAC

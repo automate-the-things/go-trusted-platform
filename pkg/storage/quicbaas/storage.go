@@ -60,6 +60,27 @@ type Storage interface {
 	Query(ctx context.Context, entityType, indexField string, value []byte, shardID uint64) ([]*service.Entity, error)
 }
 
+// ConditionalStorage is a Storage that can write an entity only while its
+// stored bytes are still the ones the caller read: one compare-and-set, atomic
+// across every process that shares the store. A read-check-save that must
+// happen once per entity across a clustered control plane goes through it,
+// never through a lock held in one process.
+//
+// MockStorage implements it. Client and SDKStorage do not yet: the store's
+// compare-and-set is the SDK's Transaction().Execute, a declared gap at the
+// pinned go-quicbaas (#1319, TestFactory_SDKClient_TransactionOperations), so
+// GenericDAO.CompareAndUpdate refuses on them with
+// ErrConditionalSaveUnsupported rather than fall back to an unconditional put.
+type ConditionalStorage interface {
+	Storage
+
+	// PutIfUnchanged stores data only while the entity's stored bytes equal
+	// expected (nil expected: only while the entity does not exist). It
+	// reports whether it wrote; false means another writer got there first
+	// and nothing was written.
+	PutIfUnchanged(ctx context.Context, entityType string, id uint64, expected, data []byte, shardID uint64) (bool, error)
+}
+
 // Ensure SDKStorage implements Storage interface at compile time.
 // SDKStorage is the primary production implementation using the QuicBaaS SDK.
 var _ Storage = (*SDKStorage)(nil)

@@ -41,6 +41,29 @@ func (e ErrNotFound) Error() string {
 	return fmt.Sprintf("entity not found: type=%s, id=%d", e.EntityType, e.ID)
 }
 
+// ErrConditionalSaveUnsupported is returned by GenericDAO.CompareAndUpdate
+// when the store has no compare-and-set (it does not implement
+// ConditionalStorage).
+type ErrConditionalSaveUnsupported struct {
+	EntityType string
+}
+
+func (e ErrConditionalSaveUnsupported) Error() string {
+	return fmt.Sprintf("conditional save unsupported: the store has no compare-and-set for type=%s", e.EntityType)
+}
+
+// ErrConcurrentUpdate is returned by GenericDAO.CompareAndUpdate when another
+// writer changed the entity between the read and the conditional save, on
+// every attempt.
+type ErrConcurrentUpdate struct {
+	EntityType string
+	ID         uint64
+}
+
+func (e ErrConcurrentUpdate) Error() string {
+	return fmt.Sprintf("concurrent update: type=%s, id=%d changed while it was being updated", e.EntityType, e.ID)
+}
+
 // ErrNotFoundByIndex is returned when an entity is not found by index lookup.
 type ErrNotFoundByIndex struct {
 	EntityType string

@@ -14,6 +14,7 @@
 package quicbaas
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"maps"
@@ -131,6 +132,31 @@ func (m *MockStorage) Get(ctx context.Context, entityType string, id uint64, sha
 		}
 	}
 	return nil, false, nil
+}
+
+// PutIfUnchanged implements ConditionalStorage: the compare and the write
+// happen under one lock, so of two callers that read the same bytes only one
+// writes.
+func (m *MockStorage) PutIfUnchanged(ctx context.Context, entityType string, id uint64, expected, data []byte, shardID uint64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.PutError != nil {
+		return false, m.PutError
+	}
+	if !m.started {
+		return false, ErrServerNotStarted{}
+	}
+
+	current, found := m.data[entityType][id]
+	if found != (expected != nil) || !bytes.Equal(current, expected) {
+		return false, nil
+	}
+	if m.data[entityType] == nil {
+		m.data[entityType] = make(map[uint64][]byte)
+	}
+	m.data[entityType][id] = data
+	return true, nil
 }
 
 // Delete removes data from the mock storage.

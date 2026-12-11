@@ -3,6 +3,7 @@ package device
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -10,6 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 )
 
 func newFirstUseProfileService(t *testing.T, profile *entities.DeviceProfile) *ProfileService {
@@ -73,6 +76,78 @@ func TestProfileService_PinFirstUseEK_RaceOnePins(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 1, pinned)
+}
+
+// TestProfileService_PinFirstUseEK_TwoServicesOneStoreOnePins: two
+// control-plane processes are two ProfileServices, each with its own DAO, on
+// one shared store. Racing pins of the same first-use profile, each with its
+// own EK, pin exactly once between them, and the stored EK is the winner's.
+func TestProfileService_PinFirstUseEK_TwoServicesOneStoreOnePins(t *testing.T) {
+	ctx := context.Background()
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
+
+	services := make([]*ProfileService, 2)
+	for i := range services {
+		service, err := NewProfileService(NewDatastore(storage, logging.DefaultLogger()))
+		require.NoError(t, err)
+		services[i] = service
+	}
+	require.NoError(t, services[0].Save(ctx, &entities.DeviceProfile{ID: 7105, Name: "two-nodes", EKFirstUse: true}))
+
+	const perService = 8
+	eks := make([]string, 2*perService)
+	errs := make([]error, len(eks))
+	var wg sync.WaitGroup
+	for i := range eks {
+		eks[i] = fmt.Sprintf("ek-presented-%d", i)
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = services[i%2].PinFirstUseEK(ctx, 7105, eks[i])
+		}(i)
+	}
+	wg.Wait()
+
+	winner := -1
+	for i, err := range errs {
+		if err == nil {
+			require.Equal(t, -1, winner, "requests %d and %d both pinned", winner, i)
+			winner = i
+		}
+	}
+	require.NotEqual(t, -1, winner, "no request pinned: %v", errs)
+
+	for _, service := range services {
+		got, err := service.Get(ctx, 7105)
+		require.NoError(t, err)
+		assert.Equal(t, eks[winner], got.EKCert, "the stored EK is the one whose pin succeeded")
+		assert.False(t, got.EKFirstUse)
+	}
+}
+
+// TestProfileService_PinFirstUseEK_RefusesWithoutConditionalSave: on a store
+// with no compare-and-set the pin is refused and nothing is written, rather
+// than a read-check-save that a second process could race.
+func TestProfileService_PinFirstUseEK_RefusesWithoutConditionalSave(t *testing.T) {
+	ctx := context.Background()
+	mock := quicbaas.NewMockStorage()
+	require.NoError(t, mock.Start(ctx))
+	// Embedding the interface hides PutIfUnchanged: a store with put and get only.
+	plain := struct{ quicbaas.Storage }{mock}
+
+	service, err := NewProfileService(NewDatastore(plain, logging.DefaultLogger()))
+	require.NoError(t, err)
+	require.NoError(t, service.Save(ctx, &entities.DeviceProfile{ID: 7106, Name: "plain-store", EKFirstUse: true}))
+
+	err = service.PinFirstUseEK(ctx, 7106, testEKCertPEM)
+	var unsupported quicbaas.ErrConditionalSaveUnsupported
+	require.ErrorAs(t, err, &unsupported)
+
+	got, err := service.Get(ctx, 7106)
+	require.NoError(t, err)
+	assert.Empty(t, got.EKCert)
+	assert.True(t, got.EKFirstUse, "the profile keeps its first use")
 }
 
 // TestProfileService_PinFirstUseEK_RefusesBadInput: an invalid profile ID or
