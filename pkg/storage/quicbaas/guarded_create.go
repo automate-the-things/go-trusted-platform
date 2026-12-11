@@ -29,14 +29,20 @@ type GuardedCreator interface {
 	// PutIfAbsent stores value at key and reports true when key held no
 	// value; it reports false, and stores nothing, when key already exists.
 	PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error)
+
+	// ReleaseGuarded removes key, so the next PutIfAbsent of it creates it
+	// again. Releasing a key that is not there is not an error.
+	ReleaseGuarded(ctx context.Context, key string) error
 }
 
 var (
+	// *Client is the store pkg/app passes the datastores (dbFactory.Client()).
+	_ GuardedCreator = (*Client)(nil)
 	_ GuardedCreator = (*SDKStorage)(nil)
 	_ GuardedCreator = (*MockStorage)(nil)
 )
 
-// ErrGuardedCreate wraps a store failure of a guarded create.
+// ErrGuardedCreate wraps a store failure of a guarded create or release.
 type ErrGuardedCreate struct {
 	Key string
 	Err error
@@ -48,16 +54,12 @@ func (e *ErrGuardedCreate) Error() string {
 
 func (e *ErrGuardedCreate) Unwrap() error { return e.Err }
 
-// PutIfAbsent creates key in the QuicBaaS ParameterStore with Overwrite
+// guardedCreate creates key in the QuicBaaS ParameterStore with Overwrite
 // false: the ParameterStore refuses the write server-side, with
 // AlreadyExists, when the parameter is there, so the claim holds across
 // every control-plane node sharing the cluster (the pattern of the TOFU pin
 // store, pinStoreBackend.PutIfAbsent).
-func (s *SDKStorage) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
-	if !s.IsStarted() {
-		return false, ErrStorageNotStarted{}
-	}
-	ps := s.sdk.ParameterStore()
+func guardedCreate(ctx context.Context, ps sdkparamstore.Client, key string, value []byte) (bool, error) {
 	if ps == nil {
 		return false, &ErrGuardedCreate{Key: key, Err: ErrNilPinStoreBackend{}}
 	}
@@ -74,6 +76,55 @@ func (s *SDKStorage) PutIfAbsent(ctx context.Context, key string, value []byte) 
 		return false, &ErrGuardedCreate{Key: key, Err: err}
 	}
 	return true, nil
+}
+
+// guardedRelease deletes key from the ParameterStore; a key that is not
+// there is already released.
+func guardedRelease(ctx context.Context, ps sdkparamstore.Client, key string) error {
+	if ps == nil {
+		return &ErrGuardedCreate{Key: key, Err: ErrNilPinStoreBackend{}}
+	}
+	if _, err := ps.DeleteParameter(ctx, &sdkparamstore.DeleteParameterRequest{Path: key}); err != nil {
+		if quicbaasErrors.IsNotFound(err) || isPinNotFoundString(err) {
+			return nil
+		}
+		return &ErrGuardedCreate{Key: key, Err: err}
+	}
+	return nil
+}
+
+// PutIfAbsent creates key in the cluster's ParameterStore, once.
+func (c *Client) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	sdk := c.SDK()
+	if sdk == nil {
+		return false, ErrServerNotStarted{}
+	}
+	return guardedCreate(c.ensureDeadline(ctx), sdk.ParameterStore(), key, value)
+}
+
+// ReleaseGuarded removes a key PutIfAbsent created.
+func (c *Client) ReleaseGuarded(ctx context.Context, key string) error {
+	sdk := c.SDK()
+	if sdk == nil {
+		return ErrServerNotStarted{}
+	}
+	return guardedRelease(c.ensureDeadline(ctx), sdk.ParameterStore(), key)
+}
+
+// PutIfAbsent creates key in the cluster's ParameterStore, once.
+func (s *SDKStorage) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if !s.IsStarted() {
+		return false, ErrStorageNotStarted{}
+	}
+	return guardedCreate(ctx, s.sdk.ParameterStore(), key, value)
+}
+
+// ReleaseGuarded removes a key PutIfAbsent created.
+func (s *SDKStorage) ReleaseGuarded(ctx context.Context, key string) error {
+	if !s.IsStarted() {
+		return ErrStorageNotStarted{}
+	}
+	return guardedRelease(ctx, s.sdk.ParameterStore(), key)
 }
 
 // PutIfAbsent creates key in the mock's guarded keyspace under its lock, so
@@ -93,4 +144,24 @@ func (m *MockStorage) PutIfAbsent(_ context.Context, key string, value []byte) (
 	}
 	m.guarded[key] = append([]byte(nil), value...)
 	return true, nil
+}
+
+// ReleaseGuarded removes key from the mock's guarded keyspace. DeleteError
+// injects a failure.
+func (m *MockStorage) ReleaseGuarded(_ context.Context, key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.DeleteError != nil {
+		return &ErrGuardedCreate{Key: key, Err: m.DeleteError}
+	}
+	delete(m.guarded, key)
+	return nil
+}
+
+// HasGuarded reports whether key is held in the mock's guarded keyspace.
+func (m *MockStorage) HasGuarded(key string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.guarded[key]
+	return ok
 }

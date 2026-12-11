@@ -229,8 +229,30 @@ func (s *ProfileService) saveValidated(ctx context.Context, profile *entities.De
 	if err := profile.ValidateDICEFields(); err != nil {
 		return err
 	}
+	// A profile written armed for first use (a seed, a reseed, an admin
+	// re-arm) gives back any earlier claim on its first-use pin key, so the
+	// next EK to present itself can be pinned. The claim is released before
+	// the save: a failed save leaves the stored profile as it was, and a
+	// stored pinned profile refuses a pin on its own.
+	if profile.EKFirstUse && profile.EKCert == "" {
+		if err := s.releaseFirstUseClaim(ctx, profile.ID); err != nil {
+			return err
+		}
+	}
 
 	return s.save(ctx, profile, msg)
+}
+
+// releaseFirstUseClaim removes the profile's first-use pin key. A store
+// without the guarded create holds no claim.
+func (s *ProfileService) releaseFirstUseClaim(ctx context.Context, profileID uint64) error {
+	if s.firstUse == nil {
+		return nil
+	}
+	if err := s.firstUse.ReleaseGuarded(ctx, FirstUseEKPinKey(profileID)); err != nil {
+		return &WrappedError{Msg: "failed to release the first-use EK claim", Err: err}
+	}
+	return nil
 }
 
 // save is the one call to profileDAO.Save in this file, which is what makes
@@ -272,7 +294,9 @@ func (s *ProfileService) Delete(ctx context.Context, profile *entities.DevicePro
 		return &WrappedError{Msg: "failed to delete profile", Err: err}
 	}
 
-	return nil
+	// A deleted profile leaves no first-use claim behind for a profile
+	// created again under its ID.
+	return s.releaseFirstUseClaim(ctx, profile.ID)
 }
 
 // Update updates an existing device profile. An empty TLSServerName keeps
@@ -548,8 +572,9 @@ func FirstUseEKPinKey(profileID uint64) string {
 // claim is a guarded create of FirstUseEKPinKey in the shared store, taken
 // before the save: the store creates the key for one caller only, so of two
 // racing requests, in one process or on two control-plane nodes, only one
-// pins. The key is never released, so a claim whose save then fails leaves
-// the profile unpinned and refusing; it fails closed. A store without a
+// pins. A claim whose save fails is released, and a profile saved armed
+// again (a reseed) or deleted releases its key, so the next EK to present
+// itself can be pinned. A store without a
 // guarded create refuses with ErrEKFirstUseUnguarded. It implements
 // configdelivery.FirstUseEKPinner.
 func (s *ProfileService) PinFirstUseEK(ctx context.Context, profileID uint64, ekCertPEM string) error {
@@ -579,7 +604,15 @@ func (s *ProfileService) PinFirstUseEK(ctx context.Context, profileID uint64, ek
 	}
 	profile.EKCert = ekCertPEM
 	profile.EKFirstUse = false
-	return s.saveValidated(ctx, profile, "failed to save the first-use EK")
+	if err := s.saveValidated(ctx, profile, "failed to save the first-use EK"); err != nil {
+		// Nothing was pinned: give the claim back so the profile is not
+		// left refusing every EK.
+		if relErr := s.releaseFirstUseClaim(ctx, profileID); relErr != nil {
+			return errors.Join(err, relErr)
+		}
+		return err
+	}
+	return nil
 }
 
 // UnassignFromDevice clears a profile's device binding: the EK serial, MAC
