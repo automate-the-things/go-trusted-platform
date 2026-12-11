@@ -712,7 +712,9 @@ func TestSelectionProblems_Mutations(t *testing.T) {
 			return inSelectionStep(t, b, "push)\n", "push|schedule)\n")
 		}, "event case has the arms"},
 		{"a workflow_dispatch run let through", func(b string) string {
-			return inSelectionStep(t, b, "            *)\n", "            workflow_dispatch) ;;\n            *)\n")
+			// v1.86.1: anchored on the event case's own `*)` arm; the
+			// CI_RUNNER_POOL value check before it has a `*)` arm too.
+			return inSelectionStep(t, b, "            *)\n              hosted_only ", "            workflow_dispatch) ;;\n            *)\n              hosted_only ")
 		}, "event case has the arms"},
 		{"pull_request_target let through with the fork check", func(b string) string {
 			return inSelectionStep(t, b, "pull_request)\n", "pull_request|pull_request_target)\n")
