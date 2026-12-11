@@ -505,7 +505,9 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *ipam.AllocationRequ
 	// An expired or released record keeps its entity (and its unique
 	// Address index entry) until it is deleted: such an address is free to
 	// hand out, but the record must give way first, as in AllocateSpecific,
-	// or SaveIfAbsent refuses it and the address is lost for good.
+	// or SaveIfAbsent refuses it and the address is lost for good. The
+	// give-way is a compare-and-delete on the exact stale record, so it
+	// never removes a holder another caller wrote since the listing.
 	allocatedIPs := make(map[netip.Addr]bool)
 	staleIPs := make(map[netip.Addr]bool)
 	for _, alloc := range allocations {
@@ -519,21 +521,28 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *ipam.AllocationRequ
 	// Find the next free, unreserved address in the dynamic window. With
 	// the entity store, a save that loses the address to a concurrent
 	// allocation marks it taken and tries the next one: SaveIfAbsent on the
-	// unique Address index never hands one address out twice.
+	// unique Address index never hands one address out twice. A give-way
+	// that finds the stale record replaced likewise marks the address
+	// taken.
 	_, last, _ := pool.DynamicOffsets()
 	for {
 		alloc, err := d.nextAllocation(pool, req, allocatedIPs, last)
 		if err != nil {
 			return nil, err
 		}
+		var conflict *ipam.ErrIPConflict
 		if staleIPs[alloc.IP] {
-			if err := d.allocs.release(ctx, alloc.IP); err != nil {
+			delete(staleIPs, alloc.IP)
+			if err := d.allocs.giveWay(ctx, alloc.IP); err != nil {
+				if errors.As(err, &conflict) {
+					// Another caller took the address since the listing.
+					allocatedIPs[alloc.IP] = true
+					continue
+				}
 				return nil, err
 			}
-			delete(staleIPs, alloc.IP)
 		}
 		err = d.commitAllocation(ctx, pool, alloc)
-		var conflict *ipam.ErrIPConflict
 		if errors.As(err, &conflict) {
 			allocatedIPs[alloc.IP] = true
 			continue
@@ -686,10 +695,13 @@ func (d *QuicBaaSBackend) AllocateSpecific(ctx context.Context, req *ipam.Alloca
 		alloc.ExpiresAt = now.Add(pool.DefaultLeaseDuration)
 	}
 
-	// A record that is not active (expired) gives way; SaveIfAbsent on
-	// the unique Address index then lets one request hold the address.
+	// A record that is not active (expired) gives way by a
+	// compare-and-delete on the exact stale record, so a holder another
+	// request wrote since the read above is kept (ErrIPConflict);
+	// SaveIfAbsent on the unique Address index then lets one request hold
+	// the address.
 	if existing != nil && existing.Status != ipam.AllocationStatusActive {
-		if err := d.allocs.release(ctx, req.RequestedIP); err != nil {
+		if err := d.allocs.giveWay(ctx, req.RequestedIP); err != nil {
 			return nil, err
 		}
 	}
