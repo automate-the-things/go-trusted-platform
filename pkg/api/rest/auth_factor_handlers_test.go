@@ -279,7 +279,7 @@ func TestMTLSProbe_WithCert_NoCA_Returns204(t *testing.T) {
 
 func TestIssueCert_ValidCSR_ReturnsCert(t *testing.T) {
 	testCA := newAuthTestCA(t)
-	router := registerRoutes(newHandlerWithCA(testCA))
+	router := registerRoutes(allowAuthFactorIssuance(newHandlerWithCA(testCA)))
 
 	csrPEM := generateAuthTestCSRPEM(t)
 	body, _ := json.Marshal(IssueMTLSCertRequest{CSRPEM: csrPEM})
@@ -299,7 +299,7 @@ func TestIssueCert_ValidCSR_ReturnsCert(t *testing.T) {
 
 func TestIssueCert_InvalidCSR_Returns400(t *testing.T) {
 	testCA := newAuthTestCA(t)
-	router := registerRoutes(newHandlerWithCA(testCA))
+	router := registerRoutes(allowAuthFactorIssuance(newHandlerWithCA(testCA)))
 
 	body, _ := json.Marshal(IssueMTLSCertRequest{CSRPEM: "not-a-valid-pem"})
 	req := httptest.NewRequest(http.MethodPost,
@@ -314,7 +314,7 @@ func TestIssueCert_InvalidCSR_Returns400(t *testing.T) {
 
 func TestIssueCert_MissingCSRPEM_Returns400(t *testing.T) {
 	testCA := newAuthTestCA(t)
-	router := registerRoutes(newHandlerWithCA(testCA))
+	router := registerRoutes(allowAuthFactorIssuance(newHandlerWithCA(testCA)))
 
 	body, _ := json.Marshal(IssueMTLSCertRequest{CSRPEM: ""})
 	req := httptest.NewRequest(http.MethodPost,
@@ -347,7 +347,7 @@ func TestIssueCert_NoCAService_Returns503(t *testing.T) {
 // signs once one is swapped in, and 503 again when it is taken away.
 func TestAuthFactorHandlers_WithCASource_FollowsTheSwap(t *testing.T) {
 	var current AuthFactorCA
-	h := NewAuthFactorHandlers(nil, nil).WithCASource(func() AuthFactorCA { return current })
+	h := allowAuthFactorIssuance(NewAuthFactorHandlers(nil, nil).WithCASource(func() AuthFactorCA { return current }))
 	router := registerRoutes(h)
 
 	issue := func() *httptest.ResponseRecorder {
@@ -396,23 +396,29 @@ func TestIssueCert_NonAdminOtherUser_Returns403(t *testing.T) {
 }
 
 func TestIssueCert_SameUserAsCaller_Succeeds(t *testing.T) {
-	testCA := newAuthTestCA(t)
-	router := registerRoutes(newHandlerWithCA(testCA))
+	issue := func(t *testing.T, h *AuthFactorHandlers) int {
+		router := registerRoutes(h)
+		csrPEM := generateAuthTestCSRPEM(t)
+		body, _ := json.Marshal(IssueMTLSCertRequest{CSRPEM: csrPEM})
+		req := httptest.NewRequest(http.MethodPost,
+			"/api/v1/users/alice/factors/mtls/issue-cert",
+			bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
 
-	csrPEM := generateAuthTestCSRPEM(t)
-	body, _ := json.Marshal(IssueMTLSCertRequest{CSRPEM: csrPEM})
-	req := httptest.NewRequest(http.MethodPost,
-		"/api/v1/users/alice/factors/mtls/issue-cert",
-		bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
+		// Client cert CN matches the URL {id}: that alone grants nothing.
+		leafCert := selfSignedClientCert(t, "alice")
+		req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leafCert}}
+		rr := httptest.NewRecorder()
+		router.ServeHTTP(rr, req)
+		return rr.Code
+	}
 
-	// Client cert CN matches the URL {id}.
-	leafCert := selfSignedClientCert(t, "alice")
-	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leafCert}}
-	rr := httptest.NewRecorder()
-	router.ServeHTTP(rr, req)
-
-	assert.Equal(t, http.StatusCreated, rr.Code)
+	t.Run("no PEP: the matching CN is refused", func(t *testing.T) {
+		assert.Equal(t, http.StatusForbidden, issue(t, newHandlerWithCA(newAuthTestCA(t))))
+	})
+	t.Run("PEP allows the principal", func(t *testing.T) {
+		assert.Equal(t, http.StatusCreated, issue(t, allowAuthFactorIssuance(newHandlerWithCA(newAuthTestCA(t)))))
+	})
 }
 
 // =============================================================================
