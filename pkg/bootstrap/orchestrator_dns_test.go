@@ -110,7 +110,7 @@ func newDNSTestOrchestrator(t *testing.T, cpDNS string) *Orchestrator {
 				Interfaces: []installer.InterfaceConfig{{
 					Name:        "eth0",
 					Type:        installer.InterfaceTypeStatic,
-					IPv4Address: "10.0.0.5/24",
+					IPv4Address: "192.0.2.5/24",
 				}},
 			},
 			{Hostname: "worker-01", Role: RoleWorker, MACs: []string{"aa:bb:cc:dd:ee:02"}},
@@ -159,12 +159,12 @@ func TestOrchestrator_ResolveNodeConfig_UpstreamDNSFollowsTheControlPlanePort(t 
 	}{
 		"configured port": {
 			cpDNS:      "dns:\n  internal:\n    port: 5353\n",
-			wantWorker: "10.0.0.5#5353",
+			wantWorker: "192.0.2.5#5353",
 			wantCP:     "127.0.0.1#5353",
 		},
 		"unset port uses the DNS service default": {
 			cpDNS:      "",
-			wantWorker: "10.0.0.5#9053",
+			wantWorker: "192.0.2.5#9053",
 			wantCP:     "127.0.0.1#9053",
 		},
 	}
@@ -206,12 +206,12 @@ func TestNetworkDNS(t *testing.T) {
 	t.Parallel()
 
 	empty := map[string]interface{}{}
-	networkDNS(empty)["upstream-dns"] = "10.0.0.5#9053"
+	networkDNS(empty)["upstream-dns"] = "192.0.2.5#9053"
 	network, ok := empty["network"].(map[string]interface{})
 	if !ok {
 		t.Fatalf("networkDNS must create the network section, got %v", empty)
 	}
-	if dnsSection, ok := network["dns"].(map[string]interface{}); !ok || dnsSection["upstream-dns"] != "10.0.0.5#9053" {
+	if dnsSection, ok := network["dns"].(map[string]interface{}); !ok || dnsSection["upstream-dns"] != "192.0.2.5#9053" {
 		t.Fatalf("networkDNS must create the dns section it returns, got %v", network)
 	}
 
