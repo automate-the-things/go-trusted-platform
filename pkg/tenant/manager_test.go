@@ -127,6 +127,11 @@ func (m *mockIAMClient) Create(ctx context.Context, req *iam.CreateTenantRequest
 	return tenant, nil
 }
 
+// Provision is unused by these tests; it refuses so a stray call is visible.
+func (m *mockIAMClient) Provision(context.Context, *iam.ProvisionTenantRequest) (*iam.ProvisionTenantResponse, error) {
+	return nil, errors.New("mockIAMClient: Provision not implemented")
+}
+
 func (m *mockIAMClient) Get(ctx context.Context, tenantID string) (*iam.Tenant, error) {
 	if m.getErr != nil {
 		return nil, m.getErr
