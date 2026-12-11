@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"testing"
@@ -65,6 +66,11 @@ func (m *mockIAMClientForServer) Create(ctx context.Context, req *sdkiam.CreateT
 
 	m.tenants[t.ID] = t
 	return t, nil
+}
+
+// Provision is unused by these tests; it refuses so a stray call is visible.
+func (m *mockIAMClientForServer) Provision(context.Context, *sdkiam.ProvisionTenantRequest) (*sdkiam.ProvisionTenantResponse, error) {
+	return nil, errors.New("mockIAMClientForServer: Provision not implemented")
 }
 
 func (m *mockIAMClientForServer) Get(ctx context.Context, tenantID string) (*sdkiam.Tenant, error) {
