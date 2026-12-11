@@ -64,7 +64,8 @@ func NewWorkspaceRoleResolver(client IAMClient) (*WorkspaceRoleResolver, error) 
 // Only an active account is admitted (iamuser.RefusedLifecycle, the rule of
 // go-quicbaas User.CanAuthenticate): a pending, suspended, locked, disabled
 // or deleting account, an unknown lifecycle, and an account IAM reports with
-// no lifecycle and no active status are refused before any role is named.
+// no lifecycle (whatever its status says) are refused before any role is
+// named.
 func (r *WorkspaceRoleResolver) Roles(ctx context.Context, tenantID, subject string) ([]string, error) {
 	user, refused, err := r.workspaceUser(ctx, tenantID, subject)
 	if err != nil {
@@ -128,10 +129,10 @@ func (r *WorkspaceRoleResolver) roleNames(ctx context.Context, tenantID string, 
 // Principal returns the roles subject holds in tenantID's IAM tenant, and
 // whether that tenant admits subject's account. Unlike Roles it tells a
 // user IAM no longer admits from one with no roles, so a session refresh
-// fails closed on the first (#646): a user IAM no longer holds, or holds as
-// suspended, locked, disabled or being deleted, is not found. It admits
-// exactly whom Roles admits (refusedLifecycle), so a login and its refresh
-// never disagree.
+// fails closed on the first (#646): a user IAM no longer holds, or holds in
+// any lifecycle but active (pending, suspended, locked, disabled, deleting,
+// unknown or none), is not found. It admits exactly whom Roles admits
+// (refusedLifecycle), so a login and its refresh never disagree.
 func (r *WorkspaceRoleResolver) Principal(ctx context.Context, tenantID, subject string) ([]string, bool, error) {
 	user, refused, err := r.workspaceUser(ctx, tenantID, subject)
 	if err != nil {
@@ -167,7 +168,8 @@ func (r *WorkspaceRoleResolver) workspaceUser(ctx context.Context, tenantID, sub
 
 // refusedLifecycle names the state that refuses user its workspace roles,
 // or "" when the account is admitted. It is iamuser.RefusedLifecycle, the
-// one rule login, refresh and mTLS share: only an active account is admitted.
+// one rule login, refresh and mTLS share: only lifecycle "active" is
+// admitted; pending and an empty lifecycle are refused.
 func refusedLifecycle(user *iamsdk.User) string {
 	return iamuser.RefusedLifecycle(user)
 }
