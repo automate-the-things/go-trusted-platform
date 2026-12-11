@@ -120,7 +120,7 @@ func TestMACState_BestRemote(t *testing.T) {
 	})
 
 	t.Run("a VTEP's sequence is the highest of its routes", func(t *testing.T) {
-		s := withRemotes(remoteMACRoute(vtepB, "", 1), remoteMACRoute(vtepB, "10.1.0.10", 5), remoteMACRoute(vtepA, "", 5))
+		s := withRemotes(remoteMACRoute(vtepB, "", 1), remoteMACRoute(vtepB, "198.51.100.10", 5), remoteMACRoute(vtepA, "", 5))
 		best, seq := s.bestRemote()
 		assert.Equal(t, vtepA, best, "A ties B at 5 and is lower")
 		assert.Equal(t, uint32(5), seq)
