@@ -124,8 +124,40 @@ func TestBuildEnrollOptions_NoneChanged_ReturnsNil(t *testing.T) {
 	flags := &enrollFlags{}
 	cmd := newEnrollCommand(jsonGetFlags())
 	// No flags set — simulate calling the command with no override args.
-	opts := buildEnrollOptions(cmd, flags)
+	opts, err := buildEnrollOptions(cmd, flags)
+	require.NoError(t, err)
 	assert.Nil(t, opts, "opts must be nil when no override flags are passed")
+}
+
+// TestBuildEnrollOptions_DeviceIDAlone verifies --device-id on its own
+// names the device the enrollment is stamped on.
+func TestBuildEnrollOptions_DeviceIDAlone(t *testing.T) {
+	flags := &enrollFlags{deviceID: "20"}
+	cmd := newEnrollCommand(jsonGetFlags())
+	require.NoError(t, cmd.Flags().Set("device-id", "20"))
+
+	opts, err := buildEnrollOptions(cmd, flags)
+	require.NoError(t, err)
+	require.NotNil(t, opts)
+	assert.Equal(t, uint64(20), opts.DeviceID)
+	assert.Nil(t, opts.ReplaceCertificate)
+	assert.Nil(t, opts.RotatePassword)
+	assert.Nil(t, opts.DNSRegister)
+	assert.Nil(t, opts.DANEPublish)
+}
+
+// TestBuildEnrollOptions_InvalidDeviceID verifies a device ID that is not
+// a decimal uint64 is refused.
+func TestBuildEnrollOptions_InvalidDeviceID(t *testing.T) {
+	flags := &enrollFlags{deviceID: "abc"}
+	cmd := newEnrollCommand(jsonGetFlags())
+	require.NoError(t, cmd.Flags().Set("device-id", "abc"))
+
+	_, err := buildEnrollOptions(cmd, flags)
+	var parseErr ErrDeviceIDParseFailed
+	require.ErrorAs(t, err, &parseErr)
+	assert.Equal(t, "abc", parseErr.Value)
+	assert.Contains(t, parseErr.Error(), "device-id")
 }
 
 func TestBuildEnrollOptions_AllChanged(t *testing.T) {
@@ -143,7 +175,8 @@ func TestBuildEnrollOptions_AllChanged(t *testing.T) {
 	require.NoError(t, cmd.Flags().Set("dns-register", "true"))
 	require.NoError(t, cmd.Flags().Set("dane-publish", "false"))
 
-	opts := buildEnrollOptions(cmd, flags)
+	opts, err := buildEnrollOptions(cmd, flags)
+	require.NoError(t, err)
 	require.NotNil(t, opts)
 
 	require.NotNil(t, opts.ReplaceCertificate)
@@ -164,7 +197,8 @@ func TestBuildEnrollOptions_OnlyOneChanged(t *testing.T) {
 	cmd := newEnrollCommand(jsonGetFlags())
 	require.NoError(t, cmd.Flags().Set("replace-certificate", "true"))
 
-	opts := buildEnrollOptions(cmd, flags)
+	opts, err := buildEnrollOptions(cmd, flags)
+	require.NoError(t, err)
 	require.NotNil(t, opts)
 
 	require.NotNil(t, opts.ReplaceCertificate)
