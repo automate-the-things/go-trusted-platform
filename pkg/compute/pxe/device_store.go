@@ -14,12 +14,16 @@
 package pxe
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"sort"
+	"strconv"
+	"strings"
+	"time"
 )
 
 // PXEDevice is the durable record of one PXE device (ruling 1372 data-store
@@ -114,6 +118,37 @@ func indexKeys(rec *PXEDevice) []string {
 // deviceStore keeps PXE devices durably on a qrdb KV store.
 type deviceStore struct {
 	kv DeviceKV
+	// now stamps MAC claims; tests inject a clock.
+	now func() time.Time
+	// macClaimLease is how long a MAC claim with no device record counts
+	// as in flight. Only an older claim is reclaimed.
+	macClaimLease time.Duration
+}
+
+// defaultMACClaimLease is the lease of a MAC claim whose device record is
+// not written yet: a writer that has not written its record within it is
+// taken for crashed, and its claim may be reclaimed.
+const defaultMACClaimLease = 30 * time.Second
+
+// claimValue is the value of a MAC claim: the owning device ID and the
+// claim's creation time, "<id>@<unix nanoseconds>".
+func claimValue(id string, at time.Time) []byte {
+	return []byte(id + "@" + strconv.FormatInt(at.UnixNano(), 10))
+}
+
+// parseClaim splits a MAC claim value on its last '@'. A value that does
+// not parse (a claim written before claims carried a lease) gives ok=false.
+func parseClaim(v []byte) (id string, at time.Time, ok bool) {
+	s := string(v)
+	i := strings.LastIndexByte(s, '@')
+	if i <= 0 {
+		return "", time.Time{}, false
+	}
+	ns, err := strconv.ParseInt(s[i+1:], 10, 64)
+	if err != nil {
+		return "", time.Time{}, false
+	}
+	return s[:i], time.Unix(0, ns), true
 }
 
 // newDeviceStore returns a device store on kv. Two stores on the same kv see
@@ -122,7 +157,7 @@ func newDeviceStore(kv DeviceKV) (*deviceStore, error) {
 	if kv == nil {
 		return nil, ErrInvalidConfiguration{Field: "device store", Reason: "KV store is nil"}
 	}
-	return &deviceStore{kv: kv}, nil
+	return &deviceStore{kv: kv, now: time.Now, macClaimLease: defaultMACClaimLease}, nil
 }
 
 func deviceKey(id string) string { return pxeDeviceKeyPrefix + id }
@@ -163,7 +198,8 @@ func (s *deviceStore) Create(ctx context.Context, dev *PXEDevice) error {
 		return fmt.Errorf("pxe: encode device %s: %w", rec.ID, err)
 	}
 
-	if err := s.claimMAC(ctx, mac, rec.ID); err != nil {
+	claim, err := s.claimMAC(ctx, mac, rec.ID)
+	if err != nil {
 		return err
 	}
 	// Index entries go in before the record, so a writer that stops in
@@ -171,14 +207,14 @@ func (s *deviceStore) Create(ctx context.Context, dev *PXEDevice) error {
 	// indexes miss. A refused create leaves its entries to that filter too:
 	// another writer of the same ID may own them.
 	if err := s.putIndexes(ctx, &rec); err != nil {
-		if _, relErr := s.kv.CompareAndDelete(ctx, macKey(mac), []byte(rec.ID)); relErr != nil {
+		if _, relErr := s.kv.CompareAndDelete(ctx, macKey(mac), claim); relErr != nil {
 			err = errors.Join(err, fmt.Errorf("pxe: release MAC %s: %w", mac, relErr))
 		}
 		return err
 	}
 	stored, err := s.kv.PutIfAbsent(ctx, deviceKey(rec.ID), body)
 	if err != nil || !stored {
-		if _, relErr := s.kv.CompareAndDelete(ctx, macKey(mac), []byte(rec.ID)); relErr != nil {
+		if _, relErr := s.kv.CompareAndDelete(ctx, macKey(mac), claim); relErr != nil {
 			err = errors.Join(err, fmt.Errorf("pxe: release MAC %s: %w", mac, relErr))
 		}
 		if err != nil {
@@ -186,45 +222,77 @@ func (s *deviceStore) Create(ctx context.Context, dev *PXEDevice) error {
 		}
 		return ErrDeviceAlreadyExists{DeviceID: rec.ID}
 	}
+	// A writer slower than the claim lease may have lost its claim to a
+	// reclaim: the MAC then belongs to the other writer, and this record
+	// goes.
+	current, err := s.kv.Get(ctx, macKey(mac))
+	if err != nil {
+		return fmt.Errorf("pxe: read MAC claim %s: %w", mac, err)
+	}
+	if !bytes.Equal(current, claim) {
+		var errs []error
+		if _, err := s.kv.CompareAndDelete(ctx, deviceKey(rec.ID), body); err != nil {
+			errs = append(errs, fmt.Errorf("pxe: remove device %s: %w", rec.ID, err))
+		}
+		for _, key := range indexKeys(&rec) {
+			if err := s.releaseIndex(ctx, key, rec.ID); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		errs = append(errs, ErrDeviceAlreadyExists{MACAddress: mac})
+		return errors.Join(errs...)
+	}
 	dev.MAC = mac
 	dev.Version = rec.Version
 	return nil
 }
 
-// claimMAC claims mac for id. A claim held by an ID with no device record is
-// stale: a writer stopped between claim and record, or a Delete removed the
-// record but failed to release the claim. claimMAC removes such a claim
-// (only if it still names that ID) and retries the claim once, so a crash
-// never leaves a MAC unregisterable on a durable store.
-func (s *deviceStore) claimMAC(ctx context.Context, mac, id string) error {
+// claimMAC claims mac for id and returns the claim value it wrote. A claim
+// held by an ID with no device record is stale once it is older than the
+// lease: a writer stopped between claim and record, or a Delete removed the
+// record but failed to release the claim. A younger claim with no record is
+// live (its writer may not have written the record yet) and is refused.
+// claimMAC removes a stale claim (only if it still holds the bytes read) and
+// retries the claim once, so a crash never leaves a MAC unregisterable on a
+// durable store.
+func (s *deviceStore) claimMAC(ctx context.Context, mac, id string) ([]byte, error) {
 	key := macKey(mac)
 	for attempt := 0; ; attempt++ {
-		claimed, err := s.kv.PutIfAbsent(ctx, key, []byte(id))
+		claim := claimValue(id, s.now())
+		claimed, err := s.kv.PutIfAbsent(ctx, key, claim)
 		if err != nil {
-			return fmt.Errorf("pxe: claim MAC %s: %w", mac, err)
+			return nil, fmt.Errorf("pxe: claim MAC %s: %w", mac, err)
 		}
 		if claimed {
-			return nil
+			return claim, nil
 		}
 		if attempt > 0 {
-			return ErrDeviceAlreadyExists{MACAddress: mac}
+			return nil, ErrDeviceAlreadyExists{MACAddress: mac}
 		}
-		owner, err := s.kv.Get(ctx, key)
+		current, err := s.kv.Get(ctx, key)
 		if err != nil {
-			return fmt.Errorf("pxe: read MAC claim %s: %w", mac, err)
+			return nil, fmt.Errorf("pxe: read MAC claim %s: %w", mac, err)
 		}
-		if owner == nil {
+		if current == nil {
 			continue // released since the claim attempt
 		}
-		body, err := s.kv.Get(ctx, deviceKey(string(owner)))
+		owner, at, ok := parseClaim(current)
+		if !ok {
+			owner = string(current) // a pre-lease claim: the bare device ID
+		} else if s.now().Sub(at) < s.macClaimLease {
+			// Young and maybe without a record yet: its writer may be
+			// between the claim and the record write.
+			return nil, ErrDeviceAlreadyExists{MACAddress: mac}
+		}
+		body, err := s.kv.Get(ctx, deviceKey(owner))
 		if err != nil {
-			return fmt.Errorf("pxe: read device %s: %w", owner, err)
+			return nil, fmt.Errorf("pxe: read device %s: %w", owner, err)
 		}
 		if body != nil {
-			return ErrDeviceAlreadyExists{MACAddress: mac}
+			return nil, ErrDeviceAlreadyExists{MACAddress: mac}
 		}
-		if _, err := s.kv.CompareAndDelete(ctx, key, owner); err != nil {
-			return fmt.Errorf("pxe: release stale MAC claim %s: %w", mac, err)
+		if _, err := s.kv.CompareAndDelete(ctx, key, current); err != nil {
+			return nil, fmt.Errorf("pxe: release stale MAC claim %s: %w", mac, err)
 		}
 	}
 }
@@ -260,14 +328,18 @@ func (s *deviceStore) GetByMAC(ctx context.Context, mac string) (*PXEDevice, err
 	if err != nil {
 		return nil, err
 	}
-	id, err := s.kv.Get(ctx, macKey(canon))
+	claim, err := s.kv.Get(ctx, macKey(canon))
 	if err != nil {
 		return nil, fmt.Errorf("pxe: read MAC index %s: %w", canon, err)
 	}
-	if id == nil {
+	if claim == nil {
 		return nil, ErrDeviceNotFound{MACAddress: canon}
 	}
-	rec, err := s.Get(ctx, string(id))
+	id, _, ok := parseClaim(claim)
+	if !ok {
+		id = string(claim) // a pre-lease claim: the bare device ID
+	}
+	rec, err := s.Get(ctx, id)
 	var nf ErrDeviceNotFound
 	if errors.As(err, &nf) {
 		return nil, ErrDeviceNotFound{MACAddress: canon}
@@ -355,8 +427,8 @@ func (s *deviceStore) Delete(ctx context.Context, id string) error {
 		return fmt.Errorf("pxe: delete device %s: %w", id, err)
 	}
 	var errs []error
-	if _, err := s.kv.CompareAndDelete(ctx, macKey(rec.MAC), []byte(id)); err != nil {
-		errs = append(errs, fmt.Errorf("pxe: release MAC %s: %w", rec.MAC, err))
+	if err := s.releaseMAC(ctx, rec.MAC, id); err != nil {
+		errs = append(errs, err)
 	}
 	for _, key := range indexKeys(rec) {
 		if err := s.releaseIndex(ctx, key, id); err != nil {
@@ -364,6 +436,30 @@ func (s *deviceStore) Delete(ctx context.Context, id string) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// releaseMAC removes the claim on mac if device id holds it, comparing the
+// exact claim bytes read so a claim taken since is left alone.
+func (s *deviceStore) releaseMAC(ctx context.Context, mac, id string) error {
+	key := macKey(mac)
+	claim, err := s.kv.Get(ctx, key)
+	if err != nil {
+		return fmt.Errorf("pxe: read MAC claim %s: %w", mac, err)
+	}
+	if claim == nil {
+		return nil
+	}
+	owner, _, ok := parseClaim(claim)
+	if !ok {
+		owner = string(claim) // a pre-lease claim: the bare device ID
+	}
+	if owner != id {
+		return nil
+	}
+	if _, err := s.kv.CompareAndDelete(ctx, key, claim); err != nil {
+		return fmt.Errorf("pxe: release MAC %s: %w", mac, err)
+	}
+	return nil
 }
 
 // putIndexes adds rec's state and tenant index entries if absent.
