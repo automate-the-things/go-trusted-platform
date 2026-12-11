@@ -84,6 +84,7 @@ type bmcEnroller interface {
 // enrollFlags holds parsed flag values for the enroll subcommand.
 type enrollFlags struct {
 	profileID          string
+	deviceID           string
 	backupsDir         string
 	replaceCertificate bool
 	rotatePassword     bool
@@ -151,6 +152,7 @@ Examples:
 	}
 
 	cmd.Flags().StringVar(&flags.profileID, "profile-id", "", "BMC profile ID (required)")
+	cmd.Flags().StringVar(&flags.deviceID, "device-id", "", "device ID to stamp the enrollment on (default: the device already enrolled at the profile's BMC host)")
 	cmd.Flags().StringVar(&flags.backupsDir, "backups-dir", "", "directory to persist factory cert and enrollment result (overrides PLATFORMCTL_BACKUPS_DIR)")
 	cmd.Flags().BoolVar(&flags.replaceCertificate, "replace-certificate", false, "override profile: replace the factory TLS certificate")
 	cmd.Flags().BoolVar(&flags.rotatePassword, "rotate-password", false, "override profile: rotate BMC credentials")
@@ -186,7 +188,10 @@ func runEnroll(
 		return ErrProfileIDParseFailed{Value: flags.profileID, Cause: err}
 	}
 
-	opts := buildEnrollOptions(cmd, flags)
+	opts, err := buildEnrollOptions(cmd, flags)
+	if err != nil {
+		return err
+	}
 
 	var enroll bmcEnroller
 	if client != nil {
@@ -226,7 +231,7 @@ func runEnroll(
 // buildEnrollOptions constructs a *bmcsvc.EnrollOptions from the parsed flags.
 // Returns nil when no override flag was explicitly set so the server uses the
 // profile's stored enrollment config defaults unchanged.
-func buildEnrollOptions(cmd *cobra.Command, flags *enrollFlags) *bmcsvc.EnrollOptions {
+func buildEnrollOptions(cmd *cobra.Command, flags *enrollFlags) (*bmcsvc.EnrollOptions, error) {
 	overrideNames := []string{"replace-certificate", "rotate-password", "dns-register", "dane-publish"}
 	anyChanged := false
 	for _, name := range overrideNames {
@@ -236,7 +241,7 @@ func buildEnrollOptions(cmd *cobra.Command, flags *enrollFlags) *bmcsvc.EnrollOp
 		}
 	}
 	if !anyChanged {
-		return nil
+		return nil, nil
 	}
 
 	opts := &bmcsvc.EnrollOptions{}
@@ -256,7 +261,7 @@ func buildEnrollOptions(cmd *cobra.Command, flags *enrollFlags) *bmcsvc.EnrollOp
 		v := flags.danePublish
 		opts.DANEPublish = &v
 	}
-	return opts
+	return opts, nil
 }
 
 // =============================================================================
