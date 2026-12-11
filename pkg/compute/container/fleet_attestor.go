@@ -14,7 +14,6 @@
 package container
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -37,8 +36,8 @@ type FleetDeviceRegistry interface {
 	Save(ctx context.Context, device *entities.Device) error
 }
 
-// FleetBaselineResolver resolves the profile, and so the golden PCR
-// baseline, that governs a device. device.DeviceProfileService satisfies it.
+// FleetBaselineResolver resolves the profile that governs a device; the
+// policy maps the profile to reference values. device.DeviceProfileService satisfies it.
 type FleetBaselineResolver interface {
 	FindProfileForDevice(ctx context.Context, dev *entities.Device) (*entities.DeviceProfile, error)
 }
@@ -61,12 +60,12 @@ type FleetReattestationRequester interface {
 // is optional: without it a drifted host is still quarantined, and the
 // collector's next scheduled pass re-attests it.
 type FleetAttestorConfig struct {
-	// Attestor quotes the host TPM and checks the expected PCRs; the
-	// runtime attestor from NewSDKContainerAttestor.
+	// Attestor quotes the host TPM; the runtime attestor from
+	// NewSDKContainerAttestor.
 	Attestor service.ContainerAttestor
 	// Devices is the device registry; it also records the quarantine.
 	Devices FleetDeviceRegistry
-	// Baselines resolves the golden PCR baseline from the device profile.
+	// Baselines resolves the device's profile.
 	Baselines FleetBaselineResolver
 	// Appraiser is go-quicbaas's Verifier: it appraises the host evidence
 	// against the reference values stored under a name. The platform keeps
@@ -94,26 +93,31 @@ type FleetAttestorConfig struct {
 //     may attest (activated or attested; never quarantined, suspended or
 //     revoked);
 //   - the request must ask for a host-TPM tier (attested or measured);
-//   - the golden PCR values come from the device profile's baseline, and a
-//     request may add PCRs but never override a baseline value;
-//   - the baseline is quoted and checked on its own before any PCR the
-//     request added, so a failing request PCR cannot hide drift;
-//   - a quote that differs from the baseline is drift: a cryptographic
-//     verdict is recorded, the device is moved to quarantine in the
-//     registry, and re-attestation is requested.
+//   - the platform's policy (ReferenceValuesFor) names the reference values
+//     the device's profile is appraised against;
+//   - the host quote is appraised by go-quicbaas's Verifier (HostAppraiser);
+//     the platform keeps no PCR comparison of its own;
+//   - evidence the Verifier finds present and wrong (a cryptographic
+//     failure) is drift: a cryptographic verdict is recorded, the device is
+//     moved to quarantine in the registry, and re-attestation is requested;
+//   - any other failed appraisal, or an appraisal that could not run, is a
+//     refusal that leaves the device's standing alone.
 //
 // Every refusal is a typed error and every path that cannot prove the host
-// matches its baseline fails closed. A pass is not recorded as a device
-// verdict: a host's quote of itself must not readmit it from quarantine.
+// matches its reference values fails closed. A pass is not recorded as a
+// device verdict: a host's quote of itself must not readmit it from
+// quarantine.
 type FleetContainerAttestor struct {
-	attestor  service.ContainerAttestor
-	devices   FleetDeviceRegistry
-	baselines FleetBaselineResolver
-	verdicts  FleetVerdictRecorder
-	reattest  FleetReattestationRequester
-	localID   uint64
-	logger    *slog.Logger
-	now       func() time.Time
+	attestor           service.ContainerAttestor
+	appraiser          orchestration.HostAppraiser
+	referenceValuesFor func(*entities.DeviceProfile) (string, error)
+	devices            FleetDeviceRegistry
+	baselines          FleetBaselineResolver
+	verdicts           FleetVerdictRecorder
+	reattest           FleetReattestationRequester
+	localID            uint64
+	logger             *slog.Logger
+	now                func() time.Time
 }
 
 var _ service.ContainerAttestor = (*FleetContainerAttestor)(nil)
@@ -126,7 +130,11 @@ func NewFleetContainerAttestor(cfg FleetAttestorConfig) (*FleetContainerAttestor
 	case cfg.Devices == nil:
 		return nil, ErrFleetAttestorDependency{Name: "device registry"}
 	case cfg.Baselines == nil:
-		return nil, ErrFleetAttestorDependency{Name: "baseline resolver"}
+		return nil, ErrFleetAttestorDependency{Name: "profile resolver"}
+	case cfg.Appraiser == nil:
+		return nil, ErrFleetAttestorDependency{Name: "host appraiser"}
+	case cfg.ReferenceValuesFor == nil:
+		return nil, ErrFleetAttestorDependency{Name: "reference values policy"}
 	case cfg.Verdicts == nil:
 		return nil, ErrFleetAttestorDependency{Name: "verdict recorder"}
 	case cfg.LocalDeviceID == 0:
@@ -137,14 +145,16 @@ func NewFleetContainerAttestor(cfg FleetAttestorConfig) (*FleetContainerAttestor
 		logger = slog.New(slog.DiscardHandler)
 	}
 	return &FleetContainerAttestor{
-		attestor:  cfg.Attestor,
-		devices:   cfg.Devices,
-		baselines: cfg.Baselines,
-		verdicts:  cfg.Verdicts,
-		reattest:  cfg.Reattest,
-		localID:   cfg.LocalDeviceID,
-		logger:    logger,
-		now:       time.Now,
+		attestor:           cfg.Attestor,
+		appraiser:          cfg.Appraiser,
+		referenceValuesFor: cfg.ReferenceValuesFor,
+		devices:            cfg.Devices,
+		baselines:          cfg.Baselines,
+		verdicts:           cfg.Verdicts,
+		reattest:           cfg.Reattest,
+		localID:            cfg.LocalDeviceID,
+		logger:             logger,
+		now:                time.Now,
 	}, nil
 }
 
@@ -161,46 +171,75 @@ func (a *FleetContainerAttestor) AttestContainer(ctx context.Context, req *servi
 	if err != nil {
 		return nil, err
 	}
-	profile, baseline, err := a.baseline(ctx, dev)
-	if err != nil {
-		return nil, err
-	}
-	expected, err := mergeExpectedPCRs(dev.ID, baseline, req.ExpectedPCRs)
+	profile, name, err := a.referenceValues(ctx, dev)
 	if err != nil {
 		return nil, err
 	}
 
-	// The upstream check reports only the lowest-numbered mismatch, so a
-	// failing request PCR would hide drift in a higher baseline PCR. The
-	// baseline is therefore quoted on its own first; the request's own
-	// PCRs are quoted only once the baseline holds.
 	scoped := *req
 	scoped.DeviceID = strconv.FormatUint(dev.ID, 10)
-	scoped.ExpectedPCRs = baseline
-	resp, err := a.quote(ctx, dev, profile, baseline, &scoped)
+	scoped.ReferenceValues = name
+	resp, err := a.attestor.AttestContainer(ctx, &scoped)
 	if err != nil {
-		return nil, err
-	}
-	if len(expected) > len(baseline) {
-		scoped.ExpectedPCRs = expected
-		if resp, err = a.quote(ctx, dev, profile, baseline, &scoped); err != nil {
-			return nil, err
+		// The runtime attestor may appraise the quote itself; its verdict
+		// is the Verifier's and gets the same answer as ours.
+		var appraisalErr *orchestration.HostAppraisalError
+		if errors.As(err, &appraisalErr) {
+			return nil, a.respond(ctx, dev, profile, name, &orchestration.HostAppraisal{
+				CryptographicFailure: appraisalErr.CryptographicFailure,
+				Failures:             appraisalErr.Failures,
+			})
 		}
+		return nil, ErrFleetAttestationFailed{DeviceID: dev.ID, Reason: "the host could not be attested", Cause: err}
+	}
+	if resp == nil || !resp.Attested {
+		return nil, ErrFleetAttestationFailed{DeviceID: dev.ID, Reason: "the attestor returned no attested result"}
+	}
+
+	appraisal, err := a.appraiser.AppraiseHost(ctx, hostEvidence(name, resp))
+	if err != nil {
+		return nil, ErrFleetAttestationFailed{DeviceID: dev.ID, Reason: "the appraisal could not run", Cause: err}
+	}
+	if appraisal == nil {
+		return nil, ErrFleetAttestationFailed{DeviceID: dev.ID, Reason: "the appraiser returned no verdict"}
+	}
+	if !appraisal.Verified {
+		return nil, a.respond(ctx, dev, profile, name, appraisal)
 	}
 	resp.DeviceID = scoped.DeviceID
 	return resp, nil
 }
 
-// quote runs one upstream attestation and classifies its failure.
-func (a *FleetContainerAttestor) quote(ctx context.Context, dev *entities.Device, profile *entities.DeviceProfile, baseline map[uint32][]byte, req *service.AttestContainerRequest) (*service.AttestContainerResponse, error) {
-	resp, err := a.attestor.AttestContainer(ctx, req)
-	if err != nil {
-		return nil, a.classify(ctx, dev, profile, baseline, err)
+// hostEvidence binds the runtime's quote for the Verifier.
+//
+// SDK gap: the AttestContainerResponse carries no AK certificate, so
+// AKCertificate is left for the Verifier to resolve from its own records.
+func hostEvidence(name string, resp *service.AttestContainerResponse) *orchestration.HostEvidence {
+	evidence := &orchestration.HostEvidence{
+		ReferenceValues: name,
+		Nonce:           resp.Nonce,
+		Quoted:          resp.Quoted,
+		Signature:       resp.Signature,
+		PCRs:            resp.PCRs,
+		EventLog:        resp.EventLog,
+		PCRBank:         resp.PCRBank,
+		LaunchLog:       resp.MeasurementLog,
 	}
-	if resp == nil || !resp.Attested {
-		return nil, ErrFleetAttestationFailed{DeviceID: dev.ID, Reason: "the attestor returned no attested result"}
+	if resp.Measured && resp.MeasurementPCR > 0 {
+		evidence.LaunchPCRs = []uint32{uint32(resp.MeasurementPCR)}
 	}
-	return resp, nil
+	return evidence
+}
+
+// respond is the platform's answer to a failed appraisal. Evidence the
+// Verifier found present and wrong is drift and quarantines the device;
+// anything else is a refusal that leaves the device's standing alone,
+// because absence of evidence is not failed attestation.
+func (a *FleetContainerAttestor) respond(ctx context.Context, dev *entities.Device, profile *entities.DeviceProfile, name string, appraisal *orchestration.HostAppraisal) error {
+	if appraisal.CryptographicFailure {
+		return a.quarantine(ctx, dev, profile, name, appraisal)
+	}
+	return ErrFleetAppraisalRefused{DeviceID: dev.ID, ReferenceValues: name, Failures: appraisal.Failures}
 }
 
 // checkTrustLevel refuses a tier that does not quote the host TPM: without
@@ -244,70 +283,46 @@ func (a *FleetContainerAttestor) attestableDevice(ctx context.Context, raw strin
 	return dev, nil
 }
 
-// baseline resolves the device profile's golden PCR values. A device with
-// no profile, or a profile with no baseline, cannot be attested here: the
-// fleet path never captures a baseline on first use.
-func (a *FleetContainerAttestor) baseline(ctx context.Context, dev *entities.Device) (*entities.DeviceProfile, map[uint32][]byte, error) {
+// referenceValues resolves the device's profile and asks the platform
+// policy which reference values govern it. A device with no profile, or a
+// profile the policy maps to no reference values, cannot be attested here.
+func (a *FleetContainerAttestor) referenceValues(ctx context.Context, dev *entities.Device) (*entities.DeviceProfile, string, error) {
 	profile, err := a.baselines.FindProfileForDevice(ctx, dev)
 	if err != nil {
-		return nil, nil, ErrFleetBaselineUnavailable{DeviceID: dev.ID, Reason: "no profile resolves for the device", Cause: err}
+		return nil, "", ErrFleetBaselineUnavailable{DeviceID: dev.ID, Reason: "no profile resolves for the device", Cause: err}
 	}
-	if profile == nil || profile.PCRBaseline == nil || len(profile.PCRBaseline.Values) == 0 {
-		return nil, nil, ErrFleetBaselineUnavailable{DeviceID: dev.ID, Reason: "the device profile records no PCR baseline"}
+	if profile == nil {
+		return nil, "", ErrFleetBaselineUnavailable{DeviceID: dev.ID, Reason: "no profile resolves for the device"}
 	}
-	golden := make(map[uint32][]byte, len(profile.PCRBaseline.Values))
-	for index, value := range profile.PCRBaseline.Values {
-		if index < 0 || index > orchestration.MaxPCRIndex || len(value) == 0 {
-			return nil, nil, ErrFleetBaselineUnavailable{
-				DeviceID: dev.ID,
-				Reason:   fmt.Sprintf("profile %d records an unusable value for PCR %d", profile.ID, index),
-			}
-		}
-		golden[uint32(index)] = value
+	name, err := a.referenceValuesFor(profile)
+	if err != nil {
+		return nil, "", ErrFleetBaselineUnavailable{DeviceID: dev.ID, Reason: fmt.Sprintf("profile %d maps to no reference values", profile.ID), Cause: err}
 	}
-	return profile, golden, nil
-}
-
-// mergeExpectedPCRs adds the request's PCRs to the baseline. A request may
-// pin further registers but never relax a baseline value.
-func mergeExpectedPCRs(deviceID uint64, baseline, requested map[uint32][]byte) (map[uint32][]byte, error) {
-	merged := make(map[uint32][]byte, len(baseline)+len(requested))
-	for index, value := range baseline {
-		merged[index] = value
+	if name == "" {
+		return nil, "", ErrFleetBaselineUnavailable{DeviceID: dev.ID, Reason: fmt.Sprintf("profile %d maps to no reference values", profile.ID)}
 	}
-	for index, value := range requested {
-		if golden, ok := baseline[index]; ok {
-			if !bytes.Equal(golden, value) {
-				return nil, ErrFleetBaselineConflict{DeviceID: deviceID, Index: index}
-			}
-			continue
-		}
-		merged[index] = value
-	}
-	return merged, nil
-}
-
-// classify turns an attestor failure into the fleet's answer. Only a
-// baseline register that quotes a different value is drift; every other
-// failure is a refusal that leaves the device's standing alone, because
-// absence of evidence is not failed attestation.
-func (a *FleetContainerAttestor) classify(ctx context.Context, dev *entities.Device, profile *entities.DeviceProfile, baseline map[uint32][]byte, err error) error {
-	var mismatch *orchestration.PCRMismatchError
-	if !errors.As(err, &mismatch) {
-		return ErrFleetAttestationFailed{DeviceID: dev.ID, Reason: "the host could not be attested", Cause: err}
-	}
-	if _, golden := baseline[mismatch.Index]; !golden {
-		return ErrFleetPCRPolicyMismatch{DeviceID: dev.ID, Index: mismatch.Index, Cause: err}
-	}
-	return a.quarantine(ctx, dev, profile, mismatch.Index, err)
+	return profile, name, nil
 }
 
 // quarantine records the drift as a cryptographic failure verdict, moves
 // the device to quarantine, and asks the collector to re-attest it. A step
 // that fails does not stop the next: each is reported on the drift error.
-func (a *FleetContainerAttestor) quarantine(ctx context.Context, dev *entities.Device, profile *entities.DeviceProfile, index uint32, mismatch error) error {
-	reason := fmt.Sprintf("container attestation: PCR %d differs from the profile's golden baseline", index)
-	drift := ErrFleetHostDrift{DeviceID: dev.ID, Index: index, Mismatch: mismatch}
+func (a *FleetContainerAttestor) quarantine(ctx context.Context, dev *entities.Device, profile *entities.DeviceProfile, name string, appraisal *orchestration.HostAppraisal) error {
+	reason := fmt.Sprintf("container attestation: the Verifier found the host's evidence wrong against reference values %q", name)
+	drift := ErrFleetHostDrift{
+		DeviceID:        dev.ID,
+		ReferenceValues: name,
+		Failures:        appraisal.Failures,
+		Mismatch: &orchestration.HostAppraisalError{
+			ReferenceValues:      name,
+			CryptographicFailure: true,
+			Failures:             appraisal.Failures,
+		},
+	}
+	baselineSource := ""
+	if profile.PCRBaseline != nil {
+		baselineSource = string(profile.PCRBaseline.Source)
+	}
 	drift.VerdictErr = a.verdicts.RecordDeviceVerdict(ctx, verdict.DeviceVerdict{
 		DeviceID:       dev.ID,
 		TenantID:       dev.TenantID,
@@ -316,7 +331,7 @@ func (a *FleetContainerAttestor) quarantine(ctx context.Context, dev *entities.D
 		Passed:         false,
 		Cryptographic:  true,
 		Reason:         reason,
-		BaselineSource: string(profile.PCRBaseline.Source),
+		BaselineSource: baselineSource,
 		ProfileID:      profile.ID,
 		AttestedAt:     a.now().UTC(),
 	})
@@ -325,7 +340,7 @@ func (a *FleetContainerAttestor) quarantine(ctx context.Context, dev *entities.D
 		drift.ReattestErr = a.reattest.Refresh(strconv.FormatUint(dev.ID, 10))
 	}
 	a.logger.Error("container attestation found host drift",
-		"device_id", dev.ID, "pcr", index, "verdict_error", drift.VerdictErr,
+		"device_id", dev.ID, "reference_values", name, "verdict_error", drift.VerdictErr,
 		"quarantine_error", drift.QuarantineErr, "reattest_error", drift.ReattestErr)
 	return drift
 }
@@ -459,8 +474,8 @@ func (e ErrFleetDeviceCannotAttest) Error() string {
 	return fmt.Sprintf("container fleet attestor: device %d is %s and may not attest containers", e.DeviceID, e.State)
 }
 
-// ErrFleetBaselineUnavailable is returned when no golden PCR baseline
-// governs the device.
+// ErrFleetBaselineUnavailable is returned when no reference values govern
+// the device: it has no profile, or the policy maps its profile to none.
 type ErrFleetBaselineUnavailable struct {
 	DeviceID uint64
 	Reason   string
@@ -469,7 +484,7 @@ type ErrFleetBaselineUnavailable struct {
 
 // Error implements the error interface.
 func (e ErrFleetBaselineUnavailable) Error() string {
-	msg := fmt.Sprintf("container fleet attestor: no golden PCR baseline for device %d: %s", e.DeviceID, e.Reason)
+	msg := fmt.Sprintf("container fleet attestor: no reference values for device %d: %s", e.DeviceID, e.Reason)
 	if e.Cause != nil {
 		msg += ": " + e.Cause.Error()
 	}
@@ -481,35 +496,42 @@ func (e ErrFleetBaselineUnavailable) Unwrap() error {
 	return e.Cause
 }
 
-// ErrFleetBaselineConflict is returned when the request expects a value for
-// a baseline PCR that differs from the baseline's.
-type ErrFleetBaselineConflict struct {
-	DeviceID uint64
-	Index    uint32
+// ErrFleetAppraisalRefused is returned when the Verifier did not verify the
+// host's evidence but found nothing present and wrong. It is a refusal, not
+// drift: the device is not quarantined.
+type ErrFleetAppraisalRefused struct {
+	DeviceID        uint64
+	ReferenceValues string
+	Failures        []orchestration.HostAppraisalFailure
 }
 
 // Error implements the error interface.
-func (e ErrFleetBaselineConflict) Error() string {
-	return fmt.Sprintf("container fleet attestor: the request expects a value for PCR %d that differs from device %d's golden baseline", e.Index, e.DeviceID)
+func (e ErrFleetAppraisalRefused) Error() string {
+	msg := fmt.Sprintf("container fleet attestor: device %d was not verified against reference values %q", e.DeviceID, e.ReferenceValues)
+	for _, f := range e.Failures {
+		msg += fmt.Sprintf("; %s %s: %s", f.Check, f.Outcome, f.Reason)
+	}
+	return msg
 }
 
-// ErrFleetHostDrift is returned when the host quotes a baseline PCR with a
-// value other than the golden one. The drift verdict was recorded unless
-// VerdictErr says otherwise, the device was moved to quarantine unless
-// QuarantineErr says otherwise, and re-attestation was requested unless
-// ReattestErr says otherwise.
+// ErrFleetHostDrift is returned when the Verifier finds the host's evidence
+// present and wrong against its reference values. The drift verdict was
+// recorded unless VerdictErr says otherwise, the device was moved to
+// quarantine unless QuarantineErr says otherwise, and re-attestation was
+// requested unless ReattestErr says otherwise.
 type ErrFleetHostDrift struct {
-	DeviceID      uint64
-	Index         uint32
-	Mismatch      error
-	VerdictErr    error
-	QuarantineErr error
-	ReattestErr   error
+	DeviceID        uint64
+	ReferenceValues string
+	Failures        []orchestration.HostAppraisalFailure
+	Mismatch        error
+	VerdictErr      error
+	QuarantineErr   error
+	ReattestErr     error
 }
 
 // Error implements the error interface.
 func (e ErrFleetHostDrift) Error() string {
-	msg := fmt.Sprintf("container fleet attestor: device %d drifted from its golden baseline at PCR %d", e.DeviceID, e.Index)
+	msg := fmt.Sprintf("container fleet attestor: device %d drifted from reference values %q", e.DeviceID, e.ReferenceValues)
 	if e.VerdictErr != nil {
 		msg += "; the drift verdict was not recorded: " + e.VerdictErr.Error()
 	}
@@ -548,25 +570,6 @@ func (e ErrFleetQuarantineFailed) Error() string {
 
 // Unwrap returns the registry or state-transition failure.
 func (e ErrFleetQuarantineFailed) Unwrap() error {
-	return e.Cause
-}
-
-// ErrFleetPCRPolicyMismatch is returned when a PCR the request added, not
-// one from the baseline, quotes a different value. The caller's policy
-// failed; the device's standing is unchanged.
-type ErrFleetPCRPolicyMismatch struct {
-	DeviceID uint64
-	Index    uint32
-	Cause    error
-}
-
-// Error implements the error interface.
-func (e ErrFleetPCRPolicyMismatch) Error() string {
-	return fmt.Sprintf("container fleet attestor: device %d PCR %d does not match the value the request expects: %v", e.DeviceID, e.Index, e.Cause)
-}
-
-// Unwrap returns the PCR mismatch.
-func (e ErrFleetPCRPolicyMismatch) Unwrap() error {
 	return e.Cause
 }
 
