@@ -38,6 +38,9 @@ test.describe('The invitee page against the real platformd', () => {
   test('the join page reads the invitation by its token', async ({ browser, baseURL, sdk }) => {
     const { email, token } = await seedInvitation(sdk, 'invitee');
     const served = await sdk.invitation.getByToken(token);
+    expect(served.success, `invitation.getByToken: ${JSON.stringify(served.error)}`).toBeTruthy();
+    const record = served.data?.invitation;
+    expect(record, 'GET /api/v1/invitations/token/{token} returns the invitation').toBeTruthy();
 
     const context = await browser.newContext({ baseURL, ignoreHTTPSErrors: true });
     try {
@@ -45,15 +48,10 @@ test.describe('The invitee page against the real platformd', () => {
       await page.goto(`/auth/webauthn?invitation=${encodeURIComponent(token)}`);
       await expect(page.getByRole('heading', { name: 'Join Workspace' })).toBeVisible();
 
-      if (!served.success || !served.data?.invitation) {
-        await expect(page.getByRole('alert').filter({ hasText: SUMMARY_ERROR })).toBeVisible();
-        return;
-      }
-      const record = served.data.invitation;
       const summary = page.getByTestId('invitation-summary');
       await expect(summary).toBeVisible();
       await expect(summary).toContainText(email);
-      await expect(summary).toContainText(record.role);
+      await expect(summary).toContainText(String(record?.role ?? ''));
     } finally {
       await context.close();
     }
@@ -74,10 +72,7 @@ test.describe('The invitee page against the real platformd', () => {
   test('registering from the invite link accepts the invitation', async ({ browser, baseURL, sdk }) => {
     const { email, token, id } = await seedInvitation(sdk, 'joiner');
     const before = await sdk.invitation.getByToken(token);
-    test.skip(
-      !before.success,
-      `GET /api/v1/invitations/token/{token} is not served: ${JSON.stringify(before.error)}`,
-    );
+    expect(before.success, `GET /api/v1/invitations/token/{token}: ${JSON.stringify(before.error)}`).toBeTruthy();
 
     const context = await authenticatedContext(
       await browser.newContext({ baseURL, ignoreHTTPSErrors: true }),

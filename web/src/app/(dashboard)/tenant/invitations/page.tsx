@@ -67,8 +67,6 @@ const statusColors: Record<InvitationStatus, "secondary" | "default" | "destruct
   revoked: "outline",
 };
 
-// #2033: a control whose op the server does not offer is disabled, with the
-// server's reason as its title.
 // Normalises the server's protobuf status enum (`INVITATION_STATUS_PENDING`)
 // to the lower-case strings the UI uses for filtering, badge colors and
 // per-row actions.
@@ -81,6 +79,8 @@ function normalizeStatus(raw: unknown): InvitationStatus {
   return raw as InvitationStatus;
 }
 
+// #2033: a control whose op the server does not offer is disabled, with the
+// server's reason as its title.
 function gateProps(gate: CapabilityAnswer) {
   return {
     disabled: !gate.enabled,
