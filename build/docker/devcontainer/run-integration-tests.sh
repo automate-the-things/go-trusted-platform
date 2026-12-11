@@ -934,10 +934,12 @@ warm_target() {
 }
 
 # warm_test_binaries <out-root>: warm_target every target, IT_WARM_JOBS
-# (default 4) at a time, each into its own output directory; a target's log
-# prints when it finishes.
+# (default 1) at a time, each into its own output directory; a target's log
+# prints when it finishes. One go command already uses every CPU: on a
+# 4-CPU hosted runner, 4 targets at once beside the daemon build took the
+# warm stage from 17.3 to 19.9 minutes, so more is for larger hosts only.
 warm_test_binaries() {
-    local out_root="$1" max="${IT_WARM_JOBS:-4}" target pid running=0
+    local out_root="$1" max="${IT_WARM_JOBS:-1}" target pid running=0
     local -A log_of=()
     for target in "${ALL_TARGETS[@]}" compute; do
         while [ "$running" -ge "$max" ]; do
@@ -969,17 +971,15 @@ warm_build_cache() {
         export GOCACHE="${WARM_CACHE_DIR}"
     fi
     echo "=== Warming the build cache (${GOCACHE}) ==="
-    # The test binaries compile in the background while the daemon binaries
-    # build, both from the build directory build_binaries picks.
-    select_platform_build_dir
-    cd "$PLATFORM_BUILD_DIR" || exit 1
-    local out_root tests_pid
-    out_root="$(mktemp -d)"
-    warm_test_binaries "${out_root}" &
-    tests_pid=$!
+    # The daemon binaries, then the test binaries from the build directory
+    # build_binaries picked.
     build_binaries
     prepare_iso_customize
-    wait "${tests_pid}"
+    select_platform_build_dir
+    cd "$PLATFORM_BUILD_DIR" || exit 1
+    local out_root
+    out_root="$(mktemp -d)"
+    warm_test_binaries "${out_root}"
     rm -rf "${out_root}"
     # The binaries are rebuilt from the cache by each run, into its own /tmp.
     rm -f /tmp/platformd /tmp/platformctl /tmp/gatewayd /tmp/platform-initrd
