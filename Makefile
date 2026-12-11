@@ -2382,12 +2382,20 @@ APT_REFRESH ?= $(eval APT_REFRESH := $$(shell scripts/apt-refresh-key.sh))$(APT_
 # argument is passed so the integration stages take it as the template does.
 APK_INDEX_SUM ?=
 
-# GO_BUILD_PROXY is passed only when the caller sets it, and quoted, because
-# CI's value uses the | separator (handbook devcontainer.md section 4,
-# ci-template v1.29.5).
+# GO_BUILD_PROXY, when the caller sets it (CI: <DEVCACHE_GOPROXY>|https://
+# proxy.golang.org), reaches the build only as the BuildKit secret goproxy,
+# read from the exported variable, never as a build argument: BuildKit records
+# a build argument in the history of every RUN in its scope (handbook
+# devcontainer.md section 4, ci-template v1.85.3), and the value never appears
+# on the docker command line. Deviation from the handbook's reference
+# fragment (a private temporary file removed by an EXIT trap, src=): the
+# secret's source is the exported variable (env=), which keeps the value off
+# the command line, out of shell history and off the disk, with no file to
+# clean up. make check-devcontainer-goproxy (in lint-gates) proves it.
+export GO_BUILD_PROXY
 DEVCONTAINER_BUILD_ARGS = --build-arg GO_IMAGE=$(GO_IMAGE) \
 	--build-arg APT_REFRESH=$(APT_REFRESH) \
-	$(if $(GO_BUILD_PROXY),--build-arg "GO_BUILD_PROXY=$(GO_BUILD_PROXY)") \
+	$(if $(GO_BUILD_PROXY),--secret id=goproxy$(comma)env=GO_BUILD_PROXY) \
 	$(if $(wildcard $(MODULE_ENV_FILE)),--secret id=gomodauth$(comma)src=$(MODULE_ENV_FILE)) \
 	-f $(DEVCONTAINER_DOCKERFILE)
 
@@ -3380,7 +3388,13 @@ endif
 
 .PHONY: lint-gates
 ## lint-gates: The repo's grep gates; CI runs them in the Lint Gates job beside Lint (ci-template v1.27)
-lint-gates: check-insecure-tls
+lint-gates: check-insecure-tls check-devcontainer-goproxy
+
+.PHONY: check-devcontainer-goproxy
+## check-devcontainer-goproxy: The module proxy reaches the devcontainer builds only as the BuildKit secret goproxy, never as a build arg or ENV (#2953)
+check-devcontainer-goproxy:
+	@echo "$(CYAN)$(BOLD)→ Checking GO_BUILD_PROXY reaches the devcontainer builds only as a secret...$(RESET)"
+	@env -u MAKEFLAGS -u MAKELEVEL -u GO_BUILD_PROXY bash scripts/devcontainer-goproxy-test.sh
 
 .PHONY: check-insecure-tls
 ## check-insecure-tls: Enforce InsecureSkipVerify allowlist (fails on unapproved use)
