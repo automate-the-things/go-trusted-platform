@@ -3,6 +3,7 @@ package backends
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"strconv"
@@ -43,6 +44,14 @@ type compareAndDeleter interface {
 	CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
 }
 
+// ErrStoreNotAtomic refuses, at start-up, a qrdb entity store without
+// go-qrdb's atomic writes (CompareAndDelete, SaveIfAbsent). The allocation
+// store needs them so that two writers never hand out one address; the
+// go-quicbaas SDK DataStore gains them with go-qrdb/sdk/go v0.47. The error
+// also wraps ipam.ErrBackendUnavailable, so callers checking for that still
+// see the refusal.
+var ErrStoreNotAtomic = errors.New("ipam: store has no atomic writes (CompareAndDelete)")
+
 // allocationEntityStore keeps IPAM allocations as qrdb entities.
 type allocationEntityStore struct {
 	dao      quicbaassdk.QRDBGenericDAO[*allocationEntity]
@@ -60,7 +69,7 @@ func newAllocationEntityStore(store quicbaassdk.QRDBKVStore) (*allocationEntityS
 	}
 	cad, ok := store.(compareAndDeleter)
 	if !ok {
-		return nil, fmt.Errorf("ipam: allocation store has no CompareAndDelete: %w", ipam.ErrBackendUnavailable)
+		return nil, fmt.Errorf("%w: %w", ErrStoreNotAtomic, ipam.ErrBackendUnavailable)
 	}
 	dao, err := quicbaassdk.NewDAO(store, entityTypeAllocationEntity, func() *allocationEntity { return &allocationEntity{} })
 	if err != nil {

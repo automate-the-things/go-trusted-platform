@@ -199,3 +199,19 @@ func TestNewQuicBaaSSDKBackend_Refusals(t *testing.T) {
 	_, err = NewQuicBaaSSDKBackend(&sdkFake{storeErr: errSDKKV}, nil)
 	require.ErrorIs(t, err, errSDKKV)
 }
+
+// nonAtomicStore hides CompareAndDelete: embedding the interface promotes
+// only the QRDBKVStore methods, not the extra ones of the wrapped store.
+type nonAtomicStore struct{ quicbaassdk.QRDBKVStore }
+
+func TestNewQuicBaaSSDKBackend_RefusesNonAtomicStore(t *testing.T) {
+	backend, err := NewQuicBaaSSDKBackend(&sdkFake{kv: &recordingKV{}, store: nonAtomicStore{newMemKVStore()}}, nil)
+	require.Nil(t, backend)
+	require.ErrorIs(t, err, ErrStoreNotAtomic)
+	require.ErrorIs(t, err, ipam.ErrBackendUnavailable)
+
+	direct, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), &QuicBaaSBackendConfig{Store: nonAtomicStore{newMemKVStore()}})
+	require.Nil(t, direct)
+	require.ErrorIs(t, err, ErrStoreNotAtomic)
+	require.ErrorIs(t, err, ipam.ErrBackendUnavailable)
+}
