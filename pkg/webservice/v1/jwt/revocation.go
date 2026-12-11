@@ -301,10 +301,15 @@ func (store *BlobRevocationStore) Revoked(ctx context.Context, key string, now t
 	if err != nil {
 		return false, fmt.Errorf("%w: lookup: %w", ErrRevocationUnavailable, err)
 	}
+	// A record stored under this key's blob ID that does not parse, or
+	// names another kind or key, cannot say the token is live: the check
+	// fails closed, as an unreachable store does (#1906 review).
 	var record revocationRecord
-	if json.Unmarshal(blob.Bytes, &record) != nil ||
-		record.Kind != revocationBlobKind || record.Key != key {
-		return false, nil
+	if err := json.Unmarshal(blob.Bytes, &record); err != nil {
+		return false, fmt.Errorf("%w: corrupt record: %w", ErrRevocationUnavailable, err)
+	}
+	if record.Kind != revocationBlobKind || record.Key != key {
+		return false, fmt.Errorf("%w: record names kind %q key %q", ErrRevocationUnavailable, record.Kind, record.Key)
 	}
 	if record.Expires != 0 && time.Unix(record.Expires, 0).Before(now) {
 		_ = store.blobs.Delete(ctx, blob)
