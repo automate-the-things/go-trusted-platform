@@ -29,7 +29,24 @@ func putRaw(t *testing.T, m *MockStorage, entityType string, id uint64, v any) {
 	require.NoError(t, m.Put(context.Background(), entityType, id, data, 0))
 }
 
-func TestFactory_AdoptQRDBStoreBackfillsRawKVRecords(t *testing.T) {
+// TestFactory_AdoptQRDBStoreDoesNotBackfill checks that adoption, which runs
+// inside Factory.Start while the store may still be sealed, never reads the
+// raw KV store: the backfill runs later through BackfillQRDB.
+func TestFactory_AdoptQRDBStoreDoesNotBackfill(t *testing.T) {
+	ctx := context.Background()
+	raw := startedMockStorage(t)
+	putRaw(t, raw, entityTypeRegistration, 2, &entities.Registration{ID: 2, Email: "raw@example.com"})
+	raw.ListError = errors.New("raw store sealed")
+
+	store := newCountingKVStore()
+	f := &Factory{storage: raw, logger: logging.DefaultLogger(), client: &Client{}}
+	require.NoError(t, f.adoptQRDBStore(ctx, store))
+	assert.Same(t, store, f.kvStore)
+	_, ok := store.data["Registration/2"]
+	assert.False(t, ok, "adoption backfilled the raw record")
+}
+
+func TestFactory_BackfillQRDBCopiesRawKVRecords(t *testing.T) {
 	ctx := context.Background()
 	raw := startedMockStorage(t)
 	user := entities.NewUser("")
@@ -48,7 +65,8 @@ func TestFactory_AdoptQRDBStoreBackfillsRawKVRecords(t *testing.T) {
 
 	f := &Factory{storage: raw, logger: logging.DefaultLogger(), client: &Client{}}
 	require.NoError(t, f.adoptQRDBStore(ctx, store))
-	require.NoError(t, f.adoptQRDBStore(ctx, store), "adopting twice must be safe")
+	require.NoError(t, f.BackfillQRDB(ctx))
+	require.NoError(t, f.BackfillQRDB(ctx), "backfilling twice must be safe")
 
 	for _, key := range []string{"User/1", "Registration/2", "WebAuthn/3", "Invitation/4"} {
 		_, ok := store.data[key]
@@ -70,11 +88,20 @@ func TestFactory_AdoptQRDBStoreBackfillsRawKVRecords(t *testing.T) {
 	assert.Equal(t, "tok-4", inv.Token)
 }
 
-func TestFactory_AdoptQRDBStoreBackfillErrorFailsAdoption(t *testing.T) {
+func TestFactory_BackfillQRDBErrorIsReturned(t *testing.T) {
+	ctx := context.Background()
 	raw := startedMockStorage(t)
 	raw.ListError = errors.New("raw list down")
 	f := &Factory{storage: raw, logger: logging.DefaultLogger(), client: &Client{}}
-	err := f.adoptQRDBStore(context.Background(), newCountingKVStore())
-	require.Error(t, err)
-	assert.Nil(t, f.kvStore, "store adopted despite a failed backfill")
+	require.NoError(t, f.adoptQRDBStore(ctx, newCountingKVStore()))
+	assert.Error(t, f.BackfillQRDB(ctx))
+}
+
+func TestFactory_BackfillQRDBNeedsStartedFactoryAndStore(t *testing.T) {
+	ctx := context.Background()
+	notStarted := &Factory{logger: logging.DefaultLogger(), client: &Client{}}
+	assert.Error(t, notStarted.BackfillQRDB(ctx), "backfill ran on a factory that is not started")
+
+	noStore := &Factory{storage: startedMockStorage(t), logger: logging.DefaultLogger(), client: &Client{}}
+	assert.Error(t, noStore.BackfillQRDB(ctx), "backfill ran with no qrdb store adopted")
 }
