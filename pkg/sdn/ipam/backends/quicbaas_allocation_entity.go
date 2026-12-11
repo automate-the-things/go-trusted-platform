@@ -2,8 +2,10 @@ package backends
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/netip"
+	"strconv"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
@@ -33,32 +35,97 @@ func (e *allocationEntity) EntityID() uint64 { return e.ID }
 // SetEntityID implements the qrdb Entity interface.
 func (e *allocationEntity) SetEntityID(id uint64) { e.ID = id }
 
+// compareAndDeleter is the store's conditional delete (go-qrdb's
+// AtomicKVStore.CompareAndDelete): it removes key only while it still holds
+// expected. The quicbaas SDK does not re-export the interface, so it is named
+// here.
+type compareAndDeleter interface {
+	CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
+}
+
 // allocationEntityStore keeps IPAM allocations as qrdb entities.
 type allocationEntityStore struct {
 	dao      quicbaassdk.QRDBGenericDAO[*allocationEntity]
+	store    quicbaassdk.QRDBKVStore
+	cad      compareAndDeleter
 	pageSize int
 }
 
 // newAllocationEntityStore builds the allocation DAO on store, registering
-// the PoolID and Address indexes.
+// the PoolID and Address indexes. The store must offer CompareAndDelete, the
+// primitive giveWay needs; one without it is refused.
 func newAllocationEntityStore(store quicbaassdk.QRDBKVStore) (*allocationEntityStore, error) {
 	if store == nil {
 		return nil, ipam.ErrBackendUnavailable
+	}
+	cad, ok := store.(compareAndDeleter)
+	if !ok {
+		return nil, fmt.Errorf("ipam: allocation store has no CompareAndDelete: %w", ipam.ErrBackendUnavailable)
 	}
 	dao, err := quicbaassdk.NewDAO(store, entityTypeAllocationEntity, func() *allocationEntity { return &allocationEntity{} })
 	if err != nil {
 		return nil, fmt.Errorf("ipam: allocation DAO: %w", err)
 	}
-	return &allocationEntityStore{dao: dao, pageSize: defaultPoolPageSize}, nil
+	return &allocationEntityStore{dao: dao, store: store, cad: cad, pageSize: defaultPoolPageSize}, nil
+}
+
+// allocationEntityKey is the store key of the record holding addr. It must
+// match the key the qrdb DAO builds for an entity (makeKey:
+// "<entityType>/<id>"), as giveWay reads and deletes the record by it.
+func allocationEntityKey(addr string) string {
+	return entityTypeAllocationEntity + "/" + strconv.FormatUint(stringToID(addr), 10)
+}
+
+// giveWay removes the stale (expired or released) record holding ip so the
+// address can be created again. The delete is a compare-and-delete on the
+// exact bytes read, so a record another caller wrote in between (a new
+// holder) is never removed: the caller gets ErrIPConflict instead. A free
+// address is a no-op, and an Active or Reserved record is ErrIPConflict.
+func (s *allocationEntityStore) giveWay(ctx context.Context, ip netip.Addr) error {
+	addr := ip.String()
+	key := allocationEntityKey(addr)
+	raw, err := s.store.Get(ctx, key)
+	if err != nil {
+		// The store may report a missing key as an error: ask the DAO,
+		// which knows its not-found.
+		if _, derr := s.dao.Get(ctx, stringToID(addr)); quicbaassdk.IsDAONotFound(derr) {
+			return nil
+		}
+		return &ipam.ErrStorageOperation{Operation: "get", Key: addr, Cause: err}
+	}
+	if raw == nil {
+		return nil
+	}
+	var e allocationEntity
+	if err := json.Unmarshal(raw, &e); err != nil {
+		return &ipam.ErrStorageOperation{Operation: "get", Key: addr, Cause: err}
+	}
+	if e.Allocation != nil && (e.Allocation.Status == ipam.AllocationStatusActive || e.Allocation.Status == ipam.AllocationStatusReserved) {
+		return &ipam.ErrIPConflict{IP: ip, DeviceID: e.Allocation.DeviceID}
+	}
+	deleted, err := s.cad.CompareAndDelete(ctx, key, raw)
+	if err != nil {
+		return &ipam.ErrStorageOperation{Operation: "delete", Key: addr, Cause: err}
+	}
+	if !deleted {
+		// The record changed under the caller: someone else holds it now.
+		conflict := &ipam.ErrIPConflict{IP: ip}
+		if holder, err := s.dao.Get(ctx, stringToID(addr)); err == nil && holder.Allocation != nil {
+			conflict.DeviceID = holder.Allocation.DeviceID
+		}
+		return conflict
+	}
+	return nil
 }
 
 // create stores alloc as the holder of its address. The write is one atomic
 // SaveIfAbsent, so of racing creates for one address exactly one is stored
 // and the others get ErrIPConflict, leaving the holder as it is.
 //
-// The store keeps only held addresses: release deletes the record, so a
-// free address has none. A record is never removed to make room for a
-// create, as a delete racing another create could drop the new holder.
+// A free address has no record. A stale (expired or released) record makes
+// room for a create only through giveWay, a compare-and-delete on the exact
+// stale record, so a delete racing another create never drops the new
+// holder.
 func (s *allocationEntityStore) create(ctx context.Context, alloc *ipam.Allocation) error {
 	if alloc == nil || !alloc.IP.IsValid() {
 		return ipam.ErrInvalidIP
@@ -145,7 +212,9 @@ func (s *allocationEntityStore) forEach(ctx context.Context, fn func(*ipam.Alloc
 }
 
 // release removes the record holding ip, with its index entries; releasing a
-// free address is a no-op.
+// free address is a no-op. The delete is unconditional: it is for the
+// caller's own record (Release, a rolled-back commit); a stale record that
+// gives way to a new allocation goes through giveWay.
 func (s *allocationEntityStore) release(ctx context.Context, ip netip.Addr) error {
 	addr := ip.String()
 	e, err := s.dao.Get(ctx, stringToID(addr))
