@@ -32,16 +32,16 @@ import (
 func TestProbeOptions(t *testing.T) {
 	logger := logging.DefaultLogger()
 	good := func() *probeRPiFlags {
-		return &probeRPiFlags{iface: "eth1", serial: "9ffefdef", mac: "dc:a6:32:01:36:c2", revision: "0xc03111", model: "rpi4", prefix: "serial"}
+		return &probeRPiFlags{iface: "eth1", serial: "a1b2c3d4", mac: "dc:a6:32:00:53:01", revision: "0xc03111", model: "rpi4", prefix: "serial"}
 	}
 
 	t.Run("a Pi 4 with the serial prefix", func(t *testing.T) {
 		opts, err := probeOptions(good(), logger)
 		require.NoError(t, err)
 		assert.Equal(t, "eth1", opts.Interface)
-		assert.Equal(t, uint32(0x9ffefdef), opts.Identity.Serial)
+		assert.Equal(t, uint32(0xa1b2c3d4), opts.Identity.Serial)
 		assert.Equal(t, uint32(0x00c03111), opts.Identity.Revision)
-		assert.Equal(t, "dc:a6:32:01:36:c2", opts.Identity.MAC.String())
+		assert.Equal(t, "dc:a6:32:00:53:01", opts.Identity.MAC.String())
 		assert.Equal(t, "rpi4", opts.Model.Name)
 		assert.Equal(t, rpinetboot.PrefixSerial, opts.Prefix)
 		assert.Same(t, logger, opts.Logger)
@@ -88,7 +88,7 @@ func TestParseHex32(t *testing.T) {
 		in   string
 		want uint32
 	}{
-		{"9ffefdef", 0x9ffefdef},
+		{"a1b2c3d4", 0xa1b2c3d4},
 		{"0x1234", 0x1234},
 		{" ABCD ", 0xabcd}, // surrounding space and upper case are accepted
 		{"0", 0},
@@ -104,14 +104,14 @@ func TestParseHex32(t *testing.T) {
 }
 
 func sampleReport() *rpinetboot.Report {
-	mac, _ := net.ParseMAC("dc:a6:32:01:36:c2")
+	mac, _ := net.ParseMAC("dc:a6:32:00:53:01")
 	_ = mac
 	return &rpinetboot.Report{
 		Offer:  rpinetboot.OfferReport{Server: net.ParseIP("192.0.2.1"), TFTPServer: net.ParseIP("192.0.2.1"), Proxy: false, Option43: rpinetboot.Option43(rpinetboot.Option43Match)},
 		Lease:  &rpinetboot.LeaseReport{IP: net.ParseIP("192.0.2.100"), Mask: net.CIDRMask(24, 32), Router: net.ParseIP("192.0.2.1")},
-		Prefix: "9ffefdef/",
+		Prefix: "a1b2c3d4/",
 		Files: []rpinetboot.FileReport{
-			{Name: "start4.elf", Path: "9ffefdef/start4.elf", Bytes: 3, SHA256: "abc"},
+			{Name: "start4.elf", Path: "a1b2c3d4/start4.elf", Bytes: 3, SHA256: "abc"},
 			{Name: "cmdline.txt", Path: "cmdline.txt", Optional: true, Missing: true},
 			{Name: "kernel8.img", Path: "kernel8.img"},
 		},
@@ -144,9 +144,9 @@ func TestPrintProbeReport_JSON(t *testing.T) {
 	require.NotNil(t, view.Lease)
 	assert.Equal(t, "192.0.2.100", view.Lease.IP)
 	assert.Equal(t, "255.255.255.0", view.Lease.Mask)
-	assert.Equal(t, "9ffefdef/", view.Prefix)
+	assert.Equal(t, "a1b2c3d4/", view.Prefix)
 	require.Len(t, view.Files, 3)
-	assert.Equal(t, "9ffefdef/start4.elf", view.Files[0].Path)
+	assert.Equal(t, "a1b2c3d4/start4.elf", view.Files[0].Path)
 	assert.True(t, view.Files[1].Missing)
 }
 
@@ -154,7 +154,7 @@ func TestPrintProbeReport_Table(t *testing.T) {
 	out := captureStdout(t, func() {
 		printProbeReport(sampleReport(), &cli.CommonFlags{OutputFormat: cli.OutputFormatTable, NoColor: true})
 	})
-	assert.Contains(t, out, "9ffefdef/start4.elf")
+	assert.Contains(t, out, "a1b2c3d4/start4.elf")
 	assert.Contains(t, out, "absent (optional)")
 	assert.Contains(t, out, "failed", "a file with nothing received is a failure")
 	assert.Contains(t, out, "192.0.2.100/255.255.255.0")
@@ -180,7 +180,7 @@ func TestNewProbeCommand(t *testing.T) {
 	// Bad flags fail before any socket is opened.
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
-	cmd.SetArgs([]string{"rpi", "--interface", "", "--serial", "1", "--mac", "dc:a6:32:01:36:c2"})
+	cmd.SetArgs([]string{"rpi", "--interface", "", "--serial", "1", "--mac", "dc:a6:32:00:53:01"})
 	err = cmd.Execute()
 	var invalid *ErrProbeInvalidFlag
 	assert.ErrorAs(t, err, &invalid)
