@@ -155,7 +155,9 @@ func toRestoreGRPCError(err error) error {
 		return status.Error(codes.Internal, restoreCert.Error())
 	}
 	var devLoad app.ErrBMCEnrollDeviceLoad
-	if errors.As(err, &devLoad) {
+	// Only a load that named no device is not found; a datastore fault is
+	// Internal.
+	if errors.As(err, &devLoad) && devLoad.BMCDeviceNotFound() {
 		return status.Error(codes.NotFound, devLoad.Error())
 	}
 	var devSave app.ErrBMCEnrollDeviceSave

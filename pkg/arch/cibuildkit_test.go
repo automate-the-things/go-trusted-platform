@@ -142,8 +142,9 @@ func ciBuildKitProblems(file string, data []byte) ([]string, int, error) {
 func TestCIBuildKitBuilders(t *testing.T) {
 	root := repoRoot(t)
 	// ci-template v1.85 (#3026): lint, vet, image and build-go take the run's
-	// one toolchain image and no longer create a builder of their own.
-	want := map[string]int{ciWorkflowFile: 3, scansWorkflowFile: 1}
+	// one toolchain image and no longer create a builder of their own; the
+	// integration job builds nothing since #2995, so it creates none either.
+	want := map[string]int{ciWorkflowFile: 2, scansWorkflowFile: 1}
 	for file, jobs := range want {
 		data, err := os.ReadFile(filepath.Join(root, file))
 		require.NoError(t, err)

@@ -424,6 +424,7 @@ func runRegistrySteps(t *testing.T, setup func(home string), env []string, steps
 		"IT_LEASE_ID=sha256:1111",
 		"IT_IMAGE_TAG=1111",
 		"IT_IMAGE=go-trusted-platform-it:content",
+		"IT_IMAGE_ID=sha256:1111",
 		"IT_IMAGE_IDENTITY="+hex.EncodeToString(sum[:]),
 		"REGISTRY_USER=ci", "REGISTRY_PASSWORD=secret",
 		"IT_LEASE=lease-leg",
@@ -466,7 +467,7 @@ func runRegistrySteps(t *testing.T, setup func(home string), env []string, steps
 // a leg whose pull fails, or gives other layers than the image job's, leases
 // nothing from the registry and leaves the pull step to the Load step's
 // fallback build, which the leg ends holding a lease on.
-func TestCIRegistryPullFallsBackToALeasedBuild(t *testing.T) {
+func TestCIRegistryPullFailsClosedWithoutTheImage(t *testing.T) {
 	pull := ciStepRun(t, ciLegJob, "pull")
 	load := ciStepRun(t, ciLegJob, "Load the integration image")
 	for name, env := range map[string][]string{
@@ -475,21 +476,35 @@ func TestCIRegistryPullFallsBackToALeasedBuild(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := runRegistrySteps(t, nil, env, pull, load)
-			require.NoError(t, r.err, r.log)
-			require.NotContains(t, r.output, "leased=true", "the pull step accepted a rejected image:\n%s", r.log)
-			require.Contains(t, r.log, "building this leg's image")
-			require.Equal(t, "go-trusted-platform-it:leg-build", r.read("built"), "the Load step's fallback build:\n%s", r.log)
+			requireLegFailsClosed(t, r)
+			require.Contains(t, r.log, ciPullLeftNoImage, r.log)
 			require.NotContains(t, r.env, "IT_LEASE_ID=sha256:9999")
 			require.NotContains(t, r.env, "IT_LEASE_ID=sha256:1111")
-			require.Contains(t, r.env, "IT_IMAGE=go-trusted-platform-it:leg-build\n")
-			require.Contains(t, r.env, "IT_LEASE_ID=sha256:2222\n")
-			leases, err := os.ReadDir(filepath.Join(r.state, "containers"))
-			require.NoError(t, err)
-			require.Len(t, leases, 1, "the leg holds one lease")
-			require.Equal(t, "lease-leg", leases[0].Name())
-			require.Equal(t, "sha256:2222", r.read(filepath.Join("containers", "lease-leg")), "the lease is on the rebuilt image")
 		})
 	}
+}
+
+// ciPullLeftNoImage ends the pull step's warning when it leases no image:
+// the leg goes on to the artifact load, which fails it without one.
+const ciPullLeftNoImage = "; the leg takes the run's artifact or fails"
+
+// requireLegFailsClosed checks that the Load step failed the leg with the
+// error naming the missing image's tag, id and layer identity, and that no
+// leg built an image or leased one (#2995).
+func requireLegFailsClosed(t *testing.T, r registryRun) {
+	t.Helper()
+	require.Error(t, r.err, "a leg with no image passed:\n%s", r.log)
+	const layers = `["sha256:aaaa","sha256:bbbb"]`
+	sum := sha256.Sum256([]byte(layers + "\n"))
+	require.Contains(t, r.log, "::error::the integration image go-trusted-platform-it:content (id sha256:1111, layers "+hex.EncodeToString(sum[:])+") is not on this runner's daemon", r.log)
+	require.Contains(t, r.log, "a leg never builds the image (#2995)", r.log)
+	require.Empty(t, r.read("built"), "a leg built the image:\n%s", r.log)
+	require.NotContains(t, r.log, "fake make:", r.log)
+	require.NotContains(t, r.output, "leased=true", "the pull step accepted a rejected image:\n%s", r.log)
+	require.NotContains(t, r.env, "IT_IMAGE=", "a leg renamed its image:\n%s", r.log)
+	leases, err := os.ReadDir(filepath.Join(r.state, "containers"))
+	require.NoError(t, err)
+	require.Empty(t, leases, "a leg with no image holds a lease")
 }
 
 // TestCIRegistryPullTakesThePushedReference runs the image job's push step and
@@ -849,7 +864,7 @@ func TestCIRegistryPullRetriesTransientContainerdErrors(t *testing.T) {
 		require.Contains(t, r.log, lease, "the pull's output is not in the log:\n%s", r.log)
 		require.Contains(t, r.output, "leased=true", r.log)
 		require.Contains(t, r.env, "IT_LEASE_ID=sha256:1111\n", r.log)
-		require.NotContains(t, r.log, "building this leg's image", r.log)
+		require.NotContains(t, r.log, ciPullLeftNoImage, r.log)
 	})
 	t.Run("commit failed on ref once", func(t *testing.T) {
 		// containerd's content store loses the ingest file to a
@@ -861,7 +876,7 @@ func TestCIRegistryPullRetriesTransientContainerdErrors(t *testing.T) {
 		require.Contains(t, r.log, commitRef, "the pull's output is not in the log:\n%s", r.log)
 		require.Contains(t, r.output, "leased=true", r.log)
 		require.Contains(t, r.env, "IT_LEASE_ID=sha256:1111\n", r.log)
-		require.NotContains(t, r.log, "building this leg's image", r.log)
+		require.NotContains(t, r.log, ciPullLeftNoImage, r.log)
 	})
 	for name, tc := range map[string]struct {
 		errs     string
@@ -874,12 +889,11 @@ func TestCIRegistryPullRetriesTransientContainerdErrors(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := runRegistrySteps(t, nil, []string{"FAKE_PULL_ERRS=" + tc.errs}, pull, load)
-			require.NoError(t, r.err, r.log)
+			requireLegFailsClosed(t, r)
 			require.Equal(t, tc.attempts, strings.Count(r.read("pull-context")+"\n", "\n"), "pull attempts:\n%s", r.log)
 			require.Equal(t, tc.sleeps, r.read("sleeps"), r.log)
 			require.NotContains(t, r.output, "leased=true", r.log)
-			require.Contains(t, r.log, "::warning::pulling "+"registry.invalid:5000/go-trusted-platform/it-image:1111 from the LAN registry failed; building this leg's image", r.log)
-			require.Equal(t, "go-trusted-platform-it:leg-build", r.read("built"), "the Load step's fallback build:\n%s", r.log)
+			require.Contains(t, r.log, "::warning::pulling "+"registry.invalid:5000/go-trusted-platform/it-image:1111 from the LAN registry failed; the leg takes the run's artifact or fails", r.log)
 		})
 	}
 }
