@@ -23,6 +23,7 @@ import (
 	"crypto/x509/pkix"
 	"errors"
 	"io"
+	"math"
 	"math/big"
 	"net"
 	"sync"
@@ -310,5 +311,56 @@ func TestListen_RefusesConfig(t *testing.T) {
 	}
 	if _, err := Dial(context.Background(), "127.0.0.1:1", Config{}); !errors.As(err, &cerr) {
 		t.Fatalf("dial without RootCAs: err = %v, want ConfigError", err)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		field string
+		set   func(*Config)
+	}{
+		{"negative PerSourceRate", "PerSourceRate", func(c *Config) { c.PerSourceRate = -1 }},
+		{"NaN PerSourceRate", "PerSourceRate", func(c *Config) { c.PerSourceRate = math.NaN() }},
+		{"+Inf RetryAboveRate", "RetryAboveRate", func(c *Config) { c.RetryAboveRate = math.Inf(1) }},
+		{"negative RetryAboveRate", "RetryAboveRate", func(c *Config) { c.RetryAboveRate = -0.5 }},
+	} {
+		cfg := pki.serverConfig()
+		tc.set(&cfg)
+		ln, err := Listen("127.0.0.1:0", cfg)
+		if err == nil {
+			_ = ln.Close()
+		}
+		if !errors.As(err, &cerr) || cerr.Field != tc.field {
+			t.Fatalf("%s: err = %v, want ConfigError on %s", tc.name, err, tc.field)
+		}
+	}
+}
+
+func TestDial_Disable0RTT(t *testing.T) {
+	pki := newTestPKI(t)
+	ln := startListener(t, pki.serverConfig(), nil) // 0-RTT enabled
+	addr := ln.Addr().String()
+
+	cfg := pki.clientConfig()
+	cfg.Disable0RTT = true
+	cfg.SessionCache = tls.NewLRUClientSessionCache(4)
+
+	first, err := Dial(dialCtx(t), addr, cfg)
+	if err != nil {
+		t.Fatalf("first dial: %v", err)
+	}
+	echo(t, first) // the session ticket arrives with the 1-RTT data
+	_ = first.CloseWithError(0, "")
+
+	second, err := Dial(dialCtx(t), addr, cfg)
+	if err != nil {
+		t.Fatalf("resumed dial: %v", err)
+	}
+	defer second.CloseWithError(0, "")
+	<-second.HandshakeComplete()
+	if !second.ConnectionState().TLS.DidResume {
+		t.Fatal("second connection did not resume the session")
+	}
+	if second.ConnectionState().Used0RTT {
+		t.Fatal("Dial sent 0-RTT with Disable0RTT set")
 	}
 }
