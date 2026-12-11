@@ -2382,12 +2382,20 @@ APT_REFRESH ?= $(eval APT_REFRESH := $$(shell scripts/apt-refresh-key.sh))$(APT_
 # argument is passed so the integration stages take it as the template does.
 APK_INDEX_SUM ?=
 
-# GO_BUILD_PROXY is passed only when the caller sets it, and quoted, because
-# CI's value uses the | separator (handbook devcontainer.md section 4,
-# ci-template v1.29.5).
+# GO_BUILD_PROXY, when the caller sets it (CI: <DEVCACHE_GOPROXY>|https://
+# proxy.golang.org), reaches the build only as the BuildKit secret goproxy,
+# read from the exported variable, never as a build argument: BuildKit records
+# a build argument in the history of every RUN in its scope (handbook
+# devcontainer.md section 4, ci-template v1.85.3), and the value never appears
+# on the docker command line. Deviation from the handbook's reference
+# fragment (a private temporary file removed by an EXIT trap, src=): the
+# secret's source is the exported variable (env=), which keeps the value off
+# the command line, out of shell history and off the disk, with no file to
+# clean up. make check-devcontainer-goproxy (in lint-gates) proves it.
+export GO_BUILD_PROXY
 DEVCONTAINER_BUILD_ARGS = --build-arg GO_IMAGE=$(GO_IMAGE) \
 	--build-arg APT_REFRESH=$(APT_REFRESH) \
-	$(if $(GO_BUILD_PROXY),--build-arg "GO_BUILD_PROXY=$(GO_BUILD_PROXY)") \
+	$(if $(GO_BUILD_PROXY),--secret id=goproxy$(comma)env=GO_BUILD_PROXY) \
 	$(if $(wildcard $(MODULE_ENV_FILE)),--secret id=gomodauth$(comma)src=$(MODULE_ENV_FILE)) \
 	-f $(DEVCONTAINER_DOCKERFILE)
 
@@ -3080,6 +3088,8 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # vbmc tests drive its routes through httptest and the rmcpsim tests talk to
 # the responder over 127.0.0.1 UDP, so they need no daemon, container or root.
 # TEST_EXCLUDE's test/integration entry kept them out of every unit stage.
+# The rmcpsim responder moved to pkg/bmc/rmcpsim (#2994), where ./pkg/...
+# discovery runs its tests, so only vbmc stays listed here.
 # internal/quicbaas added 2026-10-29 (#1204, Codex 8287 P1): the mcp-go v1.4.0
 # compatibility tests for the pinned SDK MCP transport. It lies outside the
 # ./pkg/... ./cmd/... discovery and TEST_EXCLUDE does not drop it; it runs in
@@ -3088,7 +3098,7 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # (commands, mounts, LUKS, TPM detection, host sync) and root file access under
 # t.TempDir(), so they need no root, TPM, device or mount.
 # pkg/webservice added 2026-12-08 (#2880): its tests need no host TLS or CA.
-TEST_UNIT_PKGS := ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/integration/bmc/vbmc/ ./test/integration/bmc/rmcpsim/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
+TEST_UNIT_PKGS := ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
 
 # RACE_EXCLUDE: packages with data races that are KNOWN and TRACKED. The race
 # gate must be green to be a gate, so a package lands here only with an issue
@@ -3385,7 +3395,13 @@ endif
 
 .PHONY: lint-gates
 ## lint-gates: The repo's grep gates; CI runs them in the Lint Gates job beside Lint (ci-template v1.27)
-lint-gates: check-insecure-tls
+lint-gates: check-insecure-tls check-devcontainer-goproxy
+
+.PHONY: check-devcontainer-goproxy
+## check-devcontainer-goproxy: The module proxy reaches the devcontainer builds only as the BuildKit secret goproxy, never as a build arg or ENV (#2953)
+check-devcontainer-goproxy:
+	@echo "$(CYAN)$(BOLD)→ Checking GO_BUILD_PROXY reaches the devcontainer builds only as a secret...$(RESET)"
+	@env -u MAKEFLAGS -u MAKELEVEL -u GO_BUILD_PROXY bash scripts/devcontainer-goproxy-test.sh
 
 .PHONY: check-insecure-tls
 ## check-insecure-tls: Enforce InsecureSkipVerify allowlist (fails on unapproved use)
