@@ -556,11 +556,13 @@ func (c *Config) quicAuthorizesThroughPEP() bool {
 }
 
 // grpcAuthorizesThroughPEP reports whether the gRPC TCP listener will hand
-// every scoped call to the IAM policy enforcement point. That is the
-// selectGRPCTCPAuth path left when neither mTLS, platform tokens nor the
-// testing-only SkipIAMValidation opt-out is in force.
+// every scoped call to the IAM policy enforcement point. Since #1989 an
+// mTLS caller is authorized by the PEP too (the certificate only names the
+// principal), so --enable-mtls does not keep the PEP off the path: only
+// platform tokens, which carry their own scope claims, and the testing-only
+// SkipIAMValidation opt-out do.
 func (c *Config) grpcAuthorizesThroughPEP() bool {
-	return c.EnableGRPCTCP && !c.EnableMTLS && !c.SkipIAMValidation && !c.PlatformToken.Enabled
+	return c.EnableGRPCTCP && !c.SkipIAMValidation && !c.PlatformToken.Enabled
 }
 
 // quicbaasEmbedded reports whether the IAM service, and so its policy

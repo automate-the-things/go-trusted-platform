@@ -73,16 +73,13 @@ type MTLSInterceptorConfig struct {
 type mtlsUserLookup interface {
 	GetByEmail(ctx context.Context, tenantID, email string) (*sdkiam.User, error)
 	FindByUsername(ctx context.Context, tenantID, username string) (*sdkiam.User, error)
-	List(ctx context.Context, tenantID string, req *sdkiam.ListUsersRequest) (*sdkiam.ListUsersResponse, error)
 }
-
-// mtlsUserListPageLimit bounds the pages findUserByUsernameInList reads, so
-// a transport that keeps returning a next-page token cannot loop forever.
-const mtlsUserListPageLimit = 1000
 
 // isUnimplementedLookup reports whether err says the IAM transport does not
 // serve the lookup method (the embedded transport's unknown-method error, a
-// typed SDK unimplemented error, or a gRPC Unimplemented status).
+// typed SDK unimplemented error, or a gRPC Unimplemented status). The daemon
+// does not work around such a transport: the lookup fails with
+// errMTLSLookupUnimplemented naming the go-quicbaas SDK dependency.
 func isUnimplementedLookup(err error) bool {
 	if err == nil {
 		return false
@@ -94,32 +91,12 @@ func isUnimplementedLookup(err error) bool {
 	return status.Code(err) == codes.Unimplemented
 }
 
-// findUserByUsernameInList resolves a tenant-scoped username by paging
-// User/List, for transports that do not serve User/FindByUsername. No user
-// with that username is a quicbaas NotFound error, as FindByUsername returns.
-func findUserByUsernameInList(ctx context.Context, users mtlsUserLookup, tenantID, username string) (*sdkiam.User, error) {
-	token := ""
-	for page := 0; page < mtlsUserListPageLimit; page++ {
-		resp, err := users.List(ctx, tenantID, &sdkiam.ListUsersRequest{PageToken: token})
-		if err != nil {
-			return nil, fmt.Errorf("list users: %w", err)
-		}
-		if resp == nil {
-			break
-		}
-		for i := range resp.Users {
-			if resp.Users[i].Username == username {
-				u := resp.Users[i]
-				return &u, nil
-			}
-		}
-		next := resp.Pagination.NextPageToken
-		if next == "" || next == token {
-			break
-		}
-		token = next
-	}
-	return nil, quicbaaserrors.NewNotFound("User/FindByUsername", "no user with that username")
+// errMTLSLookupUnimplemented wraps a lookup the pinned go-quicbaas SDK
+// transport does not serve (User/GetByEmail or User/FindByUsername), so the
+// operator sees the SDK dependency and not a bare transport error.
+func errMTLSLookupUnimplemented(method string, err error) error {
+	return fmt.Errorf("look up the certificate user: the go-quicbaas SDK IAM transport does not serve %s "+
+		"(needs a go-quicbaas SDK that dispatches it, or a quicbaas backend that serves it): %w", method, err)
 }
 
 // ErrMTLSNoPeerInfo indicates no peer info was found in the gRPC context.
@@ -329,6 +306,8 @@ func resolveMTLSPrincipal(ctx context.Context, users mtlsUserLookup, identity *a
 		switch {
 		case err == nil:
 			user = u
+		case isUnimplementedLookup(err):
+			return nil, errMTLSLookupUnimplemented("User/GetByEmail", err)
 		case !quicbaaserrors.IsNotFound(err):
 			return nil, fmt.Errorf("look up the certificate user by email: %w", err)
 		}
@@ -336,9 +315,7 @@ func resolveMTLSPrincipal(ctx context.Context, users mtlsUserLookup, identity *a
 	if user == nil {
 		u, err := users.FindByUsername(ctx, identity.TenantID, identity.ID)
 		if err != nil && isUnimplementedLookup(err) {
-			// The embedded quicbaas transport serves User/List but not
-			// User/FindByUsername: resolve the username over the list.
-			u, err = findUserByUsernameInList(ctx, users, identity.TenantID, identity.ID)
+			return nil, errMTLSLookupUnimplemented("User/FindByUsername", err)
 		}
 		switch {
 		case err == nil:
