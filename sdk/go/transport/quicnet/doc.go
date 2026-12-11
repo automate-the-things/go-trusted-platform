@@ -24,9 +24,13 @@
 //   - RetryAboveRate: once new connection attempts across the listener
 //     exceed this rate per second, each further attempt must first complete
 //     a QUIC Retry (source address validation, RFC 9000 section 8.1.2).
-//   - PerSourceRate / PerSourceBurst: a token bucket per source IP; an
-//     attempt from a source over its budget is refused with
-//     ErrSourceRateLimited before the handshake starts.
+//   - PerSourceRate / PerSourceBurst: a token bucket per source IP (an
+//     IPv6 source is its /64), kept in an LRU-bounded table; an attempt
+//     from a source over its budget is refused with ErrSourceRateLimited
+//     before the handshake starts.
 //   - Disable0RTT: the listener never accepts 0-RTT data, and the dialer
-//     never sends it.
+//     never sends it. 0-RTT is on in the zero-value Config: early data can
+//     be replayed by an attacker, and Accept returns a connection before
+//     its handshake completes. A caller whose first request is not
+//     idempotent should set Disable0RTT or wait on HandshakeComplete().
 package quicnet

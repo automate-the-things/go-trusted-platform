@@ -14,7 +14,9 @@
 package quicnet
 
 import (
+	"container/list"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 )
@@ -79,15 +81,32 @@ func (l *rateLimiter) allow() bool {
 	return l.b.take(l.now(), l.rate, l.burst)
 }
 
-// sourceLimiter keeps one token bucket per source key, bounded to
-// maxSources entries.
+// ipv6SourcePrefixBits is the prefix an IPv6 source is keyed by: a host
+// usually holds a whole /64 and could rotate addresses within it.
+const ipv6SourcePrefixBits = 64
+
+// sourceLimiter keeps one token bucket per source key in an LRU table
+// bounded to maxSources entries. Every operation is O(1): allow runs on
+// quic-go's single server loop, so it must never scan the table.
+//
+// When the table is full, a new source evicts only the least recently seen
+// entry. An attempt, allowed or refused, marks its source most recently
+// seen, so a source that is actively flooding stays resident and drained.
+// The trade-off: a source evicted after being idle longest gets a fresh
+// burst when it returns.
 type sourceLimiter struct {
 	mu         sync.Mutex
 	rate       float64
 	burst      float64
 	maxSources int
 	now        func() time.Time
-	sources    map[string]*tokenBucket
+	order      *list.List // front = most recently seen; Value is *sourceEntry
+	sources    map[string]*list.Element
+}
+
+type sourceEntry struct {
+	key string
+	b   tokenBucket
 }
 
 func newSourceLimiter(rate float64, burst, maxSources int, now func() time.Time) *sourceLimiter {
@@ -105,7 +124,8 @@ func newSourceLimiter(rate float64, burst, maxSources int, now func() time.Time)
 		burst:      float64(burst),
 		maxSources: maxSources,
 		now:        now,
-		sources:    make(map[string]*tokenBucket),
+		order:      list.New(),
+		sources:    make(map[string]*list.Element),
 	}
 }
 
@@ -114,54 +134,58 @@ func (l *sourceLimiter) allow(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	b, ok := l.sources[key]
-	if !ok {
-		if len(l.sources) >= l.maxSources {
-			l.evict(now)
-		}
-		b = &tokenBucket{tokens: l.burst, last: now}
-		l.sources[key] = b
+	if el, ok := l.sources[key]; ok {
+		l.order.MoveToFront(el)
+		return el.Value.(*sourceEntry).b.take(now, l.rate, l.burst)
 	}
-	return b.take(now, l.rate, l.burst)
-}
-
-// evict drops every source whose bucket has refilled to the burst (it is
-// indistinguishable from a new source). If none has, it drops one arbitrary
-// entry so the table never exceeds its bound; that source merely gets a
-// fresh budget. Called with l.mu held.
-func (l *sourceLimiter) evict(now time.Time) {
-	for k, b := range l.sources {
-		b.refill(now, l.rate, l.burst)
-		if b.tokens >= l.burst {
-			delete(l.sources, k)
+	if l.order.Len() >= l.maxSources {
+		if lru := l.order.Back(); lru != nil {
+			l.order.Remove(lru)
+			delete(l.sources, lru.Value.(*sourceEntry).key)
 		}
 	}
-	if len(l.sources) < l.maxSources {
-		return
-	}
-	for k := range l.sources {
-		delete(l.sources, k)
-		return
-	}
+	e := &sourceEntry{key: key, b: tokenBucket{tokens: l.burst, last: now}}
+	l.sources[key] = l.order.PushFront(e)
+	return e.b.take(now, l.rate, l.burst)
 }
 
 func (l *sourceLimiter) size() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return len(l.sources)
+	return l.order.Len()
 }
 
 // sourceKey keys a remote address by IP only, so one host cannot escape its
-// budget by changing source ports.
+// budget by changing source ports. An IPv4 address (IPv4-mapped included)
+// keys as itself; an IPv6 address keys as its /64, so a host cannot escape
+// by rotating addresses within its prefix. Zones are dropped.
 func sourceKey(addr net.Addr) string {
-	switch a := addr.(type) {
-	case *net.UDPAddr:
-		return a.IP.String()
-	case nil:
+	if addr == nil {
 		return ""
 	}
-	if host, _, err := net.SplitHostPort(addr.String()); err == nil {
-		return host
+	var ip netip.Addr
+	ok := false
+	switch a := addr.(type) {
+	case *net.UDPAddr:
+		if a == nil {
+			return ""
+		}
+		ip, ok = netip.AddrFromSlice(a.IP)
+	default:
+		host := addr.String()
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		var err error
+		ip, err = netip.ParseAddr(host)
+		ok = err == nil
 	}
-	return addr.String()
+	if !ok {
+		return addr.String()
+	}
+	ip = ip.Unmap().WithZone("")
+	if ip.Is4() {
+		return ip.String()
+	}
+	return netip.PrefixFrom(ip, ipv6SourcePrefixBits).Masked().String()
 }

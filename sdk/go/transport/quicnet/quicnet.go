@@ -61,13 +61,20 @@ type Config struct {
 
 	// Disable0RTT refuses 0-RTT: the listener does not accept early data
 	// and Dial never sends it.
+	//
+	// 0-RTT is on in the zero value. Early data can be replayed by an
+	// attacker, and Accept returns a connection before its handshake
+	// completes. A caller whose first request is not idempotent should set
+	// Disable0RTT or wait on the connection's HandshakeComplete().
 	Disable0RTT bool
 
 	// PerSourceRate and PerSourceBurst bound new connection attempts per
-	// source IP (token bucket, tokens per second and bucket size). An
-	// attempt over the budget is refused with ErrSourceRateLimited before
-	// the TLS handshake. PerSourceRate 0 turns the limit off; a burst
-	// below 1 is taken as 1. Listen only.
+	// source IP (an IPv6 source is its /64): a token bucket, tokens per
+	// second and bucket size, kept in an LRU table bounded to a fixed
+	// number of sources. An attempt over the budget is refused with
+	// ErrSourceRateLimited before the TLS handshake. PerSourceRate 0 turns
+	// the limit off; a negative or non-finite rate is a ConfigError; a
+	// burst below 1 is taken as 1. Listen only.
 	PerSourceRate  float64
 	PerSourceBurst int
 }
@@ -129,6 +136,14 @@ func Listen(addr string, cfg Config) (*Listener, error) {
 // listen is Listen with a hook that observes every admitted connection
 // attempt before the per-source check (tests only).
 func listen(addr string, cfg Config, hook func(*quic.ClientInfo)) (*Listener, error) {
+	for _, r := range []struct {
+		field string
+		v     float64
+	}{{"RetryAboveRate", cfg.RetryAboveRate}, {"PerSourceRate", cfg.PerSourceRate}} {
+		if r.v < 0 || math.IsNaN(r.v) || math.IsInf(r.v, 0) {
+			return nil, &ConfigError{Field: r.field, Reason: "must be a finite rate >= 0"}
+		}
+	}
 	tlsConf, err := serverTLSConfig(cfg)
 	if err != nil {
 		return nil, err
