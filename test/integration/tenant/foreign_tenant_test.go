@@ -244,3 +244,69 @@ func quicIAMListUsers(ctx context.Context, adapter *QUICAdapter, tenantID string
 	}
 	return &resp, nil
 }
+
+// TestForeignTenant_InviteOwnerRefused asserts a caller bound to another
+// tenant cannot invite a tenant's first owner on any transport: the call is
+// system-tenant only, so both a tenant the system admin created and the
+// caller's own tenant are refused with permission denied.
+func TestForeignTenant_InviteOwnerRefused(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), foreignTenantTimeout)
+	defer cancel()
+
+	admin := NewGRPCAdapter()
+	require.NoError(t, admin.Setup(ctx), "admin gRPC setup")
+	t.Cleanup(func() { _ = admin.Teardown(context.Background()) })
+	target := createInviteTarget(t, ctx, admin, "foreign-invite")
+
+	// target is a tenant the caller is not bound to; helpers.ForeignTenantID
+	// is the tenant its credential (helpers.TenantTLSConfig,
+	// TenantQUICTLSConfig, NewTenantHTTPClient) is bound to, the caller's own.
+	targets := []string{target.ID, helpers.ForeignTenantID}
+
+	t.Run("gRPC", func(t *testing.T) {
+		adapter := NewGRPCAdapterWithTLS(helpers.TenantTLSConfig())
+		require.NoError(t, adapter.Setup(ctx), "gRPC setup")
+		defer adapter.Teardown(ctx)
+		tenants := platformv1.NewTenantServiceClient(adapter.conn)
+		for _, tenantID := range targets {
+			_, err := tenants.CreateInitialAdminInvitation(ctx, &platformv1.CreateInitialAdminInvitationRequest{
+				TenantId: tenantID,
+				Email:    ownerEmail("foreign"),
+			})
+			require.Equal(t, codes.PermissionDenied, status.Code(err), "invite an owner of %q: %v", tenantID, err)
+		}
+	})
+
+	t.Run("REST", func(t *testing.T) {
+		client := helpers.NewTenantHTTPClient(30 * time.Second)
+		for _, tenantID := range targets {
+			body, err := json.Marshal(map[string]string{"email": ownerEmail("foreign")})
+			require.NoError(t, err)
+			path := "/api/v1/tenants/" + tenantID + "/initial-admin-invitation"
+			got, respBody := restCall(t, ctx, client, http.MethodPost, GetRESTEndpoint()+path, body)
+			require.Equal(t, http.StatusForbidden, got, "POST %s answered %s", path, respBody)
+		}
+	})
+
+	t.Run("MCP", func(t *testing.T) {
+		client := helpers.NewTenantHTTPClient(30 * time.Second)
+		url := helpers.MCPEndpointURL(GetMCPEndpoint())
+		for i, tenantID := range targets {
+			args := map[string]interface{}{"tenant_id": tenantID, "email": ownerEmail("foreign")}
+			got, message := mcpToolCall(t, ctx, client, url, int64(i+1), "tenant_create_initial_admin_invitation", args)
+			require.Equal(t, mcpwire.PermissionDenied, got, "invite an owner of %q answered %q", tenantID, message)
+		}
+	})
+
+	t.Run("QUIC", func(t *testing.T) {
+		adapter := &QUICAdapter{endpoint: GetQUICEndpoint(), tlsConfig: helpers.TenantQUICTLSConfig()}
+		require.NoError(t, adapter.Setup(ctx), "QUIC setup")
+		defer adapter.Teardown(ctx)
+		for _, tenantID := range targets {
+			var statusErr ErrQUICStatus
+			_, err := adapter.CreateInitialAdminInvitation(ctx, tenantID, InitialAdminInvitationOptions{Email: ownerEmail("foreign")})
+			require.ErrorAs(t, err, &statusErr, "invite an owner of %q", tenantID)
+			require.Equal(t, quicwire.StatusPermissionDenied, statusErr.Status, "invite an owner of %q: %v", tenantID, err)
+		}
+	})
+}

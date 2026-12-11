@@ -1,0 +1,319 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package tenant
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil/socktest"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+)
+
+// inviteOwnerServer is the in-process tenant service with the
+// owner-invitation RPC: it records every request and answers with an
+// invitation built from it, or with refuse when that is set.
+type inviteOwnerServer struct {
+	*inProcTenantServer
+	invMu  sync.Mutex
+	reqs   []*platformv1.CreateInitialAdminInvitationRequest
+	refuse error
+	// lookupFail, when set, is the answer GetTenantByName gives every call.
+	lookupFail error
+}
+
+func (s *inviteOwnerServer) GetTenantByName(ctx context.Context, r *platformv1.GetTenantByNameRequest) (*platformv1.GetTenantByNameResponse, error) {
+	if s.lookupFail != nil {
+		return nil, s.lookupFail
+	}
+	return s.inProcTenantServer.GetTenantByName(ctx, r)
+}
+
+func (s *inviteOwnerServer) CreateInitialAdminInvitation(_ context.Context, r *platformv1.CreateInitialAdminInvitationRequest) (*platformv1.CreateInitialAdminInvitationResponse, error) {
+	s.invMu.Lock()
+	defer s.invMu.Unlock()
+	s.reqs = append(s.reqs, r)
+	if s.refuse != nil {
+		return nil, s.refuse
+	}
+	return &platformv1.CreateInitialAdminInvitationResponse{Invitation: testInvitation(r.GetTenantId(), r.GetEmail())}, nil
+}
+
+func (s *inviteOwnerServer) requests() []*platformv1.CreateInitialAdminInvitationRequest {
+	s.invMu.Lock()
+	defer s.invMu.Unlock()
+	return append([]*platformv1.CreateInitialAdminInvitationRequest(nil), s.reqs...)
+}
+
+var (
+	testInvCreated = time.Date(2026, 12, 7, 1, 2, 3, 0, time.UTC)
+	testInvExpires = testInvCreated.Add(72 * time.Hour)
+)
+
+func testInvitation(tenantID, email string) *platformv1.Invitation {
+	return &platformv1.Invitation{
+		Id:          42,
+		Token:       "tok-abc",
+		TenantId:    tenantID,
+		Email:       email,
+		Role:        "tenant-owner",
+		Status:      platformv1.InvitationStatus_INVITATION_STATUS_PENDING,
+		ExpiresAt:   timestamppb.New(testInvExpires),
+		CreatedAt:   timestamppb.New(testInvCreated),
+		InvitedById: 7,
+	}
+}
+
+func startInviteOwnerServer(t *testing.T) (*inviteOwnerServer, func(cli.OutputFormat) *cli.CommonFlags) {
+	t.Helper()
+	sock := filepath.Join(socktest.Dir(t), "platformd.sock")
+	lis, err := net.Listen("unix", sock)
+	require.NoError(t, err)
+	srv := &inviteOwnerServer{inProcTenantServer: &inProcTenantServer{tenants: map[string]*platformv1.Tenant{
+		"t-acme": {Id: "t-acme", Name: "acme"},
+	}}}
+	gs := grpc.NewServer()
+	platformv1.RegisterTenantServiceServer(gs, srv)
+	go func() { _ = gs.Serve(lis) }()
+	t.Cleanup(gs.Stop)
+
+	flags := func(format cli.OutputFormat) *cli.CommonFlags {
+		return &cli.CommonFlags{
+			OutputFormat: format,
+			NoColor:      true,
+			GetContext: func() (*cli.Context, error) {
+				return &cli.Context{Name: "test", Type: cli.ContextTypeLocal, Local: &cli.LocalContext{SocketPath: sock}}, nil
+			},
+		}
+	}
+	return srv, flags
+}
+
+func TestInviteOwnerCommand_RequiresTenantAndEmail(t *testing.T) {
+	dialled := false
+	getFlags := func() *cli.CommonFlags {
+		return &cli.CommonFlags{
+			OutputFormat: cli.OutputFormatTable,
+			GetContext: func() (*cli.Context, error) {
+				dialled = true
+				return nil, errors.New("no context")
+			},
+		}
+	}
+
+	cmd := NewInviteOwnerCommand(getFlags)
+	assert.Equal(t, "invite-owner", cmd.Name())
+	require.NotNil(t, cmd.Flags().Lookup("email"))
+	require.NotNil(t, cmd.Flags().Lookup("expires-in"))
+
+	// No tenant argument.
+	cmd.SetArgs([]string{"--email", "owner@example.com"})
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	assert.Error(t, cmd.Execute())
+
+	// No --email: refused before any connection opens.
+	cmd = NewInviteOwnerCommand(getFlags)
+	cmd.SetArgs([]string{"acme"})
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	err := cmd.Execute()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "email")
+	assert.False(t, dialled, "a missing --email must fail before a connection opens")
+
+	// The verb is on the tenant command.
+	parent := NewCommand(getFlags)
+	sub, _, err := parent.Find([]string{"invite-owner"})
+	require.NoError(t, err)
+	assert.Equal(t, "invite-owner", sub.Name())
+}
+
+func TestRunTenantInviteOwner_SendsRequest(t *testing.T) {
+	srv, flags := startInviteOwnerServer(t)
+
+	require.NoError(t, runTenantInviteOwner(flags(cli.OutputFormatTable), &inviteOwnerOptions{
+		Tenant: "acme",
+		Email:  "owner@example.com",
+	}))
+
+	reqs := srv.requests()
+	require.Len(t, reqs, 1)
+	assert.Equal(t, "t-acme", reqs[0].GetTenantId(), "the tenant name resolves to its id")
+	assert.Equal(t, "owner@example.com", reqs[0].GetEmail())
+	assert.Zero(t, reqs[0].GetExpiresInSeconds(), "no --expires-in keeps the service default")
+}
+
+func TestRunTenantInviteOwner_UnknownTenant(t *testing.T) {
+	srv, flags := startInviteOwnerServer(t)
+
+	err := runTenantInviteOwner(flags(cli.OutputFormatTable), &inviteOwnerOptions{
+		Tenant: "nope",
+		Email:  "owner@example.com",
+	})
+	var nf ErrTenantNotFound
+	require.True(t, errors.As(err, &nf), "got %v", err)
+	assert.Empty(t, srv.requests())
+}
+
+// TestRunTenantInviteOwner_LookupFailureNotNotFound asserts a tenant lookup
+// that fails with anything but NotFound is reported as a failed operation
+// carrying the cause, not as an unknown tenant.
+func TestRunTenantInviteOwner_LookupFailureNotNotFound(t *testing.T) {
+	srv, flags := startInviteOwnerServer(t)
+	srv.lookupFail = status.Error(codes.Unavailable, "store offline")
+
+	err := runTenantInviteOwner(flags(cli.OutputFormatTable), &inviteOwnerOptions{
+		Tenant: "acme",
+		Email:  "owner@example.com",
+	})
+	require.Error(t, err)
+	var nf ErrTenantNotFound
+	assert.False(t, errors.As(err, &nf), "a non-NotFound lookup error is not an unknown tenant: %v", err)
+	var opErr ErrOperationFailed
+	require.True(t, errors.As(err, &opErr), "got %v", err)
+	assert.Equal(t, "invite-owner", opErr.Operation)
+	assert.Equal(t, codes.Unavailable, status.Code(err))
+	assert.Empty(t, srv.requests())
+}
+
+// TestRunTenantInviteOwner_LookupNotFound asserts a NotFound lookup answer is
+// reported as an unknown tenant.
+func TestRunTenantInviteOwner_LookupNotFound(t *testing.T) {
+	srv, flags := startInviteOwnerServer(t)
+	srv.lookupFail = status.Error(codes.NotFound, "tenant not found")
+
+	err := runTenantInviteOwner(flags(cli.OutputFormatTable), &inviteOwnerOptions{
+		Tenant: "acme",
+		Email:  "owner@example.com",
+	})
+	var nf ErrTenantNotFound
+	require.True(t, errors.As(err, &nf), "got %v", err)
+	assert.Empty(t, srv.requests())
+}
+
+func TestRunTenantInviteOwner_ExpiresInSeconds(t *testing.T) {
+	srv, flags := startInviteOwnerServer(t)
+
+	require.NoError(t, runTenantInviteOwner(flags(cli.OutputFormatTable), &inviteOwnerOptions{
+		Tenant:    "acme",
+		Email:     "owner@example.com",
+		ExpiresIn: 48 * time.Hour,
+	}))
+	reqs := srv.requests()
+	require.Len(t, reqs, 1)
+	assert.Equal(t, int64(48*3600), reqs[0].GetExpiresInSeconds())
+
+	err := runTenantInviteOwner(flags(cli.OutputFormatTable), &inviteOwnerOptions{
+		Tenant:    "acme",
+		Email:     "owner@example.com",
+		ExpiresIn: -time.Hour,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "expires-in")
+	assert.Len(t, srv.requests(), 1, "a negative --expires-in is refused before the call")
+}
+
+// TestRunTenantInviteOwner_SubSecondExpiresInRefused asserts a positive
+// --expires-in under one second, which would truncate to 0 seconds and so mean
+// the service default, is refused before the call.
+func TestRunTenantInviteOwner_SubSecondExpiresInRefused(t *testing.T) {
+	srv, flags := startInviteOwnerServer(t)
+
+	err := runTenantInviteOwner(flags(cli.OutputFormatTable), &inviteOwnerOptions{
+		Tenant:    "acme",
+		Email:     "owner@example.com",
+		ExpiresIn: 500 * time.Millisecond,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "expires-in")
+	assert.Empty(t, srv.requests(), "a sub-second --expires-in is refused before the call")
+}
+
+func TestRunTenantInviteOwner_ServerRefusalSurfaced(t *testing.T) {
+	srv, flags := startInviteOwnerServer(t)
+	srv.invMu.Lock()
+	srv.refuse = status.Error(codes.PermissionDenied, "only the system tenant may invite an owner")
+	srv.invMu.Unlock()
+
+	err := runTenantInviteOwner(flags(cli.OutputFormatTable), &inviteOwnerOptions{
+		Tenant: "acme",
+		Email:  "owner@example.com",
+	})
+	var opErr ErrOperationFailed
+	require.True(t, errors.As(err, &opErr), "got %v", err)
+	assert.Equal(t, "invite-owner", opErr.Operation)
+	assert.Equal(t, "t-acme", opErr.TenantID)
+	assert.Contains(t, err.Error(), "only the system tenant may invite an owner")
+}
+
+func TestInviteOwner_OutputFormats(t *testing.T) {
+	inv := testInvitation("t-acme", "owner@example.com")
+
+	d := toInvitationDetail(inv)
+	assert.Equal(t, uint64(42), d.ID)
+	assert.Equal(t, "tok-abc", d.Token)
+	assert.Equal(t, "t-acme", d.TenantID)
+	assert.Equal(t, "owner@example.com", d.Email)
+	assert.Equal(t, "tenant-owner", d.Role)
+	assert.Equal(t, inv.GetStatus().String(), d.Status)
+	assert.Equal(t, testInvExpires.Format(time.RFC3339), d.ExpiresAt)
+	assert.Equal(t, testInvCreated.Format(time.RFC3339), d.CreatedAt)
+	assert.Equal(t, uint64(7), d.InvitedByID)
+
+	var buf bytes.Buffer
+	require.NoError(t, cli.NewPrinterWithWriter(cli.OutputFormatJSON, true, &buf).Print(d))
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &got))
+	for _, k := range []string{"id", "token", "tenant_id", "email", "role", "status", "expires_at", "created_at", "invited_by_id"} {
+		assert.Contains(t, got, k)
+	}
+	assert.Equal(t, "tok-abc", got["token"])
+
+	buf.Reset()
+	require.NoError(t, cli.NewPrinterWithWriter(cli.OutputFormatYAML, true, &buf).Print(d))
+	assert.Contains(t, buf.String(), "token: tok-abc")
+
+	buf.Reset()
+	printInvitationDetails(cli.NewPrinterWithWriter(cli.OutputFormatTable, true, &buf), inv)
+	table := buf.String()
+	for _, want := range []string{"tok-abc", "t-acme", "owner@example.com", "tenant-owner", testInvExpires.Format(time.RFC3339)} {
+		assert.True(t, strings.Contains(table, want), "table lacks %q:\n%s", want, table)
+	}
+
+	// A nil invitation in the response prints nothing rather than panicking.
+	assert.Equal(t, InvitationDetail{}, toInvitationDetail(nil))
+
+	// Every format runs end to end against the server.
+	_, flags := startInviteOwnerServer(t)
+	for _, format := range []cli.OutputFormat{cli.OutputFormatTable, cli.OutputFormatJSON, cli.OutputFormatYAML} {
+		require.NoError(t, runTenantInviteOwner(flags(format), &inviteOwnerOptions{Tenant: "acme", Email: "owner@example.com"}), format)
+	}
+}
