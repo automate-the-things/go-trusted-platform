@@ -896,16 +896,28 @@ func imageArchiveFindings(wf ciWorkflow) []error {
 // ci.yml's hermetic gate.
 const scansWorkflowFile = ".github/workflows/scans.yml"
 
+// scansArchive is scans.yml's name for the archive. ci-template v1.85
+// (#3026) renamed ci.yml's to it.tar, the name publish-integration-image
+// loads; scans.yml keeps its own, under the same rules.
+const scansArchive = "it-image.tar"
+
 func TestCIKeepsTheImageArchiveOutOfTheCheckout(t *testing.T) {
 	root := repoRoot(t)
 	for _, file := range []string{ciWorkflowFile, scansWorkflowFile} {
-		for _, finding := range imageArchiveFindings(loadCIWorkflow(t, root, file)) {
+		data, err := os.ReadFile(filepath.Join(root, file))
+		require.NoError(t, err)
+		if file == scansWorkflowFile {
+			data = []byte(strings.ReplaceAll(string(data), scansArchive, ciArchive))
+		}
+		wf, err := parseCIWorkflow(file, data)
+		require.NoError(t, err)
+		for _, finding := range imageArchiveFindings(wf) {
 			t.Error(finding)
 		}
 	}
 	data, err := os.ReadFile(filepath.Join(root, scansWorkflowFile))
 	require.NoError(t, err)
-	require.Contains(t, string(data), ciArchiveSave, "the trivy save step writes the archive under $RUNNER_TEMP")
+	require.Contains(t, strings.ReplaceAll(string(data), scansArchive, ciArchive), ciArchiveSave, "the trivy save step writes the archive under $RUNNER_TEMP")
 	require.Contains(t, string(data), "name: "+ciArchiveTrivy)
 }
 

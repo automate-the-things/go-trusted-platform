@@ -107,6 +107,19 @@ const (
 	// the integration-image and integration jobs.
 	integrationFullTierGuardedIf = "${{ (" + fullTierExpr + ") && " + draftGuard + " && (" + scheduleGuardExpr + ") && needs.preflight.outputs.integration_paths != 'false' }}"
 	nightlyGuardedIf             = "${{ (" + nightlyExpr + ") && " + scheduleGuardExpr + " }}"
+	// integrationFullTierProvenIf is integration-image's ci-template v1.85
+	// `if:` (#3026): a proven main push on github.com runs it too, so the
+	// integration image is built once and handed to publish-integration-image
+	// when ghcr.io lacks it.
+	integrationFullTierProvenIf = "${{ (" + fullTierExpr + ") && " + draftGuard + " && (" + scheduleGuardExpr + " || (needs.preflight.outputs.verdict == 'proven' && github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main')) && needs.preflight.outputs.integration_paths != 'false' }}"
+	// toolchainGuard is the ci-template v1.85 prefix of a toolchain
+	// consumer's `if:` (#3026): it runs after the toolchain job, built or
+	// skipped.
+	toolchainGuard = `!cancelled() && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && `
+	// toolchainJobID builds the toolchain image once per run (ci-template
+	// v1.85, #3026). It is outside the tiers: it skips on a ghcr.io hit, a
+	// pool runner or Forgejo, and the gate passes its skip.
+	toolchainJobID = "toolchain"
 
 	// scheduleEnv and scheduleGuardEnv are the gate's schedule flag and the
 	// guard's verdict: on a schedule run the gate fails on any verdict but
@@ -280,6 +293,7 @@ var tierByIf = map[string]string{
 	fullTierGuardedIf:            tierFull,
 	webFullTierGuardedIf:         tierFull,
 	integrationFullTierGuardedIf: tierFull,
+	integrationFullTierProvenIf:  tierFull,
 	mainOnlyGuardedIf:            tierMain,
 	nightlyGuardedIf:             tierNightly,
 	diffTierGuardedIf:            tierDiff,
@@ -293,9 +307,17 @@ var scheduleGuardedIf = map[string]bool{
 	fullTierGuardedIf:            true,
 	webFullTierGuardedIf:         true,
 	integrationFullTierGuardedIf: true,
+	integrationFullTierProvenIf:  true,
 	mainOnlyGuardedIf:            true,
 	nightlyGuardedIf:             true,
 	diffTierGuardedIf:            true,
+}
+
+// publishJobIDs are ci-template v1.85's publish jobs (#3026): they push the
+// run's images to the registry on a main push, outside the tiers and the gate.
+var publishJobIDs = map[string]bool{
+	"publish-images":            true,
+	"publish-integration-image": true,
 }
 
 // gatedTiers are the tiers a gate `check` line may carry.
@@ -330,6 +352,11 @@ func jobTierIf(j ciJob, jobs map[string]ciJob) string {
 	if !ok {
 		return j.If
 	}
+	// ci-template v1.85 (#3026): a toolchain consumer's `if:` opens with
+	// toolchainGuard; the rest is its tier.
+	if rest, ok := strings.CutPrefix(body, "${{ "+toolchainGuard); ok && slices.Contains(j.Needs, toolchainJobID) {
+		body = "${{ " + rest
+	}
 	if base, ok := strings.CutSuffix(body, " && !"+mqSkipExpr(j.ID)); ok {
 		return base + end
 	}
@@ -341,7 +368,7 @@ func jobTierIf(j ciJob, jobs map[string]ciJob) string {
 			return base + end
 		}
 	}
-	return j.If
+	return body + end
 }
 
 var (
@@ -690,6 +717,20 @@ func ciTierFindings(wf ciWorkflow) []error {
 		if !known && j.ID == scheduleGuardJobID && j.If == preflightIf {
 			tier, known = tierPR, true
 		}
+		if publishJobIDs[j.ID] {
+			// ci-template v1.85 (#3026): a publish job runs after the gate's
+			// jobs on a main push only, and the gate never waits on it.
+			if slices.Contains(gate.Needs, j.ID) {
+				findings = append(findings, CITierError{
+					File: wf.File, Line: j.Line, Job: j.ID,
+					Reason: "in ci-gate's needs: a publish job runs on main only and must not hold the gate",
+				})
+			}
+			continue
+		}
+		if !known && j.ID == toolchainJobID {
+			continue // gated, but outside the tiers: see toolchainJobID
+		}
 		if !known {
 			findings = append(findings, CITierError{
 				File: wf.File, Line: j.Line, Job: j.ID,
@@ -705,7 +746,7 @@ func ciTierFindings(wf ciWorkflow) []error {
 	}
 
 	for _, j := range wf.Jobs {
-		if j.ID == ciGateJobID || failureIssueExempt(j) {
+		if j.ID == ciGateJobID || failureIssueExempt(j) || publishJobIDs[j.ID] {
 			continue
 		}
 		fail := func(line int, reason string) {
