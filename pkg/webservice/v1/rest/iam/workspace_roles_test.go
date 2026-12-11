@@ -347,8 +347,8 @@ func TestWorkspaceRoleResolverPrincipalTellsAGoneUserFromOneWithoutRoles(t *test
 	t.Parallel()
 	cause := errors.New("iam unavailable")
 	users := map[string]*iamsdk.User{
-		"admin@platform": {Email: "admin@platform", Roles: []string{adminRoleID}},
-		"plain@platform": {Email: "plain@platform"},
+		"admin@platform": {Email: "admin@platform", Roles: []string{adminRoleID}, Lifecycle: "active"},
+		"plain@platform": {Email: "plain@platform", Lifecycle: "active"},
 	}
 	client := &mockIAMClient{
 		getByEmailFn: func(_ context.Context, tenantID, email string) (*iamsdk.User, error) {
@@ -834,7 +834,7 @@ func TestWorkspaceRoleResolverRefusesAnInactiveWorkspaceAccount(t *testing.T) {
 // with no lifecycle, by status.
 func TestWorkspaceRoleResolverAdmitsOnlyAnActiveAccount(t *testing.T) {
 	t.Parallel()
-	for _, lifecycle := range []string{"active", ""} {
+	for _, lifecycle := range []string{"active"} {
 		t.Run("lifecycle="+lifecycle, func(t *testing.T) {
 			t.Parallel()
 			client := &mockIAMClient{

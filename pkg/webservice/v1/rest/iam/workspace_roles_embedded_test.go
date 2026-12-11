@@ -63,9 +63,11 @@ func createEmbeddedUser(t *testing.T, adapter *iam.QuicBaaSIAMAdapter, tenantID,
 	if !ok {
 		t.Fatalf("no embedded user client for the adapter")
 	}
-	// IAM creates an account pending; only an active one authenticates.
-	if err := users.(iamsdk.UserClient).Approve(context.Background(), tenantID, user.ID); err != nil {
-		t.Fatalf("Approve %s: %v", email, err)
+	// IAM creates an account pending; only an active one authenticates. The
+	// pinned embedded transport does not route User/Approve, so the account is
+	// activated through User/Update's lifecycle transition.
+	if _, err := users.(iamsdk.UserClient).Update(context.Background(), tenantID, user.ID, &iamsdk.UpdateUserRequest{Lifecycle: "active"}); err != nil {
+		t.Fatalf("activate %s: %v", email, err)
 	}
 }
 

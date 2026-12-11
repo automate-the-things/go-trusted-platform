@@ -119,7 +119,9 @@ func TestActiveRefusesEveryStateButActive(t *testing.T) {
 	assert.False(t, iamuser.Active(&sdkiam.User{Lifecycle: "deleting"}))
 	assert.False(t, iamuser.Active(&sdkiam.User{Lifecycle: "frozen"}), "a lifecycle the platform does not know is refused")
 	assert.False(t, iamuser.Active(&sdkiam.User{Status: sdkiam.UserStatusSuspended}))
-	assert.True(t, iamuser.Active(&sdkiam.User{Status: sdkiam.UserStatusActive}))
+	assert.False(t, iamuser.Active(&sdkiam.User{Status: sdkiam.UserStatusActive}), "an active status with no lifecycle is an empty state and is refused")
+	assert.Equal(t, "unspecified", iamuser.RefusedLifecycle(&sdkiam.User{Status: sdkiam.UserStatusActive}))
+	assert.True(t, iamuser.Active(&sdkiam.User{Lifecycle: "active", Status: sdkiam.UserStatusSuspended}), "the lifecycle decides, not the coarser status")
 }
 
 func TestFindUsesTheTransportLookupWhenItHasOne(t *testing.T) {
