@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,7 +58,7 @@ func NewQRDBGenericDAO[E entities.KeyValueEntity](
 	if store == nil {
 		return nil, fmt.Errorf("qrdb generic dao: store cannot be nil")
 	}
-	dao, err := quicbaassdk.NewDAO(store, entityType, newEntity)
+	dao, err := quicbaassdk.NewDAO(qrdbScopedIndexStore(store, quicbaassdk.QRDBKVStore.RegisterEntityIndexes), entityType, newEntity)
 	if err != nil {
 		return nil, fmt.Errorf("qrdb generic dao %q: %w", entityType, err)
 	}
@@ -68,6 +69,48 @@ func NewQRDBGenericDAO[E entities.KeyValueEntity](
 		entityType: entityType,
 		prefix:     entityType + "/",
 	}, nil
+}
+
+// qrdbIndexScopedStore passes every call through to the shared store but
+// states each secondary index's name and key prefix explicitly when the
+// upstream DAO registers them. Left empty, the engine checks a unique index
+// against every entity type's rows on the shared store, so the unique
+// User.Email index refused a Registration or an Invitation to an address a
+// user already holds (#2413). The index element type is go-qrdb's
+// kvstore.EntityIndex, which this package may not import
+// (pkg/arch/layerguard_test.go): it is inferred from the QRDBKVStore method
+// expression and its IndexName and KeyPrefix fields are set by name.
+type qrdbIndexScopedStore[I any] struct {
+	quicbaassdk.QRDBKVStore
+	register func(quicbaassdk.QRDBKVStore, string, []I) error
+}
+
+func (s qrdbIndexScopedStore[I]) RegisterEntityIndexes(entityType string, indexes []I) error {
+	scoped := make([]I, len(indexes))
+	for i, idx := range indexes {
+		v := reflect.ValueOf(&idx).Elem()
+		if v.Kind() == reflect.Struct {
+			if f := v.FieldByName("KeyPrefix"); f.IsValid() && f.CanSet() && f.Kind() == reflect.String && f.String() == "" {
+				f.SetString(entityType + "/")
+			}
+			// A compound index keeps the name the store composes.
+			if f := v.FieldByName("IndexName"); f.IsValid() && f.CanSet() && f.Kind() == reflect.String && f.String() == "" {
+				names := v.FieldByName("FieldNames")
+				name := v.FieldByName("FieldName")
+				if (!names.IsValid() || names.Len() == 0) && name.IsValid() && name.String() != "" {
+					f.SetString(entityType + "." + name.String())
+				}
+			}
+		}
+		scoped[i] = idx
+	}
+	return s.register(s.QRDBKVStore, entityType, scoped)
+}
+
+func qrdbScopedIndexStore[I any](store quicbaassdk.QRDBKVStore, register func(quicbaassdk.QRDBKVStore, string, []I) error) quicbaassdk.QRDBKVStore {
+	// I is the method's own element type, so the assertion always holds; the
+	// compiler cannot see that inside the generic body.
+	return any(qrdbIndexScopedStore[I]{QRDBKVStore: store, register: register}).(quicbaassdk.QRDBKVStore)
 }
 
 // qrdbNotFoundError reports a missing entity so that errors.As finds
