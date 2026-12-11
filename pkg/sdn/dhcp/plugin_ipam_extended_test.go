@@ -41,7 +41,7 @@ func TestIPAMPlugin_HandleDiscover_AllocationFailure(t *testing.T) {
 		poolID := "test-pool"
 		opts := DHCPOptions{
 			SubnetMask: net.CIDRMask(24, 32),
-			Router:     netip.MustParseAddr("192.168.1.1"),
+			Router:     netip.MustParseAddr("192.0.2.1"),
 			LeaseTime:  time.Hour,
 		}
 
@@ -57,7 +57,7 @@ func TestIPAMPlugin_HandleDiscover_AllocationFailure(t *testing.T) {
 			dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
 		)
 		resp, _ := dhcpv4.NewReplyFromRequest(req)
-		resp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		resp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		result, stop := handler(req, resp)
 		// Should return nil when allocation fails
@@ -74,7 +74,7 @@ func TestIPAMPlugin_HandleDiscover_AllocationFailure(t *testing.T) {
 
 		opts := DHCPOptions{
 			SubnetMask: net.CIDRMask(24, 32),
-			Router:     netip.MustParseAddr("192.168.1.1"),
+			Router:     netip.MustParseAddr("192.0.2.1"),
 			LeaseTime:  time.Hour,
 		}
 
@@ -94,7 +94,7 @@ func TestIPAMPlugin_HandleDiscover_AllocationFailure(t *testing.T) {
 			dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
 		)
 		resp, _ := dhcpv4.NewReplyFromRequest(req)
-		resp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		resp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		result, stop := handler(req, resp)
 		// Should return nil when lease store add fails
@@ -114,7 +114,7 @@ func TestIPAMPlugin_HandleDiscover_RenewalFailure(t *testing.T) {
 
 	opts := DHCPOptions{
 		SubnetMask: net.CIDRMask(24, 32),
-		Router:     netip.MustParseAddr("192.168.1.1"),
+		Router:     netip.MustParseAddr("192.0.2.1"),
 		LeaseTime:  time.Hour,
 	}
 
@@ -133,7 +133,7 @@ func TestIPAMPlugin_HandleDiscover_RenewalFailure(t *testing.T) {
 			dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
 		)
 		resp1, _ := dhcpv4.NewReplyFromRequest(req1)
-		resp1.ServerIPAddr = net.ParseIP("192.168.1.1")
+		resp1.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		result1, _ := handler(req1, resp1)
 		require.NotNil(t, result1)
@@ -150,7 +150,7 @@ func TestIPAMPlugin_HandleDiscover_RenewalFailure(t *testing.T) {
 			dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
 		)
 		resp2, _ := dhcpv4.NewReplyFromRequest(req2)
-		resp2.ServerIPAddr = net.ParseIP("192.168.1.1")
+		resp2.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		result2, _ := handler(req2, resp2)
 		require.NotNil(t, result2)
@@ -169,7 +169,7 @@ func TestIPAMPlugin_HandleRequest_LeaseStoreFailure(t *testing.T) {
 
 	opts := DHCPOptions{
 		SubnetMask: net.CIDRMask(24, 32),
-		Router:     netip.MustParseAddr("192.168.1.1"),
+		Router:     netip.MustParseAddr("192.0.2.1"),
 		LeaseTime:  time.Hour,
 	}
 
@@ -187,7 +187,7 @@ func TestIPAMPlugin_HandleRequest_LeaseStoreFailure(t *testing.T) {
 			dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
 		)
 		discoverResp, _ := dhcpv4.NewReplyFromRequest(discoverReq)
-		discoverResp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		discoverResp.ServerIPAddr = net.ParseIP("192.0.2.1")
 		offerResult, _ := handler(discoverReq, discoverResp)
 		require.NotNil(t, offerResult)
 		allocatedIP := offerResult.YourIPAddr
@@ -200,7 +200,7 @@ func TestIPAMPlugin_HandleRequest_LeaseStoreFailure(t *testing.T) {
 			withRequestedIP(allocatedIP),
 		)
 		requestResp, _ := dhcpv4.NewReplyFromRequest(requestReq)
-		requestResp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		requestResp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		result, stop := handler(requestReq, requestResp)
 		require.NotNil(t, result)
@@ -218,7 +218,7 @@ func TestIPAMPlugin_HandleRequest_RenewalError(t *testing.T) {
 	poolID := "test-pool"
 	opts := DHCPOptions{
 		SubnetMask: net.CIDRMask(24, 32),
-		Router:     netip.MustParseAddr("192.168.1.1"),
+		Router:     netip.MustParseAddr("192.0.2.1"),
 		LeaseTime:  time.Hour,
 	}
 
@@ -237,7 +237,7 @@ func TestIPAMPlugin_HandleRequest_RenewalError(t *testing.T) {
 			dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
 		)
 		discoverResp, _ := dhcpv4.NewReplyFromRequest(discoverReq)
-		discoverResp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		discoverResp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		offerResult, _ := handler(discoverReq, discoverResp)
 		require.NotNil(t, offerResult)
@@ -250,7 +250,7 @@ func TestIPAMPlugin_HandleRequest_RenewalError(t *testing.T) {
 			withRequestedIP(offeredIP),
 		)
 		requestResp, _ := dhcpv4.NewReplyFromRequest(requestReq)
-		requestResp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		requestResp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		result, stop := handler(requestReq, requestResp)
 		require.NotNil(t, result)
@@ -267,7 +267,7 @@ func TestIPAMPlugin_HandleRelease_IPv6Handling(t *testing.T) {
 	poolID := "test-pool"
 	opts := DHCPOptions{
 		SubnetMask: net.CIDRMask(24, 32),
-		Router:     netip.MustParseAddr("192.168.1.1"),
+		Router:     netip.MustParseAddr("192.0.2.1"),
 		LeaseTime:  time.Hour,
 	}
 
@@ -304,7 +304,7 @@ func TestIPAMPlugin_HandleInform_IPv6Handling(t *testing.T) {
 	poolID := "test-pool"
 	opts := DHCPOptions{
 		SubnetMask: net.CIDRMask(24, 32),
-		Router:     netip.MustParseAddr("192.168.1.1"),
+		Router:     netip.MustParseAddr("192.0.2.1"),
 		DNS:        []netip.Addr{netip.MustParseAddr("8.8.8.8")},
 		DomainName: "example.com",
 		LeaseTime:  time.Hour,
@@ -341,10 +341,10 @@ func TestIPAMPlugin_HandleInform_IPv6Handling(t *testing.T) {
 			dhcpv4.WithMessageType(dhcpv4.MessageTypeInform),
 		)
 		// Use an IPv4 address represented as IPv6 (common in dhcp libraries)
-		req.ClientIPAddr = net.ParseIP("192.168.1.50")
+		req.ClientIPAddr = net.ParseIP("192.0.2.50")
 
 		resp, _ := dhcpv4.NewReplyFromRequest(req)
-		resp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		resp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		result, stop := handler(req, resp)
 		require.NotNil(t, result)
@@ -361,7 +361,7 @@ func TestIPAMPlugin_SetOptions_ValidationFailure(t *testing.T) {
 	poolID := "test-pool"
 	opts := DHCPOptions{
 		SubnetMask: net.CIDRMask(24, 32),
-		Router:     netip.MustParseAddr("192.168.1.1"),
+		Router:     netip.MustParseAddr("192.0.2.1"),
 		LeaseTime:  time.Hour,
 	}
 
@@ -373,7 +373,7 @@ func TestIPAMPlugin_SetOptions_ValidationFailure(t *testing.T) {
 		// Note: Current implementation sets defaults, so this should succeed
 		newOpts := DHCPOptions{
 			SubnetMask: net.CIDRMask(24, 32),
-			Router:     netip.MustParseAddr("192.168.1.254"),
+			Router:     netip.MustParseAddr("192.0.2.254"),
 		}
 
 		err := plugin.SetOptions(newOpts)
@@ -395,15 +395,15 @@ func TestIPAMPlugin_HandleRequest_LeaseStoreAddFailure(t *testing.T) {
 	err := allocator.CreatePool(ctx, &ipam.Pool{
 		ID:                   poolID,
 		Name:                 "test-pool",
-		CIDR:                 netip.MustParsePrefix("192.168.1.0/24"),
-		Gateway:              netip.MustParseAddr("192.168.1.1"),
+		CIDR:                 netip.MustParsePrefix("192.0.2.0/24"),
+		Gateway:              netip.MustParseAddr("192.0.2.1"),
 		DefaultLeaseDuration: 24 * time.Hour,
 	})
 	require.NoError(t, err)
 
 	opts := DHCPOptions{
 		SubnetMask: net.CIDRMask(24, 32),
-		Router:     netip.MustParseAddr("192.168.1.1"),
+		Router:     netip.MustParseAddr("192.0.2.1"),
 		LeaseTime:  time.Hour,
 	}
 
@@ -419,7 +419,7 @@ func TestIPAMPlugin_HandleRequest_LeaseStoreAddFailure(t *testing.T) {
 
 	t.Run("NAKs when lease store add fails for new client request", func(t *testing.T) {
 		mac, _ := net.ParseMAC("00:11:22:33:88:01")
-		requestedIP := net.ParseIP("192.168.1.200")
+		requestedIP := net.ParseIP("192.0.2.200")
 
 		req, _ := dhcpv4.New(
 			dhcpv4.WithHwAddr(mac),
@@ -427,7 +427,7 @@ func TestIPAMPlugin_HandleRequest_LeaseStoreAddFailure(t *testing.T) {
 			withRequestedIP(requestedIP),
 		)
 		resp, _ := dhcpv4.NewReplyFromRequest(req)
-		resp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		resp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		result, stop := handler(req, resp)
 		require.NotNil(t, result)

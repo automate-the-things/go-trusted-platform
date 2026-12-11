@@ -26,6 +26,10 @@ type Service struct {
 	profiles ProfileStore
 	logger   *slog.Logger
 
+	// certTrust moves the pin, TLSA records and enrollment around a web
+	// certificate replace; nil refuses the replace.
+	certTrust CertTrustTransition
+
 	// userLocks are striped 1-slot channels serializing CreateUser per
 	// profile from the session open through the write, so two creates for
 	// one free slot cannot both pass the check; a waiter gives up when its
@@ -58,6 +62,8 @@ type ServiceParams struct {
 	Factory  ClientFactory
 	Profiles ProfileStore
 	Logger   *slog.Logger
+	// CertTrust is optional: without it ReplaceWebCertificate is refused.
+	CertTrust CertTrustTransition
 }
 
 // NewService creates a new BMC service with the given dependencies.
@@ -72,9 +78,10 @@ func NewService(params ServiceParams) (*Service, error) {
 		logger = slog.Default()
 	}
 	return &Service{
-		factory:  params.Factory,
-		profiles: params.Profiles,
-		logger:   logger,
+		factory:   params.Factory,
+		profiles:  params.Profiles,
+		logger:    logger,
+		certTrust: params.CertTrust,
 	}, nil
 }
 
