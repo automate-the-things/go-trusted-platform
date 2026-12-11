@@ -1257,15 +1257,21 @@ web-test:
 #   make web-e2e                 # build, then the suite
 #   make web-e2e E2E_PORT=19443  # another TLS port
 #   make web-e2e WEB_E2E_BUILD=0 # reuse bin/platformd
+#   make web-e2e WEB_E2E_SHARD=1/2 # one of 2 shards, balanced by measured time
+# WEB_E2E_SHARD=<i>/<n> runs only the spec files web/e2e/shard-real-server.mjs
+# places on shard i of n (weights: web/e2e/real-server-timings.json); the n
+# shards together run every file once. Empty runs the whole suite.
 WEB_E2E_BUILD ?= 1
+WEB_E2E_SHARD ?=
 .PHONY: web-e2e
 web-e2e: web-deps
 ifeq ($(strip $(WEB_E2E_BUILD)),1)
 	$(MAKE) web-e2e-platformd WITH_WEB=1
 endif
 	@echo "[Web] Running Playwright against a real platformd..."
-	cd $(WEB_SRC) && E2E_PORT=$(E2E_PORT) PLATFORMD_BIN=$(abspath $(PLATFORMD)) \
-		npx playwright test --config playwright.real-server.config.ts
+	cd $(WEB_SRC) && specs="$(if $(strip $(WEB_E2E_SHARD)),$$(node e2e/shard-real-server.mjs $(subst /, ,$(WEB_E2E_SHARD))))" && \
+		E2E_PORT=$(E2E_PORT) PLATFORMD_BIN=$(abspath $(PLATFORMD)) \
+		npx playwright test --config playwright.real-server.config.ts $$specs
 
 # The web-e2e daemon: bin/platformd with the console embedded (run with
 # WITH_WEB=1), linked with cgo and the tpm_simulator tag so tpm.simulator: true
@@ -2443,6 +2449,13 @@ IT_BUILD_TARGET = $(if $(filter 0,$(IT_WARM_CACHE)),integration,integration-legs
 IT_CACHE_FROM ?=
 IT_CACHE_TO ?=
 
+# IT_GOCACHE_CONTEXT is a directory of Go build cache entries docker-build-it
+# passes as the itgocache build context, which seeds the integration-legs
+# stage's empty cache mount (the Dockerfile's itgocache stage, #2896). Empty
+# by default, so a local build is unchanged; CI's integration image job sets
+# it to the cache it restores with actions/cache.
+IT_GOCACHE_CONTEXT ?=
+
 .PHONY: docker-build-it
 ## docker-build-it: Build the image the integration suites run in as $(IT_IMAGE)
 ## The integration-legs stage: the integration image with everything a suite
@@ -2456,7 +2469,7 @@ docker-build-it: SHELL := /bin/bash
 docker-build-it:
 	$(if $(DEVCONTAINER_CLIENT_LOAD),set -o pipefail; )$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --build-arg APK_INDEX_SUM=$(APK_INDEX_SUM) \
 		--target $(IT_BUILD_TARGET) 		--build-arg IT_BUILD_TAGS="$(strip $(TEST_BUILD_TAGS))" \
-		$(if $(IT_CACHE_FROM),--cache-from $(IT_CACHE_FROM)) $(if $(IT_CACHE_TO),--cache-to $(IT_CACHE_TO)) \
+		$(if $(IT_CACHE_FROM),--cache-from $(IT_CACHE_FROM)) $(if $(IT_CACHE_TO),--cache-to $(IT_CACHE_TO))$(if $(IT_GOCACHE_CONTEXT), --build-context itgocache="$(IT_GOCACHE_CONTEXT)") \
 		-t $(IT_IMAGE) . $(if $(DEVCONTAINER_CLIENT_LOAD),| docker load)
 
 # The integration image's content tag (ci-standard.md §9): a hash of the build
