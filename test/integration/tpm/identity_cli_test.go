@@ -34,9 +34,11 @@ import (
 //
 // These subtests change no identity key and no certificate on the shared
 // daemon: the reads, a CSR, the DeleteIAK refusal, and the certificate
-// installs, which put back only what the daemon returned. IAK generate and
-// LDevID create, which make new keys, wait until the daemon's identity state
-// at start is pinned (docs/plans/2055.md, Risks).
+// installs, which put back only what the daemon returned. LDevID create is
+// driven only as its refusal: the suite's daemon holds no IDevID
+// certificate, so CreateLDevID refuses and writes no key. IAK generate,
+// which makes a new key, is not driven here. No key and no certificate on
+// the shared daemon changes (docs/plans/2055.md, Risks).
 func TestIdentityCLI(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -160,13 +162,12 @@ func TestIdentityCLI(t *testing.T) {
 		installRoundTrip(ctx, t, adapter, "IDevID", idevid, adapter.IDevIDCert, adapter.IDevIDInstall)
 	})
 
-	// CreateLDevID with an IDevID certificate held writes a persistent key
-	// at 0x81010102 on the shared daemon, so this file does not drive that
-	// case; it drives the refusal, and only on a daemon whose status shows
-	// no IDevID certificate (docs/plans/2055.md, Risks).
-	if idevid.CertPresent {
-		return
-	}
+	// LDevIDCreate drives only the refusal. CreateLDevID with an IDevID
+	// certificate held would write a persistent key at 0x81010102 on the
+	// shared daemon, and the suite's test/integration/config.yaml provisions
+	// no IDevID certificate. The precondition fails loudly rather than
+	// skipping when a daemon does hold one (docs/plans/2055.md, Risks).
+	require.False(t, idevid.CertPresent, "the tpm suite daemon holds no IDevID certificate; LDevIDCreate pins the refusal")
 	t.Run("LDevIDCreate", func(t *testing.T) {
 		// Pin the daemon's state at the start of the case: no IDevID
 		// certificate, so CreateLDevID refuses before it creates a key
