@@ -1301,6 +1301,10 @@ func TestPlatformKeyStore_SRKAttributes_EKAttributesError(t *testing.T) {
 
 // mockTPM implements xkmssdk.TrustedPlatformModule interface for testing
 type mockTPM struct {
+	// TrustedPlatformModule covers the methods these tests never call;
+	// calling one panics on the nil interface.
+	xkmssdk.TrustedPlatformModule
+
 	parsePublicKeyFunc       func(publicBytes []byte) (crypto.PublicKey, error)
 	signFunc                 func(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error)
 	keyAttributesFunc        func(handle tpm2.TPMHandle) (*xkmssdk.KeyAttributes, error)
