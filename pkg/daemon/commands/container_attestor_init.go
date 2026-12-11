@@ -14,10 +14,15 @@
 package commands
 
 import (
+	"context"
+	"encoding/hex"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
@@ -38,7 +43,7 @@ import (
 // and this node's own device record exist.
 
 // runtimeAttestorFunc builds the attestor that quotes the host TPM.
-type runtimeAttestorFunc func(tpm orchestration.HostTPM, logger *slog.Logger) (service.ContainerAttestor, error)
+type runtimeAttestorFunc func(tpm orchestration.HostTPM, appraiser orchestration.HostAppraiser, logger *slog.Logger) (service.ContainerAttestor, error)
 
 // containerAttestorDeps is what the fleet attestor is composed from.
 type containerAttestorDeps struct {
@@ -97,6 +102,9 @@ func containerAttestorDepsFrom(a *app.App, cfg *daemon.Config, svcs *attestation
 	if a != nil && a.TPM != nil {
 		deps.TPM = a.TPM
 	}
+	if appraiser, err := newHostAppraiser(a); err == nil {
+		deps.Appraiser = appraiser
+	}
 	if cfg != nil {
 		if cfg.DeviceService != nil {
 			deps.Devices = cfg.DeviceService
@@ -113,6 +121,119 @@ func containerAttestorDepsFrom(a *app.App, cfg *daemon.Config, svcs *attestation
 	}
 	return deps
 }
+
+// hostReferenceValues names the reference values the compute
+// orchestrator appraises this host's own quotes against.
+const hostReferenceValues = "host/self"
+
+// newHostAppraiser builds go-quicbaas's Verifier as the HostAppraiser over
+// the Verifier's record store under <platform>/attestation/verifier. A nil
+// app or an unset platform directory yields no appraiser; callers then
+// refuse admission rather than admit unappraised quotes.
+func newHostAppraiser(a *app.App) (orchestration.HostAppraiser, error) {
+	if a == nil || a.PlatformDir == "" {
+		return nil, ErrAttestationPlatformDirUnset{}
+	}
+	store, err := newFileAttestationStore(filepath.Join(a.PlatformDir, "attestation", "verifier"))
+	if err != nil {
+		return nil, err
+	}
+	return service.NewHostAppraiser(store)
+}
+
+// fileAttestationStore is the Verifier's service.AttestationStore over a
+// directory: one file per record, named by the hex of its key, so any key
+// (including ones with "/") maps to a single path segment.
+type fileAttestationStore struct {
+	mu   sync.Mutex
+	root string
+}
+
+func newFileAttestationStore(root string) (*fileAttestationStore, error) {
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return nil, err
+	}
+	return &fileAttestationStore{root: root}, nil
+}
+
+func (s *fileAttestationStore) path(key string) string {
+	return filepath.Join(s.root, hex.EncodeToString([]byte(key)))
+}
+
+// Put writes a record atomically (temp file + rename).
+func (s *fileAttestationStore) Put(ctx context.Context, key string, value []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.path(key)
+	if err := os.WriteFile(p+".tmp", value, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(p+".tmp", p)
+}
+
+// Get reads a record; found is false when the key does not exist.
+func (s *fileAttestationStore) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, err := os.ReadFile(s.path(key))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return b, true, nil
+}
+
+// Scan returns every record whose key starts with prefix.
+func (s *fileAttestationStore) Scan(ctx context.Context, prefix string) (map[string][]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entries, err := os.ReadDir(s.root)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]byte)
+	for _, e := range entries {
+		if e.IsDir() || strings.HasSuffix(e.Name(), ".tmp") {
+			continue
+		}
+		k, err := hex.DecodeString(e.Name())
+		if err != nil || !strings.HasPrefix(string(k), prefix) {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(s.root, e.Name()))
+		if err != nil {
+			return nil, err
+		}
+		out[string(k)] = b
+	}
+	return out, nil
+}
+
+// Delete removes a record; a missing record is not an error.
+func (s *fileAttestationStore) Delete(ctx context.Context, key string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := os.Remove(s.path(key)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+var _ service.AttestationStore = (*fileAttestationStore)(nil)
 
 // installContainerAttestor builds the fleet attestor and installs it into
 // the adapter the embedded server registered.
@@ -152,7 +273,7 @@ func newFleetContainerAttestor(logger *slog.Logger, deps containerAttestorDeps) 
 	if err != nil {
 		return nil, ErrCollectorDeviceID{DeviceID: deps.Self.DeviceID}
 	}
-	runtime, err := deps.NewRuntimeAttestor(deps.TPM, logger)
+	runtime, err := deps.NewRuntimeAttestor(deps.TPM, deps.Appraiser, logger)
 	if err != nil {
 		return nil, ErrContainerAttestorRuntime{Cause: err}
 	}
