@@ -35,7 +35,15 @@ configs/platform/templates/
   single-node/        # All-in-one (CP + GW + compute on one box)
     README.md
     default.yaml
-  high-availability/  # HA cluster (planned)
+  high-availability/  # HA cluster: 3 CP Raft members + compute pair (x10)
+    README.md
+    supermicro/
+      x10/
+        cp1/control-plane.yaml   # Raft members 1..3: one clustered datastore
+        cp2/control-plane.yaml
+        cp3/control-plane.yaml
+        compute1/compute.yaml
+        compute2/compute.yaml
 ```
 
 Each profile directory has its own `README.md` describing the topology,
@@ -52,13 +60,14 @@ for the current production reference.
 |---------|--------|--------|
 | `dedicated` | 3 dedicated nodes: 1 CP, 1 GW, 1 compute | **Active** |
 | `single-node` | CP + GW + compute colocated on one node | Active (default ISO; Raspberry Pi factory image) |
-| `high-availability` | 3 CP, 2 GW, 2 compute with Raft consensus | Planned |
+| `high-availability` | 3 CP, 2 GW, 2 compute with Raft consensus | Control plane (three Raft members) and compute pair shipped for the Supermicro X10; gateway pair not provided yet (#710) |
 
 ### Available Templates
 
 | Vendor | Model Family | Profile | Roles | Status |
 |--------|--------------|---------|-------|--------|
 | Supermicro | X10 (X10SDV-TP8F, etc.) | dedicated | control-plane, gateway, compute | Production |
+| Supermicro | X10 (X10SDV-TP8F, etc.) | high-availability | control-plane (`cp1`..`cp3`), compute (`compute1`, `compute2`) | Templates build and validate as one three-member Raft cluster on `pebble`; no gateway pair yet (#710) — [its README](../configs/platform/templates/high-availability/README.md) |
 | Dell | PowerEdge R640 | dedicated | control-plane, gateway, compute | Phase 2 (UNTESTED) |
 | Raspberry Pi | 4 Model B (`single-node/raspberrypi/rpi4`) | single-node | control-plane, gateway, compute | Factory SD-card image (`make image-rpi`, [factory-image/](factory-image/)); boots on the QEMU virt stand-in, hardware validation per its `user.md` |
 | Raspberry Pi | 4 Model B (`dedicated/raspberrypi/rpi4`) | dedicated | control-plane, compute | Factory SD-card image (`platformctl diskimage create --target rpi --model rpi4 --role compute`, or `--role control-plane`); the compute node joins the x86 control plane and gateway, the control plane is standalone (QuicBaaS `file`, no Raft). A one-port Pi cannot be the gateway — [its README](../configs/platform/templates/dedicated/raspberrypi/README.md) |

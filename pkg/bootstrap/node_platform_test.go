@@ -32,10 +32,10 @@ func piWorker() NodeConfig {
 	return NodeConfig{
 		Hostname: "pi1",
 		Role:     RoleWorker,
-		MACs:     []string{"dc:a6:32:01:36:c2"},
+		MACs:     []string{"dc:a6:32:00:53:01"},
 		Platform: PlatformRaspberryPi,
 		Model:    "rpi4",
-		Serial:   "9ffefdef",
+		Serial:   "a1b2c3d4",
 	}
 }
 
@@ -123,7 +123,7 @@ func TestNodePlatform_ValidRaspberryPi(t *testing.T) {
 	assert.Equal(t, BootModelSD, pi.EffectiveBootModel(), "and to the SD-card boot model")
 	serial, ok := pi.PiSerial()
 	require.True(t, ok)
-	assert.Equal(t, uint32(0x9ffefdef), serial)
+	assert.Equal(t, uint32(0xa1b2c3d4), serial)
 
 	generic := &cfg.Nodes[0]
 	assert.False(t, generic.IsRaspberryPi())
@@ -200,7 +200,7 @@ func TestNodePlatform_Rejections(t *testing.T) {
 		"pi on x86_64":         {func(n *NodeConfig) { n.Architecture = ArchitectureX86_64 }, "architecture"},
 		"unknown architecture": {func(n *NodeConfig) { n.Architecture = "riscv64" }, "architecture"},
 		"unknown boot model":   {func(n *NodeConfig) { n.BootModel = "diskless-nfs" }, "boot_model"},
-		"pi with a BMC":        {func(n *NodeConfig) { n.BMCAddress = "10.0.0.9" }, "bmc_address"},
+		"pi with a BMC":        {func(n *NodeConfig) { n.BMCAddress = "192.0.2.9" }, "bmc_address"},
 		"pi bad serial":        {func(n *NodeConfig) { n.Serial = "not-hex" }, "serial"},
 		"pi serial too long":   {func(n *NodeConfig) { n.Serial = "123456789" }, "serial"},
 		"generic with model":   {func(n *NodeConfig) { n.Platform = ""; n.Serial = "" }, "model"},
@@ -236,17 +236,17 @@ func TestNodePlatform_YAMLKeys(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal([]byte(`
 hostname: pi1
 role: worker
-macs: ["dc:a6:32:01:36:c2"]
+macs: ["dc:a6:32:00:53:01"]
 platform: raspberrypi
 model: cm4
 architecture: aarch64
-serial: 9ffefdef
+serial: a1b2c3d4
 boot_model: sd
 `), &node))
 	assert.Equal(t, PlatformRaspberryPi, node.Platform)
 	assert.Equal(t, "cm4", node.Model)
 	assert.Equal(t, ArchitectureAArch64, node.Architecture)
-	assert.Equal(t, "9ffefdef", node.Serial)
+	assert.Equal(t, "a1b2c3d4", node.Serial)
 	assert.Equal(t, BootModelSD, node.BootModel)
 }
 
@@ -265,7 +265,7 @@ func TestValidateNetbootMedia(t *testing.T) {
 	assert.Contains(t, need.Error(), "no default x86_64 media set")
 
 	x86.Nodes[0].BootMethod = BootMethodVirtualMedia
-	x86.Nodes[0].BMCAddress = "10.0.0.2"
+	x86.Nodes[0].BMCAddress = "192.0.2.2"
 	x86.ISOPath = "/isos/platform.iso"
 	require.NoError(t, x86.Validate(), "a virtual-media node boots its ISO, not a media set")
 

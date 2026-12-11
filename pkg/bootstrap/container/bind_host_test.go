@@ -39,7 +39,7 @@ func newBindHostContainer(t *testing.T, bindHost string) (*Server, error) {
 		MediaDir:     filepath.Join(dataDir, "media"),
 		HTTPPort:     8080,
 		DHCPConfig: DHCPConfig{
-			ServerIP: "192.168.1.1", RangeStart: "192.168.1.100", RangeEnd: "192.168.1.200", SubnetMask: "255.255.255.0",
+			ServerIP: "198.51.100.1", RangeStart: "198.51.100.100", RangeEnd: "198.51.100.200", SubnetMask: "255.255.255.0",
 		},
 	}
 	return NewServer(cfg, testLogger())
