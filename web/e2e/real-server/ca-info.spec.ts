@@ -23,7 +23,6 @@ const VERIFY_OP = 'POST /api/v1/ca/certificates/verify';
 const INFO_PATH = '/api/v1/ca/info';
 const VERIFY_PATH = '/api/v1/ca/certificates/verify';
 const SIGN_PATH = '/api/v1/ca/sign-csr';
-const NOT_OFFERED = 'not offered by this server';
 const JUNK_CERT_PEM = '-----BEGIN CERTIFICATE-----\nbm90IGEgY2VydGlmaWNhdGU=\n-----END CERTIFICATE-----';
 
 interface Capability {
@@ -40,7 +39,8 @@ async function caCapabilities(sdk: PlatformClient): Promise<Record<string, Capab
   const out: Record<string, Capability> = {};
   for (const op of [INFO_OP, VERIFY_OP]) {
     const entry = res.data.capabilities.find((c) => c.op === op);
-    out[op] = entry ? { enabled: entry.enabled, reason: entry.reason ?? '' } : { enabled: false, reason: NOT_OFFERED };
+    if (!entry) throw new Error(`the server's capability list has no entry for ${op}`);
+    out[op] = { enabled: entry.enabled, reason: entry.reason ?? '' };
   }
   return out;
 }
@@ -153,6 +153,24 @@ async function openCAInfo(page: Page): Promise<void> {
 }
 
 /** Withheld: the button is disabled with the server's reason and a click sends nothing. */
+/** A negative Verify answer: a refusal the page shows, or an Invalid verdict. */
+async function expectRefusedOrInvalid(page: Page, r: Response): Promise<void> {
+  if (!r.ok()) {
+    const text = await refusalText(r);
+    const err = page.getByTestId('ca-verify-error');
+    await expect(err).toContainText('Verification failed');
+    if (text) await expect(err).toContainText(text);
+    await expect(page.getByTestId('ca-verify-verdict')).toHaveCount(0);
+    return;
+  }
+  const answer = unwrapPayload<VerifyCertificateResponse>(await r.json());
+  expect(answer.valid, 'a certificate that is not this CA\'s never verifies').toBe(false);
+  const verdict = page.getByTestId('ca-verify-verdict');
+  await expect(verdict).toContainText('Invalid');
+  for (const e of answer.errors ?? []) await expect(verdict).toContainText(e);
+  for (const w of answer.warnings ?? []) await expect(verdict).toContainText(w);
+}
+
 async function expectWithheld(page: Page, name: string, cap: Capability, path: string): Promise<void> {
   const seen: string[] = [];
   page.on('request', (req) => {
@@ -162,7 +180,7 @@ async function expectWithheld(page: Page, name: string, cap: Capability, path: s
   const button = page.getByRole('button', { name, exact: true });
   await expect(button).toHaveAttribute('data-capability-enabled', 'false');
   await expect(button).toBeDisabled();
-  if (cap.reason && cap.reason !== NOT_OFFERED) await expect(button).toHaveAttribute('title', cap.reason);
+  if (cap.reason) await expect(button).toHaveAttribute('title', cap.reason);
   await button.click({ force: true });
   expect(seen).toEqual([]);
 }
@@ -183,7 +201,7 @@ test.describe('CA info page (real server)', () => {
       await openCAInfo(adminPage);
       const off = adminPage.getByTestId('ca-info-not-enabled');
       await expect(off).toBeVisible();
-      if (caps[INFO_OP].reason && caps[INFO_OP].reason !== NOT_OFFERED) {
+      if (caps[INFO_OP].reason) {
         await expect(off).toContainText(caps[INFO_OP].reason);
       }
       expect(seen).toEqual([]);
@@ -244,24 +262,19 @@ test.describe('CA info page (real server)', () => {
       const verdict = adminPage.getByTestId('ca-verify-verdict');
       await expect(verdict).toContainText('Valid');
       for (const w of answer.warnings ?? []) await expect(verdict).toContainText(w);
+
+      // The verifier must also say no: a certificate that is not this CA's
+      // (a junk PEM) is refused or called invalid, never Valid.
+      const pem = adminPage.getByLabel('Certificate (PEM)');
+      await pem.clear();
+      await pem.fill(JUNK_CERT_PEM);
+      const junk = callResponse(adminPage, 'POST', VERIFY_PATH);
+      await button.click();
+      await expectRefusedOrInvalid(adminPage, await junk);
       return;
     }
 
-    if (!r.ok()) {
-      const text = await refusalText(r);
-      const err = adminPage.getByTestId('ca-verify-error');
-      await expect(err).toContainText('Verification failed');
-      if (text) await expect(err).toContainText(text);
-      await expect(adminPage.getByTestId('ca-verify-verdict')).toHaveCount(0);
-      return;
-    }
-
-    const answer = unwrapPayload<VerifyCertificateResponse>(await r.json());
-    expect(answer.valid).toBe(false);
-    const verdict = adminPage.getByTestId('ca-verify-verdict');
-    await expect(verdict).toContainText('Invalid');
-    for (const e of answer.errors ?? []) await expect(verdict).toContainText(e);
-    for (const w of answer.warnings ?? []) await expect(verdict).toContainText(w);
+    await expectRefusedOrInvalid(adminPage, r);
   });
 
   test('offers no Sign CSR control and sends no sign-csr request', async ({ adminPage }) => {
