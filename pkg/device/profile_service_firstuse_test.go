@@ -175,3 +175,94 @@ func TestProfileService_PinFirstUseEK_RefusesBadInput(t *testing.T) {
 	assert.ErrorAs(t, service.PinFirstUseEK(ctx, 0, testEKCertPEM), &ErrInvalidProfileID{})
 	assert.Error(t, service.PinFirstUseEK(ctx, 7104, ""))
 }
+
+// TestProfileService_FirstUseGuard_WiredForAppClient: the service built the
+// way pkg/app builds it, over the *quicbaas.Client from the database factory,
+// has the guarded create, so a first-use pin is not refused as unguarded.
+func TestProfileService_FirstUseGuard_WiredForAppClient(t *testing.T) {
+	client, err := quicbaas.NewClient(quicbaas.MemoryTestConfig(t), logging.DefaultLogger())
+	require.NoError(t, err)
+
+	service, err := NewProfileService(NewDatastore(client, logging.DefaultLogger()))
+	require.NoError(t, err)
+	assert.NotNil(t, service.firstUse, "the app's store must carry the first-use guard")
+}
+
+// TestProfileService_PinFirstUseEK_ReseedReopens: a reseed rewrites the
+// profile armed for first use; the next EK to present itself is pinned.
+func TestProfileService_PinFirstUseEK_ReseedReopens(t *testing.T) {
+	ctx := context.Background()
+	service := newFirstUseProfileService(t, &entities.DeviceProfile{ID: 7106, Name: "reseed", EKFirstUse: true})
+	require.NoError(t, service.PinFirstUseEK(ctx, 7106, testEKCertPEM))
+
+	require.NoError(t, service.Save(ctx, &entities.DeviceProfile{ID: 7106, Name: "reseed", EKFirstUse: true}))
+	require.NoError(t, service.PinFirstUseEK(ctx, 7106, otherEKCertPEM), "the reseeded profile pins the next EK")
+
+	got, err := service.Get(ctx, 7106)
+	require.NoError(t, err)
+	assert.Equal(t, otherEKCertPEM, got.EKCert)
+	assert.False(t, got.EKFirstUse)
+}
+
+// TestProfileService_PinFirstUseEK_DeleteReleases: a deleted profile leaves
+// no claim behind, so a first-use profile created again under its ID pins.
+func TestProfileService_PinFirstUseEK_DeleteReleases(t *testing.T) {
+	ctx := context.Background()
+	service := newFirstUseProfileService(t, &entities.DeviceProfile{ID: 7107, Name: "deleted", EKFirstUse: true})
+	require.NoError(t, service.PinFirstUseEK(ctx, 7107, testEKCertPEM))
+
+	pinned, err := service.Get(ctx, 7107)
+	require.NoError(t, err)
+	require.NoError(t, service.Delete(ctx, pinned))
+	mock := service.firstUse.(*quicbaas.MockStorage)
+	assert.False(t, mock.HasGuarded(FirstUseEKPinKey(7107)), "the delete released the claim")
+
+	require.NoError(t, service.Save(ctx, &entities.DeviceProfile{ID: 7107, Name: "deleted", EKFirstUse: true}))
+	require.NoError(t, service.PinFirstUseEK(ctx, 7107, otherEKCertPEM))
+}
+
+// failingSaveStorage fails every KV write while failPut is set; the guarded
+// create still succeeds, so a pin claims and then fails its save.
+type failingSaveStorage struct {
+	*quicbaas.MockStorage
+	mu      sync.Mutex
+	failPut bool
+}
+
+func (f *failingSaveStorage) setFailPut(v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failPut = v
+}
+
+func (f *failingSaveStorage) Put(ctx context.Context, entityType string, id uint64, data []byte, shardID uint64) error {
+	f.mu.Lock()
+	fail := f.failPut
+	f.mu.Unlock()
+	if fail {
+		return errors.New("injected save failure")
+	}
+	return f.MockStorage.Put(ctx, entityType, id, data, shardID)
+}
+
+// TestProfileService_PinFirstUseEK_FailedSaveReleases: a pin whose save fails
+// gives its claim back, so the profile is not left refusing every EK.
+func TestProfileService_PinFirstUseEK_FailedSaveReleases(t *testing.T) {
+	ctx := context.Background()
+	mock := quicbaas.NewMockStorage()
+	require.NoError(t, mock.Start(ctx))
+	store := &failingSaveStorage{MockStorage: mock}
+	service, err := NewProfileService(NewDatastore(store, logging.DefaultLogger()))
+	require.NoError(t, err)
+	require.NoError(t, service.Save(ctx, &entities.DeviceProfile{ID: 7108, Name: "failed-save", EKFirstUse: true}))
+
+	store.setFailPut(true)
+	require.Error(t, service.PinFirstUseEK(ctx, 7108, testEKCertPEM))
+	assert.False(t, mock.HasGuarded(FirstUseEKPinKey(7108)), "the failed pin released its claim")
+
+	store.setFailPut(false)
+	require.NoError(t, service.PinFirstUseEK(ctx, 7108, otherEKCertPEM))
+	got, err := service.Get(ctx, 7108)
+	require.NoError(t, err)
+	assert.Equal(t, otherEKCertPEM, got.EKCert)
+}
