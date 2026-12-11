@@ -1762,7 +1762,7 @@ func TestHTTPServer_handleBootScript_DispatchesByArchitecture(t *testing.T) {
 
 func TestHTTPServer_handleDeviceBootScript_NotFoundVersusFailure(t *testing.T) {
 	server := newTestHTTPServer(t, DefaultServerConfig())
-	known := &DeviceBootInfo{MAC: "dc:a6:32:01:36:c2", Hostname: "pi-01", KernelURL: "http://s/k", InitrdURL: "http://s/i"}
+	known := &DeviceBootInfo{MAC: "dc:a6:32:00:53:01", Hostname: "pi-01", KernelURL: "http://s/k", InitrdURL: "http://s/i"}
 	server.SetDeviceLookup(func(mac string) (*DeviceBootInfo, error) {
 		switch mac {
 		case known.MAC:
@@ -1781,7 +1781,7 @@ func TestHTTPServer_handleDeviceBootScript_NotFoundVersusFailure(t *testing.T) {
 		require.NoError(t, err)
 		return w.Code, string(body)
 	}
-	code, body := get("/boot/device/dc-a6-32-01-36-c2.ipxe")
+	code, body := get("/boot/device/dc-a6-32-00-53-01.ipxe")
 	assert.Equal(t, http.StatusOK, code, "iPXE's ${mac:hexhyp} form resolves")
 	assert.Contains(t, body, "kernel http://s/k")
 	code, _ = get("/boot/device/00-00-00-00-00-01.ipxe")
