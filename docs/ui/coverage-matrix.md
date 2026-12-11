@@ -67,16 +67,16 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `BMCService.Provision` | `POST /bmc/{profileID:[0-9]+}/provision` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 | `BMCService.ProvisionStatus` | `GET /bmc/{profileID:[0-9]+}/provision` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 | `BMCService.GetWebCertificate` | `GET /bmc/{profileID:[0-9]+}/cert` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
-| `BMCService.ReplaceWebCertificate` | `PUT /bmc/{profileID:[0-9]+}/cert` | - | - | - | missing |
-| `BMCService.EnrollBMC` | - | - | - | - | missing |
-| `BMCService.RestoreFactoryCert` | `POST /bmc/{profileID:[0-9]+}/cert/restore` | - | - | - | missing |
+| `BMCService.ReplaceWebCertificate` | `PUT /bmc/{profileID:[0-9]+}/cert` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.EnrollBMC` | `POST /bmc/{profileID:[0-9]+}/enroll` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.RestoreFactoryCert` | `POST /bmc/{profileID:[0-9]+}/cert/restore` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 | `BMCService.ListUsers` | `GET /bmc/{profileID:[0-9]+}/users` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 | `BMCService.CreateUser` | `POST /bmc/{profileID:[0-9]+}/users` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 | `BMCService.DeleteUser` | `DELETE /bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 | `BMCService.SetUserPassword` | `PUT /bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/password` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 | `BMCService.SetUserPrivilege` | `PUT /bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/privilege` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
-| `BMCService.EnableUser` | `POST /bmc/{profileID:[0-9]+}/users/{slot}/enable` | - | - | - | missing |
-| `BMCService.DisableUser` | `POST /bmc/{profileID:[0-9]+}/users/{slot}/disable` | - | - | - | missing |
+| `BMCService.EnableUser` | `POST /bmc/{profileID:[0-9]+}/users/{slot}/enable` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.DisableUser` | `POST /bmc/{profileID:[0-9]+}/users/{slot}/disable` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 
 ## CAService (`ca.proto`)
 
@@ -378,11 +378,11 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
 | `InvitationService.CreateInvitation` | - | `(dashboard)/tenant/invitations/page.tsx` | - | `tenant-management.spec.ts` | covered |
-| `InvitationService.GetInvitation` | `GET /{id:[0-9]+}` | - | - | - | missing |
-| `InvitationService.GetInvitationByToken` | `GET /token/{token}` | - | - | - | missing |
+| `InvitationService.GetInvitation` | `GET /{id:[0-9]+}` | `(dashboard)/tenant/invitations/page.tsx` | `InvitationDetails.svelte` | `real-server/invitations.spec.ts` | covered |
+| `InvitationService.GetInvitationByToken` | `GET /token/{token}` | `auth/webauthn/page.tsx` | `InvitationDetails.svelte` | `real-server/invitation-accept.spec.ts` | covered |
 | `InvitationService.ListInvitations` | - | `(dashboard)/tenant/invitations/page.tsx` | - | `tenant-management.spec.ts` | covered |
 | `InvitationService.RevokeInvitation` | `POST /{id:[0-9]+}/revoke` | `(dashboard)/tenant/invitations/page.tsx` | - | `tenant-management.spec.ts` | covered |
-| `InvitationService.AcceptInvitation` | `POST /accept` | - | - | - | missing |
+| `InvitationService.AcceptInvitation` | `POST /accept` | `auth/webauthn/page.tsx` | `InvitationDetails.svelte` | `real-server/invitation-accept.spec.ts` | covered |
 | `InvitationService.DeleteInvitation` | `DELETE /{id:[0-9]+}` | `(dashboard)/tenant/invitations/page.tsx` | - | `tenant-management.spec.ts` | covered |
 
 ## KeyManagementService (`kms.proto`)
@@ -735,7 +735,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 |---|---|---|---|---|---|---|
 | AttestationService | 16 | 15 | 0 | 0 | 1 | 0 |
 | BarrierService | 5 | 0 | 0 | 0 | 5 | 0 |
-| BMCService | 25 | 20 | 0 | 5 | 0 | 0 |
+| BMCService | 25 | 25 | 0 | 0 | 0 | 0 |
 | CAService | 13 | 7 | 0 | 6 | 0 | 0 |
 | CacheService | 4 | 0 | 0 | 0 | 0 | 4 |
 | CeremonyService | 7 | 0 | 0 | 7 | 0 | 0 |
@@ -749,7 +749,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | GatewayService | 29 | 7 | 6 | 16 | 0 | 0 |
 | PlatformIAMService | 41 | 23 | 8 | 7 | 0 | 3 |
 | IDevIDService | 20 | 19 | 0 | 1 | 0 | 0 |
-| InvitationService | 7 | 4 | 0 | 3 | 0 | 0 |
+| InvitationService | 7 | 7 | 0 | 0 | 0 | 0 |
 | KeyManagementService | 23 | 10 | 1 | 12 | 0 | 0 |
 | LUKSService | 10 | 0 | 0 | 0 | 10 | 0 |
 | MessagingService | 8 | 0 | 0 | 0 | 0 | 8 |
@@ -769,7 +769,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TPMService | 31 | 26 | 5 | 0 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 14 | 8 | 0 | 1 | 0 |
-| **Total** | **532** | **324** | **34** | **87** | **53** | **34** |
+| **Total** | **532** | **332** | **34** | **79** | **53** | **34** |
 
 ## Proposed slices
 
@@ -777,7 +777,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 
 1. **AttestationService: Manifest, AttestationQuote, HostAttestation, VMAttestation, ContainerAttestation, DeviceVerdicts**: 0 operations left: all 9 operations of #2038 are covered (DescribeCallerPolicy, GetAttestationQuote, VerifyAttestationQuote, CollectHostAttestation, CollectVMAttestation, CollectContainerAttestation, PollDeviceVerdicts, and VerifyManifest and DeleteManifest on manifests the real-server harness seeds into the attestation store).
 2. **BMCService (1/2): On, Off, Reset, Cycle, Status, BootDevice…**: 0 operations left: all 15 operations of #2039 are covered (PowerOn, PowerOff, PowerReset, PowerCycle, PowerStatus, ProvisionStatus, SetBootDevice, GetBootDevice, MountISO, UnmountISO, VirtualMediaStatus, GetSensors, GetSystemInfo, Provision, GetWebCertificate) by (dashboard)/devices/bmc/page.tsx through the SDK BMCService, visited by real-server/bmc.spec.ts.
-3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert, User**: 5 operations (5 missing, 0 partial): ReplaceWebCertificate, EnrollBMC, RestoreFactoryCert, EnableUser, DisableUser.
+3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert, User**: 0 operations left: ReplaceWebCertificate, EnrollBMC, RestoreFactoryCert and the user operations, with EnableUser and DisableUser on the users card's rows, are covered by (dashboard)/devices/bmc/page.tsx through the SDK BMCService, visited by real-server/bmc.spec.ts (#2040).
 4. **CAService: CAInfo, CA, CACertificate, CSR, Certificate**: 6 operations (6 missing, 0 partial): GetCAInfo, InitCA, InstallCACertificates, UninstallCACertificates, SignCSR, VerifyCertificate.
 5. **CeremonyService: Init, Status, Cert, Share, CSR**: 7 operations (7 missing, 0 partial): Init, Status, ClaimCertBegin, ClaimCertComplete, ClaimShareBegin, ClaimShareComplete, SignCSR.
 6. **ClusterService: Bootstrap, Join, Leave, Status, Node**: 5 operations (5 missing, 0 partial): Bootstrap, Join, Leave, GetStatus, ListNodes.
@@ -793,7 +793,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 16. **PlatformIAMService (1/2): Group, GroupMember, Permission, Token, Tenant**: 8 operations (5 missing, 3 partial): CreateGroup, GetGroup, UpdateGroup, CreateToken, RevokeToken, VerifyToken, GetTenant, UpdateTenant. Reclassified by #2053 (6 operations): CreateTenant, ListTenants and DeleteTenant are covered by (dashboard)/iam/tenants/page.tsx; AddGroupMember, RemoveGroupMember and CheckPermission have their controls in (dashboard)/iam/groups/[id]/group-detail-client.tsx and (dashboard)/iam/permissions/page.tsx but are blocked: integration on the embedded backend; all six are visited by real-server/iam-groups-members.spec.ts.
 17. **PlatformIAMService (2/2): Policy, App**: 7 operations (2 missing, 5 partial): CreatePolicy, GetPolicy, UpdatePolicy, ValidatePolicy, TestPolicy, GetApp, UpdateApp.
 18. **IDevIDService: IDevID, IAK, IAKCSR, LDevID, IDevIDCertificate, IAKCertificate…**: 1 operation left (1 missing): CreateLDevID (no SDK method yet). Covered by #2055: GenerateIAK, HasIAK, DeleteIAK, CreateIAKCSR, InstallIAKCertificate, DeleteIAKCertificate (`devices/idevid/iak`); HasIDevID, InstallIDevIDCertificate, GetDeviceAttributes, FlushTransientContexts, ActivateCredential (`devices/idevid/identity`).
-19. **InvitationService: Invitation, InvitationByToken, AcceptInvitation**: 3 operations (3 missing, 0 partial): GetInvitation, GetInvitationByToken, AcceptInvitation.
+19. **InvitationService: Invitation, InvitationByToken, AcceptInvitation**: 0 operations left: all 3 operations of #2056 are covered. GetInvitation is covered (#2056) by the View Details action of (dashboard)/tenant/invitations/page.tsx through the SDK InvitationService, visited by real-server/invitations.spec.ts. GetInvitationByToken is covered (#2056) by the invitee summary on auth/webauthn/page.tsx (the invite link's join page), visited by real-server/invitation-accept.spec.ts. AcceptInvitation is covered (#2056) by the accept control of the invitee summary on auth/webauthn/page.tsx through the SDK InvitationService, visited by real-server/invitation-accept.spec.ts.
 20. **KeyManagementService: Key, KeyStatus, KeyVersion, Encrypt, Decrypt, Rewrap…**: 13 operations (12 missing, 1 partial): ImportKey, UpdateKeyStatus, GetKeyVersions, BatchEncrypt, BatchDecrypt, Rewrap, Hash, HMAC, VerifyHMAC, GenerateRandom, GenerateDataKey, GenerateWrappedDataKey, BackendStatus.
 21. **NTPService: Status, Source, Step**: 3 operations (3 missing, 0 partial): GetStatus, ListSources, Step.
 22. **OverlayService: VTEP, VNI, Tunnel, TunnelStat, RemoteMAC, MAC…**: 8 operations (7 missing, 1 partial): ListVTEPs, GetVTEP, DeleteVNI, ListTunnels, GetTunnelStats, ListRemoteMACs, ForgetMAC, GetOverlayStatus.

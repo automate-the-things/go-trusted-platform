@@ -478,7 +478,7 @@ func TestCompileMatrixRules_ServiceScopedRepliesPass(t *testing.T) {
 			}
 			nets := map[zone.Zone]zoneflows.NetworkSummary{
 				zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:1::/64"},
-				zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24", Subnet6: "2001:db8:6::/64"},
+				zone.ZoneControlPlane: {VLAN: 200, Subnet: "203.0.113.0/24", Subnet6: "2001:db8:6::/64"},
 			}
 			rules := zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
 				Matrix:         zone.CompileMatrix(zones),
@@ -496,7 +496,7 @@ func TestCompileMatrixRules_ServiceScopedRepliesPass(t *testing.T) {
 				return p
 			}
 			for _, fam := range []struct{ server, client string }{
-				{"10.4.6.53", "192.0.2.10"},
+				{"203.0.113.53", "192.0.2.10"},
 				{"2001:db8:6::53", "2001:db8:1::10"},
 			} {
 				for _, step := range []struct {
@@ -541,12 +541,12 @@ func TestCompileMatrixRules_TemplateServerRepliesPass(t *testing.T) {
 	}
 	nets := map[zone.Zone]zoneflows.NetworkSummary{
 		zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:1::/64"},
-		zone.ZoneHypervisor:   {VLAN: 300, Subnet: "10.4.8.0/24", Subnet6: "2001:db8:8::/64"},
+		zone.ZoneHypervisor:   {VLAN: 300, Subnet: "198.51.100.0/24", Subnet6: "2001:db8:8::/64"},
 	}
 	gs := zoneflows.NewGeneratorSet(zoneflows.ZoneFlowConfig{ReturnCTZone: 7})
 	gs.AddProvisioningBootHTTPPorts(8080)
-	gs.SetProvisioningBootServers(net.ParseIP("10.4.8.5"), net.ParseIP("2001:db8:8::5"))
-	gs.SetProvisioningServers([]net.IP{net.ParseIP("10.4.8.5")}, []net.IP{net.ParseIP("2001:db8:8::53")})
+	gs.SetProvisioningBootServers(net.ParseIP("198.51.100.5"), net.ParseIP("2001:db8:8::5"))
+	gs.SetProvisioningServers([]net.IP{net.ParseIP("198.51.100.5")}, []net.IP{net.ParseIP("2001:db8:8::53")})
 	matrix := zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
 		Matrix:          zone.CompileMatrix(zones),
 		Zones:           zones,
@@ -568,9 +568,9 @@ func TestCompileMatrixRules_TemplateServerRepliesPass(t *testing.T) {
 	for _, ex := range []struct {
 		name, server, other, client, proto, port string
 	}{
-		{"tftp", "10.4.8.5", "10.4.8.6", "192.0.2.10", "17", "69"},
-		{"boot http", "10.4.8.5", "10.4.8.6", "192.0.2.10", "6", "8080"},
-		{"acme", "10.4.8.5", "10.4.8.6", "192.0.2.10", "6", "443"},
+		{"tftp", "198.51.100.5", "198.51.100.6", "192.0.2.10", "17", "69"},
+		{"boot http", "198.51.100.5", "198.51.100.6", "192.0.2.10", "6", "8080"},
+		{"acme", "198.51.100.5", "198.51.100.6", "192.0.2.10", "6", "443"},
 		{"tftp v6", "2001:db8:8::5", "2001:db8:8::6", "2001:db8:1::10", "17", "69"},
 		{"dns v6", "2001:db8:8::53", "2001:db8:8::6", "2001:db8:1::10", "17", "53"},
 	} {
@@ -602,7 +602,7 @@ func TestCompileMatrixRules_TemplateServerRepliesPass(t *testing.T) {
 	// No return conntrack zone: the template commits nothing, so the
 	// matrix tracks nothing for its servers.
 	plain := zoneflows.NewGeneratorSet(zoneflows.ZoneFlowConfig{})
-	plain.SetProvisioningBootServers(net.ParseIP("10.4.8.5"))
+	plain.SetProvisioningBootServers(net.ParseIP("198.51.100.5"))
 	if got := plain.TemplateServers(); got != nil {
 		t.Errorf("TemplateServers without a return zone = %v, want nil", got)
 	}
@@ -627,7 +627,7 @@ func TestCompileMatrixRules_MoveRevalidatesEstablished(t *testing.T) {
 		}
 		nets := map[zone.Zone]zoneflows.NetworkSummary{
 			zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:1::/64"},
-			zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24", Subnet6: "2001:db8:6::/64"},
+			zone.ZoneControlPlane: {VLAN: 200, Subnet: "203.0.113.0/24", Subnet6: "2001:db8:6::/64"},
 		}
 		return zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
 			Matrix:         zone.CompileMatrix(zones),
@@ -648,7 +648,7 @@ func TestCompileMatrixRules_MoveRevalidatesEstablished(t *testing.T) {
 	}
 	before, after := compile([]string{"http"}), compile([]string{"dns"})
 	for _, fam := range []struct{ server, client string }{
-		{"10.4.6.80", "192.0.2.10"},
+		{"203.0.113.80", "192.0.2.10"},
 		{"2001:db8:6::80", "2001:db8:1::10"},
 	} {
 		for _, step := range []struct {
@@ -775,7 +775,7 @@ func TestMatrixServiceRules_Q6ServicePortMappings(t *testing.T) {
 			}
 			nets := map[zone.Zone]zoneflows.NetworkSummary{
 				zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:1::/64"},
-				zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24", Subnet6: "2001:db8:6::/64"},
+				zone.ZoneControlPlane: {VLAN: 200, Subnet: "203.0.113.0/24", Subnet6: "2001:db8:6::/64"},
 			}
 			flows := zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
 				Matrix:         zone.CompileMatrix(zones),
@@ -798,7 +798,7 @@ func TestMatrixServiceRules_Q6ServicePortMappings(t *testing.T) {
 				}
 				return false
 			}
-			for _, dst := range []string{"nw_dst=10.4.6.0/24", "ipv6_dst=2001:db8:6::/64"} {
+			for _, dst := range []string{"nw_dst=203.0.113.0/24", "ipv6_dst=2001:db8:6::/64"} {
 				drops := 0
 				found := make([]bool, len(tc.wants))
 				for _, f := range flows {
@@ -872,7 +872,7 @@ func TestTemplates_KeepConntrackReturnTraffic(t *testing.T) {
 	nets := map[zone.Zone]zoneflows.NetworkSummary{
 		zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:1::/64"},
 		zone.ZoneQuarantine:   {VLAN: 202, Subnet: "198.51.100.0/24", Subnet6: "2001:db8:2::/64"},
-		zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24", Subnet6: "2001:db8:6::/64"},
+		zone.ZoneControlPlane: {VLAN: 200, Subnet: "203.0.113.0/24", Subnet6: "2001:db8:6::/64"},
 	}
 	matrix := zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
 		Matrix:         zone.CompileMatrix(zones),
@@ -882,7 +882,7 @@ func TestTemplates_KeepConntrackReturnTraffic(t *testing.T) {
 	})
 
 	for _, fam := range []struct{ dns, client string }{
-		{"10.4.6.53", "10.4.6.20"},
+		{"203.0.113.53", "203.0.113.20"},
 		{"2001:db8:6::53", "2001:db8:6::20"},
 	} {
 		gs := zoneflows.NewGeneratorSet(zoneflows.ZoneFlowConfig{
@@ -946,7 +946,7 @@ func TestTemplates_KeepConntrackReturnTraffic(t *testing.T) {
 func TestTemplates_ZoneMoveDropsEarlierConnections(t *testing.T) {
 	const ctZone = 7
 	for _, fam := range []struct{ boot, dns, peer string }{
-		{"192.0.2.10", "192.0.2.53", "10.4.6.20"},
+		{"192.0.2.10", "192.0.2.53", "203.0.113.20"},
 		{"2001:db8:1::10", "2001:db8:1::53", "2001:db8:6::20"},
 	} {
 		gs := zoneflows.NewGeneratorSet(zoneflows.ZoneFlowConfig{
@@ -995,9 +995,9 @@ func TestTemplates_ZoneMoveDropsEarlierConnections(t *testing.T) {
 // conntrack rule.
 func TestTemplates_NoReturnCTZoneUnchanged(t *testing.T) {
 	gs := zoneflows.NewGeneratorSet(zoneflows.ZoneFlowConfig{
-		Quarantine: zoneflows.QuarantineConfig{DNSServerIP: net.ParseIP("10.4.6.53")},
+		Quarantine: zoneflows.QuarantineConfig{DNSServerIP: net.ParseIP("203.0.113.53")},
 	})
-	gs.SetProvisioningServers(nil, []net.IP{net.ParseIP("10.4.6.53")})
+	gs.SetProvisioningServers(nil, []net.IP{net.ParseIP("203.0.113.53")})
 	for _, z := range []zone.Zone{zone.ZoneProvisioning, zone.ZoneQuarantine} {
 		for _, r := range gs.Generate("5", z, zoneflows.Tagged(201)) {
 			if strings.Contains(r.Actions, "ct(") || strings.Contains(r.Match, "ct_state") {
