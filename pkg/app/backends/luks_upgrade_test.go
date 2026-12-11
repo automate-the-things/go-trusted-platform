@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -357,6 +358,55 @@ func TestStagedUpgrade_SwapStagedImage(t *testing.T) {
 		}
 		if names := dirEntries(t, bootDir); len(names) != 0 {
 			t.Errorf("boot dir = %v, want empty", names)
+		}
+	})
+
+	// A vfat ESP refuses chmod: the copy keeps the mode the mount gives it.
+	refuseChmod := func(t *testing.T, before func(string)) {
+		t.Helper()
+		orig := chmodStagedImage
+		chmodStagedImage = func(path string, _ os.FileMode) error {
+			if before != nil {
+				before(path)
+			}
+			return &os.PathError{Op: "chmod", Path: path, Err: syscall.EPERM}
+		}
+		t.Cleanup(func() { chmodStagedImage = orig })
+	}
+
+	t.Run("filesystem refusing chmod installs a narrower copy", func(t *testing.T) {
+		refuseChmod(t, nil)
+		bootDir := t.TempDir()
+		boot := filepath.Join(bootDir, "linux.efi")
+		if err := os.WriteFile(boot, []byte("MZ running"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		up, _ := NewStagedUpgrade(signer, nil, WithStagedImageVerifier(&fakeStagedImageVerifier{cert: signer}))
+		if err := up.SwapStagedImage(stagedImageFile(t), boot); err != nil {
+			t.Fatalf("SwapStagedImage: %v", err)
+		}
+		if got, _ := os.ReadFile(boot); string(got) != "MZ staged" {
+			t.Errorf("boot image = %q, want the staged image", got)
+		}
+	})
+
+	t.Run("filesystem refusing chmod with a broader mode is refused", func(t *testing.T) {
+		refuseChmod(t, func(path string) { _ = os.Chmod(path, 0o666) })
+		bootDir := t.TempDir()
+		boot := filepath.Join(bootDir, "linux.efi")
+		if err := os.WriteFile(boot, []byte("MZ running"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		up, _ := NewStagedUpgrade(signer, nil, WithStagedImageVerifier(&fakeStagedImageVerifier{cert: signer}))
+		err := up.SwapStagedImage(stagedImageFile(t), boot)
+		if !errors.Is(err, syscall.EPERM) {
+			t.Fatalf("err = %v, want the chmod refusal", err)
+		}
+		if got, _ := os.ReadFile(boot); string(got) != "MZ running" {
+			t.Errorf("boot image = %q, want it untouched", got)
+		}
+		if names := dirEntries(t, bootDir); len(names) != 1 {
+			t.Errorf("boot dir = %v, want no leftover copy", names)
 		}
 	})
 

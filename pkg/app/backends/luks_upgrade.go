@@ -163,8 +163,8 @@ func (u *StagedUpgrade) SwapStagedImage(stagedPath, bootPath string) (err error)
 	if err != nil {
 		return fmt.Errorf("luks staged upgrade: copying %s: %w", stagedPath, err)
 	}
-	if err = os.Chmod(tmpPath, mode); err != nil {
-		return fmt.Errorf("luks staged upgrade: %w", err)
+	if err = setStagedImageMode(tmpPath, mode); err != nil {
+		return err
 	}
 	if verifyErr := u.VerifyStagedImage(tmpPath); verifyErr != nil {
 		return verifyErr
@@ -178,6 +178,30 @@ func (u *StagedUpgrade) SwapStagedImage(stagedPath, bootPath string) (err error)
 		if syncErr != nil {
 			u.logger.Warnf("luks staged upgrade: syncing %s after the swap: %v", dir, syncErr)
 		}
+	}
+	return nil
+}
+
+// chmodStagedImage sets the copy's mode; tests swap it to act as a
+// filesystem that refuses chmod.
+var chmodStagedImage = os.Chmod
+
+// setStagedImageMode gives the copy that replaces the boot image the replaced
+// image's mode. A filesystem without Unix modes (a vfat ESP mounted without
+// quiet) refuses chmod; the copy is still installed when the mode the mount
+// gives it grants nothing beyond mode, and refused when it is broader.
+func setStagedImageMode(path string, mode os.FileMode) error {
+	chmodErr := chmodStagedImage(path, mode)
+	if chmodErr == nil {
+		return nil
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("luks staged upgrade: %w", errors.Join(chmodErr, err))
+	}
+	if extra := info.Mode().Perm() &^ mode; extra != 0 {
+		return fmt.Errorf("luks staged upgrade: %s has mode %v, broader than %v: %w",
+			path, info.Mode().Perm(), mode, chmodErr)
 	}
 	return nil
 }
