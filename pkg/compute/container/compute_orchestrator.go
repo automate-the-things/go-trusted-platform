@@ -63,17 +63,21 @@ type managedInstance struct {
 // layers can reach them through capability type assertions on the
 // compute.Orchestrator value.
 type ComputeOrchestrator struct {
-	config         *compute.OrchestratorConfig
-	podmanConfig   *podman.PodmanConfig
-	podmanManager  podman.PodmanManager
-	logger         *logging.Logger
-	engine         *Orchestrator
-	tpmProvider    orchestration.HostTPM
-	ovsClient      *ovs.Client
-	instances      sync.Map // map[string]*managedInstance
-	instanceToPort sync.Map // map[string]string
-	instanceCount  atomic.Int64
-	closed         atomic.Bool
+	config        *compute.OrchestratorConfig
+	podmanConfig  *podman.PodmanConfig
+	podmanManager podman.PodmanManager
+	logger        *logging.Logger
+	engine        *Orchestrator
+	tpmProvider   orchestration.HostTPM
+	// hostAppraiser and referenceValues feed the TPM attesting runtime's
+	// Verifier; see WithComputeHostAppraiser.
+	hostAppraiser   orchestration.HostAppraiser
+	referenceValues string
+	ovsClient       *ovs.Client
+	instances       sync.Map // map[string]*managedInstance
+	instanceToPort  sync.Map // map[string]string
+	instanceCount   atomic.Int64
+	closed          atomic.Bool
 }
 
 // Compile-time proof that ComputeOrchestrator satisfies compute.Orchestrator.
@@ -109,6 +113,17 @@ func WithComputeOVSClient(client *ovs.Client) ComputeOrchestratorOption {
 func WithComputeTPMProvider(provider orchestration.HostTPM) ComputeOrchestratorOption {
 	return func(o *ComputeOrchestrator) {
 		o.tpmProvider = provider
+	}
+}
+
+// WithComputeHostAppraiser sets the Verifier (the go-quicbaas HostAppraiser)
+// the TPM attesting runtime appraises host quotes with, and the name of the
+// signed reference values it appraises them against. A host TPM without an
+// appraiser refuses every launch: it never starts a workload unmeasured.
+func WithComputeHostAppraiser(appraiser orchestration.HostAppraiser, referenceValues string) ComputeOrchestratorOption {
+	return func(o *ComputeOrchestrator) {
+		o.hostAppraiser = appraiser
+		o.referenceValues = referenceValues
 	}
 }
 
@@ -226,17 +241,23 @@ func (o *ComputeOrchestrator) buildEngine() error {
 		// so the compute API stays served, but it refuses every launch: a
 		// host with a TPM never starts a workload unmeasured. Any other
 		// trust-stack failure stays fatal.
-		stack, err := NewTrustStack(o.tpmProvider, o.logger.Slog())
+		//
+		// A host TPM with no Verifier (HostAppraiser) cannot appraise a
+		// quote either, so it refuses launches the same way.
+		stack, err := NewTrustStack(o.tpmProvider, o.hostAppraiser, o.logger.Slog())
 		var noRuntime *orchestration.ContainerRuntimeNotAvailableError
+		var noAppraiser ErrHostAppraiserRequired
 		switch {
-		case errors.As(err, &noRuntime):
+		case errors.As(err, &noRuntime), errors.As(err, &noAppraiser):
 			refusal := &MeasuredRuntimeUnavailableError{Runtimes: MeasuredRuntimes, Cause: err}
 			o.logger.Warnf("Container launches refused: %v", refusal)
 			engineOpts = append(engineOpts, WithLaunchRefusal(refusal))
 		case err != nil:
 			return &compute.WrappedError{Msg: "failed to build container trust stack", Err: err}
 		default:
-			attestor, err = NewContainerAttestor(o.tpmProvider, WithAttestingRuntime(stack.Attesting))
+			attestor, err = NewContainerAttestor(o.tpmProvider,
+				WithAttestingRuntime(stack.Attesting),
+				WithReferenceValues(o.referenceValues))
 			if err != nil {
 				return &compute.WrappedError{Msg: "failed to create container attestor", Err: err}
 			}
