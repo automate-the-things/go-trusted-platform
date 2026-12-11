@@ -630,7 +630,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	if config.App != nil {
 		caObjStorage = config.App.Storage
 	}
-	caService = NewCAGRPCService(caLogger, config.CAService, caObjStorage).WithPlatformDir(config.caPlatformDir()).WithKMS(config.csrKMS()).WithCAInitializer(AppCAInitializer(config.App)).WithCAHolder(caHolder)
+	caService = NewCAGRPCService(caLogger, config.CAService, caObjStorage).WithCAObjectStores(config.caObjectStores()).WithKMS(config.csrKMS()).WithCAInitializer(AppCAInitializer(config.App)).WithCAHolder(caHolder)
 
 	// Register with TCP gRPC server if available
 	if grpcServer != nil {
@@ -1214,7 +1214,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		if config.App != nil {
 			quicObjStorage = config.App.Storage
 		}
-		quicHandler.SetCAHandler(quic.NewCAHandler(quicLogger, config.CAService, quicObjStorage).WithPlatformDir(config.caPlatformDir()).WithKMS(config.csrKMS()).WithCASource(caHolder.Get))
+		quicHandler.SetCAHandler(quic.NewCAHandler(quicLogger, config.CAService, quicObjStorage).WithCAObjectStores(config.caObjectStores()).WithKMS(config.csrKMS()).WithCASource(caHolder.Get))
 		quicHandler.SetDeviceAKTrust(caHolder)
 
 		// Set vTPM service if available

@@ -211,14 +211,14 @@ func (c *Config) csrKMS() issuance.KMS {
 	return nil
 }
 
-// caPlatformDir returns the platform directory the per-CA object stores are
-// rooted at (<platformDir>/ca/<cn>), where the issuing CA persists its
-// revocation records; empty when the daemon runs without an App.
-func (c *Config) caPlatformDir() string {
+// caObjectStores returns the CA SDK's per-CA object store factory, the one
+// the issuing CA persists its revocation records through
+// (App.CAObjectStores); nil when the daemon runs without an App.
+func (c *Config) caObjectStores() quicbaasca.ObjectStoreFactoryFunc {
 	if c == nil || c.App == nil {
-		return ""
+		return nil
 	}
-	return c.App.PlatformDir
+	return c.App.CAObjectStores()
 }
 
 // MCPConfig holds MCP server configuration

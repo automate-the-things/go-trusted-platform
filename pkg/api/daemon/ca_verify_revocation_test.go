@@ -15,6 +15,7 @@ import (
 	xkmsBackendPkg "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/backend"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	xkmsCertStorePkg "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/certstore"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/internal/caverify"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/object"
@@ -32,6 +33,13 @@ type (
 // object stores live in storage under platformDir, through the daemon's
 // app.CAStoreFactory. Calling it twice over the same storage reloads the CA
 // a restarted daemon would load.
+// testCAObjectStores is the per-CA object store factory the platform hands
+// the CA SDK (App.CAObjectStores) over storage under platformDir: the CA
+// writes its records through it and verification reads them through it.
+func testCAObjectStores(storage objectStorageClient, platformDir string) quicbaasca.ObjectStoreFactoryFunc {
+	return (&app.App{Logger: logging.DefaultLogger(), PlatformDir: platformDir, Storage: storage}).CAObjectStores()
+}
+
 func newStoredRootCA(t *testing.T, storage objectStorageClient, keys, keyCerts xkmsStorage, platformDir string) quicbaasca.CACertificateAuthority {
 	t.Helper()
 	factory := app.NewCAStoreFactory(&app.App{Logger: logging.DefaultLogger(), PlatformDir: platformDir}, platformDir, storage, nil, nil)
@@ -68,13 +76,7 @@ func newStoredRootCA(t *testing.T, storage objectStorageClient, keys, keyCerts x
 			}
 			return cs.(xkmsCertStore), nil
 		},
-		ObjectStoreFactory: func(cn string) (xkmssdk.ObjectStorage, error) {
-			os, err := factory.CreateObjectStore(cn)
-			if err != nil || os == nil {
-				return nil, err
-			}
-			return os.(xkmssdk.ObjectStorage), nil
-		},
+		ObjectStoreFactory: testCAObjectStores(storage, platformDir),
 	})
 	if err != nil {
 		t.Fatalf("NewCA: %v", err)
@@ -125,7 +127,7 @@ func TestCAGRPCService_VerifyCertificate_RevokedSurvivesReload(t *testing.T) {
 	}
 
 	reloaded := newStoredRootCA(t, storage, keys, keyCerts, platformDir)
-	svc := (&CAGRPCService{ca: reloaded, objStorage: storage}).WithPlatformDir(platformDir)
+	svc := (&CAGRPCService{ca: reloaded}).WithCAObjectStores(testCAObjectStores(storage, platformDir))
 	verify := func(cert *x509.Certificate) *platformv1.VerifyCertificateResponse {
 		t.Helper()
 		resp, err := svc.VerifyCertificate(context.Background(), &platformv1.VerifyCertificateRequest{
@@ -143,5 +145,50 @@ func TestCAGRPCService_VerifyCertificate_RevokedSurvivesReload(t *testing.T) {
 	}
 	if resp := verify(kept); !resp.Valid || resp.Revoked {
 		t.Errorf("unrevoked after reload: Valid=%v Revoked=%v errors=%v, want valid", resp.Valid, resp.Revoked, resp.Errors)
+	}
+}
+
+// recordOnlyCA exposes a CA's certificates and nothing else: no IsRevoked and
+// no CRL, so the revocation record in the CA's object store is the only
+// source a verifier can consult.
+type recordOnlyCA struct {
+	ca quicbaasca.CACertificateAuthority
+}
+
+func (c recordOnlyCA) TrustedRoot() (*x509.Certificate, error) { return c.ca.TrustedRoot() }
+func (c recordOnlyCA) TrustedIntermediate() (*x509.Certificate, error) {
+	return c.ca.TrustedIntermediate()
+}
+func (c recordOnlyCA) CACertificate() (*x509.Certificate, error) { return c.ca.CACertificate() }
+
+// TestCAVerify_RecordLookupFindsRealCARevocation pins the platform's
+// revocation record lookup (caverify's record key, read through the CA SDK's
+// object store factory) to the record a real go-xkms CA writes when it
+// revokes. If the CA's record path or key format changes upstream, this test
+// fails instead of a revoked certificate verifying as not revoked.
+func TestCAVerify_RecordLookupFindsRealCARevocation(t *testing.T) {
+	const platformDir = "trusted-data"
+	storage := object.NewMemoryClient()
+	keys, keyCerts := xkmssdk.NewStorageMemory(), xkmssdk.NewStorageMemory()
+
+	ca := newStoredRootCA(t, storage, keys, keyCerts, platformDir)
+	revoked := signTestCSR(t, ca, "revoked.example.com")
+	kept := signTestCSR(t, ca, "kept.example.com")
+	if err := ca.RevokeCert(context.Background(), revoked, quicbaasca.RevokeOptions{}); err != nil {
+		t.Fatalf("RevokeCert: %v", err)
+	}
+
+	only := recordOnlyCA{ca: ca}
+	resolve := caverify.PlatformResolver(only, caverify.StoresFrom(testCAObjectStores(storage, platformDir)))
+	verify := func(cert *x509.Certificate) caverify.Result {
+		t.Helper()
+		return caverify.Verify(context.Background(), only, resolve, caverify.Request{Cert: cert, VerifyRevocation: true})
+	}
+
+	if res := verify(revoked); res.Valid || !res.Revoked {
+		t.Errorf("revoked: Valid=%v Revoked=%v errors=%v, want revoked from the CA's record", res.Valid, res.Revoked, res.Errors)
+	}
+	if res := verify(kept); !res.Valid || res.Revoked {
+		t.Errorf("unrevoked: Valid=%v Revoked=%v errors=%v, want valid", res.Valid, res.Revoked, res.Errors)
 	}
 }

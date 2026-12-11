@@ -25,6 +25,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/object"
 	"github.com/stretchr/testify/assert"
@@ -147,6 +148,22 @@ func (o *revocationObjects) HeadObject(_ context.Context, req *objectstorage.Hea
 // caTestPlatformDir roots the per-CA object stores in the verify tests; the
 // adapter drops its leading slash from the key.
 const caTestPlatformDir = "/platform"
+
+// caTestObjectStores is a per-CA object store factory over objects shaped
+// like the one the platform hands the CA SDK: one adapter per CA rooted at
+// <caTestPlatformDir>/ca/<cn>. It is nil for nil objects.
+func caTestObjectStores(objects objectstorage.Client) quicbaasca.ObjectStoreFactoryFunc {
+	if objects == nil {
+		return nil
+	}
+	return func(cn string) (xkmssdk.ObjectStorage, error) {
+		store := object.NewObjStoreAdapter(objects)
+		if err := store.Configure(map[string]string{"path": caTestPlatformDir + "/ca/" + cn}); err != nil {
+			return nil, err
+		}
+		return store, nil
+	}
+}
 
 func caRevocationKey(issuerCN string, serial *big.Int) string {
 	return object.DefaultNamespace + ":platform/ca/" + issuerCN + "/revocations/" + serial.Text(10) + ".json"
@@ -318,7 +335,7 @@ func TestCAAPIRest_VerifyCertificate(t *testing.T) {
 	verify := func(t *testing.T, ca CAServiceInterface, objects objectstorage.Client, req CertificateVerifyRequest) CAVerifyCertificateResponse {
 		t.Helper()
 		router := mux.NewRouter()
-		NewCAHandlers(ca, nil, objects).WithPlatformDir(caTestPlatformDir).RegisterRoutes(router)
+		NewCAHandlers(ca, nil, objects).WithCAObjectStores(caTestObjectStores(objects)).RegisterRoutes(router)
 		body, err := json.Marshal(req)
 		require.NoError(t, err)
 		rec := caServe(router, http.MethodPost, "/api/v1/ca/certificates/verify", body)

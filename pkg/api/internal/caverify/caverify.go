@@ -37,8 +37,7 @@ import (
 	"math/big"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/store/object"
+	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 )
 
 // ErrRevocationUndetermined is returned when no revocation source answered,
@@ -115,33 +114,36 @@ type RecordStore interface {
 // records to.
 type StoreFor func(cn string) RecordStore
 
-// CARoot is the per-CA object store path CAStoreFactory configures for the
-// CA named cn: <platformDir>/ca/<cn>.
-func CARoot(platformDir, cn string) string {
-	return fmt.Sprintf("%s/ca/%s", platformDir, cn)
-}
-
-// CAStores returns the locator for the per-CA object stores CAStoreFactory
-// builds over client: the same adapter, path prefix and namespace the CA
-// writes its revocation records through. It returns nil for a nil client or
-// an empty platformDir.
-func CAStores(client objectstorage.Client, platformDir string) StoreFor {
-	// Without a platform directory the store would be rooted at "/ca/<cn>",
-	// which no CA writes, and would answer "not revoked" from an empty store.
-	if client == nil || platformDir == "" {
+// StoresFrom returns the locator over the CA SDK's own per-CA object store
+// factory: the factory the platform hands the CA (App.CAObjectStores), so the
+// lookup opens exactly the store the CA writes its revocation records to and
+// never rebuilds the CA's store layout here. It returns nil for a nil factory.
+// A factory error, a nil store or a store that cannot answer Exists yields a
+// nil RecordStore, which recordSource reports as undetermined.
+func StoresFrom(factory quicbaasca.ObjectStoreFactoryFunc) StoreFor {
+	if factory == nil {
 		return nil
 	}
 	return func(cn string) RecordStore {
-		store := object.NewObjStoreAdapter(client)
-		// Configure only records the path; it cannot fail.
-		_ = store.Configure(map[string]string{"path": CARoot(platformDir, cn)})
-		return store
+		store, err := factory(cn)
+		if err != nil || store == nil {
+			return nil
+		}
+		records, ok := any(store).(RecordStore)
+		if !ok {
+			return nil
+		}
+		return records
 	}
 }
 
-// RevocationRecordKey is the key, relative to the issuing CA's object
-// store, of the record go-xkms's CA writes when it revokes serial.
-func RevocationRecordKey(serial *big.Int) string {
+// revocationRecordKey is the key, relative to the issuing CA's object store,
+// of the record go-xkms's CA writes when it revokes serial: go-xkms's
+// revocationKey(serial) with ".json" appended (pkg/ca/ca_extensions.go:635
+// and :712, both unexported upstream, so no SDK call returns it).
+// TestCAVerify_RecordLookupFindsRealCARevocation in
+// pkg/api/daemon pins it against a record a real go-xkms CA wrote.
+func revocationRecordKey(serial *big.Int) string {
 	return fmt.Sprintf("revocations/%s.json", serial.Text(10))
 }
 
@@ -339,7 +341,7 @@ func recordSource(stores StoreFor, issuer *x509.Certificate) Source {
 		if store == nil {
 			return false, fmt.Errorf("no object store for CA %q", issuer.Subject.CommonName)
 		}
-		exists, err := store.Exists(ctx, RevocationRecordKey(cert.SerialNumber))
+		exists, err := store.Exists(ctx, revocationRecordKey(cert.SerialNumber))
 		if err != nil {
 			return false, fmt.Errorf("revocation record lookup: %w", err)
 		}

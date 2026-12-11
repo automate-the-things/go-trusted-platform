@@ -473,24 +473,23 @@ type CAServiceInterface interface {
 
 // CAHandlers provides REST API handlers for CA operations.
 type CAHandlers struct {
-	ca         CAServiceInterface
-	logger     *slog.Logger
-	objStorage objectstorage.Client
-	// platformDir roots the per-CA object stores (<platformDir>/ca/<cn>)
-	// the issuing CA persists its revocation records in.
-	platformDir string
-	kms         issuance.KMS
-	guard       *ScopeGuard
+	ca     CAServiceInterface
+	logger *slog.Logger
+	// caStores is the CA SDK's per-CA object store factory, the one the
+	// issuing CA persists its revocation records through.
+	caStores quicbaasca.ObjectStoreFactoryFunc
+	kms      issuance.KMS
+	guard    *ScopeGuard
 	// source, when set, returns the CA to serve on each request (nil when
 	// none is loaded); it replaces ca, so a CA swapped at run time is
 	// served without re-registering the routes.
 	source func() CAServiceInterface
 }
 
-// WithPlatformDir sets the platform directory the per-CA object stores are
-// rooted at, and returns h.
-func (h *CAHandlers) WithPlatformDir(dir string) *CAHandlers {
-	h.platformDir = dir
+// WithCAObjectStores sets the CA SDK's per-CA object store factory
+// (App.CAObjectStores) revocation records are read through, and returns h.
+func (h *CAHandlers) WithCAObjectStores(f quicbaasca.ObjectStoreFactoryFunc) *CAHandlers {
+	h.caStores = f
 	return h
 }
 
@@ -532,15 +531,15 @@ func (h *CAHandlers) WithKMS(kms issuance.KMS) *CAHandlers {
 }
 
 // NewCAHandlers creates a new CAHandlers instance.
-// objStorage may be nil; if nil, the revocation object-store check is skipped.
-func NewCAHandlers(ca CAServiceInterface, logger *slog.Logger, objStorage objectstorage.Client) *CAHandlers {
+// The object storage argument is unused: revocation records are read through
+// the CA's own object store factory (WithCAObjectStores).
+func NewCAHandlers(ca CAServiceInterface, logger *slog.Logger, _ objectstorage.Client) *CAHandlers {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &CAHandlers{
-		ca:         ca,
-		logger:     logger,
-		objStorage: objStorage,
+		ca:     ca,
+		logger: logger,
 	}
 }
 
@@ -1042,7 +1041,7 @@ func (h *CAHandlers) handleVerifyCertificate(w http.ResponseWriter, r *http.Requ
 		h.writeError(w, http.StatusBadRequest, ErrInvalidCertificateRequest{Reason: err.Error()})
 		return
 	}
-	result := caverify.Verify(r.Context(), ca, caverify.PlatformResolver(ca, caverify.CAStores(h.objStorage, h.platformDir)), caverify.Request{
+	result := caverify.Verify(r.Context(), ca, caverify.PlatformResolver(ca, caverify.StoresFrom(h.caStores)), caverify.Request{
 		Cert:             cert,
 		TrustedRoots:     extraRoots,
 		VerifyExpiration: req.VerifyExpiration,
