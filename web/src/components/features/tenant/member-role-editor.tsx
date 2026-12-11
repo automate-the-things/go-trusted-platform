@@ -3,6 +3,8 @@
 import * as React from "react";
 import { Check, ChevronsUpDown, Crown, Shield, User, Eye } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Gated } from "@/components/features/capabilities/gated";
+import { useCapabilities } from "@/hooks/use-capabilities";
 import {
   Command,
   CommandEmpty,
@@ -49,12 +51,17 @@ const roleConfig: Record<TenantRole, { label: string; description: string; icon:
 
 const roles: TenantRole[] = ["owner", "admin", "member", "viewer"];
 
+/** The tenant role assign op the role control calls (#2033). */
+const ASSIGN_ROLE_OP = "POST /api/v1/iam/tenants/{tenant}/users/{id}/roles/{role}";
+
 export function MemberRoleEditor({
   currentRole,
   disabled,
   onRoleChange,
 }: MemberRoleEditorProps) {
   const [open, setOpen] = React.useState(false);
+  // The trigger's Slot lets the button's own disabled win, so it reads the gate too.
+  const canAssign = useCapabilities().capability(ASSIGN_ROLE_OP).enabled;
   const [selectedRole, setSelectedRole] = React.useState<TenantRole>(currentRole);
 
   const handleRoleSelect = (role: TenantRole) => {
@@ -67,14 +74,16 @@ export function MemberRoleEditor({
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
+      {/* #2033: Gated sets disabled and title on the trigger, which passes them to the button. */}
+      <Gated op={ASSIGN_ROLE_OP}>
+        <PopoverTrigger asChild>
         <Button
           variant="outline"
           role="combobox"
           aria-expanded={open}
           aria-label="Select role"
           className="w-[180px] justify-between"
-          disabled={disabled}
+          disabled={disabled || !canAssign}
         >
           <span className="flex items-center gap-2">
             <CurrentIcon className="h-4 w-4" />
@@ -82,7 +91,8 @@ export function MemberRoleEditor({
           </span>
           <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
         </Button>
-      </PopoverTrigger>
+        </PopoverTrigger>
+      </Gated>
       <PopoverContent className="w-[240px] p-0" align="start">
         <Command>
           <CommandList>
