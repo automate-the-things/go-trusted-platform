@@ -74,7 +74,7 @@ func tenantBoundIAMServer(t *testing.T, servedTenant *string) *httptest.Server {
 			*servedTenant = tenantID
 			return &iamsdk.Role{ID: roleID, TenantID: tenantID, Description: req.Description}, nil
 		},
-		createGroupFn: func(_ context.Context, tenantID string, req *CreateGroupRequest) (*Group, error) {
+		createGroupFn: func(_ context.Context, tenantID string, req *GroupCreateSpec) (*Group, error) {
 			*servedTenant = tenantID
 			return &Group{ID: "g-new", TenantID: tenantID, Name: req.Name}, nil
 		},
@@ -82,7 +82,7 @@ func tenantBoundIAMServer(t *testing.T, servedTenant *string) *httptest.Server {
 			*servedTenant = tenantID
 			return &ListGroupsResponse{}, nil
 		},
-		updateGroupFn: func(_ context.Context, tenantID, groupID string, req *UpdateGroupRequest) (*Group, error) {
+		updateGroupFn: func(_ context.Context, tenantID, groupID string, req *GroupUpdateSpec) (*Group, error) {
 			*servedTenant = tenantID
 			return &Group{ID: groupID, TenantID: tenantID, Description: req.Description}, nil
 		},

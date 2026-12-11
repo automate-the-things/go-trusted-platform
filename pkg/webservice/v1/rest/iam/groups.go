@@ -26,8 +26,8 @@ type Group struct {
 	UpdatedAt   time.Time         `json:"updated_at"`
 }
 
-// CreateGroupRequest is the body of a create-group call.
-type CreateGroupRequest struct {
+// GroupCreateSpec is the body of a create-group call.
+type GroupCreateSpec struct {
 	ID          string            `json:"id,omitempty"`
 	Name        string            `json:"name"`
 	DisplayName string            `json:"display_name,omitempty"`
@@ -50,8 +50,8 @@ type ListGroupsResponse struct {
 	Pagination iamsdk.PaginationInfo `json:"pagination"`
 }
 
-// UpdateGroupRequest is the body of an update-group call.
-type UpdateGroupRequest struct {
+// GroupUpdateSpec is the body of an update-group call.
+type GroupUpdateSpec struct {
 	Name        string            `json:"name,omitempty"`
 	DisplayName string            `json:"display_name,omitempty"`
 	Description string            `json:"description,omitempty"`

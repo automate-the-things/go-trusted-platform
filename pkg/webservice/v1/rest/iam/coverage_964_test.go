@@ -92,7 +92,7 @@ type cov964Groups struct {
 	members map[string][]string
 }
 
-func (c *cov964Groups) Create(_ context.Context, tenantID string, _ *CreateGroupRequest) (*Group, error) {
+func (c *cov964Groups) Create(_ context.Context, tenantID string, _ *GroupCreateSpec) (*Group, error) {
 	g := &Group{ID: "group-new", TenantID: tenantID}
 	c.groups[g.ID] = g
 	return g, nil
@@ -113,7 +113,7 @@ func (c *cov964Groups) List(_ context.Context, _ string, _ *ListGroupsRequest) (
 	return resp, nil
 }
 
-func (c *cov964Groups) Update(ctx context.Context, tenantID, groupID string, _ *UpdateGroupRequest) (*Group, error) {
+func (c *cov964Groups) Update(ctx context.Context, tenantID, groupID string, _ *GroupUpdateSpec) (*Group, error) {
 	return c.Get(ctx, tenantID, groupID)
 }
 
@@ -540,12 +540,12 @@ func TestCov964Adapter_DelegatesUserGroupRoleApp(t *testing.T) {
 		{
 			name: "UpdateGroup",
 			call: func(a *QuicBaaSIAMAdapter, _ *cov964Client) (any, error) {
-				return a.UpdateGroup(ctx, "tenant-a", "group-1", &UpdateGroupRequest{})
+				return a.UpdateGroup(ctx, "tenant-a", "group-1", &GroupUpdateSpec{})
 			},
 			want: func(c *cov964Client) any { return c.groups.groups["group-1"] },
 			kind: "group",
 			absent: func(a *QuicBaaSIAMAdapter) error {
-				_, err := a.UpdateGroup(ctx, "tenant-a", "missing", &UpdateGroupRequest{})
+				_, err := a.UpdateGroup(ctx, "tenant-a", "missing", &GroupUpdateSpec{})
 				return err
 			},
 		},
@@ -626,7 +626,7 @@ func TestCov964Adapter_CreatesListsAndDeletes(t *testing.T) {
 	require.NoError(t, adapter.DeleteUser(ctx, "tenant-a", "user-1"))
 	cov964RequireNotFound(t, adapter.DeleteUser(ctx, "tenant-a", "user-1"), "user", "user-1")
 
-	group, err := adapter.CreateGroup(ctx, "tenant-a", &CreateGroupRequest{})
+	group, err := adapter.CreateGroup(ctx, "tenant-a", &GroupCreateSpec{})
 	require.NoError(t, err)
 	assert.Equal(t, "tenant-a", group.TenantID)
 	groups, err := adapter.ListGroups(ctx, "tenant-a", &ListGroupsRequest{})

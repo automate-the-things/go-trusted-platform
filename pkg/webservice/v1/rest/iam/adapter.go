@@ -249,7 +249,7 @@ func (a *QuicBaaSIAMAdapter) RevokeRole(ctx context.Context, tenantID, userID, r
 // call answers errGroupsUnsupported (an SDK unimplemented error).
 // -----------------------------------------------------------------------------
 
-func (a *QuicBaaSIAMAdapter) CreateGroup(ctx context.Context, tenantID string, req *CreateGroupRequest) (*Group, error) {
+func (a *QuicBaaSIAMAdapter) CreateGroup(ctx context.Context, tenantID string, req *GroupCreateSpec) (*Group, error) {
 	return nil, errGroupsUnsupported("CreateGroup")
 }
 
@@ -261,7 +261,7 @@ func (a *QuicBaaSIAMAdapter) ListGroups(ctx context.Context, tenantID string, re
 	return nil, errGroupsUnsupported("ListGroups")
 }
 
-func (a *QuicBaaSIAMAdapter) UpdateGroup(ctx context.Context, tenantID, groupID string, req *UpdateGroupRequest) (*Group, error) {
+func (a *QuicBaaSIAMAdapter) UpdateGroup(ctx context.Context, tenantID, groupID string, req *GroupUpdateSpec) (*Group, error) {
 	return nil, errGroupsUnsupported("UpdateGroup")
 }
 

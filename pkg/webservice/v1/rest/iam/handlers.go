@@ -63,10 +63,10 @@ type IAMClient interface {
 	RevokeRole(ctx context.Context, tenantID, userID, roleID string) error
 
 	// Group operations
-	CreateGroup(ctx context.Context, tenantID string, req *CreateGroupRequest) (*Group, error)
+	CreateGroup(ctx context.Context, tenantID string, req *GroupCreateSpec) (*Group, error)
 	GetGroup(ctx context.Context, tenantID, groupID string) (*Group, error)
 	ListGroups(ctx context.Context, tenantID string, req *ListGroupsRequest) (*ListGroupsResponse, error)
-	UpdateGroup(ctx context.Context, tenantID, groupID string, req *UpdateGroupRequest) (*Group, error)
+	UpdateGroup(ctx context.Context, tenantID, groupID string, req *GroupUpdateSpec) (*Group, error)
 	DeleteGroup(ctx context.Context, tenantID, groupID string) error
 	AddGroupMember(ctx context.Context, tenantID, groupID, userID string) error
 	RemoveGroupMember(ctx context.Context, tenantID, groupID, userID string) error
@@ -413,7 +413,6 @@ func (h *IAMHandlers) CreateUser(w http.ResponseWriter, r *http.Request) {
 		Email:       req.Email,
 		DisplayName: req.Name,
 		Roles:       req.Roles,
-		Groups:      req.Groups,
 		Metadata:    req.Attributes,
 	}
 
@@ -446,7 +445,6 @@ func (h *IAMHandlers) ListUsers(w http.ResponseWriter, r *http.Request) {
 		PageSize: int(limit),
 		Filter:   r.URL.Query().Get("email"),
 		RoleID:   r.URL.Query().Get("role"),
-		GroupID:  r.URL.Query().Get("group"),
 	}
 
 	resp, err := h.iamClient.ListUsers(ctx, tenantID, sdkReq)
@@ -649,7 +647,6 @@ func userToResponse(u *iamsdk.User) UserResponse {
 		Email:      u.Email,
 		Name:       u.DisplayName,
 		Roles:      u.Roles,
-		Groups:     u.Groups,
 		Attributes: u.Metadata,
 		// quicbaas v0.8.0 removed iam.User.MFAEnabled and models the account's
 		// authentication policy as AuthMethods instead — the methods the account
@@ -695,7 +692,7 @@ func (h *IAMHandlers) CreateGroup(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := h.createContext()
 	defer cancel()
 
-	sdkReq := &CreateGroupRequest{
+	sdkReq := &GroupCreateSpec{
 		ID:          req.ID,
 		Name:        req.Name,
 		Description: req.Description,
@@ -859,7 +856,7 @@ func (h *IAMHandlers) UpdateGroup(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := h.createContext()
 	defer cancel()
 
-	sdkReq := &UpdateGroupRequest{
+	sdkReq := &GroupUpdateSpec{
 		Name:        req.Name,
 		Description: req.Description,
 	}
