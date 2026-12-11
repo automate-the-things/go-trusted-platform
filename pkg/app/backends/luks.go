@@ -696,13 +696,12 @@ func defaultLUKSFIDO2Handler(logger *logging.Logger) (LUKSFIDO2EnrollingHandler,
 	return NewLUKSFIDO2Handler(logger, xkmsHandler, defaultCfg.RelyingPartyID)
 }
 
-// defaultLUKSTPMHandler builds a production TPM handler bound to
-// /dev/tpmrm0. Callers inspect the returned error to decide whether to wire
-// the handler or leave it unset.
-func defaultLUKSTPMHandler(logger *logging.Logger) (LUKSTPMHandler, error) {
-	h, err := NewLUKSTPMHandler(logger, DefaultTPMOpener())
-	if err != nil {
-		return nil, errors.Join(ErrLUKSHardwareUnavailable, err)
-	}
-	return h, nil
+// defaultLUKSTPMHandler reports that no TPM handler can be built without a
+// TrustedPlatformModule. Callers inspect the returned error and leave the
+// handler unset.
+func defaultLUKSTPMHandler(_ *logging.Logger) (LUKSTPMHandler, error) {
+	// The go-xkms v0.49 sealer drives a TrustedPlatformModule, not a raw
+	// /dev/tpmrm0 transport, so there is no handler to build without one:
+	// wire it with WithLUKSTPMHandler(NewLUKSTPMHandler(tpm, cfg)).
+	return nil, errors.Join(ErrLUKSHardwareUnavailable, ErrLUKSTPMNoTransport)
 }
