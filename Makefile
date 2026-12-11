@@ -1257,15 +1257,21 @@ web-test:
 #   make web-e2e                 # build, then the suite
 #   make web-e2e E2E_PORT=19443  # another TLS port
 #   make web-e2e WEB_E2E_BUILD=0 # reuse bin/platformd
+#   make web-e2e WEB_E2E_SHARD=1/2 # one of 2 shards, balanced by measured time
+# WEB_E2E_SHARD=<i>/<n> runs only the spec files web/e2e/shard-real-server.mjs
+# places on shard i of n (weights: web/e2e/real-server-timings.json); the n
+# shards together run every file once. Empty runs the whole suite.
 WEB_E2E_BUILD ?= 1
+WEB_E2E_SHARD ?=
 .PHONY: web-e2e
 web-e2e: web-deps
 ifeq ($(strip $(WEB_E2E_BUILD)),1)
 	$(MAKE) web-e2e-platformd WITH_WEB=1
 endif
 	@echo "[Web] Running Playwright against a real platformd..."
-	cd $(WEB_SRC) && E2E_PORT=$(E2E_PORT) PLATFORMD_BIN=$(abspath $(PLATFORMD)) \
-		npx playwright test --config playwright.real-server.config.ts
+	cd $(WEB_SRC) && specs="$(if $(strip $(WEB_E2E_SHARD)),$$(node e2e/shard-real-server.mjs $(subst /, ,$(WEB_E2E_SHARD))))" && \
+		E2E_PORT=$(E2E_PORT) PLATFORMD_BIN=$(abspath $(PLATFORMD)) \
+		npx playwright test --config playwright.real-server.config.ts $$specs
 
 # The web-e2e daemon: bin/platformd with the console embedded (run with
 # WITH_WEB=1), linked with cgo and the tpm_simulator tag so tpm.simulator: true
