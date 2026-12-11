@@ -60,11 +60,11 @@ func TestCalculatePoolSize(t *testing.T) {
 		cidr     string
 		expected uint64
 	}{
-		{"IPv4 /24", "192.168.1.0/24", 254},    // 256 - 2 (network + broadcast)
-		{"IPv4 /25", "192.168.1.0/25", 126},    // 128 - 2
-		{"IPv4 /30", "192.168.1.0/30", 2},      // 4 - 2
-		{"IPv4 /31", "192.168.1.0/31", 2},      // Point-to-point, no network/broadcast
-		{"IPv4 /32", "192.168.1.1/32", 1},      // Single host
+		{"IPv4 /24", "192.0.2.0/24", 254},      // 256 - 2 (network + broadcast)
+		{"IPv4 /25", "192.0.2.0/25", 126},      // 128 - 2
+		{"IPv4 /30", "192.0.2.0/30", 2},        // 4 - 2
+		{"IPv4 /31", "192.0.2.0/31", 2},        // Point-to-point, no network/broadcast
+		{"IPv4 /32", "192.0.2.1/32", 1},        // Single host
 		{"IPv6 /64", "2001:db8::/64", 1 << 63}, // Capped at 63 bits
 		{"IPv6 /112", "2001:db8::/112", 65536},
 		{"IPv6 /128", "2001:db8::1/128", 1},
@@ -87,7 +87,7 @@ func TestRandomIPInCIDR(t *testing.T) {
 		name string
 		cidr string
 	}{
-		{"IPv4 /24", "192.168.1.0/24"},
+		{"IPv4 /24", "192.0.2.0/24"},
 		{"IPv4 /16", "10.0.0.0/16"},
 		{"IPv6 /64", "2001:db8::/64"},
 		{"IPv6 /112", "2001:db8::/112"},
@@ -114,7 +114,7 @@ func TestRandomIPInCIDR(t *testing.T) {
 
 // TestRandomIPInCIDRDistribution tests that random IP generation is reasonably distributed.
 func TestRandomIPInCIDRDistribution(t *testing.T) {
-	cidr := netip.MustParsePrefix("192.168.1.0/28") // 16 addresses
+	cidr := netip.MustParsePrefix("192.0.2.0/28") // 16 addresses
 	counts := make(map[string]int)
 
 	// Generate many IPs
@@ -140,13 +140,13 @@ func TestIsNetworkOrBroadcast(t *testing.T) {
 		ip       string
 		expected bool
 	}{
-		{"Network address", "192.168.1.0/24", "192.168.1.0", true},
-		{"Broadcast address", "192.168.1.0/24", "192.168.1.255", true},
-		{"Regular address", "192.168.1.0/24", "192.168.1.100", false},
-		{"First usable", "192.168.1.0/24", "192.168.1.1", false},
-		{"Last usable", "192.168.1.0/24", "192.168.1.254", false},
-		{"/31 first", "192.168.1.0/31", "192.168.1.0", false}, // /31 has no network/broadcast
-		{"/31 second", "192.168.1.0/31", "192.168.1.1", false},
+		{"Network address", "192.0.2.0/24", "192.0.2.0", true},
+		{"Broadcast address", "192.0.2.0/24", "192.0.2.255", true},
+		{"Regular address", "192.0.2.0/24", "192.0.2.100", false},
+		{"First usable", "192.0.2.0/24", "192.0.2.1", false},
+		{"Last usable", "192.0.2.0/24", "192.0.2.254", false},
+		{"/31 first", "192.0.2.0/31", "192.0.2.0", false}, // /31 has no network/broadcast
+		{"/31 second", "192.0.2.0/31", "192.0.2.1", false},
 		{"IPv6 - no network concept", "2001:db8::/64", "2001:db8::", false},
 	}
 
@@ -171,8 +171,8 @@ func TestIsNetworkAddress(t *testing.T) {
 		ip       string
 		expected bool
 	}{
-		{"Network address /24", "192.168.1.0/24", "192.168.1.0", true},
-		{"Not network address", "192.168.1.0/24", "192.168.1.1", false},
+		{"Network address /24", "192.0.2.0/24", "192.0.2.0", true},
+		{"Not network address", "192.0.2.0/24", "192.0.2.1", false},
 		{"Network address /16", "10.0.0.0/16", "10.0.0.0", true},
 		{"IPv6 - no network address", "2001:db8::/64", "2001:db8::", false},
 	}
@@ -198,12 +198,12 @@ func TestIsBroadcastAddress(t *testing.T) {
 		ip       string
 		expected bool
 	}{
-		{"Broadcast address /24", "192.168.1.0/24", "192.168.1.255", true},
-		{"Not broadcast address", "192.168.1.0/24", "192.168.1.254", false},
+		{"Broadcast address /24", "192.0.2.0/24", "192.0.2.255", true},
+		{"Not broadcast address", "192.0.2.0/24", "192.0.2.254", false},
 		{"Broadcast address /16", "10.0.0.0/16", "10.0.255.255", true},
 		{"IPv6 - no broadcast", "2001:db8::/64", "2001:db8::ffff:ffff:ffff:ffff", false},
-		{"/31 - no broadcast", "192.168.1.0/31", "192.168.1.1", false},
-		{"/32 - no broadcast", "192.168.1.1/32", "192.168.1.1", false},
+		{"/31 - no broadcast", "192.0.2.0/31", "192.0.2.1", false},
+		{"/32 - no broadcast", "192.0.2.1/32", "192.0.2.1", false},
 	}
 
 	for _, tt := range tests {
@@ -227,11 +227,11 @@ func TestCalculateBroadcastAddress(t *testing.T) {
 		expected    string
 		expectError bool
 	}{
-		{"IPv4 /24", "192.168.1.0/24", "192.168.1.255", false},
+		{"IPv4 /24", "192.0.2.0/24", "192.0.2.255", false},
 		{"IPv4 /16", "10.0.0.0/16", "10.0.255.255", false},
 		{"IPv4 /8", "10.0.0.0/8", "10.255.255.255", false},
-		{"IPv4 /31", "192.168.1.0/31", "", true},
-		{"IPv4 /32", "192.168.1.1/32", "", true},
+		{"IPv4 /31", "192.0.2.0/31", "", true},
+		{"IPv4 /32", "192.0.2.1/32", "", true},
 		{"IPv6", "2001:db8::/64", "", true},
 	}
 
@@ -511,10 +511,10 @@ func TestListPoolsEmpty(t *testing.T) {
 func TestAllocationKeyGeneration(t *testing.T) {
 	backend := &DHTBackend{}
 
-	ip := netip.MustParseAddr("192.168.1.100")
+	ip := netip.MustParseAddr("192.0.2.100")
 	key := backend.allocationKey(ip)
 
-	expected := dhtAllocationPrefix + "192.168.1.100"
+	expected := dhtAllocationPrefix + "192.0.2.100"
 	if key != expected {
 		t.Errorf("allocationKey() = %s, want %s", key, expected)
 	}
@@ -524,10 +524,10 @@ func TestAllocationKeyGeneration(t *testing.T) {
 func TestDeviceKeyGeneration(t *testing.T) {
 	backend := &DHTBackend{}
 
-	ip := netip.MustParseAddr("192.168.1.100")
+	ip := netip.MustParseAddr("192.0.2.100")
 	key := backend.deviceKey("device1", ip)
 
-	expected := dhtDevicePrefix + "device1/192.168.1.100"
+	expected := dhtDevicePrefix + "device1/192.0.2.100"
 	if key != expected {
 		t.Errorf("deviceKey() = %s, want %s", key, expected)
 	}
@@ -586,7 +586,7 @@ func TestUpdatePoolStats(t *testing.T) {
 
 // TestExportedFunctions tests the exported utility functions.
 func TestExportedFunctions(t *testing.T) {
-	cidr := netip.MustParsePrefix("192.168.1.0/24")
+	cidr := netip.MustParsePrefix("192.0.2.0/24")
 
 	t.Run("CalculatePoolSize", func(t *testing.T) {
 		size := CalculatePoolSize(cidr)
@@ -606,9 +606,9 @@ func TestExportedFunctions(t *testing.T) {
 	})
 
 	t.Run("IsNetworkOrBroadcast", func(t *testing.T) {
-		network := netip.MustParseAddr("192.168.1.0")
-		broadcast := netip.MustParseAddr("192.168.1.255")
-		regular := netip.MustParseAddr("192.168.1.100")
+		network := netip.MustParseAddr("192.0.2.0")
+		broadcast := netip.MustParseAddr("192.0.2.255")
+		regular := netip.MustParseAddr("192.0.2.100")
 
 		if !IsNetworkOrBroadcast(cidr, network) {
 			t.Error("IsNetworkOrBroadcast(network) = false, want true")
@@ -625,10 +625,10 @@ func TestExportedFunctions(t *testing.T) {
 // TestIPToBigInt tests IP to big.Int conversion.
 func TestIPToBigInt(t *testing.T) {
 	t.Run("IPv4", func(t *testing.T) {
-		ip := netip.MustParseAddr("192.168.1.1")
+		ip := netip.MustParseAddr("192.0.2.1")
 		n := ipToBigInt(ip)
-		// 192.168.1.1 = 192*2^24 + 168*2^16 + 1*2^8 + 1 = 3232235777
-		expected := int64(3232235777)
+		// 192.0.2.1 = 192*2^24 + 0*2^16 + 2*2^8 + 1 = 3221225985
+		expected := int64(3221225985)
 		if n.Int64() != expected {
 			t.Errorf("ipToBigInt(%s) = %d, want %d", ip, n.Int64(), expected)
 		}
@@ -646,9 +646,9 @@ func TestIPToBigInt(t *testing.T) {
 // TestBigIntToIP tests big.Int to IP conversion.
 func TestBigIntToIP(t *testing.T) {
 	t.Run("IPv4", func(t *testing.T) {
-		n := big.NewInt(3232235777) // 192.168.1.1
+		n := big.NewInt(3221225985) // 192.0.2.1
 		ip := bigIntToIPv4(n)
-		expected := netip.MustParseAddr("192.168.1.1")
+		expected := netip.MustParseAddr("192.0.2.1")
 		if ip != expected {
 			t.Errorf("bigIntToIPv4(%d) = %s, want %s", n.Int64(), ip, expected)
 		}
@@ -671,7 +671,7 @@ func TestPoolCacheOperations(t *testing.T) {
 	pool := &ipam.Pool{
 		ID:   "test-pool",
 		Name: "Test Pool",
-		CIDR: netip.MustParsePrefix("192.168.1.0/24"),
+		CIDR: netip.MustParsePrefix("192.0.2.0/24"),
 	}
 
 	// Store in cache
@@ -752,11 +752,11 @@ func TestErrDHTOperationFailed(t *testing.T) {
 // TestErrClaimConflict tests error type.
 func TestErrClaimConflict(t *testing.T) {
 	err := &ErrClaimConflict{
-		IP:            "192.168.1.100",
+		IP:            "192.0.2.100",
 		OurDeviceID:   "device1",
 		TheirDeviceID: "device2",
 	}
-	expected := "claim conflict for IP 192.168.1.100: our device device1 vs their device device2"
+	expected := "claim conflict for IP 192.0.2.100: our device device1 vs their device device2"
 	if err.Error() != expected {
 		t.Errorf("Error() = %s, want %s", err.Error(), expected)
 	}
@@ -765,8 +765,8 @@ func TestErrClaimConflict(t *testing.T) {
 // TestErrVerificationFailed tests error type.
 func TestErrVerificationFailed(t *testing.T) {
 	t.Run("WithoutCause", func(t *testing.T) {
-		err := &ErrVerificationFailed{IP: "192.168.1.100", Reason: "timeout"}
-		expected := "verification failed for IP 192.168.1.100: timeout"
+		err := &ErrVerificationFailed{IP: "192.0.2.100", Reason: "timeout"}
+		expected := "verification failed for IP 192.0.2.100: timeout"
 		if err.Error() != expected {
 			t.Errorf("Error() = %s, want %s", err.Error(), expected)
 		}
@@ -774,7 +774,7 @@ func TestErrVerificationFailed(t *testing.T) {
 
 	t.Run("WithCause", func(t *testing.T) {
 		cause := context.DeadlineExceeded
-		err := &ErrVerificationFailed{IP: "192.168.1.100", Reason: "timeout", Cause: cause}
+		err := &ErrVerificationFailed{IP: "192.0.2.100", Reason: "timeout", Cause: cause}
 		if err.Unwrap() != cause {
 			t.Error("Unwrap() did not return cause")
 		}
@@ -802,7 +802,7 @@ func TestGetPoolByNameNotFound(t *testing.T) {
 // TestGetPoolByCIDRNotFound tests GetPoolByCIDR for non-existent pool.
 func TestGetPoolByCIDRNotFound(t *testing.T) {
 	backend := &DHTBackend{}
-	cidr := netip.MustParsePrefix("192.168.1.0/24")
+	cidr := netip.MustParsePrefix("192.0.2.0/24")
 	_, err := backend.GetPoolByCIDR(context.Background(), cidr)
 	if err != ipam.ErrPoolNotFound {
 		t.Errorf("GetPoolByCIDR(nonexistent) = %v, want ErrPoolNotFound", err)
@@ -874,7 +874,7 @@ func TestAllocateSpecificPoolNotFound(t *testing.T) {
 	req := &ipam.AllocationRequest{
 		PoolID:      "nonexistent",
 		DeviceID:    "device1",
-		RequestedIP: netip.MustParseAddr("192.168.1.100"),
+		RequestedIP: netip.MustParseAddr("192.0.2.100"),
 	}
 	_, err := backend.AllocateSpecific(context.Background(), req)
 	if err != ipam.ErrPoolNotFound {
@@ -890,14 +890,14 @@ func TestAllocateSpecificIPNotInPool(t *testing.T) {
 	pool := &ipam.Pool{
 		ID:   "test-pool",
 		Name: "Test Pool",
-		CIDR: netip.MustParsePrefix("192.168.1.0/24"),
+		CIDR: netip.MustParsePrefix("192.0.2.0/24"),
 	}
 	backend.poolCache.Store(pool.ID, pool)
 
 	req := &ipam.AllocationRequest{
 		PoolID:      "test-pool",
 		DeviceID:    "device1",
-		RequestedIP: netip.MustParseAddr("10.0.0.1"), // Not in pool
+		RequestedIP: netip.MustParseAddr("198.51.100.1"), // Not in pool
 	}
 	_, err := backend.AllocateSpecific(context.Background(), req)
 	if err != ipam.ErrIPNotInPool {
@@ -913,14 +913,14 @@ func TestAllocateSpecificNetworkAddress(t *testing.T) {
 	pool := &ipam.Pool{
 		ID:   "test-pool",
 		Name: "Test Pool",
-		CIDR: netip.MustParsePrefix("192.168.1.0/24"),
+		CIDR: netip.MustParsePrefix("192.0.2.0/24"),
 	}
 	backend.poolCache.Store(pool.ID, pool)
 
 	req := &ipam.AllocationRequest{
 		PoolID:      "test-pool",
 		DeviceID:    "device1",
-		RequestedIP: netip.MustParseAddr("192.168.1.0"), // Network address
+		RequestedIP: netip.MustParseAddr("192.0.2.0"), // Network address
 	}
 	_, err := backend.AllocateSpecific(context.Background(), req)
 	if err != ipam.ErrNetworkAddress {
@@ -936,14 +936,14 @@ func TestAllocateSpecificBroadcastAddress(t *testing.T) {
 	pool := &ipam.Pool{
 		ID:   "test-pool",
 		Name: "Test Pool",
-		CIDR: netip.MustParsePrefix("192.168.1.0/24"),
+		CIDR: netip.MustParsePrefix("192.0.2.0/24"),
 	}
 	backend.poolCache.Store(pool.ID, pool)
 
 	req := &ipam.AllocationRequest{
 		PoolID:      "test-pool",
 		DeviceID:    "device1",
-		RequestedIP: netip.MustParseAddr("192.168.1.255"), // Broadcast address
+		RequestedIP: netip.MustParseAddr("192.0.2.255"), // Broadcast address
 	}
 	_, err := backend.AllocateSpecific(context.Background(), req)
 	if err != ipam.ErrBroadcastAddress {
@@ -978,12 +978,12 @@ func TestReleaseByDeviceIDValid(t *testing.T) {
 
 // TestRandomIPv4InCIDRSingleHost tests random IP in /32.
 func TestRandomIPv4InCIDRSingleHost(t *testing.T) {
-	cidr := netip.MustParsePrefix("192.168.1.1/32")
+	cidr := netip.MustParsePrefix("192.0.2.1/32")
 	ip, err := randomIPv4InCIDR(cidr, 32)
 	if err != nil {
 		t.Fatalf("randomIPv4InCIDR() error = %v", err)
 	}
-	expected := netip.MustParseAddr("192.168.1.1")
+	expected := netip.MustParseAddr("192.0.2.1")
 	if ip != expected {
 		t.Errorf("randomIPv4InCIDR(/32) = %s, want %s", ip, expected)
 	}
