@@ -262,7 +262,7 @@ jobs:
   rpi-image:
     name: Raspberry Pi image
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v6
 
