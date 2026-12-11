@@ -2082,8 +2082,13 @@ jobs:
       # CI Wave 1: on a pull request, only when an IT_INPUTS_PATTERN file
       # changed (preflight's it_inputs); IT_LEASE then stays unset, which the
       # release and tear-down steps tolerate.
+      # Speed (#2896): only on a pull request run without ci:full, the one
+      # run where the integration-image job does not build this stage (its
+      # integration-legs target builds FROM integration). Everywhere else
+      # this was the same image built a second time (12 minutes on the
+      # merge_group path), which no later step reads.
       - name: Lease the integration image
-        if: ${{ needs.preflight.outputs.it_inputs != 'false' }}
+        if: ${{ needs.preflight.outputs.it_inputs != 'false' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         run: |
           lease="go-trusted-platform-ci-lease-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
           image_lock() {
@@ -3036,15 +3041,44 @@ jobs:
             if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
           done
 
-      # CI audit item 3: on a GitHub-hosted runner every build is cold (the
-      # apt, modules, tools and warm-cache layers rebuild each run), so the
-      # lease step's build imports and exports the BuildKit layer cache in the
-      # GitHub Actions cache (type=gha). That backend reads ACTIONS_CACHE_URL
-      # and ACTIONS_RUNTIME_TOKEN, which a run step does not see; this action
-      # exports them. A self-hosted runner keeps its builder's own cache.
-      - name: Expose the Actions cache to BuildKit
+      # #2896: the integration-legs stage's Go build cache, which its BuildKit
+      # cache mount loses with this run's own builder. Keyed on the Go version
+      # (scripts/tool-pins.sh GO_IMAGE) and go.sum, plus the run id so each
+      # save is a new entry; a restore takes the newest entry of the same
+      # go.sum, else of the same Go version: main's, which
+      # .github/workflows/it-gocache.yml saves on each push to main (GitHub
+      # scopes a cache to the ref that saved it, and every pull request and
+      # merge_group ref reads main's). Restored only when the daemon lacks
+      # the image (a lease needs no build), and passed to the build as the
+      # itgocache context (Makefile IT_GOCACHE_CONTEXT), which seeds the
+      # stage's empty cache mount. A miss builds cold, as before.
+      # GitHub-hosted runners only (ruling 862: a pool host fetches no cache
+      # over the WAN).
+      - name: Key the integration Go build cache
+        id: itgocache
         if: github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
-        uses: crazy-max/ghaction-github-runtime@04d248b84655b509d8c44dc1d6f990c879747487 # v4.0.0
+        run: |
+          go_image=$(sed -n 's/^GO_IMAGE=//p' scripts/tool-pins.sh)
+          go_version=${go_image#golang:}
+          go_version=${go_version%%-*}
+          dir="$RUNNER_TEMP/it-gocache"
+          rm -rf "$dir" && mkdir -p "$dir"
+          if docker image inspect "$IT_IMAGE" >/dev/null 2>&1; then build=false; else build=true; fi
+          {
+            echo "prefix=it-gocache-$RUNNER_OS-$go_version-"
+            echo "dir=$dir"
+            echo "build=$build"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore the integration Go build cache
+        if: runner.environment == 'github-hosted' && steps.itgocache.outputs.build == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.itgocache.outputs.dir }}
+          key: ${{ steps.itgocache.outputs.prefix }}${{ hashFiles('go.sum') }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ steps.itgocache.outputs.prefix }}${{ hashFiles('go.sum') }}-
+            ${{ steps.itgocache.outputs.prefix }}
 
       # ci-standard.md §9: an image the daemon already holds under this
       # content tag is reused; a missing one is built once. The image stays
@@ -3057,11 +3091,11 @@ jobs:
       - name: Lease the integration image
         id: build
         env:
-          # CI audit item 3: docker-build-it's BuildKit cache specs (Makefile
-          # IT_CACHE_FROM / IT_CACHE_TO), on GitHub-hosted runners only; empty
-          # elsewhere, so the build is unchanged there.
-          IT_CACHE_FROM: ${{ github.server_url == 'https://github.com' && runner.environment == 'github-hosted' && 'type=gha,scope=it-image' || '' }}
-          IT_CACHE_TO: ${{ github.server_url == 'https://github.com' && runner.environment == 'github-hosted' && 'type=gha,scope=it-image,mode=max' || '' }}
+          # #2896: the restored Go build cache; empty off github.com. The
+          # type=gha layer cache this build imported and exported is gone: a
+          # merge_group run saves under its gh-readonly-queue ref, which no
+          # later run reads, so it never hit and its export cost 9 minutes.
+          IT_GOCACHE_CONTEXT: ${{ steps.itgocache.outputs.dir }}
         run: |
           lease="go-trusted-platform-ci-lease-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
           image_lock() {
@@ -3106,7 +3140,10 @@ jobs:
             if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
               bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
             fi
-            make docker-build-it ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" BUILDX_CLIENT_LOAD=1 IT_CACHE_FROM="$IT_CACHE_FROM" IT_CACHE_TO="$IT_CACHE_TO"
+            make docker-build-it ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" BUILDX_CLIENT_LOAD=1 IT_GOCACHE_CONTEXT="$IT_GOCACHE_CONTEXT"
+            # The seed is in the builder now; its runner copy frees the disk
+            # the image's save and upload use.
+            [ -z "$IT_GOCACHE_CONTEXT" ] || rm -rf "$IT_GOCACHE_CONTEXT"
             image_lock go-trusted-platform-ci-image-lock 600 || exit 1
             if ! take_lease; then
               echo "::error::the build finished but $IT_IMAGE is not on the daemon this job uses (context $(docker context show), DOCKER_HOST=${DOCKER_HOST:-unset}); builder $BUILDX_BUILDER:"
@@ -3206,6 +3243,7 @@ jobs:
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/it-image.tar"
+          rm -rf "$RUNNER_TEMP/it-gocache"
           [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null 2>&1 || true
           docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
 
