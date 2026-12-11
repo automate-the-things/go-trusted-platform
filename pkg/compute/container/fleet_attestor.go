@@ -231,6 +231,16 @@ func hostEvidence(name string, resp *service.AttestContainerResponse) *orchestra
 	return evidence
 }
 
+// ProfileReferenceValues is the default policy: a device profile is
+// appraised against the reference values stored under
+// "device-profile/<id>". Operators store them with PutReferenceValues.
+func ProfileReferenceValues(profile *entities.DeviceProfile) (string, error) {
+	if profile == nil || profile.ID == 0 {
+		return "", ErrFleetAttestorDependency{Name: "a stored device profile"}
+	}
+	return "device-profile/" + strconv.FormatUint(profile.ID, 10), nil
+}
+
 // respond is the platform's answer to a failed appraisal. Evidence the
 // Verifier found present and wrong is drift and quarantines the device;
 // anything else is a refusal that leaves the device's standing alone,

@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/container"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	platformquicbaas "github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 )
 
@@ -53,6 +54,12 @@ type containerAttestorDeps struct {
 	// NewRuntimeAttestor is container.NewSDKContainerAttestor in
 	// production.
 	NewRuntimeAttestor runtimeAttestorFunc
+	// Appraiser is go-quicbaas's Verifier (service.NewHostAppraiser over
+	// the server's attestation store). Without it no container is admitted.
+	Appraiser orchestration.HostAppraiser
+	// ReferenceValuesFor is the platform policy naming the reference values
+	// a device profile is appraised against.
+	ReferenceValuesFor func(*entities.DeviceProfile) (string, error)
 }
 
 // wireContainerAttestor installs the fleet attestor into the embedded
@@ -85,6 +92,7 @@ func containerAttestorDepsFrom(a *app.App, cfg *daemon.Config, svcs *attestation
 	deps := containerAttestorDeps{
 		Self:               self,
 		NewRuntimeAttestor: container.NewSDKContainerAttestor,
+		ReferenceValuesFor: container.ProfileReferenceValues,
 	}
 	if a != nil && a.TPM != nil {
 		deps.TPM = a.TPM
@@ -133,6 +141,13 @@ func newFleetContainerAttestor(logger *slog.Logger, deps containerAttestorDeps) 
 	if deps.NewRuntimeAttestor == nil {
 		return nil, ErrContainerAttestorPrerequisite{Missing: "a runtime attestor"}
 	}
+	if deps.Appraiser == nil {
+		return nil, ErrContainerAttestorPrerequisite{Missing: "a host appraiser (go-quicbaas Verifier)"}
+	}
+	referenceValuesFor := deps.ReferenceValuesFor
+	if referenceValuesFor == nil {
+		referenceValuesFor = container.ProfileReferenceValues
+	}
 	localID, err := strconv.ParseUint(strings.TrimSpace(deps.Self.DeviceID), 10, 64)
 	if err != nil {
 		return nil, ErrCollectorDeviceID{DeviceID: deps.Self.DeviceID}
@@ -142,13 +157,15 @@ func newFleetContainerAttestor(logger *slog.Logger, deps containerAttestorDeps) 
 		return nil, ErrContainerAttestorRuntime{Cause: err}
 	}
 	return container.NewFleetContainerAttestor(container.FleetAttestorConfig{
-		Attestor:      runtime,
-		Devices:       deps.Devices,
-		Baselines:     deps.Baselines,
-		Verdicts:      deps.Verdicts,
-		Reattest:      deps.Reattest,
-		LocalDeviceID: localID,
-		Logger:        logger,
+		Attestor:           runtime,
+		Appraiser:          deps.Appraiser,
+		ReferenceValuesFor: referenceValuesFor,
+		Devices:            deps.Devices,
+		Baselines:          deps.Baselines,
+		Verdicts:           deps.Verdicts,
+		Reattest:           deps.Reattest,
+		LocalDeviceID:      localID,
+		Logger:             logger,
 	})
 }
 
