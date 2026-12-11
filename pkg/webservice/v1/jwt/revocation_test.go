@@ -359,6 +359,41 @@ func TestRevocation_ProductionDAOMissIsNotRevoked(t *testing.T) {
 	}
 }
 
+// A record under a token's revocation blob that does not parse, or names
+// another kind or key, fails the check closed: the token does not verify
+// and the store answers ErrRevocationUnavailable, never "not revoked".
+func TestBlobRevocationStore_ACorruptRecordFailsClosed(t *testing.T) {
+	t.Parallel()
+	for name, record := range map[string][]byte{
+		"unparseable": []byte("{not json"),
+		"other kind":  []byte(`{"kind":"webauthn-session","key":"KEY"}`),
+		"other key":   []byte(`{"kind":"` + revocationBlobKind + `","key":"someone-else"}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			blobs := &memoryBlobs{}
+			issuer, other := servicesOverOneKey(t, blobs)
+			bearer, err := issuer.GenerateToken(entities.NewUser("corrupt@example.com"))
+			require.NoError(t, err)
+			token, err := issuer.ParseTokenString(bearer)
+			require.NoError(t, err)
+			key := revocationKey(token)
+			blobs.mu.Lock()
+			if blobs.blobs == nil {
+				blobs.blobs = make(map[uint64][]byte)
+			}
+			blobs.blobs[revocationBlobID(key)] = []byte(strings.ReplaceAll(string(record), "KEY", key))
+			blobs.mu.Unlock()
+
+			revoked, err := NewBlobRevocationStore(blobs).Revoked(context.Background(), key, time.Now())
+			require.ErrorIs(t, err, ErrRevocationUnavailable)
+			require.False(t, revoked)
+			require.ErrorIs(t, verifyString(other, bearer), ErrRevocationUnavailable,
+				"a token whose revocation record is corrupt does not verify")
+		})
+	}
+}
+
 // TestRevocation_ARefreshInFlightAcrossALogoutMintsNoLiveToken pins #1906
 // Codex P1: a refresh that passed its revocation check before a logout but
 // mints after it must not produce a token that outlives the revocation.
