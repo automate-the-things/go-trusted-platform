@@ -105,7 +105,7 @@ func (u memUsers) Create(_ context.Context, tenantID string, req *sdkiam.CreateU
 	defer u.m.mu.Unlock()
 	user := &sdkiam.User{
 		ID: req.Email, TenantID: tenantID, Username: req.Username, Email: req.Email, DisplayName: req.DisplayName,
-		Roles: req.Roles, Groups: req.Groups, Metadata: req.Metadata,
+		Roles: req.Roles, Metadata: req.Metadata,
 		CreatedAt: memIAMCreated, UpdatedAt: memIAMCreated,
 	}
 	u.m.users[memKey(tenantID, user.ID)] = user

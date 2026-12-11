@@ -243,10 +243,6 @@ func TestIAMGRPCService_TenantBinding(t *testing.T) {
 			_, err := s.GetRole(ctx, &platformv1.GetIAMRoleRequest{TenantId: tenantID, RoleId: "r-1"})
 			return err
 		},
-		"GetGroup": func(s *IAMGRPCService, ctx context.Context, tenantID string) error {
-			_, err := s.GetGroup(ctx, &platformv1.GetIAMGroupRequest{TenantId: tenantID, GroupId: "g-1"})
-			return err
-		},
 	}
 
 	cases := []struct {
