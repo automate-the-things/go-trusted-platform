@@ -1016,6 +1016,12 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 		cmd.PrintErrln(fmt.Sprintf("init-only mode gate failed: %v", gateErr))
 		return ErrServeStartup{Phase: "barrier gate", Cause: gateErr}
 	}
+	// The stores are unsealed now: copy the raw-KV IAM records into their
+	// qrdb keys before any listener serves them. Fail closed.
+	if bfErr := App.BackfillIAMQRDB(ctx); bfErr != nil {
+		logger.Error(bfErr, "iam qrdb backfill failed")
+		return ErrServeStartup{Phase: "iam qrdb backfill", Cause: bfErr}
+	}
 
 	platformDaemon, err := daemon.New(daemonConfig)
 	if err != nil {
@@ -1765,6 +1771,12 @@ func runDaemonOnly(cmd *cobra.Command, ctx context.Context, sigChan chan os.Sign
 		logger.Error(gateErr, "init-only mode gate failed")
 		cmd.PrintErrln(fmt.Sprintf("init-only mode gate failed: %v", gateErr))
 		return ErrServeStartup{Phase: "barrier gate", Cause: gateErr}
+	}
+	// The stores are unsealed now: copy the raw-KV IAM records into their
+	// qrdb keys before any listener serves them. Fail closed.
+	if bfErr := App.BackfillIAMQRDB(ctx); bfErr != nil {
+		logger.Error(bfErr, "iam qrdb backfill failed")
+		return ErrServeStartup{Phase: "iam qrdb backfill", Cause: bfErr}
 	}
 
 	d, err := daemon.New(config)
