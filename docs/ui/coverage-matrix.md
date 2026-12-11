@@ -67,16 +67,16 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `BMCService.Provision` | `POST /bmc/{profileID:[0-9]+}/provision` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 | `BMCService.ProvisionStatus` | `GET /bmc/{profileID:[0-9]+}/provision` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 | `BMCService.GetWebCertificate` | `GET /bmc/{profileID:[0-9]+}/cert` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
-| `BMCService.ReplaceWebCertificate` | `PUT /bmc/{profileID:[0-9]+}/cert` | - | - | - | missing |
-| `BMCService.EnrollBMC` | - | - | - | - | missing |
-| `BMCService.RestoreFactoryCert` | `POST /bmc/{profileID:[0-9]+}/cert/restore` | - | - | - | missing |
+| `BMCService.ReplaceWebCertificate` | `PUT /bmc/{profileID:[0-9]+}/cert` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.EnrollBMC` | `POST /bmc/{profileID:[0-9]+}/enroll` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.RestoreFactoryCert` | `POST /bmc/{profileID:[0-9]+}/cert/restore` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 | `BMCService.ListUsers` | `GET /bmc/{profileID:[0-9]+}/users` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 | `BMCService.CreateUser` | `POST /bmc/{profileID:[0-9]+}/users` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 | `BMCService.DeleteUser` | `DELETE /bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 | `BMCService.SetUserPassword` | `PUT /bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/password` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 | `BMCService.SetUserPrivilege` | `PUT /bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/privilege` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
-| `BMCService.EnableUser` | `POST /bmc/{profileID:[0-9]+}/users/{slot}/enable` | - | - | - | missing |
-| `BMCService.DisableUser` | `POST /bmc/{profileID:[0-9]+}/users/{slot}/disable` | - | - | - | missing |
+| `BMCService.EnableUser` | `POST /bmc/{profileID:[0-9]+}/users/{slot}/enable` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
+| `BMCService.DisableUser` | `POST /bmc/{profileID:[0-9]+}/users/{slot}/disable` | `(dashboard)/devices/bmc/page.tsx` | - | `real-server/bmc.spec.ts` | covered |
 
 ## CAService (`ca.proto`)
 
@@ -735,7 +735,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 |---|---|---|---|---|---|---|
 | AttestationService | 16 | 15 | 0 | 0 | 1 | 0 |
 | BarrierService | 5 | 0 | 0 | 0 | 5 | 0 |
-| BMCService | 25 | 20 | 0 | 5 | 0 | 0 |
+| BMCService | 25 | 25 | 0 | 0 | 0 | 0 |
 | CAService | 13 | 7 | 0 | 6 | 0 | 0 |
 | CacheService | 4 | 0 | 0 | 0 | 0 | 4 |
 | CeremonyService | 7 | 0 | 0 | 7 | 0 | 0 |
@@ -769,7 +769,7 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | TPMService | 31 | 26 | 5 | 0 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 14 | 8 | 0 | 1 | 0 |
-| **Total** | **532** | **328** | **34** | **83** | **53** | **34** |
+| **Total** | **532** | **333** | **34** | **78** | **53** | **34** |
 
 ## Proposed slices
 
@@ -777,7 +777,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 
 1. **AttestationService: Manifest, AttestationQuote, HostAttestation, VMAttestation, ContainerAttestation, DeviceVerdicts**: 0 operations left: all 9 operations of #2038 are covered (DescribeCallerPolicy, GetAttestationQuote, VerifyAttestationQuote, CollectHostAttestation, CollectVMAttestation, CollectContainerAttestation, PollDeviceVerdicts, and VerifyManifest and DeleteManifest on manifests the real-server harness seeds into the attestation store).
 2. **BMCService (1/2): On, Off, Reset, Cycle, Status, BootDevice…**: 0 operations left: all 15 operations of #2039 are covered (PowerOn, PowerOff, PowerReset, PowerCycle, PowerStatus, ProvisionStatus, SetBootDevice, GetBootDevice, MountISO, UnmountISO, VirtualMediaStatus, GetSensors, GetSystemInfo, Provision, GetWebCertificate) by (dashboard)/devices/bmc/page.tsx through the SDK BMCService, visited by real-server/bmc.spec.ts.
-3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert, User**: 5 operations (5 missing, 0 partial): ReplaceWebCertificate, EnrollBMC, RestoreFactoryCert, EnableUser, DisableUser.
+3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert, User**: 0 operations left: ReplaceWebCertificate, EnrollBMC, RestoreFactoryCert and the user operations, with EnableUser and DisableUser on the users card's rows, are covered by (dashboard)/devices/bmc/page.tsx through the SDK BMCService, visited by real-server/bmc.spec.ts (#2040).
 4. **CAService: CAInfo, CA, CACertificate, CSR, Certificate**: 6 operations (6 missing, 0 partial): GetCAInfo, InitCA, InstallCACertificates, UninstallCACertificates, SignCSR, VerifyCertificate.
 5. **CeremonyService: Init, Status, Cert, Share, CSR**: 7 operations (7 missing, 0 partial): Init, Status, ClaimCertBegin, ClaimCertComplete, ClaimShareBegin, ClaimShareComplete, SignCSR.
 6. **ClusterService: Bootstrap, Join, Leave, Status, Node**: 5 operations (5 missing, 0 partial): Bootstrap, Join, Leave, GetStatus, ListNodes.
