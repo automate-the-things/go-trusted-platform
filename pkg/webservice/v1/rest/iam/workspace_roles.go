@@ -157,16 +157,7 @@ func (r *WorkspaceRoleResolver) workspaceUser(ctx context.Context, tenantID, sub
 // (isInactiveLifecycle: pending and active are admitted); with no lifecycle
 // reported, a status other than active or unspecified refuses it.
 func refusedLifecycle(user *iamsdk.User) string {
-	if user.Lifecycle != "" {
-		if isInactiveLifecycle(user.Lifecycle) {
-			return user.Lifecycle
-		}
-		return ""
-	}
-	if user.Status == iamsdk.UserStatusActive || user.Status == iamsdk.UserStatusUnspecified {
-		return ""
-	}
-	return user.Status.String()
+	return iamuser.RefusedLifecycle(user)
 }
 
 // userByEmail reads the tenant's user named by email. The pinned SDK's
@@ -193,14 +184,6 @@ func isRoleNotFound(err error) bool {
 
 // isInactiveLifecycle reports whether an IAM user lifecycle refuses the
 // account its workspace roles.
-func isInactiveLifecycle(lifecycle string) bool {
-	switch lifecycle {
-	case "suspended", "locked", "disabled", "deleting":
-		return true
-	}
-	return false
-}
-
 // namesFromRoleList names refs from the tenant's role list for a transport
 // without GetRole. A reference that is not a UUID is already a role name; a
 // role ID the list does not hold is refused, as roleNames refuses it.

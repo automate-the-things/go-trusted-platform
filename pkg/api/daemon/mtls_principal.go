@@ -142,7 +142,7 @@ func (p *iamCertificatePrincipals) ResolveCertificatePrincipal(ctx context.Conte
 	if user == nil || user.ID == "" {
 		return nil, ErrCertificatePrincipalUnresolved{Reason: "IAM holds no principal for the certificate"}
 	}
-	if !principalActive(user) {
+	if !iamuser.Active(user) {
 		return nil, ErrCertificatePrincipalUnresolved{Reason: "the certificate's principal is not active"}
 	}
 
@@ -243,16 +243,6 @@ func (p *iamCertificatePrincipals) findPrincipal(ctx context.Context, tenantID s
 	return iamuser.Find(ctx, func(ctx context.Context) (*sdkiam.User, error) {
 		return p.users.FindByUsername(ctx, tenantID, id)
 	}, list, iamuser.ByUsername(id))
-}
-
-// principalActive reports whether IAM holds the user as active. Lifecycle is
-// the state the store holds; Status is the SDK's coarser enum, read only when
-// the transport leaves Lifecycle empty.
-func principalActive(user *sdkiam.User) bool {
-	if user.Lifecycle != "" {
-		return user.Lifecycle == "active"
-	}
-	return user.Status == sdkiam.UserStatusActive || user.Status == sdkiam.UserStatusUnspecified
 }
 
 // ErrCertificatePrincipalUnresolved is returned when a verified client

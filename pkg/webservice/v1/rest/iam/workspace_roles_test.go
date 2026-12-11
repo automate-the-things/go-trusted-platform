@@ -778,3 +778,26 @@ func TestWorkspaceRoleResolverAdmitsAnActiveOrPendingAccount(t *testing.T) {
 		})
 	}
 }
+
+// A lifecycle the platform does not know is refused on login and refresh, as
+// on the certificate path (iamuser.RefusedLifecycle, the one rule).
+func TestWorkspaceRoleResolverRefusesAnUnknownLifecycle(t *testing.T) {
+	t.Parallel()
+	client := &mockIAMClient{
+		getByEmailFn: func(_ context.Context, _, email string) (*iamsdk.User, error) {
+			return &iamsdk.User{Email: email, Roles: []string{"admin"}, Lifecycle: "frozen"}, nil
+		},
+		getRoleFn:   unroutedGetRole,
+		listRolesFn: pagedRoles(nil, nil, nil),
+	}
+	resolver, err := NewWorkspaceRoleResolver(client)
+	if err != nil {
+		t.Fatalf("NewWorkspaceRoleResolver: %v", err)
+	}
+	if roles, err := resolver.Roles(context.Background(), "workspace-a", "operator@platform"); err == nil {
+		t.Fatalf("Roles admitted a frozen account: %v", roles)
+	}
+	if roles, _, err := resolver.Principal(context.Background(), "workspace-a", "operator@platform"); err == nil && len(roles) > 0 {
+		t.Fatalf("Principal admitted a frozen account: %v", roles)
+	}
+}

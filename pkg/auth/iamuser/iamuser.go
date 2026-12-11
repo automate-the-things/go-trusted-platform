@@ -150,16 +150,33 @@ func Unimplemented(err error) bool {
 	return errors.As(err, &unknown) || sdkerrors.IsUnimplemented(err)
 }
 
-// Active reports whether IAM holds the user as active. Lifecycle is the
-// state the store holds (pending, active, suspended, locked, disabled or
-// deleting) and only "active" passes. Status is the SDK's coarser enum,
-// read only when the transport leaves Lifecycle empty.
+// Active reports whether the account is admitted by RefusedLifecycle, the
+// one lifecycle rule every authentication path applies.
 func Active(user *sdkiam.User) bool {
+	return user != nil && RefusedLifecycle(user) == ""
+}
+
+// RefusedLifecycle is the platform's one account lifecycle rule, used by
+// login (workspace roles), refresh and mTLS principal resolution alike. It
+// names the state that refuses user, or answers "" when the account is
+// admitted. A reported lifecycle decides: active and pending (invited) are
+// admitted, every other value (suspended, locked, disabled, deleting or one
+// this platform does not know) is refused. With no lifecycle reported, a
+// status other than active or unspecified refuses the account. A nil user
+// is refused.
+func RefusedLifecycle(user *sdkiam.User) string {
 	if user == nil {
-		return false
+		return "unknown"
 	}
 	if user.Lifecycle != "" {
-		return user.Lifecycle == "active"
+		switch user.Lifecycle {
+		case "active", "pending":
+			return ""
+		}
+		return user.Lifecycle
 	}
-	return user.Status == sdkiam.UserStatusActive || user.Status == sdkiam.UserStatusUnspecified
+	if user.Status == sdkiam.UserStatusActive || user.Status == sdkiam.UserStatusUnspecified {
+		return ""
+	}
+	return user.Status.String()
 }
