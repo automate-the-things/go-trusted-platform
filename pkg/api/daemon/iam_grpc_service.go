@@ -216,7 +216,6 @@ func (s *IAMGRPCService) CreateUser(ctx context.Context, req *platformv1.CreateI
 		Email:       req.GetEmail(),
 		DisplayName: req.GetName(),
 		Roles:       roleIDs,
-		Groups:      req.GetGroups(),
 		Metadata:    req.GetAttributes(),
 	}
 
@@ -296,7 +295,6 @@ func (s *IAMGRPCService) ListUsers(ctx context.Context, req *platformv1.ListIAMU
 	sdkReq := &sdkiam.ListUsersRequest{
 		PageSize: int(limit),
 		RoleID:   req.GetRoleFilter(),
-		GroupID:  req.GetGroupFilter(),
 		Filter:   req.GetEmailFilter(),
 	}
 
@@ -746,13 +744,13 @@ func (s *IAMGRPCService) CreateGroup(ctx context.Context, req *platformv1.Create
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
 
-	sdkReq := &sdkiam.CreateGroupRequest{
+	sdkReq := &restiam.GroupCreateSpec{
 		ID:          req.GetId(),
 		Name:        req.GetName(),
 		Description: req.GetDescription(),
 	}
 
-	resp, err := s.iamClient.Group().Create(ctx, req.GetTenantId(), sdkReq)
+	resp, err := s.groups().Create(ctx, req.GetTenantId(), sdkReq)
 	if err != nil {
 		s.logger.Error("failed to create group", "error", err, "tenant_id", req.GetTenantId())
 		return nil, s.wrapError(err)
@@ -788,7 +786,7 @@ func (s *IAMGRPCService) GetGroup(ctx context.Context, req *platformv1.GetIAMGro
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
 
-	resp, err := s.iamClient.Group().Get(ctx, req.GetTenantId(), req.GetGroupId())
+	resp, err := s.groups().Get(ctx, req.GetTenantId(), req.GetGroupId())
 	if err != nil {
 		s.logger.Error("failed to get group", "error", err, "tenant_id", req.GetTenantId(), "group_id", req.GetGroupId())
 		return nil, s.wrapError(err)
@@ -804,6 +802,44 @@ func (s *IAMGRPCService) GetGroup(ctx context.Context, req *platformv1.GetIAMGro
 	}, nil
 }
 
+// unsupportedGroups stands in for the IAM group client the go-quicbaas
+// v0.16.2 SDK removed: every call answers restiam.ErrGroupsUnsupported.
+type unsupportedGroups struct{}
+
+func (s *IAMGRPCService) groups() unsupportedGroups { return unsupportedGroups{} }
+
+func (unsupportedGroups) Create(context.Context, string, *restiam.GroupCreateSpec) (*restiam.Group, error) {
+	return nil, restiam.ErrGroupsUnsupported("CreateGroup")
+}
+
+func (unsupportedGroups) Get(context.Context, string, string) (*restiam.Group, error) {
+	return nil, restiam.ErrGroupsUnsupported("GetGroup")
+}
+
+func (unsupportedGroups) List(context.Context, string, *restiam.ListGroupsRequest) (*restiam.ListGroupsResponse, error) {
+	return nil, restiam.ErrGroupsUnsupported("ListGroups")
+}
+
+func (unsupportedGroups) Update(context.Context, string, string, *restiam.GroupUpdateSpec) (*restiam.Group, error) {
+	return nil, restiam.ErrGroupsUnsupported("UpdateGroup")
+}
+
+func (unsupportedGroups) Delete(context.Context, string, string) error {
+	return restiam.ErrGroupsUnsupported("DeleteGroup")
+}
+
+func (unsupportedGroups) AddMember(context.Context, string, string, string) error {
+	return restiam.ErrGroupsUnsupported("AddGroupMember")
+}
+
+func (unsupportedGroups) RemoveMember(context.Context, string, string, string) error {
+	return restiam.ErrGroupsUnsupported("RemoveGroupMember")
+}
+
+func (unsupportedGroups) ListMembers(context.Context, string, string) (*restiam.ListMembersResponse, error) {
+	return nil, restiam.ErrGroupsUnsupported("ListGroupMembers")
+}
+
 // IAMGroupListMembersNotListed is members_unavailable on every group a
 // ListGroups reply carries: a listing looks up no members, so an empty
 // member list there never reads as a group with no members. GetGroup and
@@ -813,12 +849,12 @@ const IAMGroupListMembersNotListed = "members are not listed by ListGroups; GetG
 // groupWithMembers converts g and answers its members from the same lookup
 // REST GetGroup uses, so both transports agree. A backend that cannot list
 // them keeps the group readable and says why in members_unavailable.
-func (s *IAMGRPCService) groupWithMembers(ctx context.Context, g *sdkiam.Group, tenantID, groupID string) *platformv1.IAMGroup {
+func (s *IAMGRPCService) groupWithMembers(ctx context.Context, g *restiam.Group, tenantID, groupID string) *platformv1.IAMGroup {
 	group := restiam.GroupToProto(g)
 	if group == nil {
 		return nil
 	}
-	members, unavailable := restiam.GroupMemberIDs(ctx, s.iamClient.Group().ListMembers, tenantID, groupID)
+	members, unavailable := restiam.GroupMemberIDs(ctx, s.groups().ListMembers, tenantID, groupID)
 	if unavailable != "" {
 		s.logger.Warn("group members unavailable", "reason", unavailable, "tenant_id", tenantID, "group_id", groupID)
 	}
@@ -848,11 +884,11 @@ func (s *IAMGRPCService) ListGroups(ctx context.Context, req *platformv1.ListIAM
 
 	limit, offset := s.getPagination(req.GetPagination())
 
-	sdkReq := &sdkiam.ListGroupsRequest{
+	sdkReq := &restiam.ListGroupsRequest{
 		PageSize: int(limit),
 	}
 
-	resp, err := s.iamClient.Group().List(ctx, req.GetTenantId(), sdkReq)
+	resp, err := s.groups().List(ctx, req.GetTenantId(), sdkReq)
 	if err != nil {
 		s.logger.Error("failed to list groups", "error", err, "tenant_id", req.GetTenantId())
 		return nil, s.wrapError(err)
@@ -899,12 +935,12 @@ func (s *IAMGRPCService) UpdateGroup(ctx context.Context, req *platformv1.Update
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
 
-	sdkReq := &sdkiam.UpdateGroupRequest{
+	sdkReq := &restiam.GroupUpdateSpec{
 		Name:        req.GetName(),
 		Description: req.GetDescription(),
 	}
 
-	resp, err := s.iamClient.Group().Update(ctx, req.GetTenantId(), req.GetGroupId(), sdkReq)
+	resp, err := s.groups().Update(ctx, req.GetTenantId(), req.GetGroupId(), sdkReq)
 	if err != nil {
 		s.logger.Error("failed to update group", "error", err, "tenant_id", req.GetTenantId(), "group_id", req.GetGroupId())
 		return nil, s.wrapError(err)
@@ -940,7 +976,7 @@ func (s *IAMGRPCService) DeleteGroup(ctx context.Context, req *platformv1.Delete
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
 
-	err := s.iamClient.Group().Delete(ctx, req.GetTenantId(), req.GetGroupId())
+	err := s.groups().Delete(ctx, req.GetTenantId(), req.GetGroupId())
 	if err != nil {
 		s.logger.Error("failed to delete group", "error", err, "tenant_id", req.GetTenantId(), "group_id", req.GetGroupId())
 		return nil, s.wrapError(err)
@@ -982,7 +1018,7 @@ func (s *IAMGRPCService) AddGroupMember(ctx context.Context, req *platformv1.Add
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
 
-	err := s.iamClient.Group().AddMember(ctx, req.GetTenantId(), req.GetGroupId(), req.GetUserId())
+	err := s.groups().AddMember(ctx, req.GetTenantId(), req.GetGroupId(), req.GetUserId())
 	if err != nil {
 		s.logger.Error("failed to add group member", "error", err, "tenant_id", req.GetTenantId(), "group_id", req.GetGroupId(), "user_id", req.GetUserId())
 		return nil, s.wrapError(err)
@@ -1024,7 +1060,7 @@ func (s *IAMGRPCService) RemoveGroupMember(ctx context.Context, req *platformv1.
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
 
-	err := s.iamClient.Group().RemoveMember(ctx, req.GetTenantId(), req.GetGroupId(), req.GetUserId())
+	err := s.groups().RemoveMember(ctx, req.GetTenantId(), req.GetGroupId(), req.GetUserId())
 	if err != nil {
 		s.logger.Error("failed to remove group member", "error", err, "tenant_id", req.GetTenantId(), "group_id", req.GetGroupId(), "user_id", req.GetUserId())
 		return nil, s.wrapError(err)

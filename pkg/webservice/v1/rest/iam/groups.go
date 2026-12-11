@@ -10,7 +10,7 @@ import (
 // The go-quicbaas v0.16.2 IAM SDK removed groups (Client.Group, GroupClient
 // and its request and response types). The REST group surface keeps its wire
 // shape on the local types below; the quicbaas adapter answers every group
-// call with errGroupsUnsupported.
+// call with ErrGroupsUnsupported.
 
 // Group is a tenant group as the REST group endpoints carry it.
 type Group struct {
@@ -65,8 +65,8 @@ type ListMembersResponse struct {
 	Pagination iamsdk.PaginationInfo `json:"pagination"`
 }
 
-// errGroupsUnsupported is the unimplemented SDK error the quicbaas adapter
+// ErrGroupsUnsupported is the unimplemented SDK error the quicbaas adapter
 // answers every group operation with: the v0.16.2 IAM SDK has no groups.
-func errGroupsUnsupported(op string) error {
+func ErrGroupsUnsupported(op string) error {
 	return sdkerrors.NewUnimplemented("iam."+op, "IAM groups are not supported by the go-quicbaas v0.16.2 SDK")
 }
