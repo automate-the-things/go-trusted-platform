@@ -233,12 +233,13 @@ func hostEvidence(name string, resp *service.AttestContainerResponse) *orchestra
 
 // ProfileReferenceValues is the default policy: a device profile is
 // appraised against the reference values stored under
-// "device-profile/<id>". Operators store them with PutReferenceValues.
+// "device-profile-<id>" (no "/": the SDK refuses a reference-values name
+// with a path separator). Operators store them with PutReferenceValues.
 func ProfileReferenceValues(profile *entities.DeviceProfile) (string, error) {
 	if profile == nil || profile.ID == 0 {
 		return "", ErrFleetAttestorDependency{Name: "a stored device profile"}
 	}
-	return "device-profile/" + strconv.FormatUint(profile.ID, 10), nil
+	return "device-profile-" + strconv.FormatUint(profile.ID, 10), nil
 }
 
 // respond is the platform's answer to a failed appraisal. Evidence the

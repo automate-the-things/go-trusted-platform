@@ -142,7 +142,7 @@ func TestNewFleetContainerAttestor_AttestsThisHostAgainstItsBaseline(t *testing.
 	assert.True(t, resp.Attested)
 	assert.Equal(t, "42", resp.DeviceID)
 	require.NotNil(t, runtime.got)
-	assert.Equal(t, "device-profile/9", runtime.got.ReferenceValues,
+	assert.Equal(t, "device-profile-9", runtime.got.ReferenceValues,
 		"the profile's reference values are what the Verifier appraises against")
 }
 
@@ -152,7 +152,7 @@ func attestDrift(t *testing.T, deps containerAttestorDeps, runtime *attestorInit
 	t.Helper()
 	runtime.err = &orchestration.HostAppraisalError{
 		Image:                "registry.test/app:1",
-		ReferenceValues:      "device-profile/9",
+		ReferenceValues:      "device-profile-9",
 		CryptographicFailure: true,
 		Failures: []orchestration.HostAppraisalFailure{{
 			Check: "baseline", Outcome: "forged", Reason: "PCR 0 diverges",
@@ -181,7 +181,7 @@ func TestContainerAttestor_DriftQuarantinesWithoutSDN(t *testing.T) {
 
 	assert.Equal(t, entities.DeviceStateQuarantined, devices.dev.State)
 	assert.Equal(t, entities.DeviceStateActivated, devices.dev.PriorState)
-	assert.Contains(t, devices.dev.StateReason, `reference values "device-profile/9"`)
+	assert.Contains(t, devices.dev.StateReason, `reference values "device-profile-9"`)
 }
 
 func TestContainerAttestor_DriftQuarantinesADeviceWithNoSDNPort(t *testing.T) {
@@ -215,7 +215,7 @@ func TestContainerAttestor_DriftLeavesTheSDNQuarantineInPlace(t *testing.T) {
 	assert.Equal(t, entities.DeviceStateQuarantined, dev.State)
 	assert.Equal(t, entities.DeviceStateActivated, dev.PriorState,
 		"the SDN quarantine ran first and its record of the prior state stands")
-	assert.Equal(t, `container attestation: the Verifier found the host's evidence wrong against reference values "device-profile/9"`, dev.StateReason)
+	assert.Equal(t, `container attestation: the Verifier found the host's evidence wrong against reference values "device-profile-9"`, dev.StateReason)
 }
 
 func TestNewFleetContainerAttestor_Refusals(t *testing.T) {
