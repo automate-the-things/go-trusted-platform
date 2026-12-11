@@ -63,8 +63,8 @@ network:
       - 8.8.4.4
     search: example.com
   bridges:
-    br0: 10.0.0.1/24
-    br1: 10.0.1.1/24
+    br0: 192.0.2.1/24
+    br1: 198.51.100.1/24
 `)
 	overrides := []byte(`
 network:
@@ -112,11 +112,11 @@ network:
 	if !ok {
 		t.Fatal("expected bridges to be a map")
 	}
-	if bridges["br0"] != "10.0.0.1/24" {
-		t.Errorf("expected br0=10.0.0.1/24, got %v", bridges["br0"])
+	if bridges["br0"] != "192.0.2.1/24" {
+		t.Errorf("expected br0=192.0.2.1/24, got %v", bridges["br0"])
 	}
-	if bridges["br1"] != "10.0.1.1/24" {
-		t.Errorf("expected br1=10.0.1.1/24, got %v", bridges["br1"])
+	if bridges["br1"] != "198.51.100.1/24" {
+		t.Errorf("expected br1=198.51.100.1/24, got %v", bridges["br1"])
 	}
 }
 
@@ -444,12 +444,12 @@ network:
   dnsmasq:
     enabled: true
   platform-vrf:
-    address: 10.4.144.20/32
+    address: 203.0.113.20/32
     table: 10
   interfaces:
     - name: eth0
       type: static
-      ipv4-address: 10.4.1.20/24
+      ipv4-address: 192.0.2.20/24
 `
 	overrides := `
 network:
@@ -475,7 +475,7 @@ network:
 	if _, exists := vrf["table"]; exists {
 		t.Errorf("expected platform-vrf.table deleted, got %v", vrf["table"])
 	}
-	if vrf["address"] != "10.4.144.20/32" {
+	if vrf["address"] != "203.0.113.20/32" {
 		t.Errorf("expected platform-vrf.address kept, got %v", vrf["address"])
 	}
 	ifaces, ok := network["interfaces"].([]interface{})
@@ -517,7 +517,7 @@ func TestDeepMergeYAML_NullForAbsentKeyIsNoOp(t *testing.T) {
 // TestDeepMergeYAML_MapReplacesScalar: a map over a base scalar becomes the
 // value, with its own nulls dropped.
 func TestDeepMergeYAML_MapReplacesScalar(t *testing.T) {
-	result := mustMerge(t, "dns: 10.4.6.10\n", "dns:\n  server: 192.0.2.53\n  port: null\n")
+	result := mustMerge(t, "dns: 198.51.100.10\n", "dns:\n  server: 192.0.2.53\n  port: null\n")
 
 	dns, ok := toStringMap(result["dns"])
 	if !ok {
@@ -532,7 +532,7 @@ func TestDeepMergeYAML_MapReplacesScalar(t *testing.T) {
 // of objects alike.
 func TestDeepMergeYAML_EmptyListReplaces(t *testing.T) {
 	base := `
-nameservers: [10.4.6.10]
+nameservers: [198.51.100.10]
 vlans:
   - name: zone401
     id: 401
@@ -939,15 +939,15 @@ func TestDeepMergeYAML_ArrayOfObjectsNoIdentityKey(t *testing.T) {
 	// full replacement semantics (same as scalar slices).
 	base := []byte(`
 routes:
-  - destination: 10.0.0.0/8
-    gateway: 192.168.1.1
-  - destination: 172.16.0.0/12
-    gateway: 192.168.1.1
+  - destination: 198.51.100.0/24
+    gateway: 192.0.2.1
+  - destination: 203.0.113.0/24
+    gateway: 192.0.2.1
 `)
 	overrides := []byte(`
 routes:
   - destination: 0.0.0.0/0
-    gateway: 10.0.0.1
+    gateway: 192.0.2.254
 `)
 
 	merged, err := DeepMergeYAML(base, overrides)
