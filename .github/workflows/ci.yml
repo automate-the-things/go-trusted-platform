@@ -764,6 +764,17 @@ env:
   # any Makefile or Dockerfile matches wherever it is. A new top-level path,
   # or a new web/ or sdk/javascript/ root file starting `pa`, is added here,
   # or a PR touching only it runs no code job.
+  # LOCAL (#2896, CI speed round 2): a pull request run that is not ci:full
+  # runs the Go-only jobs (lint, vet, build-go, race, coverage,
+  # template-harness) only when a changed file misses this extended regex or
+  # is a path some Go file names (a Go test that reads a web/ file, such as
+  # web/e2e/real-server/platformd.test.yaml): preflight's go_paths. Only web/:
+  # pkg/arch walks sdk/javascript/src, so an SDK change runs the Go jobs. The
+  # image job (make build embeds the console), sdkjs, web and web-e2e keep
+  # their scopes. merge_group, push, schedule and dispatch runs never read it,
+  # and a skipped job never proves a merge queue tree (the v1.80 proof wants
+  # every matching job `success`), so the queue runs them all.
+  GO_SCOPE_SKIP_PATTERN: '^web/'
   CODE_PATTERN: '^(\.|[A-Z]|assets/|build/|cmd/|configs/|docker-bake\.hcl$|docs/|examples/|go\.(mod|sum)$|internal/|logo\.png$|pkg/|public_html/|scripts/|sdk/go/|test/|testdata/)|^(web|sdk/javascript)/([^/]+/|[^p/][^/]*$|p[^a][^/]*$)|^sdk/javascript/package(-lock)?\.json$|\.(go|mod|sum|proto|c|h|mk)$|(^|/)(Makefile|Dockerfile[^/]*)$'
   # v1.26.1: the `go test` arguments of the test that proves a release still
   # builds, run alone on a docs-only PR. CUSTOMIZE: empty, this repo has no
@@ -888,6 +899,7 @@ jobs:
       # it; Tenant 04:56Z 11-29: #2487 was Go only and skipped it).
       web_changed: ${{ steps.diff.outputs.web_changed }}
       code_paths: ${{ steps.diff.outputs.code_paths }}   # v1.84.0: false only on a PR under the merge queue that changes no CODE_PATTERN file
+      go_paths: ${{ steps.diff.outputs.go_paths }}   # LOCAL (#2896): false only on a PR whose every changed file is GO_SCOPE_SKIP_PATTERN and named by no Go file
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
       it_inputs: ${{ steps.diff.outputs.it_inputs }}   # CI Wave 1
       gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum (true too when the diff is unread)
@@ -1541,14 +1553,36 @@ jobs:
           if [ "$code_paths" = false ]; then
             docs_only=true integration_paths=false
           fi
+          # LOCAL (#2896): go_paths is false only on a pull request run, not
+          # ci:full, whose readable, non-empty diff has every file matching
+          # GO_SCOPE_SKIP_PATTERN and no file that a Go file names. A git grep
+          # hit or error, an unread diff and every other event run the Go jobs.
+          go_paths=true
+          if [ "$EVENT" = pull_request ] && [ "$CI_FULL_TIER" != true ]; then
+            if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ] \
+              && ! printf '%s\n' "$files" | grep -qvE "$GO_SCOPE_SKIP_PATTERN"; then
+              go_paths=false
+              while IFS= read -r f; do
+                rc=0
+                git grep -qF -e "$f" -- '*.go' || rc=$?
+                if [ "$rc" != 1 ]; then
+                  go_paths=true
+                  echo "go paths: $f is named by a Go file (git grep exit $rc): the Go jobs run"
+                  break
+                fi
+              done <<<"$files"
+            fi
+          fi
           echo "docs only: $docs_only"
           echo "web changed: $web_changed"
           echo "code paths: $code_paths"
+          echo "go paths: $go_paths"
           echo "integration paths: $integration_paths"
           echo "integration image inputs: $it_inputs"
           echo "go.mod or go.sum changed: $gomod"
           {
             echo "code_paths=$code_paths"
+            echo "go_paths=$go_paths"
             echo "docs_only=$docs_only"
             echo "gomod=$gomod"
             echo "integration_paths=$integration_paths"
@@ -1705,7 +1739,7 @@ jobs:
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # v1.48
     needs: preflight   # v1.30, v1.34
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',lint,') }}
+    if: ${{ !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && needs.preflight.outputs.go_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',lint,') }}
     # CUSTOMIZE: golangci-lint alone takes up to GOLANGCI_LINT_TIMEOUT (45m,
     # #426), after a cold toolchain build.
     timeout-minutes: 120
@@ -1875,7 +1909,7 @@ jobs:
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # v1.48
     needs: preflight
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',vet,') }}
+    if: ${{ !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && needs.preflight.outputs.go_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',vet,') }}
     timeout-minutes: 120
     env:
       # Its own builder, as the image job's (see there).
@@ -2214,7 +2248,7 @@ jobs:
     # schedule guard holds, or a fork PR (a self-hosted runner never takes
     # untrusted code; the gate fails a skipped fork PR closed).
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(needs.preflight.outputs.mq_skip, ',build-go,') }}
+    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.preflight.outputs.go_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',build-go,') }}
     needs: preflight
     timeout-minutes: 90
     env:
@@ -2603,7 +2637,7 @@ jobs:
     name: Race (shard ${{ matrix.shard }}/4)
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}   # v1.48
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',race,') }}
+    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && needs.preflight.outputs.go_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',race,') }}
     needs: preflight
     timeout-minutes: 60
     strategy:
@@ -2676,7 +2710,7 @@ jobs:
     name: Coverage [make coverage-report, 80% gate]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}   # v1.48
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',coverage,') }}
+    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && needs.preflight.outputs.go_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',coverage,') }}
     needs: preflight
     timeout-minutes: 120
     env:
@@ -3952,7 +3986,7 @@ jobs:
     needs: [preflight]
     runs-on: ubuntu-latest   # v1.78: hosted on every event (as preflight, v1.76)
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',template-harness,') }}
+    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && needs.preflight.outputs.go_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',template-harness,') }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -4181,6 +4215,9 @@ jobs:
           DOCS_ONLY: ${{ needs.preflight.outputs.docs_only }}
           # v1.76: false only on a ci:full PR whose diff misses INTEGRATION_PATTERN.
           INTEGRATION_SEL: ${{ needs.preflight.outputs.integration_paths != 'false' }}
+          # LOCAL (#2896): false only on a pull request whose diff misses every
+          # Go input (preflight's go_paths); it scopes the Go-only jobs.
+          GO_SEL: ${{ needs.preflight.outputs.go_paths != 'false' }}
           # v1.24: a `nightly` job runs on schedule and workflow_dispatch only.
           NIGHTLY: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
           # v1.67: a draft is held by preflight first; this stays as the
@@ -4266,6 +4303,12 @@ jobs:
                 elif [ "$tier" = full ] && [ "$PULL_REQUEST" = true ] && [ "$INTEGRATION_SEL" != true ] \
                   && { [ "$name" = integration-image ] || [ "$name" = integration ]; }; then
                   echo "SKIP $name (no changed file matches INTEGRATION_PATTERN - passes)"
+                # LOCAL (#2896): the Go-only jobs skip on a pull request that
+                # changes only web/ files no Go file names; never on a
+                # merge_group run, which has no go_paths scope.
+                elif [ "$PULL_REQUEST" = true ] && [ "$FULL_TIER" = false ] && [ "$GO_SEL" = false ] \
+                  && case "$name" in lint|vet|build-go|race|coverage|template-harness) true ;; *) false ;; esac; then
+                  echo "SKIP $name (the pull request changes only web/ files no Go file names - passes)"
                 elif [ "$tier" = docs ] && [ "$DOCS_ONLY" = true ] && [ "$FULL_TIER" = false ]; then
                   echo "SKIP $name (docs-only PR - passes)"
                 elif [ "$tier" = nightly ] && [ "$NIGHTLY" != true ]; then
