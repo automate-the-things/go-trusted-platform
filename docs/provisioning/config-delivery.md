@@ -104,9 +104,12 @@ of that device. A pin the store refuses fails the request with
 `ErrEKFirstUsePinFailed` (`configdelivery: pinning the first-use ek
 certificate on profile <id> failed: …`); its cause is
 `device.ErrEKFirstUseSpent` when a concurrent request pinned the profile
-first. The lock that orders
-pins is per process: two control-plane processes racing one profile are not
-ordered by it.
+first. Pins are ordered across the
+cluster, not per process: before the save, the pin creates the profile's
+first-use key (`/gtp/device/profiles/<id>/ek-first-use`) in the QuicBaaS
+ParameterStore with `Overwrite: false`, which the store grants to one caller
+only, so of two control-plane nodes racing one profile exactly one pins. A
+pin whose save fails gives the key back.
 
 The flag exists for nodes the admin brings up with `platformctl bootstrap`,
 whose EKs the admin vouches for by running it. Only the admin-gated profile
@@ -117,7 +120,8 @@ admin `create-profile` route, on each node it found no EK for (see
 unauthenticated `/api/v1/devices/templates/{id}/create-profile` route never
 does. A reseed overwrites a profile with the same ID (the ID is derived from
 the hostname), so a node whose EK was already pinned gets `ek_first_use: true`
-and no EK again, and pins whichever EK next presents itself.
+and no EK again, and pins whichever EK next presents itself: saving a profile
+armed for first use, and deleting a profile, removes its first-use key.
 
 ### Prestaging the EK Certificate
 
