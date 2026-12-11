@@ -1674,9 +1674,10 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// the same CA instance as the gRPC, QUIC, MCP and Unix-socket adapters
 	// so all transports return identical results.
 	if daemon.concreteRestServer != nil {
-		// The auth-factor issuance route asks the decision point certificate
-		// principals use (certPEP); with IAM off it stays nil and the route
-		// refuses. The route binds each certificate to the target account it
+		// Auth-factor certificate issuance is decided by the IAM PEP
+		// (#1987): the decision point certificate principals use (certPEP,
+		// the app policy engine, else the SDK PEP); with IAM off it stays nil
+		// and the route refuses. The route binds each certificate to the target account it
 		// looks up in IAM; with no user directory it refuses too. Set both
 		// before SetCAHolder registers the route.
 		if certPEP != nil {
@@ -1981,10 +1982,18 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		bmcProfileStore = newDeviceProfileStore(config.DeviceProfileService, bmcTLSProvider)
 	}
 
+	// The web certificate trust transition moves the pin, the TLSA record
+	// and the enrollment around ReplaceWebCertificate; without App the
+	// replace is refused (ErrCertTrustTransitionUnavailable).
+	var bmcCertTrust bmc.CertTrustTransition
+	if config.App != nil {
+		bmcCertTrust = config.App.BMCCertTrustTransition()
+	}
 	bmcSvc, bmcErr := bmc.NewService(bmc.ServiceParams{
-		Factory:  bmc.NewIPMIClientFactory(logger.Slog()),
-		Profiles: bmcProfileStore,
-		Logger:   logger.Slog(),
+		Factory:   bmc.NewIPMIClientFactory(logger.Slog()),
+		Profiles:  bmcProfileStore,
+		Logger:    logger.Slog(),
+		CertTrust: bmcCertTrust,
 	})
 	if bmcErr != nil {
 		logger.Warn("BMC service creation failed", "error", bmcErr)

@@ -29,7 +29,6 @@ import (
 	"github.com/gorilla/mux"
 	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/auth/iamuser"
@@ -241,6 +240,36 @@ type mfaPolicy struct {
 // The handler holds a reference to the platform CA for certificate issuance
 // and an in-memory MFA policy store. The AAGUID cache is package-level to
 // survive handler recreation across tests.
+// go-qrdb has no auth-factor permission constant, so the platform names the
+// resource and action of auth-factor enrolment here: the IAM PEP decides
+// the permission authfactor:enroll.
+const (
+	// AuthFactorResource is the IAM resource of auth-factor enrolment.
+	AuthFactorResource = "authfactor"
+	// AuthFactorEnrollAction is the IAM action a principal needs to have a
+	// client-auth certificate issued for a user.
+	AuthFactorEnrollAction = "enroll"
+
+	authFactorPEPTimeout = 5 * time.Second
+)
+
+// AuthFactorPEP is the IAM decision point the auth-factor handlers ask
+// before issuing a certificate; quicbaassdk.IAMPEPClient satisfies it.
+type AuthFactorPEP interface {
+	Check(ctx context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error)
+}
+
+// AuthFactorPrincipal is the authenticated caller of an auth-factor request.
+type AuthFactorPrincipal struct {
+	Subject  string
+	TenantID string
+	Roles    []string
+}
+
+// AuthFactorPrincipalResolver returns the authenticated principal of r, or
+// false when the request carries none.
+type AuthFactorPrincipalResolver func(r *http.Request) (AuthFactorPrincipal, bool)
+
 type AuthFactorHandlers struct {
 	ca     authCA
 	logger *slog.Logger
@@ -256,10 +285,11 @@ type AuthFactorHandlers struct {
 	policyMu sync.RWMutex
 	policies map[string]mfaPolicy
 
-	// guard authenticates the session principal; pep decides
-	// user_authfactors:add for it. Both nil refuses certificate issuance.
-	guard *ScopeGuard
-	pep   AuthFactorPEP
+	// authorization of certificate issuance: the IAM PEP and the
+	// resolver of the request's authenticated principal (SetAuthorization).
+	authMu    sync.RWMutex
+	pep       AuthFactorPEP
+	principal AuthFactorPrincipalResolver
 
 	// users looks up the account a certificate is issued to, in the
 	// caller's tenant; nil refuses certificate issuance.
@@ -282,29 +312,42 @@ func (h *AuthFactorHandlers) WithUsers(users AuthFactorUsers) *AuthFactorHandler
 	return h
 }
 
-// AuthFactorPEP is the narrow IAM decision surface the auth-factor routes
-// need; the quicbaas IAMPEPClient satisfies it.
-type AuthFactorPEP interface {
-	Check(ctx context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error)
+// authFactorEnrollScope is the token scope a bearer must carry to issue.
+const authFactorEnrollScope = AuthFactorResource + ":" + AuthFactorEnrollAction
+
+// WithAuthorization sets the IAM PEP that decides certificate issuance and
+// resolves the request's principal through guard (SetAuthorization with
+// GuardPrincipal). A nil guard or pep refuses issuance.
+func (h *AuthFactorHandlers) WithAuthorization(guard *ScopeGuard, pep AuthFactorPEP) *AuthFactorHandlers {
+	h.SetAuthorization(pep, GuardPrincipal(guard, h.logger))
+	return h
 }
 
-const (
-	// authFactorResource and authFactorAddAction are go-qrdb's
-	// user_authfactors:add permission.
-	authFactorResource  = "user_authfactors"
-	authFactorAddAction = "add"
-	// authFactorScope is the token scope a bearer must carry to issue.
-	authFactorScope = authFactorResource + ":" + authFactorAddAction
-	// authFactorPEPTimeout bounds one IAM decision.
-	authFactorPEPTimeout = 5 * time.Second
-)
-
-// WithAuthorization sets the guard that authenticates the session principal
-// and the PEP that decides user_authfactors:add for it.
-func (h *AuthFactorHandlers) WithAuthorization(guard *ScopeGuard, pep AuthFactorPEP) *AuthFactorHandlers {
-	h.guard = guard
-	h.pep = pep
-	return h
+// GuardPrincipal resolves the principal of an auth-factor request through
+// guard. A bearer carries the scopes it was issued with: a scoped-down token
+// held by a factor administrator must not borrow the holder's full
+// permission, so a bearer must itself grant authfactor:enroll as well as the
+// PEP allowing its holder. A nil guard resolves no principal.
+func GuardPrincipal(guard *ScopeGuard, logger *slog.Logger) AuthFactorPrincipalResolver {
+	if guard == nil {
+		return nil
+	}
+	return func(r *http.Request) (AuthFactorPrincipal, bool) {
+		caller, err := guard.identify(r)
+		if err != nil || caller == nil || caller.Subject == "" {
+			return AuthFactorPrincipal{}, false
+		}
+		if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			if scopeErr := caller.RequireScope(authFactorEnrollScope); scopeErr != nil {
+				if logger != nil {
+					logger.Warn("auth-factor issuance refused: the bearer does not grant the scope",
+						"subject", caller.Subject, "scope", authFactorEnrollScope)
+				}
+				return AuthFactorPrincipal{}, false
+			}
+		}
+		return AuthFactorPrincipal{Subject: caller.Subject, TenantID: caller.TenantID, Roles: caller.Roles}, true
+	}
 }
 
 // NewAuthFactorHandlers creates an AuthFactorHandlers. ca may be nil when the
@@ -344,13 +387,38 @@ func (h *AuthFactorHandlers) currentCA() authCA {
 
 // RegisterRoutes attaches all auth factor routes to the provided mux router.
 func (h *AuthFactorHandlers) RegisterRoutes(router *mux.Router) {
+	h.RegisterRoutesWithIssuer(router, router)
+}
+
+// RegisterRoutesWithIssuer attaches the auth factor routes to router and
+// the certificate issuance route to issuer, so a caller can mount issuance
+// behind the middleware that authenticates the principal callerAuthorized
+// resolves.
+func (h *AuthFactorHandlers) RegisterRoutesWithIssuer(router, issuer *mux.Router) {
 	router.HandleFunc("/api/v1/auth/factors/aaguid-lookup", h.handleAAGUIDLookup).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/auth/mtls/probe", h.handleMTLSProbe).Methods(http.MethodHead)
-	router.HandleFunc("/api/v1/users/{id}/factors/mtls/issue-cert", h.handleIssueCert).Methods(http.MethodPost)
+	issuer.HandleFunc("/api/v1/users/{id}/factors/mtls/issue-cert", h.handleIssueCert).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/tenants/{id}/security/mfa-policy", h.handleGetMFAPolicy).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/tenants/{id}/security/mfa-policy", h.handlePutMFAPolicy).Methods(http.MethodPut)
 
 	h.logger.Info("Auth factor REST routes registered")
+}
+
+// SetAuthorization wires the IAM PEP and the principal resolver that decide
+// certificate issuance. Either may be nil: issuance is then refused. Safe to
+// call while requests are served.
+func (h *AuthFactorHandlers) SetAuthorization(pep AuthFactorPEP, principal AuthFactorPrincipalResolver) {
+	h.authMu.Lock()
+	defer h.authMu.Unlock()
+	h.pep = pep
+	h.principal = principal
+}
+
+// SetPEP replaces the IAM PEP and keeps the principal resolver.
+func (h *AuthFactorHandlers) SetPEP(pep AuthFactorPEP) {
+	h.authMu.Lock()
+	defer h.authMu.Unlock()
+	h.pep = pep
 }
 
 // =============================================================================
@@ -452,10 +520,11 @@ func (h *AuthFactorHandlers) handleMTLSProbe(w http.ResponseWriter, r *http.Requ
 // handleIssueCert handles POST /api/v1/users/{id}/factors/mtls/issue-cert.
 //
 // The handler signs the supplied CSR with the platform CA using a clientAuth
-// EKU profile. The request is decided by IAMPEPClient.Check on
-// user_authfactors:add for the session principal the ScopeGuard
-// authenticates; without a principal, or without a configured guard and PEP,
-// it is refused with 403.
+// EKU profile. Authorization is the IAM PEP's decision (callerAuthorized):
+// the request's authenticated principal needs authfactor:enroll, and the
+// request is refused with 403 otherwise, whatever client certificate it
+// presents. The decision names the target account and tenant, and only an active
+// account of the principal's tenant is issued a certificate.
 func (h *AuthFactorHandlers) handleIssueCert(w http.ResponseWriter, r *http.Request) {
 	// Read the CA once: a swap mid-request must not split signing and
 	// the bundle across two CAs.
@@ -471,9 +540,9 @@ func (h *AuthFactorHandlers) handleIssueCert(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	// Authorization: the IAM PEP decides for the session principal, naming
-	// the target account and tenant.
-	caller, ok := h.issueAuthorized(r, userID)
+	// Authorization: the IAM PEP decides for the authenticated principal,
+	// naming the target account and tenant.
+	caller, ok := h.callerAuthorized(r, userID)
 	if !ok {
 		h.writeError(w, http.StatusForbidden, ErrForbiddenUserID{})
 		return
@@ -559,55 +628,48 @@ func (h *AuthFactorHandlers) handleIssueCert(w http.ResponseWriter, r *http.Requ
 	})
 }
 
-// issueAuthorized reports whether the IAM PEP allows the authenticated
-// session principal user_authfactors:add. A caller the guard cannot identify,
-// a principal without a subject or tenant, a PEP error or a missing guard or
-// PEP all refuse: the TLS peer certificate alone authorizes nothing.
-func (h *AuthFactorHandlers) issueAuthorized(r *http.Request, targetUserID string) (*platformtoken.AuthorizedContext, bool) {
-	if h.guard == nil || h.pep == nil {
-		return nil, false
+// callerAuthorized returns the request's authenticated principal when the
+// IAM PEP grants it action AuthFactorEnrollAction on resource
+// AuthFactorResource for the enrolment of userID's certificate. The decision
+// names the target account and tenant, so a policy can tell adding a factor
+// to one's own account from adding it to another's. A request with no
+// principal, a principal without a subject or tenant, no PEP wired, a PEP
+// error or a denial is refused; client-certificate names grant nothing.
+func (h *AuthFactorHandlers) callerAuthorized(r *http.Request, userID string) (AuthFactorPrincipal, bool) {
+	h.authMu.RLock()
+	pep, resolve := h.pep, h.principal
+	h.authMu.RUnlock()
+	if pep == nil || resolve == nil {
+		return AuthFactorPrincipal{}, false
 	}
-	caller, err := h.guard.identify(r)
-	if err != nil || caller == nil || caller.Subject == "" || caller.TenantID == "" {
-		return nil, false
-	}
-	// A bearer carries the scopes it was issued with: a scoped-down token
-	// held by a factor administrator must not borrow the holder's full
-	// permission, so the token itself must grant user_authfactors:add as
-	// well as the PEP allowing the holder.
-	if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
-		if scopeErr := caller.RequireScope(authFactorScope); scopeErr != nil {
-			h.logger.Warn("auth-factor issuance refused: the bearer does not grant the scope",
-				"subject", caller.Subject, "scope", authFactorScope)
-			return nil, false
-		}
+	principal, ok := resolve(r)
+	if !ok || principal.Subject == "" || principal.TenantID == "" {
+		return AuthFactorPrincipal{}, false
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), authFactorPEPTimeout)
 	defer cancel()
-	// The decision names the target account and tenant, so a policy can
-	// tell adding a factor to one's own account from adding it to another's.
-	resp, err := h.pep.Check(ctx, &sdkiam.CheckRequest{
+	resp, err := pep.Check(ctx, &sdkiam.CheckRequest{
 		Subject: sdkiam.CheckSubject{
-			ID:       caller.Subject,
-			TenantID: caller.TenantID,
-			Roles:    caller.Roles,
+			ID:       principal.Subject,
+			TenantID: principal.TenantID,
+			Roles:    principal.Roles,
 		},
-		Resource: authFactorResource,
-		Action:   authFactorAddAction,
-		TenantID: caller.TenantID,
+		Action:   AuthFactorEnrollAction,
+		Resource: AuthFactorResource,
+		TenantID: principal.TenantID,
 		Context: map[string]interface{}{
-			"target_user_id":   targetUserID,
-			"target_tenant_id": caller.TenantID,
+			"target_user_id":   userID,
+			"target_tenant_id": principal.TenantID,
 		},
 	})
 	if err != nil {
-		h.logger.Warn("auth-factor permission check failed", "subject", caller.Subject, "error", err)
-		return nil, false
+		h.logger.Warn("auth-factor IAM check failed", "user_id", userID, "subject", principal.Subject, "error", err)
+		return AuthFactorPrincipal{}, false
 	}
 	if resp == nil || !resp.Allowed {
-		return nil, false
+		return AuthFactorPrincipal{}, false
 	}
-	return caller, true
+	return principal, true
 }
 
 // issueTarget looks up the account a certificate is issued to in the
@@ -636,6 +698,12 @@ func (h *AuthFactorHandlers) issueTarget(ctx context.Context, tenantID, userID s
 	return user, 0, nil
 }
 
+// The only subject attributes a client certificate CSR may name.
+var (
+	oidCommonName         = asn1.ObjectIdentifier{2, 5, 4, 3}
+	oidOrganizationalUnit = asn1.ObjectIdentifier{2, 5, 4, 11}
+)
+
 // csrBoundTo refuses a CSR that names any identity but the target account:
 // its subject may name no attribute but CN and OU (a SERIALNUMBER, O,
 // emailAddress or any other attribute is refused, since a certificate's
@@ -645,12 +713,6 @@ func (h *AuthFactorHandlers) issueTarget(ctx context.Context, tenantID, userID s
 // CSR's SANs onto the certificate, and certificate principals resolve an
 // email SAN before the CN, so an unchecked SAN would let the holder
 // authenticate as another account.
-// The only subject attributes a client certificate CSR may name.
-var (
-	oidCommonName         = asn1.ObjectIdentifier{2, 5, 4, 3}
-	oidOrganizationalUnit = asn1.ObjectIdentifier{2, 5, 4, 11}
-)
-
 func csrBoundTo(csr *x509.CertificateRequest, user *sdkiam.User, tenantID string) error {
 	for _, name := range csr.Subject.Names {
 		if !name.Type.Equal(oidCommonName) && !name.Type.Equal(oidOrganizationalUnit) {
