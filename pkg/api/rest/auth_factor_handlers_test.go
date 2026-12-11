@@ -446,10 +446,10 @@ func (aliceTokens) AuthorizeToken(_ context.Context, token, _, _, _, _ string) (
 	switch token {
 	case "alice-token":
 		return &platformtoken.AuthorizedContext{Subject: "alice", TenantID: "tenant-a", Roles: []string{"member"},
-			Scopes: []string{"user_authfactors:add"}}, nil
+			Scopes: []string{"authfactor:enroll"}}, nil
 	case "alice-scoped-down":
 		// Alice's own token, scoped down to read only: the PEP would allow
-		// alice, but this bearer does not grant user_authfactors:add.
+		// alice, but this bearer does not grant authfactor:enroll.
 		return &platformtoken.AuthorizedContext{Subject: "alice", TenantID: "tenant-a", Roles: []string{"member"},
 			Scopes: []string{"users:read"}}, nil
 	}
@@ -599,8 +599,8 @@ func TestIssueCert_DecidedByPEP(t *testing.T) {
 			assert.Equal(t, "alice", got.Subject.ID)
 			assert.Equal(t, "tenant-a", got.Subject.TenantID)
 			assert.Equal(t, []string{"member"}, got.Subject.Roles)
-			assert.Equal(t, "user_authfactors", got.Resource)
-			assert.Equal(t, "add", got.Action)
+			assert.Equal(t, AuthFactorResource, got.Resource)
+			assert.Equal(t, AuthFactorEnrollAction, got.Action)
 		})
 	}
 }
@@ -733,6 +733,32 @@ func TestIssueCert_BindsTheCertificateToTheTargetAccount(t *testing.T) {
 			assert.Contains(t, cert.ExtKeyUsage, x509.ExtKeyUsageClientAuth)
 		})
 	}
+}
+
+func TestIssueCert_SameUserAsCaller_Succeeds(t *testing.T) {
+	issue := func(t *testing.T, h *AuthFactorHandlers) int {
+		router := registerRoutes(h)
+		csrPEM := generateAuthTestCSRPEM(t)
+		body, _ := json.Marshal(IssueMTLSCertRequest{CSRPEM: csrPEM})
+		req := httptest.NewRequest(http.MethodPost,
+			"/api/v1/users/alice/factors/mtls/issue-cert",
+			bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+
+		// Client cert CN matches the URL {id}: that alone grants nothing.
+		leafCert := selfSignedClientCert(t, "alice")
+		req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leafCert}}
+		rr := httptest.NewRecorder()
+		router.ServeHTTP(rr, req)
+		return rr.Code
+	}
+
+	t.Run("no PEP: the matching CN is refused", func(t *testing.T) {
+		assert.Equal(t, http.StatusForbidden, issue(t, newHandlerWithCA(newAuthTestCA(t))))
+	})
+	t.Run("PEP allows the principal", func(t *testing.T) {
+		assert.Equal(t, http.StatusCreated, issue(t, allowAuthFactorIssuance(newHandlerWithCA(newAuthTestCA(t)))))
+	})
 }
 
 // =============================================================================

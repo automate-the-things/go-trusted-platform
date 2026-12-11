@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -107,9 +108,14 @@ type RESTServer struct {
 	gatewayService        *gatewayRESTService
 	idevidService         *IDevIDGRPCService
 	iamTokens             *IAMTokenService
-	// authFactorPEP decides user_authfactors:add on certificate issuance.
-	authFactorPEP restapi.AuthFactorPEP
-	// authFactorUsers looks up the account a certificate is issued to.
+	// authFactorHandlers serves the auth-factor routes SetCAHolder mounts;
+	// authFactorPEP is the IAM PEP that decides their certificate issuance
+	// (SetAuthFactorPEP), guarded by authFactorMu.
+	authFactorMu       sync.Mutex
+	authFactorHandlers *restapi.AuthFactorHandlers
+	authFactorPEP      restapi.AuthFactorPEP
+	// authFactorUsers looks up the account a certificate is issued to
+	// (SetAuthFactorUsers), guarded by authFactorMu.
 	authFactorUsers restapi.AuthFactorUsers
 	// registryMaxPushBytes overrides the image push body cap when non-zero.
 	registryMaxPushBytes int64
@@ -608,19 +614,18 @@ func (s *RESTServer) SetOverlayHandlers(svc restapi.OverlayServiceInterface, gua
 // guard authorizes POST /api/v1/ca/sign-csr, which needs a platform token
 // granting ca:sign-csr (a client certificate alone is refused); when it is
 // nil, sign-csr refuses every request.
-// SetAuthFactorPEP sets the IAM PEP that decides user_authfactors:add on the
-// auth-factor certificate issuance route. Call it before SetCAHandlers; with
-// no PEP the route refuses every caller.
-func (s *RESTServer) SetAuthFactorPEP(pep restapi.AuthFactorPEP) {
-	s.authFactorPEP = pep
-}
-
 // SetAuthFactorUsers sets the IAM user directory the auth-factor issuance
 // route binds each certificate to: the target account's username becomes
-// the CN and its tenant the OU. Call it before SetCAHandlers; with no
-// directory the route refuses every request.
+// the CN and its tenant the OU, and only an active account is issued one.
+// Called before or after SetCAHolder; with no directory the route refuses
+// every request.
 func (s *RESTServer) SetAuthFactorUsers(users restapi.AuthFactorUsers) {
+	s.authFactorMu.Lock()
+	defer s.authFactorMu.Unlock()
 	s.authFactorUsers = users
+	if s.authFactorHandlers != nil {
+		s.authFactorHandlers.WithUsers(users)
+	}
 }
 
 func (s *RESTServer) SetCAHandlers(ca quicbaasca.CACertificateAuthority, guard *restapi.ScopeGuard) {
@@ -670,14 +675,61 @@ func (s *RESTServer) SetCAHolder(holder *CAHolder, guard *restapi.ScopeGuard) {
 		}
 		return ca
 	}
-	// Issuance is decided by the IAM PEP for the principal the guard
-	// authenticates; a nil PEP (IAM off) refuses it.
-	authFactorHandlers := restapi.NewAuthFactorHandlers(nil, s.logger).
-		WithCASource(authFactorSource).
-		WithAuthorization(guard, s.authFactorPEP).
-		WithUsers(s.authFactorUsers)
-	authFactorHandlers.RegisterRoutes(s.router)
+	// Issuance binds each certificate to the target account it looks up in
+	// IAM (authFactorUsers); with no user directory it refuses.
+	authFactorHandlers := restapi.NewAuthFactorHandlers(nil, s.logger).WithCASource(authFactorSource)
+	s.authFactorMu.Lock()
+	authFactorHandlers.SetAuthorization(s.authFactorPEP, authFactorPrincipal)
+	authFactorHandlers.WithUsers(s.authFactorUsers)
+	s.authFactorHandlers = authFactorHandlers
+	s.authFactorMu.Unlock()
+	// Issuance runs behind the REST scope guard: authorize authenticates the
+	// platform token, checks scope authfactor:enroll and puts the caller
+	// where authFactorPrincipal reads it; the IAM PEP then decides. Without
+	// a guard the route still refuses every request (no principal).
+	issuer := s.router
+	if guard != nil {
+		issuer = s.router.NewRoute().Subrouter()
+		issuer.Use(s.authFactorAuthorization(guard).authorize)
+	}
+	authFactorHandlers.RegisterRoutesWithIssuer(s.router, issuer)
 	s.logger.Info("Auth factor REST routes registered")
+}
+
+// authFactorEnrollScope is the platform-token scope auth-factor
+// certificate issuance needs before the IAM PEP is asked.
+const authFactorEnrollScope = restapi.AuthFactorResource + ":" + restapi.AuthFactorEnrollAction
+
+// authFactorAuthorization authenticates an auth-factor issuance request
+// through guard and requires scope authfactor:enroll.
+func (s *RESTServer) authFactorAuthorization(guard *restapi.ScopeGuard) restScopeAuthorization {
+	return restScopeAuthorization{
+		guard:      guard,
+		respWriter: response.NewResponseWriter(logging.NewFromSlog(s.logger), nil),
+		routeScope: func(string, string) (string, error) { return authFactorEnrollScope, nil },
+	}
+}
+
+// authFactorPrincipal resolves the caller restScopeAuthorization put on the
+// request as the principal the auth-factor handlers hand the IAM PEP.
+func authFactorPrincipal(r *http.Request) (restapi.AuthFactorPrincipal, bool) {
+	caller, ok := restCaller(r)
+	if !ok || caller.Subject == "" {
+		return restapi.AuthFactorPrincipal{}, false
+	}
+	return restapi.AuthFactorPrincipal{Subject: caller.Subject, TenantID: caller.TenantID, Roles: caller.Roles}, true
+}
+
+// SetAuthFactorPEP hands the auth-factor handlers the IAM PEP that decides
+// certificate issuance. Called before or after SetCAHolder; a nil pep
+// leaves issuance refused.
+func (s *RESTServer) SetAuthFactorPEP(pep restapi.AuthFactorPEP) {
+	s.authFactorMu.Lock()
+	defer s.authFactorMu.Unlock()
+	s.authFactorPEP = pep
+	if s.authFactorHandlers != nil {
+		s.authFactorHandlers.SetPEP(pep)
+	}
 }
 
 // SetCALifecycle mounts POST /api/v1/ca/init, /ca/trust/install and

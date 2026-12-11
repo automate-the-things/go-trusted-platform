@@ -48,9 +48,9 @@ func issueCertStatus(t *testing.T, appService any, bearer string) int {
 	require.NoError(t, err)
 	server.SetAuthFactorPEP(pep)
 	server.SetCAHandlers(&fakeRESTCA{}, restapi.NewScopeGuard(roleTokens{
-		"operator":      {TenantID: sysTenant, Scopes: []string{"user_authfactors:add"}},
-		"viewer":        {TenantID: sysTenant, Scopes: []string{"user_authfactors:add"}},
-		"acme-operator": {TenantID: "acme", Scopes: []string{"user_authfactors:add"}},
+		"operator":      {TenantID: sysTenant, Scopes: []string{"authfactor:enroll"}},
+		"viewer":        {TenantID: sysTenant, Scopes: []string{"authfactor:enroll"}},
+		"acme-operator": {TenantID: "acme", Scopes: []string{"authfactor:enroll"}},
 	}, nil, nil))
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/users/alice/factors/mtls/issue-cert", strings.NewReader(`{"csr_pem":`))
@@ -62,13 +62,13 @@ func issueCertStatus(t *testing.T, appService any, bearer string) int {
 
 // TestIssueCert_ThePolicyEngineDecidesOverTheEmbeddedTransport: the embedded
 // transport's SDK PEP cannot answer Check, so issuance asks the app's policy
-// engine, which admits the operator it grants user_authfactors:add and
+// engine, which admits the operator it grants authfactor:enroll and
 // refuses a caller it does not.
 func TestIssueCert_ThePolicyEngineDecidesOverTheEmbeddedTransport(t *testing.T) {
 	engine := quiciam.NewPolicyEngine(quiciam.PolicyEngineOptions{
 		RBACAuthorizer: stubRBACAuthorizer{allowed: map[string]bool{
-			"operator|" + sysTenant + "|user_authfactors:add": true,
-			"acme-operator|acme|user_authfactors:add":         true,
+			"operator|" + sysTenant + "|authfactor:enroll": true,
+			"acme-operator|acme|authfactor:enroll":         true,
 		}},
 	})
 	app := stubIAMProviderService{engine: engine}
@@ -76,7 +76,7 @@ func TestIssueCert_ThePolicyEngineDecidesOverTheEmbeddedTransport(t *testing.T) 
 	assert.Equal(t, http.StatusBadRequest, issueCertStatus(t, app, "operator"),
 		"the engine admits the operator, so the request reaches the body check")
 	assert.Equal(t, http.StatusForbidden, issueCertStatus(t, app, "viewer"),
-		"the engine refuses a caller without user_authfactors:add")
+		"the engine refuses a caller without authfactor:enroll")
 	assert.Equal(t, http.StatusForbidden, issueCertStatus(t, app, "acme-operator"),
 		"the engine cannot bind another tenant, so that caller is refused undecided")
 }
