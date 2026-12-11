@@ -125,7 +125,7 @@ func TestServer_DeviceScriptAddr(t *testing.T) {
 	}{
 		{"derived default", 8080, 0, "198.51.100.91", "198.51.100.91:8081"},
 		{"explicit override", 8080, 18081, "198.51.100.91", "198.51.100.91:18081"},
-		{"derived from a moved http port", 9000, 0, "10.0.0.1", "10.0.0.1:9001"},
+		{"derived from a moved http port", 9000, 0, "203.0.113.1", "203.0.113.1:9001"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

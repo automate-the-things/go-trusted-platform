@@ -26,11 +26,11 @@ const validDesiredJSON = `{
   "gateway_id": "gw-1",
   "version": "rev-3",
   "load_balancer": {"vips": [
-    {"address": "10.0.200.10", "port": 443, "protocol": "TCP", "algorithm": "hash",
-     "backends": [{"address": "10.0.100.11", "port": 8443, "weight": 2}, {"address": "10.0.100.12", "port": 8443}]}
+    {"address": "198.51.100.10", "port": 443, "protocol": "TCP", "algorithm": "hash",
+     "backends": [{"address": "192.0.2.11", "port": 8443, "weight": 2}, {"address": "192.0.2.12", "port": 8443}]}
   ]},
-  "nat": {"snat_internal_cidr": "10.0.100.0/24",
-          "dnat": [{"protocol": "tcp", "external": "203.0.113.10:2222", "internal": "10.0.100.5:22"}]},
+  "nat": {"snat_internal_cidr": "192.0.2.0/24",
+          "dnat": [{"protocol": "tcp", "external": "203.0.113.10:2222", "internal": "192.0.2.5:22"}]},
   "vpn": {"peers": [{"tenant_id": "tenant-a", "device_id": "laptop-1", "zones": ["management"]}],
           "posture_policies": [{"tenant_id": "tenant-a", "name": "vpn_posture", "module": "package vpn.posture"}],
           "leases": [{"id": "lease-1", "tenant_id": "tenant-a", "device_id": "laptop-1", "address": "100.64.0.2/32",
@@ -46,7 +46,7 @@ func TestDecodeDesiredConfig_RoundTrip(t *testing.T) {
 	assert.Equal(t, "rev-3", cfg.Version)
 	require.NotNil(t, cfg.LoadBalancer)
 	require.Len(t, cfg.LoadBalancer.VIPs, 1)
-	assert.Equal(t, "tcp/10.0.200.10:443", cfg.LoadBalancer.VIPs[0].Key())
+	assert.Equal(t, "tcp/198.51.100.10:443", cfg.LoadBalancer.VIPs[0].Key())
 	require.NotNil(t, cfg.NAT)
 	assert.Equal(t, "tcp/203.0.113.10:2222", cfg.NAT.DNAT[0].Key())
 	require.NotNil(t, cfg.VPN)
@@ -72,7 +72,7 @@ func TestDecodeDesiredConfig_RefusesMalformed(t *testing.T) {
 	for name, doc := range map[string]string{
 		"not json":        `{"gateway_id":`,
 		"wrong type":      `{"gateway_id":"gw-1","nat":{"dnat":"nope"}}`,
-		"unknown vip key": `{"gateway_id":"gw-1","load_balancer":{"vips":[{"address":"10.0.0.1","port":80,"protocol":"tcp","backends":[{"address":"10.0.0.2","port":80}],"sticky":true}]}}`,
+		"unknown vip key": `{"gateway_id":"gw-1","load_balancer":{"vips":[{"address":"192.0.2.1","port":80,"protocol":"tcp","backends":[{"address":"192.0.2.2","port":80}],"sticky":true}]}}`,
 		"array":           `[]`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -103,7 +103,7 @@ func TestDesiredConfig_Validate(t *testing.T) {
 		"duplicate vip": {func(c *DesiredConfig) {
 			c.LoadBalancer.VIPs = append(c.LoadBalancer.VIPs, c.LoadBalancer.VIPs[0])
 		}, "load_balancer.vips[1].address"},
-		"bad snat":           {func(c *DesiredConfig) { c.NAT.SNATInternalCIDR = "10.0.0.0" }, "nat.snat_internal_cidr"},
+		"bad snat":           {func(c *DesiredConfig) { c.NAT.SNATInternalCIDR = "192.0.2.0" }, "nat.snat_internal_cidr"},
 		"bad dnat protocol":  {func(c *DesiredConfig) { c.NAT.DNAT[0].Protocol = "icmp" }, "nat.dnat[0].protocol"},
 		"bad dnat external":  {func(c *DesiredConfig) { c.NAT.DNAT[0].External = "203.0.113.10" }, "nat.dnat[0].external"},
 		"bad dnat internal":  {func(c *DesiredConfig) { c.NAT.DNAT[0].Internal = ":22" }, "nat.dnat[0].internal"},

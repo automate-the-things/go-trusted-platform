@@ -22,7 +22,9 @@ const CREATE_OP = 'POST /api/v1/bmc/{profileID:[0-9]+}/users';
 const DELETE_OP = 'DELETE /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}';
 const PASSWORD_OP = 'PUT /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/password';
 const PRIVILEGE_OP = 'PUT /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/privilege';
-const USER_OPS = [LIST_OP, CREATE_OP, DELETE_OP, PASSWORD_OP, PRIVILEGE_OP];
+const ENABLE_OP = 'POST /api/v1/bmc/{profileID:[0-9]+}/users/{slot}/enable';
+const DISABLE_OP = 'POST /api/v1/bmc/{profileID:[0-9]+}/users/{slot}/disable';
+const USER_OPS = [LIST_OP, CREATE_OP, DELETE_OP, PASSWORD_OP, PRIVILEGE_OP, ENABLE_OP, DISABLE_OP];
 
 function caps(off: string[] = []): Answer {
   const capabilities = USER_OPS.map((op) =>
@@ -238,7 +240,7 @@ describe('BMCUsersCard', () => {
     const button = ops.getByRole('button', { name: 'Set privilege' }) as HTMLButtonElement;
     await waitFor(() => expect(button.getAttribute('data-capability-enabled')).toBe('true'));
     expect(button.disabled).toBe(true);
-    expect(button.title).toBe('The account is disabled; this card cannot enable it');
+    expect(button.title).toBe('The account is disabled; enable it before setting a privilege');
     await click(button);
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(sent.some((r) => r.method === 'PUT')).toBe(false);
@@ -266,6 +268,55 @@ describe('BMCUsersCard', () => {
     expect(screen.queryByText('Enable user ops?')).toBeNull();
   });
 
+  it('enables a disabled user through POST /bmc/{id}/users/{slot}/enable', async () => {
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      [`GET ${USERS_PATH}`]: users,
+      [`POST ${USERS_PATH}/3/enable`]: ok({ status: 'ok' }),
+    });
+    renderCard();
+
+    const ops = await row(3);
+    expect(ops.queryByRole('button', { name: 'Disable' })).toBeNull();
+    await click(await enabledButton(ops, 'Enable'));
+
+    await waitFor(() => expect(sent).toContainEqual({ method: 'POST', path: `${USERS_PATH}/3/enable`, body: undefined }));
+    expect(await screen.findByText('User enabled: slot 3')).toBeDefined();
+  });
+
+  it('disables an enabled user only after the confirm dialog', async () => {
+    const sent = stubControlPlane({
+      [CAPS_PATH]: caps(),
+      [`GET ${USERS_PATH}`]: users,
+      [`POST ${USERS_PATH}/2/disable`]: ok({ status: 'ok' }),
+    });
+    renderCard();
+
+    const admin = await row(2);
+    expect(admin.queryByRole('button', { name: 'Enable' })).toBeNull();
+    await click(await enabledButton(admin, 'Disable'));
+    await screen.findByText('Disable user admin?');
+    expect(sent.some((r) => r.method === 'POST')).toBe(false);
+    await click(screen.getByRole('button', { name: 'Confirm' }));
+
+    await waitFor(() => expect(sent).toContainEqual({ method: 'POST', path: `${USERS_PATH}/2/disable`, body: undefined }));
+    expect(await screen.findByText('User disabled: slot 2')).toBeDefined();
+  });
+
+  it("shows the server's refusal of a disable verbatim", async () => {
+    stubControlPlane({
+      [CAPS_PATH]: caps(),
+      [`GET ${USERS_PATH}`]: users,
+      [`POST ${USERS_PATH}/2/disable`]: refused(409, 'bmc: slot 2 is the connection account'),
+    });
+    renderCard();
+
+    await click(await enabledButton(await row(2), 'Disable'));
+    await click(await screen.findByRole('button', { name: 'Confirm' }));
+
+    expect(await screen.findByText('Disable user failed: bmc: slot 2 is the connection account')).toBeDefined();
+  });
+
   it("shows the server's refusal of the list verbatim", async () => {
     stubControlPlane({ [CAPS_PATH]: caps(), [`GET ${USERS_PATH}`]: refused(404, 'bmc: profile not found: 42') });
     renderCard();
@@ -277,17 +328,20 @@ describe('BMCUsersCard', () => {
 
   it('withholds the writes the server does not offer', async () => {
     const sent = stubControlPlane({
-      [CAPS_PATH]: caps([CREATE_OP, DELETE_OP, PASSWORD_OP, PRIVILEGE_OP]),
+      [CAPS_PATH]: caps([CREATE_OP, DELETE_OP, PASSWORD_OP, PRIVILEGE_OP, ENABLE_OP, DISABLE_OP]),
       [`GET ${USERS_PATH}`]: users,
     });
     renderCard();
 
     const admin = await row(2);
+    const ops = await row(3);
     for (const [scope, name] of [
       [screen, 'Add user'],
       [admin, 'Delete'],
       [admin, 'Set password'],
       [admin, 'Set privilege'],
+      [admin, 'Disable'],
+      [ops, 'Enable'],
     ] as const) {
       await waitFor(() => {
         const button = scope.getByRole('button', { name }) as HTMLButtonElement;
