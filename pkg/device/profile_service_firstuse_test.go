@@ -5,11 +5,14 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 )
 
 func newFirstUseProfileService(t *testing.T, profile *entities.DeviceProfile) *ProfileService {
@@ -73,6 +76,94 @@ func TestProfileService_PinFirstUseEK_RaceOnePins(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 1, pinned)
+}
+
+// barrierStorage is one store shared by two control-plane processes. Once
+// armed, it holds the first two reads until both have been made, so both
+// callers see the profile before either saves: the interleaving an
+// in-process lock cannot prevent across processes.
+type barrierStorage struct {
+	*quicbaas.MockStorage
+	armed   chan struct{}
+	release chan struct{}
+	mu      sync.Mutex
+	held    int
+}
+
+func newBarrierStorage(t *testing.T) *barrierStorage {
+	t.Helper()
+	mock := quicbaas.NewMockStorage()
+	require.NoError(t, mock.Start(context.Background()))
+	return &barrierStorage{MockStorage: mock, armed: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (b *barrierStorage) arm() { close(b.armed) }
+
+func (b *barrierStorage) Get(ctx context.Context, entityType string, id uint64, shardID uint64) ([]byte, bool, error) {
+	data, found, err := b.MockStorage.Get(ctx, entityType, id, shardID)
+	select {
+	case <-b.armed:
+	default:
+		return data, found, err
+	}
+	b.mu.Lock()
+	b.held++
+	held := b.held
+	b.mu.Unlock()
+	switch {
+	case held == 2:
+		close(b.release)
+	case held < 2:
+		select {
+		case <-b.release:
+		case <-time.After(5 * time.Second):
+		}
+	}
+	return data, found, err
+}
+
+const otherEKCertPEM = "-----BEGIN CERTIFICATE-----\nBBBB\n-----END CERTIFICATE-----\n"
+
+func TestProfileService_PinFirstUseEK_OnePinAcrossProcesses(t *testing.T) {
+	ctx := context.Background()
+	store := newBarrierStorage(t)
+	ds := NewDatastore(store, logging.DefaultLogger())
+
+	nodeA, err := NewProfileService(ds)
+	require.NoError(t, err)
+	nodeB, err := NewProfileService(ds)
+	require.NoError(t, err)
+	require.NoError(t, nodeA.Save(ctx, &entities.DeviceProfile{ID: 7105, Name: "two-nodes", EKFirstUse: true}))
+
+	store.arm()
+	certs := []string{testEKCertPEM, otherEKCertPEM}
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i, service := range []*ProfileService{nodeA, nodeB} {
+		wg.Add(1)
+		go func(i int, service *ProfileService) {
+			defer wg.Done()
+			errs[i] = service.PinFirstUseEK(ctx, 7105, certs[i])
+		}(i, service)
+	}
+	wg.Wait()
+
+	winner := -1
+	for i, err := range errs {
+		if err == nil {
+			require.Equal(t, -1, winner, "both control-plane nodes pinned the first-use EK")
+			winner = i
+			continue
+		}
+		var spent ErrEKFirstUseSpent
+		assert.True(t, errors.As(err, &spent), "the loser is told the first use is spent: %v", err)
+	}
+	require.NotEqual(t, -1, winner, "neither node pinned the first-use EK: %v", errs)
+
+	got, err := nodeA.Get(ctx, 7105)
+	require.NoError(t, err)
+	assert.Equal(t, certs[winner], got.EKCert, "the stored EK is the winner's")
+	assert.False(t, got.EKFirstUse)
 }
 
 // TestProfileService_PinFirstUseEK_RefusesBadInput: an invalid profile ID or
