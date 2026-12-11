@@ -30,6 +30,8 @@ import (
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/auth/iamuser"
 )
 
 // authCA is the minimal interface required from the CA by AuthFactorHandlers.
@@ -271,8 +273,9 @@ type AuthFactorUsers interface {
 
 // WithUsers sets the IAM user lookup that binds an issued certificate to its
 // target account: the certificate's CN is the account's username, its OU the
-// caller's tenant, and its only SAN the account's email. Without it the
-// issuance route refuses every request.
+// caller's tenant, and its only SAN the account's email. Only an active
+// account is issued a certificate. Without it the issuance route refuses
+// every request.
 func (h *AuthFactorHandlers) WithUsers(users AuthFactorUsers) *AuthFactorHandlers {
 	h.users = users
 	return h
@@ -607,8 +610,10 @@ func (h *AuthFactorHandlers) issueAuthorized(r *http.Request, targetUserID strin
 }
 
 // issueTarget looks up the account a certificate is issued to in the
-// caller's tenant: an account of another tenant, or none, is refused as
-// forbidden, so the route does not tell the two apart.
+// caller's tenant. Only an active account (iamuser.Active, the one lifecycle
+// rule every authentication path applies) is issued a certificate: an
+// account of another tenant, none, or one that is not active is refused as
+// forbidden, so the route does not tell them apart or reveal a lifecycle.
 func (h *AuthFactorHandlers) issueTarget(ctx context.Context, tenantID, userID string) (*sdkiam.User, int, error) {
 	if h.users == nil {
 		return nil, http.StatusServiceUnavailable, ErrAuthServiceNotAvailable{}
@@ -623,6 +628,8 @@ func (h *AuthFactorHandlers) issueTarget(ctx context.Context, tenantID, userID s
 		h.logger.Warn("auth-factor target lookup failed", "user_id", userID, "error", err)
 		return nil, http.StatusServiceUnavailable, ErrAuthServiceNotAvailable{}
 	case user == nil || user.Username == "" || (user.TenantID != "" && user.TenantID != tenantID):
+		return nil, http.StatusForbidden, ErrForbiddenUserID{}
+	case !iamuser.Active(user):
 		return nil, http.StatusForbidden, ErrForbiddenUserID{}
 	}
 	return user, 0, nil
