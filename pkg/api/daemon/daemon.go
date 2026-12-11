@@ -387,7 +387,9 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			if principalsErr != nil {
 				return nil, principalsErr
 			}
-			config.MTLSPrincipals = principals
+			// Resolved principals are reused for a short TTL, so an mTLS
+			// request does not read IAM and ask the PEP every time.
+			config.MTLSPrincipals = newCachedCertificatePrincipals(principals)
 		}
 	}
 
