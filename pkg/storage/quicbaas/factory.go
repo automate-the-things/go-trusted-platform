@@ -208,7 +208,9 @@ func (f *Factory) Start(ctx context.Context) error {
 	f.storage = sdkStorage
 
 	// Adopt the qrdb data store: the user, registration, invitation and
-	// WebAuthn types are served from it. Fail closed on error.
+	// WebAuthn types are served from it. Fail closed on error. Adoption does
+	// not touch the (possibly still sealed) stores; the raw-KV backfill runs
+	// after unseal through BackfillQRDB.
 	store, err := f.qrdbDataStore()
 	if err == nil {
 		err = f.adoptQRDBStore(ctx, store)
@@ -246,21 +248,36 @@ func (f *Factory) qrdbDataStore() (quicbaas.QRDBKVStore, error) {
 // adoptQRDBStore makes the qrdb data store the factory's store for the user,
 // registration, invitation and WebAuthn DAOs and points the client's facade at it, so
 // those types are read and written only at their slash-separated qrdb keys.
-// The store stays sealed until the barrier gate unseals it after Start.
-func (f *Factory) adoptQRDBStore(ctx context.Context, store quicbaas.QRDBKVStore) error {
+// The store stays sealed until the barrier gate unseals it after Start, so
+// adoption reads and writes nothing: the raw-KV IAM records written before
+// adoption are copied later by BackfillQRDB, once the store is unsealed.
+func (f *Factory) adoptQRDBStore(_ context.Context, store quicbaas.QRDBKVStore) error {
 	if store == nil {
 		return fmt.Errorf("adopt qrdb store: store cannot be nil")
-	}
-	// Copy the raw-KV IAM records written before adoption into their qrdb
-	// keys first; f.storage still reads the raw KV store. Fail closed.
-	if err := backfillQRDBStore(ctx, f.storage, store); err != nil {
-		return fmt.Errorf("adopt qrdb store: %w", err)
 	}
 	f.kvStore = store
 	if f.client != nil {
 		f.client.setFacadeStore(store)
 	}
 	return nil
+}
+
+// BackfillQRDB copies the user, registration, invitation and WebAuthn records
+// written to the raw KV store before the qrdb store was adopted into their
+// qrdb keys, leaving records already at a qrdb key untouched. It reads and
+// writes the stores, so the daemon calls it after the barrier gate has
+// unsealed them. It is safe to call more than once.
+func (f *Factory) BackfillQRDB(ctx context.Context) error {
+	f.mu.RLock()
+	raw, store := f.storage, f.kvStore
+	f.mu.RUnlock()
+	if raw == nil || !raw.IsStarted() {
+		return fmt.Errorf("qrdb backfill: factory is not started")
+	}
+	if store == nil {
+		return fmt.Errorf("qrdb backfill: no qrdb store adopted")
+	}
+	return backfillQRDBStore(ctx, raw, store)
 }
 
 // Stop gracefully shuts down the QuicBaaS client.

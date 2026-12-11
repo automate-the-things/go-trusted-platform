@@ -1136,6 +1136,18 @@ func (app *App) QuicBaaSSDKClient() quicbaassdk.Client {
 	return dbFactory.SDK()
 }
 
+// BackfillIAMQRDB copies the IAM records written to the raw KV store before
+// the qrdb data store was adopted into their qrdb keys. It reads and writes
+// the stores, so the daemon calls it after the barrier gate has unsealed
+// them. It is a no-op when the DAO factory is not a QuicBaaS factory.
+func (app *App) BackfillIAMQRDB(ctx context.Context) error {
+	dbFactory, ok := app.daoFactory.(*quicbaas.Factory)
+	if !ok || dbFactory == nil {
+		return nil
+	}
+	return dbFactory.BackfillQRDB(ctx)
+}
+
 // SetQuicBaaSCA injects the platform CA into the running embedded QuicBaaS
 // server so that SDK CertificateService operations (e.g. those invoked by
 // provisionDaemonIdentity) are issued against the platform CA rather than
