@@ -188,6 +188,46 @@ func TestProfileService_FirstUseGuard_WiredForAppClient(t *testing.T) {
 	assert.NotNil(t, service.firstUse, "the app's store must carry the first-use guard")
 }
 
+// TestProfileService_PinFirstUseEK_AppClient builds the datastore the way
+// pkg/app does (device.NewDatastore over the factory's *quicbaas.Client,
+// started on an embedded service) and pins a first-use EK through it: the
+// guard is the client's own PutIfAbsent, so the pin is taken instead of
+// ErrEKFirstUseUnguarded, and a second EK is refused once the first is pinned.
+func TestProfileService_PinFirstUseEK_AppClient(t *testing.T) {
+	ctx := context.Background()
+	logger := logging.DefaultLogger()
+	cfg := quicbaas.TestConfig(t)
+
+	server, err := quicbaas.NewEmbeddedServer(cfg, logger)
+	require.NoError(t, err)
+	require.NoError(t, server.Start(context.Background()))
+	client, err := quicbaas.NewClient(cfg, logger)
+	require.NoError(t, err)
+	require.NoError(t, client.StartWithService(context.Background(), server.Service()))
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = client.Stop(stopCtx)
+		_ = server.Stop(stopCtx)
+	})
+
+	service, err := NewProfileService(NewDatastore(client, logger))
+	require.NoError(t, err)
+	require.NoError(t, service.Save(ctx, &entities.DeviceProfile{ID: 7110, Name: "app-client", EKFirstUse: true}))
+
+	err = service.PinFirstUseEK(ctx, 7110, testEKCertPEM)
+	var unguarded ErrEKFirstUseUnguarded
+	require.False(t, errors.As(err, &unguarded), "the app's client must guard the first-use pin: %v", err)
+	require.NoError(t, err)
+
+	got, err := service.Get(ctx, 7110)
+	require.NoError(t, err)
+	assert.Equal(t, testEKCertPEM, got.EKCert)
+	assert.False(t, got.EKFirstUse)
+
+	assert.Error(t, service.PinFirstUseEK(ctx, 7110, otherEKCertPEM), "a spent first-use profile refuses a second EK")
+}
+
 // TestProfileService_PinFirstUseEK_ReseedReopens: a reseed rewrites the
 // profile armed for first use; the next EK to present itself is pinned.
 func TestProfileService_PinFirstUseEK_ReseedReopens(t *testing.T) {
