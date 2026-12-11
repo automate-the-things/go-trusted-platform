@@ -163,23 +163,19 @@ func Active(user *sdkiam.User) bool {
 // Lifecycle.CanAuthenticate: only an active account authenticates. A
 // reported lifecycle decides: active is admitted, every other value
 // (pending, suspended, locked, disabled, deleting or one this platform does
-// not know) is refused. With no lifecycle reported, only an active status
-// admits; an empty (unspecified) state is refused, as is a nil user.
+// not know) is refused. An empty lifecycle is refused whatever Status says
+// (Status is the SDK's coarser enum and not the store's state), as is a nil
+// user.
 func RefusedLifecycle(user *sdkiam.User) string {
 	if user == nil {
 		return "unknown"
 	}
-	if user.Lifecycle != "" {
-		if user.Lifecycle == "active" {
-			return ""
-		}
+	switch user.Lifecycle {
+	case "active":
+		return ""
+	case "":
+		return "unspecified"
+	default:
 		return user.Lifecycle
 	}
-	if user.Status == sdkiam.UserStatusActive {
-		return ""
-	}
-	if user.Status == sdkiam.UserStatusUnspecified {
-		return "unspecified"
-	}
-	return user.Status.String()
 }
