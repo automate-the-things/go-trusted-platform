@@ -16,8 +16,8 @@ package iam
 import (
 	"context"
 	"fmt"
+	"strings"
 
-	"github.com/google/uuid"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -92,22 +92,34 @@ func (r *WorkspaceRoleResolver) Roles(ctx context.Context, tenantID, subject str
 // role list, with the same refusal of an ID the list does not hold.
 func (r *WorkspaceRoleResolver) roleNames(ctx context.Context, tenantID string, refs []string) ([]string, error) {
 	out := make([]string, 0, len(refs))
+	var listing *tenantRoleListing
 	for _, ref := range refs {
-		// Role IDs are UUIDs; any other reference is already a role name.
-		if uuid.Validate(ref) != nil {
-			out = append(out, ref)
-			continue
-		}
+		// Every reference is resolved against the tenant's roles, whatever
+		// its shape: a role whose id is "admin" publishes its own name, not
+		// "admin" (#1906 review).
 		role, err := r.client.GetRole(ctx, tenantID, ref)
 		switch {
-		case isRoleNotFound(err) || (err == nil && role == nil):
-			return nil, fmt.Errorf("iam: tenant %q holds no role %q", tenantID, ref)
 		case err != nil && isUnknownMethod(err):
 			return r.namesFromRoleList(ctx, tenantID, refs)
-		case err != nil:
+		case err == nil && role != nil:
+			if strings.TrimSpace(role.Name) == "" {
+				return nil, fmt.Errorf("iam: tenant %q role %q has no name", tenantID, ref)
+			}
+			out = append(out, role.Name)
+		case isRoleNotFound(err) || (err == nil && role == nil):
+			// Not a role id: the reference must name a role the tenant holds.
+			if listing == nil {
+				if listing, err = r.listTenantRoles(ctx, tenantID); err != nil {
+					return nil, err
+				}
+			}
+			if _, ok := listing.names[ref]; !ok {
+				return nil, fmt.Errorf("iam: tenant %q holds no role %q", tenantID, ref)
+			}
+			out = append(out, ref)
+		default:
 			return nil, err
 		}
-		out = append(out, role.Name)
 	}
 	return out, nil
 }
@@ -188,29 +200,32 @@ func isRoleNotFound(err error) bool {
 // without GetRole. A reference that is not a UUID is already a role name; a
 // role ID the list does not hold is refused, as roleNames refuses it.
 func (r *WorkspaceRoleResolver) namesFromRoleList(ctx context.Context, tenantID string, refs []string) ([]string, error) {
-	namesByID, err := r.roleNamesByID(ctx, tenantID)
+	listing, err := r.listTenantRoles(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]string, 0, len(refs))
 	for _, ref := range refs {
-		if uuid.Validate(ref) != nil {
+		if name, ok := listing.namesByID[ref]; ok {
+			if strings.TrimSpace(name) == "" {
+				return nil, fmt.Errorf("iam: tenant %q role %q has no name", tenantID, ref)
+			}
+			out = append(out, name)
+			continue
+		}
+		if _, ok := listing.names[ref]; ok {
 			out = append(out, ref)
 			continue
 		}
-		name, ok := namesByID[ref]
-		if !ok {
-			return nil, fmt.Errorf("iam: tenant %q holds no role %q", tenantID, ref)
-		}
-		out = append(out, name)
+		return nil, fmt.Errorf("iam: tenant %q holds no role %q", tenantID, ref)
 	}
 	return out, nil
 }
 
-// roleNamesByID reads every role tenantID holds, system roles included, and
+// listTenantRoles reads every role tenantID holds, system roles included, and
 // maps each role's ID to its name. It pages the way tenantRoleIDs does.
-func (r *WorkspaceRoleResolver) roleNamesByID(ctx context.Context, tenantID string) (map[string]string, error) {
-	namesByID := make(map[string]string)
+func (r *WorkspaceRoleResolver) listTenantRoles(ctx context.Context, tenantID string) (*tenantRoleListing, error) {
+	listing := &tenantRoleListing{namesByID: make(map[string]string), names: make(map[string]struct{})}
 	req := &iamsdk.ListRolesRequest{PageSize: rolesPageSize, IncludeSystem: true}
 	for {
 		resp, err := r.client.ListRoles(ctx, tenantID, req)
@@ -218,15 +233,25 @@ func (r *WorkspaceRoleResolver) roleNamesByID(ctx context.Context, tenantID stri
 			return nil, err
 		}
 		if resp == nil {
-			return namesByID, nil
+			return listing, nil
 		}
 		for _, role := range resp.Roles {
-			namesByID[role.ID] = role.Name
+			listing.namesByID[role.ID] = role.Name
+			if strings.TrimSpace(role.Name) != "" {
+				listing.names[role.Name] = struct{}{}
+			}
 		}
 		next := resp.Pagination.NextPageToken
 		if !resp.Pagination.HasMore || next == "" || next == req.PageToken {
-			return namesByID, nil
+			return listing, nil
 		}
 		req.PageToken = next
 	}
+}
+
+// tenantRoleListing is a tenant's full role listing: each role's name by id, and
+// the set of role names.
+type tenantRoleListing struct {
+	namesByID map[string]string
+	names     map[string]struct{}
 }
