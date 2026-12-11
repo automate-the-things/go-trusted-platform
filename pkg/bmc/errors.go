@@ -231,21 +231,6 @@ func (e ErrProfileLookup) Unwrap() error { return e.Cause }
 // ErrConnectionAccount indicates a write that would change or remove the
 // account a BMC profile itself connects with: the stored profile credential
 // would no longer authenticate, locking the profile out of its BMC.
-// ErrEnrollDeviceHostMismatch is returned when an enrollment names a device
-// whose BMC enrollment records a different BMC host than the profile's:
-// enrolling would silently move that device's enrollment off the other
-// host. Clear the device's enrollment (restore) or name the right device.
-type ErrEnrollDeviceHostMismatch struct {
-	DeviceID     uint64
-	EnrolledHost string
-	Host         string
-}
-
-func (e ErrEnrollDeviceHostMismatch) Error() string {
-	return fmt.Sprintf("bmc enroll: device %d is enrolled at BMC host %q, not %q; restore that BMC or name the device enrolled at %q",
-		e.DeviceID, e.EnrolledHost, e.Host, e.Host)
-}
-
 type ErrConnectionAccount struct {
 	ProfileID uint64
 	Slot      uint8
@@ -264,6 +249,21 @@ func (e ErrConnectionAccount) As(target any) bool {
 		return true
 	}
 	return false
+}
+
+// ErrEnrollDeviceHostMismatch is returned when an enrollment names a device
+// whose BMC enrollment records a different BMC host than the profile's:
+// enrolling would silently move that device's enrollment off the other
+// host. Clear the device's enrollment (restore) or name the right device.
+type ErrEnrollDeviceHostMismatch struct {
+	DeviceID     uint64
+	EnrolledHost string
+	Host         string
+}
+
+func (e ErrEnrollDeviceHostMismatch) Error() string {
+	return fmt.Sprintf("bmc enroll: device %d is enrolled at BMC host %q, not %q; restore that BMC or name the device enrolled at %q",
+		e.DeviceID, e.EnrolledHost, e.Host, e.Host)
 }
 
 // ErrSlotOccupied indicates a create on a BMC user slot that already holds
