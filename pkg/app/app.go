@@ -2485,7 +2485,7 @@ func (app *App) InitPlatformKeyStore(soPIN, userPIN xkmssdk.Password) error {
 				// (firstboot leaves it so, docs/installer/factory-reset.md),
 				// the SRK is created under it, and ownership is taken
 				// below.
-				useDefaults := app.TPMConfig.SSRK == nil || app.TPMConfig.SSRK.HierarchyAuth == ""
+				useDefaults := app.TPMConfig.SSRK == nil || hierarchyAuthEmpty(app.TPMConfig.SSRK.HierarchyAuth)
 				if useDefaults {
 					app.Logger.Info("Platform KeyStore: TPM owner hierarchy is unauthenticated (SSRK.HierarchyAuth empty), initializing with defaults")
 					if err := ks.InitializeWithDefaults(); err != nil {
@@ -2733,7 +2733,11 @@ func (app *App) provisionTPMHierarchies(soPIN xkmssdk.Password) error {
 	if app.TPMConfig.SSRK == nil {
 		app.TPMConfig.SSRK = &xkmssdk.SRKConfig{}
 	}
-	app.TPMConfig.SSRK.HierarchyAuth = string(soPIN.Bytes())
+	ownerAuth, err := literalHierarchyAuth(soPIN)
+	if err != nil {
+		return err
+	}
+	app.TPMConfig.SSRK.HierarchyAuth = ownerAuth
 	// Mirror for EK — Provision() also sets the ENDORSEMENT hierarchy
 	// auth to soPIN. Any downstream CreatePrimary under EH (e.g. the
 	// IDevID key minted during ACME enroll-01 challenge setup) must
@@ -2744,7 +2748,11 @@ func (app *App) provisionTPMHierarchies(soPIN xkmssdk.Password) error {
 	if app.TPMConfig.EK == nil {
 		app.TPMConfig.EK = &xkmssdk.EKConfig{}
 	}
-	app.TPMConfig.EK.HierarchyAuth = string(soPIN.Bytes())
+	endorsementAuth, err := literalHierarchyAuth(soPIN)
+	if err != nil {
+		return err
+	}
+	app.TPMConfig.EK.HierarchyAuth = endorsementAuth
 	return nil
 }
 
@@ -3165,7 +3173,7 @@ func (app *App) ImportEndorsementKeyCertificate(ctx context.Context) (*x509.Cert
 				ekConfig := &trustedca.ACMEEnrollmentConfig{
 					Challenge:  "endorse-01",
 					IPAddress:  enrollmentIP,
-					TPMModule:  trustedca.NewACMEXKMSTPMAdapter(app.TPM),
+					TPMModule:  trustedca.NewACMEXKMSTPMAdapter(app.TPM, app.tpmKeyBackend()),
 					CommonName: app.enrollmentName(),
 				}
 				ekCert, err = app.ACMEClient.RequestEndorsementKeyCertificate(ctx, ekConfig)
@@ -3186,8 +3194,8 @@ func (app *App) ImportEndorsementKeyCertificate(ctx context.Context) (*x509.Cert
 			// Persist the EK cert: NV when it fits, the certificate store otherwise.
 			// Get hierarchy auth from config since ekAttrs from KeyAttributes() doesn't include it
 			var hierarchyAuth []byte
-			if app.TPMConfig.EK.HierarchyAuth != "" {
-				hierarchyAuth = []byte(app.TPMConfig.EK.HierarchyAuth)
+			if !hierarchyAuthEmpty(app.TPMConfig.EK.HierarchyAuth) {
+				hierarchyAuth = app.TPMConfig.EK.HierarchyAuth.Bytes()
 			} else if ekAttrs.TPMAttributes != nil && ekAttrs.TPMAttributes.HierarchyAuth != nil {
 				hierarchyAuth = ekAttrs.TPMAttributes.HierarchyAuth.Bytes()
 			}
