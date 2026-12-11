@@ -175,6 +175,7 @@ display name.
 | Unit | `pkg/api/daemon/tenant_*_test.go` | TenantService over gRPC (direct calls) and QUIC (a loopback server through the SDK), including status codes |
 | Unit | `test/integration/tenant/cli_exec_test.go` | The CLI adapter's flag rendering and JSON parsing, untagged, in `make test` |
 | Integration | `test/integration/tenant/` | Lifecycle, quotas, DEK and barrier operations against a running daemon, on all six transports |
+| Integration | `test/integration/tenant/initial_admin_test.go`, `foreign_tenant_test.go` | The owner invitation: `platformctl tenant invite-owner` and its refusals, the same call on all six transports (`TestTenantInviteOwner_MultiProtocol`), and a caller of another tenant refused on gRPC, REST, MCP and QUIC (`TestForeignTenant_InviteOwnerRefused`) |
 
 The transition table and `HasCapacity` are pure functions and are the cheapest
 things in the feature to test exhaustively; do so before touching either.
@@ -190,6 +191,11 @@ The TenantService protobuf contract and its status codes are checked in the
 unit suite (`TestTenantGRPCServer_*`, `TestSDKQUIC_Tenant*` in
 `pkg/api/daemon`); the integration suite checks the same operations end to end
 through every transport in `TestTenantMultiProtocol`.
+
+The owner-invitation tests run as the suite's credentials. A leg whose caller
+has no IAM user to record as the inviter — the Unix-socket operator — meets
+the server's `FailedPrecondition` refusal and skips with that reason
+(`docs/plans/301.md` question 5); any other error fails it.
 
 **Known repo-wide gap:** no `CommandDefinition` type exists in this repository
 (grepped 2026-08-18), so the CLI parity requirement in
