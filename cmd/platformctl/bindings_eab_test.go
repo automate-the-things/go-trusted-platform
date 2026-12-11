@@ -637,7 +637,9 @@ func TestEABBinding_NeedsAConnection(t *testing.T) {
 	}
 }
 
-// Every EAB operation is offered over a connection that serves EAB.
+// The connection-level gate: every EAB operation is enabled over a
+// connection that serves EAB. The server's per-operation capability answer
+// is not read by the desktop, so this does not check it.
 func TestEABBinding_CapabilitiesEnabledWithTheService(t *testing.T) {
 	caps := eabBindingOver(t, &eabServer{}).Capabilities()
 	if len(caps) != len(eabOps) {

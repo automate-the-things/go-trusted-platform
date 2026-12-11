@@ -29,6 +29,9 @@ function makeBindings(readOnly: boolean) {
     },
     CABinding: {},
     EABBinding: {
+      Capabilities: vi
+        .fn()
+        .mockResolvedValue([{ op: 'GET /api/v1/eab/credentials', enabled: true }]),
       ListCredentials: vi
         .fn()
         .mockResolvedValue({ credentials: [{ id: 7, key_id: 'kid-seven', status: 1 }], total: 1 }),

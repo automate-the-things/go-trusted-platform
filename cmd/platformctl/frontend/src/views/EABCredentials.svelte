@@ -11,8 +11,11 @@
 
   const statusNames = ['UNSPECIFIED', 'ACTIVE', 'REVOKED', 'EXPIRED', 'USED'];
 
-  // Capability names, as the server's /api/v1/capabilities and the web
-  // page's EAB view name them.
+  // Operation names, as the web page's EAB view names them in its
+  // capability gate. The desktop gate itself is connection-level: the
+  // binding enables every operation when the connection serves EAB and does
+  // not read the server's per-operation answer, so a server-side refusal
+  // (not-configured, blocked) shows when the call is made.
   const LIST_OP = 'GET /api/v1/eab/credentials';
   const CREATE_OP = 'POST /api/v1/eab/credentials';
   const GET_OP = 'GET /api/v1/eab/credentials/{id:[0-9]+}';
@@ -30,7 +33,8 @@
   let credentials = $state<EABCredential[]>([]);
   let error = $state('');
   let notice = $state('');
-  // Until the capabilities arrive every control stays disabled.
+  // The connection-level gate from the binding (not the server's
+  // per-operation answer). Until it arrives every control stays disabled.
   let capabilities = $state<Record<string, EABCapability> | null>(null);
 
   let profileID = $state<number | null>(null);
@@ -54,8 +58,8 @@
     return capabilities?.[op]?.enabled === true;
   }
 
-  // why is the server's reason for a refused control, shown as its title and
-  // in the view's refusal list.
+  // why is the binding's reason for a refused control (no connection, or no
+  // EAB service on it), shown as its title and in the view's refusal list.
   function why(op: string): string | undefined {
     if (can(op)) return undefined;
     if (!capabilities) return 'Checking the server for this operation';

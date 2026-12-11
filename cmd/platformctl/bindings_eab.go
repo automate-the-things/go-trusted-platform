@@ -34,10 +34,12 @@ func NewEABBinding(logger *slog.Logger, conn *ConnectionBinding) *EABBinding {
 	return &EABBinding{logger: logger, conn: conn}
 }
 
-// EABCapability says whether the server offers one EAB operation and, when it
-// does not, why. Op carries the operation names of the server's
-// /api/v1/capabilities answer, so the desktop view and the web page gate the
-// same controls.
+// EABCapability says whether the desktop view enables one EAB operation and,
+// when it does not, why. Enabled follows whether the connection and its EAB
+// client exist; the desktop has no capabilities client, so the server's
+// per-operation answer (not-configured, blocked) is not read here and a
+// server-side refusal appears when the call is made. Op carries the
+// operation names the web page's capability gate uses.
 type EABCapability struct {
 	Op      string `json:"op"`
 	Enabled bool   `json:"enabled"`
@@ -59,9 +61,12 @@ var eabOps = []string{
 	"POST /api/v1/eab/credentials/cleanup",
 }
 
-// Capabilities reports, per EAB operation, whether the connected server
-// serves it; a refused operation carries the reason (no connection, or no
-// EAB service on the server). The view disables the control and shows it.
+// Capabilities reports, per EAB operation, the connection-level gate: every
+// operation is enabled when the connection and its EAB client exist, and
+// refused with that error (no connection, or no EAB service on it) when
+// they do not. The desktop has no capabilities client, so the server's
+// per-operation answer (not-configured, blocked) is not read here; a
+// server-side refusal appears when the call is made.
 func (b *EABBinding) Capabilities() []EABCapability {
 	_, err := b.eabClient()
 	caps := make([]EABCapability, 0, len(eabOps))
