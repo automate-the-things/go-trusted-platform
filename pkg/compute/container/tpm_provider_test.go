@@ -25,6 +25,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-tpm/tpm2"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/orchestration"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/vm"
@@ -109,6 +110,15 @@ func (m *mockQuoteTPM) Quote(pcrs []uint, nonce []byte) (xkmssdk.Quote, error) {
 }
 
 // IAKAttributes declares the mock IAK's signature scheme.
+// IAKCertificate returns a placeholder certificate carrying the IAK public
+// key; the tests appraise through testHostAppraiser, which does not chain it.
+func (m *mockQuoteTPM) IAKCertificate() (*x509.Certificate, error) {
+	if m.iakErr != nil {
+		return nil, m.iakErr
+	}
+	return &x509.Certificate{PublicKey: &m.key.PublicKey}, nil
+}
+
 func (m *mockQuoteTPM) IAKAttributes() (*xkmssdk.KeyAttributes, error) {
 	if m.attrsErr != nil {
 		return nil, m.attrsErr
@@ -117,6 +127,7 @@ func (m *mockQuoteTPM) IAKAttributes() (*xkmssdk.KeyAttributes, error) {
 		KeyAlgorithm:       x509.RSA,
 		SignatureAlgorithm: m.scheme,
 		Hash:               crypto.SHA256,
+		TPMAttributes:      &xkmssdk.TPMAttributes{HashAlg: tpm2.TPMAlgSHA256},
 	}, nil
 }
 
