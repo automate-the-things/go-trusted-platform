@@ -296,6 +296,30 @@ func TestQRDBInvitationDAO_DuplicateTokenIsRefused(t *testing.T) {
 	}
 }
 
+func TestQRDBInvitationDAO_SaveLeavesCallerExpiresAtLocation(t *testing.T) {
+	dao := iamInvitationDAO(t, startRealQRDBStore(t))
+	zone := time.FixedZone("UTC+5", 5*60*60)
+	exp := time.Now().In(zone).Add(time.Hour)
+	inv := iamInvitation(0, "tenant-a", "tok-zone", "zone@example.com", entities.InvitationStatusPending, exp)
+	iamSave(t, dao, inv)
+	if inv.ExpiresAt.Location() != zone {
+		t.Fatalf("Save changed the caller's ExpiresAt location to %v", inv.ExpiresAt.Location())
+	}
+	if inv.ID == 0 {
+		t.Fatal("Save did not copy the assigned ID back to the caller")
+	}
+	got, err := dao.GetByToken(context.Background(), "tok-zone")
+	if err != nil {
+		t.Fatalf("GetByToken: %v", err)
+	}
+	if got.ID != inv.ID {
+		t.Fatalf("GetByToken id = %d, want %d", got.ID, inv.ID)
+	}
+	if got.ExpiresAt.Location() != time.UTC || !got.ExpiresAt.Equal(exp) {
+		t.Fatalf("stored ExpiresAt = %v, want %v in UTC", got.ExpiresAt, exp)
+	}
+}
+
 func TestQRDBInvitationDAO_ExpiredBeforeReturnsOnlyExpiredRows(t *testing.T) {
 	dao := iamInvitationDAO(t, startRealQRDBStore(t))
 	now := time.Date(2026, 12, 5, 10, 30, 15, 500_000_000, time.UTC)

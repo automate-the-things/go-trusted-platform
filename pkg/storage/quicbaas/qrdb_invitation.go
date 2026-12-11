@@ -52,10 +52,18 @@ func NewQRDBInvitationDAO(store quicbaassdk.QRDBKVStore) (*QRDBInvitationDAO, er
 
 // Save stores ExpiresAt in UTC so that the ExpiresAt index orders by time.
 func (d *QRDBInvitationDAO) Save(ctx context.Context, invitation *entities.Invitation) error {
-	if invitation != nil {
-		invitation.ExpiresAt = invitation.ExpiresAt.UTC()
+	if invitation == nil {
+		return d.QRDBGenericDAO.Save(ctx, invitation)
 	}
-	return d.QRDBGenericDAO.Save(ctx, invitation)
+	// Store ExpiresAt in UTC without rewriting the caller's value: save a
+	// shallow copy and hand back only the ID the generic Save assigns.
+	c := *invitation
+	c.ExpiresAt = c.ExpiresAt.UTC()
+	if err := d.QRDBGenericDAO.Save(ctx, &c); err != nil {
+		return err
+	}
+	invitation.ID = c.ID
+	return nil
 }
 
 // GetByToken returns the invitation whose Token index holds token.
