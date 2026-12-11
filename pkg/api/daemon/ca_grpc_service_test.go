@@ -1286,7 +1286,8 @@ func TestCAGRPCService_VerifyCertificate_RevocationFailsClosed(t *testing.T) {
 	rootCA := createTestCAWithKey(t, "Test Root CA")
 	leafCert := createCertSignedByCA(t, "test.example.com", rootCA)
 	// The record lives in the issuing CA's own store: the adapter's
-	// namespace plus <platformDir>/ca/<issuer CN>.
+	// namespace plus <platformDir>/ca/<issuer CN>, opened through the CA's
+	// object store factory.
 	const platformDir = "/var/lib/trusted-platform"
 	revocationKey := object.DefaultNamespace + ":" + "var/lib/trusted-platform/ca/" + leafCert.Issuer.CommonName +
 		"/revocations/" + leafCert.SerialNumber.Text(10) + ".json"
@@ -1336,7 +1337,7 @@ func TestCAGRPCService_VerifyCertificate_RevocationFailsClosed(t *testing.T) {
 				trustedRoot: rootCA.cert,
 				revokedErr:  tc.revokedErr,
 			}
-			svc := &CAGRPCService{ca: mockCA, objStorage: tc.objects, platformDir: platformDir}
+			svc := (&CAGRPCService{ca: mockCA}).WithCAObjectStores(testCAObjectStores(tc.objects, platformDir))
 
 			resp, err := svc.VerifyCertificate(context.Background(), &platformv1.VerifyCertificateRequest{
 				CertificateDer:   leafCert.Raw,

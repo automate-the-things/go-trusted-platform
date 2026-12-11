@@ -27,8 +27,8 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/api/internal/caverify"
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/internal/caverify"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -60,12 +60,11 @@ type CAGRPCService struct {
 	// ca is the CA this service serves. InitCA swaps it at run time, so
 	// every read after construction goes through authority() and every
 	// write through setAuthority(); caMu guards it.
-	ca         quicbaasca.CACertificateAuthority
-	caMu       sync.RWMutex
-	objStorage objectstorage.Client
-	// platformDir roots the per-CA object stores (<platformDir>/ca/<cn>)
-	// the issuing CA persists its revocation records in.
-	platformDir string
+	ca   quicbaasca.CACertificateAuthority
+	caMu sync.RWMutex
+	// caStores is the CA SDK's per-CA object store factory, the one the
+	// issuing CA persists its revocation records through.
+	caStores quicbaasca.ObjectStoreFactoryFunc
 	// kms holds the keys SignCSR certifies; without it SignCSR fails closed.
 	kms issuance.KMS
 	// initCA brings the CA up for InitCA; nil leaves InitCA refusing.
@@ -126,10 +125,10 @@ func (s *CAGRPCService) CAHolder() *CAHolder {
 	return s.holder
 }
 
-// WithPlatformDir sets the platform directory the per-CA object stores
-// are rooted at, and returns s.
-func (s *CAGRPCService) WithPlatformDir(dir string) *CAGRPCService {
-	s.platformDir = dir
+// WithCAObjectStores sets the CA SDK's per-CA object store factory
+// (App.CAObjectStores) revocation records are read through, and returns s.
+func (s *CAGRPCService) WithCAObjectStores(f quicbaasca.ObjectStoreFactoryFunc) *CAGRPCService {
+	s.caStores = f
 	return s
 }
 
@@ -153,13 +152,14 @@ func (s *CAGRPCService) TrustAnchor() AKTrustAnchor {
 	return ca
 }
 
-// NewCAGRPCService creates a new CA gRPC service instance.
-func NewCAGRPCService(logger *logging.Logger, ca quicbaasca.CACertificateAuthority, objStorage objectstorage.Client) *CAGRPCService {
+// NewCAGRPCService creates a new CA gRPC service instance. The object storage
+// argument is unused: revocation records are read through the CA's own
+// object store factory (WithCAObjectStores).
+func NewCAGRPCService(logger *logging.Logger, ca quicbaasca.CACertificateAuthority, _ objectstorage.Client) *CAGRPCService {
 	return &CAGRPCService{
-		logger:     logger,
-		ca:         ca,
-		objStorage: objStorage,
-		trustPath:  defaultCATrustInstallPath,
+		logger:    logger,
+		ca:        ca,
+		trustPath: defaultCATrustInstallPath,
 	}
 }
 
@@ -548,7 +548,7 @@ func (s *CAGRPCService) VerifyCertificate(ctx context.Context, req *platformv1.V
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-	result := caverify.Verify(ctx, ca, caverify.PlatformResolver(ca, caverify.CAStores(s.objStorage, s.platformDir)), caverify.Request{
+	result := caverify.Verify(ctx, ca, caverify.PlatformResolver(ca, caverify.StoresFrom(s.caStores)), caverify.Request{
 		Cert:             cert,
 		TrustedRoots:     extraRoots,
 		VerifyExpiration: req.GetVerifyExpiration(),

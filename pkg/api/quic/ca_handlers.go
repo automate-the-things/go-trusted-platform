@@ -41,20 +41,19 @@ const (
 
 // CAHandler handles Certificate Authority operations over QUIC
 type CAHandler struct {
-	ca         quicbaasca.CACertificateAuthority
-	source     func() quicbaasca.CACertificateAuthority
-	logger     *logging.Logger
-	objStorage objectstorage.Client
-	// platformDir roots the per-CA object stores (<platformDir>/ca/<cn>)
-	// the issuing CA persists its revocation records in.
-	platformDir string
-	kms         issuance.KMS
+	ca     quicbaasca.CACertificateAuthority
+	source func() quicbaasca.CACertificateAuthority
+	logger *logging.Logger
+	// caStores is the CA SDK's per-CA object store factory, the one the
+	// issuing CA persists its revocation records through.
+	caStores quicbaasca.ObjectStoreFactoryFunc
+	kms      issuance.KMS
 }
 
-// WithPlatformDir sets the platform directory the per-CA object stores are
-// rooted at, and returns h.
-func (h *CAHandler) WithPlatformDir(dir string) *CAHandler {
-	h.platformDir = dir
+// WithCAObjectStores sets the CA SDK's per-CA object store factory
+// (App.CAObjectStores) revocation records are read through, and returns h.
+func (h *CAHandler) WithCAObjectStores(f quicbaasca.ObjectStoreFactoryFunc) *CAHandler {
+	h.caStores = f
 	return h
 }
 
@@ -64,12 +63,12 @@ func (h *CAHandler) WithPlatformDir(dir string) *CAHandler {
 var CASignCSRPermission = OpcodePermission{Resource: "ca", Action: actionSignCSR}
 
 // NewCAHandler creates a new CA handler.
-// objStorage may be nil; if nil, the revocation object-store check is skipped.
-func NewCAHandler(logger *logging.Logger, ca quicbaasca.CACertificateAuthority, objStorage objectstorage.Client) *CAHandler {
+// The object storage argument is unused: revocation records are read through
+// the CA's own object store factory (WithCAObjectStores).
+func NewCAHandler(logger *logging.Logger, ca quicbaasca.CACertificateAuthority, _ objectstorage.Client) *CAHandler {
 	return &CAHandler{
-		ca:         ca,
-		logger:     logger,
-		objStorage: objStorage,
+		ca:     ca,
+		logger: logger,
 	}
 }
 
@@ -763,7 +762,7 @@ func (h *CAHandler) handleVerify(ctx context.Context, req *quicwire.Request) *qu
 	// The shared decision every transport returns (docs/SPEC.md parity):
 	// supplied roots anchor chains, and a revocation the platform recorded
 	// is reported even when the chain fails on time alone.
-	result := caverify.Verify(ctx, h.ca, caverify.PlatformResolver(h.ca, caverify.CAStores(h.objStorage, h.platformDir)), caverify.Request{
+	result := caverify.Verify(ctx, h.ca, caverify.PlatformResolver(h.ca, caverify.StoresFrom(h.caStores)), caverify.Request{
 		Cert:             cert,
 		TrustedRoots:     roots,
 		VerifyExpiration: verifyReq.VerifyExpiration,

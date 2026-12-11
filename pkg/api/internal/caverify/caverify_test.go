@@ -17,7 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
+	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 )
 
 // tcgEKCertificate is the TCG EK certificate key purpose (2.23.133.8.1).
@@ -115,7 +116,7 @@ func TestVerify_RevokedIntermediateRevokesLeaf(t *testing.T) {
 	// Only the intermediate is revoked, recorded in the root's store; the
 	// leaf itself is in good standing with the intermediate.
 	stores := storesOf(map[string]fakeStore{
-		"Platform Root": {RevocationRecordKey(inter.cert.SerialNumber): true},
+		"Platform Root": {revocationRecordKey(inter.cert.SerialNumber): true},
 	})
 	res := Verify(context.Background(), ca, PlatformResolver(ca, stores), req)
 	if res.Valid || !res.Revoked {
@@ -159,7 +160,7 @@ func TestVerify_ExpiredRevokedLeafStaysRevoked(t *testing.T) {
 	}
 
 	stores := storesOf(map[string]fakeStore{
-		"Platform Intermediate": {RevocationRecordKey(leaf.SerialNumber): true},
+		"Platform Intermediate": {revocationRecordKey(leaf.SerialNumber): true},
 	})
 	res := Verify(context.Background(), ca, PlatformResolver(ca, stores), req)
 	if res.Valid || !res.Revoked || !slices.Contains(res.Errors, "certificate has been revoked") {
@@ -279,16 +280,39 @@ func TestParseTrustedRoots_RejectsEndEntity(t *testing.T) {
 	}
 }
 
-// stubObjectClient is a non-nil objectstorage.Client; CAStores must not reach
-// any of its methods when it has no platform directory to scope the store to.
-type stubObjectClient struct{ objectstorage.Client }
-
-func TestCAStores_EmptyPlatformDirIsNil(t *testing.T) {
-	if got := CAStores(&stubObjectClient{}, ""); got != nil {
-		t.Fatalf("CAStores(client, \"\") = non-nil; an unscoped /ca/<cn> store would answer \"not revoked\" from nothing")
+func TestStoresFrom_NoStoreIsUndetermined(t *testing.T) {
+	if got := StoresFrom(nil); got != nil {
+		t.Fatalf("StoresFrom(nil) = non-nil, want nil")
 	}
-	if got := CAStores(&stubObjectClient{}, "/var/lib/platform"); got == nil {
-		t.Fatalf("CAStores(client, dir) = nil, want a store factory")
+
+	root := issue(t, "Platform Root", nil, true, nil, nil)
+	leaf := issue(t, "leaf.example.com", root, false, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, nil)
+	ca := &fakeCA{root: root.cert, issuing: root.cert}
+	req := Request{Cert: leaf.cert, VerifyRevocation: true}
+
+	factories := map[string]quicbaasca.ObjectStoreFactoryFunc{
+		"factory error": func(string) (xkmssdk.ObjectStorage, error) {
+			return nil, errors.New("object storage unavailable")
+		},
+		"no store": func(string) (xkmssdk.ObjectStorage, error) { return nil, nil },
+	}
+	for name, factory := range factories {
+		t.Run(name, func(t *testing.T) {
+			stores := StoresFrom(factory)
+			if stores == nil {
+				t.Fatalf("StoresFrom(factory) = nil, want a locator")
+			}
+			if got := stores("Platform Root"); got != nil {
+				t.Fatalf("stores(cn) = %v, want nil", got)
+			}
+			res := Verify(context.Background(), ca, PlatformResolver(ca, stores), req)
+			if res.Valid || res.Revoked {
+				t.Fatalf("Valid=%v Revoked=%v errors=%v, want undetermined, never \"not revoked\"", res.Valid, res.Revoked, res.Errors)
+			}
+			if !slices.Contains(res.Errors, ErrRevocationUndetermined.Error()) || res.RevocationErr == nil {
+				t.Fatalf("errors=%v RevocationErr=%v, want %q", res.Errors, res.RevocationErr, ErrRevocationUndetermined)
+			}
+		})
 	}
 }
 
@@ -379,7 +403,7 @@ func TestIssuingCASource_DurableSourceDecides(t *testing.T) {
 		return der
 	}
 
-	withRecord := storesOf(map[string]fakeStore{"Durable Root": {RevocationRecordKey(leaf.cert.SerialNumber): true}})
+	withRecord := storesOf(map[string]fakeStore{"Durable Root": {revocationRecordKey(leaf.cert.SerialNumber): true}})
 	if revoked, err := issuingCASource(ca, withRecord, root.cert)(ctx, leaf.cert); err != nil || !revoked {
 		t.Errorf("store record: revoked=%v err=%v, want revoked", revoked, err)
 	}
@@ -447,7 +471,7 @@ func TestVerify_SelfAnchoredSubordinateCAKeepsRevocation(t *testing.T) {
 	}
 
 	stores := storesOf(map[string]fakeStore{
-		"Platform Root": {RevocationRecordKey(sub.cert.SerialNumber): true},
+		"Platform Root": {revocationRecordKey(sub.cert.SerialNumber): true},
 	})
 	res := Verify(context.Background(), ca, PlatformResolver(ca, stores), req)
 	if res.Valid || !res.Revoked {
@@ -478,7 +502,7 @@ func TestVerify_SuppliedIntermediateKeepsItsRevocation(t *testing.T) {
 	}
 
 	stores := storesOf(map[string]fakeStore{
-		"Platform Root": {RevocationRecordKey(inter.cert.SerialNumber): true},
+		"Platform Root": {revocationRecordKey(inter.cert.SerialNumber): true},
 	})
 	res := Verify(context.Background(), ca, PlatformResolver(ca, stores), req)
 	if res.Valid || !res.Revoked {
@@ -566,7 +590,7 @@ func TestVerify_RevokedLeafOutlivingExpiredIssuerStaysRevoked(t *testing.T) {
 	}
 
 	stores := storesOf(map[string]fakeStore{
-		"Platform Intermediate": {RevocationRecordKey(leaf.cert.SerialNumber): true},
+		"Platform Intermediate": {revocationRecordKey(leaf.cert.SerialNumber): true},
 	})
 	res := Verify(context.Background(), ca, PlatformResolver(ca, stores), req)
 	if res.Valid || !res.Revoked || !slices.Contains(res.Errors, "certificate has been revoked") {
@@ -628,7 +652,7 @@ func TestVerify_SuppliedIntermediateOutlivingExpiredRootKeepsItsRevocation(t *te
 	}
 
 	stores := storesOf(map[string]fakeStore{
-		"Platform Root": {RevocationRecordKey(inter.cert.SerialNumber): true},
+		"Platform Root": {revocationRecordKey(inter.cert.SerialNumber): true},
 	})
 	res := Verify(context.Background(), ca, PlatformResolver(ca, stores), req)
 	if res.Valid || !res.Revoked {
@@ -684,7 +708,7 @@ func TestVerify_ReportedChainIsTheVerifiedTrustPath(t *testing.T) {
 	}
 
 	stores := storesOf(map[string]fakeStore{
-		"Platform Root": {RevocationRecordKey(inter.cert.SerialNumber): true},
+		"Platform Root": {revocationRecordKey(inter.cert.SerialNumber): true},
 	})
 	if rev := Verify(context.Background(), ca, PlatformResolver(ca, stores), req); rev.Valid || !rev.Revoked {
 		t.Fatalf("root revoked the anchor: Valid=%v Revoked=%v errors=%v, want revoked", rev.Valid, rev.Revoked, rev.Errors)

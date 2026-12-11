@@ -125,14 +125,13 @@ const (
 // It wraps the quicbaasca.CACertificateAuthority interface to provide gRPC access to CA operations.
 type CAGRPCService struct {
 	platformv1.UnimplementedCAServiceServer
-	logger     *logging.Logger
-	ca         quicbaasca.CACertificateAuthority
-	objStorage objectstorage.Client
+	logger *logging.Logger
+	ca     quicbaasca.CACertificateAuthority
 	// kms holds the keys SignCSR certifies; without it SignCSR fails closed.
 	kms issuance.KMS
-	// platformDir locates each CA's object store (<platformDir>/ca/<cn>),
-	// where the CA persists its revocation records.
-	platformDir string
+	// caStores is the CA SDK's per-CA object store factory, the one the CA
+	// persists its revocation records through.
+	caStores quicbaasca.ObjectStoreFactoryFunc
 }
 
 // WithKMS sets the KMS whose keys SignCSR certifies, and returns s.
@@ -141,10 +140,10 @@ func (s *CAGRPCService) WithKMS(kms issuance.KMS) *CAGRPCService {
 	return s
 }
 
-// WithPlatformDir sets the platform directory the per-CA object stores live
-// under, and returns s.
-func (s *CAGRPCService) WithPlatformDir(dir string) *CAGRPCService {
-	s.platformDir = dir
+// WithCAObjectStores sets the CA SDK's per-CA object store factory
+// (App.CAObjectStores) revocation records are read through, and returns s.
+func (s *CAGRPCService) WithCAObjectStores(f quicbaasca.ObjectStoreFactoryFunc) *CAGRPCService {
+	s.caStores = f
 	return s
 }
 
@@ -153,12 +152,11 @@ func (s *CAGRPCService) WithPlatformDir(dir string) *CAGRPCService {
 func NewCAGRPCService(
 	logger *logging.Logger,
 	ca quicbaasca.CACertificateAuthority,
-	objStorage objectstorage.Client,
+	_ objectstorage.Client, // unused: records are read through WithCAObjectStores
 ) *CAGRPCService {
 	return &CAGRPCService{
-		logger:     logger,
-		ca:         ca,
-		objStorage: objStorage,
+		logger: logger,
+		ca:     ca,
 	}
 }
 
@@ -662,7 +660,7 @@ func (s *CAGRPCService) VerifyCertificate(
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-	result := caverify.Verify(ctx, s.ca, caverify.PlatformResolver(s.ca, caverify.CAStores(s.objStorage, s.platformDir)), caverify.Request{
+	result := caverify.Verify(ctx, s.ca, caverify.PlatformResolver(s.ca, caverify.StoresFrom(s.caStores)), caverify.Request{
 		Cert:             cert,
 		TrustedRoots:     extraRoots,
 		VerifyExpiration: req.GetVerifyExpiration(),
