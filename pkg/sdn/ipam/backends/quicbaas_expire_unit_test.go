@@ -71,3 +71,65 @@ func TestQuicBaaSBackend_EntityExpireInactive_FailedSaveReported(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, expired, 1)
 }
+
+// TestQuicBaaSBackend_EntityAllocate_ReusesExpiredAddress: an expired
+// record keeps its entity, and with it the unique Address index entry.
+// Allocate hands the address out again: the expired record gives way before
+// the claim, so the address is neither lost nor the pool reported exhausted.
+func TestQuicBaaSBackend_EntityAllocate_ReusesExpiredAddress(t *testing.T) {
+	ctx := context.Background()
+
+	expireAll := func(t *testing.T, backend *QuicBaaSBackend, poolID string, want netip.Addr) {
+		t.Helper()
+		time.Sleep(2 * time.Millisecond)
+		expired, err := backend.ExpireInactive(ctx, poolID)
+		require.NoError(t, err)
+		require.Len(t, expired, 1)
+		require.Equal(t, want, expired[0].IP)
+		got, err := backend.GetAllocation(ctx, want)
+		require.NoError(t, err)
+		require.Equal(t, ipam.AllocationStatusExpired, got.Status)
+	}
+
+	t.Run("small window", func(t *testing.T) {
+		backend, _ := newEntityPoolBackend(t)
+		pool := entityTestPool("pool-r", "reuse", "10.59.0.0/24")
+		pool.RangeStart = netip.MustParseAddr("10.59.0.10")
+		pool.RangeEnd = netip.MustParseAddr("10.59.0.12")
+		pool.InactivityTimeout = time.Millisecond
+		require.NoError(t, backend.CreatePool(ctx, pool))
+
+		first, err := backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-r", DeviceID: "dev-1"})
+		require.NoError(t, err)
+		expireAll(t, backend, "pool-r", first.IP)
+
+		again, err := backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-r", DeviceID: "dev-2"})
+		require.NoError(t, err)
+		require.Equal(t, first.IP, again.IP, "the expired address is the first free one")
+		got, err := backend.GetAllocation(ctx, first.IP)
+		require.NoError(t, err)
+		require.Equal(t, ipam.AllocationStatusActive, got.Status)
+		require.Equal(t, "dev-2", got.DeviceID)
+	})
+
+	t.Run("one-address window", func(t *testing.T) {
+		backend, _ := newEntityPoolBackend(t)
+		pool := entityTestPool("pool-o", "one", "10.60.0.0/24")
+		pool.RangeStart = netip.MustParseAddr("10.60.0.10")
+		pool.RangeEnd = netip.MustParseAddr("10.60.0.10")
+		pool.InactivityTimeout = time.Millisecond
+		require.NoError(t, backend.CreatePool(ctx, pool))
+
+		first, err := backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-o", DeviceID: "dev-1"})
+		require.NoError(t, err)
+		expireAll(t, backend, "pool-o", first.IP)
+
+		again, err := backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-o", DeviceID: "dev-2"})
+		require.NoError(t, err, "the only address is expired, not taken")
+		require.Equal(t, first.IP, again.IP)
+		got, err := backend.GetAllocation(ctx, first.IP)
+		require.NoError(t, err)
+		require.Equal(t, ipam.AllocationStatusActive, got.Status)
+		require.Equal(t, "dev-2", got.DeviceID)
+	})
+}
