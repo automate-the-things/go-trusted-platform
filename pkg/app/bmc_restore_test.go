@@ -21,7 +21,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 )
 
 // ---------------------------------------------------------------------------
@@ -420,9 +422,36 @@ func TestBMCDeviceRefusalMarkers(t *testing.T) {
 			t.Errorf("%T does not mark itself a caller precondition", err)
 		}
 	}
-	var loadErr error = ErrBMCEnrollDeviceLoad{DeviceID: 9, Cause: errors.New("no such device")}
-	if n, ok := loadErr.(notFound); !ok || !n.BMCDeviceNotFound() {
-		t.Errorf("%T does not mark itself device-not-found", loadErr)
+	// A load that named no device is not found; the nil device a loader
+	// may return for a missing ID is too.
+	_, nilDevErr := resolveEnrollDevice(context.Background(),
+		func(context.Context, uint64) (*entities.Device, error) { return nil, nil },
+		nil, 9, "h")
+	var nilDevLoad ErrBMCEnrollDeviceLoad
+	if !errors.As(nilDevErr, &nilDevLoad) {
+		t.Fatalf("nil device: err = %T(%v), want ErrBMCEnrollDeviceLoad", nilDevErr, nilDevErr)
+	}
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"record_not_found", ErrBMCEnrollDeviceLoad{DeviceID: 9, Cause: datastore.ErrRecordNotFound}, true},
+		{"wrapped_record_not_found", ErrBMCEnrollDeviceLoad{DeviceID: 9, Cause: &device.WrappedError{Err: datastore.ErrRecordNotFound}}, true},
+		{"nil_device", nilDevLoad, true},
+		{"store_fault", ErrBMCEnrollDeviceLoad{DeviceID: 9, Cause: errors.New("datastore unavailable")}, false},
+		{"no_device_service", ErrBMCEnrollDeviceLoad{DeviceID: 9, Cause: &MessageError{Msg: "device service not available"}}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			n, ok := tc.err.(notFound)
+			if !ok {
+				t.Fatalf("%T has no BMCDeviceNotFound marker", tc.err)
+			}
+			if got := n.BMCDeviceNotFound(); got != tc.want {
+				t.Errorf("BMCDeviceNotFound() = %v, want %v (cause %v)", got, tc.want, tc.err)
+			}
+		})
 	}
 }
 
