@@ -1004,7 +1004,9 @@ func (s *BMCGRPCService) toGRPCError(operation string, err error) error {
 		return status.Error(codes.FailedPrecondition, noEnrolled.Error())
 	}
 	var deviceLoad app.ErrBMCEnrollDeviceLoad
-	if errors.As(err, &deviceLoad) {
+	// Only a load that named no device is not found; a datastore fault
+	// falls through to Internal.
+	if errors.As(err, &deviceLoad) && deviceLoad.BMCDeviceNotFound() {
 		return status.Error(codes.NotFound, deviceLoad.Error())
 	}
 	// A Redfish toggle the service accepted as a task that had not ended
