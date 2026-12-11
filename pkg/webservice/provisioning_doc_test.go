@@ -1,6 +1,7 @@
 package webservice
 
 import (
+	"net/netip"
 	"os"
 	"strings"
 	"testing"
@@ -9,6 +10,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 )
 
 // webUserDoc is the operator guide whose provisioning listener example an
@@ -55,5 +59,24 @@ func TestProvisioningSurface_DocumentedExampleLoads(t *testing.T) {
 	assert.NotZero(t, attrs.KeyAlgorithm)
 	assert.NotNil(t, attrs.Password, "the key has no password reference")
 	assert.NotEmpty(t, ws.Certificate.Subject.CommonName, "the certificate has no CN")
-	assert.NoError(t, ValidateProvisioningSurface(ws, testPlan(t)))
+	assert.NoError(t, ValidateProvisioningSurface(ws, documentedExamplePlan(t)))
+}
+
+// documentedExamplePlan is the plan the docs/web/user.md provisioning
+// example describes: environment 4 with the provisioning zone renumbered to
+// the documentation range (192.0.2.0/24) through an environment override,
+// the way reference sites renumber management and provisioning. The
+// example's bind-host, 192.0.2.1, is that zone's gateway.
+func documentedExamplePlan(t *testing.T) *netplan.Plan {
+	t.Helper()
+	plan, err := netplan.New(netplan.Environment{
+		ID:  4,
+		ULA: netip.MustParsePrefix("fd12:3456:789a::/48"),
+		Overrides: []netplan.Override{{
+			Zone:   zone.ZoneProvisioning,
+			Subnet: netip.MustParsePrefix("192.0.2.0/24"),
+		}},
+	}, zone.Defaults())
+	require.NoError(t, err)
+	return plan
 }
