@@ -237,10 +237,13 @@ func issuingCASource(ca PlatformCA, stores StoreFor, issuer *x509.Certificate) S
 	record := recordSource(stores, issuer)
 	return func(ctx context.Context, cert *x509.Certificate) (bool, error) {
 		var failures []error
-		answered := false
-		// The revocation record the CA SDK writes to the issuing CA's own
-		// object store survives a reload, like the CRL; an in-memory
-		// IsRevoked answer alone does not.
+		// Only a durable source can clear a certificate: the revocation
+		// record the CA SDK writes to the issuing CA's own object store,
+		// and a published CRL, both survive a reload. An in-memory IsRevoked
+		// negative does not (a serial revoked before a reload reads as not
+		// revoked), so it may report revoked but never counts as an answer.
+		durable := false
+		inMemory := false
 		if stores != nil {
 			revoked, err := record(ctx, cert)
 			switch {
@@ -249,7 +252,7 @@ func issuingCASource(ca PlatformCA, stores StoreFor, issuer *x509.Certificate) S
 			case revoked:
 				return true, nil
 			default:
-				answered = true
+				durable = true
 			}
 		}
 		if c, ok := ca.(revokedChecker); ok {
@@ -260,7 +263,7 @@ func issuingCASource(ca PlatformCA, stores StoreFor, issuer *x509.Certificate) S
 			case revoked:
 				return true, nil
 			default:
-				answered = true
+				inMemory = true
 			}
 		}
 		if c, ok := ca.(crlPublisher); ok {
@@ -271,13 +274,16 @@ func issuingCASource(ca PlatformCA, stores StoreFor, issuer *x509.Certificate) S
 			case revoked:
 				return true, nil
 			case published:
-				answered = true
+				durable = true
 			}
 		}
 		if len(failures) > 0 {
 			return false, errors.Join(failures...)
 		}
-		if !answered {
+		if !durable {
+			if inMemory {
+				return false, errors.New("no durable revocation source answered")
+			}
 			return false, errors.New("the issuing CA offers no revocation lookup")
 		}
 		return false, nil
