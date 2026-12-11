@@ -3502,12 +3502,47 @@ func (app *App) VerifyLocalQuote(
 // factories. The operator's require-key-password setting is not forwarded
 // while the pinned go-xkms drops the CA key password when it rebuilds the
 // identity (go-xkms #1768, #833).
+//
+// Every CA key is routed by StoreType through BackendForStore (required since
+// go-quicbaas v0.16.2). The platform keeps one QuicBaaS-backed key store per
+// CA, so BackendForStore answers that same store for every StoreType, and
+// KeyStoreFactory shares it rather than building a second one.
 func (app *App) caParams(storeFactory *CAStoreFactory) *quicbaasca.Params {
+	keyStores := sharedKeyStoreFactory(keyStoreFactoryAdapter(storeFactory))
 	return &quicbaasca.Params{
 		Identity:           app.CAConfig.Identity,
-		KeyStoreFactory:    keyStoreFactoryAdapter(storeFactory),
+		KeyStoreFactory:    keyStores,
+		BackendForStore:    backendForStoreAdapter(keyStores),
 		CertStoreFactory:   certStoreFactoryAdapter(storeFactory),
 		ObjectStoreFactory: objectStoreFactoryAdapter(storeFactory),
+	}
+}
+
+// sharedKeyStoreFactory memoizes factory per CA common name, so every caller
+// resolving the same CA gets the same key store.
+func sharedKeyStoreFactory(factory quicbaasca.KeyStoreFactoryFunc) quicbaasca.KeyStoreFactoryFunc {
+	var mu sync.Mutex
+	stores := make(map[string]xkmsbackend.Backend)
+	return func(cn string) (xkmsbackend.Backend, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if ks, ok := stores[cn]; ok {
+			return ks, nil
+		}
+		ks, err := factory(cn)
+		if err != nil {
+			return nil, err
+		}
+		stores[cn] = ks
+		return ks, nil
+	}
+}
+
+// backendForStoreAdapter answers the CA's key store for every StoreType: the
+// platform keeps all CA keys in one QuicBaaS-backed store per CA.
+func backendForStoreAdapter(keyStores quicbaasca.KeyStoreFactoryFunc) quicbaasca.BackendForStoreFunc {
+	return func(cn string, _ xkmssdk.StoreType) (xkmsbackend.Backend, error) {
+		return keyStores(cn)
 	}
 }
 
