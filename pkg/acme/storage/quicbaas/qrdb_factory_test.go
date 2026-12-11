@@ -532,7 +532,7 @@ func TestQRDBFactory_CertificateDAOIsPlainQRDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CertificateDAO: %v", err)
 	}
-	if err := dao.Save(context.Background(), &trustedca.ACMECertificateEntity{ID: 2}); err != nil {
+	if err := dao.Save(context.Background(), &trustedca.ACMECertificateEntity{NumericID: 2}); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 	if store.putIfAbsentCalls != 0 || store.putCount("acme_certificates/2") != 1 {
