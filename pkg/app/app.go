@@ -3351,7 +3351,11 @@ func (app *App) loadCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 	// through NewCA which auto-initializes both. We then re-load from
 	// storage via Load() to match the "lazy" (load existing) contract of
 	// this function.
-	root, intermediate, err := quicbaasca.NewCA(ctx, app.caParams(storeFactory))
+	params, err := app.caParams(storeFactory)
+	if err != nil {
+		return nil, &WrappedError{Msg: "failed to create CA", Err: err}
+	}
+	root, intermediate, err := quicbaasca.NewCA(ctx, params)
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to create CA", Err: err}
 	}
@@ -3444,7 +3448,11 @@ func (app *App) initCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 	// per CA CN at platformDir/ca/<cn>/).
 	storeFactory := NewCAStoreFactory(app, app.PlatformDir, app.Storage, soPIN, userPIN)
 
-	root, intermediate, err := quicbaasca.NewCA(ctx, app.caParams(storeFactory))
+	params, err := app.caParams(storeFactory)
+	if err != nil {
+		return nil, &WrappedError{Msg: "failed to create CA", Err: err}
+	}
+	root, intermediate, err := quicbaasca.NewCA(ctx, params)
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to create CA", Err: err}
 	}
@@ -3507,15 +3515,35 @@ func (app *App) VerifyLocalQuote(
 // go-quicbaas v0.16.2). The platform keeps one QuicBaaS-backed key store per
 // CA, so BackendForStore answers that same store for every StoreType, and
 // KeyStoreFactory shares it rather than building a second one.
-func (app *App) caParams(storeFactory *CAStoreFactory) *quicbaasca.Params {
+func (app *App) caParams(storeFactory *CAStoreFactory) (*quicbaasca.Params, error) {
 	keyStores := sharedKeyStoreFactory(keyStoreFactoryAdapter(storeFactory))
+	revocations, err := app.caRevocationStore(storeFactory)
+	if err != nil {
+		return nil, err
+	}
 	return &quicbaasca.Params{
 		Identity:           app.CAConfig.Identity,
 		KeyStoreFactory:    keyStores,
 		BackendForStore:    backendForStoreAdapter(keyStores),
 		CertStoreFactory:   certStoreFactoryAdapter(storeFactory),
 		ObjectStoreFactory: objectStoreFactoryAdapter(storeFactory),
+		RevocationStore:    revocations,
+	}, nil
+}
+
+// caRevocationStore returns the durable store the CA keeps its revocation
+// records in: a file store under <platformDir>/ca/revocations, or memory in
+// the test environment (matching the CA key and cert stores).
+func (app *App) caRevocationStore(storeFactory *CAStoreFactory) (xkmssdk.StorageBackend, error) {
+	if app.Environment == EnvTest {
+		return xkmssdk.NewStorageMemory(), nil
 	}
+	dir := filepath.Join(storeFactory.platformDir, "ca", "revocations")
+	store, err := xkmssdk.NewFileStorageBackend(dir)
+	if err != nil {
+		return nil, fmt.Errorf("ca revocation store %s: %w", dir, err)
+	}
+	return store, nil
 }
 
 // sharedKeyStoreFactory memoizes factory per CA common name, so every caller
