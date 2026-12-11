@@ -24,9 +24,9 @@ import (
 
 // threeNodeMembers is the member list every node of the test cluster carries.
 var threeNodeMembers = []string{
-	"1=10.0.1.1:63000",
-	"2=10.0.1.2:63000",
-	"3=10.0.1.3:63000",
+	"1=192.0.2.1:63000",
+	"2=192.0.2.2:63000",
+	"3=192.0.2.3:63000",
 }
 
 // clusterMemberConfig returns a valid configuration for member id of the
@@ -35,7 +35,7 @@ func clusterMemberConfig(t *testing.T, id uint64) *Config {
 	t.Helper()
 	cfg := TestConfig(t)
 	cfg.NodeID = id
-	cfg.RaftAddress = fmt.Sprintf("10.0.1.%d:63000", id)
+	cfg.RaftAddress = fmt.Sprintf("192.0.2.%d:63000", id)
 	cfg.JoinAddresses = append([]string(nil), threeNodeMembers...)
 	cfg.DeploymentID = 42
 	cfg.RaftTLSCertFile = fmt.Sprintf("/etc/trusted-platform/raft/node%d.crt", id)
@@ -114,15 +114,15 @@ func TestConfig_Validate_ClusterRequiresRaftTLS(t *testing.T) {
 
 func TestConfig_Validate_ClusterMalformedJoinAddress(t *testing.T) {
 	for _, entry := range []string{
-		"10.0.1.2:63000",   // the old seed form, with no member ID
-		"0=10.0.1.2:63000", // node IDs start at 1
-		"two=10.0.1.2:63000",
-		"-2=10.0.1.2:63000",
-		"2=10.0.1.2",
+		"192.0.2.2:63000",   // the old seed form, with no member ID
+		"0=192.0.2.2:63000", // node IDs start at 1
+		"two=192.0.2.2:63000",
+		"-2=192.0.2.2:63000",
+		"2=192.0.2.2",
 		"2=:63000",
-		"2=10.0.1.2:0",
-		"2=10.0.1.2:70000",
-		"2=10.0.1.2:raft",
+		"2=192.0.2.2:0",
+		"2=192.0.2.2:70000",
+		"2=192.0.2.2:raft",
 		"2=",
 	} {
 		t.Run(entry, func(t *testing.T) {
@@ -147,7 +147,7 @@ func TestConfig_Validate_ClusterAcceptsIPv6AndHostnameMembers(t *testing.T) {
 
 func TestConfig_Validate_ClusterDuplicateNodeID(t *testing.T) {
 	c := clusterMemberConfig(t, 1)
-	c.JoinAddresses[2] = "2=10.0.1.3:63000"
+	c.JoinAddresses[2] = "2=192.0.2.3:63000"
 
 	err := c.Validate()
 	var dupErr ErrRaftDuplicatePeer
@@ -161,8 +161,8 @@ func TestConfig_Validate_ClusterSelfMember(t *testing.T) {
 		name    string
 		members []string
 	}{
-		{"self missing", []string{"2=10.0.1.2:63000", "3=10.0.1.3:63000"}},
-		{"self at another address", []string{"1=10.0.1.9:63000", "2=10.0.1.2:63000", "3=10.0.1.3:63000"}},
+		{"self missing", []string{"2=192.0.2.2:63000", "3=192.0.2.3:63000"}},
+		{"self at another address", []string{"1=192.0.2.9:63000", "2=192.0.2.2:63000", "3=192.0.2.3:63000"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -173,7 +173,7 @@ func TestConfig_Validate_ClusterSelfMember(t *testing.T) {
 			var selfErr ErrRaftSelfPeer
 			require.ErrorAs(t, err, &selfErr)
 			assert.Equal(t, uint64(1), selfErr.NodeID)
-			assert.Contains(t, err.Error(), `"1=10.0.1.1:63000"`)
+			assert.Contains(t, err.Error(), `"1=192.0.2.1:63000"`)
 		})
 	}
 }
