@@ -47,11 +47,11 @@ type mockAllocator struct {
 func newMockAllocator() *mockAllocator {
 	return &mockAllocator{
 		allocations: make(map[string]*ipam.Allocation),
-		nextIP:      netip.MustParseAddr("192.168.1.100"),
+		nextIP:      netip.MustParseAddr("192.0.2.100"),
 		pool: &ipam.Pool{
 			ID:   "test-pool",
 			Name: "Test Pool",
-			CIDR: netip.MustParsePrefix("192.168.1.0/24"),
+			CIDR: netip.MustParsePrefix("192.0.2.0/24"),
 		},
 	}
 }
@@ -249,7 +249,7 @@ func testServerConfig() *ServerConfig {
 				PoolID:  "test-pool",
 				Options: DHCPOptions{
 					SubnetMask: net.IPv4Mask(255, 255, 255, 0),
-					Router:     netip.MustParseAddr("192.168.1.1"),
+					Router:     netip.MustParseAddr("192.0.2.1"),
 					DNS:        []netip.Addr{netip.MustParseAddr("8.8.8.8")},
 					DomainName: "example.com",
 					LeaseTime:  24 * time.Hour,
@@ -312,7 +312,7 @@ func TestCoreDHCPServer_GetLease(t *testing.T) {
 
 		// Manually add a lease
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 		lease := &Lease{
 			IP:    ip,
 			MAC:   mac,
@@ -366,7 +366,7 @@ func TestCoreDHCPServer_GetLeaseByIP(t *testing.T) {
 		srv, _ := NewCoreDHCPServer(cfg, allocator)
 
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 		lease := &Lease{
 			IP:    ip,
 			MAC:   mac,
@@ -386,7 +386,7 @@ func TestCoreDHCPServer_GetLeaseByIP(t *testing.T) {
 
 		srv, _ := NewCoreDHCPServer(cfg, allocator)
 
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 		_, ok := srv.GetLeaseByIP(ip)
 		assert.False(t, ok)
 	})
@@ -411,7 +411,7 @@ func TestCoreDHCPServer_ListLeases(t *testing.T) {
 
 		// Add multiple leases
 		macs := []string{"00:11:22:33:44:01", "00:11:22:33:44:02", "00:11:22:33:44:03"}
-		ips := []string{"192.168.1.101", "192.168.1.102", "192.168.1.103"}
+		ips := []string{"192.0.2.101", "192.0.2.102", "192.0.2.103"}
 		states := []LeaseState{LeaseStateActive, LeaseStateActive, LeaseStateReleased}
 
 		for i := 0; i < 3; i++ {
@@ -450,7 +450,7 @@ func TestCoreDHCPServer_ReleaseLease(t *testing.T) {
 		srv, _ := NewCoreDHCPServer(cfg, allocator, WithCoreDHCPLogger(testLogger()))
 
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 		lease := &Lease{
 			IP:     ip,
 			MAC:    mac,
@@ -497,7 +497,7 @@ func TestCoreDHCPServer_ReleaseLease(t *testing.T) {
 		srv, _ := NewCoreDHCPServer(cfg, allocator, WithCoreDHCPLogger(testLogger()))
 
 		mac, _ := net.ParseMAC("00:11:22:33:44:56")
-		ip := netip.MustParseAddr("192.168.1.101")
+		ip := netip.MustParseAddr("192.0.2.101")
 		lease := &Lease{
 			IP:     ip,
 			MAC:    mac,
@@ -561,7 +561,7 @@ func TestCoreDHCPServer_ExpireLeases(t *testing.T) {
 
 		// Add active lease
 		mac1, _ := net.ParseMAC("00:11:22:33:44:01")
-		ip1 := netip.MustParseAddr("192.168.1.101")
+		ip1 := netip.MustParseAddr("192.0.2.101")
 		lease1 := &Lease{
 			IP:        ip1,
 			MAC:       mac1,
@@ -573,7 +573,7 @@ func TestCoreDHCPServer_ExpireLeases(t *testing.T) {
 
 		// Add expired lease
 		mac2, _ := net.ParseMAC("00:11:22:33:44:02")
-		ip2 := netip.MustParseAddr("192.168.1.102")
+		ip2 := netip.MustParseAddr("192.0.2.102")
 		lease2 := &Lease{
 			IP:        ip2,
 			MAC:       mac2,

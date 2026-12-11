@@ -69,8 +69,8 @@ func TestNode_Clone(t *testing.T) {
 		now := time.Now()
 		original := &Node{
 			ID:          42,
-			Address:     "192.168.1.10:8080",
-			RaftAddress: "192.168.1.10:9000",
+			Address:     "192.0.2.10:8080",
+			RaftAddress: "192.0.2.10:9000",
 			IsLeader:    true,
 			State:       NodeStateHealthy,
 			LastSeen:    now,
@@ -469,8 +469,8 @@ func TestExtendedNode_Clone(t *testing.T) {
 		now := time.Now()
 		original := &ExtendedNode{
 			ID:          42,
-			Address:     "192.168.1.10:8080",
-			RaftAddress: "192.168.1.10:9000",
+			Address:     "192.0.2.10:8080",
+			RaftAddress: "192.0.2.10:9000",
 			State:       ExtNodeStateHealthy,
 			IsLeader:    true,
 			LastSeen:    now,
@@ -515,8 +515,8 @@ func TestExtendedNode_ToBaseNode(t *testing.T) {
 		now := time.Now()
 		extended := &ExtendedNode{
 			ID:          42,
-			Address:     "192.168.1.10:8080",
-			RaftAddress: "192.168.1.10:9000",
+			Address:     "192.0.2.10:8080",
+			RaftAddress: "192.0.2.10:9000",
 			State:       ExtNodeStateHealthy,
 			IsLeader:    true,
 			LastSeen:    now,

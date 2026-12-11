@@ -30,6 +30,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -178,8 +179,30 @@ func init() {
 	templatedRouteTable[enroll] = bmcRoute("/api/v1/bmc/{profileID}/enroll", http.MethodPost)
 	templatedRouteTable[restore] = bmcRoute("/api/v1/bmc/{profileID}/cert/restore", http.MethodPost)
 
-	// EnrollBMC sends its optional bools under the pb names, which the
-	// daemon reads as is; only the certificate replacement needs an encoder.
+	// EnrollBMC sends its optional bools, when set, under the pb names the
+	// daemon reads as is, and device_id as the decimal string its
+	// EnrollRequest reads (json ",string"); the profile ID is in the path.
+	restRequestEncoders[enroll] = requestEncoder(enroll,
+		func(r *platformv1.BMCEnrollRequest) (map[string]interface{}, error) {
+			body := map[string]interface{}{}
+			if r.ReplaceCertificate != nil {
+				body["replace_certificate"] = r.GetReplaceCertificate()
+			}
+			if r.RotatePassword != nil {
+				body["rotate_password"] = r.GetRotatePassword()
+			}
+			if r.DnsRegister != nil {
+				body["dns_register"] = r.GetDnsRegister()
+			}
+			if r.DanePublish != nil {
+				body["dane_publish"] = r.GetDanePublish()
+			}
+			if id := r.GetDeviceId(); id != 0 {
+				body["device_id"] = strconv.FormatUint(id, 10)
+			}
+			return body, nil
+		})
+
 	restRequestEncoders[replaceCert] = requestEncoder(replaceCert,
 		func(r *platformv1.BMCReplaceWebCertificateRequest) (map[string]interface{}, error) {
 			if len(r.GetCertPem()) == 0 || len(r.GetKeyPem()) == 0 {
