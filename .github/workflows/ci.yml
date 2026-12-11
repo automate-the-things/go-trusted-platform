@@ -3020,10 +3020,21 @@ jobs:
       - name: Name the integration image
         run: echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"
 
+      # #2896: the LAN registry speaks plain HTTP. Without a buildkitd
+      # registry config marking it http, the registry layer cache import
+      # and export fail on the HTTPS handshake (behind ignore-error) and
+      # every self-hosted build runs cold. The config is written here at run
+      # time from IT_REGISTRY, never committed; with no LAN registry the
+      # builder is created as the other jobs'.
       - name: Prepare the project's BuildKit builder
         run: |
+          buildkitd_config=()
+          if [ -n "${IT_REGISTRY:-}" ]; then
+            printf '[registry."%s"]\n  http = true\n' "$IT_REGISTRY" > "$RUNNER_TEMP/buildkitd.toml"
+            buildkitd_config=(--buildkitd-config "$RUNNER_TEMP/buildkitd.toml")
+          fi
           docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1 ||
-            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
+            docker buildx create --name "$BUILDX_BUILDER" "${buildkitd_config[@]}" --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
             docker buildx inspect "$BUILDX_BUILDER" >/dev/null
           docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
             docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
@@ -3178,12 +3189,15 @@ jobs:
             # #2896: a self-hosted runner's builder is new each run, so the
             # stages before `COPY . /workspace` come from a registry layer cache
             # on the LAN registry. The build's registry credential goes, as the
-            # push step's, into a Docker config made for this build under
-            # RUNNER_TEMP (no registry login command), which links the runner's
-            # contexts/ and buildx/ so the build reaches this run's builder and
-            # daemon. A missing cache tag or an unreachable registry costs a
-            # cold build, never the job: BuildKit warns on a failed import, and
-            # ignore-error=true makes a failed export a warning.
+            # push step's, into a Docker config scripts/ci-docker-config.sh
+            # makes for this build under RUNNER_TEMP (no registry login
+            # command), which links the runner's contexts/ and buildx/ so the
+            # build reaches this run's builder and daemon. The builder is
+            # configured for the plain-HTTP registry (Prepare the project's
+            # BuildKit builder). A missing cache tag, an unreachable registry
+            # or a rejected credential costs a cold build, never the job:
+            # BuildKit warns on a failed import, and ignore-error=true makes a
+            # failed export a warning.
             registry_config=
             if [ -z "$IT_CACHE_FROM" ] && [ -n "${IT_REGISTRY:-}" ] && [ -n "$IT_LAYER_CACHE_KEY" ]; then
               cache_ref="$IT_REGISTRY/go-trusted-platform/it-cache:$IT_LAYER_CACHE_KEY"
@@ -3191,26 +3205,8 @@ jobs:
               if [ "$IT_LAYER_CACHE_WRITE" = 1 ]; then
                 IT_CACHE_TO="type=registry,ref=$cache_ref,mode=max,ignore-error=true"
               fi
-              registry_config=$(mktemp -d "$RUNNER_TEMP/docker-config.XXXXXX") || exit 1
+              registry_config=$(scripts/ci-docker-config.sh "$IT_REGISTRY") || exit 1
               trap 'image_unlock; rm -rf "$registry_config"' EXIT
-              docker_ctx=$(docker context show) || exit 1
-              docker_home=${DOCKER_CONFIG:-$HOME/.docker}
-              for d in contexts buildx; do
-                if [ -d "$docker_home/$d" ]; then
-                  ln -s "$docker_home/$d" "$registry_config/$d"
-                fi
-              done
-              json='' sep=''
-              if [ "$docker_ctx" != default ]; then
-                json="\"currentContext\": \"$docker_ctx\"" sep=", "
-              fi
-              if [ -n "$REGISTRY_USER" ] && [ -n "$REGISTRY_PASSWORD" ]; then
-                auth=$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_PASSWORD" | base64 | tr -d '\n') || exit 1
-                json="$json$sep\"auths\": {\"$IT_REGISTRY\": {\"auth\": \"$auth\"}}"
-              fi
-              if [ -n "$json" ]; then
-                (umask 077 && printf '{%s}\n' "$json" > "$registry_config/config.json") || exit 1
-              fi
             fi
             ${registry_config:+env DOCKER_CONFIG="$registry_config"} make docker-build-it ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" BUILDX_CLIENT_LOAD=1 IT_CACHE_FROM="$IT_CACHE_FROM" IT_CACHE_TO="$IT_CACHE_TO" IT_GOCACHE_CONTEXT="$IT_GOCACHE_CONTEXT"
             [ -z "$registry_config" ] || rm -rf "$registry_config"
@@ -3275,24 +3271,8 @@ jobs:
         run: |
           ref="$IT_REGISTRY/go-trusted-platform/it-image:${IT_LEASE_ID#sha256:}"
           source "$RUNNER_TEMP/image-lock.sh"
-          registry_config=$(mktemp -d "$RUNNER_TEMP/docker-config.XXXXXX") || exit 1
+          registry_config=$(scripts/ci-docker-config.sh "$IT_REGISTRY") || exit 1
           trap 'image_unlock; rm -rf "$registry_config"' EXIT
-          docker_ctx=$(docker context show) || exit 1
-          docker_home=${DOCKER_CONFIG:-$HOME/.docker}
-          if [ -d "$docker_home/contexts" ]; then
-            ln -s "$docker_home/contexts" "$registry_config/contexts"
-          fi
-          json='' sep=''
-          if [ "$docker_ctx" != default ]; then
-            json="\"currentContext\": \"$docker_ctx\"" sep=", "
-          fi
-          if [ -n "$REGISTRY_USER" ] && [ -n "$REGISTRY_PASSWORD" ]; then
-            auth=$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_PASSWORD" | base64 | tr -d '\n') || exit 1
-            json="$json$sep\"auths\": {\"$IT_REGISTRY\": {\"auth\": \"$auth\"}}"
-          fi
-          if [ -n "$json" ]; then
-            (umask 077 && printf '{%s}\n' "$json" > "$registry_config/config.json") || exit 1
-          fi
           image_lock go-trusted-platform-ci-image-lock 600 || exit 1
           docker tag "$IT_LEASE_ID" "$ref"
           image_unlock
@@ -3520,28 +3500,12 @@ jobs:
           [ -n "$IT_REGISTRY" ] || { echo "::warning::this runner receives no LAN registry; building this leg's image"; exit 0; }
           IT_IMAGE_REF="$IT_REGISTRY/go-trusted-platform/it-image:$IT_IMAGE_TAG"
           source "$RUNNER_TEMP/image-lock.sh"
-          registry_config=$(mktemp -d "$RUNNER_TEMP/docker-config.XXXXXX") || exit 1
-          trap 'image_unlock; rm -rf "$registry_config" "${pull_log:-}"' EXIT
-          pull_log=$(mktemp "$RUNNER_TEMP/pull-log.XXXXXX") || exit 1
-          if ! docker_ctx=$(docker context show); then
+          if ! registry_config=$(scripts/ci-docker-config.sh "${IT_IMAGE_REF%%/*}"); then
             echo "::warning::the runner's Docker context could not be read; building this leg's image"
             exit 0
           fi
-          docker_home=${DOCKER_CONFIG:-$HOME/.docker}
-          if [ -d "$docker_home/contexts" ]; then
-            ln -s "$docker_home/contexts" "$registry_config/contexts"
-          fi
-          json='' sep=''
-          if [ "$docker_ctx" != default ]; then
-            json="\"currentContext\": \"$docker_ctx\"" sep=", "
-          fi
-          if [ -n "$REGISTRY_USER" ] && [ -n "$REGISTRY_PASSWORD" ]; then
-            auth=$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_PASSWORD" | base64 | tr -d '\n') || true
-            json="$json$sep\"auths\": {\"${IT_IMAGE_REF%%/*}\": {\"auth\": \"$auth\"}}"
-          fi
-          if [ -n "$json" ]; then
-            (umask 077 && printf '{%s}\n' "$json" > "$registry_config/config.json") || true
-          fi
+          trap 'image_unlock; rm -rf "$registry_config" "${pull_log:-}"' EXIT
+          pull_log=$(mktemp "$RUNNER_TEMP/pull-log.XXXXXX") || exit 1
           # One pull per digest per daemon: the legs sharing a daemon take the
           # digest's pull lock in turn, and a leg after the first finds the
           # image there. Containerd fails a pull that races another on its ref
