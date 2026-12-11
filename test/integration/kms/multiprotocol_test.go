@@ -383,15 +383,11 @@ func testKeyStatus(t *testing.T, ctx context.Context, cmd KMSCommands, prefix st
 }
 
 // keyStatusSDKGapAdapters are the adapters whose key status update reaches
-// kms.Client.UpdateKeyStatus, which the pinned SDK's embedded transport
-// refuses (helpers.KMSKeyStatusSDKGap): every adapter, the CLI through
-// platformctl and the rest through the daemon's KMS adapter.
+// kms.Client.UpdateKeyStatus through the daemon's KMS adapter, which the
+// pinned SDK's embedded transport refuses (helpers.KMSKeyStatusSDKGap).
 var keyStatusSDKGapAdapters = map[string]bool{
-	"CLI":  true,
 	"gRPC": true,
-	"MCP":  true,
 	"QUIC": true,
-	"REST": true,
 	"Unix": true,
 }
 
@@ -1221,7 +1217,7 @@ func testSecretsRotate(t *testing.T, ctx context.Context, cmd KMSCommands, prefi
 		}
 
 		result, err := cmd.SecretsRotate(testCtx, rotateOpts)
-		if helpers.RequireSDKGapRefusal(t, cmd.Name(), helpers.SecretsSDKGapIssue, err) {
+		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
 			wantData = originalData
 			return
 		}
@@ -1247,7 +1243,7 @@ func testSecretsRotate(t *testing.T, ctx context.Context, cmd KMSCommands, prefi
 			NewData: []byte("data"),
 		}
 		_, err := cmd.SecretsRotate(testCtx, rotateOpts)
-		if helpers.RequireSDKGapRefusal(t, cmd.Name(), helpers.SecretsSDKGapIssue, err) {
+		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
 			return
 		}
 		require.Error(t, err, "SecretsRotate should fail for nonexistent secret")
@@ -1278,7 +1274,7 @@ func testSecretsVersions(t *testing.T, ctx context.Context, cmd KMSCommands, pre
 			NewData: []byte(fmt.Sprintf("version-%d-data", i)),
 		}
 		_, err := cmd.SecretsRotate(testCtx, rotateOpts)
-		if helpers.RequireSDKGapRefusal(t, cmd.Name(), helpers.SecretsSDKGapIssue, err) {
+		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
 			continue
 		}
 		if cmd.Name() != "CLI" && helpers.KnownGap(t, cmd.Name(), helpers.MethodSecretsRotate, err) {
@@ -1295,7 +1291,7 @@ func testSecretsVersions(t *testing.T, ctx context.Context, cmd KMSCommands, pre
 			return
 		}
 		result, err := cmd.SecretsVersions(testCtx, secretName, SecretsVersionsOptions{Limit: 10})
-		if helpers.RequireSDKGapRefusal(t, cmd.Name(), helpers.SecretsSDKGapIssue, err) {
+		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
 			return
 		}
 		require.NoError(t, err, "SecretsVersions should succeed")
@@ -1305,7 +1301,7 @@ func testSecretsVersions(t *testing.T, ctx context.Context, cmd KMSCommands, pre
 
 	t.Run("GetSpecificSecretVersion", func(t *testing.T) {
 		result, err := cmd.SecretsVersion(testCtx, secretName, 1)
-		if helpers.RequireSDKGapRefusal(t, cmd.Name(), helpers.SecretsSDKGapIssue, err) {
+		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
 			return
 		}
 		require.NoError(t, err, "SecretsVersion should succeed")
@@ -1329,20 +1325,13 @@ func testSecretsRollback(t *testing.T, ctx context.Context, cmd KMSCommands, pre
 	_, err := cmd.SecretsStore(testCtx, storeOpts)
 	require.NoError(t, err, "Setup: SecretsStore should succeed")
 
-	// Rotate to create version 2. wantData is what SecretsGet must answer
-	// after the rollback: version 1's data when the rollback succeeded or the
-	// rotate was the declared SDK refusal, the rotated data when the rotate
-	// succeeded and the rollback was refused.
-	rotatedData := []byte("rotated-data")
+	// Rotate to create version 2
 	rotateOpts := SecretsRotateOptions{
 		Name:    secretName,
-		NewData: rotatedData,
+		NewData: []byte("rotated-data"),
 	}
-	rotated := true
 	_, err = cmd.SecretsRotate(testCtx, rotateOpts)
-	if helpers.RequireSDKGapRefusal(t, cmd.Name(), helpers.SecretsSDKGapIssue, err) {
-		rotated = false
-	} else {
+	if !helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
 		if cmd.Name() != "CLI" && helpers.KnownGap(t, cmd.Name(), helpers.MethodSecretsRotate, err) {
 			// The rollback checks below need the rotated version this
 			// known gap could not create: stop the rollback group here.
@@ -1350,14 +1339,10 @@ func testSecretsRollback(t *testing.T, ctx context.Context, cmd KMSCommands, pre
 		}
 		require.NoError(t, err, "Setup: SecretsRotate should succeed")
 	}
-	wantData := originalData
 
 	t.Run("RollbackToVersion1", func(t *testing.T) {
 		result, err := cmd.SecretsRollback(testCtx, secretName, 1)
-		if helpers.RequireSDKGapRefusal(t, cmd.Name(), helpers.SecretsSDKGapIssue, err) {
-			if rotated {
-				wantData = rotatedData
-			}
+		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
 			return
 		}
 		require.NoError(t, err, "SecretsRollback should succeed")
@@ -1368,7 +1353,7 @@ func testSecretsRollback(t *testing.T, ctx context.Context, cmd KMSCommands, pre
 	t.Run("VerifyRollbackData", func(t *testing.T) {
 		result, err := cmd.SecretsGet(testCtx, secretName)
 		require.NoError(t, err, "SecretsGet should succeed")
-		assert.True(t, bytes.Equal(wantData, result.Data), "Data should match version 1 after rollback, or the latest data after a refused rollback")
+		assert.True(t, bytes.Equal(originalData, result.Data), "Data should match version 1 after rollback")
 	})
 }
 
@@ -1419,7 +1404,7 @@ func testSecretsStatus(t *testing.T, ctx context.Context, cmd KMSCommands, prefi
 
 	t.Run("DisableSecret", func(t *testing.T) {
 		result, err := cmd.SecretsStatus(testCtx, secretName, false)
-		if helpers.RequireSDKGapRefusal(t, cmd.Name(), helpers.SecretsSDKGapIssue, err) {
+		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
 			return
 		}
 		if cmd.Name() != "CLI" && helpers.KnownGap(t, cmd.Name(), helpers.MethodSecretsUpdateStatus, err) {
@@ -1433,7 +1418,7 @@ func testSecretsStatus(t *testing.T, ctx context.Context, cmd KMSCommands, prefi
 
 	t.Run("EnableSecret", func(t *testing.T) {
 		result, err := cmd.SecretsStatus(testCtx, secretName, true)
-		if helpers.RequireSDKGapRefusal(t, cmd.Name(), helpers.SecretsSDKGapIssue, err) {
+		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
 			return
 		}
 		if cmd.Name() != "CLI" && helpers.KnownGap(t, cmd.Name(), helpers.MethodSecretsUpdateStatus, err) {
@@ -1446,7 +1431,7 @@ func testSecretsStatus(t *testing.T, ctx context.Context, cmd KMSCommands, prefi
 
 	t.Run("StatusNonexistentSecretFails", func(t *testing.T) {
 		_, err := cmd.SecretsStatus(testCtx, prefix+"-nonexistent-status", true)
-		if helpers.RequireSDKGapRefusal(t, cmd.Name(), helpers.SecretsSDKGapIssue, err) {
+		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
 			return
 		}
 		require.Error(t, err, "SecretsStatus should fail for nonexistent secret")
