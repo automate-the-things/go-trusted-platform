@@ -7,8 +7,6 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
 // loggedEngine builds a rotation engine whose logger writes to buf.
@@ -17,8 +15,8 @@ func loggedEngine(t *testing.T, store CredentialStore, sf *stageFactory, buf *by
 	e, err := NewRotationEngine(RotationOptions{
 		Store:   store,
 		Factory: sf.factory(),
-		Generate: func() (*memguard.MemoryEnclave, error) {
-			return memguard.NewMemoryEnclave([]byte("NEW_PW")), nil
+		Generate: func() (Secret, error) {
+			return NewSecret([]byte("NEW_PW")), nil
 		},
 		Logger: slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	})
