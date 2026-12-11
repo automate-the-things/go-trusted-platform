@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/fipsmode"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/container"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/container/containertest"
 )
@@ -82,6 +83,10 @@ func markMediaSetDiskless(t *testing.T, root, set string) {
 var fleetMedia string
 
 func TestMain(m *testing.M) {
+	// The fixtures here (and the example configs) deploy over SSH, which a
+	// FIPS process refuses; under `make test-fips` they keep the non-FIPS
+	// transport rule. TestValidateTransportForMode tests both modes.
+	fipsmode.SetForTesting(func() bool { return false })
 	os.Exit(runWithFleetMedia(m))
 }
 
@@ -200,7 +205,7 @@ func TestNodePlatform_Rejections(t *testing.T) {
 		"pi on x86_64":         {func(n *NodeConfig) { n.Architecture = ArchitectureX86_64 }, "architecture"},
 		"unknown architecture": {func(n *NodeConfig) { n.Architecture = "riscv64" }, "architecture"},
 		"unknown boot model":   {func(n *NodeConfig) { n.BootModel = "diskless-nfs" }, "boot_model"},
-		"pi with a BMC":        {func(n *NodeConfig) { n.BMCAddress = "10.0.0.9" }, "bmc_address"},
+		"pi with a BMC":        {func(n *NodeConfig) { n.BMCAddress = "192.0.2.9" }, "bmc_address"},
 		"pi bad serial":        {func(n *NodeConfig) { n.Serial = "not-hex" }, "serial"},
 		"pi serial too long":   {func(n *NodeConfig) { n.Serial = "123456789" }, "serial"},
 		"generic with model":   {func(n *NodeConfig) { n.Platform = ""; n.Serial = "" }, "model"},
@@ -265,7 +270,7 @@ func TestValidateNetbootMedia(t *testing.T) {
 	assert.Contains(t, need.Error(), "no default x86_64 media set")
 
 	x86.Nodes[0].BootMethod = BootMethodVirtualMedia
-	x86.Nodes[0].BMCAddress = "10.0.0.2"
+	x86.Nodes[0].BMCAddress = "192.0.2.2"
 	x86.ISOPath = "/isos/platform.iso"
 	require.NoError(t, x86.Validate(), "a virtual-media node boots its ISO, not a media set")
 
