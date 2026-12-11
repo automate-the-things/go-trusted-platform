@@ -39,7 +39,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/api/caverify"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/internal/caverify"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
