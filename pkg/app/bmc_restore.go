@@ -96,6 +96,10 @@ func (e ErrBMCRestoreNoEnrolledDevice) Error() string {
 	return fmt.Sprintf("bmc restore: no device is enrolled at BMC host %q", e.Host)
 }
 
+// BMCCallerPrecondition marks the error as the caller's precondition (no
+// device is enrolled at the BMC host), not a server fault.
+func (e ErrBMCRestoreNoEnrolledDevice) BMCCallerPrecondition() bool { return true }
+
 // restoreDeviceForHost returns a restoreCore.deviceLoader that ignores the
 // ID it is given (a BMC profile ID, not a device ID) and returns the device
 // whose BMC enrollment names host.
@@ -235,6 +239,9 @@ func runRestoreCore(
 		})
 		return result, ErrBMCEnrollDeviceLoad{DeviceID: deviceID, Cause: loadErr}
 	}
+	// deviceID may be the BMC profile ID; from here on the result, the
+	// errors and the audit detail name the device the loader resolved.
+	result.DeviceID = dev.ID
 	enrolledDNSName := ""
 	if dev.BMCEnrollment != nil {
 		enrolledDNSName = dev.BMCEnrollment.DNSName
@@ -249,7 +256,7 @@ func runRestoreCore(
 			OK:     false,
 			Detail: "no cert restorer available (BMC certificate config required)",
 		})
-		return result, ErrBMCRestoreNoCertRestorer{DeviceID: deviceID}
+		return result, ErrBMCRestoreNoCertRestorer{DeviceID: dev.ID}
 	}
 
 	newCert, restoreErr := core.restorer.RestoreFactoryCertificate(ctx)
@@ -260,7 +267,7 @@ func runRestoreCore(
 			OK:     false,
 			Detail: restoreErr.Error(),
 		})
-		return result, ErrBMCRestoreCert{DeviceID: deviceID, Cause: restoreErr}
+		return result, ErrBMCRestoreCert{DeviceID: dev.ID, Cause: restoreErr}
 	}
 
 	newCertPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: newCert.Raw})
@@ -360,13 +367,13 @@ func runRestoreCore(
 			OK:     false,
 			Detail: saveErr.Error(),
 		})
-		return result, ErrBMCEnrollDeviceSave{DeviceID: deviceID, Cause: saveErr}
+		return result, ErrBMCEnrollDeviceSave{DeviceID: dev.ID, Cause: saveErr}
 	}
 
 	result.Steps = append(result.Steps, BMCEnrollStep{
 		Name:   "device-state",
 		OK:     true,
-		Detail: fmt.Sprintf("Device %d BMCEnrollment cleared (factory restore complete)", deviceID),
+		Detail: fmt.Sprintf("Device %d BMCEnrollment cleared (factory restore complete)", dev.ID),
 	})
 
 	return result, nil

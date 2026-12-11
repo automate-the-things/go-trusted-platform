@@ -844,6 +844,26 @@ func (h *handler) writeBMCError(w http.ResponseWriter, r *http.Request, profileI
 		h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{Code: http.StatusConflict, Error: hostMismatch.Error(), Success: false})
 		return
 	}
+	// An enroll or restore for a BMC host no device is enrolled at is the
+	// caller's precondition, and an ID that names no device is not found:
+	// neither is a server fault. The app errors are matched by their
+	// marker methods: this package cannot import pkg/app (cycle).
+	var precondition interface {
+		error
+		BMCCallerPrecondition() bool
+	}
+	if errors.As(err, &precondition) && precondition.BMCCallerPrecondition() {
+		h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{Code: http.StatusConflict, Error: precondition.Error(), Success: false})
+		return
+	}
+	var notFound interface {
+		error
+		BMCDeviceNotFound() bool
+	}
+	if errors.As(err, &notFound) && notFound.BMCDeviceNotFound() {
+		h.responseWriter.Error404(w, r, notFound)
+		return
+	}
 	// A Redfish toggle accepted as a task that had not ended by the
 	// request's deadline: the outcome is unknown, as gRPC's
 	// DeadlineExceeded says.

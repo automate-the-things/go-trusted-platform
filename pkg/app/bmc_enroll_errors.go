@@ -98,3 +98,7 @@ func (e ErrBMCEnrollDeviceLoad) Error() string {
 }
 
 func (e ErrBMCEnrollDeviceLoad) Unwrap() error { return e.Cause }
+
+// BMCDeviceNotFound marks the error as an ID that names no device, so a
+// transport that cannot import this package answers it as not found.
+func (e ErrBMCEnrollDeviceLoad) BMCDeviceNotFound() bool { return true }

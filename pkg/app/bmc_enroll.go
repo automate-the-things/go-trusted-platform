@@ -64,6 +64,11 @@ func (e ErrBMCEnrollNoDevice) Error() string {
 	return fmt.Sprintf("bmc enroll: no device named and none enrolled at BMC host %q; name the device to enroll", e.Host)
 }
 
+// BMCCallerPrecondition marks the error as the caller's precondition (no
+// device is enrolled at the BMC host), not a server fault, so a transport
+// that cannot import this package answers it as a conflict.
+func (e ErrBMCEnrollNoDevice) BMCCallerPrecondition() bool { return true }
+
 // resolveEnrollDevice returns the device a BMC enrollment is stamped on:
 // the one deviceID names, or with zero the device whose BMC enrollment
 // names host. The enroll routes carry a BMC profile ID, which never

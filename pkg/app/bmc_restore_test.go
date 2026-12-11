@@ -17,6 +17,8 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
@@ -368,6 +370,59 @@ func TestRunRestoreCore_DeviceSave_Fails(t *testing.T) {
 	var devSaveErr ErrBMCEnrollDeviceSave
 	if !errors.As(err, &devSaveErr) {
 		t.Errorf("err = %T(%v), want ErrBMCEnrollDeviceSave", err, err)
+	}
+}
+
+// TestRunRestoreCore_NamesResolvedDevice verifies that when the route's ID
+// (a BMC profile ID) differs from the enrolled device's ID, the result and
+// the errors name the device the loader resolved, not the profile.
+func TestRunRestoreCore_NamesResolvedDevice(t *testing.T) {
+	const profileID = 3
+
+	core, dev := minimalRestoreCore(t)
+	core.restorer = &inlineRestorer{cert: testIssuedCertificate()}
+	result, err := runRestoreCore(context.Background(), profileID, "bmc.internal", "bmc.internal:443", "", core)
+	if err != nil {
+		t.Fatalf("runRestoreCore: %v", err)
+	}
+	if result.DeviceID != dev.ID {
+		t.Errorf("result.DeviceID = %d, want resolved device %d", result.DeviceID, dev.ID)
+	}
+	step := findRestoreStep(t, result, "device-state", true)
+	if want := fmt.Sprintf("Device %d ", dev.ID); !strings.HasPrefix(step.Detail, want) {
+		t.Errorf("device-state detail = %q, want prefix %q", step.Detail, want)
+	}
+
+	core, dev = minimalRestoreCore(t)
+	core.restorer = &inlineRestorer{restoreErr: errors.New("SSL_DEFAULT rejected")}
+	result, err = runRestoreCore(context.Background(), profileID, "bmc.internal", "bmc.internal:443", "", core)
+	var certErr ErrBMCRestoreCert
+	if !errors.As(err, &certErr) {
+		t.Fatalf("err = %T(%v), want ErrBMCRestoreCert", err, err)
+	}
+	if certErr.DeviceID != dev.ID {
+		t.Errorf("ErrBMCRestoreCert.DeviceID = %d, want resolved device %d", certErr.DeviceID, dev.ID)
+	}
+	if result.DeviceID != dev.ID {
+		t.Errorf("result.DeviceID = %d after a restore-cert failure, want %d", result.DeviceID, dev.ID)
+	}
+}
+
+// TestBMCDeviceRefusalMarkers verifies the device refusals carry the marker
+// methods the REST handler (which cannot import this package) maps to 409
+// and 404.
+func TestBMCDeviceRefusalMarkers(t *testing.T) {
+	type precondition interface{ BMCCallerPrecondition() bool }
+	type notFound interface{ BMCDeviceNotFound() bool }
+	for _, err := range []error{ErrBMCEnrollNoDevice{Host: "h"}, ErrBMCRestoreNoEnrolledDevice{Host: "h"}} {
+		p, ok := err.(precondition)
+		if !ok || !p.BMCCallerPrecondition() {
+			t.Errorf("%T does not mark itself a caller precondition", err)
+		}
+	}
+	var loadErr error = ErrBMCEnrollDeviceLoad{DeviceID: 9, Cause: errors.New("no such device")}
+	if n, ok := loadErr.(notFound); !ok || !n.BMCDeviceNotFound() {
+		t.Errorf("%T does not mark itself device-not-found", loadErr)
 	}
 }
 
