@@ -972,6 +972,25 @@ func (s *BMCGRPCService) toGRPCError(operation string, err error) error {
 	if errors.As(err, &notConfigured) {
 		return bmcNotConfigured(notConfigured)
 	}
+	// Web certificate replace, mapped as REST maps it (400, 409, 502).
+	// Checked first: ErrCertTrustTransition unwraps to its stage cause, and
+	// a later case matching that cause would lose the stage.
+	var invalidPEM bmc.ErrInvalidCertificatePEM
+	if errors.As(err, &invalidPEM) {
+		return status.Error(codes.InvalidArgument, invalidPEM.Error())
+	}
+	var noTransition bmc.ErrCertTrustTransitionUnavailable
+	if errors.As(err, &noTransition) {
+		return status.Error(codes.FailedPrecondition, noTransition.Error())
+	}
+	var transition bmc.ErrCertTrustTransition
+	if errors.As(err, &transition) {
+		s.logger.Error("bmc grpc: operation failed",
+			slog.String("operation", operation),
+			slog.String("stage", transition.Stage),
+			slog.String("error", err.Error()))
+		return status.Error(codes.Unavailable, transition.Error())
+	}
 	var profileNotFound bmc.ErrProfileNotFound
 	if errors.As(err, &profileNotFound) {
 		return status.Error(codes.NotFound, profileNotFound.Error())
