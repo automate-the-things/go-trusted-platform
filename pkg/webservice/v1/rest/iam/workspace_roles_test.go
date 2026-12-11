@@ -90,6 +90,26 @@ func noRoleListing(t *testing.T) func(context.Context, string, *iamsdk.ListRoles
 	}
 }
 
+// workspaceRoleListing lists every role of workspace-a in one page and counts
+// the listings in calls (when not nil).
+func workspaceRoleListing(t *testing.T, calls *int) func(context.Context, string, *iamsdk.ListRolesRequest) (*iamsdk.ListRolesResponse, error) {
+	t.Helper()
+	roles := workspaceRoles()
+	return func(_ context.Context, tenantID string, _ *iamsdk.ListRolesRequest) (*iamsdk.ListRolesResponse, error) {
+		if calls != nil {
+			*calls++
+		}
+		if tenantID != "workspace-a" {
+			return nil, errors.New("role listing must name the workspace")
+		}
+		out := make([]iamsdk.Role, 0, len(roles))
+		for id, name := range roles {
+			out = append(out, iamsdk.Role{ID: id, Name: name})
+		}
+		return &iamsdk.ListRolesResponse{Roles: out}, nil
+	}
+}
+
 // TestWorkspaceRoleResolverAnswersRoleNamesForStoredRoleIDs checks that the
 // role IDs stored on a workspace user come back as the role names the session
 // guards check.
@@ -150,13 +170,13 @@ func TestWorkspaceRoleResolverNamesARoleBeyondTheFirstListingPage(t *testing.T) 
 // is already a role name is kept as it is, with no GetRole call for it.
 func TestWorkspaceRoleResolverKeepsARoleGivenByName(t *testing.T) {
 	t.Parallel()
-	var lookups int
+	var lookups, listings int
 	client := &mockIAMClient{
 		getByEmailFn: func(_ context.Context, _, email string) (*iamsdk.User, error) {
 			return &iamsdk.User{Email: email, Roles: []string{"admin", memberRoleID}}, nil
 		},
 		getRoleFn:   workspaceRoleLookup(t, &lookups),
-		listRolesFn: noRoleListing(t),
+		listRolesFn: workspaceRoleListing(t, &listings),
 	}
 	resolver, err := NewWorkspaceRoleResolver(client)
 	if err != nil {
@@ -166,8 +186,10 @@ func TestWorkspaceRoleResolverKeepsARoleGivenByName(t *testing.T) {
 	if err != nil || !found || !slices.Equal(roles, []string{"admin", "member"}) {
 		t.Fatalf("Principal: got %v found=%v err=%v, want [admin member]", roles, found, err)
 	}
-	if lookups != 1 {
-		t.Fatalf("GetRole calls: got %d, want 1 (the role ID only, not the role name)", lookups)
+	// Every reference is looked up by id; a name no id matches is checked
+	// against one listing of the workspace's roles (#1906 review, finding 4).
+	if lookups != 2 || listings != 1 {
+		t.Fatalf("GetRole calls %d, listings %d: want 2 and 1", lookups, listings)
 	}
 }
 
@@ -180,7 +202,7 @@ func TestWorkspaceRoleResolverRefusesARoleTheWorkspaceDoesNotHold(t *testing.T) 
 			return &iamsdk.User{Email: email, Roles: []string{adminRoleID, "0e0e0e0e-dead-4bee-8f00-123456789abc"}}, nil
 		},
 		getRoleFn:   workspaceRoleLookup(t, nil),
-		listRolesFn: noRoleListing(t),
+		listRolesFn: workspaceRoleListing(t, nil),
 	}
 	resolver, err := NewWorkspaceRoleResolver(client)
 	if err != nil {
@@ -579,26 +601,90 @@ func TestWorkspaceRoleResolverNamesEachRoleWithGetRole(t *testing.T) {
 
 func TestWorkspaceRoleResolverKeepsAReferenceGetRoleDoesNotFind(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		ref     string
+		want    []string
+		refused bool
+	}{
+		{ref: "admin", want: []string{"admin"}},
+		{ref: "root", refused: true},
+	} {
+		t.Run(tc.ref, func(t *testing.T) {
+			t.Parallel()
+			client := &mockIAMClient{
+				getByEmailFn: func(_ context.Context, _, email string) (*iamsdk.User, error) {
+					return &iamsdk.User{Email: email, Roles: []string{tc.ref}}, nil
+				},
+				getRoleFn: func(context.Context, string, string) (*iamsdk.Role, error) {
+					return nil, sdkerrors.NewNotFound("iam.role.get", "role not found")
+				},
+				listRolesFn: workspaceRoleListing(t, nil),
+			}
+			resolver, err := NewWorkspaceRoleResolver(client)
+			if err != nil {
+				t.Fatalf("NewWorkspaceRoleResolver: %v", err)
+			}
+
+			roles, err := resolver.Roles(context.Background(), "workspace-a", "operator@platform")
+			if tc.refused {
+				if err == nil || !strings.Contains(err.Error(), "holds no role") {
+					t.Fatalf("a name the workspace does not hold must be refused: roles=%v err=%v", roles, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Roles: %v", err)
+			}
+			if !slices.Equal(roles, []string{"admin"}) {
+				t.Fatalf("a reference naming a workspace role must be kept, got %v", roles)
+			}
+		})
+	}
+}
+
+// A custom role whose id is "admin" publishes its own name, never "admin"
+// (#1906 review, finding 4).
+func TestWorkspaceRoleResolverNamesACustomRoleWhoseIDIsAdmin(t *testing.T) {
+	t.Parallel()
 	client := &mockIAMClient{
 		getByEmailFn: func(_ context.Context, _, email string) (*iamsdk.User, error) {
 			return &iamsdk.User{Email: email, Roles: []string{"admin"}}, nil
 		},
-		getRoleFn: func(context.Context, string, string) (*iamsdk.Role, error) {
+		getRoleFn: func(_ context.Context, _, roleID string) (*iamsdk.Role, error) {
+			if roleID == "admin" {
+				return &iamsdk.Role{ID: "admin", Name: "report-viewer"}, nil
+			}
 			return nil, sdkerrors.NewNotFound("iam.role.get", "role not found")
 		},
-		listRolesFn: failListRoles(t),
+		listRolesFn: noRoleListing(t),
 	}
 	resolver, err := NewWorkspaceRoleResolver(client)
 	if err != nil {
 		t.Fatalf("NewWorkspaceRoleResolver: %v", err)
 	}
-
-	roles, err := resolver.Roles(context.Background(), "workspace-a", "operator@platform")
-	if err != nil {
-		t.Fatalf("Roles: %v", err)
+	ctx := context.Background()
+	roles, err := resolver.Roles(ctx, "workspace-a", "operator@platform")
+	if err != nil || !slices.Equal(roles, []string{"report-viewer"}) {
+		t.Fatalf("Roles: got %v err=%v, want [report-viewer]", roles, err)
 	}
-	if !slices.Equal(roles, []string{"admin"}) {
-		t.Fatalf("expected a reference GetRole does not find to be kept, got %v", roles)
+	roles, found, err := resolver.Principal(ctx, "workspace-a", "operator@platform")
+	if err != nil || !found || !slices.Equal(roles, []string{"report-viewer"}) {
+		t.Fatalf("Principal: got %v found=%v err=%v, want [report-viewer]", roles, found, err)
+	}
+
+	// The same holds where GetRole is not routed and the listing names it.
+	listed := &mockIAMClient{
+		getByEmailFn: client.getByEmailFn,
+		getRoleFn:    unroutedGetRole,
+		listRolesFn:  pagedRoles([]iamsdk.Role{{ID: "admin", Name: "report-viewer"}}, nil, nil),
+	}
+	resolver, err = NewWorkspaceRoleResolver(listed)
+	if err != nil {
+		t.Fatalf("NewWorkspaceRoleResolver: %v", err)
+	}
+	roles, err = resolver.Roles(ctx, "workspace-a", "operator@platform")
+	if err != nil || !slices.Equal(roles, []string{"report-viewer"}) {
+		t.Fatalf("Roles over a listing: got %v err=%v, want [report-viewer]", roles, err)
 	}
 }
 
@@ -621,7 +707,7 @@ func TestWorkspaceRoleResolverKeepsAReferenceTheEmbeddedStoreDoesNotFind(t *test
 				getRoleFn: func(context.Context, string, string) (*iamsdk.Role, error) {
 					return nil, tc.err
 				},
-				listRolesFn: failListRoles(t),
+				listRolesFn: workspaceRoleListing(t, nil),
 			}
 			resolver, err := NewWorkspaceRoleResolver(client)
 			if err != nil {
@@ -756,7 +842,7 @@ func TestWorkspaceRoleResolverAdmitsAnActiveOrPendingAccount(t *testing.T) {
 					return &iamsdk.User{Email: email, Roles: []string{"admin"}, Lifecycle: lifecycle}, nil
 				},
 				getRoleFn:   unroutedGetRole,
-				listRolesFn: pagedRoles(nil, nil, nil),
+				listRolesFn: pagedRoles([]iamsdk.Role{{ID: adminRoleID, Name: "admin"}}, nil, nil),
 			}
 			resolver, err := NewWorkspaceRoleResolver(client)
 			if err != nil {
