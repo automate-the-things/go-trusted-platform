@@ -739,10 +739,6 @@ func (d *QuicBaaSBackend) Release(ctx context.Context, ip netip.Addr) error {
 		return err
 	}
 
-	if alloc.Status == ipam.AllocationStatusReleased {
-		return ipam.ErrAllocationReleased
-	}
-
 	// In the entity store a free address keeps no allocation record:
 	// the release deletes the entity, which also drops it from the
 	// PoolID and Address indexes. The pool holds no allocation state,
@@ -809,6 +805,13 @@ func (d *QuicBaaSBackend) Renew(ctx context.Context, ip netip.Addr) error {
 		return err
 	}
 
+	// A release deletes the entity, so a released address never reaches
+	// here (GetAllocation answers ErrAllocationNotFound). A record that
+	// ExpireInactive marked Expired is refused as expired; a Reserved one
+	// is refused as before.
+	if alloc.Status == ipam.AllocationStatusExpired {
+		return ipam.ErrAllocationExpired
+	}
 	if alloc.Status != ipam.AllocationStatusActive {
 		return ipam.ErrAllocationReleased
 	}

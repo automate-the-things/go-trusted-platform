@@ -189,6 +189,7 @@ func TestQuicBaaSBackend_EntityRenewAndExpire_WriteThroughStore(t *testing.T) {
 	got, err = backend.GetAllocation(ctx, fresh)
 	require.NoError(t, err)
 	require.Equal(t, ipam.AllocationStatusActive, got.Status)
+	require.ErrorIs(t, backend.Renew(ctx, idle), ipam.ErrAllocationExpired)
 
 	// The expired address can be requested again.
 	again, err := backend.AllocateSpecific(ctx, &ipam.AllocationRequest{PoolID: "pool-a", DeviceID: "dev-3", RequestedIP: idle})
@@ -196,4 +197,21 @@ func TestQuicBaaSBackend_EntityRenewAndExpire_WriteThroughStore(t *testing.T) {
 	require.Equal(t, "dev-3", again.DeviceID)
 
 	require.Zero(t, countRows(t, client, entityTypeAllocation))
+}
+
+// A Reserved record is refused by Renew with ErrAllocationReleased, as
+// before the dead Released branch was removed (coordinator ruling).
+func TestQuicBaaSBackend_EntityRenew_RefusesReserved(t *testing.T) {
+	ctx := context.Background()
+	backend, _ := newEntityPoolBackend(t)
+	require.NoError(t, backend.CreatePool(ctx, entityTestPool("pool-a", "alpha", "10.59.0.0/24")))
+
+	ip := netip.MustParseAddr("10.59.0.10")
+	require.NoError(t, backend.allocs.create(ctx, &ipam.Allocation{IP: ip, PoolID: "pool-a", DeviceID: "dev-1", Status: ipam.AllocationStatusReserved}))
+
+	err := backend.Renew(ctx, ip)
+	require.True(t, err == ipam.ErrAllocationReleased, "reserved renew: %v", err) //nolint:errorlint // pins the exact error value
+	got, err := backend.GetAllocation(ctx, ip)
+	require.NoError(t, err)
+	require.Equal(t, ipam.AllocationStatusReserved, got.Status)
 }

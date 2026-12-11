@@ -174,6 +174,8 @@ func TestQuicBaaSBackend_EntityRelease_FreesAddress(t *testing.T) {
 	// A second release finds nothing to free.
 	err = backend.Release(ctx, ip)
 	require.True(t, errors.Is(err, ipam.ErrAllocationNotFound), "second release: %v", err)
+	err = backend.Renew(ctx, ip)
+	require.True(t, errors.Is(err, ipam.ErrAllocationNotFound), "renew after release: %v", err)
 	err = backend.Release(ctx, netip.Addr{})
 	require.True(t, errors.Is(err, ipam.ErrInvalidIP), "invalid address: %v", err)
 
