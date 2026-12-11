@@ -339,6 +339,44 @@ func TestQRDBIAMEntities_EmailIsUniqueIgnoringCase(t *testing.T) {
 	}
 }
 
+// TestQRDBIAMEntities_EmailIndexesAreScopedByEntityType registers every IAM
+// DAO on one store and saves a user, a registration and two tenants'
+// invitations to one address: each type's Email index is its own, so no
+// save is refused by another type's unique index.
+func TestQRDBIAMEntities_EmailIndexesAreScopedByEntityType(t *testing.T) {
+	store := startRealQRDBStore(t)
+	ctx := context.Background()
+
+	users := iamTaggedDAO(t, store, entityTypeUser, func() *entities.User { return &entities.User{} })
+	regs := iamTaggedDAO(t, store, entityTypeRegistration, func() *entities.Registration { return &entities.Registration{} })
+	_ = iamTaggedDAO(t, store, entityTypeWebAuthn, func() *entities.Blob { return &entities.Blob{} })
+	invs := iamInvitationDAO(t, store)
+
+	if err := users.Save(ctx, &entities.User{ID: 1, TenantID: "tenant-a", Email: "same@example.com"}); err != nil {
+		t.Fatalf("save user: %v", err)
+	}
+	if err := regs.Save(ctx, &entities.Registration{ID: 1, Email: "same@example.com"}); err != nil {
+		t.Fatalf("save registration: %v", err)
+	}
+	future := time.Now().Add(time.Hour)
+	iamSave(t, invs,
+		iamInvitation(1, "tenant-a", "tok-a1", "same@example.com", entities.InvitationStatusPending, future),
+		iamInvitation(2, "tenant-b", "tok-b2", "Same@Example.com", entities.InvitationStatusPending, future),
+	)
+	for _, tc := range []struct {
+		tenant string
+		want   uint64
+	}{{"tenant-a", 1}, {"tenant-b", 2}} {
+		got, err := invs.GetByEmail(ctx, tc.tenant, "same@example.com")
+		if err != nil {
+			t.Fatalf("GetByEmail(%s): %v", tc.tenant, err)
+		}
+		if got.ID != tc.want || got.TenantID != tc.tenant {
+			t.Fatalf("GetByEmail(%s) = id %d tenant %s, want id %d", tc.tenant, got.ID, got.TenantID, tc.want)
+		}
+	}
+}
+
 // startRealQRDBStore returns the store the production factory adopts on the
 // embedded server (the node's indexed qrdb store), not a test store.
 func startRealQRDBStore(t *testing.T) quicbaassdk.QRDBKVStore {
