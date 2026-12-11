@@ -7,7 +7,7 @@ import { nav } from './stores/nav.svelte';
 // The binding names the desktop window binds (newGUIBindings in
 // cmd/platformctl/gui_bindings.go); TestGUIBindingNamesMatchFrontendE2E
 // keeps this line and the Go side in step.
-const GO_BOUND_BINDINGS = ['ConnectionBinding', 'DaemonBinding', 'CABinding', 'IDevIDBinding', 'InvitationBinding', 'RegistryBinding'];
+const GO_BOUND_BINDINGS = ['ConnectionBinding', 'DaemonBinding', 'CABinding', 'IDevIDBinding', 'InvitationBinding', 'EABBinding', 'RegistryBinding'];
 
 function makeBindings(readOnly: boolean) {
   return {
@@ -30,6 +30,14 @@ function makeBindings(readOnly: boolean) {
     CABinding: {},
     IDevIDBinding: {},
     InvitationBinding: {},
+    EABBinding: {
+      Capabilities: vi
+        .fn()
+        .mockResolvedValue([{ op: 'GET /api/v1/eab/credentials', enabled: true }]),
+      ListCredentials: vi
+        .fn()
+        .mockResolvedValue({ credentials: [{ id: 7, key_id: 'kid-seven', status: 1 }], total: 1 }),
+    },
     RegistryBinding: {
       List: vi.fn().mockResolvedValue({
         artifacts: [{ tag: 'v1.0.0', digest: 'sha256:aaa' }],
@@ -104,5 +112,29 @@ describe('desktop app end to end: Registry view over the bound RegistryBinding',
     await fireEvent.click(del);
     await fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }));
     expect(bindings.RegistryBinding.Delete).toHaveBeenCalledWith('platform/agent', 'v1.0.0', 'sha256:aaa');
+  });
+});
+
+describe('desktop app: EAB Credentials view over the bound EABBinding', () => {
+  it('opens on the dashboard without listing credentials', async () => {
+    connection.status = 'connected';
+    render(App);
+    expect(await screen.findByRole('heading', { name: 'Dashboard' })).toBeTruthy();
+    expect(bindings.EABBinding.ListCredentials).not.toHaveBeenCalled();
+  });
+
+  it('the EAB Credentials entry mounts the EAB credentials view', async () => {
+    connection.status = 'connected';
+    render(App);
+    await fireEvent.click(screen.getByRole('button', { name: /EAB Credentials/ }));
+    expect(await screen.findByRole('heading', { name: 'EAB Credentials' })).toBeTruthy();
+    expect(await screen.findByText('kid-seven')).toBeTruthy();
+    expect(bindings.EABBinding.ListCredentials).toHaveBeenCalled();
+    expect(screen.queryByRole('heading', { name: 'Dashboard' })).toBeNull();
+  });
+
+  it('shows the connection wizard when not connected', () => {
+    render(App);
+    expect(screen.queryByRole('button', { name: /EAB Credentials/ })).toBeNull();
   });
 });
