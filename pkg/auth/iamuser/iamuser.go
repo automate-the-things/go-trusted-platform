@@ -159,24 +159,27 @@ func Active(user *sdkiam.User) bool {
 // RefusedLifecycle is the platform's one account lifecycle rule, used by
 // login (workspace roles), refresh and mTLS principal resolution alike. It
 // names the state that refuses user, or answers "" when the account is
-// admitted. A reported lifecycle decides: active and pending (invited) are
-// admitted, every other value (suspended, locked, disabled, deleting or one
-// this platform does not know) is refused. With no lifecycle reported, a
-// status other than active or unspecified refuses the account. A nil user
-// is refused.
+// admitted. It is the rule of go-quicbaas User.CanAuthenticate and go-qrdb
+// Lifecycle.CanAuthenticate: only an active account authenticates. A
+// reported lifecycle decides: active is admitted, every other value
+// (pending, suspended, locked, disabled, deleting or one this platform does
+// not know) is refused. With no lifecycle reported, only an active status
+// admits; an empty (unspecified) state is refused, as is a nil user.
 func RefusedLifecycle(user *sdkiam.User) string {
 	if user == nil {
 		return "unknown"
 	}
 	if user.Lifecycle != "" {
-		switch user.Lifecycle {
-		case "active", "pending":
+		if user.Lifecycle == "active" {
 			return ""
 		}
 		return user.Lifecycle
 	}
-	if user.Status == sdkiam.UserStatusActive || user.Status == sdkiam.UserStatusUnspecified {
+	if user.Status == sdkiam.UserStatusActive {
 		return ""
+	}
+	if user.Status == sdkiam.UserStatusUnspecified {
+		return "unspecified"
 	}
 	return user.Status.String()
 }

@@ -163,8 +163,9 @@ func TestIAMCertificatePrincipals_GrantsThePrincipalsRolePermissions(t *testing.
 }
 
 // The certificate path applies the same lifecycle rule as login and refresh
-// (iamuser.RefusedLifecycle): a pending (invited) account is admitted, and a
-// lifecycle the platform does not know is refused.
+// (iamuser.RefusedLifecycle): only an active account resolves. A created but
+// not yet activated (pending) account's certificate is refused, as is a
+// lifecycle the platform does not know and an account with no state.
 func TestIAMCertificatePrincipals_AppliesTheOneLifecycleRule(t *testing.T) {
 	t.Parallel()
 	users, roles := newCertPrincipalDirectory()
@@ -172,13 +173,21 @@ func TestIAMCertificatePrincipals_AppliesTheOneLifecycleRule(t *testing.T) {
 		Lifecycle: "pending", Roles: []string{"device"}}
 	users.users["tenant-a/frozen"] = &sdkiam.User{ID: "u-frozen", TenantID: "tenant-a", Username: "frozen",
 		Lifecycle: "frozen", Roles: []string{"device"}}
+	users.users["tenant-a/stateless"] = &sdkiam.User{ID: "u-stateless", TenantID: "tenant-a", Username: "stateless",
+		Roles: []string{"device"}}
 	resolver := newTestIAMCertificatePrincipals(t, users, roles, allowAllPEP())
 	resolver.catalog = []string{"device:read"}
 
 	principal, err := resolver.ResolveCertificatePrincipal(context.Background(),
 		&auth.Identity{ID: "invited", TenantID: "tenant-a"})
-	require.NoError(t, err, "a pending account logs in, so its certificate resolves too")
-	assert.Equal(t, "u-invited", principal.Subject)
+	require.Error(t, err, "a pending account's certificate does not resolve")
+	assert.Nil(t, principal)
+	var unresolved ErrCertificatePrincipalUnresolved
+	assert.ErrorAs(t, err, &unresolved)
+
+	_, err = resolver.ResolveCertificatePrincipal(context.Background(),
+		&auth.Identity{ID: "stateless", TenantID: "tenant-a"})
+	require.Error(t, err, "an account with no state is refused")
 
 	_, err = resolver.ResolveCertificatePrincipal(context.Background(),
 		&auth.Identity{ID: "frozen", TenantID: "tenant-a"})

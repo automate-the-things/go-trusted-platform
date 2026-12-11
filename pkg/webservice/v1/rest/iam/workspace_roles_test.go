@@ -117,7 +117,7 @@ func TestWorkspaceRoleResolverAnswersRoleNamesForStoredRoleIDs(t *testing.T) {
 	t.Parallel()
 	client := &mockIAMClient{
 		getByEmailFn: func(_ context.Context, _, email string) (*iamsdk.User, error) {
-			return &iamsdk.User{Email: email, Roles: []string{adminRoleID, operatorRoleID}}, nil
+			return &iamsdk.User{Lifecycle: "active", Email: email, Roles: []string{adminRoleID, operatorRoleID}}, nil
 		},
 		getRoleFn:   workspaceRoleLookup(t, nil),
 		listRolesFn: noRoleListing(t),
@@ -145,7 +145,7 @@ func TestWorkspaceRoleResolverNamesARoleBeyondTheFirstListingPage(t *testing.T) 
 	t.Parallel()
 	client := &mockIAMClient{
 		getByEmailFn: func(_ context.Context, _, email string) (*iamsdk.User, error) {
-			return &iamsdk.User{Email: email, Roles: []string{lateRoleID}}, nil
+			return &iamsdk.User{Lifecycle: "active", Email: email, Roles: []string{lateRoleID}}, nil
 		},
 		getRoleFn:   workspaceRoleLookup(t, nil),
 		listRolesFn: noRoleListing(t),
@@ -173,7 +173,7 @@ func TestWorkspaceRoleResolverKeepsARoleGivenByName(t *testing.T) {
 	var lookups, listings int
 	client := &mockIAMClient{
 		getByEmailFn: func(_ context.Context, _, email string) (*iamsdk.User, error) {
-			return &iamsdk.User{Email: email, Roles: []string{"admin", memberRoleID}}, nil
+			return &iamsdk.User{Lifecycle: "active", Email: email, Roles: []string{"admin", memberRoleID}}, nil
 		},
 		getRoleFn:   workspaceRoleLookup(t, &lookups),
 		listRolesFn: workspaceRoleListing(t, &listings),
@@ -199,7 +199,7 @@ func TestWorkspaceRoleResolverRefusesARoleTheWorkspaceDoesNotHold(t *testing.T) 
 	t.Parallel()
 	client := &mockIAMClient{
 		getByEmailFn: func(_ context.Context, _, email string) (*iamsdk.User, error) {
-			return &iamsdk.User{Email: email, Roles: []string{adminRoleID, "0e0e0e0e-dead-4bee-8f00-123456789abc"}}, nil
+			return &iamsdk.User{Lifecycle: "active", Email: email, Roles: []string{adminRoleID, "0e0e0e0e-dead-4bee-8f00-123456789abc"}}, nil
 		},
 		getRoleFn:   workspaceRoleLookup(t, nil),
 		listRolesFn: workspaceRoleListing(t, nil),
@@ -226,7 +226,7 @@ func TestWorkspaceRoleResolverReturnsARoleLookupFailure(t *testing.T) {
 	cause := errors.New("role lookup unavailable")
 	client := &mockIAMClient{
 		getByEmailFn: func(_ context.Context, _, email string) (*iamsdk.User, error) {
-			return &iamsdk.User{Email: email, Roles: []string{adminRoleID}}, nil
+			return &iamsdk.User{Lifecycle: "active", Email: email, Roles: []string{adminRoleID}}, nil
 		},
 		getRoleFn: func(context.Context, string, string) (*iamsdk.Role, error) {
 			return nil, cause
@@ -254,7 +254,7 @@ func TestWorkspaceRoleResolverListsNoRolesForAUserWithoutRoles(t *testing.T) {
 	calls := 0
 	client := &mockIAMClient{
 		getByEmailFn: func(_ context.Context, _, email string) (*iamsdk.User, error) {
-			return &iamsdk.User{Email: email}, nil
+			return &iamsdk.User{Lifecycle: "active", Email: email}, nil
 		},
 		getRoleFn:   workspaceRoleLookup(t, &calls),
 		listRolesFn: noRoleListing(t),
@@ -275,7 +275,7 @@ func TestWorkspaceRoleResolverReadsTheRolesOfTheWorkspaceUser(t *testing.T) {
 	client := &mockIAMClient{
 		getByEmailFn: func(_ context.Context, tenantID, email string) (*iamsdk.User, error) {
 			gotTenant, gotEmail = tenantID, email
-			return &iamsdk.User{Email: email, Roles: []string{memberRoleID}}, nil
+			return &iamsdk.User{Lifecycle: "active", Email: email, Roles: []string{memberRoleID}}, nil
 		},
 		getRoleFn:   workspaceRoleLookup(t, nil),
 		listRolesFn: noRoleListing(t),
@@ -484,7 +484,7 @@ func TestWorkspaceRoleResolverNamesTheRolesIAMStoresByID(t *testing.T) {
 	t.Parallel()
 	client := &mockIAMClient{
 		getByEmailFn: func(_ context.Context, _, email string) (*iamsdk.User, error) {
-			return &iamsdk.User{Email: email, Roles: []string{ridadmin}}, nil
+			return &iamsdk.User{Lifecycle: "active", Email: email, Roles: []string{ridadmin}}, nil
 		},
 		getRoleFn: unroutedGetRole,
 		listRolesFn: pagedRoles(
@@ -511,7 +511,7 @@ func TestWorkspaceRoleResolverKeepsAReferenceNoRoleIDMatches(t *testing.T) {
 	t.Parallel()
 	client := &mockIAMClient{
 		getByEmailFn: func(_ context.Context, _, email string) (*iamsdk.User, error) {
-			return &iamsdk.User{Email: email, Roles: []string{"admin"}}, nil
+			return &iamsdk.User{Lifecycle: "active", Email: email, Roles: []string{"admin"}}, nil
 		},
 		getRoleFn: unroutedGetRole,
 		listRolesFn: pagedRoles(
@@ -539,7 +539,7 @@ func TestWorkspaceRoleResolverReturnsARoleListFailure(t *testing.T) {
 	cause := errors.New("roles unavailable")
 	client := &mockIAMClient{
 		getByEmailFn: func(_ context.Context, _, email string) (*iamsdk.User, error) {
-			return &iamsdk.User{Email: email, Roles: []string{ridadmin}}, nil
+			return &iamsdk.User{Lifecycle: "active", Email: email, Roles: []string{ridadmin}}, nil
 		},
 		getRoleFn:   unroutedGetRole,
 		listRolesFn: pagedRoles(nil, nil, cause),
@@ -578,7 +578,7 @@ func TestWorkspaceRoleResolverNamesEachRoleWithGetRole(t *testing.T) {
 	names := map[string]string{ridadmin: "admin", ridops: "ops"}
 	client := &mockIAMClient{
 		getByEmailFn: func(_ context.Context, _, email string) (*iamsdk.User, error) {
-			return &iamsdk.User{Email: email, Roles: []string{ridadmin, ridops}}, nil
+			return &iamsdk.User{Lifecycle: "active", Email: email, Roles: []string{ridadmin, ridops}}, nil
 		},
 		getRoleFn: func(_ context.Context, _, id string) (*iamsdk.Role, error) {
 			return &iamsdk.Role{ID: id, Name: names[id]}, nil
@@ -613,7 +613,7 @@ func TestWorkspaceRoleResolverKeepsAReferenceGetRoleDoesNotFind(t *testing.T) {
 			t.Parallel()
 			client := &mockIAMClient{
 				getByEmailFn: func(_ context.Context, _, email string) (*iamsdk.User, error) {
-					return &iamsdk.User{Email: email, Roles: []string{tc.ref}}, nil
+					return &iamsdk.User{Lifecycle: "active", Email: email, Roles: []string{tc.ref}}, nil
 				},
 				getRoleFn: func(context.Context, string, string) (*iamsdk.Role, error) {
 					return nil, sdkerrors.NewNotFound("iam.role.get", "role not found")
@@ -648,7 +648,7 @@ func TestWorkspaceRoleResolverNamesACustomRoleWhoseIDIsAdmin(t *testing.T) {
 	t.Parallel()
 	client := &mockIAMClient{
 		getByEmailFn: func(_ context.Context, _, email string) (*iamsdk.User, error) {
-			return &iamsdk.User{Email: email, Roles: []string{"admin"}}, nil
+			return &iamsdk.User{Lifecycle: "active", Email: email, Roles: []string{"admin"}}, nil
 		},
 		getRoleFn: func(_ context.Context, _, roleID string) (*iamsdk.Role, error) {
 			if roleID == "admin" {
@@ -702,7 +702,7 @@ func TestWorkspaceRoleResolverKeepsAReferenceTheEmbeddedStoreDoesNotFind(t *test
 			t.Parallel()
 			client := &mockIAMClient{
 				getByEmailFn: func(_ context.Context, _, email string) (*iamsdk.User, error) {
-					return &iamsdk.User{Email: email, Roles: []string{"admin"}}, nil
+					return &iamsdk.User{Lifecycle: "active", Email: email, Roles: []string{"admin"}}, nil
 				},
 				getRoleFn: func(context.Context, string, string) (*iamsdk.Role, error) {
 					return nil, tc.err
@@ -730,7 +730,7 @@ func TestWorkspaceRoleResolverReturnsAGetRoleFailure(t *testing.T) {
 	cause := errors.New("role lookup unavailable")
 	client := &mockIAMClient{
 		getByEmailFn: func(_ context.Context, _, email string) (*iamsdk.User, error) {
-			return &iamsdk.User{Email: email, Roles: []string{ridadmin}}, nil
+			return &iamsdk.User{Lifecycle: "active", Email: email, Roles: []string{ridadmin}}, nil
 		},
 		getRoleFn: func(context.Context, string, string) (*iamsdk.Role, error) {
 			return nil, cause
@@ -755,7 +755,7 @@ func TestWorkspaceRoleResolverListsTheRolesWhenGetRoleIsNotRouted(t *testing.T) 
 	t.Parallel()
 	client := &mockIAMClient{
 		getByEmailFn: func(_ context.Context, _, email string) (*iamsdk.User, error) {
-			return &iamsdk.User{Email: email, Roles: []string{ridadmin, ridmember}}, nil
+			return &iamsdk.User{Lifecycle: "active", Email: email, Roles: []string{ridadmin, ridmember}}, nil
 		},
 		getRoleFn: unroutedGetRole,
 		listRolesFn: pagedRoles(
@@ -830,16 +830,16 @@ func TestWorkspaceRoleResolverRefusesAnInactiveWorkspaceAccount(t *testing.T) {
 	}
 }
 
-// An active account, a pending (invited) one and one whose transport sends
-// no lifecycle keep their roles.
-func TestWorkspaceRoleResolverAdmitsAnActiveOrPendingAccount(t *testing.T) {
+// An active account keeps its roles, whether IAM reports it by lifecycle or,
+// with no lifecycle, by status.
+func TestWorkspaceRoleResolverAdmitsOnlyAnActiveAccount(t *testing.T) {
 	t.Parallel()
-	for _, lifecycle := range []string{"active", "pending", ""} {
+	for _, lifecycle := range []string{"active", ""} {
 		t.Run("lifecycle="+lifecycle, func(t *testing.T) {
 			t.Parallel()
 			client := &mockIAMClient{
 				getByEmailFn: func(_ context.Context, _, email string) (*iamsdk.User, error) {
-					return &iamsdk.User{Email: email, Roles: []string{"admin"}, Lifecycle: lifecycle}, nil
+					return &iamsdk.User{Email: email, Roles: []string{"admin"}, Lifecycle: lifecycle, Status: iamsdk.UserStatusActive}, nil
 				},
 				getRoleFn:   unroutedGetRole,
 				listRolesFn: pagedRoles([]iamsdk.Role{{ID: adminRoleID, Name: "admin"}}, nil, nil),
@@ -885,5 +885,45 @@ func TestWorkspaceRoleResolverRefusesAnUnknownLifecycle(t *testing.T) {
 	}
 	if roles, _, err := resolver.Principal(context.Background(), "workspace-a", "operator@platform"); err == nil && len(roles) > 0 {
 		t.Fatalf("Principal admitted a frozen account: %v", roles)
+	}
+}
+
+// A created but not yet activated (pending) account, and one IAM reports
+// with no state at all, are refused on login and refresh: only an active
+// account authenticates (go-quicbaas User.CanAuthenticate), the rule the
+// certificate path applies too.
+func TestWorkspaceRoleResolverRefusesAPendingOrStatelessAccount(t *testing.T) {
+	t.Parallel()
+	cases := map[string]*iamsdk.User{
+		"pending":             {Roles: []string{"admin"}, Lifecycle: "pending"},
+		"pending, status set": {Roles: []string{"admin"}, Lifecycle: "pending", Status: iamsdk.UserStatusActive},
+		"no state":            {Roles: []string{"admin"}},
+	}
+	for name, user := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client := &mockIAMClient{
+				getByEmailFn: func(_ context.Context, _, email string) (*iamsdk.User, error) {
+					u := *user
+					u.Email = email
+					return &u, nil
+				},
+				getRoleFn:   unroutedGetRole,
+				listRolesFn: pagedRoles([]iamsdk.Role{{ID: adminRoleID, Name: "admin"}}, nil, nil),
+			}
+			resolver, err := NewWorkspaceRoleResolver(client)
+			if err != nil {
+				t.Fatalf("NewWorkspaceRoleResolver: %v", err)
+			}
+			roles, err := resolver.Roles(context.Background(), "workspace-a", "operator@platform")
+			var inactive ErrWorkspaceAccountInactive
+			if !errors.As(err, &inactive) {
+				t.Fatalf("Roles must refuse a %s account as inactive, got roles=%v err=%v", name, roles, err)
+			}
+			roles, found, err := resolver.Principal(context.Background(), "workspace-a", "operator@platform")
+			if err != nil || found || len(roles) > 0 {
+				t.Fatalf("Principal admitted a %s account: roles=%v found=%v err=%v", name, roles, found, err)
+			}
+		})
 	}
 }
