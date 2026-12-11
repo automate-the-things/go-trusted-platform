@@ -130,7 +130,7 @@ func BenchmarkOrchestratorList(b *testing.B) {
 
 func BenchmarkOrchestratorAttest(b *testing.B) {
 	tpm := NewMockTPMProvider()
-	attestor, err := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(b, tpm)))
+	attestor, err := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(b, tpm)), WithReferenceValues(testReferenceValues))
 	if err != nil {
 		b.Fatalf("NewContainerAttestor: %v", err)
 	}

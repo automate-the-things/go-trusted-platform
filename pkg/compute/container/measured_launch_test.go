@@ -32,7 +32,7 @@ func newMeasuringOrchestrator(
 	t.Helper()
 
 	tpm := NewMockTPMProvider()
-	attestor, err := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)))
+	attestor, err := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)), WithReferenceValues(testReferenceValues))
 	if err != nil {
 		t.Fatalf("NewContainerAttestor: %v", err)
 	}
@@ -211,10 +211,10 @@ func (r staticDigestResolver) ResolveImageDigest(context.Context, string) (strin
 // TestTrustStackAndSDKAttestor covers the seam the platform fills in the SDK.
 func TestTrustStackAndSDKAttestor(t *testing.T) {
 	t.Run("rejects a nil host TPM", func(t *testing.T) {
-		if _, err := NewTrustStack(nil, slog.Default()); err == nil {
+		if _, err := NewTrustStack(nil, &testHostAppraiser{}, slog.Default()); err == nil {
 			t.Fatal("a trust stack with no TPM must be refused")
 		}
-		if _, err := NewSDKContainerAttestor(nil, slog.Default()); err == nil {
+		if _, err := NewSDKContainerAttestor(nil, &testHostAppraiser{}, slog.Default()); err == nil {
 			t.Fatal("an attestor with no TPM must be refused")
 		}
 	})
@@ -229,7 +229,7 @@ func TestTrustStackAndSDKAttestor(t *testing.T) {
 		}
 
 		attesting, err := orchestration.NewTPMAttestingRuntime(
-			&stubContainerRuntime{}, provider, newSDKLogger(slog.Default()))
+			&stubContainerRuntime{}, provider, &testHostAppraiser{}, newSDKLogger(slog.Default()))
 		if err != nil {
 			t.Fatalf("NewTPMAttestingRuntime: %v", err)
 		}
@@ -240,13 +240,11 @@ func TestTrustStackAndSDKAttestor(t *testing.T) {
 		}
 
 		resp, err := seam.AttestContainer(context.Background(), &service.AttestContainerRequest{
-			ContainerID: "c1",
-			Image:       testImageRef,
-			ImageDigest: testImageDigest,
-			TrustLevel:  orchestration.TrustLevelAttested.String(),
-			ExpectedPCRs: map[uint32][]byte{
-				DefaultPCRIndex: mockQuotePCRValue(),
-			},
+			ContainerID:     "c1",
+			Image:           testImageRef,
+			ImageDigest:     testImageDigest,
+			TrustLevel:      orchestration.TrustLevelAttested.String(),
+			ReferenceValues: testReferenceValues,
 			MeasurementBank: orchestration.DefaultMeasurementBank,
 		})
 		if err != nil {
@@ -268,8 +266,11 @@ func TestTrustStackAndSDKAttestor(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewHostTPMProvider: %v", err)
 		}
+		appraiser := &testHostAppraiser{golden: func() map[uint32][]byte {
+			return map[uint32][]byte{DefaultPCRIndex: []byte("wrong")}
+		}}
 		attesting, err := orchestration.NewTPMAttestingRuntime(
-			&stubContainerRuntime{}, provider, newSDKLogger(slog.Default()))
+			&stubContainerRuntime{}, provider, appraiser, newSDKLogger(slog.Default()))
 		if err != nil {
 			t.Fatalf("NewTPMAttestingRuntime: %v", err)
 		}
@@ -280,7 +281,7 @@ func TestTrustStackAndSDKAttestor(t *testing.T) {
 			Image:           testImageRef,
 			ImageDigest:     testImageDigest,
 			TrustLevel:      orchestration.TrustLevelAttested.String(),
-			ExpectedPCRs:    map[uint32][]byte{DefaultPCRIndex: []byte("wrong")},
+			ReferenceValues: testReferenceValues,
 			MeasurementBank: orchestration.DefaultMeasurementBank,
 		})
 		if err == nil {
@@ -296,7 +297,7 @@ func TestTrustStackAndSDKAttestor(t *testing.T) {
 // caller's own Tier 0 runtime.
 func TestNewAttestingRuntime(t *testing.T) {
 	t.Run("attests over the supplied Tier 0 runtime", func(t *testing.T) {
-		attesting, err := NewAttestingRuntime(&stubContainerRuntime{}, newMockHostTPM(), slog.Default())
+		attesting, err := NewAttestingRuntime(&stubContainerRuntime{}, newMockHostTPM(), &testHostAppraiser{}, slog.Default())
 		if err != nil {
 			t.Fatalf("NewAttestingRuntime: %v", err)
 		}
@@ -306,7 +307,7 @@ func TestNewAttestingRuntime(t *testing.T) {
 	})
 
 	t.Run("rejects a nil host TPM", func(t *testing.T) {
-		_, err := NewAttestingRuntime(&stubContainerRuntime{}, nil, slog.Default())
+		_, err := NewAttestingRuntime(&stubContainerRuntime{}, nil, &testHostAppraiser{}, slog.Default())
 		var want ErrHostTPMRequired
 		if !errors.As(err, &want) {
 			t.Fatalf("error = %v, want ErrHostTPMRequired", err)
@@ -314,7 +315,7 @@ func TestNewAttestingRuntime(t *testing.T) {
 	})
 
 	t.Run("rejects a nil Tier 0 runtime", func(t *testing.T) {
-		if _, err := NewAttestingRuntime(nil, newMockHostTPM(), slog.Default()); err == nil {
+		if _, err := NewAttestingRuntime(nil, newMockHostTPM(), &testHostAppraiser{}, slog.Default()); err == nil {
 			t.Fatal("an attesting runtime with no Tier 0 runtime must be refused")
 		}
 	})
@@ -324,14 +325,13 @@ func TestNewAttestingRuntime(t *testing.T) {
 // measurement-log entry, which is what the golden-PCR comparison runs against.
 func TestAttestationSpec(t *testing.T) {
 	attestor, _ := newTestAttestor(t)
-	expectedPCR := make([]byte, SHA256Size)
 
 	t.Run("uses the recorded image reference", func(t *testing.T) {
 		spec, err := attestor.attestationSpec(&MeasurementEntry{
 			ContainerName: "web",
 			Image:         testImageRef,
 			ImageDigest:   testImageDigest,
-		}, expectedPCR)
+		})
 		if err != nil {
 			t.Fatalf("attestationSpec: %v", err)
 		}
@@ -351,7 +351,7 @@ func TestAttestationSpec(t *testing.T) {
 	t.Run("falls back to the digest when no reference was recorded", func(t *testing.T) {
 		spec, err := attestor.attestationSpec(&MeasurementEntry{
 			ImageDigest: testImageDigest,
-		}, expectedPCR)
+		})
 		if err != nil {
 			t.Fatalf("attestationSpec: %v", err)
 		}
@@ -361,7 +361,7 @@ func TestAttestationSpec(t *testing.T) {
 	})
 
 	t.Run("rejects an entry with no image identity", func(t *testing.T) {
-		if _, err := attestor.attestationSpec(&MeasurementEntry{}, expectedPCR); err == nil {
+		if _, err := attestor.attestationSpec(&MeasurementEntry{}); err == nil {
 			t.Fatal("a spec with no image must be rejected by SDK validation")
 		}
 	})

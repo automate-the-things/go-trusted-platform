@@ -124,7 +124,7 @@ func containerAttestorDepsFrom(a *app.App, cfg *daemon.Config, svcs *attestation
 
 // hostReferenceValues names the reference values the compute
 // orchestrator appraises this host's own quotes against.
-const hostReferenceValues = "host/self"
+const hostReferenceValues = "host-self"
 
 // newHostAppraiser builds go-quicbaas's Verifier as the HostAppraiser over
 // the Verifier's record store under <platform>/attestation/verifier. A nil
