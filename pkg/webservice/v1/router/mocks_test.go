@@ -95,6 +95,11 @@ func (m *MockRestServicer) ChallengeHandler(w http.ResponseWriter, r *http.Reque
 	w.WriteHeader(http.StatusOK)
 }
 
+// HealthHandler reports healthy; the go-xkms ACME RestServicer now carries it.
+func (m *MockRestServicer) HealthHandler(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusOK)
+}
+
 func (m *MockRestServicer) DirectoryHandler(w http.ResponseWriter, r *http.Request) {
 	m.Called(w, r)
 	w.WriteHeader(http.StatusOK)
