@@ -174,7 +174,9 @@ func runTwoLegPull(t *testing.T, step string, env ...string) (a, b pullLeg, stat
 		require.NoError(t, os.WriteFile(file(name), nil, 0o644))
 	}
 
+	linkDockerConfigHelper(t, dir)
 	cmd := exec.Command("bash", "-e", stepFile)
+	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"FAKE_DOCKER_STATE="+state,
@@ -293,7 +295,9 @@ func TestCIRegistryPushSurvivesTwoProducersOnOneDaemon(t *testing.T) {
 		require.NoError(t, os.WriteFile(file(name), nil, 0o644))
 	}
 
+	linkDockerConfigHelper(t, dir)
 	cmd := exec.Command("bash", "-e", file("push.sh"))
+	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"FAKE_DOCKER_STATE="+state,
@@ -385,6 +389,18 @@ func ciStepRun(t *testing.T, job, key string) string {
 // runRegistrySteps runs steps in order, as one job alone on a fake daemon,
 // until one fails. home is the runner's HOME, which setup may fill; env
 // overrides the defaults.
+// linkDockerConfigHelper makes dir stand in for the checkout root the CI
+// steps run from: the registry steps call the repository's
+// scripts/ci-docker-config.sh (#2896) by its relative path, so a step run
+// with cmd.Dir = dir reaches it.
+func linkDockerConfigHelper(t *testing.T, dir string) {
+	t.Helper()
+	helper, err := filepath.Abs(registryConfigHelper)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "scripts"), 0o755))
+	require.NoError(t, os.Symlink(helper, filepath.Join(dir, "scripts", "ci-docker-config.sh")))
+}
+
 func runRegistrySteps(t *testing.T, setup func(home string), env []string, steps ...string) registryRun {
 	t.Helper()
 	dir := t.TempDir()
@@ -401,6 +417,7 @@ func runRegistrySteps(t *testing.T, setup func(home string), env []string, steps
 		require.NoError(t, os.WriteFile(filepath.Join(bin, h), []byte(helper), 0o755))
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(tmp, "image-lock.sh"), []byte(singleLegLock), 0o644))
+	linkDockerConfigHelper(t, dir)
 	if setup != nil {
 		setup(home)
 	}
@@ -438,6 +455,7 @@ func runRegistrySteps(t *testing.T, setup func(home string), env []string, steps
 		f := filepath.Join(dir, fmt.Sprintf("step%d.sh", i))
 		require.NoError(t, os.WriteFile(f, []byte(step), 0o644))
 		cmd := exec.Command("bash", "-e", f)
+		cmd.Dir = dir
 		cmd.Env = base
 		out, err := cmd.CombinedOutput()
 		log.Write(out)
@@ -785,11 +803,13 @@ func TestCIRegistryPullHoldsItsPullLockAcrossThePull(t *testing.T) {
 		out  strings.Builder
 	}
 	legs := []*leg{{name: "a"}, {name: "b"}}
+	linkDockerConfigHelper(t, dir)
 	for _, l := range legs {
 		for _, f := range []string{l.name + ".env", l.name + ".out"} {
 			require.NoError(t, os.WriteFile(file(f), nil, 0o644))
 		}
 		l.cmd = exec.CommandContext(ctx, "bash", "-e", stepFile)
+		l.cmd.Dir = dir
 		l.cmd.Env = append(os.Environ(),
 			"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 			"FAKE_DOCKER_STATE="+state,
