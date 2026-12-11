@@ -1,0 +1,139 @@
+// #2033 slice 6: the time series page gates on the three ops its SDK methods
+// request (POST /api/v1/quicbaas/timeseries/query, /aggregate and /delete).
+// The server serves none of them yet, so the page shows the shared "not
+// enabled on this server" card; when it does, Run Query follows the op the
+// query runs on and Delete Data the delete op.
+import * as React from 'react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import TimeSeriesPage from './page';
+
+const caps = vi.hoisted(() => ({ capability: vi.fn(), loading: false }));
+vi.mock('@/hooks/use-capabilities', () => ({
+  useCapabilities: () => ({
+    loading: caps.loading,
+    error: undefined,
+    capability: caps.capability,
+  }),
+}));
+
+const { ts, toast } = vi.hoisted(() => ({
+  ts: { aggregate: vi.fn(), query: vi.fn(), deleteRange: vi.fn() },
+  toast: vi.fn(),
+}));
+const client = { quicBaaSTimeSeries: ts };
+
+vi.mock('@/hooks', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks')>()),
+  usePlatformClient: () => client,
+  useToast: () => ({ toast }),
+}));
+
+// The Radix menu's portal does not settle in jsdom, so row menus render inline.
+vi.mock('@/components/ui/dropdown-menu', async (importOriginal) => {
+  const Pass = ({ children }: { children?: React.ReactNode }) => <>{children}</>;
+  const Item = ({
+    children,
+    onClick,
+    disabled,
+    title,
+  }: {
+    children?: React.ReactNode;
+    onClick?: () => void;
+    disabled?: boolean;
+    title?: string;
+  }) => (
+    <button type="button" role="menuitem" onClick={onClick} disabled={disabled} title={title}>
+      {children}
+    </button>
+  );
+  return {
+    ...(await importOriginal<typeof import('@/components/ui/dropdown-menu')>()),
+    DropdownMenu: Pass,
+    DropdownMenuTrigger: Pass,
+    DropdownMenuContent: Pass,
+    DropdownMenuItem: Item,
+  };
+});
+
+const queryOp = 'POST /api/v1/quicbaas/timeseries/query';
+const aggregateOp = 'POST /api/v1/quicbaas/timeseries/aggregate';
+const deleteOp = 'POST /api/v1/quicbaas/timeseries/delete';
+const reason = 'not offered by this server';
+
+function off(...ops: string[]) {
+  caps.capability.mockImplementation((op: string) =>
+    ops.includes(op) ? { enabled: false, reason } : { enabled: true },
+  );
+}
+
+function rowFor(name: string): HTMLElement {
+  const row = screen.getByText(name).closest('tr');
+  if (!row) throw new Error(`no table row for ${name}`);
+  return row;
+}
+
+describe('TimeSeriesPage capability gate', () => {
+  beforeEach(() => {
+    caps.loading = false;
+    caps.capability.mockReset();
+    caps.capability.mockImplementation(() => ({ enabled: true }));
+    for (const fn of Object.values(ts)) fn.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('shows the not-enabled state when the server offers neither read', () => {
+    off(queryOp, aggregateOp, deleteOp);
+    render(<TimeSeriesPage />);
+
+    const card = screen.getByTestId('timeseries-not-enabled');
+    expect(card.textContent).toContain('not enabled on this server');
+    expect(card.textContent).toContain(reason);
+    expect(screen.queryByText('cpu.usage')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Query Data/ })).toBeNull();
+  });
+
+  it('shows nothing of the page while the capabilities load', () => {
+    caps.loading = true;
+    caps.capability.mockImplementation(() => ({ enabled: false, reason: 'loading' }));
+    render(<TimeSeriesPage />);
+
+    expect(screen.queryByTestId('timeseries-not-enabled')).toBeNull();
+    expect(screen.queryByText('cpu.usage')).toBeNull();
+  });
+
+  it('withholds Delete Data while the delete op is off', async () => {
+    off(deleteOp);
+    render(<TimeSeriesPage />);
+    await screen.findByText('cpu.usage');
+
+    const del = within(rowFor('cpu.usage')).getByRole('menuitem', { name: /Delete Data/ }) as HTMLButtonElement;
+    expect(del.disabled).toBe(true);
+    expect(del.getAttribute('title')).toBe(reason);
+  });
+
+  it('withholds Run Query while the aggregate op it runs on is off', async () => {
+    off(aggregateOp);
+    render(<TimeSeriesPage />);
+    fireEvent.click(screen.getByRole('button', { name: /Query Data/ }));
+
+    const run = (await screen.findByRole('button', { name: 'Run Query' })) as HTMLButtonElement;
+    expect(run.disabled).toBe(true);
+    expect(run.getAttribute('title')).toBe(reason);
+  });
+
+  it('offers every control when the server does', async () => {
+    render(<TimeSeriesPage />);
+    await screen.findByText('cpu.usage');
+
+    const del = within(rowFor('cpu.usage')).getByRole('menuitem', { name: /Delete Data/ }) as HTMLButtonElement;
+    expect(del.disabled).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: /Query Data/ }));
+    const run = (await screen.findByRole('button', { name: 'Run Query' })) as HTMLButtonElement;
+    expect(run.disabled).toBe(false);
+    expect(run.hasAttribute('title')).toBe(false);
+  });
+});

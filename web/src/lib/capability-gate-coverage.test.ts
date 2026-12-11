@@ -37,6 +37,10 @@ const NOT_SERVED: string[] = [
   // storage/vector/page.tsx
   'POST /api/v1/quicbaas/vector/search',
   'DELETE /api/v1/quicbaas/vector/namespaces/{name}',
+  // storage/timeseries/page.tsx: quicBaaSTimeSeries query, aggregate, deleteRange
+  'POST /api/v1/quicbaas/timeseries/query',
+  'POST /api/v1/quicbaas/timeseries/aggregate',
+  'POST /api/v1/quicbaas/timeseries/delete',
   // tenant/invitations/page.tsx
   'POST /api/v1/invitations/{id:[0-9]+}/resend',
   // components/security/factor-list.tsx: auth-factors-api
@@ -68,9 +72,6 @@ const PENDING: string[] = [
   // slice 4: IAM and tenant
   // slice 5: networking
   // slice 6: KMS, CA and storage
-  '(dashboard)/kms/[id]/key-detail-client.tsx',
-  '(dashboard)/ca/requests/page.tsx',
-  '(dashboard)/storage/timeseries/page.tsx',
   // slice 7: platform and TPM reads
   '(dashboard)/platform/health/page.tsx',
   '(dashboard)/platform/logs/page.tsx',
