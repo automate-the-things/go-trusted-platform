@@ -2435,6 +2435,13 @@ IT_BUILD_TARGET = $(if $(filter 0,$(IT_WARM_CACHE)),integration,integration-legs
 IT_CACHE_FROM ?=
 IT_CACHE_TO ?=
 
+# IT_GOCACHE_CONTEXT is a directory of Go build cache entries docker-build-it
+# passes as the itgocache build context, which seeds the integration-legs
+# stage's empty cache mount (the Dockerfile's itgocache stage, #2896). Empty
+# by default, so a local build is unchanged; CI's integration image job sets
+# it to the cache it restores with actions/cache.
+IT_GOCACHE_CONTEXT ?=
+
 .PHONY: docker-build-it
 ## docker-build-it: Build the image the integration suites run in as $(IT_IMAGE)
 ## The integration-legs stage: the integration image with everything a suite
@@ -2448,7 +2455,7 @@ docker-build-it: SHELL := /bin/bash
 docker-build-it:
 	$(if $(DEVCONTAINER_CLIENT_LOAD),set -o pipefail; )$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --build-arg APK_INDEX_SUM=$(APK_INDEX_SUM) \
 		--target $(IT_BUILD_TARGET) 		--build-arg IT_BUILD_TAGS="$(strip $(TEST_BUILD_TAGS))" \
-		$(if $(IT_CACHE_FROM),--cache-from $(IT_CACHE_FROM)) $(if $(IT_CACHE_TO),--cache-to $(IT_CACHE_TO)) \
+		$(if $(IT_CACHE_FROM),--cache-from $(IT_CACHE_FROM)) $(if $(IT_CACHE_TO),--cache-to $(IT_CACHE_TO))$(if $(IT_GOCACHE_CONTEXT), --build-context itgocache="$(IT_GOCACHE_CONTEXT)") \
 		-t $(IT_IMAGE) . $(if $(DEVCONTAINER_CLIENT_LOAD),| docker load)
 
 # The integration image's content tag (ci-standard.md §9): a hash of the build
