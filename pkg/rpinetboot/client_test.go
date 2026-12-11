@@ -61,7 +61,7 @@ func newFakeDHCPServer(t *testing.T, configure ...func(*fakeDHCPServer)) *fakeDH
 	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { conn.Close() })
-	s := &fakeDHCPServer{conn: conn, option43: Option43(Option43Match), siaddr: net.ParseIP("127.0.0.1").To4(), yiaddr: net.ParseIP("10.99.99.100").To4(), seen: make(chan dhcpv4.MessageType, 16)}
+	s := &fakeDHCPServer{conn: conn, option43: Option43(Option43Match), siaddr: net.ParseIP("127.0.0.1").To4(), yiaddr: net.ParseIP("198.51.100.100").To4(), seen: make(chan dhcpv4.MessageType, 16)}
 	for _, c := range configure {
 		c(s)
 	}
@@ -130,7 +130,7 @@ func (s *fakeDHCPServer) serve() {
 		if !s.proxy {
 			reply.YourIPAddr = s.yiaddr
 			reply.UpdateOption(dhcpv4.OptSubnetMask(net.CIDRMask(24, 32)))
-			reply.UpdateOption(dhcpv4.OptRouter(net.ParseIP("10.99.99.1").To4()))
+			reply.UpdateOption(dhcpv4.OptRouter(net.ParseIP("198.51.100.1").To4()))
 		}
 		if s.option43 != nil {
 			reply.UpdateOption(dhcpv4.OptGeneric(dhcpv4.OptionVendorSpecificInformation, s.option43))
@@ -140,7 +140,7 @@ func (s *fakeDHCPServer) serve() {
 			_, _ = s.conn.WriteTo([]byte("not dhcp"), from)
 			stranger := *reply
 			stranger.TransactionID = dhcpv4.TransactionID{0xde, 0xad, 0xbe, 0xef}
-			stranger.YourIPAddr = net.ParseIP("10.99.99.200").To4()
+			stranger.YourIPAddr = net.ParseIP("198.51.100.200").To4()
 			_, _ = s.conn.WriteTo(stranger.ToBytes(), from)
 		}
 		_, _ = s.conn.WriteTo(reply.ToBytes(), from)
@@ -292,8 +292,8 @@ func TestProbe_FullDHCPServer(t *testing.T) {
 	assert.Equal(t, "127.0.0.1", report.Offer.TFTPServer.String())
 	assert.Equal(t, Option43(Option43Match), report.Offer.Option43)
 	require.NotNil(t, report.Lease, "the offer carried an address, so the bootloader took the lease")
-	assert.Equal(t, "10.99.99.100", report.Lease.IP.String())
-	assert.Equal(t, "10.99.99.1", report.Lease.Router.String())
+	assert.Equal(t, "198.51.100.100", report.Lease.IP.String())
+	assert.Equal(t, "198.51.100.1", report.Lease.Router.String())
 	assert.Equal(t, "a1b2c3d4/", report.Prefix)
 
 	names := make([]string, 0, len(report.Files))
@@ -454,7 +454,7 @@ func TestProbe_IgnoresRepliesToOtherTransactions(t *testing.T) {
 	report, err := Probe(context.Background(), opts)
 	require.NoError(t, err)
 	require.NotNil(t, report.Lease)
-	assert.Equal(t, "10.99.99.100", report.Lease.IP.String(), "not the address offered to another transaction")
+	assert.Equal(t, "198.51.100.100", report.Lease.IP.String(), "not the address offered to another transaction")
 }
 
 func TestProbe_OfferNamingNoTFTPServer(t *testing.T) {
@@ -542,17 +542,17 @@ func TestTFTPServerOf(t *testing.T) {
 		return p
 	}
 	zero := net.IPv4zero.To4()
-	serverID := dhcpv4.OptServerIdentifier(net.ParseIP("10.0.0.1").To4())
+	serverID := dhcpv4.OptServerIdentifier(net.ParseIP("192.0.2.1").To4())
 
 	cases := []struct {
 		name  string
 		offer *dhcpv4.DHCPv4
 		want  string
 	}{
-		{"siaddr first", offer(net.ParseIP("10.0.0.9").To4(), dhcpv4.OptTFTPServerName("10.0.0.5"), serverID), "10.0.0.9"},
-		{"then option 66 as an address", offer(zero, dhcpv4.OptTFTPServerName("10.0.0.5"), serverID), "10.0.0.5"},
-		{"option 66 as a name is not resolved", offer(zero, dhcpv4.OptTFTPServerName("tftp.example"), serverID), "10.0.0.1"},
-		{"then the server identifier", offer(zero, serverID), "10.0.0.1"},
+		{"siaddr first", offer(net.ParseIP("192.0.2.9").To4(), dhcpv4.OptTFTPServerName("192.0.2.5"), serverID), "192.0.2.9"},
+		{"then option 66 as an address", offer(zero, dhcpv4.OptTFTPServerName("192.0.2.5"), serverID), "192.0.2.5"},
+		{"option 66 as a name is not resolved", offer(zero, dhcpv4.OptTFTPServerName("tftp.example"), serverID), "192.0.2.1"},
+		{"then the server identifier", offer(zero, serverID), "192.0.2.1"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -564,7 +564,7 @@ func TestTFTPServerOf(t *testing.T) {
 
 func TestFirstIP(t *testing.T) {
 	assert.Nil(t, firstIP(nil), "an ACK without a router")
-	assert.Equal(t, "10.0.0.1", firstIP([]net.IP{net.ParseIP("10.0.0.1"), net.ParseIP("10.0.0.2")}).String())
+	assert.Equal(t, "192.0.2.1", firstIP([]net.IP{net.ParseIP("192.0.2.1"), net.ParseIP("192.0.2.2")}).String())
 }
 
 // A read deadline surfaces as a net.Error timeout that need not wrap

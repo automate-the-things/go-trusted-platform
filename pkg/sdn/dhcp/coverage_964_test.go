@@ -119,7 +119,7 @@ func TestStopAllServersLocked_ClosesPluginsAndClearsMaps(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	plugin := &IPAMPlugin{leaseStore: NewLeaseStore()}
 	require.NoError(t, plugin.leaseStore.Add(&Lease{
-		IP:  netip.MustParseAddr("10.0.0.10"),
+		IP:  netip.MustParseAddr("198.51.100.10"),
 		MAC: []byte{0x02, 0x00, 0x00, 0x00, 0x00, 0x01},
 	}))
 

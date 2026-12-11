@@ -1924,10 +1924,18 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		bmcProfileStore = newDeviceProfileStore(config.DeviceProfileService, bmcTLSProvider)
 	}
 
+	// The web certificate trust transition moves the pin, the TLSA record
+	// and the enrollment around ReplaceWebCertificate; without App the
+	// replace is refused (ErrCertTrustTransitionUnavailable).
+	var bmcCertTrust bmc.CertTrustTransition
+	if config.App != nil {
+		bmcCertTrust = config.App.BMCCertTrustTransition()
+	}
 	bmcSvc, bmcErr := bmc.NewService(bmc.ServiceParams{
-		Factory:  bmc.NewIPMIClientFactory(logger.Slog()),
-		Profiles: bmcProfileStore,
-		Logger:   logger.Slog(),
+		Factory:   bmc.NewIPMIClientFactory(logger.Slog()),
+		Profiles:  bmcProfileStore,
+		Logger:    logger.Slog(),
+		CertTrust: bmcCertTrust,
 	})
 	if bmcErr != nil {
 		logger.Warn("BMC service creation failed", "error", bmcErr)

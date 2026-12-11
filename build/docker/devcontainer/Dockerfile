@@ -44,15 +44,15 @@
 # links glibc.
 
 ARG GO_IMAGE
-# Build-time module and tool downloads go through this proxy (devcontainer.md
-# §4). The caller's environment supplies another; no tracked file does.
-ARG GO_BUILD_PROXY=https://proxy.golang.org,direct
+# Build-time module and tool downloads go through https://proxy.golang.org, or
+# the caller's proxy, which reaches each fetching RUN only as the BuildKit
+# secret goproxy (devcontainer.md §4): never a build argument or ENV, which
+# BuildKit records in the image history and config.
 
 # ---------------------------------------------------------------------------
 FROM ${GO_IMAGE} AS tools
-ARG GO_BUILD_PROXY
 ARG TARGETARCH
-ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOPROXY=${GO_BUILD_PROXY} GOBIN=/out
+ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOBIN=/out
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
 # swag builds from its build/tools-src module: `go install swag@version` would
 # link the stale dependencies swag's own go.mod requires, which the image's
@@ -60,7 +60,10 @@ COPY scripts/tool-pins.sh /tmp/tool-pins.sh
 # the Makefile builds each from its build/tools-src module, whose cache the
 # modules stage downloads.
 COPY build/tools-src/swag/ /tmp/tools-src/swag/
-RUN set -eu; \
+RUN --mount=type=secret,id=goproxy \
+    set -eu; \
+    GO_BUILD_PROXY="$(cat /run/secrets/goproxy 2>/dev/null || :)"; \
+    GOPROXY="${GO_BUILD_PROXY:-https://proxy.golang.org}"; export GOPROXY; \
     . /tmp/tool-pins.sh; \
     go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"; \
     go build -C /tmp/tools-src/swag -mod=readonly -trimpath \
@@ -82,8 +85,7 @@ RUN set -eu; \
 # github.com/jeremyhahn/* modules resolve from the forge through git, which the
 # golang bookworm image carries.
 FROM ${GO_IMAGE} AS modules
-ARG GO_BUILD_PROXY
-ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOMODCACHE=/gomodcache GOPROXY=${GO_BUILD_PROXY}
+ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOMODCACHE=/gomodcache
 WORKDIR /src
 
 # Download the module caches in their own layer. Credentials for the project
@@ -100,8 +102,10 @@ WORKDIR /src
 COPY go.mod go.sum ./
 COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
 COPY build/tools-src/ ./build/tools-src/
-RUN --mount=type=secret,id=gomodauth \
+RUN --mount=type=secret,id=gomodauth --mount=type=secret,id=goproxy \
     set -eu; \
+    GO_BUILD_PROXY="$(cat /run/secrets/goproxy 2>/dev/null || :)"; \
+    GOPROXY="${GO_BUILD_PROXY:-https://proxy.golang.org}"; export GOPROXY; \
     if [ -s /run/secrets/gomodauth ]; then \
       set -a; . /run/secrets/gomodauth; set +a; \
       echo "==> go mod download: Gitea module credentials mounted"; \

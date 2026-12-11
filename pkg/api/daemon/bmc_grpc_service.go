@@ -26,6 +26,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/baremetal"
@@ -971,6 +972,25 @@ func (s *BMCGRPCService) toGRPCError(operation string, err error) error {
 	if errors.As(err, &notConfigured) {
 		return bmcNotConfigured(notConfigured)
 	}
+	// Web certificate replace, mapped as REST maps it (400, 409, 502).
+	// Checked first: ErrCertTrustTransition unwraps to its stage cause, and
+	// a later case matching that cause would lose the stage.
+	var invalidPEM bmc.ErrInvalidCertificatePEM
+	if errors.As(err, &invalidPEM) {
+		return status.Error(codes.InvalidArgument, invalidPEM.Error())
+	}
+	var noTransition bmc.ErrCertTrustTransitionUnavailable
+	if errors.As(err, &noTransition) {
+		return status.Error(codes.FailedPrecondition, noTransition.Error())
+	}
+	var transition bmc.ErrCertTrustTransition
+	if errors.As(err, &transition) {
+		s.logger.Error("bmc grpc: operation failed",
+			slog.String("operation", operation),
+			slog.String("stage", transition.Stage),
+			slog.String("error", err.Error()))
+		return status.Error(codes.Unavailable, transition.Error())
+	}
 	var profileNotFound bmc.ErrProfileNotFound
 	if errors.As(err, &profileNotFound) {
 		return status.Error(codes.NotFound, profileNotFound.Error())
@@ -987,6 +1007,26 @@ func (s *BMCGRPCService) toGRPCError(operation string, err error) error {
 	var connAccount bmc.ErrConnectionAccount
 	if errors.As(err, &connAccount) {
 		return status.Error(codes.FailedPrecondition, connAccount.Error())
+	}
+	var hostMismatch bmc.ErrEnrollDeviceHostMismatch
+	if errors.As(err, &hostMismatch) {
+		return status.Error(codes.FailedPrecondition, hostMismatch.Error())
+	}
+	// An enroll or restore for a BMC host no device is enrolled at is the
+	// caller's precondition; an ID that names no device is not found.
+	var noDevice app.ErrBMCEnrollNoDevice
+	if errors.As(err, &noDevice) {
+		return status.Error(codes.FailedPrecondition, noDevice.Error())
+	}
+	var noEnrolled app.ErrBMCRestoreNoEnrolledDevice
+	if errors.As(err, &noEnrolled) {
+		return status.Error(codes.FailedPrecondition, noEnrolled.Error())
+	}
+	var deviceLoad app.ErrBMCEnrollDeviceLoad
+	// Only a load that named no device is not found; a datastore fault
+	// falls through to Internal.
+	if errors.As(err, &deviceLoad) && deviceLoad.BMCDeviceNotFound() {
+		return status.Error(codes.NotFound, deviceLoad.Error())
 	}
 	// A Redfish toggle the service accepted as a task that had not ended
 	// when the request's deadline did: the change may still complete.
