@@ -325,13 +325,13 @@ five TFTP retries five seconds apart).
 | `--mac` | string | `""` | The Pi's Ethernet address (**required**) |
 | `--revision` | string | `0` | Board revision code, hex; goes into option 97 |
 | `--model` | string | `rpi4` | `rpi4`, `rpi400`, `cm4`, `rpi3b+`, `rpi5` — decides the FourCC, the first-stage files and the device tree | <!-- lab-string-ok: Raspberry Pi model name, not a lab host -->
-| `--prefix` | string | `serial` | The bootloader's `TFTP_PREFIX`: `serial` (`9ffefdef/`), `mac` (`dc-a6-32-01-36-c2/`) or `string` |
+| `--prefix` | string | `serial` | The bootloader's `TFTP_PREFIX`: `serial` (`a1b2c3d4/`), `mac` (`dc-a6-32-00-53-01/`) or `string` |
 | `--prefix-str` | string | `""` | `TFTP_PREFIX_STR`, with `--prefix string` |
 | `--option43` | string | `Raspberry Pi Boot` | The bootloader's `PXE_OPTION43` match string |
 | `--timeout` | duration | `0` | Overall deadline; the bootloader's own timeouts otherwise |
 
 ```bash
-sudo platformctl bootstrap probe rpi --interface eth1 --serial 9ffefdef --mac dc:a6:32:01:36:c2
+sudo platformctl bootstrap probe rpi --interface eth1 --serial a1b2c3d4 --mac dc:a6:32:00:53:01
 sudo platformctl bootstrap probe rpi --interface eth1 --serial 1a2b3c4d --mac 2c:cf:67:00:11:22 --model rpi5 --prefix mac -o json
 ```
 

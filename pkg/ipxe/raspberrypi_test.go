@@ -30,9 +30,9 @@ import (
 // piDiscover builds the DISCOVER a Raspberry Pi 4 bootloader sends.
 func piDiscover(t *testing.T) *dhcpv4.DHCPv4 {
 	t.Helper()
-	mac, err := net.ParseMAC("dc:a6:32:01:36:c2")
+	mac, err := net.ParseMAC("dc:a6:32:00:53:01")
 	require.NoError(t, err)
-	id := rpinetboot.Identity{Serial: 0x9ffefdef, MAC: mac, Revision: 0x00c03111}
+	id := rpinetboot.Identity{Serial: 0xa1b2c3d4, MAC: mac, Revision: 0x00c03111}
 	model, err := rpinetboot.LookupModel("rpi4")
 	require.NoError(t, err)
 	req, err := dhcpv4.New(
@@ -152,9 +152,9 @@ func TestDHCPServer_ProxyOnly(t *testing.T) {
 
 func TestTFTPServer_ServesTheTree(t *testing.T) {
 	tree := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(tree, "9ffefdef", "overlays"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(tree, "a1b2c3d4", "overlays"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(tree, "start4.elf"), []byte("ELF4"), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(tree, "9ffefdef", "config.txt"), []byte("kernel=kernel8.img\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(tree, "a1b2c3d4", "config.txt"), []byte("kernel=kernel8.img\n"), 0o644))
 	cfg := DefaultServerConfig()
 	cfg.TFTPDir = tree
 	server := NewTFTPServer(cfg, net.ParseIP("192.168.1.1"), logging.DefaultLogger())
@@ -172,7 +172,7 @@ func TestTFTPServer_ServesTheTree(t *testing.T) {
 	assert.Equal(t, []byte("ELF4"), rf.data)
 	assert.Equal(t, int64(4), rf.size, "tsize is set from the file")
 
-	rf, err = read("9ffefdef/config.txt")
+	rf, err = read("a1b2c3d4/config.txt")
 	require.NoError(t, err, "a per-device directory")
 	assert.Equal(t, "kernel=kernel8.img\n", string(rf.data))
 
@@ -180,7 +180,7 @@ func TestTFTPServer_ServesTheTree(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []byte("MZ"), rf.data, "the firmware set still answers first")
 
-	_, err = read("9ffefdef/start4.elf")
+	_, err = read("a1b2c3d4/start4.elf")
 	var pathErr *TFTPPathError
 	require.ErrorAs(t, err, &pathErr, "absent in the device directory: the bootloader then asks the root")
 	assert.ErrorIs(t, err, os.ErrNotExist)
@@ -188,7 +188,7 @@ func TestTFTPServer_ServesTheTree(t *testing.T) {
 	_, err = read("../etc/passwd")
 	require.ErrorAs(t, err, &pathErr)
 	assert.ErrorIs(t, err, os.ErrNotExist, "an escape is refused as not found")
-	_, err = read("9ffefdef")
+	_, err = read("a1b2c3d4")
 	require.ErrorAs(t, err, &pathErr)
 	assert.ErrorIs(t, err, os.ErrNotExist, "a directory is not a file")
 	_, err = read("/start4.elf")
