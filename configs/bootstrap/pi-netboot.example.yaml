@@ -24,7 +24,7 @@
 # Docs: docs/bootstrap/user.md, build/docker/bootstrap/README.md.
 
 deployer:
-  host: 198.51.100.60                        # edge-01, reached over SSH
+  host: 198.51.100.20                        # edge-01, reached over SSH
   user: <deploy-user>                         # PLACEHOLDER
   ssh_key: <path-to-ssh-private-key>          # PLACEHOLDER
   known_hosts_path: <install-dir>/known_hosts # PLACEHOLDER: pinned host keys
@@ -108,11 +108,11 @@ nodes:
   # model and serial only for nodes that keep it (not diskless).
   - hostname: node-01
     role: worker
-    macs: ["dc:a6:32:50:76:60"]
+    macs: ["00:00:5e:00:53:01"]
     platform: raspberrypi
     model: rpi4
     boot_model: diskless
-    overrides_file: edge-01-vlan405-pi.overrides.yaml
+    overrides_file: pi-netboot.overrides.yaml
     # serial: <serial>        # PLACEHOLDER
     overrides:
       network:
@@ -125,11 +125,11 @@ nodes:
 
   - hostname: node-02
     role: worker
-    macs: ["dc:a6:32:50:76:18"]
+    macs: ["00:00:5e:00:53:02"]
     platform: raspberrypi
     model: rpi4
     boot_model: diskless
-    overrides_file: edge-01-vlan405-pi.overrides.yaml
+    overrides_file: pi-netboot.overrides.yaml
     # serial: <serial>        # PLACEHOLDER
     overrides:
       network:
@@ -142,11 +142,11 @@ nodes:
 
   - hostname: node-03
     role: worker
-    macs: ["dc:a6:32:50:75:43"]
+    macs: ["00:00:5e:00:53:03"]
     platform: raspberrypi
     model: rpi4
     boot_model: diskless
-    overrides_file: edge-01-vlan405-pi.overrides.yaml
+    overrides_file: pi-netboot.overrides.yaml
     # serial: <serial>        # PLACEHOLDER
     overrides:
       network:
