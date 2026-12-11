@@ -40,14 +40,20 @@ type lockedSecret struct {
 	lockErr   error
 }
 
-// NewSecret moves b into a locked buffer (secure.NewBufferFromBytes wipes
-// b as it copies).
+// newLockedBuffer copies b into a locked buffer and wipes b; tests replace
+// it to simulate a lock failure.
+var newLockedBuffer = secure.NewBufferFromBytes
+
+// NewSecret moves b into a locked buffer and wipes b. When the buffer
+// cannot be locked, b is still wiped and the returned secret is dead: Open
+// reports the lock error and IsAlive is false.
 func NewSecret(b []byte) Secret {
 	if len(b) == 0 {
 		return &lockedSecret{alive: true}
 	}
-	buf, err := secure.NewBufferFromBytes(b)
+	buf, err := newLockedBuffer(b)
 	if err != nil {
+		clear(b)
 		return &lockedSecret{lockErr: errors.Join(errors.New("bmc: lock secret"), err)}
 	}
 	return &lockedSecret{buf: buf, alive: true}
