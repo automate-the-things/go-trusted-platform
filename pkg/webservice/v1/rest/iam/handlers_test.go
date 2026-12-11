@@ -562,7 +562,6 @@ func TestCreateUser_Success(t *testing.T) {
 				Email:       req.Email,
 				DisplayName: req.DisplayName,
 				Roles:       req.Roles,
-				Groups:      req.Groups,
 			}, nil
 		},
 	}

@@ -84,10 +84,9 @@ func (c *cov964Users) Delete(_ context.Context, _, userID string) error {
 	return nil
 }
 
-// cov964Groups is an in-memory GroupClient keyed by group ID; members maps a
+// cov964Groups is an in-memory group store keyed by group ID; members maps a
 // group ID to its member user IDs.
 type cov964Groups struct {
-	iamsdk.GroupClient
 	groups  map[string]*Group
 	members map[string][]string
 }
@@ -433,7 +432,6 @@ type cov964Client struct {
 }
 
 func (c *cov964Client) User() iamsdk.UserClient     { return c.users }
-func (c *cov964Client) Group() iamsdk.GroupClient   { return c.groups }
 func (c *cov964Client) Role() iamsdk.RoleClient     { return c.roles }
 func (c *cov964Client) Tenant() iamsdk.TenantClient { return c.tenants }
 func (c *cov964Client) Policy() iamsdk.PolicyClient { return c.policies }
@@ -526,30 +524,6 @@ func TestCov964Adapter_DelegatesUserGroupRoleApp(t *testing.T) {
 			},
 		},
 		{
-			name: "GetGroup",
-			call: func(a *QuicBaaSIAMAdapter, _ *cov964Client) (any, error) {
-				return a.GetGroup(ctx, "tenant-a", "group-1")
-			},
-			want: func(c *cov964Client) any { return c.groups.groups["group-1"] },
-			kind: "group",
-			absent: func(a *QuicBaaSIAMAdapter) error {
-				_, err := a.GetGroup(ctx, "tenant-a", "missing")
-				return err
-			},
-		},
-		{
-			name: "UpdateGroup",
-			call: func(a *QuicBaaSIAMAdapter, _ *cov964Client) (any, error) {
-				return a.UpdateGroup(ctx, "tenant-a", "group-1", &GroupUpdateSpec{})
-			},
-			want: func(c *cov964Client) any { return c.groups.groups["group-1"] },
-			kind: "group",
-			absent: func(a *QuicBaaSIAMAdapter) error {
-				_, err := a.UpdateGroup(ctx, "tenant-a", "missing", &GroupUpdateSpec{})
-				return err
-			},
-		},
-		{
 			name: "GetRole",
 			call: func(a *QuicBaaSIAMAdapter, _ *cov964Client) (any, error) { return a.GetRole(ctx, "tenant-a", "role-1") },
 			want: func(c *cov964Client) any { return c.roles.roles["role-1"] },
@@ -612,6 +586,14 @@ func TestCov964Adapter_DelegatesUserGroupRoleApp(t *testing.T) {
 
 // TestCov964Adapter_CreatesListsAndDeletes checks the create, list and
 // delete pass-through calls change the SDK store and report what it holds.
+// cov964RequireGroupsUnsupported requires err to be the adapter's
+// groups-unsupported refusal.
+func cov964RequireGroupsUnsupported(t *testing.T, err error) {
+	t.Helper()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "IAM groups are not supported")
+}
+
 func TestCov964Adapter_CreatesListsAndDeletes(t *testing.T) {
 	ctx := context.Background()
 	client := cov964NewClient()
@@ -626,20 +608,21 @@ func TestCov964Adapter_CreatesListsAndDeletes(t *testing.T) {
 	require.NoError(t, adapter.DeleteUser(ctx, "tenant-a", "user-1"))
 	cov964RequireNotFound(t, adapter.DeleteUser(ctx, "tenant-a", "user-1"), "user", "user-1")
 
-	group, err := adapter.CreateGroup(ctx, "tenant-a", &GroupCreateSpec{})
-	require.NoError(t, err)
-	assert.Equal(t, "tenant-a", group.TenantID)
-	groups, err := adapter.ListGroups(ctx, "tenant-a", &ListGroupsRequest{})
-	require.NoError(t, err)
-	assert.Len(t, groups.Groups, 2)
-	require.NoError(t, adapter.AddGroupMember(ctx, "tenant-a", "group-1", "user-9"))
-	assert.Equal(t, []string{"user-9"}, client.groups.members["group-1"])
-	cov964RequireNotFound(t, adapter.AddGroupMember(ctx, "tenant-a", "missing", "user-9"), "group", "missing")
-	require.NoError(t, adapter.RemoveGroupMember(ctx, "tenant-a", "group-1", "user-9"))
+	// The go-quicbaas v0.16.2 IAM SDK has no groups: every group call is
+	// refused as unsupported and never reaches the client.
+	_, err = adapter.CreateGroup(ctx, "tenant-a", &GroupCreateSpec{})
+	cov964RequireGroupsUnsupported(t, err)
+	_, err = adapter.ListGroups(ctx, "tenant-a", &ListGroupsRequest{})
+	cov964RequireGroupsUnsupported(t, err)
+	_, err = adapter.GetGroup(ctx, "tenant-a", "group-1")
+	cov964RequireGroupsUnsupported(t, err)
+	_, err = adapter.UpdateGroup(ctx, "tenant-a", "group-1", &GroupUpdateSpec{})
+	cov964RequireGroupsUnsupported(t, err)
+	cov964RequireGroupsUnsupported(t, adapter.AddGroupMember(ctx, "tenant-a", "group-1", "user-9"))
+	cov964RequireGroupsUnsupported(t, adapter.RemoveGroupMember(ctx, "tenant-a", "group-1", "user-9"))
+	cov964RequireGroupsUnsupported(t, adapter.DeleteGroup(ctx, "tenant-a", "group-1"))
 	assert.Empty(t, client.groups.members["group-1"])
-	cov964RequireNotFound(t, adapter.RemoveGroupMember(ctx, "tenant-a", "group-1", "user-9"), "member", "user-9")
-	require.NoError(t, adapter.DeleteGroup(ctx, "tenant-a", "group-1"))
-	cov964RequireNotFound(t, adapter.DeleteGroup(ctx, "tenant-a", "group-1"), "group", "group-1")
+	assert.Contains(t, client.groups.groups, "group-1")
 
 	role, err := adapter.CreateRole(ctx, "tenant-a", &iamsdk.CreateRoleRequest{})
 	require.NoError(t, err)
