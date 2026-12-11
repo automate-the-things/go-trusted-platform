@@ -290,3 +290,85 @@ func TestPoolEntityStore_FailedCreateLeavesNoDrift(t *testing.T) {
 		})
 	}
 }
+
+// failingReadKV fails every read once armed, as a storage outage would.
+type failingReadKV struct {
+	memKVCore
+	armed bool
+	err   error
+}
+
+func (k *failingReadKV) Get(ctx context.Context, key string) ([]byte, error) {
+	if k.armed {
+		return nil, k.err
+	}
+	return k.memKVCore.Get(ctx, key)
+}
+
+func (k *failingReadKV) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
+	if k.armed {
+		return k.err
+	}
+	return k.memKVCore.Scan(ctx, prefix, fn)
+}
+
+func (k *failingReadKV) List(ctx context.Context, prefix string) ([]string, error) {
+	if k.armed {
+		return nil, k.err
+	}
+	return k.memKVCore.List(ctx, prefix)
+}
+
+// newFailingReadPoolStore returns a pool entity store holding one pool,
+// "p1", whose reads fail with readErr from then on.
+func newFailingReadPoolStore(t *testing.T, readErr error) *poolEntityStore {
+	t.Helper()
+	kv := &failingReadKV{memKVCore: newMemKV(), err: readErr}
+	s, err := newPoolEntityStore(toQRDBStore(kv))
+	if err != nil {
+		t.Fatalf("newPoolEntityStore: %v", err)
+	}
+	if err := s.create(context.Background(), entityTestPool("p1", "mgmt", "10.0.0.0/24")); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	kv.armed = true
+	return s
+}
+
+func requireStorageError(t *testing.T, op string, err, cause error) {
+	t.Helper()
+	var storageErr *ipam.ErrStorageOperation
+	if !errors.As(err, &storageErr) {
+		t.Fatalf("%s: %v, want an ErrStorageOperation", op, err)
+	}
+	if storageErr.Operation != op || !errors.Is(err, cause) {
+		t.Fatalf("%s: %+v, want the %s storage error", op, storageErr, op)
+	}
+}
+
+// TestPoolEntityStore_GetStorageErrorWrapped: a failed read of the pool
+// entity is a wrapped storage error, never ErrPoolNotFound.
+func TestPoolEntityStore_GetStorageErrorWrapped(t *testing.T) {
+	readErr := errors.New("storage unavailable")
+	s := newFailingReadPoolStore(t, readErr)
+	pool, err := s.get(context.Background(), "p1")
+	if pool != nil {
+		t.Fatalf("get returned %+v on a storage error", pool)
+	}
+	if errors.Is(err, ipam.ErrPoolNotFound) {
+		t.Fatalf("get: %v reads as not found", err)
+	}
+	requireStorageError(t, "get", err, readErr)
+}
+
+// TestPoolEntityStore_ListStorageErrorWrapped: a failed page read is a
+// wrapped storage error, never an empty list.
+func TestPoolEntityStore_ListStorageErrorWrapped(t *testing.T) {
+	readErr := errors.New("storage unavailable")
+	s := newFailingReadPoolStore(t, readErr)
+	pools, err := s.list(context.Background())
+	if pools != nil {
+		t.Fatalf("list returned %d pools on a storage error", len(pools))
+	}
+	requireStorageError(t, "list", err, readErr)
+}

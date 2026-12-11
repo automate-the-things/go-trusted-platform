@@ -502,10 +502,17 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *ipam.AllocationRequ
 	}
 
 	// Build set of allocated IPs
+	// An expired or released record keeps its entity (and its unique
+	// Address index entry) until it is deleted: such an address is free to
+	// hand out, but the record must give way first, as in AllocateSpecific,
+	// or SaveIfAbsent refuses it and the address is lost for good.
 	allocatedIPs := make(map[netip.Addr]bool)
+	staleIPs := make(map[netip.Addr]bool)
 	for _, alloc := range allocations {
 		if alloc.Status == ipam.AllocationStatusActive || alloc.Status == ipam.AllocationStatusReserved {
 			allocatedIPs[alloc.IP] = true
+		} else {
+			staleIPs[alloc.IP] = true
 		}
 	}
 
@@ -518,6 +525,12 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *ipam.AllocationRequ
 		alloc, err := d.nextAllocation(pool, req, allocatedIPs, last)
 		if err != nil {
 			return nil, err
+		}
+		if staleIPs[alloc.IP] {
+			if err := d.allocs.release(ctx, alloc.IP); err != nil {
+				return nil, err
+			}
+			delete(staleIPs, alloc.IP)
 		}
 		err = d.commitAllocation(ctx, pool, alloc)
 		var conflict *ipam.ErrIPConflict
