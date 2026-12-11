@@ -339,7 +339,8 @@ What persists: the image, the staged media directory, the U-Boot output
 > key that signs it (opt-in; the platform is reached before assembly). The
 > event-log comparator is built (`measure.CheckEventLog`: parse a TCG2
 > event log, replay it per bank, compare with the predicted PCRs), and so is the
-> QEMU live-log boot that feeds it (`make integration-test-diskimage-eventlog`).
+> QEMU live-log boot that feeds it (`make integration-test-diskimage-eventlog
+> DISKIMAGE_MANIFEST_KEY=kms://<key>`, refused before it builds without a key).
 > Registration is not wired yet ([docs/plans/669.md](../plans/669.md) slice 6);
 > until then a node's quote is checked against its device profile's
 > `PCRBaseline` table.
