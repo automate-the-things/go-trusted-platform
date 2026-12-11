@@ -14,7 +14,6 @@
 package bootstrap
 
 import (
-	"crypto/fips140"
 	"net"
 	"os"
 	"path/filepath"
@@ -23,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/fipsmode"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/container"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/deployer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
@@ -592,35 +592,13 @@ func (d *DeployerConfig) validateRouter() error {
 // "quic" and "ssh" is refused (validateTransportForMode). The SSH fields
 // are checked when the deployer is built (NewLinuxDeployerAdapter).
 func (d *DeployerConfig) validateTransport() error {
-	return d.validateTransportForMode(fipsProcess())
+	return d.validateTransportForMode(fipsmode.Enabled())
 }
 
 // validateTransportForMode is validateTransport with the FIPS mode as a
 // parameter, so both modes are tested in one process. In a FIPS process an
 // empty transport means quic and ssh is refused; outside FIPS an empty
 // transport means ssh.
-// fipsProcess reports whether this process runs in FIPS 140-3 mode; it is
-// crypto/fips140.Enabled. It is a variable only so this package's TestMain
-// can run the tests whose fixtures deploy over SSH with the non-FIPS rule
-// under `make test-fips`; the FIPS rule itself is tested with the mode as a
-// parameter (validateTransportForMode).
-var fipsProcess = fips140.Enabled
-
-// SetFIPSProcessForTesting replaces the FIPS 140-3 mode probe of this
-// package and of package deployer, and returns a function that restores
-// both. It is for the TestMain of a dependent package (the bootstrap CLI)
-// whose fixtures deploy over SSH, so those tests keep the non-FIPS
-// transport rule under `make test-fips`; production code never calls it.
-func SetFIPSProcessForTesting(enabled func() bool) (restore func()) {
-	prev := fipsProcess
-	fipsProcess = enabled
-	restoreDeployer := deployer.SetFIPSProcessForTesting(enabled)
-	return func() {
-		fipsProcess = prev
-		restoreDeployer()
-	}
-}
-
 func (d *DeployerConfig) validateTransportForMode(fips bool) error {
 	if err := validateExplicitPort("deployer.agent_port", d.AgentPort); err != nil {
 		return err
@@ -650,7 +628,7 @@ func (d *DeployerConfig) validateTransportForMode(fips bool) error {
 // effectiveTransport is the transport this process deploys over: the
 // configured one, or for an empty one deployer.DefaultTransportForMode.
 func (d *DeployerConfig) effectiveTransport() string {
-	return d.effectiveTransportForMode(fipsProcess())
+	return d.effectiveTransportForMode(fipsmode.Enabled())
 }
 
 // effectiveTransportForMode is effectiveTransport with the FIPS mode as a

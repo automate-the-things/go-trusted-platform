@@ -15,11 +15,12 @@ package deployer
 
 import (
 	"context"
-	"crypto/fips140"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/jeremyhahn/go-trusted-platform/internal/fipsmode"
 )
 
 const (
@@ -317,7 +318,7 @@ func RegisterTransport(name string, factory RemoteHostFactory) {
 func NewRemoteHost(config *DeployConfig) (RemoteHost, error) {
 	name := config.Transport
 	if name == "" {
-		name = DefaultTransportForMode(fipsProcess())
+		name = DefaultTransportForMode(fipsmode.Enabled())
 	}
 	transportsMu.RLock()
 	factory, ok := transports[name]
@@ -335,30 +336,12 @@ func newSSHRemoteHost(config *DeployConfig) (RemoteHost, error) {
 
 // ApplyDefaults fills in zero-valued fields with sensible defaults.
 func (c *DeployConfig) ApplyDefaults() {
-	c.applyDefaultsForMode(fipsProcess())
+	c.applyDefaultsForMode(fipsmode.Enabled())
 }
 
 // DefaultTransportForMode is the transport an empty Transport means: in a
 // FIPS process (fips true) the QUIC deploy agent, since SSH is not a FIPS
 // transport; otherwise SSH, as before.
-// fipsProcess reports whether this process runs in FIPS 140-3 mode; it is
-// crypto/fips140.Enabled. It is a variable only so this package's TestMain
-// can run the tests that are not about the transport default with the
-// non-FIPS rule under `make test-fips`; the FIPS rule itself is tested with
-// the mode as a parameter (applyDefaultsForMode).
-var fipsProcess = fips140.Enabled
-
-// SetFIPSProcessForTesting replaces the FIPS 140-3 mode probe this package
-// uses to pick the default transport, and returns a function that restores
-// it. It is for the TestMain of a dependent package whose fixtures deploy
-// over SSH, so those tests keep the non-FIPS rule under `make test-fips`;
-// production code never calls it.
-func SetFIPSProcessForTesting(enabled func() bool) (restore func()) {
-	prev := fipsProcess
-	fipsProcess = enabled
-	return func() { fipsProcess = prev }
-}
-
 func DefaultTransportForMode(fips bool) string {
 	if fips {
 		return TransportQUIC

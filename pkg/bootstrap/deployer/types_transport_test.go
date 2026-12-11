@@ -16,13 +16,15 @@ package deployer
 import (
 	"os"
 	"testing"
+
+	"github.com/jeremyhahn/go-trusted-platform/internal/fipsmode"
 )
 
 // TestMain runs this package's tests, whose fixtures deploy over SSH, with
 // the non-FIPS transport default under `make test-fips` too.
 // TestDeployConfigApplyDefaultsTransportForMode tests both modes.
 func TestMain(m *testing.M) {
-	fipsProcess = func() bool { return false }
+	fipsmode.SetForTesting(func() bool { return false })
 	os.Exit(m.Run())
 }
 
