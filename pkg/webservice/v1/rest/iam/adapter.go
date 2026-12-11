@@ -246,40 +246,40 @@ func (a *QuicBaaSIAMAdapter) RevokeRole(ctx context.Context, tenantID, userID, r
 
 // -----------------------------------------------------------------------------
 // Group operations: the go-quicbaas v0.16.2 IAM SDK has no groups, so every
-// call answers errGroupsUnsupported (an SDK unimplemented error).
+// call answers ErrGroupsUnsupported (an SDK unimplemented error).
 // -----------------------------------------------------------------------------
 
 func (a *QuicBaaSIAMAdapter) CreateGroup(ctx context.Context, tenantID string, req *GroupCreateSpec) (*Group, error) {
-	return nil, errGroupsUnsupported("CreateGroup")
+	return nil, ErrGroupsUnsupported("CreateGroup")
 }
 
 func (a *QuicBaaSIAMAdapter) GetGroup(ctx context.Context, tenantID, groupID string) (*Group, error) {
-	return nil, errGroupsUnsupported("GetGroup")
+	return nil, ErrGroupsUnsupported("GetGroup")
 }
 
 func (a *QuicBaaSIAMAdapter) ListGroups(ctx context.Context, tenantID string, req *ListGroupsRequest) (*ListGroupsResponse, error) {
-	return nil, errGroupsUnsupported("ListGroups")
+	return nil, ErrGroupsUnsupported("ListGroups")
 }
 
 func (a *QuicBaaSIAMAdapter) UpdateGroup(ctx context.Context, tenantID, groupID string, req *GroupUpdateSpec) (*Group, error) {
-	return nil, errGroupsUnsupported("UpdateGroup")
+	return nil, ErrGroupsUnsupported("UpdateGroup")
 }
 
 func (a *QuicBaaSIAMAdapter) DeleteGroup(ctx context.Context, tenantID, groupID string) error {
-	return errGroupsUnsupported("DeleteGroup")
+	return ErrGroupsUnsupported("DeleteGroup")
 }
 
 func (a *QuicBaaSIAMAdapter) AddGroupMember(ctx context.Context, tenantID, groupID, userID string) error {
-	return errGroupsUnsupported("AddGroupMember")
+	return ErrGroupsUnsupported("AddGroupMember")
 }
 
 func (a *QuicBaaSIAMAdapter) RemoveGroupMember(ctx context.Context, tenantID, groupID, userID string) error {
-	return errGroupsUnsupported("RemoveGroupMember")
+	return ErrGroupsUnsupported("RemoveGroupMember")
 }
 
-// ListGroupMembers answers errGroupsUnsupported.
+// ListGroupMembers answers ErrGroupsUnsupported.
 func (a *QuicBaaSIAMAdapter) ListGroupMembers(ctx context.Context, tenantID, groupID string) (*ListMembersResponse, error) {
-	return nil, errGroupsUnsupported("ListGroupMembers")
+	return nil, ErrGroupsUnsupported("ListGroupMembers")
 }
 
 // -----------------------------------------------------------------------------
