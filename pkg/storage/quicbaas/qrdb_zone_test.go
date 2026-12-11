@@ -20,7 +20,6 @@ import (
 	"testing"
 	"time"
 
-	qrdbkvstore "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
@@ -58,7 +57,7 @@ func startRealQRDBStore(t *testing.T) quicbaassdk.QRDBKVStore {
 // store, which serves none (see TestQRDBZoneDAO_PinnedStoreRefusesIndexes).
 func zoneQRDBDAO(t *testing.T) *QRDBZoneDAO {
 	t.Helper()
-	dao, err := NewQRDBZoneDAO(qrdbkvstore.NewMemoryKVStore())
+	dao, err := NewQRDBZoneDAO(newIndexServingStore())
 	if err != nil {
 		t.Fatalf("new qrdb zone dao: %v", err)
 	}
