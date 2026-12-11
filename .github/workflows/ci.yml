@@ -3295,17 +3295,6 @@ jobs:
       - name: Name the integration image
         run: echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"
 
-      # The forge credentials the runner injects (dependency-resolution.md §6)
-      # reach the image build only as the gomodauth BuildKit secret, from a
-      # file outside the build context.
-      - name: Write the module credential file
-        run: |
-          umask 077
-          : > "$RUNNER_TEMP/gomodauth.env"
-          for v in GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
-            if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
-          done
-
       # Holds the integration-image job's image by its id for this leg: a
       # created, never-started container names it, so the reaper keeps it.
       # Under the image lock, the tag is pointed at that id, so the leg runs
@@ -3553,7 +3542,7 @@ jobs:
       - name: Tear down
         if: always()
         run: |
-          rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/it-image"
+          rm -rf "$RUNNER_TEMP/it-image"
           GO_TRUSTED_PLATFORM_IT_IMAGE="$IT_IMAGE" docker compose -f build/docker/devcontainer/compose.yaml -p "$IT_PROJECT" down --volumes --remove-orphans ||
             echo "::warning::teardown of $IT_PROJECT failed; the next job's reaper removes what is left"
           [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null 2>&1 || true
