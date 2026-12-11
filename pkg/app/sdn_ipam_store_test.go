@@ -30,7 +30,7 @@ func TestNewQuicBaaSIPAMBackend_KeepsPoolsInTheDataStore(t *testing.T) {
 	kv := &recordingKVClient{listResp: &service.ListResponse{}}
 	sdk := &dataStoreClient{kvOnlyClient: kvOnlyClient{kv: kv}, store: newMemKVStore()}
 
-	alloc, err := newQuicBaaSIPAMBackend(ctx, sdk, slog.Default())
+	alloc, err := newQuicBaaSIPAMBackend(sdk, slog.Default())
 	if err != nil {
 		t.Fatalf("newQuicBaaSIPAMBackend() error = %v", err)
 	}
@@ -52,7 +52,7 @@ func TestNewQuicBaaSIPAMBackend_KeepsPoolsInTheDataStore(t *testing.T) {
 
 func TestNewQuicBaaSIPAMBackend_DataStoreError(t *testing.T) {
 	sdk := &dataStoreClient{kvOnlyClient: kvOnlyClient{kv: &recordingKVClient{}}, storeErr: errCoverage964e}
-	if _, err := newQuicBaaSIPAMBackend(context.Background(), sdk, slog.Default()); !errors.Is(err, errCoverage964e) {
+	if _, err := newQuicBaaSIPAMBackend(sdk, slog.Default()); !errors.Is(err, errCoverage964e) {
 		t.Fatalf("newQuicBaaSIPAMBackend() error = %v, want the DataStore error", err)
 	}
 }
