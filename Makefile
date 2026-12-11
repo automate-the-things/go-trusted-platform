@@ -2059,6 +2059,16 @@ integration-test-cli: build-devcontainer
 integration-test-compute: build-devcontainer
 	$(call run-integration-suite,compute)
 
+## integration-test-compute-vm: Run the compute suite's QEMU orchestrator tests, less the power-cycle ones, in devcontainer
+.PHONY: integration-test-compute-vm
+integration-test-compute-vm: build-devcontainer
+	$(call run-integration-suite,compute-vm)
+
+## integration-test-compute-vm-power: Run the compute suite's QEMU orchestrator Start, Stop and SuspendResumeReboot tests in devcontainer
+.PHONY: integration-test-compute-vm-power
+integration-test-compute-vm-power: build-devcontainer
+	$(call run-integration-suite,compute-vm-power)
+
 ## integration-test-container: Run the container suite (test/integration/container) in devcontainer
 .PHONY: integration-test-container
 integration-test-container: build-devcontainer
@@ -2492,6 +2502,28 @@ it-image:
 	  git diff --binary HEAD; \
 	  git ls-files -z --others --exclude-standard | xargs -0r sha256sum --; \
 	} | sha256sum | cut -c1-16 | sed 's|^|$(IT_IMAGE_REPO):|'
+
+# The content key of the integration image's tree-independent layers: every
+# stage and layer before the integration stage's `COPY . /workspace` (tools,
+# modules, base-os, base and the integration packages). It hashes what those
+# layers are built from: the Dockerfile, the pin file, the module files, every
+# build/tools-src file, the devcontainer scripts the stage copies, and the
+# package keys. CI keys the BuildKit registry cache of those layers on it, so a
+# new tree rebuilds only the COPY and warm stages (#2896). BuildKit still checks
+# every layer's own inputs, so the key only picks the cache; it never decides a
+# hit.
+IT_BASE_INPUTS = $(TOOLCHAIN_INPUTS) $(sort $(shell git ls-files build/tools-src)) \
+	build/docker/devcontainer/swtpm-provision.sh build/docker/devcontainer/wait-for.sh \
+	build/docker/devcontainer/entrypoint.sh
+
+.PHONY: it-base-tag
+## it-base-tag: Print the content key of the integration image's layers before the source copy
+it-base-tag: SHELL := /bin/bash
+it-base-tag:
+	@set -euo pipefail; \
+	{ printf '%s\n' 'GO_IMAGE=$(GO_IMAGE)' 'APT_REFRESH=$(APT_REFRESH)' 'APK_INDEX_SUM=$(APK_INDEX_SUM)'; \
+	  cat $(IT_BASE_INPUTS); \
+	} | sha256sum | cut -c1-16
 
 .PHONY: toolchain-image
 ## toolchain-image: Print the toolchain image tag (CI reads it with make -s)
