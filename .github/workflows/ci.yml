@@ -3005,6 +3005,10 @@ jobs:
       # tag with `make -s it-image` (ci-standard.md §9).
       apk_index_sum: ${{ steps.index.outputs.apk_index_sum }}
       apt_refresh: ${{ steps.index.outputs.apt_refresh }}
+    # #2896 round 2: packages: read imports the base layer cache from ghcr.io.
+    permissions:
+      contents: read
+      packages: read
     env:
       # Its own builder, as the image job's (see there).
       BUILDX_BUILDER: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
@@ -3098,10 +3102,15 @@ jobs:
           dir="$RUNNER_TEMP/it-gocache"
           rm -rf "$dir" && mkdir -p "$dir"
           if docker image inspect "$IT_IMAGE" >/dev/null 2>&1; then build=false; else build=true; fi
+          # #2896 round 2: the registry cache of the layers before `COPY .`,
+          # which it-gocache.yml exports on a push to main once per
+          # `make -s it-base-tag` (scripts/ci-it-base-cache.sh).
+          base_ref=$(scripts/ci-it-base-cache.sh ref)
           {
             echo "prefix=it-gocache-$RUNNER_OS-$go_version-"
             echo "dir=$dir"
             echo "build=$build"
+            echo "base_ref=$base_ref"
           } >> "$GITHUB_OUTPUT"
 
       - name: Restore the integration Go build cache
@@ -3130,6 +3139,10 @@ jobs:
           # merge_group run saves under its gh-readonly-queue ref, which no
           # later run reads, so it never hit and its export cost 9 minutes.
           IT_GOCACHE_CONTEXT: ${{ steps.itgocache.outputs.dir }}
+          # #2896 round 2: the base layer cache (empty off github.com and on
+          # self-hosted runners) and the job token that reads it.
+          IT_BASE_REF: ${{ steps.itgocache.outputs.base_ref }}
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && runner.environment == 'github-hosted' && secrets.GITHUB_TOKEN || '' }}
         run: |
           lease="go-trusted-platform-ci-lease-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
           image_lock() {
@@ -3174,7 +3187,22 @@ jobs:
             if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
               bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
             fi
-            make docker-build-it ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" BUILDX_CLIENT_LOAD=1 IT_GOCACHE_CONTEXT="$IT_GOCACHE_CONTEXT"
+            # #2896 round 2: import the tree-independent layers from ghcr.io
+            # through a private Docker config; a miss builds them.
+            cache_from='' base_cfg=''
+            if [ -n "$IT_BASE_REF" ] && [ -n "$GHCR_TOKEN" ]; then
+              base_cfg="$RUNNER_TEMP/it-base-docker"
+              rm -rf "$base_cfg"
+              if scripts/ci-it-base-cache.sh config "$base_cfg"; then
+                cache_from="type=registry,ref=$IT_BASE_REF"
+                echo "base layer cache: $IT_BASE_REF"
+              else
+                rm -rf "$base_cfg"; base_cfg=
+              fi
+            fi
+            DOCKER_CONFIG=${base_cfg:-${DOCKER_CONFIG:-$HOME/.docker}} \
+              make docker-build-it ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" BUILDX_CLIENT_LOAD=1 IT_GOCACHE_CONTEXT="$IT_GOCACHE_CONTEXT" IT_CACHE_FROM="$cache_from"
+            [ -z "$base_cfg" ] || rm -rf "$base_cfg"
             # The seed is in the builder now; its runner copy frees the disk
             # the image's save and upload use.
             [ -z "$IT_GOCACHE_CONTEXT" ] || rm -rf "$IT_GOCACHE_CONTEXT"
@@ -3277,7 +3305,7 @@ jobs:
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/it-image.tar"
-          rm -rf "$RUNNER_TEMP/it-gocache"
+          rm -rf "$RUNNER_TEMP/it-gocache" "$RUNNER_TEMP/it-base-docker"
           [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null 2>&1 || true
           docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
 
