@@ -26,6 +26,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/baremetal"
@@ -987,6 +988,26 @@ func (s *BMCGRPCService) toGRPCError(operation string, err error) error {
 	var connAccount bmc.ErrConnectionAccount
 	if errors.As(err, &connAccount) {
 		return status.Error(codes.FailedPrecondition, connAccount.Error())
+	}
+	var hostMismatch bmc.ErrEnrollDeviceHostMismatch
+	if errors.As(err, &hostMismatch) {
+		return status.Error(codes.FailedPrecondition, hostMismatch.Error())
+	}
+	// An enroll or restore for a BMC host no device is enrolled at is the
+	// caller's precondition; an ID that names no device is not found.
+	var noDevice app.ErrBMCEnrollNoDevice
+	if errors.As(err, &noDevice) {
+		return status.Error(codes.FailedPrecondition, noDevice.Error())
+	}
+	var noEnrolled app.ErrBMCRestoreNoEnrolledDevice
+	if errors.As(err, &noEnrolled) {
+		return status.Error(codes.FailedPrecondition, noEnrolled.Error())
+	}
+	var deviceLoad app.ErrBMCEnrollDeviceLoad
+	// Only a load that named no device is not found; a datastore fault
+	// falls through to Internal.
+	if errors.As(err, &deviceLoad) && deviceLoad.BMCDeviceNotFound() {
+		return status.Error(codes.NotFound, deviceLoad.Error())
 	}
 	// A Redfish toggle the service accepted as a task that had not ended
 	// when the request's deadline did: the change may still complete.
