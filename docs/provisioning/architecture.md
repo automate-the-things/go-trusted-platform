@@ -143,9 +143,14 @@ PXE state manager over a device store backed by the deployment datastore
 `pkg/api/daemon/pxe_device_store.go`). Every registration, state change,
 update and unregistration is written to the store before memory publishes
 it, so a write that fails changes nothing and the caller gets the error.
-On start the manager loads every stored record back, with its state and
-IDevID binding, so a machine that was mid-install when the daemon restarted
-can still report completion. Without a datastore (no quicbaas DAO factory)
+Each device is one record, keyed by its ID, holding its MAC and switch port,
+lifecycle state, retry count, event history, VLANs, certificate serial and
+IDevID fingerprint. On start the manager loads every stored record back as
+it was saved, so a machine that was mid-install when the daemon restarted
+can still report completion: its install-complete webhook, authenticated
+with the IDevID recorded before the restart, is accepted, and one with
+another certificate is refused. Quarantine and retry find their device.
+Without a datastore (no quicbaas DAO factory)
 the daemon logs a warning and keeps PXE devices in memory only.
 
 ## What this feature deliberately does not do

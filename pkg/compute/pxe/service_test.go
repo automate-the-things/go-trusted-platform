@@ -557,7 +557,8 @@ func TestService_RemoveDevice_QuarantinesThePortFirst(t *testing.T) {
 
 // TestService_UpdateDeviceState_StateVLANAndEventInOneUpdate pins #2590
 // review item 9: a transition's state, VLAN and event land in one swap of
-// the device record, so no reader, event handler or state-file write sees
+// the device record, so no reader, event handler, datastore or state-file
+// write sees
 // the new state with the old VLAN.
 func TestService_UpdateDeviceState_StateVLANAndEventInOneUpdate(t *testing.T) {
 	svc, cfg := initializeTestService(t)
