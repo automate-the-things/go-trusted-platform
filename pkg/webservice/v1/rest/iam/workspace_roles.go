@@ -61,10 +61,10 @@ func NewWorkspaceRoleResolver(client IAMClient) (*WorkspaceRoleResolver, error) 
 // Each stored role ID is named with GetRole (see roleNames); a transport
 // that does not route GetRole is named from the tenant's role list instead.
 //
-// An account whose lifecycle is suspended, locked, disabled or deleting (or,
-// when IAM reports no lifecycle, whose status is not active) is refused
-// before any role is named; an active, pending (invited) or unreported
-// ("") lifecycle is admitted (see refusedLifecycle).
+// Only an active account is admitted (iamuser.RefusedLifecycle, the rule of
+// go-quicbaas User.CanAuthenticate): a pending, suspended, locked, disabled
+// or deleting account, an unknown lifecycle, and an account IAM reports with
+// no lifecycle and no active status are refused before any role is named.
 func (r *WorkspaceRoleResolver) Roles(ctx context.Context, tenantID, subject string) ([]string, error) {
 	user, refused, err := r.workspaceUser(ctx, tenantID, subject)
 	if err != nil {
@@ -83,13 +83,14 @@ func (r *WorkspaceRoleResolver) Roles(ctx context.Context, tenantID, subject str
 }
 
 // roleNames maps the role references IAM stores on a user to the role
-// names the session guards check. It looks each stored role ID (a UUID) up
-// with GetRole, since the role listing answers only its first page, keeps a
-// reference that is already a role name, and returns an error for an ID the
-// tenant does not hold, never a guessed name. A user with no roles costs no
-// lookup. A transport that does not route GetRole answers with an
-// unknown-method error; the references are then named from the tenant's
-// role list, with the same refusal of an ID the list does not hold.
+// names the session guards check. Every reference resolves against the
+// tenant's roles: it is looked up with GetRole (the role listing answers
+// only its first page) and named by the role it finds; a reference GetRole
+// does not find must be a role name the tenant's listing holds, and is
+// otherwise refused, never guessed. A user with no roles costs no lookup. A
+// transport that does not route GetRole answers with an unknown-method
+// error; the references are then named from the tenant's role list, with
+// the same refusals.
 func (r *WorkspaceRoleResolver) roleNames(ctx context.Context, tenantID string, refs []string) ([]string, error) {
 	out := make([]string, 0, len(refs))
 	var listing *tenantRoleListing
@@ -165,9 +166,8 @@ func (r *WorkspaceRoleResolver) workspaceUser(ctx context.Context, tenantID, sub
 }
 
 // refusedLifecycle names the state that refuses user its workspace roles,
-// or "" when the account is admitted. A reported lifecycle decides
-// (isInactiveLifecycle: pending and active are admitted); with no lifecycle
-// reported, a status other than active or unspecified refuses it.
+// or "" when the account is admitted. It is iamuser.RefusedLifecycle, the
+// one rule login, refresh and mTLS share: only an active account is admitted.
 func refusedLifecycle(user *iamsdk.User) string {
 	return iamuser.RefusedLifecycle(user)
 }
@@ -194,11 +194,10 @@ func isRoleNotFound(err error) bool {
 	return sdkerrors.IsNotFound(err) || qberrors.IsNotFound(err)
 }
 
-// isInactiveLifecycle reports whether an IAM user lifecycle refuses the
-// account its workspace roles.
 // namesFromRoleList names refs from the tenant's role list for a transport
-// without GetRole. A reference that is not a UUID is already a role name; a
-// role ID the list does not hold is refused, as roleNames refuses it.
+// without GetRole. Every reference resolves against that list: a role ID is
+// named by its role, a role name must be one the tenant holds, and anything
+// else is refused, as roleNames refuses it.
 func (r *WorkspaceRoleResolver) namesFromRoleList(ctx context.Context, tenantID string, refs []string) ([]string, error) {
 	listing, err := r.listTenantRoles(ctx, tenantID)
 	if err != nil {
