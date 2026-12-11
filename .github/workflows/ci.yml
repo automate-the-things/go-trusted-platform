@@ -478,8 +478,9 @@
 # passes GO_BUILD_PROXY=<DEVCACHE_GOPROXY>|https://proxy.golang.org (v1.34.1: no
 # `direct` entry) when
 # the runner sets DEVCACHE_GOPROXY and the cache answers a 5-second probe, as
-# one quoted make argument, and the Makefile quotes it on its docker build
-# line, where an unquoted `|` is a shell pipe; the schedule guard reads
+# one quoted make argument, and the Makefile hands it to docker build as the
+# go_build_proxy BuildKit secret, never a build argument, whose value the
+# image history would record (DS-11902); the schedule guard reads
 # waiting before in_progress; scripts/in-toolchain-image.sh v4. This repository's
 # copy kept its memory bound and takes the scratch volume and the Athens-first
 # bridge GOPROXY; its five image builds take GO_BUILD_PROXY.
