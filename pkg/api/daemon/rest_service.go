@@ -109,6 +109,8 @@ type RESTServer struct {
 	iamTokens             *IAMTokenService
 	// authFactorPEP decides user_authfactors:add on certificate issuance.
 	authFactorPEP restapi.AuthFactorPEP
+	// authFactorUsers looks up the account a certificate is issued to.
+	authFactorUsers restapi.AuthFactorUsers
 	// registryMaxPushBytes overrides the image push body cap when non-zero.
 	registryMaxPushBytes int64
 }
@@ -613,6 +615,14 @@ func (s *RESTServer) SetAuthFactorPEP(pep restapi.AuthFactorPEP) {
 	s.authFactorPEP = pep
 }
 
+// SetAuthFactorUsers sets the IAM user directory the auth-factor issuance
+// route binds each certificate to: the target account's username becomes
+// the CN and its tenant the OU. Call it before SetCAHandlers; with no
+// directory the route refuses every request.
+func (s *RESTServer) SetAuthFactorUsers(users restapi.AuthFactorUsers) {
+	s.authFactorUsers = users
+}
+
 func (s *RESTServer) SetCAHandlers(ca quicbaasca.CACertificateAuthority, guard *restapi.ScopeGuard) {
 	if ca == nil {
 		return
@@ -664,7 +674,8 @@ func (s *RESTServer) SetCAHolder(holder *CAHolder, guard *restapi.ScopeGuard) {
 	// authenticates; a nil PEP (IAM off) refuses it.
 	authFactorHandlers := restapi.NewAuthFactorHandlers(nil, s.logger).
 		WithCASource(authFactorSource).
-		WithAuthorization(guard, s.authFactorPEP)
+		WithAuthorization(guard, s.authFactorPEP).
+		WithUsers(s.authFactorUsers)
 	authFactorHandlers.RegisterRoutes(s.router)
 	s.logger.Info("Auth factor REST routes registered")
 }

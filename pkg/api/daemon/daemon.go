@@ -1674,9 +1674,16 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	if daemon.concreteRestServer != nil {
 		// The auth-factor issuance route asks the decision point certificate
 		// principals use (certPEP); with IAM off it stays nil and the route
-		// refuses. Set it before SetCAHolder registers the route.
+		// refuses. The route binds each certificate to the target account it
+		// looks up in IAM; with no user directory it refuses too. Set both
+		// before SetCAHolder registers the route.
 		if certPEP != nil {
 			daemon.concreteRestServer.SetAuthFactorPEP(certPEP)
+		}
+		if iamService != nil {
+			if client := iamService.Client(); client != nil {
+				daemon.concreteRestServer.SetAuthFactorUsers(client.User())
+			}
 		}
 		daemon.concreteRestServer.SetCAHolder(caHolder, restGuard)
 		daemon.concreteRestServer.SetCALifecycle(caService, restGuard)
