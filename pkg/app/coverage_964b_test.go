@@ -87,8 +87,8 @@ func harnessBMCConfig() *bmc.Config {
 		Address:     "127.0.0.1",
 		Port:        1,
 		Protocol:    bmc.ProtocolRedfish,
-		Certificate: &common.Identity{Valid: 30, ACME: &common.ACMEIdentityConfig{Challenge: "dns-01"}},
-		Key:         harnessWebService("bmc", "bmc.integration.internal").Key,
+		Certificate: &bmc.Identity{Valid: 30, ACME: &bmc.ACMEConfig{Challenge: "dns-01"}},
+		Key:         fromCommonKeyConfig(harnessWebService("bmc", "bmc.integration.internal").Key),
 	}
 }
 

@@ -149,7 +149,7 @@ func TestNewFailsClosedWithProductionChain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewAuthChain: %v", err)
 	}
-	cfg := authConfig("http://10.0.0.1:8080")
+	cfg := authConfig("http://192.0.2.1:8080")
 	cfg.Routes[0].Auth.Mode = AuthModeToken
 	_, err = New(cfg, Deps{
 		Auth:      chain,
