@@ -27,7 +27,7 @@ vi.mock('next/link', () => ({
 }));
 vi.mock('@/components/features/devices/device-profile-lookup', () => ({ DeviceProfileLookup: () => null }));
 vi.mock('@/components/features/devices/device-profile-edit-dialog', () => ({
-  DeviceProfileEditDialog: () => null,
+  DeviceProfileEditDialog: ({ open }: { open: boolean }) => (open ? <div role="dialog" /> : null),
 }));
 vi.mock('@/hooks', async () => {
   const sdk = await import('trusted-platform-sdk');
@@ -55,9 +55,11 @@ vi.mock('@/components/ui/dropdown-menu', () => ({
     title?: string;
     onClick?: () => void;
   }) => (
-    <button role="menuitem" type="button" disabled={disabled} title={title} onClick={onClick}>
+    // #2033: like the real item, a disabled one still runs its onClick, so
+    // the page's own re-check is what keeps a refused item from sending.
+    <div role="menuitem" aria-disabled={disabled ? 'true' : 'false'} title={title} onClick={onClick}>
       {children}
-    </button>
+    </div>
   ),
 }));
 
@@ -80,7 +82,7 @@ function button(name: string) {
 }
 
 function item(name: string) {
-  return screen.getByRole('menuitem', { name }) as HTMLButtonElement;
+  return screen.getByRole('menuitem', { name });
 }
 
 async function renderLoaded() {
@@ -138,7 +140,7 @@ describe('DeviceProfilesPage capability gate', () => {
     expect(add.disabled).toBe(true);
     expect(add.getAttribute('title')).toBe(reason);
     const dup = item('Duplicate');
-    expect(dup.disabled).toBe(true);
+    expect(dup.getAttribute('aria-disabled')).toBe('true');
     expect(dup.getAttribute('title')).toBe(reason);
     fireEvent.click(dup);
     expect(service.createProfile).not.toHaveBeenCalled();
@@ -149,8 +151,10 @@ describe('DeviceProfilesPage capability gate', () => {
     await renderLoaded();
 
     const edit = item('Edit Profile');
-    expect(edit.disabled).toBe(true);
+    expect(edit.getAttribute('aria-disabled')).toBe('true');
     expect(edit.getAttribute('title')).toBe(reason);
+    fireEvent.click(edit);
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('withholds Delete while the delete op is off', async () => {
@@ -158,7 +162,7 @@ describe('DeviceProfilesPage capability gate', () => {
     await renderLoaded();
 
     const del = item('Delete');
-    expect(del.disabled).toBe(true);
+    expect(del.getAttribute('aria-disabled')).toBe('true');
     expect(del.getAttribute('title')).toBe(reason);
     fireEvent.click(del);
     expect(window.confirm).not.toHaveBeenCalled();
@@ -173,7 +177,7 @@ describe('DeviceProfilesPage capability gate', () => {
     expect(button('Create Profile').disabled).toBe(false);
     for (const name of ['Edit Profile', 'Duplicate', 'Delete']) {
       const i = item(name);
-      expect(i.disabled).toBe(false);
+      expect(i.getAttribute('aria-disabled')).toBe('false');
       expect(i.hasAttribute('title')).toBe(false);
     }
   });

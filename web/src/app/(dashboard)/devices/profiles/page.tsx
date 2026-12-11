@@ -662,13 +662,22 @@ export default function DeviceProfilesPage() {
                             View Details
                           </DropdownMenuItem>
                           <Gated op={updateOp}>
-                            <DropdownMenuItem onClick={() => handleEditProfile(profile)}>
+                            <DropdownMenuItem
+                              onClick={() => {
+                                // #2033: a disabled menu item still runs its onClick.
+                                if (capability(updateOp).enabled) handleEditProfile(profile);
+                              }}
+                            >
                               <Pencil className="mr-2 h-4 w-4" />
                               Edit Profile
                             </DropdownMenuItem>
                           </Gated>
                           <Gated op={createOp}>
-                            <DropdownMenuItem onClick={() => handleDuplicateProfile(profile)}>
+                            <DropdownMenuItem
+                              onClick={() => {
+                                if (capability(createOp).enabled) void handleDuplicateProfile(profile);
+                              }}
+                            >
                               <Copy className="mr-2 h-4 w-4" />
                               Duplicate
                             </DropdownMenuItem>
@@ -676,7 +685,9 @@ export default function DeviceProfilesPage() {
                           <DropdownMenuSeparator />
                           <Gated op={deleteOp}>
                             <DropdownMenuItem
-                              onClick={() => handleDeleteProfile(profile)}
+                              onClick={() => {
+                                if (capability(deleteOp).enabled) void handleDeleteProfile(profile);
+                              }}
                               className="text-destructive"
                             >
                               <Trash2 className="mr-2 h-4 w-4" />

@@ -43,9 +43,11 @@ vi.mock('@/components/ui/dropdown-menu', async (importOriginal) => {
     disabled?: boolean;
     title?: string;
   }) => (
-    <button type="button" role="menuitem" onClick={onClick} disabled={disabled} title={title}>
+    // #2033: like the real item, a disabled one still runs its onClick, so
+    // the page's own re-check is what keeps a refused item from sending.
+    <div role="menuitem" onClick={onClick} aria-disabled={disabled ? 'true' : 'false'} title={title}>
       {children}
-    </button>
+    </div>
   );
   return {
     ...(await importOriginal<typeof import('@/components/ui/dropdown-menu')>()),
@@ -79,6 +81,7 @@ describe('TimeSeriesPage capability gate', () => {
     caps.capability.mockReset();
     caps.capability.mockImplementation(() => ({ enabled: true }));
     for (const fn of Object.values(ts)) fn.mockReset();
+    toast.mockReset();
   });
 
   afterEach(() => {
@@ -96,6 +99,18 @@ describe('TimeSeriesPage capability gate', () => {
     expect(screen.queryByRole('button', { name: /Query Data/ })).toBeNull();
   });
 
+  // Tenant 16:39Z ruling 3: gated off, the page offers nothing that could
+  // report a success, and makes no time series call.
+  it('shows no success toast and calls nothing when the answer lacks its routes', () => {
+    off(queryOp, aggregateOp, deleteOp);
+    render(<TimeSeriesPage />);
+
+    expect(screen.getByTestId('timeseries-not-enabled')).toBeTruthy();
+    expect(screen.queryAllByRole('button')).toEqual([]);
+    expect(toast).not.toHaveBeenCalled();
+    for (const fn of Object.values(ts)) expect(fn).not.toHaveBeenCalled();
+  });
+
   it('shows nothing of the page while the capabilities load', () => {
     caps.loading = true;
     caps.capability.mockImplementation(() => ({ enabled: false, reason: 'loading' }));
@@ -110,9 +125,14 @@ describe('TimeSeriesPage capability gate', () => {
     render(<TimeSeriesPage />);
     await screen.findByText('cpu.usage');
 
-    const del = within(rowFor('cpu.usage')).getByRole('menuitem', { name: /Delete Data/ }) as HTMLButtonElement;
-    expect(del.disabled).toBe(true);
+    const del = within(rowFor('cpu.usage')).getByRole('menuitem', { name: /Delete Data/ });
+    expect(del.getAttribute('aria-disabled')).toBe('true');
     expect(del.getAttribute('title')).toBe(reason);
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    fireEvent.click(del);
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(ts.deleteRange).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
   });
 
   it('withholds Run Query while the aggregate op it runs on is off', async () => {
@@ -129,8 +149,8 @@ describe('TimeSeriesPage capability gate', () => {
     render(<TimeSeriesPage />);
     await screen.findByText('cpu.usage');
 
-    const del = within(rowFor('cpu.usage')).getByRole('menuitem', { name: /Delete Data/ }) as HTMLButtonElement;
-    expect(del.disabled).toBe(false);
+    const del = within(rowFor('cpu.usage')).getByRole('menuitem', { name: /Delete Data/ });
+    expect(del.getAttribute('aria-disabled')).toBe('false');
     fireEvent.click(screen.getByRole('button', { name: /Query Data/ }));
     const run = (await screen.findByRole('button', { name: 'Run Query' })) as HTMLButtonElement;
     expect(run.disabled).toBe(false);
