@@ -409,8 +409,10 @@ EK gets it as `ek_cert`, prestaged on the profile; a node without one gets
 The unauthenticated `POST /api/v1/devices/templates/{id}/create-profile`
 still refuses `ek_cert` (`ErrEKCertNotAccepted`) and never sets
 `ek_first_use`: on an ungated route either would let any caller that reaches
-the control plane choose which EK a profile trusts. Moving the seed to the
-admin route is an auth change pending an owner decision
+the control plane choose which EK a profile trusts. The seed's move to the
+admin route is decided and changes no route's authentication: the admin
+route keeps its `device:write` scope gate, which the seeder's certificate
+passes, and the unauthenticated route keeps refusing both fields
 ([plan](../plans/2608.md)).
 
 The node reads its profile's config back at boot with
