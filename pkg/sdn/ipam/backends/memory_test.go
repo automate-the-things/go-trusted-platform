@@ -32,7 +32,7 @@ func TestMemoryBackend_CreatePool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 
 		err := backend.CreatePool(ctx, pool)
@@ -66,14 +66,14 @@ func TestMemoryBackend_CreatePool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
 		pool2 := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "different-name",
-			CIDR: netip.MustParsePrefix("10.1.0.0/24"),
+			CIDR: netip.MustParsePrefix("203.0.113.0/24"),
 		}
 		err := backend.CreatePool(ctx, pool2)
 		if !errors.Is(err, ipam.ErrPoolAlreadyExists) {
@@ -90,14 +90,14 @@ func TestMemoryBackend_CreatePool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
 		pool2 := &ipam.Pool{
 			ID:   "pool-2",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.1.0.0/24"),
+			CIDR: netip.MustParsePrefix("203.0.113.0/24"),
 		}
 		err := backend.CreatePool(ctx, pool2)
 		if !errors.Is(err, ipam.ErrPoolNameExists) {
@@ -139,7 +139,7 @@ func TestMemoryBackend_CreatePool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		err := backend.CreatePool(ctx, pool)
 		if !errors.Is(err, ipam.ErrInvalidPoolID) {
@@ -156,7 +156,7 @@ func TestMemoryBackend_CreatePool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		err := backend.CreatePool(ctx, pool)
 		if !errors.Is(err, ipam.ErrInvalidPoolName) {
@@ -190,8 +190,8 @@ func TestMemoryBackend_CreatePool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:      "pool-1",
 			Name:    "test-pool",
-			CIDR:    netip.MustParsePrefix("10.0.0.0/24"),
-			Gateway: netip.MustParseAddr("10.0.1.1"), // Outside CIDR
+			CIDR:    netip.MustParsePrefix("198.51.100.0/24"),
+			Gateway: netip.MustParseAddr("192.0.2.1"), // Outside CIDR
 		}
 		err := backend.CreatePool(ctx, pool)
 		if !errors.Is(err, ipam.ErrInvalidGateway) {
@@ -208,7 +208,7 @@ func TestMemoryBackend_CreatePool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		err := backend.CreatePool(ctx, pool)
 		if !errors.Is(err, ipam.ErrBackendUnavailable) {
@@ -222,7 +222,7 @@ func TestMemoryBackend_CreatePool(t *testing.T) {
 		backend := NewMemoryBackend()
 		defer backend.Close()
 
-		cidr := netip.MustParsePrefix("10.0.0.0/24")
+		cidr := netip.MustParsePrefix("198.51.100.0/24")
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool-1",
@@ -255,7 +255,7 @@ func TestMemoryBackend_GetPool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -305,7 +305,7 @@ func TestMemoryBackend_GetPoolByName(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -352,7 +352,7 @@ func TestMemoryBackend_GetPoolByCIDR(t *testing.T) {
 		backend := NewMemoryBackend()
 		defer backend.Close()
 
-		cidr := netip.MustParsePrefix("10.0.0.0/24")
+		cidr := netip.MustParsePrefix("198.51.100.0/24")
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
@@ -375,7 +375,7 @@ func TestMemoryBackend_GetPoolByCIDR(t *testing.T) {
 		backend := NewMemoryBackend()
 		defer backend.Close()
 
-		_, err := backend.GetPoolByCIDR(ctx, netip.MustParsePrefix("10.1.0.0/24"))
+		_, err := backend.GetPoolByCIDR(ctx, netip.MustParsePrefix("203.0.113.0/24"))
 		if !errors.Is(err, ipam.ErrPoolNotFound) {
 			t.Errorf("expected ErrPoolNotFound, got %v", err)
 		}
@@ -387,7 +387,7 @@ func TestMemoryBackend_GetPoolByCIDR(t *testing.T) {
 		backend := NewMemoryBackend()
 		backend.Close()
 
-		_, err := backend.GetPoolByCIDR(ctx, netip.MustParsePrefix("10.0.0.0/24"))
+		_, err := backend.GetPoolByCIDR(ctx, netip.MustParsePrefix("198.51.100.0/24"))
 		if !errors.Is(err, ipam.ErrBackendUnavailable) {
 			t.Errorf("expected ErrBackendUnavailable, got %v", err)
 		}
@@ -461,7 +461,7 @@ func TestMemoryBackend_UpdatePool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:          "pool-1",
 			Name:        "test-pool",
-			CIDR:        netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR:        netip.MustParsePrefix("198.51.100.0/24"),
 			Description: "original",
 		}
 		_ = backend.CreatePool(ctx, pool)
@@ -491,7 +491,7 @@ func TestMemoryBackend_UpdatePool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "non-existent",
 			Name: "test",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		err := backend.UpdatePool(ctx, pool)
 		if !errors.Is(err, ipam.ErrPoolNotFound) {
@@ -508,11 +508,11 @@ func TestMemoryBackend_UpdatePool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
-		pool.CIDR = netip.MustParsePrefix("10.1.0.0/24")
+		pool.CIDR = netip.MustParsePrefix("203.0.113.0/24")
 		err := backend.UpdatePool(ctx, pool)
 		if err == nil {
 			t.Error("expected error when changing CIDR")
@@ -528,7 +528,7 @@ func TestMemoryBackend_UpdatePool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		err := backend.UpdatePool(ctx, pool)
 		if !errors.Is(err, ipam.ErrBackendUnavailable) {
@@ -545,14 +545,14 @@ func TestMemoryBackend_UpdatePool(t *testing.T) {
 		pool1 := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool-1",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool1)
 
 		pool2 := &ipam.Pool{
 			ID:   "pool-2",
 			Name: "test-pool-2",
-			CIDR: netip.MustParsePrefix("10.1.0.0/24"),
+			CIDR: netip.MustParsePrefix("203.0.113.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool2)
 
@@ -577,7 +577,7 @@ func TestMemoryBackend_DeletePool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -613,7 +613,7 @@ func TestMemoryBackend_DeletePool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -651,7 +651,7 @@ func TestMemoryBackend_DeletePool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -683,7 +683,7 @@ func TestMemoryBackend_Allocate(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -697,8 +697,8 @@ func TestMemoryBackend_Allocate(t *testing.T) {
 			t.Fatalf("Allocate failed: %v", err)
 		}
 
-		// First usable IP should be 10.0.0.1 (skipping network address)
-		expected := netip.MustParseAddr("10.0.0.1")
+		// First usable IP should be 198.51.100.1 (skipping network address)
+		expected := netip.MustParseAddr("198.51.100.1")
 		if alloc.IP != expected {
 			t.Errorf("expected IP %v, got %v", expected, alloc.IP)
 		}
@@ -722,12 +722,12 @@ func TestMemoryBackend_Allocate(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/28"), // 14 usable IPs
+			CIDR: netip.MustParsePrefix("198.51.100.0/28"), // 14 usable IPs
 		}
 		_ = backend.CreatePool(ctx, pool)
 
 		expectedIPs := []string{
-			"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5",
+			"198.51.100.1", "198.51.100.2", "198.51.100.3", "198.51.100.4", "198.51.100.5",
 		}
 
 		for i, expectedIP := range expectedIPs {
@@ -770,7 +770,7 @@ func TestMemoryBackend_Allocate(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -793,7 +793,7 @@ func TestMemoryBackend_Allocate(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:                   "pool-1",
 			Name:                 "test-pool",
-			CIDR:                 netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR:                 netip.MustParsePrefix("198.51.100.0/24"),
 			DefaultLeaseDuration: 1 * time.Hour,
 		}
 		_ = backend.CreatePool(ctx, pool)
@@ -821,7 +821,7 @@ func TestMemoryBackend_Allocate(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:                   "pool-1",
 			Name:                 "test-pool",
-			CIDR:                 netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR:                 netip.MustParsePrefix("198.51.100.0/24"),
 			DefaultLeaseDuration: 1 * time.Hour,
 		}
 		_ = backend.CreatePool(ctx, pool)
@@ -867,11 +867,11 @@ func TestMemoryBackend_AllocateSpecific(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
-		specificIP := netip.MustParseAddr("10.0.0.100")
+		specificIP := netip.MustParseAddr("198.51.100.100")
 		req := &ipam.AllocationRequest{
 			PoolID:      "pool-1",
 			DeviceID:    "device-1",
@@ -895,11 +895,11 @@ func TestMemoryBackend_AllocateSpecific(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
-		specificIP := netip.MustParseAddr("10.0.0.100")
+		specificIP := netip.MustParseAddr("198.51.100.100")
 		req := &ipam.AllocationRequest{
 			PoolID:      "pool-1",
 			DeviceID:    "device-1",
@@ -929,14 +929,14 @@ func TestMemoryBackend_AllocateSpecific(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
 		req := &ipam.AllocationRequest{
 			PoolID:      "pool-1",
 			DeviceID:    "device-1",
-			RequestedIP: netip.MustParseAddr("10.1.0.1"), // Outside pool
+			RequestedIP: netip.MustParseAddr("203.0.113.1"), // Outside pool
 		}
 		_, err := backend.AllocateSpecific(ctx, req)
 		if !errors.Is(err, ipam.ErrIPNotInPool) {
@@ -953,14 +953,14 @@ func TestMemoryBackend_AllocateSpecific(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
 		req := &ipam.AllocationRequest{
 			PoolID:      "pool-1",
 			DeviceID:    "device-1",
-			RequestedIP: netip.MustParseAddr("10.0.0.0"), // Network address
+			RequestedIP: netip.MustParseAddr("198.51.100.0"), // Network address
 		}
 		_, err := backend.AllocateSpecific(ctx, req)
 		if !errors.Is(err, ipam.ErrNetworkAddress) {
@@ -977,14 +977,14 @@ func TestMemoryBackend_AllocateSpecific(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
 		req := &ipam.AllocationRequest{
 			PoolID:      "pool-1",
 			DeviceID:    "device-1",
-			RequestedIP: netip.MustParseAddr("10.0.0.255"), // Broadcast address
+			RequestedIP: netip.MustParseAddr("198.51.100.255"), // Broadcast address
 		}
 		_, err := backend.AllocateSpecific(ctx, req)
 		if !errors.Is(err, ipam.ErrBroadcastAddress) {
@@ -1001,7 +1001,7 @@ func TestMemoryBackend_AllocateSpecific(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -1025,7 +1025,7 @@ func TestMemoryBackend_AllocateSpecific(t *testing.T) {
 		req := &ipam.AllocationRequest{
 			PoolID:      "pool-1",
 			DeviceID:    "device-1",
-			RequestedIP: netip.MustParseAddr("10.0.0.100"),
+			RequestedIP: netip.MustParseAddr("198.51.100.100"),
 		}
 		_, err := backend.AllocateSpecific(ctx, req)
 		if !errors.Is(err, ipam.ErrBackendUnavailable) {
@@ -1042,11 +1042,11 @@ func TestMemoryBackend_AllocateSpecific(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
-		specificIP := netip.MustParseAddr("10.0.0.100")
+		specificIP := netip.MustParseAddr("198.51.100.100")
 		req := &ipam.AllocationRequest{
 			PoolID:      "pool-1",
 			DeviceID:    "device-1",
@@ -1083,7 +1083,7 @@ func TestMemoryBackend_Release(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -1111,7 +1111,7 @@ func TestMemoryBackend_Release(t *testing.T) {
 		backend := NewMemoryBackend()
 		defer backend.Close()
 
-		err := backend.Release(ctx, netip.MustParseAddr("10.0.0.1"))
+		err := backend.Release(ctx, netip.MustParseAddr("198.51.100.1"))
 		if !errors.Is(err, ipam.ErrAllocationNotFound) {
 			t.Errorf("expected ErrAllocationNotFound, got %v", err)
 		}
@@ -1135,7 +1135,7 @@ func TestMemoryBackend_Release(t *testing.T) {
 		backend := NewMemoryBackend()
 		backend.Close()
 
-		err := backend.Release(ctx, netip.MustParseAddr("10.0.0.1"))
+		err := backend.Release(ctx, netip.MustParseAddr("198.51.100.1"))
 		if !errors.Is(err, ipam.ErrBackendUnavailable) {
 			t.Errorf("expected ErrBackendUnavailable, got %v", err)
 		}
@@ -1150,7 +1150,7 @@ func TestMemoryBackend_Release(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -1181,7 +1181,7 @@ func TestMemoryBackend_ReleaseByDeviceID(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -1272,7 +1272,7 @@ func TestMemoryBackend_Renew(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:                   "pool-1",
 			Name:                 "test-pool",
-			CIDR:                 netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR:                 netip.MustParsePrefix("198.51.100.0/24"),
 			DefaultLeaseDuration: 1 * time.Hour,
 		}
 		_ = backend.CreatePool(ctx, pool)
@@ -1307,7 +1307,7 @@ func TestMemoryBackend_Renew(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:                "pool-1",
 			Name:              "test-pool",
-			CIDR:              netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR:              netip.MustParsePrefix("198.51.100.0/24"),
 			InactivityTimeout: time.Hour,
 		}
 		_ = backend.CreatePool(ctx, pool)
@@ -1340,7 +1340,7 @@ func TestMemoryBackend_Renew(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -1363,7 +1363,7 @@ func TestMemoryBackend_Renew(t *testing.T) {
 		backend := NewMemoryBackend()
 		backend.Close()
 
-		err := backend.Renew(ctx, netip.MustParseAddr("10.0.0.1"))
+		err := backend.Renew(ctx, netip.MustParseAddr("198.51.100.1"))
 		if !errors.Is(err, ipam.ErrBackendUnavailable) {
 			t.Errorf("expected ErrBackendUnavailable, got %v", err)
 		}
@@ -1387,7 +1387,7 @@ func TestMemoryBackend_Renew(t *testing.T) {
 		backend := NewMemoryBackend()
 		defer backend.Close()
 
-		err := backend.Renew(ctx, netip.MustParseAddr("10.0.0.1"))
+		err := backend.Renew(ctx, netip.MustParseAddr("198.51.100.1"))
 		if !errors.Is(err, ipam.ErrAllocationNotFound) {
 			t.Errorf("expected ErrAllocationNotFound, got %v", err)
 		}
@@ -1402,7 +1402,7 @@ func TestMemoryBackend_Renew(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 			// No DefaultLeaseDuration
 		}
 		_ = backend.CreatePool(ctx, pool)
@@ -1432,7 +1432,7 @@ func TestMemoryBackend_GetAllocation(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -1457,7 +1457,7 @@ func TestMemoryBackend_GetAllocation(t *testing.T) {
 		backend := NewMemoryBackend()
 		defer backend.Close()
 
-		_, err := backend.GetAllocation(ctx, netip.MustParseAddr("10.0.0.1"))
+		_, err := backend.GetAllocation(ctx, netip.MustParseAddr("198.51.100.1"))
 		if !errors.Is(err, ipam.ErrAllocationNotFound) {
 			t.Errorf("expected ErrAllocationNotFound, got %v", err)
 		}
@@ -1469,7 +1469,7 @@ func TestMemoryBackend_GetAllocation(t *testing.T) {
 		backend := NewMemoryBackend()
 		backend.Close()
 
-		_, err := backend.GetAllocation(ctx, netip.MustParseAddr("10.0.0.1"))
+		_, err := backend.GetAllocation(ctx, netip.MustParseAddr("198.51.100.1"))
 		if !errors.Is(err, ipam.ErrBackendUnavailable) {
 			t.Errorf("expected ErrBackendUnavailable, got %v", err)
 		}
@@ -1500,7 +1500,7 @@ func TestMemoryBackend_GetAllocationsByDevice(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -1566,7 +1566,7 @@ func TestMemoryBackend_GetAllocationsByPool(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -1625,7 +1625,7 @@ func TestMemoryBackend_ExpireInactive(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:                "pool-1",
 			Name:              "test-pool",
-			CIDR:              netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR:              netip.MustParsePrefix("198.51.100.0/24"),
 			InactivityTimeout: time.Hour,
 		}
 		_ = backend.CreatePool(ctx, pool)
@@ -1665,7 +1665,7 @@ func TestMemoryBackend_ExpireInactive(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:                "pool-1",
 			Name:              "test-pool",
-			CIDR:              netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR:              netip.MustParsePrefix("198.51.100.0/24"),
 			InactivityTimeout: time.Hour,
 		}
 		_ = backend.CreatePool(ctx, pool)
@@ -1699,7 +1699,7 @@ func TestMemoryBackend_ExpireInactive(t *testing.T) {
 		require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
 			ID:                "pool-1",
 			Name:              "test-pool",
-			CIDR:              netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR:              netip.MustParsePrefix("198.51.100.0/24"),
 			InactivityTimeout: time.Hour,
 		}))
 		alloc, err := backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-1", DeviceID: "device-1"})
@@ -1723,7 +1723,7 @@ func TestMemoryBackend_ExpireInactive(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:                "pool-1",
 			Name:              "test-pool",
-			CIDR:              netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR:              netip.MustParsePrefix("198.51.100.0/24"),
 			InactivityTimeout: 0, // No timeout
 		}
 		_ = backend.CreatePool(ctx, pool)
@@ -1780,7 +1780,7 @@ func TestMemoryBackend_GetPoolStats(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/28"), // 14 usable IPs
+			CIDR: netip.MustParsePrefix("198.51.100.0/28"), // 14 usable IPs
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -1847,13 +1847,13 @@ func TestMemoryBackend_GetPoolStats(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:                "pool-1",
 			Name:              "test-pool",
-			CIDR:              netip.MustParsePrefix("10.0.0.0/28"),
+			CIDR:              netip.MustParsePrefix("198.51.100.0/28"),
 			InactivityTimeout: time.Hour,
 		}
 		_ = backend.CreatePool(ctx, pool)
 
 		// Create a reservation
-		_ = backend.Reserve(ctx, "pool-1", netip.MustParseAddr("10.0.0.1"), "gateway")
+		_ = backend.Reserve(ctx, "pool-1", netip.MustParseAddr("198.51.100.1"), "gateway")
 
 		// Create and expire an allocation
 		req := &ipam.AllocationRequest{
@@ -1893,17 +1893,17 @@ func TestMemoryBackend_Reserve(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
-		err := backend.Reserve(ctx, "pool-1", netip.MustParseAddr("10.0.0.1"), "gateway")
+		err := backend.Reserve(ctx, "pool-1", netip.MustParseAddr("198.51.100.1"), "gateway")
 		if err != nil {
 			t.Fatalf("Reserve failed: %v", err)
 		}
 
 		// Verify reservation
-		alloc, _ := backend.GetAllocation(ctx, netip.MustParseAddr("10.0.0.1"))
+		alloc, _ := backend.GetAllocation(ctx, netip.MustParseAddr("198.51.100.1"))
 		if alloc.Status != ipam.AllocationStatusReserved {
 			t.Errorf("expected status %v, got %v", ipam.AllocationStatusReserved, alloc.Status)
 		}
@@ -1918,12 +1918,12 @@ func TestMemoryBackend_Reserve(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
 		// Reserve first usable IP
-		_ = backend.Reserve(ctx, "pool-1", netip.MustParseAddr("10.0.0.1"), "gateway")
+		_ = backend.Reserve(ctx, "pool-1", netip.MustParseAddr("198.51.100.1"), "gateway")
 
 		// Try to allocate - should get next available
 		req := &ipam.AllocationRequest{
@@ -1934,9 +1934,9 @@ func TestMemoryBackend_Reserve(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Allocate failed: %v", err)
 		}
-		// Should skip reserved IP and allocate 10.0.0.2
-		if alloc.IP.String() != "10.0.0.2" {
-			t.Errorf("expected IP 10.0.0.2, got %s", alloc.IP.String())
+		// Should skip reserved IP and allocate 198.51.100.2
+		if alloc.IP.String() != "198.51.100.2" {
+			t.Errorf("expected IP 198.51.100.2, got %s", alloc.IP.String())
 		}
 	})
 
@@ -1949,7 +1949,7 @@ func TestMemoryBackend_Reserve(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -1971,7 +1971,7 @@ func TestMemoryBackend_Reserve(t *testing.T) {
 		backend := NewMemoryBackend()
 		backend.Close()
 
-		err := backend.Reserve(ctx, "pool-1", netip.MustParseAddr("10.0.0.1"), "gateway")
+		err := backend.Reserve(ctx, "pool-1", netip.MustParseAddr("198.51.100.1"), "gateway")
 		if !errors.Is(err, ipam.ErrBackendUnavailable) {
 			t.Errorf("expected ErrBackendUnavailable, got %v", err)
 		}
@@ -1986,7 +1986,7 @@ func TestMemoryBackend_Reserve(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -2002,7 +2002,7 @@ func TestMemoryBackend_Reserve(t *testing.T) {
 		backend := NewMemoryBackend()
 		defer backend.Close()
 
-		err := backend.Reserve(ctx, "non-existent", netip.MustParseAddr("10.0.0.1"), "gateway")
+		err := backend.Reserve(ctx, "non-existent", netip.MustParseAddr("198.51.100.1"), "gateway")
 		if !errors.Is(err, ipam.ErrPoolNotFound) {
 			t.Errorf("expected ErrPoolNotFound, got %v", err)
 		}
@@ -2017,11 +2017,11 @@ func TestMemoryBackend_Reserve(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
-		err := backend.Reserve(ctx, "pool-1", netip.MustParseAddr("192.168.1.1"), "gateway")
+		err := backend.Reserve(ctx, "pool-1", netip.MustParseAddr("192.0.2.1"), "gateway")
 		if !errors.Is(err, ipam.ErrIPNotInPool) {
 			t.Errorf("expected ErrIPNotInPool, got %v", err)
 		}
@@ -2040,11 +2040,11 @@ func TestMemoryBackend_Unreserve(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
-		ip := netip.MustParseAddr("10.0.0.1")
+		ip := netip.MustParseAddr("198.51.100.1")
 		_ = backend.Reserve(ctx, "pool-1", ip, "gateway")
 
 		err := backend.Unreserve(ctx, ip)
@@ -2068,7 +2068,7 @@ func TestMemoryBackend_Unreserve(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -2091,7 +2091,7 @@ func TestMemoryBackend_Unreserve(t *testing.T) {
 		backend := NewMemoryBackend()
 		backend.Close()
 
-		err := backend.Unreserve(ctx, netip.MustParseAddr("10.0.0.1"))
+		err := backend.Unreserve(ctx, netip.MustParseAddr("198.51.100.1"))
 		if !errors.Is(err, ipam.ErrBackendUnavailable) {
 			t.Errorf("expected ErrBackendUnavailable, got %v", err)
 		}
@@ -2115,7 +2115,7 @@ func TestMemoryBackend_Unreserve(t *testing.T) {
 		backend := NewMemoryBackend()
 		defer backend.Close()
 
-		err := backend.Unreserve(ctx, netip.MustParseAddr("10.0.0.1"))
+		err := backend.Unreserve(ctx, netip.MustParseAddr("198.51.100.1"))
 		if !errors.Is(err, ipam.ErrAllocationNotFound) {
 			t.Errorf("expected ErrAllocationNotFound, got %v", err)
 		}
@@ -2134,14 +2134,14 @@ func TestMemoryBackend_ListReservations(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
 		// Create reservations
-		_ = backend.Reserve(ctx, "pool-1", netip.MustParseAddr("10.0.0.1"), "gateway")
-		_ = backend.Reserve(ctx, "pool-1", netip.MustParseAddr("10.0.0.2"), "dns1")
-		_ = backend.Reserve(ctx, "pool-1", netip.MustParseAddr("10.0.0.3"), "dns2")
+		_ = backend.Reserve(ctx, "pool-1", netip.MustParseAddr("198.51.100.1"), "gateway")
+		_ = backend.Reserve(ctx, "pool-1", netip.MustParseAddr("198.51.100.2"), "dns1")
+		_ = backend.Reserve(ctx, "pool-1", netip.MustParseAddr("198.51.100.3"), "dns2")
 
 		// Create regular allocation
 		req := &ipam.AllocationRequest{
@@ -2196,7 +2196,7 @@ func TestMemoryBackend_BatchAllocate(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -2226,7 +2226,7 @@ func TestMemoryBackend_BatchAllocate(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/30"), // Only 2 usable IPs
+			CIDR: netip.MustParsePrefix("198.51.100.0/30"), // Only 2 usable IPs
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -2275,7 +2275,7 @@ func TestMemoryBackend_ReleaseBatch(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -2304,7 +2304,7 @@ func TestMemoryBackend_ReleaseBatch(t *testing.T) {
 		backend := NewMemoryBackend()
 		backend.Close()
 
-		ips := []netip.Addr{netip.MustParseAddr("10.0.0.1")}
+		ips := []netip.Addr{netip.MustParseAddr("198.51.100.1")}
 		_, err := backend.ReleaseBatch(ctx, ips)
 		if !errors.Is(err, ipam.ErrBackendUnavailable) {
 			t.Errorf("expected ErrBackendUnavailable, got %v", err)
@@ -2320,7 +2320,7 @@ func TestMemoryBackend_ReleaseBatch(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -2336,7 +2336,7 @@ func TestMemoryBackend_ReleaseBatch(t *testing.T) {
 		}
 
 		// Add some non-existent IPs to the batch
-		ips := append(allocatedIPs, netip.MustParseAddr("10.0.0.200"), netip.MustParseAddr("10.0.0.201"))
+		ips := append(allocatedIPs, netip.MustParseAddr("198.51.100.200"), netip.MustParseAddr("198.51.100.201"))
 
 		released, err := backend.ReleaseBatch(ctx, ips)
 		// Should return error for the non-existent IPs
@@ -2474,7 +2474,7 @@ func TestMemoryBackend_ConcurrentAccess(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		_ = backend.CreatePool(ctx, pool)
 
@@ -2608,7 +2608,7 @@ func TestMemoryBackend_ConcurrentExhaustion(t *testing.T) {
 	pool := &ipam.Pool{
 		ID:   "small",
 		Name: "small",
-		CIDR: netip.MustParsePrefix("10.0.0.0/28"), // 14 usable IPs
+		CIDR: netip.MustParsePrefix("198.51.100.0/28"), // 14 usable IPs
 	}
 	require.NoError(t, backend.CreatePool(ctx, pool))
 
@@ -2745,7 +2745,7 @@ func TestMemoryBackend_Slash31Network(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "p2p-link",
-			CIDR: netip.MustParsePrefix("10.0.0.0/31"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/31"),
 		}
 		err := backend.CreatePool(ctx, pool)
 		if err != nil {
@@ -2794,7 +2794,7 @@ func TestMemoryBackend_Slash32Network(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "single-host",
-			CIDR: netip.MustParsePrefix("10.0.0.1/32"),
+			CIDR: netip.MustParsePrefix("198.51.100.1/32"),
 		}
 		err := backend.CreatePool(ctx, pool)
 		if err != nil {
@@ -2826,7 +2826,7 @@ func TestNewMemoryBackendWithConfig(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		err := backend.CreatePool(ctx, pool)
 		if err != nil {
@@ -2852,7 +2852,7 @@ func TestNewMemoryBackendWithConfig(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}
 		err := backend.CreatePool(ctx, pool)
 		if err != nil {
@@ -2883,7 +2883,7 @@ func TestNewMemoryBackendWithConfig(t *testing.T) {
 		require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}))
 		got, err := backend.GetPool(ctx, "pool-1")
 		require.NoError(t, err)
@@ -2900,7 +2900,7 @@ func TestNewMemoryBackendWithConfig(t *testing.T) {
 		require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
 			ID:   "pool-1",
 			Name: "test-pool",
-			CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+			CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 		}))
 		got, err := backend.GetPool(ctx, "pool-1")
 		require.NoError(t, err)
@@ -2920,7 +2920,7 @@ func TestMemoryBackend_ReleaseAfterExpiryCountsTheAddressOnce(t *testing.T) {
 	require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
 		ID:                "pool-1",
 		Name:              "expiry-pool",
-		CIDR:              netip.MustParsePrefix("10.0.0.0/24"),
+		CIDR:              netip.MustParsePrefix("198.51.100.0/24"),
 		InactivityTimeout: time.Hour,
 	}))
 	alloc, err := backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-1", DeviceID: "device-1"})
@@ -2956,7 +2956,7 @@ func TestMemoryBackend_ReleaseActiveFreesTheAddress(t *testing.T) {
 	defer backend.Close()
 
 	require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
-		ID: "pool-1", Name: "active-pool", CIDR: netip.MustParsePrefix("10.0.1.0/30"),
+		ID: "pool-1", Name: "active-pool", CIDR: netip.MustParsePrefix("192.0.2.0/30"),
 	}))
 	first, err := backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-1", DeviceID: "a"})
 	require.NoError(t, err)
@@ -2971,5 +2971,5 @@ func TestMemoryBackend_ReleaseActiveFreesTheAddress(t *testing.T) {
 	again, err := backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-1", DeviceID: "c"})
 	require.NoError(t, err)
 	assert.Equal(t, first.IP, again.IP, "the released address is allocatable again")
-	require.ErrorIs(t, backend.Release(ctx, netip.MustParseAddr("10.0.1.3")), ipam.ErrAllocationNotFound)
+	require.ErrorIs(t, backend.Release(ctx, netip.MustParseAddr("192.0.2.3")), ipam.ErrAllocationNotFound)
 }

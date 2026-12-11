@@ -9,7 +9,9 @@
  * is off. A password lives only in its password input until the call is sent;
  * it is cleared whatever the reply, and never logged. A refusal from the
  * control plane is shown verbatim. SetUserPrivilege (IPMI Set User Access)
- * never enables an account, so a disabled user is offered no-access only.
+ * never enables an account, so a disabled user is offered no-access only
+ * until its row's Enable (EnableUser) turns it on; Disable (DisableUser)
+ * asks for a confirm first.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -45,6 +47,8 @@ export const BMC_CREATE_USER_OP = 'POST /api/v1/bmc/{profileID:[0-9]+}/users';
 export const BMC_DELETE_USER_OP = 'DELETE /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}';
 export const BMC_USER_PASSWORD_OP = 'PUT /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/password';
 export const BMC_USER_PRIVILEGE_OP = 'PUT /api/v1/bmc/{profileID:[0-9]+}/users/{slot:[0-9]+}/privilege';
+export const BMC_ENABLE_USER_OP = 'POST /api/v1/bmc/{profileID:[0-9]+}/users/{slot}/enable';
+export const BMC_DISABLE_USER_OP = 'POST /api/v1/bmc/{profileID:[0-9]+}/users/{slot}/disable';
 
 // CHANNEL is the one IPMI channel the card works on: ListUsers reads
 // channel 1, so a user created on another channel could not be listed or
@@ -64,11 +68,12 @@ export interface BMCUsersCardProps {
   profileID: string;
 }
 
-type Pending = { kind: 'delete' | 'password'; user: BMCUserEntry } | null;
+type Pending = { kind: 'delete' | 'password' | 'disable'; user: BMCUserEntry } | null;
 
 // DISABLED_TITLE explains why a disabled user's Set privilege is off: the
-// privilege write (IPMI Set User Access) does not enable the account.
-const DISABLED_TITLE = 'The account is disabled; this card cannot enable it';
+// privilege write (IPMI Set User Access) does not enable the account; the
+// row's Enable button does.
+const DISABLED_TITLE = 'The account is disabled; enable it before setting a privilege';
 
 function errorText(e: unknown): string {
   return e instanceof Error ? e.message : 'The control plane did not answer';
@@ -215,12 +220,28 @@ export function BMCUsersCard({ profileID }: BMCUsersCardProps) {
       );
       return;
     }
+    if (target.kind === 'disable') {
+      await write(
+        () => ops.disableUser(target.user.slot),
+        { title: 'User disabled', description: `slot ${target.user.slot}` },
+        'Disable user failed',
+      );
+      return;
+    }
     const secret = newPassword;
     setNewPassword('');
     await write(
       () => ops.setUserPassword(target.user.slot, secret),
       { title: 'Password set', description: `slot ${target.user.slot}` },
       'Set password failed',
+    );
+  };
+
+  const enableUser = async (user: BMCUserEntry) => {
+    await write(
+      () => ops.enableUser(user.slot),
+      { title: 'User enabled', description: `slot ${user.slot}` },
+      'Enable user failed',
     );
   };
 
@@ -264,8 +285,8 @@ export function BMCUsersCard({ profileID }: BMCUsersCardProps) {
     <Card>
       <CardHeader>
         <CardTitle>Users</CardTitle>
-        <CardDescription>IPMI users on the BMC: add, delete, set a password or a channel privilege. A disabled user can only be set to
-          no-access: this card cannot enable an account.
+        <CardDescription>IPMI users on the BMC: add, delete, enable or disable, set a password or a channel privilege. A disabled
+          user can only be set to no-access until it is enabled.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
@@ -334,6 +355,24 @@ export function BMCUsersCard({ profileID }: BMCUsersCardProps) {
                         Set password
                       </Button>
                     </Gated>
+                    {user.enabled ? (
+                      <Gated op={BMC_DISABLE_USER_OP}>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setPending({ kind: 'disable', user })}
+                          disabled={busy}
+                        >
+                          Disable
+                        </Button>
+                      </Gated>
+                    ) : (
+                      <Gated op={BMC_ENABLE_USER_OP}>
+                        <Button size="sm" variant="outline" onClick={() => void enableUser(user)} disabled={busy}>
+                          Enable
+                        </Button>
+                      </Gated>
+                    )}
                     <Gated op={BMC_DELETE_USER_OP}>
                       <Button
                         size="sm"
@@ -417,12 +456,16 @@ export function BMCUsersCard({ profileID }: BMCUsersCardProps) {
             <DialogTitle>
               {pending?.kind === 'delete'
                 ? `Delete user ${pending.user.username}?`
-                : `Set the password of ${pending?.user.username ?? ''}`}
+                : pending?.kind === 'disable'
+                  ? `Disable user ${pending.user.username}?`
+                  : `Set the password of ${pending?.user.username ?? ''}`}
             </DialogTitle>
             <DialogDescription>
               {pending?.kind === 'delete'
                 ? `Slot ${pending.user.slot} on BMC profile ${profileID} loses its user.`
-                : `Slot ${pending?.user.slot ?? ''} on BMC profile ${profileID}.`}
+                : pending?.kind === 'disable'
+                  ? `Slot ${pending.user.slot} on BMC profile ${profileID} can no longer log in until it is enabled.`
+                  : `Slot ${pending?.user.slot ?? ''} on BMC profile ${profileID}.`}
             </DialogDescription>
           </DialogHeader>
           {pending?.kind === 'password' ? (
@@ -448,7 +491,7 @@ export function BMCUsersCard({ profileID }: BMCUsersCardProps) {
             >
               Cancel
             </Button>
-            {pending?.kind === 'delete' ? (
+            {pending?.kind === 'delete' || pending?.kind === 'disable' ? (
               <Button variant="destructive" onClick={() => void confirmPending()} disabled={busy}>
                 Confirm
               </Button>

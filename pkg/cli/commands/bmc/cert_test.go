@@ -43,7 +43,6 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	bmcsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/bmc"
 )
@@ -71,7 +70,7 @@ func (f *fakeCertManager) GetWebCertificate(_ context.Context) (*x509.Certificat
 	return f.cert, nil
 }
 
-func (f *fakeCertManager) ReplaceWebCertificate(_ context.Context, certPEM []byte, keyPEM *memguard.MemoryEnclave) error {
+func (f *fakeCertManager) ReplaceWebCertificate(_ context.Context, certPEM []byte, keyPEM bmc.Secret) error {
 	if f.replaceErr != nil {
 		return f.replaceErr
 	}
