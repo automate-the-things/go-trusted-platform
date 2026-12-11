@@ -193,12 +193,12 @@ func TestApplyNodeIdentity_FullInjection(t *testing.T) {
 			"port":    623,
 		},
 		"network": map[string]interface{}{
-			"cidr": "10.0.0.0/24",
+			"cidr": "192.0.2.0/24",
 		},
 	}
 	node := &NodeConfig{
 		Hostname:    "cp-01",
-		BMCAddress:  "10.200.0.10",
+		BMCAddress:  "203.0.113.10",
 		BMCUser:     "admin",
 		BMCPassword: "secret",
 		BMCProtocol: "redfish",
@@ -224,8 +224,8 @@ func TestApplyNodeIdentity_FullInjection(t *testing.T) {
 	}
 
 	bmcMap := m["bmc"].(map[string]interface{})
-	if bmcMap["address"] != "10.200.0.10" {
-		t.Errorf("bmc.address = %v, want 10.200.0.10", bmcMap["address"])
+	if bmcMap["address"] != "203.0.113.10" {
+		t.Errorf("bmc.address = %v, want 203.0.113.10", bmcMap["address"])
 	}
 	if bmcMap["username"] != "admin" {
 		t.Errorf("bmc.username = %v, want admin", bmcMap["username"])
@@ -241,8 +241,8 @@ func TestApplyNodeIdentity_FullInjection(t *testing.T) {
 	}
 
 	netMap := m["network"].(map[string]interface{})
-	if netMap["cidr"] != "10.0.0.0/24" {
-		t.Errorf("network.cidr = %v, want 10.0.0.0/24 (untouched)", netMap["cidr"])
+	if netMap["cidr"] != "192.0.2.0/24" {
+		t.Errorf("network.cidr = %v, want 192.0.2.0/24 (untouched)", netMap["cidr"])
 	}
 	ifaces, ok := netMap["interfaces"].([]interface{})
 	if !ok || len(ifaces) != 1 {
@@ -269,9 +269,9 @@ func TestApplyNodeIdentity_CreatesMissingSubmaps(t *testing.T) {
 	m := map[string]interface{}{}
 	node := &NodeConfig{
 		Hostname:   "w-01",
-		BMCAddress: "10.200.0.20",
+		BMCAddress: "203.0.113.20",
 		Interfaces: []installer.InterfaceConfig{
-			{Name: "eth0", Type: installer.InterfaceTypeStatic, IPv4Address: "10.0.0.9"},
+			{Name: "eth0", Type: installer.InterfaceTypeStatic, IPv4Address: "192.0.2.9"},
 		},
 	}
 
@@ -281,7 +281,7 @@ func TestApplyNodeIdentity_CreatesMissingSubmaps(t *testing.T) {
 	if m["os"].(map[string]interface{})["hostname"] != "w-01" {
 		t.Error("os.hostname should be injected into a freshly created os map")
 	}
-	if m["bmc"].(map[string]interface{})["address"] != "10.200.0.20" {
+	if m["bmc"].(map[string]interface{})["address"] != "203.0.113.20" {
 		t.Error("bmc.address should be injected into a freshly created bmc map")
 	}
 	if _, ok := m["network"].(map[string]interface{})["interfaces"]; !ok {
@@ -360,14 +360,14 @@ func TestApplyNodeIdentity_NonMapCollision(t *testing.T) {
 		{
 			name: "bmc is a list",
 			m:    map[string]interface{}{"bmc": []interface{}{"oops"}},
-			node: NodeConfig{Hostname: "cp-01", BMCAddress: "10.200.0.10"},
+			node: NodeConfig{Hostname: "cp-01", BMCAddress: "203.0.113.10"},
 			key:  "bmc",
 		},
 		{
 			name: "network is an int",
 			m:    map[string]interface{}{"network": 42},
 			node: NodeConfig{
-				Interfaces: []installer.InterfaceConfig{{Name: "eth0", IPv4Address: "10.0.0.9"}},
+				Interfaces: []installer.InterfaceConfig{{Name: "eth0", IPv4Address: "192.0.2.9"}},
 			},
 			key: "network",
 		},

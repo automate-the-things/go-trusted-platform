@@ -41,7 +41,7 @@ func TestSnapshotRunningGateway(t *testing.T) {
 	cfg := validConfig()
 	cfg.BGP = &bgp.BGPConfig{
 		ASN:      65001,
-		RouterID: netip.MustParseAddr("10.0.0.1"),
+		RouterID: netip.MustParseAddr("192.0.2.1"),
 	}
 	cfg.Host = &HostRuntime{BGPServer: &fakeBGPServer{}}
 	gw, err := NewGateway(cfg)
@@ -80,7 +80,7 @@ func TestSnapshotRunningGateway(t *testing.T) {
 	if snap.DHCP.Status != "stopped" {
 		t.Fatalf("DHCP.Status = %q, want stopped", snap.DHCP.Status)
 	}
-	if snap.BGP.LocalASN != 65001 || snap.BGP.RouterID != "10.0.0.1" {
+	if snap.BGP.LocalASN != 65001 || snap.BGP.RouterID != "192.0.2.1" {
 		t.Fatalf("BGP state = %+v", snap.BGP)
 	}
 	if snap.Annotations["state"] == "" || snap.Annotations["uptime"] == "" {

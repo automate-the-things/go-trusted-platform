@@ -72,13 +72,13 @@ func steppingClock() func() time.Time {
 
 func TestOverlayRuntimeIPAM_IndexServesHitsWithoutListing(t *testing.T) {
 	client := &fakeOverlayIPAMClient{allocations: []*platformv1.IPAllocation{
-		fabricAllocation("10.0.0.1", "7"),
-		fabricAllocation("10.0.0.2", "8"),
+		fabricAllocation("192.0.2.1", "7"),
+		fabricAllocation("192.0.2.2", "8"),
 	}}
 	r := &overlayRuntimeIPAM{client: client, now: steppingClock()}
 	ctx := context.Background()
 
-	for _, addr := range []string{"10.0.0.1", "10.0.0.2", "10.0.0.1"} {
+	for _, addr := range []string{"192.0.2.1", "192.0.2.2", "192.0.2.1"} {
 		allocation, err := r.GetAllocation(ctx, netip.MustParseAddr(addr))
 		if err != nil {
 			t.Fatalf("GetAllocation(%s): %v", addr, err)
@@ -96,15 +96,15 @@ func TestOverlayRuntimeIPAM_IndexServesHitsWithoutListing(t *testing.T) {
 }
 
 func TestOverlayRuntimeIPAM_MissListsAgain(t *testing.T) {
-	client := &fakeOverlayIPAMClient{allocations: []*platformv1.IPAllocation{fabricAllocation("10.0.0.1", "7")}}
+	client := &fakeOverlayIPAMClient{allocations: []*platformv1.IPAllocation{fabricAllocation("192.0.2.1", "7")}}
 	r := &overlayRuntimeIPAM{client: client, now: steppingClock()}
 	ctx := context.Background()
-	if _, err := r.GetAllocation(ctx, netip.MustParseAddr("10.0.0.1")); err != nil {
+	if _, err := r.GetAllocation(ctx, netip.MustParseAddr("192.0.2.1")); err != nil {
 		t.Fatalf("GetAllocation: %v", err)
 	}
 
-	client.allocations = append(client.allocations, fabricAllocation("10.0.0.2", "8"))
-	allocation, err := r.GetAllocation(ctx, netip.MustParseAddr("10.0.0.2"))
+	client.allocations = append(client.allocations, fabricAllocation("192.0.2.2", "8"))
+	allocation, err := r.GetAllocation(ctx, netip.MustParseAddr("192.0.2.2"))
 	if err != nil {
 		t.Fatalf("GetAllocation of a new reservation: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestOverlayRuntimeIPAM_MissListsAgain(t *testing.T) {
 		t.Fatalf("DeviceID = %q, want 8", allocation.DeviceID)
 	}
 
-	_, err = r.GetAllocation(ctx, netip.MustParseAddr("10.0.0.9"))
+	_, err = r.GetAllocation(ctx, netip.MustParseAddr("192.0.2.9"))
 	if !errors.Is(err, ipam.ErrAllocationNotFound) {
 		t.Fatalf("GetAllocation of an unreserved address = %v, want ipam.ErrAllocationNotFound", err)
 	}
@@ -130,7 +130,7 @@ func TestOverlayRuntimeIPAM_MissReusesListingStartedAfterIt(t *testing.T) {
 		t.Fatalf("Refresh: %v", err)
 	}
 
-	_, err := r.GetAllocation(ctx, netip.MustParseAddr("10.0.0.9"))
+	_, err := r.GetAllocation(ctx, netip.MustParseAddr("192.0.2.9"))
 	if !errors.Is(err, ipam.ErrAllocationNotFound) {
 		t.Fatalf("GetAllocation = %v, want ipam.ErrAllocationNotFound", err)
 	}
@@ -140,7 +140,7 @@ func TestOverlayRuntimeIPAM_MissReusesListingStartedAfterIt(t *testing.T) {
 }
 
 func TestOverlayRuntimeIPAM_OutageIsNotANotFound(t *testing.T) {
-	client := &fakeOverlayIPAMClient{allocations: []*platformv1.IPAllocation{fabricAllocation("10.0.0.1", "7")}}
+	client := &fakeOverlayIPAMClient{allocations: []*platformv1.IPAllocation{fabricAllocation("192.0.2.1", "7")}}
 	r := &overlayRuntimeIPAM{client: client, now: steppingClock()}
 	ctx := context.Background()
 	if err := r.Refresh(ctx); err != nil {
@@ -149,7 +149,7 @@ func TestOverlayRuntimeIPAM_OutageIsNotANotFound(t *testing.T) {
 
 	outage := status.Error(codes.Unavailable, "platformd down")
 	client.err = outage
-	_, err := r.GetAllocation(ctx, netip.MustParseAddr("10.0.0.2"))
+	_, err := r.GetAllocation(ctx, netip.MustParseAddr("192.0.2.2"))
 	if !errors.Is(err, outage) {
 		t.Fatalf("GetAllocation during an outage = %v, want the platformd error", err)
 	}
@@ -159,7 +159,7 @@ func TestOverlayRuntimeIPAM_OutageIsNotANotFound(t *testing.T) {
 	if err := r.Refresh(ctx); !errors.Is(err, outage) {
 		t.Fatalf("Refresh during an outage = %v, want the platformd error", err)
 	}
-	if _, err := r.GetAllocation(ctx, netip.MustParseAddr("10.0.0.1")); err != nil {
+	if _, err := r.GetAllocation(ctx, netip.MustParseAddr("192.0.2.1")); err != nil {
 		t.Fatalf("an indexed address must still resolve during an outage: %v", err)
 	}
 }
@@ -168,7 +168,7 @@ func TestOverlayRuntimeIPAM_RejectsMalformedAllocation(t *testing.T) {
 	client := &fakeOverlayIPAMClient{allocations: []*platformv1.IPAllocation{fabricAllocation("not-an-ip", "7")}}
 	r := &overlayRuntimeIPAM{client: client, now: steppingClock()}
 
-	_, err := r.GetAllocation(context.Background(), netip.MustParseAddr("10.0.0.1"))
+	_, err := r.GetAllocation(context.Background(), netip.MustParseAddr("192.0.2.1"))
 	var malformed *ErrOverlayIPAMAllocation
 	if !errors.As(err, &malformed) || malformed.Cause == nil || errors.Is(err, ipam.ErrAllocationNotFound) {
 		t.Fatalf("GetAllocation over a malformed allocation = %v, want ErrOverlayIPAMAllocation with the parse error", err)
@@ -178,11 +178,11 @@ func TestOverlayRuntimeIPAM_RejectsMalformedAllocation(t *testing.T) {
 // The status platformd lists is carried into the index, never re-synthesized:
 // an allocation without one cannot be told from one IPAM expired.
 func TestOverlayRuntimeIPAM_CarriesTheListedStatus(t *testing.T) {
-	expired := fabricAllocation("10.0.0.2", "7")
+	expired := fabricAllocation("192.0.2.2", "7")
 	expired.Status = string(ipam.AllocationStatusExpired)
 	r := &overlayRuntimeIPAM{client: &fakeOverlayIPAMClient{allocations: []*platformv1.IPAllocation{expired}}, now: steppingClock()}
 
-	got, err := r.GetAllocation(context.Background(), netip.MustParseAddr("10.0.0.2"))
+	got, err := r.GetAllocation(context.Background(), netip.MustParseAddr("192.0.2.2"))
 	if err != nil {
 		t.Fatalf("GetAllocation: %v", err)
 	}
@@ -194,14 +194,14 @@ func TestOverlayRuntimeIPAM_CarriesTheListedStatus(t *testing.T) {
 func TestOverlayRuntimeIPAM_RejectsAllocationWithoutStatus(t *testing.T) {
 	for _, status := range []string{"", "leased"} {
 		t.Run("status "+strconv.Quote(status), func(t *testing.T) {
-			allocation := fabricAllocation("10.0.0.1", "7")
+			allocation := fabricAllocation("192.0.2.1", "7")
 			allocation.Status = status
 			r := &overlayRuntimeIPAM{client: &fakeOverlayIPAMClient{allocations: []*platformv1.IPAllocation{allocation}}, now: steppingClock()}
 
-			_, err := r.GetAllocation(context.Background(), netip.MustParseAddr("10.0.0.1"))
+			_, err := r.GetAllocation(context.Background(), netip.MustParseAddr("192.0.2.1"))
 			var unknown *ErrOverlayIPAMAllocation
-			if !errors.As(err, &unknown) || unknown.IP != "10.0.0.1" || unknown.Cause != nil {
-				t.Fatalf("GetAllocation = %v, want ErrOverlayIPAMAllocation for 10.0.0.1", err)
+			if !errors.As(err, &unknown) || unknown.IP != "192.0.2.1" || unknown.Cause != nil {
+				t.Fatalf("GetAllocation = %v, want ErrOverlayIPAMAllocation for 192.0.2.1", err)
 			}
 			if !strings.Contains(err.Error(), strconv.Quote(status)) {
 				t.Fatalf("error %q does not name the status %q", err, status)
@@ -223,9 +223,9 @@ func (overlayNopRevoker) ReplayVTEP(context.Context, netip.Addr) error { return 
 // allocation of the same device is still admitted (#765).
 func TestOverlayRuntimeIPAM_AdmissionRefusesAnExpiredAllocation(t *testing.T) {
 	attestedAt := time.Date(2026, 10, 9, 11, 0, 0, 0, time.UTC)
-	expired := fabricAllocation("10.0.0.2", "7")
+	expired := fabricAllocation("192.0.2.2", "7")
 	expired.Status = string(ipam.AllocationStatusExpired)
-	ipamClient := &fakeOverlayIPAMClient{allocations: []*platformv1.IPAllocation{fabricAllocation("10.0.0.1", "7"), expired}}
+	ipamClient := &fakeOverlayIPAMClient{allocations: []*platformv1.IPAllocation{fabricAllocation("192.0.2.1", "7"), expired}}
 	admitter, err := gateway.NewVTEPAdmitter(gateway.VTEPAdmissionConfig{
 		IPAM:    &overlayRuntimeIPAM{client: ipamClient, now: steppingClock()},
 		Devices: &overlayRuntimeDevices{client: &fakeOverlayDeviceClient{device: &platformv1.Device{Id: 7, Serial: "SN-7", Hostname: "node-7"}}},
@@ -241,25 +241,25 @@ func TestOverlayRuntimeIPAM_AdmissionRefusesAnExpiredAllocation(t *testing.T) {
 		t.Fatalf("NewVTEPAdmitter: %v", err)
 	}
 
-	err = admitter.AdmitVTEP(context.Background(), 100, netip.MustParseAddr("10.0.0.2"))
+	err = admitter.AdmitVTEP(context.Background(), 100, netip.MustParseAddr("192.0.2.2"))
 	var refused gateway.ErrOverlayVTEPRegistry
 	if !errors.As(err, &refused) || refused.Reason != "allocation is not active" {
 		t.Fatalf("AdmitVTEP of the expired allocation = %v, want it refused as not active", err)
 	}
-	if err := admitter.AdmitVTEP(context.Background(), 100, netip.MustParseAddr("10.0.0.1")); err != nil {
+	if err := admitter.AdmitVTEP(context.Background(), 100, netip.MustParseAddr("192.0.2.1")); err != nil {
 		t.Fatalf("AdmitVTEP of the active allocation: %v", err)
 	}
 }
 
 func TestOverlayRuntimeIPAM_GetAllocationsByDeviceListsFresh(t *testing.T) {
-	client := &fakeOverlayIPAMClient{allocations: []*platformv1.IPAllocation{fabricAllocation("10.0.0.1", "7")}}
+	client := &fakeOverlayIPAMClient{allocations: []*platformv1.IPAllocation{fabricAllocation("192.0.2.1", "7")}}
 	r := &overlayRuntimeIPAM{client: client, now: steppingClock()}
 	ctx := context.Background()
 	if err := r.Refresh(ctx); err != nil {
 		t.Fatalf("Refresh: %v", err)
 	}
 
-	client.allocations = append(client.allocations, fabricAllocation("10.0.0.2", "7"), fabricAllocation("10.0.0.3", "8"))
+	client.allocations = append(client.allocations, fabricAllocation("192.0.2.2", "7"), fabricAllocation("192.0.2.3", "8"))
 	allocations, err := r.GetAllocationsByDevice(ctx, "7")
 	if err != nil {
 		t.Fatalf("GetAllocationsByDevice: %v", err)
@@ -271,8 +271,8 @@ func TestOverlayRuntimeIPAM_GetAllocationsByDeviceListsFresh(t *testing.T) {
 
 func TestOverlayRuntimeIPAM_GetAllocationsByDeviceOutageKeepsLastListing(t *testing.T) {
 	client := &fakeOverlayIPAMClient{allocations: []*platformv1.IPAllocation{
-		fabricAllocation("10.0.0.1", "7"),
-		fabricAllocation("10.0.0.3", "8"),
+		fabricAllocation("192.0.2.1", "7"),
+		fabricAllocation("192.0.2.3", "8"),
 	}}
 	r := &overlayRuntimeIPAM{client: client, now: steppingClock()}
 	ctx := context.Background()
@@ -286,8 +286,8 @@ func TestOverlayRuntimeIPAM_GetAllocationsByDeviceOutageKeepsLastListing(t *test
 	if !errors.Is(err, outage) {
 		t.Fatalf("GetAllocationsByDevice during an outage = %v, want the platformd error", err)
 	}
-	if len(allocations) != 1 || allocations[0].IP != netip.MustParseAddr("10.0.0.1") {
-		t.Fatalf("GetAllocationsByDevice during an outage = %+v, want the last known 10.0.0.1", allocations)
+	if len(allocations) != 1 || allocations[0].IP != netip.MustParseAddr("192.0.2.1") {
+		t.Fatalf("GetAllocationsByDevice during an outage = %+v, want the last known 192.0.2.1", allocations)
 	}
 }
 
