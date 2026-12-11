@@ -164,7 +164,7 @@ func TestPublishManifestRegistersTheSignedManifest(t *testing.T) {
 	reg := &fakeRegistrar{}
 	image := filepath.Join(t.TempDir(), "trusted-platform-rpi.img")
 	cfg := &BuildConfig{ManifestKey: "kms://build/manifest", KMSClients: pki.clients(), ReferenceValues: reg, Register: true}
-	path, registered, err := cfg.publishManifest(context.Background(), image, sum, target, manifestBanks())
+	path, registered, err := cfg.publishManifest(context.Background(), nil, image, sum, target, manifestBanks())
 	if err != nil || !registered {
 		t.Fatalf("publishManifest: registered %v, err %v", registered, err)
 	}
@@ -178,7 +178,7 @@ func TestPublishManifestRegistersTheSignedManifest(t *testing.T) {
 
 	refused := errors.New("store refused")
 	cfg.ReferenceValues = &fakeRegistrar{err: refused}
-	_, registered, err = cfg.publishManifest(context.Background(), image, sum, target, manifestBanks())
+	_, registered, err = cfg.publishManifest(context.Background(), nil, image, sum, target, manifestBanks())
 	var me *MeasureError
 	if !errors.As(err, &me) || me.Step != "registering the measurement manifest" || !errors.Is(err, refused) || registered {
 		t.Fatalf("a refused registration: registered %v, err %v", registered, err)
@@ -198,11 +198,12 @@ func TestWriteManifestRefusesAnEmptyKey(t *testing.T) {
 	}
 }
 
-// TestWithDefaultsSignsWithTheReleaseKey: a build names no manifest key and
-// signs with the tenant release key (ruling 134); a named key is kept.
-func TestWithDefaultsSignsWithTheReleaseKey(t *testing.T) {
-	if got := (&BuildConfig{}).withDefaults().ManifestKey; got != DefaultManifestKey {
-		t.Errorf("default manifest key %q, want %q", got, DefaultManifestKey)
+// TestWithDefaultsLeavesTheManifestKeyUnset: manifest signing is opt-in, so
+// a build that names no manifest key keeps none (no platform is needed);
+// a named key is kept.
+func TestWithDefaultsLeavesTheManifestKeyUnset(t *testing.T) {
+	if got := (&BuildConfig{}).withDefaults().ManifestKey; got != "" {
+		t.Errorf("default manifest key %q, want none", got)
 	}
 	if got := (&BuildConfig{ManifestKey: "kms://build/manifest"}).withDefaults().ManifestKey; got != "kms://build/manifest" {
 		t.Errorf("named manifest key became %q", got)
@@ -342,13 +343,14 @@ func TestCreateRefusesAFileManifestKey(t *testing.T) {
 }
 
 // TestCreateRefusesASecureBootBuildWithoutAPlatformClient: a measured build
-// is always signed, so with no platform client to reach the release key it
-// is refused before any container runs.
+// that names a manifest key, with no platform client to reach it, is
+// refused before any container runs.
 func TestCreateRefusesASecureBootBuildWithoutAPlatformClient(t *testing.T) {
 	t.Parallel()
 	rec := &diskimagetest.Runner{}
 	cfg := buildConfigForTest(t, "qemu-virt", rec)
 	cfg.ISO.SecureBoot = true
+	cfg.ManifestKey = "kms://build/manifest"
 	cfg.KMSClients = nil
 	var se *StageError
 	res, err := Create(context.Background(), cfg)
@@ -374,7 +376,7 @@ func TestPublishManifestRefusesWithoutARegistrar(t *testing.T) {
 	sum := hex.EncodeToString(digest[:])
 	image := filepath.Join(t.TempDir(), "trusted-platform-rpi.img")
 	cfg := (&BuildConfig{ManifestKey: "kms://build/manifest", KMSClients: pki.clients(), Register: true}).withDefaults()
-	_, registered, err := cfg.publishManifest(context.Background(), image, sum, target, manifestBanks())
+	_, registered, err := cfg.publishManifest(context.Background(), nil, image, sum, target, manifestBanks())
 	var me *MeasureError
 	if !errors.As(err, &me) || registered {
 		t.Fatalf("no registrar: registered %v, err %v, want a MeasureError", registered, err)
@@ -411,6 +413,7 @@ func TestCreateReportsAnUnknownTargetBeforeAMissingRegistrar(t *testing.T) {
 	cfg.Target = "nope"
 	cfg.SkipPreflight = true
 	cfg.ISO.SecureBoot = true
+	cfg.ManifestKey = "kms://build/manifest"
 	cfg.KMSClients = newManifestPKI(t).clients()
 	cfg.ReferenceValues = nil
 	cfg.Register = true
@@ -434,6 +437,7 @@ func TestCreateRefusesAMeasuredBuildWithoutARegistrarBeforeAssembly(t *testing.T
 	rec := &diskimagetest.Runner{}
 	cfg := buildConfigForTest(t, "qemu-virt", rec)
 	cfg.ISO.SecureBoot = true
+	cfg.ManifestKey = "kms://build/manifest"
 	cfg.KMSClients = newManifestPKI(t).clients()
 	cfg.ReferenceValues = nil
 	cfg.Register = true
@@ -490,7 +494,7 @@ func TestPublishManifestWritesWithoutRegisterAndNoRegistrar(t *testing.T) {
 	for name, reg := range map[string]ReferenceValueRegistrar{"no registrar": nil, "a registrar": &fakeRegistrar{}} {
 		image := filepath.Join(t.TempDir(), "trusted-platform-rpi.img")
 		cfg := (&BuildConfig{ManifestKey: "kms://build/manifest", KMSClients: pki.clients(), ReferenceValues: reg}).withDefaults()
-		path, registered, err := cfg.publishManifest(context.Background(), image, sum, target, manifestBanks())
+		path, registered, err := cfg.publishManifest(context.Background(), nil, image, sum, target, manifestBanks())
 		if err != nil || registered {
 			t.Fatalf("%s: registered %v, err %v, want an unregistered manifest", name, registered, err)
 		}
@@ -506,15 +510,16 @@ func TestPublishManifestWritesWithoutRegisterAndNoRegistrar(t *testing.T) {
 	}
 }
 
-// TestCreateAcceptsASecureBootBuildWithoutARegistrar: the default build
-// (Secure Boot on, Register off, no registrar) is not refused at
-// configuration; it goes on to stage, assemble and measure.
+// TestCreateAcceptsASecureBootBuildWithoutARegistrar: a signed build
+// (Secure Boot on, a manifest key, Register off, no registrar) is not
+// refused at configuration; it goes on to stage, assemble and measure.
 func TestCreateAcceptsASecureBootBuildWithoutARegistrar(t *testing.T) {
 	t.Parallel()
 	rec := &diskimagetest.Runner{}
 	cfg := buildConfigForTest(t, "qemu-virt", rec)
 	cfg.ISO.SecureBoot = true
 	cfg.ISO.GenerateKeys = false
+	cfg.ManifestKey = "kms://build/manifest"
 	cfg.KMSClients = newManifestPKI(t).clients()
 	cfg.ReferenceValues = nil
 	authenticodetest.WriteKeyPair(t, cfg.ISO.KeysDir)
@@ -540,5 +545,111 @@ func TestCreateAcceptsASecureBootBuildWithoutARegistrar(t *testing.T) {
 	}
 	if len(rec.Calls) == 0 {
 		t.Error("the build never ran the container")
+	}
+}
+
+// TestCreateWithoutAManifestKeyNeverReachesThePlatform: manifest signing is
+// opt-in. A Secure Boot build that names no manifest key is not refused and
+// never calls KMSClients (the CLI always passes one), so a default build
+// needs no live platform.
+func TestCreateWithoutAManifestKeyNeverReachesThePlatform(t *testing.T) {
+	t.Parallel()
+	rec := &diskimagetest.Runner{}
+	cfg := buildConfigForTest(t, "qemu-virt", rec)
+	cfg.ISO.SecureBoot = true
+	cfg.ISO.GenerateKeys = false
+	cfg.ManifestKey = ""
+	cfg.ReferenceValues = nil
+	reached := false
+	cfg.KMSClients = func() (*iso.KMSClients, error) {
+		reached = true
+		return nil, errors.New("no platform here")
+	}
+	authenticodetest.WriteKeyPair(t, cfg.ISO.KeysDir)
+	for _, role := range []string{"PK", "KEK"} {
+		_, certPath := authenticodetest.WriteKeyPair(t, t.TempDir())
+		data, err := os.ReadFile(certPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cfg.ISO.KeysDir, role+".crt"), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := Create(context.Background(), cfg)
+	// The stand-in container writes an image with no partition table, so
+	// the build stops at measurement: past configuration and assembly.
+	var me *MeasureError
+	if !errors.As(err, &me) || me.Step == "connecting to the platform" {
+		t.Fatalf("err %v, want the build to reach measurement", err)
+	}
+	if reached {
+		t.Error("a build with no manifest key reached the platform")
+	}
+	if len(rec.Calls) == 0 {
+		t.Error("the build never ran the container")
+	}
+}
+
+// TestCreateRefusesRegisterWithoutAManifestKey: registering asks for a
+// signed manifest, so Register with no manifest key is refused at
+// configuration before anything runs.
+func TestCreateRefusesRegisterWithoutAManifestKey(t *testing.T) {
+	t.Parallel()
+	rec := &diskimagetest.Runner{}
+	cfg := buildConfigForTest(t, "qemu-virt", rec)
+	cfg.ISO.SecureBoot = true
+	cfg.ManifestKey = ""
+	cfg.Register = true
+	res, err := Create(context.Background(), cfg)
+	var se *StageError
+	if !errors.As(err, &se) || se.Step != "configuration" || !errors.Is(err, errRegisterNeedsManifestKey) || res != nil {
+		t.Fatalf("result %+v, err %v", res, err)
+	}
+	if len(rec.Calls) != 0 {
+		t.Errorf("the build ran before refusing: %v", rec.Calls)
+	}
+}
+
+// TestCreateRefusesAnUnreachablePlatformBeforeAssembly: with a manifest key
+// named, the platform is reached before the build starts, so an unreachable
+// platform fails the build before any container runs and leaves the earlier
+// image and its manifest untouched.
+func TestCreateRefusesAnUnreachablePlatformBeforeAssembly(t *testing.T) {
+	t.Parallel()
+	rec := &diskimagetest.Runner{}
+	cfg := buildConfigForTest(t, "qemu-virt", rec)
+	cfg.ISO.SecureBoot = true
+	cfg.ManifestKey = "kms://build/manifest"
+	unreachable := errors.New("dial tcp: connection refused")
+	cfg.KMSClients = func() (*iso.KMSClients, error) { return nil, unreachable }
+	if err := os.MkdirAll(filepath.Dir(cfg.Output), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	earlierImage := []byte("earlier image")
+	earlierManifest := []byte("earlier manifest")
+	if err := os.WriteFile(cfg.Output, earlierImage, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ManifestPath(cfg.Output), earlierManifest, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Create(context.Background(), cfg)
+	var me *MeasureError
+	if !errors.As(err, &me) || me.Step != "connecting to the platform" || !errors.Is(err, unreachable) || res != nil {
+		t.Fatalf("result %+v, err %v", res, err)
+	}
+	if len(rec.Calls) != 0 {
+		t.Errorf("the build ran before the platform was reached: %v", rec.Calls)
+	}
+	for path, want := range map[string][]byte{cfg.Output: earlierImage, ManifestPath(cfg.Output): earlierManifest} {
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Errorf("%s: %v", path, err)
+			continue
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("%s = %q, want the earlier %q", path, got, want)
+		}
 	}
 }

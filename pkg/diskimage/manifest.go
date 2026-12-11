@@ -3,6 +3,7 @@ package diskimage
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/hex"
@@ -55,18 +56,27 @@ func (e *ManifestKeyRefError) Error() string {
 // KMSClients to reach it through.
 var errNoManifestKMS = errors.New("diskimage: a manifest key needs a platform client to reach the KMS")
 
-// errNoManifestKey is validateManifestKey's error for an empty ManifestKey:
-// a measured image is always signed.
-var errNoManifestKey = errors.New("diskimage: a measured image needs a manifest key (default " + DefaultManifestKey + ")")
+// errNoManifestKey is openManifestSigner's error for an empty ManifestKey:
+// a manifest is signed only with a key the build names.
+var errNoManifestKey = errors.New("diskimage: no manifest key: name the KMS key that signs the measurement manifest with --manifest-key")
+
+// errRegisterNeedsManifestKey is why a Secure Boot build asked to register
+// its manifest (BuildConfig.Register) with no ManifestKey is refused: with
+// no key it writes no manifest to register.
+var errRegisterNeedsManifestKey = errors.New("diskimage: registering the measurement manifest needs a manifest key (--manifest-key)")
 
 // validateManifestKey refuses a ManifestKey the build cannot sign with, so
 // the build fails before it starts rather than after the image is written:
-// an empty key (withDefaults names DefaultManifestKey), a reference that is
-// not kms://, and, for a Secure Boot build (the only one measured), no
-// KMSClients to reach the key through.
+// a reference that is not kms://, and, for a Secure Boot build (the only one
+// measured), a key with no KMSClients to reach it through, or a request to
+// register with no key. An empty ManifestKey is valid: signing is opt-in,
+// and the build then writes no manifest (Result.Unsigned).
 func (c *BuildConfig) validateManifestKey() error {
 	if c.ManifestKey == "" {
-		return errNoManifestKey
+		if c.ISO != nil && c.ISO.SecureBoot && c.Register {
+			return errRegisterNeedsManifestKey
+		}
+		return nil
 	}
 	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(c.ManifestKey)), "kms://") {
 		return &ManifestKeyRefError{Ref: c.ManifestKey}
@@ -77,33 +87,35 @@ func (c *BuildConfig) validateManifestKey() error {
 	return nil
 }
 
-// writeManifest signs the measurement manifest of the image whose SHA-256
-// is sum, with banks its predicted PCRs, and writes it to
-// ManifestPath(image). The key is ManifestKey in the KMS, its certificate
-// ManifestCert from the platform CA; corim-meta's signer is the
-// certificate's common name and the signature is good from now until the
-// certificate expires. The written manifest is verified with that
-// certificate before the build reports it, so a KMS that signs in another
-// algorithm than the key's fails the build. It returns the manifest's path;
-// an empty ManifestKey or no KMSClients is a MeasureError, never an
-// unsigned image.
-func (c *BuildConfig) writeManifest(ctx context.Context, image, sum string, target Target, banks []measure.Bank) (string, error) {
-	fail := func(step string, err error) (string, error) {
-		return "", &MeasureError{Step: step, Err: err}
+// manifestSigner is ManifestKey opened in the platform KMS: the signer, its
+// code-signing certificate, the chain to the platform root that the
+// manifest carries, and that root.
+type manifestSigner struct {
+	key   crypto.Signer
+	cert  *x509.Certificate
+	chain []*x509.Certificate
+	root  *x509.CertPool
+}
+
+// openManifestSigner reaches the platform through KMSClients and opens
+// ManifestKey: the key, its certificate on the platform CA, and the
+// certificate's chain to a platform root, checked for code signing. Create
+// calls it before preflight, staging and assembly, so a build whose platform
+// cannot be reached, or whose key cannot sign a manifest, fails before it
+// touches the output. Its errors are MeasureErrors; an empty ManifestKey or
+// no KMSClients is one, never an unsigned manifest.
+func (c *BuildConfig) openManifestSigner(ctx context.Context) (*manifestSigner, error) {
+	fail := func(step string, err error) (*manifestSigner, error) {
+		return nil, &MeasureError{Step: step, Err: err}
+	}
+	if c.ManifestKey == "" {
+		return fail("the manifest key", errNoManifestKey)
 	}
 	if err := c.validateManifestKey(); err != nil {
 		return fail("the manifest key", err)
 	}
 	if c.KMSClients == nil {
 		return fail("the manifest key", errNoManifestKMS)
-	}
-	digest, err := hex.DecodeString(sum)
-	if err != nil {
-		return fail("reading the image digest", err)
-	}
-	id, err := measure.ManifestTagID(digest)
-	if err != nil {
-		return fail("deriving the manifest's tag identity", err)
 	}
 	clients, err := c.KMSClients()
 	if err != nil {
@@ -120,21 +132,53 @@ func (c *BuildConfig) writeManifest(ctx context.Context, image, sum string, targ
 	if _, isRSA := key.Public().(*rsa.PublicKey); isRSA {
 		return fail("opening the manifest key", secureboot.ErrKMSPSSUnsupported)
 	}
-	name := cert.Subject.CommonName
+	chain, root, err := manifestChain(ctx, clients.CA, cert, time.Now().UTC())
+	if err != nil {
+		return fail("building the manifest certificate's chain", err)
+	}
+	return &manifestSigner{key: key, cert: cert, chain: chain, root: root}, nil
+}
+
+// writeManifest opens ManifestKey (openManifestSigner) and signs the
+// manifest of image with it (manifestSigner.write).
+func (c *BuildConfig) writeManifest(ctx context.Context, image, sum string, target Target, banks []measure.Bank) (string, error) {
+	s, err := c.openManifestSigner(ctx)
+	if err != nil {
+		return "", err
+	}
+	return s.write(image, sum, target, banks)
+}
+
+// write signs the measurement manifest of the image whose SHA-256 is sum,
+// with banks its predicted PCRs, and writes it to ManifestPath(image).
+// corim-meta's signer is the certificate's common name and the signature is
+// good from now until the certificate expires. The written manifest is
+// verified against the platform root before the build reports it, so a KMS
+// that signs in another algorithm than the key's fails the build. It
+// returns the manifest's path.
+func (s *manifestSigner) write(image, sum string, target Target, banks []measure.Bank) (string, error) {
+	fail := func(step string, err error) (string, error) {
+		return "", &MeasureError{Step: step, Err: err}
+	}
+	digest, err := hex.DecodeString(sum)
+	if err != nil {
+		return fail("reading the image digest", err)
+	}
+	id, err := measure.ManifestTagID(digest)
+	if err != nil {
+		return fail("deriving the manifest's tag identity", err)
+	}
+	name := s.cert.Subject.CommonName
 	if name == "" {
 		name = measure.ManifestVendor
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	m := measure.Manifest{TagID: id, Model: target.Name() + "/" + target.ModelName(), Banks: banks}
-	chain, root, err := manifestChain(ctx, clients.CA, cert, now)
-	if err != nil {
-		return fail("building the manifest certificate's chain", err)
-	}
-	data, err := measure.SignManifest(m, key, chain, measure.Signer{Name: name, NotBefore: now, NotAfter: cert.NotAfter})
+	data, err := measure.SignManifest(m, s.key, s.chain, measure.Signer{Name: name, NotBefore: now, NotAfter: s.cert.NotAfter})
 	if err != nil {
 		return fail("signing the measurement manifest", err)
 	}
-	if _, err := measure.VerifyManifest(data, root, now); err != nil {
+	if _, err := measure.VerifyManifest(data, s.root, now); err != nil {
 		return fail("checking the signed measurement manifest", err)
 	}
 	out := ManifestPath(image)
@@ -153,22 +197,29 @@ type ReferenceValueRegistrar interface {
 	RegisterManifest(ctx context.Context, sum string, signed []byte) error
 }
 
-// publishManifest writes the image's signed manifest beside it and registers
-// it through c.ReferenceValues. It reports whether the manifest was
-// registered; a registration failure is a MeasureError. docs/SPEC.md:57
-// requires every manifest registered, so Create refuses a measured build
-// that sets Register with no registrar (the pinned go-quicbaas SDK has no
-// reference-values client until the bump held to #1348) at configuration,
-// before assembly; a build without Register is not refused and keeps the
-// signed manifest beside the image to be registered later. The nil check
-// here is the backstop and fails before it signs anything.
-func (c *BuildConfig) publishManifest(ctx context.Context, image, sum string, target Target, banks []measure.Bank) (string, bool, error) {
+// publishManifest writes the image's signed manifest beside it with signer
+// (opened from ManifestKey when nil) and registers it through
+// c.ReferenceValues when Register is set. It reports whether the manifest
+// was registered; a registration failure is a MeasureError. Create refuses
+// a measured build that sets Register with no registrar (the pinned
+// go-quicbaas SDK has no reference-values client until the go-quicbaas
+// SDK adoption, #906/#937) at configuration, before assembly; a build without
+// Register keeps the signed manifest beside the image to be registered
+// later. The nil check here is the backstop and fails before it signs
+// anything.
+func (c *BuildConfig) publishManifest(ctx context.Context, signer *manifestSigner, image, sum string, target Target, banks []measure.Bank) (string, bool, error) {
 	if c.Register && c.ReferenceValues == nil {
 		// A build asked to register its manifest that cannot do so fails
 		// rather than reporting an image the store cannot appraise.
 		return "", false, &MeasureError{Step: "registering the measurement manifest", Err: errNoRegistrar}
 	}
-	out, err := c.writeManifest(ctx, image, sum, target, banks)
+	if signer == nil {
+		var err error
+		if signer, err = c.openManifestSigner(ctx); err != nil {
+			return "", false, err
+		}
+	}
+	out, err := signer.write(image, sum, target, banks)
 	if err != nil {
 		return "", false, err
 	}
@@ -189,8 +240,8 @@ func (c *BuildConfig) publishManifest(ctx context.Context, image, sum string, ta
 
 // errNoRegistrar is why a measured build asked to register its manifest
 // (BuildConfig.Register) without a reference-values registrar is refused,
-// by Create before assembly (until the go-quicbaas SDK bump, #1348,
-// supplies one).
+// by Create before assembly (until the go-quicbaas
+// SDK adoption, #906/#937).
 var errNoRegistrar = errors.New("no reference-values registrar: a measured build asked to register cannot register its manifest")
 
 // errNoCABundle: the platform CA client cannot return the CA bundle, so the

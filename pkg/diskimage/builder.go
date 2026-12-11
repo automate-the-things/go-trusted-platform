@@ -45,9 +45,12 @@ type Result struct {
 	// Unmeasured says why Measurements is nil: UnmeasuredSecureBootOff.
 	Unmeasured string
 	// Manifest is the signed measurement manifest, ManifestPath(Image);
-	// "" only when the image is unmeasured, and then no manifest from an
-	// earlier build is left at that path.
+	// "" when the image is unmeasured or no manifest key was named, and
+	// then no manifest from an earlier build is left at that path.
 	Manifest string
+	// Unsigned says why a measured image has no Manifest:
+	// UnsignedNoManifestKey.
+	Unsigned string
 	// Registered says the manifest was registered in the reference-values
 	// store through BuildConfig.ReferenceValues.
 	Registered bool
@@ -161,6 +164,16 @@ func Create(ctx context.Context, cfg *BuildConfig) (*Result, error) {
 	if resolved.ISO.SecureBoot && resolved.Register && resolved.ReferenceValues == nil {
 		return nil, &StageError{Step: "configuration", Err: errNoRegistrar}
 	}
+	// Manifest signing is opt-in: with a manifest key named, the platform
+	// is reached and the key and its chain are checked here, before
+	// preflight, staging or assembly, so an unreachable platform or a bad
+	// key costs no build and leaves the earlier image as it was.
+	var signer *manifestSigner
+	if resolved.ISO.SecureBoot && resolved.ManifestKey != "" {
+		if signer, err = resolved.openManifestSigner(ctx); err != nil {
+			return nil, err
+		}
+	}
 	if !resolved.SkipPreflight {
 		if err := Preflight(ctx, resolved.Runner, resolved.ContainerRuntime, string(target.Architecture())); err != nil {
 			return nil, err
@@ -196,13 +209,18 @@ func Create(ctx context.Context, cfg *BuildConfig) (*Result, error) {
 	}
 	var manifest string
 	var registered bool
-	if banks != nil {
-		if manifest, registered, err = c.publishManifest(ctx, output, sum, target, banks); err != nil {
+	var unsigned string
+	switch {
+	case banks == nil:
+	case signer == nil:
+		unsigned = UnsignedNoManifestKey
+	default:
+		if manifest, registered, err = c.publishManifest(ctx, signer, output, sum, target, banks); err != nil {
 			return nil, err
 		}
 	}
 	return &Result{Image: output, SHA256: sum, SizeBytes: size, MediaDir: mediaDir, UBoot: art, Kernel: kernel,
-		Measurements: banks, Unmeasured: unmeasured, Manifest: manifest, Registered: registered}, nil
+		Measurements: banks, Unmeasured: unmeasured, Manifest: manifest, Unsigned: unsigned, Registered: registered}, nil
 }
 
 // kernelArtifacts builds or locates the platform-built kernel for a target

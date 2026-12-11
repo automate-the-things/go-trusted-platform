@@ -21,6 +21,7 @@ func TestPrintManifestLineReportsRegistration(t *testing.T) {
 		{"registered", pkgdiskimage.Result{Manifest: "/out/a.manifest", Registered: true}, "/out/a.manifest (registered in the reference-values store)", ""},
 		{"unregistered", pkgdiskimage.Result{Manifest: "/out/a.manifest"}, "/out/a.manifest (NOT registered in the reference-values store)", "(registered in"},
 		{"unmeasured", pkgdiskimage.Result{Unmeasured: "no Secure Boot"}, "Measurement manifest: none (no Secure Boot)", "registered"},
+		{"unsigned", pkgdiskimage.Result{Unsigned: pkgdiskimage.UnsignedNoManifestKey}, "Measurement manifest: none (" + pkgdiskimage.UnsignedNoManifestKey + ")", "registered in"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer

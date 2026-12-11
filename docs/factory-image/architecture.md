@@ -334,9 +334,9 @@ What persists: the image, the staged media directory, the U-Boot output
 > **Partly built.** The prediction is built: `diskimage.Create` predicts
 > PCRs 0, 4, 7 and 9 into `Result.Measurements` (`pkg/diskimage/measure`).
 > So are the CoRIM encoding (`measure.EncodeManifest`) and its COSE_Sign1
-> (`measure.SignManifest` / `VerifyManifest`), and `Create` always writes
-> `<image>.corim` for a measured image, signed by default with the tenant
-> release key (`kms://release-signer`; `--manifest-key` names another). The
+> (`measure.SignManifest` / `VerifyManifest`), and `Create` writes
+> `<image>.corim` for a measured image when `--manifest-key` names the KMS
+> key that signs it (opt-in; the platform is reached before assembly). The
 > event-log comparator is built (`measure.CheckEventLog`: parse a TCG2
 > event log, replay it per bank, compare with the predicted PCRs), and so is the
 > QEMU live-log boot that feeds it (`make integration-test-diskimage-eventlog`).
@@ -422,10 +422,10 @@ none yet (see "Netboot sets and upgrades" below).
 --register` (`BuildConfig.Register`) registers the manifest with
 `Security().Attestation().PutReferenceValues`, keyed by the CoMID's
 `tag-identity`, after the build succeeds; a build host may have no control
-plane yet, so a default build writes the signed manifest beside the image
-and reports it as not registered. A registration failure fails the
-command, and the image is still left on disk. The verb ships in go-quicbaas
-v0.14.0-alpha, and the platform pins v0.12.0-alpha (#720), so registration
+plane yet, so a build with `--manifest-key` writes the signed manifest
+beside the image and reports it as not registered. A registration failure fails the
+command, and the image is still left on disk. The verb needs the go-quicbaas
+SDK adoption (#906/#937), and the platform pins v0.12.0-alpha, so registration
 is the last code slice. `diskimage.Create` already calls
 `BuildConfig.ReferenceValues` after it writes the manifest when `Register`
 is set and fails the build on its error; until the command wires the
