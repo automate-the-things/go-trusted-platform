@@ -250,10 +250,10 @@ func TestVPNGRPC_TenantlessCallerCannotListAllTenants(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// The unbound local operator lists every tenant with an empty tenant: the
-// service routes it to the system-scope lists, never to a tenant-scoped list
-// with "". authorizeVPNTenant has refused every tenant-bound caller by then.
-func TestVPNGRPCService_OperatorEmptyTenantListsEveryTenant(t *testing.T) {
+// The unbound local operator cannot list every tenant with an empty tenant:
+// the list routes refuse it (InvalidArgument), and naming a tenant lists that
+// tenant only (#2421).
+func TestVPNGRPCService_OperatorEmptyTenantDoesNotListEveryTenant(t *testing.T) {
 	server, _ := newVPNTestServer(t)
 	ctx := operatorContext()
 	for _, tenant := range []string{"acme", "globex"} {
@@ -263,25 +263,27 @@ func TestVPNGRPCService_OperatorEmptyTenantListsEveryTenant(t *testing.T) {
 		require.NoError(t, err)
 	}
 
+	// #2421: an empty tenant is refused even for the unbound local operator;
+	// no tenant-scoped API reaches the every-tenant read.
 	listed, err := server.ListPeers(ctx, &platformv1.ListVPNPeersRequest{TenantId: ""})
-	require.NoError(t, err)
-	tenants := make([]string, 0, len(listed.GetPeers()))
-	for _, p := range listed.GetPeers() {
-		tenants = append(tenants, p.GetTenantId())
-	}
-	assert.ElementsMatch(t, []string{"acme", "globex"}, tenants)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	assert.Nil(t, listed)
+	policies, err := server.ListPosturePolicies(ctx, &platformv1.ListVPNPosturePoliciesRequest{TenantId: ""})
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	assert.Nil(t, policies)
 
-	// Without the opa build tag no posture policy can be stored, so this pins
-	// only that the empty tenant is listed rather than refused.
-	_, err = server.ListPosturePolicies(ctx, &platformv1.ListVPNPosturePoliciesRequest{TenantId: ""})
+	// Naming a tenant lists that tenant only.
+	listed, err = server.ListPeers(ctx, &platformv1.ListVPNPeersRequest{TenantId: "acme"})
 	require.NoError(t, err)
+	require.Len(t, listed.GetPeers(), 1)
+	assert.Equal(t, "acme", listed.GetPeers()[0].GetTenantId())
 }
 
 func TestVPNGRPCService_StoreFailureIsUnavailable(t *testing.T) {
 	server, storage := newVPNTestServer(t)
 	storage.ListError = errors.New("raft leader lost")
 
-	_, err := server.ListPeers(operatorContext(), &platformv1.ListVPNPeersRequest{})
+	_, err := server.ListPeers(operatorContext(), &platformv1.ListVPNPeersRequest{TenantId: "acme"})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 

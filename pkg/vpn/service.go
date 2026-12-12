@@ -144,16 +144,17 @@ func (s *Service) EnrolPeer(ctx context.Context, peer Peer) (*Peer, error) {
 // is required: an empty tenant is refused with ErrInvalidArgument, never read
 // as every tenant.
 func (s *Service) ListPeers(ctx context.Context, tenantID string) ([]*Peer, error) {
-	if err := validateID("tenant_id", tenantID); err != nil {
+	peers, err := listTenant(ctx, s.peers, tenantID)
+	if err != nil {
 		return nil, err
 	}
-	return s.listPeers(ctx, func(p *Peer) bool { return p.TenantID == tenantID })
+	return sortPeers(peers), nil
 }
 
-// ListAllPeers returns every tenant's enrolled peers sorted by tenant and
-// device. It is the system scope for the gateway desired configuration and
-// the unbound local operator, never for a tenant-scoped API.
-func (s *Service) ListAllPeers(ctx context.Context) ([]*Peer, error) {
+// allPeers returns every tenant's enrolled peers sorted by tenant and
+// device. It is the system scope of the gateway desired configuration
+// (DesiredVPN) alone; no tenant-scoped API reaches it (#2421).
+func (s *Service) allPeers(ctx context.Context) ([]*Peer, error) {
 	return s.listPeers(ctx, func(*Peer) bool { return true })
 }
 
@@ -162,8 +163,13 @@ func (s *Service) listPeers(ctx context.Context, keep func(*Peer) bool) ([]*Peer
 	if err != nil {
 		return nil, err
 	}
+	return sortPeers(peers), nil
+}
+
+// sortPeers orders peers by tenant, then device.
+func sortPeers(peers []*Peer) []*Peer {
 	slices.SortFunc(peers, func(a, b *Peer) int { return strings.Compare(a.key(), b.key()) })
-	return peers, nil
+	return peers
 }
 
 // RevokePeer removes a device's enrolment. On their next pull the gateways
@@ -264,17 +270,17 @@ func (s *Service) DeletePosturePolicy(ctx context.Context, tenantID, name string
 // The tenant is required: an empty tenant is refused with
 // ErrInvalidArgument, never read as every tenant.
 func (s *Service) ListPosturePolicies(ctx context.Context, tenantID string) ([]*PosturePolicy, error) {
-	if err := validateID("tenant_id", tenantID); err != nil {
+	policies, err := listTenant(ctx, s.policies, tenantID)
+	if err != nil {
 		return nil, err
 	}
-	return s.listPosturePolicies(ctx, func(p *PosturePolicy) bool { return p.TenantID == tenantID })
+	return sortPosturePolicies(policies), nil
 }
 
-// ListAllPosturePolicies returns every tenant's posture policies sorted by
-// tenant and name. It is the system scope for the gateway desired
-// configuration and the unbound local operator, never for a tenant-scoped
-// API.
-func (s *Service) ListAllPosturePolicies(ctx context.Context) ([]*PosturePolicy, error) {
+// allPosturePolicies returns every tenant's posture policies sorted by
+// tenant and name. It is the system scope of the gateway desired
+// configuration (DesiredVPN) alone; no tenant-scoped API reaches it (#2421).
+func (s *Service) allPosturePolicies(ctx context.Context) ([]*PosturePolicy, error) {
 	return s.listPosturePolicies(ctx, func(*PosturePolicy) bool { return true })
 }
 
@@ -283,8 +289,13 @@ func (s *Service) listPosturePolicies(ctx context.Context, keep func(*PosturePol
 	if err != nil {
 		return nil, err
 	}
+	return sortPosturePolicies(policies), nil
+}
+
+// sortPosturePolicies orders policies by tenant, then name.
+func sortPosturePolicies(policies []*PosturePolicy) []*PosturePolicy {
 	slices.SortFunc(policies, func(a, b *PosturePolicy) int { return strings.Compare(a.key(), b.key()) })
-	return policies, nil
+	return policies
 }
 
 // Status returns the VPN session state each gateway last reported, sorted by
@@ -333,11 +344,11 @@ func (s *Service) DesiredVPN(ctx context.Context, gatewayID string) (*gwstate.De
 	if err != nil {
 		return nil, err
 	}
-	peers, err := s.ListAllPeers(ctx)
+	peers, err := s.allPeers(ctx)
 	if err != nil {
 		return nil, err
 	}
-	policies, err := s.ListAllPosturePolicies(ctx)
+	policies, err := s.allPosturePolicies(ctx)
 	if err != nil {
 		return nil, err
 	}
