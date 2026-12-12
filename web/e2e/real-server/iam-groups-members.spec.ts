@@ -252,7 +252,8 @@ test.describe('IAM group members, permission check and tenants against the real 
       const postResponse = await post;
       groupCreated = postResponse.ok();
       expect(postResponse.ok(), `create group: HTTP ${postResponse.status()}`).toBe(true);
-      await expect(adminPage).toHaveURL(/\/iam\/groups$/);
+      // The console is a static export with trailingSlash: the list is /iam/groups/.
+      await expect(adminPage).toHaveURL(/\/iam\/groups\/?$/);
 
       const got = await sdk.iam.getGroup(tenant.id, groupId);
       expect(got.success, `getGroup ${groupId} after create: ${JSON.stringify(got.error)}`).toBe(true);
