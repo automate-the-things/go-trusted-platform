@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Scope: row `launch-stages` (`future`) · Last verified: 2026-12-09
 > Conflicts with this document are defects. Fix them here first.
-> Design only. Numeric criteria marked D16 are open decisions ([open-decisions.md](open-decisions.md)).
+> Design only. Numeric criteria are governed parameters, set in each owning project's engineering page from the stage 0 load tests and then voted onto the governed list.
 
 ---
 
@@ -18,7 +18,7 @@ before it, formats change freely.
 | 0. Testnet | Invited operators and tenants, on a separate network ID; formats may still break | Everything else |
 | 1. Public launch (contract frozen) | Join with qualifying hardware; publish services and resources; appear in search; run Hybrid mode; open an account and enrol devices; serve as a co-signer | Hosted cells, CA issuers, log nodes, gateways, governance |
 | 2. Open hosting | Host cells and hold CA issuer seats, by rule or by vote | Gateways, the governance majority |
-| 3. Open governance | Governance seats | The ASN and the anycast prefix, unless open decision D11 says otherwise |
+| 3. Open governance | Governance seats | The ASN and the anycast prefix |
 
 Stages 2 and 3 are committed only once open decision D10 is answered.
 
@@ -27,7 +27,7 @@ Stages 2 and 3 are committed only once open decision D10 is answered.
 | Stage | Entry | Exit to the next stage |
 |---|---|---|
 | 0 | Steps A to G of [implementation-order.md](implementation-order.md) done for the rows stage 0 uses; the testnet genesis ceremony held and its genesis document published; at least two company sites announcing; a hosting cluster whose nodes span at least two sites; a co-signer set meeting `2t - n > f`; at least one invited operator admitted | Every gate in §3 met; the testnet has run clean for the soak length (D16): no lost tenant data, no undetected fork, no outage longer than the stated target |
-| 1 | The stage 1 gates (§3); the production genesis ceremony held | Every gate in §3 for stage 2 met; the stage 1 service-level targets (D16) held for the soak length |
+| 1 | The stage 1 gates (§3); the production genesis ceremony held | Every gate in §3 for stage 2 met; the stage 1 service-level targets held for the soak length |
 | 2 | The stage 2 gates | The stage 3 gates, once D10 sets them |
 
 A minimum stage 0 run: a tenant with no server opens an account, enrols a
@@ -52,9 +52,9 @@ Before stage 1:
 - An independent security audit of the trust layer.
 - Reproducible builds and an SBOM for every governed image.
 - Confidentiality of hosted cells as open decision D5 settles it.
-- Platform version 1, if open decision D12 says so.
+- Platform version 1: the contract freezes at that release.
 - Legal terms in place (open decision D15); trust-log and governance recovery
-  designed (D13); first limits set (D16); observability in place: a public
+  designed; first limits set; observability in place: a public
   network status, log monitors that detect a split view, a tenant's view of who
   hosts its cell.
 

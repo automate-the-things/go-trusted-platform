@@ -12,11 +12,23 @@ package disklessroot
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"strconv"
 )
 
 // BootModel is the boot model of a node whose root is the diskless image.
 const BootModel = "diskless"
+
+// BootModelNBD is the boot model of a node whose root is an NBD export of the
+// boot server. It lives here, not in the NBD package, so code built without
+// the nbd tag can name it without importing NBD.
+const BootModelNBD = "diskless-nbd"
+
+// ErrNBDNotBuilt is the refusal of a binary built without the nbd build tag
+// (#2608) when a node, a command line or a manifest asks for a diskless-nbd
+// root: such a binary holds no NBD code, so it refuses rather than boot or
+// install the node some other way.
+var ErrNBDNotBuilt = errors.New("diskless-nbd: this binary was built without the nbd build tag")
 
 // Artifact and manifest names. The squashfs and its hash tree sit in the media
 // set's directory and are fetched over HTTP; the signed manifest sits in the

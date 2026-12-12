@@ -22,6 +22,7 @@ const invitations = [
 const h = vi.hoisted(() => ({
   revoke: vi.fn(),
   resend: vi.fn(),
+  get: vi.fn(),
   create: vi.fn(),
   listOpts: vi.fn(),
   toast: vi.fn(),
@@ -32,6 +33,7 @@ const invitationHooks = {
   create: { mutateAsync: h.create, isLoading: false },
   revoke: { mutateAsync: h.revoke, isLoading: false },
   resend: { mutateAsync: h.resend, isLoading: false },
+  service: { get: h.get },
 };
 const listResult = { data: { invitations }, isLoading: false, error: null, refetch: vi.fn() };
 const toastResult = { toast: h.toast };
@@ -103,6 +105,7 @@ const resendOp = 'POST /api/v1/invitations/{id:[0-9]+}/resend';
 // Cancel calls invitations.revoke, which is POST .../revoke.
 const revokeOp = 'POST /api/v1/invitations/{id:[0-9]+}/revoke';
 const deleteOp = 'DELETE /api/v1/invitations/{id:[0-9]+}';
+const getOp = 'GET /api/v1/invitations/{id:[0-9]+}';
 const reason = 'not-configured: invitation';
 
 function offOnly(off: string) {
@@ -127,6 +130,7 @@ describe('InvitationsPage capability gate', () => {
     caps.capability.mockImplementation(() => ({ enabled: true }));
     h.revoke.mockReset();
     h.resend.mockReset();
+    h.get.mockReset();
     h.listOpts.mockReset();
     vi.spyOn(window, 'confirm').mockReturnValue(true);
   });
@@ -188,6 +192,18 @@ describe('InvitationsPage capability gate', () => {
     expect(cancel.getAttribute('aria-disabled')).toBeNull();
   });
 
+  // #2056: View Details reads GET /api/v1/invitations/{id}.
+  it('withholds View Details while the get op is off', () => {
+    offOnly(getOp);
+    render(<InvitationsPage />);
+
+    const view = item('View Details');
+    expect(view.getAttribute('aria-disabled')).toBe('true');
+    expect(view.getAttribute('title')).toBe(reason);
+    fireEvent.click(view);
+    expect(h.get).not.toHaveBeenCalled();
+  });
+
   it('offers every control when the server does', () => {
     render(<InvitationsPage />);
 
@@ -196,7 +212,7 @@ describe('InvitationsPage capability gate', () => {
     const send = sendButton();
     expect(send.disabled).toBe(false);
     expect(send.hasAttribute('title')).toBe(false);
-    for (const name of ['Resend Invitation', 'Cancel Invitation']) {
+    for (const name of ['View Details', 'Resend Invitation', 'Cancel Invitation']) {
       const el = item(name);
       expect(el.getAttribute('aria-disabled')).toBeNull();
       expect(el.hasAttribute('title')).toBe(false);
