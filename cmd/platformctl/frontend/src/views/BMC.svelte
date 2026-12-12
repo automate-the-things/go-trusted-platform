@@ -88,17 +88,26 @@
     }
   }
 
-  // provision starts an install; an empty installer URL leaves the image
-  // to the server's configured default.
-  async function provision() {
+  // provision asks before it starts an install, which reimages the host; an
+  // empty installer URL leaves the image to the server's configured default.
+  function provision() {
     if (profileID === null) return;
+    const id = profileID;
+    const url = installerURL.trim();
+    const source = url === '' ? 'the server default' : url;
+    ask(`Provision profile ${id} from ${source}? This reimages the host.`, () =>
+      startProvision(id, url),
+    );
+  }
+
+  async function startProvision(profile: number, url: string) {
     error = null;
     busy = true;
     try {
-      const resp = await getBMCBinding().Provision(profileID, installerURL.trim());
+      const resp = await getBMCBinding().Provision(profile, url);
       const id = field(resp, 'provisionId');
       provisionID = id === '-' ? null : id;
-      await readProvisioning(profileID);
+      await readProvisioning(profile);
     } catch (e) {
       error = message(e);
     } finally {
@@ -272,13 +281,18 @@
     }
   }
 
-  async function unmount() {
+  function unmount() {
     if (profileID === null) return;
+    const id = profileID;
+    ask(`Unmount the virtual media of profile ${id}?`, () => startUnmount(id));
+  }
+
+  async function startUnmount(profile: number) {
     error = null;
     busy = true;
     try {
-      await getBMCBinding().UnmountISO(profileID);
-      await readVirtualMedia(profileID);
+      await getBMCBinding().UnmountISO(profile);
+      await readVirtualMedia(profile);
     } catch (e) {
       error = message(e);
     } finally {
@@ -300,12 +314,43 @@
     }
   }
 
-  async function run(call: PowerAction) {
+  // A destructive action (it drops a running server, reimages it or pulls its
+  // media) runs only after the operator confirms it.
+  type Pending = { prompt: string; perform: () => Promise<unknown> };
+  let pending = $state<Pending | null>(null);
+
+  function ask(prompt: string, perform: () => Promise<unknown>) {
+    error = null;
+    pending = { prompt, perform };
+  }
+
+  function confirmPending() {
+    const p = pending;
+    pending = null;
+    if (p) {
+      return p.perform();
+    }
+  }
+
+  function cancelPending() {
+    pending = null;
+  }
+
+  // power runs Power On at once and asks before Power Off, Reset and Cycle.
+  function power(action: { label: string; call: PowerAction }) {
     if (profileID === null) return;
+    const id = profileID;
+    if (action.call === 'PowerOn') {
+      return run(action.call, id);
+    }
+    ask(`${action.label} the server of profile ${id}?`, () => run(action.call, id));
+  }
+
+  async function run(call: PowerAction, profile: number) {
     error = null;
     busy = true;
     try {
-      const resp = await getBMCBinding()[call](profileID);
+      const resp = await getBMCBinding()[call](profile);
       powerState = shortState(resp?.currentState);
     } catch (e) {
       error = message(e);
@@ -328,12 +373,22 @@
     <p class="error" role="alert">{error}</p>
   {/if}
 
+  {#if pending}
+    <div class="confirm" role="alertdialog" aria-label="Confirm" aria-describedby="bmc-confirm-prompt">
+      <span id="bmc-confirm-prompt">{pending.prompt}</span>
+      <div class="actions">
+        <button class="primary" disabled={busy} onclick={confirmPending}>Confirm</button>
+        <button onclick={cancelPending}>Cancel</button>
+      </div>
+    </div>
+  {/if}
+
   <div class="card">
     <h3>Power</h3>
     <p>State: <strong>{powerState ?? '-'}</strong></p>
     <div class="actions">
       {#each actions as action (action.call)}
-        <button disabled={busy || profileID === null} onclick={() => run(action.call)}>
+        <button disabled={busy || profileID === null} onclick={() => power(action)}>
           {action.label}
         </button>
       {/each}
@@ -466,5 +521,15 @@
   }
   .error {
     color: var(--danger, #c00);
+  }
+  .confirm {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 16px;
+    margin-bottom: 16px;
+    border: 1px solid var(--danger, #c00);
+    border-radius: 8px;
   }
 </style>
