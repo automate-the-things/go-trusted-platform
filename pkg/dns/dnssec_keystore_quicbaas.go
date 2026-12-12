@@ -19,23 +19,24 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/binary"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"strings"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	ddbcrypto "github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	storagequicbaas "github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/miekg/dns"
 )
 
 const (
-	// dnssecKeyMetadataEntityType is the entity type for DNSSEC key metadata in QuicBaaS.
-	dnssecKeyMetadataEntityType = "dnssec_key_metadata"
+	// dnssecKeyEntityType is the qrdb entity type of DNSSECKeyMetadata.
+	dnssecKeyEntityType = "dnssec_keys"
 )
 
 // QuicBaaSKMSKeyStore implements DNSSECKeyStore using QuicBaaS's KMS service.
@@ -45,37 +46,112 @@ const (
 // Architecture:
 //   - Key generation: Uses QuicBaaS KMS for secure key generation and storage
 //   - Signing operations: Uses QuicBaaS Crypto client for signing
-//   - Public key storage: Stores public key metadata in QuicBaaS KV for DNSKEY construction
+//   - Public key storage: Stores public key metadata as qrdb entities for DNSKEY construction
 //
 // Note: This implementation requires that the public key be provided externally
 // during key generation since the QuicBaaS KMS SDK does not currently expose
-// public key retrieval. The public key is stored in the KV store alongside the
-// KMS key reference.
+// public key retrieval. The public key is stored in the metadata entity alongside
+// the KMS key reference.
 type QuicBaaSKMSKeyStore struct {
 	client quicbaas.Client
+
+	// meta holds the key metadata as entities on the storage/quicbaas
+	// GenericDAO (ruling 1372 row 8, #2419), the only metadata store.
+	meta *storagequicbaas.GenericDAO[*DNSSECKeyMetadata]
 }
 
-// dnssecKeyMetadata stores public key information for DNSKEY construction.
-// This metadata is stored in QuicBaaS's KV store and linked to the KMS key.
-type dnssecKeyMetadata struct {
+// DNSSECKeyMetadata stores public key information for DNSKEY construction.
+// It is a DAO entity whose ID is derived from (TenantID, Zone, KeyType)
+// (dnssecKeyMetadataID), so one tenant holds at most one key of a type per
+// zone, a save replaces it in place, and a read checks that the entity found
+// is the tuple's own, so a hash collision is refused rather than returned.
+type DNSSECKeyMetadata struct {
+	ID           uint64           `json:"id"`
 	KeyID        string           `json:"key_id"`
 	Algorithm    kms.KeyAlgorithm `json:"algorithm"`
 	DNSSECAlg    uint8            `json:"dnssec_algorithm"`
 	Flags        uint16           `json:"flags"`
 	PublicKeyPEM string           `json:"public_key_pem"`
 	ZoneName     string           `json:"zone_name"`
-	TenantID     string           `json:"tenant_id"`
-	KeyType      KeyType          `json:"key_type"`
+	TenantID     string           `json:"tenant_id" index:"true"`
+	// Zone is ZoneName without its trailing dot: the indexed lookup key,
+	// so "example.com" and "example.com." name one zone.
+	Zone    string  `json:"zone" index:"true"`
+	KeyType KeyType `json:"key_type"`
+}
+
+// EntityID implements the qrdb Entity interface.
+func (m *DNSSECKeyMetadata) EntityID() uint64 { return m.ID }
+
+// SetEntityID implements the qrdb Entity interface.
+func (m *DNSSECKeyMetadata) SetEntityID(id uint64) { m.ID = id }
+
+// keyIDToEntityID is the entity ID main used for a key's metadata record
+// (SHA-256 of the key ID, first 8 bytes); legacy records are read at it.
+func keyIDToEntityID(keyID string) uint64 {
+	hash := sha256.Sum256([]byte(keyID))
+	return binary.BigEndian.Uint64(hash[:8])
+}
+
+// dnssecKeyMetadataID is the entity ID of a (tenant, zone, key type) tuple:
+// FNV-1a 64 over the three fields, NUL-separated, with the zone's trailing
+// dot dropped so "example.com" and "example.com." name one entity.
+func dnssecKeyMetadataID(tenantID, zoneName string, keyType KeyType) uint64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(tenantID + "\x00" + dnssecKeyZone(zoneName) + "\x00" + string(keyType)))
+	if id := h.Sum64(); id != 0 {
+		return id
+	}
+	return 1 // the DAO assigns a fresh ID to 0
+}
+
+// matches reports whether m is the metadata of the (tenant, zone, key type)
+// tuple, and otherwise returns ErrKeyMetadataMismatch naming what it holds.
+func (m *DNSSECKeyMetadata) matches(tenantID, zoneName string, keyType KeyType) error {
+	if m.TenantID == tenantID && m.KeyType == keyType &&
+		dnssecKeyZone(m.ZoneName) == dnssecKeyZone(zoneName) {
+		return nil
+	}
+	return &DetailError{
+		Err: ErrKeyMetadataMismatch,
+		Detail: fmt.Sprintf(" (stored tenant %q, zone %q, key type %q)",
+			m.TenantID, m.ZoneName, m.KeyType),
+	}
+}
+
+// dnssecKeyZone is the index form of a zone name.
+func dnssecKeyZone(zoneName string) string {
+	return strings.TrimSuffix(zoneName, ".")
 }
 
 // NewQuicBaaSKMSKeyStore creates a new QuicBaaS KMS-backed DNSSEC key store.
+// The key metadata is kept as qrdb entities on the client's DataStore.
 func NewQuicBaaSKMSKeyStore(client quicbaas.Client) (*QuicBaaSKMSKeyStore, error) {
 	if client == nil {
 		return nil, ErrKeyStoreNil
 	}
-	return &QuicBaaSKMSKeyStore{
-		client: client,
-	}, nil
+	storage, err := storagequicbaas.NewSDKStorage(client)
+	if err != nil {
+		return nil, &WrappedError{Msg: "failed to create the DNSSEC key metadata storage", Err: err}
+	}
+	if err := storage.Start(context.Background()); err != nil {
+		return nil, &WrappedError{Msg: "failed to start the DNSSEC key metadata storage", Err: err}
+	}
+	return newQuicBaaSKMSKeyStoreOn(client, storage)
+}
+
+// newQuicBaaSKMSKeyStoreOn creates a key store whose metadata entities live
+// in storage. A nil storage is refused: the entities are the only store.
+func newQuicBaaSKMSKeyStoreOn(client quicbaas.Client, storage storagequicbaas.Storage) (*QuicBaaSKMSKeyStore, error) {
+	if client == nil {
+		return nil, ErrKeyStoreNil
+	}
+	if storage == nil {
+		return nil, &WrappedError{Msg: "DNSSEC key metadata storage is required", Err: ErrKeyStoreNil}
+	}
+	meta := storagequicbaas.NewGenericDAO[*DNSSECKeyMetadata](storage, dnssecKeyEntityType,
+		func() *DNSSECKeyMetadata { return &DNSSECKeyMetadata{} }, logging.DefaultLogger())
+	return &QuicBaaSKMSKeyStore{client: client, meta: meta}, nil
 }
 
 // abandonKey deletes the KMS key a failed generation step left behind and
@@ -167,13 +243,14 @@ func (s *QuicBaaSKMSKeyStore) kmsPublicKey(ctx context.Context, keyID string) (c
 
 // newKeyMetadata describes a key the KMS has just generated; publishKey adds
 // its public key.
-func newKeyMetadata(genResp *kms.GenerateKeyResponse, tenantID, zoneName string, keyType KeyType, algorithm uint8, flags uint16) *dnssecKeyMetadata {
-	return &dnssecKeyMetadata{
+func newKeyMetadata(genResp *kms.GenerateKeyResponse, tenantID, zoneName string, keyType KeyType, algorithm uint8, flags uint16) *DNSSECKeyMetadata {
+	return &DNSSECKeyMetadata{
 		KeyID:     genResp.KeyID,
 		Algorithm: genResp.Algorithm,
 		DNSSECAlg: algorithm,
 		Flags:     flags,
 		ZoneName:  zoneName,
+		Zone:      dnssecKeyZone(zoneName),
 		TenantID:  tenantID,
 		KeyType:   keyType,
 	}
@@ -182,7 +259,7 @@ func newKeyMetadata(genResp *kms.GenerateKeyResponse, tenantID, zoneName string,
 // publishKey builds the DNSKEY for pubKey and then stores the key's metadata.
 // The DNSKEY is built first, so no step can fail after the metadata is
 // written: on an error nothing is stored and the caller deletes the KMS key.
-func (s *QuicBaaSKMSKeyStore) publishKey(ctx context.Context, keyID string, metadata *dnssecKeyMetadata, pubKey crypto.PublicKey) (*dns.DNSKEY, error) {
+func (s *QuicBaaSKMSKeyStore) publishKey(ctx context.Context, keyID string, metadata *DNSSECKeyMetadata, pubKey crypto.PublicKey) (*dns.DNSKEY, error) {
 	dnskey, err := buildDNSKEY(metadata.ZoneName, pubKey, metadata.DNSSECAlg, metadata.Flags)
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to build DNSKEY", Err: err}
@@ -193,20 +270,31 @@ func (s *QuicBaaSKMSKeyStore) publishKey(ctx context.Context, keyID string, meta
 		return nil, &WrappedError{Msg: "failed to encode public key", Err: err}
 	}
 
-	metadataJSON, err := json.Marshal(metadata)
-	if err != nil {
-		return nil, &WrappedError{Msg: "failed to marshal metadata", Err: err}
-	}
-
-	_, err = s.client.KV().Put(ctx, &service.PutRequest{
-		EntityType: dnssecKeyMetadataEntityType,
-		ID:         keyIDToEntityID(keyID),
-		Data:       metadataJSON,
-	})
-	if err != nil {
+	if err := s.storeKeyMetadata(ctx, keyID, metadata); err != nil {
 		return nil, &WrappedError{Msg: "failed to store key metadata", Err: err}
 	}
 	return dnskey, nil
+}
+
+// storeKeyMetadata saves metadata. A key generated again for the same
+// (tenant, zone, key type) replaces the KMS key of the same name, so its
+// metadata replaces the stored entity: it takes the stored entity's ID.
+func (s *QuicBaaSKMSKeyStore) storeKeyMetadata(ctx context.Context, _ string, metadata *DNSSECKeyMetadata) error {
+	return s.saveKeyMetadata(ctx, metadata)
+}
+
+// saveKeyMetadata saves metadata under its tuple's entity ID, replacing the
+// tuple's earlier key. An entity under that ID that names another tuple (a
+// hash collision) is kept and the save is refused with ErrKeyMetadataMismatch.
+func (s *QuicBaaSKMSKeyStore) saveKeyMetadata(ctx context.Context, metadata *DNSSECKeyMetadata) error {
+	metadata.Zone = dnssecKeyZone(metadata.ZoneName)
+	metadata.ID = dnssecKeyMetadataID(metadata.TenantID, metadata.ZoneName, metadata.KeyType)
+	switch _, err := s.findKeyMetadata(ctx, metadata.TenantID, metadata.ZoneName, metadata.KeyType); {
+	case err == nil, errors.Is(err, ErrKeyMetadataNotFound):
+	default:
+		return err
+	}
+	return s.meta.Save(ctx, metadata)
 }
 
 // GetSigner returns a crypto.Signer for the specified tenant, zone, and key type.
@@ -313,17 +401,16 @@ func (s *QuicBaaSKMSKeyStore) KeyExists(ctx context.Context, tenantID, zoneName 
 func (s *QuicBaaSKMSKeyStore) DeleteKey(ctx context.Context, tenantID, zoneName string, keyType KeyType) error {
 	keyID := makeKeyID(tenantID, zoneName, keyType)
 
-	// Read the metadata before the irreversible KMS deletion. The metadata
-	// is deleted only once it is confirmed to be this key's own: a record
-	// that belongs to another key stays in place, since its entity ID
-	// collides with this key's and deleting it would break that key. The
-	// read runs first, so a failed read deletes nothing, KMS key included.
-	deleteMetadata := true
-	switch _, err := s.getKeyMetadata(ctx, tenantID, zoneName, keyType); {
+	// Read the metadata before the irreversible KMS deletion, so a failed
+	// read deletes nothing, KMS key included. The qrdb entity is found by
+	// tenant, zone and key type; an entity that belongs to another tuple
+	// is refused by the read and stays in place.
+	var entity *DNSSECKeyMetadata
+	m, err := s.findKeyMetadata(ctx, tenantID, zoneName, keyType)
+	switch {
 	case err == nil:
-	case errors.Is(err, ErrKeyMetadataMismatch), errors.Is(err, ErrKeyMetadataNotFound):
-		deleteMetadata = false
-	default:
+		entity = m
+	case !errors.Is(err, ErrKeyMetadataNotFound):
 		return &DNSSECError{
 			Op:   "DeleteKey",
 			Zone: zoneName,
@@ -332,7 +419,7 @@ func (s *QuicBaaSKMSKeyStore) DeleteKey(ctx context.Context, tenantID, zoneName 
 	}
 
 	// Delete the KMS key
-	err := s.client.Security().KMS().DeleteKey(ctx, keyID)
+	err = s.client.Security().KMS().DeleteKey(ctx, keyID)
 	if err != nil {
 		return &DNSSECError{
 			Op:   "DeleteKey",
@@ -341,26 +428,17 @@ func (s *QuicBaaSKMSKeyStore) DeleteKey(ctx context.Context, tenantID, zoneName 
 		}
 	}
 
-	if !deleteMetadata {
-		return nil
-	}
-
-	// Delete the metadata from KV store
-	entityID := keyIDToEntityID(keyID)
-	_, err = s.client.KV().Delete(ctx, &service.DeleteRequest{
-		EntityType: dnssecKeyMetadataEntityType,
-		ID:         entityID,
-	})
-	if err != nil {
-		// The KMS key is already deleted; orphaned metadata can be
-		// cleaned up later.
-		return &DNSSECError{
-			Op:   "DeleteKey",
-			Zone: zoneName,
-			Err:  &WrappedError{Msg: "KMS key deleted but failed to delete metadata", Err: err},
+	// The KMS key is already deleted from here on; metadata left behind by
+	// a failed delete can be cleaned up later.
+	if entity != nil {
+		if err := s.meta.Delete(ctx, entity); err != nil {
+			return &DNSSECError{
+				Op:   "DeleteKey",
+				Zone: zoneName,
+				Err:  &WrappedError{Msg: "KMS key deleted but failed to delete metadata", Err: err},
+			}
 		}
 	}
-
 	return nil
 }
 
@@ -368,45 +446,30 @@ func (s *QuicBaaSKMSKeyStore) DeleteKey(ctx context.Context, tenantID, zoneName 
 // Helper methods
 // =============================================================================
 
-// keyIDToEntityID converts a string key ID to a numeric entity ID using a hash.
-func keyIDToEntityID(keyID string) uint64 {
-	hash := sha256.Sum256([]byte(keyID))
-	return binary.BigEndian.Uint64(hash[:8])
+// getKeyMetadata returns the metadata entity of the key (tenantID,
+// zoneName, keyType).
+func (s *QuicBaaSKMSKeyStore) getKeyMetadata(ctx context.Context, tenantID, zoneName string, keyType KeyType) (*DNSSECKeyMetadata, error) {
+	return s.findKeyMetadata(ctx, tenantID, zoneName, keyType)
 }
 
-// getKeyMetadata retrieves the key metadata from KV store.
-func (s *QuicBaaSKMSKeyStore) getKeyMetadata(ctx context.Context, tenantID, zoneName string, keyType KeyType) (*dnssecKeyMetadata, error) {
-	entityID := keyIDToEntityID(makeKeyID(tenantID, zoneName, keyType))
-
-	resp, err := s.client.KV().Get(ctx, &service.GetRequest{
-		EntityType: dnssecKeyMetadataEntityType,
-		ID:         entityID,
-	})
+// findKeyMetadata looks the key up through the Zone index and keeps the
+// entity of the tenant and key type asked for, so tenant A's keys for a
+// zone are never returned for tenant B's zone of the same name. (The
+// compound index is not queried: not every qrdb store answers compound
+// queries, while all answer single-field ones.)
+func (s *QuicBaaSKMSKeyStore) findKeyMetadata(ctx context.Context, tenantID, zoneName string, keyType KeyType) (*DNSSECKeyMetadata, error) {
+	m, err := s.meta.Get(ctx, dnssecKeyMetadataID(tenantID, zoneName, keyType))
 	if err != nil {
+		var notFound storagequicbaas.ErrNotFound
+		if errors.As(err, &notFound) || storagequicbaas.IsNotFound(err) {
+			return nil, ErrKeyMetadataNotFound
+		}
 		return nil, &WrappedError{Msg: "failed to get key metadata", Err: err}
 	}
-
-	if resp == nil || !resp.Found || len(resp.Data) == 0 {
-		return nil, ErrKeyMetadataNotFound
+	if err := m.matches(tenantID, zoneName, keyType); err != nil {
+		return nil, err
 	}
-
-	var metadata dnssecKeyMetadata
-	if err := json.Unmarshal(resp.Data, &metadata); err != nil {
-		return nil, &WrappedError{Msg: "failed to unmarshal metadata", Err: err}
-	}
-
-	// The entity ID is a truncated hash of a key ID that joins tenant and
-	// zone with "_", so the record found may be another key's.
-	if metadata.TenantID != tenantID || metadata.KeyType != keyType ||
-		strings.TrimSuffix(metadata.ZoneName, ".") != strings.TrimSuffix(zoneName, ".") {
-		return nil, &DetailError{
-			Err: ErrKeyMetadataMismatch,
-			Detail: fmt.Sprintf(" (stored tenant %q, zone %q, key type %q)",
-				metadata.TenantID, metadata.ZoneName, metadata.KeyType),
-		}
-	}
-
-	return &metadata, nil
+	return m, nil
 }
 
 // =============================================================================
