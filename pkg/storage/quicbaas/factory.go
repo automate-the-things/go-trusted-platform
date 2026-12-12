@@ -15,6 +15,7 @@ package quicbaas
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
@@ -25,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/serializer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 )
 
 // Factory implements datastore.Factory backed by QuicBaaS.
@@ -53,14 +55,17 @@ type Factory struct {
 	logger *logging.Logger
 	config *Config
 
+	// qrdb data store adopted at Start; serves the facade DAOs.
+	kvStore quicbaas.QRDBKVStore
+
 	// Lazy-initialized DAOs
-	userDAO          *UserDAO
-	registrationDAO  *RegistrationDAO
-	invitationDAO    *InvitationDAO
-	webAuthnDAO      *WebAuthnDAO
+	userDAO          datastore.UserDAO
+	registrationDAO  datastore.RegistrationDAO
+	invitationDAO    datastore.InvitationDAO
+	webAuthnDAO      datastore.WebAuthnDAO
 	deviceDAO        *DeviceDAO
 	deviceProfileDAO *DeviceProfileDAO
-	zoneDAO          *ZoneDAO
+	zoneDAO          dnsdao.ZoneDAO
 
 	mu     sync.RWMutex
 	closed bool
@@ -201,6 +206,42 @@ func (f *Factory) Start(ctx context.Context) error {
 	}
 
 	f.storage = sdkStorage
+
+	// Adopt the qrdb data store: the user, registration, WebAuthn,
+	// invitation and DNS zone types
+	// are served from it. Fail closed on error.
+	store, err := f.sdkClient.Client().DataStore()
+	if err == nil {
+		err = f.adoptQRDBStore(ctx, store)
+	}
+	if err != nil {
+		f.storage = nil
+		stopCtx := context.Background()
+		sdkStorage.Stop(stopCtx)
+		if f.sdkClient != nil {
+			f.sdkClient.Close()
+		}
+		f.client.Stop(stopCtx)
+		if f.config.IsEmbedded() && f.embeddedServer != nil {
+			f.embeddedServer.Stop(stopCtx)
+		}
+		return err
+	}
+	return nil
+}
+
+// adoptQRDBStore makes the qrdb data store the factory's store for the user,
+// registration and WebAuthn DAOs and points the client's facade at it, so
+// those types are read and written only at their slash-separated qrdb keys.
+// The store stays sealed until the barrier gate unseals it after Start.
+func (f *Factory) adoptQRDBStore(_ context.Context, store quicbaas.QRDBKVStore) error {
+	if store == nil {
+		return fmt.Errorf("adopt qrdb store: store cannot be nil")
+	}
+	f.kvStore = store
+	if f.client != nil {
+		f.client.setFacadeStore(store)
+	}
 	return nil
 }
 
@@ -257,8 +298,16 @@ func (f *Factory) UserDAO() (datastore.UserDAO, error) {
 		return nil, ErrStorageNotStarted{}
 	}
 
+	if f.kvStore == nil {
+		return nil, ErrStorageNotStarted{}
+	}
+
 	if f.userDAO == nil {
-		f.userDAO = NewUserDAO(f.storage, f.logger)
+		dao, err := NewQRDBGenericDAO(f.kvStore, entityTypeUser, func() *entities.User { return entities.NewUser("") })
+		if err != nil {
+			return nil, err
+		}
+		f.userDAO = dao
 	}
 	return f.userDAO, nil
 }
@@ -276,8 +325,16 @@ func (f *Factory) RegistrationDAO() (datastore.RegistrationDAO, error) {
 		return nil, ErrStorageNotStarted{}
 	}
 
+	if f.kvStore == nil {
+		return nil, ErrStorageNotStarted{}
+	}
+
 	if f.registrationDAO == nil {
-		f.registrationDAO = NewRegistrationDAO(f.storage, f.logger)
+		dao, err := NewQRDBGenericDAO(f.kvStore, entityTypeRegistration, func() *entities.Registration { return &entities.Registration{} })
+		if err != nil {
+			return nil, err
+		}
+		f.registrationDAO = dao
 	}
 	return f.registrationDAO, nil
 }
@@ -295,8 +352,16 @@ func (f *Factory) InvitationDAO() (datastore.InvitationDAO, error) {
 		return nil, ErrStorageNotStarted{}
 	}
 
+	if f.kvStore == nil {
+		return nil, ErrStorageNotStarted{}
+	}
+
 	if f.invitationDAO == nil {
-		f.invitationDAO = NewInvitationDAO(f.storage, f.logger)
+		dao, err := NewQRDBInvitationDAO(f.kvStore)
+		if err != nil {
+			return nil, err
+		}
+		f.invitationDAO = dao
 	}
 	return f.invitationDAO, nil
 }
@@ -314,8 +379,16 @@ func (f *Factory) WebAuthnDAO() (datastore.WebAuthnDAO, error) {
 		return nil, ErrStorageNotStarted{}
 	}
 
+	if f.kvStore == nil {
+		return nil, ErrStorageNotStarted{}
+	}
+
 	if f.webAuthnDAO == nil {
-		f.webAuthnDAO = NewWebAuthnDAO(f.storage, f.logger)
+		dao, err := NewQRDBGenericDAO(f.kvStore, entityTypeWebAuthn, func() *entities.Blob { return &entities.Blob{} })
+		if err != nil {
+			return nil, err
+		}
+		f.webAuthnDAO = dao
 	}
 	return f.webAuthnDAO, nil
 }
@@ -371,8 +444,16 @@ func (f *Factory) ZoneDAO() (dnsdao.ZoneDAO, error) {
 		return nil, ErrStorageNotStarted{}
 	}
 
+	if f.kvStore == nil {
+		return nil, ErrStorageNotStarted{}
+	}
+
 	if f.zoneDAO == nil {
-		f.zoneDAO = NewZoneDAO(f.storage, f.logger)
+		dao, err := NewQRDBZoneDAO(f.kvStore)
+		if err != nil {
+			return nil, err
+		}
+		f.zoneDAO = dao
 	}
 	return f.zoneDAO, nil
 }
