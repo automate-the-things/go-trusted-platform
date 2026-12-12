@@ -459,9 +459,10 @@ func (a *QuicBaaSIAMAdapter) CreatePolicy(ctx context.Context, tenantID string, 
 	// The IAM SDK validates `req.Rules` length at create time even when
 	// SpecYAML carries the canonical document. The REST contract only
 	// surfaces SpecYAML; parse the YAML's `spec.rules` into the SDK's
-	// flat Rules slice so validation passes. Falls back to a minimal
-	// placeholder rule when the YAML cannot be parsed so callers
-	// supplying just a name + description still succeed.
+	// flat Rules slice so validation passes. YAML that cannot be parsed is
+	// an error; YAML that carries no rules (or no YAML at all) gets a
+	// minimal deny-all placeholder rule, so callers supplying just a
+	// name + description still succeed.
 	rules, err := parsePolicyRulesFromYAML(req.SpecYAML)
 	if err != nil {
 		return nil, err
@@ -607,8 +608,10 @@ func (a *QuicBaaSIAMAdapter) TestPolicy(ctx context.Context, tenantID string, re
 // whether the case met its expected result, so a passing deny case is denied.
 func testPolicyResponseFromSDK(resp *iamsdk.TestPolicyResponse) (*TestPolicyResponse, error) {
 	// A test answers with a decision for the submitted case or not at all:
-	// no result, an evaluation error or an unrecognised effect is an error,
-	// never a zero-valued "denied".
+	// no result, an evaluation error or an effect outside allow/deny is an
+	// error. The SDK's Effect is an int whose zero value is EffectDeny, so a
+	// result that omits its effect reads as deny; it cannot be told apart
+	// here.
 	if resp == nil || len(resp.Results) == 0 {
 		return nil, ErrPolicyTestNoDecision{Reason: "the IAM service returned no result for the test case"}
 	}

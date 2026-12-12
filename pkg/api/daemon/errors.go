@@ -1026,8 +1026,10 @@ func (e ErrIAMPolicyTestNoDecision) Error() string {
 
 // GRPCStatus classifies the error as Internal: the upstream evaluation
 // failed, as the REST handler answers 500 for the same case.
+// GRPCStatus answers Internal with a fixed message: the reason can carry
+// upstream evaluation text, so the service logs it and never sends it.
 func (e ErrIAMPolicyTestNoDecision) GRPCStatus() *status.Status {
-	return status.New(codes.Internal, e.Error())
+	return status.New(codes.Internal, "policy test failed: the IAM service returned no decision")
 }
 
 // ErrIAMMissingParameter is returned when a required IAM parameter is missing

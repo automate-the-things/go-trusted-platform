@@ -101,7 +101,12 @@ function decodePolicySpec(value: string): string {
   }
 }
 
-/** Puts a listed policy's spec, from specYaml or spec_yaml, into specYaml as plain YAML. */
+/**
+ * Puts a policy's spec, from specYaml or spec_yaml, into specYaml as plain
+ * YAML. Every policy read (get, list, create, update) goes through this one
+ * decoder: transports that carry spec_yaml as protobuf bytes send base64,
+ * the REST handler sends the text, and decodePolicySpec tells them apart.
+ */
 function normalizePolicySpec(policy: IAMPolicy): IAMPolicy {
   const raw = policy as IAMPolicy & { spec_yaml?: unknown };
   const spec = typeof raw.specYaml === 'string' ? raw.specYaml : raw.spec_yaml;
@@ -170,11 +175,6 @@ function toPolicyResponse(res: ApiResponse<IAMPolicyResponse>): ApiResponse<IAMP
  * });
  * ```
  */
-/**
- * Thrown by testPolicy when the request names no policy: the IAM service
- * evaluates a test case against one named policy, so the request is refused
- * before it is sent.
- */
 /** ApiResponse error code testPolicy returns for a request without a policy name. */
 export const MISSING_POLICY_NAME = 'MISSING_POLICY_NAME';
 
@@ -188,7 +188,11 @@ export const MISSING_POLICY_DECISION = 'MISSING_POLICY_DECISION';
  */
 export const MISSING_ROTATED_SECRET = 'MISSING_ROTATED_SECRET';
 
-/** Carries the message of testPolicy's MISSING_POLICY_NAME error. */
+/**
+ * Carries the message of testPolicy's MISSING_POLICY_NAME error: the IAM
+ * service evaluates a test case against one named policy, so a request
+ * without one is refused before it is sent.
+ */
 export class MissingPolicyNameError extends Error {
   constructor() {
     super('testPolicy requires policyName: the IAM service evaluates a test case against one named policy');
@@ -615,8 +619,11 @@ export class IAMService extends BaseService {
    * Get policy by name
    */
   async getPolicy(tenantId: string, policyName: string): Promise<ApiResponse<IAMPolicyResponse>> {
-    return this.client.get<IAMPolicyResponse>(
-      this.buildUrl(`/tenants/${this.encodePathSegment(tenantId)}/policies/${this.encodePathSegment(policyName)}`)
+    // Same decoding as list and the writes: the spec comes back as plain YAML.
+    return toPolicyResponse(
+      await this.client.get<IAMPolicyResponse>(
+        this.buildUrl(`/tenants/${this.encodePathSegment(tenantId)}/policies/${this.encodePathSegment(policyName)}`)
+      )
     );
   }
 

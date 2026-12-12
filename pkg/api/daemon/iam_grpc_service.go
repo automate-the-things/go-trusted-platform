@@ -1737,20 +1737,26 @@ func (s *IAMGRPCService) TestPolicy(ctx context.Context, req *platformv1.TestIAM
 	}
 
 	// A test answers with a decision for the submitted case or not at all:
-	// no result, an evaluation error or an unrecognised effect is an error,
-	// never a zero-valued "denied" (the REST adapter applies the same checks).
-	if resp == nil || len(resp.Results) == 0 {
-		return nil, ErrIAMPolicyTestNoDecision{Reason: "the IAM service returned no result for the test case"}
+	// no result, an evaluation error or an effect outside allow/deny is an
+	// error (the REST adapter applies the same checks). The SDK's Effect is
+	// an int whose zero value is EffectDeny, so a result that omits its
+	// effect reads as deny; it cannot be told apart here.
+	var noDecision *ErrIAMPolicyTestNoDecision
+	switch {
+	case resp == nil || len(resp.Results) == 0:
+		noDecision = &ErrIAMPolicyTestNoDecision{Reason: "the IAM service returned no result for the test case"}
+	case resp.Results[0].Error != "":
+		noDecision = &ErrIAMPolicyTestNoDecision{Reason: "evaluation failed: " + resp.Results[0].Error}
+	case resp.Results[0].ActualResult != sdkiam.EffectAllow && resp.Results[0].ActualResult != sdkiam.EffectDeny:
+		noDecision = &ErrIAMPolicyTestNoDecision{Reason: fmt.Sprintf("unrecognised effect %q", resp.Results[0].ActualResult)}
+	}
+	if noDecision != nil {
+		// The reason can carry upstream text: log it; the client gets the
+		// fixed message from GRPCStatus.
+		s.logger.Error("policy test returned no decision", "reason", noDecision.Reason, "tenant_id", req.GetTenantId(), "policy_name", req.GetPolicyName())
+		return nil, *noDecision
 	}
 	first := resp.Results[0]
-	if first.Error != "" {
-		return nil, ErrIAMPolicyTestNoDecision{Reason: "evaluation failed: " + first.Error}
-	}
-	switch first.ActualResult {
-	case sdkiam.EffectAllow, sdkiam.EffectDeny:
-	default:
-		return nil, ErrIAMPolicyTestNoDecision{Reason: fmt.Sprintf("unrecognised effect %v", first.ActualResult)}
-	}
 
 	// Passed only says whether the case met its expected result; the
 	// decision is the case's actual effect.
