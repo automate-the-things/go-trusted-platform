@@ -640,7 +640,8 @@ type Config struct {
 	Boot *BootConfig `yaml:"boot,omitempty" json:"boot,omitempty"`
 
 	// Environment specifies the platform environment (dev, preprod, prod, test)
-	// When set to "test", platformd skips external service checks like public IP detection
+	// It does not gate the public address lookup: platformd asks an outside
+	// service only when the platform public-ip-lookup key is true.
 	Environment string `yaml:"environment,omitempty" json:"environment,omitempty"`
 
 	// HardwareManufacturer is the Redfish System.Manufacturer string for the
