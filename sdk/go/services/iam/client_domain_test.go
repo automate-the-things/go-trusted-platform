@@ -49,12 +49,15 @@ func TestClient_TestPolicyDomain_ContextNotSubjectAttributes(t *testing.T) {
 	fake := &fakeIAMServiceClient{}
 	reqCtx := map[string]string{"ip": "198.51.100.1", "department": "ops"}
 
-	if _, err := NewClientFromGRPC(fake).TestPolicyDomain(context.Background(), "acme", "alice",
+	if _, err := NewClientFromGRPC(fake).TestPolicyDomain(context.Background(), "acme", "readers", "alice",
 		[]string{"reader"}, nil, "read", "doc/1", reqCtx); err != nil {
 		t.Fatalf("TestPolicyDomain: %v", err)
 	}
 	if fake.testReq == nil {
 		t.Fatal("TestPolicy was not called")
+	}
+	if got := fake.testReq.GetPolicyName(); got != "readers" {
+		t.Errorf("PolicyName = %q, want %q: the daemon rejects a test request without one", got, "readers")
 	}
 	if got := fake.testReq.GetContext(); len(got) != 2 || got["ip"] != "198.51.100.1" || got["department"] != "ops" {
 		t.Errorf("Context = %v, want %v", got, reqCtx)
