@@ -921,7 +921,7 @@ func (h *Handlers) GenerateRandom(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	h.success200(w, r, &GenerateRandomResponse{Bytes: resp.RandomBytes})
+	h.success200(w, r, response.KeyMaterial(&GenerateRandomResponse{Bytes: resp.RandomBytes}))
 }
 
 // GenerateDataKey handles POST /api/v1/kms/data-keys. It mints a data key
@@ -951,11 +951,11 @@ func (h *Handlers) GenerateDataKey(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	h.success200(w, r, &GenerateDataKeyResponse{
+	h.success200(w, r, response.KeyMaterial(&GenerateDataKeyResponse{
 		KeyID:        req.KeyID,
 		PlaintextKey: resp.Plaintext,
 		EncryptedKey: resp.CiphertextBlob,
-	})
+	}))
 }
 
 // GenerateWrappedDataKey handles POST /api/v1/kms/data-keys/wrapped. It mints
@@ -985,10 +985,10 @@ func (h *Handlers) GenerateWrappedDataKey(w http.ResponseWriter, r *http.Request
 		h.fail(w, r, err)
 		return
 	}
-	h.success200(w, r, &GenerateWrappedDataKeyResponse{
+	h.success200(w, r, response.KeyMaterial(&GenerateWrappedDataKeyResponse{
 		WrappingKeyID: req.WrappingKeyID,
 		WrappedKey:    resp.CiphertextBlob,
-	})
+	}))
 }
 
 // validateDataKeyRequest checks the fields both data-key routes share: the

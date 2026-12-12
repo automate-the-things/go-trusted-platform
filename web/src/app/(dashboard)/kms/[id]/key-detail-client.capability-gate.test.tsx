@@ -19,6 +19,7 @@ const { toast, kms } = vi.hoisted(() => ({
   toast: vi.fn(),
   kms: {
     getKey: vi.fn(),
+    getKeyVersions: vi.fn(),
     deleteKey: vi.fn(),
     encrypt: vi.fn(),
     decrypt: vi.fn(),
@@ -40,6 +41,7 @@ vi.mock('@/hooks', async (importOriginal) => ({
 import KeyDetailPage from './key-detail-client';
 
 const readOp = 'GET /api/v1/kms/keys/{name}';
+const versionsOp = 'GET /api/v1/kms/keys/{name}/versions';
 const rotateOp = 'POST /api/v1/kms/keys/{name}/rotate';
 const deleteOp = 'DELETE /api/v1/kms/keys/{name}';
 const encryptOp = 'POST /api/v1/kms/encrypt/{name}';
@@ -87,6 +89,7 @@ describe('KeyDetailPage capability gate', () => {
     kms.getKey.mockResolvedValue({
       data: { key_id: 'key-one', name: 'key-one', algorithm: 'AES_256', status: 'ENABLED' },
     });
+    kms.getKeyVersions.mockResolvedValue({ data: { keyId: 'key-one', versions: [] } });
     vi.spyOn(window, 'confirm').mockReturnValue(true);
   });
 
@@ -103,6 +106,15 @@ describe('KeyDetailPage capability gate', () => {
     expect(card.textContent).toContain('not enabled on this server');
     expect(card.textContent).toContain(reason);
     expect(kms.getKey).not.toHaveBeenCalled();
+    expect(kms.getKeyVersions).not.toHaveBeenCalled();
+  });
+
+  it('reads no key versions while the versions op is off', async () => {
+    offOnly(versionsOp);
+    await renderLoaded();
+    const card = await screen.findByTestId('kms-key-versions-not-enabled');
+    expect(card.textContent).toContain(reason);
+    expect(kms.getKeyVersions).not.toHaveBeenCalled();
   });
 
   it('reads nothing while the capabilities load', async () => {
@@ -138,8 +150,10 @@ describe('KeyDetailPage capability gate', () => {
 
   it('labels the key delete control Delete and confirms a delete', async () => {
     await renderLoaded();
-    expect(screen.queryByRole('button', { name: 'Disable' })).toBeNull();
     vi.mocked(window.confirm).mockReturnValue(false);
+    // #2057: Disable is the key status control (PUT /keys/{name}/status), not a delete.
+    fireEvent.click(button('Disable'));
+    expect(window.confirm).toHaveBeenLastCalledWith(expect.stringMatching(/^Disable key /));
     fireEvent.click(button('Delete'));
     expect(window.confirm).toHaveBeenCalledWith(expect.stringMatching(/^Delete key /));
     expect(kms.deleteKey).not.toHaveBeenCalled();
@@ -148,6 +162,7 @@ describe('KeyDetailPage capability gate', () => {
   it('offers every control when the server does', async () => {
     await renderLoaded();
     expect(kms.getKey).toHaveBeenCalled();
+    expect(kms.getKeyVersions).toHaveBeenCalledWith({ keyId: 'key-one' });
     fireEvent.change(screen.getByLabelText('Plaintext to Encrypt'), { target: { value: 'hello' } });
     for (const name of ['Rotate', 'Delete', 'Encrypt']) {
       const b = button(name);
