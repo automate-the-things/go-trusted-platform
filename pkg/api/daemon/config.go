@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
+	dbfactory "github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
 )
@@ -204,6 +205,17 @@ type Config struct {
 func (c *Config) csrKMS() issuance.KMS {
 	if c.App == nil {
 		return nil
+	}
+	// Look the CSR's key up through the same SDK KMS client the platform
+	// KMS API generates keys with: under go-quicbaas v0.16.2 the raw KMS
+	// service refuses a request with no tenant bound, while the SDK client
+	// binds the tenant the key was created under.
+	if factory, ok := c.App.DAOFactory().(*dbfactory.Factory); ok {
+		if sdk := factory.SDK(); sdk != nil {
+			if kms := issuance.ClientKMS(sdk.Security().KMS()); kms != nil {
+				return kms
+			}
+		}
 	}
 	if kms := c.App.KMS(); kms != nil {
 		return kms
