@@ -16,6 +16,7 @@ package swtpm
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -143,6 +144,143 @@ func newSWTPM(config *Config, logger *logging.Logger, tools tools) (*SWTPM, erro
 	}, nil
 }
 
+// ErrSocketPathTooLong reports a swtpm socket path at or past the Unix
+// socket path limit even in the short run directory.
+var ErrSocketPathTooLong = errors.New("swtpm socket path too long")
+
+// ErrNotOwned reports a path whose mode would be changed but which this
+// process does not own (or which is a symbolic link): it is refused, never
+// chmod-ed.
+var ErrNotOwned = errors.New("path not owned by this process")
+
+// SocketPathTooLongError is returned by Start when the socket path stays at
+// or past the Unix limit in the short run directory. It matches
+// ErrSocketPathTooLong.
+type SocketPathTooLongError struct {
+	Path  string
+	Limit int
+}
+
+func (e *SocketPathTooLongError) Error() string {
+	return fmt.Sprintf("swtpm socket path %s is %d bytes, at or past the Unix socket path limit of %d bytes", e.Path, len(e.Path), e.Limit)
+}
+
+// Is matches ErrSocketPathTooLong.
+func (e *SocketPathTooLongError) Is(target error) bool { return target == ErrSocketPathTooLong }
+
+// runDirProbe is the longest name os.MkdirTemp gives a run directory with
+// the ".swtpm-" prefix (a uint32 suffix of at most 10 digits).
+const runDirProbe = ".swtpm-4294967295"
+
+// makeRunDir creates the short 0700 run directory in the bundles root (the
+// state directory's grandparent), refusing with SocketPathTooLongError when
+// the socket in it would still reach the Unix limit.
+func (s *SWTPM) makeRunDir() (string, error) {
+	runRoot := filepath.Dir(filepath.Dir(s.config.StateDir))
+	if probe := filepath.Join(runRoot, runDirProbe, "swtpm.sock"); len(probe) >= unixSocketPathMax {
+		return "", &SocketPathTooLongError{Path: probe, Limit: unixSocketPathMax}
+	}
+	runDir, err := os.MkdirTemp(runRoot, ".swtpm-")
+	if err != nil {
+		return "", &WrappedError{Msg: "failed to create run directory", Err: err}
+	}
+	if err := chmodOwned(runDir, 0o700); err != nil {
+		_ = os.RemoveAll(runDir)
+		return "", &WrappedError{Msg: "failed to protect run directory", Err: err}
+	}
+	return runDir, nil
+}
+
+// restoreRunDir removes the run directory, if one is in use, and restores
+// the configured socket path so the next Start relocates afresh.
+func (s *SWTPM) restoreRunDir() {
+	if s.tempStateDir == "" {
+		return
+	}
+	if err := os.RemoveAll(s.tempStateDir); err != nil {
+		s.logger.Warnf("Failed to remove run directory: %v", err)
+	}
+	s.tempStateDir = ""
+	s.config.SocketPath = s.configuredSocketPath
+}
+
+// chmodOwned sets mode on path, refusing a symbolic link or a path this
+// process does not own.
+func chmodOwned(path string, mode os.FileMode) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return &WrappedError{Msg: fmt.Sprintf("refusing to change the mode of symbolic link %s", path), Err: ErrNotOwned}
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Geteuid() {
+		return &WrappedError{Msg: fmt.Sprintf("refusing to change the mode of %s: owned by uid %d", path, st.Uid), Err: ErrNotOwned}
+	}
+	if info.Mode().Perm() == mode {
+		return nil
+	}
+	return os.Chmod(path, mode)
+}
+
+// ensurePrivateDir creates dir 0700, and brings an existing directory this
+// process owns to 0700.
+func ensurePrivateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return chmodOwned(dir, 0o700)
+}
+
+// writePrivateFile writes data to path 0600, narrowing an existing file
+// this process owns first.
+func writePrivateFile(path string, data []byte) error {
+	if _, err := os.Lstat(path); err == nil {
+		if err := chmodOwned(path, 0o600); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(path, data, 0o600)
+}
+
+// touchPrivateFile creates path 0600 if it is missing, and narrows an
+// existing file this process owns to 0600, keeping its content.
+func touchPrivateFile(path string) error {
+	if _, err := os.Lstat(path); err == nil {
+		return chmodOwned(path, 0o600)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return chmodOwned(path, 0o600)
+}
+
+// copyStateFiles copies the regular files of src whose names keep accepts
+// into dst, each 0600.
+func copyStateFiles(src, dst string, keep func(name string) bool) error {
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return &WrappedError{Msg: "failed to read state directory", Err: err}
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !keep(entry.Name()) {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(src, entry.Name()))
+		if err != nil {
+			return &WrappedError{Msg: fmt.Sprintf("failed to read state file %s", entry.Name()), Err: err}
+		}
+		if err := writePrivateFile(filepath.Join(dst, entry.Name()), data); err != nil {
+			return &WrappedError{Msg: fmt.Sprintf("failed to write state file %s", entry.Name()), Err: err}
+		}
+	}
+	return nil
+}
+
 // Initialize initializes the TPM state using swtpm_setup
 func (s *SWTPM) Initialize(ctx context.Context) error {
 	s.mu.Lock()
@@ -150,25 +288,30 @@ func (s *SWTPM) Initialize(ctx context.Context) error {
 
 	s.logger.Infof("Initializing swtpm state directory: %s", s.config.StateDir)
 
-	// Create state directory if it doesn't exist
-	if err := os.MkdirAll(s.config.StateDir, 0755); err != nil {
+	// The state directory holds the TPM state: owner only.
+	if err := ensurePrivateDir(s.config.StateDir); err != nil {
 		return &SentinelCauseError{Sentinel: ErrInitFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to create state directory: %v", err)}}
 	}
 
 	// swtpm_setup internally starts swtpm which creates socket files.
 	// Docker volume mounts may not support certain operations required for socket creation.
-	// Workaround: run swtpm_setup in a temp directory and copy the state files.
-	tempDir, err := os.MkdirTemp("", "swtpm-init-*")
+	// Workaround: run swtpm_setup in a private directory beside the state
+	// directory (inside the bundle, never the system temp directory) and
+	// copy the state files.
+	tempDir, err := os.MkdirTemp(filepath.Dir(s.config.StateDir), ".swtpm-init-")
 	if err != nil {
-		return &SentinelCauseError{Sentinel: ErrInitFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to create temp directory: %v", err)}}
+		return &SentinelCauseError{Sentinel: ErrInitFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to create setup directory: %v", err)}}
 	}
 	defer func() {
 		if removeErr := os.RemoveAll(tempDir); removeErr != nil {
-			s.logger.Warn("failed to remove temp directory", "error", removeErr)
+			s.logger.Warn("failed to remove setup directory", "error", removeErr)
 		}
 	}()
+	if err := chmodOwned(tempDir, 0o700); err != nil {
+		return &SentinelCauseError{Sentinel: ErrInitFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to protect setup directory: %v", err)}}
+	}
 
-	// Build swtpm_setup command with temp directory
+	// Build swtpm_setup command with the setup directory
 	args := []string{
 		"--tpm2",
 		"--tpmstate", tempDir,
@@ -191,34 +334,9 @@ func (s *SWTPM) Initialize(ctx context.Context) error {
 		return &SentinelCauseError{Sentinel: ErrInitFailed, Cause: &MessageError{Msg: fmt.Sprintf("swtpm_setup failed: %v (stderr: %s)", err, stderr.String())}}
 	}
 
-	// Copy state files from temp directory to final destination
-	entries, err := os.ReadDir(tempDir)
-	if err != nil {
-		return &SentinelCauseError{Sentinel: ErrInitFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to read temp directory: %v", err)}}
-	}
-
-	for _, entry := range entries {
-		srcPath := filepath.Join(tempDir, entry.Name())
-		dstPath := filepath.Join(s.config.StateDir, entry.Name())
-
-		// Read source file
-		data, err := os.ReadFile(srcPath)
-		if err != nil {
-			return &SentinelCauseError{Sentinel: ErrInitFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to read state file %s: %v", entry.Name(), err)}}
-		}
-
-		// Get source file info for permissions
-		info, err := os.Stat(srcPath)
-		if err != nil {
-			return &SentinelCauseError{Sentinel: ErrInitFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to stat state file %s: %v", entry.Name(), err)}}
-		}
-
-		// Write to destination
-		if err := os.WriteFile(dstPath, data, info.Mode()); err != nil {
-			return &SentinelCauseError{Sentinel: ErrInitFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to write state file %s: %v", entry.Name(), err)}}
-		}
-
-		s.logger.Debugf("Copied TPM state file: %s -> %s", srcPath, dstPath)
+	// Copy state files from the setup directory to the state directory, 0600
+	if err := copyStateFiles(tempDir, s.config.StateDir, func(string) bool { return true }); err != nil {
+		return &SentinelCauseError{Sentinel: ErrInitFailed, Cause: &MessageError{Msg: err.Error()}}
 	}
 
 	s.logger.Info("swtpm initialization completed successfully")
@@ -250,64 +368,32 @@ func (s *SWTPM) Start(ctx context.Context) error {
 		return &MessageError{Msg: fmt.Sprintf("state directory does not exist: %s", s.config.StateDir)}
 	}
 
-	// Determine if we need a temp directory for swtpm execution.
-	// We need a temp directory if:
-	// 1. StateDir is not in /tmp or /var/run (Docker volume compatibility)
-	// 2. Socket path exceeds Unix socket path limit (~108 chars)
+	// A Unix socket path has a hard length limit. When the configured
+	// socket path reaches it, swtpm runs from a short private run
+	// directory in the bundles root (the state directory's grandparent)
+	// holding a copy of the state, which Stop copies back. Nothing is ever
+	// moved to the system temp directory: a path still too long there is
+	// refused.
 	stateDir := s.config.StateDir
 	socketPath := s.config.SocketPath
-	needsTempDir := false
-
-	// Check for Docker volume compatibility
-	if !strings.HasPrefix(s.config.StateDir, "/tmp/") && !strings.HasPrefix(s.config.StateDir, "/var/run/") {
-		needsTempDir = true
-		s.logger.Debug("Using temp directory for Docker compatibility")
-	}
-
-	// Check for socket path length - Unix sockets have a ~108 char limit
 	if len(socketPath) >= unixSocketPathMax {
-		needsTempDir = true
-		s.logger.Debugf("Socket path too long (%d chars >= %d limit), using temp directory",
-			len(socketPath), unixSocketPathMax)
-	}
-
-	if needsTempDir {
-		// Create a unique temp directory for swtpm with a short name
-		tmpDir, err := os.MkdirTemp("", "swtpm-*")
+		runDir, err := s.makeRunDir()
 		if err != nil {
-			return &WrappedError{Msg: "failed to create temp directory", Err: err}
+			return err
 		}
-		s.tempStateDir = tmpDir
+		runSocket := filepath.Join(runDir, "swtpm.sock")
+		if err := copyStateFiles(s.config.StateDir, runDir, func(string) bool { return true }); err != nil {
+			if removeErr := os.RemoveAll(runDir); removeErr != nil {
+				s.logger.Warnf("Failed to remove run directory: %v", removeErr)
+			}
+			return err
+		}
+		s.tempStateDir = runDir
 		s.configuredSocketPath = s.config.SocketPath
-		stateDir = tmpDir
-		socketPath = filepath.Join(tmpDir, "swtpm.sock")
-		s.config.SocketPath = socketPath
-		s.logger.Debugf("Using temp directory: %s (socket: %s)", tmpDir, socketPath)
-
-		// Copy state files from configured StateDir to temp directory
-		entries, err := os.ReadDir(s.config.StateDir)
-		if err != nil {
-			return &WrappedError{Msg: "failed to read state directory", Err: err}
-		}
-		for _, entry := range entries {
-			if entry.IsDir() {
-				continue
-			}
-			srcPath := filepath.Join(s.config.StateDir, entry.Name())
-			dstPath := filepath.Join(tmpDir, entry.Name())
-			data, err := os.ReadFile(srcPath)
-			if err != nil {
-				return &WrappedError{Msg: fmt.Sprintf("failed to read state file %s", entry.Name()), Err: err}
-			}
-			info, err := os.Stat(srcPath)
-			if err != nil {
-				return &WrappedError{Msg: fmt.Sprintf("failed to stat state file %s", entry.Name()), Err: err}
-			}
-			if err := os.WriteFile(dstPath, data, info.Mode()); err != nil {
-				return &WrappedError{Msg: fmt.Sprintf("failed to write state file %s", entry.Name()), Err: err}
-			}
-			s.logger.Debugf("Copied state file to temp: %s -> %s", srcPath, dstPath)
-		}
+		s.config.SocketPath = runSocket
+		stateDir = runDir
+		socketPath = runSocket
+		s.logger.Debugf("Using run directory: %s (socket: %s)", runDir, runSocket)
 	}
 
 	// Build swtpm socket command
@@ -338,8 +424,13 @@ func (s *SWTPM) Start(ctx context.Context) error {
 		"--log", fmt.Sprintf("level=%d", s.config.LogLevel),
 	}
 
-	// Create log file in temp dir (not state dir) to avoid mounted volume issues
+	// The log sits beside the socket. Create it 0600 first so swtpm,
+	// which appends to an existing file, cannot widen it.
 	logFile := filepath.Join(filepath.Dir(socketPath), "swtpm.log")
+	if err := touchPrivateFile(logFile); err != nil {
+		s.restoreRunDir()
+		return &WrappedError{Msg: "failed to create swtpm log file", Err: err}
+	}
 	args = append(args, "--log", fmt.Sprintf("file=%s", logFile))
 	s.logFile = logFile
 
@@ -360,6 +451,7 @@ func (s *SWTPM) Start(ctx context.Context) error {
 	s.logger.Debugf("Running: swtpm %s", strings.Join(args, " "))
 
 	if err := cmd.Start(); err != nil {
+		s.restoreRunDir()
 		return &WrappedError{Msg: "failed to start swtpm", Err: err}
 	}
 
@@ -439,43 +531,16 @@ func (s *SWTPM) Stop() error {
 		}
 	}
 
-	// If we used a temp directory, copy state files back for persistence
+	// If swtpm ran from a run directory, copy its state back for
+	// persistence (TPM state files only, not the socket or the log).
 	if s.tempStateDir != "" {
-		s.logger.Debugf("Copying state files back from temp directory: %s -> %s", s.tempStateDir, s.config.StateDir)
-		entries, err := os.ReadDir(s.tempStateDir)
-		if err != nil {
-			s.logger.Warnf("Failed to read temp state directory: %v", err)
-		} else {
-			for _, entry := range entries {
-				if entry.IsDir() {
-					continue
-				}
-				// Only copy TPM state files, not sockets or logs
-				name := entry.Name()
-				if strings.HasPrefix(name, "tpm2-") || strings.HasPrefix(name, ".lock") {
-					srcPath := filepath.Join(s.tempStateDir, name)
-					dstPath := filepath.Join(s.config.StateDir, name)
-					data, err := os.ReadFile(srcPath)
-					if err != nil {
-						s.logger.Warnf("Failed to read temp state file %s: %v", name, err)
-						continue
-					}
-					if err := os.WriteFile(dstPath, data, 0640); err != nil {
-						s.logger.Warnf("Failed to write state file %s: %v", name, err)
-						continue
-					}
-					s.logger.Debugf("Copied state file back: %s -> %s", srcPath, dstPath)
-				}
-			}
+		s.logger.Debugf("Copying state files back from run directory: %s -> %s", s.tempStateDir, s.config.StateDir)
+		if err := copyStateFiles(s.tempStateDir, s.config.StateDir, func(name string) bool {
+			return strings.HasPrefix(name, "tpm2-") || strings.HasPrefix(name, ".lock")
+		}); err != nil {
+			s.logger.Warnf("Failed to copy state back from run directory: %v", err)
 		}
-		// Clean up temp directory
-		if err := os.RemoveAll(s.tempStateDir); err != nil {
-			s.logger.Warnf("Failed to remove temp state directory: %v", err)
-		}
-		s.tempStateDir = ""
-		// The temp socket is gone with its directory; the next Start
-		// begins from the configured path again.
-		s.config.SocketPath = s.configuredSocketPath
+		s.restoreRunDir()
 	}
 
 	s.cmd = nil
@@ -563,6 +628,11 @@ func (s *SWTPM) WaitForSocket(timeout time.Duration) error {
 			// Verify swtpm process is still running
 			if !s.IsRunning() {
 				return &SentinelCauseError{Sentinel: ErrSocketNotReady, Cause: &MessageError{Msg: "swtpm process died"}}
+			}
+
+			// The socket reaches the TPM: owner only.
+			if err := chmodOwned(s.config.SocketPath, 0o600); err != nil {
+				return &SentinelCauseError{Sentinel: ErrSocketNotReady, Cause: &MessageError{Msg: fmt.Sprintf("failed to protect socket: %v", err)}}
 			}
 
 			s.logger.Info("swtpm socket is ready")

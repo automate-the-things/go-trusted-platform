@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/stretchr/testify/assert"
@@ -62,6 +63,7 @@ func assertEmptyDir(t *testing.T, dir string) {
 
 func TestWideModes_ReportsAWiderMode(t *testing.T) {
 	root := t.TempDir()
+	require.NoError(t, os.Chmod(root, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "state"), []byte("x"), 0o600))
 	assert.Empty(t, wideModes(t, root))
 
@@ -197,4 +199,19 @@ func TestStart_SocketPathTooLongIsRefused(t *testing.T) {
 	entries, err := os.ReadDir(root)
 	require.NoError(t, err)
 	assert.Len(t, entries, 1, "a refused start leaves no run directory behind")
+}
+
+// TestWaitForSocket_SocketIsPrivate proves a ready socket comes back 0600
+// whatever mode swtpm created it with.
+func TestWaitForSocket_SocketIsPrivate(t *testing.T) {
+	s := startStandIn(t, "echo ready; exec cat")
+	t.Cleanup(func() { require.NoError(t, s.Stop()) })
+	s.config.SocketPath = filepath.Join(s.config.StateDir, "s.sock")
+	listenUnix(t, s.config.SocketPath)
+	require.NoError(t, os.Chmod(s.config.SocketPath, 0o777))
+
+	require.NoError(t, s.WaitForSocket(time.Minute))
+	info, err := os.Stat(s.config.SocketPath)
+	require.NoError(t, err)
+	assert.Equal(t, fs.FileMode(0o600), info.Mode().Perm())
 }

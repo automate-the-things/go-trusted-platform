@@ -165,7 +165,7 @@ func TestStart_SocketTypeFollowsQEMUMode(t *testing.T) {
 	}{
 		{name: "data channel", qemuMode: false, want: "--server type=unixio,path="},
 		{name: "control channel", qemuMode: true, want: "--ctrl type=unixio,path="},
-		{name: "control channel on a socket path that takes the temp-directory fallback", qemuMode: true, longSocket: true, want: "--ctrl type=unixio,path="},
+		{name: "control channel on a socket path that takes the short run directory", qemuMode: true, longSocket: true, want: "--ctrl type=unixio,path="},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -191,8 +191,10 @@ func TestStart_SocketTypeFollowsQEMUMode(t *testing.T) {
 
 			if tt.longSocket {
 				assert.NotEqual(t, socketPath, effective)
-				assert.Equal(t, os.TempDir(), filepath.Dir(filepath.Dir(effective)))
-				assert.True(t, strings.HasPrefix(filepath.Base(filepath.Dir(effective)), "swtpm-"))
+				// The run directory sits in the bundles root (the state
+				// directory's grandparent), never a system temp fallback.
+				assert.Equal(t, filepath.Dir(filepath.Dir(stateDir)), filepath.Dir(filepath.Dir(effective)))
+				assert.True(t, strings.HasPrefix(filepath.Base(filepath.Dir(effective)), ".swtpm-"))
 				assert.Equal(t, "swtpm.sock", filepath.Base(effective))
 				assert.Equal(t, socketPath, s.SocketPath(), "Stop restores the configured socket path")
 			}
