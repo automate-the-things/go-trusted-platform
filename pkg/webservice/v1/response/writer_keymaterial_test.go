@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/internal/keymaterial"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 )
 
@@ -38,9 +39,9 @@ type exportedMarkerPayload struct {
 
 func (*exportedMarkerPayload) CarriesKeyMaterial() {}
 
-// A payload wrapped by KeyMaterial is logged redacted, bare or in an envelope.
+// A payload marked by keymaterial.Wrap is logged redacted, bare or in an envelope.
 func TestLoggedBody_KeyMaterialWrapperRedacts(t *testing.T) {
-	wrapped := KeyMaterial(&secretPayload{Secret: []byte("s3cret")})
+	wrapped := keymaterial.Wrap(&secretPayload{Secret: []byte("s3cret")})
 	encoded := []byte(`{"secret":"czNjcmV0"}`)
 	if got := loggedBody(wrapped, encoded); got != redactedResponse {
 		t.Fatalf("bare wrapped payload logged as %q, want %q", got, redactedResponse)
@@ -78,7 +79,7 @@ func TestSuccess200_KeyMaterialWrapperSendsPayloadLogsRedacted(t *testing.T) {
 				return rec.Body.String(), logged.String()
 			}
 			plainBody, _ := serve(payload)
-			wrappedBody, wrappedLog := serve(KeyMaterial(payload))
+			wrappedBody, wrappedLog := serve(keymaterial.Wrap(payload))
 			if wrappedBody != plainBody {
 				t.Fatalf("wrapped body = %q, want %q", wrappedBody, plainBody)
 			}
