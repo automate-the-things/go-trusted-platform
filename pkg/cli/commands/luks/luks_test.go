@@ -159,7 +159,7 @@ func TestEnrollRecovery_Flags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("could not find enroll-recovery: %v", err)
 	}
-	for _, n := range []string{"device", "existing-passphrase", "output"} {
+	for _, n := range []string{"device", "existing-passphrase", "key-file"} {
 		if sub.Flags().Lookup(n) == nil {
 			t.Errorf("enroll-recovery: missing --%s", n)
 		}
@@ -172,7 +172,7 @@ func TestRemoveKey_Flags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("could not find remove-key: %v", err)
 	}
-	for _, n := range []string{"device", "slot"} {
+	for _, n := range []string{"device", "slot", "confirm"} {
 		if sub.Flags().Lookup(n) == nil {
 			t.Errorf("remove-key: missing --%s", n)
 		}
