@@ -111,7 +111,13 @@ const (
 	// `if:` (#3026): a proven main push on github.com runs it too, so the
 	// integration image is built once and handed to publish-integration-image
 	// when ghcr.io lacks it.
-	integrationFullTierProvenIf = "${{ (" + fullTierExpr + ") && " + draftGuard + " && (" + scheduleGuardExpr + " || (needs.preflight.outputs.verdict == 'proven' && github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main')) && needs.preflight.outputs.integration_paths != 'false' }}"
+	// #3080: a pull request without ci:full runs it too when preflight's
+	// it_scan is true (the PR-tier trivy scan of the integration image), and
+	// integration_paths does not skip such a pull request.
+	integrationFullTierProvenIf = "${{ (" + fullTierExpr + " || " + itScanExpr + ") && " + draftGuard + " && (" + scheduleGuardExpr + " || (needs.preflight.outputs.verdict == 'proven' && github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main')) && (needs.preflight.outputs.integration_paths != 'false' || " + itScanExpr + ") }}"
+	// itScanExpr is preflight's #3080 it_scan: the PR changes a package
+	// file, the Node pin or the devcontainer Dockerfile.
+	itScanExpr = "needs.preflight.outputs.it_scan == 'true'"
 	// toolchainGuard is the ci-template v1.85 prefix of a toolchain
 	// consumer's `if:` (#3026): it runs after the toolchain job, built or
 	// skipped.
