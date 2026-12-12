@@ -113,6 +113,10 @@ type InitOptions struct {
 type InitResult struct {
 	Success bool
 	Message string
+	// IsInitialized and CommonName describe the CA after the call, for the
+	// adapters whose answer carries the CA information (the CLI prints it).
+	IsInitialized bool
+	CommonName    string
 }
 
 // =============================================================================
@@ -436,9 +440,11 @@ type ExportBundleResult struct {
 
 // InstallCACertificatesResult contains the result of installing CA certificates.
 type InstallCACertificatesResult struct {
-	Success   bool
-	Installed []string
-	Message   string
+	Success     bool
+	Installed   []string
+	Message     string
+	Count       int
+	InstallPath string
 }
 
 // UninstallCACertificatesResult contains the result of uninstalling CA certificates.
@@ -446,4 +452,5 @@ type UninstallCACertificatesResult struct {
 	Success     bool
 	Uninstalled []string
 	Message     string
+	Count       int
 }

@@ -157,6 +157,19 @@ func (a *CAAuthorityAdapter) IsRevoked(serial *big.Int) (bool, error) {
 	return a.ca.IsRevoked(serial)
 }
 
+// CRL returns the issuing CA's published certificate revocation list. The
+// shared verifier (pkg/api/internal/caverify) discovers it through this method, so the
+// REST transport consults the same published list as gRPC.
+func (a *CAAuthorityAdapter) CRL(ctx context.Context) ([]byte, error) {
+	return a.ca.CRL(ctx)
+}
+
+// CACertificate returns the issuing CA's certificate, which the shared
+// verifier uses to recognise the issuer whose CRL and records it consults.
+func (a *CAAuthorityAdapter) CACertificate() (*x509.Certificate, error) {
+	return a.ca.CACertificate()
+}
+
 // =============================================================================
 // Adapter-specific Errors
 // =============================================================================
