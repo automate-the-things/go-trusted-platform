@@ -20,7 +20,6 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -473,21 +472,11 @@ func (c *CLIAdapter) SignCSR(ctx context.Context, opts SignCSROptions) (*IssueCe
 // the KMS signs for it (`kms key generate`, then `kms key csr` into dir).
 //
 // Both verbs open platformctl's quicbaas connection, which goes to platformd's
-// mTLS gRPC listener (helpers.WriteLocalCLIConfig). When the run dropped mTLS
-// gRPC (embedded quicbaas: the PEP's principal lookup is unimplemented there,
-// #3000) the context names no quicbaas address, and the platform API on the
-// Unix socket has no public-key read to build the CSR from. The verb must then
-// be refused: KMSKeyCSR returns helpers.ErrGRPCMTLSDropped joined with the
-// CLI's error, and an error if platformctl unexpectedly succeeds.
+// mTLS gRPC listener (helpers.WriteLocalCLIConfig). The suite calls it only on
+// runs that keep that listener; while the mTLS gRPC leg is dropped (#3000) it
+// makes the CSR over platformd's Unix socket (UnixKMSKeyCSR).
 func (c *CLIAdapter) KMSKeyCSR(ctx context.Context, keyID, dir string) ([]byte, error) {
 	generate := []string{"kms", "key", "generate", keyID, "--algorithm", "ECDSA-P256", "--purpose", "sign"}
-	if dropped := helpers.GRPCMTLSDropped(); dropped != nil {
-		if _, err := c.runCommand(ctx, generate...); err != nil {
-			return nil, errors.Join(dropped, err)
-		}
-		return nil, ErrCallFailed{Protocol: "CLI", Method: "kms key generate",
-			Err: errors.New("platformctl reached a quicbaas KMS on a run whose mTLS gRPC is dropped")}
-	}
 	if _, err := c.runCommand(ctx, generate...); err != nil {
 		return nil, ErrCallFailed{Protocol: "CLI", Method: "kms key generate", Err: err}
 	}
