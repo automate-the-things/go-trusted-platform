@@ -33,7 +33,7 @@ import (
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/internal/platformpolicy"
-	xkmstypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-trusted-platform/internal/secretvalue"
 )
 
 // ErrTPMUnavailable is returned when no TPM service is wired.
@@ -166,10 +166,10 @@ func AttributesFromConfig(cfg *xkmssdk.EKConfig) (*xkmssdk.KeyAttributes, error)
 
 	var password, hierarchyAuth xkmssdk.Password
 	var err error
-	if password, err = xkmstypes.NewPasswordFromSecretValue(cfg.Password); err != nil {
+	if password, err = secretvalue.Password(cfg.Password); err != nil {
 		return nil, err
 	}
-	if hierarchyAuth, err = xkmstypes.NewPasswordFromSecretValue(cfg.HierarchyAuth); err != nil {
+	if hierarchyAuth, err = secretvalue.Password(cfg.HierarchyAuth); err != nil {
 		return nil, err
 	}
 

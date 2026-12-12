@@ -21,7 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
-	xkmstypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-trusted-platform/internal/secretvalue"
 )
 
 // fakeTPM answers only Clear and Config. The embedded nil interface
@@ -54,8 +54,8 @@ func ownedConfig() *xkmssdk.TPMConfig {
 }
 
 // secret wraps a literal in the SecretValue the TPM config now carries.
-func secret(s string) *xkmstypes.SecretValue {
-	v, err := xkmstypes.NewLiteralSecretValue([]byte(s))
+func secret(s string) *secretvalue.SecretValue {
+	v, err := secretvalue.NewLiteral([]byte(s))
 	if err != nil {
 		panic(err)
 	}
@@ -63,7 +63,7 @@ func secret(s string) *xkmstypes.SecretValue {
 }
 
 // plain reads a SecretValue back as a string ("" for nil).
-func plain(v *xkmstypes.SecretValue) string {
+func plain(v *secretvalue.SecretValue) string {
 	if v == nil {
 		return ""
 	}

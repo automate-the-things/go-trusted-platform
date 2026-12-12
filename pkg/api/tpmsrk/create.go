@@ -23,7 +23,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
-	xkmstypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-trusted-platform/internal/secretvalue"
 )
 
 // ErrAlgorithm is returned when tpm.ssrk names a key algorithm a storage
@@ -143,10 +143,10 @@ func AttributesFromConfig(cfg *xkmssdk.SRKConfig) (*xkmssdk.KeyAttributes, error
 
 	var password, hierarchyAuth xkmssdk.Password
 	var err error
-	if password, err = xkmstypes.NewPasswordFromSecretValue(cfg.Password); err != nil {
+	if password, err = secretvalue.Password(cfg.Password); err != nil {
 		return nil, err
 	}
-	if hierarchyAuth, err = xkmstypes.NewPasswordFromSecretValue(cfg.HierarchyAuth); err != nil {
+	if hierarchyAuth, err = secretvalue.Password(cfg.HierarchyAuth); err != nil {
 		return nil, err
 	}
 

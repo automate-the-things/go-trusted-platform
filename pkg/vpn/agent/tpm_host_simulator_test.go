@@ -32,14 +32,14 @@ import (
 	"github.com/google/go-tpm-tools/simulator"
 	"github.com/google/go-tpm/tpm2/transport"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
-	xkmstypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-trusted-platform/internal/secretvalue"
 	"github.com/stretchr/testify/require"
 )
 
 // hierarchyAuth wraps a literal TPM hierarchy password the way the TPM
 // config now carries it.
-func hierarchyAuth(s string) *xkmstypes.SecretValue {
-	v, err := xkmstypes.NewLiteralSecretValue([]byte(s))
+func hierarchyAuth(s string) *secretvalue.SecretValue {
+	v, err := secretvalue.NewLiteral([]byte(s))
 	if err != nil {
 		panic(err)
 	}
