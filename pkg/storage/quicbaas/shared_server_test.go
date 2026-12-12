@@ -121,14 +121,20 @@ func stopSharedServer() {
 	sharedServer.dir = ""
 }
 
-// releaseSharedServer stops the shared embedded server, if one is running,
+// releaseRaftSharedServer stops the shared embedded server, if one is running,
 // before a test starts an embedded server of its own: go-quicbaas v0.16.2
 // runs one embedded go-qrdb node per process and refuses a second. The next
 // newSharedTestClient boots a fresh shared server.
-func releaseSharedServer() {
+func releaseRaftSharedServer() {
 	sharedServer.mu.Lock()
 	defer sharedServer.mu.Unlock()
 	stopSharedServer()
+}
+
+// The untagged tests call releaseSharedServer (shared_server_hook_test.go);
+// in a raft build it stops this file's shared server.
+func init() {
+	releaseSharedServerHook = releaseRaftSharedServer
 }
 
 // newSharedTestClient returns a started client on the shared embedded server,
