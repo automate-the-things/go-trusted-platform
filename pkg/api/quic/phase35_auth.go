@@ -63,6 +63,19 @@ func AuthorizeSubOpcode(ctx context.Context, perms map[byte]OpcodePermission, su
 			Payload: []byte(ErrPermissionDenied(perm).Error()),
 		}
 	}
+	if checker, isPeer := peerPrincipalFromContext(ctx); isPeer {
+		// GuardRequest already asked the PEP for this permission.
+		if peerDecidedByGuard(ctx, perm.Resource, perm.Action) {
+			return nil
+		}
+		if !checkPeerPrincipal(ctx, checker, perm.Resource, perm.Action) {
+			return &quicwire.Response{
+				Status:  quicwire.StatusPermissionDenied,
+				Payload: []byte(ErrPermissionDenied(perm).Error()),
+			}
+		}
+		return nil
+	}
 	if err := authCtx.RequireScope(scopeForOperation(perm.Resource, perm.Action)); err != nil {
 		return &quicwire.Response{
 			Status:  quicwire.StatusPermissionDenied,

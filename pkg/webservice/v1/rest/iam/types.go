@@ -87,6 +87,12 @@ type UserResponse struct {
 	CreatedAt   *time.Time        `json:"created_at,omitempty"`
 	UpdatedAt   *time.Time        `json:"updated_at,omitempty"`
 	LastAuth    *time.Time        `json:"last_auth,omitempty"`
+	// Lifecycle is the stored account state (pending, active, suspended,
+	// locked, disabled or deleting), and Status the IAM SDK's coarser
+	// status. A certificate peer whose user carries neither is refused as
+	// not active (#2016), so both are always sent when the store has them.
+	Lifecycle string `json:"lifecycle,omitempty"`
+	Status    string `json:"status,omitempty"`
 }
 
 // CreateGroupRequest is the request body for creating a group

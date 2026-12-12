@@ -92,6 +92,12 @@ type IAMUserResponse struct {
 	Attributes map[string]string
 	CreatedAt  int64
 	UpdatedAt  int64
+	// Lifecycle is the stored account lifecycle state; empty when only the
+	// status is stored, in which case the encoder derives it from Status.
+	Lifecycle string
+	// Status is the SDK user status in lower case ("active", "suspended",
+	// "pending_verification", "deleted"); empty when unspecified.
+	Status string
 }
 
 // IAMListUsersResponse represents a list of users response.

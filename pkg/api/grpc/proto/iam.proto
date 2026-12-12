@@ -84,6 +84,12 @@ message IAMUser {
   google.protobuf.Timestamp created_at = 9;
   google.protobuf.Timestamp updated_at = 10;
   google.protobuf.Timestamp last_auth = 11;
+  // lifecycle is the stored account state (pending, active, suspended,
+  // locked, disabled or deleting); a certificate peer whose user carries
+  // neither lifecycle nor status is refused as not active (#2016).
+  string lifecycle = 12;
+  // status is the IAM SDK's coarser user status name.
+  string status = 13;
 }
 
 message CreateIAMUserRequest {

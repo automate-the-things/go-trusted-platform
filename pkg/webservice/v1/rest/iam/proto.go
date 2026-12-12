@@ -46,6 +46,8 @@ func UserToProto(u *iamsdk.User) *platformv1.IAMUser {
 		MfaVerified: len(u.AuthMethods) > 0,
 		CreatedAt:   timestamppb.New(u.CreatedAt),
 		UpdatedAt:   timestamppb.New(u.UpdatedAt),
+		Lifecycle:   userLifecycle(u),
+		Status:      userStatus(u),
 	}
 	if u.LastLoginAt != nil {
 		result.LastAuth = timestamppb.New(*u.LastLoginAt)
