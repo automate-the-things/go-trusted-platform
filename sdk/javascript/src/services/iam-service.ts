@@ -618,14 +618,15 @@ export class IAMService extends BaseService {
     // The list route writes platform.v1 IAMPolicy through protojson, where
     // spec_yaml is bytes and so base64; the SDK promises YAML text, the
     // same a write call sends.
-    const policies = response.data?.policies;
-    if (!response.success || !Array.isArray(policies)) {
+    const listed = response.data;
+    const policies = listed?.policies;
+    if (!response.success || !listed || !Array.isArray(policies)) {
       return response;
     }
     return {
       ...response,
       data: {
-        ...response.data!,
+        ...listed,
         policies: policies.map((p) => ({ ...p, specYaml: yamlFromWireBytes(p.specYaml) })),
       },
     };
@@ -701,9 +702,15 @@ export class IAMService extends BaseService {
     const matchedPolicy = data.matchedPolicy ?? data.matched_policy;
     const matchedRule = data.matchedRule ?? data.matched_rule;
     const evaluationTimeNs = data.evaluationTimeNs ?? data.evaluation_time_ns;
-    if (matchedPolicy !== undefined) out.matchedPolicy = matchedPolicy;
-    if (matchedRule !== undefined) out.matchedRule = matchedRule;
-    if (evaluationTimeNs !== undefined) out.evaluationTimeNs = evaluationTimeNs;
+    if (matchedPolicy !== undefined) {
+      out.matchedPolicy = matchedPolicy;
+    }
+    if (matchedRule !== undefined) {
+      out.matchedRule = matchedRule;
+    }
+    if (evaluationTimeNs !== undefined) {
+      out.evaluationTimeNs = evaluationTimeNs;
+    }
     return { ...response, data: out };
   }
 
