@@ -194,8 +194,8 @@ func TestStart_SocketTypeFollowsQEMUMode(t *testing.T) {
 				// The run directory sits in the bundles root (the state
 				// directory's grandparent), never a system temp fallback.
 				assert.Equal(t, filepath.Dir(filepath.Dir(stateDir)), filepath.Dir(filepath.Dir(effective)))
-				assert.True(t, strings.HasPrefix(filepath.Base(filepath.Dir(effective)), ".swtpm-"))
-				assert.Equal(t, "swtpm.sock", filepath.Base(effective))
+				assert.True(t, strings.HasPrefix(filepath.Base(filepath.Dir(effective)), runDirPrefix))
+				assert.Equal(t, runSocketName, filepath.Base(effective))
 				assert.Equal(t, socketPath, s.SocketPath(), "Stop restores the configured socket path")
 			}
 

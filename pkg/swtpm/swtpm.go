@@ -168,19 +168,26 @@ func (e *SocketPathTooLongError) Error() string {
 // Is matches ErrSocketPathTooLong.
 func (e *SocketPathTooLongError) Is(target error) bool { return target == ErrSocketPathTooLong }
 
+// runDirPrefix and runSocketName are kept short: the run directory exists
+// only to bring the socket path under the Unix limit.
+const (
+	runDirPrefix  = ".s"
+	runSocketName = "s.sock"
+)
+
 // runDirProbe is the longest name os.MkdirTemp gives a run directory with
-// the ".swtpm-" prefix (a uint32 suffix of at most 10 digits).
-const runDirProbe = ".swtpm-4294967295"
+// runDirPrefix (a uint32 suffix of at most 10 digits).
+const runDirProbe = runDirPrefix + "4294967295"
 
 // makeRunDir creates the short 0700 run directory in the bundles root (the
 // state directory's grandparent), refusing with SocketPathTooLongError when
 // the socket in it would still reach the Unix limit.
 func (s *SWTPM) makeRunDir() (string, error) {
 	runRoot := filepath.Dir(filepath.Dir(s.config.StateDir))
-	if probe := filepath.Join(runRoot, runDirProbe, "swtpm.sock"); len(probe) >= unixSocketPathMax {
+	if probe := filepath.Join(runRoot, runDirProbe, runSocketName); len(probe) >= unixSocketPathMax {
 		return "", &SocketPathTooLongError{Path: probe, Limit: unixSocketPathMax}
 	}
-	runDir, err := os.MkdirTemp(runRoot, ".swtpm-")
+	runDir, err := os.MkdirTemp(runRoot, runDirPrefix)
 	if err != nil {
 		return "", &WrappedError{Msg: "failed to create run directory", Err: err}
 	}
@@ -381,7 +388,7 @@ func (s *SWTPM) Start(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		runSocket := filepath.Join(runDir, "swtpm.sock")
+		runSocket := filepath.Join(runDir, runSocketName)
 		if err := copyStateFiles(s.config.StateDir, runDir, func(string) bool { return true }); err != nil {
 			if removeErr := os.RemoveAll(runDir); removeErr != nil {
 				s.logger.Warnf("Failed to remove run directory: %v", removeErr)
