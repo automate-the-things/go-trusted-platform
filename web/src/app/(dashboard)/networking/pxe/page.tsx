@@ -272,7 +272,7 @@ export default function PXEBootPage() {
   // it DOES run instead of an error.
   if (pxeUnavailable || readOff) {
     return (
-      <div className="container mx-auto py-6 space-y-6">
+      <div className="container mx-auto py-6 space-y-6" data-testid="pxe-unavailable">
         <div>
           <h1 className="text-3xl font-bold">PXE Boot</h1>
           <p className="text-muted-foreground mt-1">
@@ -353,7 +353,7 @@ export default function PXEBootPage() {
   if (error) {
     return (
       <div className="container mx-auto py-6">
-        <Alert variant="destructive">
+        <Alert variant="destructive" data-testid="pxe-error">
           <AlertCircle className="h-4 w-4" />
           <AlertTitle>Error Loading PXE Boot</AlertTitle>
           <AlertDescription>
