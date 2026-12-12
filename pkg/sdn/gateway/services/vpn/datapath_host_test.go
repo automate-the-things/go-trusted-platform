@@ -257,7 +257,7 @@ func TestPlaneHost_CarriesARealPlanesRefusals(t *testing.T) {
 	plane, err := NewMASQUEPlane(MASQUEConfig{
 		Template: "https://localhost:4433/.well-known/masque/ip/",
 		TLS:      pki.serverTLS(),
-		Routes:   []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")},
+		Routes:   []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")},
 	}, newFakeDevice(), nil)
 	require.NoError(t, err)
 	host := hostOf(t, plane)

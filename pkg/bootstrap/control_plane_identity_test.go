@@ -265,14 +265,14 @@ func TestControlPlaneDialCandidates_OrderAndDedupe(t *testing.T) {
 	node.Hostname = "cp-01"
 	node.MACs = []string{"aa:bb:cc:dd:ee:01"}
 	node.Interfaces = append(node.Interfaces, installer.InterfaceConfig{
-		Name: "eth1", Type: installer.InterfaceTypeStatic, IPv4Address: "10.0.0.5/24",
+		Name: "eth1", Type: installer.InterfaceTypeStatic, IPv4Address: "192.0.2.5/24",
 	})
 	// registration.json reports an address that is also declared static:
 	// it leads, and is not repeated.
-	o.config.Deployer = registrationSink(t, node, "10.0.0.5")
+	o.config.Deployer = registrationSink(t, node, "192.0.2.5")
 
 	got := o.controlPlaneDialCandidates(node)
-	want := []string{"10.0.0.5", "127.0.0.1", "cp-01"}
+	want := []string{"192.0.2.5", "127.0.0.1", "cp-01"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("candidates = %v, want %v", got, want)
 	}
