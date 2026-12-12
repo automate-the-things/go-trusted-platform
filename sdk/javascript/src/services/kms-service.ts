@@ -50,8 +50,6 @@ import type {
   GenerateWrappedDataKeyResponse,
   BackendStatusResponse,
   HashAlgorithm,
-  KeyStatus,
-  KMSKeyAlgorithm,
   KMSStatus,
 } from '../types/kms.js';
 
@@ -96,13 +94,6 @@ interface WireGenerateWrappedDataKeyResponse {
   wrapping_key_id?: string;
   wrapped_key?: string;
 }
-// PUT /keys/{name}/status answers (rest/kms UpdateKeyStatusResponse).
-interface WireUpdateKeyStatusResponse {
-  key_id?: string;
-  version?: number;
-  status?: string;
-}
-
 interface WireBackendStatusResponse {
   backend_type?: string;
   status?: string;
@@ -112,77 +103,6 @@ interface WireBackendStatusResponse {
   pcr_banks?: string[];
   pcr_registers?: number[];
   capabilities?: Record<string, boolean>;
-}
-// The webservice names status and algorithm and sends RFC 3339 times; the
-// daemon (pkg/api/rest handleGetKeyVersions) sends the proto enum numbers
-// and Unix seconds.
-interface WireKeyVersion {
-  version?: number;
-  status?: string | number;
-  algorithm?: string | number;
-  created_at?: string | number;
-  disabled_at?: string | number;
-}
-
-// The proto KeyStatus numbers the daemon answers (kms.proto).
-const WIRE_KEY_STATUS_NUMBERS: ReadonlyMap<number, KeyStatus> = new Map<number, KeyStatus>([
-  [1, 'ENABLED'],
-  [2, 'DISABLED'],
-  [3, 'PENDING_DELETION'],
-  [4, 'DESTROYED'],
-  [5, 'PENDING_IMPORT'],
-]);
-
-// The proto KMSKeyAlgorithm numbers the daemon answers (kms.proto).
-const WIRE_KEY_ALGORITHM_NUMBERS: ReadonlyMap<number, KMSKeyAlgorithm> = new Map<number, KMSKeyAlgorithm>([
-  [1, 'RSA_2048'],
-  [2, 'RSA_3072'],
-  [3, 'RSA_4096'],
-  [4, 'ECDSA_P256'],
-  [5, 'ECDSA_P384'],
-  [6, 'ECDSA_P521'],
-  [7, 'ED25519'],
-  [8, 'DILITHIUM2'],
-  [9, 'DILITHIUM3'],
-  [10, 'DILITHIUM5'],
-  [20, 'AES_128'],
-  [21, 'AES_192'],
-  [22, 'AES_256'],
-  [23, 'CHACHA20_POLY1305'],
-  [30, 'HMAC_SHA256'],
-  [31, 'HMAC_SHA384'],
-  [32, 'HMAC_SHA512'],
-]);
-
-/**
- * The server writes a key version's algorithm and status with the Go KMS
- * SDK's String() spellings; these tables map them into the SDK's types.
- * A spelling not listed (including the server's 'UNKNOWN') maps to 'UNSPECIFIED'.
- */
-const WIRE_KEY_ALGORITHM: ReadonlyMap<string, KMSKeyAlgorithm> = new Map<string, KMSKeyAlgorithm>([
-  ['AES-256-GCM', 'AES_256'],
-  ['RSA-2048', 'RSA_2048'],
-  ['RSA-4096', 'RSA_4096'],
-  ['ECDSA-P256', 'ECDSA_P256'],
-  ['ECDSA-P384', 'ECDSA_P384'],
-  ['ED25519', 'ED25519'],
-  ['CHACHA20-POLY1305', 'CHACHA20_POLY1305'],
-]);
-
-const WIRE_KEY_STATUS: ReadonlyMap<string, KeyStatus> = new Map<string, KeyStatus>([
-  ['ENABLED', 'ENABLED'],
-  ['DISABLED', 'DISABLED'],
-  ['PENDING_DELETION', 'PENDING_DELETION'],
-  ['DELETED', 'DELETED'],
-  ['ROTATING', 'ROTATING'],
-  ['COMPROMISED', 'COMPROMISED'],
-]);
-// Only the daemon pages: the webservice lists every version at once.
-interface WireListKeyVersionsResponse {
-  versions?: WireKeyVersion[];
-  next_cursor?: string;
-  has_more?: boolean;
-  timestamp?: number;
 }
 
 /** The server's answers carry no operation status; a 2xx answer is a success. */
@@ -198,29 +118,27 @@ function receivedAt(wire?: number): number {
   return Math.floor(Date.now() / 1000);
 }
 
-/**
- * epochSeconds reads an RFC 3339 time from the wire as unix seconds; a
- * missing or unparsable time, or Go's zero time (0001-01-01T00:00:00Z), is 0.
- */
 // base64ByteLength is the number of bytes a standard base64 string decodes
 // to, or undefined when it is not standard base64.
+/** The plaintext data key the /data-keys route mints is AES-256: 32 bytes. */
+const DATA_KEY_BYTES = 32;
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === 'object';
+}
+
+/** A wrapped key copy is usable only when it decodes to nonempty bytes. */
+function isWrappedKey(s: string): boolean {
+  const n = base64ByteLength(s);
+  return n !== undefined && n > 0;
+}
+
 function base64ByteLength(s: string): number | undefined {
   if (s.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(s)) {
     return undefined;
   }
   const padding = s.endsWith('==') ? 2 : s.endsWith('=') ? 1 : 0;
   return (s.length / 4) * 3 - padding;
-}
-
-function epochSeconds(s?: string | number): number {
-  if (s === undefined) {
-    return 0;
-  }
-  if (typeof s === 'number') {
-    return Number.isFinite(s) && s > 0 ? Math.floor(s) : 0;
-  }
-  const ms = Date.parse(s);
-  return Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : 0;
 }
 
 /** mapAnswer maps a successful answer's data and passes a refusal through. */
@@ -433,20 +351,10 @@ export class KMSService extends BaseService {
    * @returns Updated key status
    */
   async updateKeyStatus(request: UpdateKeyStatusRequest): Promise<ApiResponse<UpdateKeyStatusResponse>> {
-    const resp = await this.client.put<WireUpdateKeyStatusResponse>(
+    return this.client.patch<UpdateKeyStatusResponse>(
       this.buildUrl(`/keys/${this.encodePathSegment(request.keyId)}/status`),
-      {
-        ...(request.version !== undefined && { version: request.version }),
-        status: request.status,
-      }
+      { version: request.version, status: request.status }
     );
-    return mapAnswer(resp, (w) => ({
-      status: OK_STATUS,
-      keyId: w.key_id ?? request.keyId,
-      version: w.version ?? 0,
-      keyStatus: WIRE_KEY_STATUS.get(w.status ?? '') ?? 'UNSPECIFIED',
-      timestamp: receivedAt(),
-    }));
   }
 
   /**
@@ -468,43 +376,17 @@ export class KMSService extends BaseService {
   }
 
   /**
-   * Get key versions, GET /keys/{name}/versions
-   *
-   * The server answers every version at once with RFC 3339 times; they are
-   * mapped to unix seconds, and a version never disabled has no disabledAt.
+   * Get key versions
    *
    * @param request - Request with key ID and pagination
    * @returns List of key versions
    */
   async getKeyVersions(request: GetKeyVersionsRequest): Promise<ApiResponse<GetKeyVersionsResponse>> {
-    const resp = await this.client.get<WireListKeyVersionsResponse>(
+    return this.client.get<GetKeyVersionsResponse>(
       this.buildUrl(`/keys/${this.encodePathSegment(request.keyId)}/versions`, {
         limit: request.limit,
-        filters: { cursor: request.cursor },
       })
     );
-    return mapAnswer(resp, (w) => ({
-      keyId: request.keyId,
-      versions: (w.versions ?? []).map((v) => {
-        const disabledAt = epochSeconds(v.disabled_at);
-        const status =
-          typeof v.status === 'number' ? WIRE_KEY_STATUS_NUMBERS.get(v.status) : WIRE_KEY_STATUS.get(v.status ?? '');
-        const algorithm =
-          typeof v.algorithm === 'number'
-            ? WIRE_KEY_ALGORITHM_NUMBERS.get(v.algorithm)
-            : WIRE_KEY_ALGORITHM.get(v.algorithm ?? '');
-        return {
-          version: v.version ?? 0,
-          status: status ?? 'UNSPECIFIED',
-          algorithm: algorithm ?? 'UNSPECIFIED',
-          createdAt: epochSeconds(v.created_at),
-          ...(disabledAt > 0 && { disabledAt }),
-        };
-      }),
-      ...(w.next_cursor ? { nextCursor: w.next_cursor } : {}),
-      hasMore: w.has_more === true,
-      timestamp: receivedAt(w.timestamp),
-    }));
   }
 
   // =========================================================================
@@ -579,8 +461,13 @@ export class KMSService extends BaseService {
     });
     let algorithm: HashAlgorithm = request.algorithm;
     let digest = '';
-    if (resp.success && resp.data) {
+    if (resp.success) {
+      // A bodyless 2xx answer reaches here as '' (or undefined): no digest
+      // is no successful hash.
       const w = resp.data;
+      if (w === null || typeof w !== 'object') {
+        return this.refuse('MALFORMED_DIGEST', 'the server answered no hash reply');
+      }
       let named: HashAlgorithm | undefined;
       if (w.digest !== undefined) {
         named = w.hash === undefined ? request.algorithm : WIRE_HASH_NAMES[w.hash];
@@ -699,8 +586,23 @@ export class KMSService extends BaseService {
     const resp = await this.client.post<WireGenerateDataKeyResponse>(this.buildUrl('/data-keys'), body);
     // A plaintext key without its wrapped copy cannot be recovered later,
     // so an answer missing either key is no data key at all.
-    if (resp.success && resp.data !== undefined && (!resp.data.plaintext_key || !resp.data.encrypted_key)) {
-      return this.refuse('MISSING_DATA_KEY', 'the server answered no plaintext or no encrypted data key');
+    if (resp.success) {
+      const w: unknown = resp.data;
+      const plaintext = isRecord(w) ? w.plaintext_key : undefined;
+      const encrypted = isRecord(w) ? w.encrypted_key : undefined;
+      if (typeof plaintext !== 'string' || !plaintext || typeof encrypted !== 'string' || !encrypted) {
+        return this.refuse('MISSING_DATA_KEY', 'the server answered no plaintext or no encrypted data key');
+      }
+      // The route mints an AES-256 data key: anything else is no usable key.
+      if (base64ByteLength(plaintext) !== DATA_KEY_BYTES) {
+        return this.refuse(
+          'MALFORMED_DATA_KEY',
+          `the server answered a plaintext data key that is not ${DATA_KEY_BYTES} base64 bytes`,
+        );
+      }
+      if (!isWrappedKey(encrypted)) {
+        return this.refuse('MALFORMED_DATA_KEY', 'the server answered an encrypted data key that is not nonempty base64');
+      }
     }
     return mapAnswer(resp, (w) => ({
       status: OK_STATUS,
@@ -721,7 +623,10 @@ export class KMSService extends BaseService {
    * @returns Wrapped data key
    */
   async generateWrappedDataKey(request: GenerateWrappedDataKeyRequest): Promise<ApiResponse<GenerateWrappedDataKeyResponse>> {
-    if (request.wrappingAlgorithm !== undefined) {
+    // UNSPECIFIED asks for the KEK's default, as an omitted field does
+    // (encodeKMSGenerateWrappedDataKey in the Go REST SDK); only a concrete
+    // override is refused.
+    if (request.wrappingAlgorithm !== undefined && request.wrappingAlgorithm !== 'UNSPECIFIED') {
       return this.refuse(
         'UNSUPPORTED_WRAPPING_ALGORITHM',
         'the server takes no wrapping algorithm; leave wrappingAlgorithm unset',
@@ -741,8 +646,15 @@ export class KMSService extends BaseService {
       this.buildUrl('/data-keys/wrapped'),
       body,
     );
-    if (resp.success && resp.data !== undefined && !resp.data.wrapped_key) {
-      return this.refuse('MISSING_WRAPPED_KEY', 'the server answered no wrapped data key');
+    if (resp.success) {
+      const w: unknown = resp.data;
+      const wrapped = isRecord(w) ? w.wrapped_key : undefined;
+      if (typeof wrapped !== 'string' || !wrapped) {
+        return this.refuse('MISSING_WRAPPED_KEY', 'the server answered no wrapped data key');
+      }
+      if (!isWrappedKey(wrapped)) {
+        return this.refuse('MALFORMED_WRAPPED_KEY', 'the server answered a wrapped data key that is not nonempty base64');
+      }
     }
     return mapAnswer(resp, (w) => ({
       status: OK_STATUS,

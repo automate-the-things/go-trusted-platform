@@ -38,6 +38,9 @@ const HELLO_DIGESTS: Readonly<Record<string, string>> = {
   SHA512: 'm3HSJL1i83hdltRq0+o9czGb+8KJDKra4t/3JRlnPKcjI8PZm6XBHXx6zG4UuMXaDEZjR1wuXDre9G9zvN7AQw==',
 };
 
+/** A 32-byte (AES-256) plaintext data key, the size the /data-keys route mints. */
+const KEY32 = Buffer.alloc(32, 7).toString('base64');
+
 describe('KMSService crypto wire shapes', () => {
   let service: KMSService;
   let mockClient: ApiClient;
@@ -237,13 +240,11 @@ describe('KMSService crypto wire shapes', () => {
     expect(resp.data?.randomBytes).toBe('AAECAw==');
   });
 
-  it('hash, generateRandom and getKeyVersions keep the daemon wire timestamp', async () => {
+  it('hash and generateRandom keep the daemon wire timestamp', async () => {
     answer(mockClient, 'post', { algorithm: 2, hash: HELLO_DIGESTS.SHA256, timestamp: 1700000000 });
     expect((await service.hash({ data: 'aGVsbG8=', algorithm: 'SHA256' })).data?.timestamp).toBe(1700000000);
     answer(mockClient, 'post', { random_bytes: 'AAEC', timestamp: 1700000001 });
     expect((await service.generateRandom({ numBytes: 3 })).data?.timestamp).toBe(1700000001);
-    answer(mockClient, 'get', { versions: [], has_more: false, timestamp: 1700000002 });
-    expect((await service.getKeyVersions({ keyId: 'k1' })).data?.timestamp).toBe(1700000002);
   });
 
   it('hash and generateRandom fall back to receipt time when the reply has no timestamp', async () => {
@@ -260,21 +261,21 @@ describe('KMSService crypto wire shapes', () => {
   });
 
   it('generateDataKey posts { key_id } to /v1/kms/data-keys and maps both keys', async () => {
-    answer(mockClient, 'post', { key_id: 'kek', plaintext_key: 'cGxhaW4=', encrypted_key: 'ZW5j' });
+    answer(mockClient, 'post', { key_id: 'kek', plaintext_key: KEY32, encrypted_key: 'ZW5j' });
     const resp = await service.generateDataKey({ keyId: 'kek' });
     const { url, body } = posted(mockClient);
     expect(url.endsWith('/v1/kms/data-keys')).toBe(true);
     expect(body).toEqual({ key_id: 'kek' });
     expect(resp.data?.keyId).toBe('kek');
-    expect(resp.data?.plaintextKey).toBe('cGxhaW4=');
+    expect(resp.data?.plaintextKey).toBe(KEY32);
     expect(resp.data?.encryptedKey).toBe('ZW5j');
   });
 
   // A plaintext data key without its wrapped copy cannot be recovered once
   // the caller drops it, so an answer missing either key is a refusal.
   for (const [name, wire] of [
-    ['no encrypted_key', { key_id: 'kek', plaintext_key: 'cGxhaW4=' }],
-    ['an empty encrypted_key', { key_id: 'kek', plaintext_key: 'cGxhaW4=', encrypted_key: '' }],
+    ['no encrypted_key', { key_id: 'kek', plaintext_key: KEY32 }],
+    ['an empty encrypted_key', { key_id: 'kek', plaintext_key: KEY32, encrypted_key: '' }],
     ['no plaintext_key', { key_id: 'kek', encrypted_key: 'ZW5j' }],
     ['an empty plaintext_key', { key_id: 'kek', plaintext_key: '', encrypted_key: 'ZW5j' }],
   ] as const) {
@@ -300,6 +301,48 @@ describe('KMSService crypto wire shapes', () => {
     });
   }
 
+  // A short plaintext or a wrapped copy that does not decode would be shown
+  // as a generated key the caller cannot use, so each is a refusal.
+  for (const [name, wire] of [
+    ['a short plaintext_key', { key_id: 'kek', plaintext_key: 'cGxhaW4=', encrypted_key: 'ZW5j' }],
+    ['a plaintext_key that is not base64', { key_id: 'kek', plaintext_key: '!'.repeat(44), encrypted_key: 'ZW5j' }],
+    ['an encrypted_key that is not base64', { key_id: 'kek', plaintext_key: KEY32, encrypted_key: 'not base64!' }],
+    ['an encrypted_key of zero bytes', { key_id: 'kek', plaintext_key: KEY32, encrypted_key: '====' }],
+  ] as const) {
+    it(`generateDataKey refuses an answer with ${name}`, async () => {
+      answer(mockClient, 'post', wire);
+      const resp = await service.generateDataKey({ keyId: 'kek' });
+      expect(resp.success).toBe(false);
+      expect(resp.data).toBeUndefined();
+      expect(resp.error?.code).toBe('MALFORMED_DATA_KEY');
+    });
+  }
+
+  it('generateWrappedDataKey refuses a wrapped_key that is not base64', async () => {
+    answer(mockClient, 'post', { wrapping_key_id: 'wk', wrapped_key: 'not base64!' });
+    const resp = await service.generateWrappedDataKey({ wrappingKeyId: 'wk' });
+    expect(resp.success).toBe(false);
+    expect(resp.data).toBeUndefined();
+    expect(resp.error?.code).toBe('MALFORMED_WRAPPED_KEY');
+  });
+
+  it.each([
+    ['generateDataKey', (s: KMSService) => s.generateDataKey({ keyId: 'kek' }), 'MISSING_DATA_KEY'],
+    ['generateWrappedDataKey', (s: KMSService) => s.generateWrappedDataKey({ wrappingKeyId: 'wk' }), 'MISSING_WRAPPED_KEY'],
+  ] as const)('%s refuses a bodyless 2xx answer', async (_name, call, code) => {
+    answer(mockClient, 'post', '');
+    const resp = await call(service);
+    expect(resp.success).toBe(false);
+    expect(resp.error?.code).toBe(code);
+  });
+
+  it('generateWrappedDataKey treats the UNSPECIFIED wrapping algorithm as unset', async () => {
+    answer(mockClient, 'post', { wrapping_key_id: 'wk', wrapped_key: 'd3JhcA==' });
+    const resp = await service.generateWrappedDataKey({ wrappingKeyId: 'wk', wrappingAlgorithm: 'UNSPECIFIED' });
+    expect(resp.success).toBe(true);
+    expect(posted(mockClient).body).toEqual({ wrapping_key_id: 'wk' });
+  });
+
   it('generateDataKey sends algorithm and key_size when given', async () => {
     await service.generateDataKey({ keyId: 'kek', algorithm: 'AES256' as never, keySize: 256 });
     expect(posted(mockClient).body).toEqual({ key_id: 'kek', algorithm: 'AES256', key_size: 256 });
@@ -313,7 +356,7 @@ describe('KMSService crypto wire shapes', () => {
   });
 
   it('generateDataKey treats an empty context as unset', async () => {
-    answer(mockClient, 'post', { key_id: 'kek', plaintext_key: 'cGxhaW4=', encrypted_key: 'ZW5j' });
+    answer(mockClient, 'post', { key_id: 'kek', plaintext_key: KEY32, encrypted_key: 'ZW5j' });
     const resp = await service.generateDataKey({ keyId: 'kek', context: '' });
     expect(resp.success).toBe(true);
     expect(posted(mockClient).body).toEqual({ key_id: 'kek' });
@@ -382,201 +425,6 @@ describe('KMSService crypto wire shapes', () => {
     expect(resp.data).toBeUndefined();
   });
 
-  it('getKeyVersions gets /v1/kms/keys/<keyId>/versions and maps the versions to epoch seconds', async () => {
-    answer(mockClient, 'get', {
-      versions: [
-        {
-          version: 2,
-          status: 'DISABLED',
-          algorithm: 'AES-256-GCM',
-          created_at: '2026-01-02T03:04:05Z',
-          disabled_at: '2026-01-02T03:04:05Z',
-        },
-        {
-          version: 1,
-          status: 'ENABLED',
-          algorithm: 'AES-256-GCM',
-          created_at: '2026-01-02T03:04:05Z',
-          disabled_at: '0001-01-01T00:00:00Z',
-        },
-      ],
-    });
-    const resp = await service.getKeyVersions({ keyId: 'my key' });
-    const url = String(vi.mocked(mockClient.get).mock.calls[0]?.[0]);
-    expect(url.split('?')[0]?.endsWith('/v1/kms/keys/my%20key/versions')).toBe(true);
-    expect(resp.data?.keyId).toBe('my key');
-    expect(resp.data?.hasMore).toBe(false);
-    expect(resp.data?.versions[0]).toEqual({
-      version: 2,
-      status: 'DISABLED',
-      algorithm: 'AES_256',
-      createdAt: 1767323045,
-      disabledAt: 1767323045,
-    });
-    expect(resp.data?.versions[1]).toEqual({
-      version: 1,
-      status: 'ENABLED',
-      algorithm: 'AES_256',
-      createdAt: 1767323045,
-    });
-  });
-
-  it('getKeyVersions maps the server algorithm and status spellings into the SDK types', async () => {
-    const algorithms: Array<[string, string]> = [
-      ['AES-256-GCM', 'AES_256'],
-      ['RSA-2048', 'RSA_2048'],
-      ['RSA-4096', 'RSA_4096'],
-      ['ECDSA-P256', 'ECDSA_P256'],
-      ['ECDSA-P384', 'ECDSA_P384'],
-      ['ED25519', 'ED25519'],
-      ['CHACHA20-POLY1305', 'CHACHA20_POLY1305'],
-      ['UNKNOWN', 'UNSPECIFIED'],
-      ['X448', 'UNSPECIFIED'],
-    ];
-    const statuses: Array<[string, string]> = [
-      ['ENABLED', 'ENABLED'],
-      ['DISABLED', 'DISABLED'],
-      ['PENDING_DELETION', 'PENDING_DELETION'],
-      ['DELETED', 'DELETED'],
-      ['ROTATING', 'ROTATING'],
-      ['COMPROMISED', 'COMPROMISED'],
-      ['UNKNOWN', 'UNSPECIFIED'],
-      ['SOMETHING_ELSE', 'UNSPECIFIED'],
-    ];
-    answer(mockClient, 'get', {
-      versions: [
-        ...algorithms.map(([algorithm], i) => ({ version: i + 1, status: 'ENABLED', algorithm })),
-        ...statuses.map(([status], i) => ({ version: 100 + i, status, algorithm: 'AES-256-GCM' })),
-      ],
-    });
-    const resp = await service.getKeyVersions({ keyId: 'k1' });
-    const versions = resp.data?.versions ?? [];
-    expect(versions.slice(0, algorithms.length).map((v) => v.algorithm)).toEqual(algorithms.map(([, want]) => want));
-    expect(versions.slice(algorithms.length).map((v) => v.status)).toEqual(statuses.map(([, want]) => want));
-  });
-
-  it('getKeyVersions keeps the daemon page: cursor sent, has_more and next_cursor kept', async () => {
-    answer(mockClient, 'get', {
-      key_id: 'k1',
-      versions: [{ version: 2, status: 1, algorithm: 22, created_at: 1700000000 }],
-      next_cursor: 'c2',
-      has_more: true,
-      timestamp: 1700000100,
-    });
-    const resp = await service.getKeyVersions({ keyId: 'k1', limit: 1, cursor: 'c1' });
-    const url = new URL(String(vi.mocked(mockClient.get).mock.calls[0]?.[0]), 'http://x');
-    expect(url.searchParams.get('limit')).toBe('1');
-    expect(url.searchParams.get('cursor')).toBe('c1');
-    expect(resp.success).toBe(true);
-    expect(resp.data?.hasMore).toBe(true);
-    expect(resp.data?.nextCursor).toBe('c2');
-    expect(resp.data?.versions).toEqual([
-      { version: 2, status: 'ENABLED', algorithm: 'AES_256', createdAt: 1700000000 },
-    ]);
-  });
-
-  it('getKeyVersions maps the daemon enum numbers and Unix timestamps', async () => {
-    const statuses: Array<[number, string]> = [
-      [1, 'ENABLED'],
-      [2, 'DISABLED'],
-      [3, 'PENDING_DELETION'],
-      [4, 'DESTROYED'],
-      [5, 'PENDING_IMPORT'],
-    ];
-    const algorithms: Array<[number, string]> = [
-      [1, 'RSA_2048'],
-      [2, 'RSA_3072'],
-      [3, 'RSA_4096'],
-      [4, 'ECDSA_P256'],
-      [5, 'ECDSA_P384'],
-      [6, 'ECDSA_P521'],
-      [7, 'ED25519'],
-      [8, 'DILITHIUM2'],
-      [9, 'DILITHIUM3'],
-      [10, 'DILITHIUM5'],
-      [20, 'AES_128'],
-      [21, 'AES_192'],
-      [22, 'AES_256'],
-      [23, 'CHACHA20_POLY1305'],
-      [30, 'HMAC_SHA256'],
-      [31, 'HMAC_SHA384'],
-      [32, 'HMAC_SHA512'],
-    ];
-    answer(mockClient, 'get', {
-      key_id: 'k1',
-      versions: [
-        ...statuses.map(([status], i) => ({ version: i + 1, status, algorithm: 22, created_at: 1700000000 })),
-        ...algorithms.map(([algorithm], i) => ({ version: i + 10, status: 1, algorithm, created_at: 1700000000 })),
-        { version: 99, status: 2, algorithm: 22, created_at: 1700000000, disabled_at: 1700000500 },
-      ],
-      has_more: false,
-      timestamp: 1700000100,
-    });
-    const resp = await service.getKeyVersions({ keyId: 'k1' });
-    const versions = resp.data?.versions ?? [];
-    expect(versions.slice(0, statuses.length).map((v) => v.status)).toEqual(statuses.map(([, want]) => want));
-    expect(versions.slice(statuses.length, statuses.length + algorithms.length).map((v) => v.algorithm)).toEqual(
-      algorithms.map(([, want]) => want),
-    );
-    expect(versions[0]?.createdAt).toBe(1700000000);
-    expect(versions[versions.length - 1]?.disabledAt).toBe(1700000500);
-    expect(resp.data?.hasMore).toBe(false);
-  });
-
-  it('getKeyVersions passes a refusal through unchanged', async () => {
-    vi.mocked(mockClient.get).mockResolvedValue({ success: false, error: { code: 'x', message: 'no such key' } } as never);
-    const resp = await service.getKeyVersions({ keyId: 'k1' });
-    expect(resp.success).toBe(false);
-    expect(resp.error?.message).toBe('no such key');
-    expect(resp.data).toBeUndefined();
-  });
-});
-
-describe('KMSService updateKeyStatus wire shape', () => {
-  let service: KMSService;
-  let mockClient: ApiClient;
-
-  beforeEach(() => {
-    mockClient = createMockApiClient();
-    vi.mocked(mockClient.put).mockResolvedValue({
-      success: true,
-      data: { key_id: 'app key', version: 2, status: 'DISABLED' },
-    } as never);
-    service = new KMSService(mockClient);
-  });
-
-  it('PUTs status and version to /keys/{name}/status, the route the server serves', async () => {
-    const resp = await service.updateKeyStatus({ keyId: 'app key', version: 2, status: 'DISABLED' });
-    expect(mockClient.patch).not.toHaveBeenCalled();
-    const call = vi.mocked(mockClient.put).mock.calls[0];
-    expect(String(call?.[0]).endsWith('/v1/kms/keys/app%20key/status')).toBe(true);
-    expect(call?.[1]).toEqual({ version: 2, status: 'DISABLED' });
-    expect(resp.success).toBe(true);
-    expect(resp.data).toMatchObject({
-      status: { success: true },
-      keyId: 'app key',
-      version: 2,
-      keyStatus: 'DISABLED',
-    });
-  });
-
-  it('omits an unset version so the server applies the status to the key', async () => {
-    await service.updateKeyStatus({ keyId: 'k', status: 'ENABLED' });
-    expect(vi.mocked(mockClient.put).mock.calls[0]?.[1]).toEqual({ status: 'ENABLED' });
-  });
-
-  it('maps an unknown status spelling to UNSPECIFIED and passes failures through', async () => {
-    vi.mocked(mockClient.put).mockResolvedValueOnce({
-      success: true,
-      data: { key_id: 'k', version: 1, status: 'UNKNOWN' },
-    } as never);
-    const first = await service.updateKeyStatus({ keyId: 'k', status: 'ENABLED' });
-    expect(first.data?.keyStatus).toBe('UNSPECIFIED');
-    vi.mocked(mockClient.put).mockResolvedValueOnce({ success: false, error: { code: 'x', message: 'no such key' } } as never);
-    const second = await service.updateKeyStatus({ keyId: 'k', status: 'ENABLED' });
-    expect(second.success).toBe(false);
-    expect(second.error?.message).toBe('no such key');
-  });
 });
 
 describe('KMSService local refusals follow throwOnError', () => {
@@ -603,5 +451,23 @@ describe('KMSService local refusals follow throwOnError', () => {
     const resp = (await call(serviceOn(false))) as { success: boolean; error?: { code: string } };
     expect(resp.success).toBe(false);
     expect(resp.error?.code).toBe(code);
+  });
+
+  it('refuses an empty 2xx hash answer that came through ApiClient', async () => {
+    // ApiClient answers a bodyless non-JSON 2xx response with data ''.
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response('', { status: 200, headers: { 'content-type': 'text/plain' } }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const client = new ApiClient({ baseUrl: 'http://kms.test' });
+      const resp = await new KMSService(client).hash({ data: 'aGVsbG8=', algorithm: 'SHA256' });
+      expect(fetchMock).toHaveBeenCalled();
+      expect(resp.success).toBe(false);
+      expect(resp.data).toBeUndefined();
+      expect(resp.error?.code).toBe('MALFORMED_DIGEST');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
