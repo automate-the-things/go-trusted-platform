@@ -15,145 +15,138 @@ package backends
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
-	"strings"
+	"fmt"
 
-	"github.com/google/go-tpm/tpm2/transport"
-	"github.com/google/go-tpm/tpm2/transport/linuxtpm"
+	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	luks "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/luks"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
 // The TPM LUKS passphrase sealer is owned by go-xkms (the stack's canonical
 // home for all TPM 2.0 operations) and reached through the QuicBaaS SDK.
-// This file is the thin platform wiring: alias the SDK surface under the
-// names the LUKS backend and its callers already use, and adapt the
-// platform logger to the sealer's constructor.
+// Since go-xkms v0.49 the sealer drives a TrustedPlatformModule (its
+// Seal/Unseal and SRK attributes) instead of opening a raw transport, and
+// its parent (Platform SRK or Shared SRK) is fixed by configuration. This
+// file adapts it to the narrow LUKSTPMHandler surface the LUKS backend uses.
 
 // LUKS TPM handler errors, aliased from the canonical go-xkms surface so
 // errors.Is works across the SDK boundary.
 var (
-	// ErrLUKSTPMNoTransport indicates no TPMOpener could be resolved — the
-	// host has no /dev/tpmrm0 and no simulator was injected.
+	// ErrLUKSTPMNoTransport indicates no TPM was supplied to the handler.
 	ErrLUKSTPMNoTransport = luks.ErrTPMNoTransport
 
 	// ErrLUKSTPMPolicyFailed indicates the PCR policy digest could not be
 	// computed. This is typically a bug in the requested PCR selection.
 	ErrLUKSTPMPolicyFailed = luks.ErrTPMPolicyFailed
 
-	// ErrLUKSTPMSealFailed indicates the underlying TPM2_Create seal command
-	// returned an error.
+	// ErrLUKSTPMSealFailed indicates the underlying seal returned an error.
 	ErrLUKSTPMSealFailed = luks.ErrTPMSealFailed
 
-	// ErrLUKSTPMUnsealFailed indicates the TPM2_Unseal command returned an
-	// error (most commonly because current PCR state does not match the
-	// policy).
+	// ErrLUKSTPMUnsealFailed indicates the unseal returned an error (most
+	// commonly because current PCR state does not match the policy).
 	ErrLUKSTPMUnsealFailed = luks.ErrTPMUnsealFailed
 
-	// ErrLUKSTPMInvalidHandle indicates the requested persistent handle
-	// string could not be parsed as a uint32.
-	ErrLUKSTPMInvalidHandle = luks.ErrTPMInvalidHandle
-
-	// ErrLUKSTPMInvalidToken indicates the TPM LUKS token JSON could not be
+	// ErrLUKSTPMInvalidToken indicates the TPM LUKS token could not be
 	// parsed.
 	ErrLUKSTPMInvalidToken = luks.ErrTPMInvalidToken
 )
 
-// LUKSTPMTokenType is the LUKS2 token type we write for TPM-sealed slots.
-// Matches the value already routed by luksKeySlotTypeMap.
+// LUKSTPMTokenType is the LUKS2 token type written for a Shared-SRK
+// (systemd-tpm2 compatible) seal. Matches the value already routed by
+// luksKeySlotTypeMap.
 const LUKSTPMTokenType = luks.TPMTokenType
 
-// TPMOpener opens a go-tpm transport for a sealing / unsealing operation.
-type TPMOpener = luks.TPMOpener
-
-// TPMOpenerFunc adapts a function to the TPMOpener interface.
-type TPMOpenerFunc = luks.TPMOpenerFunc
-
-// LUKSTPMSealResult is the richer enrol output: passphrase bytes and the
-// token payload to persist in the LUKS2 header.
+// LUKSTPMSealResult is the richer enrol output: the sealed passphrase and
+// the token to persist in the LUKS2 header.
 type LUKSTPMSealResult = luks.TPMSealResult
 
-// DefaultTPMOpener returns a TPMOpener that opens /dev/tpmrm0 on Linux.
-// If the TPM device is missing the opener returns ErrLUKSTPMNoTransport so
-// callers can downgrade cleanly to a "not wired" failure mode.
-var DefaultTPMOpener = luks.DefaultTPMOpener
-
-// Compile-time assertion: the canonical sealer satisfies the platform's
-// narrow LUKSTPMHandler interface.
-var _ LUKSTPMHandler = (*luks.TPMSealer)(nil)
-
-// NewLUKSTPMHandler constructs the canonical go-xkms TPM-backed LUKS
-// passphrase sealer with the platform logger. Passing a nil opener returns
-// ErrLUKSTPMNoTransport so callers can fall back to leaving the backend's
-// TPM handler unset (ErrLUKSTPMNotWired path).
-func NewLUKSTPMHandler(logger *logging.Logger, opener TPMOpener) (*luks.TPMSealer, error) {
-	if logger == nil {
-		logger = logging.DefaultLogger()
-	}
-	return luks.NewTPMSealer(logger.Slog(), opener)
+// LUKSTPMSealer adapts the go-xkms TPMSealer to LUKSTPMHandler.
+type LUKSTPMSealer struct {
+	sealer *luks.TPMSealer
 }
 
-// openLinuxTPM opens a TPM character device; tests swap it so the platform
-// opener is exercised without a TPM on the host.
-var openLinuxTPM = linuxtpm.Open
+// Compile-time assertion: the adapter satisfies the backend's handler
+// interface.
+var _ LUKSTPMHandler = (*LUKSTPMSealer)(nil)
 
-// platformTPMDevicePath maps the platform's resolved TPM device to the path
-// the LUKS sealer opens. A raw /dev/tpmN is opened exclusively by platformd,
-// so its resource-manager sibling /dev/tpmrmN is used when present; a device
-// that is not under /dev (a swtpm socket, the simulator, none) yields "".
-func platformTPMDevicePath(device string) string {
-	if !strings.HasPrefix(device, "/dev/") {
-		return ""
+// NewLUKSTPMHandler builds the TPM-backed LUKS passphrase sealer over tpm
+// with cfg (its zero value seals under the Platform SRK). A nil tpm returns
+// ErrLUKSTPMNoTransport so callers can leave the backend's TPM handler unset
+// (the ErrLUKSTPMNotWired path).
+func NewLUKSTPMHandler(tpm luks.TPMSealUnsealer, cfg luks.TPMSealerConfig) (*LUKSTPMSealer, error) {
+	if tpm == nil {
+		return nil, ErrLUKSTPMNoTransport
 	}
-	base := filepath.Base(device)
-	if strings.HasPrefix(base, "tpm") && !strings.HasPrefix(base, "tpmrm") {
-		rm := filepath.Join(filepath.Dir(device), "tpmrm"+strings.TrimPrefix(base, "tpm"))
-		if _, err := os.Stat(rm); err == nil {
-			return rm
-		}
+	sealer, err := luks.NewTPMSealer(tpm, cfg)
+	if err != nil {
+		return nil, err
 	}
-	return device
+	return &LUKSTPMSealer{sealer: sealer}, nil
 }
 
-// PlatformLUKSTPMOpener returns a TPMOpener on the TPM device the platform
-// resolved (the app's TPM config device after OpenTPM). Every seal and unseal
-// opens and closes its own transport on that device. It returns nil when the
-// platform TPM is not a character device under /dev, so the backend keeps
-// answering ErrLUKSTPMNotWired rather than sealing to a different TPM.
-func PlatformLUKSTPMOpener(device string) TPMOpener {
-	path := platformTPMDevicePath(device)
-	if path == "" {
-		return nil
+// Seal seals a fresh passphrase to pcrs and returns a heap copy of it (the
+// backend clears it after use) with the LUKS2 token JSON. The parent is the
+// sealer's configured SRK; go-xkms v0.49 no longer takes a caller handle,
+// so a non-empty handle is refused rather than silently ignored.
+func (s *LUKSTPMSealer) Seal(ctx context.Context, handle string, pcrs []int32) ([]byte, []byte, error) {
+	if handle != "" {
+		return nil, nil, fmt.Errorf("%w: a seal handle (%q) is no longer supported; the parent is %s", ErrLUKSTPMSealFailed, handle, s.sealer.Parent())
 	}
-	return TPMOpenerFunc(func(context.Context) (transport.TPMCloser, error) {
-		t, err := openLinuxTPM(path)
-		if err != nil {
-			return nil, errors.Join(ErrLUKSTPMNoTransport, err)
-		}
-		return t, nil
-	})
+	res, err := s.sealer.SealPassphrase(ctx, pcrs)
+	if err != nil {
+		return nil, nil, err
+	}
+	if res == nil || res.Passphrase == nil || res.Token == nil {
+		return nil, nil, fmt.Errorf("%w: sealer returned an incomplete result", ErrLUKSTPMSealFailed)
+	}
+	defer res.Passphrase.Destroy()
+	passphrase := append([]byte(nil), res.Passphrase.Bytes()...)
+	tokenJSON, err := json.Marshal(res.Token)
+	if err != nil {
+		clearBytes(passphrase)
+		return nil, nil, errors.Join(ErrLUKSTPMSealFailed, err)
+	}
+	return passphrase, tokenJSON, nil
+}
+
+// UnsealPassphrase recovers the passphrase sealed into tokenJSON.
+func (s *LUKSTPMSealer) UnsealPassphrase(ctx context.Context, tokenJSON []byte) ([]byte, error) {
+	token, err := decodeLUKSTPMToken(tokenJSON)
+	if err != nil {
+		return nil, err
+	}
+	return s.sealer.UnsealPassphrase(ctx, token)
+}
+
+// decodeLUKSTPMToken parses a LUKS2 TPM token, answering
+// ErrLUKSTPMInvalidToken for anything that is not one.
+func decodeLUKSTPMToken(tokenJSON []byte) (*luks2.Token, error) {
+	var token luks2.Token
+	if err := json.Unmarshal(tokenJSON, &token); err != nil {
+		return nil, errors.Join(ErrLUKSTPMInvalidToken, err)
+	}
+	return &token, nil
 }
 
 // WithPlatformLUKSTPMHandler wires the TPM sealing handler on the platform's
-// TPM device, so `luks enroll-tpm` seals a keyslot passphrase the initrd TPM
-// strategies unseal at boot (unattended unlock). A device the opener refuses
-// leaves the handler unset; a handler set earlier is kept.
-func WithPlatformLUKSTPMHandler(device string) LUKSBackendOption {
+// TPM, so `luks enroll-tpm` seals a keyslot passphrase the initrd TPM
+// strategies unseal at boot (unattended unlock). The passphrase is sealed
+// under the Shared SRK, which writes the systemd-tpm2 token type
+// (LUKSTPMTokenType) the initrd reads. A nil TPM leaves the handler unset;
+// a handler set earlier is kept.
+func WithPlatformLUKSTPMHandler(tpm luks.TPMSealUnsealer) LUKSBackendOption {
 	return func(b *LUKSBackend) {
 		if b.tpm != nil {
 			return
 		}
-		opener := PlatformLUKSTPMOpener(device)
-		if opener == nil {
+		if tpm == nil {
 			if b.logger != nil {
-				b.logger.Debug("luks tpm handler unwired: platform tpm is not a device", "device", device)
+				b.logger.Debug("luks tpm handler unwired: no platform tpm")
 			}
 			return
 		}
-		h, err := NewLUKSTPMHandler(b.logger, opener)
+		h, err := NewLUKSTPMHandler(tpm, luks.TPMSealerConfig{Parent: luks.SealParentSSRK})
 		if err != nil || h == nil {
 			if b.logger != nil && err != nil {
 				b.logger.Debug("luks tpm handler unavailable", "err", err.Error())

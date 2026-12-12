@@ -19,6 +19,8 @@ import (
 	"testing"
 
 	"github.com/google/go-tpm/tpm2/transport"
+	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	luks "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/luks"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -26,73 +28,58 @@ import (
 
 var errNoTPMDevice = errors.New("no tpm device")
 
-// swapOpenLinuxTPM replaces the device open for one test and records the
-// paths it was asked to open.
-func swapOpenLinuxTPM(t *testing.T) *[]string {
-	t.Helper()
-	orig := openLinuxTPM
-	var paths []string
-	openLinuxTPM = func(path string) (transport.TPMCloser, error) {
-		paths = append(paths, path)
-		return nil, errNoTPMDevice
-	}
-	t.Cleanup(func() { openLinuxTPM = orig })
-	return &paths
+// stubPlatformTPM is a luks.TPMSealUnsealer standing in for the platform
+// TPM. Every operation answers err (errNoTPMDevice by default) and records
+// that it was reached; it never touches a real TPM.
+type stubPlatformTPM struct {
+	err     error
+	reached int
 }
 
-func TestPlatformLUKSTPMOpener_NonDeviceIsNil(t *testing.T) {
-	for _, dev := range []string{"", "auto", "/run/swtpm/sock", "simulator", "dev/tpmrm0"} {
-		if o := PlatformLUKSTPMOpener(dev); o != nil {
-			t.Errorf("PlatformLUKSTPMOpener(%q) = %T, want nil", dev, o)
-		}
+var _ luks.TPMSealUnsealer = (*stubPlatformTPM)(nil)
+
+func (s *stubPlatformTPM) fail() error {
+	s.reached++
+	if s.err != nil {
+		return s.err
 	}
+	return errNoTPMDevice
 }
 
-func TestPlatformLUKSTPMOpener_OpensThePlatformDevice(t *testing.T) {
-	paths := swapOpenLinuxTPM(t)
-	o := PlatformLUKSTPMOpener("/dev/tpmrm0")
-	if o == nil {
-		t.Fatal("PlatformLUKSTPMOpener(/dev/tpmrm0) = nil, want an opener")
-	}
-	_, err := o.Open(context.Background())
-	if !errors.Is(err, ErrLUKSTPMNoTransport) || !errors.Is(err, errNoTPMDevice) {
-		t.Errorf("Open error = %v, want ErrLUKSTPMNoTransport wrapping the device error", err)
-	}
-	if len(*paths) != 1 || (*paths)[0] != "/dev/tpmrm0" {
-		t.Errorf("opened %v, want [/dev/tpmrm0]", *paths)
-	}
+func (s *stubPlatformTPM) Seal(context.Context, []byte, *xkmssdk.SealOptions) (*xkmssdk.SealedData, error) {
+	return nil, s.fail()
 }
 
-func TestPlatformTPMDevicePath(t *testing.T) {
-	cases := map[string]string{
-		"/dev/tpmrm0":          "/dev/tpmrm0",
-		"/dev/tpm-no-such-999": "/dev/tpm-no-such-999",
-		"/run/swtpm/sock":      "",
-		"":                     "",
-	}
-	for in, want := range cases {
-		if got := platformTPMDevicePath(in); got != want {
-			t.Errorf("platformTPMDevicePath(%q) = %q, want %q", in, got, want)
-		}
-	}
+func (s *stubPlatformTPM) Unseal(context.Context, *xkmssdk.SealedData, *xkmssdk.UnsealOptions) ([]byte, error) {
+	return nil, s.fail()
 }
 
-func TestWithPlatformLUKSTPMHandler_WiresTheSealerOnTheDevice(t *testing.T) {
-	paths := swapOpenLinuxTPM(t)
-	b := NewLUKSBackend(logging.DefaultLogger(), WithPlatformLUKSTPMHandler("/dev/tpmrm0"))
+func (s *stubPlatformTPM) PlatformSRKAttributes() (*xkmssdk.KeyAttributes, error) {
+	return nil, s.fail()
+}
+
+func (s *stubPlatformTPM) SSRKAttributes() (*xkmssdk.KeyAttributes, error) {
+	return nil, s.fail()
+}
+
+func (s *stubPlatformTPM) Transport() transport.TPM { return nil }
+
+func TestWithPlatformLUKSTPMHandler_WiresTheSealerOnThePlatformTPM(t *testing.T) {
+	tpm := &stubPlatformTPM{}
+	b := NewLUKSBackend(logging.DefaultLogger(), WithPlatformLUKSTPMHandler(tpm))
 	if b.tpm == nil {
 		t.Fatal("TPM handler unset, want the platform sealer")
 	}
-	if _, _, err := b.tpm.Seal(context.Background(), "0x81000100", []int32{7}); err == nil {
-		t.Error("Seal on a device that fails to open succeeded, want an error")
+	if _, _, err := b.tpm.Seal(context.Background(), "", []int32{7}); err == nil {
+		t.Error("Seal on a TPM that refuses every operation succeeded, want an error")
 	}
-	if len(*paths) == 0 || (*paths)[0] != "/dev/tpmrm0" {
-		t.Errorf("Seal opened %v, want /dev/tpmrm0", *paths)
+	if tpm.reached == 0 {
+		t.Error("Seal never reached the platform TPM")
 	}
 }
 
-func TestWithPlatformLUKSTPMHandler_NonDeviceLeavesItUnwired(t *testing.T) {
-	b := NewLUKSBackend(logging.DefaultLogger(), WithPlatformLUKSTPMHandler("/run/swtpm/sock"))
+func TestWithPlatformLUKSTPMHandler_NilTPMLeavesItUnwired(t *testing.T) {
+	b := NewLUKSBackend(logging.DefaultLogger(), WithPlatformLUKSTPMHandler(nil))
 	if b.tpm != nil {
 		t.Errorf("TPM handler = %T, want unset", b.tpm)
 	}
@@ -104,7 +91,8 @@ func TestWithPlatformLUKSTPMHandler_NonDeviceLeavesItUnwired(t *testing.T) {
 
 func TestWithPlatformLUKSTPMHandler_KeepsAnEarlierHandler(t *testing.T) {
 	own := &stubTPMSealer{}
-	b := NewLUKSBackend(nil, WithLUKSTPMHandler(own), WithPlatformLUKSTPMHandler("/dev/tpmrm0"))
+	tpm := &stubPlatformTPM{}
+	b := NewLUKSBackend(nil, WithLUKSTPMHandler(own), WithPlatformLUKSTPMHandler(tpm))
 	if b.tpm != LUKSTPMHandler(own) {
 		t.Errorf("TPM handler = %T, want the earlier handler", b.tpm)
 	}
@@ -114,16 +102,30 @@ func TestWireSDKBackends_PlatformTPMHandlerThroughLUKSOptions(t *testing.T) {
 	swapDefaultLUKSFIDO2Handler(t, func(*logging.Logger) (LUKSFIDO2EnrollingHandler, error) {
 		return nil, errNoTPMDevice
 	})
-	src := SDKBackendSources{
-		SDK:         &fakeQuicbaasClient{},
-		LUKSOptions: []LUKSBackendOption{WithPlatformLUKSTPMHandler("/dev/tpmrm0")},
+	wire := func(t *testing.T, tpm luks.TPMSealUnsealer) *LUKSBackend {
+		t.Helper()
+		src := SDKBackendSources{
+			SDK:         &fakeQuicbaasClient{},
+			LUKSOptions: []LUKSBackendOption{WithPlatformLUKSTPMHandler(tpm)},
+		}
+		target := &recordingSDKTarget{}
+		if err := WireSDKBackends(target, src, logging.DefaultLogger()); err != nil {
+			t.Fatalf("WireSDKBackends: %v", err)
+		}
+		b, ok := target.luks.(*LUKSBackend)
+		if !ok || b == nil {
+			t.Fatalf("LUKS backend = %T, want *LUKSBackend", target.luks)
+		}
+		return b
 	}
-	target := &recordingSDKTarget{}
-	if err := WireSDKBackends(target, src, logging.DefaultLogger()); err != nil {
-		t.Fatalf("WireSDKBackends: %v", err)
-	}
-	b, ok := target.luks.(*LUKSBackend)
-	if !ok || b == nil || b.tpm == nil {
-		t.Fatalf("LUKS backend %T has no TPM handler, want the platform sealer", target.luks)
-	}
+	t.Run("platform TPM wires the sealer", func(t *testing.T) {
+		if b := wire(t, &stubPlatformTPM{}); b.tpm == nil {
+			t.Fatal("LUKS backend has no TPM handler, want the platform sealer")
+		}
+	})
+	t.Run("no platform TPM keeps the default", func(t *testing.T) {
+		if b := wire(t, nil); b.tpm != nil {
+			t.Fatalf("TPM handler = %T, want unset", b.tpm)
+		}
+	})
 }

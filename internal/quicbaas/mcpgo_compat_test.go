@@ -18,6 +18,7 @@ import (
 	"time"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	sdkservice "github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	sdkmcp "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 	mcpclient "github.com/mark3labs/mcp-go/client"
@@ -75,9 +76,9 @@ func newMCPCompatTransport(t *testing.T, httpSrv *httptest.Server, opts ...sdkmc
 	return tr
 }
 
-// qrdbGetTool declares qrdb_get with a required string "key".
+// qrdbGetTool declares quicbaas_kv_get (the SDK's KV get tool) with a required string "key".
 func qrdbGetTool() mcpgo.Tool {
-	return mcpgo.NewTool("qrdb_get",
+	return mcpgo.NewTool("quicbaas_kv_get",
 		mcpgo.WithDescription("compat get"),
 		mcpgo.WithString("key", mcpgo.Required()),
 	)
@@ -85,7 +86,7 @@ func qrdbGetTool() mcpgo.Tool {
 
 // echoResult returns a JSON text result echoing key.
 func echoResult(t *testing.T, key string) *mcpgo.CallToolResult {
-	body, err := json.Marshal(map[string]string{"key": key, "value": "v-" + key})
+	body, err := json.Marshal(sdkservice.GetResponse{Data: []byte("v-" + key), Found: true})
 	if err != nil {
 		t.Errorf("marshal echo: %v", err)
 		return mcpgo.NewToolResultError(err.Error())
@@ -100,12 +101,12 @@ func requestGet(ctx context.Context, tr *sdkmcp.Transport, key string) (interfac
 
 func requireEcho(t *testing.T, resp interface{}, key string) {
 	t.Helper()
-	m, ok := resp.(map[string]interface{})
+	got, ok := resp.(*sdkservice.GetResponse)
 	if !ok {
-		t.Fatalf("response is %T, want map", resp)
+		t.Fatalf("response is %T, want *service.GetResponse", resp)
 	}
-	if m["key"] != key || m["value"] != "v-"+key {
-		t.Fatalf("response = %v, want key %q value %q", m, key, "v-"+key)
+	if !got.Found || string(got.Data) != "v-"+key {
+		t.Fatalf("response = %+v, want found value %q", got, "v-"+key)
 	}
 }
 
@@ -280,7 +281,7 @@ func TestMCPGoCompat_ModuleServerAlias(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(result.Tools) != 1 || result.Tools[0].Name != "qrdb_get" {
+	if len(result.Tools) != 1 || result.Tools[0].Name != "quicbaas_kv_get" {
 		t.Fatalf("ListTools = %+v, want only qrdb_get", result.Tools)
 	}
 	schema := result.Tools[0].InputSchema

@@ -214,6 +214,28 @@ func TestCeremonyCAAdapter_SignCSRRejectsMalformedCSR(t *testing.T) {
 // in the test environment.
 func newSoftwareCeremonyCA(t *testing.T) xkmssdk.TrustedCA {
 	t.Helper()
+	backends := map[string]xkmsbackend.Backend{}
+	newBackend := func(cn string) (xkmsbackend.Backend, error) {
+		if b, ok := backends[cn]; ok {
+			return b, nil
+		}
+		pkcs8, err := xkmssdk.NewPKCS8Backend(&xkmssdk.PKCS8BackendConfig{
+			KeyStorage:         xkmssdk.NewStorageMemory(),
+			AllowPlaintextKeys: true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		b, err := xkmssdk.NewServiceBackend(&xkmssdk.ServiceBackendConfig{
+			Backend:     pkcs8,
+			CertStorage: xkmssdk.NewStorageMemory(),
+		})
+		if err != nil {
+			return nil, err
+		}
+		backends[cn] = b
+		return b, nil
+	}
 	root, _, err := xkmsca.NewCA(context.Background(), &xkmsca.Params{
 		Identity: []xkmsca.CAIdentity{{
 			Subject: xkmsca.CASubject{CommonName: "ceremony-test-root", Organization: "Test Org", Country: "US"},
@@ -224,22 +246,13 @@ func newSoftwareCeremonyCA(t *testing.T) xkmssdk.TrustedCA {
 				SignatureAlgorithm: "SHA256-RSAPSS",
 				RSAConfig:          &xkmssdk.KeyRSAConfig{KeySize: 2048},
 			}},
-			KeystoreType: xkmssdk.StoreSoftware,
-			IsRoot:       true,
+			IsRoot: true,
 		}},
-		KeyStoreFactory: func(string) (xkmsbackend.Backend, error) {
-			pkcs8, err := xkmssdk.NewPKCS8Backend(&xkmssdk.PKCS8BackendConfig{
-				KeyStorage:         xkmssdk.NewStorageMemory(),
-				AllowPlaintextKeys: true,
-			})
-			if err != nil {
-				return nil, err
-			}
-			return xkmssdk.NewServiceBackend(&xkmssdk.ServiceBackendConfig{
-				Backend:     pkcs8,
-				CertStorage: xkmssdk.NewStorageMemory(),
-			})
+		KeyStoreFactory: newBackend,
+		BackendForStore: func(cn string, _ xkmssdk.StoreType) (xkmsbackend.Backend, error) {
+			return newBackend(cn)
 		},
+		RevocationStore: xkmssdk.NewStorageMemory(),
 		CertStoreFactory: func(string) (xkmscertstore.CertStore, error) {
 			return xkmssdk.NewCertStore(&xkmssdk.CertStoreConfig{
 				CertStorage: xkmssdk.NewStorageCertAdapter(xkmssdk.NewStorageMemory()),

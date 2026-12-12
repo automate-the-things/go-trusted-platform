@@ -18,6 +18,7 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/orchestration"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
@@ -104,6 +105,16 @@ type Deps struct {
 	// orchestrator fails closed for profiles that require a hardware-rooted
 	// identity and otherwise falls back to an identity-less swtpm.
 	VTPMGenerator vtpm.Generator
+
+	// HostAppraiser is the Verifier (go-quicbaas service.NewHostAppraiser)
+	// the container orchestrator appraises host quotes with. Optional; when
+	// nil, container launches on a TPM host are refused, since a quote
+	// nobody appraises admits nothing.
+	HostAppraiser orchestration.HostAppraiser
+
+	// ReferenceValues names the stored reference values the container
+	// orchestrator's host quotes are appraised against.
+	ReferenceValues string
 }
 
 // logger returns d.Logger or the default logger when d or d.Logger is nil.

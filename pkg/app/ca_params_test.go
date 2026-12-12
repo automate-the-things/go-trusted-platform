@@ -19,7 +19,8 @@ func TestCAParams_DoesNotForwardRequireKeyPassword(t *testing.T) {
 	for _, required := range []bool{true, false} {
 		app := &App{CAConfig: &trustedca.CAConfig{RequireKeyPassword: required}}
 
-		params := app.caParams(NewCAStoreFactory(app, t.TempDir(), nil, nil, nil))
+		params, err := app.caParams(NewCAStoreFactory(app, t.TempDir(), nil, nil, nil))
+		require.NoError(t, err)
 
 		assert.False(t, params.RequireKeyPassword, "config RequireKeyPassword=%v", required)
 	}
@@ -29,7 +30,8 @@ func TestCAParams_CarriesIdentityAndStoreFactories(t *testing.T) {
 	app := &App{CAConfig: defaultCAConfig()}
 	require.NotEmpty(t, app.CAConfig.Identity)
 
-	params := app.caParams(NewCAStoreFactory(app, t.TempDir(), nil, nil, nil))
+	params, err := app.caParams(NewCAStoreFactory(app, t.TempDir(), nil, nil, nil))
+	require.NoError(t, err)
 
 	assert.Equal(t, app.CAConfig.Identity, params.Identity)
 	assert.NotNil(t, params.KeyStoreFactory)

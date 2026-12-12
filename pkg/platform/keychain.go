@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-trusted-platform/internal/platformpolicy"
 )
 
 // Compile-time interface check.
@@ -356,11 +357,11 @@ func (p *PlatformKeyStore) buildSRKAttributes() (*xkmssdk.KeyAttributes, error) 
 	}
 
 	return &xkmssdk.KeyAttributes{
-		CN:             p.config.CN,
-		KeyAlgorithm:   x509.RSA,
-		KeyType:        xkmssdk.KeyTypeStorage,
-		PlatformPolicy: p.config.PlatformPolicy,
-		StoreType:      xkmssdk.StoreTPM2,
+		CN:           p.config.CN,
+		KeyAlgorithm: x509.RSA,
+		KeyType:      xkmssdk.KeyTypeStorage,
+		TPMPolicy:    platformpolicy.Name(p.config.PlatformPolicy),
+		StoreType:    xkmssdk.StoreTPM2,
 		TPMAttributes: &xkmssdk.TPMAttributes{
 			Handle:     srkHandle,
 			HandleType: xkmssdk.TPMHTPersistent,
@@ -701,7 +702,7 @@ func (kc *XKMS) GenerateKey(ctx context.Context, attrs *xkmssdk.KeyAttributes) (
 	}
 
 	// For keys with platform policy, seal the password to TPM before generating
-	if attrs.PlatformPolicy && attrs.Password != nil && kc.tpm != nil && kc.platformKS != nil {
+	if platformpolicy.Enabled(attrs) && attrs.Password != nil && kc.tpm != nil && kc.platformKS != nil {
 		// Ensure parent SRK attributes are set
 		if attrs.Parent == nil {
 			attrs.Parent = kc.platformKS.SRKAttributes()

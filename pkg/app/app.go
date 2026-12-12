@@ -39,6 +39,7 @@ import (
 	"gopkg.in/yaml.v2"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-trusted-platform/internal/platformpolicy"
 
 	// QuicBaaS ObjectStorage client
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
@@ -2495,7 +2496,7 @@ func (app *App) InitPlatformKeyStore(soPIN, userPIN xkmssdk.Password) error {
 				// (firstboot leaves it so, docs/installer/factory-reset.md),
 				// the SRK is created under it, and ownership is taken
 				// below.
-				useDefaults := app.TPMConfig.SSRK == nil || app.TPMConfig.SSRK.HierarchyAuth == ""
+				useDefaults := app.TPMConfig.SSRK == nil || hierarchyAuthEmpty(app.TPMConfig.SSRK.HierarchyAuth)
 				if useDefaults {
 					app.Logger.Info("Platform KeyStore: TPM owner hierarchy is unauthenticated (SSRK.HierarchyAuth empty), initializing with defaults")
 					if err := ks.InitializeWithDefaults(); err != nil {
@@ -2743,7 +2744,11 @@ func (app *App) provisionTPMHierarchies(soPIN xkmssdk.Password) error {
 	if app.TPMConfig.SSRK == nil {
 		app.TPMConfig.SSRK = &xkmssdk.SRKConfig{}
 	}
-	app.TPMConfig.SSRK.HierarchyAuth = string(soPIN.Bytes())
+	ownerAuth, err := literalHierarchyAuth(soPIN)
+	if err != nil {
+		return err
+	}
+	app.TPMConfig.SSRK.HierarchyAuth = ownerAuth
 	// Mirror for EK — Provision() also sets the ENDORSEMENT hierarchy
 	// auth to soPIN. Any downstream CreatePrimary under EH (e.g. the
 	// IDevID key minted during ACME enroll-01 challenge setup) must
@@ -2754,7 +2759,11 @@ func (app *App) provisionTPMHierarchies(soPIN xkmssdk.Password) error {
 	if app.TPMConfig.EK == nil {
 		app.TPMConfig.EK = &xkmssdk.EKConfig{}
 	}
-	app.TPMConfig.EK.HierarchyAuth = string(soPIN.Bytes())
+	endorsementAuth, err := literalHierarchyAuth(soPIN)
+	if err != nil {
+		return err
+	}
+	app.TPMConfig.EK.HierarchyAuth = endorsementAuth
 	return nil
 }
 
@@ -3175,7 +3184,7 @@ func (app *App) ImportEndorsementKeyCertificate(ctx context.Context) (*x509.Cert
 				ekConfig := &trustedca.ACMEEnrollmentConfig{
 					Challenge:  "endorse-01",
 					IPAddress:  enrollmentIP,
-					TPMModule:  trustedca.NewACMEXKMSTPMAdapter(app.TPM),
+					TPMModule:  trustedca.NewACMEXKMSTPMAdapter(app.TPM, app.tpmKeyBackend()),
 					CommonName: app.enrollmentName(),
 				}
 				ekCert, err = app.ACMEClient.RequestEndorsementKeyCertificate(ctx, ekConfig)
@@ -3196,8 +3205,8 @@ func (app *App) ImportEndorsementKeyCertificate(ctx context.Context) (*x509.Cert
 			// Persist the EK cert: NV when it fits, the certificate store otherwise.
 			// Get hierarchy auth from config since ekAttrs from KeyAttributes() doesn't include it
 			var hierarchyAuth []byte
-			if app.TPMConfig.EK.HierarchyAuth != "" {
-				hierarchyAuth = []byte(app.TPMConfig.EK.HierarchyAuth)
+			if !hierarchyAuthEmpty(app.TPMConfig.EK.HierarchyAuth) {
+				hierarchyAuth = app.TPMConfig.EK.HierarchyAuth.Bytes()
 			} else if ekAttrs.TPMAttributes != nil && ekAttrs.TPMAttributes.HierarchyAuth != nil {
 				hierarchyAuth = ekAttrs.TPMAttributes.HierarchyAuth.Bytes()
 			}
@@ -3353,7 +3362,11 @@ func (app *App) loadCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 	// through NewCA which auto-initializes both. We then re-load from
 	// storage via Load() to match the "lazy" (load existing) contract of
 	// this function.
-	root, intermediate, err := quicbaasca.NewCA(ctx, app.caParams(storeFactory))
+	params, err := app.caParams(storeFactory)
+	if err != nil {
+		return nil, &WrappedError{Msg: "failed to create CA", Err: err}
+	}
+	root, intermediate, err := quicbaasca.NewCA(ctx, params)
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to create CA", Err: err}
 	}
@@ -3368,6 +3381,10 @@ func (app *App) loadCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 	// surfaced to the caller so misconfigured deployments fail fast.
 	if err := caInstance.Load(ctx); err != nil {
 		return nil, &WrappedError{Msg: "failed to load CA", Err: err}
+	}
+
+	if err := app.writeEKTrustAnchors(caInstance); err != nil {
+		return nil, err
 	}
 
 	// Set TPM for enrollment operations
@@ -3446,7 +3463,11 @@ func (app *App) initCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 	// per CA CN at platformDir/ca/<cn>/).
 	storeFactory := NewCAStoreFactory(app, app.PlatformDir, app.Storage, soPIN, userPIN)
 
-	root, intermediate, err := quicbaasca.NewCA(ctx, app.caParams(storeFactory))
+	params, err := app.caParams(storeFactory)
+	if err != nil {
+		return nil, &WrappedError{Msg: "failed to create CA", Err: err}
+	}
+	root, intermediate, err := quicbaasca.NewCA(ctx, params)
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to create CA", Err: err}
 	}
@@ -3454,6 +3475,10 @@ func (app *App) initCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 	caInstance := selectIssuingCA(app.CAConfig, root, intermediate)
 	if caInstance == nil {
 		return nil, &MessageError{Msg: "failed to select issuing CA from multi-identity config"}
+	}
+
+	if err := app.writeEKTrustAnchors(caInstance); err != nil {
+		return nil, err
 	}
 
 	// Set TPM for enrollment operations (TCG operations require TPM wiring).
@@ -3504,12 +3529,72 @@ func (app *App) VerifyLocalQuote(
 // factories. The operator's require-key-password setting is not forwarded
 // while the pinned go-xkms drops the CA key password when it rebuilds the
 // identity (go-xkms #1768, #833).
-func (app *App) caParams(storeFactory *CAStoreFactory) *quicbaasca.Params {
+//
+// Every CA key is routed by StoreType through BackendForStore (required since
+// go-quicbaas v0.16.2). The platform keeps one QuicBaaS-backed key store per
+// CA, so BackendForStore answers that same store for every StoreType, and
+// KeyStoreFactory shares it rather than building a second one.
+func (app *App) caParams(storeFactory *CAStoreFactory) (*quicbaasca.Params, error) {
+	keyStores := sharedKeyStoreFactory(keyStoreFactoryAdapter(storeFactory))
+	revocations, err := app.caRevocationStore(storeFactory)
+	if err != nil {
+		return nil, err
+	}
+	// NewCA reads only DefaultCertValidityDays (zero = the CA default, as
+	// with no Config) and TCGConfig from Config.
+	config := &quicbaasca.CAConfig{}
+	app.applyEKTrustAnchors(config)
 	return &quicbaasca.Params{
+		Config:             config,
 		Identity:           app.CAConfig.Identity,
-		KeyStoreFactory:    keyStoreFactoryAdapter(storeFactory),
+		KeyStoreFactory:    keyStores,
+		BackendForStore:    backendForStoreAdapter(keyStores),
 		CertStoreFactory:   certStoreFactoryAdapter(storeFactory),
 		ObjectStoreFactory: objectStoreFactoryAdapter(storeFactory),
+		RevocationStore:    revocations,
+	}, nil
+}
+
+// caRevocationStore returns the durable store the CA keeps its revocation
+// records in: a file store under <platformDir>/ca/revocations, or memory in
+// the test environment (matching the CA key and cert stores).
+func (app *App) caRevocationStore(storeFactory *CAStoreFactory) (xkmssdk.StorageBackend, error) {
+	if app.Environment == EnvTest {
+		return xkmssdk.NewStorageMemory(), nil
+	}
+	dir := filepath.Join(storeFactory.platformDir, "ca", "revocations")
+	store, err := xkmssdk.NewFileStorageBackend(dir)
+	if err != nil {
+		return nil, fmt.Errorf("ca revocation store %s: %w", dir, err)
+	}
+	return store, nil
+}
+
+// sharedKeyStoreFactory memoizes factory per CA common name, so every caller
+// resolving the same CA gets the same key store.
+func sharedKeyStoreFactory(factory quicbaasca.KeyStoreFactoryFunc) quicbaasca.KeyStoreFactoryFunc {
+	var mu sync.Mutex
+	stores := make(map[string]xkmsbackend.Backend)
+	return func(cn string) (xkmsbackend.Backend, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if ks, ok := stores[cn]; ok {
+			return ks, nil
+		}
+		ks, err := factory(cn)
+		if err != nil {
+			return nil, err
+		}
+		stores[cn] = ks
+		return ks, nil
+	}
+}
+
+// backendForStoreAdapter answers the CA's key store for every StoreType: the
+// platform keeps all CA keys in one QuicBaaS-backed store per CA.
+func backendForStoreAdapter(keyStores quicbaasca.KeyStoreFactoryFunc) quicbaasca.BackendForStoreFunc {
+	return func(cn string, _ xkmssdk.StoreType) (xkmsbackend.Backend, error) {
+		return keyStores(cn)
 	}
 }
 
@@ -3736,7 +3821,7 @@ func (app *App) initWebServiceKeyAttributes(ctx context.Context, wsConfig *v1.Co
 	// Set up PlatformPassword before any certificate operations if PlatformPolicy is enabled.
 	// This is needed both for loading existing certs and creating new ones.
 	var platformPassword xkmssdk.Password
-	if keyAttrs.PlatformPolicy && app.TPM != nil && app.PlatformKS != nil {
+	if platformpolicy.Enabled(keyAttrs) && app.TPM != nil && app.PlatformKS != nil {
 		// Ensure parent SRK attributes are set
 		if keyAttrs.Parent == nil {
 			keyAttrs.Parent = app.PlatformKS.SRKAttributes()

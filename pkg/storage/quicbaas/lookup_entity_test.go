@@ -20,6 +20,7 @@ import (
 	"time"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	baaserrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -95,6 +96,11 @@ func TestIsEntityMiss(t *testing.T) {
 	assert.False(t, isEntityMiss(nil, "ProxyRoute", 1))
 	assert.True(t, isEntityMiss(quicbaassdk.NewDatabaseError(quicbaassdk.ErrNotFound, "service.Get", "ProxyRoute not found: 1"), "ProxyRoute", 1))
 	assert.False(t, isEntityMiss(errors.New("service.Get: ProxyRoute not found: 1"), "ProxyRoute", 1))
+	// go-quicbaas v0.16.2 embedded transport: a QBError naming type and ID.
+	assert.True(t, isEntityMiss(baaserrors.NewNotFound("service.Get", "ProxyRoute not found: 1"), "ProxyRoute", 1))
+	assert.False(t, isEntityMiss(baaserrors.NewNotFound("service.Get", "ProxyRoute not found: 12"), "ProxyRoute", 1))
+	assert.False(t, isEntityMiss(baaserrors.NewNotFound("service.Get", "ProxyPool not found: 1"), "ProxyRoute", 1))
+	assert.False(t, isEntityMiss(baaserrors.NewInternal("service.Get", "ProxyRoute not found: 1"), "ProxyRoute", 1))
 	assert.False(t, isEntityMiss(quicbaassdk.NewDatabaseError(quicbaassdk.ErrNotFound, "service.Get", "ProxyRoute not found: 12"), "ProxyRoute", 1))
 	assert.False(t, isEntityMiss(errors.New("ProxyPool not found: 1"), "ProxyRoute", 1))
 	assert.False(t, isEntityMiss(errors.New("shard not found"), "ProxyRoute", 1))

@@ -169,7 +169,7 @@ func TestTPMOwnership_FirstStartTakesOwnership(t *testing.T) {
 	require.NoError(t, ownerAuthorizes(t, sim, harnessSOPIN))
 	var rejected *tpmowner.OwnerAuthRejectedError
 	require.ErrorAs(t, ownerAuthorizes(t, sim, ""), &rejected)
-	require.Equal(t, harnessSOPIN, a.TPMConfig.SSRK.HierarchyAuth)
+	require.Equal(t, []byte(harnessSOPIN), a.TPMConfig.SSRK.HierarchyAuth.Bytes())
 	require.Empty(t, a.TPMConfig.EK.HierarchyAuth)
 }
 
@@ -186,7 +186,7 @@ func TestTPMOwnership_SecondStartUsesSOPIN(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, a.PlatformKS)
 	require.Zero(t, counting.counts[tpm2.TPMCCHierarchyChanegAuth])
-	require.Equal(t, harnessSOPIN, a.TPMConfig.SSRK.HierarchyAuth)
+	require.Equal(t, []byte(harnessSOPIN), a.TPMConfig.SSRK.HierarchyAuth.Bytes())
 	require.NoError(t, ownerAuthorizes(t, sim, harnessSOPIN))
 }
 
@@ -223,8 +223,8 @@ func TestTPMOwnership_AlreadyOwnedTPM(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, a.PlatformKS)
 	require.Zero(t, counting.counts[tpm2.TPMCCHierarchyChanegAuth])
-	require.Equal(t, harnessSOPIN, a.TPMConfig.SSRK.HierarchyAuth)
-	require.Equal(t, harnessSOPIN, a.TPMConfig.EK.HierarchyAuth)
+	require.Equal(t, []byte(harnessSOPIN), a.TPMConfig.SSRK.HierarchyAuth.Bytes())
+	require.Equal(t, []byte(harnessSOPIN), a.TPMConfig.EK.HierarchyAuth.Bytes())
 }
 
 // TestTPMOwnership_ChangeAuthFault: a failed TPM2_HierarchyChangeAuth fails

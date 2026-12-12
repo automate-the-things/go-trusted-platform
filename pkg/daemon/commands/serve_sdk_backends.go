@@ -14,6 +14,8 @@
 package commands
 
 import (
+	luks "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/luks"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	appbackends "github.com/jeremyhahn/go-trusted-platform/pkg/app/backends"
 )
@@ -39,7 +41,12 @@ func platformLUKSOptions(a *app.App) []appbackends.LUKSBackendOption {
 	if a == nil {
 		return nil
 	}
-	opts := []appbackends.LUKSBackendOption{appbackends.WithPlatformLUKSTPMHandler(a.TPMConfig.Device)}
+	// A nil a.TPM must reach the option as a nil interface, not a typed nil.
+	var tpm luks.TPMSealUnsealer
+	if a.TPM != nil {
+		tpm = a.TPM
+	}
+	opts := []appbackends.LUKSBackendOption{appbackends.WithPlatformLUKSTPMHandler(tpm)}
 	up, err := appbackends.NewStagedUpgradeFromConfig(a.LUKSConfig, a.Logger)
 	if err != nil {
 		if a.Logger != nil {

@@ -328,7 +328,7 @@ func (f *ekPlacementFixture) withIssuingCA(t *testing.T, cert *x509.Certificate)
 	t.Helper()
 	_, err := tpm2.HierarchyChangeAuth{
 		AuthHandle: tpm2.AuthHandle{Handle: tpm2.TPMRHOwner, Auth: tpm2.PasswordAuth(nil)},
-		NewAuth:    tpm2.TPM2BAuth{Buffer: []byte(f.app.TPMConfig.EK.HierarchyAuth)},
+		NewAuth:    tpm2.TPM2BAuth{Buffer: f.app.TPMConfig.EK.HierarchyAuth.Bytes()},
 	}.Execute(f.transport)
 	require.NoError(t, err)
 

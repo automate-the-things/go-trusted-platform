@@ -136,7 +136,7 @@ certificate-authority:
           config: trusted-data/etc/softhsm.conf
           slot: 0
           label: SoftHSM
-          pin: 123456
+          pin: "123456"
           platform-policy: true
         tpm2:
           srk-handle: 0x81000003
@@ -251,7 +251,7 @@ certificate-authority:
           config: trusted-data/etc/softhsm.conf
           slot: 0
           label: SoftHSM
-          pin: 123456
+          pin: "123456"
           platform-policy: true
         tpm2:
           srk-handle: 0x81000004

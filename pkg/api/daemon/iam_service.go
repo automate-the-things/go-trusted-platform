@@ -165,15 +165,6 @@ func (s *IAMService) User() quicbaassdk.IAMUserClient {
 	return s.iamClient.User()
 }
 
-// Group returns the group management client.
-// Returns nil if the IAM client is not available.
-func (s *IAMService) Group() quicbaassdk.IAMGroupClient {
-	if s.iamClient == nil {
-		return nil
-	}
-	return s.iamClient.Group()
-}
-
 // Role returns the role management client.
 // Returns nil if the IAM client is not available.
 func (s *IAMService) Role() quicbaassdk.IAMRoleClient {

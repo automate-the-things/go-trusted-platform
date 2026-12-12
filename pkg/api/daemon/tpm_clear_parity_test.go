@@ -26,8 +26,26 @@ import (
 	"google.golang.org/grpc/status"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-trusted-platform/internal/secretvalue"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
+
+// secret wraps a literal auth value the way the TPM config now carries it.
+func secret(s string) *secretvalue.SecretValue {
+	v, err := secretvalue.NewLiteral([]byte(s))
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+// plain reads a SecretValue back as a string ("" for nil).
+func plain(v *secretvalue.SecretValue) string {
+	if v == nil {
+		return ""
+	}
+	return string(v.Bytes())
+}
 
 // clearTPM is an owned TPM: its config holds the SO PIN as the owner and
 // endorsement hierarchy auth, as the daemon leaves it after taking
@@ -42,8 +60,8 @@ type clearTPM struct {
 func newClearTPM(clearErr error) *clearTPM {
 	return &clearTPM{
 		cfg: &xkmssdk.TPMConfig{
-			SSRK: &xkmssdk.SRKConfig{HierarchyAuth: "so-pin"},
-			EK:   &xkmssdk.EKConfig{HierarchyAuth: "so-pin"},
+			SSRK: &xkmssdk.SRKConfig{HierarchyAuth: secret("so-pin")},
+			EK:   &xkmssdk.EKConfig{HierarchyAuth: secret("so-pin")},
 		},
 		clearErr: clearErr,
 	}
@@ -84,8 +102,8 @@ func TestTPMClearParity_RefusedClearKeepsHierarchyAuth(t *testing.T) {
 	require.Error(t, err)
 
 	for name, tpm := range map[string]*clearTPM{"gRPC": grpcTPM, "MCP": mcpTPM} {
-		assert.Equal(t, "so-pin", tpm.cfg.SSRK.HierarchyAuth, "%s: a refused Clear left the TPM owned", name)
-		assert.Equal(t, "so-pin", tpm.cfg.EK.HierarchyAuth, "%s: a refused Clear left the TPM owned", name)
+		assert.Equal(t, "so-pin", plain(tpm.cfg.SSRK.HierarchyAuth), "%s: a refused Clear left the TPM owned", name)
+		assert.Equal(t, "so-pin", plain(tpm.cfg.EK.HierarchyAuth), "%s: a refused Clear left the TPM owned", name)
 	}
 }
 

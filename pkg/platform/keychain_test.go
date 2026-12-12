@@ -492,7 +492,7 @@ func TestPlatformKeyStore_Initialize_WithPlatformPolicy(t *testing.T) {
 		createSRKFunc: func(attrs *xkmssdk.KeyAttributes) error {
 			createSRKCalled = true
 			// Verify platform policy is set
-			assert.True(t, attrs.PlatformPolicy)
+			assert.True(t, (attrs.TPMPolicy == xkmssdk.TPMPolicyPlatform))
 			return nil
 		},
 	}
@@ -1301,6 +1301,10 @@ func TestPlatformKeyStore_SRKAttributes_EKAttributesError(t *testing.T) {
 
 // mockTPM implements xkmssdk.TrustedPlatformModule interface for testing
 type mockTPM struct {
+	// TrustedPlatformModule covers the methods these tests never call;
+	// calling one panics on the nil interface.
+	xkmssdk.TrustedPlatformModule
+
 	parsePublicKeyFunc       func(publicBytes []byte) (crypto.PublicKey, error)
 	signFunc                 func(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error)
 	keyAttributesFunc        func(handle tpm2.TPMHandle) (*xkmssdk.KeyAttributes, error)
@@ -1487,9 +1491,6 @@ func (m *mockTPM) ReadHandle(handle tpm2.TPMHandle) (tpm2.TPM2BName, tpm2.TPMTPu
 	return tpm2.TPM2BName{}, tpm2.TPMTPublic{}, nil
 }
 func (m *mockTPM) ReadPCRs(pcrList []uint) ([]xkmssdk.PCRBank, error) { return nil, nil }
-func (m *mockTPM) RSADecrypt(handle tpm2.TPMHandle, name tpm2.TPM2BName, blob []byte) ([]byte, error) {
-	return nil, nil
-}
 func (m *mockTPM) RSAEncrypt(handle tpm2.TPMHandle, name tpm2.TPM2BName, message []byte) ([]byte, error) {
 	return nil, nil
 }
@@ -1655,6 +1656,9 @@ func (m *mockPlatformKeyStorer) SetAuthReady(ready bool)                        
 
 // mockKeyStore implements xkmssdk.ServiceBackend interface for testing
 type mockKeyStore struct {
+	// ServiceBackend supplies methods this fake does not stub
+	// (SignerStore and later go-xkms additions); calling one panics.
+	xkmssdk.ServiceBackend
 	closeErr error
 }
 

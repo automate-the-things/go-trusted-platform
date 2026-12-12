@@ -1215,7 +1215,7 @@ func TestStrategyProvisionInsideInstaller_Provisions(t *testing.T) {
 	if tpm.installSOPIN != nil {
 		t.Error("Install was given an SO PIN; it would change the endorsement and lockout auth")
 	}
-	if tpm.setAuthCalls != 1 || tpm.cfg.SSRK.HierarchyAuth != "123456" {
+	if tpm.setAuthCalls != 1 || tpm.cfg.SSRK.HierarchyAuth == nil || string(tpm.cfg.SSRK.HierarchyAuth.Bytes()) != "123456" {
 		t.Errorf("ownership: %d auth changes, presented %q, want 1 and the SO PIN", tpm.setAuthCalls, tpm.cfg.SSRK.HierarchyAuth)
 	}
 }

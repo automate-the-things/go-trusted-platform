@@ -673,6 +673,12 @@ func (ks *QuicBaaSKeyStore) CertStorage() xkmssdk.CertificateStorageAdapter {
 	return nil
 }
 
+// SignerStore returns the signature store. Returns nil: signatures made
+// through QuicBaaS are not persisted by this adapter.
+func (ks *QuicBaaSKeyStore) SignerStore() xkmssdk.SignerStorer {
+	return nil
+}
+
 // Close releases all resources held by the XKMS backend.
 // QuicBaaS clients are managed externally, so this is a no-op.
 func (ks *QuicBaaSKeyStore) Close() error {

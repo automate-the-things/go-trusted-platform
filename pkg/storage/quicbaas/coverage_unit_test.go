@@ -847,6 +847,7 @@ func TestEmbeddedServer_New_InvalidConfig(t *testing.T) {
 		RequestTimeout: 0,
 	}
 	logger := logging.DefaultLogger()
+	releaseSharedServer()
 	_, err := NewEmbeddedServer(cfg, logger)
 	require.Error(t, err)
 }
@@ -854,6 +855,7 @@ func TestEmbeddedServer_New_InvalidConfig(t *testing.T) {
 func TestEmbeddedServer_Lifecycle_Guards(t *testing.T) {
 	cfg := TestConfig(t)
 	logger := logging.DefaultLogger()
+	releaseSharedServer()
 	srv, err := NewEmbeddedServer(cfg, logger)
 	require.NoError(t, err)
 
@@ -875,6 +877,7 @@ func TestEmbeddedServer_NewWithCA_InvalidConfig(t *testing.T) {
 		RequestTimeout: 0,
 	}
 	logger := logging.DefaultLogger()
+	releaseSharedServer()
 	_, err := NewEmbeddedServerWithCA(cfg, logger, nil)
 	require.Error(t, err)
 }
@@ -882,6 +885,7 @@ func TestEmbeddedServer_NewWithCA_InvalidConfig(t *testing.T) {
 func TestEmbeddedServer_NewWithCA_ValidConfig(t *testing.T) {
 	cfg := TestConfig(t)
 	logger := logging.DefaultLogger()
+	releaseSharedServer()
 	srv, err := NewEmbeddedServerWithCA(cfg, logger, nil)
 	require.NoError(t, err)
 	assert.NotNil(t, srv)
