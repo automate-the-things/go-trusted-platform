@@ -40,36 +40,31 @@ MCP: **two parallel tool families** — see §3.
 |---|---|---|---|---|---|
 | Create zone | `POST /api/v1/dns/zones` | `CreateZone` | `OpDNSAddZone` (`0x25`) | `dns_create_zone`, `dns_zone_create` | ✅ |
 | List zones | `GET /api/v1/dns/zones` | `ListZones` | `OpDNSListZones` (`0x28`) | `dns_list_zones`, `dns_zone_list` | ✅ |
-| Get zone | `GET /api/v1/dns/zones/{zone}` | `GetZone` | `OpDNSCategory` (`0x61`) / `OpDNSGetZoneRPC` (`0x31`); flat `OpDNSGetZone` (`0x27`), daemon only (†) | `dns_zone_get` | ✅ |
+| Get zone | `GET /api/v1/dns/zones/{zone}` | `GetZone` | `OpDNSGetZone` (`0x27`), daemon only (†) | `dns_zone_get` | ✅ |
 | Update zone | `PUT /api/v1/dns/zones/{zone}` | `UpdateZone` | `OpDNSCategory` (`0x61`) / `OpDNSUpdateZone` (`0x30`) | `dns_zone_update` | ✅ |
 | Delete zone | `DELETE /api/v1/dns/zones/{zone}` | `DeleteZone` | `OpDNSDeleteZone` (`0x26`) | `dns_delete_zone`, `dns_zone_delete` | ✅ |
 | Add record | `POST /api/v1/dns/zones/{zone}/records` | `AddRecord` | `OpDNSAddRecord` (`0x20`) | `dns_add_record`, `dns_record_create` | ✅ |
 | List records | `GET /api/v1/dns/zones/{zone}/records` | `ListRecords` | `OpDNSListRecords` (`0x24`) | `dns_list_records`, `dns_record_list` | ✅ |
 | Get record | `GET /api/v1/dns/zones/{zone}/records/{type}/{name}` | `MISSING — docs/13 G7` | `OpDNSGetRecord` (`0x23`) | `dns_get_record`, `dns_record_get` | — |
-| Update record | `PUT /api/v1/dns/zones/{zone}/records` | `UpdateRecord` | `OpDNSCategory` (`0x61`) / `OpDNSUpdateRecordRPC` (`0x32`); flat `OpDNSUpdateRecord` (`0x22`), daemon only (†) | `dns_record_update` | ✅ |
+| Update record | `PUT /api/v1/dns/zones/{zone}/records` | `UpdateRecord` | `OpDNSUpdateRecord` (`0x22`), daemon only (†) | `dns_record_update` | ✅ |
 | Delete record | `DELETE /api/v1/dns/zones/{zone}/records/{type}/{name}` | `DeleteRecord` | `OpDNSDeleteRecord` (`0x21`) | `dns_delete_record`, `dns_record_delete` | ✅ |
-| Sign zone | `POST /api/v1/dns/zones/{zone}/sign` | `SignZone` | `OpDNSCategory` (`0x61`) / `OpDNSSignZone` (`0x33`) | `dns_zone_sign` | ✅ |
-| DNSSEC status | `GET /api/v1/dns/zones/{zone}/dnssec` | `GetDNSSECStatus` | `OpDNSCategory` (`0x61`) / `OpDNSGetDNSSECStatus` (`0x34`) | `dns_zone_dnssec_status` | ✅ |
+| Sign zone | `POST /api/v1/dns/zones/{zone}/sign` | `SignZone` | `MISSING — docs/13 G7` | `dns_zone_sign` | ✅ |
+| DNSSEC status | `GET /api/v1/dns/zones/{zone}/dnssec` | `GetDNSSECStatus` | `MISSING — docs/13 G7` | `dns_zone_dnssec_status` | ✅ |
 | Resolve | `GET /api/v1/dns/resolve?fqdn={fqdn}&type={type}` | `Resolve` | `OpDNSResolve` (`0x29`) | `dns_resolve`, `dns_lookup` | ✅ |
 | Reverse lookup | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
-| Register | `POST /api/v1/dns/register` | `Register` | `OpDNSCategory` (`0x61`) / `OpDNSRegister` (`0x35`) | `dns_register` | ✅ |
+| Register | `POST /api/v1/dns/register` | `Register` | `MISSING — docs/13 G7` | `dns_register` | ✅ |
 | Get DNS config | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `OpDNSGetConfig` (`0x2A`) | `MISSING — docs/13 G7` | — |
 | DNS metrics | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `OpDNSGetMetrics` (`0x2C`) | `MISSING — docs/13 G7` | — |
 
-(†) The flat opcode keeps its own wire message (`pkg/api/daemon/quic_dns.go`)
-and no SDK method sends it. The SDK and `platformctl` send `GetZone` and
-`UpdateRecord` as the `OpDNSCategory` sub-opcode, which carries the
-platform.v1 message (`sdk/go/transport/quic/adapter.go`,
-`categorySubOpcodeMap`). Get record has no SDK method at all.
+(†) The daemon serves the opcode on its flat wire (`pkg/api/daemon/quic_dns.go`),
+but the SDK QUIC adapter does not map `GetZone` or `UpdateRecord`
+(`sdk/go/transport/quic/adapter.go:879-886`), so an SDK or `platformctl` call
+over QUIC fails. The same is true of get record, which has no SDK method at all.
 
-Under `OpDNSCategory` each sub-opcode runs the `DNSServiceServer` method gRPC
-runs (`pkg/api/daemon/quic_dns_delegate.go`, `dnsQUICHandlers`), so requests,
-replies and error codes are gRPC's. Get zone and DNSSEC status need
-`dns:read`; update zone, update record, sign zone and register need
-`dns:write` (`pkg/api/quic/opcode_permissions.go`).
+Three shapes stand out:
 
-Two shapes stand out:
-
+- **DNSSEC — signing and status — has no QUIC opcode.** REST, gRPC, MCP
+  (`dns_zone_sign`, `dns_zone_dnssec_status`) and embedded carry it.
 - **Two operational reads are QUIC-only**: get config and metrics. An operator
   on REST cannot read DNS metrics.
 - **There is no update-config or flush-cache verb on any transport.**
@@ -211,7 +206,7 @@ positions described above are unchanged. See
 | `0x02` | `StatusNotFound` | 404 | Unknown zone or record |
 | `0x03` | `StatusUnauthorized` | 401 | Token invalid |
 | `0x04` | `StatusInternalError` | 500 | Resolver or key-store failure |
-| `0x06` | `StatusAlreadyExists` | — | Create zone on a name that already has a zone, whichever tenant owns it (`ErrZoneAlreadyExists` from `Service.CreateZoneFrom`; gRPC `ALREADY_EXISTS`, REST 409); the stored zone is left unchanged. `Register` of a taken name answers the same (`registerStatus`) |
+| `0x06` | `StatusAlreadyExists` | — | Not answered by any DNS call: create zone saves over an existing zone on every transport (`dns_grpc_service.go:60`, `service.go:1145`), and `Register` maps `ErrZoneAlreadyExists` to gRPC `INTERNAL` / REST 500 (`dns_grpc_service.go:521`) |
 | `0x07` | `StatusPermissionDenied` | 403 | Missing `dns:*` scope |
 | `0x09` | `StatusInvalidArgument` | 400 | `ErrRecordTypeNotSupported`, `ErrInvalidResolverAddress`, `ErrInvalidResolverPort` |
 | `0x0A` | `StatusUnavailable` | 503 | No DNS backend: the daemon has no `dns:` section |

@@ -17,7 +17,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -629,9 +628,6 @@ func processZone(zone entities.Zone, zoneDAO dao.ZoneDAO, serverType string) err
 		if zone.ID == 0 {
 			zone.ID = util.NewID([]byte(zone.Name))
 		}
-		// Remember the configured records, so a later start-up applies
-		// only the configuration's changes (#220).
-		zone.ConfiguredRecords = configuredRecordKeys(zone)
 
 		// Expand config file macros
 		if err := Expand(&zone); err != nil {
@@ -659,13 +655,7 @@ func processZone(zone entities.Zone, zoneDAO dao.ZoneDAO, serverType string) err
 	// boot with no public address held back, then (re)sign it. SignZone
 	// clears the old DNSSEC records, so re-signing is safe.
 	pendingBefore := len(existingZone.PendingAddressRecords)
-	appliedBefore := slices.Clone(existingZone.ConfiguredRecords)
 	restored := restorePublicAddressRecords(existingZone, zone)
-	// Apply what the configuration changed since the zone was saved
-	// (#220): records added or deleted at run time stay as they are.
-	if mergeConfiguredRecords(existingZone, zone) {
-		restored = true
-	}
 	if restored {
 		// The zone data changed: a newer serial tells secondaries to
 		// transfer it again.
@@ -684,12 +674,9 @@ func processZone(zone entities.Zone, zoneDAO dao.ZoneDAO, serverType string) err
 			return &ZoneError{Op: "update", Zone: zone.Name, Err: err}
 		}
 		log.Infof("Zone %s (%s server) DNSSEC signed and saved", zone.Name, serverType)
-	} else if len(existingZone.PendingAddressRecords) != pendingBefore ||
-		!slices.Equal(existingZone.ConfiguredRecords, appliedBefore) {
-		// Only the pending list or the applied-configuration list changed
-		// (a pending name got a CNAME, or a zone saved before the list
-		// existed): no record data changed, so keep the serial and
-		// signatures.
+	} else if len(existingZone.PendingAddressRecords) != pendingBefore {
+		// Only the pending list changed (a pending name got a CNAME): no
+		// record data changed, so keep the serial and signatures.
 		if err := zoneDAO.Save(ctx, existingZone); err != nil {
 			return &ZoneError{Op: "update", Zone: zone.Name, Err: err}
 		}

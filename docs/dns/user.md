@@ -92,10 +92,8 @@ curl -s https://platform.example.com/api/v1/dns/zones/apps.example.com/dnssec
 Signing and status are separate operations: a zone is not "signed" because
 signing was requested, only because status says so.
 
-**DNSSEC is reachable on every transport.** Signing and status are on REST,
-gRPC, QUIC (`OpDNSCategory` `0x61` / `OpDNSSignZone` `0x33` and
-`OpDNSGetDNSSECStatus` `0x34`) and MCP (`dns_zone_sign`,
-`dns_zone_dnssec_status`); see [API](api.md) §1.
+**DNSSEC is reachable on REST, gRPC and in-process only.** There is no QUIC or
+MCP route for signing or status.
 
 ---
 

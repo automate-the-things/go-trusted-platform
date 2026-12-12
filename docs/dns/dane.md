@@ -52,7 +52,7 @@ all gated on `dane.enabled`:
 | Trigger | Code | Records |
 |---------|------|---------|
 | Webservice certificate issued, with `auto-generate` | `publishDANETLSA`, `pkg/app/app.go:4286` | DANE-TA (usage 2) from the platform intermediate CA, or the root when there is no intermediate; plus DANE-EE (usage 3) from the leaf when `publish-dane-ee` is set |
-| Certificate issued by the platform ACME server, with `auto-generate` | `NewTLSAGenerationHook`, `pkg/webservice/v1/registry.go` | One record, in the hostname's zone, from the configured usage/selector/matching type |
+| Certificate issued by the platform ACME server, with `auto-generate` | `NewTLSAGenerationHook`, `pkg/webservice/v1/registry.go:678` | One record from the configured usage/selector/matching type |
 | BMC enrolled | `pkg/app/bmc_enroll.go:356` | As for a webservice certificate |
 | BMC certificate renewed | `buildBMCRenewalHooks`, `pkg/app/bmc_cert_init.go:387` | On issue: a DANE-EE record for the new certificate at `rollover-ttl` (pre-publish); once deployed: the DANE-TA (and optional DANE-EE) set, port 443, internal zone |
 | BMC removed | `pkg/app/bmc_restore.go:140` | The host's TLSA records deleted |
@@ -68,16 +68,9 @@ type come from `default-selector` and `default-matching-type`. They write
 through `Service.AddTLSARecord`, then re-sign the zone with `SaveAndSign`. Their TTL is `ttl` as configured, so `ttl: 0` publishes records
 with TTL 0.
 
-The ACME hook chooses the zone by the same rule (`dns.ZoneForHostname`,
-`pkg/dns/zone_rule.go`): the configured internal or public zone the hostname
-falls under, the longest when both match. A hostname under no configured zone
-publishes nothing and logs a warning. The record data is computed from the
-certificate under the record's selector and matching type, as the publishers
-above compute it, so `default-matching-type: 2` publishes a SHA-512 digest.
-The hook reads 0 as unset for usage, selector and matching type (3, 1, 1),
-falls back to the first DNS SAN when the CN is empty, defaults `ttl` to 3600,
-writes through `Service.AddTLSARecord` with the finalize request's context, so
-the zone is re-signed with `SaveAndSign` like the paths above, and never fails
+The ACME hook differs: it writes to the internal zone (the public zone when
+there is none) whatever the hostname, falls back to the first DNS SAN when the
+CN is empty, defaults `ttl` to 3600, does not re-sign, and never fails
 issuance — an error is logged and the certificate is still returned.
 
 ## Rollover

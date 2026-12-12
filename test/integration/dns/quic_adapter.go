@@ -97,13 +97,8 @@ const (
 
 	// OpDNSCategory multiplexes the DNS operations past the flat block;
 	// the sub-opcode is payload[0] (sdk/go/wire/quicwire/dns_opcodes.go).
-	OpDNSCategory        byte = 0x61
-	OpDNSUpdateZone      byte = 0x30
-	OpDNSGetZoneRPC      byte = 0x31
-	OpDNSUpdateRecordRPC byte = 0x32
-	OpDNSSignZone        byte = 0x33
-	OpDNSGetDNSSECStatus byte = 0x34
-	OpDNSRegister        byte = 0x35
+	OpDNSCategory   byte = 0x61
+	OpDNSUpdateZone byte = 0x30
 )
 
 // =============================================================================
@@ -112,6 +107,37 @@ const (
 
 // The QUIC payload codec keys on EXACT Go field names and ignores codec/json
 // struct tags, so these field names — not the tags — are the wire contract.
+
+type quicDNSGetZoneReq struct {
+	Zone string `codec:"zone"`
+}
+
+type quicDNSZone struct {
+	ID          uint64      `codec:"id"`
+	Name        string      `codec:"name"`
+	TTL         uint32      `codec:"ttl"`
+	Description string      `codec:"description"`
+	Internal    bool        `codec:"internal"`
+	RecordCount int         `codec:"record_count"`
+	SOA         *quicDNSSOA `codec:"soa"`
+}
+
+type quicDNSSOA struct {
+	Name       string `codec:"name"`
+	MName      string `codec:"mname"`
+	RName      string `codec:"rname"`
+	Serial     uint32 `codec:"serial"`
+	Refresh    uint32 `codec:"refresh"`
+	Retry      uint32 `codec:"retry"`
+	Expire     uint32 `codec:"expire"`
+	MinimumTTL uint32 `codec:"minimum_ttl"`
+	TTL        uint32 `codec:"ttl"`
+}
+
+type quicDNSGetZoneResp struct {
+	Zone      *quicDNSZone `codec:"zone"`
+	Timestamp int64        `codec:"timestamp"`
+}
 
 type quicDNSGetRecordReq struct {
 	Zone       string `codec:"zone"`
@@ -131,6 +157,22 @@ type quicDNSGetRecordResp struct {
 	Record    *quicDNSRecord `codec:"record"`
 	Zone      string         `codec:"zone"`
 	Timestamp int64          `codec:"timestamp"`
+}
+
+type quicDNSUpdateRecordReq struct {
+	Zone       string `codec:"zone"`
+	Name       string `codec:"name"`
+	RecordType string `codec:"record_type"`
+	Value      string `codec:"value"`
+	TTL        int    `codec:"ttl"`
+	Priority   uint16 `codec:"priority"`
+}
+
+type quicDNSUpdateRecordResp struct {
+	Success   bool   `codec:"success"`
+	Zone      string `codec:"zone"`
+	Name      string `codec:"name"`
+	Timestamp int64  `codec:"timestamp"`
 }
 
 // =============================================================================
@@ -506,88 +548,41 @@ func (q *QUICAdapter) CreateZone(ctx context.Context, opts CreateZoneOptions) (*
 	}, nil
 }
 
-// sendDNSCategory sends req under OpDNSCategory with sub-opcode sub, the
-// pb request message after payload[0], and decodes the pb reply into out
-// when out is not nil.
-func (q *QUICAdapter) sendDNSCategory(ctx context.Context, sub byte, op string, req, out interface{}) error {
-	body, err := encodePayload(req)
-	if err != nil {
-		return ErrQUICEncodeFailed{Operation: op, Err: err}
-	}
-	resp, err := q.sendRaw(ctx, OpDNSCategory, append([]byte{sub}, body...))
-	if err != nil {
-		return err
-	}
-	if out == nil {
-		return nil
-	}
-	if err := decodePayload(resp.Payload, out); err != nil {
-		return ErrQUICDecodeFailed{Operation: op, Err: err}
-	}
-	return nil
-}
-
-// GetZone retrieves a DNS zone (OpDNSCategory 0x61, sub-opcode 0x31,
-// pb GetZoneRequest).
+// GetZone retrieves a DNS zone (0x27, daemon-native flat).
 func (q *QUICAdapter) GetZone(ctx context.Context, zoneName string) (*GetZoneResult, error) {
-	var result pb.GetZoneResponse
-	if err := q.sendDNSCategory(ctx, OpDNSGetZoneRPC, "GetZone", &pb.GetZoneRequest{Name: zoneName}, &result); err != nil {
+	resp, err := q.sendRequest(ctx, OpDNSGetZone, &quicDNSGetZoneReq{Zone: zoneName})
+	if err != nil {
 		return nil, err
 	}
-	zone := result.GetZone()
-	if zone == nil {
-		return nil, ErrQUICDecodeFailed{Operation: "GetZone", Err: ErrQUICMissingZone{}}
+	var result quicDNSGetZoneResp
+	if err := decodePayload(resp.Payload, &result); err != nil {
+		return nil, ErrQUICDecodeFailed{Operation: "GetZone", Err: err}
+	}
+	if result.Zone == nil {
+		return nil, ErrQUICDecodeFailed{Operation: "GetZone", Err: fmt.Errorf("empty zone")}
 	}
 	out := &GetZoneResult{
-		Name:        zone.GetName(),
-		ID:          fmt.Sprintf("%d", zone.GetId()),
-		TTL:         zone.GetTtl(),
-		Description: zone.GetDescription(),
-		Internal:    zone.GetInternal(),
-		RecordCount: countRecords(zone.GetRecords()),
+		Name:        result.Zone.Name,
+		ID:          fmt.Sprintf("%d", result.Zone.ID),
+		TTL:         result.Zone.TTL,
+		Description: result.Zone.Description,
+		Internal:    result.Zone.Internal,
+		RecordCount: result.Zone.RecordCount,
 	}
-	if soa := zone.GetRecords().GetSoa(); soa != nil {
+	if soa := result.Zone.SOA; soa != nil {
 		out.SOA = &SOARecordInfo{
-			Name:       soa.GetName(),
-			MName:      soa.GetMname(),
-			RName:      soa.GetRname(),
-			Serial:     soa.GetSerial(),
-			Refresh:    soa.GetRefresh(),
-			Retry:      soa.GetRetry(),
-			Expire:     soa.GetExpire(),
-			MinimumTTL: soa.GetMinimumTtl(),
-			TTL:        soa.GetTtl(),
+			Name:       soa.Name,
+			MName:      soa.MName,
+			RName:      soa.RName,
+			Serial:     soa.Serial,
+			Refresh:    soa.Refresh,
+			Retry:      soa.Retry,
+			Expire:     soa.Expire,
+			MinimumTTL: soa.MinimumTTL,
+			TTL:        soa.TTL,
 		}
 	}
 	return out, nil
-}
-
-// SignZone signs a zone with DNSSEC (OpDNSCategory 0x61, sub-opcode 0x33).
-func (q *QUICAdapter) SignZone(ctx context.Context, req *pb.SignZoneRequest) (*pb.SignZoneResponse, error) {
-	var out pb.SignZoneResponse
-	if err := q.sendDNSCategory(ctx, OpDNSSignZone, "SignZone", req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// GetDNSSECStatus reads a zone's DNSSEC status (OpDNSCategory 0x61,
-// sub-opcode 0x34).
-func (q *QUICAdapter) GetDNSSECStatus(ctx context.Context, req *pb.GetDNSSECStatusRequest) (*pb.GetDNSSECStatusResponse, error) {
-	var out pb.GetDNSSECStatusResponse
-	if err := q.sendDNSCategory(ctx, OpDNSGetDNSSECStatus, "GetDNSSECStatus", req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// Register registers a domain (OpDNSCategory 0x61, sub-opcode 0x35).
-func (q *QUICAdapter) Register(ctx context.Context, req *pb.RegisterRequest) (*pb.RegisterResponse, error) {
-	var out pb.RegisterResponse
-	if err := q.sendDNSCategory(ctx, OpDNSRegister, "Register", req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
 }
 
 // UpdateZone changes a zone's TTL and description (OpDNSCategory 0x61,
@@ -721,23 +716,23 @@ func (q *QUICAdapter) GetRecord(ctx context.Context, name string, recordType str
 	}, nil
 }
 
-// UpdateRecord updates a DNS record (OpDNSCategory 0x61, sub-opcode 0x32,
-// pb UpdateRecordRequest, as the gRPC adapter sends it). The reply's zone
-// is not read: like the flat record replies it may carry the oneof.
+// UpdateRecord updates a DNS record (0x22, daemon-native flat).
 func (q *QUICAdapter) UpdateRecord(ctx context.Context, opts UpdateRecordOptions) (*UpdateRecordResult, error) {
-	rec := buildProtoRecordMessage(AddRecordOptions{
-		ZoneName:   opts.ZoneName,
+	req := &quicDNSUpdateRecordReq{
+		Zone:       opts.ZoneName,
 		Name:       opts.Name,
 		RecordType: opts.RecordType,
 		Value:      opts.Value,
-		TTL:        opts.TTL,
+		TTL:        int(opts.TTL),
 		Priority:   opts.Priority,
-		Weight:     opts.Weight,
-		Port:       opts.Port,
-	})
-	req := &pb.UpdateRecordRequest{ZoneName: opts.ZoneName, OldRecord: rec, NewRecord: rec}
-	if err := q.sendDNSCategory(ctx, OpDNSUpdateRecordRPC, "UpdateRecord", req, nil); err != nil {
+	}
+	resp, err := q.sendRequest(ctx, OpDNSUpdateRecord, req)
+	if err != nil {
 		return nil, err
+	}
+	var result quicDNSUpdateRecordResp
+	if err := decodePayload(resp.Payload, &result); err != nil {
+		return nil, ErrQUICDecodeFailed{Operation: "UpdateRecord", Err: err}
 	}
 	return &UpdateRecordResult{
 		Name:       opts.Name,

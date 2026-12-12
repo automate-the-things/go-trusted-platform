@@ -22,25 +22,4 @@ const (
 	// OpDNSUpdateZone changes a zone's TTL and description
 	// (gRPC DNSService.UpdateZone).
 	OpDNSUpdateZone byte = 0x30
-
-	// OpDNSGetZoneRPC reads one zone with its records (gRPC
-	// DNSService.GetZone). The flat OpDNSGetZone (0x27) keeps its own wire
-	// message; this sub-opcode carries the platform.v1 message.
-	OpDNSGetZoneRPC byte = 0x31
-
-	// OpDNSUpdateRecordRPC replaces one record (gRPC
-	// DNSService.UpdateRecord). The flat OpDNSUpdateRecord (0x22) keeps its
-	// own wire message; this sub-opcode carries the platform.v1 message.
-	OpDNSUpdateRecordRPC byte = 0x32
-
-	// OpDNSSignZone signs a zone with DNSSEC (gRPC DNSService.SignZone).
-	OpDNSSignZone byte = 0x33
-
-	// OpDNSGetDNSSECStatus reads a zone's DNSSEC state (gRPC
-	// DNSService.GetDNSSECStatus).
-	OpDNSGetDNSSECStatus byte = 0x34
-
-	// OpDNSRegister registers a host name and address (gRPC
-	// DNSService.Register).
-	OpDNSRegister byte = 0x35
 )

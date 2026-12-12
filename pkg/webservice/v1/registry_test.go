@@ -19,7 +19,6 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/sha512"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
@@ -99,7 +98,6 @@ func TestNewEnrollmentHookProfileService_ReturnsService(t *testing.T) {
 type mockTLSARegistrar struct {
 	addedRecords []*dnsentities.TLSARecord
 	addedZones   []string
-	addedCtxs    []context.Context
 	shouldError  bool
 }
 
@@ -109,7 +107,6 @@ func (m *mockTLSARegistrar) AddTLSARecord(ctx context.Context, zoneName string, 
 	}
 	m.addedRecords = append(m.addedRecords, record)
 	m.addedZones = append(m.addedZones, zoneName)
-	m.addedCtxs = append(m.addedCtxs, ctx)
 	return nil
 }
 
@@ -155,7 +152,7 @@ func TestNewTLSAGenerationHook_CreatesValidHook(t *testing.T) {
 	}
 	zoneName := "example.com."
 
-	hook := NewTLSAGenerationHook(dnsService, daneConfig, []string{zoneName}, logger)
+	hook := NewTLSAGenerationHook(dnsService, daneConfig, zoneName, logger)
 
 	if hook == nil {
 		t.Fatal("expected hook to be non-nil")
@@ -176,7 +173,7 @@ func TestNewTLSAGenerationHook_GeneratesTLSARecord(t *testing.T) {
 	}
 	zoneName := "example.com."
 
-	hook := NewTLSAGenerationHook(dnsService, daneConfig, []string{zoneName}, logger)
+	hook := NewTLSAGenerationHook(dnsService, daneConfig, zoneName, logger)
 
 	// Create a test certificate
 	cert, err := createTestCertificate("www.example.com", nil)
@@ -247,7 +244,7 @@ func TestNewTLSAGenerationHook_UsesDNSNameAsFallback(t *testing.T) {
 	}
 	zoneName := "example.com."
 
-	hook := NewTLSAGenerationHook(dnsService, daneConfig, []string{zoneName}, logger)
+	hook := NewTLSAGenerationHook(dnsService, daneConfig, zoneName, logger)
 
 	// Create a test certificate with empty CN but with DNS SANs
 	cert, err := createTestCertificate("", []string{"api.example.com", "www.example.com"})
@@ -293,7 +290,7 @@ func TestNewTLSAGenerationHook_SkipsNilCertificate(t *testing.T) {
 	}
 	zoneName := "example.com."
 
-	hook := NewTLSAGenerationHook(dnsService, daneConfig, []string{zoneName}, logger)
+	hook := NewTLSAGenerationHook(dnsService, daneConfig, zoneName, logger)
 
 	ctx := &trustedca.ACMEOrderFinalizeHookContext{
 		Certificate: nil,
@@ -321,7 +318,7 @@ func TestNewTLSAGenerationHook_SkipsNoHostname(t *testing.T) {
 	}
 	zoneName := "example.com."
 
-	hook := NewTLSAGenerationHook(dnsService, daneConfig, []string{zoneName}, logger)
+	hook := NewTLSAGenerationHook(dnsService, daneConfig, zoneName, logger)
 
 	// Create a certificate with neither CN nor DNS SANs
 	cert, err := createTestCertificate("", nil)
@@ -355,7 +352,7 @@ func TestNewTLSAGenerationHook_HandlesAddError(t *testing.T) {
 	}
 	zoneName := "example.com."
 
-	hook := NewTLSAGenerationHook(dnsService, daneConfig, []string{zoneName}, logger)
+	hook := NewTLSAGenerationHook(dnsService, daneConfig, zoneName, logger)
 
 	cert, err := createTestCertificate("www.example.com", nil)
 	if err != nil {
@@ -384,7 +381,7 @@ func TestNewTLSAGenerationHook_UsesDefaultValues(t *testing.T) {
 	}
 	zoneName := "example.com."
 
-	hook := NewTLSAGenerationHook(dnsService, daneConfig, []string{zoneName}, logger)
+	hook := NewTLSAGenerationHook(dnsService, daneConfig, zoneName, logger)
 
 	cert, err := createTestCertificate("www.example.com", nil)
 	if err != nil {
@@ -439,7 +436,7 @@ func TestNewTLSAGenerationHook_CorrectSPKIHash(t *testing.T) {
 	}
 	zoneName := "example.com."
 
-	hook := NewTLSAGenerationHook(dnsService, daneConfig, []string{zoneName}, logger)
+	hook := NewTLSAGenerationHook(dnsService, daneConfig, zoneName, logger)
 
 	cert, err := createTestCertificate("www.example.com", nil)
 	if err != nil {
@@ -471,135 +468,6 @@ func TestNewTLSAGenerationHook_CorrectSPKIHash(t *testing.T) {
 
 	if record.Data != expectedHashHex {
 		t.Errorf("expected hash %s, got %s", expectedHashHex, record.Data)
-	}
-}
-
-// expectedTLSAData computes RFC 6698 association data independently of the
-// code under test: selector 0 is the whole certificate, 1 the SPKI; matching
-// type 0 is the bytes themselves, 1 SHA-256, 2 SHA-512.
-func expectedTLSAData(t *testing.T, cert *x509.Certificate, selector, matchingType uint8) string {
-	t.Helper()
-	var content []byte
-	switch selector {
-	case 0:
-		content = cert.Raw
-	case 1:
-		content = cert.RawSubjectPublicKeyInfo
-	default:
-		t.Fatalf("unexpected selector %d", selector)
-	}
-	switch matchingType {
-	case 0:
-		return hex.EncodeToString(content)
-	case 1:
-		sum := sha256.Sum256(content)
-		return hex.EncodeToString(sum[:])
-	case 2:
-		sum := sha512.Sum512(content)
-		return hex.EncodeToString(sum[:])
-	}
-	t.Fatalf("unexpected matching type %d", matchingType)
-	return ""
-}
-
-// TestNewTLSAGenerationHook_DataFollowsSelectorAndMatchingType proves the
-// published record matches the certificate under the parameters it carries:
-// a record that says SHA-512 holds a SHA-512 digest. Zero in the
-// configuration means "unset" and takes the hook's default (selector 1,
-// matching type 1), as before.
-func TestNewTLSAGenerationHook_DataFollowsSelectorAndMatchingType(t *testing.T) {
-	cert, err := createTestCertificate("www.example.com", nil)
-	if err != nil {
-		t.Fatalf("failed to create test certificate: %v", err)
-	}
-	for _, selector := range []uint8{0, 1} {
-		for _, matchingType := range []uint8{0, 1, 2} {
-			dnsService := &mockTLSARegistrar{}
-			daneConfig := &dns.DANEConfig{
-				Enabled:             true,
-				AutoGenerate:        true,
-				DefaultSelector:     selector,
-				DefaultMatchingType: matchingType,
-			}
-			hook := NewTLSAGenerationHook(dnsService, daneConfig, []string{"example.com."}, slog.Default())
-			if err := hook(&trustedca.ACMEOrderFinalizeHookContext{Certificate: cert}); err != nil {
-				t.Fatalf("selector %d matching %d: hook returned error: %v", selector, matchingType, err)
-			}
-			if len(dnsService.addedRecords) != 1 {
-				t.Fatalf("selector %d matching %d: expected 1 record, got %d",
-					selector, matchingType, len(dnsService.addedRecords))
-			}
-			record := dnsService.addedRecords[0]
-			wantSelector, wantMatching := selector, matchingType
-			if wantSelector == 0 {
-				wantSelector = 1
-			}
-			if wantMatching == 0 {
-				wantMatching = 1
-			}
-			if record.Selector != wantSelector || record.MatchingType != wantMatching {
-				t.Fatalf("selector %d matching %d: record carries %d/%d, want %d/%d",
-					selector, matchingType, record.Selector, record.MatchingType, wantSelector, wantMatching)
-			}
-			want := expectedTLSAData(t, cert, record.Selector, record.MatchingType)
-			if record.Data != want {
-				t.Errorf("selector %d matching %d: data %s does not match the certificate (want %s)",
-					selector, matchingType, record.Data, want)
-			}
-		}
-	}
-}
-
-// TestNewTLSAGenerationHook_ZoneFollowsHostname proves the record goes to the
-// configured zone the hostname falls under, not always the first zone, and
-// that the hook passes the finalize request's context to the DNS service.
-func TestNewTLSAGenerationHook_ZoneFollowsHostname(t *testing.T) {
-	zones := []string{"internal.example.", "example.com."}
-	cases := []struct {
-		hostname string
-		wantZone string
-	}{
-		{"www.example.com", "example.com."},
-		{"node1.internal.example", "internal.example."},
-		{"example.com", "example.com."},
-	}
-	type ctxKey struct{}
-	for _, tc := range cases {
-		dnsService := &mockTLSARegistrar{}
-		hook := NewTLSAGenerationHook(dnsService, &dns.DANEConfig{Enabled: true, AutoGenerate: true}, zones, slog.Default())
-		cert, err := createTestCertificate(tc.hostname, nil)
-		if err != nil {
-			t.Fatalf("failed to create test certificate: %v", err)
-		}
-		reqCtx := context.WithValue(context.Background(), ctxKey{}, tc.hostname)
-		if err := hook(&trustedca.ACMEOrderFinalizeHookContext{Context: reqCtx, Certificate: cert}); err != nil {
-			t.Fatalf("%s: hook returned error: %v", tc.hostname, err)
-		}
-		if len(dnsService.addedZones) != 1 || dnsService.addedZones[0] != tc.wantZone {
-			t.Fatalf("%s: expected zone %s, got %v", tc.hostname, tc.wantZone, dnsService.addedZones)
-		}
-		if got := dnsService.addedCtxs[0].Value(ctxKey{}); got != tc.hostname {
-			t.Errorf("%s: AddTLSARecord did not receive the hook's request context", tc.hostname)
-		}
-	}
-}
-
-// TestNewTLSAGenerationHook_NoZoneForHostname proves a hostname under no
-// configured zone publishes nothing, and issuance still succeeds.
-func TestNewTLSAGenerationHook_NoZoneForHostname(t *testing.T) {
-	dnsService := &mockTLSARegistrar{}
-	hook := NewTLSAGenerationHook(dnsService, &dns.DANEConfig{Enabled: true, AutoGenerate: true},
-		[]string{"internal.example.", "example.com."}, slog.Default())
-	cert, err := createTestCertificate("www.other.org", nil)
-	if err != nil {
-		t.Fatalf("failed to create test certificate: %v", err)
-	}
-	if err := hook(&trustedca.ACMEOrderFinalizeHookContext{Certificate: cert}); err != nil {
-		t.Fatalf("hook returned error: %v", err)
-	}
-	if len(dnsService.addedRecords) != 0 {
-		t.Errorf("expected no record for a hostname under no zone, got %v in %v",
-			dnsService.addedRecords, dnsService.addedZones)
 	}
 }
 

@@ -103,10 +103,7 @@ func (s *DNSServiceServer) CreateZone(ctx context.Context, req *platformv1.Creat
 		},
 	}
 
-	if err := s.service.CreateZoneFrom(ctx, zone); err != nil {
-		if errors.Is(err, dns.ErrZoneAlreadyExists) {
-			return nil, status.Error(codes.AlreadyExists, err.Error())
-		}
+	if err := s.service.Save(ctx, zone); err != nil {
 		s.logger.Error("failed to create zone", slog.String("zone", req.GetName()), slog.String("error", err.Error()))
 		return nil, status.Error(codes.Internal, err.Error())
 	}

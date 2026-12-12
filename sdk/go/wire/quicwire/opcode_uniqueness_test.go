@@ -343,22 +343,6 @@ func TestQUICOpcodes_DNSCategoryLayout(t *testing.T) {
 	if OpDNSUpdateZone != 0x30 {
 		t.Errorf("OpDNSUpdateZone = 0x%02X, want 0x30", OpDNSUpdateZone)
 	}
-	subs := []struct {
-		name string
-		got  byte
-		want byte
-	}{
-		{"OpDNSGetZoneRPC", OpDNSGetZoneRPC, 0x31},
-		{"OpDNSUpdateRecordRPC", OpDNSUpdateRecordRPC, 0x32},
-		{"OpDNSSignZone", OpDNSSignZone, 0x33},
-		{"OpDNSGetDNSSECStatus", OpDNSGetDNSSECStatus, 0x34},
-		{"OpDNSRegister", OpDNSRegister, 0x35},
-	}
-	for _, s := range subs {
-		if s.got != s.want {
-			t.Errorf("%s = 0x%02X, want 0x%02X", s.name, s.got, s.want)
-		}
-	}
 	if len(dnsSubs) == 0 {
 		t.Fatal("no DNS sub-opcodes parsed from dns_opcodes.go")
 	}
