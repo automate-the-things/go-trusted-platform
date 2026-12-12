@@ -243,6 +243,37 @@ func TestIAMAdminRoleBinder_UserLookupFailure(t *testing.T) {
 	}
 }
 
+// truncatingUsers answers one full page of other users with no next-page
+// token, as a transport that ignores paging would.
+type truncatingUsers struct{ fakeUsers }
+
+func (u *truncatingUsers) List(context.Context, string, *iamsdk.ListUsersRequest) (*iamsdk.ListUsersResponse, error) {
+	users := make([]iamsdk.User, adminBinderUserPageSize)
+	for i := range users {
+		users[i] = iamsdk.User{ID: "u-other", Username: "other"}
+	}
+	return &iamsdk.ListUsersResponse{Users: users}, nil
+}
+
+func TestIAMAdminRoleBinder_TruncatedListingFailsClosed(t *testing.T) {
+	users := &truncatingUsers{}
+	iam := &truncatingIAM{fakeIAM: newFakeIAM(nil), users: users}
+	err := (&iamAdminRoleBinder{iam: iam}).BindAdminRole(context.Background(), "system", "admin")
+	if err == nil {
+		t.Fatal("BindAdminRole on a truncated listing = nil, want an error")
+	}
+	if len(users.created) != 0 || len(users.assigned) != 0 {
+		t.Errorf("created %v, assigned %v; want no change on a truncated listing", users.created, users.assigned)
+	}
+}
+
+type truncatingIAM struct {
+	*fakeIAM
+	users *truncatingUsers
+}
+
+func (f *truncatingIAM) User() iamsdk.UserClient { return f.users }
+
 func TestPlatformAdminRoleBinder_NilWithoutARemoteIAM(t *testing.T) {
 	cases := map[string]*app.App{
 		"nil app":             nil,

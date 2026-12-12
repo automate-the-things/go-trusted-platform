@@ -19,6 +19,7 @@ import (
 	"slices"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
@@ -28,6 +29,10 @@ import (
 // IAM SDK, creating the user when it does not exist yet.
 type iamAdminRoleBinder struct {
 	iam iamsdk.Client
+	// email is the configured firstboot admin email (app AdminEmail). It
+	// is sent when the binder has to create the user: the pinned SDK gRPC
+	// transport refuses a User Create without an email.
+	email string
 }
 
 // BindAdminRole makes username in tenantID hold the tenant's admin role. It
@@ -42,7 +47,7 @@ func (b *iamAdminRoleBinder) BindAdminRole(ctx context.Context, tenantID, userna
 		return fmt.Errorf("find user %q in tenant %q: %w", username, tenantID, err)
 	}
 	if user == nil {
-		req := &iamsdk.CreateUserRequest{Username: username, Roles: []string{roleID}}
+		req := &iamsdk.CreateUserRequest{Username: username, Email: b.email, Roles: []string{roleID}}
 		if _, err := b.iam.User().Create(ctx, tenantID, req); err != nil {
 			return fmt.Errorf("create user %q in tenant %q with role %q: %w", username, tenantID, roleID, err)
 		}
@@ -64,7 +69,9 @@ const adminBinderUserPageSize = 100
 // has none. It scans User().List page by page and stops at the first match:
 // the pinned go-quicbaas gRPC transport dispatches List but not
 // FindByUsername, and the remote backend reaches IAM over that transport.
-// A failing page returns its error.
+// A failing page returns its error, and a full page with no next-page
+// token fails closed: the listing may hide the user, and creating it again
+// would be a duplicate.
 func (b *iamAdminRoleBinder) findUser(ctx context.Context, tenantID, username string) (*iamsdk.User, error) {
 	req := &iamsdk.ListUsersRequest{PageSize: adminBinderUserPageSize}
 	seen := map[string]bool{}
@@ -82,6 +89,10 @@ func (b *iamAdminRoleBinder) findUser(ctx context.Context, tenantID, username st
 			}
 		}
 		next := resp.Pagination.NextPageToken
+		if next == "" && len(resp.Users) >= adminBinderUserPageSize {
+			return nil, sdkerrors.NewUnavailable("iam.User.List",
+				"the user listing of tenant "+tenantID+" was truncated at a full page with no next-page token; cannot tell whether user "+username+" exists")
+		}
 		if next == "" || seen[next] {
 			return nil, nil
 		}

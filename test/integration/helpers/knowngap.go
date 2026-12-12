@@ -76,9 +76,8 @@ const SecretsUpdateStatusGapIssue = "go-quicbaas #1544"
 var knownGapAdapters = map[string]bool{"Unix": true, "CLI": true, "gRPC-UDS": true}
 
 // knownGapAdapter reports whether adapter reaches the embedded transport.
-// With mTLS gRPC dropped (grpcdrop.go, #3000) the daemon's REST IAM
-// backend is the embedded transport too, and its handleError writes the
-// embedded unknown-method error as a 501 whose body carries that text.
+// REST is never a known gap, with or without the mTLS gRPC drop
+// (grpcdrop.go, #3000): its legs of these methods passed on main.
 func knownGapAdapter(adapter string) bool {
 	return knownGapAdapters[adapter]
 }

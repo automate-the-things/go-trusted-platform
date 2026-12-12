@@ -90,7 +90,7 @@ func PlatformAdminRoleBinder(a *app.App) AdminRoleBinder {
 	if sdk == nil {
 		return nil
 	}
-	return &iamAdminRoleBinder{iam: sdk.Identity().IAM()}
+	return &iamAdminRoleBinder{iam: sdk.Identity().IAM(), email: a.AdminEmail}
 }
 
 // WireSDKBackends gives a daemon's ceremony service its production backend on
