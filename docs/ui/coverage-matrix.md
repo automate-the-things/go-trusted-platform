@@ -320,22 +320,22 @@ The platformctl view gates each control on the connection only; the daemon's per
 | `PlatformIAMService.DeleteRole` | `DELETE /roles/{id}` | `(dashboard)/iam/roles/page.tsx`<br>`(dashboard)/iam/users/[id]/page.tsx` | - | `real-server/iam-access-port.spec.ts` | covered |
 | `PlatformIAMService.AssignRole` | - | `(dashboard)/iam/users/[id]/page.tsx`<br>`(dashboard)/tenant/members/page.tsx` | - | `real-server/iam-access-port.spec.ts`<br>`tenant-management.spec.ts` | covered |
 | `PlatformIAMService.RevokeRole` | - | `(dashboard)/iam/users/[id]/page.tsx` | - | `real-server/iam-access-port.spec.ts` | covered |
-| `PlatformIAMService.CreateGroup` | `POST /groups` | `(dashboard)/iam/groups/new/page.tsx` | - | - | partial |
-| `PlatformIAMService.GetGroup` | `GET /groups/{id}` | `(dashboard)/iam/groups/[id]/page.tsx` | - | - | partial |
+| `PlatformIAMService.CreateGroup` | `POST /groups` | `(dashboard)/iam/groups/new/page.tsx` | `Groups.svelte` | `real-server/iam-groups-members.spec.ts` | covered |
+| `PlatformIAMService.GetGroup` | `GET /groups/{id}` | `(dashboard)/iam/groups/[id]/page.tsx` | `Groups.svelte` | `real-server/iam-groups-members.spec.ts` | covered |
 | `PlatformIAMService.ListGroups` | `GET /groups` | `(dashboard)/iam/groups/page.tsx`<br>`(dashboard)/iam/permissions/page.tsx` | - | `real-server/iam-access-port.spec.ts` | covered |
-| `PlatformIAMService.UpdateGroup` | `PUT /groups/{id}` | `(dashboard)/iam/groups/[id]/page.tsx`<br>`(dashboard)/iam/groups/new/page.tsx`<br>`(dashboard)/iam/groups/page.tsx` (+1) (read-only) | - | - | partial |
+| `PlatformIAMService.UpdateGroup` | `PUT /groups/{id}` | `(dashboard)/iam/groups/[id]/group-detail-client.tsx` | `Groups.svelte` | `real-server/iam-groups-members.spec.ts` | covered |
 | `PlatformIAMService.DeleteGroup` | `DELETE /groups/{id}` | `(dashboard)/iam/groups/[id]/page.tsx`<br>`(dashboard)/iam/groups/page.tsx` | - | `real-server/iam-access-port.spec.ts` | covered |
-| `PlatformIAMService.AddGroupMember` | `POST /groups/{id}/members/{user}` | `(dashboard)/iam/groups/[id]/group-detail-client.tsx` | - | `real-server/iam-groups-members.spec.ts` | blocked: integration |
-| `PlatformIAMService.RemoveGroupMember` | `DELETE /groups/{id}/members/{user}` | `(dashboard)/iam/groups/[id]/group-detail-client.tsx` | - | `real-server/iam-groups-members.spec.ts` | blocked: integration |
-| `PlatformIAMService.CheckPermission` | `POST /permissions/check` | `(dashboard)/iam/permissions/page.tsx` | - | `real-server/iam-groups-members.spec.ts` | blocked: integration |
+| `PlatformIAMService.AddGroupMember` | `POST /groups/{id}/members/{user}` | `(dashboard)/iam/groups/[id]/group-detail-client.tsx` | `Groups.svelte` | `real-server/iam-groups-members.spec.ts` | blocked: integration |
+| `PlatformIAMService.RemoveGroupMember` | `DELETE /groups/{id}/members/{user}` | `(dashboard)/iam/groups/[id]/group-detail-client.tsx` | `Groups.svelte` | `real-server/iam-groups-members.spec.ts` | blocked: integration |
+| `PlatformIAMService.CheckPermission` | `POST /permissions/check` | `(dashboard)/iam/permissions/page.tsx` | `Permissions.svelte` | `real-server/iam-groups-members.spec.ts` | blocked: integration |
 | `PlatformIAMService.CreateToken` | - | - | - | - | missing |
 | `PlatformIAMService.RevokeToken` | - | - | - | - | missing |
-| `PlatformIAMService.VerifyToken` | - | - | - | - | missing |
-| `PlatformIAMService.CreateTenant` | `POST /tenants` | `(dashboard)/iam/tenants/page.tsx` | - | `real-server/iam-groups-members.spec.ts` | covered |
-| `PlatformIAMService.GetTenant` | `GET /tenants/{tenant}` | - | - | - | missing |
-| `PlatformIAMService.ListTenants` | `GET /tenants` | `(dashboard)/iam/tenants/page.tsx` | - | `real-server/iam-groups-members.spec.ts` | covered |
-| `PlatformIAMService.UpdateTenant` | `PUT /tenants/{tenant}` | - | - | - | missing |
-| `PlatformIAMService.DeleteTenant` | `DELETE /tenants/{tenant}` | `(dashboard)/iam/tenants/page.tsx` | - | `real-server/iam-groups-members.spec.ts` | covered |
+| `PlatformIAMService.VerifyToken` | `POST /tokens/verify` | `(dashboard)/iam/tokens/verify-token-card.tsx` | `Tokens.svelte` | `real-server/iam-token-verify.spec.ts` | covered |
+| `PlatformIAMService.CreateTenant` | `POST /tenants` | `(dashboard)/iam/tenants/page.tsx` | `Tenants.svelte` | `real-server/iam-groups-members.spec.ts` | covered |
+| `PlatformIAMService.GetTenant` | `GET /tenants/{tenant}` | `(dashboard)/iam/tenants/page.tsx` | `Tenants.svelte` | `real-server/iam-groups-members.spec.ts` | covered |
+| `PlatformIAMService.ListTenants` | `GET /tenants` | `(dashboard)/iam/tenants/page.tsx` | `Tenants.svelte` | `real-server/iam-groups-members.spec.ts` | covered |
+| `PlatformIAMService.UpdateTenant` | `PUT /tenants/{tenant}` | `(dashboard)/iam/tenants/page.tsx` | `Tenants.svelte` | `real-server/iam-groups-members.spec.ts` | covered |
+| `PlatformIAMService.DeleteTenant` | `DELETE /tenants/{tenant}` | `(dashboard)/iam/tenants/page.tsx` | `Tenants.svelte` | `real-server/iam-groups-members.spec.ts` | covered |
 | `PlatformIAMService.CreatePolicy` | `POST /policies` | `(dashboard)/iam/policies/new/page.tsx` | - | - | partial |
 | `PlatformIAMService.GetPolicy` | `GET /policies/{id}` | `(dashboard)/iam/policies/[name]/page.tsx` | - | - | partial |
 | `PlatformIAMService.ListPolicies` | `GET /policies` | `(dashboard)/iam/permissions/page.tsx`<br>`(dashboard)/iam/policies/page.tsx` | - | `real-server/iam-access-port.spec.ts` | covered |
@@ -749,7 +749,7 @@ The platformctl view gates each control on the connection only; the daemon's per
 | EABService | 11 | 0 | 11 | 0 | 0 | 0 |
 | FIDO2Service | 5 | 0 | 0 | 0 | 5 | 0 |
 | GatewayService | 29 | 7 | 6 | 16 | 0 | 0 |
-| PlatformIAMService | 41 | 23 | 8 | 7 | 0 | 3 |
+| PlatformIAMService | 41 | 25 | 6 | 7 | 0 | 3 |
 | IDevIDService | 20 | 20 | 0 | 0 | 0 | 0 |
 | InvitationService | 7 | 7 | 0 | 0 | 0 | 0 |
 | KeyManagementService | 23 | 10 | 1 | 12 | 0 | 0 |
@@ -771,7 +771,7 @@ The platformctl view gates each control on the connection only; the daemon's per
 | TPMService | 31 | 26 | 5 | 0 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 14 | 8 | 0 | 1 | 0 |
-| **Total** | **532** | **322** | **45** | **78** | **53** | **34** |
+| **Total** | **532** | **324** | **43** | **78** | **53** | **34** |
 
 ## Proposed slices
 
@@ -792,7 +792,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 13. **EABService: Credential, CredentialByKeyID, CredentialQRCode, EnrollmentURL, CredentialUsed, ExpiredCredential**: 11 operations left (0 missing, 11 partial), pending the server-capabilities gate: #2050 slice 1 covered CreateCredential, GetCredential, ListCredentials, RevokeCredential and DeleteCredential, slice 2 covered GetCredentialByKeyID, ValidateCredential, GetCredentialQRCode and GetEnrollmentURL (`(dashboard)/ca/eab/page.tsx`, `real-server/eab.spec.ts`), and slice 3 covered MarkCredentialUsed and CleanupExpiredCredentials (`(dashboard)/ca/eab/page.tsx`, `real-server/eab.spec.ts`). All eleven are partial: the platformctl view gates on the connection only, not on the server's per-operation capability answer (no Go SDK capabilities client yet).
 14. **GatewayService (1/2): GatewayMode, GatewaySnapshot, GatewayAdmittedVTEP, BGPPeer, Prefix, IPAMPool…**: 15 operations (12 missing, 3 partial): SetGatewayMode, GetGatewaySnapshot, ListGatewaySnapshots, GetGatewayAdmittedVTEP, ListGatewayAdmittedVTEPs, ListBGPPeers, AnnouncePrefix, WithdrawPrefix, CreateIPAMPool, GetIPAMPool, UpdateIPAMPool, DeleteIPAMPool, AllocateIP, ReleaseIP, ListAllocations.
 15. **GatewayService (2/2): VIP, VIPBackend, LBStatus, NAT64Status, PerfFlow, PerfDatapath…**: 10 operations (10 missing, 0 partial): AddVIP, RemoveVIP, GetVIP, ListVIPs, SetVIPBackends, GetLBStatus, GetNAT64Status, GetPerfFlows, GetPerfDatapath, GetPerfConntrack.
-16. **PlatformIAMService (1/2): Group, GroupMember, Permission, Token, Tenant**: 8 operations (5 missing, 3 partial): CreateGroup, GetGroup, UpdateGroup, CreateToken, RevokeToken, VerifyToken, GetTenant, UpdateTenant. Reclassified by #2053 (6 operations): CreateTenant, ListTenants and DeleteTenant are covered by (dashboard)/iam/tenants/page.tsx; AddGroupMember, RemoveGroupMember and CheckPermission have their controls in (dashboard)/iam/groups/[id]/group-detail-client.tsx and (dashboard)/iam/permissions/page.tsx but are blocked: integration on the embedded backend; all six are visited by real-server/iam-groups-members.spec.ts.
+16. **PlatformIAMService (1/2): Group, GroupMember, Permission, Token, Tenant**: 2 operations (2 missing, 0 partial): CreateToken, RevokeToken. Reclassified by #2053 (12 operations): CreateGroup is covered by (dashboard)/iam/groups/new/page.tsx and GetGroup by (dashboard)/iam/groups/[id]/group-detail-client.tsx, both through real-server/iam-groups-members.spec.ts; UpdateGroup is covered by the Edit form of (dashboard)/iam/groups/[id]/group-detail-client.tsx; CreateTenant, GetTenant, ListTenants, UpdateTenant and DeleteTenant are covered by (dashboard)/iam/tenants/page.tsx; VerifyToken is covered by (dashboard)/iam/tokens/verify-token-card.tsx and real-server/iam-token-verify.spec.ts; AddGroupMember, RemoveGroupMember and CheckPermission have their controls in (dashboard)/iam/groups/[id]/group-detail-client.tsx and (dashboard)/iam/permissions/page.tsx but are blocked: integration on the embedded backend; the tenant and group operations are visited by real-server/iam-groups-members.spec.ts.
 17. **PlatformIAMService (2/2): Policy, App**: 7 operations (2 missing, 5 partial): CreatePolicy, GetPolicy, UpdatePolicy, ValidatePolicy, TestPolicy, GetApp, UpdateApp.
 18. **IDevIDService: IDevID, IAK, IAKCSR, LDevID, IDevIDCertificate, IAKCertificate…**: 0 operations left: all 12 operations of #2055 are covered (GenerateIAK, HasIAK, DeleteIAK, CreateIAKCSR, InstallIAKCertificate and DeleteIAKCertificate by (dashboard)/devices/idevid/iak/page.tsx, visited by real-server/idevid-iak.spec.ts; HasIDevID, InstallIDevIDCertificate, GetDeviceAttributes, FlushTransientContexts, ActivateCredential and CreateLDevID by (dashboard)/devices/idevid/identity/page.tsx, visited by real-server/idevid-identity.spec.ts) through the SDK IDevIDService.
 19. **InvitationService: Invitation, InvitationByToken, AcceptInvitation**: 0 operations left: all 3 operations of #2056 are covered. GetInvitation is covered (#2056) by the View Details action of (dashboard)/tenant/invitations/page.tsx through the SDK InvitationService, visited by real-server/invitations.spec.ts. GetInvitationByToken is covered (#2056) by the invitee summary on auth/webauthn/page.tsx (the invite link's join page), visited by real-server/invitation-accept.spec.ts. AcceptInvitation is covered (#2056) by the accept control of the invitee summary on auth/webauthn/page.tsx through the SDK InvitationService, visited by real-server/invitation-accept.spec.ts.

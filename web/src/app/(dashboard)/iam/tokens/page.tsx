@@ -30,6 +30,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Plus, Key, Clock, AlertCircle, Loader2, Copy, Check } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
+import { VerifyTokenCard } from './verify-token-card';
+import { TokenIssueCard } from './token-issue-card';
 import { Gated } from '@/components/features/capabilities/gated';
 import { NotEnabled } from '@/components/features/capabilities/not-enabled';
 import { useCapabilities } from '@/hooks/use-capabilities';
@@ -602,6 +604,12 @@ export default function TokensPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* VerifyToken (#2053): check a bearer token against the server. */}
+      <VerifyTokenCard />
+
+      {/* CreateToken and RevokeToken (#2053): the server answers 501, gated off with its reason. */}
+      <TokenIssueCard />
     </div>
   );
 }

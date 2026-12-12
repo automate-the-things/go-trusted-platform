@@ -28,5 +28,7 @@ func newGUIBindings(logger *slog.Logger) (*ConnectionBinding, []interface{}) {
 		NewInvitationBinding(logger, conn),
 		NewEABBinding(logger, conn),
 		NewRegistryBinding(logger, conn),
+		NewTenantBinding(logger, conn),
+		NewIAMBinding(logger, conn),
 	}
 }

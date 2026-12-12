@@ -275,6 +275,11 @@ func cov964Calls(s *cov964Set) []cov964Call {
 		{"IAM.CreateToken", func() error { return cov964Err(s.iam.CreateToken("t", "u", []string{"ca"}, 60)) }},
 		{"IAM.VerifyToken", func() error { return cov964Err(s.iam.VerifyToken("tok")) }},
 		{"IAM.CheckPermission", func() error { return cov964Err(s.iam.CheckPermission("t", "u", "read", "ca")) }},
+		{"IAM.CreateGroup", func() error { return cov964Err(s.iam.CreateGroup("t", "g", "G", "d")) }},
+		{"IAM.GetGroup", func() error { return cov964Err(s.iam.GetGroup("t", "g")) }},
+		{"IAM.UpdateGroup", func() error { return cov964Err(s.iam.UpdateGroup("t", "g", "G", "d")) }},
+		{"IAM.AddGroupMember", func() error { return cov964Err(s.iam.AddGroupMember("t", "g", "u")) }},
+		{"IAM.RemoveGroupMember", func() error { return cov964Err(s.iam.RemoveGroupMember("t", "g", "u")) }},
 		// IDevID.
 		{"IDevID.GenerateIDevID", func() error { return cov964Err(s.idevid.GenerateIDevID()) }},
 		{"IDevID.GetIDevIDInfo", func() error { return cov964Err(s.idevid.GetIDevIDInfo()) }},

@@ -52,6 +52,7 @@ import type {
   VerifyIAMTokenResponse,
   // Tenant types
   CreateIAMTenantRequest,
+  IAMTenantSettings,
   ListIAMTenantsRequest,
   UpdateIAMTenantRequest,
   IAMTenantResponse,
@@ -419,7 +420,55 @@ export class IAMService extends BaseService {
    * Verify token
    */
   async verifyToken(request: VerifyIAMTokenRequest): Promise<ApiResponse<VerifyIAMTokenResponse>> {
-    return this.client.post<VerifyIAMTokenResponse>(this.buildUrl('/auth/token/verify'), request);
+    // Server route: POST /api/v1/iam/tokens/verify with VerifyTokenRequest's
+    // body; the verdict is VerifyTokenResponse's snake_case fields
+    // (rest/iam/types.go).
+    const res = await this.client.post<VerifyTokenWire>(this.buildUrl('/tokens/verify'), {
+      token: request.token,
+    });
+    if (!res.success) {
+      return res as unknown as ApiResponse<VerifyIAMTokenResponse>;
+    }
+    // A success with no boolean verdict is an answer the server never gave,
+    // not an invalid token.
+    const w: VerifyTokenWire | null | undefined =
+      res.data !== null && typeof res.data === 'object' ? res.data : undefined;
+    if (!w || typeof w.valid !== 'boolean') {
+      return {
+        success: false,
+        error: {
+          code: ErrorCode.PARSE_ERROR,
+          message: 'the token verification answered no valid verdict',
+        },
+      };
+    }
+    // exactOptionalPropertyTypes: set the optional fields only when present.
+    const data: VerifyIAMTokenResponse = {
+      valid: w.valid,
+      timestamp: w.timestamp ?? '',
+    };
+    const userId = w.subject ?? w.userId;
+    const tenantId = w.tenant_id ?? w.tenantId;
+    const expiresAt = w.expires_at ?? w.expiresAt;
+    if (w.reason !== undefined) {
+      data.reason = w.reason;
+    }
+    if (userId !== undefined) {
+      data.userId = userId;
+    }
+    if (tenantId !== undefined) {
+      data.tenantId = tenantId;
+    }
+    if (w.scopes !== undefined) {
+      data.scopes = w.scopes;
+    }
+    if (w.roles !== undefined) {
+      data.roles = w.roles;
+    }
+    if (expiresAt !== undefined) {
+      data.expiresAt = expiresAt;
+    }
+    return { ...res, data };
   }
 
   // =========================================================================
@@ -430,7 +479,22 @@ export class IAMService extends BaseService {
    * Create a tenant
    */
   async createTenant(request: CreateIAMTenantRequest): Promise<ApiResponse<IAMTenantResponse>> {
-    return this.client.post<IAMTenantResponse>(this.buildUrl('/tenants'), request);
+    // rest/iam/types.go CreateTenantRequest reads its settings in snake_case.
+    const { settings, ...rest } = request;
+    const body = settings ? { ...rest, settings: this.tenantSettingsWire(settings) } : rest;
+    return this.client.post<IAMTenantResponse>(this.buildUrl('/tenants'), body);
+  }
+
+  /** Maps tenant settings to the server's TenantSettings JSON (max_users, mfa_required). */
+  private tenantSettingsWire(settings: IAMTenantSettings): Record<string, unknown> {
+    const wire: Record<string, unknown> = {};
+    if (settings.maxUsers !== undefined) {
+      wire.max_users = settings.maxUsers;
+    }
+    if (settings.mfaRequired !== undefined) {
+      wire.mfa_required = settings.mfaRequired;
+    }
+    return wire;
   }
 
   /**
@@ -478,9 +542,13 @@ export class IAMService extends BaseService {
    * Update a tenant
    */
   async updateTenant(request: UpdateIAMTenantRequest): Promise<ApiResponse<IAMTenantResponse>> {
+    // The tenant travels in the path; rest/iam/types.go UpdateTenantRequest
+    // reads only name and snake_case settings.
+    const { tenantId, settings, ...rest } = request;
+    const body = settings ? { ...rest, settings: this.tenantSettingsWire(settings) } : rest;
     return this.client.put<IAMTenantResponse>(
-      this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}`),
-      request
+      this.buildUrl(`/tenants/${this.encodePathSegment(tenantId)}`),
+      body
     );
   }
 
@@ -661,5 +729,20 @@ interface CheckPermissionWire {
   matchedRule?: string;
   evaluationTimeNs?: number;
   reason?: string;
+  timestamp?: string;
+}
+
+/** VerifyTokenResponse as the server writes it (rest/iam/types.go). */
+interface VerifyTokenWire {
+  valid?: boolean;
+  reason?: string;
+  subject?: string;
+  userId?: string;
+  tenant_id?: string;
+  tenantId?: string;
+  scopes?: string[];
+  roles?: string[];
+  expires_at?: number;
+  expiresAt?: number;
   timestamp?: string;
 }

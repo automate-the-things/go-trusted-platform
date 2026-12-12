@@ -1984,7 +1984,9 @@ func TestPXEOperatorRoutes_ScopeAloneDoesNotPassTheRoleGate(t *testing.T) {
 // It requires the count rather than merely the presence: rest/iam/router.go
 // registers each capability twice (docs/iam/api.md §2) — 34 flat routes and
 // 38 tenant-scoped ones — and a fixture that silently lost one tree would
-// otherwise pass the per-route assertions over the other.
+// otherwise pass the per-route assertions over the other. The flat tree
+// carries POST /tokens and DELETE /tokens/{id} (#2053, 501 until the IAM
+// service issues tokens) beside POST /tokens/verify.
 func iamRoutesUnderAudit(t *testing.T, router *mux.Router) []string {
 	t.Helper()
 

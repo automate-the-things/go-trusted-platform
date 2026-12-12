@@ -7,7 +7,7 @@ import { nav } from './stores/nav.svelte';
 // The binding names the desktop window binds (newGUIBindings in
 // cmd/platformctl/gui_bindings.go); TestGUIBindingNamesMatchFrontendE2E
 // keeps this line and the Go side in step.
-const GO_BOUND_BINDINGS = ['ConnectionBinding', 'DaemonBinding', 'CABinding', 'IDevIDBinding', 'InvitationBinding', 'EABBinding', 'RegistryBinding'];
+const GO_BOUND_BINDINGS = ['ConnectionBinding', 'DaemonBinding', 'CABinding', 'IDevIDBinding', 'InvitationBinding', 'EABBinding', 'RegistryBinding', 'TenantBinding', 'IAMBinding'];
 
 function makeBindings(readOnly: boolean) {
   return {
@@ -47,6 +47,8 @@ function makeBindings(readOnly: boolean) {
       Delete: vi.fn().mockResolvedValue({}),
       Status: vi.fn().mockResolvedValue({ health: 'HEALTH_STATUS_HEALTHY', version: '2.1.0', readOnly }),
     },
+    TenantBinding: {},
+    IAMBinding: {},
   };
 }
 

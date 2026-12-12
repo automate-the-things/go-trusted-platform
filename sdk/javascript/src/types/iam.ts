@@ -467,13 +467,17 @@ export interface VerifyIAMTokenRequest {
 export interface VerifyIAMTokenResponse {
   /** Whether valid */
   valid: boolean;
-  /** User ID */
+  /** Why the token is invalid (for example foreign_tenant) */
+  reason?: string;
+  /** User ID (the token's subject) */
   userId?: string;
   /** Tenant ID */
   tenantId?: string;
   /** Token scopes */
   scopes?: string[];
-  /** Expires at timestamp */
+  /** Token roles */
+  roles?: string[];
+  /** Expires at timestamp (Unix seconds) */
   expiresAt?: number;
   /** Response timestamp */
   timestamp: string;

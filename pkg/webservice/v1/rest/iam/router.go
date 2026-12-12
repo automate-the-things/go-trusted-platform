@@ -191,7 +191,8 @@ func (r *IAMRouter) registerFlatRoutes(router *mux.Router) {
 	// Permissions
 	router.Handle("/permissions/check", r.tenantScoped(r.handlers.CheckPermission)).Methods("POST")
 
-	// Token verification
+	// Tokens: only verify is served. Issuance is the OIDC login flow and
+	// there is no revocation, so REST registers no issue or revoke route.
 	router.Handle("/tokens/verify", r.tenantScoped(r.handlers.VerifyToken)).Methods("POST")
 
 	// Applications

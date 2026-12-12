@@ -131,6 +131,8 @@ func TestSetIAMHandlers_MountsEveryIAMRoute(t *testing.T) {
 	}))
 	assert.Equal(t, 72, routes, "71 IAM routes plus POST /api/v1/iam/tokens/verify")
 	assert.Contains(t, seen, "POST /api/v1/iam/tokens/verify")
+	assert.NotContains(t, seen, "POST /api/v1/iam/tokens")
+	assert.NotContains(t, seen, "DELETE /api/v1/iam/tokens/{id}")
 }
 
 func TestIAMREST_ScopePerMethod(t *testing.T) {

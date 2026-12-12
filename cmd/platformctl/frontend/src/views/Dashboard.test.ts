@@ -36,6 +36,11 @@ beforeEach(() => {
     main: {
       DaemonBinding: daemonBinding,
       ConnectionBinding: makeConnectionBinding(),
+      TenantBinding: {
+        ListTenants: vi.fn().mockResolvedValue({ tenants: [] }),
+        CreateTenant: vi.fn().mockResolvedValue({}),
+        DeleteTenant: vi.fn().mockResolvedValue({}),
+      },
     },
   } as unknown as Window['go'];
 });
@@ -62,6 +67,10 @@ describe('Dashboard', () => {
     expect(screen.getByText('SERVING')).toBeTruthy();
     expect(screen.getByText('HEALTHY')).toBeTruthy();
     expect(screen.getByText('Services (2)')).toBeTruthy();
+    expect(screen.queryByText('Tenants (0)')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: /IAM/ }));
+    expect(await screen.findByText('Tenants (0)')).toBeTruthy();
+    expect(screen.queryByText('Services (2)')).toBeNull();
   });
 
   it('Start calls StartService with the stopped service name', async () => {
@@ -133,7 +142,7 @@ describe('Dashboard', () => {
 });
 
 describe('Dashboard sidebar items with no view yet', () => {
-  it.each(['CA', 'Devices', 'TPM', 'IAM', 'KMS', 'SDN', 'Compute'])(
+  it.each(['CA', 'Devices', 'TPM', 'KMS', 'SDN', 'Compute'])(
     'the %s nav item shows the not-available view, not the Dashboard',
     async (item) => {
       await renderLoaded();
