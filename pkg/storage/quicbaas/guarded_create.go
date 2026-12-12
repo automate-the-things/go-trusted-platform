@@ -98,8 +98,9 @@ func guardedRelease(ctx context.Context, ps sdkparamstore.Client, key string) er
 
 // PutIfAbsent creates key in the cluster's ParameterStore, once.
 func (c *Client) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
-	// An embedded service is called directly: its transport serves no
-	// ParameterStore.
+	// An embedded service is called directly, through the KV keyspace the
+	// existing guarded keys live in (go-quicbaas v0.16.2 also serves the
+	// ParameterStore there; the keyspace stays so held claims survive).
 	if svc := c.Service(); svc != nil {
 		return embeddedGuardedCreate(c.ensureDeadline(ctx), svc, key, value)
 	}
@@ -112,8 +113,9 @@ func (c *Client) PutIfAbsent(ctx context.Context, key string, value []byte) (boo
 
 // ReleaseGuarded removes a key PutIfAbsent created.
 func (c *Client) ReleaseGuarded(ctx context.Context, key string) error {
-	// An embedded service is called directly: its transport serves no
-	// ParameterStore.
+	// An embedded service is called directly, through the KV keyspace the
+	// existing guarded keys live in (go-quicbaas v0.16.2 also serves the
+	// ParameterStore there; the keyspace stays so held claims survive).
 	if svc := c.Service(); svc != nil {
 		return embeddedGuardedRelease(c.ensureDeadline(ctx), svc, key)
 	}
@@ -125,7 +127,8 @@ func (c *Client) ReleaseGuarded(ctx context.Context, key string) error {
 }
 
 // guardedEntityType is the KV entity type that holds guarded keys on an
-// embedded service, whose transport serves no ParameterStore.
+// embedded service (kept under v0.16.2, which also serves the
+// ParameterStore embedded, so claims written before the bump still hold).
 const guardedEntityType = "gtp_guarded_keys"
 
 // guardedEntityID maps a guarded key to its KV entity ID (FNV-1a, never 0).
