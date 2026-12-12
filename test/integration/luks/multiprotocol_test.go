@@ -39,20 +39,6 @@ func TestLUKSMultiProtocol(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	t.Cleanup(cancel)
 
-	// If running as root and cryptsetup is available, provision a loopback
-	// LUKS2 volume and exercise mutating operations against it. Otherwise
-	// the test still validates the read-only contract surface.
-	var loop *LoopDevice
-	if IsRoot() {
-		d, err := NewLoopDevice(ctx)
-		if err != nil {
-			t.Logf("loopback setup failed (mutating tests will be skipped): %v", err)
-		} else {
-			loop = d
-			t.Cleanup(func() { loop.Cleanup(context.Background()) })
-		}
-	}
-
 	adapters := []LUKSCommands{
 		NewCLIAdapter(),
 		NewRESTAdapter(),
@@ -72,9 +58,29 @@ func TestLUKSMultiProtocol(t *testing.T) {
 					t.Logf("Warning: teardown error for %s: %v", adapter.Name(), err)
 				}
 			})
-			runLUKSScenario(t, ctx, adapter, loop)
+			runLUKSScenario(t, ctx, adapter, newScenarioLoop(t, ctx))
 		})
 	}
+}
+
+// newScenarioLoop provisions a fresh loopback LUKS2 volume for one adapter's
+// scenario when running as root with cryptsetup available, or returns nil.
+// platformd wires the go-luks2 backend, so the scenario's mutations (enrol,
+// remove slot 1, change slot 0's passphrase) reach the volume header: each
+// transport gets its own volume, or the first one's mutations would leave
+// the next one a removed slot and a changed passphrase.
+func newScenarioLoop(t *testing.T, ctx context.Context) *LoopDevice {
+	t.Helper()
+	if !IsRoot() {
+		return nil
+	}
+	loop, err := NewLoopDevice(ctx)
+	if err != nil {
+		t.Logf("loopback setup failed (mutating tests will be skipped): %v", err)
+		return nil
+	}
+	t.Cleanup(func() { loop.Cleanup(context.Background()) })
+	return loop
 }
 
 // runLUKSScenario exercises the LUKS contract. When loop is non-nil and we are
@@ -206,7 +212,7 @@ func runLUKSScenario(t *testing.T, ctx context.Context, cmd LUKSCommands, loop *
 	t.Run("RemoveKey", func(t *testing.T) {
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		req := &lukssdk.RemoveKeyRequest{Device: device, Slot: 1}
+		req := &lukssdk.RemoveKeyRequest{Device: device, Slot: 1, Confirm: true}
 		_, err := cmd.RemoveKey(cctx, req)
 		if err == nil {
 			return
