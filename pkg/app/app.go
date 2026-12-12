@@ -4388,17 +4388,20 @@ func (app *App) resolveDANEZone(hostname string) (string, error) {
 		fqdn += "."
 	}
 
-	// The configured zone the hostname falls under, by the rule the ACME
-	// TLSA hook shares (pkg/webservice/v1.NewTLSAGenerationHook).
-	var configured []string
+	// Check internal zone
 	if app.DNSConfig.InternalServer != nil {
-		configured = append(configured, app.DNSConfig.InternalServer.Zone.Name)
+		zone := app.DNSConfig.InternalServer.Zone.Name
+		if zone != "" && strings.HasSuffix(fqdn, "."+zone) {
+			return zone, nil
+		}
 	}
+
+	// Check public zone
 	if app.DNSConfig.PublicServer != nil {
-		configured = append(configured, app.DNSConfig.PublicServer.Zone.Name)
-	}
-	if zone := dns.ZoneForHostname(hostname, configured...); zone != "" {
-		return zone, nil
+		zone := app.DNSConfig.PublicServer.Zone.Name
+		if zone != "" && strings.HasSuffix(fqdn, "."+zone) {
+			return zone, nil
+		}
 	}
 
 	// Try to extract domain suffix from hostname

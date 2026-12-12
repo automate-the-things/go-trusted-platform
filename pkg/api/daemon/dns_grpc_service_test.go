@@ -154,13 +154,6 @@ func (m *mockDNSService) DeleteRecord(ctx context.Context, name string, recordTy
 	return nil
 }
 
-func (m *mockDNSService) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error {
-	if _, ok := m.zones[zone.Name]; ok {
-		return dns.ErrZoneAlreadyExists
-	}
-	return m.Save(ctx, zone)
-}
-
 func (m *mockDNSService) CreateZone(ctx context.Context, zoneName string) error {
 	if m.saveErr != nil {
 		return m.saveErr
@@ -293,27 +286,6 @@ func TestDNSServiceServer_CreateZone_SaveError(t *testing.T) {
 	st, ok := status.FromError(err)
 	require.True(t, ok)
 	assert.Equal(t, codes.Internal, st.Code())
-}
-
-// TestDNSServiceServer_CreateZone_AlreadyExists verifies create zone on a
-// name that already has a zone answers AlreadyExists and leaves the stored
-// zone as it was (#2419).
-func TestDNSServiceServer_CreateZone_AlreadyExists(t *testing.T) {
-	mock := newMockDNSService()
-	existing := &entities.Zone{ID: 1, Name: "example.com.", TTL: 600, Description: "kept"}
-	mock.zones["example.com."] = existing
-	server := NewDNSServiceServer(mock, testLogger())
-
-	_, err := server.CreateZone(context.Background(), &platformv1.CreateZoneRequest{
-		Name: "example.com.",
-		Ttl:  3600,
-	})
-
-	require.Error(t, err)
-	st, ok := status.FromError(err)
-	require.True(t, ok)
-	assert.Equal(t, codes.AlreadyExists, st.Code())
-	assert.Same(t, existing, mock.zones["example.com."])
 }
 
 func TestDNSServiceServer_GetZone_Success(t *testing.T) {

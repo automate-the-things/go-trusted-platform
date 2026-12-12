@@ -491,12 +491,7 @@ var categorySubOpcodeMap = map[string]byte{
 	// DNS Service — OpDNSCategory (0x61), the operations past the flat
 	// 0x20-0x2C block. Server dispatcher:
 	// pkg/api/daemon/quic_dns_delegate.go::dnsQUICHandlers
-	"/platform.v1.DNSService/UpdateZone":      quicwire.OpDNSUpdateZone,
-	"/platform.v1.DNSService/GetZone":         quicwire.OpDNSGetZoneRPC,
-	"/platform.v1.DNSService/UpdateRecord":    quicwire.OpDNSUpdateRecordRPC,
-	"/platform.v1.DNSService/SignZone":        quicwire.OpDNSSignZone,
-	"/platform.v1.DNSService/GetDNSSECStatus": quicwire.OpDNSGetDNSSECStatus,
-	"/platform.v1.DNSService/Register":        quicwire.OpDNSRegister,
+	"/platform.v1.DNSService/UpdateZone": quicwire.OpDNSUpdateZone,
 
 	// Ceremony Service — OpCeremonyCategory (0x9A)
 	// Server dispatcher: pkg/api/daemon/phase35_quic.go::ceremonyQUICDispatch
@@ -901,13 +896,6 @@ var grpcMethodToOpcodeMap = map[string]byte{
 	"/platform.v1.DNSService/DeleteZone":   quicwire.OpDNSDeleteZone,
 	"/platform.v1.DNSService/UpdateZone":   quicwire.OpDNSCategory,
 	"/platform.v1.DNSService/ListZones":    quicwire.OpDNSListZones,
-	// The five RPCs with no flat-wire message of their own travel as
-	// sub-opcodes under OpDNSCategory; see categorySubOpcodeMap.
-	"/platform.v1.DNSService/GetZone":         quicwire.OpDNSCategory,
-	"/platform.v1.DNSService/UpdateRecord":    quicwire.OpDNSCategory,
-	"/platform.v1.DNSService/SignZone":        quicwire.OpDNSCategory,
-	"/platform.v1.DNSService/GetDNSSECStatus": quicwire.OpDNSCategory,
-	"/platform.v1.DNSService/Register":        quicwire.OpDNSCategory,
 
 	// Attestation Service — proto: pkg/api/grpc/proto/attestation.proto
 	"/platform.v1.AttestationService/GetAttestationQuote":    quicwire.OpAttestQuote,

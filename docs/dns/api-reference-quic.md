@@ -38,15 +38,10 @@ sub-opcode and `payload[1:]` the encoded gRPC request:
 | Category / sub-opcode | Name | Request | Response |
 |--------|------|---------|----------|
 | `0x61` / `0x30` | `OpDNSUpdateZone` | `UpdateZoneRequest` (`Name`, `Ttl`, `Description`) | `UpdateZoneResponse` |
-| `0x61` / `0x31` | `OpDNSGetZoneRPC` | `GetZoneRequest` (`Name`) | `GetZoneResponse` |
-| `0x61` / `0x32` | `OpDNSUpdateRecordRPC` | `UpdateRecordRequest` (`ZoneName`, `OldRecord`, `NewRecord`) | `UpdateRecordResponse` |
-| `0x61` / `0x33` | `OpDNSSignZone` | `SignZoneRequest` (`ZoneName`) | `SignZoneResponse` |
-| `0x61` / `0x34` | `OpDNSGetDNSSECStatus` | `GetDNSSECStatusRequest` (`ZoneName`) | `GetDNSSECStatusResponse` |
-| `0x61` / `0x35` | `OpDNSRegister` | `RegisterRequest` (`Fqdn`, `Ip`) | `RegisterResponse` |
 
-The records in `UpdateRecordRequest` use the `Record` mirror of the delegated
-opcodes (below). `0x2B` and `0x2D` are retired and refused ([api.md](api.md)
-§2), and stay do-not-reuse.
+`0x2B` and `0x2D` are retired and refused ([api.md](api.md) §2), and stay
+do-not-reuse. There is no QUIC opcode for sign zone, DNSSEC status or
+register.
 
 ### Two payload shapes
 

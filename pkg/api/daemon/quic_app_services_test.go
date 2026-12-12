@@ -76,15 +76,6 @@ func appQUICOperations() []appQUICOperation {
 		{"switch.EnablePort", quicwire.OpSwitchCategory, quicwire.SwitchSubEnablePort, &platformv1.EnableSwitchPortRequest{SwitchName: "core-1", PortName: "eth1"}},
 		{"switch.DisablePort", quicwire.OpSwitchCategory, quicwire.SwitchSubDisablePort, &platformv1.DisableSwitchPortRequest{SwitchName: "core-1", PortName: "eth1"}},
 		{"dns.UpdateZone", quicwire.OpDNSCategory, quicwire.OpDNSUpdateZone, &platformv1.UpdateZoneRequest{Name: "example.com.", Ttl: 600}},
-		{"dns.GetZone", quicwire.OpDNSCategory, quicwire.OpDNSGetZoneRPC, &platformv1.GetZoneRequest{Name: "example.com."}},
-		{"dns.UpdateRecord", quicwire.OpDNSCategory, quicwire.OpDNSUpdateRecordRPC, &platformv1.UpdateRecordRequest{
-			ZoneName:  "example.com.",
-			OldRecord: &platformv1.Record{Type: platformv1.RecordType_RECORD_TYPE_A, Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "test", Value: "192.168.1.1", Ttl: 3600}}},
-			NewRecord: &platformv1.Record{Type: platformv1.RecordType_RECORD_TYPE_A, Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "test", Value: "192.168.1.2", Ttl: 3600}}},
-		}},
-		{"dns.SignZone", quicwire.OpDNSCategory, quicwire.OpDNSSignZone, &platformv1.SignZoneRequest{ZoneName: "example.com."}},
-		{"dns.GetDNSSECStatus", quicwire.OpDNSCategory, quicwire.OpDNSGetDNSSECStatus, &platformv1.GetDNSSECStatusRequest{ZoneName: "example.com."}},
-		{"dns.Register", quicwire.OpDNSCategory, quicwire.OpDNSRegister, &platformv1.RegisterRequest{Fqdn: "host.example.com.", Ip: "192.0.2.10"}},
 	}
 }
 

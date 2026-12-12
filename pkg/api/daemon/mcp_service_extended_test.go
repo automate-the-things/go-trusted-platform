@@ -284,11 +284,6 @@ func (m *mcpMockDNSService) IsDNSSECEnabled() bool {
 	return false
 }
 
-func (m *mcpMockDNSService) CreateZoneFrom(ctx context.Context, zone *dnsentities.Zone) error {
-	m.zones[zone.Name] = zone
-	return nil
-}
-
 func (m *mcpMockDNSService) CreateZone(ctx context.Context, zoneName string) error {
 	m.zones[zoneName] = &dnsentities.Zone{Name: zoneName}
 	return nil

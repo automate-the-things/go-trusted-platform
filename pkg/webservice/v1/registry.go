@@ -16,6 +16,7 @@ package v1
 import (
 	"context"
 	"crypto"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
@@ -31,7 +32,6 @@ import (
 	secretsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
-	dane "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/trust/dane"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	devicepkg "github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	deviceentities "github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
@@ -668,21 +668,19 @@ type TLSARegistrar interface {
 }
 
 // NewTLSAGenerationHook creates a post-issuance hook that auto-generates
-// TLSA records for DANE certificate pinning. The record's association data
-// is computed from the issued certificate under the configured selector and
-// matching type, and the record is added to the zone the certificate's
-// hostname falls under (dns.ZoneForHostname). A hostname under no zone
-// publishes nothing; the hook never fails issuance.
+// TLSA records for DANE certificate pinning. The hook extracts the
+// SubjectPublicKeyInfo from the issued certificate, hashes it with SHA-256,
+// and creates a TLSA record in the DNS zone.
 //
 // Parameters:
 //   - dnsService: DNS service implementing TLSARegistrar for record management
 //   - daneConfig: DANE configuration with default parameters
-//   - zoneNames: The configured DNS zones a TLSA record may be created in
+//   - zoneName: The DNS zone where TLSA records will be created
 //   - logger: Logger for operation logging
 func NewTLSAGenerationHook(
 	dnsService TLSARegistrar,
 	daneConfig *dns.DANEConfig,
-	zoneNames []string,
+	zoneName string,
 	logger *slog.Logger,
 ) trustedca.ACMEOrderFinalizeHook {
 	return func(ctx *trustedca.ACMEOrderFinalizeHookContext) error {
@@ -703,15 +701,18 @@ func NewTLSAGenerationHook(
 			}
 		}
 
-		// The record goes to the configured zone the hostname falls under,
-		// by the same rule pkg/app uses for webservice certificates.
-		zoneName := dns.ZoneForHostname(hostname, zoneNames...)
-		if zoneName == "" {
-			logger.Warn("TLSA generation skipped - hostname is under no configured zone",
-				slog.String("hostname", hostname),
-				slog.Any("zones", zoneNames))
-			return nil
+		// Extract SubjectPublicKeyInfo (SPKI) from the certificate
+		spkiDER, err := x509.MarshalPKIXPublicKey(ctx.Certificate.PublicKey)
+		if err != nil {
+			logger.Error("Failed to marshal SPKI for TLSA generation",
+				slog.String("error", err.Error()),
+				slog.String("hostname", hostname))
+			return nil // Don't fail certificate issuance for TLSA errors
 		}
+
+		// Hash the SPKI with SHA-256 (MatchingType 1)
+		hash := sha256.Sum256(spkiDER)
+		hashHex := hex.EncodeToString(hash[:])
 
 		// Get default port from config, default to 443 for HTTPS
 		defaultPort := daneConfig.DefaultPort
@@ -731,8 +732,8 @@ func NewTLSAGenerationHook(
 			tlsaName += "."
 		}
 
-		// Get TLSA parameters from config with sensible defaults; zero reads
-		// as unset. Usage: 3 (DANE-EE), Selector: 1 (SPKI), MatchingType: 1 (SHA-256)
+		// Get TLSA parameters from config with sensible defaults
+		// Usage: 3 (DANE-EE), Selector: 1 (SPKI), MatchingType: 1 (SHA-256)
 		usage := daneConfig.DefaultUsage
 		if usage == 0 {
 			usage = 3 // DANE-EE
@@ -746,34 +747,18 @@ func NewTLSAGenerationHook(
 			matchingType = 1 // SHA-256
 		}
 
-		// The association data follows the record's selector and matching
-		// type, computed as pkg/bootstrap.DANEPublisher computes it.
-		data, err := dane.ComputeTLSAData(ctx.Certificate, selector, matchingType)
-		if err != nil {
-			logger.Error("Failed to compute TLSA data",
-				slog.String("error", err.Error()),
-				slog.String("hostname", hostname))
-			return nil // Don't fail certificate issuance for TLSA errors
-		}
-		dataHex := hex.EncodeToString(data)
-
 		// Create TLSA record
 		tlsaRecord := &dnsentities.TLSARecord{
 			Name:         tlsaName,
 			Usage:        usage,
 			Selector:     selector,
 			MatchingType: matchingType,
-			Data:         dataHex,
+			Data:         hashHex,
 			TTL:          defaultTTL,
 		}
 
-		reqCtx := ctx.Context
-		if reqCtx == nil {
-			reqCtx = context.Background()
-		}
-
 		// Add TLSA record to DNS zone
-		err = dnsService.AddTLSARecord(reqCtx, zoneName, tlsaRecord)
+		err = dnsService.AddTLSARecord(context.Background(), zoneName, tlsaRecord)
 		if err != nil {
 			logger.Error("Failed to add TLSA record",
 				slog.String("error", err.Error()),
@@ -784,11 +769,10 @@ func NewTLSAGenerationHook(
 
 		logger.Info("TLSA record generated for DANE",
 			slog.String("tlsaName", tlsaName),
-			slog.String("zoneName", zoneName),
 			slog.Uint64("usage", uint64(usage)),
 			slog.Uint64("selector", uint64(selector)),
 			slog.Uint64("matchingType", uint64(matchingType)),
-			slog.Int("dataLength", len(dataHex)),
+			slog.Int("hashLength", len(hashHex)),
 			slog.Uint64("ttl", uint64(defaultTTL)))
 
 		return nil
@@ -1895,26 +1879,24 @@ func (registry *HandlerRegistry) ACMERestService() trustedca.ACMERestServicer {
 	if dnsService != nil && registry.params.DNSConfig != nil && registry.params.DNSConfig.DANE != nil {
 		daneConfig := registry.params.DNSConfig.DANE
 		if daneConfig.Enabled && daneConfig.AutoGenerate {
-			// Pass every configured zone; the hook publishes each
-			// certificate's record in the zone its hostname falls under.
-			var zoneNames []string
-			if registry.params.DNSConfig.InternalServer != nil && registry.params.DNSConfig.InternalServer.Zone.Name != "" {
-				zoneNames = append(zoneNames, registry.params.DNSConfig.InternalServer.Zone.Name)
-			}
-			if registry.params.DNSConfig.PublicServer != nil && registry.params.DNSConfig.PublicServer.Zone.Name != "" {
-				zoneNames = append(zoneNames, registry.params.DNSConfig.PublicServer.Zone.Name)
+			// Determine which zone to use for TLSA records
+			var zoneName string
+			if registry.params.DNSConfig.InternalServer != nil {
+				zoneName = registry.params.DNSConfig.InternalServer.Zone.Name
+			} else if registry.params.DNSConfig.PublicServer != nil {
+				zoneName = registry.params.DNSConfig.PublicServer.Zone.Name
 			}
 
-			if len(zoneNames) > 0 {
+			if zoneName != "" {
 				tlsaHook := NewTLSAGenerationHook(
 					dnsService,
 					daneConfig,
-					zoneNames,
+					zoneName,
 					registry.params.Logger.Slog(),
 				)
 				hookRegistry.Register(tlsaHook)
 				registry.params.Logger.Info("Registered TLSA generation hook for DANE",
-					"zones", zoneNames,
+					"zoneName", zoneName,
 					"defaultPort", daneConfig.DefaultPort,
 					"defaultTTL", daneConfig.DefaultTTL)
 			} else {
