@@ -236,7 +236,7 @@ test.describe('KMS, real server', () => {
         }
         const keptName = shownName(rows(a).find((k) => k.name === kept.name || idOf(k) === kept.id) ?? { name: kept.name });
         const otherName = shownName(rows(a).find((k) => k.name === other.name || idOf(k) === other.id) ?? { name: other.name });
-        await expect(adminPage.getByText(keptName, { exact: true })).toBeVisible();
+        // The table pages 10 keys at a time: the seeded key shows once the search narrows it.
         await adminPage.fill('input[placeholder*="Search"]', keptName);
         await expect(adminPage.getByText(keptName, { exact: true })).toBeVisible();
         await expect(adminPage.getByText(otherName, { exact: true })).toHaveCount(0);
@@ -356,8 +356,12 @@ test.describe('KMS, real server', () => {
           const { id, name } = seed as { id: string; name: string };
           adminPage.on('dialog', (d) => d.accept());
           const res = adminPage.waitForResponse(
-            (r) => r.request().method() === op.method && r.url().includes(encodeURIComponent(id)),
+            (r) =>
+              r.request().method() === op.method &&
+              (r.url().includes(encodeURIComponent(id)) || r.url().includes(encodeURIComponent(name))),
           );
+          // The table pages 10 keys at a time: narrow it to the seeded key.
+          await adminPage.fill('input[placeholder*="Search"]', name);
           await (await rowMenuItem(adminPage, name, op.item)).click();
           const answer = await answerOf(await res);
           if (answer.status < 400) {
@@ -412,6 +416,11 @@ test.describe('KMS, real server', () => {
         if (statusBadge(detailKey(a)) !== 'active') {
           // The page offers Rotate and Disable only for an enabled key.
           await expect(rotate).toHaveCount(0);
+          return;
+        }
+        if (!(await offered(sdk, `POST ${LIST}/{name}/rotate`))) {
+          // Gated: the server lists rotate off, so the page disables the button.
+          await expect(rotate).toBeDisabled();
           return;
         }
         await rotate.click();
