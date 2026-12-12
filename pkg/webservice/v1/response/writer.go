@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/internal/keymaterial"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 	"gopkg.in/yaml.v2"
 )
@@ -215,39 +216,13 @@ func (writer *ResponseWriter) logResponse(w http.ResponseWriter, status int, res
 		w.Header(), status, response)
 }
 
-// keyMaterial marks a response payload that carries key material (a
-// plaintext or wrapped data key, or a random draw, for instance). The writer
-// still sends the wrapped payload to the client, encoded exactly as the bare
-// payload, but never copies its body into the debug log, where any reader of
-// the logs could recover the key without access to the KMS. The marker is
-// package-internal: a handler opts a payload in only through KeyMaterial.
-type keyMaterial struct {
-	payload interface{}
-}
-
-// KeyMaterial wraps a response payload that carries key material so the
-// writer keeps its body out of the debug log. The client receives the same
-// JSON or YAML body as for the bare payload.
-func KeyMaterial(payload interface{}) interface{} {
-	return keyMaterial{payload: payload}
-}
-
-// MarshalJSON encodes the wrapped payload as if it were bare.
-func (k keyMaterial) MarshalJSON() ([]byte, error) {
-	return json.Marshal(k.payload)
-}
-
-// MarshalYAML encodes the wrapped payload as if it were bare.
-func (k keyMaterial) MarshalYAML() (interface{}, error) {
-	return k.payload, nil
-}
-
 // redactedResponse is what the debug log shows in place of a body that
 // carries key material.
 const redactedResponse = "[redacted: response carries key material]"
 
 // loggedBody returns the body to log for response: the encoded body, or the
-// redaction marker when the response or its envelope payload is keyMaterial.
+// redaction marker when the response or its envelope payload is marked as
+// carrying key material.
 func loggedBody(response interface{}, encoded []byte) string {
 	if carriesKeyMaterial(response) {
 		return redactedResponse
@@ -265,12 +240,11 @@ func loggedBody(response interface{}, encoded []byte) string {
 	return string(encoded)
 }
 
+// carriesKeyMaterial reports whether a handler marked v with
+// keymaterial.Wrap. The mark lives in a package internal to the v1 web
+// service, so only its handlers can opt a payload into redaction.
 func carriesKeyMaterial(v interface{}) bool {
-	switch v.(type) {
-	case keyMaterial, *keyMaterial:
-		return true
-	}
-	return false
+	return keymaterial.Carries(v)
 }
 
 func (writer *ResponseWriter) logRequest(r *http.Request) {
