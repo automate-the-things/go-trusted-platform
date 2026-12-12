@@ -1802,6 +1802,58 @@ func TestTenantRoutes_AdmitTheSystemTenant(t *testing.T) {
 	}
 }
 
+// kmsProbes are KMS routes that use or change a key through the daemon's
+// KMS clients, which are bound to the platform's own key namespace (#2849
+// Codex P0): the data-key form names its KEK, the crypto routes a key.
+var kmsProbes = []struct {
+	name   string
+	method string
+	path   string
+}{
+	{"kms generate data key", http.MethodPost, "/api/v1/kms/data-keys"},
+	{"kms generate wrapped data key", http.MethodPost, "/api/v1/kms/data-keys/wrapped"},
+	{"kms key status", http.MethodPut, "/api/v1/kms/keys/k1/status"},
+	{"kms key read", http.MethodGet, "/api/v1/kms/keys/k1"},
+	{"kms encrypt", http.MethodPost, "/api/v1/kms/encrypt/k1"},
+	{"kms hash", http.MethodPost, "/api/v1/kms/hash"},
+	{"kms secret read", http.MethodGet, "/api/v1/kms/secrets/s1"},
+}
+
+// TestKMSRoutes_DenyAnAdminOfAnotherTenant: a tenant administrator holds
+// the admin role inside their own tenant, and must not use or change the
+// keys the daemon's KMS client holds for the platform (docs/SPEC.md tenant
+// row: no client is shared across tenants).
+func TestKMSRoutes_DenyAnAdminOfAnotherTenant(t *testing.T) {
+	router := newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler: &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "tenant-a"},
+	})
+
+	for _, tc := range kmsProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, http.StatusForbidden, probe(router, tc.method, tc.path),
+				"an admin of tenant-a reached the platform's KMS keys")
+		})
+	}
+}
+
+// TestKMSRoutes_AdmitTheSystemTenant: the system tenant's administrator
+// still reaches the platform's keys.
+func TestKMSRoutes_AdmitTheSystemTenant(t *testing.T) {
+	router := newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler: &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
+	})
+
+	for _, tc := range kmsProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			code := probe(router, tc.method, tc.path)
+			assert.NotEqual(t, http.StatusForbidden, code,
+				"the system tenant was denied the platform's KMS keys")
+			assert.NotEqual(t, http.StatusUnauthorized, code)
+			assert.NotEqual(t, http.StatusNotFound, code, "the KMS route is not registered")
+		})
+	}
+}
+
 // TestTenantRoutes_AdmitATenantReadingItself is the other half of the
 // disjunction, and the sentence in docs/auth/architecture.md §6c that says
 // what this surface is for: "A tenant admin reads their own tenant through

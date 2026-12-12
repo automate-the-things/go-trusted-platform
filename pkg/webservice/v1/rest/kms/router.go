@@ -21,6 +21,8 @@
 package kms
 
 import (
+	"net/http"
+
 	"github.com/gorilla/mux"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -38,7 +40,32 @@ const basePath = "/kms"
 // KMSRouter wires REST endpoints onto the QuicBaaS SDK clients.
 type KMSRouter struct {
 	handlers *Handlers
+	// systemTenant admits only sessions of the platform's system tenant.
+	// Every KMS client here is the daemon's, built once at startup and
+	// bound to the platform's own key namespace, so a session of any other
+	// tenant must not reach it (docs/SPEC.md tenant row: no client is
+	// shared across tenants).
+	systemTenant func(http.Handler) http.Handler
 	router.WebServiceRouter
+}
+
+// SetSystemTenantGuard supplies the session guard every KMS route runs
+// behind. Without one, RegisterRoutes refuses every request (fail closed).
+func (r *KMSRouter) SetSystemTenantGuard(guard func(http.Handler) http.Handler) {
+	r.systemTenant = guard
+}
+
+// tenantGuard is the middleware RegisterRoutes puts in front of every
+// route: the system-tenant guard, or a 403 for all when none was set.
+func (r *KMSRouter) tenantGuard() func(http.Handler) http.Handler {
+	if r.systemTenant != nil {
+		return r.systemTenant
+	}
+	return func(http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		})
+	}
 }
 
 // NewKMSRouter constructs a router from the four SDK clients. Any of
@@ -113,6 +140,9 @@ func (r *KMSRouter) RegisterRoutes(parent *mux.Router) {
 	// name inside its single {name} or {path} segment; the handlers unescape
 	// the variable (Handlers.pathVar).
 	sr.UseEncodedPath()
+	// The daemon's KMS authority is the platform's: only the system tenant
+	// may operate its keys, data keys, DEKs and secrets.
+	sr.Use(mux.MiddlewareFunc(r.tenantGuard()))
 
 	// Keys
 	sr.HandleFunc("/keys/import", r.handlers.ImportKey).Methods("POST")
