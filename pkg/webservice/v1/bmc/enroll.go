@@ -38,6 +38,10 @@ type EnrollRequest struct {
 	DNSRegister *bool `json:"dns_register,omitempty"`
 	// DANEPublish overrides the profile's dane_publish enrollment flag.
 	DANEPublish *bool `json:"dane_publish,omitempty"`
+	// DeviceID names the device the enrollment is stamped on (the path
+	// carries the BMC profile ID). Omitted, the device already enrolled at
+	// the profile's BMC host is re-enrolled; with none the enroll is refused.
+	DeviceID uint64 `json:"device_id,omitempty,string"`
 }
 
 // EnrollOptions carries optional per-enrollment overrides for use in the
@@ -48,6 +52,9 @@ type EnrollOptions struct {
 	RotatePassword     *bool
 	DNSRegister        *bool
 	DANEPublish        *bool
+	// DeviceID is the device to stamp; zero means the device already
+	// enrolled at the profile's BMC host.
+	DeviceID uint64
 }
 
 // EnrollStep is the result of a single step in the enrollment ceremony.
@@ -210,6 +217,7 @@ func (h *handler) EnrollBMC(w http.ResponseWriter, r *http.Request) {
 		RotatePassword:     req.RotatePassword,
 		DNSRegister:        req.DNSRegister,
 		DANEPublish:        req.DANEPublish,
+		DeviceID:           req.DeviceID,
 	}
 
 	result, err := h.enrollDeps.enroller.EnrollBMC(r.Context(), profileID, bmcCfg, opts)
