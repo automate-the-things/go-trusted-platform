@@ -89,4 +89,16 @@ assert.ok(
   'iam-users-port.spec.ts: the disable case requires the action disabled and no update sent',
 );
 
+// Ruling 1849: the permission-denied case runs on a real tenant member
+// (memberPage, which needs freshOwner), not as a gap.
+assert.ok(
+  port.includes("test('should handle permission denied', async ({ memberPage })"),
+  'iam-users-port.spec.ts runs the permission-denied case on memberPage',
+);
+assert.ok(port.includes('test.use({ freshOwner: true })'), 'iam-users-port.spec.ts sets freshOwner for memberPage');
+assert.ok(
+  !port.includes('// gap: should handle permission denied'),
+  'iam-users-port.spec.ts no longer lists the permission-denied case as a gap',
+);
+
 console.log('iam-users-port.check: ok');

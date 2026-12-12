@@ -427,7 +427,33 @@ test.describe('Device profiles, real server', () => {
   });
 
   test.describe('Access Control', () => {
-    // gap: should allow tenant members to view profiles: the harness signs in only its admin (owner of its own tenant) and cannot create a tenant-member session
+    test.describe('Tenant member', () => {
+      // The member is invited by the tenant owner: invitation.create checks ownership.
+      test.use({ freshOwner: true });
+
+      // memberPage is a real tenant member, registered through the owner's
+      // invitation (ruling 1849). The device routes, profiles included, are
+      // mounted on the admin role gate (pkg/webservice/v1/router.go), so the
+      // server may refuse the member's listing: the case asserts whichever
+      // answer the server gives, the owner's profile on a 2xx, the page's
+      // error alert and no profile row on a refusal.
+      test('should allow tenant members to view profiles', async ({ sdk, memberPage }) => {
+        const p = await seed(sdk, { name: uniqueName(), model: 'Model-X1', role: 'server' });
+        const answered = memberPage.waitForResponse(
+          (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/v1/device/profiles',
+        );
+        await memberPage.goto('/devices/profiles');
+        const answer = await answered;
+        if (answer.ok()) {
+          await expect(row(memberPage, p.name)).toBeVisible();
+          return;
+        }
+        expect([401, 403], `the member's listing answered ${answer.status()}`).toContain(answer.status());
+        // The page's query may retry before it gives up and shows the alert.
+        await expect(memberPage.getByText('Error Loading Profiles', { exact: true })).toBeVisible({ timeout: 20_000 });
+        await expect(memberPage.getByText(p.name, { exact: true })).toHaveCount(0);
+      });
+    });
 
     test('should redirect unauthenticated users to login', async ({ page }) => {
       await page.goto('/devices/profiles');

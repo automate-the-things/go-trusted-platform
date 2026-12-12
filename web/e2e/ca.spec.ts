@@ -1,8 +1,5 @@
 import { test, expect, Page, Route, Request } from '@playwright/test';
-import {
-  createTenantOwnerSession,
-  createTenantMemberSession,
-} from './fixtures/auth-setup';
+import { createTenantOwnerSession } from './fixtures/auth-setup';
 import { mockTenantApi, ApiError } from './fixtures/api-mock';
 import { CA_OPS, mockCapabilities } from './fixtures/capabilities-mock';
 
@@ -480,39 +477,6 @@ test.describe('Certificate Authority - Certificates Page', () => {
       await createTenantOwnerSession(page.context());
     });
 
-    test('should display certificate table with certificates', async ({ page }) => {
-      const certificates = [
-        createMockCertificate({
-          serial: 'cert-001',
-          commonName: 'server1.example.com',
-          status: 'ACTIVE',
-        }),
-        createMockCertificate({
-          serial: 'cert-002',
-          commonName: 'server2.example.com',
-          status: 'REVOKED',
-        }),
-        createMockCertificate({
-          serial: 'cert-003',
-          commonName: 'server3.example.com',
-          status: 'EXPIRED',
-        }),
-      ];
-
-      await mockCAApi(page, { initialCertificates: certificates });
-      await mockTenantApi(page);
-
-      await page.goto('/ca/certificates');
-
-      // Verify page loaded with correct elements
-      await expect(page.getByRole('heading', { name: /certificates/i })).toBeVisible();
-
-      // Verify certificates are displayed
-      await expect(page.getByText('server1.example.com')).toBeVisible();
-      await expect(page.getByText('server2.example.com')).toBeVisible();
-      await expect(page.getByText('server3.example.com')).toBeVisible();
-    });
-
     test('should display certificate status badges correctly', async ({ page }) => {
       const certificates = [
         createMockCertificate({ serial: 'active-cert', commonName: 'active.example.com', status: 'ACTIVE' }),
@@ -534,30 +498,6 @@ test.describe('Certificate Authority - Certificates Page', () => {
       await expect(page.locator('text=expired').first()).toBeVisible();
     });
 
-    test('should filter certificates using search', async ({ page }) => {
-      const certificates = [
-        createMockCertificate({ serial: 'cert-web', commonName: 'web.example.com' }),
-        createMockCertificate({ serial: 'cert-api', commonName: 'api.example.com' }),
-        createMockCertificate({ serial: 'cert-db', commonName: 'database.internal.com' }),
-      ];
-
-      await mockCAApi(page, { initialCertificates: certificates });
-      await mockTenantApi(page);
-
-      await page.goto('/ca/certificates');
-
-      // Wait for certificates to load
-      await expect(page.getByText('web.example.com')).toBeVisible();
-
-      // Search for specific certificate (scope to main to avoid header search)
-      const main = page.getByRole('main');
-      const searchInput = main.getByPlaceholder(/search/i);
-      await searchInput.fill('web');
-
-      // Verify filtered result
-      await expect(page.getByText('web.example.com')).toBeVisible();
-    });
-
     test('should show empty state when no certificates', async ({ page }) => {
       await mockCAApi(page, { initialCertificates: [] });
       await mockTenantApi(page);
@@ -571,154 +511,11 @@ test.describe('Certificate Authority - Certificates Page', () => {
       await expect(page.locator('table')).toBeVisible();
     });
 
-    test('should navigate to certificate details on view', async ({ page }) => {
-      const cert = createMockCertificate({
-        serial: 'cert-view-test',
-        commonName: 'viewtest.example.com',
-      });
-
-      await mockCAApi(page, {
-        initialCertificates: [cert],
-        certificateDetail: createMockCertificateDetail({
-          serial: 'cert-view-test',
-          subject: { commonName: 'viewtest.example.com' },
-        }),
-      });
-      await mockTenantApi(page);
-
-      await page.goto('/ca/certificates');
-
-      // Wait for certificate to appear with increased timeout
-      await expect(page.getByText('viewtest.example.com')).toBeVisible({ timeout: 10000 });
-
-      // Click the actions menu and view details (use table row button specifically)
-      const tableRow = page.getByRole('row').filter({ hasText: 'viewtest.example.com' });
-      const menuButton = tableRow.getByRole('button', { name: /open menu/i });
-      await expect(menuButton).toBeVisible({ timeout: 5000 });
-      await menuButton.click();
-
-      // Wait for menu to be visible before clicking
-      const viewMenuItem = page.getByRole('menuitem', { name: /view details/i });
-      await expect(viewMenuItem).toBeVisible({ timeout: 5000 });
-      await viewMenuItem.click();
-
-      // Wait for navigation to complete with extended timeout
-      await page.waitForURL(/\/ca\/certificates\/cert-view-test/, { timeout: 15000 });
-      await expect(page).toHaveURL(/\/ca\/certificates\/cert-view-test/);
-    });
-
-    test('should refresh certificate list', async ({ page }) => {
-      const certificates = [
-        createMockCertificate({ serial: 'cert-refresh', commonName: 'refresh.example.com' }),
-      ];
-
-      await mockCAApi(page, { initialCertificates: certificates });
-      await mockTenantApi(page);
-
-      await page.goto('/ca/certificates');
-
-      // Wait for initial load
-      await expect(page.getByText('refresh.example.com')).toBeVisible();
-
-      // Click refresh button
-      await page.getByRole('button', { name: /refresh/i }).click();
-
-      // Verify list is still visible after refresh
-      await expect(page.getByText('refresh.example.com')).toBeVisible();
-    });
   });
 
   test.describe('Issue Certificate', () => {
     test.beforeEach(async ({ page }) => {
       await createTenantOwnerSession(page.context());
-    });
-
-    test('should open issue certificate dialog', async ({ page }) => {
-      await mockCAApi(page);
-      await mockTenantApi(page);
-
-      await page.goto('/ca/certificates');
-
-      // Click issue certificate button
-      await page.getByRole('button', { name: /issue certificate/i }).click();
-
-      // Verify dialog opens
-      const dialog = page.getByRole('dialog');
-      await expect(dialog).toBeVisible();
-      // Use h2 specifically as dialog has both h2 and h3 with same title
-      await expect(dialog.locator('h2', { hasText: /issue new certificate/i })).toBeVisible();
-    });
-
-    test('should display certificate form fields', async ({ page }) => {
-      await mockCAApi(page);
-      await mockTenantApi(page);
-
-      await page.goto('/ca/certificates');
-
-      await page.getByRole('button', { name: /issue certificate/i }).click();
-
-      // Verify form fields are present
-      await expect(page.locator('label:has-text("Subject")')).toBeVisible();
-      await expect(page.locator('label:has-text("Certificate Type")')).toBeVisible();
-      await expect(page.locator('label:has-text("Key Algorithm")')).toBeVisible();
-      await expect(page.locator('label:has-text("Validity Period")')).toBeVisible();
-    });
-
-    test('should submit certificate request form', async ({ page }) => {
-      const mockApi = await mockCAApi(page);
-      await mockTenantApi(page);
-
-      // Set up dialog handler before navigation for browser alerts
-      page.on('dialog', async (dialog) => {
-        await dialog.accept();
-      });
-
-      await page.goto('/ca/certificates');
-
-      // Wait for page to load
-      await expect(page.getByRole('heading', { name: /certificates/i })).toBeVisible({ timeout: 10000 });
-
-      // Open dialog - use the first Issue Certificate button (in header)
-      const issueButton = page.getByRole('button', { name: /issue certificate/i }).first();
-      await expect(issueButton).toBeVisible({ timeout: 5000 });
-      await issueButton.click();
-
-      // Wait for dialog to be visible
-      const dialogElement = page.getByRole('dialog');
-      await expect(dialogElement).toBeVisible({ timeout: 5000 });
-
-      // Fill out the form - use the subject input by id
-      const subjectInput = page.locator('#subject');
-      await expect(subjectInput).toBeVisible({ timeout: 5000 });
-      await subjectInput.fill('CN=newcert.example.com,O=Test Org');
-
-      // Submit the form - the submit button inside the form says "Issue Certificate"
-      const submitButton = dialogElement.getByRole('button', { name: /issue certificate/i });
-      await expect(submitButton).toBeEnabled({ timeout: 5000 });
-      await submitButton.click();
-
-      // Wait for the API call and response to complete
-      // The form will trigger the mutation which posts to the API
-      await page.waitForTimeout(1500);
-
-      // Verify certificate was added to mock state
-      const certs = mockApi.getCertificates();
-      expect(certs.length).toBeGreaterThan(0);
-    });
-
-    test('should require subject field', async ({ page }) => {
-      await mockCAApi(page);
-      await mockTenantApi(page);
-
-      await page.goto('/ca/certificates');
-
-      await page.getByRole('button', { name: /issue certificate/i }).click();
-
-      // Try to submit without subject
-      const submitButton = page.getByRole('button', { name: /issue certificate/i }).last();
-
-      // The button should be disabled when subject is empty
-      await expect(submitButton).toBeDisabled();
     });
 
     test('should handle issue certificate error', async ({ page }) => {
@@ -746,51 +543,6 @@ test.describe('Certificate Authority - Certificates Page', () => {
   test.describe('Revoke Certificate', () => {
     test.beforeEach(async ({ page }) => {
       await createTenantOwnerSession(page.context());
-    });
-
-    test('should revoke an active certificate', async ({ page }) => {
-      const cert = createMockCertificate({
-        serial: 'cert-to-revoke',
-        commonName: 'revoke-me.example.com',
-        status: 'ACTIVE',
-      });
-
-      await mockCAApi(page, { initialCertificates: [cert] });
-      await mockTenantApi(page);
-
-      await page.goto('/ca/certificates');
-
-      // Wait for certificate to appear
-      await expect(page.getByText('revoke-me.example.com')).toBeVisible();
-
-      // Click actions menu and verify revoke option exists
-      const tableRow = page.getByRole('row').filter({ hasText: 'revoke-me.example.com' });
-      await tableRow.getByRole('button', { name: /open menu/i }).click();
-
-      // Verify revoke menu item is visible for active certificates
-      await expect(page.getByRole('menuitem', { name: /revoke/i })).toBeVisible();
-    });
-
-    test('should not show revoke option for revoked certificates', async ({ page }) => {
-      const cert = createMockCertificate({
-        serial: 'already-revoked',
-        commonName: 'already-revoked.example.com',
-        status: 'REVOKED',
-      });
-
-      await mockCAApi(page, { initialCertificates: [cert] });
-      await mockTenantApi(page);
-
-      await page.goto('/ca/certificates');
-
-      await expect(page.getByText('already-revoked.example.com')).toBeVisible();
-
-      // Open actions menu (use table row button specifically)
-      const tableRow = page.getByRole('row').filter({ hasText: 'already-revoked.example.com' });
-      await tableRow.getByRole('button', { name: /open menu/i }).click();
-
-      // Revoke option should not be visible
-      await expect(page.getByRole('menuitem', { name: /revoke/i })).not.toBeVisible();
     });
 
     test('should handle revocation error', async ({ page }) => {
@@ -826,145 +578,12 @@ test.describe('Certificate Authority - Certificates Page', () => {
       // Error should be shown (via alert or toast)
     });
   });
-
-  test.describe('Certificate Details', () => {
-    test.beforeEach(async ({ page }) => {
-      await createTenantOwnerSession(page.context());
-    });
-
-    test('should display certificate details', async ({ page }) => {
-      const detail = createMockCertificateDetail({
-        serial: 'detail-test-cert',
-        subject: { commonName: 'detail.example.com', organization: 'Test Org' },
-        status: 'ACTIVE',
-        keyAlgorithm: 'RSA_2048',
-        signatureAlgorithm: 'SHA256WithRSA',
-      });
-
-      await mockCAApi(page, { certificateDetail: detail });
-      await mockTenantApi(page);
-
-      await page.goto('/ca/certificates/detail-test-cert');
-
-      // Verify detail page content
-      await expect(page.getByRole('heading', { name: /certificate details/i })).toBeVisible();
-      await expect(page.getByRole('heading', { name: 'detail.example.com' })).toBeVisible();
-    });
-
-    test('should show download buttons', async ({ page }) => {
-      const detail = createMockCertificateDetail({
-        serial: 'download-cert',
-        subject: { commonName: 'download.example.com' },
-        pem: '-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----',
-      });
-
-      await mockCAApi(page, { certificateDetail: detail });
-      await mockTenantApi(page);
-
-      await page.goto('/ca/certificates/download-cert');
-
-      // Verify download buttons are visible
-      await expect(page.getByRole('button', { name: /pem/i })).toBeVisible();
-      await expect(page.getByRole('button', { name: /der/i })).toBeVisible();
-    });
-
-    test('should show revoke button for active certificates', async ({ page }) => {
-      const detail = createMockCertificateDetail({
-        serial: 'active-detail',
-        subject: { commonName: 'active-detail.example.com' },
-        status: 'ACTIVE',
-      });
-
-      await mockCAApi(page, { certificateDetail: detail });
-      await mockTenantApi(page);
-
-      await page.goto('/ca/certificates/active-detail');
-
-      await expect(page.getByRole('button', { name: /revoke/i })).toBeVisible();
-    });
-
-    test('should hide revoke button for revoked certificates', async ({ page }) => {
-      const detail = createMockCertificateDetail({
-        serial: 'revoked-detail',
-        subject: { commonName: 'revoked-detail.example.com' },
-        status: 'REVOKED',
-      });
-
-      await mockCAApi(page, { certificateDetail: detail });
-      await mockTenantApi(page);
-
-      await page.goto('/ca/certificates/revoked-detail');
-
-      // Revoke button should not be visible for already revoked certs
-      await expect(page.getByRole('button', { name: /revoke/i })).not.toBeVisible();
-    });
-
-    test('should navigate back to certificate list', async ({ page }) => {
-      const detail = createMockCertificateDetail({
-        serial: 'back-nav-cert',
-        subject: { commonName: 'back.example.com' },
-      });
-
-      await mockCAApi(page, { certificateDetail: detail, initialCertificates: [] });
-      await mockTenantApi(page);
-
-      await page.goto('/ca/certificates/back-nav-cert');
-
-      // Click back navigation link in breadcrumb
-      await page.getByRole('link', { name: /certificates/i }).click();
-
-      await expect(page).toHaveURL(/\/ca\/certificates\/?$/);
-    });
-
-    test('should handle certificate not found', async ({ page }) => {
-      await mockCAApi(page, {
-        getDetailError: { error: 'Certificate not found', status: 404 },
-      });
-      await mockTenantApi(page);
-
-      await page.goto('/ca/certificates/nonexistent-cert');
-
-      // Should show error state (scope to main to avoid sidebar matches)
-      await expect(page.getByRole('main').getByText(/error|not found/i).first()).toBeVisible();
-    });
-  });
 });
 
 test.describe('Certificate Authority - Requests Page', () => {
   test.describe('Certificate Requests List', () => {
     test.beforeEach(async ({ page }) => {
       await createTenantOwnerSession(page.context());
-    });
-
-    test('should display certificate requests page', async ({ page }) => {
-      const requests = [
-        createMockCertificateRequest({
-          id: 'csr-1',
-          requester: 'user1@example.com',
-          subject: 'CN=request1.example.com',
-          status: 'pending',
-        }),
-        createMockCertificateRequest({
-          id: 'csr-2',
-          requester: 'user2@example.com',
-          subject: 'CN=request2.example.com',
-          status: 'approved',
-        }),
-      ];
-
-      await mockCAApi(page, { initialRequests: requests });
-      await mockTenantApi(page);
-
-      await page.goto('/ca/requests');
-
-      // Verify page loaded
-      await expect(page.getByRole('heading', { name: /certificate requests/i })).toBeVisible();
-      // The server serves no CSR-request route, so the page shows the
-      // not-enabled state and no approve or deny control (#2033 slice 6).
-      const notEnabled = page.getByTestId('ca-requests-not-enabled');
-      await expect(notEnabled).toBeVisible();
-      await expect(notEnabled).toContainText(/not enabled on this server/i);
-      await expect(page.getByRole('button', { name: /approve|deny/i })).toHaveCount(0);
     });
 
     test('should display pending requests', async ({ page }) => {
@@ -1045,18 +664,6 @@ test.describe('Certificate Authority - CRL Page', () => {
     await createTenantOwnerSession(page.context());
   });
 
-  test('should display CRL management page', async ({ page }) => {
-    await mockCAApi(page);
-    await mockTenantApi(page);
-
-    await page.goto('/ca/crl');
-
-    // Verify page loaded
-    await expect(
-      page.getByRole('heading', { name: /certificate revocation list/i })
-    ).toBeVisible();
-  });
-
   test('should show coming soon message', async ({ page }) => {
     await mockCAApi(page);
     await mockTenantApi(page);
@@ -1065,27 +672,6 @@ test.describe('Certificate Authority - CRL Page', () => {
 
     // The CRL page shows a coming soon message
     await expect(page.getByText(/coming soon/i)).toBeVisible();
-  });
-
-  test('should display CRL status section', async ({ page }) => {
-    await mockCAApi(page);
-    await mockTenantApi(page);
-
-    await page.goto('/ca/crl');
-
-    // Verify status section elements (use .first() for elements that may match multiple)
-    await expect(page.getByText(/last updated/i).first()).toBeVisible();
-    await expect(page.getByText(/next update/i).first()).toBeVisible();
-    await expect(page.getByText('Revoked Certificates:', { exact: true })).toBeVisible();
-  });
-
-  test('should display distribution points section', async ({ page }) => {
-    await mockCAApi(page);
-    await mockTenantApi(page);
-
-    await page.goto('/ca/crl');
-
-    await expect(page.getByRole('heading', { name: /distribution points/i })).toBeVisible();
   });
 
   test('should show disabled generate CRL button', async ({ page }) => {
@@ -1116,31 +702,6 @@ test.describe('Certificate Authority - Error States', () => {
     await createTenantOwnerSession(page.context());
   });
 
-  test('should display error when list fetch fails', async ({ page }) => {
-    // Use 400 status instead of 500 because SDK retries on 500 errors
-    await mockCAApi(page, {
-      listError: { error: 'Failed to fetch certificates', status: 400 },
-    });
-    await mockTenantApi(page);
-
-    await page.goto('/ca/certificates');
-
-    // Should display error message
-    await expect(page.getByText('Failed to fetch certificates')).toBeVisible();
-  });
-
-  test('should display error when certificate detail fetch fails', async ({ page }) => {
-    await mockCAApi(page, {
-      getDetailError: { error: 'Certificate not found', status: 404 },
-    });
-    await mockTenantApi(page);
-
-    await page.goto('/ca/certificates/nonexistent');
-
-    // Should display error message
-    await expect(page.getByText(/error/i)).toBeVisible();
-  });
-
   test('should handle network timeout gracefully', async ({ page }) => {
     // Set up a route that times out
     await page.route('**/api/v1/ca/certificates', async (route) => {
@@ -1155,37 +716,6 @@ test.describe('Certificate Authority - Error States', () => {
 
     // The page should handle the error gracefully
     await expect(page.getByRole('heading', { name: /certificates/i })).toBeVisible();
-  });
-});
-
-test.describe('Certificate Authority - Access Control', () => {
-  test('should redirect unauthenticated users to login', async ({ page }) => {
-    await page.goto('/ca/certificates');
-
-    // Should be redirected to login
-    await expect(page).toHaveURL(/\/auth\/webauthn/);
-  });
-
-  test('should allow tenant members to view certificates', async ({ page }) => {
-    await createTenantMemberSession(page.context());
-    await mockCAApi(page, { initialCertificates: [] });
-    await mockTenantApi(page);
-
-    await page.goto('/ca/certificates');
-
-    // Should be able to view the page
-    await expect(page.getByRole('heading', { name: /certificates/i })).toBeVisible();
-  });
-
-  test('should allow tenant owners full access', async ({ page }) => {
-    await createTenantOwnerSession(page.context());
-    await mockCAApi(page, { initialCertificates: [] });
-    await mockTenantApi(page);
-
-    await page.goto('/ca/certificates');
-
-    // Should see issue certificate button
-    await expect(page.getByRole('button', { name: /issue certificate/i })).toBeVisible();
   });
 });
 
@@ -1211,16 +741,6 @@ test.describe('Certificate Authority - CA Bundle', () => {
     test.beforeEach(async ({ page }) => {
       await createTenantOwnerSession(page.context());
       await mockTenantApi(page);
-    });
-
-    test('should display CA Bundle page header', async ({ page }) => {
-      await mockBundle(page);
-      await page.goto('/ca/bundle');
-
-      await expect(page.getByRole('heading', { name: 'CA Bundle', exact: true })).toBeVisible();
-      await expect(
-        page.getByText('View and download the certificate authority trust chain')
-      ).toBeVisible();
     });
 
     test('should display the trust chain from the server', async ({ page }) => {
@@ -1253,15 +773,6 @@ test.describe('Certificate Authority - CA Bundle', () => {
       await mockTenantApi(page);
     });
 
-    test('should enable Download and Copy PEM once the bundle is loaded', async ({ page }) => {
-      await mockBundle(page);
-      await page.goto('/ca/bundle');
-
-      await expect(page.getByText('MIIBroot')).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Download' })).toBeEnabled();
-      await expect(page.getByRole('button', { name: 'Copy PEM' })).toBeEnabled();
-    });
-
     test('should grey out Download with the reason when the bundle op is off', async ({ page }) => {
       await mockBundle(
         page,
@@ -1277,33 +788,4 @@ test.describe('Certificate Authority - CA Bundle', () => {
     });
   });
 
-  test.describe('Access Control', () => {
-    test('should redirect unauthenticated users to login', async ({ page }) => {
-      await page.goto('/ca/bundle');
-
-      // Should be redirected to login
-      await expect(page).toHaveURL(/\/auth\/webauthn/);
-    });
-
-    test('should allow tenant members to view CA Bundle page', async ({ page }) => {
-      await createTenantMemberSession(page.context());
-      await mockTenantApi(page);
-      await mockBundle(page);
-
-      await page.goto('/ca/bundle');
-
-      await expect(page.getByRole('heading', { name: 'CA Bundle', exact: true })).toBeVisible();
-    });
-
-    test('should allow tenant owners to view CA Bundle page', async ({ page }) => {
-      await createTenantOwnerSession(page.context());
-      await mockTenantApi(page);
-      await mockBundle(page);
-
-      await page.goto('/ca/bundle');
-
-      await expect(page.getByRole('heading', { name: 'CA Bundle', exact: true })).toBeVisible();
-      await expect(page.getByText('Trust Chain', { exact: true })).toBeVisible();
-    });
-  });
 });

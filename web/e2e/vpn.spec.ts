@@ -173,61 +173,10 @@ async function openVPNPage(page: Page, init: Partial<VPNMockState> = {}): Promis
   return state;
 }
 
+// Every other mocked case runs in real-server/vpn.spec.ts. This one stays:
+// the harness runs no gateway that reports leases, refusals, rejected peers
+// or posture policy errors (a gap for the route audit).
 test.describe('VPN peers and posture policies', () => {
-  test('lists peers', async ({ page }) => {
-    const state = await openVPNPage(page);
-
-    await expect(page.getByText('Enrolled Peers')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Revoke laptop-01' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Revoke phone-02' })).toBeVisible();
-    await expect(page.getByRole('cell', { name: 'all allowed' })).toBeVisible();
-    expect(callsTo(state, 'GET', '/peers').length).toBeGreaterThan(0);
-  });
-
-  test('enrols a peer', async ({ page }) => {
-    const state = await openVPNPage(page);
-
-    await page.getByRole('button', { name: 'Enrol Peer' }).click();
-    const dialog = page.getByRole('dialog');
-    await expect(dialog.getByRole('heading', { name: 'Enrol VPN Peer' })).toBeVisible();
-    const submit = dialog.getByRole('button', { name: 'Enrol', exact: true });
-    await expect(submit).toBeDisabled();
-
-    await dialog.locator('#vpn-peer-tenant').fill('tenant-b');
-    await dialog.locator('#vpn-peer-device').fill('desktop-03');
-    await dialog.locator('#vpn-peer-zones').fill('management, storage');
-    await submit.click();
-
-    await expect(dialog).toBeHidden();
-    await expect(page.getByRole('button', { name: 'Revoke desktop-03' })).toBeVisible();
-    await expect(page.getByRole('cell', { name: 'management, storage' })).toBeVisible();
-    const posts = callsTo(state, 'POST', '/peers');
-    expect(posts).toHaveLength(1);
-    expect(posts[0].body).toEqual({ tenantId: 'tenant-b', deviceId: 'desktop-03', zones: ['management', 'storage'] });
-  });
-
-  test('revokes a peer behind its confirm', async ({ page }) => {
-    const state = await openVPNPage(page);
-
-    await page.getByRole('button', { name: 'Revoke phone-02' }).click();
-    const dialog = page.getByRole('dialog');
-    await expect(dialog.getByText('Revoke phone-02 of tenant tenant-a?')).toBeVisible();
-
-    // Cancel sends nothing.
-    await dialog.getByRole('button', { name: 'Cancel' }).click();
-    await expect(dialog).toBeHidden();
-    expect(callsTo(state, 'DELETE', '/peers/phone-02')).toHaveLength(0);
-
-    await page.getByRole('button', { name: 'Revoke phone-02' }).click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Confirm Revoke' }).click();
-
-    await expect(page.getByRole('button', { name: 'Revoke phone-02' })).toBeHidden();
-    await expect(page.getByRole('button', { name: 'Revoke laptop-01' })).toBeVisible();
-    const deletes = callsTo(state, 'DELETE', '/peers/phone-02');
-    expect(deletes).toHaveLength(1);
-    expect(deletes[0].query).toEqual({ tenant_id: 'tenant-a' });
-  });
-
   test('shows the status card', async ({ page }) => {
     const state = await openVPNPage(page);
 
@@ -240,83 +189,5 @@ test.describe('VPN peers and posture policies', () => {
     // The lease the gateway reports shows in the Sessions card.
     await expect(page.getByRole('cell', { name: 'lease-addr-laptop-01' })).toBeVisible();
     expect(callsTo(state, 'GET', '/status').length).toBeGreaterThan(0);
-  });
-
-  test('lists posture policies', async ({ page }) => {
-    const state = await openVPNPage(page, {
-      policies: [
-        { tenantId: 'tenant-a', name: 'disk-encryption', module: 'package vpn.posture\n', updatedAtUnix: NOW },
-        { tenantId: 'tenant-b', name: 'os-version', module: 'package vpn.posture\n', updatedAtUnix: NOW },
-      ],
-    });
-
-    await expect(page.getByText('Posture Policies')).toBeVisible();
-    await expect(page.getByRole('cell', { name: 'disk-encryption' })).toBeVisible();
-    await expect(page.getByRole('cell', { name: 'os-version' })).toBeVisible();
-    expect(callsTo(state, 'GET', '/posture-policies').length).toBeGreaterThan(0);
-  });
-
-  test('gets a posture policy', async ({ page }) => {
-    const stored = 'package vpn.posture\n\ndeny contains "disk" if not input.disk_encrypted\n';
-    const state = await openVPNPage(page, { storedModules: { 'disk-encryption': stored } });
-
-    await page.getByRole('button', { name: 'Edit disk-encryption' }).click();
-    const dialog = page.getByRole('dialog');
-    await expect(dialog.getByRole('heading', { name: 'Posture Policy disk-encryption' })).toBeVisible();
-    // The editor shows the module GetPosturePolicy returned, not the listed one.
-    await expect(dialog.locator('#vpn-policy-module')).toHaveValue(stored);
-    await expect(dialog.locator('#vpn-policy-tenant')).toBeDisabled();
-    await expect(dialog.locator('#vpn-policy-name')).toBeDisabled();
-    const gets = callsTo(state, 'GET', '/posture-policies/disk-encryption');
-    expect(gets).toHaveLength(1);
-    expect(gets[0].query).toEqual({ tenant_id: 'tenant-a' });
-  });
-
-  test('sets a posture policy', async ({ page }) => {
-    const state = await openVPNPage(page);
-    const regoModule = 'package vpn.posture\n\ndeny contains "os" if input.os_version < 14\n';
-
-    await page.getByRole('button', { name: 'New Policy' }).click();
-    const dialog = page.getByRole('dialog');
-    await expect(dialog.getByRole('heading', { name: 'New Posture Policy' })).toBeVisible();
-    await dialog.locator('#vpn-policy-tenant').fill('tenant-b');
-    await dialog.locator('#vpn-policy-name').fill('os-version');
-    await dialog.locator('#vpn-policy-module').fill(regoModule);
-    await dialog.getByRole('button', { name: 'Save' }).click();
-
-    await expect(dialog).toBeHidden();
-    await expect(page.getByRole('cell', { name: 'os-version' })).toBeVisible();
-    const puts = callsTo(state, 'PUT', '/posture-policies/os-version');
-    expect(puts).toHaveLength(1);
-    expect(puts[0].body).toMatchObject({ tenantId: 'tenant-b', module: regoModule });
-
-    // Editing a stored policy writes it back under the same name.
-    await page.getByRole('button', { name: 'Edit disk-encryption' }).click();
-    const editor = page.getByRole('dialog');
-    await editor.locator('#vpn-policy-module').fill('package vpn.posture\n\ndefault allow := true\n');
-    await editor.getByRole('button', { name: 'Save' }).click();
-    await expect(editor).toBeHidden();
-    const edits = callsTo(state, 'PUT', '/posture-policies/disk-encryption');
-    expect(edits).toHaveLength(1);
-    expect(edits[0].body).toMatchObject({
-      tenantId: 'tenant-a',
-      module: 'package vpn.posture\n\ndefault allow := true\n',
-    });
-  });
-
-  test('deletes a posture policy', async ({ page }) => {
-    const state = await openVPNPage(page);
-
-    await page.getByRole('button', { name: 'Delete disk-encryption' }).click();
-    const dialog = page.getByRole('dialog');
-    await expect(dialog.getByText('Delete posture policy disk-encryption of tenant tenant-a?')).toBeVisible();
-    expect(callsTo(state, 'DELETE', '/posture-policies/disk-encryption')).toHaveLength(0);
-    await dialog.getByRole('button', { name: 'Confirm Delete' }).click();
-
-    await expect(dialog).toBeHidden();
-    await expect(page.getByText('No posture policies are stored.')).toBeVisible();
-    const deletes = callsTo(state, 'DELETE', '/posture-policies/disk-encryption');
-    expect(deletes).toHaveLength(1);
-    expect(deletes[0].query).toEqual({ tenant_id: 'tenant-a' });
   });
 });

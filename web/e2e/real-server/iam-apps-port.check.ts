@@ -72,4 +72,16 @@ for (const shown of ['getByText(name, { exact: true })', "getByText('https://app
   assert.ok(view.indexOf(shown, click) > click, `the View case asserts ${shown} after the click`);
 }
 
+// Ruling 1849: the tenant-member case runs on a real tenant member
+// (memberPage, which needs freshOwner), not as a gap.
+assert.ok(
+  port.includes("test('should allow tenant members to view users', async ({ memberPage })"),
+  'iam-apps-port.spec.ts runs the tenant-member case on memberPage',
+);
+assert.ok(port.includes('test.use({ freshOwner: true })'), 'iam-apps-port.spec.ts sets freshOwner for memberPage');
+assert.ok(
+  !port.includes('// gap: should allow tenant members to view users'),
+  'iam-apps-port.spec.ts no longer lists the tenant-member case as a gap',
+);
+
 console.log('iam-apps-port.check: ok');

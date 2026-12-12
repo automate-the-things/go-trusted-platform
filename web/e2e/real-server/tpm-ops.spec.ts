@@ -10,7 +10,7 @@ import { unwrapPayload } from './fixtures/wire';
  * AK name the credential flow needs; and Quote with VerifyQuote (#2068) on
  * /tpm/quote, which quotes with the platform AK.
  *
- * No page.route mocks: every assertion compares the page with what the
+ * No route mocks: every assertion compares the page with what the
  * server answered the page itself, or with a read through the SDK. Each
  * control first asserts its capability gate against the server's own
  * listing; a control the server does not offer must be disabled with the
@@ -196,7 +196,12 @@ test.describe('TPM credential and random', () => {
     }
     const madeResp = apiResponse(adminPage, 'POST', /^\/api\/v1\/tpm\/make-credential$/);
     await make.click();
-    expect((await madeResp).ok(), 'make-credential answered 2xx').toBeTruthy();
+    const made = await madeResp;
+    expect(made.ok(), 'make-credential answered 2xx').toBeTruthy();
+    expect(made.request().postDataJSON()).toMatchObject({
+      akName,
+      secret: btoa('real-server e2e secret'),
+    });
     const wrapped = adminPage.getByTestId('wrapped-secret');
     await expect(wrapped).toBeVisible();
     const madeSecret = (await wrapped.textContent()) ?? '';
@@ -209,11 +214,17 @@ test.describe('TPM credential and random', () => {
       await assertWithheld(adminPage, activate, sent, 'POST /api/v1/tpm/activate-credential');
       return;
     }
+    const credentialBlob = await adminPage.getByLabel('Credential blob (base64)').inputValue();
+    const encryptedSecret = await adminPage.getByLabel('Encrypted secret (base64)').inputValue();
     await activate.click();
     await expect(adminPage.getByText('Activate this credential?')).toBeVisible();
+    // The confirm dialog alone sends nothing.
+    expect(sent).not.toContain('POST /api/v1/tpm/activate-credential');
     const activated = apiResponse(adminPage, 'POST', /^\/api\/v1\/tpm\/activate-credential$/);
     await adminPage.getByRole('button', { name: 'Confirm' }).click();
-    expect((await activated).ok(), 'activate-credential answered 2xx').toBeTruthy();
+    const activatedResp = await activated;
+    expect(activatedResp.ok(), 'activate-credential answered 2xx').toBeTruthy();
+    expect(activatedResp.request().postDataJSON()).toMatchObject({ credentialBlob, encryptedSecret });
 
     await expect(adminPage.getByTestId('activated-secret')).toHaveText(madeSecret);
   });
