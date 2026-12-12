@@ -28,8 +28,12 @@ import (
 	"path/filepath"
 
 	certclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/certificate"
+	iamclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	appbackends "github.com/jeremyhahn/go-trusted-platform/pkg/app/backends"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
@@ -37,6 +41,10 @@ const (
 	// harnessAdminBundleName is the file the harness reads as both
 	// PLATFORM_CLIENT_CERT and PLATFORM_CLIENT_KEY.
 	harnessAdminBundleName = "client-bundle.pem"
+
+	// harnessAdminEmail is the email of the system admin IAM user the
+	// harness creates; the user resolves by its username.
+	harnessAdminEmail = "admin@harness.invalid"
 
 	// harnessTenantBundleName is the file the harness reads as both
 	// PLATFORM_TENANT_CLIENT_CERT and PLATFORM_TENANT_CLIENT_KEY: a client
@@ -58,9 +66,15 @@ func init() {
 // <dir>/tenant-client-bundle.pem, then the system tenant's to
 // <dir>/client-bundle.pem. It issues fresh certificates on every start; the
 // harness wipes the directory before each run anyway.
-func writeHarnessAdminBundle(ctx context.Context, logger *logging.Logger, issuer appbackends.CertIssuer, dir string) error {
-	if issuer == nil {
+func writeHarnessAdminBundle(ctx context.Context, logger *logging.Logger, issuer appbackends.CertIssuer, users iamclient.UserClient, dir string) error {
+	if issuer == nil || users == nil {
 		return ErrProvisionMissingSDK{}
+	}
+	// The system admin is the system tenant's IAM user named by the
+	// certificate subject: the owner-invitation path records it as the
+	// inviter. It exists before client-bundle.pem does.
+	if err := ensureHarnessAdminUser(ctx, users); err != nil {
+		return err
 	}
 	// The tenant bundle is written first: the harness waits for
 	// client-bundle.pem, so once that file exists both bundles do.
@@ -72,6 +86,37 @@ func writeHarnessAdminBundle(ctx context.Context, logger *logging.Logger, issuer
 	}
 	return writeHarnessBundle(ctx, logger, issuer, appbackends.AdminCertificateRequest(), "admin", filepath.Join(dir, harnessAdminBundleName))
 }
+
+// ensureHarnessAdminUser creates the system tenant's IAM user
+// common.AdminUsername through the SDK. A user that already exists (a
+// restarted daemon) is success.
+func ensureHarnessAdminUser(ctx context.Context, users iamclient.UserClient) error {
+	_, err := users.Create(ctx, app.SystemTenantID, &iamclient.CreateUserRequest{
+		Username:    common.AdminUsername,
+		Email:       harnessAdminEmail,
+		DisplayName: "Harness system admin",
+		Lifecycle:   "active",
+	})
+	if err != nil && !sdkerrors.IsAlreadyExists(err) && !sdkerrors.IsConflict(err) {
+		return ErrHarnessAdminUser{Username: common.AdminUsername, Cause: err}
+	}
+	return nil
+}
+
+// ErrHarnessAdminUser is returned when the harness cannot create the system
+// tenant's admin IAM user.
+type ErrHarnessAdminUser struct {
+	Username string
+	Cause    error
+}
+
+// Error returns a human-readable description of the error.
+func (e ErrHarnessAdminUser) Error() string {
+	return "integration build: create the system admin IAM user " + e.Username + ": " + e.Cause.Error()
+}
+
+// Unwrap returns the SDK error.
+func (e ErrHarnessAdminUser) Unwrap() error { return e.Cause }
 
 // writeHarnessBundle issues the certificate req asks for and writes it, key
 // included, to path (mode 0600). role names the bundle in a failure.
