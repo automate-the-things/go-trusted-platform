@@ -182,6 +182,11 @@ func lbErrToGRPC(err error) error {
 		return status.Error(codes.NotFound, err.Error())
 	case errors.Is(err, loadbalancer.ErrVIPExists):
 		return status.Error(codes.AlreadyExists, err.Error())
+	case errors.Is(err, loadbalancer.ErrBackendInUse):
+		// A backend another VIP of the same protocol already serves is
+		// a conflict with the switch's current configuration, which the
+		// REST routes answer 409 (#2703 Codex).
+		return status.Error(codes.FailedPrecondition, err.Error())
 	case errors.Is(err, loadbalancer.ErrAlgorithmUnsupported),
 		errors.Is(err, loadbalancer.ErrInvalidVIPAddress),
 		errors.Is(err, loadbalancer.ErrInvalidVIPPort),

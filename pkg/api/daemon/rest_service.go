@@ -391,6 +391,11 @@ func (s *RESTServer) SetGatewayControlPlane(cp *restgateway.ControlPlane) {
 	s.logger.Info("Gateway control-plane REST routes registered")
 }
 
+// The v1 router asks the gateway server which optional backends it has, so a
+// node without a load balancer, NAT64 translator or perf service advertises
+// those surfaces as not configured (#2703 Codex).
+var _ restgateway.BackendAvailability = (*GatewayService)(nil)
+
 // SetAppServiceHandlers wires the Cache, Scheduler and Messaging REST
 // handlers onto the daemon's REST router so /api/v1/cache/*,
 // /api/v1/scheduler/* and /api/v1/messaging/* are served by the same

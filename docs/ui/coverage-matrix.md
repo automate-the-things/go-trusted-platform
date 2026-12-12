@@ -293,16 +293,16 @@ The platformctl view gates each control on the connection only; the daemon's per
 | `GatewayService.AllocateIP` | `POST /ipam/allocations` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
 | `GatewayService.ReleaseIP` | `DELETE /ipam/allocations` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
 | `GatewayService.ListAllocations` | `GET /ipam/allocations` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
-| `GatewayService.AddVIP` | - | - | - | - | missing |
-| `GatewayService.RemoveVIP` | - | - | - | - | missing |
-| `GatewayService.GetVIP` | - | - | - | - | missing |
-| `GatewayService.ListVIPs` | - | - | - | - | missing |
-| `GatewayService.SetVIPBackends` | - | - | - | - | missing |
-| `GatewayService.GetLBStatus` | - | - | - | - | missing |
-| `GatewayService.GetNAT64Status` | - | - | - | - | missing |
-| `GatewayService.GetPerfFlows` | - | - | - | - | missing |
-| `GatewayService.GetPerfDatapath` | - | - | - | - | missing |
-| `GatewayService.GetPerfConntrack` | - | - | - | - | missing |
+| `GatewayService.AddVIP` | `POST /lb/vips` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | gated-off: console sign-in carries no scoped system-tenant gateway credential (#1990); e2e platformd has no gatewayd datapath socket (gateway_datapath_socket) |
+| `GatewayService.RemoveVIP` | `DELETE /lb/vips/{protocol}/{address}/{port}` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | gated-off: console sign-in carries no scoped system-tenant gateway credential (#1990); e2e platformd has no gatewayd datapath socket (gateway_datapath_socket) |
+| `GatewayService.GetVIP` | `GET /lb/vips/{protocol}/{address}/{port}` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | gated-off: console sign-in carries no scoped system-tenant gateway credential (#1990); e2e platformd has no gatewayd datapath socket (gateway_datapath_socket) |
+| `GatewayService.ListVIPs` | `GET /lb/vips` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | gated-off: console sign-in carries no scoped system-tenant gateway credential (#1990); e2e platformd has no gatewayd datapath socket (gateway_datapath_socket) |
+| `GatewayService.SetVIPBackends` | `PUT /lb/vips/{protocol}/{address}/{port}/backends` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | gated-off: console sign-in carries no scoped system-tenant gateway credential (#1990); e2e platformd has no gatewayd datapath socket (gateway_datapath_socket) |
+| `GatewayService.GetLBStatus` | `GET /lb/status` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | gated-off: console sign-in carries no scoped system-tenant gateway credential (#1990); e2e platformd has no gatewayd datapath socket (gateway_datapath_socket) |
+| `GatewayService.GetNAT64Status` | `GET /nat64/status` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | gated-off: console sign-in carries no scoped system-tenant gateway credential (#1990); e2e platformd has no gatewayd datapath socket (gateway_datapath_socket) |
+| `GatewayService.GetPerfFlows` | `POST /perf/flows` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-perf-flows.spec.ts` | gated-off: console sign-in carries no scoped system-tenant gateway credential (#1990); e2e platformd has no gatewayd datapath socket (gateway_datapath_socket) |
+| `GatewayService.GetPerfDatapath` | `GET /perf/datapath` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | gated-off: console sign-in carries no scoped system-tenant gateway credential (#1990); e2e platformd has no gatewayd datapath socket (gateway_datapath_socket) |
+| `GatewayService.GetPerfConntrack` | `GET /perf/conntrack` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway-vips.spec.ts` | gated-off: console sign-in carries no scoped system-tenant gateway credential (#1990); e2e platformd has no gatewayd datapath socket (gateway_datapath_socket) |
 
 ## PlatformIAMService (`iam.proto`)
 
@@ -748,7 +748,7 @@ The platformctl view gates each control on the connection only; the daemon's per
 | DeviceService | 32 | 29 | 0 | 0 | 3 | 0 |
 | EABService | 11 | 0 | 11 | 0 | 0 | 0 |
 | FIDO2Service | 5 | 0 | 0 | 0 | 5 | 0 |
-| GatewayService | 29 | 7 | 6 | 16 | 0 | 0 |
+| GatewayService | 29 | 7 | 16 | 6 | 0 | 0 |
 | PlatformIAMService | 41 | 23 | 8 | 7 | 0 | 3 |
 | IDevIDService | 20 | 20 | 0 | 0 | 0 | 0 |
 | InvitationService | 7 | 7 | 0 | 0 | 0 | 0 |
@@ -771,7 +771,7 @@ The platformctl view gates each control on the connection only; the daemon's per
 | TPMService | 31 | 26 | 5 | 0 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 14 | 8 | 0 | 1 | 0 |
-| **Total** | **532** | **318** | **49** | **78** | **53** | **34** |
+| **Total** | **532** | **318** | **59** | **68** | **53** | **34** |
 
 ## Proposed slices
 
@@ -791,7 +791,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 12. **DeviceService (2/2): Template, ProfileFromTemplate, ConfigForDevice, ProfileToDevice, ProfileFromDevice**: 0 operations left: all 8 operations of #2049 are covered (CreateTemplate, GetTemplate, UpdateTemplate, DeleteTemplate and CreateProfileFromTemplate by the (dashboard)/devices/templates pages, UpdateTemplate on (dashboard)/devices/templates/[id]/edit/page.tsx, visited by real-server/device-templates.spec.ts; FindConfigForDevice by (dashboard)/devices/lookup/page.tsx, visited by real-server/device-find-config.spec.ts; AssignProfileToDevice and UnassignProfileFromDevice by (dashboard)/devices/profiles/page.tsx, visited by real-server/device-profile-assign.spec.ts) through the SDK DeviceService.
 13. **EABService: Credential, CredentialByKeyID, CredentialQRCode, EnrollmentURL, CredentialUsed, ExpiredCredential**: 11 operations left (0 missing, 11 partial), pending the server-capabilities gate: #2050 slice 1 covered CreateCredential, GetCredential, ListCredentials, RevokeCredential and DeleteCredential, slice 2 covered GetCredentialByKeyID, ValidateCredential, GetCredentialQRCode and GetEnrollmentURL (`(dashboard)/ca/eab/page.tsx`, `real-server/eab.spec.ts`), and slice 3 covered MarkCredentialUsed and CleanupExpiredCredentials (`(dashboard)/ca/eab/page.tsx`, `real-server/eab.spec.ts`). All eleven are partial: the platformctl view gates on the connection only, not on the server's per-operation capability answer (no Go SDK capabilities client yet).
 14. **GatewayService (1/2): GatewayMode, GatewaySnapshot, GatewayAdmittedVTEP, BGPPeer, Prefix, IPAMPool…**: 15 operations (12 missing, 3 partial): SetGatewayMode, GetGatewaySnapshot, ListGatewaySnapshots, GetGatewayAdmittedVTEP, ListGatewayAdmittedVTEPs, ListBGPPeers, AnnouncePrefix, WithdrawPrefix, CreateIPAMPool, GetIPAMPool, UpdateIPAMPool, DeleteIPAMPool, AllocateIP, ReleaseIP, ListAllocations.
-15. **GatewayService (2/2): VIP, VIPBackend, LBStatus, NAT64Status, PerfFlow, PerfDatapath…**: 10 operations (10 missing, 0 partial): AddVIP, RemoveVIP, GetVIP, ListVIPs, SetVIPBackends, GetLBStatus, GetNAT64Status, GetPerfFlows, GetPerfDatapath, GetPerfConntrack.
+15. **GatewayService (2/2): VIP, VIPBackend, LBStatus, NAT64Status, PerfFlow, PerfDatapath…**: 10 operations (0 missing, 10 partial): #2052 added the controls for AddVIP, RemoveVIP, GetVIP, ListVIPs, SetVIPBackends, GetLBStatus, GetNAT64Status, GetPerfFlows, GetPerfDatapath and GetPerfConntrack to (dashboard)/networking/gateway/page.tsx, but all ten are gated-off. The console holds every one of them off: the routes admit only a system-tenant admin with the route's scope, and the console's cookie sign-in carries no scoped credential (row #1990 owns that; #2703 review). Separately, the load balancer, NAT64 translator and perf probes live in gatewayd and reach platformd over its datapath socket (gateway_datapath_socket; perf can also use a local OVS with SDN enabled), and the real-server platformd has neither, so the router lists each route not-configured (gateway-lb, gateway-nat64, gateway-perf) and real-server/gateway-vips.spec.ts and real-server/gateway-perf-flows.spec.ts assert the disabled controls and that nothing is sent. Covering them needs a gatewayd datapath in the e2e harness and, since the routes admit only the system tenant, a system-tenant e2e admin, and a scoped console credential (#1990) before the console lifts its hold.
 16. **PlatformIAMService (1/2): Group, GroupMember, Permission, Token, Tenant**: 8 operations (5 missing, 3 partial): CreateGroup, GetGroup, UpdateGroup, CreateToken, RevokeToken, VerifyToken, GetTenant, UpdateTenant. Reclassified by #2053 (6 operations): CreateTenant, ListTenants and DeleteTenant are covered by (dashboard)/iam/tenants/page.tsx; AddGroupMember, RemoveGroupMember and CheckPermission have their controls in (dashboard)/iam/groups/[id]/group-detail-client.tsx and (dashboard)/iam/permissions/page.tsx but are blocked: integration on the embedded backend; all six are visited by real-server/iam-groups-members.spec.ts.
 17. **PlatformIAMService (2/2): Policy, App**: 7 operations (2 missing, 5 partial): CreatePolicy, GetPolicy, UpdatePolicy, ValidatePolicy, TestPolicy, GetApp, UpdateApp.
 18. **IDevIDService: IDevID, IAK, IAKCSR, LDevID, IDevIDCertificate, IAKCertificate…**: 0 operations left: all 12 operations of #2055 are covered (GenerateIAK, HasIAK, DeleteIAK, CreateIAKCSR, InstallIAKCertificate and DeleteIAKCertificate by (dashboard)/devices/idevid/iak/page.tsx, visited by real-server/idevid-iak.spec.ts; HasIDevID, InstallIDevIDCertificate, GetDeviceAttributes, FlushTransientContexts, ActivateCredential and CreateLDevID by (dashboard)/devices/idevid/identity/page.tsx, visited by real-server/idevid-identity.spec.ts) through the SDK IDevIDService.
