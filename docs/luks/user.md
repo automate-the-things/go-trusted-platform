@@ -79,7 +79,7 @@ volume and another slot must be used.
 
 ```
 platformctl luks enroll-recovery --device /dev/<device> \
-    --existing-passphrase '<existing>' --output ./recovery.key
+    --existing-passphrase '<existing>' --key-file ./recovery.key
 ```
 
 The key is written to `./recovery.key` with mode `0600` **and also printed to
@@ -103,7 +103,7 @@ platformctl luks change-passphrase --device /dev/<device> --slot 0 \
 
 ```
 platformctl luks test-unlock --device /dev/<device> --slot 3
-platformctl luks remove-key  --device /dev/<device> --slot 3
+platformctl luks remove-key  --device /dev/<device> --slot 3 --confirm
 ```
 
 `remove-key` wipes the slot and cannot be undone. Make sure another slot you

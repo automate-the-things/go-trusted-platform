@@ -82,7 +82,7 @@ func TestLUKSGRPC_Success(t *testing.T) {
 	if r, err := svc.EnrollRecovery(ctx, &platformv1.LUKSEnrollRecoveryRequest{Device: "/d", ExistingPassphrase: "e"}); err != nil || r.GetSlot() != 4 {
 		t.Errorf("EnrollRecovery: %v %+v", err, r)
 	}
-	if r, err := svc.RemoveKey(ctx, &platformv1.LUKSRemoveKeyRequest{Device: "/d", Slot: 1}); err != nil || !r.GetRemoved() {
+	if r, err := svc.RemoveKey(ctx, &platformv1.LUKSRemoveKeyRequest{Device: "/d", Slot: 1, Confirm: true}); err != nil || !r.GetRemoved() {
 		t.Errorf("RemoveKey: %v %+v", err, r)
 	}
 	if r, err := svc.TestUnlock(ctx, &platformv1.LUKSTestUnlockRequest{Device: "/d", Slot: 1}); err != nil || !r.GetUnlocked() {

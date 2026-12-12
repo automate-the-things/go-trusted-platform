@@ -64,6 +64,19 @@ describe('Dashboard', () => {
     expect(screen.getByText('Services (2)')).toBeTruthy();
   });
 
+  it('the BMC nav item opens the BMC view, and Dashboard returns to the cards', async () => {
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole('button', { name: /BMC/ }));
+    expect(screen.getByRole('heading', { name: 'BMC' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Dashboard' })).toBeNull();
+    expect(screen.queryByText('Services (2)')).toBeNull();
+
+    await fireEvent.click(screen.getByRole('button', { name: /Dashboard/ }));
+    expect(screen.getByRole('heading', { name: 'Dashboard' })).toBeTruthy();
+    expect(await screen.findByText('Services (2)')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'BMC' })).toBeNull();
+  });
+
   it('Start calls StartService with the stopped service name', async () => {
     await renderLoaded();
     await fireEvent.click(screen.getByRole('button', { name: 'Start' }));

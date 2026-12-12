@@ -142,19 +142,21 @@ name answers 400 before the KMS is called: `invalid algorithm: <name>`
 have no REST name. The replies carry `algorithm` and `usage` as the
 `platform.v1` numbers, never as names.
 
-**The SDK REST client sends key status by the server's names.**
-`UpdateKeyStatus` calls `PUT /api/v1/kms/keys/{name}/status` with the key id in
-the path and a body of `status` and, when non-zero, `version`
-(`sdk/go/transport/rest/kms_admin.go` `kmsKeyStatusNames`,
-`encodeKMSUpdateKeyStatus`). `ENABLED`, `DISABLED` and `PENDING_DELETION` go by
-those names; `KEY_STATUS_DESTROYED` is sent as `DELETED`. On decode
-(`kmsKeyStatusesByName`) `DELETED` reads as `DESTROYED`, and, as in the gRPC
-daemon (`pkg/api/daemon/kms_platform_service.go`), `ROTATING` reads as
-`ENABLED` and `COMPROMISED` as `DISABLED`: their distinct states are lost over
-REST. An unknown name reads as `UNSPECIFIED`. `PENDING_IMPORT` and
-`UNSPECIFIED` have no server name and are refused before sending with
-`key status <status> has no REST name`. The webservice serves this route; the
-daemon's REST server does not (a daemon route for it is a separate review).
+**The SDK REST client serves import, key status, key versions and backend
+status** (`sdk/go/transport/rest/kms_keys.go`, `kms.go`, #1948), on the
+webservice routes in the table above. Import sends `key_material`, `name`, and
+when set `wrapping_key_id`, `description`, `tags` and the `key_spec` algorithm
+and usage as the names `POST /api/v1/kms/keys` takes. It refuses
+`key_spec.exportable` and `key_spec.deletion_protection` as InvalidArgument
+before sending, because the route cannot carry them. Key status travels by
+name, the mapping the daemon uses: `ENABLED`, `DISABLED`, `PENDING_DELETION`,
+and `DELETED` for `DESTROYED`; `UNSPECIFIED` and `PENDING_IMPORT` are refused
+as InvalidArgument. A reply's `ROTATING` reads as `ENABLED`, `COMPROMISED` as
+`DISABLED`, and an unknown name as `UNSPECIFIED`. The versions route returns
+every version in one reply (`has_more` false), so a request with `limit` or
+`cursor` is refused as InvalidArgument; `platformctl kms key versions` over
+REST needs `--limit 0`. Backend status carries every field of the route's
+reply.
 
 **What the pinned go-quicbaas backend drops (#1948).** With go-quicbaas
 `sdk/go` v0.12.0-alpha (the `go.mod` pin), the embedded KMS transport accepts
@@ -167,7 +169,7 @@ type) until go-quicbaas converts the client request; treat that backend
 configuration as unsupported for these two calls. The pinned client's
 `ListKeyVersions` conversion also carries no `DisabledAt`, so `disabled_at` in
 `GET /api/v1/kms/keys/{name}/versions` reads 0 even for a disabled version.
-The SDK codecs (`sdk/go/transport/rest/kms_admin.go`) already encode and
+The SDK codecs (`sdk/go/transport/rest/kms_keys.go`) already encode and
 decode both and need no change when the upstream fix lands.
 
 ---
