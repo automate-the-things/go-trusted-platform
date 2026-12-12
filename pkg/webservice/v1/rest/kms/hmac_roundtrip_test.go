@@ -38,7 +38,9 @@ func keyedMAC(keyID string, alg cryptoclient.HashAlgorithm, msg []byte) []byte {
 	if newHash == nil {
 		newHash = sha256.New
 	}
-	mac := hmac.New(newHash, []byte("secret-of-"+keyID))
+	// At least 112 bits even for a short key ID: FIPS 140-only mode
+	// refuses shorter HMAC keys (crypto/hmac panics).
+	mac := hmac.New(newHash, []byte("round-trip-test-secret-of-"+keyID))
 	mac.Write(msg)
 	return mac.Sum(nil)
 }
