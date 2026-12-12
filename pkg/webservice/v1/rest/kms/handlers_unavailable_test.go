@@ -37,7 +37,9 @@ var pathVars = strings.NewReplacer(
 func TestUnwiredKMS_EveryRouteIsUnavailable(t *testing.T) {
 	logger := logging.DefaultLogger()
 	parent := mux.NewRouter()
-	NewKMSRouter(logger, nil, nil, nil, nil, response.NewResponseWriter(logger, nil)).RegisterRoutes(parent)
+	kr := NewKMSRouter(logger, nil, nil, nil, nil, response.NewResponseWriter(logger, nil))
+	kr.SetSystemTenantGuard(admitAll)
+	kr.RegisterRoutes(parent)
 
 	routes := 0
 	err := parent.Walk(func(route *mux.Route, _ *mux.Router, _ []*mux.Route) error {

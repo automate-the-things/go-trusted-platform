@@ -1213,6 +1213,17 @@ func (v1Router *Router) kmsRoutes() {
 		dek,
 		secrets,
 		v1Router.responseWriter)
+	// The KMS clients are the daemon's, bound to the platform's own key
+	// namespace: behind the admin gate, only the system tenant reaches them
+	// (#2849 Codex P0; docs/SPEC.md tenant row). A tenant administrator holds
+	// the admin role inside their own tenant and must not operate the
+	// platform's keys. Without a guard the KMS router refuses every request.
+	if _, guard, err := v1Router.authorization(); err != nil {
+		v1Router.logger.Error(err,
+			"KMS routes refuse every request: the RBAC guard could not be built")
+	} else {
+		kmsRouter.SetSystemTenantGuard(guard.RequireTenant(v1Router.restHandlerRegistry.TenantID()))
+	}
 	// Keys, DEKs, secrets, and the crypto operations that use them —
 	// encrypt, decrypt, sign. The whole surface is credential-bearing.
 	kmsRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
