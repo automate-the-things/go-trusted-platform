@@ -381,6 +381,7 @@ func TestGenericDAO_SaveAndRetrieve_ComplexEntity(t *testing.T) {
 	logger := logging.DefaultLogger()
 
 	// Create embedded server
+	releaseSharedServer()
 	server, err := NewEmbeddedServer(cfg, logger)
 	require.NoError(t, err, "failed to create embedded server")
 
