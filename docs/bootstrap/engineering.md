@@ -299,14 +299,19 @@ type VolumeProvider interface {
 func NewLocalVolumes(dir string) (*LocalVolumes, error)
 ```
 
-`Attach` is the node's side of the negotiation below. It is specified with the
-node contract in [installer engineering](../installer/engineering.md), and its
-refusals are `ErrServerRefused`, `ErrTLSHandshake` and `ErrProtocol`.
+`Attach` is a TLS client for the negotiation below (STARTTLS, TLS 1.3 with the
+IDevID, then `NBD_OPT_GO`); its refusals are `ErrServerRefused`,
+`ErrTLSHandshake` and `ErrProtocol`. The node does not use it: since row #1695
+a `diskless-nbd` node attaches plain kernel NBD inside the WireGuard overlay
+(`initrd.AttachNBDOverlay` and `initrd.KernelNBDAttacher`,
+[installer engineering](../installer/engineering.md#the-overlay-attach)), and
+this server serving plain NBD on its overlay address is this row's open
+half.
 `ServerFromCmdline` reads `platform_nbd_server`
 ([kernel-cmdline §4](../reference/kernel-cmdline.md#nbd-root-parameter)) and
 refuses with `ErrCmdline`; the installer's `nbd` target calls it.
 `NewClientConfig` builds `Attach`'s configuration from it; nothing calls
-`NewClientConfig` or `Attach` yet.
+`NewClientConfig` or `Attach`.
 
 `Config` holds the following fields:
 
@@ -458,7 +463,7 @@ no `bootstrap.yaml` source. Until they do, a deploy whose manifest names a
 `ErrInvalidServerConfig`. The installer's `nbd` target installs a
 `diskless-nbd` node onto `/dev/nbd0` once the export is attached, and refuses
 (`ErrorTypeNBDTarget`) before it formats anything when it is not; it never
-clears this model's TPM, which holds the IDevID the export attaches with ([installer engineering](../installer/engineering.md#the-installer-target-nbd)).
+clears this model's TPM, which holds the IDevID the node enrols with before the attach ([installer engineering](../installer/engineering.md#the-installer-target-nbd)).
 
 ### The diskless-nbd runtime path
 
@@ -1274,6 +1279,25 @@ Recorded because a reader will otherwise assume they are covered.
    half is dropped past that) and is only as trustworthy as the BMC's SOL
    routing: a quirk entry with the wrong `SOLPayloadInstance` yields a silent
    transcript that looks exactly like a halted host.
+9. **The seed needs the admin route's scope** (#2608). The seeder creates
+   each profile through the admin-gated
+   `POST /api/v1/device/templates/{id}/create-profile`, sending the EK
+   discovery read (`DiscoveredNode.DiscoveredEK`, from `ek_cert`/
+   `ek_cert_file` or the BMC) as `ek_cert`, or `ek_first_use` when there is
+   none (`TestSeeder_SetsEKFirstUse`, `TestSeeder_NodeWithEK_NoFirstUse`).
+   The ungated `/api/v1/devices/templates/{id}/create-profile` still refuses
+   `ek_cert` (`TestSeederContract_CreateProfile_EKCertRefused`). The seed
+   therefore needs the admin client certificate
+   (`SeederParams.ClientCertificate`) to carry the `device:write` scope.
+10. **No BMC returns the host TPM's EK.** The Redfish and IPMI clients answer
+    `bmc.ErrEKNotExposed` without a request (Redfish `TrustedModules` has no
+    certificate); only `ek_cert` / `ek_cert_file` supply one.
+11. **NBD is behind the `nbd` build tag.** Without it `pkg/bootstrap/nbd`
+    holds only `doc.go`, the container and installer refuse `diskless-nbd`
+    with `disklessroot.ErrNBDNotBuilt`, and `TestNoNBDImportWithoutTag`
+    (`go list -deps` of `platformctl`, `pxeboot`, `platformd`,
+    `deploy-agent`) holds that no command reaches the package. `make
+    test-nonbd` runs the `!nbd` tests and builds.
 
 ## 8. Observability
 
