@@ -15,6 +15,8 @@ const RANDOM_OP = 'POST /api/v1/kms/random';
 const HMAC_OP = 'POST /api/v1/kms/hmac/{name}';
 const VERIFY_OP = 'POST /api/v1/kms/hmac/{name}/verify';
 const DATA_KEY_OP = 'POST /api/v1/kms/data-keys';
+// The SDK refuses a plaintext data key that is not 32 bytes.
+const KEY32 = 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=';
 const WRAPPED_OP = 'POST /api/v1/kms/data-keys/wrapped';
 const CAPS_PATH = 'GET /api/v1/capabilities';
 
@@ -37,7 +39,7 @@ const routes = (): Record<string, Answer> => ({
   [RANDOM_OP]: ok({ bytes: 'AAEC' }),
   'POST /api/v1/kms/hmac/mac-key': ok({ key_id: 'mac-key', hmac: 'bWFj' }),
   'POST /api/v1/kms/hmac/mac-key/verify': ok({ valid: true }),
-  [DATA_KEY_OP]: ok({ key_id: 'kek', plaintext_key: 'cGxhaW4=', encrypted_key: 'ZW5j' }),
+  [DATA_KEY_OP]: ok({ key_id: 'kek', plaintext_key: KEY32, encrypted_key: 'ZW5j' }),
   [WRAPPED_OP]: ok({ wrapping_key_id: 'wk', wrapped_key: 'd3JhcA==' }),
 });
 
@@ -168,7 +170,7 @@ describe('KMSCryptoToolsPage', () => {
     change('Key encryption key name', 'kek');
     await click('Generate Data Key');
     expect(sent).toContainEqual({ method: 'POST', path: '/api/v1/kms/data-keys', body: { key_id: 'kek' } });
-    expect((await screen.findByTestId('data-key-plaintext')).textContent).toBe('cGxhaW4=');
+    expect((await screen.findByTestId('data-key-plaintext')).textContent).toBe(KEY32);
     expect(screen.getByTestId('data-key-encrypted').textContent).toBe('ZW5j');
   });
 
@@ -186,12 +188,12 @@ describe('KMSCryptoToolsPage', () => {
     renderPage();
     change('Key encryption key name', 'kek');
     await click('Generate Data Key');
-    expect((await screen.findByTestId('data-key-plaintext')).textContent).toBe('cGxhaW4=');
+    expect((await screen.findByTestId('data-key-plaintext')).textContent).toBe(KEY32);
     change('Key encryption key name', 'other-kek');
     expect(screen.queryByTestId('data-key-plaintext')).toBeNull();
     expect(screen.queryByTestId('data-key-encrypted')).toBeNull();
     change('Key encryption key name', 'kek');
-    expect(screen.getByTestId('data-key-plaintext').textContent).toBe('cGxhaW4=');
+    expect(screen.getByTestId('data-key-plaintext').textContent).toBe(KEY32);
   });
 
   it('drops the data key when a later generation is refused', async () => {
@@ -200,7 +202,7 @@ describe('KMSCryptoToolsPage', () => {
     renderPage();
     change('Key encryption key name', 'kek');
     await click('Generate Data Key');
-    expect((await screen.findByTestId('data-key-plaintext')).textContent).toBe('cGxhaW4=');
+    expect((await screen.findByTestId('data-key-plaintext')).textContent).toBe(KEY32);
     r[DATA_KEY_OP] = refused(403, 'key disabled');
     await click('Generate Data Key');
     expect((await screen.findByTestId('toast')).textContent).toContain('Data key failed');
