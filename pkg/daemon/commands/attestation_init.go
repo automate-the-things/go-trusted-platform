@@ -56,8 +56,15 @@ func initAttestationServices(logger *logging.Logger, a *app.App) (*attestationSe
 	if a == nil || a.PlatformDir == "" {
 		return nil, ErrAttestationStoreUnavailable{Cause: ErrAttestationPlatformDirUnset{}}
 	}
+	return initAttestationServicesWith(logger, a, a.DAOFactory())
+}
+
+// initAttestationServicesWith is initAttestationServices with the DAO
+// factory passed in, so the backend choice is testable without a started
+// app. a must be non-nil with PlatformDir set.
+func initAttestationServicesWith(logger *logging.Logger, a *app.App, factory datastore.Factory) (*attestationServices, error) {
 	root := filepath.Join(a.PlatformDir, "attestation")
-	store, err := openAttestationStore(logger, root, attestationSharedStorage(logger, a))
+	store, err := openAttestationBackend(logger, root, factory)
 	if err != nil {
 		return nil, ErrAttestationStoreUnavailable{Root: root, Cause: err}
 	}
@@ -82,32 +89,42 @@ func initAttestationServices(logger *logging.Logger, a *app.App) (*attestationSe
 	return &attestationServices{GRPC: grpcSvc, Service: svc}, nil
 }
 
-// attestationSharedStorage returns the started QuicBaaS storage behind the
-// app's DAO factory, or nil when the daemon has none (no factory, another
-// factory type, or not started yet).
-func attestationSharedStorage(logger *logging.Logger, a *app.App) storagequicbaas.Storage {
-	if a == nil {
-		return nil
+// openAttestationBackend opens the attestation store for the app's DAO
+// factory. A QuicBaaS factory whose storage has not been started is an
+// error: serving the node-local FileStore there would record manifests and
+// events no other HA node sees, so attestation init fails closed instead.
+// Only a daemon with no QuicBaaS factory at all gets the FileStore.
+func openAttestationBackend(logger *logging.Logger, root string, factory datastore.Factory) (attestationstore.Store, error) {
+	shared, err := attestationStorageFromFactory(factory)
+	if err != nil {
+		return nil, err
 	}
-	return attestationStorageFromFactory(logger, a.DAOFactory())
+	return openAttestationStore(logger, root, shared)
+}
+
+// ErrAttestationSharedStorageNotStarted reports that the daemon's DAO
+// factory is a QuicBaaS factory whose shared storage has not been started.
+type ErrAttestationSharedStorageNotStarted struct{}
+
+func (ErrAttestationSharedStorageNotStarted) Error() string {
+	return "attestation: QuicBaaS storage is not started"
 }
 
 // attestationStorageFromFactory returns the shared QuicBaaS storage behind
-// factory, or nil. With no QuicBaaS factory at all the node-local FileStore
-// is the intended backend and nothing is logged. A QuicBaaS factory whose
-// storage has not been started also yields nil, but that is a fallback HA
-// nodes would disagree on, so it is logged as a warning.
-func attestationStorageFromFactory(logger *logging.Logger, factory datastore.Factory) storagequicbaas.Storage {
+// factory. With no QuicBaaS factory at all (nil or another factory type) it
+// returns nil and no error: the node-local FileStore is the intended
+// backend. A QuicBaaS factory whose storage has not been started is
+// ErrAttestationSharedStorageNotStarted.
+func attestationStorageFromFactory(factory datastore.Factory) (storagequicbaas.Storage, error) {
 	f, ok := factory.(*storagequicbaas.Factory)
 	if !ok || f == nil {
-		return nil
+		return nil, nil
 	}
 	shared := f.Storage()
 	if shared == nil {
-		logger.Warn("QuicBaaS storage not started; attestation store is node-local")
-		return nil
+		return nil, ErrAttestationSharedStorageNotStarted{}
 	}
-	return shared
+	return shared, nil
 }
 
 // openAttestationStore picks the attestation store backend. With no shared
