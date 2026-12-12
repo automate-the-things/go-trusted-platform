@@ -86,7 +86,7 @@ func daemonRouteTable(t *testing.T, guard *restapi.ScopeGuard) (*RESTServer, []s
 	require.NoError(t, s.SetDNSRouterHandlers(log, platformv1.UnimplementedDNSServiceServer{}, guard, ""))
 	require.NoError(t, s.SetPXERouterHandlers(log, platformv1.UnimplementedPXEServiceServer{}, guard))
 	s.SetTenantHandlers(routeTableTenants{}, guard, "")
-	s.SetKMSHandlers(routeTableKMS{})
+	s.SetKMSHandlers(routeTableKMS{}, guard, "")
 	s.SetComputeHandlers(platformv1.UnimplementedComputeServiceServer{}, guard)
 	s.SetRegistryHandlers(statusOnlyRegistry{}, guard)
 	require.NoError(t, s.SetOverlayHandlers(routeTableOverlay{}, guard))
@@ -153,6 +153,7 @@ var daemonDivergentClaims = map[string]string{
 	"/platform.v1.KeyManagementService/VerifyHMAC":             "#452: the daemon has no HMAC verify route; the claim is the webservice's /hmac/{name}/verify",
 	"/platform.v1.KeyManagementService/GenerateDataKey":        "#452: the daemon's KMS routes have no data-keys",
 	"/platform.v1.KeyManagementService/GenerateWrappedDataKey": "#452: the daemon's KMS routes have no data-keys/wrapped",
+	"/platform.v1.KeyManagementService/UpdateKeyStatus":        "#452, #1965: the daemon has no key-status route (taken out of #1958); the claim is the webservice's PUT /keys/{name}/status",
 
 	"/platform.v1.ProvisioningGateway/GetBootConfig":         "#452: no server serves it; platformd holds no per-MAC boot configuration (route_coverage_test.go unroutedClaims)",
 	"/platform.v1.ProvisioningGateway/NotifyInstallComplete": pxeGatewayOnWebservice,

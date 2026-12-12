@@ -66,6 +66,8 @@ import type {
   TestIAMPolicyRequest,
   TestIAMPolicyResponse,
   IAMPolicyResponse,
+  IAMPolicyRecord,
+  IAMPolicy,
   ListIAMPoliciesResponse,
   DeleteIAMPolicyResponse,
   // Application types
@@ -77,6 +79,83 @@ import type {
   ListIAMAppsResponse,
   DeleteIAMAppResponse,
 } from '../types/iam.js';
+
+/** Maps the bare snake_case policy record onto the public IAMPolicy. */
+function policyFromRecord(record: IAMPolicyRecord): IAMPolicy {
+  return {
+    name: record.name,
+    tenantId: record.tenant_id,
+    description: record.description,
+    priority: record.priority,
+    specYaml: record.spec_yaml ?? '',
+    labels: record.labels,
+    createdAt: record.created_at ?? '',
+    updatedAt: record.updated_at ?? '',
+  } as IAMPolicy;
+}
+
+/**
+ * The REST create and update policy handlers answer with the bare
+ * snake_case policy record; the SDK keeps its public IAMPolicyResponse
+ * shape by wrapping it as {policy, timestamp}. A reply that already carries
+ * a {policy} envelope keeps it (its record mapped when snake_case).
+ */
+function toPolicyResponse(
+  response: ApiResponse<IAMPolicyRecord | IAMPolicyResponse | { policy: IAMPolicyRecord }>
+): ApiResponse<IAMPolicyResponse> {
+  const data = response.data as unknown;
+  if (!data || typeof data !== 'object') {
+    return response as ApiResponse<IAMPolicyResponse>;
+  }
+  if ('policy' in data) {
+    const envelope = data as { policy: unknown; timestamp?: string };
+    const inner = envelope.policy as Record<string, unknown> | undefined;
+    if (inner && typeof inner === 'object' && 'tenant_id' in inner) {
+      return {
+        ...response,
+        data: { ...envelope, policy: policyFromRecord(inner as unknown as IAMPolicyRecord), timestamp: envelope.timestamp ?? '' },
+      } as ApiResponse<IAMPolicyResponse>;
+    }
+    return response as ApiResponse<IAMPolicyResponse>;
+  }
+  return {
+    ...response,
+    data: { policy: policyFromRecord(data as IAMPolicyRecord), timestamp: '' },
+  };
+}
+
+/**
+ * Decodes a protojson bytes field (standard base64) to UTF-8 text. A value
+ * that is not base64, such as YAML a transport already sent as text, is
+ * returned unchanged.
+ */
+function yamlFromWireBytes(value: string | undefined): string {
+  if (!value) {
+    return '';
+  }
+  if (value.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) {
+    return value;
+  }
+  try {
+    const binary = atob(value);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return value;
+  }
+}
+
+/** The snake_case TestPolicyResponse the REST handler writes. */
+interface TestPolicyWire {
+  allowed?: boolean;
+  matched_policy?: string;
+  matched_rule?: string;
+  evaluation_time_ns?: number;
+  timestamp?: string;
+}
 
 /**
  * IAM Service class
@@ -501,10 +580,20 @@ export class IAMService extends BaseService {
    * Create a policy
    */
   async createPolicy(request: CreateIAMPolicyRequest): Promise<ApiResponse<IAMPolicyResponse>> {
-    return this.client.post<IAMPolicyResponse>(
+    // POST /v1/iam/tenants/{tenantId}/policies: the body is the snake_case
+    // CreatePolicyRequest the server decodes (spec_yaml is required).
+    const response = await this.client.post<IAMPolicyRecord | IAMPolicyResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies`),
-      request
+      {
+        tenant_id: request.tenantId,
+        name: request.name,
+        description: request.description,
+        priority: request.priority,
+        spec_yaml: request.specYaml,
+        labels: request.labels,
+      }
     );
+    return toPolicyResponse(response);
   }
 
   /**
@@ -520,22 +609,47 @@ export class IAMService extends BaseService {
    * List policies
    */
   async listPolicies(request: ListIAMPoliciesRequest): Promise<ApiResponse<ListIAMPoliciesResponse>> {
-    return this.client.get<ListIAMPoliciesResponse>(
+    const response = await this.client.get<ListIAMPoliciesResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies`, {
         page: request.page,
         limit: request.pageSize,
       })
     );
+    // The list route writes platform.v1 IAMPolicy through protojson, where
+    // spec_yaml is bytes and so base64; the SDK promises YAML text, the
+    // same a write call sends.
+    const listed = response.data;
+    const policies = listed?.policies;
+    if (!response.success || !listed || !Array.isArray(policies)) {
+      return response;
+    }
+    return {
+      ...response,
+      data: {
+        ...listed,
+        policies: policies.map((p) => ({ ...p, specYaml: yamlFromWireBytes(p.specYaml) })),
+      },
+    };
   }
 
   /**
    * Update a policy
    */
   async updatePolicy(request: UpdateIAMPolicyRequest): Promise<ApiResponse<IAMPolicyResponse>> {
-    return this.client.put<IAMPolicyResponse>(
+    // PUT /v1/iam/tenants/{tenantId}/policies/{policyName}: the body is the
+    // snake_case UpdatePolicyRequest the server decodes; the policy name
+    // travels in the path only.
+    const response = await this.client.put<IAMPolicyRecord | IAMPolicyResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies/${this.encodePathSegment(request.policyName)}`),
-      request
+      {
+        tenant_id: request.tenantId,
+        description: request.description,
+        priority: request.priority,
+        spec_yaml: request.specYaml,
+        labels: request.labels,
+      }
     );
+    return toPolicyResponse(response);
   }
 
   /**
@@ -548,23 +662,56 @@ export class IAMService extends BaseService {
   }
 
   /**
-   * Validate a policy
+   * Validate a policy: POST /v1/iam/tenants/{tenant}/policies/validate with
+   * the snake_case body the server decodes ({tenant_id, spec_yaml}).
    */
   async validatePolicy(request: ValidateIAMPolicyRequest): Promise<ApiResponse<ValidateIAMPolicyResponse>> {
     return this.client.post<ValidateIAMPolicyResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies/validate`),
-      request
+      { tenant_id: request.tenantId, spec_yaml: request.specYaml }
     );
   }
 
   /**
-   * Test a policy
+   * Test a policy: POST /v1/iam/tenants/{tenant}/policies/test with the
+   * snake_case body the server decodes ({tenant_id, subject_id, roles, groups,
+   * action, resource, context, attributes}). Omitted optional fields stay
+   * undefined and drop out of the JSON.
    */
   async testPolicy(request: TestIAMPolicyRequest): Promise<ApiResponse<TestIAMPolicyResponse>> {
-    return this.client.post<TestIAMPolicyResponse>(
+    const response = await this.client.post<TestIAMPolicyResponse | TestPolicyWire>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies/test`),
-      request
+      {
+        tenant_id: request.tenantId,
+        subject_id: request.subjectId,
+        roles: request.roles,
+        groups: request.groups,
+        action: request.action,
+        resource: request.resource,
+        context: request.context,
+        attributes: request.attributes,
+      }
     );
+    // The server writes the snake_case TestPolicyResponse (matched_policy,
+    // matched_rule, evaluation_time_ns); the SDK type is camelCase.
+    const data = response.data as (Partial<TestIAMPolicyResponse> & TestPolicyWire) | undefined;
+    if (!response.success || !data || typeof data !== 'object') {
+      return response as ApiResponse<TestIAMPolicyResponse>;
+    }
+    const out: TestIAMPolicyResponse = { allowed: Boolean(data.allowed), timestamp: data.timestamp ?? '' };
+    const matchedPolicy = data.matchedPolicy ?? data.matched_policy;
+    const matchedRule = data.matchedRule ?? data.matched_rule;
+    const evaluationTimeNs = data.evaluationTimeNs ?? data.evaluation_time_ns;
+    if (matchedPolicy !== undefined) {
+      out.matchedPolicy = matchedPolicy;
+    }
+    if (matchedRule !== undefined) {
+      out.matchedRule = matchedRule;
+    }
+    if (evaluationTimeNs !== undefined) {
+      out.evaluationTimeNs = evaluationTimeNs;
+    }
+    return { ...response, data: out };
   }
 
   // =========================================================================
@@ -606,9 +753,19 @@ export class IAMService extends BaseService {
    * Update an application
    */
   async updateApp(request: UpdateIAMAppRequest): Promise<ApiResponse<IAMAppResponse>> {
+    // PUT /v1/iam/tenants/{tenantId}/apps/{clientId} decodes the server's
+    // snake_case UpdateAppRequest (tenant_id, name, redirect_uris, grant_types,
+    // response_types, resource_prefix); the client ID travels in the path only.
     return this.client.put<IAMAppResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/apps/${this.encodePathSegment(request.clientId)}`),
-      request
+      {
+        tenant_id: request.tenantId,
+        name: request.name,
+        redirect_uris: request.redirectUris,
+        grant_types: request.grantTypes,
+        response_types: request.responseTypes,
+        resource_prefix: request.resourcePrefix,
+      }
     );
   }
 
@@ -623,6 +780,8 @@ export class IAMService extends BaseService {
 
   /**
    * Rotate application secret
+   *
+   * Posts to the served route `POST /v1/iam/tenants/{tenant}/apps/{id}/rotate`.
    */
   async rotateAppSecret(tenantId: string, clientId: string): Promise<ApiResponse<RotateIAMAppSecretResponse>> {
     const response = await this.client.post<RotateIAMAppSecretResponse>(

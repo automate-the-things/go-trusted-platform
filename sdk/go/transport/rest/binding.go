@@ -114,7 +114,8 @@ func (a *Adapter) bindChannel(ctx context.Context, bind transport.ChannelBinder)
 			DialTLSContext:    bound.dial,
 			DisableKeepAlives: true,
 		},
-		Timeout: a.httpClient.Timeout,
+		Timeout:       a.httpClient.Timeout,
+		CheckRedirect: sameOriginRedirect,
 	}
 	return bound, nil
 }

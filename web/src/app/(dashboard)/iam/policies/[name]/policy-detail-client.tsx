@@ -13,6 +13,8 @@ import { ArrowLeft, Loader2, Pencil, Trash2 } from 'lucide-react';
 import { resolveDynamicId } from '@/utils/dynamic-route';
 import { useAuth } from '@/contexts/AuthContext';
 import { useIAM, useApi, useMutation, useToast } from '@/hooks';
+import { useState } from 'react';
+import { PolicyEditCard } from '@/components/features/iam/policy-edit-card';
 import { Button } from '@/components/ui/button';
 import {
   Card,
@@ -22,6 +24,7 @@ import {
   CardTitle,
 } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { PolicyValidateCard } from '@/components/features/iam';
 import { Gated } from '@/components/features/capabilities/gated';
 import { NotEnabled } from '@/components/features/capabilities/not-enabled';
 import { useCapabilities } from '@/hooks/use-capabilities';
@@ -33,6 +36,29 @@ interface PolicyWire {
   spec_yaml?: string;
   specYaml?: string;
   spec?: string;
+}
+
+/**
+ * A starter spec in the shape the create page sends, for the Validate box
+ * when GetPolicy returns no spec_yaml (the pinned IAM service keeps only
+ * flat rules, so a policy made in the console comes back without one).
+ */
+export function starterPolicyYaml(name: string, tenantId: string, description: string): string {
+  const q = (s: string) => JSON.stringify(s);
+  return [
+    'apiVersion: v1',
+    'kind: Policy',
+    'metadata:',
+    `  name: ${q(name)}`,
+    `  tenant: ${q(tenantId)}`,
+    `  description: ${q(description)}`,
+    'spec:',
+    '  rules:',
+    '    - name: rule-1',
+    '      effect: allow',
+    `      actions: [${q('read')}]`,
+    `      resources: [${q('*')}]`,
+  ].join('\n');
 }
 
 export default function PolicyDetailClient() {
@@ -47,11 +73,13 @@ export default function PolicyDetailClient() {
     resolveDynamicId(params, pathname, 'policies', 'name'),
   );
 
+  const [editing, setEditing] = useState(false);
+
   const { loading: capsLoading, capability } = useCapabilities();
   const getCap = capability('GET /api/v1/iam/tenants/{tenant}/policies/{id}');
   const canGet = !capsLoading && getCap.enabled;
 
-  const { data: policy, isLoading, error } = useApi(
+  const { data: policy, isLoading, error, refetch } = useApi(
     () => {
       if (!tenantId) return Promise.reject(new Error('No tenant ID'));
       return iam.getPolicy(tenantId, policyName);
@@ -122,7 +150,7 @@ export default function PolicyDetailClient() {
           <ArrowLeft className="h-4 w-4 mr-2" /> Back to Policies
         </Button>
         <div className="flex gap-2">
-          <Button variant="outline" disabled>
+          <Button variant="outline" disabled={editing} onClick={() => setEditing(true)}>
             <Pencil className="h-4 w-4 mr-2" /> Edit
           </Button>
           <Gated op="DELETE /api/v1/iam/tenants/{tenant}/policies/{id}">
@@ -142,10 +170,37 @@ export default function PolicyDetailClient() {
         </div>
       </div>
 
+      {editing && (
+        <PolicyEditCard
+          initialDescription={p?.description ?? ''}
+          initialPriority={p?.priority ?? 0}
+          initialSpecYaml={yaml}
+          save={async ({ description, priority, specYaml }) => {
+            if (!tenantId) throw new Error('No tenant ID');
+            // The card sets specYaml only when the spec was edited; the SDK
+            // sends it as spec_yaml.
+            const r = await iam.updatePolicy({
+              tenantId,
+              policyName,
+              description,
+              priority,
+              ...(specYaml !== undefined ? { specYaml } : {}),
+            });
+            if (!r.success) throw new Error(r.error?.message ?? 'Failed to update policy');
+          }}
+          onSaved={() => {
+            toast({ title: 'Policy updated', variant: 'success' });
+            setEditing(false);
+            refetch();
+          }}
+          onCancel={() => setEditing(false)}
+        />
+      )}
+
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
-            {policyName}
+            <span>{policyName}</span>
             <Badge variant="outline">priority {p?.priority ?? 0}</Badge>
           </CardTitle>
           <CardDescription>{p?.description || 'No description'}</CardDescription>
@@ -159,6 +214,17 @@ export default function PolicyDetailClient() {
           </div>
         </CardContent>
       </Card>
+
+      <PolicyValidateCard
+        specYaml={yaml}
+        starterYaml={starterPolicyYaml(policyName, tenantId ?? '', p?.description ?? '')}
+        validate={async (y) => {
+          if (!tenantId) throw new Error('No tenant ID');
+          const r = await iam.validatePolicy({ tenantId, specYaml: y });
+          if (!r.data) throw new Error('Empty validation response');
+          return r.data;
+        }}
+      />
     </div>
   );
 }

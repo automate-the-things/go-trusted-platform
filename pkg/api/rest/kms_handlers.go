@@ -29,7 +29,10 @@ import (
 
 	"github.com/gorilla/mux"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -483,9 +486,52 @@ type KMSBackendStatusResponse struct {
 type KMSHandlers struct {
 	service KMSService
 	logger  *slog.Logger
+	// guard checks the scope of the key import, key versions and backend
+	// status routes, as the gRPC catalog gates them. A nil guard refuses
+	// those routes.
+	guard *ScopeGuard
+	// systemTenantID is the platform's system tenant. Key import and key
+	// versions act through the daemon's shared KMS client with only a key
+	// ID, which no key tenant bounds, so only this tenant may call them;
+	// empty refuses everyone.
+	systemTenantID string
+}
+
+// kmsScopeWrite is the scope KMSService.ImportKey needs over gRPC.
+const kmsScopeWrite = "kms:write"
+
+// kmsScopeRead is the scope KMSService.GetBackendStatus needs over gRPC.
+const kmsScopeRead = "kms:read"
+
+// WithScopeGuard sets the guard that checks the scope of the key import,
+// key versions and backend status routes. Without one, they answer 403.
+func (h *KMSHandlers) WithScopeGuard(guard *ScopeGuard) *KMSHandlers {
+	h.guard = guard
+	return h
 }
 
 // NewKMSHandlers creates a new KMSHandlers instance.
+// WithSystemTenant sets the system tenant, the only caller the key import
+// and key versions routes serve (docs/SPEC.md tenant isolation). Without
+// one, they answer 403 to every caller.
+func (h *KMSHandlers) WithSystemTenant(tenantID string) *KMSHandlers {
+	h.systemTenantID = tenantID
+	return h
+}
+
+// systemTenantOnly serves next only to the system tenant: a tenant-scoped
+// caller, even one holding the route's scope, is refused with 403 so it
+// cannot act on another tenant's key through the shared KMS client.
+func (h *KMSHandlers) systemTenantOnly(operation string, next http.HandlerFunc) CallerHandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request, caller *platformtoken.AuthorizedContext) {
+		if err := tenant.AuthorizeCrossTenant(tenant.IsSystemTenant(h.systemTenantID, caller.TenantID), operation); err != nil {
+			h.writeError(w, http.StatusForbidden, err)
+			return
+		}
+		next(w, r)
+	}
+}
+
 func NewKMSHandlers(service KMSService, logger *slog.Logger) *KMSHandlers {
 	if logger == nil {
 		logger = slog.Default()
@@ -501,12 +547,12 @@ func (h *KMSHandlers) RegisterRoutes(router *mux.Router) {
 	// Key management operations
 	router.HandleFunc("/api/v1/kms/keys", h.handleGenerateKey).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/kms/keys", h.handleListKeys).Methods(http.MethodGet)
-	router.HandleFunc("/api/v1/kms/keys/import", h.handleImportKey).Methods(http.MethodPost)
+	router.HandleFunc("/api/v1/kms/keys/import", h.guard.RequireCaller(kmsScopeWrite, h.systemTenantOnly("ImportKey", h.handleImportKey))).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/kms/keys/{id}", h.handleGetKey).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/kms/keys/{id}", h.handleDeleteKey).Methods(http.MethodDelete)
 	router.HandleFunc("/api/v1/kms/keys/{id}/rotate", h.handleRotateKey).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/kms/keys/{id}/export", h.handleExportKey).Methods(http.MethodGet)
-	router.HandleFunc("/api/v1/kms/keys/{id}/versions", h.handleGetKeyVersions).Methods(http.MethodGet)
+	router.HandleFunc("/api/v1/kms/keys/{id}/versions", h.guard.RequireCaller(kmsScopeRead, h.systemTenantOnly("GetKeyVersions", h.handleGetKeyVersions))).Methods(http.MethodGet)
 
 	// Cryptographic operations
 	router.HandleFunc("/api/v1/kms/encrypt", h.handleEncrypt).Methods(http.MethodPost)
@@ -521,7 +567,11 @@ func (h *KMSHandlers) RegisterRoutes(router *mux.Router) {
 	router.HandleFunc("/api/v1/kms/random", h.handleRandom).Methods(http.MethodPost)
 
 	// Backend status
-	router.HandleFunc("/api/v1/kms/status", h.handleBackendStatus).Methods(http.MethodGet)
+	// Both aliases need kms:read, as KMSService.GetBackendStatus does over
+	// gRPC: the report names the backend device, key ID, region and PCRs.
+	router.HandleFunc("/api/v1/kms/status", h.guard.Require(kmsScopeRead, h.handleBackendStatus)).Methods(http.MethodGet)
+	// The webservice's path for the same report, which the SDK claims.
+	router.HandleFunc("/api/v1/kms/backend/status", h.guard.Require(kmsScopeRead, h.handleBackendStatus)).Methods(http.MethodGet)
 
 	h.logger.Info("KMS REST routes registered")
 }

@@ -151,7 +151,10 @@ type KeyVersionInfoResponse struct {
 
 // ListKeyVersionsResponse is the response from listing versions.
 type ListKeyVersionsResponse struct {
-	Versions []KeyVersionInfoResponse `json:"versions"`
+	KeyID      string                   `json:"key_id,omitempty"`
+	Versions   []KeyVersionInfoResponse `json:"versions"`
+	NextCursor string                   `json:"next_cursor,omitempty"`
+	HasMore    bool                     `json:"has_more"`
 }
 
 // RevokeKeyRequest is the JSON body for POST /api/v1/kms/keys/{name}/revoke.

@@ -77,6 +77,7 @@ func postJSONAs(t *testing.T, router *mux.Router, path, token string, body any) 
 // any other token. It records the scope it was asked for.
 type scopedAuthorizer struct {
 	scopes   map[string][]string
+	tenant   string // every token's tenant
 	asked    string
 	askedHTU string
 }
@@ -87,7 +88,7 @@ func (a *scopedAuthorizer) AuthorizeToken(_ context.Context, token, requiredPerm
 	if !ok {
 		return nil, errors.New("token invalid")
 	}
-	return &platformtoken.AuthorizedContext{Subject: token, Scopes: scopes}, nil
+	return &platformtoken.AuthorizedContext{Subject: token, TenantID: a.tenant, Scopes: scopes}, nil
 }
 
 // signCSRRouter routes to CA handlers whose KMS holds "rpi/fleet" as key,

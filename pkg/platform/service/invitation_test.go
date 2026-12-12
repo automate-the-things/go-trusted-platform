@@ -1140,6 +1140,27 @@ func TestInvitationService_Revoke_SaveFails(t *testing.T) {
 	mockInvDAO.AssertExpectations(t)
 }
 
+// TestInvitationService_Revoke_DoesNotLookUpRevoker: Revoke keeps main's
+// behaviour and does not look the revoker up. Revoker verification (the
+// exported InvitationRevokerVerifier and its IAM lookup) is outside #1958
+// (Codex on #1965) and goes to its own review.
+func TestInvitationService_Revoke_DoesNotLookUpRevoker(t *testing.T) {
+	ctx := context.Background()
+	logger := logging.NewLogger(slog.LevelWarn, os.Stderr)
+	mockInvDAO := new(MockInvitationDAO)
+	mockUserDAO := new(MockUserDAO)
+
+	pendingInvitation := &entities.Invitation{ID: 1, Token: "t", TenantID: "tenant-123", Status: entities.InvitationStatusPending}
+	mockInvDAO.On("Get", ctx, uint64(1)).Return(pendingInvitation, nil)
+	mockInvDAO.On("Save", ctx, mock.AnythingOfType("*entities.Invitation")).Return(nil)
+
+	err := NewInvitationService(logger, mockInvDAO, mockUserDAO).Revoke(ctx, 1, 7)
+
+	require.NoError(t, err)
+	assert.Equal(t, entities.InvitationStatusRevoked, pendingInvitation.Status)
+	mockUserDAO.AssertNotCalled(t, "Get", mock.Anything, mock.Anything)
+}
+
 // TestInvitationService_ListByTenant_Success verifies listing all invitations for a tenant.
 func TestInvitationService_ListByTenant_Success(t *testing.T) {
 	ctx := context.Background()

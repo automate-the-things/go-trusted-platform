@@ -96,7 +96,8 @@ export default function InvitationsPage() {
   const listCap = capability("GET /api/v1/invitations");
   const createCap = capability("POST /api/v1/invitations");
   const resendCap = capability("POST /api/v1/invitations/{id:[0-9]+}/resend");
-  const deleteCap = capability("DELETE /api/v1/invitations/{id:[0-9]+}");
+  // Cancel calls invitations.revoke (POST .../revoke), so it follows that op.
+  const revokeCap = capability("POST /api/v1/invitations/{id:[0-9]+}/revoke");
   const getCap = capability("GET /api/v1/invitations/{id:[0-9]+}");
 
   // #1992: the server accepts only the tenant's IAM roles, so the form offers those.
@@ -355,8 +356,8 @@ export default function InvitationsPage() {
               )}
               {canCancel && (
                 <DropdownMenuItem
-                  {...gateProps(deleteCap)}
-                  onClick={deleteCap.enabled ? () => handleCancel(invitation.id) : undefined}
+                  {...gateProps(revokeCap)}
+                  onClick={revokeCap.enabled ? () => handleCancel(invitation.id) : undefined}
                   className="text-destructive focus:text-destructive"
                 >
                   <X className="h-4 w-4 mr-2" />
