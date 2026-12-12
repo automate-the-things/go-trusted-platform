@@ -45,6 +45,7 @@ jobs:
     permissions:
       contents: read
       actions: write          # gh cache delete: the superseded entries
+      packages: write         # #2896 round 2: the base layer cache on ghcr.io
     env:
       BUILDX_BUILDER: go-trusted-platform-gocache-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -105,15 +106,39 @@ jobs:
       # The build, then the image's /gocache out of it. The seed and the
       # builder go first: the runner's disk holds the image and the export,
       # not three copies of the cache.
+      # #2896 round 2: the same build exports the layers before the
+      # integration stage's `COPY .` to ghcr.io, keyed on `make -s
+      # it-base-tag` (scripts/ci-it-base-cache.sh), when ghcr.io lacks that
+      # key: ci.yml's integration-image job imports them, so a new tree there
+      # rebuilds only the COPY and warm stages. Only this push to main writes
+      # the key; pull request and merge_group runs read it. mode=max keeps the
+      # build-only stages (tools, modules) too.
       - name: Build the integration-legs stage and export its Go build cache
         env:
           dir: ${{ steps.key.outputs.dir }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -o pipefail
           seeded=$(du -sh "$dir" | cut -f1)
           echo "seed: $seeded"
+          base_cfg="$RUNNER_TEMP/it-base-docker"
+          scripts/ci-it-base-cache.sh config "$base_cfg"
+          base_ref=$(scripts/ci-it-base-cache.sh ref)
+          cache_to=''
+          if DOCKER_CONFIG=$base_cfg scripts/ci-it-base-cache.sh present; then
+            echo "base layer cache: ghcr.io holds $base_ref"
+          else
+            echo "base layer cache: exporting $base_ref"
+            # ignore-error: a refused export never costs the Go build cache
+            # save below; the check after the build reports it.
+            cache_to="type=registry,ref=$base_ref,mode=max,ignore-error=true"
+          fi
           start=$(date +%s)
-          make docker-build-it MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" BUILDX_CLIENT_LOAD=1 IT_GOCACHE_CONTEXT="$dir"
+          DOCKER_CONFIG=$base_cfg make docker-build-it MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" BUILDX_CLIENT_LOAD=1 IT_GOCACHE_CONTEXT="$dir" IT_CACHE_FROM="type=registry,ref=$base_ref" IT_CACHE_TO="$cache_to"
+          if [ -n "$cache_to" ] && ! DOCKER_CONFIG=$base_cfg scripts/ci-it-base-cache.sh present; then
+            echo "::warning title=integration base layer cache::the export of $base_ref did not reach ghcr.io; ci.yml builds those layers until a push to main exports them"
+          fi
+          rm -rf "$base_cfg"
           echo "::notice title=integration Go build cache::build $(( ($(date +%s) - start) / 60 )) min from a $seeded seed"
           rm -rf "$dir" && mkdir -p "$dir"
           docker buildx rm "$BUILDX_BUILDER" >/dev/null
@@ -145,5 +170,5 @@ jobs:
       - name: Tear down
         if: always()
         run: |
-          rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/it-gocache"
+          rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/it-gocache" "$RUNNER_TEMP/it-base-docker"
           docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
