@@ -28,6 +28,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -1554,6 +1555,11 @@ func (h *IAMHandlers) CheckPermission(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := h.createContext()
 	defer cancel()
+	// The PEP answers a check only for the tenant the caller acts for: the
+	// SDK refuses a system-bound caller naming another tenant
+	// (tenantctx.Target). tenantID is the caller's own tenant (RequireOwnTenant
+	// on the route, or the verified session), so the check is bound to it.
+	ctx = tenantctx.WithTenant(ctx, tenantID)
 
 	resp, err := h.pepClient.Check(ctx, &iamsdk.CheckRequest{
 		Subject: iamsdk.CheckSubject{
