@@ -162,14 +162,23 @@ type restCertificateVerifyRequest struct {
 }
 
 type restCAVerifyCertificateResponse struct {
-	Success   bool     `json:"success"`
-	Message   string   `json:"message"`
-	Valid     bool     `json:"valid"`
-	Revoked   bool     `json:"revoked"`
-	Chain     []string `json:"chain,omitempty"`
-	Errors    []string `json:"errors,omitempty"`
-	Warnings  []string `json:"warnings,omitempty"`
-	Timestamp int64    `json:"timestamp"`
+	// Status carries success and message: the REST verify verdict is the
+	// protobuf VerifyCertificateResponse, as over gRPC.
+	Status   restCAVerifyStatus `json:"status"`
+	Valid    bool               `json:"valid"`
+	Revoked  bool               `json:"revoked"`
+	Chain    []string           `json:"chain,omitempty"`
+	Errors   []string           `json:"errors,omitempty"`
+	Warnings []string           `json:"warnings,omitempty"`
+	// Timestamp is the protojson google.protobuf.Timestamp: an RFC 3339
+	// string, which the Go and JS SDKs both read.
+	Timestamp string `json:"timestamp"`
+}
+
+// restCAVerifyStatus is the protobuf Status of a REST verify verdict.
+type restCAVerifyStatus struct {
+	Success bool   `json:"success"`
+	Message string `json:"message"`
 }
 
 type restCertificateRevokeRequest struct {
@@ -530,8 +539,8 @@ func (r *RESTAdapter) VerifyCertificate(ctx context.Context, opts VerifyCertific
 		Warnings:      resp.Warnings,
 	}
 
-	if !resp.Success {
-		result.ValidationError = resp.Message
+	if !resp.Status.Success {
+		result.ValidationError = resp.Status.Message
 	}
 
 	return result, nil
