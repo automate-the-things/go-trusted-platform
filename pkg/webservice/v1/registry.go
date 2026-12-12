@@ -1389,7 +1389,11 @@ type RegistryParams struct {
 	// DBKeySigner backs the config delivery /provisioning/sign endpoint with
 	// control-plane Secure Boot DB digest signing. Supplied by the platform
 	// daemon (api/daemon.RemoteDBKeySigner); nil disables the sign endpoint.
-	DBKeySigner     configdelivery.DBKeySigner
+	DBKeySigner configdelivery.DBKeySigner
+	// Provisioning carries the platform config's `provisioning:` settings
+	// (such as require-ek) into the config delivery handler; nil keeps
+	// every default.
+	Provisioning    *configdelivery.Settings
 	ServicesManager platform.ServicesManager
 	// ProtocolConfig is the bound protocol address/enabled snapshot used by
 	// GET /api/v1/platform/protocols. When nil the handler returns 500.
@@ -2019,6 +2023,18 @@ func (registry *HandlerRegistry) DeviceBootHandler() device.BootHandler {
 // ProfileService and EABService are wired in when available -- nonce and session
 // endpoints work even without them for the interactive QR provisioning flow.
 func (registry *HandlerRegistry) ConfigDeliveryHandler() configdelivery.RestHandler {
+	svc, err := configdelivery.NewService(registry.configDeliveryParams())
+	if err != nil {
+		registry.params.Logger.Warn("config delivery handler unavailable", "error", err)
+		return nil
+	}
+	return registry.configDeliveryRestHandler(svc)
+}
+
+// configDeliveryParams builds the config delivery service parameters from the
+// registry: the profile and EAB services, the provisioning base URL, the DB
+// signer and the platform config's `provisioning:` settings.
+func (registry *HandlerRegistry) configDeliveryParams() configdelivery.ServiceParams {
 	cdParams := configdelivery.ServiceParams{
 		Logger: registry.params.Logger,
 	}
@@ -2040,11 +2056,14 @@ func (registry *HandlerRegistry) ConfigDeliveryHandler() configdelivery.RestHand
 	// Wire the daemon-supplied control-plane DB signer so the webservice's
 	// config delivery handler can serve POST /api/v1/provisioning/sign.
 	cdParams.DBKeySigner = registry.params.DBKeySigner
-	svc, err := configdelivery.NewService(cdParams)
-	if err != nil {
-		registry.params.Logger.Warn("config delivery handler unavailable", "error", err)
-		return nil
-	}
+	// provisioning.require-ek: unset keeps EK matching enforced.
+	registry.params.Provisioning.Apply(&cdParams)
+	return cdParams
+}
+
+// configDeliveryRestHandler wraps svc in the REST handler; nil when it cannot
+// be built.
+func (registry *HandlerRegistry) configDeliveryRestHandler(svc *configdelivery.Service) configdelivery.RestHandler {
 	handler, err := configdelivery.NewHandler(configdelivery.HandlerParams{
 		Service:        svc,
 		ResponseWriter: registry.params.HTTPWriter,
