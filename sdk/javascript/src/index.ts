@@ -173,6 +173,12 @@ export type {
   BMCSensorReading,
   BMCSystemInfo,
   BMCWebCertificate,
+  BMCReplaceWebCertificateRequest,
+  BMCFactoryCertMeta,
+  BMCCeremonyStep,
+  BMCRestoreFactoryCertResponse,
+  BMCEnrollRequest,
+  BMCEnrollResponse,
   BMCUser,
   BMCCreateUserRequest,
   BMCPrivilegeName,
@@ -469,6 +475,8 @@ export type {
   ReadNVRAMRequest,
   UndefineNVRAMRequest,
   GetRandomRequest,
+  CertifyRequest,
+  CertifyResponse,
   TPMStatus,
   TPMInfoResponse,
   TPMCapabilitiesResponse,
@@ -1114,6 +1122,7 @@ export type {
   ExtendBundlePCRResponse,
   ReadBundlePCRResponse,
   GetBundleStateResponse,
+  ImportBundleResponse,
 } from './types/vtpm.js';
 
 // VPN types

@@ -343,8 +343,8 @@ listed below.
 `make integration-test` runs the runner's `ALL_TARGETS` list in order:
 every key except `cold-start` and `barrier-gate` (each needs the shared
 `platformd` not running), `bmc` (needs the vBMC config), `diskimage`,
-`netboot`, `nat64` and `ipsec` (each needs inputs built on the host first),
-`pxe` (platformd has no PXE backend) and `secureboot` (needs prebuilt FIPS-kernel
+`netboot`, `nat64` and `ipsec` (each needs inputs built on the host first)
+and `secureboot` (needs prebuilt FIPS-kernel
 artifacts), all three in the table below, and the keys that
 only run part of a suite already in the list (`lb`, `ipxe-dhcp`,
 `testenv-enrollment`). `tpm` is the last suite on the shared
@@ -355,7 +355,11 @@ list: one orchestrator serves both VMs and containers, and the shared daemon
 runs the container orchestrator the `container` suite needs, which refuses
 every VM spec. The run ends by stopping the shared daemon, restarting swtpm
 fresh and running `compute` on a `platformd` started on the `local-qemu`
-provider, as `make integration-test-compute` does.
+provider, as `make integration-test-compute` does. `compute` skips the
+package's `TestQEMUOrchestrator` tests, which drive the orchestrator directly
+and need no daemon: `compute-vm` runs them, less the three power-cycle tests
+(`Start`, `Stop`, `SuspendResumeReboot`) that `compute-vm-power` runs, so each
+of the three can take a leg of its own (below).
 
 The keys in the runner's `TARGET_NO_DAEMON` map skip the shared `platformd`:
 their suites start their own daemon or cluster, or test something that needs
@@ -391,7 +395,7 @@ on d416ba86d `TestInstall` timed out the same way. `iso` keeps 35 minutes;
 `iso-vm` gets its own 55, from the VM tests' own bounds: the 20-minute
 install (`vmInstallTimeout`), the 30-minute boot context and the 2-minute
 cleanup margin, 52, plus the Alpine ISO seed, rounded up (main-fix). It runs
-in leg 4, apart from `iso` (leg 7) and `sdn` (leg 2), and gets the same
+in leg 1, apart from `iso` (leg 6) and `sdn` (leg 5), and gets the same
 `prepare_iso_customize` staging as `iso`.
 The suite fails, rather than fall back to the CGO build, when
 `PLATFORMCTL_STATIC_PATH` is unset or names no file. The `device`
@@ -560,32 +564,27 @@ image build and the bring-up) plus a bring-up of about 1.5 minutes. With a warm
 cache the bring-up only links the binaries and starts OVS, swtpm and
 `platformd`. The first run with the warm image measures it.
 
-The table keeps run 67833's suite times for the keys; the legs are now seven
-(CI audit item 4, below).
+The legs are balanced by the suite times of merge-queue run 48806780145
+(from the job logs, each key's `--- Testing` line to the next). A leg job
+spends about 3.5 minutes outside its suites (the image download and `docker
+load`, then the binary links and the bring-up), so each leg holds 2.5 to 3.5
+minutes of suites for a job of about 7.
 
-| Leg | Keys | Suites in run 67833 | Expected wall |
-|-----|------|---------------------|---------------|
-| 1 | `acme`, `authenticode`, `ca` | about 1 min (8.9 less `iso` 7.9) | about 2.5 min |
-| 2 | `ceremony`, `cli`, `container`, `sdn` | 3.7 min | about 5 min |
-| 3 | `daemon`, `device`, `dns`, `sdn-stress` | 5.5 min (`sdn-stress` 4.5) | about 7 min |
-| 4 | `helpers`, `ipxe`, `installer`, `e2e`, `root`, `attestation`, `fido2`, `iam`, `iso-vm`, `kms`, `luks`, `ntp`, `objectstorage` | 3.8 min (with `sdk`, since moved to `pkg/storage/quicbaas`'s unit suite; before `iso-vm`) | about 5.5 min, plus `iso-vm` (go test timeout 55 min) |
-| 5 | `piv`, `provision`, `proxy`, `registry`, `secrets`, `tenant`, `vpn` | part of the old leg 5's 12 min | under 10 min |
-| 6 | `vtpm`, `tpm`, `compute` | part of the old leg 5's 12 min | under 10 min |
-| 7 | `iso` | 7.9 min (with the VM tests now in `iso-vm`) | about 9 min |
+| Leg | Keys | Suites in run 48806780145 |
+|-----|------|---------------------------|
+| 1 | `iso-vm` | 209 s |
+| 2 | `compute` | 196 s (`TestComputeMultiProtocol` 190 s, with the restart on `local-qemu`) |
+| 3 | `acme`, `authenticode`, `ca`, `compute-vm` | about 170 s (`compute-vm` 155 s) |
+| 4 | `compute-vm-power`, `daemon`, `device`, `dns`, `pxe` | about 170 s (`compute-vm-power` 121 s; `pxe` on its own daemon) |
+| 5 | `ceremony`, `cli`, `container`, `sdn`, `vtpm`, `tpm` | about 175 s (`sdn` 101 s, `vtpm` 56 s; `tpm` last) |
+| 6 | `iso`, `piv`, `provision`, `proxy`, `registry`, `secrets`, `tenant`, `vpn` | about 135 s (`iso` 84 s) |
+| 7 | `helpers`, `ipxe`, `installer`, `e2e`, `root`, `attestation`, `fido2`, `iam`, `kms`, `luks`, `ntp`, `objectstorage`, `sdn-stress` | about 170 s (`sdn-stress` 63 s, `root` 38 s) |
 
-Run 67833 timed `iso` with its VM tests inside it (`iso` 7.9 min); they have
-since moved to `iso-vm` in leg 4 (main-fix for main ac83c0e95, see the `iso`
-paragraph above). `iso`, `iso-vm` and `sdn`, the three longest, are in three
-different legs.
-
-Until CI audit item 4 there were five legs: leg 1 held `iso` with `acme`,
-`authenticode` and `ca`, and leg 5 held `piv` to `compute`. Leg 5 was the
-longest in every recent run, 13.7 to 21.3 min against 6 to 10 for legs 2 and
-3, its suite step alone 10.3 min. It is now two legs, `vtpm`, `tpm` and
-`compute` (leg 6) apart from the rest (leg 5); `tpm` still runs last on its
-daemon and `compute` after it on a restarted one. `iso`, the longest single
-suite, has leg 7 to itself. The slowest leg drops from 18 to 21 minutes to
-about 11, 7 to 10 minutes off every merge-queue and main run. The
+Before this split the old leg 6 (`vtpm`, `tpm`, `compute`) took 13 to 15.5
+minutes against 4 to 9 for the others: `compute` alone was 467 s, 276 of them
+the `TestQEMUOrchestrator` tests that now run as `compute-vm` and
+`compute-vm-power`. `iso` and `sdn` are in different legs, `iso-vm` and
+`compute` have a leg each, and `pxe` is never in `tpm`'s leg. The
 `integration-image` job's build and warm compile run before the legs. They are
 on the run's critical path, though not inside any leg's wall.
 
@@ -609,7 +608,6 @@ Kept out of the runner, or out of its default set:
 
 | Directory | Why | How it runs |
 |-----------|-----|-------------|
-| `pxe` | platformd constructs its PXE service with a nil backend (`NewPXEGRPCService(logger, nil)` in `pkg/api/daemon/daemon.go`), and nothing outside tests calls `SetPXEService` or `pkg/compute/pxe.NewService`, so every transport answers `SERVICE_NOT_CONFIGURED` and the suite fails at adapter setup. Its six adapters are real; it rejoins `ALL_TARGETS` when platformd has a PXE backend | `make integration-test-pxe` |
 | `secureboot` | `TestFIPSKernelModuleSignatureEnforcement` fails without a prebuilt FIPS kernel, its modules tarball and the module-signing key it was built with (`test/integration/secureboot/fipskernel_test.go:210-212`, `helpers.go:84-94`), which only the caller supplies through `FIPS_KERNEL_IMAGE`, `FIPS_MODULES_TAR` and `FIPS_MODULE_SIGNING_KEY`; the runner sets none of them. `docs/firmware/secure-boot.md:539-540` already keeps the target out of the `all` sweep | `make integration-test-secureboot` with the three variables set |
 | `secureboot/hardware` | Real TPM and efivarfs on the node; disabled unless `TP_HW_TPM`/`TP_HW_EFIVARS` is `1` | `make integration-test-secureboot-hw` on the node |
 | `sdn/topology` | The multi-node topology tests start their nodes with docker-compose (`test/integration/sdn/topology/docker-compose.tmpl`), and the devcontainer has neither docker-compose nor a Docker daemon. The `topology` build tag keeps them out of the `sdn` and `sdn-stress` keys' packages; run anywhere else, they fail with `ErrDockerComposeMissing` | `make integration-test-sdn-topology` on a host with docker-compose |
@@ -751,9 +749,12 @@ The Makefile automatically handles:
   suite reaches real zone storage. DNSSEC and DANE stay off.
   `TestIntegrationConfig_LoadsWithDNSServer` (`pkg/app`) loads the file the way
   platformd does and checks the `dns:` keys strictly. The file has no `pxe:`
-  section: platformd has no reader for one, because PXE is a gateway-role
-  service. Its `PXEGRPCService` therefore has no backend, so the `pxe` suite is
-  kept out of `ALL_TARGETS` (see the kept-out table above).
+  section, so the shared platformd has no PXE backend. The `pxe` suite runs
+  in leg 4 on its own daemon: after the shared-daemon suites, the runner
+  restarts platformd with `test/integration/pxe/platformd-pxe.yaml` appended
+  (`prepare_pxe_config`, `TARGET_OWN_DAEMON`, `RUN_PXE`), and that overlay's
+  `http-port: 18089` gives its iPXE HTTP server its own port, apart from the
+  `ipxe` suite's 8080 on the shared host network (#1896).
 - Script: `build/docker/devcontainer/run-integration-tests.sh`
 - Test cleanup: `/tmp/platformd-integration` directory removed before each run to avoid key/cert mismatches
 

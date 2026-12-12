@@ -1,19 +1,21 @@
 <script lang="ts">
   import { connection } from '../stores/connection.svelte';
   import { theme } from '../stores/theme.svelte';
+  import { nav } from '../stores/nav.svelte';
 
   const navItems = [
     { label: 'Dashboard', icon: '\u229E' },
+    { label: 'EAB Credentials', icon: '🎫' },
+    { label: 'Identity', icon: '✓' },
     { label: 'CA', icon: '\uD83D\uDD10' },
     { label: 'Devices', icon: '\uD83D\uDCBB' },
     { label: 'TPM', icon: '\uD83D\uDD11' },
     { label: 'IAM', icon: '\uD83D\uDC64' },
     { label: 'KMS', icon: '\uD83D\uDDDD' },
     { label: 'SDN', icon: '\uD83C\uDF10' },
-    { label: 'Compute', icon: '\u26A1' },
+    { label: 'Compute', icon: '⚡' },
+    { label: 'Registry', icon: '📦' },
   ];
-
-  let active = $state('Dashboard');
 </script>
 
 <aside class="sidebar">
@@ -26,8 +28,8 @@
     {#each navItems as item}
       <button
         class="nav-item"
-        class:active={active === item.label}
-        onclick={() => active = item.label}
+        class:active={nav.active === item.label}
+        onclick={() => nav.go(item.label)}
       >
         <span class="nav-icon">{item.icon}</span>
         <span>{item.label}</span>

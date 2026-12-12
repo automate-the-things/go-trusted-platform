@@ -39,7 +39,7 @@ type transitMockSpeaker struct {
 func newTransitMockSpeaker() *transitMockSpeaker {
 	return &transitMockSpeaker{
 		started:           true,
-		routerID:          netip.MustParseAddr("10.0.0.1"),
+		routerID:          netip.MustParseAddr("198.51.100.1"),
 		asn:               65000,
 		announcedPrefixes: make([]netip.Prefix, 0),
 		withdrawnPrefixes: make([]netip.Prefix, 0),
@@ -532,7 +532,7 @@ func TestWithdrawPrefix(t *testing.T) {
 			t.Fatalf("Start() error = %v", err)
 		}
 
-		prefix := netip.MustParsePrefix("10.0.0.0/8")
+		prefix := netip.MustParsePrefix("192.0.2.0/24")
 		err = tm.WithdrawPrefix(ctx, prefix)
 		if err == nil {
 			t.Error("expected error for non-existent prefix")
@@ -672,7 +672,7 @@ func TestGetAnnouncedPrefix(t *testing.T) {
 	}
 
 	// Test non-existent prefix
-	_, err = tm.GetAnnouncedPrefix(netip.MustParsePrefix("10.0.0.0/8"))
+	_, err = tm.GetAnnouncedPrefix(netip.MustParsePrefix("192.0.2.0/24"))
 	if err == nil {
 		t.Error("expected error for non-existent prefix")
 	}
@@ -1107,7 +1107,7 @@ func TestSetASPathPrependPrefixNotFound(t *testing.T) {
 	}
 
 	// Try to set AS path prepend on non-existent prefix
-	err = tm.SetASPathPrepend(netip.MustParsePrefix("10.0.0.0/8"), 2)
+	err = tm.SetASPathPrepend(netip.MustParsePrefix("192.0.2.0/24"), 2)
 	if err == nil {
 		t.Error("expected error for non-existent prefix")
 	}
@@ -1129,7 +1129,7 @@ func TestSetCommunitiesPrefixNotFound(t *testing.T) {
 	}
 
 	// Try to set communities on non-existent prefix
-	err = tm.SetCommunities(netip.MustParsePrefix("10.0.0.0/8"), []string{"65000:100"})
+	err = tm.SetCommunities(netip.MustParsePrefix("192.0.2.0/24"), []string{"65000:100"})
 	if err == nil {
 		t.Error("expected error for non-existent prefix")
 	}
@@ -1151,7 +1151,7 @@ func TestSetMEDPrefixNotFound(t *testing.T) {
 	}
 
 	// Try to set MED on non-existent prefix
-	err = tm.SetMED(netip.MustParsePrefix("10.0.0.0/8"), 100)
+	err = tm.SetMED(netip.MustParsePrefix("192.0.2.0/24"), 100)
 	if err == nil {
 		t.Error("expected error for non-existent prefix")
 	}
@@ -1173,7 +1173,7 @@ func TestSetLocalPrefPrefixNotFound(t *testing.T) {
 	}
 
 	// Try to set local preference on non-existent prefix
-	err = tm.SetLocalPref(netip.MustParsePrefix("10.0.0.0/8"), 200)
+	err = tm.SetLocalPref(netip.MustParsePrefix("192.0.2.0/24"), 200)
 	if err == nil {
 		t.Error("expected error for non-existent prefix")
 	}

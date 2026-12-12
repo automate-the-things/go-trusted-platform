@@ -59,7 +59,6 @@ var deliberatelyUnreached = map[string]string{
 	"pkg/testenv":                     "test scaffolding, not a unit under test",
 	"pkg/uefi/firmware":               "needs a TPM",
 	"pkg/uki":                         "needs sbsign/objcopy",
-	"pkg/webservice":                  "needs a running platformd",
 	"pkg/webservice/v1/rest/platform": "needs a running platformd",
 	"pkg/webservice/v1/test":          "test scaffolding, not a unit under test",
 	"pkg/webservice/v1/webauthn":      "needs a running platformd",
