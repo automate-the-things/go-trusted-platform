@@ -30,6 +30,7 @@ import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { TenantQuotaCheck } from "@/components/features/tenant/tenant-quota-check";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTenant, useApi, useMutation, useToast } from "@/hooks";
 import type {
@@ -883,6 +884,8 @@ export default function TenantQuotasPage() {
               </div>
             </CardContent>
           </Card>
+
+          {tenantId && <TenantQuotaCheck tenantId={tenantId} />}
         </>
       )}
     </div>

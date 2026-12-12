@@ -19,10 +19,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 )
 
 // stubTenantClient satisfies iam.TenantClient. Construction never calls it;
@@ -34,13 +36,13 @@ type stubTenantClient struct{ iam.TenantClient }
 type stubRoleClient struct{ iam.RoleClient }
 
 func TestNewIAMOnlyTenantManager_BuildsWithoutOptionalSubsystems(t *testing.T) {
-	mgr, err := newIAMOnlyTenantManager(stubTenantClient{}, stubRoleClient{})
+	mgr, err := newIAMOnlyTenantManager(stubTenantClient{}, stubRoleClient{}, nil)
 	require.NoError(t, err)
 	assert.NotNil(t, mgr)
 }
 
 func TestNewIAMOnlyTenantManager_RefusesMissingIAMClient(t *testing.T) {
-	mgr, err := newIAMOnlyTenantManager(nil, stubRoleClient{})
+	mgr, err := newIAMOnlyTenantManager(nil, stubRoleClient{}, nil)
 	require.Error(t, err)
 	assert.Nil(t, mgr)
 }
@@ -48,9 +50,50 @@ func TestNewIAMOnlyTenantManager_RefusesMissingIAMClient(t *testing.T) {
 func TestNewIAMOnlyTenantManager_RefusesMissingRoleClient(t *testing.T) {
 	// Without a role client a new tenant would be created with no roles,
 	// and every user mirrored into it would fail (#641).
-	mgr, err := newIAMOnlyTenantManager(stubTenantClient{}, nil)
+	mgr, err := newIAMOnlyTenantManager(stubTenantClient{}, nil, nil)
 	require.Error(t, err)
 	assert.Nil(t, mgr)
+}
+
+// stubBarrierClient stands in for the QRDB-backed barrier adapter; the
+// constructor only stores it, so no method is called.
+type stubBarrierClient struct{ tenant.TenantBarrierClient }
+
+func TestNewPlatformTenantManager_WiresBarrierClient(t *testing.T) {
+	// The shipping daemon hands the manager a per-tenant barrier client,
+	// so /tenant/barrier reaches a real backend; DEK isolation stays off.
+	mgr, err := newIAMOnlyTenantManager(stubTenantClient{}, stubRoleClient{}, stubBarrierClient{})
+	require.NoError(t, err)
+	require.NotNil(t, mgr)
+	assert.True(t, mgr.BarrierConfigured())
+	assert.False(t, mgr.DEKConfigured())
+}
+
+func TestNewPlatformTenantManager_NilBarrierClientStaysDark(t *testing.T) {
+	mgr, err := newIAMOnlyTenantManager(stubTenantClient{}, stubRoleClient{}, nil)
+	require.NoError(t, err)
+	require.NotNil(t, mgr)
+	assert.False(t, mgr.BarrierConfigured())
+	assert.False(t, mgr.DEKConfigured())
+}
+
+// stubTenantService stands in for the SDK's tenant service; the dark wiring
+// never calls it.
+type stubTenantService struct{ quicbaassdk.TenantService }
+
+func TestPlatformBarrierClient_DarkUntilTenantBoundSDKClient(t *testing.T) {
+	// go-quicbaas sdk/go has no tenant-bound tenant client yet: every
+	// factory client would share the SDK's QRDB transport, which SPEC lines
+	// 31 and 77 forbid. The barrier stays dark even with a live tenant
+	// service, so the barrier routes and console controls are not offered.
+	logger := logging.NewLogger(0, nil)
+	assert.Nil(t, platformBarrierClient(logger, stubTenantService{}))
+	assert.Nil(t, platformBarrierClient(logger, nil))
+
+	mgr, err := newIAMOnlyTenantManager(stubTenantClient{}, stubRoleClient{},
+		platformBarrierClient(logger, stubTenantService{}))
+	require.NoError(t, err)
+	assert.False(t, mgr.BarrierConfigured())
 }
 
 func TestPlatformTenantManager_NilAppWiresNothing(t *testing.T) {

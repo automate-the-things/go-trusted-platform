@@ -260,9 +260,24 @@ is served. The check runs after `tenant_id` is validated and before the manager
 is called, so a refused request touches no DEK and no barrier.
 
 `InitTenantBarrier` refuses a non-zero `threshold` or `shares` with
-`InvalidArgument` (`ErrTenantBarrierShamirUnsupported`). The barrier is
-initialized with the deterministic init credential and returns no shares, so a
-Shamir request was previously ignored while the call reported success.
+`InvalidArgument` (`ErrTenantBarrierShamirUnsupported`). The barrier returns no
+shares, so a Shamir request was previously ignored while the call reported
+success.
+
+### Barrier passphrase contract (#2067)
+
+The tenant barrier is opened with an operator passphrase; the server never
+stores, derives or defaults one.
+
+| Surface | Contract |
+| --- | --- |
+| Wire (`InitTenantBarrierRequest`) | `passphrase` (field 4), beside `tenant_id`, `threshold`, `shares`; an empty one is refused with `InvalidArgument` ("barrier passphrase is required") and no barrier change |
+| REST | `POST /{id}/barrier/init` with `{"passphrase": "..."}` |
+| Go SDK | `Client.InitTenantBarrierWithPassphrase(ctx, id, passphrase, threshold, shares)` |
+| CLI | `tenant barrier init <id>` with `--passphrase-file`, or a no-echo prompt on a terminal |
+
+Unseal takes the same passphrase bytes (`UnsealTenantBarrier.key`), and the
+CLI reads it the same way as init (`--passphrase-file` or the no-echo prompt).
 
 ### QUIC requires the tenant scopes (#767)
 
