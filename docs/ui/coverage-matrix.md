@@ -663,14 +663,14 @@ The platformctl view gates each control on the connection only; the daemon's per
 | `TPMService.Clear` | `POST /clear` | `(dashboard)/tpm/admin/page.tsx` | - | `real-server/tpm-admin.spec.ts` | covered |
 | `TPMService.GetCapabilities` | `GET /capabilities` | `(dashboard)/tpm/admin/page.tsx` | - | `real-server/tpm-admin.spec.ts` | covered |
 | `TPMService.GetPlatformAttributes` | `GET /platform` | `(dashboard)/tpm/admin/page.tsx` | - | `real-server/tpm-admin.spec.ts` | covered |
-| `TPMService.CreateEK` | `POST /ek` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts` | partial: destructive EK/SRK writes are not run against the shared real server (the spec stops at a dismissed confirm) |
+| `TPMService.CreateEK` | `POST /ek` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts` (TPM admin EK and SRK writes on the simulator) | covered |
 | `TPMService.GetEK` | `GET /ek` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
 | `TPMService.GetEKCertificate` | `GET /ek/certificate` | `(dashboard)/tpm/keys/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
-| `TPMService.ImportEKCertificate` | `POST /ek/certificate` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts` | partial: destructive EK/SRK writes are not run against the shared real server (the spec stops at a dismissed confirm) |
-| `TPMService.DeleteEK` | `DELETE /ek` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts` | partial: destructive EK/SRK writes are not run against the shared real server (the spec stops at a dismissed confirm) |
-| `TPMService.CreateSRK` | `POST /srk` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts` | partial: destructive EK/SRK writes are not run against the shared real server (the spec stops at a dismissed confirm) |
+| `TPMService.ImportEKCertificate` | `POST /ek/certificate` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts` (TPM admin EK and SRK writes on the simulator) | covered |
+| `TPMService.DeleteEK` | `DELETE /ek` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts` (TPM admin EK and SRK writes on the simulator) | covered |
+| `TPMService.CreateSRK` | `POST /srk` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts` (TPM admin EK and SRK writes on the simulator) | covered |
 | `TPMService.GetSRK` | `GET /srk` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
-| `TPMService.DeleteSRK` | `DELETE /srk` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts` | partial: destructive EK/SRK writes are not run against the shared real server (the spec stops at a dismissed confirm) |
+| `TPMService.DeleteSRK` | `DELETE /srk` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts` (TPM admin EK and SRK writes on the simulator) | covered |
 | `TPMService.CreateAK` | `POST /ak` | `(dashboard)/tpm/admin/page.tsx` | - | `real-server/tpm-admin.spec.ts` | covered |
 | `TPMService.GetAK` | `GET /ak` | `(dashboard)/tpm/credential/page.tsx` | - | `real-server/tpm-ops.spec.ts` | covered |
 | `TPMService.DeleteAK` | `DELETE /ak` | `(dashboard)/tpm/admin/page.tsx` | - | `real-server/tpm-admin.spec.ts` | covered |
@@ -768,10 +768,10 @@ The platformctl view gates each control on the connection only; the daemon's per
 | SDNService | 30 | 26 | 0 | 3 | 1 | 0 |
 | SwitchService | 5 | 5 | 0 | 0 | 0 | 0 |
 | TenantService | 19 | 4 | 4 | 11 | 0 | 0 |
-| TPMService | 31 | 26 | 5 | 0 | 0 | 0 |
+| TPMService | 31 | 31 | 0 | 0 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 14 | 8 | 0 | 1 | 0 |
-| **Total** | **532** | **318** | **49** | **78** | **53** | **34** |
+| **Total** | **532** | **323** | **44** | **78** | **53** | **34** |
 
 ## Proposed slices
 
@@ -807,7 +807,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 28. **SDNService (2/2): NetworkZone**: 0 operations left: CreateNetworkZone, UpdateNetworkZone, DeleteNetworkZone and ListNetworkZones are performed by `(dashboard)/networking/zones/page.tsx` and visited by `real-server/networking-zones.spec.ts` (#2065).
 29. **SwitchService: Port, PortStatus, PortVLAN**: 5 operations (5 missing, 0 partial): ListPorts, EnablePort, DisablePort, GetPortStatus, SetPortVLAN.
 30. **TenantService: Tenant, TenantByName, Quota, Sync, TenantDEK, TenantDEKStatus…**: 15 operations (11 missing, 4 partial): ListTenants, CreateTenant, UpdateTenant, DeleteTenant, SuspendTenant, ResumeTenant, GetTenantByName, UpdateQuotas, CheckQuota, Sync, RotateTenantDEK, GetTenantDEKStatus, InitTenantBarrier, UnsealTenantBarrier, SealTenantBarrier.
-31. **TPMService (1/2): Provision, Clear, Capability, PlatformAttribute, EK, EKCertificate…**: 5 operations left (0 missing, 5 partial): CreateEK, DeleteEK, ImportEKCertificate, CreateSRK and DeleteSRK. #2068 gives each a capability-gated control through the SDK on `(dashboard)/tpm/admin/page.tsx`, but `real-server/tpm-admin.spec.ts` stops the destructive EK/SRK writes at a dismissed confirm (they are not run against the shared real server). Covered by #2068: Provision, Clear, GetCapabilities, GetPlatformAttributes, CreateAK, GetAK and DeleteAK on `(dashboard)/tpm/admin/page.tsx` with `real-server/tpm-admin.spec.ts`; Quote and VerifyQuote on `(dashboard)/tpm/quote/page.tsx` and Certify on `(dashboard)/tpm/credential/page.tsx` with `real-server/tpm-ops.spec.ts`.
+31. **TPMService (1/2): Provision, Clear, Capability, PlatformAttribute, EK, EKCertificate…**: 0 operations left: all 15 operations of #2068 are covered. CreateEK, DeleteEK, ImportEKCertificate, CreateSRK and DeleteSRK run for real on the simulator from `(dashboard)/tpm/admin/page.tsx` with the confirm accepted, in the serial block of `real-server/tpm-admin.spec.ts` that puts the EK, its certificate and the SRK back. Covered by #2068: Provision, Clear, GetCapabilities, GetPlatformAttributes, CreateAK, GetAK and DeleteAK on `(dashboard)/tpm/admin/page.tsx` with `real-server/tpm-admin.spec.ts`; Quote and VerifyQuote on `(dashboard)/tpm/quote/page.tsx` and Certify on `(dashboard)/tpm/credential/page.tsx` with `real-server/tpm-ops.spec.ts`.
 32. **TPMService (2/2): EventLog, PCR, Credential, Random**: covered (#2069): the 5 operations GetEventLog, ExtendPCR, MakeCredential, ActivateCredential and GetRandom, plus GetAK (its AK name fills the credential page), each through the SDK with a capability-gated control and `real-server/tpm-ops.spec.ts`.
 33. **VPNService: Peer, Status, PosturePolicy**: 8 operations (0 missing, 8 partial): EnrolPeer, ListPeers, RevokePeer, GetStatus, GetPosturePolicy, SetPosturePolicy, DeletePosturePolicy, ListPosturePolicies.
 34. **VTPMService (1/2): Bundle, Template, BundlePath, TPMSocketPath, NVRAMPath**: 0 operations left (0 missing, 0 partial). (done: ImportBundle, GetBundle, ValidateBundle, CreateTemplate, GetTemplate, DeleteTemplate, ListTemplates, CloneTemplate, GetBundlePath, GetTPMSocketPath, GetNVRAMPath)
