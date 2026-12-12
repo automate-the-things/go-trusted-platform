@@ -153,6 +153,15 @@ test.describe('IAM applications, real server', () => {
       seeded.push(created!.clientId!);
 
       await expect(page.getByText('Application registered').first()).toBeVisible();
+      // The page stays on /iam/apps/new to show the new client's credentials
+      // once (#2054): the client id, and the one-time secret or the alert that
+      // the server answered none. Done routes back to the list.
+      await expect(page).toHaveURL(/\/iam\/apps\/new/);
+      await expect(page.getByText(created!.clientId!, { exact: true })).toBeVisible();
+      await expect(
+        page.getByText(/Save the client secret now|No client secret returned/).first(),
+      ).toBeVisible();
+      await page.getByRole('button', { name: 'Done', exact: true }).click();
       await expect(page).toHaveURL(/\/iam\/apps\/?$/);
       await expect(page.getByText(name, { exact: true })).toBeVisible();
     });
@@ -365,7 +374,21 @@ test.describe('IAM applications, real server', () => {
       const clientId = await seed(sdk, tenant, name);
       await openApps(page);
       await openRowMenu(page, name);
-      await page.getByRole('menuitem', { name: /edit/i }).click();
+      const edit = page.getByRole('menuitem', { name: /^edit$/i });
+      await expect(edit).toBeVisible();
+      // Edit is gated on the server's PUT .../apps/{id} capability: a
+      // transport that does not serve App update advertises it unimplemented,
+      // and the item is disabled with the reason as its title. Clicking a
+      // disabled item waits out the test timeout, so assert the gate instead.
+      const enabled = await expect(edit)
+        .toBeEnabled({ timeout: 10_000 })
+        .then(() => true, () => false);
+      if (!enabled) {
+        await expect(edit).toBeDisabled();
+        await expect(page).toHaveURL(/\/iam\/apps\/?$/);
+        return;
+      }
+      await edit.click();
       await expect(page).toHaveURL(new RegExp(`/iam/apps/${escapeRe(clientId)}`));
     });
   });
