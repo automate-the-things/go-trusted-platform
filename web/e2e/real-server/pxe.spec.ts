@@ -116,11 +116,19 @@ async function openPXEPage(page: Page): Promise<boolean> {
   const devices = devicesResponse(page);
   await page.goto('/networking/pxe');
   const r = await devices;
-  if (r.status() === 503) {
-    await expect(page.getByText(/pxe is not available on this node/i)).toBeVisible();
+  // The page shows the device table only when every PXE read is served:
+  // a 503 on the devices or the status read, a capabilities list that
+  // offers no PXE route, or a read gated off renders the not-available
+  // state instead (page.tsx, `pxeUnavailable || readOff`).
+  const table = page.getByText('All Devices', { exact: true });
+  const unavailable = page
+    .getByText(/not configured on this node|offers no PXE route|pxe is not available on this node/i)
+    .or(page.getByTestId('pxe-not-enabled'));
+  await expect(table.or(unavailable).first()).toBeVisible();
+  if (!(await table.isVisible())) {
+    await expect(table).toHaveCount(0);
     return false;
   }
-  await expect(page.getByText('All Devices', { exact: true })).toBeVisible();
   return r.ok();
 }
 
