@@ -23,6 +23,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -55,6 +56,13 @@ func (s *recordingPXEServer) WebhookComplete(
 // as given and posts one install completion to it, as a booting node would.
 func postPXEWebhook(t *testing.T, server *recordingPXEServer, enabled bool) int {
 	t.Helper()
+	return postPXEWebhookMTLS(t, server, enabled, &mockMTLSMiddleware{})
+}
+
+// postPXEWebhookMTLS posts the webhook with mtls as the registry's IDevID
+// check (nil: none wired).
+func postPXEWebhookMTLS(t *testing.T, server *recordingPXEServer, enabled bool, mtls middleware.MTLSMiddleware) int {
+	t.Helper()
 
 	logger := testLogger()
 	respWriter := response.NewResponseWriter(logger, nil)
@@ -63,6 +71,7 @@ func postPXEWebhook(t *testing.T, server *recordingPXEServer, enabled bool) int 
 		responseWriter:    respWriter,
 		pxeService:        server,
 		pxeWebhookEnabled: enabled,
+		mtls:              mtls,
 	}
 	root := mux.NewRouter()
 	NewRouter(logger, nil, nil, nil, registry, respWriter).
@@ -97,4 +106,15 @@ func TestPXEWebhook_EnabledReachesTheHandler(t *testing.T) {
 	assert.Equal(t, http.StatusOK, code)
 	assert.Equal(t, 1, server.calls)
 	assert.Equal(t, pxeInstalled, server.state)
+}
+
+// TestPXEWebhook_EnabledWithoutMTLSIsNotServed pins row #1695 slice 6: an
+// enabled webhook with no IDevID mTLS check is not mounted (fails closed).
+func TestPXEWebhook_EnabledWithoutMTLSIsNotServed(t *testing.T) {
+	server := &recordingPXEServer{state: pxeInstalling}
+
+	code := postPXEWebhookMTLS(t, server, true, nil)
+
+	assert.Equal(t, http.StatusNotFound, code)
+	assert.Equal(t, 0, server.calls)
 }

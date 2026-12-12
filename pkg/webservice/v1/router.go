@@ -1050,8 +1050,9 @@ func (v1Router *Router) pxeRoutes() {
 	// authorize, quarantine, retry, state — are operator work and take the
 	// admin gate, then per route the pxe:* scope its RPC takes on gRPC. The
 	// install-completion webhook stays off both because its caller is a
-	// booting node; it presents and checks no credential at all (#238), so
-	// it is mounted only when the operator enabled it.
+	// booting node; it is mounted only when the operator enabled it, and
+	// then behind the same IDevID mTLS check as the machine-facing device
+	// routes (row #1695 slice 6, #238): no mTLS check, no route.
 	//
 	// The provisioning gateway's device reports (register, state, install
 	// complete) under /provisioning/devices/{mac}: the admin gate, then
@@ -1063,6 +1064,9 @@ func (v1Router *Router) pxeRoutes() {
 	// role gate alone applies (docs/ipxe/api.md §5).
 	if scoped, ok := v1Router.authMiddleware().(middleware.ScopeAuthorizer); ok {
 		r.SetScopeAuthorizer(scoped)
+	}
+	if v1Router.restHandlerRegistry.PXEWebhookEnabled() {
+		r.SetMTLSMiddleware(v1Router.restHandlerRegistry.MTLSMiddleware())
 	}
 	r.RegisterMachineFacingRoutes(v1Router.router)
 	r.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
