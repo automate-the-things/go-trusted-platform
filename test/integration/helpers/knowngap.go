@@ -80,10 +80,7 @@ var knownGapAdapters = map[string]bool{"Unix": true, "CLI": true, "gRPC-UDS": tr
 // backend is the embedded transport too, and its handleError writes the
 // embedded unknown-method error as a 501 whose body carries that text.
 func knownGapAdapter(adapter string) bool {
-	if knownGapAdapters[adapter] {
-		return true
-	}
-	return adapter == "REST" && GRPCMTLSDropped() != nil
+	return knownGapAdapters[adapter]
 }
 
 // KnownGap reports whether err is the embedded transport's unknown-method

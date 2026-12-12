@@ -19,7 +19,6 @@ import (
 	"testing"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
-	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
@@ -144,14 +143,22 @@ type fakeUsers struct {
 	created  []*iamsdk.CreateUserRequest
 }
 
-func (u *fakeUsers) FindByUsername(_ context.Context, _, username string) (*iamsdk.User, error) {
+// List serves the binder's paged username scan: the user (if any) sits
+// on a second page behind a filler user, so the scan must follow the token.
+func (u *fakeUsers) List(_ context.Context, _ string, req *iamsdk.ListUsersRequest) (*iamsdk.ListUsersResponse, error) {
 	if u.findErr != nil {
 		return nil, u.findErr
 	}
-	if u.user == nil || u.user.Username != username {
-		return nil, sdkerrors.NewNotFound("User/FindByUsername", "no such user")
+	if req == nil || req.PageToken == "" {
+		return &iamsdk.ListUsersResponse{
+			Users:      []iamsdk.User{{ID: "u-filler", Username: "someone-else"}},
+			Pagination: iamsdk.PaginationInfo{NextPageToken: "p2", HasMore: true},
+		}, nil
 	}
-	return u.user, nil
+	if u.user == nil {
+		return &iamsdk.ListUsersResponse{}, nil
+	}
+	return &iamsdk.ListUsersResponse{Users: []iamsdk.User{*u.user}}, nil
 }
 
 func (u *fakeUsers) AssignRole(_ context.Context, tenantID, userID, roleID string) error {

@@ -19,7 +19,6 @@ import (
 	"slices"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
-	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
@@ -38,11 +37,11 @@ func (b *iamAdminRoleBinder) BindAdminRole(ctx context.Context, tenantID, userna
 	if err != nil {
 		return fmt.Errorf("resolve the %q role in tenant %q: %w", common.ROLE_ADMIN, tenantID, err)
 	}
-	user, err := b.iam.User().FindByUsername(ctx, tenantID, username)
-	if err != nil && !sdkerrors.IsNotFound(err) {
+	user, err := b.findUser(ctx, tenantID, username)
+	if err != nil {
 		return fmt.Errorf("find user %q in tenant %q: %w", username, tenantID, err)
 	}
-	if err != nil || user == nil {
+	if user == nil {
 		req := &iamsdk.CreateUserRequest{Username: username, Roles: []string{roleID}}
 		if _, err := b.iam.User().Create(ctx, tenantID, req); err != nil {
 			return fmt.Errorf("create user %q in tenant %q with role %q: %w", username, tenantID, roleID, err)
@@ -56,4 +55,37 @@ func (b *iamAdminRoleBinder) BindAdminRole(ctx context.Context, tenantID, userna
 		return fmt.Errorf("assign role %q to user %q in tenant %q: %w", roleID, username, tenantID, err)
 	}
 	return nil
+}
+
+// adminBinderUserPageSize is the page size findUser asks User().List for.
+const adminBinderUserPageSize = 100
+
+// findUser returns the tenant's user named username, or nil when the tenant
+// has none. It scans User().List page by page and stops at the first match:
+// the pinned go-quicbaas gRPC transport dispatches List but not
+// FindByUsername, and the remote backend reaches IAM over that transport.
+// A failing page returns its error.
+func (b *iamAdminRoleBinder) findUser(ctx context.Context, tenantID, username string) (*iamsdk.User, error) {
+	req := &iamsdk.ListUsersRequest{PageSize: adminBinderUserPageSize}
+	seen := map[string]bool{}
+	for {
+		resp, err := b.iam.User().List(ctx, tenantID, req)
+		if err != nil {
+			return nil, err
+		}
+		if resp == nil {
+			return nil, nil
+		}
+		for i := range resp.Users {
+			if resp.Users[i].Username == username {
+				return &resp.Users[i], nil
+			}
+		}
+		next := resp.Pagination.NextPageToken
+		if next == "" || seen[next] {
+			return nil, nil
+		}
+		seen[next] = true
+		req = &iamsdk.ListUsersRequest{PageSize: adminBinderUserPageSize, PageToken: next}
+	}
 }
