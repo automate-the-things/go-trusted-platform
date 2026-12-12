@@ -156,6 +156,9 @@ message LUKSEnrollRecoveryResponse {
 message LUKSRemoveKeyRequest {
   string device = 1;
   int32 slot = 2;
+  // confirm must be true: removing a keyslot destroys a way to unlock the
+  // volume, so the daemon refuses the request without it.
+  bool confirm = 3;
 }
 
 // LUKSRemoveKeyResponse returns the outcome of removal.

@@ -66,6 +66,8 @@ export function useBMCUsers(profileID: string) {
       setUserPassword: (slot: number, password: string) => bmc.setUserPassword(profileID, slot, password),
       setUserPrivilege: (slot: number, privilege: BMCPrivilege, channel?: number) =>
         bmc.setUserPrivilege(profileID, slot, privilege, channel),
+      enableUser: (slot: number) => bmc.enableUser(profileID, slot),
+      disableUser: (slot: number) => bmc.disableUser(profileID, slot),
     };
   }, [client, profileID]);
 }

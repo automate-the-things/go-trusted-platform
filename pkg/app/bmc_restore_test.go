@@ -17,9 +17,13 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 )
 
 // ---------------------------------------------------------------------------
@@ -344,7 +348,10 @@ func TestRunRestoreCore_UnknownDeviceChangesNothing(t *testing.T) {
 // passes its first step (the device load) in an App harness.
 func seedRestoreDevice(t *testing.T, a *App, id uint64) {
 	t.Helper()
-	if err := a.saveDeviceForEnroll(context.Background(), &entities.Device{ID: id}); err != nil {
+	// The restore finds its device by the BMC host it is enrolled at
+	// (harnessBMCConfig's address), not by the profile ID.
+	dev := &entities.Device{ID: id, BMCEnrollment: &entities.BMCEnrollment{Host: "127.0.0.1"}}
+	if err := a.saveDeviceForEnroll(context.Background(), dev); err != nil {
 		t.Fatalf("seed device %d: %v", id, err)
 	}
 }
@@ -365,6 +372,86 @@ func TestRunRestoreCore_DeviceSave_Fails(t *testing.T) {
 	var devSaveErr ErrBMCEnrollDeviceSave
 	if !errors.As(err, &devSaveErr) {
 		t.Errorf("err = %T(%v), want ErrBMCEnrollDeviceSave", err, err)
+	}
+}
+
+// TestRunRestoreCore_NamesResolvedDevice verifies that when the route's ID
+// (a BMC profile ID) differs from the enrolled device's ID, the result and
+// the errors name the device the loader resolved, not the profile.
+func TestRunRestoreCore_NamesResolvedDevice(t *testing.T) {
+	const profileID = 3
+
+	core, dev := minimalRestoreCore(t)
+	core.restorer = &inlineRestorer{cert: testIssuedCertificate()}
+	result, err := runRestoreCore(context.Background(), profileID, "bmc.internal", "bmc.internal:443", "", core)
+	if err != nil {
+		t.Fatalf("runRestoreCore: %v", err)
+	}
+	if result.DeviceID != dev.ID {
+		t.Errorf("result.DeviceID = %d, want resolved device %d", result.DeviceID, dev.ID)
+	}
+	step := findRestoreStep(t, result, "device-state", true)
+	if want := fmt.Sprintf("Device %d ", dev.ID); !strings.HasPrefix(step.Detail, want) {
+		t.Errorf("device-state detail = %q, want prefix %q", step.Detail, want)
+	}
+
+	core, dev = minimalRestoreCore(t)
+	core.restorer = &inlineRestorer{restoreErr: errors.New("SSL_DEFAULT rejected")}
+	result, err = runRestoreCore(context.Background(), profileID, "bmc.internal", "bmc.internal:443", "", core)
+	var certErr ErrBMCRestoreCert
+	if !errors.As(err, &certErr) {
+		t.Fatalf("err = %T(%v), want ErrBMCRestoreCert", err, err)
+	}
+	if certErr.DeviceID != dev.ID {
+		t.Errorf("ErrBMCRestoreCert.DeviceID = %d, want resolved device %d", certErr.DeviceID, dev.ID)
+	}
+	if result.DeviceID != dev.ID {
+		t.Errorf("result.DeviceID = %d after a restore-cert failure, want %d", result.DeviceID, dev.ID)
+	}
+}
+
+// TestBMCDeviceRefusalMarkers verifies the device refusals carry the marker
+// methods the REST handler (which cannot import this package) maps to 409
+// and 404.
+func TestBMCDeviceRefusalMarkers(t *testing.T) {
+	type precondition interface{ BMCCallerPrecondition() bool }
+	type notFound interface{ BMCDeviceNotFound() bool }
+	for _, err := range []error{ErrBMCEnrollNoDevice{Host: "h"}, ErrBMCRestoreNoEnrolledDevice{Host: "h"}} {
+		p, ok := err.(precondition)
+		if !ok || !p.BMCCallerPrecondition() {
+			t.Errorf("%T does not mark itself a caller precondition", err)
+		}
+	}
+	// A load that named no device is not found; the nil device a loader
+	// may return for a missing ID is too.
+	_, nilDevErr := resolveEnrollDevice(context.Background(),
+		func(context.Context, uint64) (*entities.Device, error) { return nil, nil },
+		nil, 9, "h")
+	var nilDevLoad ErrBMCEnrollDeviceLoad
+	if !errors.As(nilDevErr, &nilDevLoad) {
+		t.Fatalf("nil device: err = %T(%v), want ErrBMCEnrollDeviceLoad", nilDevErr, nilDevErr)
+	}
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"record_not_found", ErrBMCEnrollDeviceLoad{DeviceID: 9, Cause: datastore.ErrRecordNotFound}, true},
+		{"wrapped_record_not_found", ErrBMCEnrollDeviceLoad{DeviceID: 9, Cause: &device.WrappedError{Err: datastore.ErrRecordNotFound}}, true},
+		{"nil_device", nilDevLoad, true},
+		{"store_fault", ErrBMCEnrollDeviceLoad{DeviceID: 9, Cause: errors.New("datastore unavailable")}, false},
+		{"no_device_service", ErrBMCEnrollDeviceLoad{DeviceID: 9, Cause: &MessageError{Msg: "device service not available"}}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			n, ok := tc.err.(notFound)
+			if !ok {
+				t.Fatalf("%T has no BMCDeviceNotFound marker", tc.err)
+			}
+			if got := n.BMCDeviceNotFound(); got != tc.want {
+				t.Errorf("BMCDeviceNotFound() = %v, want %v (cause %v)", got, tc.want, tc.err)
+			}
+		})
 	}
 }
 
