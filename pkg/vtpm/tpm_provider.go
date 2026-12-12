@@ -561,6 +561,9 @@ func (ops *TPMOperations) Quote(nonce []byte, pcrs []int) (*QuoteResult, error) 
 
 // Seal encrypts data to the TPM using go-xkms's Seal method.
 func (ops *TPMOperations) Seal(ctx context.Context, data []byte, pcrs []int, authValue string) (*xkmssdk.SealedData, error) {
+	if len(pcrs) == 0 && authValue == "" {
+		return nil, ErrSealUnprotected{}
+	}
 	// Build key attributes for sealing
 	keyAttrs := &xkmssdk.KeyAttributes{
 		CN:        "vtpm-sealed-data",

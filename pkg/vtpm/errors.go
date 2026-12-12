@@ -452,6 +452,15 @@ func (e ErrTPMSealFailed) Unwrap() error {
 	return e.Cause
 }
 
+// ErrSealUnprotected indicates a seal request named neither a PCR policy nor
+// an authorization value. The TPM key store refuses to create a sealed object
+// any caller could unseal (go-quicbaas v0.16.2), so Seal refuses it first.
+type ErrSealUnprotected struct{}
+
+func (ErrSealUnprotected) Error() string {
+	return "vtpm: seal needs PCRs or an authorization value: a sealed object without either is refused"
+}
+
 // ErrTPMUnsealFailed indicates a TPM unseal operation failed.
 type ErrTPMUnsealFailed struct {
 	BundleID string
