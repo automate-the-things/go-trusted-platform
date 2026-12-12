@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
@@ -54,6 +55,7 @@ type TenantGRPCServer struct {
 // inviter id. The platform user service satisfies it.
 type inviterResolver interface {
 	GetByEmail(ctx context.Context, email string) (*entities.User, error)
+	GetByUsername(ctx context.Context, username string) (*entities.User, error)
 }
 
 // SetInviterResolver wires the user lookup that turns a non-numeric caller
@@ -356,8 +358,18 @@ func resolveCallerUserID(ctx context.Context, resolver inviterResolver, logger *
 	if resolver == nil {
 		return 0, status.Error(codes.FailedPrecondition, "the caller has no user id to record as the inviter")
 	}
-	for _, email := range callerEmails(ctx) {
-		user, err := resolver.GetByEmail(ctx, email)
+	for _, name := range callerEmails(ctx) {
+		var (
+			user *entities.User
+			err  error
+		)
+		// A name with "@" is an email; any other name is a tenant-scoped
+		// username, such as the system admin's certificate subject.
+		if strings.Contains(name, "@") {
+			user, err = resolver.GetByEmail(ctx, name)
+		} else {
+			user, err = resolver.GetByUsername(ctx, name)
+		}
 		if err != nil {
 			var notFound platformservice.ErrUserNotFound
 			if errors.As(err, &notFound) {
