@@ -15,12 +15,17 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/manifest"
 	attestationsvc "github.com/jeremyhahn/go-trusted-platform/pkg/attestation/service"
 	attestationstore "github.com/jeremyhahn/go-trusted-platform/pkg/attestation/store"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -63,6 +68,13 @@ func initAttestationServices(logger *logging.Logger, a *app.App) (*attestationSe
 	var opts []attestationsvc.ServiceOption
 	if a.TPM != nil {
 		opts = append(opts, attestationsvc.WithTPM(a.TPM))
+	}
+	if seedDir := os.Getenv(attestationSeedDirEnv); seedDir != "" {
+		n, err := seedAttestationManifests(store, seedDir)
+		if err != nil {
+			return nil, ErrAttestationStoreUnavailable{Root: root, Cause: err}
+		}
+		logger.Warn("attestation manifests seeded from "+attestationSeedDirEnv, "dir", seedDir, "manifests", n)
 	}
 	svc := attestationsvc.NewService(store, opts...)
 	grpcSvc := daemon.NewAttestationServiceServer(svc, slog.Default())
@@ -108,6 +120,48 @@ func openAttestationStore(logger *logging.Logger, root string, shared storagequi
 		return attestationstore.NewFileStore(root)
 	}
 	return attestationstore.NewDAOStore(shared, logger)
+}
+
+// attestationSeedDirEnv names a directory of HostManifest JSON files
+// (<id>.json) the daemon writes through the attestation store it serves at
+// start. It is an explicit test seed (the real-server web E2E sets it,
+// because BuildManifest needs a TPM session that daemon has not), not an
+// import of the node-local store: unset, nothing is read.
+const attestationSeedDirEnv = "PLATFORMD_ATTESTATION_SEED_DIR"
+
+// seedAttestationManifests puts every <id>.json HostManifest under dir into
+// store, in file name order, and returns how many it wrote. A file that is
+// unreadable, malformed or whose ID is not its file name fails the seed.
+func seedAttestationManifests(store attestationstore.Store, dir string) (int, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, fmt.Errorf("attestation seed: read %s: %w", dir, err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.Type().IsRegular() && strings.HasSuffix(e.Name(), ".json") {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		path := filepath.Join(dir, name)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return 0, fmt.Errorf("attestation seed: read %s: %w", path, err)
+		}
+		var m manifest.HostManifest
+		if err := json.Unmarshal(data, &m); err != nil {
+			return 0, fmt.Errorf("attestation seed: parse %s: %w", path, err)
+		}
+		if want := strings.TrimSuffix(name, ".json"); m.ID != want {
+			return 0, fmt.Errorf("attestation seed: %s holds manifest ID %q, want %q", path, m.ID, want)
+		}
+		if err := store.PutManifest(&m); err != nil {
+			return 0, fmt.Errorf("attestation seed: put %s: %w", m.ID, err)
+		}
+	}
+	return len(names), nil
 }
 
 // attachAttestationServiceToDaemonConfig sets daemonConfig.AttestationService
