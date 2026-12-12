@@ -465,6 +465,7 @@ func disklessNBDSteps() platforminitrd.NBDOverlaySteps {
 			Fetcher:  &platforminitrd.HTTPDeviceConfigFetcher{},
 			Identity: enroll,
 		},
+		Overlay: &platforminitrd.WireGuardOverlayTunnel{},
 	}
 }
 
