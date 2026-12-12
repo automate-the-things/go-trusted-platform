@@ -622,7 +622,7 @@ func TestRMCPSession_CloseSendsCloseSession(t *testing.T) {
 
 func TestNewRMCPSession_Defaults(t *testing.T) {
 	config := &Config{
-		Address:  "192.168.1.100",
+		Address:  "192.0.2.100",
 		Port:     623,
 		Username: "admin",
 		Password: "password",
@@ -630,8 +630,8 @@ func TestNewRMCPSession_Defaults(t *testing.T) {
 	}
 	s := newRMCPSession(config, slog.Default())
 
-	if s.addr != "192.168.1.100:623" {
-		t.Errorf("addr = %q, want %q", s.addr, "192.168.1.100:623")
+	if s.addr != "192.0.2.100:623" {
+		t.Errorf("addr = %q, want %q", s.addr, "192.0.2.100:623")
 	}
 	if s.username != "admin" {
 		t.Errorf("username = %q, want %q", s.username, "admin")
@@ -658,7 +658,7 @@ func TestNewRMCPSession_Defaults(t *testing.T) {
 
 func TestNewRMCPSession_EmptyPassword(t *testing.T) {
 	config := &Config{
-		Address:  "10.0.0.1",
+		Address:  "198.51.100.1",
 		Port:     623,
 		Username: "",
 		Password: "",
