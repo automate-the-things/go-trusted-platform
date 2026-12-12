@@ -1286,7 +1286,7 @@ endif
 .PHONY: web-e2e-platformd
 web-e2e-platformd: _web-embed-prepare
 	@mkdir -p bin
-	CGO_ENABLED=1 $(GOBIN)/go build -tags "tpm_simulator $(BUILD_TAGS)" -o $(PLATFORMD) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformd
+	CGO_ENABLED=1 $(GOBIN)/go build -tags "tpm_simulator e2e_seed $(BUILD_TAGS)" -o $(PLATFORMD) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformd
 
 # vitest over web/src/**/*.test.ts(x): hooks, stores, contexts in jsdom, no
 # server. Playwright (web-test) owns the browser flows.
