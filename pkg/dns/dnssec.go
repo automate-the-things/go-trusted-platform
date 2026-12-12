@@ -160,13 +160,13 @@ func (s *DNSSECService) generateKeysXKMS(tenantID, zoneName string, algorithm ui
 	ctx := context.Background()
 
 	// Generate KSK
-	ksk, err := s.keyStore.GenerateKSK(ctx, tenantID, zoneName, algorithm)
+	ksk, err := s.generateSigningKey(ctx, tenantID, zoneName, KeyTypeKSK, algorithm)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	// Generate ZSK
-	zsk, err := s.keyStore.GenerateZSK(ctx, tenantID, zoneName, algorithm)
+	zsk, err := s.generateSigningKey(ctx, tenantID, zoneName, KeyTypeZSK, algorithm)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -178,6 +178,46 @@ func (s *DNSSECService) generateKeysXKMS(tenantID, zoneName string, algorithm ui
 		slog.Uint64("zsk_keytag", uint64(zsk.KeyTag())))
 
 	return ksk, zsk, nil
+}
+
+// maxKeyTagAttempts bounds how many keys generateSigningKey draws before it
+// gives up on a key tag other than 0. A tag of 0 comes up for about one key
+// in 65536, so eight draws in a row are never all 0 in practice.
+const maxKeyTagAttempts = 8
+
+// generateSigningKey generates the tenant's KSK or ZSK for the zone and
+// returns its DNSKEY. A key whose key tag is 0 is valid DNSSEC (RFC 4034
+// Appendix B), but miekg/dns's RRSIG.Sign reads a tag of 0 as unset and
+// refuses it with dns.ErrKey ("dns: bad key"), so such a key is deleted and
+// generated again.
+func (s *DNSSECService) generateSigningKey(ctx context.Context, tenantID, zoneName string, kt KeyType, algorithm uint8) (*dns.DNSKEY, error) {
+	for attempt := 1; attempt <= maxKeyTagAttempts; attempt++ {
+		var key *dns.DNSKEY
+		var err error
+		if kt == KeyTypeKSK {
+			key, err = s.keyStore.GenerateKSK(ctx, tenantID, zoneName, algorithm)
+		} else {
+			key, err = s.keyStore.GenerateZSK(ctx, tenantID, zoneName, algorithm)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if key.KeyTag() != 0 {
+			return key, nil
+		}
+		s.logger.Warn("Generated DNSSEC key has key tag 0; generating another",
+			slog.String("tenant", tenantID),
+			slog.String("zone", zoneName),
+			slog.Int("attempt", attempt))
+		if err := s.keyStore.DeleteKey(ctx, tenantID, zoneName, kt); err != nil {
+			return nil, &DNSSECError{
+				Op:   "GenerateKey",
+				Zone: zoneName,
+				Err:  &WrappedError{Msg: "failed to delete a key with key tag 0", Err: err},
+			}
+		}
+	}
+	return nil, &DNSSECError{Op: "GenerateKey", Zone: zoneName, Err: ErrKeyTagZero}
 }
 
 // LoadKeys loads existing keys for a zone from the xkms.
@@ -1254,13 +1294,7 @@ func (s *DNSSECService) PrepareKeyRollover(tenantID, zoneName string, keyType st
 	}
 
 	// Generate new key via xkms
-	var key *dns.DNSKEY
-	var err error
-	if kt == KeyTypeKSK {
-		key, err = s.keyStore.GenerateKSK(ctx, tenantID, zoneName, algorithm)
-	} else {
-		key, err = s.keyStore.GenerateZSK(ctx, tenantID, zoneName, algorithm)
-	}
+	key, err := s.generateSigningKey(ctx, tenantID, zoneName, kt, algorithm)
 	if err != nil {
 		cause := error(&WrappedError{Msg: "failed to generate new key via xkms", Err: err})
 		if deleted {

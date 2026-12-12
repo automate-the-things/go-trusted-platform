@@ -74,6 +74,11 @@ var (
 	// ErrKMSKeyGeneration is returned when key generation via KMS fails.
 	ErrKMSKeyGeneration = errors.New("dnssec: KMS key generation failed")
 
+	// ErrKeyTagZero is returned when every generated key had key tag 0.
+	// miekg/dns refuses to sign with a key whose tag is 0 (it reads 0 as
+	// unset), so such a key is discarded and generated again.
+	ErrKeyTagZero = errors.New("dnssec: generated key has key tag 0")
+
 	// ErrKMSKeyNotFound is returned when a key cannot be found in KMS.
 	ErrKMSKeyNotFound = errors.New("dnssec: key not found in KMS")
 
