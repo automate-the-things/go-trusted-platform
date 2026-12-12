@@ -53,9 +53,8 @@ The `platformctl` persistent flags apply: `--config`/`-c`, `--context`,
 `--no-color`. See [`docs/kms/cli.md`](../kms/cli.md) §2 for their defaults
 and environment variables.
 
-**`enroll-recovery` declares its own `--output`** (the recovery-key file),
-which shadows the global `--output` for that verb: neither `-o` nor
-`--output` can select the output format of `enroll-recovery`.
+**`enroll-recovery` writes the recovery key to `--key-file`**; the global
+`--output`/`-o` selects its output format like every other verb.
 
 ### Local versus remote
 
@@ -187,9 +186,9 @@ platformctl luks enroll-tpm --device /dev/<device> \
 |---|---|---|---|
 | `--device` | string | auto-detect | no |
 | `--existing-passphrase` | string | | yes |
-| `--output` | string, file path | | yes |
+| `--key-file` | string, file path | | yes |
 
-When the response carries a key, the CLI writes it to `--output` with mode
+When the response carries a key, the CLI writes it to `--key-file` with mode
 `0600` and then prints the response — **including `recovery_key`** — to
 standard output.
 
@@ -197,22 +196,24 @@ Output: `slot`, `recovery_key`.
 
 ```
 platformctl luks enroll-recovery --device /dev/<device> \
-    --existing-passphrase '<existing>' --output ./recovery.key
+    --existing-passphrase '<existing>' --key-file ./recovery.key
 ```
 
 ### `luks remove-key`
 
-Destructive: the keyslot is wiped.
+Destructive: the keyslot is wiped. Without `--confirm` the CLI refuses with
+`ErrConfirmRequired` and sends no request.
 
 | Flag | Type | Default | Required |
 |---|---|---|---|
 | `--device` | string | auto-detect | no |
 | `--slot` | int32, `0`–`31` | `-1` (unset) | yes |
+| `--confirm` | bool | `false` | yes |
 
 Output: `removed`.
 
 ```
-platformctl luks remove-key --device /dev/<device> --slot 3
+platformctl luks remove-key --device /dev/<device> --slot 3 --confirm
 ```
 
 ### `luks test-unlock`
@@ -255,9 +256,10 @@ platformctl luks change-passphrase --device /dev/<device> --slot 0 \
 | `ErrNewPassphraseRequired` | `--new-passphrase` missing |
 | `ErrOldPassphraseRequired` | `--old-passphrase` missing |
 | `ErrCredentialIDRequired` | `--credential-id` missing |
-| `ErrOutputPathRequired` | `luks: --output is required for enroll-recovery` |
+| `ErrOutputPathRequired` | `luks: --key-file is required for enroll-recovery` |
 | `ErrSlotRequired` | `luks: --slot is required` |
 | `ErrInvalidSlot` | `luks: invalid --slot <n> (must be 0-31)` |
+| `ErrConfirmRequired` | `luks: remove-key is destructive; pass --confirm to proceed` |
 | `ErrRecoveryKeyWrite` | the recovery-key file could not be written |
 
 ---
