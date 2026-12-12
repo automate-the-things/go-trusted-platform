@@ -247,18 +247,7 @@ func testSignCSR(t *testing.T, ctx context.Context, cmd CACommands, prefix strin
 
 	keyID := fmt.Sprintf("%s-fleet", prefix)
 	csrPEM, csrErr := kmsKeyCSR(t, testCtx, keyID)
-	// With mTLS gRPC dropped (embedded quicbaas, #3000) platformctl reaches
-	// no quicbaas KMS, so no KMS key's CSR can be made: the refusal is
-	// asserted, and the refusal legs below run on a locally made CSR.
-	dropped := helpers.GRPCMTLSDropped() != nil
-	if dropped {
-		t.Run("RefusesTheKMSKeyCSRWithoutMTLSGRPC", func(t *testing.T) {
-			require.ErrorIs(t, csrErr, helpers.ErrGRPCMTLSDropped)
-		})
-		csrPEM = []byte(localCSR(t, keyID))
-	} else {
-		require.NoError(t, csrErr, "Creating the KMS key's CSR through platformctl should succeed")
-	}
+	require.NoError(t, csrErr, "Creating the KMS key's CSR should succeed")
 
 	if !platformAdminAdapters[cmd.Name()] {
 		t.Run("RefusesACallerWithoutCASignCSR", func(t *testing.T) {
@@ -292,9 +281,7 @@ func testSignCSR(t *testing.T, ctx context.Context, cmd CACommands, prefix strin
 		assert.Empty(t, cert.Subject.Organization, "The certificate must not name a tenant")
 		assert.Empty(t, cert.DNSNames, "The certificate must carry no SANs")
 	}
-	if !dropped {
-		t.Run("CertifiesTheKMSKeyForCodeSigning", certifiesTheKMSKey)
-	}
+	t.Run("CertifiesTheKMSKeyForCodeSigning", certifiesTheKMSKey)
 
 	// A key generated here has the right CN but is not the KMS key: signing
 	// it would certify a key the platform does not hold.
@@ -310,10 +297,17 @@ func testSignCSR(t *testing.T, ctx context.Context, cmd CACommands, prefix strin
 }
 
 // kmsKeyCSR creates an ECDSA signing key in the KMS and returns the CSR the
-// KMS signs for it, both through platformctl. When mTLS gRPC is dropped it
-// returns the CLI's refusal (CLIAdapter.KMSKeyCSR, #3000).
+// KMS signs for it, through platformctl. While the mTLS gRPC leg is dropped
+// (#3000) platformd runs without its gRPC TCP listener, which platformctl's
+// quicbaas KMS client dials, so the key and its CSR are made over
+// platformd's Unix socket instead (UnixKMSKeyCSR): the CA legs that still
+// run certify a real KMS key either way.
 func kmsKeyCSR(t *testing.T, ctx context.Context, keyID string) ([]byte, error) {
 	t.Helper()
+
+	if helpers.GRPCMTLSDropped() != nil {
+		return UnixKMSKeyCSR(ctx, keyID)
+	}
 
 	cli := NewCLIAdapter()
 	require.NoError(t, cli.Setup(ctx), "platformctl setup")
