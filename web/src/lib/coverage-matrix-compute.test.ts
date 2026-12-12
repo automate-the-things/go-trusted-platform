@@ -46,7 +46,8 @@ describe('coverage matrix: ComputeService (1/2)', () => {
     for (const l of ops) {
       const status = lastCell(l)
       if (status === 'covered') counts.covered++
-      else if (status === 'partial') counts.partial++
+      // gated-off counts as partial in the summary (the legend says so).
+      else if (status === 'partial' || status.startsWith('gated-off: ')) counts.partial++
       else if (status === 'missing') counts.missing++
       else if (status.startsWith('not-UI')) counts.notUI++
       else if (status.startsWith('blocked')) counts.blocked++
@@ -54,7 +55,7 @@ describe('coverage matrix: ComputeService (1/2)', () => {
     }
     const summary = lines.filter((l) => l.startsWith('| ComputeService |'))
     expect(summary).toHaveLength(1)
-    expect(summary[0]).toBe('| ComputeService | 37 | 32 | 0 | 0 | 5 | 0 |')
+    expect(summary[0]).toBe('| ComputeService | 37 | 28 | 4 | 0 | 5 | 0 |')
     expect(
       `| ComputeService | ${ops.length} | ${counts.covered} | ${counts.partial} | ${counts.missing} | ${counts.notUI} | ${counts.blocked} |`,
     ).toBe(summary[0])
@@ -76,11 +77,18 @@ const containersSpec = '`real-server/compute-containers.spec.ts`'
 const containerPage = '`(dashboard)/compute/containers/[id]/page.tsx`'
 
 const coveredRows2 = [
-  `| \`ComputeService.GetContainer\` | \`GET /containers/{id}\` | ${containerPage} | - | ${containersSpec} | covered |`,
-  `| \`ComputeService.ExecContainer\` | \`POST /containers/{id}/exec\` | ${containerPage} | - | ${containersSpec} | covered |`,
-  `| \`ComputeService.GetContainerMetrics\` | \`GET /containers/{id}/metrics\` | ${containerPage} | - | ${containersSpec} | covered |`,
   `| \`ComputeService.VerifyVMAttestation\` | \`POST /vms/{id}/attest/verify\` | \`(dashboard)/compute/vms/[id]/page.tsx\` | - | ${detailSpec} | covered |`,
-  `| \`ComputeService.AttestContainer\` | \`POST /containers/{id}/attest\` | ${containerPage} | - | ${containersSpec} | covered |`,
+]
+
+// The live container tests skip in CI (the test daemon refuses
+// CreateContainer), so no row they alone exercise may say covered: those rows
+// read gated-off with the reason.
+const liveSkipped = 'gated-off: the CI test daemon refuses CreateContainer, so the live container tests skip'
+const partialRows2 = [
+  `| \`ComputeService.GetContainer\` | \`GET /containers/{id}\` | ${containerPage} | - | ${containersSpec} | ${liveSkipped} |`,
+  `| \`ComputeService.ExecContainer\` | \`POST /containers/{id}/exec\` | ${containerPage} | - | ${containersSpec} | ${liveSkipped} |`,
+  `| \`ComputeService.GetContainerMetrics\` | \`GET /containers/{id}/metrics\` | ${containerPage} | - | ${containersSpec} | ${liveSkipped} |`,
+  `| \`ComputeService.AttestContainer\` | \`POST /containers/{id}/attest\` | ${containerPage} | - | ${containersSpec} | ${liveSkipped} |`,
 ]
 
 const vmDetailSpecPath = path.resolve(process.cwd(), 'e2e/real-server/compute-vm-detail.spec.ts')
@@ -92,8 +100,14 @@ function readSpec(name: string): string {
 }
 
 describe('coverage matrix: ComputeService (2/2)', () => {
-  it('lists the container and VM attestation operations as covered by a spec that visits their page', () => {
+  it('lists VerifyVMAttestation as covered by a spec that visits its page', () => {
     for (const row of coveredRows2) {
+      expect(lines.filter((l) => l === row), row).toHaveLength(1)
+    }
+  })
+
+  it('lists the container detail operations as gated-off while their live tests skip in CI', () => {
+    for (const row of partialRows2) {
       expect(lines.filter((l) => l === row), row).toHaveLength(1)
     }
   })
@@ -119,16 +133,16 @@ describe('coverage matrix: ComputeService (2/2)', () => {
 })
 
 describe('coverage matrix: ComputeService proposed slices', () => {
-  it('lists both ComputeService slices as done', () => {
+  it('lists slice 1 as done and slice 2 with its gated-off operations', () => {
     const slice1 = lines.filter((l) => l.startsWith('7. **ComputeService (1/2)'))
     const slice2 = lines.filter((l) => l.startsWith('8. **ComputeService (2/2)'))
     expect(slice1).toHaveLength(1)
     expect(slice2).toHaveLength(1)
-    for (const line of [slice1[0], slice2[0]]) {
-      expect(line).toContain('0 operations left')
-      expect(line).not.toContain('missing,')
-      expect(line).not.toContain('partial)')
-    }
+    expect(slice1[0]).toContain('0 operations left')
+    expect(slice1[0]).not.toContain('missing,')
+    expect(slice1[0]).not.toContain('partial)')
+    expect(slice2[0]).toContain('4 operations gated-off')
+    expect(slice2[0]).not.toContain('are covered')
     expect(slice1[0]).toContain('#2044')
     for (const op of [
       'SuspendVM',
@@ -157,5 +171,19 @@ describe('coverage matrix: ComputeService proposed slices', () => {
     ]) {
       expect(slice2[0], op).toContain(op)
     }
+  })
+
+  it('says which operations the live container flow performs', () => {
+    const slice2 = lines.filter((l) => l.startsWith('8. **ComputeService (2/2)'))
+    expect(slice2).toHaveLength(1)
+    const line = slice2[0]
+    expect(line).toContain(
+      'The live container flow performs GetContainer, GetContainerMetrics, ExecContainer and AttestContainer',
+    )
+    expect(line).toContain('on a container it creates and removes')
+    expect(line).toContain('VerifyVMAttestation is visited and gated but not performed live')
+    expect(line).toContain('skip with the server\'s reason when CreateContainer is refused')
+    expect(line).toContain('the CI test daemon refuses it')
+    expect(line).toContain('stay gated-off (counted as partial) until a CI run performs them')
   })
 })
