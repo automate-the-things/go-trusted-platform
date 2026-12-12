@@ -311,6 +311,22 @@ var tierLabel = map[string]string{
 	tierDiff:    "diff",
 }
 
+// goScopeClause is the pull request scope of the Go-only jobs (#2896): they
+// skip on a pull request run whose diff changes only web/ files no Go file
+// names (preflight's go_paths, never false off a pull request or on ci:full).
+const goScopeClause = " && needs.preflight.outputs.go_paths != 'false'"
+
+// goScopedJobs are the jobs that carry goScopeClause, and exactly the names
+// the gate's go_paths skip passes.
+var goScopedJobs = map[string]bool{
+	"lint":             true,
+	"vet":              true,
+	"build-go":         true,
+	"race":             true,
+	"coverage":         true,
+	"template-harness": true,
+}
+
 // mqSkipExpr is ci-template v1.80's merge queue skip for one job: a merge
 // group run whose preflight proved the job's result on the same tree lists
 // it in mq_skip.
@@ -324,6 +340,10 @@ func mqSkipExpr(job string) string {
 // feeds integration), ` && !(<mqSkipExpr(j)> && <mqSkipExpr(dependent)>)`
 // naming j and a job that needs it. A suffix naming any other job is left in
 // place, so the `if:` is no tier.
+//
+// A Go-only job (goScopedJobs) also carries goScopeClause just before that
+// suffix, and it is removed too; on any other job the clause stays, so the
+// `if:` is no tier.
 func jobTierIf(j ciJob, jobs map[string]ciJob) string {
 	const end = " }}"
 	body, ok := strings.CutSuffix(j.If, end)
@@ -331,6 +351,9 @@ func jobTierIf(j ciJob, jobs map[string]ciJob) string {
 		return j.If
 	}
 	if base, ok := strings.CutSuffix(body, " && !"+mqSkipExpr(j.ID)); ok {
+		if scoped, ok := strings.CutSuffix(base, goScopeClause); ok && goScopedJobs[j.ID] {
+			return scoped + end
+		}
 		return base + end
 	}
 	for _, d := range jobs {

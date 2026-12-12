@@ -41,6 +41,7 @@ func TestCertificateMonitor_RevocationChecking(t *testing.T) {
 			validator := NewDefaultCertificateValidator(roots, intermediates)
 
 			config := Config{
+				Decider:              testPortDecider(),
 				BridgeName:           "br0",
 				FlowController:       controller,
 				CertificateValidator: validator,
@@ -122,6 +123,7 @@ func TestCertificateMonitor_RevocationChecking(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			controller := newMockFlowController()
 			config := Config{
+				Decider:          testPortDecider(),
 				BridgeName:       "br0",
 				FlowController:   controller,
 				EnableMonitoring: true,
@@ -181,6 +183,7 @@ func TestCertificateMonitor_RevocationChecking(t *testing.T) {
 			validator := NewDefaultCertificateValidator(roots, intermediates)
 
 			config := Config{
+				Decider:              testPortDecider(),
 				BridgeName:           "br0",
 				FlowController:       controller,
 				CertificateValidator: validator,
@@ -247,6 +250,7 @@ func TestCertificateMonitor_HandleRevocation(t *testing.T) {
 			validator := NewDefaultCertificateValidator(roots, intermediates)
 
 			config := Config{
+				Decider:              testPortDecider(),
 				BridgeName:           "br0",
 				FlowController:       controller,
 				CertificateValidator: validator,
@@ -341,6 +345,7 @@ func TestCertificateMonitor_HandleRevocation(t *testing.T) {
 			validator := NewDefaultCertificateValidator(roots, intermediates)
 
 			config := Config{
+				Decider:              testPortDecider(),
 				BridgeName:           "br0",
 				FlowController:       controller,
 				CertificateValidator: validator,
@@ -407,6 +412,7 @@ func TestCertificateMonitor_HandleExpiryErrors(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			controller := newMockFlowController()
 			config := Config{
+				Decider:          testPortDecider(),
 				BridgeName:       "br0",
 				FlowController:   controller,
 				EnableMonitoring: true,
