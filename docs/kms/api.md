@@ -147,15 +147,15 @@ status** (`sdk/go/transport/rest/kms_keys.go`, `kms.go`, #1948), on the
 webservice routes in the table above. Import sends `key_material`, `name`, and
 when set `wrapping_key_id`, `description`, `tags` and the `key_spec` algorithm
 and usage as the names `POST /api/v1/kms/keys` takes. It refuses
-`key_spec.exportable` and `key_spec.deletion_protection` as InvalidArgument
-before sending, because the route cannot carry them. Key status travels by
+`key_spec.exportable`, `key_spec.deletion_protection` and `key_spec.key_size`
+as InvalidArgument before sending, because the route cannot carry them. Key status travels by
 name, the mapping the daemon uses: `ENABLED`, `DISABLED`, `PENDING_DELETION`,
 and `DELETED` for `DESTROYED`; `UNSPECIFIED` and `PENDING_IMPORT` are refused
 as InvalidArgument. A reply's `ROTATING` reads as `ENABLED`, `COMPROMISED` as
-`DISABLED`, and an unknown name as `UNSPECIFIED`. The versions route returns
-every version in one reply (`has_more` false), so a request with `limit` or
-`cursor` is refused as InvalidArgument; `platformctl kms key versions` over
-REST needs `--limit 0`. Backend status carries every field of the route's
+`DISABLED`, and an unknown name as `UNSPECIFIED`. The versions route pages
+by `limit` and `cursor` query parameters (#1958): the reply's `next_cursor` and
+`has_more` name the next page, and a cursor the listener did not issue answers
+400. Backend status carries every field of the route's
 reply.
 
 **What the pinned go-quicbaas backend drops (#1948).** With go-quicbaas
