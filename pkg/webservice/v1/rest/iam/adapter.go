@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -554,17 +555,31 @@ func testPolicyResponseFromSDK(resp *iamsdk.TestPolicyResponse) *TestPolicyRespo
 // (the pinned embedded converter drops both). Such an app is unusable, so it
 // is deleted and the call answers codes.Unimplemented (HTTP 501): refused,
 // never emulated.
+// appTenantContext binds tenantID as the tenant an app call acts for.
+// go-quicbaas v0.16.2 refuses a system-bound caller naming another tenant
+// on the IAM app routes (tenantctx.Target), and the embedded transport binds
+// the system tenant when the context carries none. The REST route has
+// already confined tenantID to the caller (RequireOwnTenant or the verified
+// session), so the call is bound to it. A context already bound to another
+// non-system tenant is left as it is, so the SDK still refuses it.
+func appTenantContext(ctx context.Context, tenantID string) context.Context {
+	if bound, ok := tenantctx.Lookup(ctx); ok && bound != tenantID && !tenantctx.IsSystem(bound) {
+		return ctx
+	}
+	return tenantctx.WithTenant(ctx, tenantID)
+}
+
 func (a *QuicBaaSIAMAdapter) RegisterApp(ctx context.Context, tenantID string, req *iamsdk.RegisterAppRequest) (*iamsdk.Application, error) {
 	// The pinned embedded converter drops ClientSecret and ResourcePrefix.
 	// The created app is returned as the upstream gave it and never deleted;
 	// UPSTREAM go-quicbaas (sdkAppFromInternal) must copy both fields.
-	return a.client.App().Register(ctx, tenantID, req)
+	return a.client.App().Register(appTenantContext(ctx, tenantID), tenantID, req)
 }
 
 func (a *QuicBaaSIAMAdapter) GetApp(ctx context.Context, tenantID, clientID string) (*iamsdk.Application, error) {
 	// Upstream looks an app up by client ID alone: refuse another tenant's
 	// app as absent, so its existence is not leaked.
-	app, err := a.client.App().Get(ctx, tenantID, clientID)
+	app, err := a.client.App().Get(appTenantContext(ctx, tenantID), tenantID, clientID)
 	if err != nil {
 		return nil, err
 	}
@@ -575,7 +590,7 @@ func (a *QuicBaaSIAMAdapter) GetApp(ctx context.Context, tenantID, clientID stri
 }
 
 func (a *QuicBaaSIAMAdapter) ListApps(ctx context.Context, tenantID string, limit, offset int32) (*ListAppsResponse, error) {
-	resp, err := a.client.App().List(ctx, tenantID)
+	resp, err := a.client.App().List(appTenantContext(ctx, tenantID), tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -610,7 +625,7 @@ func (a *QuicBaaSIAMAdapter) UpdateApp(ctx context.Context, tenantID, clientID s
 	if _, err := a.GetApp(ctx, tenantID, clientID); err != nil {
 		return nil, err
 	}
-	app, err := a.client.App().Update(ctx, tenantID, clientID, req)
+	app, err := a.client.App().Update(appTenantContext(ctx, tenantID), tenantID, clientID, req)
 	if err != nil {
 		return nil, appOperationUnsupported("app update", err)
 	}
@@ -621,7 +636,7 @@ func (a *QuicBaaSIAMAdapter) DeleteApp(ctx context.Context, tenantID, clientID s
 	if _, err := a.GetApp(ctx, tenantID, clientID); err != nil {
 		return err
 	}
-	return a.client.App().Delete(ctx, tenantID, clientID)
+	return a.client.App().Delete(appTenantContext(ctx, tenantID), tenantID, clientID)
 }
 
 func (a *QuicBaaSIAMAdapter) RotateAppSecret(ctx context.Context, tenantID, clientID string) (*RotateSecretResponse, error) {
@@ -631,7 +646,7 @@ func (a *QuicBaaSIAMAdapter) RotateAppSecret(ctx context.Context, tenantID, clie
 	if err != nil {
 		return nil, err
 	}
-	resp, err := a.client.App().RotateSecret(ctx, tenantID, clientID)
+	resp, err := a.client.App().RotateSecret(appTenantContext(ctx, tenantID), tenantID, clientID)
 	if err != nil {
 		return nil, appOperationUnsupported("app secret rotation", err)
 	}
