@@ -1,3 +1,7 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { Locator, Page, Response } from '@playwright/test';
 import type { PlatformClient } from 'trusted-platform-sdk';
 import { expect, test } from './fixtures';
@@ -7,8 +11,9 @@ import { unwrapPayload } from './fixtures/wire';
  * The TPM admin page against the real platformd on the TPM simulator (#2068,
  * epic #1665): GetCapabilities, GetPlatformAttributes, Provision, Clear,
  * CreateAK, DeleteAK, CreateEK, DeleteEK, ImportEKCertificate, CreateSRK and
- * DeleteSRK. The EK and SRK writes are checked gated and confirmed only: the
- * spec dismisses their confirm.
+ * DeleteSRK. The EK and SRK writes are checked gated with their confirm
+ * dismissed, and then run for real with the confirm accepted in a serial
+ * block that puts the EK, its certificate and the SRK back.
  *
  * No page.route mocks: each control first asserts its capability gate
  * against the server's own GET /api/v1/capabilities listing; a control the
@@ -345,5 +350,194 @@ test.describe('TPM admin writes', () => {
     const after = await sdk.tpm.getAK();
     expect(after.success, `GetAK failed: ${JSON.stringify(after.error)}`).toBeTruthy();
     expect(after.data?.handle).toBe(handle);
+  });
+});
+
+/**
+ * A self-signed DER certificate, base64, for a platform that holds no EK
+ * certificate to put back: openssl writes it into a throwaway directory.
+ */
+function testEKCertificate(): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'tpm-admin-ekcert-'));
+  try {
+    execFileSync(
+      'openssl',
+      [
+        'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes',
+        '-keyout', 'key.pem', '-subj', '/CN=e2e-tpm-admin-ek', '-days', '1',
+        '-outform', 'DER', '-out', 'cert.der',
+      ],
+      { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    return readFileSync(path.join(dir, 'cert.der')).toString('base64');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Accepts the next confirm on page and returns the message it asked. */
+function acceptConfirm(page: Page): () => string {
+  let asked = '';
+  page.once('dialog', (d) => {
+    asked = d.message();
+    void d.accept();
+  });
+  return () => asked;
+}
+
+/**
+ * The EK and SRK writes, run for real on the simulator: each confirm is
+ * accepted and each effect is read back through the SDK. The other TPM specs
+ * read the EK and seal under the SRK, so the block puts them back: Create EK
+ * re-derives the same EK (a primary key from the same template and seed),
+ * the certificate read first is imported again, and Create SRK re-derives the
+ * SRK. The afterAll repeats that restore when a test failed half way. The
+ * real-server config runs one worker with fullyParallel off, so no other spec
+ * reaches the server while these run.
+ */
+test.describe('TPM admin EK and SRK writes on the simulator', () => {
+  test.describe.configure({ mode: 'serial' });
+
+  // What the platform held before the block, read in the first test.
+  let ekBefore: { handle: number; publicKey: string } | undefined;
+  let srkBefore: { handle: number; publicKey: string } | undefined;
+  let ekCertificate = '';
+
+  test.afterAll(async ({ sdk }) => {
+    const platform = await sdk.tpm.getPlatformAttributes();
+    if (ekBefore && platform.data?.ek?.handle === undefined) {
+      const res = await sdk.tpm.createEK({});
+      expect(res.success, `restore CreateEK: ${JSON.stringify(res.error)}`).toBeTruthy();
+    }
+    if (ekCertificate !== '') {
+      const cert = await sdk.tpm.getEKCertificate();
+      if (cert.data?.certificate !== ekCertificate) {
+        const res = await sdk.tpm.importEKCertificate({ certificate: ekCertificate, format: 'DER' });
+        expect(res.success, `restore ImportEKCertificate: ${JSON.stringify(res.error)}`).toBeTruthy();
+      }
+    }
+    if (srkBefore && platform.data?.srk?.handle === undefined) {
+      const res = await sdk.tpm.createSRK({});
+      expect(res.success, `restore CreateSRK: ${JSON.stringify(res.error)}`).toBeTruthy();
+    }
+  });
+
+  test('Delete EK with the confirm accepted evicts the EK', async ({ adminPage, sdk }) => {
+    const ek = await sdk.tpm.getEK();
+    expect(ek.success, `GetEK failed: ${JSON.stringify(ek.error)}`).toBeTruthy();
+    ekBefore = { handle: ek.data?.handle as number, publicKey: ek.data?.publicKey as string };
+    const srk = await sdk.tpm.getSRK();
+    expect(srk.success, `GetSRK failed: ${JSON.stringify(srk.error)}`).toBeTruthy();
+    srkBefore = { handle: srk.data?.handle as number, publicKey: srk.data?.publicKey as string };
+    const cert = await sdk.tpm.getEKCertificate();
+    ekCertificate = cert.success && cert.data?.certificate ? cert.data.certificate : testEKCertificate();
+
+    const sent = tpmRequests(adminPage);
+    await adminPage.goto('/tpm/admin');
+    const del = button(adminPage, 'Delete EK');
+    expect(await assertGate(sdk, del, DELETE_EK_OP), `${DELETE_EK_OP} is not offered`).toBe(true);
+    await expect(adminPage.getByTestId('platform-ek-handle')).not.toHaveText('-');
+    await expect(del).toBeEnabled();
+
+    const asked = acceptConfirm(adminPage);
+    const answered = apiResponse(adminPage, 'DELETE', /^\/api\/v1\/tpm\/ek$/);
+    await del.click();
+    const resp = await answered;
+    expect(resp.ok(), `DELETE /api/v1/tpm/ek answered ${resp.status()}`).toBe(true);
+    expect(asked()).toContain('Delete the EK at');
+    expect(sent).toContain(DELETE_EK_OP);
+    await expect(adminPage.getByText('EK deleted', { exact: true }).first()).toBeVisible();
+
+    const after = await sdk.tpm.getEK();
+    expect(after.success).toBe(false);
+    expect(after.error?.message ?? '').toMatch(/not found/i);
+    const platform = await sdk.tpm.getPlatformAttributes();
+    expect(platform.data?.ek?.handle).toBeUndefined();
+  });
+
+  test('Create EK with the confirm accepted persists the same EK again', async ({ adminPage, sdk }) => {
+    const sent = tpmRequests(adminPage);
+    await adminPage.goto('/tpm/admin');
+    const create = button(adminPage, 'Create EK');
+    expect(await assertGate(sdk, create, CREATE_EK_OP), `${CREATE_EK_OP} is not offered`).toBe(true);
+
+    const asked = acceptConfirm(adminPage);
+    const answered = apiResponse(adminPage, 'POST', /^\/api\/v1\/tpm\/ek$/);
+    await create.click();
+    const resp = await answered;
+    expect(resp.ok(), `POST /api/v1/tpm/ek answered ${resp.status()}`).toBe(true);
+    expect(asked()).toContain('Create the EK?');
+    expect(sent).toContain(CREATE_EK_OP);
+    await expect(adminPage.getByText('EK created', { exact: true }).first()).toBeVisible();
+
+    const ek = await sdk.tpm.getEK();
+    expect(ek.success, `GetEK failed: ${JSON.stringify(ek.error)}`).toBeTruthy();
+    expect(ek.data?.handle).toBe(ekBefore?.handle);
+    expect(ek.data?.publicKey).toBe(ekBefore?.publicKey);
+  });
+
+  test('Import EK certificate with the confirm accepted stores that certificate', async ({ adminPage, sdk }) => {
+    const sent = tpmRequests(adminPage);
+    await adminPage.goto('/tpm/admin');
+    const importCert = button(adminPage, 'Import EK certificate');
+    expect(await assertGate(sdk, importCert, IMPORT_EK_CERT_OP), `${IMPORT_EK_CERT_OP} is not offered`).toBe(true);
+    await adminPage.getByLabel('EK certificate').fill(ekCertificate);
+    await expect(importCert).toBeEnabled();
+
+    const asked = acceptConfirm(adminPage);
+    const answered = apiResponse(adminPage, 'POST', /^\/api\/v1\/tpm\/ek\/certificate$/);
+    await importCert.click();
+    const resp = await answered;
+    expect(resp.ok(), `POST /api/v1/tpm/ek/certificate answered ${resp.status()}`).toBe(true);
+    expect(asked()).toContain('Import this EK certificate?');
+    expect(sent).toContain(IMPORT_EK_CERT_OP);
+    await expect(adminPage.getByText('EK certificate imported', { exact: true }).first()).toBeVisible();
+
+    const cert = await sdk.tpm.getEKCertificate();
+    expect(cert.success, `GetEKCertificate failed: ${JSON.stringify(cert.error)}`).toBeTruthy();
+    expect(cert.data?.certificate).toBe(ekCertificate);
+  });
+
+  test('Delete SRK with the confirm accepted evicts the SRK', async ({ adminPage, sdk }) => {
+    const sent = tpmRequests(adminPage);
+    await adminPage.goto('/tpm/admin');
+    const del = button(adminPage, 'Delete SRK');
+    expect(await assertGate(sdk, del, DELETE_SRK_OP), `${DELETE_SRK_OP} is not offered`).toBe(true);
+    await expect(adminPage.getByTestId('platform-srk-handle')).not.toHaveText('-');
+    await expect(del).toBeEnabled();
+
+    const asked = acceptConfirm(adminPage);
+    const answered = apiResponse(adminPage, 'DELETE', /^\/api\/v1\/tpm\/srk$/);
+    await del.click();
+    const resp = await answered;
+    expect(resp.ok(), `DELETE /api/v1/tpm/srk answered ${resp.status()}`).toBe(true);
+    expect(asked()).toContain('Delete the SRK at');
+    expect(sent).toContain(DELETE_SRK_OP);
+    await expect(adminPage.getByText('SRK deleted', { exact: true }).first()).toBeVisible();
+
+    const platform = await sdk.tpm.getPlatformAttributes();
+    expect(platform.success, `GetPlatformAttributes failed: ${JSON.stringify(platform.error)}`).toBeTruthy();
+    expect(platform.data?.srk?.handle).toBeUndefined();
+  });
+
+  test('Create SRK with the confirm accepted persists the same SRK again', async ({ adminPage, sdk }) => {
+    const sent = tpmRequests(adminPage);
+    await adminPage.goto('/tpm/admin');
+    const create = button(adminPage, 'Create SRK');
+    expect(await assertGate(sdk, create, CREATE_SRK_OP), `${CREATE_SRK_OP} is not offered`).toBe(true);
+
+    const asked = acceptConfirm(adminPage);
+    const answered = apiResponse(adminPage, 'POST', /^\/api\/v1\/tpm\/srk$/);
+    await create.click();
+    const resp = await answered;
+    expect(resp.ok(), `POST /api/v1/tpm/srk answered ${resp.status()}`).toBe(true);
+    expect(asked()).toContain('Create the SRK?');
+    expect(sent).toContain(CREATE_SRK_OP);
+    await expect(adminPage.getByText('SRK created', { exact: true }).first()).toBeVisible();
+
+    const srk = await sdk.tpm.getSRK();
+    expect(srk.success, `GetSRK failed: ${JSON.stringify(srk.error)}`).toBeTruthy();
+    expect(srk.data?.handle).toBe(srkBefore?.handle);
+    expect(srk.data?.publicKey).toBe(srkBefore?.publicKey);
   });
 });
