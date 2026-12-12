@@ -64,4 +64,20 @@ describe('useBMCUsers', () => {
       { method: 'PUT', path: `${USERS_PATH}/4/privilege`, body: { privilege: 'operator', channel: 1 } },
     ]);
   });
+
+  it('enables and disables a slot through the SDK', async () => {
+    const sent = stubControlPlane({
+      [`POST ${USERS_PATH}/4/enable`]: ok({ status: 'ok' }),
+      [`POST ${USERS_PATH}/4/disable`]: ok({ status: 'ok' }),
+    });
+    const { result } = renderHook(() => useBMCUsers('42'), { wrapper });
+
+    expect((await result.current.enableUser(4)).success).toBe(true);
+    expect((await result.current.disableUser(4)).success).toBe(true);
+
+    expect(sent).toEqual([
+      { method: 'POST', path: `${USERS_PATH}/4/enable`, body: undefined },
+      { method: 'POST', path: `${USERS_PATH}/4/disable`, body: undefined },
+    ]);
+  });
 });

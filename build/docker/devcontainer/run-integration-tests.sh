@@ -86,6 +86,8 @@ declare -A TARGET_PACKAGES=(
     [authenticode]="./test/integration/authenticode/..."
     [cli]="./test/integration/cli/..."
     [compute]="./test/integration/compute/..."
+    [compute-vm]="./test/integration/compute/..."
+    [compute-vm-power]="./test/integration/compute/..."
     [container]="./test/integration/container/..."
     [daemon]="./test/integration/daemon/..."
     [dns]="./test/integration/dns/..."
@@ -131,12 +133,16 @@ declare -A TARGET_RUN=(
     [testenv-enrollment]='^TestEnrollmentIntegration$'
     [ipxe-dhcp]='.*DHCP.*'
     [iso-vm]='^TestISOVMTests$'
+    [compute-vm]='^TestQEMUOrchestrator'
+    [compute-vm-power]='^TestQEMUOrchestrator(Start|Stop|SuspendResumeReboot)$'
 )
 
 # Per-target go test -skip: the tests a target leaves to a slice of its own.
 # iso leaves TestISOVMTests to iso-vm.
 declare -A TARGET_SKIP=(
     [iso]='^TestISOVMTests$'
+    [compute]='^TestQEMUOrchestrator'
+    [compute-vm]='^TestQEMUOrchestrator(Start|Stop|SuspendResumeReboot)$'
 )
 
 # Per-target environment, NAME=value words passed to `env` before go test.
@@ -187,6 +193,8 @@ declare -A TARGET_TIMEOUTS=(
     [testenv-enrollment]="40m"
     [e2e]="50m"
     [compute]="30m"
+    [compute-vm]="30m"
+    [compute-vm-power]="30m"
     [pxe]="15m"
 )
 
@@ -234,14 +242,17 @@ declare -A TARGET_NO_DAEMON=(
 # container orchestrator the container suite needs (one orchestrator serves
 # both), so it answers every VM spec "not supported" (#949). `all` ends with
 # it, after tpm, on a fresh swtpm and a platformd started on the local QEMU
-# provider, as the compute target does.
+# provider, as the compute target does. compute-vm and compute-vm-power, the
+# compute package's TestQEMUOrchestrator tests, are in the list: they drive the
+# orchestrator directly, not platformd, and compute skips them.
 # sdn-stress needs no daemon but is not in TARGET_NO_DAEMON: the daemon-free
 # suites run all at once, and its generators would starve them the way they
 # starved sdn. In the daemon-backed list it runs alone, after sdn.
 ALL_TARGETS=(
     helpers ipxe installer e2e
     root acme attestation authenticode ca ceremony cli
-    container daemon device dns fido2 iam iso iso-vm kms luks
+    container compute-vm compute-vm-power daemon device dns fido2 iam iso
+    iso-vm kms luks
     ntp objectstorage piv provision proxy registry sdn
     sdn-stress secrets tenant vpn vtpm tpm pxe
 )
@@ -258,20 +269,20 @@ declare -A TARGET_OWN_DAEMON=(
 # (pkg/arch/integration_legs_test.go). `leg-<n>` runs leg n the way `all` runs
 # everything: its daemon-free suites at once, then its daemon-backed ones in
 # ALL_TARGETS order, so tpm stays last on its daemon, and compute after them on
-# a restarted one. The legs are balanced by CI's measured job times
-# (docs/test/integration.md, "Legs"); iso and sdn, the two longest, are apart,
-# and iso-vm, the iso suite's VM tests, runs in leg 4, apart from both.
-# There are seven legs (CI audit item 4): the old leg 5 (piv to compute) took
-# 13.7 to 21.3 min, so vtpm, tpm and compute have their own leg 6, and iso,
-# the longest single suite, has leg 7 to itself.
+# a restarted one. The legs are balanced by the suites' measured times
+# (docs/test/integration.md, "Legs"): each leg's suites take 2.5 to 3.5
+# minutes, about 7 minutes a job with the image load and the bring-up. The two
+# longest suites, iso-vm and compute (its multi-protocol tests), have a leg
+# each; compute's QEMU orchestrator tests run apart from it as compute-vm and
+# compute-vm-power. iso and sdn are apart, and pxe is never with tpm.
 INTEGRATION_LEGS=(
-    "acme authenticode ca"
-    "ceremony cli container sdn"
-    "daemon device dns sdn-stress pxe"
-    "helpers ipxe installer e2e root attestation fido2 iam iso-vm kms luks ntp objectstorage"
-    "piv provision proxy registry secrets tenant vpn"
-    "vtpm tpm compute"
-    "iso"
+    "iso-vm"
+    "compute"
+    "acme authenticode ca compute-vm"
+    "compute-vm-power daemon device dns pxe"
+    "ceremony cli container sdn vtpm tpm"
+    "iso piv provision proxy registry secrets tenant vpn"
+    "helpers ipxe installer e2e root attestation fido2 iam kms luks ntp objectstorage sdn-stress"
 )
 
 RUN_TARGET="all"
@@ -719,22 +730,26 @@ choose_platformd_ports() {
     echo "platformd ports: REST ${PLATFORMD_REST_PORT}, gRPC ${PLATFORMD_GRPC_PORT}, QUIC ${PLATFORMD_QUIC_PORT}/udp, MCP ${PLATFORMD_MCP_PORT}; OVSDB ${OVSDB_TCP_PORT}"
 }
 
-build_binaries() {
-    echo "=== Building platformd and platformctl ==="
-
-    # Detect a Go workspace setup: when /sources/go.work exists
-    # the host has mounted a multi-repo go workspace into the container, and
-    # the build must run from the in-workspace path of go-trusted-platform
-    # so the `use ./go-trusted-platform` directive resolves. Otherwise fall
-    # back to the legacy /workspace cwd. This keeps the legacy single-mount
-    # path working unchanged while supporting the barrier-gate / cold-start
-    # targets that need local source replaces for go-xkms, go-quicbaas etc.
+# Detect a Go workspace setup: when /sources/go.work exists
+# the host has mounted a multi-repo go workspace into the container, and
+# the build must run from the in-workspace path of go-trusted-platform
+# so the `use ./go-trusted-platform` directive resolves. Otherwise fall
+# back to the legacy /workspace cwd. This keeps the legacy single-mount
+# path working unchanged while supporting the barrier-gate / cold-start
+# targets that need local source replaces for go-xkms, go-quicbaas etc.
+select_platform_build_dir() {
     PLATFORM_BUILD_DIR="/workspace"
     if [ -f /sources/go.work ] && [ -d /sources/go-trusted-platform ]; then
         PLATFORM_BUILD_DIR="/sources/go-trusted-platform"
         export GOTOOLCHAIN="${GOTOOLCHAIN:-auto}"
         echo "Detected go workspace; building from $PLATFORM_BUILD_DIR (GOTOOLCHAIN=$GOTOOLCHAIN)"
     fi
+}
+
+build_binaries() {
+    echo "=== Building platformd and platformctl ==="
+
+    select_platform_build_dir
     cd "$PLATFORM_BUILD_DIR" || exit 1
 
     # Pre-download ALL module dependencies before building or testing.
@@ -904,6 +919,59 @@ prepare_gatewayd_supervision() {
 # A test package that does not compile is reported and left out: its suite
 # fails with the file:line in the leg that runs it, as it would without the warm
 # cache.
+# warm_target <target> <out-dir>: compile the target's test binaries into
+# the build cache. One go command builds every package of the target, so the
+# package graph compiles in parallel (go test -c -o <dir>/ writes one
+# <pkg>.test per package). When it fails, the per-package loop names each
+# package whose test binary does not compile.
+warm_target() {
+    local target="$1" out="$2" pkg pkgs=()
+    compile_check "$target" || return 0
+    read -r -a pkgs <<< "${TARGET_PACKAGES[$target]}"
+    mapfile -t pkgs < <(go list -tags "${BUILD_TAGS}" "${pkgs[@]}")
+    [ "${#pkgs[@]}" -gt 0 ] || return 0
+    mkdir -p "${out}"
+    if go test -c -tags "${BUILD_TAGS}" -o "${out}/" "${pkgs[@]}"; then
+        rm -rf "${out}"
+        return 0
+    fi
+    for pkg in "${pkgs[@]}"; do
+        if ! go test -c -tags "${BUILD_TAGS}" -o "${out}/one.test" "$pkg"; then
+            echo "WARNING: the test binary of $pkg ($target) does not compile"
+        fi
+        rm -f "${out}/one.test"
+    done
+    rm -rf "${out}"
+}
+
+# warm_test_binaries <out-root>: warm_target every target, IT_WARM_JOBS
+# (default 1) at a time, each into its own output directory; a target's log
+# prints when it finishes. One go command already uses every CPU: on a
+# 4-CPU hosted runner, 4 targets at once beside the daemon build took the
+# warm stage from 17.3 to 19.9 minutes, so more is for larger hosts only.
+warm_test_binaries() {
+    local out_root="$1" max="${IT_WARM_JOBS:-1}" target pid running=0
+    local -A log_of=()
+    for target in "${ALL_TARGETS[@]}" compute; do
+        while [ "$running" -ge "$max" ]; do
+            pid=""
+            wait -n -p pid "${!log_of[@]}"
+            [ -n "$pid" ] || continue
+            cat "${log_of[$pid]}"
+            unset "log_of[$pid]"
+            running=$((running - 1))
+        done
+        warm_target "$target" "${out_root}/${target}" \
+            > "${out_root}/${target}.log" 2>&1 &
+        log_of[$!]="${out_root}/${target}.log"
+        running=$((running + 1))
+    done
+    for pid in "${!log_of[@]}"; do
+        wait "$pid"
+        cat "${log_of[$pid]}"
+    done
+}
+
 warm_build_cache() {
     local image_cache="${GOCACHE:-$(go env GOCACHE)}"
     local stamp=""
@@ -914,21 +982,16 @@ warm_build_cache() {
         export GOCACHE="${WARM_CACHE_DIR}"
     fi
     echo "=== Warming the build cache (${GOCACHE}) ==="
+    # The daemon binaries, then the test binaries from the build directory
+    # build_binaries picked.
     build_binaries
     prepare_iso_customize
-
-    local test_bin target pkg pkgs=()
-    test_bin="$(mktemp -u)"
-    for target in "${ALL_TARGETS[@]}" compute; do
-        compile_check "$target" || continue
-        read -r -a pkgs <<< "${TARGET_PACKAGES[$target]}"
-        for pkg in $(go list -tags "${BUILD_TAGS}" "${pkgs[@]}"); do
-            if ! go test -c -tags "${BUILD_TAGS}" -o "${test_bin}" "$pkg"; then
-                echo "WARNING: the test binary of $pkg ($target) does not compile"
-            fi
-            rm -f "${test_bin}"
-        done
-    done
+    select_platform_build_dir
+    cd "$PLATFORM_BUILD_DIR" || exit 1
+    local out_root
+    out_root="$(mktemp -d)"
+    warm_test_binaries "${out_root}"
+    rm -rf "${out_root}"
     # The binaries are rebuilt from the cache by each run, into its own /tmp.
     rm -f /tmp/platformd /tmp/platformctl /tmp/gatewayd /tmp/platform-initrd
 

@@ -36,6 +36,10 @@ type MockClient struct {
 	// derive the two from different fields.
 	Identity quirks.Identity
 
+	// EKCertPEM is what EKCertificate returns. Empty means the BMC does
+	// not expose one (ErrEKNotExposed), as no real vendor does today.
+	EKCertPEM []byte
+
 	// Error injection
 	PowerOnErr              error
 	PowerOffErr             error
@@ -54,6 +58,7 @@ type MockClient struct {
 	ConsoleErr              error
 	ClearUEFIBootEntriesErr error
 	GetEventLogErr          error
+	EKCertificateErr        error
 
 	// Call counters (atomic for lock-free access)
 	powerOnCalls              atomic.Int64
@@ -73,6 +78,7 @@ type MockClient struct {
 	consoleCalls              atomic.Int64
 	clearUEFIBootEntriesCalls atomic.Int64
 	getEventLogCalls          atomic.Int64
+	ekCertificateCalls        atomic.Int64
 }
 
 // Compile-time interface check.
@@ -230,6 +236,24 @@ func (m *MockClient) GetSystemInfo(_ context.Context) (*SystemInfo, error) {
 func (m *MockClient) HardwareIdentity(_ context.Context) (quirks.Identity, error) {
 	m.hardwareIdentityCalls.Add(1)
 	return m.Identity, m.HardwareIdentityErr
+}
+
+// EKCertificate records the call and returns EKCertPEM, the configured
+// error, or ErrEKNotExposed when neither is set.
+func (m *MockClient) EKCertificate(_ context.Context) ([]byte, error) {
+	m.ekCertificateCalls.Add(1)
+	if m.EKCertificateErr != nil {
+		return nil, m.EKCertificateErr
+	}
+	if len(m.EKCertPEM) == 0 {
+		return nil, ErrEKNotExposed{Protocol: "mock"}
+	}
+	return m.EKCertPEM, nil
+}
+
+// EKCertificateCalls returns how many times EKCertificate was called.
+func (m *MockClient) EKCertificateCalls() int64 {
+	return m.ekCertificateCalls.Load()
 }
 
 // Close records the call and returns the configured error.

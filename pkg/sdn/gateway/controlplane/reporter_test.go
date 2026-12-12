@@ -201,7 +201,7 @@ func TestReporter_FetchDesiredConfig(t *testing.T) {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintln(w, `{"code":200,"success":true,"payload":{"gateway_id":"gw-test","config":{"version":"rev-9","nat":{"snat_internal_cidr":"10.0.100.0/24"}}}}`)
+		_, _ = fmt.Fprintln(w, `{"code":200,"success":true,"payload":{"gateway_id":"gw-test","config":{"version":"rev-9","nat":{"snat_internal_cidr":"192.0.2.0/24"}}}}`)
 	}))
 	defer srv.Close()
 	r, _ := NewReporter(ReporterConfig{
@@ -214,7 +214,7 @@ func TestReporter_FetchDesiredConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FetchDesiredConfig: %v", err)
 	}
-	if cfg.Version != "rev-9" || cfg.NAT == nil || cfg.NAT.SNATInternalCIDR != "10.0.100.0/24" {
+	if cfg.Version != "rev-9" || cfg.NAT == nil || cfg.NAT.SNATInternalCIDR != "192.0.2.0/24" {
 		t.Errorf("typed document not decoded: %+v", cfg)
 	}
 	if cfg.GatewayID != "gw-test" {
