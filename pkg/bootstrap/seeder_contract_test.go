@@ -35,17 +35,21 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
+	v1device "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	restdevice "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/device"
+	webrouter "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/router"
 )
 
 // seederContractServer is the real control-plane seeding surface: the real
@@ -86,8 +90,15 @@ func newSeederContractRouter(t *testing.T) (*mux.Router, *device.TemplateService
 	require.NoError(t, err)
 
 	root := mux.NewRouter()
-	restdevice.NewDeviceRouter(logger, response.NewResponseWriter(logger, nil), templates, profiles).
+	writer := response.NewResponseWriter(logger, nil)
+	restdevice.NewDeviceRouter(logger, writer, templates, profiles).
 		RegisterRoutes(root.PathPrefix("/api/v1").Subrouter())
+	// The admin-gated route the seeder creates profiles through. The scope
+	// gate in front of it (router.DeviceRouter.requireScope) is not under
+	// test here; the handler and the profile it stores are.
+	admin := v1device.NewTemplateHandler(logger, writer, templates, profiles, nil)
+	root.HandleFunc("/api/v1/device/templates/{id:[0-9]+}/create-profile",
+		admin.CreateProfileFromTemplate).Methods(http.MethodPost)
 
 	return root, templates, profiles
 }
@@ -197,6 +208,120 @@ func TestSeederContract_CreateProfile_EKCertRefused(t *testing.T) {
 	cfg.Templates = map[string]string{
 		RoleControlPlane: writeSeederTemplate(t, "control-plane.yaml"),
 	}
+	s := cp.seeder(cfg, nil)
+	ids, err := s.uploadTemplates(context.Background())
+	require.NoError(t, err)
+	templateID := ids[RoleControlPlane]
+	require.NotEmpty(t, templateID)
+
+	// The seeder no longer posts here (it uses the admin route), so the
+	// request is built by hand: the ungated route must still refuse an EK
+	// and the first-use flag must not slip through with it.
+	ekCert := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cp.server.Certificate().Raw}))
+	encoded, err := json.Marshal(map[string]any{
+		"hostname":     "node-02",
+		"role":         RoleControlPlane,
+		"ek_cert":      ekCert,
+		"ek_first_use": true,
+	})
+	require.NoError(t, err)
+	url := "https://" + cp.server.Listener.Addr().String() +
+		"/api/v1/devices/templates/" + templateID + "/create-profile"
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, url, strings.NewReader(string(encoded)))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := cp.server.Client().Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	count, countErr := cp.profiles.Count(context.Background())
+	require.NoError(t, countErr)
+	assert.Equal(t, 0, count)
+}
+
+// TestSeederContract_CreateProfile_FirstUseOnlyNotHonoured posts ek_first_use
+// alone, with no ek_cert, to the ungated create-profile route. The case above
+// is refused for its ek_cert, so it cannot show the flag is ignored: here
+// nothing else is wrong with the request, and the route must still not open
+// a first-use window. It refuses the request or stores the profile with the
+// flag cleared.
+func TestSeederContract_CreateProfile_FirstUseOnlyNotHonoured(t *testing.T) {
+	cp := newSeederContractServer(t)
+
+	cfg := minimalConfig()
+	cfg.Templates = map[string]string{
+		RoleControlPlane: writeSeederTemplate(t, "control-plane.yaml"),
+	}
+	s := cp.seeder(cfg, nil)
+	ids, err := s.uploadTemplates(context.Background())
+	require.NoError(t, err)
+	templateID := ids[RoleControlPlane]
+	require.NotEmpty(t, templateID)
+
+	encoded, err := json.Marshal(map[string]any{
+		"hostname":     "node-03",
+		"role":         RoleControlPlane,
+		"ek_first_use": true,
+	})
+	require.NoError(t, err)
+	url := "https://" + cp.server.Listener.Addr().String() +
+		"/api/v1/devices/templates/" + templateID + "/create-profile"
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, url, strings.NewReader(string(encoded)))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := cp.server.Client().Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusBadRequest {
+		count, countErr := cp.profiles.Count(context.Background())
+		require.NoError(t, countErr)
+		assert.Equal(t, 0, count)
+		return
+	}
+	require.Less(t, resp.StatusCode, 300, "the ungated route either refuses or stores the profile")
+	stored, err := cp.profiles.Get(context.Background(), util.NewID([]byte("node-03")))
+	require.NoError(t, err)
+	assert.False(t, stored.EKFirstUse, "the ungated route must not set ek_first_use")
+}
+
+// TestSeeder_SetsEKFirstUse verifies that a node discovery found no EK for
+// is seeded through the admin route with EKFirstUse set and no EK, so config
+// delivery pins the first EK it presents (#2608 slice 4).
+func TestSeeder_SetsEKFirstUse(t *testing.T) {
+	cp := newSeederContractServer(t)
+
+	cfg := minimalConfig()
+	cfg.Templates = map[string]string{
+		RoleControlPlane: writeSeederTemplate(t, "control-plane.yaml"),
+	}
+	s := cp.seeder(cfg, []DiscoveredNode{
+		{
+			NodeConfig:     NodeConfig{Hostname: "node-02", Role: RoleControlPlane, MACs: []string{"00:25:90:00:02:aa"}},
+			DiscoveredMACs: []string{"00:25:90:00:02:aa"},
+		},
+	})
+	require.NoError(t, s.Seed(context.Background()))
+
+	wantID := util.NewID([]byte("node-02"))
+	assert.Equal(t, map[string]uint64{"node-02": wantID}, s.ProfileIDs())
+	stored, err := cp.profiles.Get(context.Background(), wantID)
+	require.NoError(t, err)
+	assert.True(t, stored.EKFirstUse, "a node without an EK is left to first use")
+	assert.Empty(t, stored.EKCert)
+}
+
+// TestSeeder_NodeWithEK_NoFirstUse verifies that a node whose EK discovery
+// read is seeded with that EK prestaged and without EKFirstUse (#2608
+// slice 5).
+func TestSeeder_NodeWithEK_NoFirstUse(t *testing.T) {
+	cp := newSeederContractServer(t)
+
+	cfg := minimalConfig()
+	cfg.Templates = map[string]string{
+		RoleControlPlane: writeSeederTemplate(t, "control-plane.yaml"),
+	}
 	// Any PEM certificate stands in for the EK certificate; the test
 	// server's own certificate avoids generating a second key pair.
 	ekCert := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cp.server.Certificate().Raw}))
@@ -204,20 +329,16 @@ func TestSeederContract_CreateProfile_EKCertRefused(t *testing.T) {
 		{
 			NodeConfig:     NodeConfig{Hostname: "node-02", Role: RoleControlPlane, MACs: []string{"00:25:90:00:02:aa"}},
 			DiscoveredMACs: []string{"00:25:90:00:02:aa"},
-			EKCert:         ekCert,
+			DiscoveredEK:   &DiscoveredEK{CertPEM: ekCert, Source: EKSourceConfig},
 		},
 	})
+	require.NoError(t, s.Seed(context.Background()))
 
-	err := s.Seed(context.Background())
-
-	var createErr ErrProfileCreateFailed
-	require.ErrorAs(t, err, &createErr)
-	assert.Equal(t, "node-02", createErr.Hostname)
-	assert.Equal(t, http.StatusBadRequest, createErr.StatusCode)
-	assert.Empty(t, s.ProfileIDs())
-	count, countErr := cp.profiles.Count(context.Background())
-	require.NoError(t, countErr)
-	assert.Equal(t, 0, count)
+	wantID := util.NewID([]byte("node-02"))
+	stored, err := cp.profiles.Get(context.Background(), wantID)
+	require.NoError(t, err)
+	assert.Equal(t, ekCert, stored.EKCert)
+	assert.False(t, stored.EKFirstUse, "a node with an EK is not left to first use")
 }
 
 // TestSeederContract_CreateProfile_NullConfig verifies that an explicit
@@ -518,4 +639,129 @@ func TestSeederContract_PresentsClientCertificate(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 0, count)
 	})
+}
+
+// seederScopePeers admits a verified client certificate with fixed scopes,
+// as the daemon's REST mTLS authenticator does: it gives an administrator's
+// certificate the operator scope "*:*" (pkg/api/daemon mtlsOperatorScope).
+type seederScopePeers struct {
+	scopes []string
+}
+
+func (p seederScopePeers) AuthenticatePeer(_ context.Context, chain []*x509.Certificate) (*platformtoken.AuthorizedContext, error) {
+	return &platformtoken.AuthorizedContext{
+		Subject:  chain[0].Subject.CommonName,
+		Username: chain[0].Subject.CommonName,
+		Scopes:   p.scopes,
+	}, nil
+}
+
+// seederScopeAuthorizer puts DeviceRouter's routes behind the REST scope
+// guard, as the daemon's restScopeAuthorizer does for a request that carries
+// no caller yet.
+type seederScopeAuthorizer struct {
+	guard *restapi.ScopeGuard
+}
+
+func (a seederScopeAuthorizer) RequireScope(scope string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return a.guard.Require(scope, next.ServeHTTP)
+	}
+}
+
+// TestSeederContract_CreateProfileThroughScopeGate seeds through the
+// create-profile route as production mounts it: DeviceRouter's requireScope
+// (device:write) in front of the handler, the caller authenticated by the
+// firstboot admin certificate. With the scopes the daemon gives that
+// certificate the seed succeeds and stores the profile; with read-only scopes
+// the gate refuses it.
+func TestSeederContract_CreateProfileThroughScopeGate(t *testing.T) {
+	clientCert, clientCAs := newSeederClientCertificate(t)
+
+	newServer := func(t *testing.T, scopes []string) (*httptest.Server, *device.ProfileService) {
+		root, _, profiles := newSeederContractScopedRouter(t, scopes)
+		server := httptest.NewUnstartedServer(root)
+		server.TLS = &tls.Config{
+			ClientAuth: tls.RequireAndVerifyClientCert,
+			ClientCAs:  clientCAs,
+		}
+		server.StartTLS()
+		t.Cleanup(server.Close)
+		return server, profiles
+	}
+
+	seed := func(t *testing.T, server *httptest.Server) error {
+		cfg := minimalConfig()
+		cfg.Templates = map[string]string{
+			RoleControlPlane: writeSeederTemplate(t, "control-plane.yaml"),
+		}
+		pool := x509.NewCertPool()
+		pool.AddCert(server.Certificate())
+		s := NewSeeder(SeederParams{
+			ControlPlaneAddr: server.Listener.Addr().String(),
+			Config:           cfg,
+			Discovered: []DiscoveredNode{
+				{
+					NodeConfig:     NodeConfig{Hostname: "node-02", Role: RoleControlPlane, MACs: []string{"00:25:90:00:02:aa"}},
+					DiscoveredMACs: []string{"00:25:90:00:02:aa"},
+				},
+			},
+			Logger:            orchTestLogger(),
+			CPCAPool:          pool,
+			ServerName:        "example.com",
+			ClientCertificate: clientCert,
+		})
+		return s.Seed(context.Background())
+	}
+
+	t.Run("the admin certificate's scopes pass device:write", func(t *testing.T) {
+		server, profiles := newServer(t, []string{"*:*"})
+		require.NoError(t, seed(t, server))
+
+		stored, err := profiles.Get(context.Background(), util.NewID([]byte("node-02")))
+		require.NoError(t, err)
+		assert.True(t, stored.EKFirstUse)
+	})
+
+	t.Run("without device:write the gate refuses the seed", func(t *testing.T) {
+		server, profiles := newServer(t, []string{"device:read"})
+		require.Error(t, seed(t, server))
+
+		count, err := profiles.Count(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, 0, count)
+	})
+}
+
+// newSeederContractScopedRouter is newSeederContractRouter with the
+// admin-gated create-profile route mounted through router.DeviceRouter and its
+// device:write scope gate, the gate admitting callers with the given scopes.
+func newSeederContractScopedRouter(t *testing.T, scopes []string) (*mux.Router, *device.TemplateService, *device.ProfileService) {
+	t.Helper()
+
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(context.Background()))
+	logger := logging.NewLogger(slog.LevelDebug, nil)
+	ds := device.NewDatastore(storage, logger)
+
+	templates, err := device.NewTemplateService(ds)
+	require.NoError(t, err)
+	profiles, err := device.NewProfileService(ds)
+	require.NoError(t, err)
+
+	root := mux.NewRouter()
+	api := root.PathPrefix("/api/v1").Subrouter()
+	writer := response.NewResponseWriter(logger, nil)
+	restdevice.NewDeviceRouter(logger, writer, templates, profiles).RegisterRoutes(api)
+
+	deviceRouter, err := webrouter.NewDeviceRouter(nil, nil,
+		v1device.NewCRUDHandler(logger, writer, nil, profiles),
+		v1device.NewTemplateHandler(logger, writer, templates, profiles, nil),
+		nil, nil)
+	require.NoError(t, err)
+	guard := restapi.NewScopeGuard(nil, seederScopePeers{scopes: scopes}, logger.Slog())
+	deviceRouter.SetScopeAuthorizer(seederScopeAuthorizer{guard: guard})
+	deviceRouter.RegisterRoutes(api)
+
+	return root, templates, profiles
 }
