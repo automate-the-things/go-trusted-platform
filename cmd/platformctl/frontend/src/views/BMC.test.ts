@@ -73,6 +73,72 @@ async function loadProfile(id: string) {
   await screen.findByText('OFF');
 }
 
+// clickAndConfirm presses a destructive action, checks it waits for the
+// operator, then confirms it.
+async function clickAndConfirm(name: string, call: ReturnType<typeof vi.fn>) {
+  const before = call.mock.calls.length;
+  await fireEvent.click(screen.getByRole('button', { name }));
+  expect(screen.getByRole('alertdialog', { name: 'Confirm' })).toBeTruthy();
+  expect(call.mock.calls.length).toBe(before);
+  await fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  await vi.waitFor(() => expect(call.mock.calls.length).toBe(before + 1));
+  await vi.waitFor(() =>
+    expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(false),
+  );
+}
+
+describe('BMC destructive actions ask first', () => {
+  const cases: Array<{
+    name: string;
+    call: () => ReturnType<typeof vi.fn>;
+    prompt: RegExp;
+  }> = [
+    { name: 'Power Off', call: () => bmcBinding.PowerOff, prompt: /Power Off the server of profile 7\?/ },
+    { name: 'Reset', call: () => bmcBinding.PowerReset, prompt: /Reset the server of profile 7\?/ },
+    { name: 'Cycle', call: () => bmcBinding.PowerCycle, prompt: /Cycle the server of profile 7\?/ },
+    {
+      name: 'Provision',
+      call: () => bmcBinding.Provision,
+      prompt: /Provision profile 7 from the server default\? This reimages the host\./,
+    },
+    {
+      name: 'Unmount',
+      call: () => bmcBinding.UnmountISO,
+      prompt: /Unmount the virtual media of profile 7\?/,
+    },
+  ];
+
+  for (const c of cases) {
+    it(`${c.name} opens a confirmation naming the profile and calls nothing`, async () => {
+      await loadProfile('7');
+      await fireEvent.click(screen.getByRole('button', { name: c.name }));
+      const dialog = screen.getByRole('alertdialog', { name: 'Confirm' });
+      expect(dialog.textContent).toMatch(c.prompt);
+      expect(c.call()).not.toHaveBeenCalled();
+    });
+
+    it(`${c.name} Cancel closes the confirmation without calling the binding`, async () => {
+      await loadProfile('7');
+      await fireEvent.click(screen.getByRole('button', { name: c.name }));
+      await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(c.call()).not.toHaveBeenCalled();
+    });
+  }
+
+  it('Provision names the installer URL it will use', async () => {
+    await loadProfile('7');
+    await fireEvent.input(screen.getByLabelText('Installer ISO URL'), {
+      target: { value: 'http://boot/install.iso' },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Provision' }));
+    expect(screen.getByRole('alertdialog', { name: 'Confirm' }).textContent).toMatch(
+      /Provision profile 7 from http:\/\/boot\/install\.iso\?/,
+    );
+  });
+});
+
 describe('BMC power', () => {
   it('reads the power state of the chosen profile', async () => {
     await loadProfile('7');
@@ -93,14 +159,21 @@ describe('BMC power', () => {
     expect(await screen.findByText('ON')).toBeTruthy();
   });
 
-  it('Power Off, Reset and Cycle call their binding', async () => {
+  it('Power Off, Reset and Cycle call their binding after Confirm', async () => {
     await loadProfile('3');
-    await fireEvent.click(screen.getByRole('button', { name: 'Power Off' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Cycle' }));
+    await clickAndConfirm('Power Off', bmcBinding.PowerOff);
+    await clickAndConfirm('Reset', bmcBinding.PowerReset);
+    await clickAndConfirm('Cycle', bmcBinding.PowerCycle);
     expect(bmcBinding.PowerOff).toHaveBeenCalledWith(3);
     expect(bmcBinding.PowerReset).toHaveBeenCalledWith(3);
     expect(bmcBinding.PowerCycle).toHaveBeenCalledWith(3);
+  });
+
+  it('Power On runs without asking', async () => {
+    await loadProfile('7');
+    await fireEvent.click(screen.getByRole('button', { name: 'Power On' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(bmcBinding.PowerOn).toHaveBeenCalledWith(7);
   });
 
   it('shows the binding error', async () => {
@@ -204,7 +277,7 @@ describe('BMC virtual media', () => {
       expect(screen.getByTestId('bmc-virtual-media').textContent).toBe('http://boot/a.iso'),
     );
     bmcBinding.VirtualMediaStatus.mockResolvedValue({});
-    await fireEvent.click(screen.getByRole('button', { name: 'Unmount' }));
+    await clickAndConfirm('Unmount', bmcBinding.UnmountISO);
     expect(bmcBinding.UnmountISO).toHaveBeenCalledWith(5);
     await vi.waitFor(() =>
       expect(screen.getByTestId('bmc-virtual-media').textContent).toBe('Not mounted'),
@@ -317,7 +390,7 @@ describe('BMC provisioning', () => {
     await fireEvent.input(screen.getByLabelText('Installer ISO URL'), {
       target: { value: ' http://boot/install.iso ' },
     });
-    await fireEvent.click(screen.getByRole('button', { name: 'Provision' }));
+    await clickAndConfirm('Provision', bmcBinding.Provision);
     expect(bmcBinding.Provision).toHaveBeenCalledWith(7, 'http://boot/install.iso');
     await vi.waitFor(() =>
       expect(screen.getByTestId('bmc-provision-status').textContent).toBe('PENDING'),
@@ -327,14 +400,14 @@ describe('BMC provisioning', () => {
 
   it('provisions with an empty URL to use the server default', async () => {
     await loadProfile('7');
-    await fireEvent.click(screen.getByRole('button', { name: 'Provision' }));
+    await clickAndConfirm('Provision', bmcBinding.Provision);
     expect(bmcBinding.Provision).toHaveBeenCalledWith(7, '');
   });
 
   it('shows the error when provisioning fails', async () => {
     bmcBinding.Provision.mockRejectedValue(new Error('baremetal service not configured'));
     await loadProfile('7');
-    await fireEvent.click(screen.getByRole('button', { name: 'Provision' }));
+    await clickAndConfirm('Provision', bmcBinding.Provision);
     expect(await screen.findByText('baremetal service not configured')).toBeTruthy();
   });
 });
