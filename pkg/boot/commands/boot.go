@@ -26,7 +26,6 @@ import (
 
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	bootconfig "github.com/jeremyhahn/go-trusted-platform/pkg/boot/config"
-	nbdboot "github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/nbd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 	platforminitrd "github.com/jeremyhahn/go-trusted-platform/pkg/initrd"
 	storageluks "github.com/jeremyhahn/go-trusted-platform/pkg/storage/luks"
@@ -445,7 +444,7 @@ func disklessNBDBoot() (bool, error) {
 	if len(models) > 1 {
 		return false, &MessageError{Msg: disklessroot.ParamBootModel + " appears more than once on the kernel command line"}
 	}
-	return len(models) == 1 && models[0] == nbdboot.BootModel, nil
+	return len(models) == 1 && models[0] == disklessroot.BootModelNBD, nil
 }
 
 // disklessNBDSteps wires the diskless-nbd attach's steps. The device
