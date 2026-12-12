@@ -119,7 +119,7 @@ func serveServices(t *testing.T, fake *fakeServices, policy Policy) *Client {
 	return client
 }
 
-var testVIP = netip.MustParseAddrPort("10.0.0.10:443")
+var testVIP = netip.MustParseAddrPort("192.0.2.10:443")
 
 func TestServices_LiveReadsRoundTrip(t *testing.T) {
 	client := serveServices(t, &fakeServices{}, selfPolicy())
@@ -164,7 +164,7 @@ func TestServices_ControlActionsReachTheService(t *testing.T) {
 	fake := &fakeServices{}
 	client := serveServices(t, fake, selfPolicy())
 	ctx := testContext(t)
-	backend := loadbalancer.Backend{Address: netip.MustParseAddr("10.0.1.5"), Port: 8443, Weight: 2}
+	backend := loadbalancer.Backend{Address: netip.MustParseAddr("198.51.100.5"), Port: 8443, Weight: 2}
 
 	add := loadbalancer.VIP{Address: testVIP.Addr(), Port: testVIP.Port(), Protocol: "tcp", Backends: []loadbalancer.Backend{backend}}
 	if err := client.AddVIP(ctx, add); err != nil {

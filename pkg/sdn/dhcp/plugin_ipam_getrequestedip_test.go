@@ -38,7 +38,7 @@ func TestIPAMPlugin_GetRequestedIP_IPv6Ciaddr(t *testing.T) {
 
 	opts := DHCPOptions{
 		SubnetMask: net.CIDRMask(24, 32),
-		Router:     netip.MustParseAddr("192.168.1.1"),
+		Router:     netip.MustParseAddr("192.0.2.1"),
 		LeaseTime:  time.Hour,
 	}
 
@@ -57,7 +57,7 @@ func TestIPAMPlugin_GetRequestedIP_IPv6Ciaddr(t *testing.T) {
 			dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
 		)
 		discoverResp, _ := dhcpv4.NewReplyFromRequest(discoverReq)
-		discoverResp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		discoverResp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		offerResult, _ := handler(discoverReq, discoverResp)
 		require.NotNil(t, offerResult)
@@ -72,7 +72,7 @@ func TestIPAMPlugin_GetRequestedIP_IPv6Ciaddr(t *testing.T) {
 		requestReq.ClientIPAddr = offeredIP
 
 		requestResp, _ := dhcpv4.NewReplyFromRequest(requestReq)
-		requestResp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		requestResp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		result, stop := handler(requestReq, requestResp)
 		require.NotNil(t, result)
@@ -93,7 +93,7 @@ func TestIPAMPlugin_HandleRelease_IPv6ClientIP(t *testing.T) {
 
 	opts := DHCPOptions{
 		SubnetMask: net.CIDRMask(24, 32),
-		Router:     netip.MustParseAddr("192.168.1.1"),
+		Router:     netip.MustParseAddr("192.0.2.1"),
 		LeaseTime:  time.Hour,
 	}
 
@@ -112,7 +112,7 @@ func TestIPAMPlugin_HandleRelease_IPv6ClientIP(t *testing.T) {
 			dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
 		)
 		discoverResp, _ := dhcpv4.NewReplyFromRequest(discoverReq)
-		discoverResp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		discoverResp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		offerResult, _ := handler(discoverReq, discoverResp)
 		require.NotNil(t, offerResult)
@@ -151,7 +151,7 @@ func TestIPAMPlugin_HandleRequest_LocalLeaseRenewalFailure(t *testing.T) {
 
 	opts := DHCPOptions{
 		SubnetMask: net.CIDRMask(24, 32),
-		Router:     netip.MustParseAddr("192.168.1.1"),
+		Router:     netip.MustParseAddr("192.0.2.1"),
 		LeaseTime:  time.Hour,
 	}
 
@@ -170,7 +170,7 @@ func TestIPAMPlugin_HandleRequest_LocalLeaseRenewalFailure(t *testing.T) {
 			dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
 		)
 		discoverResp, _ := dhcpv4.NewReplyFromRequest(discoverReq)
-		discoverResp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		discoverResp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		offerResult, _ := handler(discoverReq, discoverResp)
 		require.NotNil(t, offerResult)
@@ -183,7 +183,7 @@ func TestIPAMPlugin_HandleRequest_LocalLeaseRenewalFailure(t *testing.T) {
 			withRequestedIP(offeredIP),
 		)
 		requestResp, _ := dhcpv4.NewReplyFromRequest(requestReq)
-		requestResp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		requestResp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		result, stop := handler(requestReq, requestResp)
 		require.NotNil(t, result)
@@ -202,7 +202,7 @@ func TestIPAMPlugin_NewIPAMPlugin_OptionsValidation(t *testing.T) {
 	t.Run("validates and sets default options", func(t *testing.T) {
 		opts := DHCPOptions{
 			SubnetMask: net.CIDRMask(24, 32),
-			Router:     netip.MustParseAddr("192.168.1.1"),
+			Router:     netip.MustParseAddr("192.0.2.1"),
 			// LeaseTime is zero, should get default
 		}
 
@@ -225,7 +225,7 @@ func TestIPAMPlugin_SetOptions_UpdatesDefaultLease(t *testing.T) {
 	poolID := "test-pool"
 	opts := DHCPOptions{
 		SubnetMask: net.CIDRMask(24, 32),
-		Router:     netip.MustParseAddr("192.168.1.1"),
+		Router:     netip.MustParseAddr("192.0.2.1"),
 		LeaseTime:  time.Hour,
 	}
 
@@ -236,7 +236,7 @@ func TestIPAMPlugin_SetOptions_UpdatesDefaultLease(t *testing.T) {
 	t.Run("updates defaultLease when setting options", func(t *testing.T) {
 		newOpts := DHCPOptions{
 			SubnetMask: net.CIDRMask(24, 32),
-			Router:     netip.MustParseAddr("192.168.1.254"),
+			Router:     netip.MustParseAddr("192.0.2.254"),
 			LeaseTime:  2 * time.Hour,
 		}
 

@@ -15,6 +15,7 @@ package pxe
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"net"
 	"sort"
@@ -45,6 +46,8 @@ var ValidTransitions = map[ProvisioningState][]ProvisioningState{
 type deviceEntry struct {
 	device  *DeviceInfo
 	version uint64
+	// tenantID is the owning tenant kept on the durable store record.
+	tenantID string
 }
 
 // StateManager manages device provisioning state with thread-safe operations.
@@ -60,6 +63,10 @@ type StateManager struct {
 	// time.Now in production; tests inject a clock they step by hand (#284).
 	now func() time.Time
 
+	// kv, when set, is the durable device store the map caches: writes
+	// go through it and its version CAS decides state changes (#2424).
+	// A manager has kv or store, never both: see NewKVStateManager.
+	kv *deviceStore
 	// store, when set, receives every device change (#2028), written
 	// under saveMu before memory publishes it. See NewStateManagerWithStore.
 	store DeviceStore
@@ -68,7 +75,10 @@ type StateManager struct {
 	saveMu sync.Mutex
 }
 
-// NewStateManager creates a new StateManager instance.
+// NewStateManager returns a StateManager that keeps its devices in an
+// in-process map only: they are lost on restart and not shared across the
+// cluster. NewStateManagerWithStore writes every change through a
+// DeviceStore; NewKVStateManager keeps the devices on the durable KV store.
 func NewStateManager() *StateManager {
 	return newStateManager(time.Now)
 }
@@ -148,7 +158,14 @@ func (sm *StateManager) Register(device *DeviceInfo) error {
 			return ErrPortInUse{PortID: device.PortID, DeviceID: holder.(string)}
 		}
 	}
-	if err := sm.persist(device.ID, device); err != nil {
+	if sm.kv != nil {
+		// Durable: the store's unique MAC claim is cluster-wide, so a MAC
+		// registered through another manager is refused here.
+		entry.tenantID = pxeSystemTenant
+		if err := sm.kv.Create(context.Background(), recordFromEntry(entry)); err != nil {
+			return err
+		}
+	} else if err := sm.persist(device.ID, device); err != nil {
 		return err
 	}
 	sm.devices.Store(device.ID, entry)
@@ -191,16 +208,32 @@ func (sm *StateManager) commit(deviceID string, prev, next *deviceEntry) (ok boo
 	return sm.devices.CompareAndSwap(deviceID, prev, next), nil
 }
 
-// DeviceIDByPort returns the ID of the device that holds portID.
+// DeviceIDByPort returns the ID of the device that holds portID. It reports
+// no holder when a store-backed manager cannot read its store; lookupPort
+// returns that error.
 func (sm *StateManager) DeviceIDByPort(portID string) (string, bool) {
-	if portID == "" {
+	id, ok, err := sm.lookupPort(portID)
+	if err != nil {
 		return "", false
+	}
+	return id, ok
+}
+
+// lookupPort returns the ID of the device that holds portID. A
+// store-backed manager reads the store and returns its error when the
+// read fails; it never answers from the cached port index then.
+func (sm *StateManager) lookupPort(portID string) (string, bool, error) {
+	if portID == "" {
+		return "", false, nil
+	}
+	if id, ok, stored, err := sm.portStored(portID); stored {
+		return id, ok, err
 	}
 	id, ok := sm.byPort.Load(portID)
 	if !ok {
-		return "", false
+		return "", false, nil
 	}
-	return id.(string), true
+	return id.(string), true, nil
 }
 
 // Unregister removes a device from the state manager.
@@ -213,18 +246,30 @@ func (sm *StateManager) Unregister(deviceID string) error {
 	sm.saveMu.Lock()
 	defer sm.saveMu.Unlock()
 
-	entryVal, loaded := sm.devices.Load(deviceID)
-	if !loaded {
-		return ErrDeviceNotFound{DeviceID: deviceID}
+	// Durable (#2424): read the store, never the cache, and delete there
+	// first. Otherwise (#2028) write the datastore record first: a failed
+	// write removes nothing.
+	var entry *deviceEntry
+	if sm.kv != nil {
+		var err error
+		if entry, err = sm.loadEntry(deviceID); err != nil {
+			return err
+		}
+		var nf ErrDeviceNotFound
+		if err := sm.kv.Delete(context.Background(), deviceID); err != nil && !errors.As(err, &nf) {
+			return err
+		}
+	} else {
+		entryVal, loaded := sm.devices.Load(deviceID)
+		if !loaded {
+			return ErrDeviceNotFound{DeviceID: deviceID}
+		}
+		entry = entryVal.(*deviceEntry)
+		if err := sm.persist(deviceID, nil); err != nil {
+			return err
+		}
 	}
-
-	entry := entryVal.(*deviceEntry)
 	macKey := entry.device.MACAddress.String()
-
-	// Write the datastore record first: a failed write removes nothing.
-	if err := sm.persist(deviceID, nil); err != nil {
-		return err
-	}
 
 	// Remove from both maps
 	sm.devices.Delete(deviceID)
@@ -241,6 +286,11 @@ func (sm *StateManager) Unregister(deviceID string) error {
 func (sm *StateManager) Get(deviceID string) (*DeviceInfo, error) {
 	if deviceID == "" {
 		return nil, ErrDeviceNotFound{DeviceID: deviceID}
+	}
+	if dev, stored, err := sm.getStored(func(ctx context.Context) (*PXEDevice, error) {
+		return sm.kv.Get(ctx, deviceID)
+	}, deviceID); stored {
+		return dev, err
 	}
 
 	entryVal, loaded := sm.devices.Load(deviceID)
@@ -260,6 +310,16 @@ func (sm *StateManager) GetByMAC(mac net.HardwareAddr) (*DeviceInfo, error) {
 	}
 
 	macKey := mac.String()
+	var cachedID string
+	if id, ok := sm.byMAC.Load(macKey); ok {
+		cachedID = id.(string)
+	}
+	if dev, stored, err := sm.getStored(func(ctx context.Context) (*PXEDevice, error) {
+		return sm.kv.GetByMAC(ctx, macKey)
+	}, cachedID); stored {
+		return dev, err
+	}
+
 	deviceIDVal, loaded := sm.byMAC.Load(macKey)
 	if !loaded {
 		return nil, ErrDeviceNotFound{MACAddress: macKey}
@@ -270,16 +330,40 @@ func (sm *StateManager) GetByMAC(mac net.HardwareAddr) (*DeviceInfo, error) {
 }
 
 // List returns devices matching the provided filter.
-// If filter is nil, all devices are returned.
+// If filter is nil, all devices are returned. A store-backed manager that
+// cannot read its store returns none; ListDevices returns that error.
 func (sm *StateManager) List(filter *DeviceFilter) []*DeviceInfo {
+	devices, err := sm.ListDevices(filter)
+	if err != nil {
+		return nil
+	}
+	return devices
+}
+
+// ListDevices returns devices matching the provided filter, as List does,
+// and the store's error when a store-backed manager cannot read it: it
+// never answers from the cache after a store failure.
+func (sm *StateManager) ListDevices(filter *DeviceFilter) ([]*DeviceInfo, error) {
 	// sync.Map.Range has no stable order between calls, so the matching
 	// devices are collected and sorted by ID before the page bounds are
 	// applied: adjacent pages of an unchanged inventory cover each device
 	// exactly once.
-	var matched []*DeviceInfo
+	// A store-backed manager queries the store's indexes instead; the cache
+	// scan below stops at once then.
+	matched, stored, err := sm.listStored(filter)
+	if err != nil {
+		return nil, err
+	}
 	sm.devices.Range(func(key, value interface{}) bool {
-		device := value.(*deviceEntry).device
+		if stored {
+			return false
+		}
+		entry := value.(*deviceEntry)
+		device := entry.device
 		if filter != nil && !filter.Matches(device) {
+			return true
+		}
+		if filter != nil && filter.TenantID != "" && entry.tenant() != filter.TenantID {
 			return true
 		}
 		matched = append(matched, device)
@@ -302,7 +386,7 @@ func (sm *StateManager) List(filter *DeviceFilter) []*DeviceInfo {
 	for _, device := range matched {
 		results = append(results, copyDeviceInfo(device))
 	}
-	return results
+	return results, nil
 }
 
 // Transition changes a device's state and emits an event.
@@ -328,12 +412,10 @@ func (sm *StateManager) transitionWithVLAN(deviceID string, newState Provisionin
 		}
 	}
 
-	entryVal, loaded := sm.devices.Load(deviceID)
-	if !loaded {
-		return ErrDeviceNotFound{DeviceID: deviceID}
+	entry, err := sm.loadEntry(deviceID)
+	if err != nil {
+		return err
 	}
-
-	entry := entryVal.(*deviceEntry)
 	currentState := entry.device.State
 
 	// Validate the transition
@@ -375,11 +457,11 @@ func (sm *StateManager) transitionWithVLAN(deviceID string, newState Provisionin
 		}
 
 		// Write the candidate, then swap: a failed write changes nothing.
-		ok, err := sm.commit(deviceID, currentEntry, newEntry)
+		swapped, err := sm.swapEntry(deviceID, currentEntry, newEntry)
 		if err != nil {
 			return err
 		}
-		if ok {
+		if swapped {
 			// Handlers get their own copy: they run concurrently with
 			// readers of the stored event.
 			emitted := *event
@@ -389,11 +471,10 @@ func (sm *StateManager) transitionWithVLAN(deviceID string, newState Provisionin
 		}
 
 		// Reload and retry if CAS failed
-		entryVal, loaded = sm.devices.Load(deviceID)
-		if !loaded {
-			return ErrDeviceNotFound{DeviceID: deviceID}
+		entry, err = sm.loadEntry(deviceID)
+		if err != nil {
+			return err
 		}
-		entry = entryVal.(*deviceEntry)
 
 		// Re-validate transition with new state
 		if entry.device.State != currentState {
@@ -425,12 +506,10 @@ func (sm *StateManager) UpdateDevice(deviceID string, fn func(*DeviceInfo) error
 	const maxRetries = 10
 
 	for attempt := 0; attempt < maxRetries; attempt++ {
-		entryVal, loaded := sm.devices.Load(deviceID)
-		if !loaded {
-			return ErrDeviceNotFound{DeviceID: deviceID}
+		entry, err := sm.loadEntry(deviceID)
+		if err != nil {
+			return err
 		}
-
-		entry := entryVal.(*deviceEntry)
 		currentVersion := entry.version
 
 		// Create a copy for the update function
@@ -451,11 +530,11 @@ func (sm *StateManager) UpdateDevice(deviceID string, fn func(*DeviceInfo) error
 		}
 
 		// Write the candidate, then swap: a failed write changes nothing.
-		ok, err := sm.commit(deviceID, entry, newEntry)
+		swapped, err := sm.swapEntry(deviceID, entry, newEntry)
 		if err != nil {
 			return err
 		}
-		if ok {
+		if swapped {
 			return nil
 		}
 		// CAS failed, retry
@@ -517,6 +596,14 @@ func copyEvent(event *ProvisioningEvent) *ProvisioningEvent {
 
 // Count returns the total number of devices being tracked.
 func (sm *StateManager) Count() int {
+	// A store-backed manager counts the devices on the shared store, and
+	// none when it cannot read it (never the cache).
+	if matched, stored, err := sm.listStored(nil); stored {
+		if err != nil {
+			return 0
+		}
+		return len(matched)
+	}
 	var count int64
 	sm.devices.Range(func(key, value interface{}) bool {
 		atomic.AddInt64(&count, 1)
@@ -527,6 +614,14 @@ func (sm *StateManager) Count() int {
 
 // CountByState returns the number of devices in a specific provisioning state.
 func (sm *StateManager) CountByState(state ProvisioningState) int {
+	// A store-backed manager counts through the store's state index, and
+	// none when it cannot read it (never the cache).
+	if matched, stored, err := sm.listStored(&DeviceFilter{State: state}); stored {
+		if err != nil {
+			return 0
+		}
+		return len(matched)
+	}
 	var count int64
 	sm.devices.Range(func(key, value interface{}) bool {
 		entry := value.(*deviceEntry)

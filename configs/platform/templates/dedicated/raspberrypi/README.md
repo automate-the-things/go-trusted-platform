@@ -77,7 +77,7 @@ A Pi netbooted diskless (`boot_model: diskless` or `diskless-nbd`) also needs
 `install-target: disk`: its installer runs on the Pi, and bootstrap refuses
 the template's `image`. `eth0` stays `manual` for a diskless Pi too; the
 compute role holds no provisioning (VLAN 405) address. The
-[edge-01 example](../../../../bootstrap/edge-01-vlan405.example.yaml) does both
+[edge-01 example](../../../../bootstrap/pi-netboot.example.yaml) does both
 for three Pis.
 
 ## A Pi on a flat DHCP network

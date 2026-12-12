@@ -28,6 +28,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 )
 
 // templateRequest is the JSON body for uploading a device template.
@@ -46,14 +48,34 @@ type templateResponse struct {
 // control plane can deliver the complete configuration to the node
 // on first boot via config fetch.
 type profileRequest struct {
-	MAC      string          `json:"mac"`
-	Hostname string          `json:"hostname"`
-	Role     string          `json:"role"`
-	Config   json.RawMessage `json:"config,omitempty"`
-	// EKCert carries the optional PEM-encoded TPM Endorsement Key certificate
-	// prestaged for this node so the control plane can bind EK-verified config
-	// delivery to the device's hardware EK. Empty when none was prestaged.
+	// ID is the profile ID derived from the hostname (util.NewID), so a
+	// repeated seed of the same host writes the same profile. A JSON
+	// string, as the device API's IDs are.
+	ID         string             `json:"id"`
+	Name       string             `json:"name"`
+	Role       string             `json:"role,omitempty"`
+	Config     json.RawMessage    `json:"config,omitempty"`
+	MatchRules *profileMatchRules `json:"match_rules,omitempty"`
+	// EKCert carries the PEM-encoded TPM Endorsement Key certificate
+	// discovery found for this node, so the control plane binds config
+	// delivery to the device's hardware EK. Empty when there is none.
 	EKCert string `json:"ek_cert,omitempty"`
+	// EKFirstUse is set when the node has no EK: config delivery pins the
+	// first EK the node presents and clears it.
+	EKFirstUse bool `json:"ek_first_use,omitempty"`
+}
+
+// profileMatchRules is the part of the device API's match rules the seeder
+// sets: the node's primary MAC as the prefix its profile resolves by.
+type profileMatchRules struct {
+	MACPrefix string `json:"mac_prefix,omitempty"`
+}
+
+// createProfileRequest is the body of the admin-gated
+// POST /api/v1/device/templates/{id}/create-profile: the profile fields
+// ride as overrides on the template named in the path.
+type createProfileRequest struct {
+	Overrides profileRequest `json:"overrides"`
 }
 
 // profileIDResponse is the minimal shape of the create-profile 201 response
@@ -315,12 +337,21 @@ func (s *Seeder) createProfiles(ctx context.Context, templateIDs map[string]stri
 			return ErrProfileCreateFailed{Hostname: node.Hostname, Cause: mergeErr}
 		}
 
-		body := profileRequest{
-			MAC:      primaryDiscoveredMAC(node),
-			Hostname: node.Hostname,
-			Role:     node.Role,
-			Config:   mergedConfig,
-			EKCert:   node.EKCert,
+		body := createProfileRequest{Overrides: profileRequest{
+			ID:     strconv.FormatUint(util.NewID([]byte(node.Hostname)), 10),
+			Name:   node.Hostname,
+			Role:   node.Role,
+			Config: mergedConfig,
+		}}
+		if mac := primaryDiscoveredMAC(node); mac != "" {
+			body.Overrides.MatchRules = &profileMatchRules{MACPrefix: mac}
+		}
+		// A node with an EK is seeded with it; one without is left to
+		// first use, so config delivery pins the first EK it presents.
+		if ek := seedEKCert(node); ek != "" {
+			body.Overrides.EKCert = ek
+		} else {
+			body.Overrides.EKFirstUse = true
 		}
 
 		encoded, err := json.Marshal(body)
@@ -328,7 +359,11 @@ func (s *Seeder) createProfiles(ctx context.Context, templateIDs map[string]stri
 			return ErrProfileCreateFailed{Hostname: node.Hostname, Cause: err}
 		}
 
-		url := "https://" + s.controlPlaneAddr + "/api/v1/devices/templates/" + templateID + "/create-profile"
+		// The admin-gated route: the seeder presents the admin client
+		// certificate (SeederParams.ClientCertificate). The ungated
+		// /api/v1/devices/templates/{id}/create-profile refuses an EK and
+		// takes no first-use flag, as any caller can reach it.
+		url := "https://" + s.controlPlaneAddr + "/api/v1/device/templates/" + templateID + "/create-profile"
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(encoded))
 		if err != nil {
 			return ErrProfileCreateFailed{Hostname: node.Hostname, Cause: err}
@@ -548,4 +583,17 @@ func primaryDiscoveredMAC(node *DiscoveredNode) string {
 		return ""
 	}
 	return node.DiscoveredMACs[0]
+}
+
+// seedEKCert returns the EK certificate PEM the seed prestages for node: an
+// EKCert set on the discovered node, else the EK discovery read
+// (DiscoveredEK, from bootstrap.yaml or the BMC). Empty when there is none.
+func seedEKCert(node *DiscoveredNode) string {
+	if node.EKCert != "" {
+		return node.EKCert
+	}
+	if node.DiscoveredEK != nil {
+		return node.DiscoveredEK.CertPEM
+	}
+	return ""
 }

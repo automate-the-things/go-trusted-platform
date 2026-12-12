@@ -5,6 +5,8 @@
 
 Direct OCI container runtime for trusted computing without external daemon dependencies.
 
+The container path is specified to become go-quicbaas `container-runtime`, the in-process runtime every unit uses; this package is removed when that row lands (row `compute`).
+
 ## Overview
 
 The `pkg/compute/podman` package provides embedded container management using direct
