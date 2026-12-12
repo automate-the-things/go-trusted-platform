@@ -15,6 +15,8 @@ package pxe
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"net"
 	"sort"
 	"sync"
@@ -44,6 +46,8 @@ var ValidTransitions = map[ProvisioningState][]ProvisioningState{
 type deviceEntry struct {
 	device  *DeviceInfo
 	version uint64
+	// tenantID is the owning tenant kept on the durable store record.
+	tenantID string
 }
 
 // StateManager manages device provisioning state with thread-safe operations.
@@ -58,9 +62,23 @@ type StateManager struct {
 	// now is the time source for every timestamp the state machine stamps.
 	// time.Now in production; tests inject a clock they step by hand (#284).
 	now func() time.Time
+
+	// kv, when set, is the durable device store the map caches: writes
+	// go through it and its version CAS decides state changes (#2424).
+	// A manager has kv or store, never both: see NewKVStateManager.
+	kv *deviceStore
+	// store, when set, receives every device change (#2028), written
+	// under saveMu before memory publishes it. See NewStateManagerWithStore.
+	store DeviceStore
+	// saveMu serialises the commit of every change: the datastore is
+	// written before memory publishes the change.
+	saveMu sync.Mutex
 }
 
-// NewStateManager creates a new StateManager instance.
+// NewStateManager returns a StateManager that keeps its devices in an
+// in-process map only: they are lost on restart and not shared across the
+// cluster. NewStateManagerWithStore writes every change through a
+// DeviceStore; NewKVStateManager keeps the devices on the durable KV store.
 func NewStateManager() *StateManager {
 	return newStateManager(time.Now)
 }
@@ -104,18 +122,8 @@ func (sm *StateManager) Register(device *DeviceInfo) error {
 	}
 
 	macKey := device.MACAddress.String()
-
-	// Check for existing device by MAC address
-	if existingID, loaded := sm.byMAC.Load(macKey); loaded {
-		return ErrDeviceAlreadyExists{
-			DeviceID:   existingID.(string),
-			MACAddress: macKey,
-		}
-	}
-
-	// Check for existing device by ID
-	if _, loaded := sm.devices.Load(device.ID); loaded {
-		return ErrDeviceAlreadyExists{DeviceID: device.ID}
+	if err := sm.registered(device.ID, macKey); err != nil {
+		return err
 	}
 
 	// Set timestamps if not already set
@@ -136,44 +144,96 @@ func (sm *StateManager) Register(device *DeviceInfo) error {
 		version: 1,
 	}
 
-	// Store device in both maps
-	// Use LoadOrStore to handle potential race conditions
-	if _, loaded := sm.devices.LoadOrStore(device.ID, entry); loaded {
-		return ErrDeviceAlreadyExists{DeviceID: device.ID}
+	// Writers commit under saveMu: check again, write the datastore record, and
+	// store the device only when the write succeeded.
+	sm.saveMu.Lock()
+	defer sm.saveMu.Unlock()
+	if err := sm.registered(device.ID, macKey); err != nil {
+		return err
 	}
+	// A switch port is owned by one device record: policy is applied per
+	// port, so a second record on it would change the first one's network.
+	if device.PortID != "" {
+		if holder, loaded := sm.byPort.Load(device.PortID); loaded {
+			return ErrPortInUse{PortID: device.PortID, DeviceID: holder.(string)}
+		}
+	}
+	if sm.kv != nil {
+		// Durable: the store's unique MAC claim is cluster-wide, so a MAC
+		// registered through another manager is refused here.
+		entry.tenantID = pxeSystemTenant
+		if err := sm.kv.Create(context.Background(), recordFromEntry(entry)); err != nil {
+			return err
+		}
+	} else if err := sm.persist(device.ID, device); err != nil {
+		return err
+	}
+	sm.devices.Store(device.ID, entry)
+	sm.byMAC.Store(macKey, device.ID)
+	if device.PortID != "" {
+		sm.byPort.Store(device.PortID, device.ID)
+	}
+	return nil
+}
 
-	if existingID, loaded := sm.byMAC.LoadOrStore(macKey, device.ID); loaded {
-		// Clean up the device entry since MAC was already registered
-		sm.devices.Delete(device.ID)
+// registered reports ErrDeviceAlreadyExists when the MAC address or the
+// device ID is already registered.
+func (sm *StateManager) registered(deviceID, macKey string) error {
+	if existingID, loaded := sm.byMAC.Load(macKey); loaded {
 		return ErrDeviceAlreadyExists{
 			DeviceID:   existingID.(string),
 			MACAddress: macKey,
 		}
 	}
-
-	// A switch port is owned by one device record: policy is applied per
-	// port, so a second record on it would change the first one's network.
-	if device.PortID != "" {
-		if holder, loaded := sm.byPort.LoadOrStore(device.PortID, device.ID); loaded {
-			sm.byMAC.Delete(macKey)
-			sm.devices.Delete(device.ID)
-			return ErrPortInUse{PortID: device.PortID, DeviceID: holder.(string)}
-		}
+	if _, loaded := sm.devices.Load(deviceID); loaded {
+		return ErrDeviceAlreadyExists{DeviceID: deviceID}
 	}
-
 	return nil
 }
 
-// DeviceIDByPort returns the ID of the device that holds portID.
+// commit publishes next for deviceID when the entry is still prev: under
+// saveMu it writes the datastore record with the candidate first and swaps memory
+// only when the write succeeded, so a failed write changes nothing and a
+// restart cannot revert a published change (#2590 review round 2). ok is
+// false, with no write, when another writer moved the entry first.
+func (sm *StateManager) commit(deviceID string, prev, next *deviceEntry) (ok bool, err error) {
+	sm.saveMu.Lock()
+	defer sm.saveMu.Unlock()
+	if cur, loaded := sm.devices.Load(deviceID); !loaded || cur.(*deviceEntry) != prev {
+		return false, nil
+	}
+	if err := sm.persist(deviceID, next.device); err != nil {
+		return false, err
+	}
+	return sm.devices.CompareAndSwap(deviceID, prev, next), nil
+}
+
+// DeviceIDByPort returns the ID of the device that holds portID. It reports
+// no holder when a store-backed manager cannot read its store; lookupPort
+// returns that error.
 func (sm *StateManager) DeviceIDByPort(portID string) (string, bool) {
-	if portID == "" {
+	id, ok, err := sm.lookupPort(portID)
+	if err != nil {
 		return "", false
+	}
+	return id, ok
+}
+
+// lookupPort returns the ID of the device that holds portID. A
+// store-backed manager reads the store and returns its error when the
+// read fails; it never answers from the cached port index then.
+func (sm *StateManager) lookupPort(portID string) (string, bool, error) {
+	if portID == "" {
+		return "", false, nil
+	}
+	if id, ok, stored, err := sm.portStored(portID); stored {
+		return id, ok, err
 	}
 	id, ok := sm.byPort.Load(portID)
 	if !ok {
-		return "", false
+		return "", false, nil
 	}
-	return id.(string), true
+	return id.(string), true, nil
 }
 
 // Unregister removes a device from the state manager.
@@ -183,12 +243,32 @@ func (sm *StateManager) Unregister(deviceID string) error {
 		return ErrDeviceNotFound{DeviceID: deviceID}
 	}
 
-	entryVal, loaded := sm.devices.Load(deviceID)
-	if !loaded {
-		return ErrDeviceNotFound{DeviceID: deviceID}
-	}
+	sm.saveMu.Lock()
+	defer sm.saveMu.Unlock()
 
-	entry := entryVal.(*deviceEntry)
+	// Durable (#2424): read the store, never the cache, and delete there
+	// first. Otherwise (#2028) write the datastore record first: a failed
+	// write removes nothing.
+	var entry *deviceEntry
+	if sm.kv != nil {
+		var err error
+		if entry, err = sm.loadEntry(deviceID); err != nil {
+			return err
+		}
+		var nf ErrDeviceNotFound
+		if err := sm.kv.Delete(context.Background(), deviceID); err != nil && !errors.As(err, &nf) {
+			return err
+		}
+	} else {
+		entryVal, loaded := sm.devices.Load(deviceID)
+		if !loaded {
+			return ErrDeviceNotFound{DeviceID: deviceID}
+		}
+		entry = entryVal.(*deviceEntry)
+		if err := sm.persist(deviceID, nil); err != nil {
+			return err
+		}
+	}
 	macKey := entry.device.MACAddress.String()
 
 	// Remove from both maps
@@ -206,6 +286,11 @@ func (sm *StateManager) Unregister(deviceID string) error {
 func (sm *StateManager) Get(deviceID string) (*DeviceInfo, error) {
 	if deviceID == "" {
 		return nil, ErrDeviceNotFound{DeviceID: deviceID}
+	}
+	if dev, stored, err := sm.getStored(func(ctx context.Context) (*PXEDevice, error) {
+		return sm.kv.Get(ctx, deviceID)
+	}, deviceID); stored {
+		return dev, err
 	}
 
 	entryVal, loaded := sm.devices.Load(deviceID)
@@ -225,6 +310,16 @@ func (sm *StateManager) GetByMAC(mac net.HardwareAddr) (*DeviceInfo, error) {
 	}
 
 	macKey := mac.String()
+	var cachedID string
+	if id, ok := sm.byMAC.Load(macKey); ok {
+		cachedID = id.(string)
+	}
+	if dev, stored, err := sm.getStored(func(ctx context.Context) (*PXEDevice, error) {
+		return sm.kv.GetByMAC(ctx, macKey)
+	}, cachedID); stored {
+		return dev, err
+	}
+
 	deviceIDVal, loaded := sm.byMAC.Load(macKey)
 	if !loaded {
 		return nil, ErrDeviceNotFound{MACAddress: macKey}
@@ -235,16 +330,40 @@ func (sm *StateManager) GetByMAC(mac net.HardwareAddr) (*DeviceInfo, error) {
 }
 
 // List returns devices matching the provided filter.
-// If filter is nil, all devices are returned.
+// If filter is nil, all devices are returned. A store-backed manager that
+// cannot read its store returns none; ListDevices returns that error.
 func (sm *StateManager) List(filter *DeviceFilter) []*DeviceInfo {
+	devices, err := sm.ListDevices(filter)
+	if err != nil {
+		return nil
+	}
+	return devices
+}
+
+// ListDevices returns devices matching the provided filter, as List does,
+// and the store's error when a store-backed manager cannot read it: it
+// never answers from the cache after a store failure.
+func (sm *StateManager) ListDevices(filter *DeviceFilter) ([]*DeviceInfo, error) {
 	// sync.Map.Range has no stable order between calls, so the matching
 	// devices are collected and sorted by ID before the page bounds are
 	// applied: adjacent pages of an unchanged inventory cover each device
 	// exactly once.
-	var matched []*DeviceInfo
+	// A store-backed manager queries the store's indexes instead; the cache
+	// scan below stops at once then.
+	matched, stored, err := sm.listStored(filter)
+	if err != nil {
+		return nil, err
+	}
 	sm.devices.Range(func(key, value interface{}) bool {
-		device := value.(*deviceEntry).device
+		if stored {
+			return false
+		}
+		entry := value.(*deviceEntry)
+		device := entry.device
 		if filter != nil && !filter.Matches(device) {
+			return true
+		}
+		if filter != nil && filter.TenantID != "" && entry.tenant() != filter.TenantID {
 			return true
 		}
 		matched = append(matched, device)
@@ -267,7 +386,7 @@ func (sm *StateManager) List(filter *DeviceFilter) []*DeviceInfo {
 	for _, device := range matched {
 		results = append(results, copyDeviceInfo(device))
 	}
-	return results
+	return results, nil
 }
 
 // Transition changes a device's state and emits an event.
@@ -293,12 +412,10 @@ func (sm *StateManager) transitionWithVLAN(deviceID string, newState Provisionin
 		}
 	}
 
-	entryVal, loaded := sm.devices.Load(deviceID)
-	if !loaded {
-		return ErrDeviceNotFound{DeviceID: deviceID}
+	entry, err := sm.loadEntry(deviceID)
+	if err != nil {
+		return err
 	}
-
-	entry := entryVal.(*deviceEntry)
 	currentState := entry.device.State
 
 	// Validate the transition
@@ -339,18 +456,25 @@ func (sm *StateManager) transitionWithVLAN(deviceID string, newState Provisionin
 			version: currentVersion + 1,
 		}
 
-		// Attempt atomic swap
-		if sm.devices.CompareAndSwap(deviceID, currentEntry, newEntry) {
-			sm.emitEvent(event)
+		// Write the candidate, then swap: a failed write changes nothing.
+		swapped, err := sm.swapEntry(deviceID, currentEntry, newEntry)
+		if err != nil {
+			return err
+		}
+		if swapped {
+			// Handlers get their own copy: they run concurrently with
+			// readers of the stored event.
+			emitted := *event
+			emitted.Details = maps.Clone(event.Details)
+			sm.emitEvent(&emitted)
 			return nil
 		}
 
 		// Reload and retry if CAS failed
-		entryVal, loaded = sm.devices.Load(deviceID)
-		if !loaded {
-			return ErrDeviceNotFound{DeviceID: deviceID}
+		entry, err = sm.loadEntry(deviceID)
+		if err != nil {
+			return err
 		}
-		entry = entryVal.(*deviceEntry)
 
 		// Re-validate transition with new state
 		if entry.device.State != currentState {
@@ -382,12 +506,10 @@ func (sm *StateManager) UpdateDevice(deviceID string, fn func(*DeviceInfo) error
 	const maxRetries = 10
 
 	for attempt := 0; attempt < maxRetries; attempt++ {
-		entryVal, loaded := sm.devices.Load(deviceID)
-		if !loaded {
-			return ErrDeviceNotFound{DeviceID: deviceID}
+		entry, err := sm.loadEntry(deviceID)
+		if err != nil {
+			return err
 		}
-
-		entry := entryVal.(*deviceEntry)
 		currentVersion := entry.version
 
 		// Create a copy for the update function
@@ -407,8 +529,12 @@ func (sm *StateManager) UpdateDevice(deviceID string, fn func(*DeviceInfo) error
 			version: currentVersion + 1,
 		}
 
-		// Attempt atomic swap
-		if sm.devices.CompareAndSwap(deviceID, entry, newEntry) {
+		// Write the candidate, then swap: a failed write changes nothing.
+		swapped, err := sm.swapEntry(deviceID, entry, newEntry)
+		if err != nil {
+			return err
+		}
+		if swapped {
 			return nil
 		}
 		// CAS failed, retry
@@ -470,6 +596,14 @@ func copyEvent(event *ProvisioningEvent) *ProvisioningEvent {
 
 // Count returns the total number of devices being tracked.
 func (sm *StateManager) Count() int {
+	// A store-backed manager counts the devices on the shared store, and
+	// none when it cannot read it (never the cache).
+	if matched, stored, err := sm.listStored(nil); stored {
+		if err != nil {
+			return 0
+		}
+		return len(matched)
+	}
 	var count int64
 	sm.devices.Range(func(key, value interface{}) bool {
 		atomic.AddInt64(&count, 1)
@@ -480,6 +614,14 @@ func (sm *StateManager) Count() int {
 
 // CountByState returns the number of devices in a specific provisioning state.
 func (sm *StateManager) CountByState(state ProvisioningState) int {
+	// A store-backed manager counts through the store's state index, and
+	// none when it cannot read it (never the cache).
+	if matched, stored, err := sm.listStored(&DeviceFilter{State: state}); stored {
+		if err != nil {
+			return 0
+		}
+		return len(matched)
+	}
 	var count int64
 	sm.devices.Range(func(key, value interface{}) bool {
 		entry := value.(*deviceEntry)
@@ -563,6 +705,7 @@ func copyDeviceInfo(src *DeviceInfo) *DeviceInfo {
 		StateReason:       src.StateReason,
 		Profile:           src.Profile, // Shallow copy - profiles should be immutable
 		CertificateSerial: src.CertificateSerial,
+		IDevIDFingerprint: src.IDevIDFingerprint,
 		CurrentVLAN:       src.CurrentVLAN,
 		TargetVLAN:        src.TargetVLAN,
 		CreatedAt:         src.CreatedAt,

@@ -33,12 +33,12 @@ func TestNetworkConfigGenerator(t *testing.T) {
 			entities.DefaultEnrollmentNetwork: {
 				VLAN:    100,
 				Zone:    "provisioning",
-				Gateway: "10.0.100.1",
-				DNS:     []string{"10.0.100.2", "10.0.100.3"},
+				Gateway: "192.0.2.1",
+				DNS:     []string{"192.0.2.2", "192.0.2.3"},
 				DHCPPool: &entities.DHCPPoolConfig{
-					Network:    "10.0.100.0/24",
-					RangeStart: "10.0.100.10",
-					RangeEnd:   "10.0.100.250",
+					Network:    "192.0.2.0/24",
+					RangeStart: "192.0.2.10",
+					RangeEnd:   "192.0.2.250",
 					LeaseTime:  3600,
 				},
 				AuthMethod: entities.AuthMethodNone,
@@ -47,7 +47,7 @@ func TestNetworkConfigGenerator(t *testing.T) {
 						Priority: 100,
 						Protocol: "tcp",
 						SrcIP:    "0.0.0.0/0",
-						DstIP:    "10.0.100.2/32",
+						DstIP:    "192.0.2.2/32",
 						DstPort:  443,
 						Action:   "allow",
 					},
@@ -56,16 +56,16 @@ func TestNetworkConfigGenerator(t *testing.T) {
 			entities.DefaultPostEnrollmentNetwork: {
 				VLAN:       200,
 				Zone:       "control-plane",
-				StaticIP:   "10.0.200.50/24",
-				Gateway:    "10.0.200.1",
-				DNS:        []string{"10.0.200.2"},
+				StaticIP:   "198.51.100.50/24",
+				Gateway:    "198.51.100.1",
+				DNS:        []string{"198.51.100.2"},
 				AuthMethod: entities.AuthMethod802_1X,
 			},
 			entities.DefaultFailureNetwork: {
 				VLAN:    300,
 				Zone:    "quarantine",
-				Gateway: "10.0.300.1",
-				DNS:     []string{"10.0.300.2"},
+				Gateway: "203.0.113.1",
+				DNS:     []string{"203.0.113.2"},
 			},
 		},
 	}
@@ -77,16 +77,16 @@ func TestNetworkConfigGenerator(t *testing.T) {
 		require.NotNil(t, config)
 		assert.Equal(t, uint16(100), config.VLAN)
 		assert.Equal(t, "provisioning", config.Zone)
-		assert.Equal(t, "10.0.100.1", config.Gateway)
+		assert.Equal(t, "192.0.2.1", config.Gateway)
 		assert.Len(t, config.DNS, 2)
-		assert.Contains(t, config.DNS, "10.0.100.2")
+		assert.Contains(t, config.DNS, "192.0.2.2")
 		assert.Equal(t, entities.AuthMethodNone, config.AuthMethod)
 
 		// Verify DHCP pool
 		require.NotNil(t, config.DHCPPool)
-		assert.Equal(t, "10.0.100.0/24", config.DHCPPool.Network)
-		assert.Equal(t, "10.0.100.10", config.DHCPPool.RangeStart)
-		assert.Equal(t, "10.0.100.250", config.DHCPPool.RangeEnd)
+		assert.Equal(t, "192.0.2.0/24", config.DHCPPool.Network)
+		assert.Equal(t, "192.0.2.10", config.DHCPPool.RangeStart)
+		assert.Equal(t, "192.0.2.250", config.DHCPPool.RangeEnd)
 		assert.Equal(t, 3600, config.DHCPPool.LeaseTime)
 
 		// Verify ACLs
@@ -103,10 +103,10 @@ func TestNetworkConfigGenerator(t *testing.T) {
 		require.NotNil(t, config)
 		assert.Equal(t, uint16(200), config.VLAN)
 		assert.Equal(t, "control-plane", config.Zone)
-		assert.Equal(t, "10.0.200.50/24", config.StaticIP)
-		assert.Equal(t, "10.0.200.1", config.Gateway)
+		assert.Equal(t, "198.51.100.50/24", config.StaticIP)
+		assert.Equal(t, "198.51.100.1", config.Gateway)
 		assert.Len(t, config.DNS, 1)
-		assert.Contains(t, config.DNS, "10.0.200.2")
+		assert.Contains(t, config.DNS, "198.51.100.2")
 		assert.Equal(t, entities.AuthMethod802_1X, config.AuthMethod)
 	})
 
@@ -117,7 +117,7 @@ func TestNetworkConfigGenerator(t *testing.T) {
 		require.NotNil(t, config)
 		assert.Equal(t, uint16(300), config.VLAN)
 		assert.Equal(t, "quarantine", config.Zone)
-		assert.Equal(t, "10.0.300.1", config.Gateway)
+		assert.Equal(t, "203.0.113.1", config.Gateway)
 		assert.Len(t, config.DNS, 1)
 	})
 
@@ -157,9 +157,9 @@ func TestSystemdNetworkdConfigGenerator(t *testing.T) {
 		config := &entities.NetworkPhaseConfig{
 			VLAN:     200,
 			Zone:     "control-plane",
-			StaticIP: "10.0.200.50/24",
-			Gateway:  "10.0.200.1",
-			DNS:      []string{"10.0.200.2", "10.0.200.3"},
+			StaticIP: "198.51.100.50/24",
+			Gateway:  "198.51.100.1",
+			DNS:      []string{"198.51.100.2", "198.51.100.3"},
 		}
 
 		gen := NewSystemdNetworkdConfigGenerator("eth0")
@@ -171,10 +171,10 @@ func TestSystemdNetworkdConfigGenerator(t *testing.T) {
 		assert.Contains(t, output, "[Match]")
 		assert.Contains(t, output, "Name=eth0")
 		assert.Contains(t, output, "[Network]")
-		assert.Contains(t, output, "Address=10.0.200.50/24")
-		assert.Contains(t, output, "Gateway=10.0.200.1")
-		assert.Contains(t, output, "DNS=10.0.200.2")
-		assert.Contains(t, output, "DNS=10.0.200.3")
+		assert.Contains(t, output, "Address=198.51.100.50/24")
+		assert.Contains(t, output, "Gateway=198.51.100.1")
+		assert.Contains(t, output, "DNS=198.51.100.2")
+		assert.Contains(t, output, "DNS=198.51.100.3")
 		assert.Contains(t, output, "[VLAN]")
 		assert.Contains(t, output, "Id=200")
 	})
@@ -182,8 +182,8 @@ func TestSystemdNetworkdConfigGenerator(t *testing.T) {
 	t.Run("Generate config without zone emits no comment", func(t *testing.T) {
 		config := &entities.NetworkPhaseConfig{
 			VLAN:     200,
-			StaticIP: "10.0.200.50/24",
-			Gateway:  "10.0.200.1",
+			StaticIP: "198.51.100.50/24",
+			Gateway:  "198.51.100.1",
 		}
 
 		gen := NewSystemdNetworkdConfigGenerator("eth0")
@@ -196,8 +196,8 @@ func TestSystemdNetworkdConfigGenerator(t *testing.T) {
 	t.Run("Generate DHCP config", func(t *testing.T) {
 		config := &entities.NetworkPhaseConfig{
 			DHCP:    true,
-			Gateway: "10.0.100.1",
-			DNS:     []string{"10.0.100.2"},
+			Gateway: "192.0.2.1",
+			DNS:     []string{"192.0.2.2"},
 		}
 
 		gen := NewSystemdNetworkdConfigGenerator("eth0")
@@ -205,14 +205,14 @@ func TestSystemdNetworkdConfigGenerator(t *testing.T) {
 
 		assert.NotEmpty(t, output)
 		assert.Contains(t, output, "DHCP=yes")
-		assert.Contains(t, output, "Gateway=10.0.100.1")
-		assert.Contains(t, output, "DNS=10.0.100.2")
+		assert.Contains(t, output, "Gateway=192.0.2.1")
+		assert.Contains(t, output, "DNS=192.0.2.2")
 	})
 
 	t.Run("Generate config with legacy DNSServers field", func(t *testing.T) {
 		config := &entities.NetworkPhaseConfig{
-			StaticIP:   "10.0.100.10/24",
-			Gateway:    "10.0.100.1",
+			StaticIP:   "192.0.2.10/24",
+			Gateway:    "192.0.2.1",
 			DNSServers: []string{"8.8.8.8", "8.8.4.4"},
 		}
 
@@ -225,15 +225,15 @@ func TestSystemdNetworkdConfigGenerator(t *testing.T) {
 
 	t.Run("DNS field takes precedence over DNSServers", func(t *testing.T) {
 		config := &entities.NetworkPhaseConfig{
-			StaticIP:   "10.0.100.10/24",
-			DNS:        []string{"10.0.100.2"},
+			StaticIP:   "192.0.2.10/24",
+			DNS:        []string{"192.0.2.2"},
 			DNSServers: []string{"8.8.8.8"}, // Should be ignored
 		}
 
 		gen := NewSystemdNetworkdConfigGenerator("eth0")
 		output := gen.Generate(config)
 
-		assert.Contains(t, output, "DNS=10.0.100.2")
+		assert.Contains(t, output, "DNS=192.0.2.2")
 		assert.NotContains(t, output, "DNS=8.8.8.8")
 	})
 
@@ -255,14 +255,14 @@ func TestSystemdNetworkdConfigGenerator(t *testing.T) {
 
 	t.Run("Config without VLAN", func(t *testing.T) {
 		config := &entities.NetworkPhaseConfig{
-			StaticIP: "192.168.1.10/24",
-			Gateway:  "192.168.1.1",
+			StaticIP: "203.0.113.10/24",
+			Gateway:  "203.0.113.1",
 		}
 
 		gen := NewSystemdNetworkdConfigGenerator("eth0")
 		output := gen.Generate(config)
 
-		assert.Contains(t, output, "Address=192.168.1.10/24")
+		assert.Contains(t, output, "Address=203.0.113.10/24")
 		assert.NotContains(t, output, "[VLAN]")
 	})
 }
@@ -272,13 +272,13 @@ func TestDnsmasqConfigGenerator(t *testing.T) {
 		config := &entities.NetworkPhaseConfig{
 			VLAN: 100,
 			DHCPPool: &entities.DHCPPoolConfig{
-				Network:    "10.0.100.0/24",
-				RangeStart: "10.0.100.10",
-				RangeEnd:   "10.0.100.250",
+				Network:    "192.0.2.0/24",
+				RangeStart: "192.0.2.10",
+				RangeEnd:   "192.0.2.250",
 				LeaseTime:  3600,
 			},
-			Gateway: "10.0.100.1",
-			DNS:     []string{"10.0.100.2", "10.0.100.3"},
+			Gateway: "192.0.2.1",
+			DNS:     []string{"192.0.2.2", "192.0.2.3"},
 		}
 
 		gen := NewDnsmasqConfigGenerator("eth0")
@@ -287,18 +287,18 @@ func TestDnsmasqConfigGenerator(t *testing.T) {
 		assert.NotEmpty(t, output)
 		assert.Contains(t, output, "interface=eth0")
 		assert.Contains(t, output, "bind-interfaces")
-		assert.Contains(t, output, "dhcp-range=10.0.100.10,10.0.100.250,3600")
-		assert.Contains(t, output, "dhcp-option=option:router,10.0.100.1")
-		assert.Contains(t, output, "dhcp-option=option:dns-server,10.0.100.2")
-		assert.Contains(t, output, "dhcp-option=option:dns-server,10.0.100.3")
+		assert.Contains(t, output, "dhcp-range=192.0.2.10,192.0.2.250,3600")
+		assert.Contains(t, output, "dhcp-option=option:router,192.0.2.1")
+		assert.Contains(t, output, "dhcp-option=option:dns-server,192.0.2.2")
+		assert.Contains(t, output, "dhcp-option=option:dns-server,192.0.2.3")
 	})
 
 	t.Run("Generate config without gateway", func(t *testing.T) {
 		config := &entities.NetworkPhaseConfig{
 			DHCPPool: &entities.DHCPPoolConfig{
-				Network:    "10.0.100.0/24",
-				RangeStart: "10.0.100.10",
-				RangeEnd:   "10.0.100.250",
+				Network:    "192.0.2.0/24",
+				RangeStart: "192.0.2.10",
+				RangeEnd:   "192.0.2.250",
 				LeaseTime:  7200,
 			},
 			DNS: []string{"8.8.8.8"},
@@ -307,7 +307,7 @@ func TestDnsmasqConfigGenerator(t *testing.T) {
 		gen := NewDnsmasqConfigGenerator("eth0")
 		output := gen.Generate(config)
 
-		assert.Contains(t, output, "dhcp-range=10.0.100.10,10.0.100.250,7200")
+		assert.Contains(t, output, "dhcp-range=192.0.2.10,192.0.2.250,7200")
 		assert.NotContains(t, output, "option:router")
 		assert.Contains(t, output, "dhcp-option=option:dns-server,8.8.8.8")
 	})
@@ -315,18 +315,18 @@ func TestDnsmasqConfigGenerator(t *testing.T) {
 	t.Run("Generate config without DNS", func(t *testing.T) {
 		config := &entities.NetworkPhaseConfig{
 			DHCPPool: &entities.DHCPPoolConfig{
-				Network:    "10.0.100.0/24",
-				RangeStart: "10.0.100.10",
-				RangeEnd:   "10.0.100.250",
+				Network:    "192.0.2.0/24",
+				RangeStart: "192.0.2.10",
+				RangeEnd:   "192.0.2.250",
 				LeaseTime:  3600,
 			},
-			Gateway: "10.0.100.1",
+			Gateway: "192.0.2.1",
 		}
 
 		gen := NewDnsmasqConfigGenerator("eth0")
 		output := gen.Generate(config)
 
-		assert.Contains(t, output, "dhcp-option=option:router,10.0.100.1")
+		assert.Contains(t, output, "dhcp-option=option:router,192.0.2.1")
 		assert.NotContains(t, output, "option:dns-server")
 	})
 
@@ -345,8 +345,8 @@ func TestDnsmasqConfigGenerator(t *testing.T) {
 
 	t.Run("Config without DHCP pool returns empty string", func(t *testing.T) {
 		config := &entities.NetworkPhaseConfig{
-			StaticIP: "10.0.100.10/24",
-			Gateway:  "10.0.100.1",
+			StaticIP: "192.0.2.10/24",
+			Gateway:  "192.0.2.1",
 		}
 
 		gen := NewDnsmasqConfigGenerator("eth0")
@@ -357,9 +357,9 @@ func TestDnsmasqConfigGenerator(t *testing.T) {
 	t.Run("Use legacy DNSServers field", func(t *testing.T) {
 		config := &entities.NetworkPhaseConfig{
 			DHCPPool: &entities.DHCPPoolConfig{
-				Network:    "10.0.100.0/24",
-				RangeStart: "10.0.100.10",
-				RangeEnd:   "10.0.100.250",
+				Network:    "192.0.2.0/24",
+				RangeStart: "192.0.2.10",
+				RangeEnd:   "192.0.2.250",
 				LeaseTime:  3600,
 			},
 			DNSServers: []string{"8.8.8.8", "8.8.4.4"},
@@ -383,20 +383,20 @@ func TestNetworkConfigWriter(t *testing.T) {
 			entities.DefaultEnrollmentNetwork: {
 				VLAN:    100,
 				Zone:    "provisioning",
-				Gateway: "10.0.100.1",
-				DNS:     []string{"10.0.100.2"},
+				Gateway: "192.0.2.1",
+				DNS:     []string{"192.0.2.2"},
 			},
 			entities.DefaultPostEnrollmentNetwork: {
 				VLAN:     200,
 				Zone:     "control-plane",
-				StaticIP: "10.0.200.50/24",
-				Gateway:  "10.0.200.1",
-				DNS:      []string{"10.0.200.2"},
+				StaticIP: "198.51.100.50/24",
+				Gateway:  "198.51.100.1",
+				DNS:      []string{"198.51.100.2"},
 			},
 			entities.DefaultFailureNetwork: {
 				VLAN:    300,
 				Zone:    "quarantine",
-				Gateway: "10.0.300.1",
+				Gateway: "203.0.113.1",
 			},
 		},
 	}
@@ -594,12 +594,12 @@ func TestNetworkConfigDeepCopy(t *testing.T) {
 	original := &entities.NetworkPhaseConfig{
 		VLAN:    100,
 		Zone:    "provisioning",
-		Gateway: "10.0.100.1",
-		DNS:     []string{"10.0.100.2", "10.0.100.3"},
+		Gateway: "192.0.2.1",
+		DNS:     []string{"192.0.2.2", "192.0.2.3"},
 		DHCPPool: &entities.DHCPPoolConfig{
-			Network:    "10.0.100.0/24",
-			RangeStart: "10.0.100.10",
-			RangeEnd:   "10.0.100.250",
+			Network:    "192.0.2.0/24",
+			RangeStart: "192.0.2.10",
+			RangeEnd:   "192.0.2.250",
 			LeaseTime:  3600,
 		},
 		ACLs: []entities.ACLConfig{
@@ -619,7 +619,7 @@ func TestNetworkConfigDeepCopy(t *testing.T) {
 	// Modify copy
 	copied.VLAN = 999
 	copied.Zone = "modified"
-	copied.Gateway = "192.168.1.1"
+	copied.Gateway = "203.0.113.1"
 	copied.DNS[0] = "8.8.8.8"
 	copied.DHCPPool.LeaseTime = 7200
 	copied.ACLs[0].Priority = 200
@@ -627,8 +627,8 @@ func TestNetworkConfigDeepCopy(t *testing.T) {
 	// Verify original is unchanged
 	assert.Equal(t, uint16(100), original.VLAN)
 	assert.Equal(t, "provisioning", original.Zone)
-	assert.Equal(t, "10.0.100.1", original.Gateway)
-	assert.Equal(t, "10.0.100.2", original.DNS[0])
+	assert.Equal(t, "192.0.2.1", original.Gateway)
+	assert.Equal(t, "192.0.2.2", original.DNS[0])
 	assert.Equal(t, 3600, original.DHCPPool.LeaseTime)
 	assert.Equal(t, 100, original.ACLs[0].Priority)
 }
@@ -639,9 +639,9 @@ func TestACLExtraction(t *testing.T) {
 		config := &entities.NetworkPhaseConfig{
 			VLAN: 100,
 			ACLs: []entities.ACLConfig{
-				{Priority: 100, Protocol: "tcp", SrcIP: "0.0.0.0/0", DstIP: "10.0.100.1/32", DstPort: 443, Action: "allow"},
-				{Priority: 90, Protocol: "udp", SrcIP: "0.0.0.0/0", DstIP: "10.0.100.1/32", DstPort: 53, Action: "allow"},
-				{Priority: 80, Protocol: "tcp", SrcIP: "192.168.0.0/16", DstIP: "10.0.100.1/32", DstPort: 22, Action: "deny"},
+				{Priority: 100, Protocol: "tcp", SrcIP: "0.0.0.0/0", DstIP: "192.0.2.1/32", DstPort: 443, Action: "allow"},
+				{Priority: 90, Protocol: "udp", SrcIP: "0.0.0.0/0", DstIP: "192.0.2.1/32", DstPort: 53, Action: "allow"},
+				{Priority: 80, Protocol: "tcp", SrcIP: "203.0.113.0/24", DstIP: "192.0.2.1/32", DstPort: 22, Action: "deny"},
 			},
 		}
 
@@ -691,7 +691,7 @@ func TestErrorHandling(t *testing.T) {
 	t.Run("Empty interface name for systemd-networkd", func(t *testing.T) {
 		gen := NewSystemdNetworkdConfigGenerator("")
 		config := &entities.NetworkPhaseConfig{
-			StaticIP: "10.0.100.10/24",
+			StaticIP: "192.0.2.10/24",
 		}
 
 		output := gen.Generate(config)
@@ -704,9 +704,9 @@ func TestErrorHandling(t *testing.T) {
 		gen := NewDnsmasqConfigGenerator("")
 		config := &entities.NetworkPhaseConfig{
 			DHCPPool: &entities.DHCPPoolConfig{
-				Network:    "10.0.100.0/24",
-				RangeStart: "10.0.100.10",
-				RangeEnd:   "10.0.100.250",
+				Network:    "192.0.2.0/24",
+				RangeStart: "192.0.2.10",
+				RangeEnd:   "192.0.2.250",
 				LeaseTime:  3600,
 			},
 		}

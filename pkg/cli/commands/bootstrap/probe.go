@@ -75,14 +75,14 @@ Binding the DHCP client socket to an interface needs CAP_NET_RAW: run as
 root.
 
 Examples:
-  # A Pi 4 with serial 9ffefdef on the provisioning segment
-  sudo platformctl bootstrap probe rpi --interface eth1 --serial 9ffefdef --mac dc:a6:32:01:36:c2
+  # A Pi 4 with serial a1b2c3d4 on the provisioning segment
+  sudo platformctl bootstrap probe rpi --interface eth1 --serial a1b2c3d4 --mac dc:a6:32:00:53:01
 
   # A Pi 5 whose bootloader is configured with TFTP_PREFIX=2 (MAC directories)
   sudo platformctl bootstrap probe rpi --interface eth1 --serial 1a2b3c4d --mac 2c:cf:67:00:11:22 --model rpi5 --prefix mac
 
   # As JSON
-  sudo platformctl bootstrap probe rpi --interface eth1 --serial 9ffefdef --mac dc:a6:32:01:36:c2 -o json`,
+  sudo platformctl bootstrap probe rpi --interface eth1 --serial a1b2c3d4 --mac dc:a6:32:00:53:01 -o json`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runProbeRPi(cmd.Context(), flags, getFlags())
