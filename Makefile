@@ -173,7 +173,13 @@ endif
 #
 # opa: the OPA policy engines (pkg/policy/opa, pkg/compute/container).
 # Without it they compile to stubs returning ErrOPANotBuilt (#1691).
-BUILD_TAGS := iam rest quic mcp cluster gms_pure_go opa
+#
+# nbd: the diskless-nbd export server and client (pkg/bootstrap/nbd, the
+# pkg/installer nbd_* files, pkg/bootstrap/container/nbd.go and the pxeboot
+# -nbd-* flags). Every binary built here keeps NBD; a binary built without
+# the tag holds no NBD code and refuses a diskless-nbd node with
+# disklessroot.ErrNBDNotBuilt (#2608). `make test-nonbd` tests that build.
+BUILD_TAGS := iam rest quic mcp cluster gms_pure_go opa nbd
 
 # go-quicbaas tags.
 #
@@ -1472,6 +1478,7 @@ test: check-insecure-tls check-go-build-tags
 	@echo "Running all unit tests..."
 	go test -tags "$(BUILD_TAGS)" -v -skip "$(TEST_SKIP)" $$({ go list ./pkg/... ./cmd/... 2>/dev/null | grep -v -E "$(TEST_EXCLUDE)"; printf '%s\n' $(TEST_UNIT_PKGS); } | $(SHARD_PICK))
 	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa)
+	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-nonbd)
 
 .PHONY: test-fips
 ## test-fips: FIPS 140-3 suite: build ./... and run `make test`, both with the fips tag under GODEBUG=fips140=only
@@ -1529,6 +1536,21 @@ NOOPA_PKGS := ./pkg/policy/opa/ ./pkg/compute/container/ \
 	./pkg/vpn/... ./pkg/api/daemon/... ./pkg/sdn/gateway/commands/...
 test-noopa:
 	go test -count=1 -tags "$(NOOPA_TAGS)" -skip "$(TEST_SKIP)" $(NOOPA_PKGS)
+
+.PHONY: test-nonbd
+## test-nonbd: Unit tests of the !nbd build: the packages that split on the nbd tag, with nbd dropped from BUILD_TAGS (#2608)
+#
+# BUILD_TAGS carries nbd, so `make test` never compiles the !nbd twins
+# (nbd_off.go) or their refusal tests. This target runs every package that
+# splits on the tag, and the import test that proves a binary built without
+# it holds no NBD code, then compiles every command that reaches NBD without
+# the tag. `make test` runs it once, on shard 0, as it runs test-noopa.
+NONBD_TAGS := $(filter-out nbd,$(BUILD_TAGS))
+NONBD_PKGS := ./pkg/disklessroot/ ./pkg/bootstrap/... ./pkg/installer/ \
+	./pkg/storage/volume/ ./pkg/iso/ ./pkg/ipxe/... ./cmd/pxeboot/
+test-nonbd:
+	go test -count=1 -tags "$(NONBD_TAGS)" -skip "$(TEST_SKIP)" $(NONBD_PKGS)
+	go build -tags "$(NONBD_TAGS)" ./cmd/platformctl ./cmd/pxeboot ./cmd/platformd ./cmd/deploy-agent
 
 .PHONY: test-pkg
 ## test-pkg: Run unit tests for ONE package with the derived tag set, e.g. make test-pkg PKG=./pkg/api/daemon/
