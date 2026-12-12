@@ -187,6 +187,18 @@ func (e ErrUEFIBootClearUnsupported) Unwrap() error {
 	return e.Cause
 }
 
+// ErrEKNotExposed indicates the BMC offers no way to read the host TPM's
+// Endorsement Key certificate. Redfish has no standard property for it and
+// IPMI has no command, so a caller falls back to an operator-supplied EK
+// or to first use. Protocol names the client that answered.
+type ErrEKNotExposed struct {
+	Protocol string
+}
+
+func (e ErrEKNotExposed) Error() string {
+	return fmt.Sprintf("bmc: %s BMC does not expose the host TPM EK certificate", e.Protocol)
+}
+
 // ErrInventory indicates a failure retrieving BMC inventory data.
 type ErrInventory struct {
 	Cause error
@@ -249,6 +261,21 @@ func (e ErrConnectionAccount) As(target any) bool {
 		return true
 	}
 	return false
+}
+
+// ErrEnrollDeviceHostMismatch is returned when an enrollment names a device
+// whose BMC enrollment records a different BMC host than the profile's:
+// enrolling would silently move that device's enrollment off the other
+// host. Clear the device's enrollment (restore) or name the right device.
+type ErrEnrollDeviceHostMismatch struct {
+	DeviceID     uint64
+	EnrolledHost string
+	Host         string
+}
+
+func (e ErrEnrollDeviceHostMismatch) Error() string {
+	return fmt.Sprintf("bmc enroll: device %d is enrolled at BMC host %q, not %q; restore that BMC or name the device enrolled at %q",
+		e.DeviceID, e.EnrolledHost, e.Host, e.Host)
 }
 
 // ErrSlotOccupied indicates a create on a BMC user slot that already holds
