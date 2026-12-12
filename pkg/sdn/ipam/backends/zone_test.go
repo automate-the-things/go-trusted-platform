@@ -226,7 +226,7 @@ func TestQuicBaaSBackend_PoolZoneRoundTrip(t *testing.T) {
 
 	ctx := context.Background()
 	client := NewMockQuicBaaSClient()
-	backend, err := NewQuicBaaSBackend(client, nil)
+	backend, err := NewQuicBaaSBackend(client, entityStoreConfig())
 	if err != nil {
 		t.Fatalf("NewQuicBaaSBackend: %v", err)
 	}
@@ -255,7 +255,7 @@ func TestQuicBaaSBackend_AllocationZoneStampedFromPool(t *testing.T) {
 
 	ctx := context.Background()
 	client := NewMockQuicBaaSClient()
-	backend, err := NewQuicBaaSBackend(client, nil)
+	backend, err := NewQuicBaaSBackend(client, entityStoreConfig())
 	if err != nil {
 		t.Fatalf("NewQuicBaaSBackend: %v", err)
 	}
@@ -287,7 +287,7 @@ func TestQuicBaaSBackend_ListPoolsByZone(t *testing.T) {
 
 	ctx := context.Background()
 	client := NewMockQuicBaaSClient()
-	backend, err := NewQuicBaaSBackend(client, nil)
+	backend, err := NewQuicBaaSBackend(client, entityStoreConfig())
 	if err != nil {
 		t.Fatalf("NewQuicBaaSBackend: %v", err)
 	}
