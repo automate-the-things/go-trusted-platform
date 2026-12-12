@@ -665,8 +665,10 @@ func (h *CRUDHandler) handleServiceError(w http.ResponseWriter, r *http.Request,
 		vlans        device.ErrProfileVLANsNotDistinct
 		diceDeviceID entities.ErrInvalidDICEDeviceID
 		goldenFWHash entities.ErrInvalidGoldenFWHash
+		deviceClass  entities.ErrInvalidDeviceClass
 	)
-	if errors.As(err, &vlans) || errors.As(err, &diceDeviceID) || errors.As(err, &goldenFWHash) {
+	if errors.As(err, &vlans) || errors.As(err, &diceDeviceID) || errors.As(err, &goldenFWHash) ||
+		errors.As(err, &deviceClass) {
 		h.responseWriter.Error400(w, r, err)
 		return
 	}
