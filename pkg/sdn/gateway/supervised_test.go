@@ -132,7 +132,7 @@ func newSupervisedGateway(t *testing.T, sup ServiceSupervisor) *Gateway {
 func supervisedConfig(sup ServiceSupervisor) *GatewayConfig {
 	cfg := baseGatewayConfig("supervised-gw")
 	cfg.Firewall = &FirewallConfig{Enabled: true, DefaultPolicy: "deny"}
-	cfg.NAT = &NATConfig{Enabled: true, ExternalIP: "203.0.113.10", PortRangeStart: 1024, PortRangeEnd: 65535, MaxSessions: 1000, InternalCIDR: "10.0.100.0/24"}
+	cfg.NAT = &NATConfig{Enabled: true, ExternalIP: "203.0.113.10", PortRangeStart: 1024, PortRangeEnd: 65535, MaxSessions: 1000, InternalCIDR: "192.0.2.0/24"}
 	cfg.ManagementVPN = validVPNServiceConfig()
 	cfg.Supervisor = sup
 	return cfg
@@ -234,7 +234,7 @@ func TestSupervisedSnapshot_CarriesTheChildsBGPPeers(t *testing.T) {
 		RouterID:         "203.0.113.4",
 		PeerCount:        1,
 		EstablishedPeers: 1,
-		Peers:            []gwstate.BGPPeerState{{Address: "10.255.0.2", ASN: 64512, State: "established"}},
+		Peers:            []gwstate.BGPPeerState{{Address: "203.0.113.2", ASN: 64512, State: "established"}},
 	}
 	sup.snapshots[ServiceTransit] = &gwstate.Snapshot{BGP: childBGP}
 	gw := supervisedTransitGateway(t, sup)

@@ -46,9 +46,9 @@ func TestVirtualMediaSMBURL(t *testing.T) {
 		},
 		{
 			name:         "filename only",
-			deployerHost: "10.0.0.1",
+			deployerHost: "192.0.2.1",
 			localPath:    "platform.iso",
-			want:         "smb://10.0.0.1/boot/platform.iso",
+			want:         "smb://192.0.2.1/boot/platform.iso",
 		},
 	}
 
@@ -77,7 +77,7 @@ func TestValidate_BootMethod(t *testing.T) {
 				{
 					Hostname:    "cp-0",
 					Role:        RoleControlPlane,
-					BMCAddress:  "10.200.0.10",
+					BMCAddress:  "203.0.113.10",
 					BMCUser:     "admin",
 					BMCPassword: "secret",
 				},
@@ -200,7 +200,7 @@ func TestNodeConfigYAML_BootMethodCarriesThrough(t *testing.T) {
 	yamlBytes := []byte(`
 hostname: cp-01
 role: control-plane
-bmc_address: 10.0.0.5
+bmc_address: 192.0.2.5
 boot_method: virtual-media
 mac: "AA:BB:CC:DD:EE:01"
 `)

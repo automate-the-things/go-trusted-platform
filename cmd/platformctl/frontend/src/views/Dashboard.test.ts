@@ -134,6 +134,15 @@ describe('Dashboard', () => {
     expect(await screen.findByText('daemon unreachable')).toBeTruthy();
     expect(screen.queryByText('kms')).toBeNull();
   });
+
+  // InvitationService (row #2056): the Invitation Details view is reachable
+  // from the connected app, not only from its own unit test.
+  it('shows the Invitation Details view with its lookups', async () => {
+    await renderLoaded();
+    expect(screen.getByRole('heading', { name: 'Invitation Details' })).toBeTruthy();
+    expect(screen.getByLabelText('Invitation ID')).toBeTruthy();
+    expect(screen.getByLabelText('Invitation token')).toBeTruthy();
+  });
 });
 
 describe('Dashboard sidebar items with no view yet', () => {
