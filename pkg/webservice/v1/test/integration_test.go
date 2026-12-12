@@ -36,6 +36,7 @@ import (
 	v1 "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/webauthn"
+	xkmstypes "github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 var (
@@ -76,7 +77,11 @@ func setup() {
 	// Configure for TPM simulator test - MUST be done before DefaultTestConfig()
 	// When CertHandle is 0, the EK cert is loaded from x509 store instead of TPM NV RAM
 	app.TestConfig.TPMConfig.EK.CertHandle = 0
-	app.TestConfig.TPMConfig.EK.HierarchyAuth = "123456"
+	hierarchyAuth, err := xkmstypes.NewLiteralSecretValue([]byte("123456"))
+	if err != nil {
+		panic(err)
+	}
+	app.TestConfig.TPMConfig.EK.HierarchyAuth = hierarchyAuth
 	// Use simpler IAK strategy to avoid credential activation issues with simulators
 	app.TestConfig.TPMConfig.IdentityProvisioningStrategy = "IAK"
 
