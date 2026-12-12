@@ -28,7 +28,8 @@ vi.mock('@/hooks', () => ({
 }));
 
 const caps = vi.hoisted(() => ({ capability: vi.fn(), loading: false }));
-vi.mock('@/hooks/use-capabilities', () => ({
+vi.mock('@/hooks/use-capabilities', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks/use-capabilities')>()),
   useCapabilities: () => ({
     loading: caps.loading,
     error: undefined,
@@ -54,6 +55,8 @@ function button(name: string) {
 function openRegister() {
   fireEvent.click(button('Register Device'));
   fireEvent.change(screen.getByLabelText('MAC Address *'), { target: { value: 'aa:bb:cc:11:22:33' } });
+  // RegisterDevice refuses a register without a port ID (#2062).
+  fireEvent.change(screen.getByLabelText('Port ID *'), { target: { value: 'port-1' } });
 }
 
 describe('PXEBootPage capability gate', () => {
@@ -98,13 +101,15 @@ describe('PXEBootPage capability gate', () => {
   it('withholds Register while the device create op is off', () => {
     offOnly(createOp);
     render(<PXEBootPage />);
-    openRegister();
 
-    const register = button('Register');
+    // #2062: the form's opener is gated on the create op, so the form
+    // (and its gated Register) is never reached.
+    const register = button('Register Device');
     expect(register.disabled).toBe(true);
     expect(register.getAttribute('title')).toBe(reason);
     expect(register.getAttribute('data-capability-op')).toBe(createOp);
     fireEvent.click(register);
+    expect(screen.queryByLabelText('MAC Address *')).toBeNull();
     expect(pxe.registerDevice).not.toHaveBeenCalled();
   });
 

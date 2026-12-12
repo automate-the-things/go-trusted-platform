@@ -44,7 +44,7 @@ try {
   const base64 = /^[A-Za-z0-9+/]+={0,2}$/;
   const rfc3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
   for (const e of entries) {
-    const file = path.join(dir, 'trusted-data', 'attestation', 'manifests', `${e.id}.json`);
+    const file = path.join(seed.manifestSeedDir(dir), `${e.id}.json`);
     assert.ok(fs.existsSync(file), `${file} is written`);
 
     // (c) the Go field names and encodings.

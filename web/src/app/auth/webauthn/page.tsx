@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, Suspense, useCallback } from "react";
+import { InvitationSummary } from "@/components/features/invitation/invitation-summary";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   startRegistration,
@@ -483,6 +484,9 @@ export default function WebAuthnUI() {
                 This service supports only WebAuthn/FIDO2 passkeys to ensure the
                 highest level of privacy and security.
               </p>
+              {invitationToken && (
+                <InvitationSummary token={invitationToken} className={styles.message} />
+              )}
               {errorMessage && (
                 <p className={styles.errorMessage}>{errorMessage}</p>
               )}

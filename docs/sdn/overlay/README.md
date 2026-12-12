@@ -77,8 +77,8 @@ sdn:
 ```
 
 `underlay-interface` is required without IPsec; there is no default. The
-VTEP IP is `overlay.vtep-address`, else the node's detected public IPv4
-address; with overlay IPsec it is always `overlay.ipsec.local-address`. MTU
+VTEP IP is `overlay.vtep-address`, else the platform `public-ipv4` key
+([public addresses](../../daemon/configuration.md#public-addresses)); with overlay IPsec it is always `overlay.ipsec.local-address`. MTU
 and bridge name use applied defaults (see [Configuration](configuration.md)).
 
 ### Verify VTEP Status

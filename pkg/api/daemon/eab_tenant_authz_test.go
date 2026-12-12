@@ -5,9 +5,11 @@ import (
 	"encoding/base64"
 	"os"
 	"testing"
+	"time"
 
 	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/eab"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	iammw "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -152,6 +154,194 @@ func TestEABGRPCService_RESTSessionTenantIsEnforced(t *testing.T) {
 	_, err = service.DeleteCredential(ctx, &platformv1.DeleteEABCredentialRequest{CredentialId: credB.ID})
 	requireEABCode(t, "delete tenant-b", err, codes.PermissionDenied)
 	requireEABUntouched(t, svc, credB.ID)
+}
+
+// restSessionContext is the context the REST handlers hand the gRPC
+// service: an IAM session bound to the given tenant.
+func restSessionContext(tenantID string) context.Context {
+	return iammw.SetSessionInContext(context.Background(),
+		iammw.NewIAMSession(&sdkiam.User{TenantID: tenantID}))
+}
+
+func TestEABGRPCService_RESTSession_CreateOtherTenantPermissionDenied(t *testing.T) {
+	service, svc, _, credB := newEABTwoTenantFixture(t)
+	before := len(svc.byID)
+
+	_, err := service.CreateCredential(restSessionContext("tenant-a"),
+		&platformv1.CreateEABCredentialRequest{ProfileId: 1, TenantId: "tenant-b"})
+	requireEABCode(t, "create tenant-b", err, codes.PermissionDenied)
+	if got := len(svc.byID); got != before {
+		t.Fatalf("credentials = %d after a refused create, want %d", got, before)
+	}
+	requireEABUntouched(t, svc, credB.ID)
+}
+
+// A REST session bound to tenant-a that names tenant-b explicitly on a
+// list is refused by the real service, not only by the REST handler's
+// fake server (docs/eab/api.md, slice 3 of #2008).
+func TestEABGRPCService_RESTSession_ListOtherTenantPermissionDenied(t *testing.T) {
+	service, svc, _, credB := newEABTwoTenantFixture(t)
+
+	resp, err := service.ListCredentials(restSessionContext("tenant-a"),
+		&platformv1.ListEABCredentialsRequest{TenantId: "tenant-b"})
+	requireEABCode(t, "list tenant-b", err, codes.PermissionDenied)
+	if resp != nil {
+		t.Fatalf("refused list returned %v, want nil", resp)
+	}
+	requireEABUntouched(t, svc, credB.ID)
+}
+
+// eabCleanupSpy wraps the shared fake for the slice 3 tenant tests. It
+// counts store-wide CleanupExpired calls, and each call sweeps every
+// expired record whatever its tenant, as the real store does, so a test
+// can see another tenant's expired credential go.
+type eabCleanupSpy struct {
+	*fakeEABService
+	storeWideCalls int
+}
+
+func (s *eabCleanupSpy) CleanupExpired(ctx context.Context) (int, error) {
+	s.storeWideCalls++
+	deleted := 0
+	for id, cred := range s.byID {
+		if cred.Status != eab.StatusExpired && !cred.IsExpired() {
+			continue
+		}
+		delete(s.byID, id)
+		delete(s.byKeyID, cred.KeyID)
+		deleted++
+	}
+	return deleted, nil
+}
+
+// newEABCleanupSpyFixture is newEABTwoTenantFixture over a cleanup spy,
+// with tenant-b's credential expired so a store-wide sweep would delete it.
+func newEABCleanupSpyFixture(t *testing.T) (*EABGRPCService, *eabCleanupSpy, *eab.Credential) {
+	t.Helper()
+	_, fake, _, credB := newEABTwoTenantFixture(t)
+	spy := &eabCleanupSpy{fakeEABService: fake}
+	service := NewEABGRPCService(logging.DefaultLogger(), spy, &fakeEABDelivery{})
+	service.SetSystemTenant("system")
+	expireEABCredential(t, credB)
+	return service, spy, credB
+}
+
+// expireEABCredential gives cred a past expiry and the expired status.
+func expireEABCredential(t *testing.T, cred *eab.Credential) {
+	t.Helper()
+	cred.Status, cred.ExpiresAt = eab.StatusExpired, time.Now().Add(-time.Hour)
+	if !cred.IsExpired() {
+		t.Fatalf("fixture: credential %d is not expired", cred.ID)
+	}
+}
+
+// requireEABStoredNoSweep fails when the expired credential id is gone or
+// a store-wide cleanup ran.
+func requireEABStoredNoSweep(t *testing.T, spy *eabCleanupSpy, id uint64) {
+	t.Helper()
+	if spy.storeWideCalls != 0 {
+		t.Fatalf("a tenant-bound caller ran the store-wide cleanup %d time(s)", spy.storeWideCalls)
+	}
+	if _, ok := spy.byID[id]; !ok {
+		t.Fatalf("tenant-b's expired credential %d was deleted", id)
+	}
+}
+
+// expireEABTenantCredential expires the seeded credential of tenant and
+// returns it, so a refusal test can prove the refused request deleted
+// nothing, not even the caller's own expired credential.
+func expireEABTenantCredential(t *testing.T, spy *eabCleanupSpy, tenant string) *eab.Credential {
+	t.Helper()
+	for _, cred := range spy.byID {
+		if cred.TenantID == tenant {
+			expireEABCredential(t, cred)
+			return cred
+		}
+	}
+	t.Fatalf("fixture: no %s credential", tenant)
+	return nil
+}
+
+// requireEABRefusedCleanupUntouched asserts a refused cross-tenant cleanup
+// left the store untouched: no store-wide sweep, and both tenants' expired
+// credentials survive (a tenant-scoped cleanup for the caller before the
+// refusal would delete credA).
+func requireEABRefusedCleanupUntouched(t *testing.T, spy *eabCleanupSpy, credA, credB *eab.Credential) {
+	t.Helper()
+	requireEABStoredNoSweep(t, spy, credB.ID)
+	if _, ok := spy.byID[credA.ID]; !ok {
+		t.Fatalf("the refused request deleted tenant-a's expired credential %d", credA.ID)
+	}
+}
+
+func TestEABGRPCService_RESTSession_CleanupOtherTenantPermissionDenied(t *testing.T) {
+	service, spy, credB := newEABCleanupSpyFixture(t)
+	credA := expireEABTenantCredential(t, spy, "tenant-a")
+
+	_, err := service.CleanupExpiredCredentials(restSessionContext("tenant-a"),
+		&platformv1.CleanupExpiredEABCredentialsRequest{TenantId: "tenant-b"})
+	requireEABCode(t, "cleanup tenant-b", err, codes.PermissionDenied)
+	requireEABRefusedCleanupUntouched(t, spy, credA, credB)
+}
+
+// TestEABGRPCService_RESTSession_CreateOwnTenantSucceeds is the success
+// control for the REST create refusal: the same tenant-a REST session that
+// is refused tenant-b creates a tenant-a credential, so a service that lost
+// the session's tenant (refusing every request) fails here.
+func TestEABGRPCService_RESTSession_CreateOwnTenantSucceeds(t *testing.T) {
+	service, svc, _, _ := newEABTwoTenantFixture(t)
+	before := len(svc.byID)
+
+	// Only the explicit tenant-a request: whether an omitted tenant ID
+	// selects the caller's tenant or is refused is the owner's open Q2
+	// (docs/plans/2008.md), so it is not asserted here.
+	resp, err := service.CreateCredential(restSessionContext("tenant-a"),
+		&platformv1.CreateEABCredentialRequest{ProfileId: 1, TenantId: "tenant-a"})
+	if err != nil {
+		t.Fatalf("create tenant-a with a tenant-a REST session: %v", err)
+	}
+	if got := resp.GetCredential().GetTenantId(); got != "tenant-a" {
+		t.Fatalf("create tenant-a: credential tenant = %q, want tenant-a", got)
+	}
+	if got := len(svc.byID); got != before+1 {
+		t.Fatalf("credentials = %d after one create, want %d", got, before+1)
+	}
+}
+
+// TestEABGRPCService_RESTSession_CleanupOwnTenantSucceeds is the success
+// control for the REST cleanup refusal: the same tenant-a REST session
+// deletes tenant-a's expired credential, leaves tenant-b's expired one and
+// never runs the store-wide sweep.
+func TestEABGRPCService_RESTSession_CleanupOwnTenantSucceeds(t *testing.T) {
+	// Only the explicit tenant-a request: an omitted tenant ID may be
+	// refused pending the owner's Q2 (docs/plans/2008.md); its guarantee
+	// (never a store-wide sweep) is
+	// TestEABGRPCService_RESTSession_CleanupNoTenantNeverStoreWide.
+	service, spy, credB := newEABCleanupSpyFixture(t)
+	credA := expireEABTenantCredential(t, spy, "tenant-a")
+
+	resp, err := service.CleanupExpiredCredentials(restSessionContext("tenant-a"),
+		&platformv1.CleanupExpiredEABCredentialsRequest{TenantId: "tenant-a"})
+	if err != nil {
+		t.Fatalf("cleanup with a tenant-a REST session: %v", err)
+	}
+	if got := resp.GetDeletedCount(); got != 1 {
+		t.Fatalf("deleted = %d, want 1", got)
+	}
+	if _, ok := spy.byID[credA.ID]; ok {
+		t.Fatalf("tenant-a's expired credential %d survived the cleanup", credA.ID)
+	}
+	requireEABStoredNoSweep(t, spy, credB.ID)
+}
+
+// A tenant-bound REST cleanup naming no tenant never runs the store-wide
+// cleanup, whatever it answers (the answer is the owner's open question).
+func TestEABGRPCService_RESTSession_CleanupNoTenantNeverStoreWide(t *testing.T) {
+	service, spy, credB := newEABCleanupSpyFixture(t)
+
+	_, _ = service.CleanupExpiredCredentials(restSessionContext("tenant-a"),
+		&platformv1.CleanupExpiredEABCredentialsRequest{})
+	requireEABStoredNoSweep(t, spy, credB.ID)
 }
 
 func TestEABGRPCService_SystemTenantAndOperatorSeeEveryTenant(t *testing.T) {
