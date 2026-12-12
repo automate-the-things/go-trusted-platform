@@ -29,3 +29,13 @@ func TestDisklessNBDSteps_ConfigFetchUsesEnrollIdentity(t *testing.T) {
 		t.Errorf("Config.Fetcher = %T, want the IDevID mTLS *HTTPDeviceConfigFetcher", cfg.Fetcher)
 	}
 }
+
+// TestDisklessNBDSteps_OverlayIsKernelWireGuard proves boot wires the overlay
+// step to the kernel WireGuard tunnel, so the attach no longer stops at an
+// unwired overlay.
+func TestDisklessNBDSteps_OverlayIsKernelWireGuard(t *testing.T) {
+	steps := disklessNBDSteps()
+	if _, ok := steps.Overlay.(*platforminitrd.WireGuardOverlayTunnel); !ok {
+		t.Fatalf("Overlay = %T, want *WireGuardOverlayTunnel", steps.Overlay)
+	}
+}
