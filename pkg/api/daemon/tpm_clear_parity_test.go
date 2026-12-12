@@ -44,7 +44,12 @@ func plain(v *secretvalue.SecretValue) string {
 	if v == nil {
 		return ""
 	}
-	return string(v.Bytes())
+	var s string
+	_ = v.WithBytes(func(b []byte) error {
+		s = string(b)
+		return nil
+	})
+	return s
 }
 
 // clearTPM is an owned TPM: its config holds the SO PIN as the owner and

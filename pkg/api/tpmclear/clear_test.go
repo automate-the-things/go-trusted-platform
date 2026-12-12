@@ -67,7 +67,12 @@ func plain(v *secretvalue.SecretValue) string {
 	if v == nil {
 		return ""
 	}
-	return string(v.Bytes())
+	var s string
+	_ = v.WithBytes(func(b []byte) error {
+		s = string(b)
+		return nil
+	})
+	return s
 }
 
 func TestClear_SuccessEmptiesOwnerAndEndorsementAuth(t *testing.T) {

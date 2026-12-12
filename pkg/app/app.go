@@ -3206,7 +3206,12 @@ func (app *App) ImportEndorsementKeyCertificate(ctx context.Context) (*x509.Cert
 			// Get hierarchy auth from config since ekAttrs from KeyAttributes() doesn't include it
 			var hierarchyAuth []byte
 			if !hierarchyAuthEmpty(app.TPMConfig.EK.HierarchyAuth) {
-				hierarchyAuth = app.TPMConfig.EK.HierarchyAuth.Bytes()
+				if err := app.TPMConfig.EK.HierarchyAuth.WithBytes(func(b []byte) error {
+					hierarchyAuth = append([]byte(nil), b...)
+					return nil
+				}); err != nil {
+					return nil, err
+				}
 			} else if ekAttrs.TPMAttributes != nil && ekAttrs.TPMAttributes.HierarchyAuth != nil {
 				hierarchyAuth = ekAttrs.TPMAttributes.HierarchyAuth.Bytes()
 			}
