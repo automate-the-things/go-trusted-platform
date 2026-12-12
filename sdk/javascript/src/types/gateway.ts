@@ -306,6 +306,65 @@ export interface ListIPAMPoolsResponse {
 }
 
 /**
+ * Body of a pool create or update on the web service's IPAM router
+ * (`IPAMPoolRequest` in pkg/webservice/v1/rest/gateway/ipam.go). This is the
+ * router's own snake_case JSON, not the proto JSON `IPAMPool` mirrors.
+ *
+ * On update, an omitted `reserved`, `range_start` or `range_end` keeps the
+ * pool's value; an empty list or `''` clears it.
+ */
+export interface IPAMPoolWriteRequest {
+  id?: string;
+  name?: string;
+  cidr?: string;
+  gateway?: string;
+  zone?: string;
+  description?: string;
+  default_lease_duration_nanos?: number;
+  inactivity_timeout_nanos?: number;
+  reserved?: string[];
+  range_start?: string;
+  range_end?: string;
+}
+
+/**
+ * One pool as the web service's IPAM router returns it (`IPAMPoolResponse`
+ * in pkg/webservice/v1/rest/gateway/ipam.go).
+ */
+export interface IPAMPoolRecord {
+  id: string;
+  name: string;
+  cidr: string;
+  gateway?: string;
+  zone?: string;
+  description?: string;
+  total: number;
+  allocated: number;
+  available: number;
+  default_lease_duration_nanos?: number;
+  inactivity_timeout_nanos?: number;
+  reserved?: string[];
+  range_start?: string;
+  range_end?: string;
+  /** RFC 3339 timestamp */
+  created_at?: string;
+  /** RFC 3339 timestamp */
+  updated_at?: string;
+}
+
+/**
+ * Result of a pool delete on the web service's IPAM router
+ * (`IPAMActionResponse` in pkg/webservice/v1/rest/gateway/ipam.go).
+ */
+export interface IPAMPoolActionResponse {
+  resource_id: string;
+  resource_type: string;
+  action: string;
+  success: boolean;
+  message?: string;
+}
+
+/**
  * Allocate IP response
  */
 export interface AllocateIPResponse {
@@ -513,6 +572,55 @@ export interface GatewaySnapshotPipeline {
  */
 export interface ListGatewayStateResponse {
   gateways: GatewaySnapshot[];
+}
+
+/**
+ * Every reported gateway's snapshot, read through the GatewayService
+ * `ListGatewaySnapshots` RPC on `GET /api/v1/gateway/snapshots`.
+ *
+ * The route answers protojson; `GatewayService.listSnapshots` hands each
+ * snapshot back in the snake_case {@link GatewaySnapshot} shape the store
+ * read (`listState`) answers, so one renderer serves both.
+ */
+export interface ListGatewaySnapshotsResponse {
+  snapshots: GatewaySnapshot[];
+}
+
+/**
+ * One gateway's snapshot, read through the `GetGatewaySnapshot` RPC on
+ * `GET /api/v1/gateway/snapshots/{gateway_id}`, normalised as in
+ * {@link ListGatewaySnapshotsResponse}.
+ */
+export interface GetGatewaySnapshotResponse {
+  snapshot?: GatewaySnapshot;
+}
+
+/**
+ * One VTEP the gateway's overlay admitted, as the web service answers it on
+ * `/api/v1/sdn/gateway/overlay/vteps[/{vtep}]`: protojson of the proto
+ * `GatewayAdmittedVTEP`, so camelCase, and the 64-bit ids as decimal strings.
+ */
+export interface GatewayAdmittedVTEP {
+  vtep: string;
+  deviceId?: string;
+  hostId?: string;
+  serial?: string;
+  hostname?: string;
+  allocationId?: string;
+  baselineSource?: string;
+  profileId?: string;
+  /** RFC 3339 time of the admission verdict; null when none is recorded. */
+  verdictAt?: string | null;
+}
+
+/** Answer of `GET /api/v1/sdn/gateway/overlay/vteps`. */
+export interface ListGatewayAdmittedVTEPsResponse {
+  vteps: GatewayAdmittedVTEP[];
+}
+
+/** Answer of `GET /api/v1/sdn/gateway/overlay/vteps/{vtep}`. */
+export interface GetGatewayAdmittedVTEPResponse {
+  vtep?: GatewayAdmittedVTEP;
 }
 
 /**

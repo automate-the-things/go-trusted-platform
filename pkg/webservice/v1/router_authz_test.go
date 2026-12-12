@@ -1578,6 +1578,10 @@ func TestGatewayOperatorRoutes_AreRegisteredAndGated(t *testing.T) {
 		"POST /api/v1/gateway/ipam/allocations",
 		"GET /api/v1/gateway/state",
 		"DELETE /api/v1/gateway/state/{id}",
+		"GET /api/v1/gateway/snapshots",
+		"GET /api/v1/gateway/snapshots/{gateway_id}",
+		"GET /api/v1/sdn/gateway/overlay/vteps",
+		"GET /api/v1/sdn/gateway/overlay/vteps/{vtep}",
 	} {
 		require.True(t, registered[want],
 			"%s did not register; the gate assertion below would be vacuous", want)
@@ -1590,6 +1594,10 @@ func TestGatewayOperatorRoutes_AreRegisteredAndGated(t *testing.T) {
 		{"set gateway mode", http.MethodPost, "/api/v1/gateway/mode"},
 		{"fleet state list", http.MethodGet, "/api/v1/gateway/state"},
 		{"clear gateway record", http.MethodDelete, "/api/v1/gateway/state/g1"},
+		{"snapshot list", http.MethodGet, "/api/v1/gateway/snapshots"},
+		{"snapshot get", http.MethodGet, "/api/v1/gateway/snapshots/g1"},
+		{"admitted vtep list", http.MethodGet, "/api/v1/sdn/gateway/overlay/vteps"},
+		{"admitted vtep get", http.MethodGet, "/api/v1/sdn/gateway/overlay/vteps/10.20.0.1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, http.StatusUnauthorized, probe(router, tc.method, tc.path))

@@ -275,20 +275,20 @@ The platformctl view gates each control on the connection only; the daemon's per
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
 | `GatewayService.GetGatewayStatus` | - | `(dashboard)/networking/gateway/page.tsx` | - | `networking.spec.ts` | covered |
-| `GatewayService.SetGatewayMode` | - | - | - | - | missing |
-| `GatewayService.GetGatewaySnapshot` | - | - | - | - | missing |
-| `GatewayService.ListGatewaySnapshots` | - | - | - | - | missing |
-| `GatewayService.GetGatewayAdmittedVTEP` | - | - | - | - | missing |
-| `GatewayService.ListGatewayAdmittedVTEPs` | - | - | - | - | missing |
+| `GatewayService.SetGatewayMode` | `POST /api/v1/gateway/mode` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
+| `GatewayService.GetGatewaySnapshot` | `GET /api/v1/gateway/snapshots/{gateway_id}` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
+| `GatewayService.ListGatewaySnapshots` | `GET /api/v1/gateway/snapshots` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
+| `GatewayService.GetGatewayAdmittedVTEP` | `GET /api/v1/sdn/gateway/overlay/vteps/{vtep}` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
+| `GatewayService.ListGatewayAdmittedVTEPs` | `GET /api/v1/sdn/gateway/overlay/vteps` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
 | `GatewayService.GetBGPStatus` | `GET /bgp/status` | `(dashboard)/networking/gateway/page.tsx` | - | `networking.spec.ts` | covered |
 | `GatewayService.ListBGPPeers` | `GET /bgp/peers` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | gated-off: BGP speaker not wired into platformd (docs/gateway/api.md §3) |
 | `GatewayService.AnnouncePrefix` | `POST /bgp/prefixes` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | gated-off: BGP speaker not wired into platformd (docs/gateway/api.md §3) |
 | `GatewayService.WithdrawPrefix` | `DELETE /bgp/prefixes` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | gated-off: BGP speaker not wired into platformd (docs/gateway/api.md §3) |
 | `GatewayService.ListAnnouncedPrefixes` | `GET /bgp/prefixes` | `(dashboard)/networking/gateway/page.tsx` | - | `networking.spec.ts` | covered |
-| `GatewayService.CreateIPAMPool` | - | `(dashboard)/networking/gateway/page.tsx` (read-only) | - | - | partial |
-| `GatewayService.GetIPAMPool` | - | - | - | - | missing |
-| `GatewayService.UpdateIPAMPool` | - | `(dashboard)/networking/gateway/page.tsx` (read-only) | - | - | partial |
-| `GatewayService.DeleteIPAMPool` | - | `(dashboard)/networking/gateway/page.tsx` (read-only) | - | - | partial |
+| `GatewayService.CreateIPAMPool` | `POST /api/v1/sdn/gateway/ipam/pools` | `(dashboard)/networking/ipam/page.tsx` | - | `real-server/ipam.spec.ts` | covered |
+| `GatewayService.GetIPAMPool` | `GET /api/v1/sdn/gateway/ipam/pools/{id}` | `(dashboard)/networking/ipam/page.tsx` | - | `real-server/ipam.spec.ts` | covered |
+| `GatewayService.UpdateIPAMPool` | `PUT /api/v1/sdn/gateway/ipam/pools/{id}` | `(dashboard)/networking/ipam/page.tsx` | - | `real-server/ipam.spec.ts` | covered |
+| `GatewayService.DeleteIPAMPool` | `DELETE /api/v1/sdn/gateway/ipam/pools/{id}` | `(dashboard)/networking/ipam/page.tsx` | - | `real-server/ipam.spec.ts` | covered |
 | `GatewayService.ListIPAMPools` | `GET /ipam/pools` | `(dashboard)/networking/gateway/page.tsx` | - | `networking.spec.ts` | covered |
 | `GatewayService.AllocateIP` | `POST /ipam/allocations` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
 | `GatewayService.ReleaseIP` | `DELETE /ipam/allocations` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | covered |
@@ -748,7 +748,7 @@ The platformctl view gates each control on the connection only; the daemon's per
 | DeviceService | 32 | 29 | 0 | 0 | 3 | 0 |
 | EABService | 11 | 0 | 11 | 0 | 0 | 0 |
 | FIDO2Service | 5 | 0 | 0 | 0 | 5 | 0 |
-| GatewayService | 29 | 7 | 6 | 16 | 0 | 0 |
+| GatewayService | 29 | 16 | 3 | 10 | 0 | 0 |
 | PlatformIAMService | 41 | 23 | 8 | 7 | 0 | 3 |
 | IDevIDService | 20 | 20 | 0 | 0 | 0 | 0 |
 | InvitationService | 7 | 7 | 0 | 0 | 0 | 0 |
@@ -771,7 +771,7 @@ The platformctl view gates each control on the connection only; the daemon's per
 | TPMService | 31 | 31 | 0 | 0 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 14 | 8 | 0 | 1 | 0 |
-| **Total** | **532** | **323** | **44** | **78** | **53** | **34** |
+| **Total** | **532** | **332** | **41** | **72** | **53** | **34** |
 
 ## Proposed slices
 
@@ -790,7 +790,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 11. **DeviceService (1/2): Device, DeviceBySerial, Profile, ProfileByMACAddress, ProfileBySerial, MatchingProfile…**: 14 operations, now covered or not-UI (#2048): UpdateDevice, CountDevices and FindDeviceBySerial by `real-server/devices.spec.ts`; AttestDevice and RecordAttestationCertificate by `real-server/device-attestation.spec.ts`; ActivateDevice by `real-server/device-activate.spec.ts`; UpdateProfile and CountProfiles by `real-server/device-profiles.spec.ts`; FindProfileByMACAddress, FindProfileBySerial and FindMatchingProfile by `real-server/device-lookup.spec.ts`; GetProfile, BootCertificate and BootDelivery are not-UI machine-facing routes. FindConfigForDevice, AssignProfileToDevice and UnassignProfileFromDevice stay with slice 12.
 12. **DeviceService (2/2): Template, ProfileFromTemplate, ConfigForDevice, ProfileToDevice, ProfileFromDevice**: 0 operations left: all 8 operations of #2049 are covered (CreateTemplate, GetTemplate, UpdateTemplate, DeleteTemplate and CreateProfileFromTemplate by the (dashboard)/devices/templates pages, UpdateTemplate on (dashboard)/devices/templates/[id]/edit/page.tsx, visited by real-server/device-templates.spec.ts; FindConfigForDevice by (dashboard)/devices/lookup/page.tsx, visited by real-server/device-find-config.spec.ts; AssignProfileToDevice and UnassignProfileFromDevice by (dashboard)/devices/profiles/page.tsx, visited by real-server/device-profile-assign.spec.ts) through the SDK DeviceService.
 13. **EABService: Credential, CredentialByKeyID, CredentialQRCode, EnrollmentURL, CredentialUsed, ExpiredCredential**: 11 operations left (0 missing, 11 partial), pending the server-capabilities gate: #2050 slice 1 covered CreateCredential, GetCredential, ListCredentials, RevokeCredential and DeleteCredential, slice 2 covered GetCredentialByKeyID, ValidateCredential, GetCredentialQRCode and GetEnrollmentURL (`(dashboard)/ca/eab/page.tsx`, `real-server/eab.spec.ts`), and slice 3 covered MarkCredentialUsed and CleanupExpiredCredentials (`(dashboard)/ca/eab/page.tsx`, `real-server/eab.spec.ts`). All eleven are partial: the platformctl view gates on the connection only, not on the server's per-operation capability answer (no Go SDK capabilities client yet).
-14. **GatewayService (1/2): GatewayMode, GatewaySnapshot, GatewayAdmittedVTEP, BGPPeer, Prefix, IPAMPool…**: 15 operations (12 missing, 3 partial): SetGatewayMode, GetGatewaySnapshot, ListGatewaySnapshots, GetGatewayAdmittedVTEP, ListGatewayAdmittedVTEPs, ListBGPPeers, AnnouncePrefix, WithdrawPrefix, CreateIPAMPool, GetIPAMPool, UpdateIPAMPool, DeleteIPAMPool, AllocateIP, ReleaseIP, ListAllocations.
+14. **GatewayService (1/2): GatewayMode, GatewaySnapshot, GatewayAdmittedVTEP, BGPPeer, Prefix, IPAMPool…**: 3 operations (0 missing, 3 partial): #2051 PR 1 covered CreateIPAMPool, GetIPAMPool, UpdateIPAMPool and DeleteIPAMPool (`(dashboard)/networking/ipam/page.tsx`, `real-server/ipam.spec.ts`), #2051 PR 2 covered GetGatewaySnapshot, ListGatewaySnapshots, GetGatewayAdmittedVTEP and ListGatewayAdmittedVTEPs (`(dashboard)/networking/gateway/page.tsx`, `real-server/gateway.spec.ts`), #2051 PR 3 covered SetGatewayMode (the same page and spec), and AllocateIP, ReleaseIP and ListAllocations were covered before them; open: ListBGPPeers, AnnouncePrefix, WithdrawPrefix.
 15. **GatewayService (2/2): VIP, VIPBackend, LBStatus, NAT64Status, PerfFlow, PerfDatapath…**: 10 operations (10 missing, 0 partial): AddVIP, RemoveVIP, GetVIP, ListVIPs, SetVIPBackends, GetLBStatus, GetNAT64Status, GetPerfFlows, GetPerfDatapath, GetPerfConntrack.
 16. **PlatformIAMService (1/2): Group, GroupMember, Permission, Token, Tenant**: 8 operations (5 missing, 3 partial): CreateGroup, GetGroup, UpdateGroup, CreateToken, RevokeToken, VerifyToken, GetTenant, UpdateTenant. Reclassified by #2053 (6 operations): CreateTenant, ListTenants and DeleteTenant are covered by (dashboard)/iam/tenants/page.tsx; AddGroupMember, RemoveGroupMember and CheckPermission have their controls in (dashboard)/iam/groups/[id]/group-detail-client.tsx and (dashboard)/iam/permissions/page.tsx but are blocked: integration on the embedded backend; all six are visited by real-server/iam-groups-members.spec.ts.
 17. **PlatformIAMService (2/2): Policy, App**: 7 operations (2 missing, 5 partial): CreatePolicy, GetPolicy, UpdatePolicy, ValidatePolicy, TestPolicy, GetApp, UpdateApp.

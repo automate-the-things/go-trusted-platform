@@ -21,8 +21,10 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { isServiceNotConfigured } from 'trusted-platform-sdk';
-import { useGateway, useApi, useToast, useReportedGateways } from '@/hooks';
+import { useGateway, useApi, useToast, useGatewaySnapshots, useGatewaySnapshot } from '@/hooks';
 import { GatewaySnapshotDetail } from '@/components/features/networking/gateway-snapshot-detail';
+import { GatewayAdmittedVTEPsCard } from '@/components/features/networking/gateway-admitted-vteps';
+import { GatewayModeControl } from '@/components/features/networking/gateway-mode-control';
 import { Gated } from '@/components/features/capabilities/gated';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -40,18 +42,20 @@ export default function APIGatewayPage() {
   const { toast } = useToast();
   const gateway = useGateway();
 
-  // Reported gateways consume /api/v1/gateway/state — the platform
-  // control-plane surface that gatewayd POSTs telemetry into. This
-  // path is independent of the SDK GatewayService gRPC calls below;
-  // the data flows regardless of whether the gRPC backend is
-  // reachable, so the WebUI stays useful even when gatewayd hasn't
-  // attached itself to the in-process service.
+  // Reported gateways are the snapshots gatewayd POSTs into the control
+  // plane, read through GatewayService.listSnapshots (ListGatewaySnapshots,
+  // #2051) behind its capability. The fleet view stays useful even when
+  // this node runs no local gateway service.
   const {
     gateways: reportedGateways,
     isLoading: reportedLoading,
     error: reportedError,
+    withheld: reportedWithheld,
+    notConfigured: reportedNotConfigured,
     refetch: fetchReportedGateways,
-  } = useReportedGateways({ refreshMs: 30_000 });
+  } = useGatewaySnapshots({ refreshMs: 30_000 });
+  // Bumped by Refresh so the selected snapshot and admitted VTEPs reread.
+  const [refreshKey, setRefreshKey] = React.useState(0);
 
   // The datapath detail below shows one gateway at a time: the operator
   // picks a row, and the sections rendered are the ones that gateway's
@@ -59,6 +63,9 @@ export default function APIGatewayPage() {
   const [selectedGatewayId, setSelectedGatewayId] = React.useState<string | null>(null);
   const selectedGateway =
     reportedGateways.find((g) => g.gateway_id === selectedGatewayId) ?? reportedGateways[0] ?? null;
+  // The selected gateway's detail is its own GetGatewaySnapshot read; the
+  // list row stands in until that answers.
+  const { snapshot: selectedSnapshot } = useGatewaySnapshot(selectedGateway?.gateway_id, refreshKey);
 
   // Fetch gateway status
   const {
@@ -337,6 +344,7 @@ export default function APIGatewayPage() {
 
   const fetchData = () => {
     void fetchReportedGateways();
+    setRefreshKey((k) => k + 1);
     refetchStatus();
     refetchBGPStatus();
     refetchPrefixes();
@@ -376,28 +384,37 @@ export default function APIGatewayPage() {
           <CardTitle>Reported Gateways</CardTitle>
           <CardDescription>
             Live telemetry posted by each gatewayd via{' '}
-            <code className="font-mono text-xs">POST /api/v1/gateway/telemetry</code>.
+            <code className="font-mono text-xs">POST /api/v1/gateway/telemetry</code>, read through{' '}
+            <code className="font-mono text-xs">GET /api/v1/gateway/snapshots</code>.
             Updates every 30 seconds.
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {reportedLoading && reportedGateways.length === 0 ? (
+          {reportedWithheld ? (
+            <p data-testid="reported-gateways-withheld" className="text-sm text-muted-foreground py-4">
+              Reported gateways are not offered by this server: {reportedWithheld}
+            </p>
+          ) : reportedLoading && reportedGateways.length === 0 ? (
             <p className="text-sm text-muted-foreground py-4">
               <Loader2 className="inline-block h-4 w-4 animate-spin mr-2" />
               Loading reported gateways…
             </p>
+          ) : reportedError && reportedNotConfigured ? (
+            <p data-testid="reported-gateways-not-configured" className="text-sm text-muted-foreground py-4">
+              The gateway service is not configured on this control plane: {reportedError}
+            </p>
           ) : reportedError ? (
-            <p className="text-sm text-destructive">
+            <p data-testid="reported-gateways-error" className="text-sm text-destructive">
               Failed to load: {reportedError}
             </p>
           ) : reportedGateways.length === 0 ? (
-            <p className="text-sm text-muted-foreground py-4">
+            <p data-testid="reported-gateways-empty" className="text-sm text-muted-foreground py-4">
               No gatewayd processes have reported yet. Start gatewayd
               with the platform CP base URL in its config to populate
               this view.
             </p>
           ) : (
-            <Table>
+            <Table data-testid="reported-gateways-table">
               <TableHeader>
                 <TableRow>
                   <TableHead>Gateway ID</TableHead>
@@ -452,7 +469,9 @@ export default function APIGatewayPage() {
         </CardContent>
       </Card>
 
-      {selectedGateway && <GatewaySnapshotDetail snapshot={selectedGateway} />}
+      {selectedGateway && <GatewaySnapshotDetail snapshot={selectedSnapshot ?? selectedGateway} />}
+      <GatewayAdmittedVTEPsCard gatewayId={selectedGateway?.gateway_id} reloadKey={refreshKey} />
+      <GatewayModeControl />
 
       {allUnavailable ? (
         <Card>
