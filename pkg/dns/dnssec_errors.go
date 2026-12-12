@@ -59,6 +59,10 @@ var (
 	// ErrInvalidAlgorithm is returned when an unsupported algorithm is specified.
 	ErrInvalidAlgorithm = errors.New("dnssec: invalid or unsupported algorithm")
 
+	// ErrKeyTagZero is returned when every key generated for a zone had key
+	// tag 0, which cannot sign.
+	ErrKeyTagZero = errors.New("dnssec: every generated key had key tag 0")
+
 	// ErrKeyGenerationFailed is returned when key generation fails.
 	ErrKeyGenerationFailed = errors.New("dnssec: key generation failed")
 
