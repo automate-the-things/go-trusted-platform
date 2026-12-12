@@ -106,7 +106,9 @@ func failureIssueFindings(wf ciWorkflow) []error {
 
 	var others []string
 	for _, j := range wf.Jobs {
-		if j.ID != failureIssueJob {
+		// ci-template v1.85 (#3026): the publish jobs run on a main push
+		// only, never on the schedule this caller runs on.
+		if j.ID != failureIssueJob && !publishJobIDs[j.ID] {
 			others = append(others, j.ID)
 		}
 	}

@@ -532,7 +532,7 @@ func TestPhase35Provider_LUKSDelegation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("LUKSEnrollRecovery: %v", err)
 	}
-	if _, err := p.LUKSRemoveKey(ctx, map[string]interface{}{"device": "/dev/x", "slot": float64(2)}); err != nil {
+	if _, err := p.LUKSRemoveKey(ctx, map[string]interface{}{"device": "/dev/x", "slot": float64(2), "confirm": true}); err != nil {
 		t.Fatalf("LUKSRemoveKey: %v", err)
 	}
 	if lb.removeHit != 1 {

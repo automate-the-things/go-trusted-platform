@@ -122,6 +122,8 @@ func runnerProblems(body []byte) []string {
 		case isFailureIssueRunner(j):
 			// ci-template v1.81: the failure-issue caller runs no runner of
 			// its own; failure-issue.yml's job is hosted.
+		case j.name == forgejoPublishJob:
+			// ci-template v1.85: Forgejo only, never on a GitHub runner.
 		case j.runsOn == nil:
 			problems = append(problems, where+" has no runs-on")
 		case j.runsOn.Kind != yaml.ScalarNode:
@@ -149,7 +151,10 @@ func runnerProblems(body []byte) []string {
 		// A self-hosted runner is persistent: fork pull requests must
 		// never reach it, so the job's if: carries the same-repository guard.
 		if j.runsOn != nil && (j.runsOn.Kind != yaml.ScalarNode || (j.runsOn.Value != hostedRunner && !isSelectionRunsOn(j.runsOn.Value) && !isPoolPreflight(j) && !isHostedGitleaks(j))) &&
-			!strings.Contains(j.cond, sameRepoExpr) {
+			!strings.Contains(j.cond, sameRepoExpr) &&
+			// ci-template v1.85: the Forgejo publish job runs on a main push
+			// only, which no fork pull request reaches.
+			(j.name != forgejoPublishJob || !strings.Contains(j.cond, forgejoPublishMainPush)) {
 			problems = append(problems, where+": self-hosted runner without the fork guard")
 		}
 	}
@@ -371,7 +376,21 @@ var selectionRunsOn = map[string]string{
 	"template-harness":  hostedRunner,   // v1.78: hosted on every event, as preflight
 	"gitleaks":          gitleaksRunsOn, // v1.80: hosted on github.com, PR diff only
 	"ci-gate":           selectionGate,
+	// ci-template v1.85 (#3026): the toolchain image is built once, and the
+	// integration image published, on a hosted runner on github.com.
+	"toolchain":                 hostedRunner,
+	"publish-integration-image": hostedRunner,
 }
+
+// forgejoPublishJob is ci-template v1.85's Forgejo publish job (#3026). Its
+// `if:` holds it off github.com, so it runs on the Forgejo release runner's
+// label list and never on a GitHub runner: the hosted-first rule and the
+// v1.48 selection do not apply to it.
+const forgejoPublishJob = "publish-images"
+
+// forgejoPublishMainPush is the part of forgejoPublishJob's `if:` that holds
+// it to a main push, its fork guard.
+const forgejoPublishMainPush = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 
 // isSelectionRunsOn reports whether runsOn is one of the v1.48 forms.
 func isSelectionRunsOn(runsOn string) bool {
@@ -404,6 +423,9 @@ func selectionProblems(body []byte) []string {
 		// ci-template v1.81: the failure-issue caller reads no selection; it
 		// has no runs-on, and failure-issue.yml's job is hosted.
 		if uses := mapValue(job, "uses"); uses != nil && isFailureIssueRunner(runnerJob{name: name, uses: uses.Value, runsOn: mapValue(job, "runs-on"), steps: mapValue(job, "steps") != nil}) {
+			continue
+		}
+		if name == forgejoPublishJob {
 			continue
 		}
 		want, known := selectionRunsOn[name]
