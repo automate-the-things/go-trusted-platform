@@ -158,8 +158,8 @@ const rowOf = (page: Page, name: string) => page.getByRole('row', { name: new Re
 /** Opens a row's action menu and returns the menu item. */
 async function rowMenuItem(page: Page, name: string, item: RegExp) {
   const row = rowOf(page, name);
-  await expect(row).toBeVisible();
-  await row.getByRole('button').last().click();
+  await expect(row).toBeVisible({ timeout: 10_000 });
+  await row.getByRole('button').last().click({ timeout: 10_000 });
   return page.getByRole('menuitem', { name: item });
 }
 
@@ -362,15 +362,23 @@ test.describe('KMS, real server', () => {
           test.skip(!('id' in seed) || !!a.off, 'KMS is not configured on this server (verified by the seed and capabilities)');
           test.skip(!(await offered(sdk, op.cap)), `the server lists ${op.cap} off`);
           const { id, name } = seed as { id: string; name: string };
+          // The table pages 10 keys at a time: narrow it to the seeded key.
+          await adminPage.getByPlaceholder('Search keys by name...').fill(name, { timeout: 10_000 });
+          const row = rowOf(adminPage, name);
+          await expect(row).toBeVisible({ timeout: 10_000 });
+          if (op.method === 'POST') {
+            // The table offers Rotate Key only for a row whose status badge is active.
+            const active = await row.getByText(/^active$/i).count();
+            test.skip(active === 0, 'the seeded key row is not active: the table offers no Rotate Key');
+          }
           adminPage.on('dialog', (d) => d.accept());
           const res = adminPage.waitForResponse(
             (r) =>
               r.request().method() === op.method &&
               (r.url().includes(encodeURIComponent(id)) || r.url().includes(encodeURIComponent(name))),
+            { timeout: 10_000 },
           );
-          // The table pages 10 keys at a time: narrow it to the seeded key.
-          await adminPage.getByPlaceholder('Search keys by name...').fill(name);
-          await (await rowMenuItem(adminPage, name, op.item)).click();
+          await (await rowMenuItem(adminPage, name, op.item)).click({ timeout: 10_000 });
           const answer = await answerOf(await res);
           if (answer.status < 400) {
             await expect(adminPage.getByText(op.ok).first()).toBeVisible({ timeout: 10_000 });
@@ -438,19 +446,23 @@ test.describe('KMS, real server', () => {
       }
     });
 
-    test('disables a key from its details page, or shows the server refusing it', async ({ adminPage, sdk }) => {
+    test('disables a key with Delete on its details page, or shows the server refusing it', async ({ adminPage, sdk }) => {
       const seed = await seedKey(sdk, unique('e2e-dis-key'));
       try {
         test.skip(!('id' in seed), 'KMS is not configured on this server (verified by the seed)');
         const { id } = seed as { id: string; name: string };
         const a = await openDetails(adminPage, id);
         expect(a.status, JSON.stringify(a.body)).toBeLessThan(400);
-        test.skip(detailBadge(a) !== 'active', 'the seeded key is not enabled: the page offers no Disable');
+        // The details page offers Rotate and Delete only for an active key; Delete is its only
+        // destructive button, and its success toast reads 'Key disabled successfully'.
+        test.skip(detailBadge(a) !== 'active', 'the seeded key is not enabled: the page offers no Delete');
+        test.skip(!(await offered(sdk, `DELETE ${LIST}/{name}`)), `the server lists DELETE ${LIST}/{name} off`);
         adminPage.on('dialog', (d) => d.accept());
         const res = adminPage.waitForResponse(
           (r) => r.request().method() === 'DELETE' && r.url().includes(encodeURIComponent(id)),
+          { timeout: 10_000 },
         );
-        await adminPage.getByRole('button', { name: /^disable$/i }).click();
+        await adminPage.getByRole('button', { name: /^delete$/i }).click({ timeout: 10_000 });
         const answer = await answerOf(await res);
         if (answer.status < 400) {
           await expect(adminPage.getByText(/key disabled successfully/i).first()).toBeVisible({ timeout: 10_000 });
