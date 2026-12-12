@@ -38,6 +38,7 @@ const _ = grpc.SupportPackageIsVersion9
 const (
 	ProcessControlService_Status_FullMethodName   = "/gatewayd.ipc.v1.ProcessControlService/Status"
 	ProcessControlService_Snapshot_FullMethodName = "/gatewayd.ipc.v1.ProcessControlService/Snapshot"
+	ProcessControlService_SetPeers_FullMethodName = "/gatewayd.ipc.v1.ProcessControlService/SetPeers"
 )
 
 // ProcessControlServiceClient is the client API for ProcessControlService service.
@@ -52,6 +53,12 @@ type ProcessControlServiceClient interface {
 	Status(ctx context.Context, in *StatusRequest, opts ...grpc.CallOption) (*StatusResponse, error)
 	// Snapshot returns the child's gwstate.Snapshot.
 	Snapshot(ctx context.Context, in *SnapshotRequest, opts ...grpc.CallOption) (*SnapshotResponse, error)
+	// SetPeers replaces the services this process admits by registered
+	// identity (docs/gateway/supervisor.md (f), "Caller identity"): each
+	// connection binds at accept to the peer whose pidfs inode matches the
+	// connecting process's pidfd. Supervisor-only; the supervisor sends it
+	// before it asks the child's status and again on every launch and reap.
+	SetPeers(ctx context.Context, in *SetPeersRequest, opts ...grpc.CallOption) (*SetPeersResponse, error)
 }
 
 type processControlServiceClient struct {
@@ -82,6 +89,16 @@ func (c *processControlServiceClient) Snapshot(ctx context.Context, in *Snapshot
 	return out, nil
 }
 
+func (c *processControlServiceClient) SetPeers(ctx context.Context, in *SetPeersRequest, opts ...grpc.CallOption) (*SetPeersResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetPeersResponse)
+	err := c.cc.Invoke(ctx, ProcessControlService_SetPeers_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ProcessControlServiceServer is the server API for ProcessControlService service.
 // All implementations must embed UnimplementedProcessControlServiceServer
 // for forward compatibility.
@@ -94,6 +111,12 @@ type ProcessControlServiceServer interface {
 	Status(context.Context, *StatusRequest) (*StatusResponse, error)
 	// Snapshot returns the child's gwstate.Snapshot.
 	Snapshot(context.Context, *SnapshotRequest) (*SnapshotResponse, error)
+	// SetPeers replaces the services this process admits by registered
+	// identity (docs/gateway/supervisor.md (f), "Caller identity"): each
+	// connection binds at accept to the peer whose pidfs inode matches the
+	// connecting process's pidfd. Supervisor-only; the supervisor sends it
+	// before it asks the child's status and again on every launch and reap.
+	SetPeers(context.Context, *SetPeersRequest) (*SetPeersResponse, error)
 	mustEmbedUnimplementedProcessControlServiceServer()
 }
 
@@ -109,6 +132,9 @@ func (UnimplementedProcessControlServiceServer) Status(context.Context, *StatusR
 }
 func (UnimplementedProcessControlServiceServer) Snapshot(context.Context, *SnapshotRequest) (*SnapshotResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Snapshot not implemented")
+}
+func (UnimplementedProcessControlServiceServer) SetPeers(context.Context, *SetPeersRequest) (*SetPeersResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetPeers not implemented")
 }
 func (UnimplementedProcessControlServiceServer) mustEmbedUnimplementedProcessControlServiceServer() {}
 func (UnimplementedProcessControlServiceServer) testEmbeddedByValue()                               {}
@@ -167,6 +193,24 @@ func _ProcessControlService_Snapshot_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ProcessControlService_SetPeers_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetPeersRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ProcessControlServiceServer).SetPeers(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ProcessControlService_SetPeers_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ProcessControlServiceServer).SetPeers(ctx, req.(*SetPeersRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ProcessControlService_ServiceDesc is the grpc.ServiceDesc for ProcessControlService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -181,6 +225,10 @@ var ProcessControlService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Snapshot",
 			Handler:    _ProcessControlService_Snapshot_Handler,
+		},
+		{
+			MethodName: "SetPeers",
+			Handler:    _ProcessControlService_SetPeers_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

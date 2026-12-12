@@ -399,6 +399,12 @@ type DeviceProfile struct {
 	// EK matching is explicitly required.
 	EKCert string `yaml:"ek-cert,omitempty" json:"ek_cert,omitempty"`
 
+	// EKFirstUse marks a profile the bootstrap seeder created for a node
+	// whose EK was not known: config delivery accepts the first EK the node
+	// presents, pins it as EKCert and clears the flag. A profile without the
+	// flag and without EKCert is held to the required-EK default.
+	EKFirstUse bool `yaml:"ek-first-use,omitempty" json:"ek_first_use,omitempty"`
+
 	// MACAddress is the exact MAC address for non-TPM device identification.
 	MACAddress string `yaml:"mac-address,omitempty" json:"mac_address,omitempty"`
 
