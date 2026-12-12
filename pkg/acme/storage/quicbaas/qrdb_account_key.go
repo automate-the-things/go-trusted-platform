@@ -126,7 +126,7 @@ func (d *accountKeyDAO) SaveIfAbsent(ctx context.Context, account *trustedca.ACM
 // Delete removes the account and releases its key claim. The key is read
 // from the stored account, so a caller may pass an entity with the ID only.
 func (d *accountKeyDAO) Delete(ctx context.Context, account *trustedca.ACMEAccountEntity) error {
-	stored, getErr := d.createOnceDAO.Get(ctx, account.EntityID())
+	stored, getErr := d.Get(ctx, account.EntityID())
 	if err := d.createOnceDAO.Delete(ctx, account); err != nil {
 		return err
 	}
