@@ -18,6 +18,9 @@ import { DEFAULT_SETTABLE_STATE, RESERVED_STATES_HINT, SETTABLE_STATES } from '.
 /** The provisioning states an operator can set (UpdateState); see pxe-states. */
 export const PROVISIONING_STATES: ProvisioningState[] = SETTABLE_STATES;
 
+/** The reason a Set state from this dialog records in the provisioning event; the device page sends the operator's. */
+export const SET_STATE_REASON = 'Set from the PXE console';
+
 export interface PXEDeviceDialogProps {
   /** The device to show, by id (GetDevice). */
   deviceId?: string;
@@ -139,7 +142,7 @@ export function PXEDeviceDialog({ deviceId, mac, open, onOpenChange, onChanged }
     if (!pending || !id) return;
     if (pending.kind === 'state') {
       const state = pending.state;
-      void write('Device state updated', () => pxe.updateState({ deviceId: id, state }));
+      void write('Device state updated', () => pxe.updateState({ deviceId: id, state, reason: SET_STATE_REASON }));
     } else {
       const certificateSerial = pending.serial;
       void write('Device marked enrolled', () => pxe.setDeviceEnrolled({ deviceId: id, certificateSerial }));

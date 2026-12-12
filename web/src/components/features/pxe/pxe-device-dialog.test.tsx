@@ -143,7 +143,7 @@ describe('PXEDeviceDialog', () => {
 
     await waitFor(() => expect(count(sent, 'PUT', '/api/v1/pxe/devices/d1/state')).toBe(1));
     const put = sent.find((r) => r.method === 'PUT' && r.path === '/api/v1/pxe/devices/d1/state');
-    expect(put?.body).toMatchObject({ state: 'PROVISIONING_STATE_BOOTING' });
+    expect(put?.body).toMatchObject({ state: 'PROVISIONING_STATE_BOOTING', reason: 'Set from the PXE console' });
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
   });
 
