@@ -132,8 +132,8 @@ func luksCases() []phase35Case {
 		},
 		{
 			method: platformv1.LUKSService_RemoveKey_FullMethodName, opcode: quicwire.OpLUKSCategory, subOp: quicwire.LUKSSubRemoveKey,
-			request:  &platformv1.LUKSRemoveKeyRequest{Device: "/dev/sda2", Slot: 3},
-			wantWire: &quicwire.LUKSRemoveKeyReq{Device: "/dev/sda2", Slot: 3},
+			request:  &platformv1.LUKSRemoveKeyRequest{Device: "/dev/sda2", Slot: 3, Confirm: true},
+			wantWire: &quicwire.LUKSRemoveKeyReq{Device: "/dev/sda2", Slot: 3, Confirm: true},
 			wireResp: &quicwire.LUKSRemoveKeyResp{Removed: true},
 			reply:    &platformv1.LUKSRemoveKeyResponse{},
 			check: func(t *testing.T, r interface{}) {

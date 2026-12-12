@@ -159,15 +159,15 @@ Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.
 | `ComputeService.StartContainer` | `POST /containers/{id}/start` | `(dashboard)/compute/containers/page.tsx` | - | `real-server/compute-port.spec.ts` | covered |
 | `ComputeService.StopContainer` | `POST /containers/{id}/stop` | `(dashboard)/compute/containers/page.tsx` | - | `real-server/compute-port.spec.ts` | covered |
 | `ComputeService.DeleteContainer` | `DELETE /containers/{id}` | `(dashboard)/compute/containers/page.tsx` | - | `real-server/compute-port.spec.ts` | covered |
-| `ComputeService.GetContainer` | `GET /containers/{id}` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | covered |
+| `ComputeService.GetContainer` | `GET /containers/{id}` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | gated-off: the CI test daemon refuses CreateContainer, so the live container tests skip |
 | `ComputeService.ListContainers` | `GET /containers` | `(dashboard)/compute/containers/page.tsx` | - | `real-server/compute-port.spec.ts` | covered |
 | `ComputeService.AttachContainer` | - | - | - | - | not-UI: streaming plumbing |
-| `ComputeService.ExecContainer` | `POST /containers/{id}/exec` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | covered |
+| `ComputeService.ExecContainer` | `POST /containers/{id}/exec` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | gated-off: the CI test daemon refuses CreateContainer, so the live container tests skip |
 | `ComputeService.GetContainerLogs` | `GET /containers/{id}` | - | - | - | not-UI: streaming plumbing |
-| `ComputeService.GetContainerMetrics` | `GET /containers/{id}/metrics` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | covered |
+| `ComputeService.GetContainerMetrics` | `GET /containers/{id}/metrics` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | gated-off: the CI test daemon refuses CreateContainer, so the live container tests skip |
 | `ComputeService.AttestVM` | `POST /vms/{id}/attest` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-vm-detail.spec.ts` | covered |
 | `ComputeService.VerifyVMAttestation` | `POST /vms/{id}/attest/verify` | `(dashboard)/compute/vms/[id]/page.tsx` | - | `real-server/compute-vm-detail.spec.ts` | covered |
-| `ComputeService.AttestContainer` | `POST /containers/{id}/attest` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | covered |
+| `ComputeService.AttestContainer` | `POST /containers/{id}/attest` | `(dashboard)/compute/containers/[id]/page.tsx` | - | `real-server/compute-containers.spec.ts` | gated-off: the CI test daemon refuses CreateContainer, so the live container tests skip |
 
 ## ConfigDeliveryService (`configdelivery.proto`)
 
@@ -663,14 +663,14 @@ The platformctl view gates each control on the connection only; the daemon's per
 | `TPMService.Clear` | `POST /clear` | `(dashboard)/tpm/admin/page.tsx` | - | `real-server/tpm-admin.spec.ts` | covered |
 | `TPMService.GetCapabilities` | `GET /capabilities` | `(dashboard)/tpm/admin/page.tsx` | - | `real-server/tpm-admin.spec.ts` | covered |
 | `TPMService.GetPlatformAttributes` | `GET /platform` | `(dashboard)/tpm/admin/page.tsx` | - | `real-server/tpm-admin.spec.ts` | covered |
-| `TPMService.CreateEK` | `POST /ek` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts` | partial: destructive EK/SRK writes are not run against the shared real server (the spec stops at a dismissed confirm) |
+| `TPMService.CreateEK` | `POST /ek` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts` (TPM admin EK and SRK writes on the simulator) | covered |
 | `TPMService.GetEK` | `GET /ek` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
 | `TPMService.GetEKCertificate` | `GET /ek/certificate` | `(dashboard)/tpm/keys/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
-| `TPMService.ImportEKCertificate` | `POST /ek/certificate` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts` | partial: destructive EK/SRK writes are not run against the shared real server (the spec stops at a dismissed confirm) |
-| `TPMService.DeleteEK` | `DELETE /ek` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts` | partial: destructive EK/SRK writes are not run against the shared real server (the spec stops at a dismissed confirm) |
-| `TPMService.CreateSRK` | `POST /srk` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts` | partial: destructive EK/SRK writes are not run against the shared real server (the spec stops at a dismissed confirm) |
+| `TPMService.ImportEKCertificate` | `POST /ek/certificate` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts` (TPM admin EK and SRK writes on the simulator) | covered |
+| `TPMService.DeleteEK` | `DELETE /ek` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts` (TPM admin EK and SRK writes on the simulator) | covered |
+| `TPMService.CreateSRK` | `POST /srk` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts` (TPM admin EK and SRK writes on the simulator) | covered |
 | `TPMService.GetSRK` | `GET /srk` | `(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` | - | `tpm-attestation.spec.ts` | covered |
-| `TPMService.DeleteSRK` | `DELETE /srk` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts` | partial: destructive EK/SRK writes are not run against the shared real server (the spec stops at a dismissed confirm) |
+| `TPMService.DeleteSRK` | `DELETE /srk` | `(dashboard)/tpm/admin/page.tsx`<br>`(dashboard)/tpm/keys/page.tsx`<br>`(dashboard)/tpm/status/page.tsx` (read-only) | - | `real-server/tpm-admin.spec.ts` (TPM admin EK and SRK writes on the simulator) | covered |
 | `TPMService.CreateAK` | `POST /ak` | `(dashboard)/tpm/admin/page.tsx` | - | `real-server/tpm-admin.spec.ts` | covered |
 | `TPMService.GetAK` | `GET /ak` | `(dashboard)/tpm/credential/page.tsx` | - | `real-server/tpm-ops.spec.ts` | covered |
 | `TPMService.DeleteAK` | `DELETE /ak` | `(dashboard)/tpm/admin/page.tsx` | - | `real-server/tpm-admin.spec.ts` | covered |
@@ -742,7 +742,7 @@ The platformctl view gates each control on the connection only; the daemon's per
 | CacheService | 4 | 0 | 0 | 0 | 0 | 4 |
 | CeremonyService | 7 | 0 | 0 | 7 | 0 | 0 |
 | ClusterService | 5 | 0 | 0 | 5 | 0 | 0 |
-| ComputeService | 37 | 32 | 0 | 0 | 5 | 0 |
+| ComputeService | 37 | 28 | 4 | 0 | 5 | 0 |
 | ConfigDeliveryService | 7 | 3 | 0 | 0 | 4 | 0 |
 | PlatformDaemon | 19 | 15 | 0 | 0 | 4 | 0 |
 | DeviceService | 32 | 29 | 0 | 0 | 3 | 0 |
@@ -768,10 +768,10 @@ The platformctl view gates each control on the connection only; the daemon's per
 | SDNService | 30 | 26 | 0 | 3 | 1 | 0 |
 | SwitchService | 5 | 5 | 0 | 0 | 0 | 0 |
 | TenantService | 19 | 4 | 4 | 11 | 0 | 0 |
-| TPMService | 31 | 26 | 5 | 0 | 0 | 0 |
+| TPMService | 31 | 31 | 0 | 0 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 14 | 8 | 0 | 1 | 0 |
-| **Total** | **532** | **322** | **45** | **78** | **53** | **34** |
+| **Total** | **532** | **323** | **44** | **78** | **53** | **34** |
 
 ## Proposed slices
 
@@ -784,7 +784,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 5. **CeremonyService: Init, Status, Cert, Share, CSR**: 7 operations (7 missing, 0 partial): Init, Status, ClaimCertBegin, ClaimCertComplete, ClaimShareBegin, ClaimShareComplete, SignCSR.
 6. **ClusterService: Bootstrap, Join, Leave, Status, Node**: 5 operations (5 missing, 0 partial): Bootstrap, Join, Leave, GetStatus, ListNodes.
 7. **ComputeService (1/2): VM, VMMetric, Disk, Snapshot, Migration**: 0 operations left: all 13 operations of #2044 are covered (SuspendVM, ResumeVM, GetVM, MigrateVM, AttestVM, GetVMMetrics, AttachDisk, DetachDisk, ResizeDisk, CreateSnapshot, GetSnapshot, PrepareMigration, FinalizeMigration) by (dashboard)/compute/vms/[id]/page.tsx, (dashboard)/compute/snapshots pages and (dashboard)/compute/migrations/page.tsx through the SDK ComputeService, visited by real-server/compute.spec.ts, compute-vm-detail.spec.ts and compute-migrations.spec.ts.
-8. **ComputeService (2/2): Container, ContainerMetric, VMAttestation**: 0 operations left: all 5 operations of #2045 are covered (GetContainer, ExecContainer, AttestContainer, GetContainerMetrics, VerifyVMAttestation) by (dashboard)/compute/containers/[id]/page.tsx and (dashboard)/compute/vms/[id]/page.tsx through the SDK ComputeService, visited by real-server/compute-containers.spec.ts and compute-vm-detail.spec.ts.
+8. **ComputeService (2/2): Container, ContainerMetric, VMAttestation**: 4 operations gated-off: the 5 operations of #2045 (GetContainer, ExecContainer, AttestContainer, GetContainerMetrics, VerifyVMAttestation) are built by (dashboard)/compute/containers/[id]/page.tsx and (dashboard)/compute/vms/[id]/page.tsx through the SDK ComputeService, visited by real-server/compute-containers.spec.ts and compute-vm-detail.spec.ts. The live container flow performs GetContainer, GetContainerMetrics, ExecContainer and AttestContainer from the container detail page, on a container it creates and removes (its image is pushed to the daemon's own registry); VerifyVMAttestation is visited and gated but not performed live, since the harness runs no VM. The live tests skip with the server's reason when CreateContainer is refused, and the CI test daemon refuses it, so GetContainer, GetContainerMetrics, ExecContainer and AttestContainer stay gated-off (counted as partial) until a CI run performs them; VerifyVMAttestation is covered.
 9. **ConfigDeliveryService: FulfillSession, Session**: 2 operations (0 missing, 2 partial): FulfillSession, GetSession.
 10. **PlatformDaemon: Status, Liveness, Readiness, Shutdown, Version, Config…**: 14 operations (8 missing, 6 partial): GetStatus, Liveness, Readiness, Shutdown, GetVersion, GetConfig, UpdateConfig, ReloadConfig, StartService, StopService, RestartService, ListServices, GetServiceStatus, ListEntityTypes.
 11. **DeviceService (1/2): Device, DeviceBySerial, Profile, ProfileByMACAddress, ProfileBySerial, MatchingProfile…**: 14 operations, now covered or not-UI (#2048): UpdateDevice, CountDevices and FindDeviceBySerial by `real-server/devices.spec.ts`; AttestDevice and RecordAttestationCertificate by `real-server/device-attestation.spec.ts`; ActivateDevice by `real-server/device-activate.spec.ts`; UpdateProfile and CountProfiles by `real-server/device-profiles.spec.ts`; FindProfileByMACAddress, FindProfileBySerial and FindMatchingProfile by `real-server/device-lookup.spec.ts`; GetProfile, BootCertificate and BootDelivery are not-UI machine-facing routes. FindConfigForDevice, AssignProfileToDevice and UnassignProfileFromDevice stay with slice 12.
@@ -807,7 +807,7 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 28. **SDNService (2/2): NetworkZone**: 0 operations left: CreateNetworkZone, UpdateNetworkZone, DeleteNetworkZone and ListNetworkZones are performed by `(dashboard)/networking/zones/page.tsx` and visited by `real-server/networking-zones.spec.ts` (#2065).
 29. **SwitchService: Port, PortStatus, PortVLAN**: 5 operations (5 missing, 0 partial): ListPorts, EnablePort, DisablePort, GetPortStatus, SetPortVLAN.
 30. **TenantService: Tenant, TenantByName, Quota, Sync, TenantDEK, TenantDEKStatus…**: 15 operations (11 missing, 4 partial): ListTenants, CreateTenant, UpdateTenant, DeleteTenant, SuspendTenant, ResumeTenant, GetTenantByName, UpdateQuotas, CheckQuota, Sync, RotateTenantDEK, GetTenantDEKStatus, InitTenantBarrier, UnsealTenantBarrier, SealTenantBarrier.
-31. **TPMService (1/2): Provision, Clear, Capability, PlatformAttribute, EK, EKCertificate…**: 5 operations left (0 missing, 5 partial): CreateEK, DeleteEK, ImportEKCertificate, CreateSRK and DeleteSRK. #2068 gives each a capability-gated control through the SDK on `(dashboard)/tpm/admin/page.tsx`, but `real-server/tpm-admin.spec.ts` stops the destructive EK/SRK writes at a dismissed confirm (they are not run against the shared real server). Covered by #2068: Provision, Clear, GetCapabilities, GetPlatformAttributes, CreateAK, GetAK and DeleteAK on `(dashboard)/tpm/admin/page.tsx` with `real-server/tpm-admin.spec.ts`; Quote and VerifyQuote on `(dashboard)/tpm/quote/page.tsx` and Certify on `(dashboard)/tpm/credential/page.tsx` with `real-server/tpm-ops.spec.ts`.
+31. **TPMService (1/2): Provision, Clear, Capability, PlatformAttribute, EK, EKCertificate…**: 0 operations left: all 15 operations of #2068 are covered. CreateEK, DeleteEK, ImportEKCertificate, CreateSRK and DeleteSRK run for real on the simulator from `(dashboard)/tpm/admin/page.tsx` with the confirm accepted, in the serial block of `real-server/tpm-admin.spec.ts` that puts the EK, its certificate and the SRK back. Covered by #2068: Provision, Clear, GetCapabilities, GetPlatformAttributes, CreateAK, GetAK and DeleteAK on `(dashboard)/tpm/admin/page.tsx` with `real-server/tpm-admin.spec.ts`; Quote and VerifyQuote on `(dashboard)/tpm/quote/page.tsx` and Certify on `(dashboard)/tpm/credential/page.tsx` with `real-server/tpm-ops.spec.ts`.
 32. **TPMService (2/2): EventLog, PCR, Credential, Random**: covered (#2069): the 5 operations GetEventLog, ExtendPCR, MakeCredential, ActivateCredential and GetRandom, plus GetAK (its AK name fills the credential page), each through the SDK with a capability-gated control and `real-server/tpm-ops.spec.ts`.
 33. **VPNService: Peer, Status, PosturePolicy**: 8 operations (0 missing, 8 partial): EnrolPeer, ListPeers, RevokePeer, GetStatus, GetPosturePolicy, SetPosturePolicy, DeletePosturePolicy, ListPosturePolicies.
 34. **VTPMService (1/2): Bundle, Template, BundlePath, TPMSocketPath, NVRAMPath**: 0 operations left (0 missing, 0 partial). (done: ImportBundle, GetBundle, ValidateBundle, CreateTemplate, GetTemplate, DeleteTemplate, ListTemplates, CloneTemplate, GetBundlePath, GetTPMSocketPath, GetNVRAMPath)

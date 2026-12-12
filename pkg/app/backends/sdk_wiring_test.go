@@ -14,6 +14,7 @@
 package backends
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -29,7 +30,12 @@ type recordingSDKTarget struct {
 	ceremony daemon.CeremonyBackend
 	fido2    daemon.FIDO2Backend
 	cluster  daemon.ClusterServicer
+	luks     daemon.LUKSBackend
+	root     daemon.RootChecker
 }
+
+func (r *recordingSDKTarget) SetLUKSBackend(b daemon.LUKSBackend)      { r.luks = b }
+func (r *recordingSDKTarget) SetLUKSRootChecker(rc daemon.RootChecker) { r.root = rc }
 
 func (r *recordingSDKTarget) SetClusterService(s daemon.ClusterServicer) { r.cluster = s }
 
@@ -48,6 +54,127 @@ func TestWireSDKBackends_WiresCeremonyOnly(t *testing.T) {
 	}
 	if target.fido2 != nil {
 		t.Fatalf("FIDO2 backend = %T, want nil until the SDK exposes the daemon backend shape", target.fido2)
+	}
+}
+
+// TestWireSDKBackends_WiresLUKS verifies the wiring hands the daemon the
+// go-luks2 backend and the effective-UID root checker, so LUKS calls stop
+// answering "not configured" and "root required" on every transport.
+func TestWireSDKBackends_WiresLUKS(t *testing.T) {
+	target := &recordingSDKTarget{}
+	src := SDKBackendSources{SDK: &fakeQuicbaasClient{}}
+
+	if err := WireSDKBackends(target, src, logging.DefaultLogger()); err != nil {
+		t.Fatalf("WireSDKBackends: %v", err)
+	}
+	if b, ok := target.luks.(*LUKSBackend); !ok || b == nil {
+		t.Errorf("LUKS backend = %T, want a non-nil *LUKSBackend", target.luks)
+	}
+	if target.root == nil {
+		t.Error("LUKS root checker was not wired")
+	}
+}
+
+// swapDefaultLUKSFIDO2Handler replaces the default FIDO2 handler builder for
+// one test, so the wiring is checked without a FIDO2 key on the host.
+// fakeEnrollingFIDO2Handler stands in for the default go-xkms FIDO2 handler.
+type fakeEnrollingFIDO2Handler struct{ countingFIDO2Handler }
+
+func (f *fakeEnrollingFIDO2Handler) DeriveEnroll(context.Context, string, bool, bool) (*LUKSFIDO2EnrollResult, error) {
+	return &LUKSFIDO2EnrollResult{}, nil
+}
+
+func swapDefaultLUKSFIDO2Handler(t *testing.T, build func(*logging.Logger) (LUKSFIDO2EnrollingHandler, error)) *int {
+	t.Helper()
+	calls := new(int)
+	prev := newDefaultLUKSFIDO2Handler
+	newDefaultLUKSFIDO2Handler = func(l *logging.Logger) (LUKSFIDO2EnrollingHandler, error) {
+		*calls++
+		return build(l)
+	}
+	t.Cleanup(func() { newDefaultLUKSFIDO2Handler = prev })
+	return calls
+}
+
+// TestWireSDKBackends_WiresDefaultLUKSFIDO2Handler verifies every transport
+// can enrol a FIDO2 keyslot: the wired backend carries the default FIDO2
+// handler. The TPM handler stays unset (it would open its own TPM).
+func TestWireSDKBackends_WiresDefaultLUKSFIDO2Handler(t *testing.T) {
+	want := &fakeEnrollingFIDO2Handler{}
+	calls := swapDefaultLUKSFIDO2Handler(t, func(*logging.Logger) (LUKSFIDO2EnrollingHandler, error) {
+		return want, nil
+	})
+	target := &recordingSDKTarget{}
+
+	if err := WireSDKBackends(target, SDKBackendSources{SDK: &fakeQuicbaasClient{}}, logging.DefaultLogger()); err != nil {
+		t.Fatalf("WireSDKBackends: %v", err)
+	}
+	b, ok := target.luks.(*LUKSBackend)
+	if !ok || b == nil {
+		t.Fatalf("LUKS backend = %T, want a non-nil *LUKSBackend", target.luks)
+	}
+	if *calls != 1 {
+		t.Errorf("default FIDO2 handler built %d times, want 1", *calls)
+	}
+	if b.fido2 != LUKSFIDO2Handler(want) {
+		t.Errorf("FIDO2 handler = %T, want the default handler", b.fido2)
+	}
+	if b.tpm != nil {
+		t.Errorf("TPM handler = %T, want nil", b.tpm)
+	}
+}
+
+// TestWireSDKBackends_NoFIDO2KeyLeavesHandlerUnset verifies a host whose
+// default FIDO2 handler cannot be built still wires the LUKS backend; FIDO2
+// enrolment then answers "not wired".
+func TestWireSDKBackends_NoFIDO2KeyLeavesHandlerUnset(t *testing.T) {
+	swapDefaultLUKSFIDO2Handler(t, func(*logging.Logger) (LUKSFIDO2EnrollingHandler, error) {
+		return nil, ErrLUKSHardwareUnavailable
+	})
+	target := &recordingSDKTarget{}
+
+	if err := WireSDKBackends(target, SDKBackendSources{SDK: &fakeQuicbaasClient{}}, logging.DefaultLogger()); err != nil {
+		t.Fatalf("WireSDKBackends: %v", err)
+	}
+	b, ok := target.luks.(*LUKSBackend)
+	if !ok || b == nil {
+		t.Fatalf("LUKS backend = %T, want a non-nil *LUKSBackend", target.luks)
+	}
+	if b.fido2 != nil {
+		t.Errorf("FIDO2 handler = %T, want nil", b.fido2)
+	}
+}
+
+// TestWireSDKBackends_LUKSOptionsWinOverDefaults verifies the sources' LUKS
+// options reach the backend, and a FIDO2 handler they set is kept: the
+// default builder is never consulted.
+func TestWireSDKBackends_LUKSOptionsWinOverDefaults(t *testing.T) {
+	calls := swapDefaultLUKSFIDO2Handler(t, func(*logging.Logger) (LUKSFIDO2EnrollingHandler, error) {
+		return &fakeEnrollingFIDO2Handler{}, nil
+	})
+	own := &countingFIDO2Handler{}
+	lockDir := t.TempDir()
+	src := SDKBackendSources{
+		SDK:         &fakeQuicbaasClient{},
+		LUKSOptions: []LUKSBackendOption{WithLUKSFIDO2Handler(own), WithLUKSLockDir(lockDir)},
+	}
+	target := &recordingSDKTarget{}
+
+	if err := WireSDKBackends(target, src, logging.DefaultLogger()); err != nil {
+		t.Fatalf("WireSDKBackends: %v", err)
+	}
+	b, ok := target.luks.(*LUKSBackend)
+	if !ok || b == nil {
+		t.Fatalf("LUKS backend = %T, want a non-nil *LUKSBackend", target.luks)
+	}
+	if b.fido2 != LUKSFIDO2Handler(own) {
+		t.Errorf("FIDO2 handler = %T, want the sources' handler", b.fido2)
+	}
+	if *calls != 0 {
+		t.Errorf("default FIDO2 handler built %d times, want 0", *calls)
+	}
+	if b.lockDir != lockDir {
+		t.Errorf("lock dir = %q, want %q", b.lockDir, lockDir)
 	}
 }
 
