@@ -30,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	iammw "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
@@ -341,6 +342,12 @@ func (h *IAMHandlers) handleError(w http.ResponseWriter, r *http.Request, err er
 	}
 	errStr := err.Error()
 	switch {
+	// A go-quicbaas ErrForbidden (a cross-tenant refusal from tenantctx,
+	// "FORBIDDEN: <op>: ...") is the caller's fault: 403, never 500.
+	case sdkerrors.IsForbidden(err),
+		status.Code(err) == codes.PermissionDenied,
+		strings.HasPrefix(errStr, "FORBIDDEN:"):
+		h.respWriter.Error403(w, r, err, nil)
 	case strings.Contains(errStr, "not found"):
 		h.respWriter.Error404(w, r, err)
 	case strings.Contains(errStr, "invalid"),
