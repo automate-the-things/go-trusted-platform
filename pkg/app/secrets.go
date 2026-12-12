@@ -14,6 +14,8 @@
 package app
 
 import (
+	quicbaasauth "github.com/jeremyhahn/go-quicbaas/pkg/auth"
+
 	"context"
 	"crypto"
 	"io"
@@ -234,6 +236,13 @@ func (app *App) ProcessSecrets(ctx context.Context, cfg *SecretsConfig) (*quicba
 
 	logger := app.Logger.Slog()
 	logger.Info("processing secrets in configuration")
+
+	// Config secrets are resolved by the daemon for the platform, before any
+	// request carries a tenant. The KMS and credential services refuse a
+	// context with no tenant bound (go-quicbaas#1150: the system scope must
+	// be asked for), so bind the system context here; a tenant the caller
+	// already bound is kept.
+	ctx = quicbaasauth.NewSystemContext(ctx)
 
 	registry, err := app.SetupSecretResolvers(ctx, cfg)
 	if err != nil {
