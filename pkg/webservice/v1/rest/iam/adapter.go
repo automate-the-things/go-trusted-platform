@@ -137,6 +137,13 @@ func (a *QuicBaaSIAMAdapter) GetUser(ctx context.Context, tenantID, userID strin
 	return a.client.User().Get(ctx, tenantID, userID)
 }
 
+// FindUserByUsername looks a user up by its tenant-scoped username through
+// the SDK. It has no fallback: an SDK that does not answer the call returns
+// its error to the caller.
+func (a *QuicBaaSIAMAdapter) FindUserByUsername(ctx context.Context, tenantID, username string) (*iamsdk.User, error) {
+	return a.client.User().FindByUsername(ctx, tenantID, username)
+}
+
 // emailLookupPageSize is the page size GetUserByEmail lists users with when
 // it falls back to reading the tenant's users.
 const emailLookupPageSize = 100
