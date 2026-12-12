@@ -22,8 +22,9 @@ import (
 
 // removeKeyFlags holds the flag values for "luks remove-key".
 type removeKeyFlags struct {
-	device string
-	slot   int32
+	device  string
+	slot    int32
+	confirm bool
 }
 
 // newRemoveKeyCommand creates the "luks remove-key" subcommand. It replaces
@@ -45,6 +46,7 @@ Replaces the legacy "platformctl fido2 remove" command.`,
 
 	cmd.Flags().StringVar(&f.device, "device", "", "LUKS device path (auto-detected if empty)")
 	cmd.Flags().Int32Var(&f.slot, "slot", -1, "keyslot index (0-31)")
+	cmd.Flags().BoolVar(&f.confirm, "confirm", false, "confirm the destructive keyslot removal")
 
 	return cmd
 }
@@ -59,6 +61,9 @@ func runRemoveKey(commonFlags *cli.CommonFlags, f *removeKeyFlags) error {
 	}
 	if err := validateSlot(f.slot); err != nil {
 		return err
+	}
+	if !f.confirm {
+		return ErrConfirmRequired{}
 	}
 	device, err := resolveDevice(f.device)
 	if err != nil {
@@ -76,8 +81,9 @@ func runRemoveKey(commonFlags *cli.CommonFlags, f *removeKeyFlags) error {
 		return err
 	}
 	resp, err := client.RemoveKey(base.Context(), &lukssvc.RemoveKeyRequest{
-		Device: device,
-		Slot:   f.slot,
+		Device:  device,
+		Slot:    f.slot,
+		Confirm: true,
 	})
 	if err != nil {
 		return err
