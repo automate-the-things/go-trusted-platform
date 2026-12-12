@@ -151,7 +151,7 @@ func newTestContainer(t *testing.T, manifest string, sets ...MediaSet) (*Server,
 		MediaDir:     filepath.Join(dataDir, "media"),
 		HTTPPort:     8080,
 		DHCPConfig: DHCPConfig{
-			ServerIP: "192.168.1.1", RangeStart: "192.168.1.100", RangeEnd: "192.168.1.200", SubnetMask: "255.255.255.0",
+			ServerIP: "198.51.100.1", RangeStart: "198.51.100.100", RangeEnd: "198.51.100.200", SubnetMask: "255.255.255.0",
 		},
 	}
 	return NewServer(cfg, testLogger())
@@ -170,12 +170,12 @@ func TestHandleDeviceBootScript_X86Node(t *testing.T) {
 
 	code, body := deviceScript(t, server, "/boot/device/aa:bb:cc:dd:ee:01.ipxe")
 	require.Equal(t, http.StatusOK, code)
-	assert.Contains(t, body, "kernel http://192.168.1.1:8080/data/media/x86_64/vmlinuz-lts ")
-	assert.Contains(t, body, "initrd http://192.168.1.1:8080/data/media/x86_64/initramfs-lts")
+	assert.Contains(t, body, "kernel http://198.51.100.1:8080/data/media/x86_64/vmlinuz-lts ")
+	assert.Contains(t, body, "initrd http://198.51.100.1:8080/data/media/x86_64/initramfs-lts")
 	assert.Contains(t, body, "platform_role=control-plane")
 	assert.Contains(t, body, "platform_hostname=cp-01")
-	assert.Contains(t, body, "modloop=http://192.168.1.1:8080/data/media/x86_64/modloop-lts")
-	assert.Contains(t, body, "platform_bin_url=http://192.168.1.1:8080/data/media/x86_64 ")
+	assert.Contains(t, body, "modloop=http://198.51.100.1:8080/data/media/x86_64/modloop-lts")
+	assert.Contains(t, body, "platform_bin_url=http://198.51.100.1:8080/data/media/x86_64 ")
 	assert.Contains(t, body, "console=ttyS0,115200n8", "the x86 flavour's consoles")
 	assert.Contains(t, body, "iseq ${buildarch} x86_64 || iseq ${buildarch} i386 ||", "a BIOS-booted x86 server passes the guard")
 	assert.Contains(t, body, ":boot_retry")
@@ -187,10 +187,10 @@ func TestHandleDeviceBootScript_RaspberryPiNodeBootsItsSet(t *testing.T) {
 
 	code, body := deviceScript(t, server, "/boot/device/dc-a6-32-00-53-01.ipxe")
 	require.Equal(t, http.StatusOK, code, "iPXE's dashed ${mac:hexhyp} resolves")
-	assert.Contains(t, body, "kernel http://192.168.1.1:8080/data/media/aarch64-rpi/vmlinuz-rpi ")
-	assert.Contains(t, body, "initrd http://192.168.1.1:8080/data/media/aarch64-rpi/initramfs-rpi")
-	assert.Contains(t, body, "modloop=http://192.168.1.1:8080/data/media/aarch64-rpi/modloop-rpi")
-	assert.Contains(t, body, "platform_bin_url=http://192.168.1.1:8080/data/media/aarch64-rpi ", "the set's own arm64 binaries")
+	assert.Contains(t, body, "kernel http://198.51.100.1:8080/data/media/aarch64-rpi/vmlinuz-rpi ")
+	assert.Contains(t, body, "initrd http://198.51.100.1:8080/data/media/aarch64-rpi/initramfs-rpi")
+	assert.Contains(t, body, "modloop=http://198.51.100.1:8080/data/media/aarch64-rpi/modloop-rpi")
+	assert.Contains(t, body, "platform_bin_url=http://198.51.100.1:8080/data/media/aarch64-rpi ", "the set's own arm64 binaries")
 	assert.Contains(t, body, "console=ttyAMA0,115200", "the Pi flavour's arguments")
 	assert.NotContains(t, body, "ttyS0", "not the x86 flavour's")
 	assert.Contains(t, body, "iseq ${buildarch} arm64 || chain /menu.ipxe")
@@ -210,7 +210,7 @@ func TestHandleDeviceBootScript_UnknownDeviceChainsBootIPXE(t *testing.T) {
 	require.NoError(t, err)
 	code, body := deviceScript(t, server, "/boot/device/00:00:00:00:00:00.ipxe")
 	require.Equal(t, http.StatusOK, code, "the deploy gate's probe gets an iPXE script")
-	assert.Equal(t, "#!ipxe\nchain http://192.168.1.1:8080/boot.ipxe\n", body, "the architecture picks the default there")
+	assert.Equal(t, "#!ipxe\nchain http://198.51.100.1:8080/boot.ipxe\n", body, "the architecture picks the default there")
 	assert.NotContains(t, body, "kernel ")
 }
 
@@ -281,7 +281,7 @@ func TestNewServer_RequiresMediaSets(t *testing.T) {
 	require.NoError(t, os.WriteFile(manifestPath, []byte("nodes: []\n"), 0o644))
 	_, err := NewServer(&ServerConfig{
 		Interface: "lo", ManifestPath: manifestPath, DataDir: dataDir, MediaDir: filepath.Join(dataDir, "media"), HTTPPort: 8080,
-		DHCPConfig: DHCPConfig{ServerIP: "192.168.1.1", RangeStart: "192.168.1.100", RangeEnd: "192.168.1.200", SubnetMask: "255.255.255.0"},
+		DHCPConfig: DHCPConfig{ServerIP: "198.51.100.1", RangeStart: "198.51.100.100", RangeEnd: "198.51.100.200", SubnetMask: "255.255.255.0"},
 	}, testLogger())
 	var setErr ErrMediaSet
 	require.ErrorAs(t, err, &setErr)
@@ -366,7 +366,7 @@ func TestLoadMediaSets_DisklessRoot(t *testing.T) {
 	assert.True(t, sets[0].Diskless)
 	// The set's own arguments name no root: the root hash is in the signed
 	// manifest alone, and a set is diskless only for a diskless node.
-	args := sets[0].bootArgs(&ServerConfig{DHCPConfig: DHCPConfig{ServerIP: "192.168.1.1"}, HTTPPort: 8080, APKMirror: "https://dl-cdn.alpinelinux.org/alpine", AlpineVersion: "3.22"})
+	args := sets[0].bootArgs(&ServerConfig{DHCPConfig: DHCPConfig{ServerIP: "198.51.100.1"}, HTTPPort: 8080, APKMirror: "https://dl-cdn.alpinelinux.org/alpine", AlpineVersion: "3.22"})
 	for _, param := range []string{disklessroot.ParamBootModel, disklessroot.ParamRootHash, disklessroot.ParamRootFSURL, "roothash="} {
 		assert.NotContains(t, args, param)
 	}
@@ -508,9 +508,9 @@ func TestNewServer_ManifestNotFound(t *testing.T) {
 		DataDir:      "/tmp",
 		MediaDir:     "/tmp/media",
 		DHCPConfig: DHCPConfig{
-			ServerIP:   "192.168.1.1",
-			RangeStart: "192.168.1.100",
-			RangeEnd:   "192.168.1.200",
+			ServerIP:   "198.51.100.1",
+			RangeStart: "198.51.100.100",
+			RangeEnd:   "198.51.100.200",
 			SubnetMask: "255.255.255.0",
 		},
 	}, testLogger())

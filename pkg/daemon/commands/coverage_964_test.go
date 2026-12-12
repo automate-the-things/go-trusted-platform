@@ -405,6 +405,7 @@ func TestWireQuarantineObserver_FailedAttestationQuarantinesThePort(t *testing.T
 	})
 	require.NoError(t, err)
 	eng, err := policy.NewEngine(policy.Config{
+		Decider:        testPortDecider(t),
 		BridgeName:     "br-fabric",
 		FlowController: nullOVSPort{},
 		PortController: nullOVSPort{},
@@ -470,6 +471,7 @@ func TestInitSDNPolicy_Guards(t *testing.T) {
 
 func TestInitSDNEnrollmentHook_NeedsEveryCollaborator(t *testing.T) {
 	eng, err := policy.NewEngine(policy.Config{
+		Decider:        testPortDecider(t),
 		BridgeName:     "br-fabric",
 		FlowController: nullOVSPort{},
 		PortController: nullOVSPort{},

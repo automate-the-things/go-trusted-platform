@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/authenticode"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/fips"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/initrd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/partition"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/quirks"
@@ -102,6 +103,10 @@ type installer struct {
 	// enroller is the enrollment client a diskless-nbd install runs before
 	// it uses its export (WithIdentityEnroller); nil refuses that install.
 	enroller IdentityEnroller
+	// nbdOverlay is the diskless-nbd attach the live environment runs before
+	// it takes the export (WithNBDOverlaySteps); nil keeps the export
+	// attached by whoever booted the live environment.
+	nbdOverlay *initrd.NBDOverlaySteps
 }
 
 // InstallerOption customises a newly constructed installer. The primary use is
@@ -259,7 +264,7 @@ func (i *installer) Install(ctx context.Context) (err error) {
 	}
 	i.bootModel = bootModel
 	if bootModel == disklessroot.BootModelNBD {
-		if err := i.enrollNBDIdentity(ctx); err != nil {
+		if err := i.attachNBDExport(ctx); err != nil {
 			return err
 		}
 		if err := i.useNBDTarget(); err != nil {

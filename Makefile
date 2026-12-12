@@ -1263,15 +1263,21 @@ web-test:
 #   make web-e2e                 # build, then the suite
 #   make web-e2e E2E_PORT=19443  # another TLS port
 #   make web-e2e WEB_E2E_BUILD=0 # reuse bin/platformd
+#   make web-e2e WEB_E2E_SHARD=1/2 # one of 2 shards, balanced by measured time
+# WEB_E2E_SHARD=<i>/<n> runs only the spec files web/e2e/shard-real-server.mjs
+# places on shard i of n (weights: web/e2e/real-server-timings.json); the n
+# shards together run every file once. Empty runs the whole suite.
 WEB_E2E_BUILD ?= 1
+WEB_E2E_SHARD ?=
 .PHONY: web-e2e
 web-e2e: web-deps
 ifeq ($(strip $(WEB_E2E_BUILD)),1)
 	$(MAKE) web-e2e-platformd WITH_WEB=1
 endif
 	@echo "[Web] Running Playwright against a real platformd..."
-	cd $(WEB_SRC) && E2E_PORT=$(E2E_PORT) PLATFORMD_BIN=$(abspath $(PLATFORMD)) \
-		npx playwright test --config playwright.real-server.config.ts
+	cd $(WEB_SRC) && specs="$(if $(strip $(WEB_E2E_SHARD)),$$(node e2e/shard-real-server.mjs $(subst /, ,$(WEB_E2E_SHARD))))" && \
+		E2E_PORT=$(E2E_PORT) PLATFORMD_BIN=$(abspath $(PLATFORMD)) \
+		npx playwright test --config playwright.real-server.config.ts $$specs
 
 # The web-e2e daemon: bin/platformd with the console embedded (run with
 # WITH_WEB=1), linked with cgo and the tpm_simulator tag so tpm.simulator: true
@@ -1516,7 +1522,7 @@ test-fips:
 ## test-noopa: Unit tests of the !opa build: the OPA engine packages and their consumers with opa dropped from BUILD_TAGS (#1691)
 #
 # BUILD_TAGS carries opa, so `make test` and `make test-race` never compile
-# the ErrOPANotBuilt stubs (engine_noopa.go, opa_engine_noopa.go) or their
+# the ErrOPANotBuilt stub (pkg/policy/opa/engine_noopa.go) or their
 # !opa tests. This target runs every package that splits on the tag, and
 # every package that imports pkg/policy/opa, with the otherwise required
 # tags minus opa: the stubs' refusals and the consumers' behaviour without
@@ -2075,6 +2081,16 @@ integration-test-cli: build-devcontainer
 integration-test-compute: build-devcontainer
 	$(call run-integration-suite,compute)
 
+## integration-test-compute-vm: Run the compute suite's QEMU orchestrator tests, less the power-cycle ones, in devcontainer
+.PHONY: integration-test-compute-vm
+integration-test-compute-vm: build-devcontainer
+	$(call run-integration-suite,compute-vm)
+
+## integration-test-compute-vm-power: Run the compute suite's QEMU orchestrator Start, Stop and SuspendResumeReboot tests in devcontainer
+.PHONY: integration-test-compute-vm-power
+integration-test-compute-vm-power: build-devcontainer
+	$(call run-integration-suite,compute-vm-power)
+
 ## integration-test-container: Run the container suite (test/integration/container) in devcontainer
 .PHONY: integration-test-container
 integration-test-container: build-devcontainer
@@ -2465,6 +2481,13 @@ IT_BUILD_TARGET = $(if $(filter 0,$(IT_WARM_CACHE)),integration,integration-legs
 IT_CACHE_FROM ?=
 IT_CACHE_TO ?=
 
+# IT_GOCACHE_CONTEXT is a directory of Go build cache entries docker-build-it
+# passes as the itgocache build context, which seeds the integration-legs
+# stage's empty cache mount (the Dockerfile's itgocache stage, #2896). Empty
+# by default, so a local build is unchanged; CI's integration image job sets
+# it to the cache it restores with actions/cache.
+IT_GOCACHE_CONTEXT ?=
+
 .PHONY: docker-build-it
 ## docker-build-it: Build the image the integration suites run in as $(IT_IMAGE)
 ## The integration-legs stage: the integration image with everything a suite
@@ -2478,7 +2501,7 @@ docker-build-it: SHELL := /bin/bash
 docker-build-it:
 	$(if $(DEVCONTAINER_CLIENT_LOAD),set -o pipefail; )$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --build-arg APK_INDEX_SUM=$(APK_INDEX_SUM) \
 		--target $(IT_BUILD_TARGET) 		--build-arg IT_BUILD_TAGS="$(strip $(TEST_BUILD_TAGS))" \
-		$(if $(IT_CACHE_FROM),--cache-from $(IT_CACHE_FROM)) $(if $(IT_CACHE_TO),--cache-to $(IT_CACHE_TO)) \
+		$(if $(IT_CACHE_FROM),--cache-from $(IT_CACHE_FROM)) $(if $(IT_CACHE_TO),--cache-to $(IT_CACHE_TO))$(if $(IT_GOCACHE_CONTEXT), --build-context itgocache="$(IT_GOCACHE_CONTEXT)") \
 		-t $(IT_IMAGE) . $(if $(DEVCONTAINER_CLIENT_LOAD),| docker load)
 
 # The integration image's content tag (ci-standard.md §9): a hash of the build
@@ -2501,6 +2524,28 @@ it-image:
 	  git diff --binary HEAD; \
 	  git ls-files -z --others --exclude-standard | xargs -0r sha256sum --; \
 	} | sha256sum | cut -c1-16 | sed 's|^|$(IT_IMAGE_REPO):|'
+
+# The content key of the integration image's tree-independent layers: every
+# stage and layer before the integration stage's `COPY . /workspace` (tools,
+# modules, base-os, base and the integration packages). It hashes what those
+# layers are built from: the Dockerfile, the pin file, the module files, every
+# build/tools-src file, the devcontainer scripts the stage copies, and the
+# package keys. CI keys the BuildKit registry cache of those layers on it, so a
+# new tree rebuilds only the COPY and warm stages (#2896). BuildKit still checks
+# every layer's own inputs, so the key only picks the cache; it never decides a
+# hit.
+IT_BASE_INPUTS = $(TOOLCHAIN_INPUTS) $(sort $(shell git ls-files build/tools-src)) \
+	build/docker/devcontainer/swtpm-provision.sh build/docker/devcontainer/wait-for.sh \
+	build/docker/devcontainer/entrypoint.sh
+
+.PHONY: it-base-tag
+## it-base-tag: Print the content key of the integration image's layers before the source copy
+it-base-tag: SHELL := /bin/bash
+it-base-tag:
+	@set -euo pipefail; \
+	{ printf '%s\n' 'GO_IMAGE=$(GO_IMAGE)' 'APT_REFRESH=$(APT_REFRESH)' 'APK_INDEX_SUM=$(APK_INDEX_SUM)'; \
+	  cat $(IT_BASE_INPUTS); \
+	} | sha256sum | cut -c1-16
 
 .PHONY: toolchain-image
 ## toolchain-image: Print the toolchain image tag (CI reads it with make -s)

@@ -27,11 +27,11 @@ import (
 )
 
 func TestNodeBootArgs_DisklessNBDNode(t *testing.T) {
-	config := &ServerConfig{DHCPConfig: DHCPConfig{ServerIP: "192.168.1.1"}, HTTPPort: 8080, APKMirror: "https://dl-cdn.alpinelinux.org/alpine", AlpineVersion: "3.22"}
+	config := &ServerConfig{DHCPConfig: DHCPConfig{ServerIP: "198.51.100.1"}, HTTPPort: 8080, APKMirror: "https://dl-cdn.alpinelinux.org/alpine", AlpineVersion: "3.22"}
 	config.ApplyDefaults()
 	set := piSet()
 	selector := disklessroot.ParamBootModel + "=" + nbd.BootModel
-	server := nbd.ParamServer + "=192.168.1.1:10809"
+	server := nbd.ParamServer + "=198.51.100.1:10809"
 
 	args, err := nodeBootArgs(&ManifestEntry{MAC: "dc:a6:32:00:53:01", Hostname: "nbd-01", BootModel: nbd.BootModel}, set, config)
 	require.NoError(t, err, "an NBD root needs no diskless root in the set")
@@ -63,13 +63,13 @@ func TestNodeBootArgs_NBDServerAddress(t *testing.T) {
 		want       string
 	}{
 		{"192.0.2.1:10809", "192.0.2.1:10809"},
-		{":10811", "192.168.1.1:10811"},
-		{"0.0.0.0:10809", "192.168.1.1:10809"},
-		{"[::]:10809", "192.168.1.1:10809"},
+		{":10811", "198.51.100.1:10811"},
+		{"0.0.0.0:10809", "198.51.100.1:10809"},
+		{"[::]:10809", "198.51.100.1:10809"},
 		{"[fd00:405::1]:10809", "[fd00:405::1]:10809"},
 	}
 	for _, tc := range tests {
-		config := &ServerConfig{DHCPConfig: DHCPConfig{ServerIP: "192.168.1.1"}, NBD: NBDConfig{ListenAddr: tc.listenAddr}}
+		config := &ServerConfig{DHCPConfig: DHCPConfig{ServerIP: "198.51.100.1"}, NBD: NBDConfig{ListenAddr: tc.listenAddr}}
 		args, err := nodeBootArgs(entry, piSet(), config)
 		require.NoError(t, err, tc.listenAddr)
 		assert.True(t, strings.HasSuffix(args, " "+nbd.ParamServer+"="+tc.want), "listen %s: %s", tc.listenAddr, args)

@@ -30,7 +30,7 @@ func TestBMCConfig_Validate(t *testing.T) {
 		{
 			name: "valid IPMI config with explicit port",
 			config: &BMCConfig{
-				Address:  "192.168.1.100",
+				Address:  "192.0.2.100",
 				Port:     623,
 				Username: "admin",
 				Password: "secret",
@@ -50,7 +50,7 @@ func TestBMCConfig_Validate(t *testing.T) {
 		{
 			name: "valid config with zero port uses default",
 			config: &BMCConfig{
-				Address:  "10.0.0.50",
+				Address:  "198.51.100.50",
 				Port:     0,
 				Username: "admin",
 				Password: "secret",
@@ -99,7 +99,7 @@ func TestBMCConfig_Validate_InvalidPort(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			config := &BMCConfig{
-				Address:  "192.168.1.100",
+				Address:  "192.0.2.100",
 				Port:     tt.port,
 				Username: "admin",
 				Password: "secret",
@@ -136,7 +136,7 @@ func TestBMCConfig_Validate_UnknownProtocol(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			config := &BMCConfig{
-				Address:  "192.168.1.100",
+				Address:  "192.0.2.100",
 				Port:     623,
 				Username: "admin",
 				Password: "secret",
@@ -153,7 +153,7 @@ func TestBMCConfig_Validate_UnknownProtocol(t *testing.T) {
 
 func TestBMCConfig_Validate_MissingUsername(t *testing.T) {
 	config := &BMCConfig{
-		Address:  "192.168.1.100",
+		Address:  "192.0.2.100",
 		Port:     623,
 		Username: "",
 		Password: "secret",
@@ -167,7 +167,7 @@ func TestBMCConfig_Validate_MissingUsername(t *testing.T) {
 
 func TestBMCConfig_Validate_MissingPassword(t *testing.T) {
 	config := &BMCConfig{
-		Address:  "192.168.1.100",
+		Address:  "192.0.2.100",
 		Port:     623,
 		Username: "admin",
 		Password: "",
@@ -262,7 +262,7 @@ func TestBMCProtocol_DefaultPort(t *testing.T) {
 
 func TestBMCConfig_JSONRoundTrip(t *testing.T) {
 	original := &BMCConfig{
-		Address:  "192.168.1.100",
+		Address:  "192.0.2.100",
 		Port:     623,
 		Username: "admin",
 		Password: "secret",
@@ -351,7 +351,7 @@ func TestDeviceProfile_BMCField(t *testing.T) {
 		ID:   1,
 		Name: "bare-metal-server",
 		BMC: &BMCConfig{
-			Address:  "192.168.1.100",
+			Address:  "192.0.2.100",
 			Port:     623,
 			Username: "admin",
 			Password: "secret",
@@ -360,7 +360,7 @@ func TestDeviceProfile_BMCField(t *testing.T) {
 	}
 
 	require.NotNil(t, profile.BMC)
-	assert.Equal(t, "192.168.1.100", profile.BMC.Address)
+	assert.Equal(t, "192.0.2.100", profile.BMC.Address)
 	assert.Equal(t, 623, profile.BMC.Port)
 	assert.NoError(t, profile.BMC.Validate())
 }
@@ -370,7 +370,7 @@ func TestDeviceTemplate_BMCField(t *testing.T) {
 		ID:   1,
 		Name: "bare-metal-template",
 		BMC: &BMCConfig{
-			Address:  "10.0.0.50",
+			Address:  "198.51.100.50",
 			Port:     443,
 			Username: "root",
 			Password: "changeme",
@@ -379,7 +379,7 @@ func TestDeviceTemplate_BMCField(t *testing.T) {
 	}
 
 	require.NotNil(t, tmpl.BMC)
-	assert.Equal(t, "10.0.0.50", tmpl.BMC.Address)
+	assert.Equal(t, "198.51.100.50", tmpl.BMC.Address)
 	assert.Equal(t, BMCProtocolRedfish, tmpl.BMC.Protocol)
 	assert.NoError(t, tmpl.BMC.Validate())
 }

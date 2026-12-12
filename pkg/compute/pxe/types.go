@@ -171,6 +171,10 @@ type DeviceFilter struct {
 	// VLAN filters by current VLAN assignment
 	VLAN uint16 `json:"vlan,omitempty" yaml:"vlan,omitempty"`
 
+	// TenantID scopes the list to one tenant's devices; a device carries
+	// the system tenant until enrolment assigns it one.
+	TenantID string `json:"tenant_id,omitempty" yaml:"tenant_id,omitempty"`
+
 	// Limit is the maximum number of results to return
 	Limit int `json:"limit,omitempty" yaml:"limit,omitempty"`
 

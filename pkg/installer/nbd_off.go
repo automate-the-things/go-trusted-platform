@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/initrd"
 )
 
 // The twins of nbd_target.go and nbd_enrol.go for a binary built without the
@@ -42,6 +43,18 @@ func nbdRootFromCmdline(liveCmdline string) (params []string, server string, isN
 
 // enrollNBDIdentity refuses: checkBootModel already refused the install.
 func (i *installer) enrollNBDIdentity(context.Context) error {
+	return ErrEnrollment("refusing to attach the NBD export", disklessroot.ErrNBDNotBuilt)
+}
+
+// WithNBDOverlaySteps keeps the option's signature in a build without the
+// nbd tag; such a build never runs the steps (attachNBDExport refuses).
+func WithNBDOverlaySteps(steps initrd.NBDOverlaySteps) InstallerOption {
+	return func(i *installer) { i.nbdOverlay = &steps }
+}
+
+// attachNBDExport refuses: a build without the nbd tag attaches no export,
+// over the overlay or otherwise.
+func (i *installer) attachNBDExport(context.Context) error {
 	return ErrEnrollment("refusing to attach the NBD export", disklessroot.ErrNBDNotBuilt)
 }
 
