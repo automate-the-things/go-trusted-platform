@@ -192,10 +192,11 @@ unit suite (`TestTenantGRPCServer_*`, `TestSDKQUIC_Tenant*` in
 `pkg/api/daemon`); the integration suite checks the same operations end to end
 through every transport in `TestTenantMultiProtocol`.
 
-The owner-invitation tests run as the suite's credentials. A leg whose caller
-has no IAM user to record as the inviter — the Unix-socket operator — meets
-the server's `FailedPrecondition` refusal and skips with that reason
-(`docs/plans/301.md` question 5); any other error fails it.
+The owner-invitation tests run as the suite's credentials. The system admin is
+the system tenant's IAM user, which the integration harness creates and the
+server resolves by the certificate's username; an identity-less caller — the
+Unix-socket operator — is refused with `FailedPrecondition`, and its leg
+asserts that refusal (`docs/plans/301.md` question 5).
 
 **Known repo-wide gap:** no `CommandDefinition` type exists in this repository
 (grepped 2026-08-18), so the CLI parity requirement in

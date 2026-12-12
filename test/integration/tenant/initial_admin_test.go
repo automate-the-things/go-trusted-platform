@@ -22,36 +22,32 @@ const initialAdminTimeout = 3 * time.Minute
 
 // noInviterRefusals are the messages resolveCallerUserID
 // (pkg/api/daemon/tenant_grpc_server.go) refuses with when the caller has no
-// IAM user to record as the inviter. The local operator on the Unix socket,
-// which the CLI harness and the Unix adapter dial as, is admitted with no
-// identity and meets this refusal: docs/plans/301.md question 5 holds the
-// Unix adapter leg until the owner says who the inviter is for that caller,
-// and TestTenantCLI_InviteOwner fails on it, as the plan's guard.
+// IAM user to record as the inviter. The system admin is the system tenant's
+// IAM user (docs/plans/301.md question 5): its certificate subject resolves
+// by username. The local operator on the Unix socket is admitted with no
+// identity, so it has no user to record and is refused (fail closed).
 var noInviterRefusals = []string{
 	"no user id to record as the inviter",
 	"not a stored IAM user to record as the inviter",
 }
 
-// unixLeg is the Unix-socket adapter's Name, the only leg skipIfNoInviter
-// may skip.
+// unixLeg is the Unix-socket adapter's Name, the only leg refused as
+// identity-less.
 const unixLeg = "Unix"
 
-// skipIfNoInviter skips the Unix-socket adapter leg of the multi-protocol test
-// when it met the question 5 refusal, and only that refusal on only that leg
-// (docs/plans/301.md l.58-59, l.224-226). Every other leg, and the CLI test
-// TestTenantCLI_InviteOwner that the plan names as the question 5 guard, fails
-// on any error, the inviter refusal included. It is a no-op for any leg
-// but unixLeg, so a caller passing another leg's name cannot hide its failure.
-func skipIfNoInviter(t *testing.T, leg string, err error) {
+// requireNoInviterRefusal asserts the Unix-socket leg, whose caller has no
+// identity, is refused with the no-inviter FailedPrecondition. Every other
+// leg, and TestTenantCLI_InviteOwner, resolves the admin's IAM user and must
+// succeed.
+func requireNoInviterRefusal(t *testing.T, leg string, err error) {
 	t.Helper()
-	if err == nil || leg != unixLeg {
-		return
-	}
+	require.Error(t, err, "%s: an identity-less caller must be refused", leg)
 	for _, msg := range noInviterRefusals {
 		if strings.Contains(err.Error(), msg) {
-			t.Skipf("%s: the caller has no IAM user to record as the inviter; held by docs/plans/301.md question 5: %v", leg, err)
+			return
 		}
 	}
+	t.Fatalf("%s: want the no-inviter refusal, got %v", leg, err)
 }
 
 // ownerEmail returns a unique invitee address for one test.
@@ -108,8 +104,9 @@ func TestTenantCLI_InviteOwner(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), initialAdminTimeout)
 	defer cancel()
 
-	// Over gRPC with the admin credential: the local context's Unix-socket
-	// caller has no IAM user to record as the inviter (question 5).
+	// Over gRPC with the admin credential, whose subject resolves to the
+	// system tenant's admin IAM user: the local context's Unix-socket caller
+	// has no identity and is refused (question 5).
 	cli := NewCLIAdapterOverGRPC()
 	require.NoError(t, cli.Setup(ctx), "CLI setup")
 	t.Cleanup(func() { _ = cli.Teardown(context.Background()) })
@@ -192,10 +189,11 @@ func TestTenantInviteOwner_MultiProtocol(t *testing.T) {
 				ExpiresIn: 24 * time.Hour,
 			})
 			if adapter.Name() == unixLeg {
-				skipIfNoInviter(t, adapter.Name(), err)
+				requireNoInviterRefusal(t, adapter.Name(), err)
+			} else {
+				require.NoError(t, err, "%s: CreateInitialAdminInvitation", adapter.Name())
+				requireOwnerInvitation(t, inv, tenant.ID, email, 24*time.Hour)
 			}
-			require.NoError(t, err, "%s: CreateInitialAdminInvitation", adapter.Name())
-			requireOwnerInvitation(t, inv, tenant.ID, email, 24*time.Hour)
 
 			_, err = adapter.CreateInitialAdminInvitation(ctx, tenant.ID, InitialAdminInvitationOptions{})
 			require.Error(t, err, "%s: an invitation with no email is refused", adapter.Name())
