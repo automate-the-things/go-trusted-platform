@@ -93,7 +93,7 @@ func TestVNI_Uint32(t *testing.T) {
 }
 
 func TestVTEPConfig_Validate(t *testing.T) {
-	validIP := netip.MustParseAddr("10.0.0.1")
+	validIP := netip.MustParseAddr("192.0.2.1")
 
 	tests := []struct {
 		name        string

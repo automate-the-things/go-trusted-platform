@@ -38,9 +38,9 @@ func TestErrInvalidConfig_Error(t *testing.T) {
 
 func TestErrConnectionFailed_ErrorAndUnwrap(t *testing.T) {
 	cause := errors.New("refused")
-	err := ErrConnectionFailed{Address: "10.0.0.1:623", Cause: cause}
+	err := ErrConnectionFailed{Address: "198.51.100.1:623", Cause: cause}
 	got := err.Error()
-	if !strings.Contains(got, "bmc:") || !strings.Contains(got, "10.0.0.1:623") {
+	if !strings.Contains(got, "bmc:") || !strings.Contains(got, "198.51.100.1:623") {
 		t.Errorf("unexpected error message: %s", got)
 	}
 	if err.Unwrap() != cause {
@@ -49,7 +49,7 @@ func TestErrConnectionFailed_ErrorAndUnwrap(t *testing.T) {
 }
 
 func TestErrConnectionFailed_NilCause(t *testing.T) {
-	err := ErrConnectionFailed{Address: "10.0.0.1:623"}
+	err := ErrConnectionFailed{Address: "198.51.100.1:623"}
 	if err.Unwrap() != nil {
 		t.Error("Unwrap() should return nil when no cause")
 	}

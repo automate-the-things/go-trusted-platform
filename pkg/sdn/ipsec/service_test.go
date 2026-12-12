@@ -122,7 +122,7 @@ func TestServiceInstallPutsTheFloorIn(t *testing.T) {
 	if !h.nft.present || len(h.nft.chains) != 3 {
 		t.Fatalf("nftables table present %v with %d chains", h.nft.present, len(h.nft.chains))
 	}
-	if got := action(h.xfrm.lookup(flow{dir: netlink.XFRM_DIR_OUT, src: addr("10.20.0.11"), dst: addr(peer4)})); got != "block" {
+	if got := action(h.xfrm.lookup(flow{dir: netlink.XFRM_DIR_OUT, src: addr("198.51.100.11"), dst: addr(peer4)})); got != "block" {
 		t.Fatalf("outbound XFRM policy %s, want block", got)
 	}
 }
@@ -318,7 +318,7 @@ func TestServiceRun(t *testing.T) {
 	cancel()
 	recv(t, stopped)
 
-	if got := charon.loaded(); !slices.Equal(got, []string{"vtep-10.20.0.1", "vtep-10.20.0.2"}) {
+	if got := charon.loaded(); !slices.Equal(got, []string{"vtep-198.51.100.1", "vtep-198.51.100.2"}) {
 		t.Fatalf("charon holds %v, want the static peers", got)
 	}
 	if got := charon.crls(); len(got) != 1 || !bytes.Equal(got[0], crl) {
@@ -339,11 +339,11 @@ func TestServiceRun(t *testing.T) {
 
 func TestStaticPeersOnlyAdmitsNoRoutedVTEP(t *testing.T) {
 	h := newTestService(t, serviceConfig(t, "tunnel.crl"))
-	err := h.svc.ctl.HandleEVPNRoute(context.Background(), imet(100, "10.20.0.30", false))
+	err := h.svc.ctl.HandleEVPNRoute(context.Background(), imet(100, "198.51.100.30", false))
 	if !errors.Is(err, ErrNoVTEPAdmission) {
 		t.Fatalf("err = %v, want %v", err, ErrNoVTEPAdmission)
 	}
-	if got := h.svc.ctl.Peers(); slices.Contains(got, addr("10.20.0.30")) {
+	if got := h.svc.ctl.Peers(); slices.Contains(got, addr("198.51.100.30")) {
 		t.Fatalf("peers %v include a VTEP no admitter vouched for", got)
 	}
 }
@@ -369,16 +369,16 @@ func TestNewServiceRejectsNoAnchor(t *testing.T) {
 }
 
 func TestEVPNServiceFollowsRoutesAndEvictions(t *testing.T) {
-	admitter := &fakeAdmitter{refuse: map[netip.Addr]error{addr("10.20.0.31"): errInjected}}
+	admitter := &fakeAdmitter{refuse: map[netip.Addr]error{addr("198.51.100.31"): errInjected}}
 	h := newTestEVPNService(t, serviceConfig(t, "tunnel.crl"), admitter)
 	ctx := context.Background()
-	vtep := addr("10.20.0.30")
+	vtep := addr("198.51.100.30")
 	holds := func() bool { return slices.Contains(h.svc.ctl.Peers(), vtep) }
 
-	if err := h.svc.HandleEVPNRoute(ctx, imet(100, "10.20.0.30", false)); err != nil || !holds() {
+	if err := h.svc.HandleEVPNRoute(ctx, imet(100, "198.51.100.30", false)); err != nil || !holds() {
 		t.Fatalf("an admitted route: err %v, peer held %v", err, holds())
 	}
-	if err := h.svc.HandleEVPNRoute(ctx, imet(100, "10.20.0.31", false)); !errors.Is(err, errInjected) {
+	if err := h.svc.HandleEVPNRoute(ctx, imet(100, "198.51.100.31", false)); !errors.Is(err, errInjected) {
 		t.Fatalf("a refused route: err %v, want the admitter's refusal", err)
 	}
 	if err := h.svc.Evict(ctx, vtep); err != nil || holds() {
@@ -393,7 +393,7 @@ func TestEVPNServiceFollowsRoutesAndEvictions(t *testing.T) {
 	if err := h.svc.Readmit(ctx, vtep); err != nil {
 		t.Fatalf("Readmit of a peer never evicted: %v, want nil", err)
 	}
-	if err := h.svc.HandleEVPNRoute(ctx, imet(100, "10.20.0.30", true)); err != nil || holds() {
+	if err := h.svc.HandleEVPNRoute(ctx, imet(100, "198.51.100.30", true)); err != nil || holds() {
 		t.Fatalf("a withdrawal: err %v, peer held %v", err, holds())
 	}
 }

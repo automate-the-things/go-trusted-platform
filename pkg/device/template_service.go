@@ -308,6 +308,25 @@ func (s *TemplateService) ToProfileWithConfigOverrides(
 		if overrides.MatchRules != nil {
 			profile.MatchRules = overrides.MatchRules
 		}
+		// The first-use flag rides the same body as the EK it stands in
+		// for; dropping it stored a node's profile that no EK could ever
+		// claim (#2608). Only the admin-gated transports decode it.
+		if overrides.EKFirstUse {
+			profile.EKFirstUse = true
+		}
+		// A caller's config (the bootstrap seeder's merged per-node config)
+		// is the complete configuration: it replaces the template-derived
+		// one, and an object also becomes the inline platformd config, so
+		// config delivery hands the node exactly what the caller sent.
+		if overrides.Config != nil {
+			profile.Config = overrides.Config
+			if inline, ok := overrides.Config.(map[string]interface{}); ok {
+				if profile.PlatformdConfig == nil {
+					profile.PlatformdConfig = &entities.PlatformdConfigRef{ConfigType: "inline"}
+				}
+				profile.PlatformdConfig.Inline = inline
+			}
+		}
 		if overrides.WorkloadPCR != 0 {
 			profile.WorkloadPCR = overrides.WorkloadPCR
 		}
