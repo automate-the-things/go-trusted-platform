@@ -440,6 +440,7 @@ func enrollOptionsToProto(profileID uint64, opts *EnrollOptions) *platformv1.BMC
 	req.RotatePassword = opts.RotatePassword
 	req.DnsRegister = opts.DNSRegister
 	req.DanePublish = opts.DANEPublish
+	req.DeviceId = opts.DeviceID
 	return req
 }
 

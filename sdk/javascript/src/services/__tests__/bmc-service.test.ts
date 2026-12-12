@@ -226,16 +226,104 @@ describe('BMCService', () => {
     ]);
   });
 
-  it('has no replaceWebCertificate method (the replace workflow does not update the BMC trust records)', () => {
-    expect('replaceWebCertificate' in service).toBe(false);
+  it('replaceWebCertificate puts the cert and key PEM to /v1/bmc/{id}/cert with retries off', async () => {
+    vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: { status: 'ok' } });
+
+    await service.replaceWebCertificate(7, { cert_pem: 'CERT', key_pem: 'KEY' });
+
+    expect(mockClient.put).toHaveBeenCalledTimes(1);
+    expect(mockClient.put).toHaveBeenCalledWith(
+      '/v1/bmc/7/cert',
+      { cert_pem: 'CERT', key_pem: 'KEY' },
+      noRetry,
+    );
   });
 
-  it('has no enrollBMC method until the server enroll path takes a profile ID', () => {
-    expect('enrollBMC' in service).toBe(false);
+  it('enrollBMC posts the device and flags to /v1/bmc/{id}/enroll with retries off', async () => {
+    const enrolled = {
+      device_id: '20',
+      endpoint: 'https://bmc.example:443',
+      hostname: 'bmc.example',
+      pin_spki_sha256: 'aa',
+      factory_cert_meta: {
+        subject: 'CN=bmc',
+        issuer: 'CN=bmc',
+        serial_number: '01',
+        not_before: '2026-01-01T00:00:00Z',
+        not_after: '2027-01-01T00:00:00Z',
+        spki_sha256: 'aa',
+        sha256: 'bb',
+        captured_at: '2026-12-07T00:00:00Z',
+      },
+      steps: [{ name: 'trust', ok: true }],
+    };
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: enrolled });
+
+    const res = await service.enrollBMC(7, { device_id: '20', replace_certificate: false });
+
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    expect(mockClient.post).toHaveBeenCalledWith(
+      '/v1/bmc/7/enroll',
+      { device_id: '20', replace_certificate: false },
+      noRetry,
+    );
+    expect(res.data?.device_id).toBe('20');
+    expect(res.data?.steps[0]?.name).toBe('trust');
   });
 
-  it('has no restoreFactoryCert method until the restore moves the BMC trust records to the new certificate', () => {
-    expect('restoreFactoryCert' in service).toBe(false);
+  it('enableUser posts to /v1/bmc/{id}/users/{slot}/enable with retries off', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { status: 'ok' } });
+
+    const res = await service.enableUser(7, 3);
+
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/bmc/7/users/3/enable', undefined, noRetry);
+    expect(res.data?.status).toBe('ok');
+  });
+
+  it('disableUser posts to /v1/bmc/{id}/users/{slot}/disable with retries off', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { status: 'ok' } });
+
+    const res = await service.disableUser('7', 4);
+
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/bmc/7/users/4/disable', undefined, noRetry);
+    expect(res.data?.status).toBe('ok');
+  });
+
+  it('enrollBMC with no options posts an empty body (re-enrolls the enrolled device)', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { steps: [] } });
+
+    await service.enrollBMC('7');
+
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/bmc/7/enroll', {}, noRetry);
+  });
+
+  it('restoreFactoryCert posts to /v1/bmc/{id}/cert/restore with retries off and returns the new cert meta', async () => {
+    const restored = {
+      device_id: '42',
+      endpoint: 'https://bmc.example:443',
+      hostname: 'bmc.example',
+      new_cert_meta: {
+        subject: 'CN=bmc',
+        issuer: 'CN=bmc',
+        serial_number: '01',
+        not_before: '2026-01-01T00:00:00Z',
+        not_after: '2027-01-01T00:00:00Z',
+        spki_sha256: 'aa',
+        sha256: 'bb',
+        captured_at: '2026-12-07T00:00:00Z',
+      },
+      steps: [{ name: 'restore', ok: true }],
+    };
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: restored });
+
+    const res = await service.restoreFactoryCert(7);
+
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/bmc/7/cert/restore', {}, noRetry);
+    expect(res.data?.new_cert_meta.sha256).toBe('bb');
+    expect(res.data?.steps[0]?.ok).toBe(true);
   });
 
   it('escapes a string profile id in the path', async () => {

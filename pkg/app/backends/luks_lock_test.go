@@ -125,6 +125,116 @@ func TestLUKSBackend_LockDeviceCancelWhileHeld(t *testing.T) {
 	again()
 }
 
+// lockEntries returns how many per-volume lock entries the backend holds.
+func lockEntries(b *LUKSBackend) int {
+	b.locksMu.Lock()
+	defer b.locksMu.Unlock()
+	return len(b.locks)
+}
+
+// TestLUKSBackend_LockDevicePrunesEntries verifies a volume's lock entry
+// lives only while a caller holds or waits on it: a release, and a waiter
+// whose context ends, leave no entry behind once the last caller is gone.
+func TestLUKSBackend_LockDevicePrunesEntries(t *testing.T) {
+	device := newLUKSImage(t)
+	b := newTestLUKSBackend(t)
+
+	unlock, err := b.lockDevice(context.Background(), device)
+	if err != nil {
+		t.Fatalf("lockDevice: %v", err)
+	}
+	if n := lockEntries(b); n != 1 {
+		t.Fatalf("entries while held = %d, want 1", n)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	timer := time.AfterFunc(50*time.Millisecond, cancel)
+	defer timer.Stop()
+	if _, err := b.lockDevice(ctx, device); !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiting lockDevice error = %v, want context.Canceled", err)
+	}
+	if n := lockEntries(b); n != 1 {
+		t.Fatalf("entries after a cancelled waiter, still held = %d, want 1", n)
+	}
+
+	unlock()
+	if n := lockEntries(b); n != 0 {
+		t.Fatalf("entries after release = %d, want 0", n)
+	}
+
+	for i := 0; i < 3; i++ {
+		again, err := b.lockDevice(context.Background(), device)
+		if err != nil {
+			t.Fatalf("lockDevice round %d: %v", i, err)
+		}
+		again()
+	}
+	if n := lockEntries(b); n != 0 {
+		t.Errorf("entries after repeated lock/release = %d, want 0", n)
+	}
+
+	done, cancelDone := context.WithCancel(context.Background())
+	cancelDone()
+	if _, err := b.lockDevice(done, device); !errors.Is(err, context.Canceled) {
+		t.Fatalf("lockDevice on an ended context = %v, want context.Canceled", err)
+	}
+	if n := lockEntries(b); n != 0 {
+		t.Errorf("entries after an ended context = %d, want 0", n)
+	}
+}
+
+// TestLUKSBackend_LockDeviceEntryKeptForWaiter verifies the entry outlives
+// its holder's release while another caller waits, so the waiter and the
+// next caller serialize on one lock.
+func TestLUKSBackend_LockDeviceEntryKeptForWaiter(t *testing.T) {
+	device := newLUKSImage(t)
+	b := newTestLUKSBackend(t)
+
+	unlock, err := b.lockDevice(context.Background(), device)
+	if err != nil {
+		t.Fatalf("lockDevice: %v", err)
+	}
+	got := make(chan func(), 1)
+	go func() {
+		w, werr := b.lockDevice(context.Background(), device)
+		if werr != nil {
+			t.Errorf("waiter lockDevice: %v", werr)
+			got <- nil
+			return
+		}
+		got <- w
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		b.locksMu.Lock()
+		refs := 0
+		for _, l := range b.locks {
+			refs = l.refs
+		}
+		b.locksMu.Unlock()
+		if refs == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("waiter never queued (refs = %d)", refs)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	unlock()
+	w := <-got
+	if w == nil {
+		t.FailNow()
+	}
+	if n := lockEntries(b); n != 1 {
+		t.Fatalf("entries while the waiter holds = %d, want 1", n)
+	}
+	w()
+	if n := lockEntries(b); n != 0 {
+		t.Errorf("entries after the waiter's release = %d, want 0", n)
+	}
+}
+
 // TestLUKSBackend_LockDeviceAcrossBackends stands two backends sharing one
 // lock directory in for two processes: the second backend must wait for the
 // first one's per-volume lock file, not only for its own in-process lock.
