@@ -53,6 +53,10 @@ var (
 	// that type until a new one is generated.
 	ErrRolloverKeyDeleted = errors.New("dnssec: rollover deleted the current key but generated no replacement")
 
+	// ErrKeyTagZero is returned when every generation attempt produced a key
+	// whose RFC 4034 key tag is 0, which no RRSIG can name.
+	ErrKeyTagZero = errors.New("dnssec: generated keys all have key tag 0")
+
 	// ErrSigningFailed is returned when zone signing fails.
 	ErrSigningFailed = errors.New("dnssec: zone signing failed")
 
