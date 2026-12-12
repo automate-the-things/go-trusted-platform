@@ -26,7 +26,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	vpncore "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/vpn"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/vpn/vpntest"
 )
 
 const testPolicy = `package vpn.posture
@@ -40,14 +40,13 @@ allow if input.posture.agent_version == "9.9.9"
 
 var testNow = time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
 
-func newTestService(t testing.TB) (*Service, *quicbaas.MockStorage) {
+func newTestService(t testing.TB) (*Service, *vpntest.Faults) {
 	t.Helper()
-	storage := quicbaas.NewMockStorage()
-	require.NoError(t, storage.Start(context.Background()))
-	svc, err := NewService(storage, logging.DefaultLogger())
+	store, faults := vpntest.NewKVStore()
+	svc, err := NewService(store, logging.DefaultLogger())
 	require.NoError(t, err)
 	svc.now = func() time.Time { return testNow }
-	return svc, storage
+	return svc, faults
 }
 
 // fakeSnapshots is a gateway telemetry store with injectable failures.
@@ -95,7 +94,8 @@ func TestNewService_RequiresAStore(t *testing.T) {
 }
 
 func TestNewService_DefaultsTheLogger(t *testing.T) {
-	svc, err := NewService(quicbaas.NewMockStorage(), nil)
+	kv, _ := vpntest.NewKVStore()
+	svc, err := NewService(kv, nil)
 	require.NoError(t, err)
 	assert.NotNil(t, svc)
 }
@@ -178,11 +178,17 @@ func TestListPeers_FiltersByTenantAndSorts(t *testing.T) {
 	all, err := svc.allPeers(ctx)
 	require.NoError(t, err)
 	require.Len(t, all, 3)
-	assert.Equal(t, []string{"a/9", "b/1", "b/2"}, []string{all[0].key(), all[1].key(), all[2].key()})
+	assert.Equal(t, []string{"b/1", "b/2", "a/9"}, []string{all[0].key(), all[1].key(), all[2].key()},
+		"the DAO orders the system-scope read by DeviceID")
 
 	tenantB, err := svc.ListPeers(ctx, "b")
 	require.NoError(t, err)
-	assert.Len(t, tenantB, 2)
+	require.Len(t, tenantB, 2)
+	assert.Equal(t, []string{"b/1", "b/2"}, []string{tenantB[0].key(), tenantB[1].key()})
+	tenantA, err := svc.ListPeers(ctx, "a")
+	require.NoError(t, err)
+	require.Len(t, tenantA, 1, "tenant a never sees tenant b's peers")
+	assert.Equal(t, "a/9", tenantA[0].key())
 }
 
 func TestListPeers_ReportsStoreFailures(t *testing.T) {
