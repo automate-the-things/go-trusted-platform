@@ -27,6 +27,7 @@ import (
 	"testing"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-trusted-platform/internal/secretvalue"
 	acmequicbaas "github.com/jeremyhahn/go-trusted-platform/pkg/acme/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/platform"
@@ -36,7 +37,6 @@ import (
 	v1 "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/webauthn"
-	xkmstypes "github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 var (
@@ -77,7 +77,7 @@ func setup() {
 	// Configure for TPM simulator test - MUST be done before DefaultTestConfig()
 	// When CertHandle is 0, the EK cert is loaded from x509 store instead of TPM NV RAM
 	app.TestConfig.TPMConfig.EK.CertHandle = 0
-	hierarchyAuth, err := xkmstypes.NewLiteralSecretValue([]byte("123456"))
+	hierarchyAuth, err := secretvalue.NewLiteral([]byte("123456"))
 	if err != nil {
 		panic(err)
 	}

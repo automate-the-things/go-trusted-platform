@@ -21,7 +21,7 @@ import (
 	"github.com/google/go-tpm/tpm2/transport"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
-	xkmstypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-trusted-platform/internal/secretvalue"
 )
 
 // TPMA_PERMANENT bits, TPM 2.0 Part 2 Structures §8.6. The TPM
@@ -188,7 +188,7 @@ func TakeOwnership(tpm Module, soPIN xkmssdk.Password) error {
 // presentOwnerAuth points the SDK TPM's owner (SSRK) hierarchy auth at the
 // SO PIN. The SDK TPM reads it through its shared config.
 func presentOwnerAuth(cfg *xkmssdk.TPMConfig, soPIN xkmssdk.Password) error {
-	auth, err := xkmstypes.NewLiteralSecretValue(soPIN.Bytes())
+	auth, err := secretvalue.NewLiteral(soPIN.Bytes())
 	if err != nil {
 		return err
 	}

@@ -27,12 +27,12 @@ import (
 	"google.golang.org/grpc/status"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
-	xkmstypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-trusted-platform/internal/secretvalue"
 )
 
 // secret wraps a literal auth value the way the TPM config now carries it.
-func secret(s string) *xkmstypes.SecretValue {
-	v, err := xkmstypes.NewLiteralSecretValue([]byte(s))
+func secret(s string) *secretvalue.SecretValue {
+	v, err := secretvalue.NewLiteral([]byte(s))
 	if err != nil {
 		panic(err)
 	}

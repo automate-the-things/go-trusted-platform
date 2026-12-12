@@ -2,7 +2,7 @@ package app
 
 import (
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
-	xkmstypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-trusted-platform/internal/secretvalue"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tpmowner"
 )
@@ -19,7 +19,7 @@ import (
 
 // hierarchyAuthFor returns the auth a hierarchy currently holds: the SO PIN
 // once its authSet bit is set, empty before.
-func hierarchyAuthFor(authSet bool, soPIN xkmssdk.Password) (*xkmstypes.SecretValue, error) {
+func hierarchyAuthFor(authSet bool, soPIN xkmssdk.Password) (*secretvalue.SecretValue, error) {
 	if !authSet {
 		return nil, nil
 	}
@@ -29,12 +29,12 @@ func hierarchyAuthFor(authSet bool, soPIN xkmssdk.Password) (*xkmstypes.SecretVa
 // literalHierarchyAuth seals the SO PIN into a fresh SecretValue for a
 // TPMConfig hierarchy auth field (go-xkms v0.49 made those fields
 // *SecretValue; each field must own its own value).
-func literalHierarchyAuth(soPIN xkmssdk.Password) (*xkmstypes.SecretValue, error) {
-	return xkmstypes.NewLiteralSecretValue(soPIN.Bytes())
+func literalHierarchyAuth(soPIN xkmssdk.Password) (*secretvalue.SecretValue, error) {
+	return secretvalue.NewLiteral(soPIN.Bytes())
 }
 
 // hierarchyAuthEmpty reports whether a hierarchy auth field carries no auth.
-func hierarchyAuthEmpty(v *xkmstypes.SecretValue) bool {
+func hierarchyAuthEmpty(v *secretvalue.SecretValue) bool {
 	return v == nil || len(v.Bytes()) == 0
 }
 

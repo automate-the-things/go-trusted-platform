@@ -22,11 +22,10 @@ import (
 	gotpm2 "github.com/google/go-tpm/tpm2"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
+	"github.com/jeremyhahn/go-trusted-platform/internal/secretvalue"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	v1 "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1"
-	xkmsstore "github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
-	xkmstypes "github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -43,7 +42,7 @@ type mockTPM struct {
 	xkmssdk.TrustedPlatformModule
 	idevidFn      func() (crypto.PublicKey, error)
 	idevidAttrsFn func() (*xkmssdk.KeyAttributes, error)
-	rsaDecryptFn  func(attrs *xkmssdk.KeyAttributes, backend xkmsstore.KeyBackend, blob []byte) ([]byte, error)
+	rsaDecryptFn  func(attrs *xkmssdk.KeyAttributes, backend xkmssdk.TPMKeyBackend, blob []byte) ([]byte, error)
 }
 
 func (m *mockTPM) IDevID() (crypto.PublicKey, error) {
@@ -60,7 +59,7 @@ func (m *mockTPM) IDevIDAttributes() (*xkmssdk.KeyAttributes, error) {
 	return nil, errors.New("mock: IDevIDAttributes not configured")
 }
 
-func (m *mockTPM) RSADecrypt(attrs *xkmssdk.KeyAttributes, backend xkmsstore.KeyBackend, blob []byte) ([]byte, error) {
+func (m *mockTPM) RSADecrypt(attrs *xkmssdk.KeyAttributes, backend xkmssdk.TPMKeyBackend, blob []byte) ([]byte, error) {
 	if m.rsaDecryptFn != nil {
 		return m.rsaDecryptFn(attrs, backend, blob)
 	}
@@ -69,8 +68,8 @@ func (m *mockTPM) RSADecrypt(attrs *xkmssdk.KeyAttributes, backend xkmsstore.Key
 
 // literalSecret wraps a literal test secret in the go-xkms SecretValue that
 // TPM hierarchy-auth config fields now carry.
-func literalSecret(s string) *xkmstypes.SecretValue {
-	v, err := xkmstypes.NewLiteralSecretValue([]byte(s))
+func literalSecret(s string) *secretvalue.SecretValue {
+	v, err := secretvalue.NewLiteral([]byte(s))
 	if err != nil {
 		panic(err)
 	}
@@ -779,7 +778,7 @@ func TestTPMDecrypter_Public_Error(t *testing.T) {
 func TestTPMDecrypter_Decrypt_RSADecryptError(t *testing.T) {
 	cause := errors.New("tpm: authorization failed")
 	mock := &mockTPM{
-		rsaDecryptFn: func(attrs *xkmssdk.KeyAttributes, backend xkmsstore.KeyBackend, blob []byte) ([]byte, error) {
+		rsaDecryptFn: func(attrs *xkmssdk.KeyAttributes, backend xkmssdk.TPMKeyBackend, blob []byte) ([]byte, error) {
 			return nil, cause
 		},
 	}
@@ -801,7 +800,7 @@ func TestTPMDecrypter_Decrypt_RSADecryptError(t *testing.T) {
 func TestTPMDecrypter_Decrypt_RSADecryptSuccess(t *testing.T) {
 	expected := []byte("decrypted-plaintext")
 	mock := &mockTPM{
-		rsaDecryptFn: func(attrs *xkmssdk.KeyAttributes, backend xkmsstore.KeyBackend, blob []byte) ([]byte, error) {
+		rsaDecryptFn: func(attrs *xkmssdk.KeyAttributes, backend xkmssdk.TPMKeyBackend, blob []byte) ([]byte, error) {
 			require.NotNil(t, attrs)
 			require.NotNil(t, attrs.TPMAttributes)
 			assert.Equal(t, gotpm2.TPMHandle(0x81000001), attrs.TPMAttributes.Handle)
