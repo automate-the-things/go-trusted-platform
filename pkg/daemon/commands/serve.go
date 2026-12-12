@@ -1283,6 +1283,7 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 			ServiceRegistry:           svcRegistry,
 			TPM:                       App.TPM,
 			WebServiceConfig:          wsConfig,
+			Provisioning:              App.Provisioning,
 			WebAuthnConfig:            webauthnConfig,
 			FIDO2SDKClient:            fido2SDK,
 			TenantID:                  App.TenantID,
