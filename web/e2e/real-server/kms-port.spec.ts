@@ -174,6 +174,14 @@ async function openDetails(page: Page, id: string): Promise<Answer> {
 /** The key record of a details answer: the record itself, or its `key` field. */
 const detailKey = (a: Answer): KeyRow => (a.body.key as KeyRow | undefined) ?? (a.body as KeyRow);
 
+// The details page (key-detail-client.tsx) reads key.status, then metadata.status, upper-cases it and
+// shows 'disabled' only for DISABLED; any other status is 'active' and offers Rotate and Disable.
+const detailBadge = (a: Answer): string => {
+  const k = detailKey(a);
+  const status = k.status ?? (a.body.metadata as KeyRow | undefined)?.status ?? '';
+  return String(status).toUpperCase() === 'DISABLED' ? 'disabled' : 'active';
+};
+
 test.describe('KMS, real server', () => {
   test.describe('Key list', () => {
     test('shows the key table, or the state of the list answer', async ({ adminPage, sdk }) => {
@@ -237,7 +245,7 @@ test.describe('KMS, real server', () => {
         const keptName = shownName(rows(a).find((k) => k.name === kept.name || idOf(k) === kept.id) ?? { name: kept.name });
         const otherName = shownName(rows(a).find((k) => k.name === other.name || idOf(k) === other.id) ?? { name: other.name });
         // The table pages 10 keys at a time: the seeded key shows once the search narrows it.
-        await adminPage.fill('input[placeholder*="Search"]', keptName);
+        await adminPage.getByPlaceholder('Search keys by name...').fill(keptName);
         await expect(adminPage.getByText(keptName, { exact: true })).toBeVisible();
         await expect(adminPage.getByText(otherName, { exact: true })).toHaveCount(0);
       } finally {
@@ -361,7 +369,7 @@ test.describe('KMS, real server', () => {
               (r.url().includes(encodeURIComponent(id)) || r.url().includes(encodeURIComponent(name))),
           );
           // The table pages 10 keys at a time: narrow it to the seeded key.
-          await adminPage.fill('input[placeholder*="Search"]', name);
+          await adminPage.getByPlaceholder('Search keys by name...').fill(name);
           await (await rowMenuItem(adminPage, name, op.item)).click();
           const answer = await answerOf(await res);
           if (answer.status < 400) {
@@ -413,7 +421,7 @@ test.describe('KMS, real server', () => {
         expect(a.status, JSON.stringify(a.body)).toBeLessThan(400);
         adminPage.on('dialog', (d) => d.accept());
         const rotate = adminPage.getByRole('button', { name: /^rotate$/i });
-        if (statusBadge(detailKey(a)) !== 'active') {
+        if (detailBadge(a) !== 'active') {
           // The page offers Rotate and Disable only for an enabled key.
           await expect(rotate).toHaveCount(0);
           return;
@@ -437,7 +445,7 @@ test.describe('KMS, real server', () => {
         const { id } = seed as { id: string; name: string };
         const a = await openDetails(adminPage, id);
         expect(a.status, JSON.stringify(a.body)).toBeLessThan(400);
-        test.skip(statusBadge(detailKey(a)) !== 'active', 'the seeded key is not enabled: the page offers no Disable');
+        test.skip(detailBadge(a) !== 'active', 'the seeded key is not enabled: the page offers no Disable');
         adminPage.on('dialog', (d) => d.accept());
         const res = adminPage.waitForResponse(
           (r) => r.request().method() === 'DELETE' && r.url().includes(encodeURIComponent(id)),
