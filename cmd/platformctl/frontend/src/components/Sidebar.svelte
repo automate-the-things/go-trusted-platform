@@ -10,6 +10,7 @@
     { label: 'CA', icon: '\uD83D\uDD10' },
     { label: 'Devices', icon: '\uD83D\uDCBB' },
     { label: 'TPM', icon: '\uD83D\uDD11' },
+    { label: 'BMC', icon: '⚙' },
     { label: 'IAM', icon: '\uD83D\uDC64' },
     { label: 'KMS', icon: '\uD83D\uDDDD' },
     { label: 'SDN', icon: '\uD83C\uDF10' },
