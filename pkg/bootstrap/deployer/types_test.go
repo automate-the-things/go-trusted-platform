@@ -20,7 +20,7 @@ import (
 
 func TestDeployConfig_Validate_RequiresImage(t *testing.T) {
 	config := &DeployConfig{
-		Host:       "192.168.1.1",
+		Host:       "198.51.100.1",
 		User:       "root",
 		SSHKeyPath: "/tmp/key",
 		Port:       22,
@@ -41,7 +41,7 @@ func TestDeployConfig_Validate_RequiresImage(t *testing.T) {
 // build would start a container with nothing to serve.
 func TestDeployConfig_Validate_RequiresNetbootMedia(t *testing.T) {
 	config := &DeployConfig{
-		Host:           "192.168.1.1",
+		Host:           "198.51.100.1",
 		User:           "root",
 		SSHKeyPath:     "/tmp/key",
 		Port:           22,
@@ -60,8 +60,8 @@ func TestDeployConfig_Validate_RequiresNetbootMedia(t *testing.T) {
 }
 
 func TestErrSSHNotConnected(t *testing.T) {
-	err := ErrSSHNotConnected{Host: "192.168.1.1", Port: 22}
-	expected := "deployer: SSH client not connected to 192.168.1.1:22"
+	err := ErrSSHNotConnected{Host: "198.51.100.1", Port: 22}
+	expected := "deployer: SSH client not connected to 198.51.100.1:22"
 	if err.Error() != expected {
 		t.Errorf("expected %q, got %q", expected, err.Error())
 	}
@@ -70,7 +70,7 @@ func TestErrSSHNotConnected(t *testing.T) {
 // bootNodeConfig is a complete deploy config in boot-node mode.
 func bootNodeConfig(dataDir, firmwareCacheDir string) *DeployConfig {
 	return &DeployConfig{
-		Host:             "192.168.1.1",
+		Host:             "198.51.100.1",
 		User:             "root",
 		SSHKeyPath:       "/tmp/key",
 		ContainerImage:   "platform-pxeboot:latest",
@@ -179,7 +179,7 @@ func TestErrInvalidBootNodeConfig_Error(t *testing.T) {
 // either one alone is a valid config.
 func TestDeployConfig_Validate_NoRouter(t *testing.T) {
 	config := &DeployConfig{
-		Host:            "192.168.1.1",
+		Host:            "198.51.100.1",
 		User:            "root",
 		SSHKeyPath:      "/tmp/key",
 		Port:            22,

@@ -124,7 +124,7 @@ func TestService_PowerOn(t *testing.T) {
 	ctx := context.Background()
 	mock := NewMockClient()
 	profiles := map[uint64]*Config{
-		1: {Address: "10.0.0.1", Port: 623, Protocol: ProtocolIPMI},
+		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
 	}
 	svc := newTestService(t, mock, profiles)
 	t.Cleanup(func() { svc.Close() })
@@ -162,7 +162,7 @@ func TestService_PowerStatus(t *testing.T) {
 	mock := NewMockClient()
 	mock.Power = PowerStateOn
 	profiles := map[uint64]*Config{
-		1: {Address: "10.0.0.1", Port: 623, Protocol: ProtocolIPMI},
+		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
 	}
 	svc := newTestService(t, mock, profiles)
 	t.Cleanup(func() { svc.Close() })
@@ -181,7 +181,7 @@ func TestService_PowerOff(t *testing.T) {
 	mock := NewMockClient()
 	mock.Power = PowerStateOn
 	profiles := map[uint64]*Config{
-		1: {Address: "10.0.0.1", Port: 623, Protocol: ProtocolIPMI},
+		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
 	}
 	svc := newTestService(t, mock, profiles)
 	t.Cleanup(func() { svc.Close() })
@@ -198,7 +198,7 @@ func TestService_PowerReset(t *testing.T) {
 	ctx := context.Background()
 	mock := NewMockClient()
 	profiles := map[uint64]*Config{
-		1: {Address: "10.0.0.1", Port: 623, Protocol: ProtocolIPMI},
+		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
 	}
 	svc := newTestService(t, mock, profiles)
 	t.Cleanup(func() { svc.Close() })
@@ -215,7 +215,7 @@ func TestService_PowerCycle(t *testing.T) {
 	ctx := context.Background()
 	mock := NewMockClient()
 	profiles := map[uint64]*Config{
-		1: {Address: "10.0.0.1", Port: 623, Protocol: ProtocolIPMI},
+		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
 	}
 	svc := newTestService(t, mock, profiles)
 	t.Cleanup(func() { svc.Close() })
@@ -232,7 +232,7 @@ func TestService_SetBootDevice(t *testing.T) {
 	ctx := context.Background()
 	mock := NewMockClient()
 	profiles := map[uint64]*Config{
-		1: {Address: "10.0.0.1", Port: 623, Protocol: ProtocolIPMI},
+		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
 	}
 	svc := newTestService(t, mock, profiles)
 	t.Cleanup(func() { svc.Close() })
@@ -253,7 +253,7 @@ func TestService_SetBootDevice_Error(t *testing.T) {
 	mock := NewMockClient()
 	mock.SetBootDeviceErr = errors.New("device not supported")
 	profiles := map[uint64]*Config{
-		1: {Address: "10.0.0.1", Port: 623, Protocol: ProtocolIPMI},
+		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
 	}
 	svc := newTestService(t, mock, profiles)
 	t.Cleanup(func() { svc.Close() })
@@ -269,7 +269,7 @@ func TestService_GetBootDevice(t *testing.T) {
 	mock := NewMockClient()
 	mock.Boot = BootDeviceCDROM
 	profiles := map[uint64]*Config{
-		1: {Address: "10.0.0.1", Port: 623, Protocol: ProtocolIPMI},
+		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
 	}
 	svc := newTestService(t, mock, profiles)
 	t.Cleanup(func() { svc.Close() })
@@ -287,7 +287,7 @@ func TestService_MountISO(t *testing.T) {
 	ctx := context.Background()
 	mock := NewMockClient()
 	profiles := map[uint64]*Config{
-		1: {Address: "10.0.0.1", Port: 623, Protocol: ProtocolIPMI},
+		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
 	}
 	svc := newTestService(t, mock, profiles)
 	t.Cleanup(func() { svc.Close() })
@@ -309,7 +309,7 @@ func TestService_MountISO_Error(t *testing.T) {
 	mock := NewMockClient()
 	mock.MountISOErr = errors.New("mount failed")
 	profiles := map[uint64]*Config{
-		1: {Address: "10.0.0.1", Port: 623, Protocol: ProtocolIPMI},
+		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
 	}
 	svc := newTestService(t, mock, profiles)
 	t.Cleanup(func() { svc.Close() })
@@ -325,7 +325,7 @@ func TestService_UnmountISO(t *testing.T) {
 	mock := NewMockClient()
 	mock.Media = &VirtualMediaInfo{Mounted: true}
 	profiles := map[uint64]*Config{
-		1: {Address: "10.0.0.1", Port: 623, Protocol: ProtocolIPMI},
+		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
 	}
 	svc := newTestService(t, mock, profiles)
 	t.Cleanup(func() { svc.Close() })
@@ -343,7 +343,7 @@ func TestService_VirtualMediaStatus(t *testing.T) {
 	mock := NewMockClient()
 	mock.Media = &VirtualMediaInfo{Mounted: true, ImageURL: "http://example.com/test.iso", MediaType: "iso"}
 	profiles := map[uint64]*Config{
-		1: {Address: "10.0.0.1", Port: 623, Protocol: ProtocolIPMI},
+		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
 	}
 	svc := newTestService(t, mock, profiles)
 	t.Cleanup(func() { svc.Close() })
@@ -364,7 +364,7 @@ func TestService_GetSensors(t *testing.T) {
 		{Name: "Fan1", Value: 3000, Units: "rpm", Status: "ok"},
 	}
 	profiles := map[uint64]*Config{
-		1: {Address: "10.0.0.1", Port: 623, Protocol: ProtocolIPMI},
+		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
 	}
 	svc := newTestService(t, mock, profiles)
 	t.Cleanup(func() { svc.Close() })
@@ -389,7 +389,7 @@ func TestService_GetSystemInfo(t *testing.T) {
 		Product:      "X12SPL-F",
 	}
 	profiles := map[uint64]*Config{
-		1: {Address: "10.0.0.1", Port: 623, Protocol: ProtocolIPMI},
+		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
 	}
 	svc := newTestService(t, mock, profiles)
 	t.Cleanup(func() { svc.Close() })
@@ -414,7 +414,7 @@ func TestService_ClientCaching(t *testing.T) {
 		},
 	}
 	store := &mockProfileStore{configs: map[uint64]*Config{
-		1: {Address: "10.0.0.1", Port: 623, Protocol: ProtocolIPMI},
+		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
 	}}
 	svc, err := NewService(ServiceParams{
 		Factory:  factory,
@@ -444,8 +444,8 @@ func TestService_Close(t *testing.T) {
 	ctx := context.Background()
 	mock := NewMockClient()
 	profiles := map[uint64]*Config{
-		1: {Address: "10.0.0.1", Port: 623, Protocol: ProtocolIPMI},
-		2: {Address: "10.0.0.2", Port: 623, Protocol: ProtocolIPMI},
+		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
+		2: {Address: "198.51.100.2", Port: 623, Protocol: ProtocolIPMI},
 	}
 	svc := newTestService(t, mock, profiles)
 
@@ -472,7 +472,7 @@ func TestService_Close_WithError(t *testing.T) {
 	mock := NewMockClient()
 	mock.CloseErr = errors.New("close failed")
 	profiles := map[uint64]*Config{
-		1: {Address: "10.0.0.1", Port: 623, Protocol: ProtocolIPMI},
+		1: {Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI},
 	}
 	svc := newTestService(t, mock, profiles)
 
