@@ -359,7 +359,7 @@ func TestGateway_MultipleServicesConfig(t *testing.T) {
 	cfg.ID = "multi-gw"
 	cfg.Firewall = &FirewallConfig{Enabled: true, DefaultPolicy: "deny"}
 	cfg.Uplinks = []UplinkConfig{{Name: "eth0", MTU: 1500}}
-	cfg.NAT = &NATConfig{Enabled: true, ExternalIP: "203.0.113.10", PortRangeStart: 1024, PortRangeEnd: 65535, MaxSessions: 1000, InternalCIDR: "10.0.100.0/24"}
+	cfg.NAT = &NATConfig{Enabled: true, ExternalIP: "203.0.113.10", PortRangeStart: 1024, PortRangeEnd: 65535, MaxSessions: 1000, InternalCIDR: "192.0.2.0/24"}
 	gw := startGateway(t, cfg)
 	defer gw.Stop(context.Background())
 
@@ -515,7 +515,7 @@ func TestGateway_GetConfig(t *testing.T) {
 func TestGateway_ActiveServices(t *testing.T) {
 	cfg := firewallGatewayConfig()
 	cfg.ID = "active-svc-gw"
-	cfg.Tunnels = []TunnelConfig{{Name: "gre1", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "10.255.0.1/30"}}
+	cfg.Tunnels = []TunnelConfig{{Name: "gre1", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "203.0.113.1/30"}}
 	cfg.Host = &HostRuntime{TunnelManager: &fakeTunnelManager{}}
 	gw := startGateway(t, cfg)
 	defer gw.Stop(context.Background())
@@ -584,7 +584,7 @@ func TestGateway_Uptime(t *testing.T) {
 func TestGateway_StopCleansUpServices(t *testing.T) {
 	cfg := firewallGatewayConfig()
 	cfg.ID = "cleanup-gw"
-	cfg.Tunnels = []TunnelConfig{{Name: "gre1", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "10.255.0.1/30"}}
+	cfg.Tunnels = []TunnelConfig{{Name: "gre1", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "203.0.113.1/30"}}
 	cfg.Host = &HostRuntime{TunnelManager: &fakeTunnelManager{}}
 	gw := startGateway(t, cfg)
 
@@ -757,7 +757,7 @@ func TestGateway_TunnelConfig(t *testing.T) {
 	mgr := &fakeTunnelManager{}
 	cfg := baseGatewayConfig("tunnel-gw")
 	cfg.Tunnels = []TunnelConfig{
-		{Name: "gre1", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "10.255.0.1/30"},
+		{Name: "gre1", Type: "gre", Local: "192.0.2.1", Remote: "198.51.100.1", TunnelIP: "203.0.113.1/30"},
 	}
 	cfg.Host = &HostRuntime{TunnelManager: mgr}
 	gw := startGateway(t, cfg)

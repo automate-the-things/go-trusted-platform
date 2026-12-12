@@ -293,6 +293,12 @@ func cov964Calls(s *cov964Set) []cov964Call {
 		{"IDevID.InstallIDevIDCertificate", func() error { return cov964Err(s.idevid.InstallIDevIDCertificate([]byte("pem"))) }},
 		{"IDevID.GetIDevIDCertificate", func() error { return cov964Err(s.idevid.GetIDevIDCertificate()) }},
 		{"IDevID.GetDeviceAttributes", func() error { return cov964Err(s.idevid.GetDeviceAttributes()) }},
+		{"IDevID.CreateIAKCSR", func() error { return cov964Err(s.idevid.CreateIAKCSR("cn")) }},
+		{"IDevID.InstallIAKCertificate", func() error { return cov964Err(s.idevid.InstallIAKCertificate([]byte("pem"))) }},
+		{"IDevID.DeleteIAKCertificate", func() error { return cov964Err(s.idevid.DeleteIAKCertificate()) }},
+		{"IDevID.CreateLDevID", func() error { return cov964Err(s.idevid.CreateLDevID("cn")) }},
+		{"IDevID.FlushTransientContexts", func() error { return cov964Err(s.idevid.FlushTransientContexts()) }},
+		{"IDevID.ActivateCredential", func() error { return cov964Err(s.idevid.ActivateCredential([]byte("b"), []byte("s"))) }},
 		// KMS.
 		{"KMS.GenerateKey", func() error { return cov964Err(s.kms.GenerateKey("rsa_2048", "k", "d", 2048)) }},
 		{"KMS.GetKey", func() error { return cov964Err(s.kms.GetKey("k1")) }},
