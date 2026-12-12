@@ -211,6 +211,16 @@ func (c *Config) csrKMS() issuance.KMS {
 	return nil
 }
 
+// caObjectStores returns the CA SDK's per-CA object store factory, the one
+// the issuing CA persists its revocation records through
+// (App.CAObjectStores); nil when the daemon runs without an App.
+func (c *Config) caObjectStores() quicbaasca.ObjectStoreFactoryFunc {
+	if c == nil || c.App == nil {
+		return nil
+	}
+	return c.App.CAObjectStores()
+}
+
 // MCPConfig holds MCP server configuration
 type MCPConfig struct {
 	// ServerName is the MCP server name displayed to clients

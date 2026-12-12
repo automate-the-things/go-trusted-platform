@@ -19,6 +19,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 
 	caquicbaas "github.com/jeremyhahn/go-trusted-platform/pkg/ca/quicbaas"
 	localcertstore "github.com/jeremyhahn/go-trusted-platform/pkg/store/certstore"
@@ -103,6 +104,18 @@ func (f *CAStoreFactory) CreateObjectStore(cn string) (interface{}, error) {
 	}
 
 	return caObjStorage, nil
+}
+
+// CAObjectStores returns the per-CA object store factory the platform hands
+// the CA SDK (quicbaasca.Params.ObjectStoreFactory in caParams), so readers
+// of the CA's persisted records open exactly the store the CA writes to. It
+// returns nil when the app has no object storage or platform directory: a
+// store rooted anywhere else would hold no records and answer "not revoked".
+func (app *App) CAObjectStores() quicbaasca.ObjectStoreFactoryFunc {
+	if app == nil || app.Storage == nil || app.PlatformDir == "" {
+		return nil
+	}
+	return objectStoreFactoryAdapter(NewCAStoreFactory(app, app.PlatformDir, app.Storage, nil, nil))
 }
 
 // CreateKeyStore implements ca.KeyStoreFactory.

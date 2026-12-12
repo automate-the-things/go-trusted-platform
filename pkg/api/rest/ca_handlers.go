@@ -18,13 +18,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
 	"log/slog"
-	"math/big"
 	"net/http"
 	"strconv"
 	"strings"
@@ -39,6 +39,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/internal/caverify"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -298,6 +299,13 @@ type CertificateVerifyRequest struct {
 	TrustedRoots     [][]byte `json:"trusted_roots,omitempty"`
 	VerifyExpiration bool     `json:"verify_expiration,omitempty"`
 	VerifyRevocation bool     `json:"verify_revocation,omitempty"`
+
+	// The SDK and the proto webservice send protobuf JSON names with base64 bytes; both spellings are accepted.
+	CertificatePEMProto   []byte   `json:"certificatePem,omitempty"`
+	CertificateDERProto   []byte   `json:"certificateDer,omitempty"`
+	TrustedRootsProto     [][]byte `json:"trustedRoots,omitempty"`
+	VerifyExpirationProto bool     `json:"verifyExpiration,omitempty"`
+	VerifyRevocationProto bool     `json:"verifyRevocation,omitempty"`
 }
 
 // CACertificateResponse represents a certificate in API responses.
@@ -374,16 +382,23 @@ type CARenewCertificateResponse struct {
 	Timestamp      int64                  `json:"timestamp"`
 }
 
-// CAVerifyCertificateResponse is the response for verifying a certificate.
+// CAVerifyCertificateResponse is the JSON shape of the verify answer, the
+// protobuf VerifyCertificateResponse: success and message sit under status,
+// and the timestamp is an RFC 3339 string.
 type CAVerifyCertificateResponse struct {
-	Success   bool     `json:"success"`
-	Message   string   `json:"message"`
-	Valid     bool     `json:"valid"`
-	Revoked   bool     `json:"revoked"`
-	Chain     []string `json:"chain,omitempty"`
-	Errors    []string `json:"errors,omitempty"`
-	Warnings  []string `json:"warnings,omitempty"`
-	Timestamp int64    `json:"timestamp"`
+	Status    CAVerifyStatus `json:"status"`
+	Valid     bool           `json:"valid"`
+	Revoked   bool           `json:"revoked"`
+	Chain     []string       `json:"chain,omitempty"`
+	Errors    []string       `json:"errors,omitempty"`
+	Warnings  []string       `json:"warnings,omitempty"`
+	Timestamp string         `json:"timestamp"`
+}
+
+// CAVerifyStatus is the status of a verify answer.
+type CAVerifyStatus struct {
+	Success bool   `json:"success"`
+	Message string `json:"message"`
 }
 
 // CARevokedCertEntry represents a revoked certificate entry.
@@ -458,15 +473,24 @@ type CAServiceInterface interface {
 
 // CAHandlers provides REST API handlers for CA operations.
 type CAHandlers struct {
-	ca         CAServiceInterface
-	logger     *slog.Logger
-	objStorage objectstorage.Client
-	kms        issuance.KMS
-	guard      *ScopeGuard
+	ca     CAServiceInterface
+	logger *slog.Logger
+	// caStores is the CA SDK's per-CA object store factory, the one the
+	// issuing CA persists its revocation records through.
+	caStores quicbaasca.ObjectStoreFactoryFunc
+	kms      issuance.KMS
+	guard    *ScopeGuard
 	// source, when set, returns the CA to serve on each request (nil when
 	// none is loaded); it replaces ca, so a CA swapped at run time is
 	// served without re-registering the routes.
 	source func() CAServiceInterface
+}
+
+// WithCAObjectStores sets the CA SDK's per-CA object store factory
+// (App.CAObjectStores) revocation records are read through, and returns h.
+func (h *CAHandlers) WithCAObjectStores(f quicbaasca.ObjectStoreFactoryFunc) *CAHandlers {
+	h.caStores = f
+	return h
 }
 
 // WithCASource makes the handlers read the CA from src on every request,
@@ -507,15 +531,15 @@ func (h *CAHandlers) WithKMS(kms issuance.KMS) *CAHandlers {
 }
 
 // NewCAHandlers creates a new CAHandlers instance.
-// objStorage may be nil; if nil, the revocation object-store check is skipped.
-func NewCAHandlers(ca CAServiceInterface, logger *slog.Logger, objStorage objectstorage.Client) *CAHandlers {
+// The object storage argument is unused: revocation records are read through
+// the CA's own object store factory (WithCAObjectStores).
+func NewCAHandlers(ca CAServiceInterface, logger *slog.Logger, _ objectstorage.Client) *CAHandlers {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &CAHandlers{
-		ca:         ca,
-		logger:     logger,
-		objStorage: objStorage,
+		ca:     ca,
+		logger: logger,
 	}
 }
 
@@ -974,6 +998,18 @@ func (h *CAHandlers) handleVerifyCertificate(w http.ResponseWriter, r *http.Requ
 		h.writeError(w, http.StatusBadRequest, ErrInvalidRequestBody{Reason: err.Error()})
 		return
 	}
+	if req.CertificatePEM == "" && len(req.CertificatePEMProto) > 0 {
+		req.CertificatePEM = string(req.CertificatePEMProto)
+	}
+	req.CertificatePEM = decodeBase64PEM(req.CertificatePEM)
+	if len(req.CertificateDER) == 0 {
+		req.CertificateDER = req.CertificateDERProto
+	}
+	if len(req.TrustedRoots) == 0 {
+		req.TrustedRoots = req.TrustedRootsProto
+	}
+	req.VerifyExpiration = req.VerifyExpiration || req.VerifyExpirationProto
+	req.VerifyRevocation = req.VerifyRevocation || req.VerifyRevocationProto
 
 	if req.CertificatePEM == "" && len(req.CertificateDER) == 0 {
 		h.writeError(w, http.StatusBadRequest, ErrInvalidCertificateRequest{Reason: "certificate (PEM or DER) is required"})
@@ -1000,84 +1036,23 @@ func (h *CAHandlers) handleVerifyCertificate(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	// Build verification pool from CA bundle
-	roots := x509.NewCertPool()
-	intermediates := x509.NewCertPool()
-
-	rootCert, err := ca.TrustedRoot()
-	if err == nil && rootCert != nil {
-		roots.AddCert(rootCert)
+	extraRoots, err := caverify.ParseTrustedRoots(req.TrustedRoots)
+	if err != nil {
+		h.writeError(w, http.StatusBadRequest, ErrInvalidCertificateRequest{Reason: err.Error()})
+		return
 	}
-
-	intermediateCert, err := ca.TrustedIntermediate()
-	if err == nil && intermediateCert != nil {
-		intermediates.AddCert(intermediateCert)
+	result := caverify.Verify(r.Context(), ca, caverify.PlatformResolver(ca, caverify.StoresFrom(h.caStores)), caverify.Request{
+		Cert:             cert,
+		TrustedRoots:     extraRoots,
+		VerifyExpiration: req.VerifyExpiration,
+		VerifyRevocation: req.VerifyRevocation,
+	})
+	if result.RevocationErr != nil {
+		h.logger.Warn("CA verify: revocation status could not be determined",
+			"serial", cert.SerialNumber.Text(10),
+			"error", result.RevocationErr)
 	}
-
-	// Add any additional trusted roots from request
-	for _, rootDER := range req.TrustedRoots {
-		extraRoot, err := x509.ParseCertificate(rootDER)
-		if err == nil {
-			roots.AddCert(extraRoot)
-		}
-	}
-
-	// Verify the certificate chain
-	opts := x509.VerifyOptions{
-		Roots:         roots,
-		Intermediates: intermediates,
-		CurrentTime:   time.Now(),
-	}
-
-	chains, verifyErr := cert.Verify(opts)
-
-	var errors []string
-	var warnings []string
-
-	if verifyErr != nil {
-		errors = append(errors, verifyErr.Error())
-	}
-
-	// Check certificate validity period if requested
-	now := time.Now()
-	if req.VerifyExpiration {
-		if now.Before(cert.NotBefore) {
-			warnings = append(warnings, "certificate is not yet valid")
-		} else if now.After(cert.NotAfter) {
-			errors = append(errors, "certificate has expired")
-		}
-	}
-
-	// Check CRL revocation status if requested
-	var revoked bool
-	if req.VerifyRevocation {
-		type revokeChecker interface {
-			IsRevoked(serial *big.Int) (bool, error)
-		}
-		if checker, ok := ca.(revokeChecker); ok {
-			revoked, _ = checker.IsRevoked(cert.SerialNumber)
-		}
-		// Workaround: go-trusted-ca's IsRevoked() delegates to go-xkms's
-		// in-memory map which is not updated by Revoke(). Check the object store
-		// directly using the same key pattern that Revoke() uses to persist
-		// revocation information.
-		if !revoked {
-			revoked = h.checkRevocationViaObjectStore(cert)
-		}
-		if revoked {
-			errors = append(errors, "certificate has been revoked")
-		}
-	}
-
-	// Build chain response as serial numbers
-	var chainSerials []string
-	if len(chains) > 0 {
-		for _, c := range chains[0] {
-			chainSerials = append(chainSerials, hex.EncodeToString(c.SerialNumber.Bytes()))
-		}
-	}
-
-	valid := len(errors) == 0 && verifyErr == nil
+	valid, errors, warnings, revoked, chainSerials := result.Valid, result.Errors, result.Warnings, result.Revoked, result.Chain
 
 	var message string
 	switch {
@@ -1089,18 +1064,32 @@ func (h *CAHandlers) handleVerifyCertificate(w http.ResponseWriter, r *http.Requ
 		message = "certificate verification failed"
 	}
 
-	resp := CAVerifyCertificateResponse{
-		Success:   valid,
-		Message:   message,
+	// The verdict is the protobuf VerifyCertificateResponse, so every SDK
+	// decodes it as it does over gRPC: the status carries success and
+	// message, the timestamp is an RFC 3339 string.
+	h.writeProto(w, http.StatusOK, &platformv1.VerifyCertificateResponse{
+		Status:    &platformv1.Status{Success: valid, Message: message},
 		Valid:     valid,
 		Revoked:   revoked,
 		Chain:     chainSerials,
 		Errors:    errors,
 		Warnings:  warnings,
-		Timestamp: time.Now().Unix(),
-	}
+		Timestamp: timestamppb.Now(),
+	})
+}
 
-	h.writeJSON(w, http.StatusOK, resp)
+// decodeBase64PEM returns the PEM text a client sent base64-encoded, as the
+// Go SDK does for the protobuf bytes field under certificate_pem; raw PEM
+// text, and anything that does not decode to PEM, is returned as sent.
+func decodeBase64PEM(s string) string {
+	if s == "" || strings.Contains(s, "-----BEGIN") {
+		return s
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(s))
+	if err != nil || !strings.Contains(string(raw), "-----BEGIN") {
+		return s
+	}
+	return string(raw)
 }
 
 // handleGetCRL handles GET /api/v1/ca/crl
@@ -1322,18 +1311,6 @@ func (h *CAHandlers) findCertificateBySerialIn(ca CAServiceInterface, identifier
 	}
 
 	return nil
-}
-
-// checkRevocationViaObjectStore checks if a certificate has been revoked by
-// querying the QuicBaaS ObjectStorage directly. Revocation records are written
-// by go-xkms CA at "revocations/<serial-decimal>.json".
-func (h *CAHandlers) checkRevocationViaObjectStore(cert *x509.Certificate) bool {
-	if h.objStorage == nil {
-		return false
-	}
-	key := fmt.Sprintf("revocations/%s.json", cert.SerialNumber.Text(10))
-	_, err := h.objStorage.GetObject(context.Background(), &objectstorage.GetObjectRequest{Key: key})
-	return err == nil
 }
 
 // certToResponse converts an x509.Certificate to CACertificateResponse.
