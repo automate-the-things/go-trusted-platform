@@ -5,6 +5,7 @@
 
   const navItems = [
     { label: 'Dashboard', icon: '\u229E' },
+    { label: 'EAB Credentials', icon: '🎫' },
     { label: 'Identity', icon: '✓' },
     { label: 'CA', icon: '\uD83D\uDD10' },
     { label: 'Devices', icon: '\uD83D\uDCBB' },
