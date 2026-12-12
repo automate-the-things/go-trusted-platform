@@ -47,7 +47,7 @@ func newReplyTestHandler(t *testing.T) (*CoreDHCPServer, server4.Handler) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, plugin.Close()) })
 
-	handler := srv.createHandlerFunc(plugin)
+	handler := srv.createHandlerFunc(plugin, nil, netip.Addr{})
 	return srv, handler
 }
 
@@ -81,7 +81,7 @@ func TestCoreDHCPServer_HandlerSendsPluginReply(t *testing.T) {
 	assert.Equal(t, dhcpv4.MessageTypeOffer, offer.sent[0].MessageType())
 	offered, ok := netip.AddrFromSlice(offer.sent[0].YourIPAddr.To4())
 	require.True(t, ok)
-	assert.True(t, netip.MustParsePrefix("192.168.1.0/24").Contains(offered))
+	assert.True(t, netip.MustParsePrefix("192.0.2.0/24").Contains(offered))
 
 	ack := exchange(handle, newReplyTestRequest(t, dhcpv4.MessageTypeRequest,
 		dhcpv4.WithOption(dhcpv4.OptRequestedIPAddress(offered.AsSlice()))))
@@ -106,7 +106,7 @@ func TestCoreDHCPServer_HandlerSendsNothingWithoutReply(t *testing.T) {
 	srv, handle := newReplyTestHandler(t)
 
 	release := exchange(handle, newReplyTestRequest(t, dhcpv4.MessageTypeRelease,
-		dhcpv4.WithClientIP(net.ParseIP("192.168.1.100"))))
+		dhcpv4.WithClientIP(net.ParseIP("192.0.2.100"))))
 
 	assert.Empty(t, release.sent)
 	stats := srv.Stats()

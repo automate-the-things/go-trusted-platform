@@ -75,6 +75,16 @@ func (e *OPAEngine) Reload(ctx context.Context) error {
 	return ErrOPANotBuilt{}
 }
 
+// SetModuleSource returns ErrOPANotBuilt.
+func (e *OPAEngine) SetModuleSource(src ModuleSource) error {
+	return ErrOPANotBuilt{}
+}
+
+// Refresh returns ErrOPANotBuilt.
+func (e *OPAEngine) Refresh(ctx context.Context) error {
+	return ErrOPANotBuilt{}
+}
+
 // Close does nothing and returns nil.
 func (e *OPAEngine) Close() error {
 	return nil

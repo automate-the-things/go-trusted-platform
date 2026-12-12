@@ -86,7 +86,7 @@ func TestEnrollmentConfig_YAMLRoundTrip(t *testing.T) {
 
 func TestConfigEnrollmentField_EmbeddingRoundTrip(t *testing.T) {
 	const input = `
-address: "192.168.1.10"
+address: "192.0.2.10"
 port: 623
 protocol: ipmi
 username: admin
