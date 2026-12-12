@@ -28,6 +28,8 @@ const DELETE_ZONE = 'DELETE /api/v1/dns/zones/{zone}';
 const VNIS = '/api/v1/overlay/vnis';
 const CREATE_VNI = 'POST /api/v1/overlay/vnis';
 const GATEWAY_STATUS = '/api/v1/gateway/status';
+const GATEWAY_BGP_STATUS = '/api/v1/gateway/bgp/status';
+const GATEWAY_PREFIXES = '/api/v1/gateway/bgp/prefixes';
 const IPAM_POOLS = '/api/v1/gateway/ipam/pools';
 const PXE_STATUS = '/api/v1/pxe/status';
 const PXE_DEVICES = '/api/v1/pxe/devices';
@@ -289,15 +291,19 @@ test.describe('Networking, real server', () => {
     test('shows the local gateway status the server answers, or that this node runs no gatewayd', async ({
       adminPage,
     }) => {
-      const res = ownGet(adminPage, GATEWAY_STATUS);
+      // The page shows the gatewayd note only when all four local reads answer SERVICE_NOT_CONFIGURED.
+      const reads = [GATEWAY_STATUS, GATEWAY_BGP_STATUS, GATEWAY_PREFIXES, IPAM_POOLS].map((p) =>
+        ownGet(adminPage, p),
+      );
       await adminPage.goto('/networking/gateway');
-      const a = await res;
+      const answers = await Promise.all(reads);
+      const a = answers[0];
       await expect(adminPage.getByRole('heading', { name: 'Gateway', exact: true })).toBeVisible(SETTLED);
-      if (notConfigured(a)) {
+      if (answers.every(notConfigured)) {
         await expect(adminPage.getByText(/this node does not run gatewayd/i)).toBeVisible(SETTLED);
         await expect(adminPage.getByText('Unhealthy')).toHaveCount(0);
         await expect(adminPage.getByText(/error loading local gateway service/i)).toHaveCount(0);
-      } else if (!a || a.status >= 400) {
+      } else if (!a || notConfigured(a) || a.status >= 400) {
         await expect(adminPage.getByText(/error loading local gateway service/i)).toBeVisible(SETTLED);
       } else {
         await expect(adminPage.getByText(/healthy|active/i).first()).toBeVisible(SETTLED);
