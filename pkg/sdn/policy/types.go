@@ -294,6 +294,62 @@ type CertificateValidator interface {
 	CheckExpiry(cert *x509.Certificate, threshold time.Duration) error
 }
 
+// PortEvidence is what a port admission decision is judged from: the
+// certificate's facts and the resolved zone set (#2612).
+type PortEvidence struct {
+	// Tenant is the tenant the certificate names.
+	Tenant string
+	// Zone is the certificate's zone; empty is zone-less.
+	Zone zone.Zone
+	// Zones is the resolved zone set; empty skips the declared-zone check.
+	Zones []zone.ZoneConfig
+	// AdmissionZone is the zone a device profile names, when it names one.
+	AdmissionZone zone.Zone
+}
+
+// PortViolation is one reason a PortDecider gives against a port.
+type PortViolation struct {
+	// Rule names the policy rule: tenant_missing, zone_not_declared or
+	// admission_zone.
+	Rule string
+	// Message is the policy's reason; for admission_zone it is the
+	// ErrAdmissionZone reason.
+	Message string
+	// Zone is the zone the violation is about: the placement zone for
+	// zone_not_declared, the refused zone for admission_zone.
+	Zone zone.Zone
+}
+
+// PortDecision is a PortDecider's answer.
+type PortDecision struct {
+	// Allowed is true when the policy gives no violation.
+	Allowed bool
+	// Zone is the zone the port is placed in: the quarantine zone when the
+	// certificate's zone is not declared, otherwise the certificate's zone.
+	Zone zone.Zone
+	// Violations are the policy's reasons against the port.
+	Violations []PortViolation
+}
+
+// Violation returns the first violation of the given rule.
+func (d *PortDecision) Violation(rule string) (PortViolation, bool) {
+	if d == nil {
+		return PortViolation{}, false
+	}
+	for _, v := range d.Violations {
+		if v.Rule == rule {
+			return v, true
+		}
+	}
+	return PortViolation{}, false
+}
+
+// PortDecider makes the port admission decision of pkg/sdn/policy on the
+// evidence engine (#2612). An error means no decision: the port is refused.
+type PortDecider interface {
+	DecidePort(ctx context.Context, evidence PortEvidence) (*PortDecision, error)
+}
+
 // PolicyExtractor defines the interface for extracting policy from certificates.
 type PolicyExtractor interface {
 	// ExtractPolicy extracts policy information from a certificate.

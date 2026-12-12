@@ -10,7 +10,7 @@ const lines = fs
 
 const page = '`/compute/registry`';
 const ctl = '`Registry.svelte`';
-const spec = '`registry-seeded.spec.ts`';
+const spec = '`real-server/registry-seeded.spec.ts`';
 
 // Row #2063 (epic #1665 slice 26): each operation has its web page, its
 // platformctl view and its real-server spec.

@@ -66,7 +66,7 @@ network:
   interfaces:
     - name: eth0
       type: static
-      ipv4-address: 10.4.200.3/24
+      ipv4-address: 192.0.2.3/24
 `)
 }
 
@@ -928,11 +928,11 @@ func TestTemplateService_ToProfile_OverrideNetworkConfig(t *testing.T) {
 		Networks: map[string]*entities.NetworkPhaseConfig{
 			entities.DefaultEnrollmentNetwork: {
 				VLAN:     100,
-				StaticIP: "192.168.1.10",
+				StaticIP: "192.0.2.10",
 			},
 			entities.DefaultPostEnrollmentNetwork: {
 				VLAN:     200,
-				StaticIP: "10.0.0.10",
+				StaticIP: "198.51.100.10",
 			},
 			entities.DefaultFailureNetwork: {
 				VLAN: 999,
@@ -982,7 +982,7 @@ func TestTemplateService_ToProfileWithConfigOverrides(t *testing.T) {
 				map[string]interface{}{
 					"name":         "eth0",
 					"type":         "static",
-					"ipv4-address": "10.4.200.104/24",
+					"ipv4-address": "192.0.2.104/24",
 				},
 			},
 		},
@@ -1174,7 +1174,7 @@ func TestTemplateService_ToProfile_OverrideIdentityAndZone(t *testing.T) {
 		MACAddress: "52:54:00:aa:bb:cc",
 		Zone:       "lab",
 		Networks: map[string]*entities.NetworkPhaseConfig{
-			"lab-dmz": {VLAN: 42, StaticIP: "10.42.0.7"},
+			"lab-dmz": {VLAN: 42, StaticIP: "203.0.113.7"},
 		},
 		PostEnrollmentNetwork: "lab-dmz",
 	})
@@ -1185,7 +1185,7 @@ func TestTemplateService_ToProfile_OverrideIdentityAndZone(t *testing.T) {
 	assert.Equal(t, "lab", profile.Zone)
 	// The network beside them still arrives, and the selector resolves to it.
 	require.NotNil(t, profile.GetPostEnrollmentNetworkConfig())
-	assert.Equal(t, "10.42.0.7", profile.GetPostEnrollmentNetworkConfig().StaticIP)
+	assert.Equal(t, "203.0.113.7", profile.GetPostEnrollmentNetworkConfig().StaticIP)
 }
 
 // TestTemplateService_ToProfile_EmptyIdentityLeavesZeroValues is the negative:

@@ -479,3 +479,15 @@ func (e ErrProfileIDParseFailed) Error() string {
 }
 
 func (e ErrProfileIDParseFailed) Unwrap() error { return e.Cause }
+
+// ErrDeviceIDParseFailed is returned when --device-id cannot be parsed as uint64.
+type ErrDeviceIDParseFailed struct {
+	Value string
+	Cause error
+}
+
+func (e ErrDeviceIDParseFailed) Error() string {
+	return "bmc: invalid device-id " + strconv.Quote(e.Value) + ": " + e.Cause.Error()
+}
+
+func (e ErrDeviceIDParseFailed) Unwrap() error { return e.Cause }

@@ -43,6 +43,21 @@ export function wireCount(v: unknown): number {
 }
 
 /**
+ * The PEM text of a proto `bytes` field as the REST gateway sends it. protojson
+ * writes `bytes` as base64, so DeviceIdentityCertificate.pem reads back as the
+ * base64 of the PEM text, not the PEM itself; the install forms take PEM text
+ * (the page base64-encodes it for the wire), so a read-back certificate is
+ * decoded before it is typed into one. A value that is already PEM text is
+ * returned as is.
+ */
+export function pemFromWire(v: unknown): string {
+  if (typeof v !== 'string' || v.trim() === '') return '';
+  const s = v.trim();
+  if (s.startsWith('-----BEGIN')) return s;
+  return Buffer.from(s, 'base64').toString('utf8').trim();
+}
+
+/**
  * The assertion message for a response's status: `label` alone when `wanted`
  * accepts the status, else `label: <status> <body>`. The body is read only
  * for an unwanted status, and inside a try: once the page navigates or

@@ -207,9 +207,17 @@ The consequences on every server transport:
   the backend is consulted;
 - FIDO2 keyslot enrolment reaches the host's FIDO2 key through the default
   handler;
-- TPM keyslot enrolment still answers "not wired" unless `LUKSOptions` sets a
-  TPM handler: `WireSDKBackends` does not use `WithDefaultLUKSHandlers`, whose
-  TPM handler opens its own TPM connection.
+- TPM keyslot enrolment reaches the platform's TPM: `platformd serve` passes
+  `WithPlatformLUKSTPMHandler(TPMConfig.Device)` in `LUKSOptions`, a go-xkms
+  `TPMSealer` whose opener opens the device `OpenTPM` resolved (a raw
+  `/dev/tpmN` maps to `/dev/tpmrmN` when present) for each seal and closes it
+  again, so it never shares or holds platformd's own TPM transport. The sealed
+  token is the one the initrd TPM strategies unseal at boot, which makes the
+  volume unlock unattended. A platform TPM that is not a device under `/dev`
+  (a swtpm socket, the simulator) leaves the handler unset, and enrolment
+  answers "not wired" as it does on any host whose `LUKSOptions` set no TPM
+  handler. `WireSDKBackends` does not use `WithDefaultLUKSHandlers`, whose TPM
+  handler always opens `/dev/tpmrm0`.
 
 On the client side, every `platformctl luks` verb reaches the server through
 `platform.Client.LUKS()`, so after its local checks it returns the server's
@@ -353,7 +361,11 @@ TPM-Upgrade, `seal-upgrade.*` and the on-device rebuild stay until a later
 owner change to the SPEC retires them.
 
 Other open items of the row: the go-luks2 v1.0.0-rc.2 move (#748) needs a
-go.mod/go.sum change, which is a module-bump lane's job. The FIPS keyslot
+go.mod/go.sum change, which is a module-bump lane's job. It is not in this
+row's PRs: go-luks2 v1.0.0-rc.2 requires go-enclave v0.8.0-alpha, which
+removes `MemoryEnclave.Open` that go-quicraft v0.13.1-alpha (pinned here)
+calls, so the move waits for go-quicraft and the modules above it to tag on
+that go-enclave. The FIPS keyslot
 restrictions (#28) are in `luks_fips.go` (`fipsAddKeyOptions`); every
 enrolment and a passphrase change are proven to leave an approved PBKDF2
 keyslot on a real header, and an argon2id request to be refused, in

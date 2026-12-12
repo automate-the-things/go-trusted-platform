@@ -281,8 +281,8 @@ func appliedFilter(t *testing.T, cfg *config.Config) (*Filter, *fakeNFT) {
 }
 
 const (
-	local4 = "10.20.0.11"
-	peer4  = "10.20.0.30"
+	local4 = "198.51.100.11"
+	peer4  = "198.51.100.30"
 )
 
 func udp(src, dst string, sport, dport uint16) packet {
@@ -357,16 +357,16 @@ func TestFilterFailsClosed(t *testing.T) {
 		p    packet
 		want expr.VerdictKind
 	}{
-		{"cleartext VXLAN from the fabric", udp(peer4, "10.30.0.5", 49152, 4789).on("bond0").out("eth9"), drop},
-		{"cleartext VXLAN into the fabric", udp("10.30.0.5", peer4, 49152, 4789).on("eth9").out("bond0"), drop},
-		{"cleartext BGP across the fabric", tcp(peer4, "10.20.0.31", 40000, 179).on("bond0").out("bond0"), drop},
-		{"IKE is not routed", udp(peer4, "10.30.0.5", 500, 500).on("bond0").out("eth9"), drop},
+		{"cleartext VXLAN from the fabric", udp(peer4, "203.0.113.5", 49152, 4789).on("bond0").out("eth9"), drop},
+		{"cleartext VXLAN into the fabric", udp("203.0.113.5", peer4, 49152, 4789).on("eth9").out("bond0"), drop},
+		{"cleartext BGP across the fabric", tcp(peer4, "198.51.100.31", 40000, 179).on("bond0").out("bond0"), drop},
+		{"IKE is not routed", udp(peer4, "203.0.113.5", 500, 500).on("bond0").out("eth9"), drop},
 		// The VTEP's own ESP is local; ESP routed through the node is another
 		// tunnel, which the XFRM forward block drops out of the fabric too.
-		{"ESP is not routed from the fabric", esp(peer4, "10.30.0.5").on("bond0").out("eth9"), drop},
-		{"ESP is not routed into the fabric", esp("10.30.0.5", peer4).on("eth9").out("bond0"), drop},
-		{"traffic an SA decrypted", udp(peer4, "10.30.0.5", 49152, 4789).on("bond0").out("eth9").decrypted(), accept},
-		{"between other interfaces", udp("10.30.0.5", "10.40.0.5", 49152, 4789).on("eth9").out("eth8"), accept},
+		{"ESP is not routed from the fabric", esp(peer4, "203.0.113.5").on("bond0").out("eth9"), drop},
+		{"ESP is not routed into the fabric", esp("203.0.113.5", peer4).on("eth9").out("bond0"), drop},
+		{"traffic an SA decrypted", udp(peer4, "203.0.113.5", 49152, 4789).on("bond0").out("eth9").decrypted(), accept},
+		{"between other interfaces", udp("203.0.113.5", "192.0.2.5", 49152, 4789).on("eth9").out("eth8"), accept},
 	}
 	for _, tt := range forwarded {
 		t.Run("fwd/"+tt.name, func(t *testing.T) {
@@ -478,7 +478,7 @@ func TestFilterIKERateLimit(t *testing.T) {
 	if got := conn.verdict(t, chainInput, ike, meters); got != expr.VerdictDrop {
 		t.Fatalf("packet past the burst: %v", got)
 	}
-	other := udp("10.20.0.31", local4, 4500, 4500).on("bond0")
+	other := udp("198.51.100.31", local4, 4500, 4500).on("bond0")
 	if got := conn.verdict(t, chainInput, other, meters); got != expr.VerdictAccept {
 		t.Fatalf("another source was limited by the first one's rate: %v", got)
 	}
@@ -496,7 +496,7 @@ func TestFilterIKERateLimitFullMeter(t *testing.T) {
 		meters[string(key)] = 0
 	}
 
-	if got := conn.verdict(t, chainInput, udp("10.20.0.31", local4, 500, 500).on("bond0"), meters); got != expr.VerdictDrop {
+	if got := conn.verdict(t, chainInput, udp("198.51.100.31", local4, 500, 500).on("bond0"), meters); got != expr.VerdictDrop {
 		t.Fatalf("IKE from a new source with the meter full: %v", got)
 	}
 	if got := conn.verdict(t, chainInput, udp(peer4, local4, 500, 500).on("bond0"), meters); got != expr.VerdictAccept {
@@ -532,8 +532,8 @@ func TestFilterEviction(t *testing.T) {
 		t.Fatalf("IKE to an evicted peer: %v", got)
 	}
 	for _, p := range []packet{
-		udp(peer4, "10.30.0.5", 49152, 4789).on("bond0").out("eth9").decrypted(),
-		udp("10.30.0.5", peer4, 49152, 4789).on("eth9").out("bond0").decrypted(),
+		udp(peer4, "203.0.113.5", 49152, 4789).on("bond0").out("eth9").decrypted(),
+		udp("203.0.113.5", peer4, 49152, 4789).on("eth9").out("bond0").decrypted(),
 	} {
 		if got := conn.verdict(t, chainForward, p, map[string]int{}); got != expr.VerdictDrop {
 			t.Fatalf("%+v routed to or from an evicted peer: %v", p, got)

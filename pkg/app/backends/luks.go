@@ -142,8 +142,10 @@ type LUKSBackend struct {
 	// lockDevice). go-luks2 holds its header lock for one call only, so a
 	// snapshot, AddKey, detect-new-slot, token-write and rollback sequence
 	// is not atomic without it.
+	// An entry lives while a caller holds or waits on it and is removed by
+	// the last one to leave, so the map does not grow with every device.
 	locksMu sync.Mutex
-	locks   map[string]chan struct{}
+	locks   map[string]*luksVolumeLock
 
 	// lockDir holds one lock file per volume; lockDevice flocks it so
 	// backends in other processes serialize with this one.
@@ -190,21 +192,26 @@ func (b *LUKSBackend) lockDevice(ctx context.Context, device string) (func(), er
 	key := luksVolumeKey(device)
 	b.locksMu.Lock()
 	if b.locks == nil {
-		b.locks = make(map[string]chan struct{})
+		b.locks = make(map[string]*luksVolumeLock)
 	}
-	ch, ok := b.locks[key]
+	l, ok := b.locks[key]
 	if !ok {
-		ch = make(chan struct{}, 1)
-		b.locks[key] = ch
+		l = &luksVolumeLock{ch: make(chan struct{}, 1)}
+		b.locks[key] = l
 	}
+	l.refs++
 	b.locksMu.Unlock()
 
 	select {
-	case ch <- struct{}{}:
+	case l.ch <- struct{}{}:
 	case <-ctx.Done():
+		b.dropVolumeLock(key, l)
 		return nil, ctx.Err()
 	}
-	freeChannel := func() { <-ch }
+	freeChannel := func() {
+		<-l.ch
+		b.dropVolumeLock(key, l)
+	}
 	if err := ctx.Err(); err != nil {
 		freeChannel()
 		return nil, err
@@ -221,6 +228,24 @@ func (b *LUKSBackend) lockDevice(ctx context.Context, device string) (func(), er
 		freeChannel()
 	}
 	return release, nil
+}
+
+// luksVolumeLock is one volume's in-process lock: ch holds a token while a
+// caller owns the volume, and refs counts the callers holding or waiting on it.
+type luksVolumeLock struct {
+	ch   chan struct{}
+	refs int
+}
+
+// dropVolumeLock records that a caller has left l and removes the volume's
+// entry when it was the last one.
+func (b *LUKSBackend) dropVolumeLock(key string, l *luksVolumeLock) {
+	b.locksMu.Lock()
+	defer b.locksMu.Unlock()
+	l.refs--
+	if l.refs == 0 && b.locks[key] == l {
+		delete(b.locks, key)
+	}
 }
 
 // lockVolumeFile takes an exclusive flock on the per-volume lock file in
