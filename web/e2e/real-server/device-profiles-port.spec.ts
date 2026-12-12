@@ -450,7 +450,7 @@ test.describe('Device profiles, real server', () => {
         }
         expect([401, 403], `the member's listing answered ${answer.status()}`).toContain(answer.status());
         // The page's query may retry before it gives up and shows the alert.
-        await expect(memberPage.getByText('Error Loading Profiles')).toBeVisible({ timeout: 20_000 });
+        await expect(memberPage.getByText('Error Loading Profiles', { exact: true })).toBeVisible({ timeout: 20_000 });
         await expect(memberPage.getByText(p.name, { exact: true })).toHaveCount(0);
       });
     });
