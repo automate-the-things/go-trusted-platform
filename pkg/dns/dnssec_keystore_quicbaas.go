@@ -22,7 +22,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"io"
 	"strings"
 
@@ -37,6 +36,10 @@ import (
 const (
 	// dnssecKeyEntityType is the qrdb entity type of DNSSECKeyMetadata.
 	dnssecKeyEntityType = "dnssec_keys"
+
+	// dnssecLegacyKeyEntityType is the entity type earlier releases stored
+	// key metadata under, at keyIDToEntityID of the key ID.
+	dnssecLegacyKeyEntityType = "dnssec_key_metadata"
 )
 
 // QuicBaaSKMSKeyStore implements DNSSECKeyStore using QuicBaaS's KMS service.
@@ -58,6 +61,11 @@ type QuicBaaSKMSKeyStore struct {
 	// meta holds the key metadata as entities on the storage/quicbaas
 	// GenericDAO (ruling 1372 row 8, #2419), the only metadata store.
 	meta *storagequicbaas.GenericDAO[*DNSSECKeyMetadata]
+
+	// legacy reads the records earlier releases wrote (entity type
+	// dnssecLegacyKeyEntityType at keyIDToEntityID), so their keys keep
+	// their metadata; a record read is moved to meta.
+	legacy *storagequicbaas.GenericDAO[*DNSSECKeyMetadata]
 }
 
 // DNSSECKeyMetadata stores public key information for DNSKEY construction.
@@ -86,20 +94,23 @@ func (m *DNSSECKeyMetadata) EntityID() uint64 { return m.ID }
 // SetEntityID implements the qrdb Entity interface.
 func (m *DNSSECKeyMetadata) SetEntityID(id uint64) { m.ID = id }
 
-// keyIDToEntityID is the entity ID main used for a key's metadata record
-// (SHA-256 of the key ID, first 8 bytes); legacy records are read at it.
+// keyIDToEntityID is the entity ID earlier releases used for a key's
+// metadata record (SHA-256 of the key ID, first 8 bytes), under the entity
+// type dnssecLegacyKeyEntityType; findKeyMetadata reads such a record there
+// and moves it to its dnssecKeyMetadataID entity.
 func keyIDToEntityID(keyID string) uint64 {
 	hash := sha256.Sum256([]byte(keyID))
 	return binary.BigEndian.Uint64(hash[:8])
 }
 
 // dnssecKeyMetadataID is the entity ID of a (tenant, zone, key type) tuple:
-// FNV-1a 64 over the three fields, NUL-separated, with the zone's trailing
-// dot dropped so "example.com" and "example.com." name one entity.
+// the first 8 bytes of SHA-256 over the three fields, NUL-separated, with
+// the zone's trailing dot dropped so "example.com" and "example.com." name
+// one entity. The hash is collision-resistant, so a tenant cannot choose a
+// zone name whose ID occupies another tenant's tuple.
 func dnssecKeyMetadataID(tenantID, zoneName string, keyType KeyType) uint64 {
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(tenantID + "\x00" + dnssecKeyZone(zoneName) + "\x00" + string(keyType)))
-	if id := h.Sum64(); id != 0 {
+	sum := sha256.Sum256([]byte(tenantID + "\x00" + dnssecKeyZone(zoneName) + "\x00" + string(keyType)))
+	if id := binary.BigEndian.Uint64(sum[:8]); id != 0 {
 		return id
 	}
 	return 1 // the DAO assigns a fresh ID to 0
@@ -149,9 +160,12 @@ func newQuicBaaSKMSKeyStoreOn(client quicbaas.Client, storage storagequicbaas.St
 	if storage == nil {
 		return nil, &WrappedError{Msg: "DNSSEC key metadata storage is required", Err: ErrKeyStoreNil}
 	}
+	newEntity := func() *DNSSECKeyMetadata { return &DNSSECKeyMetadata{} }
 	meta := storagequicbaas.NewGenericDAO[*DNSSECKeyMetadata](storage, dnssecKeyEntityType,
-		func() *DNSSECKeyMetadata { return &DNSSECKeyMetadata{} }, logging.DefaultLogger())
-	return &QuicBaaSKMSKeyStore{client: client, meta: meta}, nil
+		newEntity, logging.DefaultLogger())
+	legacy := storagequicbaas.NewGenericDAO[*DNSSECKeyMetadata](storage, dnssecLegacyKeyEntityType,
+		newEntity, logging.DefaultLogger())
+	return &QuicBaaSKMSKeyStore{client: client, meta: meta, legacy: legacy}, nil
 }
 
 // abandonKey deletes the KMS key a failed generation step left behind and
@@ -439,6 +453,19 @@ func (s *QuicBaaSKMSKeyStore) DeleteKey(ctx context.Context, tenantID, zoneName 
 			}
 		}
 	}
+	// A legacy record a move on read could not delete would otherwise be
+	// found again, and moved back, once the tuple's entity is gone.
+	legacy, err := s.findLegacyKeyMetadata(ctx, tenantID, zoneName, keyType)
+	if err == nil {
+		err = s.legacy.Delete(ctx, legacy)
+	}
+	if err != nil && !errors.Is(err, ErrKeyMetadataNotFound) {
+		return &DNSSECError{
+			Op:   "DeleteKey",
+			Zone: zoneName,
+			Err:  &WrappedError{Msg: "KMS key deleted but failed to delete legacy metadata", Err: err},
+		}
+	}
 	return nil
 }
 
@@ -452,24 +479,65 @@ func (s *QuicBaaSKMSKeyStore) getKeyMetadata(ctx context.Context, tenantID, zone
 	return s.findKeyMetadata(ctx, tenantID, zoneName, keyType)
 }
 
-// findKeyMetadata looks the key up through the Zone index and keeps the
-// entity of the tenant and key type asked for, so tenant A's keys for a
-// zone are never returned for tenant B's zone of the same name. (The
-// compound index is not queried: not every qrdb store answers compound
-// queries, while all answer single-field ones.)
+// findKeyMetadata reads the entity at the tuple's ID, dnssecKeyMetadataID
+// (tenantID, zoneName, keyType), and returns it once it is checked to be
+// that tuple's own, so tenant A's key for a zone is never returned for
+// tenant B's zone of the same name. With no entity there it reads the record
+// an earlier release wrote (findLegacyKeyMetadata) and moves it to the
+// tuple's entity, so a key generated before the move keeps its metadata.
 func (s *QuicBaaSKMSKeyStore) findKeyMetadata(ctx context.Context, tenantID, zoneName string, keyType KeyType) (*DNSSECKeyMetadata, error) {
 	m, err := s.meta.Get(ctx, dnssecKeyMetadataID(tenantID, zoneName, keyType))
-	if err != nil {
-		var notFound storagequicbaas.ErrNotFound
-		if errors.As(err, &notFound) || storagequicbaas.IsNotFound(err) {
-			return nil, ErrKeyMetadataNotFound
+	switch {
+	case err == nil:
+		if err := m.matches(tenantID, zoneName, keyType); err != nil {
+			return nil, err
 		}
+		return m, nil
+	case !isMetadataNotFound(err):
 		return nil, &WrappedError{Msg: "failed to get key metadata", Err: err}
 	}
-	if err := m.matches(tenantID, zoneName, keyType); err != nil {
+
+	m, err = s.findLegacyKeyMetadata(ctx, tenantID, zoneName, keyType)
+	if err != nil {
 		return nil, err
 	}
+	legacyID := m.ID
+	m.Zone = dnssecKeyZone(m.ZoneName)
+	m.ID = dnssecKeyMetadataID(tenantID, zoneName, keyType)
+	if err := s.meta.Save(ctx, m); err != nil {
+		return nil, &WrappedError{Msg: "failed to move legacy key metadata", Err: err}
+	}
+	// The tuple's entity is read first from here on, and DeleteKey removes a
+	// legacy record left behind, so a failed delete here loses nothing.
+	_ = s.legacy.Delete(ctx, &DNSSECKeyMetadata{ID: legacyID})
 	return m, nil
+}
+
+// findLegacyKeyMetadata reads the record an earlier release wrote for the
+// tuple: entity type dnssecLegacyKeyEntityType at keyIDToEntityID of the key
+// ID. Its key ID joins tenant and zone with "_", so a record there that names
+// another tuple is not this tuple's and reads as ErrKeyMetadataNotFound. The
+// record returned carries its legacy entity ID.
+func (s *QuicBaaSKMSKeyStore) findLegacyKeyMetadata(ctx context.Context, tenantID, zoneName string, keyType KeyType) (*DNSSECKeyMetadata, error) {
+	legacyID := keyIDToEntityID(makeKeyID(tenantID, zoneName, keyType))
+	m, err := s.legacy.Get(ctx, legacyID)
+	if err != nil {
+		if isMetadataNotFound(err) {
+			return nil, ErrKeyMetadataNotFound
+		}
+		return nil, &WrappedError{Msg: "failed to get legacy key metadata", Err: err}
+	}
+	if m.matches(tenantID, zoneName, keyType) != nil {
+		return nil, ErrKeyMetadataNotFound
+	}
+	m.ID = legacyID
+	return m, nil
+}
+
+// isMetadataNotFound reports whether err is the DAO's not-found error.
+func isMetadataNotFound(err error) bool {
+	var notFound storagequicbaas.ErrNotFound
+	return errors.As(err, &notFound) || storagequicbaas.IsNotFound(err)
 }
 
 // =============================================================================

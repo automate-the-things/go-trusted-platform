@@ -18,9 +18,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"math/big"
@@ -516,6 +518,97 @@ func TestQuicBaaSKMSKeyStore_EntityIDCollisionIsRefused(t *testing.T) {
 	assert.ErrorIs(t, err, ErrKeyMetadataMismatch)
 	assert.Len(t, k.deleted, 1, "the new KMS key is deleted when its metadata cannot be stored")
 	assert.Equal(t, foreign, ds.GetAllData(dnssecKeyEntityType)[id], "the other tuple's entity is kept")
+}
+
+// writeLegacyKeyMetadata turns the tuple's entity into the record an earlier
+// release wrote (no id or zone field, entity type dnssec_key_metadata at
+// keyIDToEntityID of the key ID) and returns the legacy entity ID.
+func writeLegacyKeyMetadata(t *testing.T, store *QuicBaaSKMSKeyStore, ds *storagequicbaas.MockStorage, tenantID, zoneName string, keyType KeyType) uint64 {
+	t.Helper()
+	ctx := context.Background()
+	id := dnssecKeyMetadataID(tenantID, zoneName, keyType)
+	var record map[string]any
+	require.NoError(t, json.Unmarshal(ds.GetAllData(dnssecKeyEntityType)[id], &record))
+	delete(record, "id")
+	delete(record, "zone")
+	data, err := json.Marshal(record)
+	require.NoError(t, err)
+	legacyID := keyIDToEntityID(makeKeyID(tenantID, zoneName, keyType))
+	ds.SetData(dnssecLegacyKeyEntityType, legacyID, data)
+	require.NoError(t, store.meta.Delete(ctx, &DNSSECKeyMetadata{ID: id}))
+	require.Zero(t, entityCount(t, store))
+	return legacyID
+}
+
+func TestQuicBaaSKMSKeyStore_LegacyMetadataIsFoundAndMoved(t *testing.T) {
+	ctx := context.Background()
+	k, _ := newECDSAKMS(t)
+	ds := newStartedStorage(t)
+	store := newKeyStoreOn(t, k, &fakeKV{}, ds)
+	generated, err := store.GenerateKSK(ctx, "a", "example.com.", dns.ECDSAP256SHA256)
+	require.NoError(t, err)
+	legacyID := writeLegacyKeyMetadata(t, store, ds, "a", "example.com.", KeyTypeKSK)
+
+	got, err := store.GetDNSKEY(ctx, "a", "example.com.", KeyTypeKSK)
+	require.NoError(t, err, "a key whose metadata an earlier release wrote keeps it")
+	assert.Equal(t, generated.String(), got.String())
+
+	id := dnssecKeyMetadataID("a", "example.com.", KeyTypeKSK)
+	moved, err := store.meta.Get(ctx, id)
+	require.NoError(t, err, "the legacy record is moved to the tuple's entity")
+	assert.Equal(t, id, moved.ID)
+	assert.Equal(t, "example.com", moved.Zone)
+	assert.NotContains(t, ds.GetAllData(dnssecLegacyKeyEntityType), legacyID, "the legacy record is removed once moved")
+
+	assert.True(t, store.KeyExists(ctx, "a", "example.com", KeyTypeKSK))
+}
+
+func TestQuicBaaSKMSKeyStore_DeleteKeyRemovesLegacyMetadata(t *testing.T) {
+	ctx := context.Background()
+	k, _ := newECDSAKMS(t)
+	ds := newStartedStorage(t)
+	store := newKeyStoreOn(t, k, &fakeKV{}, ds)
+	_, err := store.GenerateKSK(ctx, "a", "example.com.", dns.ECDSAP256SHA256)
+	require.NoError(t, err)
+	legacyID := writeLegacyKeyMetadata(t, store, ds, "a", "example.com.", KeyTypeKSK)
+
+	require.NoError(t, store.DeleteKey(ctx, "a", "example.com.", KeyTypeKSK))
+	assert.NotContains(t, ds.GetAllData(dnssecLegacyKeyEntityType), legacyID)
+	assert.Zero(t, entityCount(t, store))
+	_, err = store.GetDNSKEY(ctx, "a", "example.com.", KeyTypeKSK)
+	assert.ErrorIs(t, err, ErrKeyMetadataNotFound)
+}
+
+func TestQuicBaaSKMSKeyStore_ForeignLegacyRecordIsNotFound(t *testing.T) {
+	ctx := context.Background()
+	k, _ := newECDSAKMS(t)
+	ds := newStartedStorage(t)
+	legacyID := keyIDToEntityID(makeKeyID("a", "example.com.", KeyTypeKSK))
+	foreign, err := json.Marshal(map[string]any{
+		"key_id": "other", "tenant_id": "b", "zone_name": "example.com.", "key_type": string(KeyTypeKSK),
+	})
+	require.NoError(t, err)
+	ds.SetData(dnssecLegacyKeyEntityType, legacyID, foreign)
+	store := newKeyStoreOn(t, k, &fakeKV{}, ds)
+
+	_, err = store.GetDNSKEY(ctx, "a", "example.com.", KeyTypeKSK)
+	assert.ErrorIs(t, err, ErrKeyMetadataNotFound, "another tuple's legacy record is not this tuple's")
+
+	_, err = store.GenerateKSK(ctx, "a", "example.com.", dns.ECDSAP256SHA256)
+	require.NoError(t, err, "another tuple's legacy record does not block a save")
+	require.NoError(t, store.DeleteKey(ctx, "a", "example.com.", KeyTypeKSK))
+	assert.Equal(t, foreign, ds.GetAllData(dnssecLegacyKeyEntityType)[legacyID], "another tuple's legacy record is kept")
+}
+
+func TestDNSSECKeyMetadataID_TenantsWithTheSameZoneDoNotCollide(t *testing.T) {
+	idA := dnssecKeyMetadataID("tenant-a", "example.com.", KeyTypeKSK)
+	idB := dnssecKeyMetadataID("tenant-b", "example.com.", KeyTypeKSK)
+	assert.NotEqual(t, idA, idB)
+	assert.NotEqual(t, idA, dnssecKeyMetadataID("tenant-a", "example.com.", KeyTypeZSK))
+	assert.Equal(t, idA, dnssecKeyMetadataID("tenant-a", "example.com", KeyTypeKSK), "the trailing dot names one zone")
+
+	sum := sha256.Sum256([]byte("tenant-a\x00example.com\x00" + string(KeyTypeKSK)))
+	assert.Equal(t, binary.BigEndian.Uint64(sum[:8]), idA, "the ID is a SHA-256 prefix of the NUL-separated tuple")
 }
 
 // The qrdb entities are the only metadata store: a store with no entity
