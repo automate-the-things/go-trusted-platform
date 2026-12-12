@@ -35,8 +35,8 @@ TRIVY_SHA256_LINUX_ARM64=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babf
 # Node.js for the integration image (`make build-public-html`, the web
 # Playwright suite): the official linux tar.xz, checked against these digests
 # (upstream's SHASUMS256.txt) before it is unpacked. Node 24 LTS because the
-# npm it bundles (11.19.1) carries the fewest known-vulnerable dependencies
+# npm it bundles (11.21.3) carries the fewest known-vulnerable dependencies
 # the trivy image gate reports (#933).
-NODE_VERSION=v24.22.0
-NODE_SHA256_LINUX_AMD64=cc2f601cee82d9a5a233302fe307abc600727035fd7d2c3a3571755989e95008
-NODE_SHA256_LINUX_ARM64=fef00bb4d36e1c50104a9775a10359beee98f162b4104dd12472c75065c6a143
+NODE_VERSION=v24.24.0
+NODE_SHA256_LINUX_AMD64=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17
+NODE_SHA256_LINUX_ARM64=1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31
