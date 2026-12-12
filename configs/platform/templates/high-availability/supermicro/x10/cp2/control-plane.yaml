@@ -1,15 +1,16 @@
 # =============================================================================
-# Supermicro X10 - Control Plane Template (dedicated profile)
+# Supermicro X10 - Control Plane Template (high-availability profile)
 #
 # Reusable hardware template for Supermicro X10-family motherboards
 # (X10SDV-TP8F and variants) configured for the control-plane role.
 # These boards feature dual 10GbE SFP+, dual 1GbE RJ45, Intel Xeon D-1500
 # series processors, and hardware TPM 2.0 (Nuvoton NPCT750 ATEN BMC).
 #
-# DEPLOYMENT PROFILE: dedicated
-#   3-node layout: 1 control-plane, 1 gateway, 1 compute (this role).
-#   Non-HA reference architecture -- QuicBaaS runs in standalone embedded
-#   mode with storage-backend=file and no Raft consensus.
+# DEPLOYMENT PROFILE: high-availability
+#   Three control-plane nodes (cp1, cp2, cp3); this file is Raft member 2.
+#   QuicBaaS runs clustered on storage-backend=pebble: the three members
+#   bootstrap one Raft cluster from the same join-addresses, and every
+#   store on this node, DNS zones included, lives in that one datastore.
 #
 # TRUST MODEL: The platform CA bundle is baked into the install ISO and
 #   installed to the system trust store via update-ca-certificates during
@@ -280,14 +281,9 @@ dns:
   allow-registration: true
   allow-external-registration: true
   allow-internal-registration: true
-  quicbaas:
-    data-dir: /var/lib/trusted-platform/quicbaas
-    storage-backend: file
-    node-id: 1
-    cache-size: 67108864
-    log-level: warn
-    consistency-level: linearizable
-    request-timeout: 30s
+  # No dns.quicbaas block: platformd hands DNS the clustered top-level
+  # quicbaas: datastore below, so zones replicate with the rest of the
+  # control plane's state.
   default-ttl: 3600
   dnssec:
     enabled: true
