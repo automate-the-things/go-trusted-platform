@@ -92,7 +92,11 @@ type CLIAdapter struct {
 	cliPath    string
 	configDir  string
 	configPath string
-	names      sync.Map
+	// overGRPC makes Setup write a remote context that dials platformd's
+	// gRPC listener with the harness admin mTLS credential instead of the
+	// local context's Unix socket (NewCLIAdapterOverGRPC).
+	overGRPC bool
+	names    sync.Map
 }
 
 // Teardown removes the CLI config directory Setup wrote.
@@ -101,6 +105,20 @@ func (a *CLIAdapter) Teardown(ctx context.Context) error {
 		return nil
 	}
 	return os.RemoveAll(a.configDir)
+}
+
+// cliConfigWriter writes a CLI config and returns its directory and path.
+type cliConfigWriter func() (dir, path string, err error)
+
+// pickConfigWriter returns the writer Setup runs: remote, which writes a
+// context that dials platformd's gRPC listener with the harness admin
+// credential, for an adapter built over gRPC; otherwise local, which writes
+// the local context on the Unix socket.
+func (a *CLIAdapter) pickConfigWriter(remote, local cliConfigWriter) cliConfigWriter {
+	if a.overGRPC {
+		return remote
+	}
+	return local
 }
 
 // runCommand executes a CLI command and returns its stdout. Stderr is kept
@@ -249,6 +267,53 @@ func parseCLITime(field, value string) (time.Time, error) {
 		}
 	}
 	return t, nil
+}
+
+// cliInvitation is the JSON shape `platformctl tenant invite-owner -o json`
+// prints (pkg/cli/commands/tenant InvitationDetail).
+type cliInvitation struct {
+	ID          uint64 `json:"id"`
+	Token       string `json:"token"`
+	TenantID    string `json:"tenant_id"`
+	Email       string `json:"email"`
+	Role        string `json:"role"`
+	Status      string `json:"status"`
+	ExpiresAt   string `json:"expires_at"`
+	CreatedAt   string `json:"created_at"`
+	InvitedByID uint64 `json:"invited_by_id"`
+}
+
+// toInvitationData converts the CLI's invitation into the suite's InvitationData.
+func (c cliInvitation) toInvitationData() (*InvitationData, error) {
+	expiresAt, err := parseCLITime("expires_at", c.ExpiresAt)
+	if err != nil {
+		return nil, err
+	}
+	createdAt, err := parseCLITime("created_at", c.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &InvitationData{
+		ID:          c.ID,
+		Token:       c.Token,
+		TenantID:    c.TenantID,
+		Email:       c.Email,
+		Role:        c.Role,
+		Status:      c.Status,
+		ExpiresAt:   expiresAt,
+		CreatedAt:   createdAt,
+		InvitedByID: c.InvitedByID,
+	}, nil
+}
+
+// inviteOwnerArgs renders the arguments of `platformctl tenant invite-owner`.
+// A zero ExpiresIn leaves the flag off so the service default applies.
+func inviteOwnerArgs(name string, opts InitialAdminInvitationOptions) []string {
+	args := []string{"tenant", "invite-owner", name, "--email", opts.Email}
+	if opts.ExpiresIn > 0 {
+		args = append(args, "--expires-in", opts.ExpiresIn.String())
+	}
+	return args
 }
 
 // joinPairs renders a map as the CLI's k=v,... flag value, sorted by key.
