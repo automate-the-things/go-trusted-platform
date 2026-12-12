@@ -70,7 +70,7 @@ Key wiring facts:
 - When the host TPM is available, `container.NewHostTPMProvider(App.TPM)`
   (backed by the go-xkms SDK `TrustedPlatformModule`) fills the go-quicbaas
   `orchestration.HostTPM` seam and enables workload measurement into PCR 14
-  plus IAK-signed quote attestation. The orchestrator additionally builds
+  plus IAK-signed quote attestation. Container launches are specified to be measured only through go-quicbaas `measured-launch`, into its one launch register (row `attestation`); the register and log described here are the platform's own container attestor, which is removed when that seam lands. The orchestrator additionally builds
   the SDK trust stack (`container.NewTrustStack`), which supplies image
   digest resolution and the Tier 1 attesting runtime
   (`container.NewAttestingRuntime` layers that attesting runtime over a
@@ -831,10 +831,8 @@ pkg/compute/container/
 ├── exec.go                 # Container exec
 ├── attestation.go          # Event-log attestation (PCR 14 aggregate)
 ├── measurement_log.go      # Per-container measurement tracking
-├── policy.go               # OPA policy evaluation
-├── opa_engine.go           # OPA engine
-├── policy_loader.go        # Multi-source policy loading
-├── policies/               # Built-in .rego policies
+├── policy.go               # Policy evaluation on the shared pkg/policy/opa engine
+├── policy_loader.go        # Custom policy loading (directory, remote)
 ├── image.go                # Image signing/verification
 ├── network.go              # SDN/OVS/OpenFlow/VLAN integration
 ├── service.go              # Service file generation

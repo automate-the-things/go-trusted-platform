@@ -27,7 +27,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/nbd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ipxe"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -69,10 +68,17 @@ type Server struct {
 
 	// nbdServer exports the diskless-nbd nodes' roots; nil when the
 	// manifest has none.
-	nbdServer *nbd.Server
+	nbdServer exportServer
 	// listenNBD binds the NBD export server's listener: net.Listen, which
 	// a test replaces to observe that listener's Close (#1124).
 	listenNBD func(network, address string) (net.Listener, error)
+}
+
+// exportServer is the NBD export server (*nbd.Server), seen through the
+// methods the container calls so this file builds without the nbd tag.
+type exportServer interface {
+	Serve(ctx context.Context, ln net.Listener) error
+	Close() error
 }
 
 // alpineRepoBranch derives the Alpine repository branch path component
@@ -378,7 +384,7 @@ func (s *Server) deviceBootInfo(mac string) (*ipxe.DeviceBootInfo, error) {
 		InitrdURL:       set.url(base, set.Initrd),
 		ExtraKernelArgs: []string{args},
 	}
-	if entry.BootModel == nbd.BootModel {
+	if entry.BootModel == disklessroot.BootModelNBD {
 		// A diskless-nbd node installs once; from then on it boots the
 		// signed UKI its export holds instead of the installer.
 		installed, err := s.nbdInstalled(entry, set)
@@ -410,12 +416,12 @@ func nodeBootArgs(entry *ManifestEntry, set MediaSet, config *ServerConfig) (str
 			return "", ErrDisklessUnavailable{MAC: entry.MAC, MediaSet: set.Name}
 		}
 		return args + " " + disklessroot.ParamBootModel + "=" + disklessroot.BootModel, nil
-	case nbd.BootModel:
-		server, err := nbdServerAddr(config)
+	case disklessroot.BootModelNBD:
+		server, err := nbdServerArg(config)
 		if err != nil {
 			return "", err
 		}
-		return args + " " + disklessroot.ParamBootModel + "=" + nbd.BootModel + " " + server.Arg(), nil
+		return args + " " + disklessroot.ParamBootModel + "=" + disklessroot.BootModelNBD + " " + server, nil
 	default:
 		return args, nil
 	}
@@ -496,7 +502,7 @@ func (s *Server) HandleInstalledUKI(w http.ResponseWriter, r *http.Request) {
 		s.serveInstalledUKIError(w, mac, err)
 		return
 	}
-	file, err := s.openInstalledUKI(entry, set)
+	file, size, err := s.openInstalledUKI(entry, set)
 	if err != nil {
 		s.serveInstalledUKIError(w, mac, err)
 		return
@@ -505,7 +511,7 @@ func (s *Server) HandleInstalledUKI(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Length", strconv.FormatInt(file.Size, 10))
+	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	s.logger.Info("serving installed UKI", slog.String("mac", mac), slog.String("hostname", entry.Hostname))
 	if _, err := io.Copy(w, file); err != nil {
 		s.logger.Warn("writing installed UKI", slog.String("mac", mac), slog.String("error", err.Error()))
@@ -516,8 +522,7 @@ func (s *Server) HandleInstalledUKI(w http.ResponseWriter, r *http.Request) {
 func (s *Server) serveInstalledUKIError(w http.ResponseWriter, mac string, err error) {
 	var notInManifest ErrMACNotInManifest
 	var notNBD ErrNotDisklessNBD
-	var notInstalled nbd.ErrNotInstalled
-	if errors.As(err, &notInManifest) || errors.As(err, &notNBD) || errors.As(err, &notInstalled) {
+	if errors.As(err, &notInManifest) || errors.As(err, &notNBD) || isNotInstalled(err) {
 		http.Error(w, "no installed UKI for this device", http.StatusNotFound)
 		return
 	}
@@ -525,7 +530,7 @@ func (s *Server) serveInstalledUKIError(w http.ResponseWriter, mac string, err e
 	http.Error(w, "installed UKI lookup failed", http.StatusInternalServerError)
 }
 
-func (s *Server) closeInstalledUKI(mac string, file *nbd.MetadataFile) {
+func (s *Server) closeInstalledUKI(mac string, file io.Closer) {
 	if err := file.Close(); err != nil {
 		s.logger.Warn("closing installed UKI", slog.String("mac", mac), slog.String("error", err.Error()))
 	}
@@ -538,7 +543,7 @@ func (s *Server) disklessNBDNode(mac string) (*ManifestEntry, MediaSet, error) {
 	if !found {
 		return nil, MediaSet{}, ErrMACNotInManifest{MAC: mac}
 	}
-	if entry.BootModel != nbd.BootModel {
+	if entry.BootModel != disklessroot.BootModelNBD {
 		return nil, MediaSet{}, ErrNotDisklessNBD{MAC: mac, BootModel: entry.BootModel}
 	}
 	set, err := s.setFor(entry)
@@ -551,30 +556,25 @@ func (s *Server) disklessNBDNode(mac string) (*ManifestEntry, MediaSet, error) {
 // openInstalledUKI opens the UKI in entry's export: the removable-media boot
 // file for the set's architecture, which the installer writes into the
 // metadata area (docs/installer/engineering.md, "The NBD metadata area").
-// An export with no install is nbd.ErrNotInstalled.
-func (s *Server) openInstalledUKI(entry *ManifestEntry, set MediaSet) (*nbd.MetadataFile, error) {
+// An export with no install is isNotInstalled. The int64 is the file's size.
+func (s *Server) openInstalledUKI(entry *ManifestEntry, set MediaSet) (io.ReadCloser, int64, error) {
 	arch, err := uki.ParseArchitecture(set.Architecture)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	bootFile, err := uki.BootFileName(arch)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	volumes, err := nbdVolumes(s.config)
-	if err != nil {
-		return nil, err
-	}
-	return nbd.OpenMetadataFile(volumes, entry.Hostname, installedUKIDir+bootFile)
+	return openExportFile(s.config, entry.Hostname, installedUKIDir+bootFile)
 }
 
 // nbdInstalled reports whether entry's export holds an install whose UKI the
 // node can boot. An export never installed is false; one partitioned but
 // unreadable is an error, never a reinstall over it.
 func (s *Server) nbdInstalled(entry *ManifestEntry, set MediaSet) (bool, error) {
-	file, err := s.openInstalledUKI(entry, set)
-	var notInstalled nbd.ErrNotInstalled
-	if errors.As(err, &notInstalled) {
+	file, _, err := s.openInstalledUKI(entry, set)
+	if isNotInstalled(err) {
 		return false, nil
 	}
 	if err != nil {

@@ -11,7 +11,15 @@ import {
   User,
   X,
   AlertCircle,
+  Eye,
 } from "lucide-react";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import type { ColumnDef } from "@tanstack/react-table";
 import { PageHeader } from "@/components/layout/page-header";
 import {
@@ -59,6 +67,18 @@ const statusColors: Record<InvitationStatus, "secondary" | "default" | "destruct
   revoked: "outline",
 };
 
+// Normalises the server's protobuf status enum (`INVITATION_STATUS_PENDING`)
+// to the lower-case strings the UI uses for filtering, badge colors and
+// per-row actions.
+function normalizeStatus(raw: unknown): InvitationStatus {
+  const s = String(raw || "").toUpperCase();
+  if (s.endsWith("PENDING")) return "pending";
+  if (s.endsWith("ACCEPTED")) return "accepted";
+  if (s.endsWith("REVOKED") || s.endsWith("CANCELLED")) return "revoked";
+  if (s.endsWith("EXPIRED")) return "expired";
+  return raw as InvitationStatus;
+}
+
 // #2033: a control whose op the server does not offer is disabled, with the
 // server's reason as its title.
 function gateProps(gate: CapabilityAnswer) {
@@ -78,6 +98,7 @@ export default function InvitationsPage() {
   const resendCap = capability("POST /api/v1/invitations/{id:[0-9]+}/resend");
   // Cancel calls invitations.revoke (POST .../revoke), so it follows that op.
   const revokeCap = capability("POST /api/v1/invitations/{id:[0-9]+}/revoke");
+  const getCap = capability("GET /api/v1/invitations/{id:[0-9]+}");
 
   // #1992: the server accepts only the tenant's IAM roles, so the form offers those.
   // A failed lookup keeps its error and refetch, so the form offers a retry
@@ -98,7 +119,9 @@ export default function InvitationsPage() {
   const [processingId, setProcessingId] = React.useState<string | null>(null);
 
   // Use SDK invitation hooks
-  const { create, revoke, resend } = useInvitation();
+  const { create, revoke, resend, service: invitationService } = useInvitation();
+  // #2056: the invitation View Details last read from GET /api/v1/invitations/{id}.
+  const [details, setDetails] = React.useState<Invitation | null>(null);
   const {
     data: invitationsResponse,
     isLoading,
@@ -116,19 +139,7 @@ export default function InvitationsPage() {
   const invitations: Invitation[] = React.useMemo(() => {
     // Reads the REST wire shape, which differs from the SDK/proto declaration — #445; typed once that contract is decided.
     const raw = (invitationsResponse?.invitations || []) as unknown as InvitationWire[];
-    return raw.map((inv) => {
-      const s = String(inv.status || '').toUpperCase();
-      const status: Invitation["status"] = s.endsWith("PENDING")
-        ? "pending"
-        : s.endsWith("ACCEPTED")
-          ? "accepted"
-          : s.endsWith("REVOKED") || s.endsWith("CANCELLED")
-            ? "revoked"
-            : s.endsWith("EXPIRED")
-              ? "expired"
-              : (inv.status as InvitationStatus);
-      return { ...inv, status } as Invitation;
-    });
+    return raw.map((inv) => ({ ...inv, status: normalizeStatus(inv.status) }) as Invitation);
   }, [invitationsResponse]);
 
   const error = apiError ? apiError.message : null;
@@ -171,6 +182,27 @@ export default function InvitationsPage() {
       const errorMessage = err instanceof Error ? err.message : "Failed to resend invitation";
       toast({
         title: "Failed to resend invitation",
+        description: errorMessage,
+        variant: "destructive",
+      });
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
+  const handleViewDetails = async (invitation: Invitation) => {
+    setProcessingId(invitation.id);
+    try {
+      const res = await invitationService.get(invitation.id);
+      const served = res.success ? res.data?.invitation : undefined;
+      if (!served) {
+        throw new Error(res.error?.message || "The server returned no invitation");
+      }
+      setDetails({ ...served, status: normalizeStatus(served.status) });
+    } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : "Failed to load invitation";
+      toast({
+        title: "Failed to load invitation",
         description: errorMessage,
         variant: "destructive",
       });
@@ -306,6 +338,13 @@ export default function InvitationsPage() {
             <DropdownMenuContent align="end">
               <DropdownMenuLabel>Actions</DropdownMenuLabel>
               <DropdownMenuSeparator />
+              <DropdownMenuItem
+                {...gateProps(getCap)}
+                onClick={getCap.enabled ? () => void handleViewDetails(invitation) : undefined}
+              >
+                <Eye className="h-4 w-4 mr-2" />
+                View Details
+              </DropdownMenuItem>
               {canResend && (
                 <DropdownMenuItem
                   {...gateProps(resendCap)}
@@ -495,6 +534,36 @@ export default function InvitationsPage() {
           )}
         </CardContent>
       </Card>
+
+      <Dialog open={details !== null} onOpenChange={(open) => !open && setDetails(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Invitation Details</DialogTitle>
+            <DialogDescription>The invitation as the server holds it</DialogDescription>
+          </DialogHeader>
+          {details && (
+            <dl data-testid="invitation-details" className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
+              <dt className="text-muted-foreground">Email</dt>
+              <dd>{details.email}</dd>
+              <dt className="text-muted-foreground">Role</dt>
+              <dd>{details.role}</dd>
+              <dt className="text-muted-foreground">Status</dt>
+              <dd>
+                <Badge
+                  data-testid="invitation-details-status"
+                  variant={statusColors[details.status] || "outline"}
+                >
+                  {details.status.charAt(0).toUpperCase() + details.status.slice(1)}
+                </Badge>
+              </dd>
+              <dt className="text-muted-foreground">Invited</dt>
+              <dd>{details.createdAt ? new Date(details.createdAt).toLocaleString("en-US") : "-"}</dd>
+              <dt className="text-muted-foreground">Expires</dt>
+              <dd>{details.expiresAt ? new Date(details.expiresAt).toLocaleString("en-US") : "-"}</dd>
+            </dl>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
