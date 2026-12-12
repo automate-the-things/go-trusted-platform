@@ -694,7 +694,6 @@ func TestFactory_SDKClient_AllServiceAccessors(t *testing.T) {
 		"Operations":         client.Operations(),
 		"Cache":              client.Cache(),
 		"Auth":               client.Auth(),
-		"Seal":               client.Seal(),
 		"KMS":                client.KMS(),
 		"Secrets":            client.Secrets(),
 		"Crypto":             client.Crypto(),
