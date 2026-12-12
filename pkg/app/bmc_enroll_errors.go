@@ -13,7 +13,12 @@
 
 package app
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
+)
 
 // ErrBMCEnrollNoTrustResolver is returned when EnrollBMC is called but the
 // app does not have a configured trust resolver for the BMC class.
@@ -98,3 +103,11 @@ func (e ErrBMCEnrollDeviceLoad) Error() string {
 }
 
 func (e ErrBMCEnrollDeviceLoad) Unwrap() error { return e.Cause }
+
+// BMCDeviceNotFound reports whether the load failed because the ID names
+// no device (a datastore not-found, or a loader that returned no device),
+// so a transport that cannot import this package answers it as not found.
+// Any other cause, such as a datastore fault, is the server's error.
+func (e ErrBMCEnrollDeviceLoad) BMCDeviceNotFound() bool {
+	return errors.Is(e.Cause, datastore.ErrRecordNotFound)
+}

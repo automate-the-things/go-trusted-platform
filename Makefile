@@ -173,7 +173,13 @@ endif
 #
 # opa: the OPA policy engines (pkg/policy/opa, pkg/compute/container).
 # Without it they compile to stubs returning ErrOPANotBuilt (#1691).
-BUILD_TAGS := iam rest quic mcp cluster gms_pure_go opa
+#
+# nbd: the diskless-nbd export server and client (pkg/bootstrap/nbd, the
+# pkg/installer nbd_* files, pkg/bootstrap/container/nbd.go and the pxeboot
+# -nbd-* flags). Every binary built here keeps NBD; a binary built without
+# the tag holds no NBD code and refuses a diskless-nbd node with
+# disklessroot.ErrNBDNotBuilt (#2608). `make test-nonbd` tests that build.
+BUILD_TAGS := iam rest quic mcp cluster gms_pure_go opa nbd
 
 # go-quicbaas tags.
 #
@@ -1257,15 +1263,21 @@ web-test:
 #   make web-e2e                 # build, then the suite
 #   make web-e2e E2E_PORT=19443  # another TLS port
 #   make web-e2e WEB_E2E_BUILD=0 # reuse bin/platformd
+#   make web-e2e WEB_E2E_SHARD=1/2 # one of 2 shards, balanced by measured time
+# WEB_E2E_SHARD=<i>/<n> runs only the spec files web/e2e/shard-real-server.mjs
+# places on shard i of n (weights: web/e2e/real-server-timings.json); the n
+# shards together run every file once. Empty runs the whole suite.
 WEB_E2E_BUILD ?= 1
+WEB_E2E_SHARD ?=
 .PHONY: web-e2e
 web-e2e: web-deps
 ifeq ($(strip $(WEB_E2E_BUILD)),1)
 	$(MAKE) web-e2e-platformd WITH_WEB=1
 endif
 	@echo "[Web] Running Playwright against a real platformd..."
-	cd $(WEB_SRC) && E2E_PORT=$(E2E_PORT) PLATFORMD_BIN=$(abspath $(PLATFORMD)) \
-		npx playwright test --config playwright.real-server.config.ts
+	cd $(WEB_SRC) && specs="$(if $(strip $(WEB_E2E_SHARD)),$$(node e2e/shard-real-server.mjs $(subst /, ,$(WEB_E2E_SHARD))))" && \
+		E2E_PORT=$(E2E_PORT) PLATFORMD_BIN=$(abspath $(PLATFORMD)) \
+		npx playwright test --config playwright.real-server.config.ts $$specs
 
 # The web-e2e daemon: bin/platformd with the console embedded (run with
 # WITH_WEB=1), linked with cgo and the tpm_simulator tag so tpm.simulator: true
@@ -1466,6 +1478,7 @@ test: check-insecure-tls check-go-build-tags
 	@echo "Running all unit tests..."
 	go test -tags "$(BUILD_TAGS)" -v -skip "$(TEST_SKIP)" $$({ go list ./pkg/... ./cmd/... 2>/dev/null | grep -v -E "$(TEST_EXCLUDE)"; printf '%s\n' $(TEST_UNIT_PKGS); } | $(SHARD_PICK))
 	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa)
+	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-nonbd)
 
 .PHONY: test-fips
 ## test-fips: FIPS 140-3 suite: build ./... and run `make test`, both with the fips tag under GODEBUG=fips140=only
@@ -1509,7 +1522,7 @@ test-fips:
 ## test-noopa: Unit tests of the !opa build: the OPA engine packages and their consumers with opa dropped from BUILD_TAGS (#1691)
 #
 # BUILD_TAGS carries opa, so `make test` and `make test-race` never compile
-# the ErrOPANotBuilt stubs (engine_noopa.go, opa_engine_noopa.go) or their
+# the ErrOPANotBuilt stub (pkg/policy/opa/engine_noopa.go) or their
 # !opa tests. This target runs every package that splits on the tag, and
 # every package that imports pkg/policy/opa, with the otherwise required
 # tags minus opa: the stubs' refusals and the consumers' behaviour without
@@ -1523,6 +1536,21 @@ NOOPA_PKGS := ./pkg/policy/opa/ ./pkg/compute/container/ \
 	./pkg/vpn/... ./pkg/api/daemon/... ./pkg/sdn/gateway/commands/...
 test-noopa:
 	go test -count=1 -tags "$(NOOPA_TAGS)" -skip "$(TEST_SKIP)" $(NOOPA_PKGS)
+
+.PHONY: test-nonbd
+## test-nonbd: Unit tests of the !nbd build: the packages that split on the nbd tag, with nbd dropped from BUILD_TAGS (#2608)
+#
+# BUILD_TAGS carries nbd, so `make test` never compiles the !nbd twins
+# (nbd_off.go) or their refusal tests. This target runs every package that
+# splits on the tag, and the import test that proves a binary built without
+# it holds no NBD code, then compiles every command that reaches NBD without
+# the tag. `make test` runs it once, on shard 0, as it runs test-noopa.
+NONBD_TAGS := $(filter-out nbd,$(BUILD_TAGS))
+NONBD_PKGS := ./pkg/disklessroot/ ./pkg/bootstrap/... ./pkg/installer/ \
+	./pkg/storage/volume/ ./pkg/iso/ ./pkg/ipxe/... ./cmd/pxeboot/
+test-nonbd:
+	go test -count=1 -tags "$(NONBD_TAGS)" -skip "$(TEST_SKIP)" $(NONBD_PKGS)
+	go build -tags "$(NONBD_TAGS)" ./cmd/platformctl ./cmd/pxeboot ./cmd/platformd ./cmd/deploy-agent
 
 .PHONY: test-pkg
 ## test-pkg: Run unit tests for ONE package with the derived tag set, e.g. make test-pkg PKG=./pkg/api/daemon/
@@ -1578,6 +1606,12 @@ test-sdk-js:
 lint-sdk-js:
 	@echo "Linting JavaScript SDK..."
 	cd sdk/javascript && npm ci && npm run lint
+
+.PHONY: typecheck-sdk-js
+## typecheck-sdk-js: Typecheck the JavaScript SDK (sdk/javascript tsc --noEmit)
+typecheck-sdk-js:
+	@echo "Typechecking JavaScript SDK..."
+	cd sdk/javascript && npm ci && npm run typecheck
 
 .PHONY: test-legacy
 test-legacy: test-crypto test-webservice
@@ -2052,6 +2086,16 @@ integration-test-cli: build-devcontainer
 integration-test-compute: build-devcontainer
 	$(call run-integration-suite,compute)
 
+## integration-test-compute-vm: Run the compute suite's QEMU orchestrator tests, less the power-cycle ones, in devcontainer
+.PHONY: integration-test-compute-vm
+integration-test-compute-vm: build-devcontainer
+	$(call run-integration-suite,compute-vm)
+
+## integration-test-compute-vm-power: Run the compute suite's QEMU orchestrator Start, Stop and SuspendResumeReboot tests in devcontainer
+.PHONY: integration-test-compute-vm-power
+integration-test-compute-vm-power: build-devcontainer
+	$(call run-integration-suite,compute-vm-power)
+
 ## integration-test-container: Run the container suite (test/integration/container) in devcontainer
 .PHONY: integration-test-container
 integration-test-container: build-devcontainer
@@ -2381,12 +2425,20 @@ APT_REFRESH ?= $(eval APT_REFRESH := $$(shell scripts/apt-refresh-key.sh))$(APT_
 # argument is passed so the integration stages take it as the template does.
 APK_INDEX_SUM ?=
 
-# GO_BUILD_PROXY is passed only when the caller sets it, and quoted, because
-# CI's value uses the | separator (handbook devcontainer.md section 4,
-# ci-template v1.29.5).
+# GO_BUILD_PROXY, when the caller sets it (CI: <DEVCACHE_GOPROXY>|https://
+# proxy.golang.org), reaches the build only as the BuildKit secret goproxy,
+# read from the exported variable, never as a build argument: BuildKit records
+# a build argument in the history of every RUN in its scope (handbook
+# devcontainer.md section 4, ci-template v1.85.3), and the value never appears
+# on the docker command line. Deviation from the handbook's reference
+# fragment (a private temporary file removed by an EXIT trap, src=): the
+# secret's source is the exported variable (env=), which keeps the value off
+# the command line, out of shell history and off the disk, with no file to
+# clean up. make check-devcontainer-goproxy (in lint-gates) proves it.
+export GO_BUILD_PROXY
 DEVCONTAINER_BUILD_ARGS = --build-arg GO_IMAGE=$(GO_IMAGE) \
 	--build-arg APT_REFRESH=$(APT_REFRESH) \
-	$(if $(GO_BUILD_PROXY),--build-arg "GO_BUILD_PROXY=$(GO_BUILD_PROXY)") \
+	$(if $(GO_BUILD_PROXY),--secret id=goproxy$(comma)env=GO_BUILD_PROXY) \
 	$(if $(wildcard $(MODULE_ENV_FILE)),--secret id=gomodauth$(comma)src=$(MODULE_ENV_FILE)) \
 	-f $(DEVCONTAINER_DOCKERFILE)
 
@@ -2434,6 +2486,13 @@ IT_BUILD_TARGET = $(if $(filter 0,$(IT_WARM_CACHE)),integration,integration-legs
 IT_CACHE_FROM ?=
 IT_CACHE_TO ?=
 
+# IT_GOCACHE_CONTEXT is a directory of Go build cache entries docker-build-it
+# passes as the itgocache build context, which seeds the integration-legs
+# stage's empty cache mount (the Dockerfile's itgocache stage, #2896). Empty
+# by default, so a local build is unchanged; CI's integration image job sets
+# it to the cache it restores with actions/cache.
+IT_GOCACHE_CONTEXT ?=
+
 .PHONY: docker-build-it
 ## docker-build-it: Build the image the integration suites run in as $(IT_IMAGE)
 ## The integration-legs stage: the integration image with everything a suite
@@ -2447,7 +2506,7 @@ docker-build-it: SHELL := /bin/bash
 docker-build-it:
 	$(if $(DEVCONTAINER_CLIENT_LOAD),set -o pipefail; )$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --build-arg APK_INDEX_SUM=$(APK_INDEX_SUM) \
 		--target $(IT_BUILD_TARGET) 		--build-arg IT_BUILD_TAGS="$(strip $(TEST_BUILD_TAGS))" \
-		$(if $(IT_CACHE_FROM),--cache-from $(IT_CACHE_FROM)) $(if $(IT_CACHE_TO),--cache-to $(IT_CACHE_TO)) \
+		$(if $(IT_CACHE_FROM),--cache-from $(IT_CACHE_FROM)) $(if $(IT_CACHE_TO),--cache-to $(IT_CACHE_TO))$(if $(IT_GOCACHE_CONTEXT), --build-context itgocache="$(IT_GOCACHE_CONTEXT)") \
 		-t $(IT_IMAGE) . $(if $(DEVCONTAINER_CLIENT_LOAD),| docker load)
 
 # The integration image's content tag (ci-standard.md §9): a hash of the build
@@ -2470,6 +2529,28 @@ it-image:
 	  git diff --binary HEAD; \
 	  git ls-files -z --others --exclude-standard | xargs -0r sha256sum --; \
 	} | sha256sum | cut -c1-16 | sed 's|^|$(IT_IMAGE_REPO):|'
+
+# The content key of the integration image's tree-independent layers: every
+# stage and layer before the integration stage's `COPY . /workspace` (tools,
+# modules, base-os, base and the integration packages). It hashes what those
+# layers are built from: the Dockerfile, the pin file, the module files, every
+# build/tools-src file, the devcontainer scripts the stage copies, and the
+# package keys. CI keys the BuildKit registry cache of those layers on it, so a
+# new tree rebuilds only the COPY and warm stages (#2896). BuildKit still checks
+# every layer's own inputs, so the key only picks the cache; it never decides a
+# hit.
+IT_BASE_INPUTS = $(TOOLCHAIN_INPUTS) $(sort $(shell git ls-files build/tools-src)) \
+	build/docker/devcontainer/swtpm-provision.sh build/docker/devcontainer/wait-for.sh \
+	build/docker/devcontainer/entrypoint.sh
+
+.PHONY: it-base-tag
+## it-base-tag: Print the content key of the integration image's layers before the source copy
+it-base-tag: SHELL := /bin/bash
+it-base-tag:
+	@set -euo pipefail; \
+	{ printf '%s\n' 'GO_IMAGE=$(GO_IMAGE)' 'APT_REFRESH=$(APT_REFRESH)' 'APK_INDEX_SUM=$(APK_INDEX_SUM)'; \
+	  cat $(IT_BASE_INPUTS); \
+	} | sha256sum | cut -c1-16
 
 .PHONY: toolchain-image
 ## toolchain-image: Print the toolchain image tag (CI reads it with make -s)
@@ -2962,7 +3043,10 @@ coverage-vtpm:
 # - pkg/compute/podman$$: Requires OCI runtime
 # - pkg/cli$$: Config loading depends on system state
 # - pkg/app$$: Platform initialization requires TPM, KMS, DNS, stores
-# - pkg/webservice$$: Webserver startup requires TLS, CA
+# - pkg/webservice$$: STALE as of 2026-12-08 (#2880) — "webserver startup
+#   requires TLS, CA" does not hold for this package's own tests, which need no
+#   host TLS or CA and run in about 0.1 s. Re-added to the unit suite through
+#   TEST_UNIT_PKGS below (#2880).
 # - pkg/dns$$: DNSSEC requires XKMS/QuicBaaS key stores
 # - pkg/webservice/v1$$: STALE as of 2026-09-02 (#153) — "handler registry setup
 #   needs running server" does not hold for this package's own tests, which build
@@ -3069,6 +3153,8 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # vbmc tests drive its routes through httptest and the rmcpsim tests talk to
 # the responder over 127.0.0.1 UDP, so they need no daemon, container or root.
 # TEST_EXCLUDE's test/integration entry kept them out of every unit stage.
+# The rmcpsim responder moved to pkg/bmc/rmcpsim (#2994), where ./pkg/...
+# discovery runs its tests, so only vbmc stays listed here.
 # internal/quicbaas added 2026-10-29 (#1204, Codex 8287 P1): the mcp-go v1.4.0
 # compatibility tests for the pinned SDK MCP transport. It lies outside the
 # ./pkg/... ./cmd/... discovery and TEST_EXCLUDE does not drop it; it runs in
@@ -3076,7 +3162,8 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # pkg/firstboot added 2026-10-31 (#964 step e): the tests swap every host seam
 # (commands, mounts, LUKS, TPM detection, host sync) and root file access under
 # t.TempDir(), so they need no root, TPM, device or mount.
-TEST_UNIT_PKGS := ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/integration/bmc/vbmc/ ./test/integration/bmc/rmcpsim/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
+# pkg/webservice added 2026-12-08 (#2880): its tests need no host TLS or CA.
+TEST_UNIT_PKGS := ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
 
 # RACE_EXCLUDE: packages with data races that are KNOWN and TRACKED. The race
 # gate must be green to be a gate, so a package lands here only with an issue
@@ -3373,7 +3460,13 @@ endif
 
 .PHONY: lint-gates
 ## lint-gates: The repo's grep gates; CI runs them in the Lint Gates job beside Lint (ci-template v1.27)
-lint-gates: check-insecure-tls
+lint-gates: check-insecure-tls check-devcontainer-goproxy
+
+.PHONY: check-devcontainer-goproxy
+## check-devcontainer-goproxy: The module proxy reaches the devcontainer builds only as the BuildKit secret goproxy, never as a build arg or ENV (#2953)
+check-devcontainer-goproxy:
+	@echo "$(CYAN)$(BOLD)→ Checking GO_BUILD_PROXY reaches the devcontainer builds only as a secret...$(RESET)"
+	@env -u MAKEFLAGS -u MAKELEVEL -u GO_BUILD_PROXY bash scripts/devcontainer-goproxy-test.sh
 
 .PHONY: check-insecure-tls
 ## check-insecure-tls: Enforce InsecureSkipVerify allowlist (fails on unapproved use)

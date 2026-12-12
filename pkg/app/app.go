@@ -79,6 +79,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/platform"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/platform/prompt"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/proxy"
 	localcertstore "github.com/jeremyhahn/go-trusted-platform/pkg/store/certstore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
@@ -418,6 +419,10 @@ type App struct {
 	// ruling R4). Listeners are gatewayd-local and are not here.
 	Proxy                   *proxy.ControlPlaneConfig         `yaml:"proxy,omitempty" json:"proxy,omitempty" mapstructure:"proxy"`
 	WebServiceKeyAttributes map[string]*xkmssdk.KeyAttributes `yaml:"-" json:"-" mapstructure:"-"`
+	// Provisioning is the `provisioning:` section: the admin settings of
+	// pre-enrolment config delivery, such as `require-ek` (#2608). Nil keeps
+	// every default.
+	Provisioning *configdelivery.Settings `yaml:"provisioning,omitempty" json:"provisioning,omitempty" mapstructure:"provisioning"`
 
 	// CertTargets tracks platform-wide managed certificates
 	// (webservice TLS, BMC TLS, etc.) so the cert-renewal

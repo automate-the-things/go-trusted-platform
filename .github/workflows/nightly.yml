@@ -301,8 +301,18 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y swtpm swtpm-tools mtools
 
       # Alpine's aarch64 kernels have no memory-mapped TIS TPM driver, so the
-      # QEMU stand-in boots a platform-built kernel; cached by its inputs'
-      # digests like U-Boot, a cold build is a 20-40 minute cross-compile.
+      # QEMU stand-in boots a platform-built kernel. A cold build is a
+      # cross-compile of about 75 minutes on this runner. The cache step keeps
+      # its output between runs, keyed by the files the builder's cache key
+      # digests (build/docker/virt-kernel-builder/Makefile CONFIG_INPUTS, plus
+      # the Makefile for the version pins); on a hit `make virt-kernel-build`
+      # finds the output matching its inputs and builds nothing.
+      - name: Restore the virt kernel
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/docker/virt-kernel-builder/output
+          key: virt-kernel-${{ runner.os }}-${{ hashFiles('build/docker/virt-kernel-builder/Dockerfile', 'build/docker/virt-kernel-builder/Makefile', 'build/docker/virt-kernel-builder/build-virt-kernel.sh', 'build/docker/virt-kernel-builder/configs/**', 'build/docker/kernel-config/platform-required.config', 'build/docker/kernel-config/require-config.sh') }}
+
       - name: Build the virt kernel
         run: make virt-kernel-build
 
@@ -318,7 +328,7 @@ jobs:
           bin/platformctl diskimage inspect bin/trusted-platform-rpi.img
 
       - name: Emulated first boot
-        run: make integration-test-diskimage
+        run: make integration-test-diskimage-only
 
       # The guest serial logs of every emulated boot (boot1.log is the first
       # boot through firstboot sealing): the test prints their seal and error
