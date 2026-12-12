@@ -69,6 +69,20 @@ type webhookIdentityFixture struct {
 func newWebhookIdentityFixture(t *testing.T) *webhookIdentityFixture {
 	t.Helper()
 	ctx := context.Background()
+	svc := newWebhookIdentityService(t, pxe.WithStateManager(pxe.NewStateManager()))
+
+	device, err := svc.RegisterDevice(ctx, webhookIdentityMAC, "port-1")
+	require.NoError(t, err)
+	require.NoError(t, svc.UpdateDeviceState(ctx, device.ID, pxe.StateBooting, "booting"))
+	require.NoError(t, svc.UpdateDeviceState(ctx, device.ID, pxe.StateInstalling, "installing"))
+
+	return webhookIdentityFixtureFor(svc, device.ID)
+}
+
+// newWebhookIdentityService builds and initializes (but does not start) a
+// PXE backend with opts and a no-op VLAN integration.
+func newWebhookIdentityService(t *testing.T, opts ...pxe.ServiceOption) pxe.Service {
+	t.Helper()
 	plan, err := netplan.New(netplan.Environment{ID: 4}, zone.Defaults())
 	require.NoError(t, err)
 	cfg, err := pxe.NewServiceConfig(plan)
@@ -87,24 +101,21 @@ func newWebhookIdentityFixture(t *testing.T) *webhookIdentityFixture {
 		{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"},
 	}
 
-	svc := pxe.NewService(
-		pxe.WithStateManager(pxe.NewStateManager()),
-		pxe.WithVLANIntegration(pxe.NewNoopVLANIntegration(plan)),
-	)
-	require.NoError(t, svc.Initialize(ctx, cfg))
+	svc := pxe.NewService(append(opts, pxe.WithVLANIntegration(pxe.NewNoopVLANIntegration(plan)))...)
+	require.NoError(t, svc.Initialize(context.Background(), cfg))
+	return svc
+}
 
-	device, err := svc.RegisterDevice(ctx, webhookIdentityMAC, "port-1")
-	require.NoError(t, err)
-	require.NoError(t, svc.UpdateDeviceState(ctx, device.ID, pxe.StateBooting, "booting"))
-	require.NoError(t, svc.UpdateDeviceState(ctx, device.ID, pxe.StateInstalling, "installing"))
-
+// webhookIdentityFixtureFor mounts the machine-facing PXE routes over svc,
+// for the device deviceID.
+func webhookIdentityFixtureFor(svc pxe.Service, deviceID string) *webhookIdentityFixture {
 	logger := logging.NewLogger(slog.LevelError, io.Discard)
 	grpcSvc := NewPXEGRPCService(logger, svc)
 	router := restpxe.NewPXERouter(logger, grpcSvc, response.NewResponseWriter(logger, nil), true)
 	router.SetWebhookSecret(webhookIdentitySecret)
 	root := mux.NewRouter()
 	router.RegisterMachineFacingRoutes(root.PathPrefix("/api/v1").Subrouter())
-	return &webhookIdentityFixture{svc: svc, root: root, deviceID: device.ID}
+	return &webhookIdentityFixture{svc: svc, root: root, deviceID: deviceID}
 }
 
 // report posts a signed, successful install-completion report for the
