@@ -9,8 +9,11 @@ func TestNewLiteral_SealsValue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewLiteral: %v", err)
 	}
-	if string(v.Bytes()) != "123456" {
-		t.Fatalf("Bytes = %q, want 123456", v.Bytes())
+	if !Equal(v, []byte("123456")) {
+		t.Fatal("sealed value != 123456")
+	}
+	if Equal(v, []byte("12345")) || Equal(v, nil) || !Equal(nil, nil) {
+		t.Fatal("Equal matched the wrong plaintext")
 	}
 	if Empty(v) {
 		t.Fatal("Empty reported true for a sealed value")

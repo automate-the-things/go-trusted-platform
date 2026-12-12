@@ -6,6 +6,8 @@
 package secretvalue
 
 import (
+	"crypto/subtle"
+
 	sdksecret "github.com/jeremyhahn/go-quicbaas/sdk/go/secret"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 )
@@ -58,5 +60,30 @@ func Password(sv *SecretValue) (xkmssdk.Password, error) {
 
 // Empty reports whether sv carries no secret bytes.
 func Empty(sv *SecretValue) bool {
-	return sv == nil || len(sv.Bytes()) == 0
+	if sv == nil {
+		return true
+	}
+	empty := true
+	_ = sv.WithBytes(func(b []byte) error {
+		empty = len(b) == 0
+		return nil
+	})
+	return empty
+}
+
+// Equal reports whether sv's plaintext is exactly want, comparing in
+// constant time inside the enclave borrow so the plaintext never reaches
+// the Go heap. A nil sv equals only an empty want.
+func Equal(sv *SecretValue, want []byte) bool {
+	if sv == nil {
+		return len(want) == 0
+	}
+	equal := false
+	if err := sv.WithBytes(func(b []byte) error {
+		equal = len(b) == len(want) && subtle.ConstantTimeCompare(b, want) == 1
+		return nil
+	}); err != nil {
+		return false
+	}
+	return equal
 }

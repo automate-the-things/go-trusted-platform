@@ -35,7 +35,7 @@ func literalHierarchyAuth(soPIN xkmssdk.Password) (*secretvalue.SecretValue, err
 
 // hierarchyAuthEmpty reports whether a hierarchy auth field carries no auth.
 func hierarchyAuthEmpty(v *secretvalue.SecretValue) bool {
-	return v == nil || len(v.Bytes()) == 0
+	return secretvalue.Empty(v)
 }
 
 // applyTPMHierarchyAuth points TPMConfig's owner (SSRK) and endorsement (EK)

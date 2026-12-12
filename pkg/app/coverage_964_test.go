@@ -182,7 +182,7 @@ func TestCoverage964_ProvisionPlatformIdentity(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, a.provisionTPMHierarchies(so))
-	require.Equal(t, []byte(harnessSOPIN), a.TPMConfig.EK.HierarchyAuth.Bytes(), "the endorsement hierarchy auth is mirrored")
+	require.Equal(t, []byte(harnessSOPIN), secretPlain(t, a.TPMConfig.EK.HierarchyAuth), "the endorsement hierarchy auth is mirrored")
 	provisionHarnessEKCert(t, a)
 	require.False(t, platformIdentityComplete(a.TPM))
 
