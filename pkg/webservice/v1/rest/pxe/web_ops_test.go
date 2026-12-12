@@ -37,6 +37,10 @@ var webConsolePXEOp = regexp.MustCompile(`'((?:GET|POST|PUT|DELETE) /api/v1/pxe/
 // dialog gate on (web/src/components/features/pxe/ops.ts) is a route
 // template the operator half registers, so a gate never names an op the
 // server's capability listing cannot answer.
+//
+// The test intentionally reads ops.ts from the web/ source tree, so it needs
+// a full checkout (it fails in a Go-only tree). The pinned count, 12, must
+// move with the op map whenever an op is added to or removed from ops.ts.
 func TestOperatorRoutes_WebConsolePXEOps(t *testing.T) {
 	src, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..",
 		"web", "src", "components", "features", "pxe", "ops.ts"))
