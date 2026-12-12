@@ -56,6 +56,7 @@ func luksErrorToGRPC(err error) error {
 	case errors.Is(err, ErrLUKSRootRequired):
 		return status.Error(codes.PermissionDenied, err.Error())
 	case errors.Is(err, ErrLUKSDeviceRequired),
+		errors.Is(err, ErrLUKSConfirmRequired),
 		errors.Is(err, ErrLUKSPassphraseRequired),
 		errors.Is(err, ErrLUKSNewPassphraseRequired),
 		errors.Is(err, ErrLUKSCredentialIDRequired),
@@ -215,8 +216,9 @@ func (s *LUKSGRPCService) EnrollRecovery(ctx context.Context, req *platformv1.LU
 // RemoveKey implements platformv1.LUKSServiceServer.
 func (s *LUKSGRPCService) RemoveKey(ctx context.Context, req *platformv1.LUKSRemoveKeyRequest) (*platformv1.LUKSRemoveKeyResponse, error) {
 	in := &LUKSRemoveKeyRequest{
-		Device: req.GetDevice(),
-		Slot:   req.GetSlot(),
+		Device:  req.GetDevice(),
+		Slot:    req.GetSlot(),
+		Confirm: req.GetConfirm(),
 	}
 	if err := s.service.RemoveKey(ctx, in); err != nil {
 		return nil, luksErrorToGRPC(err)
