@@ -149,6 +149,11 @@ assert.ok(caPort.includes('Certificate revoked successfully'), 'ca-port.spec.ts 
 const computeSpec = fs.readFileSync(path.join(import.meta.dirname, 'compute-port.spec.ts'), 'utf8');
 assert.ok(computeSpec.includes('startContainer('), 'compute-port.spec.ts: the Stop case starts the seeded container');
 assert.ok(computeSpec.includes("'CONTAINER_STATE_RUNNING'"), 'compute-port.spec.ts: the Stop case waits for the seeded container to run');
+// Codex round 10 on #2509: a failed GET /api/v1/compute/vms toasts
+// 'Error loading VMs' on the snapshots page; 'Error loading snapshots' is the
+// snapshot-list request, which never runs without VMs.
+assert.ok(!/error loading snapshots/i.test(computeSpec), 'compute-port.spec.ts expects no snapshot-list error for a VM-list answer');
+assert.ok(computeSpec.includes('/error loading vms/i'), 'compute-port.spec.ts expects the VM-list error on the snapshots page');
 
 // CreateUser answers the bare user inside the envelope the SDK unwraps
 // (#2053, Codex round 12): the members test reads the created user's ID

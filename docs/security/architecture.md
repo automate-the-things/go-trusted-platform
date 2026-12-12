@@ -29,7 +29,7 @@ document links rather than duplicates:
 | Certificate issuance and revocation | [`docs/ca/`](../ca/) |
 | Attestation evidence and its policies | [`docs/attestation/`](../attestation/) |
 | Edge-gateway authorization chain | [`docs/proxy/`](../proxy/) |
-| SDN port authentication (a separate engine, `pkg/sdn/policy/`, not OPA) | [`docs/sdn/`](../sdn/) |
+| SDN port authentication (the port state machine in `pkg/sdn/policy/`; its admission decision is the `sdn_port` policy below) | [`docs/sdn/`](../sdn/) |
 | Config secret resolution | [`docs/secrets/`](../secrets/) |
 | The transport authorization catalogs | [`docs/daemon/api.md`](../daemon/api.md) §5 |
 
@@ -52,16 +52,20 @@ release.
 
 - Policies are **compiled into the binary** (`//go:embed policies/*.rego`) so a
   node with no policy directory still has working defaults.
-- An operator policy directory **overlays** the embedded set: a directory policy
-  with the same file name wins, because `loadPoliciesFromDir` runs first and
-  `loadEmbeddedPolicies` skips names that already exist.
+- Policies held in the datastore **overlay** both (#2612): the policy store
+  (`pkg/policy/store`) is the engine's `opa.ModuleSource`, and the engine
+  builds a floor from the operator policy directory and the embedded set,
+  then lays the stored modules over it by name. A stored module that leaves
+  the set failing to compile is dropped and the floor's module of that name
+  stays: the embedded set is the floor. `Refresh`
+  rebuilds the whole set aside and swaps it only when it compiles.
 - Every evaluation queries two rules in the policy's package: `allow` (the
   decision) and `violations` (the explanation).
 - **When `allow` produces no result, the configured default action applies**,
   and the platform default is `deny` (`config.DefaultPolicyAction ==
   DefaultActionDeny`).
 
-Seven embedded policies:
+Eleven embedded policies:
 
 | File / policy name | Rego package | Subject |
 |---|---|---|
@@ -72,6 +76,18 @@ Seven embedded policies:
 | `quote.rego` | `attestation.quote` | TPM quote acceptance |
 | `proxy_authz.rego` | `proxy.authz` | Edge-proxy request evidence (zone, attestation, method) — not access |
 | `vpn_posture.rego` | `vpn.posture` | Remote-access VPN client posture (Secure Boot, IMA, FDE, attestation verdict); a tenant may replace it through the posture-policy API ([`docs/vpn/engineering.md`](../vpn/engineering.md) §4) |
+| `container_image_signature.rego` | `container.builtin.image_signature` | Container image signature evidence |
+| `container_privileged.rego` | `container.builtin.privileged` | Privileged-container settings |
+| `container_resource_limits.rego` | `container.builtin.resource_limits` | Container resource limits |
+| `sdn_port.rego` | `sdn.port` | SDN port admission from a device certificate's tenant and zone: an undeclared zone is placed in quarantine; a profile's admission zone must be declared and admissible (`pkg/sdn/policy.OPAPortDecider`) |
+
+The SDN port decision is asked of `pkg/sdn/policy.PortDecider`, whose
+`OPAPortDecider` evaluates `sdn_port` on this engine; the port state machine
+and the flows it installs stay in Go. `platformd` builds the decider with the
+policy store on its platform store as the source (`initSDNPolicy`), so a
+stored `sdn_port` module is the decision; with no platform store it holds the
+embedded set. A build without the `opa` tag has no engine: no port decider is
+built, the SDN flow policy is not initialised, and no port is admitted.
 
 **OPA answers evidence questions; it never answers access questions.** "May
 this principal perform this action on this resource" is the IAM decision, made
@@ -92,7 +108,7 @@ its `required-scopes` (#926).
 | **Default to allow when a policy is silent** | An undefined `allow` rule is the commonest Rego mistake. `DefaultPolicyAction` is `deny`, and `proxysvc.NewOPAEvaluator` hard-codes `DefaultAction: "deny"` regardless of configuration. |
 | **Fail open when the engine will not initialise** | `NewOPAEvaluator` returns initialisation errors so the proxy **fails closed at assembly time** rather than denying every request at runtime with an opaque error. |
 | **Use this engine as the platform's token/RBAC decision point** | There is exactly one RBAC decision point in the portfolio, in go-qrdb. This engine does workload admission, attestation-evidence and proxy request-evidence policy — never `scp` claim authorization, and never an access decision. |
-| **Use OPA for SDN port authentication** | SDN port authentication is a separate engine in `pkg/sdn/policy/`, a port state machine, not a Rego evaluation. |
+| **Keep SDN port admission as Go conditionals in `pkg/sdn/policy/`** | The admission decision is an evidence question (does this certificate's zone belong to the declared set?), so it is the `sdn_port` policy on this engine (#2612). The port state machine and the flows it installs stay in Go: Rego decides, `pkg/sdn/policy` enforces. |
 
 ---
 
