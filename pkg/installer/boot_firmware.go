@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/nbd"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 )
 
 // InstallTarget names what the installer writes to.
@@ -269,7 +269,7 @@ var nbdTargetSkips = map[installStep]bool{
 // skip reports whether step is disabled for the configured install target
 // or for the boot model Install's step 0 read.
 func (i *installer) skip(step installStep) bool {
-	if i.bootModel == nbd.BootModel && nbdTargetSkips[step] {
+	if i.bootModel == disklessroot.BootModelNBD && nbdTargetSkips[step] {
 		return true
 	}
 	return i.config != nil && i.config.Target == InstallTargetImage && imageTargetSkips[step]

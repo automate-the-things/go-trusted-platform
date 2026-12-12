@@ -1251,12 +1251,21 @@ var templatedRouteTable = map[string]templatedRoute{
 
 	// The KMS key and crypto operations name the key the same way; their
 	// bodies are reshaped to the server's wire names in kms.go.
-	"/platform.v1.KeyManagementService/DeleteKey": itemRoute("/api/v1/kms/keys/{name}", http.MethodDelete, "{name}", "key_id"),
-	"/platform.v1.KeyManagementService/RotateKey": itemRoute("/api/v1/kms/keys/{name}/rotate", http.MethodPost, "{name}", "key_id"),
-	"/platform.v1.KeyManagementService/Encrypt":   itemRoute("/api/v1/kms/encrypt/{name}", http.MethodPost, "{name}", "key_id"),
-	"/platform.v1.KeyManagementService/Decrypt":   itemRoute("/api/v1/kms/decrypt/{name}", http.MethodPost, "{name}", "key_id"),
-	"/platform.v1.KeyManagementService/Sign":      itemRoute("/api/v1/kms/sign/{name}", http.MethodPost, "{name}", "key_id"),
-	"/platform.v1.KeyManagementService/Verify":    itemRoute("/api/v1/kms/verify/{name}", http.MethodPost, "{name}", "key_id"),
+	"/platform.v1.KeyManagementService/DeleteKey":       itemRoute("/api/v1/kms/keys/{name}", http.MethodDelete, "{name}", "key_id"),
+	"/platform.v1.KeyManagementService/RotateKey":       itemRoute("/api/v1/kms/keys/{name}/rotate", http.MethodPost, "{name}", "key_id"),
+	"/platform.v1.KeyManagementService/UpdateKeyStatus": itemRoute("/api/v1/kms/keys/{name}/status", http.MethodPut, "{name}", "key_id"),
+	// The webservice versions route returns every version and takes no
+	// paging; a request with limit or cursor is refused before the wire.
+	"/platform.v1.KeyManagementService/GetKeyVersions": {
+		path:       "/api/v1/kms/keys/{name}/versions",
+		method:     http.MethodGet,
+		pathParams: []pathParam{{placeholder: "{name}", field: "key_id"}},
+		encodeBody: refuseKMSKeyVersionsPaging,
+	},
+	"/platform.v1.KeyManagementService/Encrypt": itemRoute("/api/v1/kms/encrypt/{name}", http.MethodPost, "{name}", "key_id"),
+	"/platform.v1.KeyManagementService/Decrypt": itemRoute("/api/v1/kms/decrypt/{name}", http.MethodPost, "{name}", "key_id"),
+	"/platform.v1.KeyManagementService/Sign":    itemRoute("/api/v1/kms/sign/{name}", http.MethodPost, "{name}", "key_id"),
+	"/platform.v1.KeyManagementService/Verify":  itemRoute("/api/v1/kms/verify/{name}", http.MethodPost, "{name}", "key_id"),
 
 	// GET /api/v1/kms/keys/{id}/export -- the daemon REST server's route
 	// (pkg/api/rest/kms_handlers.go). It reads the wrapping algorithm and the
@@ -1599,6 +1608,8 @@ var grpcMethodToRESTMap = map[string]struct {
 
 	// KMS Service
 	"/platform.v1.KeyManagementService/GenerateKey":            {"/api/v1/kms/keys", http.MethodPost},
+	"/platform.v1.KeyManagementService/ImportKey":              {"/api/v1/kms/keys/import", http.MethodPost},
+	"/platform.v1.KeyManagementService/BackendStatus":          {"/api/v1/kms/backend/status", http.MethodGet},
 	"/platform.v1.KeyManagementService/ListKeys":               {"/api/v1/kms/keys", http.MethodGet},
 	"/platform.v1.KeyManagementService/GenerateRandom":         {"/api/v1/kms/random", http.MethodPost},
 	"/platform.v1.KeyManagementService/GenerateDataKey":        {"/api/v1/kms/data-keys", http.MethodPost},
