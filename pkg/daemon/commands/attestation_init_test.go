@@ -15,6 +15,7 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -30,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/manifest"
 	attestationsvc "github.com/jeremyhahn/go-trusted-platform/pkg/attestation/service"
 	attestationstore "github.com/jeremyhahn/go-trusted-platform/pkg/attestation/store"
 	storagequicbaas "github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
@@ -208,6 +210,17 @@ func TestAttestationSharedStorage_UnstartedFactoryFails(t *testing.T) {
 
 // otherDAOFactory is a datastore.Factory that is not a QuicBaaS factory.
 type otherDAOFactory struct{ datastore.Factory }
+
+// writeSeedManifest writes a valid <id>.json HostManifest into a fresh
+// directory and returns the directory.
+func writeSeedManifest(t *testing.T, id string) string {
+	t.Helper()
+	dir := t.TempDir()
+	body, err := json.Marshal(&manifest.HostManifest{ID: id, HostID: "host-a"})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, id+".json"), body, 0o600))
+	return dir
+}
 
 func TestInitAttestationServices_StoreErrors(t *testing.T) {
 	t.Run("no platform directory", func(t *testing.T) {

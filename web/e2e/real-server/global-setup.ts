@@ -109,7 +109,10 @@ async function globalSetup(): Promise<void> {
   generateAttestationCA(attestationDir(dir));
   // BuildManifest needs a daemon-managed TPM session this daemon has not
   // (pkg/attestation/service/service.go:73-74), so the harness stores the
-  // manifests the verify and delete specs act on in the attestation FileStore.
+  // manifests the verify and delete specs act on as JSON files the daemon
+  // seeds from SEED_DIR_ENV. Only a platformd built with the e2e_seed tag
+  // (make web-e2e-platformd) reads that variable; the production binary
+  // does not.
   seedManifests(dir);
   const template = fs.readFileSync(path.join(__dirname, 'platformd.test.yaml'), 'utf8');
   // The public port from E2E_PORT and an internal port of its own, so the
