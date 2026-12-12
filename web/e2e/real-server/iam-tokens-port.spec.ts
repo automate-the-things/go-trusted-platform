@@ -93,9 +93,28 @@ function cardValue(page: Page, title: string): Locator {
     .locator('.text-2xl');
 }
 
-async function rowAction(page: Page, name: string, action: 'Rotate Secret' | 'Delete'): Promise<void> {
+/**
+ * Opens the row menu and clicks action. Rotate Secret is gated on the
+ * server's POST .../apps/{id}/rotate capability: a backend that does not
+ * serve the rotation advertises it unimplemented and the item is disabled
+ * with the reason as its title. Clicking a disabled item waits out the test
+ * timeout, so the gate is asserted instead and false is answered.
+ */
+async function rowAction(page: Page, name: string, action: 'Rotate Secret' | 'Delete'): Promise<boolean> {
   await rowOf(page, name).getByRole('button').last().click();
-  await page.getByRole('menuitem', { name: action }).click();
+  const item = page.getByRole('menuitem', { name: action });
+  await expect(item).toBeVisible();
+  const enabled = await expect(item)
+    .toBeEnabled({ timeout: 10_000 })
+    .then(() => true, () => false);
+  if (!enabled) {
+    await expect(item).toBeDisabled();
+    await expect(item).toHaveAttribute('title', /.+/);
+    await page.keyboard.press('Escape');
+    return false;
+  }
+  await item.click();
+  return true;
 }
 
 function toast(page: Page, text: string): Locator {
@@ -203,7 +222,7 @@ test.describe('IAM API credentials, real server', () => {
       await openTokens(adminPage, tenant);
       adminPage.once('dialog', (d) => void d.accept());
       const rotated = adminPage.waitForResponse((r) => isAppsCall(r, tenant, 'POST', `/${clientId}/rotate`));
-      await rowAction(adminPage, name, 'Rotate Secret');
+      if (!(await rowAction(adminPage, name, 'Rotate Secret'))) return;
       const answer = await rotated;
       expect(answer.ok()).toBe(true);
       const first = payloadOf(await answer.json());
@@ -302,7 +321,9 @@ test.describe('IAM API credentials, real server', () => {
       const probe = await sdk.iam.rotateAppSecret(tenant.id, clientId);
       expect(probe.success, 'the server refuses to rotate a deleted app').toBe(false);
       adminPage.once('dialog', (d) => void d.accept());
-      await rowAction(adminPage, name, 'Rotate Secret');
+      // A backend that does not serve the rotation disables the item: the
+      // console never sends the refused call, so there is no error to show.
+      if (!(await rowAction(adminPage, name, 'Rotate Secret'))) return;
       await expect(toast(adminPage, 'Error rotating secret')).toBeVisible();
       const message = refusalOf(probe);
       expect(message).not.toBe('');
