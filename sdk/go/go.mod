@@ -5,8 +5,8 @@ go 1.27.4
 require (
 	github.com/google/go-tpm v0.9.8
 	github.com/jeremyhahn/go-codec v1.5.1-alpha // held: v1.5.0-alpha is not in the module cache and cannot be fetched offline in #933; go-quicbaas, go-xkms and go-qrdb (every cached tag) still require v1.4.0
-	github.com/jeremyhahn/go-quicbaas v0.16.2-alpha // held: the v0.16.0-alpha adoption is #906/#937 (fix-qbsdk16)
-	github.com/jeremyhahn/go-quicbaas/sdk/go v0.16.2-alpha // held: the v0.16.0-alpha adoption is #906/#937 (fix-qbsdk16)
+	github.com/jeremyhahn/go-quicbaas v0.16.2-alpha // pinned to v0.16.2-alpha by main-fix #2735 (ruling 1978)
+	github.com/jeremyhahn/go-quicbaas/sdk/go v0.16.2-alpha // pinned to v0.16.2-alpha by main-fix #2735 (ruling 1978)
 	github.com/quic-go/quic-go v0.63.0 // held: the latest version is not in the module cache and cannot be fetched offline in #933
 	github.com/stretchr/testify v1.12.1
 	google.golang.org/grpc v1.85.0 // held: the latest version is not in the module cache and cannot be fetched offline in #933
