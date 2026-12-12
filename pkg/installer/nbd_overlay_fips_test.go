@@ -1,4 +1,4 @@
-//go:build fips
+//go:build nbd && fips
 
 package installer
 

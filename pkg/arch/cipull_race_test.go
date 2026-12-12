@@ -566,7 +566,9 @@ func ciShellFn(t *testing.T, name string) string {
 		}
 		copies = append(copies, fn.String())
 	}
-	require.Len(t, copies, 4, "ci.yml defines %s in four steps", name)
+	// ci-template v1.85 (#3026): the image job's dead integration build,
+	// the fourth copy, is gone.
+	require.Len(t, copies, 3, "ci.yml defines %s in three steps", name)
 	for i, c := range copies[1:] {
 		require.Equal(t, copies[0], c, "%s copy %d differs from the first", name, i+2)
 	}

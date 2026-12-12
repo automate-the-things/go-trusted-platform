@@ -22,7 +22,6 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/container"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/nbd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ipxe"
 
@@ -54,7 +53,7 @@ const (
 const (
 	BootModelSD          = "sd"
 	BootModelDiskless    = disklessroot.BootModel
-	BootModelDisklessNBD = nbd.BootModel
+	BootModelDisklessNBD = disklessroot.BootModelNBD
 )
 
 // validPlatforms, validArchitectures and validPiBootModels are the accepted
