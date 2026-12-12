@@ -91,6 +91,32 @@ func TestValidateGRPCAuthorization_AcceptsWorkingModes(t *testing.T) {
 	}
 }
 
+// TestValidateAuthorization_IntegrationHarnessShape pins the configuration
+// build/docker/devcontainer/run-integration-tests.sh start_platformd runs
+// while the mTLS gRPC leg is dropped (#3000): --enable-mtls with
+// --enable-grpc=false on embedded quicbaas without platform tokens. The
+// daemon must start, with mTLS on QUIC and REST, or every Integration suite
+// fails before it runs.
+func TestValidateAuthorization_IntegrationHarnessShape(t *testing.T) {
+	config := pepGuardConfig()
+	config.EnableMTLS = true
+	config.EnableGRPCTCP = false
+	config.EnableQUIC = true
+	if err := config.validateGRPCAuthorization(); err != nil {
+		t.Fatalf("validateGRPCAuthorization() = %v, want nil", err)
+	}
+	if err := config.validateQUICAuthorization(); err != nil {
+		t.Fatalf("validateQUICAuthorization() = %v, want nil", err)
+	}
+
+	// The same shape with gRPC TCP on is the one the harness ran before
+	// --enable-grpc=false: refused at startup.
+	config.EnableGRPCTCP = true
+	if err := config.validateGRPCAuthorization(); err == nil {
+		t.Fatal("validateGRPCAuthorization() = nil with mTLS gRPC TCP on embedded quicbaas, want ErrEmbeddedPEPUnavailable")
+	}
+}
+
 func TestNew_RefusesEmbeddedPEPPathAtStartup(t *testing.T) {
 	d, err := New(pepGuardConfig())
 	var want ErrEmbeddedPEPUnavailable
