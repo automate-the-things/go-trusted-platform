@@ -107,7 +107,7 @@ func BenchmarkLeaseStore_Remove(b *testing.B) {
 		b.StopTimer()
 		store := NewLeaseStore()
 		lease := &Lease{
-			IP:        netip.MustParseAddr("10.0.0.1"),
+			IP:        netip.MustParseAddr("198.51.100.1"),
 			MAC:       net.HardwareAddr{0x52, 0x54, 0x00, 0xaa, 0xbb, 0xcc},
 			PoolID:    "pool-1",
 			Interface: "eth0",
@@ -129,7 +129,7 @@ func BenchmarkLeaseStore_Renew(b *testing.B) {
 	leases := make([]*Lease, 100)
 	for i := 0; i < 100; i++ {
 		lease := &Lease{
-			IP:        netip.MustParseAddr(fmt.Sprintf("10.0.0.%d", i+1)),
+			IP:        netip.MustParseAddr(fmt.Sprintf("198.51.100.%d", i+1)),
 			MAC:       net.HardwareAddr{0x52, 0x54, 0x00, 0x00, 0x00, byte(i)},
 			PoolID:    "pool-1",
 			Interface: "eth0",
@@ -262,7 +262,7 @@ func BenchmarkLeaseStore_AllActive(b *testing.B) {
 
 func BenchmarkLease_Clone(b *testing.B) {
 	lease := &Lease{
-		IP:          netip.MustParseAddr("10.0.0.100"),
+		IP:          netip.MustParseAddr("198.51.100.100"),
 		MAC:         net.HardwareAddr{0x52, 0x54, 0x00, 0xaa, 0xbb, 0xcc},
 		Hostname:    "server-01.example.com",
 		PoolID:      "pool-1",
@@ -387,7 +387,7 @@ func BenchmarkLeaseRequest_Clone(b *testing.B) {
 		PoolID:        "pool-1",
 		Interface:     "eth0",
 		Hostname:      "server-01",
-		RequestedIP:   netip.MustParseAddr("10.0.0.100"),
+		RequestedIP:   netip.MustParseAddr("198.51.100.100"),
 		LeaseDuration: 24 * time.Hour,
 		ClientID:      []byte{0x01, 0x52, 0x54, 0x00, 0xaa, 0xbb, 0xcc},
 		VendorClass:   "PXEClient",
@@ -406,7 +406,7 @@ func BenchmarkLeaseRequest_Clone(b *testing.B) {
 func BenchmarkDHCPOptions_Clone(b *testing.B) {
 	options := &DHCPOptions{
 		SubnetMask: net.IPMask{255, 255, 255, 0},
-		Router:     netip.MustParseAddr("10.0.0.1"),
+		Router:     netip.MustParseAddr("198.51.100.1"),
 		DNS: []netip.Addr{
 			netip.MustParseAddr("8.8.8.8"),
 			netip.MustParseAddr("8.8.4.4"),
@@ -420,7 +420,7 @@ func BenchmarkDHCPOptions_Clone(b *testing.B) {
 		},
 		MTU:          1500,
 		Hostname:     "server-01",
-		NextServer:   net.ParseIP("10.0.0.10"),
+		NextServer:   net.ParseIP("198.51.100.10"),
 		BootFileName: "pxelinux.0",
 	}
 
@@ -449,10 +449,10 @@ func BenchmarkDHCPOptions_Validate(b *testing.B) {
 
 func BenchmarkInterfaceConfig_Validate(b *testing.B) {
 	configs := []*InterfaceConfig{
-		{Name: "eth0", Address: netip.MustParseAddr("10.0.0.1"), PoolID: "pool-1", Network: NetworkPrivate},
-		{Name: "", Address: netip.MustParseAddr("10.0.0.1"), PoolID: "pool-1"}, // Invalid
-		{Name: "eth0", Address: netip.Addr{}, PoolID: "pool-1"},                // Invalid
-		{Name: "eth0", Address: netip.MustParseAddr("10.0.0.1"), PoolID: ""},   // Invalid
+		{Name: "eth0", Address: netip.MustParseAddr("198.51.100.1"), PoolID: "pool-1", Network: NetworkPrivate},
+		{Name: "", Address: netip.MustParseAddr("198.51.100.1"), PoolID: "pool-1"}, // Invalid
+		{Name: "eth0", Address: netip.Addr{}, PoolID: "pool-1"},                    // Invalid
+		{Name: "eth0", Address: netip.MustParseAddr("198.51.100.1"), PoolID: ""},   // Invalid
 	}
 
 	b.ReportAllocs()
@@ -467,11 +467,11 @@ func BenchmarkInterfaceConfig_Clone(b *testing.B) {
 	config := &InterfaceConfig{
 		Name:    "eth0",
 		Network: NetworkPrivate,
-		Address: netip.MustParseAddr("10.0.0.1"),
+		Address: netip.MustParseAddr("198.51.100.1"),
 		PoolID:  "pool-1",
 		Options: DHCPOptions{
 			SubnetMask: net.IPMask{255, 255, 255, 0},
-			Router:     netip.MustParseAddr("10.0.0.1"),
+			Router:     netip.MustParseAddr("198.51.100.1"),
 			DNS:        []netip.Addr{netip.MustParseAddr("8.8.8.8")},
 			LeaseTime:  24 * time.Hour,
 		},
@@ -489,8 +489,8 @@ func BenchmarkInterfaceConfig_Clone(b *testing.B) {
 func BenchmarkServerConfig_Validate(b *testing.B) {
 	config := &ServerConfig{
 		Interfaces: []InterfaceConfig{
-			{Name: "eth0", Address: netip.MustParseAddr("10.0.0.1"), PoolID: "pool-1"},
-			{Name: "eth1", Address: netip.MustParseAddr("192.168.1.1"), PoolID: "pool-2"},
+			{Name: "eth0", Address: netip.MustParseAddr("198.51.100.1"), PoolID: "pool-1"},
+			{Name: "eth1", Address: netip.MustParseAddr("192.0.2.1"), PoolID: "pool-2"},
 		},
 		DefaultLeaseDuration: 24 * time.Hour,
 		IPAMBackend:          IPAMBackendMemory,
@@ -506,8 +506,8 @@ func BenchmarkServerConfig_Validate(b *testing.B) {
 func BenchmarkServerConfig_Clone(b *testing.B) {
 	config := &ServerConfig{
 		Interfaces: []InterfaceConfig{
-			{Name: "eth0", Address: netip.MustParseAddr("10.0.0.1"), PoolID: "pool-1"},
-			{Name: "eth1", Address: netip.MustParseAddr("192.168.1.1"), PoolID: "pool-2"},
+			{Name: "eth0", Address: netip.MustParseAddr("198.51.100.1"), PoolID: "pool-1"},
+			{Name: "eth1", Address: netip.MustParseAddr("192.0.2.1"), PoolID: "pool-2"},
 		},
 		DefaultLeaseDuration: 24 * time.Hour,
 		IPAMBackend:          IPAMBackendMemory,
@@ -525,9 +525,9 @@ func BenchmarkServerConfig_Clone(b *testing.B) {
 
 func BenchmarkPXEOptions_Validate(b *testing.B) {
 	options := []*PXEOptions{
-		{NextServer: net.ParseIP("10.0.0.10"), BootFileName: "pxelinux.0"},
-		{NextServer: nil, BootFileName: "pxelinux.0"},            // Invalid
-		{NextServer: net.ParseIP("10.0.0.10"), BootFileName: ""}, // Invalid
+		{NextServer: net.ParseIP("198.51.100.10"), BootFileName: "pxelinux.0"},
+		{NextServer: nil, BootFileName: "pxelinux.0"},                // Invalid
+		{NextServer: net.ParseIP("198.51.100.10"), BootFileName: ""}, // Invalid
 	}
 
 	b.ReportAllocs()
@@ -540,7 +540,7 @@ func BenchmarkPXEOptions_Validate(b *testing.B) {
 
 func BenchmarkPXEOptions_Clone(b *testing.B) {
 	options := &PXEOptions{
-		NextServer:   net.ParseIP("10.0.0.10"),
+		NextServer:   net.ParseIP("198.51.100.10"),
 		BootFileName: "pxelinux.0",
 		TFTPRoot:     "/tftpboot",
 		ArchitectureFilters: map[uint16]string{
@@ -559,7 +559,7 @@ func BenchmarkPXEOptions_Clone(b *testing.B) {
 
 func BenchmarkPXEOptions_GetBootFileForArch(b *testing.B) {
 	options := &PXEOptions{
-		NextServer:   net.ParseIP("10.0.0.10"),
+		NextServer:   net.ParseIP("198.51.100.10"),
 		BootFileName: "pxelinux.0",
 		ArchitectureFilters: map[uint16]string{
 			0: "pxelinux.0",

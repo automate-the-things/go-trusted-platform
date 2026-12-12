@@ -299,6 +299,53 @@ func TestShippedHATemplates_FormOneCluster(t *testing.T) {
 	}
 }
 
+// TestShippedHATemplates_OneClusteredDatastore proves each HA member names
+// one datastore, the clustered one: no member configures a second,
+// standalone store for DNS zones, and none describes itself as a dedicated
+// node without Raft consensus (row ha-raft-template, #2615).
+func TestShippedHATemplates_OneClusteredDatastore(t *testing.T) {
+	for id := 1; id <= 3; id++ {
+		path := filepath.Join(haTemplateRoot, fmt.Sprintf("cp%d", id), "control-plane.yaml")
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err)
+
+		// loadTemplate may fill DNSConfig.QuicBaaS from defaults, so the
+		// "absent from the file" check reads the raw keys.
+		v := viper.New()
+		v.SetConfigType("yaml")
+		require.NoError(t, v.ReadConfig(bytes.NewReader(raw)), path)
+		if v.IsSet("dns.quicbaas") {
+			a := loadTemplate(t, path)
+			top, dnsStore := a.QuicBaaSConfig, a.DNSConfig.QuicBaaS
+			require.NotNil(t, top, "%s: quicbaas section", path)
+			require.NotNil(t, dnsStore, path)
+			assert.True(t, dnsStore.IsClustered(), "%s: dns.quicbaas is a standalone store", path)
+			assert.Equal(t, top.NodeID, dnsStore.NodeID, path)
+			assert.Equal(t, top.DeploymentID, dnsStore.DeploymentID, path)
+			assert.Equal(t, top.JoinAddresses, dnsStore.JoinAddresses, path)
+		}
+
+		header := leadingCommentBlock(string(raw))
+		assert.NotContains(t, header, "DEPLOYMENT PROFILE: dedicated", path)
+		assert.NotContains(t, header, "no Raft consensus", path)
+	}
+}
+
+// leadingCommentBlock returns the comment lines at the top of a YAML file,
+// up to the first line that is neither a comment nor blank.
+func leadingCommentBlock(src string) string {
+	var b strings.Builder
+	for _, line := range strings.Split(src, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+			break
+		}
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
 // TestShippedClusterExamples_ServersForwardToTheirInternalDNS pins the
 // servers' dnsmasq forwarder where platformd decodes it, network.dnsmasq:
 // under dns: the key is never read, and the resolver at 127.0.0.1 the

@@ -1,7 +1,7 @@
 import type { Locator, Page, Response } from '@playwright/test';
 import type { PlatformClient } from 'trusted-platform-sdk';
 import { expect, test } from './fixtures';
-import { unwrapPayload } from './fixtures/wire';
+import { pemFromWire, unwrapPayload } from './fixtures/wire';
 
 /**
  * The IAK lifecycle page at /devices/idevid/iak against the real platformd
@@ -10,8 +10,14 @@ import { unwrapPayload } from './fixtures/wire';
  *
  * No page.route mocks: every assertion compares the page with what the
  * server answered the page itself, or with the server's capabilities
- * listing read through the SDK. The spec never clicks Delete IAK or Delete
- * certificate, and never generates a key.
+ * listing read through the SDK. "IAK writes" performs the writes on the
+ * test daemon's TPM simulator (Tenant ruling 16:35Z on #2055) as the admin:
+ * Generate IAK (refused with 409 AlreadyExists: the daemon holds the IAK it
+ * set up at start), Delete certificate (accepted when the SDK read a
+ * certificate before it, refused when there was none), Install certificate
+ * (a text with no PEM certificate refused; the certificate read before the
+ * delete accepted and read back) and Delete IAK (always refused, the IAK
+ * stays). Each step asserts that one outcome, never "success or refusal".
  *
  * The SDK client retries 5xx answers, so a refusal is asserted on what the
  * page shows after its last answer, not on the first 5xx.
@@ -190,5 +196,137 @@ test.describe('IAK CSR', () => {
     } else {
       await expect(refusal).toHaveText(/.+/);
     }
+  });
+});
+
+// clickWrite clicks a write control, waits until the page settles and returns
+// the server's last answer to it (the SDK retries 5xx answers).
+async function clickWrite(page: Page, control: Locator, answers: Response[], what: string): Promise<Response> {
+  const before = answers.length;
+  await control.click();
+  await expect.poll(() => answers.length, { message: `the page sent ${what}`, timeout: 60_000 }).toBeGreaterThan(before);
+  await page.waitForLoadState('networkidle');
+  const last = answers.at(-1);
+  if (!last) throw new Error(`no answer to ${what}`);
+  return last;
+}
+
+// expectAccepted asserts the server accepted the write (a 2xx) and the page
+// shows no action error.
+async function expectAccepted(page: Page, answer: Response, title: string): Promise<void> {
+  expect(answer.ok(), `${title} is accepted (HTTP ${answer.status()})`).toBe(true);
+  await expect(page.getByTestId('iak-action-error')).toHaveCount(0);
+}
+
+// expectRefused asserts the server refused the write and the page shows the
+// operation's own "<title> failed" line.
+async function expectRefused(page: Page, answer: Response, title: string): Promise<void> {
+  expect(answer.ok(), `${title} is refused (HTTP ${answer.status()})`).toBe(false);
+  await expect(page.getByTestId('iak-action-error')).toContainText(`${title} failed`);
+}
+
+// expectOffered asserts the test daemon offers a write to the admin: its
+// TPM simulator backs every IDevIDService route (platformd.test.yaml).
+async function expectOffered(control: Locator, cap: ServerCapability | undefined, op: string): Promise<void> {
+  expect(await assertGate(control, cap), `${op} is enabled on the test daemon`).toBe(true);
+}
+
+test.describe('IAK writes', () => {
+  // The caller is the admin, whom every IDevIDService route admits; each
+  // step asserts the one outcome the daemon's handler gives that caller in
+  // the state read through the SDK before the step (never the page's answer).
+  test('Generate IAK, Delete certificate, Install certificate and Delete IAK give the admin their one outcome', async ({
+    adminPage,
+    sdk,
+  }) => {
+    test.setTimeout(240_000);
+    const caps = await serverCapabilities(sdk);
+    const cap = (op: string) => caps.find((c) => c.op === op);
+    adminPage.on('dialog', (d) => void d.accept());
+    await adminPage.goto(PAGE);
+
+    // The IAK the daemon holds before the writes; the refused writes below
+    // leave it as it is.
+    const before = await sdk.idevid.hasIAK();
+    expect(before.success, 'HasIAK answers before the writes').toBe(true);
+    const iakHeld = before.data?.exists === true;
+
+    // Generate IAK: the daemon refuses it with 409 (AlreadyExists). The
+    // daemon holds the IAK it set up at start from platformd.test.yaml's
+    // tpm.iak block, and GenerateIAK refuses a held IAK before it asks the
+    // TPM for another (gRPC, REST and QUIC alike). The page reports the
+    // failure and the IAK status stays what HasIAK said.
+    const generate = adminPage.getByRole('button', { name: 'Generate IAK', exact: true });
+    await expectOffered(generate, cap('POST /api/v1/idevid/iak/generate'), 'POST /api/v1/idevid/iak/generate');
+    const generated = await clickWrite(
+      adminPage,
+      generate,
+      iakAnswers(adminPage, 'POST', /^\/api\/v1\/idevid\/iak\/generate$/),
+      'POST /idevid/iak/generate',
+    );
+    await expectRefused(adminPage, generated, 'GenerateIAK');
+    expect(generated.status(), 'GenerateIAK answers 409 (AlreadyExists): the daemon holds an IAK from start-up').toBe(409);
+    await expect(adminPage.getByTestId('iak-status')).toHaveText(iakHeld ? 'IAK present' : 'No IAK');
+
+    // The certificate the daemon holds now, installed back below. Its `pem`
+    // is a proto bytes field, base64 on the wire: decoded, it is the PEM text
+    // the install form takes.
+    const held = await sdk.idevid.getIAKCertificate();
+    const heldPem = held.success ? pemFromWire(held.data?.certificate?.pem) : '';
+
+    // Delete certificate: with a certificate held the admin's delete is
+    // accepted and the certificate no longer reads back; with none held there
+    // is nothing to delete and the TPM refuses it.
+    const removeCert = adminPage.getByRole('button', { name: 'Delete certificate', exact: true });
+    await expectOffered(removeCert, cap('DELETE /api/v1/idevid/iak/certificate'), 'DELETE /api/v1/idevid/iak/certificate');
+    const removed = await clickWrite(
+      adminPage,
+      removeCert,
+      iakAnswers(adminPage, 'DELETE', /^\/api\/v1\/idevid\/iak\/certificate$/),
+      'DELETE /idevid/iak/certificate',
+    );
+    if (heldPem) {
+      await expectAccepted(adminPage, removed, 'DeleteIAKCertificate');
+      const gone = await sdk.idevid.getIAKCertificate();
+      expect(gone.success, 'the deleted IAK certificate no longer reads back').toBe(false);
+    } else {
+      await expectRefused(adminPage, removed, 'DeleteIAKCertificate');
+    }
+
+    // Install certificate, a text with no PEM certificate: InstallIAKCertificate
+    // refuses it (InvalidArgument) whatever the TPM holds.
+    const install = adminPage.getByRole('button', { name: 'Install certificate', exact: true });
+    const installAnswers = iakAnswers(adminPage, 'POST', /^\/api\/v1\/idevid\/iak\/certificate$/);
+    await adminPage.getByLabel('IAK certificate (PEM)').fill('not a PEM certificate');
+    await expectOffered(install, cap('POST /api/v1/idevid/iak/certificate'), 'POST /api/v1/idevid/iak/certificate');
+    const garbage = await clickWrite(adminPage, install, installAnswers, 'POST /idevid/iak/certificate');
+    await expectRefused(adminPage, garbage, 'InstallIAKCertificate');
+
+    // Install certificate, the held certificate: accepted (201) and it reads
+    // back identical. With none held, the daemon had none to put back.
+    if (heldPem) {
+      await adminPage.getByLabel('IAK certificate (PEM)').fill(heldPem);
+      const restored = await clickWrite(adminPage, install, installAnswers, 'POST /idevid/iak/certificate');
+      await expectAccepted(adminPage, restored, 'InstallIAKCertificate');
+      const back = await sdk.idevid.getIAKCertificate();
+      expect(back.success, 'the installed IAK certificate reads back').toBe(true);
+      expect(pemFromWire(back.data?.certificate?.pem)).toBe(heldPem);
+    }
+
+    // Delete IAK: the daemon never evicts the persistent IAK and refuses
+    // DeleteIAK (FailedPrecondition) for every caller; the IAK stays.
+    const remove = adminPage.getByRole('button', { name: 'Delete IAK', exact: true });
+    await expectOffered(remove, cap('DELETE /api/v1/idevid/iak'), 'DELETE /api/v1/idevid/iak');
+    const refused = await clickWrite(
+      adminPage,
+      remove,
+      iakAnswers(adminPage, 'DELETE', /^\/api\/v1\/idevid\/iak$/),
+      'DELETE /idevid/iak',
+    );
+    await expectRefused(adminPage, refused, 'DeleteIAK');
+    const has = await sdk.idevid.hasIAK();
+    expect(has.success, 'HasIAK answers after the refused delete').toBe(true);
+    expect(has.data?.exists === true, 'the refused delete leaves the IAK as it was').toBe(iakHeld);
+    await expect(adminPage.getByTestId('iak-status')).toHaveText(iakHeld ? 'IAK present' : 'No IAK');
   });
 });
