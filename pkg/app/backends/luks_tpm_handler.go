@@ -128,3 +128,31 @@ func decodeLUKSTPMToken(tokenJSON []byte) (*luks2.Token, error) {
 	}
 	return &token, nil
 }
+
+// WithPlatformLUKSTPMHandler wires the TPM sealing handler on the platform's
+// TPM, so `luks enroll-tpm` seals a keyslot passphrase the initrd TPM
+// strategies unseal at boot (unattended unlock). The passphrase is sealed
+// under the Shared SRK, which writes the systemd-tpm2 token type
+// (LUKSTPMTokenType) the initrd reads. A nil TPM leaves the handler unset;
+// a handler set earlier is kept.
+func WithPlatformLUKSTPMHandler(tpm luks.TPMSealUnsealer) LUKSBackendOption {
+	return func(b *LUKSBackend) {
+		if b.tpm != nil {
+			return
+		}
+		if tpm == nil {
+			if b.logger != nil {
+				b.logger.Debug("luks tpm handler unwired: no platform tpm")
+			}
+			return
+		}
+		h, err := NewLUKSTPMHandler(tpm, luks.TPMSealerConfig{Parent: luks.SealParentSSRK})
+		if err != nil || h == nil {
+			if b.logger != nil && err != nil {
+				b.logger.Debug("luks tpm handler unavailable", "err", err.Error())
+			}
+			return
+		}
+		b.tpm = h
+	}
+}
