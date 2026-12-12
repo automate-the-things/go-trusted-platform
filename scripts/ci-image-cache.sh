@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# ci-image-cache.sh v9 (#3080): adds `scan [toolchain|it]`, the trivy scan
+# publish runs, alone, on the daemon's image (a pull request that changes a
+# package file or the Node pin runs it on the integration image); publish
+# and scan share one trivy call (trivy_scan), so its flags live in one place.
 # ci-image-cache.sh v8 (ci-template v1.85.3): `save` runs
 # scripts/ci-image-history.sh (v2) on the image before it writes the hand-off
 # file, as publish does before every push: a workflow artifact of a public
@@ -143,6 +147,20 @@ ghcr_digest() {
   printf '%s' "$digest"
 }
 
+# v9 (#3080): the one trivy call, shared by publish and scan. It saves the
+# daemon's $2 (family $1) to a file, scans it in the toolchain image with the
+# caller's IN_IMAGE_NETWORK (bridge, for the database) and removes the file.
+# Returns trivy's status: non-zero on a fixed CRITICAL or HIGH finding.
+trivy_scan() {
+  local fam=$1 local_tag=$2 tar rc=0
+  tar=$fam-image.tar
+  docker save -o "$tar" "$local_tag" || { rm -f "$tar"; die "docker save of $local_tag failed"; }
+  scripts/in-toolchain-image.sh "$(make -s toolchain-image)" \
+    trivy image --input "$tar" --ignore-unfixed --skip-dirs /opt/go/mod --severity CRITICAL,HIGH --exit-code 1 || rc=$?
+  rm -f "$tar"
+  return "$rc"
+}
+
 ghcr() {
   # cfg is script-level: the EXIT trap reads it after this function unwinds
   # (v7; a local cfg ended every failure in `cfg: unbound variable`).
@@ -268,6 +286,15 @@ ghcr() {
       printf '%s\n' "$got"
       exit 0
       ;;
+    scan)
+      # v9 (#3080): the trivy scan publish runs, alone, on the image the
+      # daemon holds as $local_tag; a pull request whose diff touches a
+      # package file or the Node pin runs it, so main is not the first to.
+      docker image inspect "$local_tag" >/dev/null 2>&1 || die "the daemon holds no $local_tag to scan"
+      trivy_scan "$fam" "$local_tag" || die "trivy image found a fixed CRITICAL or HIGH vulnerability in $local_tag"
+      echo "ci-image-cache: trivy image found no fixed CRITICAL or HIGH vulnerability in $local_tag"
+      exit 0
+      ;;
     publish)
       [ "${GITHUB_EVENT_NAME:-}" = push ] || [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] \
         || die "publish runs on a push to main or a dispatch on main only"
@@ -286,14 +313,7 @@ ghcr() {
         # rebuilt here.
         docker image inspect "$local_tag" >/dev/null 2>&1 || die "the daemon holds no $local_tag to publish (load the run's build first)"
       fi
-      local tar=$fam-image.tar
-      docker save -o "$tar" "$local_tag"
-      if ! scripts/in-toolchain-image.sh "$(make -s toolchain-image)" \
-          trivy image --input "$tar" --ignore-unfixed --skip-dirs /opt/go/mod --severity CRITICAL,HIGH --exit-code 1; then
-        rm -f "$tar"
-        die "trivy image found a fixed CRITICAL or HIGH vulnerability in $local_tag; refusing the push"
-      fi
-      rm -f "$tar"
+      trivy_scan "$fam" "$local_tag" || die "trivy image found a fixed CRITICAL or HIGH vulnerability in $local_tag; refusing the push"
       scripts/ci-image-history.sh "$local_tag" \
         || die "$local_tag carries a private address in its history or config; refusing the push"
       docker tag "$local_tag" "$ref"
@@ -316,7 +336,7 @@ ghcr() {
       exit 0
       ;;
     *)
-      die "usage: ci-image-cache.sh resolve|pull [toolchain|it] | save toolchain|it <file> | publish [toolchain|it] [make args]"
+      die "usage: ci-image-cache.sh resolve|pull|scan [toolchain|it] | save toolchain|it <file> | publish [toolchain|it] [make args]"
       ;;
   esac
 }
