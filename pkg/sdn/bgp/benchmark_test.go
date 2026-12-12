@@ -317,7 +317,7 @@ func BenchmarkAddressFamily_String(b *testing.B) {
 
 func BenchmarkBGPConfig_Validate(b *testing.B) {
 	config := &BGPConfig{
-		RouterID:     netip.MustParseAddr("10.0.0.1"),
+		RouterID:     netip.MustParseAddr("198.51.100.1"),
 		ASN:          65001,
 		ListenPort:   179,
 		Tier:         SpeakerTierDatacenter,
@@ -350,7 +350,7 @@ func BenchmarkBGPConfig_IsPrivateASN(b *testing.B) {
 
 func BenchmarkNeighborConfig_Validate(b *testing.B) {
 	config := &NeighborConfig{
-		Address:           netip.MustParseAddr("10.0.0.2"),
+		Address:           netip.MustParseAddr("198.51.100.2"),
 		ASN:               65002,
 		AuthType:          AuthTypeNone,
 		HoldTime:          90,
@@ -387,8 +387,8 @@ func BenchmarkNeighborConfig_HasAnyAFI(b *testing.B) {
 
 func BenchmarkTransitRoute_Validate(b *testing.B) {
 	route := &TransitRoute{
-		Prefix:  netip.MustParsePrefix("10.0.0.0/24"),
-		NextHop: netip.MustParseAddr("192.168.1.1"),
+		Prefix:  netip.MustParsePrefix("198.51.100.0/24"),
+		NextHop: netip.MustParseAddr("192.0.2.1"),
 		Origin:  OriginIGP,
 	}
 
@@ -504,7 +504,7 @@ func benchPrefix(n uint64, bits int) netip.Prefix {
 func BenchmarkSpeaker_RouteChurn_Parallel(b *testing.B) {
 	speaker := newBenchSpeaker(b)
 	ctx := context.Background()
-	nextHop := netip.MustParseAddr("10.0.0.1")
+	nextHop := netip.MustParseAddr("198.51.100.1")
 	var counter atomic.Uint64
 
 	b.ReportAllocs()
@@ -531,7 +531,7 @@ func BenchmarkSpeaker_RouteChurn_Parallel(b *testing.B) {
 func BenchmarkSpeaker_LargeTable_Parallel(b *testing.B) {
 	speaker := newBenchSpeaker(b)
 	ctx := context.Background()
-	nextHop := netip.MustParseAddr("10.0.0.1")
+	nextHop := netip.MustParseAddr("198.51.100.1")
 	var counter atomic.Uint64
 
 	b.ReportAllocs()
@@ -554,7 +554,7 @@ func BenchmarkSpeaker_LargeTable_Parallel(b *testing.B) {
 func BenchmarkSpeaker_Convergence_Parallel(b *testing.B) {
 	speaker := newBenchSpeaker(b)
 	ctx := context.Background()
-	nextHop := netip.MustParseAddr("10.0.0.1")
+	nextHop := netip.MustParseAddr("198.51.100.1")
 	var counter atomic.Uint64
 
 	b.ReportAllocs()
@@ -578,7 +578,7 @@ func BenchmarkSpeaker_PeerFlap(b *testing.B) {
 	speaker := newBenchSpeaker(b)
 	ctx := context.Background()
 	cfg := &NeighborConfig{
-		Address:         netip.MustParseAddr("192.168.1.1"),
+		Address:         netip.MustParseAddr("192.0.2.1"),
 		ASN:             65002,
 		EnabledFamilies: []AddressFamily{AFamilyIPv4Unicast},
 	}
