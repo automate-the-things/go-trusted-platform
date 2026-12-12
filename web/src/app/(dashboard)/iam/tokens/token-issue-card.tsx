@@ -2,11 +2,11 @@
 
 /**
  * Token issue and revoke (PlatformIAMService.CreateToken and RevokeToken,
- * row #2053). The server serves POST /api/v1/iam/tokens and
- * DELETE /api/v1/iam/tokens/{id} but answers both 501: tokens are issued by
- * the OIDC login flow and the pinned IAM service has no issue or revoke
- * (pkg/webservice/v1/rest/iam ErrTokenOperationUnimplemented). Both controls
- * are gated off with that reason until the IAM service implements them.
+ * row #2053). The server does not serve POST /api/v1/iam/tokens or
+ * DELETE /api/v1/iam/tokens/{id}: tokens are issued by the OIDC login flow
+ * and the pinned IAM service has no issue or revoke. Both controls are gated
+ * off with that reason until the IAM service implements them (both ops are
+ * in the capability-gate coverage test's NOT_SERVED list).
  */
 import React from 'react';
 import { Gated } from '@/components/features/capabilities/gated';

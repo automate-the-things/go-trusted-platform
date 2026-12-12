@@ -48,6 +48,10 @@ const NOT_SERVED: string[] = [
   'PATCH /api/v1/users/{id}/factors/{factor_id}/label',
   'PUT /api/v1/users/{id}/factors/{factor_id}/rotate',
   'DELETE /api/v1/users/{id}/factors/{factor_id}',
+  // iam/tokens/token-issue-card.tsx: the IAM router has no token issue or
+  // revoke route (tokens come from the OIDC login flow)
+  'POST /api/v1/iam/tokens',
+  'DELETE /api/v1/iam/tokens/{id}',
 ]
 
 // Pages under web/src/app that are not gated, each with its reason. Paths are
