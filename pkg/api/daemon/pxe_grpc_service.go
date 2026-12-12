@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"strings"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/pxe"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -365,6 +366,19 @@ func (s *PXEGRPCService) UpdateState(ctx context.Context, req *platformv1.Update
 		return nil, status.Error(codes.InvalidArgument, "device ID is required")
 	}
 
+	switch req.GetState() {
+	case platformv1.ProvisioningState_PROVISIONING_STATE_UNSPECIFIED:
+		return nil, status.Error(codes.InvalidArgument, "state is required (send the PROVISIONING_STATE_* name)")
+	case platformv1.ProvisioningState_PROVISIONING_STATE_UNKNOWN:
+		return nil, status.Error(codes.InvalidArgument, "state UNKNOWN cannot be set")
+	}
+	// Protobuf carries enum numbers outside the declared set; stateFromProto
+	// would turn one into StateUnknown and the service would look the
+	// device up for malformed input.
+	if _, ok := platformv1.ProvisioningState_name[int32(req.GetState())]; !ok {
+		return nil, status.Errorf(codes.InvalidArgument, "state %d is not a defined provisioning state", int32(req.GetState()))
+	}
+
 	state := s.stateFromProto(req.GetState())
 	reason := req.GetReason()
 
@@ -403,7 +417,7 @@ func (s *PXEGRPCService) SetDeviceEnrolled(ctx context.Context, req *platformv1.
 		return nil, status.Error(codes.InvalidArgument, "device ID is required")
 	}
 
-	certSerial := req.GetCertificateSerial()
+	certSerial := strings.TrimSpace(req.GetCertificateSerial())
 	if certSerial == "" {
 		return nil, status.Error(codes.InvalidArgument, "certificate serial is required")
 	}
