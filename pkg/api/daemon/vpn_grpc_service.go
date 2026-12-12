@@ -18,8 +18,11 @@ import (
 	"errors"
 	"maps"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vpn"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"google.golang.org/grpc/codes"
@@ -73,8 +76,37 @@ func buildVPNControlPlane(config *Config, logger *logging.Logger) *vpn.Service {
 	if storage == nil {
 		return nil
 	}
-	service, err := vpn.NewService(storage, logger)
+	return buildVPNControlPlaneOn(context.Background(), storage, logger)
+}
+
+// vpnSDKSource is the platform store that hands out its quicbaas SDK client;
+// *quicbaas.Client is one.
+type vpnSDKSource interface {
+	SDK() quicbaassdk.Client
+}
+
+// buildVPNControlPlaneOn builds the VPN control plane over the qrdb KV store
+// of storage's SDK client, then reads back the VPN records storage holds from
+// before the indexed DAO. A store with no SDK client, a DataStore error or a
+// failed read-back leaves the control plane nil with the logged error: there
+// is no fallback to the platform Storage path.
+func buildVPNControlPlaneOn(ctx context.Context, storage quicbaas.Storage, logger *logging.Logger) *vpn.Service {
+	source, ok := storage.(vpnSDKSource)
+	if !ok || source.SDK() == nil {
+		logger.Error(&vpn.ErrMissingDependency{Name: "the platform quicbaas SDK client"}, "vpn control plane unavailable")
+		return nil
+	}
+	store, err := source.SDK().DataStore()
 	if err != nil {
+		logger.Error(&vpn.ErrStoreUnavailable{Op: "open the qrdb data store", Cause: err}, "vpn control plane unavailable")
+		return nil
+	}
+	service, err := vpn.NewService(store, logger)
+	if err != nil {
+		logger.Error(err, "vpn control plane unavailable")
+		return nil
+	}
+	if err := service.ReadBack(ctx, storage); err != nil {
 		logger.Error(err, "vpn control plane unavailable")
 		return nil
 	}
