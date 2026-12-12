@@ -386,6 +386,7 @@ func TestSentinelErrors_AreDistinct(t *testing.T) {
 		ErrInvalidImage,
 		ErrInvalidNetworkMode,
 		ErrInvalidServiceMode,
+		ErrStandaloneModeUnsupported,
 		ErrInvalidResourceConfig,
 		ErrInvalidMountConfig,
 		ErrPolicyDenied,

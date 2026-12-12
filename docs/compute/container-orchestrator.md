@@ -723,6 +723,10 @@ type StandaloneConfig struct {
 }
 ```
 
+Standalone mode is refused by validation (`ErrStandaloneModeUnsupported`),
+as is a `Standalone` block under any mode, until the node agent launches
+containers: nothing would honour its restart policy or limits.
+
 ### Supervision
 
 platformd generates no systemd unit or OpenRC script for a container.

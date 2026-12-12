@@ -30,10 +30,11 @@ const (
 	// Shares TPM/attestation context with platformd.
 	ServiceModeEmbedded ContainerServiceMode = "embedded"
 
-	// ServiceModeStandalone means the container runs independently of
-	// platformd and survives its restarts. platformd generates no init-system
-	// unit for it: containers start through the go-quicbaas node agent
-	// (ruling 1917).
+	// ServiceModeStandalone is reserved for containers that run independently
+	// of platformd and survive its restarts. It is refused by
+	// ServiceConfig.Validate (ErrStandaloneModeUnsupported): platformd
+	// generates no init-system unit, and the go-quicbaas node agent launch
+	// path that will supervise such containers is not wired yet.
 	ServiceModeStandalone ContainerServiceMode = "standalone"
 )
 
@@ -202,6 +203,9 @@ type ServiceConfig struct {
 }
 
 // StandaloneConfig contains configuration for standalone service mode.
+// None of its fields are honoured: nothing generates a unit from them and no
+// launch path reads them, so ServiceConfig.Validate refuses any non-nil
+// value with ErrStandaloneModeUnsupported.
 type StandaloneConfig struct {
 	// ServicePath is the path where the service file is written.
 	// If empty, a default path is used based on the init system.
@@ -591,6 +595,14 @@ func (c *ContainerConfig) Validate() error {
 
 // Validate validates the ServiceConfig.
 func (c *ServiceConfig) Validate() error {
+	// Standalone mode is refused until the node agent launches containers:
+	// platformd generates no init-system unit, so a standalone spec would
+	// run as embedded with its restart policy and limits silently ignored.
+	// A standalone block is refused under any mode for the same reason.
+	if c.Mode == ServiceModeStandalone || c.Standalone != nil {
+		return ErrStandaloneModeUnsupported
+	}
+
 	// Empty mode defaults to embedded
 	if c.Mode == "" {
 		return nil
@@ -598,13 +610,6 @@ func (c *ServiceConfig) Validate() error {
 
 	if !c.Mode.IsValid() {
 		return ErrInvalidServiceMode
-	}
-
-	// Standalone config validation
-	if c.Mode == ServiceModeStandalone && c.Standalone != nil {
-		if err := c.Standalone.Validate(); err != nil {
-			return err
-		}
 	}
 
 	return nil
