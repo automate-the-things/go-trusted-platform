@@ -164,6 +164,17 @@ when the identity retry recovers a failed Redfish discovery (#206). A node with
 as declared. A node with `skip_install: true` is passed through untouched.
 Discovered MACs are the **union** of YAML and BMC values, operator values first.
 
+Each node's EK is read the same way: the node's `ek_cert` (inline PEM) or
+`ek_cert_file` (a path relative to `bootstrap.yaml`) first, else
+`bmc.Client.EKCertificate`, into `DiscoveredNode.DiscoveredEK` (the PEM, its
+source `config` or `bmc`, and its serial). No supported BMC exposes the host
+TPM's EK today (Redfish `TrustedModules` carries no certificate), so the
+Redfish and IPMI clients answer `ErrEKNotExposed` without a request and the
+node has no EK unless the operator supplied one; reading it from the device
+is `platformctl tpm ek` into `ek_cert_file`. `platformctl bootstrap discover`
+prints it. The seed prestages it on the node's profile, or marks the profile
+for first use when there is none: see Phase 4.
+
 ### Phase 1 · Switch (optional)
 
 Only when `switch:` is present. VLANs and port assignments are pushed over an
@@ -247,6 +258,18 @@ segment. The
 deployer does not yet give the container the export server's settings, so a
 deploy that names such a node fails closed when the container starts. The
 server lives as long as the container does, so the Phase 7 teardown stops it.
+
+All of this sits behind the `nbd` build tag (#2608): `pkg/bootstrap/nbd`,
+the installer's `nbd_*` files, `pkg/bootstrap/container/nbd.go` and
+pxeboot's `-nbd-*` flags compile only with it. `pkg/iso` and `pkg/ipxe` never
+import the NBD package themselves. The boot-model name the export server and
+the node agree on, `diskless-nbd`, lives outside it
+(`disklessroot.BootModelNBD`, which `nbd.BootModel` aliases), so a binary
+built without the tag still parses the model and refuses it with
+`disklessroot.ErrNBDNotBuilt` rather than holding NBD code it does not use.
+The Makefile's `BUILD_TAGS` carries `nbd`, so every binary it builds keeps
+NBD; `make test-nonbd` tests and builds the commands without it, and
+`TestNoNBDImportWithoutTag` holds that none of them reaches the package.
 
 ### Phase 3 · Control plane
 
@@ -380,6 +403,25 @@ first, declared static IP second, hostname last — and uploads one device
 template per role, then creates one profile per node carrying the **merged**
 config (role template → platform globals → per-node overrides → injected node
 identity). Profile IDs are captured for Phase 6.
+
+Templates for the three node roles ship for every dedicated server board
+(`configs/platform/templates/dedicated/<vendor>/<board>/control-plane.yaml`,
+`gateway.yaml`, `compute.yaml`; `TestShippedTemplates_EveryRoleEveryServerBoard`
+holds it). The Raspberry Pi boards ship control-plane and compute only; the
+reference architecture has no Pi gateway.
+
+**EKs on the seed.** The seeder creates each profile through the admin-gated
+`POST /api/v1/device/templates/{id}/create-profile` (`device:write`), with
+the firstboot admin client certificate it presents. A node with a discovered
+EK gets it as `ek_cert`, prestaged on the profile; a node without one gets
+`ek_first_use: true`, and config delivery pins the first EK the node presents
+([config delivery](../provisioning/config-delivery.md#first-use-of-a-bootstrapped-nodes-ek)).
+The unauthenticated `POST /api/v1/devices/templates/{id}/create-profile`
+still refuses `ek_cert` (`ErrEKCertNotAccepted`) and never sets
+`ek_first_use`: on an ungated route either would let any caller that reaches
+the control plane choose which EK a profile trusts. Moving the seed to the
+admin route is an auth change pending an owner decision
+([plan](../plans/2608.md)).
 
 The node reads its profile's config back at boot with
 `GET /api/v1/devices/config?mac=…` (or `?serial=…`). The route is
