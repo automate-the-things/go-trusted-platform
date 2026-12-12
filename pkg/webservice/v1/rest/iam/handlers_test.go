@@ -1871,7 +1871,7 @@ func TestTestPolicy_NoDecisionIs500(t *testing.T) {
 	t.Parallel()
 	handlers, writer := newTestHandlers(&mockIAMClient{
 		testPolicyFn: func(ctx context.Context, tenantID string, req *TestPolicyRequest) (*TestPolicyResponse, error) {
-			return nil, ErrPolicyTestNoDecision{Reason: "invalid rule"}
+			return nil, ErrPolicyTestNoDecision{Reason: "evaluation failed: upstream secret detail"}
 		},
 	}, &mockPEPClient{})
 
@@ -1882,6 +1882,9 @@ func TestTestPolicy_NoDecisionIs500(t *testing.T) {
 	handlers.TestPolicy(rec, req)
 
 	assert.Equal(t, http.StatusInternalServerError, writer.lastStatus)
+	// The upstream reason is logged, never sent to the client.
+	assert.Equal(t, ErrPolicyTestFailed{}, writer.lastError)
+	assert.NotContains(t, rec.Body.String(), "upstream secret detail")
 }
 
 func TestTestPolicy_MissingSubjectID(t *testing.T) {

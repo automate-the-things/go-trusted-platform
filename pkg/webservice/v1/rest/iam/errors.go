@@ -169,16 +169,25 @@ func (e ErrInvalidPolicySpec) Error() string {
 	return fmt.Sprintf("invalid policy spec: %s", e.Reason)
 }
 
-// ErrMissingRole is returned when role name is required but not provided
 // ErrPolicyTestNoDecision is returned when a policy test yields no
 // allow/deny decision for the submitted case: the upstream evaluation
-// failed, so the handler answers 500 whatever the reason text says.
+// failed, so the handler answers 500 with a fixed message and logs the
+// reason, which can carry upstream text.
 type ErrPolicyTestNoDecision struct {
 	Reason string
 }
 
 func (e ErrPolicyTestNoDecision) Error() string {
 	return fmt.Sprintf("policy test returned no decision: %s", e.Reason)
+}
+
+// ErrMissingRole is returned when role name is required but not provided
+// ErrPolicyTestFailed is the fixed message a client gets when a policy
+// test yields no decision; the detail is logged, never returned.
+type ErrPolicyTestFailed struct{}
+
+func (e ErrPolicyTestFailed) Error() string {
+	return "policy test failed: the IAM service returned no decision"
 }
 
 type ErrMissingRole struct{}

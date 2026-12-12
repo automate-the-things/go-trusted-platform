@@ -98,3 +98,33 @@ describe('IAMService.listPolicies spec decoding', () => {
     expect(res.success).toBe(false);
   });
 });
+
+describe('IAMService.getPolicy spec decoding', () => {
+  let mockClient: ApiClient;
+  let service: IAMService;
+
+  beforeEach(() => {
+    mockClient = createMockApiClient();
+    service = new IAMService(mockClient);
+  });
+
+  it('decodes a base64 spec the same way listPolicies does', async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({
+      success: true,
+      data: { name: 'p1', tenant_id: 't1', priority: 1, spec_yaml: b64(SPEC) },
+    });
+    const res = await service.getPolicy('t1', 'p1');
+    expect(res.data?.policy.name).toBe('p1');
+    expect(res.data?.policy.specYaml).toBe(SPEC);
+  });
+
+  it('leaves a plain YAML spec as it is', async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({
+      success: true,
+      data: { policy: { name: 'p1', tenantId: 't1', priority: 1, specYaml: SPEC }, timestamp: 'now' },
+    });
+    const res = await service.getPolicy('t1', 'p1');
+    expect(res.data?.policy.specYaml).toBe(SPEC);
+    expect(res.data?.timestamp).toBe('now');
+  });
+});

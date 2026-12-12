@@ -115,6 +115,9 @@ func TestIAMGRPCTestPolicyNoDecision(t *testing.T) {
 			var noDecision ErrIAMPolicyTestNoDecision
 			assert.ErrorAs(t, err, &noDecision)
 			assert.Equal(t, codes.Internal, status.Code(err))
+			// Upstream evaluation text is logged, never sent to the client.
+			assert.NotContains(t, status.Convert(err).Message(), "rule compile failed")
+			assert.NotContains(t, status.Convert(err).Message(), "evaluation failed")
 		})
 	}
 

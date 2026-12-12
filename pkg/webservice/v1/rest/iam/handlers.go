@@ -1518,7 +1518,12 @@ func (h *IAMHandlers) TestPolicy(w http.ResponseWriter, r *http.Request) {
 	resp, err := h.iamClient.TestPolicy(ctx, tenantID, &req)
 	var noDecision ErrPolicyTestNoDecision
 	if errors.As(err, &noDecision) {
-		h.respWriter.Error500(w, r, err)
+		// The reason can carry upstream evaluation text: log it, answer a
+		// fixed message.
+		if h.logger != nil {
+			h.logger.Error(err, "tenant_id", tenantID, "policy_name", req.PolicyName)
+		}
+		h.respWriter.Error500(w, r, ErrPolicyTestFailed{})
 		return
 	}
 	if err != nil {
