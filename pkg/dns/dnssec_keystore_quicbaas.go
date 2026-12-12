@@ -16,7 +16,9 @@ package dns
 import (
 	"context"
 	"crypto"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -83,6 +85,13 @@ func (m *DNSSECKeyMetadata) EntityID() uint64 { return m.ID }
 
 // SetEntityID implements the qrdb Entity interface.
 func (m *DNSSECKeyMetadata) SetEntityID(id uint64) { m.ID = id }
+
+// keyIDToEntityID is the entity ID main used for a key's metadata record
+// (SHA-256 of the key ID, first 8 bytes); legacy records are read at it.
+func keyIDToEntityID(keyID string) uint64 {
+	hash := sha256.Sum256([]byte(keyID))
+	return binary.BigEndian.Uint64(hash[:8])
+}
 
 // dnssecKeyMetadataID is the entity ID of a (tenant, zone, key type) tuple:
 // FNV-1a 64 over the three fields, NUL-separated, with the zone's trailing
