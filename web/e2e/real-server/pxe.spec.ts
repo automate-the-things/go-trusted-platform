@@ -111,20 +111,20 @@ function writeResponse(page: Page, method: string, suffix: string): Promise<Resp
   );
 }
 
-/** Opens the page; false when the node answers that PXE is not configured. */
+/** Opens the page; false when the node does not serve the PXE reads. */
 async function openPXEPage(page: Page): Promise<boolean> {
   const devices = devicesResponse(page);
   await page.goto('/networking/pxe');
   const r = await devices;
-  // The page shows the device table only when every PXE read is served:
-  // a 503 on the devices or the status read, a capabilities list that
-  // offers no PXE route, or a read gated off renders the not-available
-  // state instead (page.tsx, `pxeUnavailable || readOff`).
+  // The page settles in one of three states (page.tsx): the device table
+  // when every PXE read is served ("All Devices" card title); the
+  // not-available state (`pxeUnavailable || readOff`, test id
+  // pxe-unavailable) on a 503, a capabilities list that offers no PXE
+  // route, or a read gated off; and the error state (`if (error)`, test id
+  // pxe-error, "Error Loading PXE Boot") on any other refused read.
   const table = page.getByText('All Devices', { exact: true });
-  const unavailable = page
-    .getByText(/not configured on this node|offers no PXE route|pxe is not available on this node/i)
-    .or(page.getByTestId('pxe-not-enabled'));
-  await expect(table.or(unavailable).first()).toBeVisible();
+  const notServed = page.getByTestId('pxe-unavailable').or(page.getByTestId('pxe-error'));
+  await expect(table.or(notServed).first()).toBeVisible();
   if (!(await table.isVisible())) {
     await expect(table).toHaveCount(0);
     return false;
@@ -187,7 +187,7 @@ test.describe('PXE page (real server)', () => {
       withheld.length > 0,
       `the server does not offer PXE (${withheld.join(', ')}): the real-server test daemon has no PXE section (plan Q2)`,
     );
-    test.skip(!(await openPXEPage(adminPage)), 'the node answers that PXE is not configured');
+    test.skip(!(await openPXEPage(adminPage)), 'the node does not serve the PXE reads');
 
     const mac = testMAC();
     let id = '';
@@ -279,7 +279,7 @@ test.describe('PXE page (real server)', () => {
       withheld.length > 0,
       `the server does not offer PXE (${withheld.join(', ')}): the real-server test daemon has no PXE section (plan Q2)`,
     );
-    test.skip(!(await openPXEPage(adminPage)), 'the node answers that PXE is not configured');
+    test.skip(!(await openPXEPage(adminPage)), 'the node does not serve the PXE reads');
 
     const mac = testMAC();
     let id = '';
