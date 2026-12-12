@@ -4,7 +4,7 @@ import https from 'https';
 import os from 'os';
 import path from 'path';
 import { generateAttestationCA, loadAttestation, type AttestationMaterial } from './fixtures/soft-authenticator';
-import { seedManifests } from './fixtures/seed-manifests';
+import { manifestSeedDir, SEED_DIR_ENV, seedManifests } from './fixtures/seed-manifests';
 import { pickPorts, renderConfig } from './ports';
 
 /**
@@ -142,7 +142,10 @@ async function globalSetup(): Promise<void> {
   generateAttestationCA(attestationDir(dir));
   // BuildManifest needs a daemon-managed TPM session this daemon has not
   // (pkg/attestation/service/service.go:73-74), so the harness stores the
-  // manifests the verify and delete specs act on in the attestation FileStore.
+  // manifests the verify and delete specs act on as JSON files the daemon
+  // seeds from SEED_DIR_ENV. Only a platformd built with the e2e_seed tag
+  // (make web-e2e-platformd) reads that variable; the production binary
+  // does not.
   seedManifests(dir);
   // The static binary the compute specs' container image runs (#2045).
   buildInitHelper(dir);
@@ -162,6 +165,7 @@ async function globalSetup(): Promise<void> {
   const args = ['serve', '--config', 'config.yaml', '--init', '--socket-path', socket, '--enable-grpc=false', '--enable-quic=false'];
   const child = spawn(binary, args, {
     cwd: dir,
+    env: { ...process.env, [SEED_DIR_ENV]: manifestSeedDir(dir) },
     detached: true,
     stdio: ['ignore', out, out],
   });
