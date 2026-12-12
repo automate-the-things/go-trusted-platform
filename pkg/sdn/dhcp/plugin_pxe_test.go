@@ -18,7 +18,7 @@ import (
 
 func TestNewPXEPlugin(t *testing.T) {
 	t.Run("creates plugin with valid parameters", func(t *testing.T) {
-		nextServer := net.ParseIP("192.168.1.10")
+		nextServer := net.ParseIP("192.0.2.10")
 		bootFile := "pxelinux.0"
 
 		plugin, err := NewPXEPlugin(nextServer, bootFile)
@@ -43,14 +43,14 @@ func TestNewPXEPlugin(t *testing.T) {
 	})
 
 	t.Run("returns error for empty boot file", func(t *testing.T) {
-		nextServer := net.ParseIP("192.168.1.10")
+		nextServer := net.ParseIP("192.0.2.10")
 		plugin, err := NewPXEPlugin(nextServer, "")
 		assert.ErrorIs(t, err, ErrInvalidBootFile)
 		assert.Nil(t, plugin)
 	})
 
 	t.Run("applies functional options", func(t *testing.T) {
-		nextServer := net.ParseIP("192.168.1.10")
+		nextServer := net.ParseIP("192.0.2.10")
 		bootFile := "pxelinux.0"
 		customLogger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 		archFilters := map[uint16]string{
@@ -73,7 +73,7 @@ func TestNewPXEPlugin(t *testing.T) {
 }
 
 func TestPXEPlugin_Handler4(t *testing.T) {
-	nextServer := net.ParseIP("192.168.1.10")
+	nextServer := net.ParseIP("192.0.2.10")
 	bootFile := "pxelinux.0"
 
 	plugin, err := NewPXEPlugin(nextServer, bootFile)
@@ -145,7 +145,7 @@ func TestPXEPlugin_Handler4(t *testing.T) {
 }
 
 func TestPXEPlugin_ArchitectureFilters(t *testing.T) {
-	nextServer := net.ParseIP("192.168.1.10")
+	nextServer := net.ParseIP("192.0.2.10")
 	defaultBootFile := "pxelinux.0"
 	archFilters := map[uint16]string{
 		PXEArchEFIX8664:  "grubx64.efi",
@@ -201,7 +201,7 @@ func TestPXEPlugin_ArchitectureFilters(t *testing.T) {
 }
 
 func TestPXEPlugin_GettersSetters(t *testing.T) {
-	nextServer := net.ParseIP("192.168.1.10")
+	nextServer := net.ParseIP("192.0.2.10")
 	bootFile := "pxelinux.0"
 
 	plugin, err := NewPXEPlugin(nextServer, bootFile)
@@ -220,7 +220,7 @@ func TestPXEPlugin_GettersSetters(t *testing.T) {
 	})
 
 	t.Run("SetNextServer updates server", func(t *testing.T) {
-		newServer := net.ParseIP("192.168.1.20")
+		newServer := net.ParseIP("192.0.2.20")
 		err := plugin.SetNextServer(newServer)
 		require.NoError(t, err)
 
@@ -295,7 +295,7 @@ func TestPXEPlugin_GettersSetters(t *testing.T) {
 }
 
 func TestPXEPlugin_Close(t *testing.T) {
-	nextServer := net.ParseIP("192.168.1.10")
+	nextServer := net.ParseIP("192.0.2.10")
 	bootFile := "pxelinux.0"
 
 	t.Run("closes plugin", func(t *testing.T) {
@@ -343,7 +343,7 @@ func TestPXEArchitectureConstants(t *testing.T) {
 }
 
 func TestPXEPlugin_VendorClassDetection(t *testing.T) {
-	nextServer := net.ParseIP("192.168.1.10")
+	nextServer := net.ParseIP("192.0.2.10")
 	bootFile := "pxelinux.0"
 
 	plugin, err := NewPXEPlugin(nextServer, bootFile)
@@ -413,7 +413,7 @@ func TestPXEPlugin_VendorClassDetection(t *testing.T) {
 }
 
 func TestPXEPlugin_TFTPOptions(t *testing.T) {
-	nextServer := net.ParseIP("192.168.1.10")
+	nextServer := net.ParseIP("192.0.2.10")
 	bootFile := "pxelinux.0"
 
 	plugin, err := NewPXEPlugin(nextServer, bootFile)

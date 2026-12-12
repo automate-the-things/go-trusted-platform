@@ -16,6 +16,7 @@ package cluster
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -36,6 +37,15 @@ type BridgeDAO struct {
 	logger         *logging.Logger
 	requestTimeout time.Duration
 	shardID        uint64
+
+	// writeMu serialises the read-compare-write of Create, Update and
+	// Delete, so two writers from the same version cannot both succeed
+	// (lost update). It covers this DAO instance only, which is enough
+	// in-process because NewQuicBaaSStateManager builds the only production
+	// instance and every SDN cluster write goes through it; the atomic
+	// cluster-wide form is qrdb CompareAndSwap/SaveIfAbsent after the
+	// go-quicbaas bump (#906/#937), row #2417.
+	writeMu sync.Mutex
 }
 
 // BridgeDAOOption is a functional option for configuring BridgeDAO.
@@ -95,6 +105,9 @@ func (d *BridgeDAO) Create(ctx context.Context, bridge *BridgeState) error {
 	defer cancel()
 
 	entityID := bridge.EntityID()
+
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
 
 	// Check if bridge already exists
 	existing, found, err := d.storage.Get(ctx, entityTypeBridge, entityID, d.shardID)
@@ -183,6 +196,9 @@ func (d *BridgeDAO) Update(
 
 	entityID := hashString(bridgeID)
 
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
 	// Get current state for version check
 	data, found, err := d.storage.Get(ctx, entityTypeBridge, entityID, d.shardID)
 	if err != nil {
@@ -241,6 +257,9 @@ func (d *BridgeDAO) Delete(ctx context.Context, bridgeID string, expectedVersion
 	defer cancel()
 
 	entityID := hashString(bridgeID)
+
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
 
 	// Get current state for version check
 	data, found, err := d.storage.Get(ctx, entityTypeBridge, entityID, d.shardID)

@@ -21,11 +21,14 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 	"kernel.org/pub/linux/libs/security/libcap/cap"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 )
 
 // Spec is one child launch: which process definition, where its control
@@ -227,10 +230,37 @@ func (l *ExecLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 		}
 		return nil
 	}
+	// The kernel hands back the child's pidfd at clone (CLONE_PIDFD): the
+	// identity the child's peers admit it by is taken from the process
+	// itself, never from a pid a later process could hold
+	// (docs/gateway/supervisor.md (f), "Caller identity").
+	pidfd := -1
+	cmd.SysProcAttr.PidFD = &pidfd
 	if err := cmd.Start(); err != nil {
 		return nil, &ErrProcessLaunch{Process: spec.Definition.Name, Cause: err}
 	}
-	return &execChild{cmd: cmd}, nil
+	child, err := newExecChild(cmd, pidfd)
+	if err != nil {
+		// A child no peer could admit is not left running: fail closed.
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return nil, &ErrProcessLaunch{Process: spec.Definition.Name, Cause: err}
+	}
+	return child, nil
+}
+
+// newExecChild owns the started cmd's pidfd and reads its identity. On
+// error the pidfd is closed.
+func newExecChild(cmd *exec.Cmd, pidfd int) (*execChild, error) {
+	if pidfd < 0 {
+		return nil, &peercred.ErrPeerPidfdUnavailable{Err: errors.New("the kernel returned no pidfd for the child")}
+	}
+	id, err := peercred.PidfdIdentityOf(pidfd)
+	if err != nil {
+		_ = unix.Close(pidfd)
+		return nil, err
+	}
+	return &execChild{cmd: cmd, pidfd: os.NewFile(uintptr(pidfd), "pidfd"), identity: id}, nil
 }
 
 // parentDeathSignal is what the kernel sends a child when its supervisor
@@ -263,12 +293,22 @@ func sysProcAttr(spec Spec) *syscall.SysProcAttr {
 
 // execChild adapts exec.Cmd to Child.
 type execChild struct {
-	cmd *exec.Cmd
+	cmd      *exec.Cmd
+	pidfd    *os.File // the child's pidfd, closed once the child is reaped
+	identity peercred.PidfdIdentity
+	closed   sync.Once
 }
 
 func (c *execChild) PID() int { return c.cmd.Process.Pid }
 
-func (c *execChild) Wait() error { return c.cmd.Wait() }
+// Identity is the child's pidfs identity, the one its peers admit it by.
+func (c *execChild) Identity() peercred.PidfdIdentity { return c.identity }
+
+func (c *execChild) Wait() error {
+	err := c.cmd.Wait()
+	c.closed.Do(func() { _ = c.pidfd.Close() })
+	return err
+}
 
 func (c *execChild) Signal(sig os.Signal) error { return c.cmd.Process.Signal(sig) }
 

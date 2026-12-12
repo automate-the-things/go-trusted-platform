@@ -38,9 +38,25 @@ function storedManifest(entry: { id: string; hostId: string }) {
   };
 }
 
-/** Writes every SEEDED_MANIFESTS entry into runDir's attestation FileStore. */
+/**
+ * The env var the e2e platformd reads the seed directory from. Only a
+ * platformd built with the e2e_seed tag (make web-e2e-platformd) reads it
+ * (pkg/daemon/commands/attestation_seed_e2e.go); the production binary does not.
+ */
+export const SEED_DIR_ENV = 'PLATFORMD_ATTESTATION_SEED_DIR';
+
+/** The directory under runDir the seeded manifests are written to. */
+export function manifestSeedDir(runDir: string): string {
+  return path.join(runDir, 'e2e-seed', 'attestation-manifests');
+}
+
+/**
+ * Writes every SEEDED_MANIFESTS entry into manifestSeedDir(runDir). platformd,
+ * started with SEED_DIR_ENV set to that directory, puts them through the
+ * attestation store it serves (the qrdb DAO store on the embedded quicbaas).
+ */
 export function seedManifests(runDir: string): void {
-  const manifestsDir = path.join(runDir, 'trusted-data', 'attestation', 'manifests');
+  const manifestsDir = manifestSeedDir(runDir);
   fs.mkdirSync(manifestsDir, { recursive: true, mode: 0o700 });
   for (const entry of Object.values(SEEDED_MANIFESTS)) {
     const file = path.join(manifestsDir, `${entry.id}.json`);

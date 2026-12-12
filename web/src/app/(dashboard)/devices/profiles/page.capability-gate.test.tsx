@@ -29,6 +29,7 @@ vi.mock('@/components/features/devices/device-profile-lookup', () => ({ DevicePr
 vi.mock('@/components/features/devices/device-profile-edit-dialog', () => ({
   DeviceProfileEditDialog: ({ open }: { open: boolean }) => (open ? <div role="dialog" /> : null),
 }));
+vi.mock('@/components/features/devices/device-profile-assign-dialog', () => ({ DeviceProfileAssignDialog: () => null }));
 vi.mock('@/hooks', async () => {
   const sdk = await import('trusted-platform-sdk');
   return {

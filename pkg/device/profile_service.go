@@ -31,6 +31,32 @@ type ErrInvalidProfileID struct{}
 
 func (e ErrInvalidProfileID) Error() string { return "device: invalid profile ID" }
 
+// ErrEKFirstUseSpent is returned by PinFirstUseEK when the profile already
+// holds an EK certificate or does not carry EKFirstUse: its first use is
+// spent, or it never had one.
+type ErrEKFirstUseSpent struct {
+	ProfileID uint64
+}
+
+func (e ErrEKFirstUseSpent) Error() string {
+	return "device: profile " + strconv.FormatUint(e.ProfileID, 10) + " has no first-use EK to pin"
+}
+
+// ErrEKFirstUseUnguarded is returned by PinFirstUseEK when the profile store
+// has no guarded create, so a once-per-cluster pin cannot be assured.
+type ErrEKFirstUseUnguarded struct {
+	ProfileID uint64
+}
+
+func (e ErrEKFirstUseUnguarded) Error() string {
+	return "device: profile " + strconv.FormatUint(e.ProfileID, 10) + " first-use EK pin has no guarded store write"
+}
+
+// ErrEKCertPEMRequired is returned by PinFirstUseEK without a certificate.
+type ErrEKCertPEMRequired struct{}
+
+func (e ErrEKCertPEMRequired) Error() string { return "device: an EK certificate is required" }
+
 // ErrProfileVLANsNotDistinct is returned when a profile's provisioning
 // (enrollment) network and trusted (post-enrollment) network share a VLAN.
 // The provisioning VLAN is the fail-closed revert target for physical port
@@ -150,6 +176,12 @@ func validateNetworkPhases(profile *entities.DeviceProfile) error {
 // ProfileService provides business logic for device profile management.
 type ProfileService struct {
 	profileDAO dao.DeviceProfileDAO
+
+	// firstUse guards PinFirstUseEK across every process sharing the
+	// store: a guarded create of the profile's first-use pin key, taken
+	// before the save, which only one caller cluster-wide can win. Nil
+	// when the store has no guarded create; PinFirstUseEK then refuses.
+	firstUse quicbaas.GuardedCreator
 }
 
 // NewProfileService creates a new profile service using the provided Datastore.
@@ -160,8 +192,10 @@ func NewProfileService(ds *Datastore) (*ProfileService, error) {
 		return nil, &WrappedError{Msg: "failed to get profile DAO", Err: err}
 	}
 
+	firstUse, _ := ds.storage.(quicbaas.GuardedCreator)
 	return &ProfileService{
 		profileDAO: profileDAO,
+		firstUse:   firstUse,
 	}, nil
 }
 
@@ -195,8 +229,30 @@ func (s *ProfileService) saveValidated(ctx context.Context, profile *entities.De
 	if err := profile.ValidateDICEFields(); err != nil {
 		return err
 	}
+	// A profile written armed for first use (a seed, a reseed, an admin
+	// re-arm) gives back any earlier claim on its first-use pin key, so the
+	// next EK to present itself can be pinned. The claim is released before
+	// the save: a failed save leaves the stored profile as it was, and a
+	// stored pinned profile refuses a pin on its own.
+	if profile.EKFirstUse && profile.EKCert == "" {
+		if err := s.releaseFirstUseClaim(ctx, profile.ID); err != nil {
+			return err
+		}
+	}
 
 	return s.save(ctx, profile, msg)
+}
+
+// releaseFirstUseClaim removes the profile's first-use pin key. A store
+// without the guarded create holds no claim.
+func (s *ProfileService) releaseFirstUseClaim(ctx context.Context, profileID uint64) error {
+	if s.firstUse == nil {
+		return nil
+	}
+	if err := s.firstUse.ReleaseGuarded(ctx, FirstUseEKPinKey(profileID)); err != nil {
+		return &WrappedError{Msg: "failed to release the first-use EK claim", Err: err}
+	}
+	return nil
 }
 
 // save is the one call to profileDAO.Save in this file, which is what makes
@@ -238,7 +294,9 @@ func (s *ProfileService) Delete(ctx context.Context, profile *entities.DevicePro
 		return &WrappedError{Msg: "failed to delete profile", Err: err}
 	}
 
-	return nil
+	// A deleted profile leaves no first-use claim behind for a profile
+	// created again under its ID.
+	return s.releaseFirstUseClaim(ctx, profile.ID)
 }
 
 // Update updates an existing device profile. An empty TLSServerName keeps
@@ -437,7 +495,9 @@ func IsProfileNotFound(err error) bool {
 }
 
 // FindConfigForDevice finds a profile for a device using resolution priority:
-// EK serial -> exact MAC -> prefix match rules.
+// EK serial -> exact MAC -> prefix match rules. ErrNoMatchingConfig means
+// no profile matched; a storage failure is never reported as one, it is
+// returned wrapped in a WrappedError.
 func (s *ProfileService) FindConfigForDevice(ctx context.Context, ekSerial, mac string) (*entities.DeviceProfile, error) {
 	if ekSerial == "" && mac == "" {
 		return nil, ErrDeviceIdentityRequired{}
@@ -445,7 +505,10 @@ func (s *ProfileService) FindConfigForDevice(ctx context.Context, ekSerial, mac 
 
 	profile, err := s.profileDAO.FindConfigForDevice(ctx, ekSerial, mac)
 	if err != nil {
-		return nil, ErrNoMatchingConfig{EKSerial: ekSerial, MAC: mac}
+		if isNotFoundByIndex(err) {
+			return nil, ErrNoMatchingConfig{EKSerial: ekSerial, MAC: mac}
+		}
+		return nil, &WrappedError{Msg: "failed to find a profile for the device", Err: err}
 	}
 
 	return profile, nil
@@ -494,6 +557,62 @@ func (s *ProfileService) AssignToDeviceWithEK(ctx context.Context, profileID uin
 	profile.AssignedAt = time.Now().UTC()
 
 	return s.saveValidated(ctx, profile, "failed to save profile assignment")
+}
+
+// FirstUseEKPinKey is the store key PinFirstUseEK creates, with a guarded
+// create, to claim a profile's first use: whoever creates it pins the EK.
+func FirstUseEKPinKey(profileID uint64) string {
+	return "/gtp/device/profiles/" + strconv.FormatUint(profileID, 10) + "/ek-first-use"
+}
+
+// PinFirstUseEK stores the first EK certificate a bootstrapped node presents
+// on its profile and clears EKFirstUse. It refuses with ErrEKFirstUseSpent
+// when the stored profile already holds an EK or does not carry the flag,
+// and when another caller has already claimed the profile's first use. The
+// claim is a guarded create of FirstUseEKPinKey in the shared store, taken
+// before the save: the store creates the key for one caller only, so of two
+// racing requests, in one process or on two control-plane nodes, only one
+// pins. A claim whose save fails is released, and a profile saved armed
+// again (a reseed) or deleted releases its key, so the next EK to present
+// itself can be pinned. A store without a
+// guarded create refuses with ErrEKFirstUseUnguarded. It implements
+// configdelivery.FirstUseEKPinner.
+func (s *ProfileService) PinFirstUseEK(ctx context.Context, profileID uint64, ekCertPEM string) error {
+	if profileID == 0 {
+		return ErrInvalidProfileID{}
+	}
+	if ekCertPEM == "" {
+		return ErrEKCertPEMRequired{}
+	}
+	if s.firstUse == nil {
+		return ErrEKFirstUseUnguarded{ProfileID: profileID}
+	}
+
+	profile, err := s.profileDAO.Get(ctx, profileID)
+	if err != nil {
+		return &WrappedError{Msg: "failed to get profile for the first-use EK", Err: err}
+	}
+	if profile.EKCert != "" || !profile.EKFirstUse {
+		return ErrEKFirstUseSpent{ProfileID: profileID}
+	}
+	claimed, err := s.firstUse.PutIfAbsent(ctx, FirstUseEKPinKey(profileID), []byte(ekCertPEM))
+	if err != nil {
+		return &WrappedError{Msg: "failed to claim the first-use EK", Err: err}
+	}
+	if !claimed {
+		return ErrEKFirstUseSpent{ProfileID: profileID}
+	}
+	profile.EKCert = ekCertPEM
+	profile.EKFirstUse = false
+	if err := s.saveValidated(ctx, profile, "failed to save the first-use EK"); err != nil {
+		// Nothing was pinned: give the claim back so the profile is not
+		// left refusing every EK.
+		if relErr := s.releaseFirstUseClaim(ctx, profileID); relErr != nil {
+			return errors.Join(err, relErr)
+		}
+		return err
+	}
+	return nil
 }
 
 // UnassignFromDevice clears a profile's device binding: the EK serial, MAC

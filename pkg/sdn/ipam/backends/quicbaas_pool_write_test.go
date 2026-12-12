@@ -38,7 +38,7 @@ func newPoolWriteFailBackend(t *testing.T) (*QuicBaaSBackend, *poolWriteFailClie
 	require.NoError(t, backend.CreatePool(context.Background(), &ipam.Pool{
 		ID:   "pool-write",
 		Name: "pool-write",
-		CIDR: netip.MustParsePrefix("10.20.0.0/24"),
+		CIDR: netip.MustParsePrefix("198.51.100.0/24"),
 	}))
 	return backend, client
 }
@@ -84,7 +84,7 @@ func TestQuicBaaSBackend_AllocateSpecific_PoolWriteFailure(t *testing.T) {
 	ctx := context.Background()
 	backend, client := newPoolWriteFailBackend(t)
 	client.failPool.Store(true)
-	ip := netip.MustParseAddr("10.20.0.50")
+	ip := netip.MustParseAddr("198.51.100.50")
 
 	alloc, err := backend.AllocateSpecific(ctx, &ipam.AllocationRequest{
 		PoolID: "pool-write", DeviceID: "dev-1", RequestedIP: ip,

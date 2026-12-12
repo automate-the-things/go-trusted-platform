@@ -3,6 +3,12 @@
   import { daemon } from '../stores/daemon.svelte';
   import Sidebar from '../components/Sidebar.svelte';
   import StatusBar from '../components/StatusBar.svelte';
+  import BMC from './BMC.svelte';
+  import InvitationDetails from './InvitationDetails.svelte';
+  import Registry from './Registry.svelte';
+  import EABCredentials from './EABCredentials.svelte';
+  import Unavailable from './Unavailable.svelte';
+  import { nav } from '../stores/nav.svelte';
   import { onMount } from 'svelte';
 
   onMount(() => {
@@ -13,6 +19,15 @@
 <div class="layout">
   <Sidebar />
   <main class="content">
+    {#if nav.active === 'BMC'}
+      <BMC />
+    {:else if nav.active === 'Registry'}
+      <Registry />
+    {:else if nav.active === 'EAB Credentials'}
+      <EABCredentials />
+    {:else if nav.active !== 'Dashboard'}
+      <Unavailable name={nav.active} />
+    {:else}
     <div class="header">
       <h2>Dashboard</h2>
       <button class="primary" onclick={() => daemon.refresh()}>
@@ -83,7 +98,12 @@
             {/if}
           </div>
         </div>
+
+        <div class="card wide">
+          <InvitationDetails />
+        </div>
       </div>
+    {/if}
     {/if}
   </main>
   <StatusBar />
