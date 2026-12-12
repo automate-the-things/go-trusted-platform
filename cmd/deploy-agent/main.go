@@ -87,6 +87,9 @@ func parseArgs(args []string, stderr io.Writer) (config, error) {
 // run serves the agent until ctx is done. ready, when not nil, receives
 // the bound address.
 func run(ctx context.Context, args []string, stderr io.Writer, ready func(net.Addr)) error {
+	if len(args) > 0 && args[0] == "csr" {
+		return runCSR(args[1:], stderr)
+	}
 	c, err := parseArgs(args, stderr)
 	if err != nil {
 		return err
@@ -97,6 +100,43 @@ func run(ctx context.Context, args []string, stderr io.Writer, ready func(net.Ad
 	}
 	logger := slog.New(slog.NewTextHandler(stderr, nil))
 	return quicagent.ListenAndServe(ctx, c.listen, tlsConf, c.deployers, logger, ready)
+}
+
+// runCSR is `deploy-agent csr -key <path> -out <path> -name <dns>`: it
+// writes a certificate request naming the -name values as DNS SANs, for
+// the key at -key (created as a P-256 key, mode 0600, when it does not
+// exist), and exits. On the target it requests the agent's certificate;
+// on the operator's machine, the deployer's client certificate.
+func runCSR(args []string, stderr io.Writer) error {
+	var keyPath, outPath string
+	var names []string
+	fs := flag.NewFlagSet("deploy-agent csr", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&keyPath, "key", "", "PEM private key; created (P-256, mode 0600) when missing, kept when present (required)")
+	fs.StringVar(&outPath, "out", "", "path the PEM certificate request is written to (required)")
+	fs.Func("name", "DNS name the request carries as a SAN (required; repeatable or comma-separated; the first is the CN)", func(v string) error {
+		for _, name := range strings.Split(v, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				names = append(names, name)
+			}
+		}
+		return nil
+	})
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", errUsage, err)
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("%w: unexpected arguments %q", errUsage, fs.Args())
+	}
+	for _, f := range []struct{ name, value string }{{"key", keyPath}, {"out", outPath}} {
+		if f.value == "" {
+			return fmt.Errorf("%w: csr -%s is required", errUsage, f.name)
+		}
+	}
+	if len(names) == 0 {
+		return fmt.Errorf("%w: csr -name is required", errUsage)
+	}
+	return quicagent.WriteCSR(keyPath, outPath, names)
 }
 
 func main() {

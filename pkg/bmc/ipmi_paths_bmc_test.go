@@ -130,7 +130,7 @@ func TestIPMIPaths_ISOCallsWithoutRedfishFallback(t *testing.T) {
 		name string
 		call func(*ipmiClient) error
 	}{
-		{"MountISO", func(c *ipmiClient) error { return c.MountISO(ctx, "http://10.0.0.5/boot.iso") }},
+		{"MountISO", func(c *ipmiClient) error { return c.MountISO(ctx, "http://198.51.100.5/boot.iso") }},
 		{"UnmountISO", func(c *ipmiClient) error { return c.UnmountISO(ctx) }},
 	}
 	for _, tt := range tests {

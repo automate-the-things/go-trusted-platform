@@ -286,8 +286,8 @@ type fakeIPAM struct {
 
 func newFakeIPAM(capacity int) *fakeIPAM {
 	return &fakeIPAM{
-		pool:      &ipam.Pool{ID: "pool-1", Name: "vpn-clients", CIDR: netip.MustParsePrefix("10.200.0.0/24")},
-		next:      netip.MustParseAddr("10.200.0.10"),
+		pool:      &ipam.Pool{ID: "pool-1", Name: "vpn-clients", CIDR: netip.MustParsePrefix("192.0.2.0/24")},
+		next:      netip.MustParseAddr("192.0.2.10"),
 		allocated: map[netip.Addr]string{},
 		tags:      map[netip.Addr][]string{},
 		capacity:  capacity,
