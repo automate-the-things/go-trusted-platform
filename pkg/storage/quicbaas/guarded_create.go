@@ -17,6 +17,7 @@ import (
 	"context"
 	"hash/fnv"
 
+	quicbaasauth "github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	sdkparamstore "github.com/jeremyhahn/go-quicbaas/sdk/go/client/parameterstore"
 	quicbaasErrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -140,9 +141,17 @@ func guardedEntityID(key string) uint64 {
 // embeddedGuardedCreate is the guarded create on an embedded service: one
 // compare-and-swap transaction that writes the key's entity only when it does
 // not exist (an Exists compare with NotEqual holds for an absent key).
+// embeddedTenantContext binds the system tenant to a context handed straight
+// to the embedded service: go-quicbaas v0.16.2 refuses a key-space call with
+// no tenant bound (go-quicbaas#1150), and the in-process daemon's own store
+// calls run in the system scope. A tenant the caller already bound is kept.
+func embeddedTenantContext(ctx context.Context) context.Context {
+	return quicbaasauth.NewSystemContext(ctx)
+}
+
 func embeddedGuardedCreate(ctx context.Context, svc service.QuicBaaS, key string, value []byte) (bool, error) {
 	id := guardedEntityID(key)
-	resp, err := svc.Transaction(ctx, &service.TransactionRequest{
+	resp, err := svc.Transaction(embeddedTenantContext(ctx), &service.TransactionRequest{
 		Compare: []*service.CompareCondition{{
 			EntityType: guardedEntityType,
 			ID:         id,
@@ -165,7 +174,7 @@ func embeddedGuardedCreate(ctx context.Context, svc service.QuicBaaS, key string
 // embeddedGuardedRelease deletes the key's entity on an embedded service in
 // a transaction; deleting an absent entity is not an error.
 func embeddedGuardedRelease(ctx context.Context, svc service.QuicBaaS, key string) error {
-	_, err := svc.Transaction(ctx, &service.TransactionRequest{
+	_, err := svc.Transaction(embeddedTenantContext(ctx), &service.TransactionRequest{
 		Success: []*service.TransactionOp{{
 			OpType:     service.TransactionOpTypeDelete,
 			EntityType: guardedEntityType,
