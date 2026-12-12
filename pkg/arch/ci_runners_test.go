@@ -154,7 +154,7 @@ func runnerProblems(body []byte) []string {
 			!strings.Contains(j.cond, sameRepoExpr) &&
 			// ci-template v1.85: the Forgejo publish job runs on a main push
 			// only, which no fork pull request reaches.
-			!(j.name == forgejoPublishJob && strings.Contains(j.cond, forgejoPublishMainPush)) {
+			(j.name != forgejoPublishJob || !strings.Contains(j.cond, forgejoPublishMainPush)) {
 			problems = append(problems, where+": self-hosted runner without the fork guard")
 		}
 	}
