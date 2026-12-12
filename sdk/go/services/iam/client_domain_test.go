@@ -32,6 +32,39 @@ type fakeIAMServiceClient struct {
 	listReq  *platformv1.ListIAMUsersRequest
 	listResp *platformv1.ListIAMUsersResponse
 	listErr  error
+
+	testReq *platformv1.TestIAMPolicyRequest
+}
+
+func (f *fakeIAMServiceClient) TestPolicy(_ context.Context, in *platformv1.TestIAMPolicyRequest, _ ...grpc.CallOption) (*platformv1.TestIAMPolicyResponse, error) {
+	f.testReq = in
+	return &platformv1.TestIAMPolicyResponse{Allowed: true}, nil
+}
+
+// TestClient_TestPolicyDomain_ContextNotSubjectAttributes: request context
+// goes in Context only. The daemon builds the simulated subject from
+// Attributes, so copying context there would let a subject-attribute rule
+// match a value supplied only as request context.
+func TestClient_TestPolicyDomain_ContextNotSubjectAttributes(t *testing.T) {
+	fake := &fakeIAMServiceClient{}
+	reqCtx := map[string]string{"ip": "198.51.100.1", "department": "ops"}
+
+	if _, err := NewClientFromGRPC(fake).TestPolicyDomain(context.Background(), "acme", "readers", "alice",
+		[]string{"reader"}, nil, "read", "doc/1", reqCtx); err != nil {
+		t.Fatalf("TestPolicyDomain: %v", err)
+	}
+	if fake.testReq == nil {
+		t.Fatal("TestPolicy was not called")
+	}
+	if got := fake.testReq.GetPolicyName(); got != "readers" {
+		t.Errorf("PolicyName = %q, want %q: the daemon rejects a test request without one", got, "readers")
+	}
+	if got := fake.testReq.GetContext(); len(got) != 2 || got["ip"] != "198.51.100.1" || got["department"] != "ops" {
+		t.Errorf("Context = %v, want %v", got, reqCtx)
+	}
+	if got := fake.testReq.GetAttributes(); len(got) != 0 {
+		t.Errorf("Attributes = %v, want none: request context must not become subject attributes", got)
+	}
 }
 
 func (f *fakeIAMServiceClient) ListUsers(_ context.Context, req *platformv1.ListIAMUsersRequest, _ ...grpc.CallOption) (*platformv1.ListIAMUsersResponse, error) {

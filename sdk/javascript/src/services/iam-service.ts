@@ -7,7 +7,7 @@
 import type { ApiClient } from '../client/api-client.js';
 import { ErrorCode } from '../errors/types.js';
 import type { Transport } from '../transport/transport.js';
-import type { ApiResponse } from '../types/api.js';
+import { errorResponse, type ApiResponse } from '../types/api.js';
 import { BaseService } from './base-service.js';
 import type {
   // User types
@@ -58,6 +58,7 @@ import type {
   ListIAMTenantsResponse,
   DeleteIAMTenantResponse,
   // Policy types
+  IAMPolicy,
   CreateIAMPolicyRequest,
   ListIAMPoliciesRequest,
   UpdateIAMPolicyRequest,
@@ -77,6 +78,78 @@ import type {
   ListIAMAppsResponse,
   DeleteIAMAppResponse,
 } from '../types/iam.js';
+
+const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+/**
+ * Returns the text a base64 policy spec encodes, or the value unchanged when
+ * it is not base64 of UTF-8 text. Plain policy YAML always carries a ':' or
+ * whitespace, which base64 cannot, so a plain spec is never mistaken for one.
+ */
+function decodePolicySpec(value: string): string {
+  if (value === '' || !BASE64_RE.test(value)) {
+    return value;
+  }
+  try {
+    const binary = atob(value);
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    // eslint-disable-next-line no-control-regex
+    return /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text) ? value : text;
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * Puts a policy's spec, from specYaml or spec_yaml, into specYaml as plain
+ * YAML. Every policy read (get, list, create, update) goes through this one
+ * decoder: transports that carry spec_yaml as protobuf bytes send base64,
+ * the REST handler sends the text, and decodePolicySpec tells them apart.
+ */
+function normalizePolicySpec(policy: IAMPolicy): IAMPolicy {
+  const raw = policy as IAMPolicy & { spec_yaml?: unknown };
+  const spec = typeof raw.specYaml === 'string' ? raw.specYaml : raw.spec_yaml;
+  if (typeof spec !== 'string') {
+    return policy;
+  }
+  return { ...policy, specYaml: decodePolicySpec(spec) };
+}
+
+/**
+ * The REST handler answers a policy write with the bare snake_case
+ * PolicyResponse (name, tenant_id, spec_yaml, created_at, ...); callers read
+ * IAMPolicyResponse.policy in camelCase. A reply already wrapped in `policy`
+ * keeps its wrapper. A failed reply passes through unchanged.
+ */
+function toPolicyResponse(res: ApiResponse<IAMPolicyResponse>): ApiResponse<IAMPolicyResponse> {
+  if (!res.success || !res.data || typeof res.data !== 'object') {
+    return res;
+  }
+  const outer = res.data as unknown as Record<string, unknown>;
+  const wrapped = outer.policy !== null && typeof outer.policy === 'object';
+  const raw = (wrapped ? outer.policy : outer) as Record<string, unknown>;
+  const str = (camel: string, snake: string): string => {
+    const v = raw[camel] ?? raw[snake];
+    return typeof v === 'string' ? v : '';
+  };
+  const policy: IAMPolicy = {
+    name: str('name', 'name'),
+    tenantId: str('tenantId', 'tenant_id'),
+    priority: typeof raw.priority === 'number' ? raw.priority : 0,
+    specYaml: str('specYaml', 'spec_yaml'),
+    createdAt: str('createdAt', 'created_at'),
+    updatedAt: str('updatedAt', 'updated_at'),
+  };
+  if (typeof raw.description === 'string') {
+    policy.description = raw.description;
+  }
+  if (raw.labels !== null && typeof raw.labels === 'object') {
+    policy.labels = raw.labels as Record<string, string>;
+  }
+  const timestamp = typeof outer.timestamp === 'string' ? outer.timestamp : '';
+  return { ...res, data: { policy: normalizePolicySpec(policy), timestamp } };
+}
 
 /**
  * IAM Service class
@@ -102,6 +175,31 @@ import type {
  * });
  * ```
  */
+/** ApiResponse error code testPolicy returns for a request without a policy name. */
+export const MISSING_POLICY_NAME = 'MISSING_POLICY_NAME';
+
+/** ApiResponse error code testPolicy returns when the server's answer carries no boolean decision. */
+export const MISSING_POLICY_DECISION = 'MISSING_POLICY_DECISION';
+
+/**
+ * ApiResponse error code rotateAppSecret returns when the server answered
+ * success but delivered no usable replacement secret. The rotation may still
+ * have happened server-side, so the caller must not retry blindly.
+ */
+export const MISSING_ROTATED_SECRET = 'MISSING_ROTATED_SECRET';
+
+/**
+ * Carries the message of testPolicy's MISSING_POLICY_NAME error: the IAM
+ * service evaluates a test case against one named policy, so a request
+ * without one is refused before it is sent.
+ */
+export class MissingPolicyNameError extends Error {
+  constructor() {
+    super('testPolicy requires policyName: the IAM service evaluates a test case against one named policy');
+    this.name = 'MissingPolicyNameError';
+  }
+}
+
 export class IAMService extends BaseService {
   /**
    * Creates a new IAM service instance
@@ -501,18 +599,31 @@ export class IAMService extends BaseService {
    * Create a policy
    */
   async createPolicy(request: CreateIAMPolicyRequest): Promise<ApiResponse<IAMPolicyResponse>> {
-    return this.client.post<IAMPolicyResponse>(
+    // POST /v1/iam/tenants/{tenantId}/policies: the body is the snake_case
+    // CreatePolicyRequest the server decodes (spec_yaml is required).
+    const res = await this.client.post<IAMPolicyResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies`),
-      request
+      {
+        tenant_id: request.tenantId,
+        name: request.name,
+        description: request.description,
+        priority: request.priority,
+        spec_yaml: request.specYaml,
+        labels: request.labels,
+      }
     );
+    return toPolicyResponse(res);
   }
 
   /**
    * Get policy by name
    */
   async getPolicy(tenantId: string, policyName: string): Promise<ApiResponse<IAMPolicyResponse>> {
-    return this.client.get<IAMPolicyResponse>(
-      this.buildUrl(`/tenants/${this.encodePathSegment(tenantId)}/policies/${this.encodePathSegment(policyName)}`)
+    // Same decoding as list and the writes: the spec comes back as plain YAML.
+    return toPolicyResponse(
+      await this.client.get<IAMPolicyResponse>(
+        this.buildUrl(`/tenants/${this.encodePathSegment(tenantId)}/policies/${this.encodePathSegment(policyName)}`)
+      )
     );
   }
 
@@ -520,22 +631,40 @@ export class IAMService extends BaseService {
    * List policies
    */
   async listPolicies(request: ListIAMPoliciesRequest): Promise<ApiResponse<ListIAMPoliciesResponse>> {
-    return this.client.get<ListIAMPoliciesResponse>(
+    const response = await this.client.get<ListIAMPoliciesResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies`, {
         page: request.page,
         limit: request.pageSize,
       })
     );
+    // The list can carry each spec's bytes base64-encoded (spec_yaml or
+    // specYaml); IAMPolicy.specYaml is plain YAML, so decode it here and a
+    // listed spec can go straight back to createPolicy/updatePolicy.
+    const data = response.data;
+    if (!response.success || !data || !Array.isArray(data.policies)) {
+      return response;
+    }
+    return { ...response, data: { ...data, policies: data.policies.map(normalizePolicySpec) } };
   }
 
   /**
    * Update a policy
    */
   async updatePolicy(request: UpdateIAMPolicyRequest): Promise<ApiResponse<IAMPolicyResponse>> {
-    return this.client.put<IAMPolicyResponse>(
+    // PUT /v1/iam/tenants/{tenantId}/policies/{policyName}: the body is the
+    // snake_case UpdatePolicyRequest the server decodes; the policy name
+    // travels in the path only.
+    const res = await this.client.put<IAMPolicyResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies/${this.encodePathSegment(request.policyName)}`),
-      request
+      {
+        tenant_id: request.tenantId,
+        description: request.description,
+        priority: request.priority,
+        spec_yaml: request.specYaml,
+        labels: request.labels,
+      }
     );
+    return toPolicyResponse(res);
   }
 
   /**
@@ -548,23 +677,76 @@ export class IAMService extends BaseService {
   }
 
   /**
-   * Validate a policy
+   * Validate a policy: POST /v1/iam/tenants/{tenant}/policies/validate with
+   * the snake_case body the server decodes ({tenant_id, spec_yaml}).
    */
   async validatePolicy(request: ValidateIAMPolicyRequest): Promise<ApiResponse<ValidateIAMPolicyResponse>> {
     return this.client.post<ValidateIAMPolicyResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies/validate`),
-      request
+      { tenant_id: request.tenantId, spec_yaml: request.specYaml }
     );
   }
 
   /**
-   * Test a policy
+   * Test a policy: POST /v1/iam/tenants/{tenant}/policies/test with the
+   * snake_case body the server decodes ({tenant_id, policy_name, subject_id, roles, groups,
+   * action, resource, context, attributes}). Omitted optional fields stay
+   * undefined and drop out of the JSON.
    */
   async testPolicy(request: TestIAMPolicyRequest): Promise<ApiResponse<TestIAMPolicyResponse>> {
-    return this.client.post<TestIAMPolicyResponse>(
+    if (typeof request.policyName !== 'string' || request.policyName.trim() === '') {
+      return errorResponse({ code: MISSING_POLICY_NAME, message: new MissingPolicyNameError().message });
+    }
+    const res = await this.client.post<TestIAMPolicyResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies/test`),
-      request
+      {
+        tenant_id: request.tenantId,
+        policy_name: request.policyName,
+        subject_id: request.subjectId,
+        roles: request.roles,
+        groups: request.groups,
+        action: request.action,
+        resource: request.resource,
+        context: request.context,
+        attributes: request.attributes,
+      }
     );
+    // A failed reply carries no decision to check: pass it through.
+    if (!res.success) {
+      return res;
+    }
+    // The server answers in snake_case (matched_policy, matched_rule,
+    // evaluation_time_ns); callers read the camelCase fields. JSON null or an
+    // empty body is as missing a decision as {}: every success is checked.
+    const raw = (res.data !== null && typeof res.data === 'object' ? res.data : {}) as Record<string, unknown>;
+    const opt = (camel: string, snake: string): string | undefined => {
+      const v = raw[camel] ?? raw[snake];
+      return typeof v === 'string' && v !== '' ? v : undefined;
+    };
+    // A missing decision is not a deny: report it rather than guess.
+    if (typeof raw.allowed !== 'boolean') {
+      return errorResponse({
+        code: MISSING_POLICY_DECISION,
+        message: 'policy test response carries no allowed decision',
+      });
+    }
+    const ns = raw.evaluationTimeNs ?? raw.evaluation_time_ns;
+    const data: TestIAMPolicyResponse = {
+      allowed: raw.allowed,
+      timestamp: typeof raw.timestamp === 'string' ? raw.timestamp : '',
+    };
+    const matchedPolicy = opt('matchedPolicy', 'matched_policy');
+    if (matchedPolicy !== undefined) {
+      data.matchedPolicy = matchedPolicy;
+    }
+    const matchedRule = opt('matchedRule', 'matched_rule');
+    if (matchedRule !== undefined) {
+      data.matchedRule = matchedRule;
+    }
+    if (typeof ns === 'number') {
+      data.evaluationTimeNs = ns;
+    }
+    return { ...res, data };
   }
 
   // =========================================================================
@@ -606,9 +788,19 @@ export class IAMService extends BaseService {
    * Update an application
    */
   async updateApp(request: UpdateIAMAppRequest): Promise<ApiResponse<IAMAppResponse>> {
+    // PUT /v1/iam/tenants/{tenantId}/apps/{clientId} decodes the server's
+    // snake_case UpdateAppRequest (tenant_id, name, redirect_uris, grant_types,
+    // response_types, resource_prefix); the client ID travels in the path only.
     return this.client.put<IAMAppResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/apps/${this.encodePathSegment(request.clientId)}`),
-      request
+      {
+        tenant_id: request.tenantId,
+        name: request.name,
+        redirect_uris: request.redirectUris,
+        grant_types: request.grantTypes,
+        response_types: request.responseTypes,
+        resource_prefix: request.resourcePrefix,
+      }
     );
   }
 
@@ -623,29 +815,46 @@ export class IAMService extends BaseService {
 
   /**
    * Rotate application secret
+   *
+   * Posts to the served route `POST /v1/iam/tenants/{tenant}/apps/{id}/rotate`.
    */
   async rotateAppSecret(tenantId: string, clientId: string): Promise<ApiResponse<RotateIAMAppSecretResponse>> {
-    const response = await this.client.post<RotateIAMAppSecretResponse>(
+    // Rotation is not idempotent: a replayed POST would rotate again and
+    // invalidate the secret the first attempt issued, so this request never
+    // retries (not even on a network error after the server committed it).
+    const res = await this.client.post<RotateIAMAppSecretResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(tenantId)}/apps/${this.encodePathSegment(clientId)}/rotate`),
-      {}
+      {},
+      { retry: { enabled: false } }
     );
-    if (!response.data) {
-      return response;
+    if (!res.success) {
+      return res;
     }
-    // The REST handler answers client_id/client_secret (snake case); the
-    // documented response type carries clientId/clientSecret.
-    const raw = response.data as unknown as Record<string, unknown>;
-    const pick = (camel: string, snake: string): string => {
+    // The server answers in snake_case (client_id, client_secret); callers
+    // read the camelCase RotateIAMAppSecretResponse fields.
+    const raw = (res.data !== null && typeof res.data === 'object' ? res.data : {}) as Record<string, unknown>;
+    const str = (camel: string, snake: string): string => {
       const v = raw[camel] ?? raw[snake];
       return typeof v === 'string' ? v : '';
     };
+    // A success without a usable secret is not a rotation the caller can use:
+    // the old secret may already be invalid. Report it, and never retry.
+    const secret = raw.clientSecret ?? raw.client_secret;
+    if (typeof secret !== 'string' || secret === '') {
+      return errorResponse({
+        code: MISSING_ROTATED_SECRET,
+        message:
+          'the server reported the secret rotation as successful but delivered no replacement secret; ' +
+          'the rotation may have completed and invalidated the old secret. Check the application before rotating again',
+      });
+    }
     return {
-      ...response,
+      ...res,
       data: {
-        clientId: pick('clientId', 'client_id'),
-        name: pick('name', 'name'),
-        clientSecret: pick('clientSecret', 'client_secret'),
-        timestamp: pick('timestamp', 'timestamp'),
+        clientId: str('clientId', 'client_id'),
+        name: str('name', 'name'),
+        clientSecret: secret,
+        timestamp: str('timestamp', 'timestamp'),
       },
     };
   }

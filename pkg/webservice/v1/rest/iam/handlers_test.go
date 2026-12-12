@@ -1831,7 +1831,7 @@ func TestTestPolicy_Success(t *testing.T) {
 
 	handlers, writer := newTestHandlers(iamClient, &mockPEPClient{})
 
-	body := TestPolicyRequest{
+	body := TestPolicyRequest{PolicyName: "read-only",
 		SubjectID: "user-123",
 		Action:    "write",
 		Resource:  "documents/*",
@@ -1849,43 +1849,84 @@ func TestTestPolicy_Success(t *testing.T) {
 	assert.Equal(t, "admin-policy", payload.MatchedPolicy)
 }
 
-func TestTestPolicy_MissingSubjectID(t *testing.T) {
+// The IAM service tests a named policy: a request without policy_name is
+// refused at the request boundary and never reaches the client.
+func TestTestPolicy_MissingPolicyName(t *testing.T) {
 	t.Parallel()
-	handlers, writer := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
+	client := &mockIAMClient{}
+	handlers, writer := newTestHandlers(client, &mockPEPClient{})
 
-	body := TestPolicyRequest{Action: "read", Resource: "files/*"} // Missing SubjectID
+	body := TestPolicyRequest{SubjectID: "user-123", Action: "read", Resource: "files/*"}
 	req := createRequestWithVars(http.MethodPost, "/api/v1/iam/tenants/tenant-1/policies/test", body, map[string]string{"tenant": "tenant-1"})
 	rec := httptest.NewRecorder()
 
 	handlers.TestPolicy(rec, req)
 
 	assert.Equal(t, http.StatusBadRequest, writer.lastStatus)
+	assert.ErrorContains(t, writer.lastError, "policy_name is required")
+}
+
+// A test that returns no decision answers 500, not a "denied" 200.
+func TestTestPolicy_NoDecisionIs500(t *testing.T) {
+	t.Parallel()
+	handlers, writer := newTestHandlers(&mockIAMClient{
+		testPolicyFn: func(ctx context.Context, tenantID string, req *TestPolicyRequest) (*TestPolicyResponse, error) {
+			return nil, ErrPolicyTestNoDecision{Reason: "evaluation failed: upstream secret detail"}
+		},
+	}, &mockPEPClient{})
+
+	body := TestPolicyRequest{PolicyName: "read-only", SubjectID: "user-123", Action: "read", Resource: "files/*"}
+	req := createRequestWithVars(http.MethodPost, "/api/v1/iam/tenants/tenant-1/policies/test", body, map[string]string{"tenant": "tenant-1"})
+	rec := httptest.NewRecorder()
+
+	handlers.TestPolicy(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, writer.lastStatus)
+	// The upstream reason is logged, never sent to the client.
+	assert.Equal(t, ErrPolicyTestFailed{}, writer.lastError)
+	assert.NotContains(t, rec.Body.String(), "upstream secret detail")
+}
+
+func TestTestPolicy_MissingSubjectID(t *testing.T) {
+	t.Parallel()
+	handlers, writer := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
+
+	body := TestPolicyRequest{PolicyName: "allow-read", Action: "read", Resource: "files/*"} // Missing SubjectID
+	req := createRequestWithVars(http.MethodPost, "/api/v1/iam/tenants/tenant-1/policies/test", body, map[string]string{"tenant": "tenant-1"})
+	rec := httptest.NewRecorder()
+
+	handlers.TestPolicy(rec, req)
+
+	assert.Equal(t, http.StatusBadRequest, writer.lastStatus)
+	assert.ErrorContains(t, writer.lastError, "subject_id is required")
 }
 
 func TestTestPolicy_MissingAction(t *testing.T) {
 	t.Parallel()
 	handlers, writer := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
 
-	body := TestPolicyRequest{SubjectID: "user-123", Resource: "files/*"} // Missing Action
+	body := TestPolicyRequest{PolicyName: "allow-read", SubjectID: "user-123", Resource: "files/*"} // Missing Action
 	req := createRequestWithVars(http.MethodPost, "/api/v1/iam/tenants/tenant-1/policies/test", body, map[string]string{"tenant": "tenant-1"})
 	rec := httptest.NewRecorder()
 
 	handlers.TestPolicy(rec, req)
 
 	assert.Equal(t, http.StatusBadRequest, writer.lastStatus)
+	assert.ErrorContains(t, writer.lastError, "action is required")
 }
 
 func TestTestPolicy_MissingResource(t *testing.T) {
 	t.Parallel()
 	handlers, writer := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
 
-	body := TestPolicyRequest{SubjectID: "user-123", Action: "read"} // Missing Resource
+	body := TestPolicyRequest{PolicyName: "allow-read", SubjectID: "user-123", Action: "read"} // Missing Resource
 	req := createRequestWithVars(http.MethodPost, "/api/v1/iam/tenants/tenant-1/policies/test", body, map[string]string{"tenant": "tenant-1"})
 	rec := httptest.NewRecorder()
 
 	handlers.TestPolicy(rec, req)
 
 	assert.Equal(t, http.StatusBadRequest, writer.lastStatus)
+	assert.ErrorContains(t, writer.lastError, "resource is required")
 }
 
 // Tests for App Handlers
@@ -3464,7 +3505,7 @@ func TestTestPolicy_GRPCError(t *testing.T) {
 
 	handlers, writer := newTestHandlers(iamClient, &mockPEPClient{})
 
-	body := TestPolicyRequest{SubjectID: "user-123", Action: "read", Resource: "files/*"}
+	body := TestPolicyRequest{PolicyName: "read-only", SubjectID: "user-123", Action: "read", Resource: "files/*"}
 	req := createRequestWithVars(http.MethodPost, "/api/v1/iam/tenants/tenant-1/policies/test", body, map[string]string{"tenant": "tenant-1"})
 	rec := httptest.NewRecorder()
 

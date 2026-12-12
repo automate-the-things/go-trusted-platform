@@ -175,16 +175,24 @@ platformctl iam tenant update --id acme --max-users 200
 | **`validate`** | — | `--tenant`, `--file` (required) |
 | **`test`** | — | `--tenant`, `--subject`, `--action`, `--resource` (required), `--roles`, `--groups`, `--context` (`key=value`) |
 
-**`validate` and `test` are the two verbs to use before `create`.** `validate`
-checks the YAML is a well-formed policy; `test` evaluates it against a concrete
-request and tells you what it would decide. Applying an authorization policy
-without testing it is how a lockout happens.
+**`validate` checks a draft; a policy test checks one stored, named policy.**
+`validate` reads a local YAML file and tells you whether it is a well-formed
+policy; it sends nothing to the policy store, so validate the draft before
+`create`. A policy test evaluates a concrete request against one policy that
+is already stored under its name, so it says nothing about a draft that has
+not been applied yet.
+
+`platformctl iam policy test` has no flag that names the policy (the table
+above lists every flag it takes), and the IAM service answers a test only for
+a named policy: the daemon refuses the request with `policy_name` missing.
+Until the CLI gains that flag, test a stored policy from the Web Console's
+policy page (`/iam/policies/<name>`, the Run test card), which sends the
+policy name with the case:
 
 ```bash
 platformctl iam policy validate --tenant tenant-a --file ops-policy.yaml
-platformctl iam policy test     --tenant tenant-a --subject u-0f21 \
-    --action read --resource /api/v1/devices --roles operator
 platformctl iam policy create   --tenant tenant-a --name ops --file ops-policy.yaml
+# then test the stored policy "ops" from /iam/policies/ops in the Web Console
 ```
 
 ---

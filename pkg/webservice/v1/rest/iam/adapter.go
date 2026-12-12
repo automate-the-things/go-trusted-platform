@@ -16,61 +16,102 @@ package iam
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"gopkg.in/yaml.v3"
 )
 
 // parsePolicyRulesFromYAML extracts the rules slice from the canonical
 // IAM Policy YAML document. Returns nil when the YAML cannot be parsed;
 // callers should treat that as "no rules" and substitute a default.
-func parsePolicyRulesFromYAML(specYAML string) []iamsdk.Rule {
+func parsePolicyRulesFromYAML(specYAML string) ([]iamsdk.Rule, error) {
 	if specYAML == "" {
-		return nil
+		return nil, nil
+	}
+	type yamlRule struct {
+		Name      string        `yaml:"name"`
+		Effect    string        `yaml:"effect"`
+		Priority  int           `yaml:"priority"`
+		Actions   []string      `yaml:"actions"`
+		Resources []string      `yaml:"resources"`
+		Subjects  []interface{} `yaml:"subjects"`
+		When      []interface{} `yaml:"when"`
+		Unless    []interface{} `yaml:"unless"`
+	}
+	// Rules are decoded as nodes so each rule's keys can be checked:
+	// yaml.Unmarshal drops unknown keys, and a misspelled subjects or
+	// effect key would then broaden the rule. The document's metadata
+	// (apiVersion, kind, metadata, other spec fields) stays free-form.
+	knownRuleKeys := map[string]bool{
+		"name": true, "effect": true, "priority": true, "actions": true,
+		"resources": true, "subjects": true, "when": true, "unless": true,
 	}
 	var doc struct {
 		Spec struct {
-			Rules []struct {
-				Name      string                   `yaml:"name"`
-				Effect    string                   `yaml:"effect"`
-				Priority  int                      `yaml:"priority"`
-				Actions   []string                 `yaml:"actions"`
-				Resources []string                 `yaml:"resources"`
-				When      []map[string]interface{} `yaml:"when"`
-				Unless    []map[string]interface{} `yaml:"unless"`
-			} `yaml:"rules"`
+			Rules []yaml.Node `yaml:"rules"`
 		} `yaml:"spec"`
-		Rules []struct {
-			Name      string                   `yaml:"name"`
-			Effect    string                   `yaml:"effect"`
-			Priority  int                      `yaml:"priority"`
-			Actions   []string                 `yaml:"actions"`
-			Resources []string                 `yaml:"resources"`
-			When      []map[string]interface{} `yaml:"when"`
-			Unless    []map[string]interface{} `yaml:"unless"`
-		} `yaml:"rules"`
+		Rules []yaml.Node `yaml:"rules"`
 	}
 	if err := yaml.Unmarshal([]byte(specYAML), &doc); err != nil {
-		return nil
+		return nil, ErrInvalidPolicySpec{Reason: "spec_yaml is not a YAML policy document: " + err.Error()}
 	}
-	src := doc.Spec.Rules
-	if len(src) == 0 {
-		src = doc.Rules
+	nodes := doc.Spec.Rules
+	if len(nodes) == 0 {
+		nodes = doc.Rules
 	}
-	if len(src) == 0 {
-		return nil
+	if len(nodes) == 0 {
+		return nil, nil
+	}
+	src := make([]yamlRule, 0, len(nodes))
+	for i := range nodes {
+		n := &nodes[i]
+		if n.Kind != yaml.MappingNode {
+			return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf("rule %d is not a mapping", i+1)}
+		}
+		for k := 0; k+1 < len(n.Content); k += 2 {
+			if key := n.Content[k].Value; !knownRuleKeys[key] {
+				return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf(
+					"rule %d has unknown field %q; a rule takes name, effect, priority, actions and resources", i+1, key)}
+			}
+		}
+		var r yamlRule
+		if err := n.Decode(&r); err != nil {
+			return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf("rule %d: %v", i+1, err)}
+		}
+		src = append(src, r)
 	}
 	out := make([]iamsdk.Rule, 0, len(src))
 	for _, r := range src {
-		effect := iamsdk.EffectAllow
-		if r.Effect == "deny" {
+		// The SDK's flat Rules slice has no form for the YAML's when/unless
+		// clauses or subject matchers: dropping them would turn a
+		// conditional rule into an unconditional one, so refuse it.
+		if len(r.When) > 0 || len(r.Unless) > 0 || len(r.Subjects) > 0 {
+			return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf(
+				"rule %q has when, unless or subjects clauses the REST policy API cannot carry to IAM", r.Name)}
+		}
+		// Only allow or deny (any case) is a rule effect: reading any
+		// other value, a typo included, as allow would grant access the
+		// author meant to refuse. A rule that names no effect keeps the
+		// documented allow default.
+		var effect iamsdk.Effect
+		switch strings.ToLower(r.Effect) {
+		case "", "allow":
+			effect = iamsdk.EffectAllow
+		case "deny":
 			effect = iamsdk.EffectDeny
+		default:
+			return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf(
+				"rule %q has effect %q; the effect must be allow or deny", r.Name, r.Effect)}
 		}
 		actions := make([]iamsdk.ActionMatcher, 0, len(r.Actions))
 		for _, a := range r.Actions {
@@ -88,7 +129,7 @@ func parsePolicyRulesFromYAML(specYAML string) []iamsdk.Rule {
 			Resources: resources,
 		})
 	}
-	return out
+	return out, nil
 }
 
 // QuicBaaSIAMAdapter wraps a quicbaassdk.IAMClient to satisfy the
@@ -104,12 +145,22 @@ func parsePolicyRulesFromYAML(specYAML string) []iamsdk.Rule {
 // delegation.
 type QuicBaaSIAMAdapter struct {
 	client iamsdk.Client
+	// support caches SupportsOperation's per-operation answers.
+	support sync.Map
+	// transport is what the adapter knows of its client's transport for
+	// the backend-dependent operations: set by WithEmbeddedTransport or
+	// read once from the SDK client at construction.
+	transport transportSupport
 }
 
 // NewQuicBaaSIAMAdapter wraps the supplied SDK client. Callers should
 // pass quicbaassdk.IAMClient (which is a type alias for iamsdk.Client).
-func NewQuicBaaSIAMAdapter(client quicbaassdk.IAMClient) *QuicBaaSIAMAdapter {
-	return &QuicBaaSIAMAdapter{client: client}
+func NewQuicBaaSIAMAdapter(client quicbaassdk.IAMClient, opts ...AdapterOption) *QuicBaaSIAMAdapter {
+	a := &QuicBaaSIAMAdapter{client: client, transport: detectTransport(client)}
+	for _, opt := range opts {
+		opt(a)
+	}
+	return a
 }
 
 // -----------------------------------------------------------------------------
@@ -408,10 +459,15 @@ func (a *QuicBaaSIAMAdapter) CreatePolicy(ctx context.Context, tenantID string, 
 	// The IAM SDK validates `req.Rules` length at create time even when
 	// SpecYAML carries the canonical document. The REST contract only
 	// surfaces SpecYAML; parse the YAML's `spec.rules` into the SDK's
-	// flat Rules slice so validation passes. Falls back to a minimal
-	// placeholder rule when the YAML cannot be parsed so callers
-	// supplying just a name + description still succeed.
-	if rules := parsePolicyRulesFromYAML(req.SpecYAML); len(rules) > 0 {
+	// flat Rules slice so validation passes. YAML that cannot be parsed is
+	// an error; YAML that carries no rules (or no YAML at all) gets a
+	// minimal deny-all placeholder rule, so callers supplying just a
+	// name + description still succeed.
+	rules, err := parsePolicyRulesFromYAML(req.SpecYAML)
+	if err != nil {
+		return nil, err
+	}
+	if len(rules) > 0 {
 		sdkReq.Rules = rules
 	} else {
 		sdkReq.Rules = []iamsdk.Rule{{
@@ -473,6 +529,13 @@ func (a *QuicBaaSIAMAdapter) UpdatePolicy(ctx context.Context, tenantID, policyN
 	}
 	p, err := a.client.Policy().Update(ctx, tenantID, policyName, sdkReq)
 	if err != nil {
+		// The pinned embedded transport does not dispatch policy update:
+		// refuse it as 501, never 500. Only a typed unknown-method or
+		// Unimplemented error maps to 501; the error text is never matched,
+		// so a not-found naming a policy "unimplemented" keeps its 404.
+		if isUnknownMethod(err) || status.Code(err) == codes.Unimplemented {
+			return nil, status.Errorf(codes.Unimplemented, "policy update is not implemented by the pinned IAM service: %v", err)
+		}
 		return nil, err
 	}
 	return decodePolicy(tenantID, p), nil
@@ -489,6 +552,11 @@ func (a *QuicBaaSIAMAdapter) ValidatePolicy(ctx context.Context, tenantID, specY
 	}
 	resp, err := a.client.Policy().Validate(ctx, tenantID, policy)
 	if err != nil {
+		// The pinned embedded transport does not dispatch validation:
+		// refuse it as 501, never 500 (typed errors only, as in update).
+		if isUnknownMethod(err) || status.Code(err) == codes.Unimplemented {
+			return nil, status.Errorf(codes.Unimplemented, "policy validation is not implemented by the pinned IAM service: %v", err)
+		}
 		return nil, err
 	}
 	out := &ValidatePolicyResponse{Valid: resp.Valid}
@@ -514,8 +582,12 @@ func (a *QuicBaaSIAMAdapter) TestPolicy(ctx context.Context, tenantID string, re
 		TenantID: tenantID,
 		Roles:    req.Roles,
 		Groups:   req.Groups,
+		// The same conversion CheckPermission uses, so a named test and a
+		// live check decide an attribute-dependent policy alike.
+		Attributes: toAnyMap(req.Attributes),
 	}
 	sdkReq := &iamsdk.TestPolicyRequest{
+		PolicyName: req.PolicyName,
 		TestCases: []iamsdk.TestCase{{
 			Name:     "rest-inline",
 			Subject:  subject,
@@ -528,20 +600,34 @@ func (a *QuicBaaSIAMAdapter) TestPolicy(ctx context.Context, tenantID string, re
 	if err != nil {
 		return nil, err
 	}
-	return testPolicyResponseFromSDK(resp), nil
+	return testPolicyResponseFromSDK(resp)
 }
 
 // testPolicyResponseFromSDK maps the inline case's result to the REST shape.
 // Allowed is the actual authorization decision: the SDK's Passed only says
 // whether the case met its expected result, so a passing deny case is denied.
-func testPolicyResponseFromSDK(resp *iamsdk.TestPolicyResponse) *TestPolicyResponse {
-	out := &TestPolicyResponse{}
-	if len(resp.Results) > 0 {
-		first := resp.Results[0]
-		out.MatchedRule = first.MatchedRule
-		out.Allowed = first.ActualResult == iamsdk.EffectAllow
+func testPolicyResponseFromSDK(resp *iamsdk.TestPolicyResponse) (*TestPolicyResponse, error) {
+	// A test answers with a decision for the submitted case or not at all:
+	// no result, an evaluation error or an effect outside allow/deny is an
+	// error. The SDK's Effect is an int whose zero value is EffectDeny, so a
+	// result that omits its effect reads as deny; it cannot be told apart
+	// here.
+	if resp == nil || len(resp.Results) == 0 {
+		return nil, ErrPolicyTestNoDecision{Reason: "the IAM service returned no result for the test case"}
 	}
-	return out
+	first := resp.Results[0]
+	if first.Error != "" {
+		return nil, ErrPolicyTestNoDecision{Reason: "evaluation failed: " + first.Error}
+	}
+	switch first.ActualResult {
+	case iamsdk.EffectAllow, iamsdk.EffectDeny:
+	default:
+		return nil, ErrPolicyTestNoDecision{Reason: fmt.Sprintf("unrecognised effect %q", first.ActualResult)}
+	}
+	return &TestPolicyResponse{
+		MatchedRule: first.MatchedRule,
+		Allowed:     first.ActualResult == iamsdk.EffectAllow,
+	}, nil
 }
 
 // -----------------------------------------------------------------------------

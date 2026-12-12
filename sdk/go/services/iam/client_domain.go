@@ -383,17 +383,21 @@ func (c *Client) ValidatePolicyDomain(ctx context.Context, tenantID string, spec
 	}, nil
 }
 
-// TestPolicyDomain tests a policy and returns domain types.
-func (c *Client) TestPolicyDomain(ctx context.Context, tenantID, subjectID string, roles, groups []string, action, resource string, contextAttrs map[string]string) (*TestPolicyResult, error) {
+// TestPolicyDomain evaluates one simulated request against the named policy
+// and returns domain types. policyName is required: the IAM service runs
+// test cases against a single named policy and rejects a request without one.
+func (c *Client) TestPolicyDomain(ctx context.Context, tenantID, policyName, subjectID string, roles, groups []string, action, resource string, contextAttrs map[string]string) (*TestPolicyResult, error) {
 	resp, err := c.grpc.TestPolicy(ctx, &platformv1.TestIAMPolicyRequest{
 		TenantId:   tenantID,
+		PolicyName: policyName,
 		SubjectId:  subjectID,
 		Roles:      roles,
 		Groups:     groups,
 		Action:     action,
 		Resource:   resource,
-		Context:    contextAttrs,
-		Attributes: contextAttrs,
+		// Request context only: the daemon builds the simulated subject
+		// from Attributes, so context must not be copied there.
+		Context: contextAttrs,
 	})
 	if err != nil {
 		return nil, &ErrTestPolicyFailed{Cause: err}

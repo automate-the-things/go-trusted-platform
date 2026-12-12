@@ -1013,6 +1013,25 @@ func (e ErrIAMServiceNotAvailable) GRPCStatus() *status.Status {
 	return status.New(codes.FailedPrecondition, e.Error())
 }
 
+// ErrIAMPolicyTestNoDecision is returned when a policy test yields no
+// allow/deny decision for the submitted case: no result, an evaluation
+// error or an unrecognised effect. It is never answered as "denied".
+type ErrIAMPolicyTestNoDecision struct {
+	Reason string
+}
+
+func (e ErrIAMPolicyTestNoDecision) Error() string {
+	return fmt.Sprintf("policy test returned no decision: %s", e.Reason)
+}
+
+// GRPCStatus classifies the error as Internal: the upstream evaluation
+// failed, as the REST handler answers 500 for the same case.
+// GRPCStatus answers Internal with a fixed message: the reason can carry
+// upstream evaluation text, so the service logs it and never sends it.
+func (e ErrIAMPolicyTestNoDecision) GRPCStatus() *status.Status {
+	return status.New(codes.Internal, "policy test failed: the IAM service returned no decision")
+}
+
 // ErrIAMMissingParameter is returned when a required IAM parameter is missing
 type ErrIAMMissingParameter struct {
 	Parameter string

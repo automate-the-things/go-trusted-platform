@@ -1495,6 +1495,10 @@ func (h *IAMHandlers) TestPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.PolicyName == "" {
+		h.respWriter.Error400(w, r, ErrInvalidRequestBody{Reason: "policy_name is required"})
+		return
+	}
 	if req.SubjectID == "" {
 		h.respWriter.Error400(w, r, ErrInvalidRequestBody{Reason: "subject_id is required"})
 		return
@@ -1512,6 +1516,16 @@ func (h *IAMHandlers) TestPolicy(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	resp, err := h.iamClient.TestPolicy(ctx, tenantID, &req)
+	var noDecision ErrPolicyTestNoDecision
+	if errors.As(err, &noDecision) {
+		// The reason can carry upstream evaluation text: log it, answer a
+		// fixed message.
+		if h.logger != nil {
+			h.logger.Error(err, "tenant_id", tenantID, "policy_name", req.PolicyName)
+		}
+		h.respWriter.Error500(w, r, ErrPolicyTestFailed{})
+		return
+	}
 	if err != nil {
 		h.handleError(w, r, err)
 		return

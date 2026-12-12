@@ -577,7 +577,10 @@ export interface IAMPolicy {
   description?: string;
   /** Priority */
   priority: number;
-  /** Policy spec YAML (base64) */
+  /**
+   * Policy spec as plain YAML text (not base64); the server parses it as YAML.
+   * listPolicies decodes a base64-encoded spec from the wire into this form.
+   */
   specYaml: string;
   /** Labels */
   labels?: Record<string, string>;
@@ -599,7 +602,7 @@ export interface CreateIAMPolicyRequest {
   description?: string;
   /** Priority */
   priority?: number;
-  /** Policy spec YAML (base64) */
+  /** Policy spec as plain YAML text (not base64); the server parses it as YAML */
   specYaml: string;
   /** Labels */
   labels?: Record<string, string>;
@@ -639,7 +642,7 @@ export interface UpdateIAMPolicyRequest {
   description?: string;
   /** Updated priority */
   priority?: number;
-  /** Updated policy spec YAML (base64) */
+  /** Updated policy spec as plain YAML text (not base64); the server parses it as YAML */
   specYaml?: string;
   /** Updated labels */
   labels?: Record<string, string>;
@@ -661,7 +664,7 @@ export interface DeleteIAMPolicyRequest {
 export interface ValidateIAMPolicyRequest {
   /** Tenant ID */
   tenantId: string;
-  /** Policy spec YAML (base64) */
+  /** Policy spec as plain YAML text (not base64); the server parses it as YAML */
   specYaml: string;
 }
 
@@ -683,6 +686,8 @@ export interface ValidateIAMPolicyResponse {
 export interface TestIAMPolicyRequest {
   /** Tenant ID */
   tenantId: string;
+  /** Name of the policy to evaluate the case against (required: the IAM service runs a case against one named policy) */
+  policyName: string;
   /** Subject ID */
   subjectId: string;
   /** Roles */

@@ -29,7 +29,8 @@ describe('IAMService app routes', () => {
     expect(client.post).toHaveBeenCalledTimes(1);
     expect(client.post).toHaveBeenCalledWith(
       expect.stringMatching(/\/v1\/iam\/tenants\/tenant-1\/apps\/app-1\/rotate$/),
-      {}
+      {},
+      { retry: { enabled: false } }
     );
     expect(client.post).not.toHaveBeenCalledWith(expect.stringContaining('rotate-secret'), expect.anything());
   });
