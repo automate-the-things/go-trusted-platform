@@ -62,7 +62,7 @@ Examples:
 
   # Write a recovery key
   platformctl luks enroll-recovery --existing-passphrase <pass> \
-      --output ./recovery.key
+      --key-file ./recovery.key
 
   # Test a slot unlocks without mounting
   platformctl luks test-unlock --slot 3`,

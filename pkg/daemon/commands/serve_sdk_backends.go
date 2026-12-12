@@ -27,5 +27,28 @@ func platformSDKBackendSources(a *app.App) appbackends.SDKBackendSources {
 	}
 	src := appbackends.PlatformSDKBackendSources(a.QuicBaaSSDKClient(), a.CA, appbackends.PlatformAdminIdentity(a))
 	src.Cluster = appbackends.PlatformClusterBackend(a)
+	src.LUKSOptions = append(src.LUKSOptions, platformLUKSOptions(a)...)
 	return src
+}
+
+// platformLUKSOptions hands the LUKS backend the TPM sealing handler on the
+// platform's resolved TPM device (unattended unlock enrolment) and the staged
+// kernel/UKI upgrade built from the `luks` section. An unreadable release signer is logged and
+// leaves the staged upgrade off, so no staged image can be accepted.
+func platformLUKSOptions(a *app.App) []appbackends.LUKSBackendOption {
+	if a == nil {
+		return nil
+	}
+	opts := []appbackends.LUKSBackendOption{appbackends.WithPlatformLUKSTPMHandler(a.TPMConfig.Device)}
+	up, err := appbackends.NewStagedUpgradeFromConfig(a.LUKSConfig, a.Logger)
+	if err != nil {
+		if a.Logger != nil {
+			a.Logger.Errorf("luks: staged upgrade disabled: %v", err)
+		}
+		return opts
+	}
+	if up == nil {
+		return opts
+	}
+	return append(opts, appbackends.WithLUKSStagedUpgrade(up))
 }

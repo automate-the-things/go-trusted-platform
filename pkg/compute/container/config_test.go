@@ -389,14 +389,14 @@ func TestServiceConfig_Validate(t *testing.T) {
 			wantErr: nil,
 		},
 		{
-			name: "valid standalone",
+			name: "standalone is refused",
 			config: ServiceConfig{
 				Mode: ServiceModeStandalone,
 			},
-			wantErr: nil,
+			wantErr: ErrStandaloneModeUnsupported,
 		},
 		{
-			name: "valid standalone with config",
+			name: "standalone with config is refused",
 			config: ServiceConfig{
 				Mode: ServiceModeStandalone,
 				Standalone: &StandaloneConfig{
@@ -405,7 +405,22 @@ func TestServiceConfig_Validate(t *testing.T) {
 					MemoryMax: "4G",
 				},
 			},
-			wantErr: nil,
+			wantErr: ErrStandaloneModeUnsupported,
+		},
+		{
+			name: "standalone block under embedded is refused",
+			config: ServiceConfig{
+				Mode:       ServiceModeEmbedded,
+				Standalone: &StandaloneConfig{Restart: "always"},
+			},
+			wantErr: ErrStandaloneModeUnsupported,
+		},
+		{
+			name: "standalone block under empty mode is refused",
+			config: ServiceConfig{
+				Standalone: &StandaloneConfig{Restart: "always"},
+			},
+			wantErr: ErrStandaloneModeUnsupported,
 		},
 		{
 			name: "invalid mode",
@@ -435,6 +450,30 @@ func TestServiceConfig_Validate(t *testing.T) {
 	}
 }
 
+// TestOrchestratorContainerSpec_Validate_RefusesStandalone checks that a
+// spec asking for standalone mode with a restart policy and memory limit is
+// refused rather than accepted and run as embedded with both ignored.
+func TestOrchestratorContainerSpec_Validate_RefusesStandalone(t *testing.T) {
+	t.Parallel()
+
+	spec := &OrchestratorContainerSpec{
+		Name:  "standalone",
+		Image: "nginx:latest",
+	}
+	if err := spec.Validate(); err != nil {
+		t.Fatalf("base spec must be valid: %v", err)
+	}
+
+	spec.Service = ServiceConfig{
+		Mode:       ServiceModeStandalone,
+		Standalone: &StandaloneConfig{Restart: "always", MemoryMax: "4G"},
+	}
+	err := spec.Validate()
+	if !errors.Is(err, ErrStandaloneModeUnsupported) {
+		t.Fatalf("Validate() error = %v, want %v", err, ErrStandaloneModeUnsupported)
+	}
+}
+
 func TestStandaloneConfig_Validate(t *testing.T) {
 	t.Parallel()
 
@@ -452,34 +491,6 @@ func TestStandaloneConfig_Validate(t *testing.T) {
 			name:    "empty config",
 			config:  &StandaloneConfig{},
 			wantErr: nil,
-		},
-		{
-			name: "valid systemd override",
-			config: &StandaloneConfig{
-				InitSystemOverride: "systemd",
-			},
-			wantErr: nil,
-		},
-		{
-			name: "valid rc override",
-			config: &StandaloneConfig{
-				InitSystemOverride: "rc",
-			},
-			wantErr: nil,
-		},
-		{
-			name: "valid runit override",
-			config: &StandaloneConfig{
-				InitSystemOverride: "runit",
-			},
-			wantErr: nil,
-		},
-		{
-			name: "invalid init system",
-			config: &StandaloneConfig{
-				InitSystemOverride: "invalid",
-			},
-			wantErr: ErrUnsupportedInitSystem,
 		},
 		{
 			name: "valid restart always",
