@@ -156,9 +156,11 @@ func (c *Customizer) StageMedia(ctx context.Context) error {
 	}
 	if platformInitrdBinary != "" {
 		c.logger.Info("Copying platform-initrd binary", "path", platformInitrdBinary)
+		// Fatal (#353): CopyPlatformInitrdBinary refuses a missing binary
+		// (#48), and warning past its error here shipped the media without
+		// the binary that unlocks the root disk.
 		if err := c.CopyPlatformInitrdBinary(ctx, platformInitrdBinary); err != nil {
-			// This is critical for boot - log the error but try to continue
-			c.logger.Warn("Failed to copy platform-initrd binary", "error", err)
+			return &WrappedError{Msg: "failed to copy platform-initrd binary", Err: err}
 		}
 	}
 
@@ -179,20 +181,24 @@ func (c *Customizer) StageMedia(ctx context.Context) error {
 		return &WrappedError{Msg: "failed to bundle platform config", Err: err}
 	}
 
-	// Copy CA bundle for client trust store (secure delivery via ISO)
+	// Copy CA bundle for client trust store (secure delivery via ISO).
+	// Unset means none is bundled; a named bundle that cannot be staged
+	// fails the build (#353), since the node would otherwise boot without
+	// the trust anchor the build asked for.
 	if c.config.Platform.CABundlePath != "" {
 		c.logger.Info("Bundling CA certificate bundle")
 		if err := c.CopyCABundle(ctx, c.config.Platform.CABundlePath); err != nil {
-			c.logger.Warn("Failed to bundle CA certificate", "error", err)
+			return &WrappedError{Msg: "failed to bundle CA certificate", Err: err}
 		}
 	}
 
-	// Copy objcopy binary if specified
+	// Copy the objcopy binary when the build names one. The default
+	// ("objcopy") means the target's own and stages nothing; a named binary
+	// that cannot be staged fails the build (#353).
 	if c.config.Platform.ObjcopyBinary != "" && c.config.Platform.ObjcopyBinary != "objcopy" {
 		c.logger.Info("Copying objcopy binary")
 		if err := c.copyObjcopyBinary(ctx, c.config.Platform.ObjcopyBinary); err != nil {
-			// Log warning but don't fail - objcopy is optional
-			c.logger.Warn("Failed to copy objcopy binary", "error", err)
+			return &WrappedError{Msg: "failed to copy objcopy binary", Err: err}
 		}
 	}
 
