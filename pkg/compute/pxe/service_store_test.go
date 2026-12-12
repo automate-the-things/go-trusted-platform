@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ipxe"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -103,4 +104,63 @@ func TestService_DeviceStoreLoadFailureRefusesInitialize(t *testing.T) {
 	assert.False(t, svc.IsRunning())
 	_, err = svc.ListDevices(context.Background(), nil)
 	assert.Error(t, err, "the service stays uninitialized")
+}
+
+// newStoreBackedTestService builds a service on kv through
+// NewServiceWithStore and marks it initialized with the no-op VLAN
+// integration, as initializeTestService does for the in-memory one.
+func newStoreBackedTestService(t *testing.T, kv DeviceKV) Service {
+	t.Helper()
+	svc, err := NewServiceWithStore(context.Background(), kv, WithLogger(logging.DefaultLogger()))
+	require.NoError(t, err)
+	impl, ok := svc.(*service)
+	require.True(t, ok)
+	impl.vlanManager = NewNoopVLANIntegration(testNetPlan)
+	impl.config = createTestConfig()
+	impl.initialized.Store(true)
+	return svc
+}
+
+// TestNewServiceWithStore_DevicesSurviveRestart registers and quarantines a
+// device through the service, rebuilds the service on the same store (a
+// simulated restart) and finds the device by ID and MAC in the same state.
+func TestNewServiceWithStore_DevicesSurviveRestart(t *testing.T) {
+	ctx := context.Background()
+	kv := newMemDeviceKV()
+
+	svc := newStoreBackedTestService(t, kv)
+	dev, err := svc.RegisterDevice(ctx, "00:11:22:33:44:a1", "port-a1")
+	require.NoError(t, err)
+	require.NoError(t, svc.QuarantineDevice(ctx, dev.ID, "bad attestation"))
+
+	restarted := newStoreBackedTestService(t, kv)
+	got, err := restarted.GetDevice(ctx, dev.ID)
+	require.NoError(t, err)
+	assert.Equal(t, StateQuarantined, got.State)
+	assert.Equal(t, "port-a1", got.PortID)
+
+	byMAC, err := restarted.GetDeviceByMAC(ctx, "00:11:22:33:44:a1")
+	require.NoError(t, err)
+	assert.Equal(t, dev.ID, byMAC.ID)
+
+	_, err = restarted.RegisterDevice(ctx, "00:11:22:33:44:a1", "port-a2")
+	assert.Error(t, err, "a restarted service must refuse a MAC the store already holds")
+}
+
+// TestNewServiceWithStore_NilKV refuses a nil store.
+func TestNewServiceWithStore_NilKV(t *testing.T) {
+	_, err := NewServiceWithStore(context.Background(), nil)
+	assert.Error(t, err)
+}
+
+// TestNewServiceWithStore_StoreWinsOverStateManagerOption keeps the durable
+// manager when a caller also passes WithStateManager.
+func TestNewServiceWithStore_StoreWinsOverStateManagerOption(t *testing.T) {
+	mem := NewStateManager()
+	svc, err := NewServiceWithStore(context.Background(), newMemDeviceKV(), WithStateManager(mem))
+	require.NoError(t, err)
+	impl, ok := svc.(*service)
+	require.True(t, ok)
+	assert.NotSame(t, mem, impl.stateManager)
+	assert.NotNil(t, impl.stateManager.kv)
 }

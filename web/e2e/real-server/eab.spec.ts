@@ -210,6 +210,8 @@ test.describe('EAB credentials', () => {
         await qr.click();
         const qrResp = await shown;
         expect(qrResp.ok(), `GetCredentialQRCode answers ok: ${await refusalText(qrResp)}`).toBe(true);
+        // The page asks for the image at 256 pixels.
+        expect(new URL(qrResp.url()).searchParams.get('size'), 'the QR code is asked for at 256 pixels').toBe('256');
         const body = unwrapPayload<{ qrCode?: string; contentType?: string }>(await qrResp.json());
         await expect(adminPage.getByTestId('eab-qrcode')).toHaveAttribute(
           'src',
@@ -280,6 +282,72 @@ test.describe('EAB credentials', () => {
     }
   });
 
+  test('Mark used is gated, and marks a fresh credential USED on the server and on the page', async ({
+    adminPage,
+    sdk,
+    tenant,
+  }) => {
+    const sent = eabRequests(adminPage);
+    await adminPage.goto('/ca/eab');
+
+    const open = adminPage.getByRole('button', { name: 'Create', exact: true });
+    if (!(await assertGate(sdk, open, CREATE_OP))) {
+      await assertWithheld(adminPage, open, sent, 'POST /api/v1/eab/credentials');
+      return;
+    }
+    await open.click();
+    await adminPage.getByLabel('Profile ID').fill('1');
+    await adminPage.getByLabel('Tenant ID (optional)', { exact: true }).fill(tenant.id);
+    await adminPage.getByLabel('Expires in (seconds)').fill('3600');
+    const answered = apiResponse(adminPage, 'POST', /^\/api\/v1\/eab\/credentials$/);
+    await adminPage.getByRole('button', { name: 'Create credential' }).click();
+    const resp = await answered;
+    expect(resp.ok(), `CreateCredential answers ok: ${await refusalText(resp)}`).toBe(true);
+    const created = unwrapPayload<{ credential?: { id: number; keyId: string } }>(await resp.json());
+    const id = created.credential?.id ?? 0;
+    const keyId = created.credential?.keyId ?? '';
+    await adminPage.getByRole('button', { name: 'Done' }).click();
+
+    const view = adminPage.getByRole('button', { name: `View ${keyId}` });
+    if (!(await assertGate(sdk, view, GET_OP))) {
+      // Mark used lives on the detail panel, which View opens.
+      await assertWithheld(adminPage, view, sent, `GET /api/v1/eab/credentials/${id}`);
+      return;
+    }
+    await view.click();
+    await expect(adminPage.getByTestId('eab-detail')).toContainText('ACTIVE');
+
+    const markUsedButton = adminPage.getByRole('button', { name: 'Mark used' });
+    if (!(await assertGate(sdk, markUsedButton, USED_OP))) {
+      await assertWithheld(adminPage, markUsedButton, sent, `POST /api/v1/eab/credentials/${id}/used`);
+      return;
+    }
+    adminPage.on('dialog', (d) => void d.accept());
+    const used = apiResponse(adminPage, 'POST', new RegExp(`^/api/v1/eab/credentials/${id}/used$`));
+    await markUsedButton.click();
+    const usedResp = await used;
+    expect(usedResp.ok(), `MarkCredentialUsed answers ok: ${await refusalText(usedResp)}`).toBe(true);
+
+    // The server persisted it, and the panel and the row show it.
+    const afterUsed = await sdk.eab.get(id);
+    expect(afterUsed.success, 'GetCredential reads the used credential back').toBe(true);
+    expect(String((afterUsed.data?.credential as { status?: unknown } | undefined)?.status ?? '')).toMatch(/USED$/);
+    await expect(adminPage.getByTestId('eab-detail')).toContainText('USED');
+    await expect(markUsedButton).toBeDisabled();
+    await expect(adminPage.getByRole('row').filter({ hasText: keyId })).toContainText('USED');
+    // A used credential cannot be revoked.
+    await expect(adminPage.getByRole('button', { name: `Revoke ${keyId}` })).toBeDisabled();
+
+    // Leave nothing behind when Delete is offered.
+    const del = adminPage.getByRole('button', { name: `Delete ${keyId}` });
+    if (await assertGate(sdk, del, DELETE_OP)) {
+      const deleted = apiResponse(adminPage, 'DELETE', new RegExp(`^/api/v1/eab/credentials/${id}$`));
+      await del.click();
+      const deleteResp = await deleted;
+      expect(deleteResp.ok(), `DeleteCredential answers ok: ${await refusalText(deleteResp)}`).toBe(true);
+    }
+  });
+
   test('Create refuses a missing or invalid Profile ID and shows no HMAC key', async ({ adminPage, sdk }) => {
     const sent = eabRequests(adminPage);
     await adminPage.goto('/ca/eab');
@@ -327,6 +395,72 @@ test.describe('EAB credentials', () => {
     expect(body.valid ?? false).toBe(false);
     await expect(adminPage.getByTestId('eab-validate-result')).toHaveText(body.errorMessage || 'Invalid');
     await expect(adminPage.getByText('bm90LWEtcmVhbC1rZXk')).toHaveCount(0);
+  });
+
+  test('validate says a fresh credential is valid with the HMAC key Create showed once', async ({
+    adminPage,
+    sdk,
+    tenant,
+  }) => {
+    const sent = eabRequests(adminPage);
+    await adminPage.goto('/ca/eab');
+
+    const open = adminPage.getByRole('button', { name: 'Create', exact: true });
+    if (!(await assertGate(sdk, open, CREATE_OP))) {
+      await assertWithheld(adminPage, open, sent, 'POST /api/v1/eab/credentials');
+      return;
+    }
+    await open.click();
+    await adminPage.getByLabel('Profile ID').fill('1');
+    await adminPage.getByLabel('Tenant ID (optional)', { exact: true }).fill(tenant.id);
+    await adminPage.getByLabel('Expires in (seconds)').fill('3600');
+    const answered = apiResponse(adminPage, 'POST', /^\/api\/v1\/eab\/credentials$/);
+    await adminPage.getByRole('button', { name: 'Create credential' }).click();
+    const resp = await answered;
+    expect(resp.ok(), `CreateCredential answers ok: ${await refusalText(resp)}`).toBe(true);
+    const created = unwrapPayload<{ credential?: { id: number; keyId: string; hmacKey?: string } }>(
+      await resp.json(),
+    );
+    const id = created.credential?.id ?? 0;
+    const keyId = created.credential?.keyId ?? '';
+    const hmacKey = created.credential?.hmacKey ?? '';
+    expect(hmacKey, 'CreateCredential answers the HMAC key once').not.toBe('');
+    await expect(adminPage.getByTestId('eab-hmac-key')).toHaveText(hmacKey);
+    await adminPage.getByRole('button', { name: 'Done' }).click();
+    await expect(adminPage.getByTestId('eab-hmac-key')).toHaveCount(0);
+
+    const form = adminPage.getByTestId('eab-validate');
+    await form.getByLabel('Key ID').fill(keyId);
+    await form.getByLabel('HMAC key').fill(hmacKey);
+    const validate = adminPage.getByRole('button', { name: 'Validate', exact: true });
+    if (await assertGate(sdk, validate, VALIDATE_OP)) {
+      const checked = apiResponse(adminPage, 'POST', /^\/api\/v1\/eab\/credentials\/validate$/);
+      await validate.click();
+      const checkedResp = await checked;
+      expect(checkedResp.ok(), `ValidateCredential answers ok: ${await refusalText(checkedResp)}`).toBe(true);
+      const body = unwrapPayload<{ valid?: boolean; errorMessage?: string }>(await checkedResp.json());
+      expect(body.valid, `the fresh credential is valid: ${body.errorMessage ?? ''}`).toBe(true);
+      await expect(adminPage.getByTestId('eab-validate-result')).toHaveText('Valid');
+      // The key stays in the password field; the page never prints it.
+      await expect(adminPage.getByText(hmacKey)).toHaveCount(0);
+
+      // Validating does not use the credential up: the server still has it ACTIVE.
+      const after = await sdk.eab.get(id);
+      expect(after.success, 'GetCredential reads the validated credential back').toBe(true);
+      expect(String((after.data?.credential as { status?: unknown } | undefined)?.status ?? '')).toMatch(/ACTIVE$/);
+    } else {
+      await assertWithheld(adminPage, validate, sent, 'POST /api/v1/eab/credentials/validate');
+    }
+
+    // Leave nothing behind when Delete is offered.
+    const del = adminPage.getByRole('button', { name: `Delete ${keyId}` });
+    if (await assertGate(sdk, del, DELETE_OP)) {
+      adminPage.on('dialog', (d) => void d.accept());
+      const deleted = apiResponse(adminPage, 'DELETE', new RegExp(`^/api/v1/eab/credentials/${id}$`));
+      await del.click();
+      const deleteResp = await deleted;
+      expect(deleteResp.ok(), `DeleteCredential answers ok: ${await refusalText(deleteResp)}`).toBe(true);
+    }
   });
 
   test('cleanup of expired credentials is gated, and shows the count the server answered', async ({

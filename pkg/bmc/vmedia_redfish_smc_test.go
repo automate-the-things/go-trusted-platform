@@ -20,8 +20,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
 const smcLicenseErrorBody = `{
@@ -47,7 +45,7 @@ func newSmcTestClient(t *testing.T, server *httptest.Server) *redfishClient {
 			httpClient: server.Client(),
 			baseURL:    server.URL,
 			username:   "admin",
-			password:   memguard.NewMemoryEnclaveFromString("admin"),
+			password:   NewSecretFromString("admin"),
 			logger:     logger,
 		},
 	}

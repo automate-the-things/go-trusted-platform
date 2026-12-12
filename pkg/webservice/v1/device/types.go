@@ -106,6 +106,10 @@ type ProfileRequest struct {
 	// device's hardware EK. A non-empty value must parse as a PEM
 	// X.509 certificate or the request is rejected with 400.
 	EKCert string `json:"ek_cert,omitempty"`
+	// EKFirstUse marks a profile whose node's EK is not known: config
+	// delivery accepts the first EK the node presents, pins it and clears
+	// the flag. Only the admin-gated routes take it.
+	EKFirstUse bool `json:"ek_first_use,omitempty"`
 	// MACAddress is the exact MAC address for non-TPM device identification.
 	MACAddress string `json:"mac_address,omitempty"`
 	// Config is the full merged platform config delivered to the device.
@@ -220,6 +224,9 @@ type ProfileFullResponse struct {
 	// material (an X.509 certificate carrying no secrets), so exposing
 	// it lets operators audit which certificate is prestaged.
 	EKCert string `json:"ek_cert,omitempty"`
+	// EKFirstUse reports that the profile still waits for its node's first
+	// EK; it clears when config delivery pins one.
+	EKFirstUse bool `json:"ek_first_use,omitempty"`
 	// MACAddress is the exact MAC address bound to this profile.
 	MACAddress string `json:"mac_address,omitempty"`
 	// Config is the full merged platform config for this device.

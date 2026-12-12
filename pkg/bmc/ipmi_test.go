@@ -29,7 +29,7 @@ func TestIPMIClientFactory_NewClient(t *testing.T) {
 
 	t.Run("valid config", func(t *testing.T) {
 		cfg := &Config{
-			Address:  "192.168.1.100",
+			Address:  "192.0.2.100",
 			Port:     623,
 			Username: "admin",
 			Password: "secret",
@@ -85,7 +85,7 @@ func TestIPMIClientFactory_NewClient(t *testing.T) {
 func TestIPMIClient_ClosedState(t *testing.T) {
 	factory := NewIPMIClientFactory(slog.Default())
 	cfg := &Config{
-		Address:  "192.168.1.100",
+		Address:  "192.0.2.100",
 		Port:     623,
 		Username: "admin",
 		Password: "secret",
@@ -213,7 +213,7 @@ func TestIPMIClient_ClosedState(t *testing.T) {
 func TestIPMIClient_MountISO_EmptyURL(t *testing.T) {
 	factory := NewIPMIClientFactory(slog.Default())
 	cfg := &Config{
-		Address:  "192.168.1.100",
+		Address:  "192.0.2.100",
 		Port:     623,
 		Username: "admin",
 		Password: "secret",
@@ -313,7 +313,7 @@ func TestIPMIClient_VirtualMediaStatus_NotConnected(t *testing.T) {
 func TestIPMIClient_SetBootDevice_InvalidDevice(t *testing.T) {
 	factory := NewIPMIClientFactory(slog.Default())
 	cfg := &Config{
-		Address:  "192.168.1.100",
+		Address:  "192.0.2.100",
 		Port:     623,
 		Username: "admin",
 		Password: "secret",

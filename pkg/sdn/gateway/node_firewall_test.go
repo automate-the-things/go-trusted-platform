@@ -116,8 +116,8 @@ func newTestRuntime() *GatewayRuntime {
 		{Name: zone.ZoneBackup, IsolateFrom: []zone.Zone{zone.ZoneControlPlane}},
 	}
 	networks := map[zone.Zone]zoneflows.NetworkSummary{
-		zone.ZoneControlPlane: {VLAN: 100, Subnet: "10.0.100.0/24"},
-		zone.ZoneBackup:       {VLAN: 200, Subnet: "10.0.200.0/24"},
+		zone.ZoneControlPlane: {VLAN: 100, Subnet: "192.0.2.0/24"},
+		zone.ZoneBackup:       {VLAN: 200, Subnet: "198.51.100.0/24"},
 	}
 	return &GatewayRuntime{
 		Controller: &fakeFlowController{},
@@ -159,7 +159,7 @@ func natGatewayConfig() *GatewayConfig {
 			PortRangeStart: 1024,
 			PortRangeEnd:   65535,
 			MaxSessions:    1000,
-			InternalCIDR:   "10.0.100.0/24",
+			InternalCIDR:   "192.0.2.0/24",
 		},
 		Runtime: newTestRuntime(),
 	}

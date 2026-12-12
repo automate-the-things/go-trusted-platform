@@ -24,7 +24,7 @@ import (
 
 func dryRunSELConfig() *BootstrapConfig {
 	return &BootstrapConfig{
-		Deployer:    DeployerConfig{NetbootMediaDir: fleetMedia, Host: "10.4.6.91"},
+		Deployer:    DeployerConfig{NetbootMediaDir: fleetMedia, Host: "203.0.113.91"},
 		Environment: testEnvironment(),
 		Platform:    PlatformGlobalConfig{Domain: "test.local"},
 		Nodes: []NodeConfig{{
