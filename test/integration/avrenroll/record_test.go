@@ -66,6 +66,7 @@ func completeRecord(t *testing.T) *RunRecord {
 		PlatformCommit:    "e26688f647",
 		BoardID:           "atmega4809-bench-01",
 		CryptoTier:        "software",
+		DeviceClass:       "avr",
 		DICEDeviceID:      "3f2a",
 		FWHash:            "9c1d",
 		SecurityLevel:     "notSecure",
@@ -107,6 +108,12 @@ func TestRunRecord_WriteWritesRunJSONAndChain(t *testing.T) {
 	if got["chain_sha256"] != hex.EncodeToString(sum[:]) {
 		t.Fatalf("chain_sha256 = %v, want the SHA-256 of %s", got["chain_sha256"], ChainFile)
 	}
+	if RunRecordSchema != 2 {
+		t.Fatalf("RunRecordSchema = %d, want 2 (device_class added)", RunRecordSchema)
+	}
+	if got["device_class"] != "avr" {
+		t.Fatalf("device_class = %v, want avr", got["device_class"])
+	}
 	if got["schema"] != float64(RunRecordSchema) {
 		t.Fatalf("schema = %v, want %d", got["schema"], RunRecordSchema)
 	}
@@ -114,7 +121,7 @@ func TestRunRecord_WriteWritesRunJSONAndChain(t *testing.T) {
 		t.Fatalf("allow_not_secure = %v, want true", got["allow_not_secure"])
 	}
 	for _, key := range []string{
-		"platform_commit", "board_id", "crypto_tier", "dice_device_id",
+		"platform_commit", "board_id", "crypto_tier", "device_class", "dice_device_id",
 		"fw_hash", "security_level", "acme_order_url", "identifier",
 		"certificate_serial", "subject", "not_before", "not_after",
 	} {
@@ -160,6 +167,7 @@ func TestRunRecord_WriteRefusesEmptyRequiredField(t *testing.T) {
 		"platform_commit":    func(r *RunRecord) { r.PlatformCommit = "" },
 		"board_id":           func(r *RunRecord) { r.BoardID = "" },
 		"crypto_tier":        func(r *RunRecord) { r.CryptoTier = "" },
+		"device_class":       func(r *RunRecord) { r.DeviceClass = "" },
 		"dice_device_id":     func(r *RunRecord) { r.DICEDeviceID = "" },
 		"fw_hash":            func(r *RunRecord) { r.FWHash = "" },
 		"security_level":     func(r *RunRecord) { r.SecurityLevel = "" },

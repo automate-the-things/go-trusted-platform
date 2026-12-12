@@ -35,7 +35,7 @@ import (
 // RunRecordSchema is the layout version of run.json. The layout is the
 // contract with trusted-firmware's bench lane: a field renamed or removed
 // raises the number.
-const RunRecordSchema = 1
+const RunRecordSchema = 2
 
 // File names Write produces in the output directory.
 const (
@@ -72,8 +72,11 @@ type RunRecord struct {
 	PlatformCommit string `json:"platform_commit"`
 	BoardID        string `json:"board_id"`
 	CryptoTier     string `json:"crypto_tier"`
-	DICEDeviceID   string `json:"dice_device_id"`
-	FWHash         string `json:"fw_hash"`
+	// DeviceClass is the device profile's MCU device class the board
+	// enrolled as (avr for this bench); added in schema 2.
+	DeviceClass  string `json:"device_class"`
+	DICEDeviceID string `json:"dice_device_id"`
+	FWHash       string `json:"fw_hash"`
 	// SecurityLevel is the DICE security level the board reported.
 	SecurityLevel string `json:"security_level"`
 	// AllowNotSecure is the device-attest.allow-not-secure setting the
@@ -152,6 +155,7 @@ func (r *RunRecord) check() error {
 		{"platform_commit", r.PlatformCommit == ""},
 		{"board_id", r.BoardID == ""},
 		{"crypto_tier", r.CryptoTier == ""},
+		{"device_class", r.DeviceClass == ""},
 		{"dice_device_id", r.DICEDeviceID == ""},
 		{"fw_hash", r.FWHash == ""},
 		{"security_level", r.SecurityLevel == ""},
