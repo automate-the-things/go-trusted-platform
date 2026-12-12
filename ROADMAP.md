@@ -120,6 +120,10 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **plugin-commands** — plugin command tables rendered in `platformctl` — DC: [docs/plugin-commands/](docs/plugin-commands/README.md) — open
 - **plugin-marketplace** — signed catalog records published and searched on the network, with no price, payment or token — DC: [docs/plugin-marketplace/](docs/plugin-marketplace/README.md) — open
 - **hosted-offerings** — a provider's offering consumed only after the consumer's Verifier affirms the node and the launch measurement — DC: [docs/hosted-offerings/](docs/hosted-offerings/README.md) — open
+- **vtpm** — each attestable VM's vTPM run by the go-xkms supervisor through the go-quicbaas SDK, encrypted state, a 0700 bundle root, no plaintext private key; gtp's own swtpm package removed — [#3073](../../issues/3073) — blocked: waits on the go-xkms `vtpm-instances` and `vtpm-state-package` tags re-exported by go-quicbaas `vtpm-reexport`
+- **vtpm-host-binding** — every VM quote returned with the host's binding quote; vTPM EK certificates only through go-xkms `vtpm-ek-issuance` — [#3074](../../issues/3074) — blocked: waits on the go-xkms `vtpm-ek-issuance` and `virtual-tpm-appraisal` tags
+- **vtpm-migration** — a vTPM guest migrates only to a destination go-xkms appraised at an equal or higher class; the source destroys its state and the EK certificate is reissued — [#3075](../../issues/3075) — blocked: waits on the go-xkms `vtpm-state-package` tag and on vtpm-host-binding
+- **in-guest-vtpm** — SEV-SNP guests from one measured IGVM image with the SVSM vTPM, ephemeral state; recorded evidence first, then an SNP host — [#3076](../../issues/3076) — blocked: waits on go-xkms `confidential-vm-appraisal`, KVM planes upstream, and SNP hardware for live acceptance
 
 ## Future
 - **p2p** — the platform's part of the letstrust.net peer-to-peer network, the free tier; plan, ownership and order in docs/p2p/ — [#2577](../../issues/2577) — open
