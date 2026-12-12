@@ -33,8 +33,8 @@ const coveredRows: Array<[string, string]> = [
 ]
 
 // #2039 slice 2: the five IPMI user operations the BMC page adds. The
-// certificate writes (ReplaceWebCertificate, EnrollBMC, RestoreFactoryCert)
-// stay missing until the certificate trust transition lands.
+// certificate writes EnrollBMC, ReplaceWebCertificate and RestoreFactoryCert
+// move the BMC trust (#2040) and are covered.
 const userRows: Array<[string, string]> = [
   ['ListUsers', `GET ${base}/users`],
   ['CreateUser', `POST ${base}/users`],
@@ -43,15 +43,19 @@ const userRows: Array<[string, string]> = [
   ['SetUserPrivilege', `PUT ${base}/users/{slot:[0-9]+}/privilege`],
 ]
 
-function rowFor(op: string, route: string): string {
-  return `| \`BMCService.${op}\` | \`${route}\` | ${page} | - | ${spec} | covered |`
+// #2039: the platformctl BMC view performs the 15 row operations through the
+// desktop daemon's BMC binding; the user operations have no platformctl view.
+const desktopView = '`BMC.svelte`'
+
+function rowFor(op: string, route: string, platformctl = '-'): string {
+  return `| \`BMCService.${op}\` | \`${route}\` | ${page} | ${platformctl} | ${spec} | covered |`
 }
 
 describe('coverage matrix: BMCService (#2039 scope, #2430)', () => {
-  it('lists the 15 row #2039 operations as covered by the real-server BMC spec', () => {
+  it('lists the 15 row #2039 operations as covered by the real-server BMC spec and the platformctl BMC view', () => {
     expect(coveredRows).toHaveLength(15)
     for (const [op, route] of coveredRows) {
-      expect(matrix.filter((line) => line === rowFor(op, route)), op).toHaveLength(1)
+      expect(matrix.filter((line) => line === rowFor(op, route, desktopView)), op).toHaveLength(1)
     }
   })
 
@@ -61,16 +65,31 @@ describe('coverage matrix: BMCService (#2039 scope, #2430)', () => {
     }
   })
 
-  it('keeps the factory certificate restore missing', () => {
-    expect(
-      matrix.filter(
-        (line) => line === `| \`BMCService.RestoreFactoryCert\` | \`POST ${base}/cert/restore\` | - | - | - | missing |`,
-      ),
-    ).toHaveLength(1)
+  it('lists ReplaceWebCertificate as covered by the real-server BMC spec (#2040)', () => {
+    const row = rowFor('ReplaceWebCertificate', `PUT ${base}/cert`)
+    expect(matrix.filter((line) => line === row)).toHaveLength(1)
+  })
+
+  it('lists RestoreFactoryCert as covered by the real-server BMC spec (#2040)', () => {
+    const row = rowFor('RestoreFactoryCert', `POST ${base}/cert/restore`)
+    expect(matrix.filter((line) => line === row)).toHaveLength(1)
+  })
+
+  it('lists EnrollBMC as covered by the real-server BMC spec (#2040)', () => {
+    const row = rowFor('EnrollBMC', `POST ${base}/enroll`)
+    expect(matrix.filter((line) => line === row)).toHaveLength(1)
+  })
+
+  it('lists EnableUser and DisableUser as covered by the real-server BMC spec (#2040)', () => {
+    for (const [op, route] of [
+      ['EnableUser', `POST ${base}/users/{slot}/enable`],
+      ['DisableUser', `POST ${base}/users/{slot}/disable`],
+    ] as const) {
+      expect(matrix.filter((line) => line === rowFor(op, route)), op).toHaveLength(1)
+    }
     const slice = matrix.filter((line) => line.startsWith('3. **BMCService (2/2)'))
-    expect(slice).toEqual([
-      '3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert, User**: 5 operations (5 missing, 0 partial): ReplaceWebCertificate, EnrollBMC, RestoreFactoryCert, EnableUser, DisableUser.',
-    ])
+    expect(slice).toHaveLength(1)
+    expect(slice[0]).toContain('0 operations left')
   })
 
   it('counts the BMCService rows in the status summary', () => {
@@ -79,7 +98,7 @@ describe('coverage matrix: BMCService (#2039 scope, #2430)', () => {
     const partial = rows.filter((line) => line.endsWith('| partial |')).length
     const missing = rows.filter((line) => line.endsWith('| missing |')).length
     const summary = `| BMCService | ${rows.length} | ${covered} | ${partial} | ${missing} | 0 | 0 |`
-    expect(summary).toBe('| BMCService | 25 | 20 | 0 | 5 | 0 | 0 |')
+    expect(summary).toBe('| BMCService | 25 | 25 | 0 | 0 | 0 | 0 |')
     expect(matrix.filter((line) => line === summary)).toHaveLength(1)
   })
 
@@ -94,5 +113,7 @@ describe('coverage matrix: BMCService (#2039 scope, #2430)', () => {
     expect(fs.existsSync(bmcPage), 'src/app/(dashboard)/devices/bmc/page.tsx').toBe(true)
     const bmcSpec = path.resolve(process.cwd(), 'e2e/real-server/bmc.spec.ts')
     expect(fs.existsSync(bmcSpec), 'e2e/real-server/bmc.spec.ts').toBe(true)
+    const bmcView = path.resolve(process.cwd(), '..', 'cmd/platformctl/frontend/src/views/BMC.svelte')
+    expect(fs.existsSync(bmcView), 'cmd/platformctl/frontend/src/views/BMC.svelte').toBe(true)
   })
 })

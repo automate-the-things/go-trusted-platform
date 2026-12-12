@@ -11,11 +11,14 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
+//go:build nbd
+
 package container
 
 import (
 	"crypto/tls"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"strconv"
@@ -44,7 +47,7 @@ func (m *Manifest) nbdIdentities() []string {
 // newNBDServer builds the export server for the manifest's diskless-nbd
 // nodes. It returns nil when the manifest has none, so a container that
 // serves no such node needs no NBD configuration and opens no NBD port.
-func newNBDServer(config *ServerConfig, manifest *Manifest, logger *slog.Logger) (*nbd.Server, error) {
+func newNBDServer(config *ServerConfig, manifest *Manifest, logger *slog.Logger) (exportServer, error) {
 	identities := manifest.nbdIdentities()
 	if len(identities) == 0 {
 		return nil, nil
@@ -69,7 +72,7 @@ func newNBDServer(config *ServerConfig, manifest *Manifest, logger *slog.Logger)
 		return nil, err
 	}
 
-	return nbd.NewServer(nbd.Config{
+	server, err := nbd.NewServer(nbd.Config{
 		Certificate: certificate,
 		Anchor:      anchor,
 		Identities:  identities,
@@ -77,6 +80,41 @@ func newNBDServer(config *ServerConfig, manifest *Manifest, logger *slog.Logger)
 		VolumeSize:  config.NBD.VolumeSize,
 		Logger:      logger,
 	})
+	if err != nil {
+		// A nil *nbd.Server in the interface would read as a server.
+		return nil, err
+	}
+	return server, nil
+}
+
+// openExportFile opens path in the metadata area of hostname's export; its
+// size is the file's length. An export with no install is isNotInstalled.
+func openExportFile(config *ServerConfig, hostname, path string) (io.ReadCloser, int64, error) {
+	volumes, err := nbdVolumes(config)
+	if err != nil {
+		return nil, 0, err
+	}
+	file, err := nbd.OpenMetadataFile(volumes, hostname, path)
+	if err != nil {
+		return nil, 0, err
+	}
+	return file, file.Size, nil
+}
+
+// isNotInstalled reports an export that holds no install.
+func isNotInstalled(err error) bool {
+	var notInstalled nbd.ErrNotInstalled
+	return errors.As(err, &notInstalled)
+}
+
+// nbdServerArg is the kernel argument that tells a diskless-nbd node where
+// its export server listens.
+func nbdServerArg(config *ServerConfig) (string, error) {
+	addr, err := nbdServerAddr(config)
+	if err != nil {
+		return "", err
+	}
+	return addr.Arg(), nil
 }
 
 // nbdVolumes is the store behind the diskless-nbd exports, and the one place
@@ -155,4 +193,25 @@ func nbdServerAddr(config *ServerConfig) (nbd.ServerAddr, error) {
 		return nbd.ServerAddr{}, ErrNBDServerAddress{ListenAddr: listenAddr, Err: err}
 	}
 	return addr, nil
+}
+
+// validate checks the settings the export server cannot start without.
+// The volume size and identities are checked again by nbd.Config.
+func (c NBDConfig) validate() error {
+	if _, _, err := net.SplitHostPort(c.ListenAddr); err != nil {
+		return ErrInvalidServerConfig{Field: "nbd.listen_addr", Reason: "must be host:port"}
+	}
+	if c.VolumeSize <= 0 {
+		return ErrInvalidServerConfig{Field: "nbd.volume_size", Reason: "must be set when the manifest has a diskless-nbd node"}
+	}
+	if c.CAFile == "" {
+		return ErrInvalidServerConfig{Field: "nbd.ca_file", Reason: "must name the platform CA bundle"}
+	}
+	if c.CertFile == "" {
+		return ErrInvalidServerConfig{Field: "nbd.cert_file", Reason: "must not be empty"}
+	}
+	if c.KeyFile == "" {
+		return ErrInvalidServerConfig{Field: "nbd.key_file", Reason: "must not be empty"}
+	}
+	return nil
 }

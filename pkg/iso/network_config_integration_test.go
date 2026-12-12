@@ -40,20 +40,20 @@ func TestNetworkConfigGenerationFromDeviceProfile(t *testing.T) {
 			entities.DefaultEnrollmentNetwork: {
 				VLAN: 100,
 				DHCPPool: &entities.DHCPPoolConfig{
-					Network:    "10.0.100.0/24",
-					RangeStart: "10.0.100.10",
-					RangeEnd:   "10.0.100.250",
+					Network:    "192.0.2.0/24",
+					RangeStart: "192.0.2.10",
+					RangeEnd:   "192.0.2.250",
 					LeaseTime:  3600,
 				},
-				Gateway:    "10.0.100.1",
-				DNS:        []string{"10.0.100.2"},
+				Gateway:    "192.0.2.1",
+				DNS:        []string{"192.0.2.2"},
 				AuthMethod: entities.AuthMethodNone,
 				ACLs: []entities.ACLConfig{
 					{
 						Priority: 100,
 						Protocol: "tcp",
 						SrcIP:    "0.0.0.0/0",
-						DstIP:    "10.0.100.2/32",
+						DstIP:    "192.0.2.2/32",
 						DstPort:  443,
 						Action:   "allow",
 					},
@@ -61,9 +61,9 @@ func TestNetworkConfigGenerationFromDeviceProfile(t *testing.T) {
 			},
 			entities.DefaultPostEnrollmentNetwork: {
 				VLAN:       200,
-				StaticIP:   "10.0.200.50/24",
-				Gateway:    "10.0.200.1",
-				DNS:        []string{"10.0.200.2"},
+				StaticIP:   "198.51.100.50/24",
+				Gateway:    "198.51.100.1",
+				DNS:        []string{"198.51.100.2"},
 				AuthMethod: entities.AuthMethod802_1X,
 			},
 		},
@@ -74,15 +74,15 @@ func TestNetworkConfigGenerationFromDeviceProfile(t *testing.T) {
 		require.NotNil(t, config)
 
 		assert.Equal(t, uint16(100), config.VLAN)
-		assert.Equal(t, "10.0.100.1", config.Gateway)
-		assert.Contains(t, config.DNS, "10.0.100.2")
+		assert.Equal(t, "192.0.2.1", config.Gateway)
+		assert.Contains(t, config.DNS, "192.0.2.2")
 		assert.Equal(t, entities.AuthMethodNone, config.AuthMethod)
 
 		// Verify DHCP pool
 		require.NotNil(t, config.DHCPPool)
-		assert.Equal(t, "10.0.100.0/24", config.DHCPPool.Network)
-		assert.Equal(t, "10.0.100.10", config.DHCPPool.RangeStart)
-		assert.Equal(t, "10.0.100.250", config.DHCPPool.RangeEnd)
+		assert.Equal(t, "192.0.2.0/24", config.DHCPPool.Network)
+		assert.Equal(t, "192.0.2.10", config.DHCPPool.RangeStart)
+		assert.Equal(t, "192.0.2.250", config.DHCPPool.RangeEnd)
 
 		// Verify ACLs
 		assert.Len(t, config.ACLs, 1)
@@ -95,9 +95,9 @@ func TestNetworkConfigGenerationFromDeviceProfile(t *testing.T) {
 		require.NotNil(t, config)
 
 		assert.Equal(t, uint16(200), config.VLAN)
-		assert.Equal(t, "10.0.200.50/24", config.StaticIP)
-		assert.Equal(t, "10.0.200.1", config.Gateway)
-		assert.Contains(t, config.DNS, "10.0.200.2")
+		assert.Equal(t, "198.51.100.50/24", config.StaticIP)
+		assert.Equal(t, "198.51.100.1", config.Gateway)
+		assert.Contains(t, config.DNS, "198.51.100.2")
 		assert.Equal(t, entities.AuthMethod802_1X, config.AuthMethod)
 	})
 
@@ -112,7 +112,7 @@ func TestNetworkConfigGenerationFromDeviceProfile(t *testing.T) {
 		// Verify YAML contains expected fields
 		yamlStr := string(data)
 		assert.Contains(t, yamlStr, "vlan: 100")
-		assert.Contains(t, yamlStr, "gateway: 10.0.100.1")
+		assert.Contains(t, yamlStr, "gateway: 192.0.2.1")
 	})
 }
 
@@ -133,13 +133,13 @@ func TestNetworkConfigEmbeddingInISO(t *testing.T) {
 		Networks: map[string]*entities.NetworkPhaseConfig{
 			entities.DefaultEnrollmentNetwork: {
 				VLAN:    100,
-				Gateway: "10.0.100.1",
-				DNS:     []string{"10.0.100.2"},
+				Gateway: "192.0.2.1",
+				DNS:     []string{"192.0.2.2"},
 			},
 			entities.DefaultPostEnrollmentNetwork: {
 				VLAN:    200,
-				Gateway: "10.0.200.1",
-				DNS:     []string{"10.0.200.2"},
+				Gateway: "198.51.100.1",
+				DNS:     []string{"198.51.100.2"},
 			},
 		},
 	}
@@ -267,7 +267,7 @@ func TestACLExtractionFromProfile(t *testing.T) {
 						Priority: 100,
 						Protocol: "tcp",
 						SrcIP:    "0.0.0.0/0",
-						DstIP:    "10.0.100.2/32",
+						DstIP:    "192.0.2.2/32",
 						DstPort:  443,
 						Action:   "allow",
 					},
@@ -275,15 +275,15 @@ func TestACLExtractionFromProfile(t *testing.T) {
 						Priority: 90,
 						Protocol: "udp",
 						SrcIP:    "0.0.0.0/0",
-						DstIP:    "10.0.100.2/32",
+						DstIP:    "192.0.2.2/32",
 						DstPort:  53,
 						Action:   "allow",
 					},
 					{
 						Priority: 80,
 						Protocol: "tcp",
-						SrcIP:    "192.168.0.0/16",
-						DstIP:    "10.0.100.2/32",
+						SrcIP:    "203.0.113.0/24",
+						DstIP:    "192.0.2.2/32",
 						DstPort:  22,
 						Action:   "deny",
 					},
@@ -311,7 +311,7 @@ func TestACLExtractionFromProfile(t *testing.T) {
 
 		// Verify third ACL (deny SSH from specific subnet)
 		assert.Equal(t, 80, acls[2].Priority)
-		assert.Equal(t, "192.168.0.0/16", acls[2].SrcIP)
+		assert.Equal(t, "203.0.113.0/24", acls[2].SrcIP)
 		assert.Equal(t, "deny", acls[2].Action)
 	})
 
@@ -331,13 +331,13 @@ func TestNetworkConfigWithDHCP(t *testing.T) {
 			entities.DefaultEnrollmentNetwork: {
 				VLAN: 100,
 				DHCPPool: &entities.DHCPPoolConfig{
-					Network:    "10.0.100.0/24",
-					RangeStart: "10.0.100.10",
-					RangeEnd:   "10.0.100.250",
+					Network:    "192.0.2.0/24",
+					RangeStart: "192.0.2.10",
+					RangeEnd:   "192.0.2.250",
 					LeaseTime:  3600,
 				},
-				Gateway: "10.0.100.1",
-				DNS:     []string{"10.0.100.2", "10.0.100.3"},
+				Gateway: "192.0.2.1",
+				DNS:     []string{"192.0.2.2", "192.0.2.3"},
 			},
 		},
 	}
@@ -348,9 +348,9 @@ func TestNetworkConfigWithDHCP(t *testing.T) {
 		require.NotNil(t, config.DHCPPool)
 
 		dhcp := config.DHCPPool
-		assert.Equal(t, "10.0.100.0/24", dhcp.Network)
-		assert.Equal(t, "10.0.100.10", dhcp.RangeStart)
-		assert.Equal(t, "10.0.100.250", dhcp.RangeEnd)
+		assert.Equal(t, "192.0.2.0/24", dhcp.Network)
+		assert.Equal(t, "192.0.2.10", dhcp.RangeStart)
+		assert.Equal(t, "192.0.2.250", dhcp.RangeEnd)
 		assert.Equal(t, 3600, dhcp.LeaseTime)
 	})
 
@@ -362,9 +362,9 @@ func TestNetworkConfigWithDHCP(t *testing.T) {
 		assert.NotEmpty(t, dnsmasqConfig)
 
 		// Verify dnsmasq config contains expected directives
-		assert.Contains(t, dnsmasqConfig, "dhcp-range=10.0.100.10,10.0.100.250,3600")
-		assert.Contains(t, dnsmasqConfig, "dhcp-option=option:router,10.0.100.1")
-		assert.Contains(t, dnsmasqConfig, "dhcp-option=option:dns-server,10.0.100.2")
+		assert.Contains(t, dnsmasqConfig, "dhcp-range=192.0.2.10,192.0.2.250,3600")
+		assert.Contains(t, dnsmasqConfig, "dhcp-option=option:router,192.0.2.1")
+		assert.Contains(t, dnsmasqConfig, "dhcp-option=option:dns-server,192.0.2.2")
 	})
 }
 
@@ -374,9 +374,9 @@ func TestNetworkConfigWithStaticIP(t *testing.T) {
 		Networks: map[string]*entities.NetworkPhaseConfig{
 			entities.DefaultPostEnrollmentNetwork: {
 				VLAN:     200,
-				StaticIP: "10.0.200.50/24",
-				Gateway:  "10.0.200.1",
-				DNS:      []string{"10.0.200.2"},
+				StaticIP: "198.51.100.50/24",
+				Gateway:  "198.51.100.1",
+				DNS:      []string{"198.51.100.2"},
 			},
 		},
 	}
@@ -385,8 +385,8 @@ func TestNetworkConfigWithStaticIP(t *testing.T) {
 		config := generateNetworkConfigFromProfile(profile.GetPostEnrollmentNetworkConfig())
 		require.NotNil(t, config)
 
-		assert.Equal(t, "10.0.200.50/24", config.StaticIP)
-		assert.Equal(t, "10.0.200.1", config.Gateway)
+		assert.Equal(t, "198.51.100.50/24", config.StaticIP)
+		assert.Equal(t, "198.51.100.1", config.Gateway)
 		assert.Len(t, config.DNS, 1)
 	})
 
@@ -401,9 +401,9 @@ func TestNetworkConfigWithStaticIP(t *testing.T) {
 		assert.Contains(t, networkdConfig, "[Match]")
 		assert.Contains(t, networkdConfig, "Name=eth0")
 		assert.Contains(t, networkdConfig, "[Network]")
-		assert.Contains(t, networkdConfig, "Address=10.0.200.50/24")
-		assert.Contains(t, networkdConfig, "Gateway=10.0.200.1")
-		assert.Contains(t, networkdConfig, "DNS=10.0.200.2")
+		assert.Contains(t, networkdConfig, "Address=198.51.100.50/24")
+		assert.Contains(t, networkdConfig, "Gateway=198.51.100.1")
+		assert.Contains(t, networkdConfig, "DNS=198.51.100.2")
 	})
 }
 

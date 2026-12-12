@@ -34,6 +34,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **web** — the control panel served by `platformd` — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **avr-attestation** — the AVR attestation provider — [PR #700](../../pulls/700) — done
 - **sdk-javascript** — the TypeScript SDK for web applications — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
+- **remote-deploy** — remote agent deploy over QUIC, replacing SSH — [#2613](../../issues/2613) — done
 
 ## Now
 - **ipxe** — Raspberry Pi network boot and bootstrap on real hardware — [#685](../../issues/685) — open
@@ -69,7 +70,6 @@ The trusted-computing platform product and control plane: provisioning, node and
 ## Later
 - **gateway-supervisor** — the gateway services as one process each, process-class units under the go-quicbaas node agent, the zebra-role route owner and BGP graceful restart — [#1191](../../issues/1191) — open
 - **volume** — go-blockstore volumes on go-qrdb's volume pools, with the trust and workload wiring — [#90](../../issues/90) — open
-- **remote-deploy** — remote agent deploy over QUIC, replacing SSH — [#54](../../issues/54) — open
 - **pi-node-roles** — control-plane, compute and gateway templates for raspberrypi — [Raspberry Pi templates](configs/platform/templates/dedicated/raspberrypi/README.md) — open
 - **ha-raft-template** — the three-node control plane — [configs/platform/templates/README.md](configs/platform/templates/README.md) — open
 - **platform-agents** — the infrastructure operations profile: the platform's own agents for trusted computing, provisioning, fleet monitoring and upgrades, on the go-quicbaas profile seam; not started — [SPEC Features](docs/SPEC.md#features) — open
@@ -120,6 +120,10 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **plugin-commands** — plugin command tables rendered in `platformctl` — DC: [docs/plugin-commands/](docs/plugin-commands/README.md) — open
 - **plugin-marketplace** — signed catalog records published and searched on the network, with no price, payment or token — DC: [docs/plugin-marketplace/](docs/plugin-marketplace/README.md) — open
 - **hosted-offerings** — a provider's offering consumed only after the consumer's Verifier affirms the node and the launch measurement — DC: [docs/hosted-offerings/](docs/hosted-offerings/README.md) — open
+- **vtpm** — each attestable VM's vTPM run by the go-xkms supervisor through the go-quicbaas SDK, encrypted state, a 0700 bundle root, no plaintext private key; gtp's own swtpm package removed — [#3073](../../issues/3073) — blocked: waits on the go-xkms `vtpm-instances` and `vtpm-state-package` tags re-exported by go-quicbaas `vtpm-reexport`
+- **vtpm-host-binding** — every VM quote returned with the host's binding quote; vTPM EK certificates only through go-xkms `vtpm-ek-issuance` — [#3074](../../issues/3074) — blocked: waits on the go-xkms `vtpm-ek-issuance` and `virtual-tpm-appraisal` tags
+- **vtpm-migration** — a vTPM guest migrates only to a destination go-xkms appraised at an equal or higher class; the source destroys its state and the EK certificate is reissued — [#3075](../../issues/3075) — blocked: waits on the go-xkms `vtpm-state-package` tag and on vtpm-host-binding
+- **in-guest-vtpm** — SEV-SNP guests from one measured IGVM image with the SVSM vTPM, ephemeral state; recorded evidence first, then an SNP host — [#3076](../../issues/3076) — blocked: waits on go-xkms `confidential-vm-appraisal`, KVM planes upstream, and SNP hardware for live acceptance
 
 ## Future
 - **p2p** — the platform's part of the letstrust.net peer-to-peer network, the free tier; plan, ownership and order in docs/p2p/ — [#2577](../../issues/2577) — open

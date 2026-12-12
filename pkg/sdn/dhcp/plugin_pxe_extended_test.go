@@ -25,7 +25,7 @@ import (
 
 // TestPXEPlugin_SetArchitectureFilter_CreatesMap tests that SetArchitectureFilter creates the map if nil.
 func TestPXEPlugin_SetArchitectureFilter_CreatesMap(t *testing.T) {
-	nextServer := net.ParseIP("192.168.1.10")
+	nextServer := net.ParseIP("192.0.2.10")
 	bootFile := "pxelinux.0"
 
 	plugin, err := NewPXEPlugin(nextServer, bootFile)
@@ -47,7 +47,7 @@ func TestPXEPlugin_SetArchitectureFilter_CreatesMap(t *testing.T) {
 
 // TestPXEPlugin_GetClientArchitecture_DefaultValue tests default architecture when not specified.
 func TestPXEPlugin_GetClientArchitecture_DefaultValue(t *testing.T) {
-	nextServer := net.ParseIP("192.168.1.10")
+	nextServer := net.ParseIP("192.0.2.10")
 	bootFile := "pxelinux.0"
 
 	plugin, err := NewPXEPlugin(nextServer, bootFile)
@@ -107,7 +107,7 @@ func TestPXEPlugin_GetClientArchitecture_DefaultValue(t *testing.T) {
 
 // TestPXEPlugin_ShortArchitectureOption tests handling of short architecture option.
 func TestPXEPlugin_ShortArchitectureOption(t *testing.T) {
-	nextServer := net.ParseIP("192.168.1.10")
+	nextServer := net.ParseIP("192.0.2.10")
 	bootFile := "pxelinux.0"
 
 	plugin, err := NewPXEPlugin(nextServer, bootFile)
@@ -140,7 +140,7 @@ func TestPXEPlugin_ShortArchitectureOption(t *testing.T) {
 
 // TestPXEPlugin_IsPXEClient_EdgeCases tests edge cases in PXE client detection.
 func TestPXEPlugin_IsPXEClient_EdgeCases(t *testing.T) {
-	nextServer := net.ParseIP("192.168.1.10")
+	nextServer := net.ParseIP("192.0.2.10")
 	bootFile := "pxelinux.0"
 
 	plugin, err := NewPXEPlugin(nextServer, bootFile)
@@ -191,7 +191,7 @@ func TestPXEPlugin_IsPXEClient_EdgeCases(t *testing.T) {
 
 // TestPXEPlugin_GetBootFileForArch_NilFilters tests boot file retrieval with nil filters.
 func TestPXEPlugin_GetBootFileForArch_NilFilters(t *testing.T) {
-	nextServer := net.ParseIP("192.168.1.10")
+	nextServer := net.ParseIP("192.0.2.10")
 	bootFile := "pxelinux.0"
 
 	plugin, err := NewPXEPlugin(nextServer, bootFile)

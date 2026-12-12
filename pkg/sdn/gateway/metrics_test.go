@@ -46,11 +46,11 @@ func metricsSnapshot() *gwstate.Snapshot {
 		},
 		BGP: gwstate.BGPState{
 			Peers: []gwstate.BGPPeerState{{
-				Address: "10.255.0.2", ASN: 64512, State: "Established", UptimeSeconds: 3600,
+				Address: "203.0.113.2", ASN: 64512, State: "Established", UptimeSeconds: 3600,
 				PrefixesReceived: 120, PrefixesAccepted: 118, PrefixesSent: 2,
 				BFD: &gwstate.BFDState{State: "up", FailureTransitions: 4},
 			}, {
-				Address: "10.255.0.6", ASN: 64512, State: "Active",
+				Address: "203.0.113.6", ASN: 64512, State: "Active",
 			}},
 		},
 		Tunnels: []gwstate.TunnelState{{
@@ -110,8 +110,8 @@ func TestCollector_ExportsEverySection(t *testing.T) {
 	expected := `
 # HELP gatewayd_bgp_peer_established 1 when the BGP session is established, 0 otherwise.
 # TYPE gatewayd_bgp_peer_established gauge
-gatewayd_bgp_peer_established{asn="64512",gateway="node-01-gateway",peer="10.255.0.2"} 1
-gatewayd_bgp_peer_established{asn="64512",gateway="node-01-gateway",peer="10.255.0.6"} 0
+gatewayd_bgp_peer_established{asn="64512",gateway="node-01-gateway",peer="203.0.113.2"} 1
+gatewayd_bgp_peer_established{asn="64512",gateway="node-01-gateway",peer="203.0.113.6"} 0
 # HELP gatewayd_tunnel_up 1 when the tunnel link is up, 0 otherwise.
 # TYPE gatewayd_tunnel_up gauge
 gatewayd_tunnel_up{gateway="node-01-gateway",transport="ipsec",tunnel="gre-pri",uplink="isp-a"} 1
@@ -123,7 +123,7 @@ gatewayd_tunnel_up{gateway="node-01-gateway",transport="gre",tunnel="gre-alt",up
 	bfd := `
 # HELP gatewayd_bfd_failure_transitions_total BFD session failures since the session was created.
 # TYPE gatewayd_bfd_failure_transitions_total counter
-gatewayd_bfd_failure_transitions_total{gateway="node-01-gateway",peer="10.255.0.2"} 4
+gatewayd_bfd_failure_transitions_total{gateway="node-01-gateway",peer="203.0.113.2"} 4
 `
 	require.NoError(t, testutil.GatherAndCompare(registry, strings.NewReader(bfd),
 		"gatewayd_bfd_failure_transitions_total"), "only the peer that runs BFD reports one")
@@ -174,7 +174,7 @@ func TestCollector_AbsentSectionsEmitNoSeries(t *testing.T) {
 	t.Run("a peer without BFD emits no BFD series", func(t *testing.T) {
 		source.snap = &gwstate.Snapshot{
 			GatewayID: "bare",
-			BGP:       gwstate.BGPState{Peers: []gwstate.BGPPeerState{{Address: "10.255.0.2", State: "Idle"}}},
+			BGP:       gwstate.BGPState{Peers: []gwstate.BGPPeerState{{Address: "203.0.113.2", State: "Idle"}}},
 		}
 		count, err := testutil.GatherAndCount(registry, "gatewayd_bfd_session_up")
 		require.NoError(t, err)
