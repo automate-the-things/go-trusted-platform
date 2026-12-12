@@ -288,7 +288,10 @@ func buildChallengeMap(challenges []string, ca tcgEnrollmentCA) map[string]quicb
 // runs without attestation (Attest returns a typed error). OVS networking is
 // enabled only when the OVS socket was detected (ovsSocketPath non-empty),
 // mirroring the SDN service gating.
-func newComputeOrchestrator(logger *logging.Logger, a *app.App, ovsSocketPath string, vtpmSvc vtpm.VTPMService) (compute.Orchestrator, error) {
+// computeOrchestratorConfig builds the orchestrator configuration from the
+// app's `compute:` section. It starts no runtime, so tests can check what a
+// configuration yields.
+func computeOrchestratorConfig(a *app.App, ovsSocketPath string) *compute.OrchestratorConfig {
 	computeConfig := &compute.OrchestratorConfig{
 		Type:            compute.ComputeTypeContainer,
 		MaxInstances:    100,
@@ -311,7 +314,17 @@ func newComputeOrchestrator(logger *logging.Logger, a *app.App, ovsSocketPath st
 		computeConfig.AWS = a.ComputeConfig.AWS
 		computeConfig.GCP = a.ComputeConfig.GCP
 		computeConfig.Azure = a.ComputeConfig.Azure
+		// A configured work_dir replaces the system default, so a daemon
+		// that runs unprivileged keeps its compute state where it can write.
+		if a.ComputeConfig.WorkDir != "" {
+			computeConfig.WorkDir = a.ComputeConfig.WorkDir
+		}
 	}
+	return computeConfig
+}
+
+func newComputeOrchestrator(logger *logging.Logger, a *app.App, ovsSocketPath string, vtpmSvc vtpm.VTPMService) (compute.Orchestrator, error) {
+	computeConfig := computeOrchestratorConfig(a, ovsSocketPath)
 
 	// When the operator selects the local QEMU/VM provider, switch the
 	// orchestrator configuration to VM and fill the QEMU/OVMF fields the QEMU
@@ -1276,6 +1289,7 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 			ServiceRegistry:           svcRegistry,
 			TPM:                       App.TPM,
 			WebServiceConfig:          wsConfig,
+			Provisioning:              App.Provisioning,
 			WebAuthnConfig:            webauthnConfig,
 			FIDO2SDKClient:            fido2SDK,
 			TenantID:                  App.TenantID,

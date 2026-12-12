@@ -22,7 +22,7 @@ func TestPoolManager_ValidatePool(t *testing.T) {
 			pool: &Pool{
 				ID:   "pool-1",
 				Name: "test-pool",
-				CIDR: netip.MustParsePrefix("192.168.1.0/24"),
+				CIDR: netip.MustParsePrefix("192.0.2.0/24"),
 			},
 			wantErr: nil,
 		},
@@ -31,8 +31,8 @@ func TestPoolManager_ValidatePool(t *testing.T) {
 			pool: &Pool{
 				ID:      "pool-1",
 				Name:    "test-pool",
-				CIDR:    netip.MustParsePrefix("192.168.1.0/24"),
-				Gateway: netip.MustParseAddr("192.168.1.1"),
+				CIDR:    netip.MustParsePrefix("192.0.2.0/24"),
+				Gateway: netip.MustParseAddr("192.0.2.1"),
 			},
 			wantErr: nil,
 		},
@@ -45,7 +45,7 @@ func TestPoolManager_ValidatePool(t *testing.T) {
 			name: "missing ID",
 			pool: &Pool{
 				Name: "test-pool",
-				CIDR: netip.MustParsePrefix("192.168.1.0/24"),
+				CIDR: netip.MustParsePrefix("192.0.2.0/24"),
 			},
 			wantErr: ErrInvalidPoolID,
 		},
@@ -53,7 +53,7 @@ func TestPoolManager_ValidatePool(t *testing.T) {
 			name: "missing name",
 			pool: &Pool{
 				ID:   "pool-1",
-				CIDR: netip.MustParsePrefix("192.168.1.0/24"),
+				CIDR: netip.MustParsePrefix("192.0.2.0/24"),
 			},
 			wantErr: ErrInvalidPoolName,
 		},
@@ -70,8 +70,8 @@ func TestPoolManager_ValidatePool(t *testing.T) {
 			pool: &Pool{
 				ID:      "pool-1",
 				Name:    "test-pool",
-				CIDR:    netip.MustParsePrefix("192.168.1.0/24"),
-				Gateway: netip.MustParseAddr("10.0.0.1"),
+				CIDR:    netip.MustParsePrefix("192.0.2.0/24"),
+				Gateway: netip.MustParseAddr("198.51.100.1"),
 			},
 			wantErr: ErrInvalidGateway,
 		},
@@ -93,7 +93,7 @@ func TestPoolManager_InitializePool(t *testing.T) {
 	pool := &Pool{
 		ID:   "pool-1",
 		Name: "test-pool",
-		CIDR: netip.MustParsePrefix("192.168.1.0/24"),
+		CIDR: netip.MustParsePrefix("192.0.2.0/24"),
 	}
 
 	pm.InitializePool(pool)
@@ -126,11 +126,11 @@ func TestCalculatePoolSize(t *testing.T) {
 		want uint64
 	}{
 		// IPv4 tests
-		{"IPv4 /24", "192.168.1.0/24", 254},
-		{"IPv4 /25", "192.168.1.0/25", 126},
-		{"IPv4 /30", "192.168.1.0/30", 2},
-		{"IPv4 /31 point-to-point", "192.168.1.0/31", 2},
-		{"IPv4 /32 single host", "192.168.1.1/32", 1},
+		{"IPv4 /24", "192.0.2.0/24", 254},
+		{"IPv4 /25", "192.0.2.0/25", 126},
+		{"IPv4 /30", "192.0.2.0/30", 2},
+		{"IPv4 /31 point-to-point", "192.0.2.0/31", 2},
+		{"IPv4 /32 single host", "192.0.2.1/32", 1},
 		{"IPv4 /16", "192.168.0.0/16", 65534},
 		{"IPv4 /8", "10.0.0.0/8", 16777214},
 
@@ -169,11 +169,11 @@ func TestIPToOffset(t *testing.T) {
 		wantErr    error
 	}{
 		// IPv4 tests
-		{"IPv4 network address", "192.168.1.0/24", "192.168.1.0", 0, nil},
-		{"IPv4 first usable", "192.168.1.0/24", "192.168.1.1", 1, nil},
-		{"IPv4 middle", "192.168.1.0/24", "192.168.1.100", 100, nil},
-		{"IPv4 last usable", "192.168.1.0/24", "192.168.1.254", 254, nil},
-		{"IPv4 broadcast", "192.168.1.0/24", "192.168.1.255", 255, nil},
+		{"IPv4 network address", "192.0.2.0/24", "192.0.2.0", 0, nil},
+		{"IPv4 first usable", "192.0.2.0/24", "192.0.2.1", 1, nil},
+		{"IPv4 middle", "192.0.2.0/24", "192.0.2.100", 100, nil},
+		{"IPv4 last usable", "192.0.2.0/24", "192.0.2.254", 254, nil},
+		{"IPv4 broadcast", "192.0.2.0/24", "192.0.2.255", 255, nil},
 
 		// IPv6 tests
 		{"IPv6 first", "2001:db8::/120", "2001:db8::", 0, nil},
@@ -181,7 +181,7 @@ func TestIPToOffset(t *testing.T) {
 		{"IPv6 last", "2001:db8::/120", "2001:db8::ff", 255, nil},
 
 		// Error cases
-		{"IP not in pool", "192.168.1.0/24", "10.0.0.1", 0, ErrIPNotInPool},
+		{"IP not in pool", "192.0.2.0/24", "198.51.100.1", 0, ErrIPNotInPool},
 	}
 
 	for _, tt := range tests {
@@ -200,21 +200,21 @@ func TestIPToOffset(t *testing.T) {
 	}
 
 	t.Run("invalid CIDR", func(t *testing.T) {
-		_, err := IPToOffset(netip.Prefix{}, netip.MustParseAddr("192.168.1.1"))
+		_, err := IPToOffset(netip.Prefix{}, netip.MustParseAddr("192.0.2.1"))
 		if err != ErrInvalidCIDR {
 			t.Errorf("IPToOffset(invalid CIDR) error = %v, want ErrInvalidCIDR", err)
 		}
 	})
 
 	t.Run("invalid IP", func(t *testing.T) {
-		_, err := IPToOffset(netip.MustParsePrefix("192.168.1.0/24"), netip.Addr{})
+		_, err := IPToOffset(netip.MustParsePrefix("192.0.2.0/24"), netip.Addr{})
 		if err != ErrInvalidIP {
 			t.Errorf("IPToOffset(invalid IP) error = %v, want ErrInvalidIP", err)
 		}
 	})
 
 	t.Run("address family mismatch", func(t *testing.T) {
-		_, err := IPToOffset(netip.MustParsePrefix("192.168.1.0/24"), netip.MustParseAddr("2001:db8::1"))
+		_, err := IPToOffset(netip.MustParsePrefix("192.0.2.0/24"), netip.MustParseAddr("2001:db8::1"))
 		if _, ok := err.(*ErrCIDRMismatch); !ok {
 			t.Errorf("IPToOffset(mismatch) error = %v, want ErrCIDRMismatch", err)
 		}
@@ -230,11 +230,11 @@ func TestOffsetToIP(t *testing.T) {
 		wantErr error
 	}{
 		// IPv4 tests
-		{"IPv4 offset 0", "192.168.1.0/24", 0, "192.168.1.0", nil},
-		{"IPv4 offset 1", "192.168.1.0/24", 1, "192.168.1.1", nil},
-		{"IPv4 offset 100", "192.168.1.0/24", 100, "192.168.1.100", nil},
-		{"IPv4 offset 255", "192.168.1.0/24", 255, "192.168.1.255", nil},
-		{"IPv4 offset out of range", "192.168.1.0/24", 256, "", ErrInvalidOffset},
+		{"IPv4 offset 0", "192.0.2.0/24", 0, "192.0.2.0", nil},
+		{"IPv4 offset 1", "192.0.2.0/24", 1, "192.0.2.1", nil},
+		{"IPv4 offset 100", "192.0.2.0/24", 100, "192.0.2.100", nil},
+		{"IPv4 offset 255", "192.0.2.0/24", 255, "192.0.2.255", nil},
+		{"IPv4 offset out of range", "192.0.2.0/24", 256, "", ErrInvalidOffset},
 
 		// IPv6 tests
 		{"IPv6 offset 0", "2001:db8::/120", 0, "2001:db8::", nil},
@@ -275,11 +275,11 @@ func TestContainsIP(t *testing.T) {
 		ip   string
 		want bool
 	}{
-		{"IPv4 contains", "192.168.1.0/24", "192.168.1.100", true},
-		{"IPv4 not contains", "192.168.1.0/24", "10.0.0.1", false},
-		{"IPv4 boundary low", "192.168.1.0/24", "192.168.1.0", true},
-		{"IPv4 boundary high", "192.168.1.0/24", "192.168.1.255", true},
-		{"IPv4 just outside", "192.168.1.0/24", "192.168.2.0", false},
+		{"IPv4 contains", "192.0.2.0/24", "192.0.2.100", true},
+		{"IPv4 not contains", "192.0.2.0/24", "198.51.100.1", false},
+		{"IPv4 boundary low", "192.0.2.0/24", "192.0.2.0", true},
+		{"IPv4 boundary high", "192.0.2.0/24", "192.0.2.255", true},
+		{"IPv4 just outside", "192.0.2.0/25", "192.0.2.128", false},
 		{"IPv6 contains", "2001:db8::/32", "2001:db8::1", true},
 		{"IPv6 not contains", "2001:db8::/32", "2001:db9::1", false},
 	}
@@ -296,7 +296,7 @@ func TestContainsIP(t *testing.T) {
 	}
 
 	t.Run("address family mismatch", func(t *testing.T) {
-		cidr := netip.MustParsePrefix("192.168.1.0/24")
+		cidr := netip.MustParsePrefix("192.0.2.0/24")
 		ip := netip.MustParseAddr("2001:db8::1")
 		if ContainsIP(cidr, ip) {
 			t.Error("ContainsIP() should return false for address family mismatch")
@@ -304,10 +304,10 @@ func TestContainsIP(t *testing.T) {
 	})
 
 	t.Run("invalid inputs", func(t *testing.T) {
-		if ContainsIP(netip.Prefix{}, netip.MustParseAddr("192.168.1.1")) {
+		if ContainsIP(netip.Prefix{}, netip.MustParseAddr("192.0.2.1")) {
 			t.Error("ContainsIP(invalid CIDR) should return false")
 		}
-		if ContainsIP(netip.MustParsePrefix("192.168.1.0/24"), netip.Addr{}) {
+		if ContainsIP(netip.MustParsePrefix("192.0.2.0/24"), netip.Addr{}) {
 			t.Error("ContainsIP(invalid IP) should return false")
 		}
 	})
@@ -320,12 +320,12 @@ func TestIsNetworkOrBroadcast(t *testing.T) {
 		ip   string
 		want bool
 	}{
-		{"IPv4 network address", "192.168.1.0/24", "192.168.1.0", true},
-		{"IPv4 broadcast address", "192.168.1.0/24", "192.168.1.255", true},
-		{"IPv4 usable address", "192.168.1.0/24", "192.168.1.100", false},
-		{"IPv4 /31 first", "192.168.1.0/31", "192.168.1.0", false},
-		{"IPv4 /31 second", "192.168.1.0/31", "192.168.1.1", false},
-		{"IPv4 /32 single", "192.168.1.1/32", "192.168.1.1", false},
+		{"IPv4 network address", "192.0.2.0/24", "192.0.2.0", true},
+		{"IPv4 broadcast address", "192.0.2.0/24", "192.0.2.255", true},
+		{"IPv4 usable address", "192.0.2.0/24", "192.0.2.100", false},
+		{"IPv4 /31 first", "192.0.2.0/31", "192.0.2.0", false},
+		{"IPv4 /31 second", "192.0.2.0/31", "192.0.2.1", false},
+		{"IPv4 /32 single", "192.0.2.1/32", "192.0.2.1", false},
 		{"IPv6 any address", "2001:db8::/64", "2001:db8::", false},
 	}
 
@@ -347,8 +347,8 @@ func TestGetNetworkAddress(t *testing.T) {
 		cidr string
 		want string
 	}{
-		{"IPv4 /24", "192.168.1.0/24", "192.168.1.0"},
-		{"IPv4 /24 non-zero", "192.168.1.128/24", "192.168.1.0"},
+		{"IPv4 /24", "192.0.2.0/24", "192.0.2.0"},
+		{"IPv4 /24 non-zero", "192.0.2.128/24", "192.0.2.0"},
 		{"IPv4 /16", "192.168.0.0/16", "192.168.0.0"},
 		{"IPv6 /64", "2001:db8:abcd::/64", "2001:db8:abcd::"},
 	}
@@ -378,9 +378,9 @@ func TestGetBroadcastAddress(t *testing.T) {
 		cidr string
 		want string
 	}{
-		{"IPv4 /24", "192.168.1.0/24", "192.168.1.255"},
-		{"IPv4 /25", "192.168.1.0/25", "192.168.1.127"},
-		{"IPv4 /30", "192.168.1.0/30", "192.168.1.3"},
+		{"IPv4 /24", "192.0.2.0/24", "192.0.2.255"},
+		{"IPv4 /25", "192.0.2.0/25", "192.0.2.127"},
+		{"IPv4 /30", "192.0.2.0/30", "192.0.2.3"},
 		{"IPv4 /16", "192.168.0.0/16", "192.168.255.255"},
 	}
 
@@ -417,9 +417,9 @@ func TestGetFirstUsableIP(t *testing.T) {
 		want    string
 		wantErr error
 	}{
-		{"IPv4 /24", "192.168.1.0/24", "192.168.1.1", nil},
-		{"IPv4 /31", "192.168.1.0/31", "192.168.1.0", nil},
-		{"IPv4 /32", "192.168.1.1/32", "192.168.1.1", nil},
+		{"IPv4 /24", "192.0.2.0/24", "192.0.2.1", nil},
+		{"IPv4 /31", "192.0.2.0/31", "192.0.2.0", nil},
+		{"IPv4 /32", "192.0.2.1/32", "192.0.2.1", nil},
 		{"IPv6 /64", "2001:db8::/64", "2001:db8::", nil},
 	}
 
@@ -456,9 +456,9 @@ func TestGetLastUsableIP(t *testing.T) {
 		want    string
 		wantErr error
 	}{
-		{"IPv4 /24", "192.168.1.0/24", "192.168.1.254", nil},
-		{"IPv4 /31", "192.168.1.0/31", "192.168.1.1", nil},
-		{"IPv4 /32", "192.168.1.1/32", "192.168.1.1", nil},
+		{"IPv4 /24", "192.0.2.0/24", "192.0.2.254", nil},
+		{"IPv4 /31", "192.0.2.0/31", "192.0.2.1", nil},
+		{"IPv4 /32", "192.0.2.1/32", "192.0.2.1", nil},
 		{"IPv6 /120", "2001:db8::/120", "2001:db8::ff", nil},
 	}
 
@@ -496,10 +496,10 @@ func TestSplitCIDR(t *testing.T) {
 		wantSecond string
 		wantErr    error
 	}{
-		{"IPv4 /24", "192.168.1.0/24", "192.168.1.0/25", "192.168.1.128/25", nil},
-		{"IPv4 /30", "192.168.1.0/30", "192.168.1.0/31", "192.168.1.2/31", nil},
+		{"IPv4 /24", "192.0.2.0/24", "192.0.2.0/25", "192.0.2.128/25", nil},
+		{"IPv4 /30", "192.0.2.0/30", "192.0.2.0/31", "192.0.2.2/31", nil},
 		{"IPv6 /64", "2001:db8::/64", "2001:db8::/65", "2001:db8:0:0:8000::/65", nil},
-		{"IPv4 /32 cannot split", "192.168.1.1/32", "", "", ErrInvalidCIDR},
+		{"IPv4 /32 cannot split", "192.0.2.1/32", "", "", ErrInvalidCIDR},
 		{"IPv6 /128 cannot split", "2001:db8::1/128", "", "", ErrInvalidCIDR},
 	}
 
@@ -537,8 +537,8 @@ func TestRandomIPInCIDR(t *testing.T) {
 		name string
 		cidr string
 	}{
-		{"IPv4 /24", "192.168.1.0/24"},
-		{"IPv4 /30", "192.168.1.0/30"},
+		{"IPv4 /24", "192.0.2.0/24"},
+		{"IPv4 /30", "192.0.2.0/30"},
 		{"IPv6 /120", "2001:db8::/120"},
 	}
 
@@ -576,7 +576,7 @@ func TestPoolManager_NextAvailableIP(t *testing.T) {
 	pm := NewPoolManager()
 
 	t.Run("returns first usable IP when no allocations", func(t *testing.T) {
-		cidr := netip.MustParsePrefix("192.168.1.0/30")
+		cidr := netip.MustParsePrefix("192.0.2.0/30")
 		allocated := make(map[netip.Addr]bool)
 
 		ip, err := pm.NextAvailableIP(cidr, allocated)
@@ -585,16 +585,16 @@ func TestPoolManager_NextAvailableIP(t *testing.T) {
 		}
 
 		// First usable in /30 is .1
-		want := netip.MustParseAddr("192.168.1.1")
+		want := netip.MustParseAddr("192.0.2.1")
 		if ip != want {
 			t.Errorf("NextAvailableIP() = %v, want %v", ip, want)
 		}
 	})
 
 	t.Run("skips allocated IPs", func(t *testing.T) {
-		cidr := netip.MustParsePrefix("192.168.1.0/30")
+		cidr := netip.MustParsePrefix("192.0.2.0/30")
 		allocated := map[netip.Addr]bool{
-			netip.MustParseAddr("192.168.1.1"): true,
+			netip.MustParseAddr("192.0.2.1"): true,
 		}
 
 		ip, err := pm.NextAvailableIP(cidr, allocated)
@@ -603,18 +603,18 @@ func TestPoolManager_NextAvailableIP(t *testing.T) {
 		}
 
 		// With .1 allocated, next is .2
-		want := netip.MustParseAddr("192.168.1.2")
+		want := netip.MustParseAddr("192.0.2.2")
 		if ip != want {
 			t.Errorf("NextAvailableIP() = %v, want %v", ip, want)
 		}
 	})
 
 	t.Run("returns error when pool exhausted", func(t *testing.T) {
-		cidr := netip.MustParsePrefix("192.168.1.0/30")
+		cidr := netip.MustParsePrefix("192.0.2.0/30")
 		// Allocate both usable IPs in /30
 		allocated := map[netip.Addr]bool{
-			netip.MustParseAddr("192.168.1.1"): true,
-			netip.MustParseAddr("192.168.1.2"): true,
+			netip.MustParseAddr("192.0.2.1"): true,
+			netip.MustParseAddr("192.0.2.2"): true,
 		}
 
 		_, err := pm.NextAvailableIP(cidr, allocated)

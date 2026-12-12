@@ -43,9 +43,9 @@ func TestErrors_NameWhereTheBootStopped(t *testing.T) {
 		{"socket option", &SocketError{Option: "SO_BROADCAST", Err: cause}, []string{"SO_BROADCAST", cause.Error()}},
 		{"missing http option", &HTTPBootConfigError{Field: "host"}, []string{"host is required"}},
 		{"invalid http option", &HTTPBootConfigError{Field: "port", Err: cause}, []string{"invalid port", cause.Error()}},
-		{"http fetch", &HTTPFetchError{URL: "http://10.99.99.1:8080/boot.sig", Err: &HTTPStatusError{Status: 404}}, []string{"http://10.99.99.1:8080/boot.sig", "404"}},
+		{"http fetch", &HTTPFetchError{URL: "http://198.51.100.1:8080/boot.sig", Err: &HTTPStatusError{Status: 404}}, []string{"http://198.51.100.1:8080/boot.sig", "404"}},
 		{"http size", &HTTPSizeError{Limit: 96 << 20}, []string{"100663296 bytes"}},
-		{"refused", &HTTPBootRefusedError{URL: "http://10.99.99.1:8080/boot.img", Err: cause}, []string{"refuses http://10.99.99.1:8080/boot.img", cause.Error()}},
+		{"refused", &HTTPBootRefusedError{URL: "http://198.51.100.1:8080/boot.img", Err: cause}, []string{"refuses http://198.51.100.1:8080/boot.img", cause.Error()}},
 		{"ramdisk", &RamdiskError{Err: cause}, []string{"not a mountable ramdisk", cause.Error()}},
 	}
 	for _, tc := range cases {
