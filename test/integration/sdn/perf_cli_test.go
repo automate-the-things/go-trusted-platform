@@ -543,6 +543,9 @@ func TestGatewayPerfMultiProtocol(t *testing.T) {
 
 	for _, adapter := range adapters {
 		t.Run(adapter.Name(), func(t *testing.T) {
+			if adapter.Name() == "gRPC" {
+				helpers.SkipIfGRPCMTLSDropped(t)
+			}
 			if err := adapter.Setup(ctx); err != nil {
 				t.Fatalf("%s setup: %v", adapter.Name(), err)
 			}

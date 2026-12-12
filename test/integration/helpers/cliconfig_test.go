@@ -18,6 +18,7 @@ package helpers
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
@@ -86,6 +87,44 @@ func TestWriteLocalCLIConfigLeavesQuicBaaSUnsetWithoutGRPCAddr(t *testing.T) {
 	local := loadHarnessLocalContext(t, path)
 	if local.QuicBaaSAddr != "" || local.QuicBaaSTransport != "" || local.QuicBaaSCACert != "" {
 		t.Errorf("quicbaas = %q over %q (ca %q), want none", local.QuicBaaSAddr, local.QuicBaaSTransport, local.QuicBaaSCACert)
+	}
+}
+
+// TestWriteLocalCLIConfigUsesOnlyTheSocketWhenMTLSGRPCIsDropped verifies that
+// on a run whose mTLS gRPC leg is dropped (the embedded quicbaas transport,
+// #3000) the context names only the Unix socket: no gRPC address and no
+// quicbaas connection, even when the caller passes a gRPC address.
+func TestWriteLocalCLIConfigUsesOnlyTheSocketWhenMTLSGRPCIsDropped(t *testing.T) {
+	t.Setenv(EnvGRPCMTLSDropped, "1")
+	t.Setenv(EnvCACert, "/certs/ca.crt")
+	t.Setenv(EnvClientCert, "/certs/client.crt")
+	t.Setenv(EnvClientKey, "/certs/client.key")
+	const socketPath = "/tmp/platformd-test.sock"
+
+	path, err := WriteLocalCLIConfig(t.TempDir(), socketPath, "127.0.0.1:9443")
+	if err != nil {
+		t.Fatalf("WriteLocalCLIConfig: %v", err)
+	}
+
+	local := loadHarnessLocalContext(t, path)
+	if local.SocketPath != socketPath {
+		t.Errorf("socket path = %q, want %q", local.SocketPath, socketPath)
+	}
+	if local.GRPCAddr != "" {
+		t.Errorf("gRPC address = %q, want none on a dropped mTLS gRPC run", local.GRPCAddr)
+	}
+	if local.QuicBaaSAddr != "" || local.QuicBaaSTransport != "" || local.QuicBaaSCACert != "" {
+		t.Errorf("quicbaas = %q over %q (ca %q), want none on a dropped mTLS gRPC run",
+			local.QuicBaaSAddr, local.QuicBaaSTransport, local.QuicBaaSCACert)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	for _, key := range []string{"grpc_addr", "quicbaas_addr"} {
+		if strings.Contains(string(raw), key) {
+			t.Errorf("config names %s on a dropped mTLS gRPC run:\n%s", key, raw)
+		}
 	}
 }
 

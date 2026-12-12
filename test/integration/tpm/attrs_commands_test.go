@@ -37,8 +37,8 @@ func TestTPMAttrMultiProtocol(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	reference := NewGRPCAdapter()
-	require.NoError(t, reference.Setup(ctx), "the gRPC reference adapter must connect")
+	reference := newAttrsReference()
+	require.NoError(t, reference.Setup(ctx), "the %s reference adapter must connect", reference.Name())
 	defer func() {
 		if err := reference.Teardown(); err != nil {
 			t.Logf("Warning: teardown error for the reference adapter: %v", err)
@@ -72,7 +72,37 @@ func TestTPMAttrMultiProtocol(t *testing.T) {
 	}
 }
 
-func testTPMAttrs(t *testing.T, ctx context.Context, reference *GRPCAdapter, cmd TPMAttrCommands) {
+// attrsReference is the adapter every transport's reading is compared to.
+type attrsReference interface {
+	TPMAttrCommands
+	PCRValue(ctx context.Context, index int) ([]byte, error)
+}
+
+// newAttrsReference returns the gRPC adapter, or the Unix socket adapter
+// (the same TPMService) when the runner drops mTLS gRPC (#1989 Q3, until
+// #2431): only the gRPC leg skips then, every other leg still runs.
+func newAttrsReference() attrsReference {
+	if helpers.GRPCMTLSDropped() != nil {
+		return NewUnixAdapter()
+	}
+	return NewGRPCAdapter()
+}
+
+// TestNewAttrsReference_UnixWhenGRPCDropped checks that a dropped mTLS gRPC
+// transport moves the reference reading to the Unix socket instead of
+// skipping the multi-protocol test.
+func TestNewAttrsReference_UnixWhenGRPCDropped(t *testing.T) {
+	t.Setenv(helpers.EnvGRPCMTLSDropped, "1")
+	if _, ok := newAttrsReference().(*UnixAdapter); !ok {
+		t.Fatal("a dropped mTLS gRPC transport must read the reference over the Unix socket")
+	}
+	t.Setenv(helpers.EnvGRPCMTLSDropped, "")
+	if _, ok := newAttrsReference().(*GRPCAdapter); !ok {
+		t.Fatal("the reference reading is gRPC while mTLS gRPC is served")
+	}
+}
+
+func testTPMAttrs(t *testing.T, ctx context.Context, reference attrsReference, cmd TPMAttrCommands) {
 	t.Run("Capabilities", func(t *testing.T) {
 		want, err := reference.Capabilities(ctx)
 		require.NoError(t, err)

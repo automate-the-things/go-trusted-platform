@@ -32,9 +32,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
+	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
@@ -96,7 +99,7 @@ func TestSelectGRPCTCPAuth_NoBackend_ReturnsTypedError(t *testing.T) {
 	}
 	for name, config := range cases {
 		t.Run(name, func(t *testing.T) {
-			sel, err := selectGRPCTCPAuth(config, nil, nil, logging.DefaultLogger(), nil)
+			sel, err := selectGRPCTCPAuth(config, nil, nil, nil, logging.DefaultLogger(), nil)
 			require.Error(t, err)
 			var want ErrTransportAuthRequired
 			require.True(t, errors.As(err, &want), "error is %T, want ErrTransportAuthRequired", err)
@@ -115,7 +118,7 @@ func TestSelectGRPCTCPAuth_MTLSWithoutCAService_ReturnsTypedError(t *testing.T) 
 	config.App = &app.App{}
 	config.PlatformJWTVerifier = alwaysValidJWTVerifier{}
 
-	_, err := selectGRPCTCPAuth(config, nil, nil, logging.DefaultLogger(), nil)
+	_, err := selectGRPCTCPAuth(config, nil, nil, nil, logging.DefaultLogger(), nil)
 	require.Error(t, err)
 	var want ErrTransportAuthRequired
 	require.True(t, errors.As(err, &want), "error is %T", err)
@@ -129,7 +132,7 @@ func TestSelectGRPCTCPAuth_JWTVerifier_BuildsRequiredAuth(t *testing.T) {
 	config.App = &app.App{}
 	config.PlatformJWTVerifier = alwaysValidJWTVerifier{}
 
-	sel, err := selectGRPCTCPAuth(config, nil, &mockSDKPEPClient{}, logging.DefaultLogger(), nil)
+	sel, err := selectGRPCTCPAuth(config, nil, &mockSDKPEPClient{}, nil, logging.DefaultLogger(), nil)
 	require.NoError(t, err)
 	require.Len(t, sel.options(), 2, "unary and stream interceptors")
 	require.NotNil(t, sel.validator, "the local validator is retained for SetPlatformJWTVerifier")
@@ -146,7 +149,7 @@ func TestSelectGRPCTCPAuth_LocalValidatorWithoutPEP_ReturnsTypedError(t *testing
 	config.App = &app.App{}
 	config.PlatformJWTVerifier = alwaysValidJWTVerifier{}
 
-	sel, err := selectGRPCTCPAuth(config, nil, nil, logging.DefaultLogger(), nil)
+	sel, err := selectGRPCTCPAuth(config, nil, nil, nil, logging.DefaultLogger(), nil)
 	var want ErrTransportAuthRequired
 	require.True(t, errors.As(err, &want), "error is %T, want ErrTransportAuthRequired", err)
 	assert.Equal(t, transportGRPCTCP, want.Transport)
@@ -166,7 +169,7 @@ func TestSelectGRPCTCPAuth_LocalValidator_AuthorizesEachMethodThroughIAM(t *test
 	var last *sdkiam.CheckRequest
 	pep := pepAllowing("42", "platform", "read", &last)
 
-	sel, err := selectGRPCTCPAuth(config, nil, pep, logging.DefaultLogger(), nil)
+	sel, err := selectGRPCTCPAuth(config, nil, pep, nil, logging.DefaultLogger(), nil)
 	require.NoError(t, err)
 	require.NotNil(t, sel.unary)
 
@@ -205,7 +208,7 @@ func TestSelectGRPCTCPAuth_OnlyHealthCheckIsAnonymous(t *testing.T) {
 	config.App = &app.App{}
 	config.PlatformJWTVerifier = alwaysValidJWTVerifier{}
 
-	sel, err := selectGRPCTCPAuth(config, nil, &mockSDKPEPClient{}, logging.DefaultLogger(), grpcTCPSkipMethods)
+	sel, err := selectGRPCTCPAuth(config, nil, &mockSDKPEPClient{}, nil, logging.DefaultLogger(), grpcTCPSkipMethods)
 	require.NoError(t, err)
 	require.NotNil(t, sel.unary)
 	require.NotNil(t, sel.stream)
@@ -252,7 +255,7 @@ func TestSelectGRPCTCPAuth_SharedValidator_BuildsRequiredAuth(t *testing.T) {
 	config := failClosedConfig()
 	shared := &platformTokenValidator{}
 
-	sel, err := selectGRPCTCPAuth(config, shared, nil, logging.DefaultLogger(), nil)
+	sel, err := selectGRPCTCPAuth(config, shared, nil, nil, logging.DefaultLogger(), nil)
 	require.NoError(t, err)
 	require.Len(t, sel.options(), 2)
 	assert.Nil(t, sel.validator, "the shared validator is not a local one")
@@ -264,7 +267,7 @@ func TestSelectGRPCTCPAuth_SkipIAMValidation_IsTheOnlyOptOut(t *testing.T) {
 	config := DefaultConfig()
 	config.SkipIAMValidation = true
 
-	sel, err := selectGRPCTCPAuth(config, nil, nil, logging.DefaultLogger(), nil)
+	sel, err := selectGRPCTCPAuth(config, nil, nil, nil, logging.DefaultLogger(), nil)
 	require.NoError(t, err)
 	assert.Empty(t, sel.options(), "the testing opt-out installs no token interceptor at all")
 	assert.False(t, sel.required)
@@ -652,7 +655,7 @@ func TestNew_GRPCTCPWithJWTVerifier_RejectsAnonymousCalls(t *testing.T) {
 	config := failClosedConfig()
 	config.App = &app.App{}
 	config.PlatformJWTVerifier = alwaysValidJWTVerifier{}
-	sel, err := selectGRPCTCPAuth(config, nil, &mockSDKPEPClient{}, logging.DefaultLogger(), nil)
+	sel, err := selectGRPCTCPAuth(config, nil, &mockSDKPEPClient{}, nil, logging.DefaultLogger(), nil)
 	require.NoError(t, err)
 
 	unary := sel.unary
@@ -815,4 +818,162 @@ func TestNew_RefusesEmbeddedQUICPEPPathBeforeSubsystems(t *testing.T) {
 	require.True(t, errors.As(err, &want), "New() error is %T (%v), want ErrEmbeddedPEPUnavailable", err, err)
 	assert.Equal(t, transportQUIC, want.Transport)
 	assert.Nil(t, d, "New() returned a daemon alongside the refusal")
+}
+
+// The interceptor selectGRPCTCPAuth builds under mTLS resolves the
+// certificate's IAM user through the lookup it is given (#1989): a verified
+// certificate that names no IAM user is PermissionDenied, not the
+// Unavailable a missing lookup would give, and the PEP is never asked.
+func TestSelectGRPCTCPAuth_MTLSPassesUserLookup(t *testing.T) {
+	t.Parallel()
+	config := failClosedConfig()
+	config.EnableMTLS = true
+	config.CAService = newMockCAForMCPCoverage()
+	bundle := testutil.GenerateTestTLSBundle(t)
+	config.MTLSClientCAPool = bundle.CAPool
+
+	calls := 0
+	users := &mtlsFakeUsers{}
+	sel, err := selectGRPCTCPAuth(config, nil, mtlsDenyingPEP(&calls), users, logging.DefaultLogger(), nil)
+	require.NoError(t, err)
+	require.NotNil(t, sel.unary)
+
+	ctx := peer.NewContext(context.Background(), &peer.Peer{
+		AuthInfo: credentials.TLSInfo{State: tls.ConnectionState{
+			VerifiedChains: [][]*x509.Certificate{{leafOf(t, bundle.ClientCert), bundle.CACert}},
+		}},
+	})
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) { return "ok", nil }
+	_, err = sel.unary(ctx, "req", &grpc.UnaryServerInfo{FullMethod: mtlsPEPTestMethod}, handler)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "err = %v", err)
+	assert.Positive(t, users.calls, "the given user lookup was not consulted")
+	assert.Zero(t, calls, "the PEP was asked for a certificate that names no IAM user")
+}
+
+// Under mTLS selectGRPCTCPAuth refuses a nil PEP at construction, as the
+// token branch does, instead of building an interceptor that fails every
+// classified call at run time (#1989).
+func TestSelectGRPCTCPAuth_MTLS_NilPEP_FailsClosed(t *testing.T) {
+	t.Parallel()
+	config := failClosedConfig()
+	config.EnableMTLS = true
+	config.CAService = newMockCAForMCPCoverage()
+	bundle := testutil.GenerateTestTLSBundle(t)
+	config.MTLSClientCAPool = bundle.CAPool
+
+	sel, err := selectGRPCTCPAuth(config, nil, nil, &mtlsFakeUsers{}, logging.DefaultLogger(), nil)
+	var want ErrTransportAuthRequired
+	require.True(t, errors.As(err, &want), "error is %T (%v), want ErrTransportAuthRequired", err, err)
+	assert.Equal(t, transportGRPCTCP, want.Transport)
+	assert.Empty(t, sel.options(), "no interceptor is built without a PEP")
+}
+
+// TestSelectGRPCTCPAuth_MTLS_AuthorizesPerMethod drives the unary and stream
+// interceptors selectGRPCTCPAuth builds (the production wiring) with a real
+// client certificate: the PEP grants the certificate user one method's
+// permission, so that method is served and a method of another scope is
+// refused PermissionDenied, on both interceptor kinds.
+func TestSelectGRPCTCPAuth_MTLS_AuthorizesPerMethod(t *testing.T) {
+	t.Parallel()
+	unaryRes, unaryAct, ok := grpcapi.PermissionForMethod(mtlsPEPTestMethod)
+	require.True(t, ok, "%s has no catalog permission", mtlsPEPTestMethod)
+	streamRes, streamAct, ok := grpcapi.PermissionForMethod(mtlsPEPTestStreamMethod)
+	require.True(t, ok, "%s has no catalog permission", mtlsPEPTestStreamMethod)
+	require.NotEqual(t, unaryRes+":"+unaryAct, streamRes+":"+streamAct,
+		"the two test methods must carry different permissions")
+
+	cases := []struct {
+		name             string
+		resource, action string
+		wantUnary        codes.Code
+		wantStream       codes.Code
+	}{
+		{"unary permission only", unaryRes, unaryAct, codes.OK, codes.PermissionDenied},
+		{"stream permission only", streamRes, streamAct, codes.PermissionDenied, codes.OK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			config := failClosedConfig()
+			config.EnableMTLS = true
+			config.CAService = newMockCAForMCPCoverage()
+			bundle := testutil.GenerateTestTLSBundle(t)
+			config.MTLSClientCAPool = bundle.CAPool
+
+			// testutil's client certificate is CN test-client, O "Test
+			// Platform Client": the username and tenant the lookup resolves.
+			users := &mtlsFakeUsers{byUsername: map[string]*sdkiam.User{
+				"test-client": {ID: "u-client", TenantID: "Test Platform Client", Username: "test-client", Roles: []string{"role-operator"}},
+			}}
+			var seen *sdkiam.CheckRequest
+			calls := 0
+			pep := mtlsRBACPEP("role-operator", tc.resource, tc.action, &seen, &calls)
+
+			sel, err := selectGRPCTCPAuth(config, nil, pep, users, logging.DefaultLogger(), nil)
+			require.NoError(t, err)
+			require.NotNil(t, sel.unary)
+			require.NotNil(t, sel.stream)
+
+			ctx := peer.NewContext(context.Background(), &peer.Peer{
+				AuthInfo: credentials.TLSInfo{State: tls.ConnectionState{
+					VerifiedChains: [][]*x509.Certificate{{leafOf(t, bundle.ClientCert), bundle.CACert}},
+				}},
+			})
+
+			unaryRan := false
+			_, err = sel.unary(ctx, "req", &grpc.UnaryServerInfo{FullMethod: mtlsPEPTestMethod},
+				func(ctx context.Context, req interface{}) (interface{}, error) { unaryRan = true; return "ok", nil })
+			assert.Equal(t, tc.wantUnary, status.Code(err), "unary err = %v", err)
+			assert.Equal(t, tc.wantUnary == codes.OK, unaryRan, "unary handler ran")
+
+			streamRan := false
+			err = sel.stream(nil, &mockServerStream{ctx: ctx}, &grpc.StreamServerInfo{FullMethod: mtlsPEPTestStreamMethod},
+				func(srv interface{}, stream grpc.ServerStream) error { streamRan = true; return nil })
+			assert.Equal(t, tc.wantStream, status.Code(err), "stream err = %v", err)
+			assert.Equal(t, tc.wantStream == codes.OK, streamRan, "stream handler ran")
+
+			assert.Equal(t, 2, calls, "each classified call is one PEP check")
+			require.NotNil(t, seen)
+			assert.Equal(t, "u-client", seen.Subject.ID)
+			assert.Equal(t, "Test Platform Client", seen.Subject.TenantID)
+		})
+	}
+}
+
+// TestResolveMTLSPrincipal_CarriesNoInventedRole: the principal sent to the
+// PEP is the resolved IAM user with exactly its stored roles. Nothing the
+// certificate carries (name, attributes) and no default role is added, and a
+// user with no roles gets none.
+func TestResolveMTLSPrincipal_CarriesNoInventedRole(t *testing.T) {
+	t.Parallel()
+	identity := &auth.Identity{
+		ID:         "operator",
+		TenantID:   "acme-corp",
+		Name:       "admin",
+		Attributes: map[string]string{"role": "admin", "ou": "operators"},
+	}
+	cases := []struct {
+		name  string
+		roles []string
+	}{
+		{"stored roles only", []string{"role-viewer"}},
+		{"no stored roles", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			users := &mtlsFakeUsers{byUsername: map[string]*sdkiam.User{
+				"operator": {ID: "u-7", TenantID: "acme-corp", Username: "operator", Roles: tc.roles},
+			}}
+			principal, err := resolveMTLSPrincipal(context.Background(), users, identity)
+			require.NoError(t, err)
+			require.NotNil(t, principal)
+			assert.Equal(t, "u-7", principal.Subject, "subject is the IAM user, not the certificate ID")
+			assert.Equal(t, "acme-corp", principal.TenantID)
+			assert.ElementsMatch(t, tc.roles, principal.Roles, "roles are the user's stored roles, nothing more")
+			for _, r := range principal.Roles {
+				assert.NotContains(t, []string{string(common.ROLE_ADMIN), "*", "*:*"}, r, "invented role %q", r)
+			}
+		})
+	}
 }

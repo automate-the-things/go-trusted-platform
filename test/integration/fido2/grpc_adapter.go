@@ -39,6 +39,9 @@ func (g *GRPCAdapter) Name() string { return "gRPC" }
 
 // Setup dials platformd over gRPC.
 func (g *GRPCAdapter) Setup(ctx context.Context) error {
+	if err := helpers.GRPCMTLSDropped(); err != nil {
+		return err
+	}
 	endpoint := os.Getenv(EnvPlatformGRPCEndpoint)
 	if endpoint == "" {
 		endpoint = GetServiceEndpoints().PlatformGRPC

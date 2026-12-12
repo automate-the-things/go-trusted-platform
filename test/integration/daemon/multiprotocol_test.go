@@ -20,8 +20,11 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 )
 
 // =============================================================================
@@ -66,6 +69,7 @@ func TestDaemonMultiProtocol(t *testing.T) {
 		t.Run(adapter.Name(), func(t *testing.T) {
 			// Setup adapter
 			if err := adapter.Setup(ctx); err != nil {
+				helpers.SkipOnGRPCMTLSDropped(t, err)
 				t.Fatalf("Setup failed: %v", err)
 			}
 			defer func() {
@@ -138,6 +142,7 @@ func testProtocol(t *testing.T, adapter DaemonCommands) {
 	defer cancel()
 
 	if err := adapter.Setup(ctx); err != nil {
+		helpers.SkipOnGRPCMTLSDropped(t, err)
 		t.Fatalf("Setup failed: %v", err)
 	}
 	defer func() {
@@ -545,6 +550,7 @@ func TestDaemonErrorHandling(t *testing.T) {
 		adapter := pa.adapter
 		t.Run(adapter.Name(), func(t *testing.T) {
 			if err := adapter.Setup(ctx); err != nil {
+				helpers.SkipOnGRPCMTLSDropped(t, err)
 				t.Fatalf("Setup failed: %v", err)
 			}
 			defer func() {
@@ -593,6 +599,12 @@ func TestDaemonConsistency(t *testing.T) {
 	for _, pa := range adapters {
 		adapter := pa.adapter
 		if err := adapter.Setup(ctx); err != nil {
+			if errors.Is(err, helpers.ErrGRPCMTLSDropped) {
+				// Only the mTLS gRPC leg is dropped (#1989 Q3, until
+				// #2431); every other transport is still compared.
+				t.Logf("%s adapter: %v", adapter.Name(), err)
+				continue
+			}
 			t.Fatalf("%s adapter: setup failed; platformd must serve every protocol endpoint: %v", adapter.Name(), err)
 		}
 

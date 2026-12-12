@@ -36,8 +36,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -248,7 +246,8 @@ func testSignCSR(t *testing.T, ctx context.Context, cmd CACommands, prefix strin
 	defer cancel()
 
 	keyID := fmt.Sprintf("%s-fleet", prefix)
-	csrPEM := kmsKeyCSR(t, testCtx, keyID)
+	csrPEM, csrErr := kmsKeyCSR(t, testCtx, keyID)
+	require.NoError(t, csrErr, "Creating the KMS key's CSR should succeed")
 
 	if !platformAdminAdapters[cmd.Name()] {
 		t.Run("RefusesACallerWithoutCASignCSR", func(t *testing.T) {
@@ -258,7 +257,7 @@ func testSignCSR(t *testing.T, ctx context.Context, cmd CACommands, prefix strin
 		return
 	}
 
-	t.Run("CertifiesTheKMSKeyForCodeSigning", func(t *testing.T) {
+	certifiesTheKMSKey := func(t *testing.T) {
 		result, err := cmd.SignCSR(testCtx, SignCSROptions{CSRPEM: string(csrPEM), ValidDays: 30})
 		require.NoError(t, err, "Signing the KMS key's CSR should succeed")
 		require.NotNil(t, result.Certificate, "Certificate should be present")
@@ -281,7 +280,8 @@ func testSignCSR(t *testing.T, ctx context.Context, cmd CACommands, prefix strin
 		assert.Equal(t, []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, cert.ExtKeyUsage, "The certificate must be for code signing only")
 		assert.Empty(t, cert.Subject.Organization, "The certificate must not name a tenant")
 		assert.Empty(t, cert.DNSNames, "The certificate must carry no SANs")
-	})
+	}
+	t.Run("CertifiesTheKMSKeyForCodeSigning", certifiesTheKMSKey)
 
 	// A key generated here has the right CN but is not the KMS key: signing
 	// it would certify a key the platform does not hold.
@@ -297,26 +297,24 @@ func testSignCSR(t *testing.T, ctx context.Context, cmd CACommands, prefix strin
 }
 
 // kmsKeyCSR creates an ECDSA signing key in the KMS and returns the CSR the
-// KMS signs for it, both through platformctl.
-func kmsKeyCSR(t *testing.T, ctx context.Context, keyID string) []byte {
+// KMS signs for it, through platformctl. While the mTLS gRPC leg is dropped
+// (#3000) platformd runs without its gRPC TCP listener, which platformctl's
+// quicbaas KMS client dials, so the key and its CSR are made over
+// platformd's Unix socket instead (UnixKMSKeyCSR): the CA legs that still
+// run certify a real KMS key either way.
+func kmsKeyCSR(t *testing.T, ctx context.Context, keyID string) ([]byte, error) {
 	t.Helper()
+
+	if helpers.GRPCMTLSDropped() != nil {
+		return UnixKMSKeyCSR(ctx, keyID)
+	}
 
 	cli := NewCLIAdapter()
 	require.NoError(t, cli.Setup(ctx), "platformctl setup")
 	t.Cleanup(func() {
 		require.NoError(t, cli.Teardown())
 	})
-
-	_, err := cli.runCommand(ctx, "kms", "key", "generate", keyID, "--algorithm", "ECDSA-P256", "--purpose", "sign")
-	require.NoError(t, err, "Generating the KMS key should succeed")
-
-	csrPath := filepath.Join(t.TempDir(), "key.csr")
-	_, err = cli.runCommand(ctx, "kms", "key", "csr", keyID, "--out", csrPath)
-	require.NoError(t, err, "Creating the KMS key's CSR should succeed")
-
-	csrPEM, err := os.ReadFile(csrPath)
-	require.NoError(t, err)
-	return csrPEM
+	return cli.KMSKeyCSR(ctx, keyID, t.TempDir())
 }
 
 // localCSR returns a PEM CSR named commonName for a freshly generated key.

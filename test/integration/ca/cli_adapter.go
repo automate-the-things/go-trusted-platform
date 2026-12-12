@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -467,6 +468,29 @@ func (c *CLIAdapter) SignCSR(ctx context.Context, opts SignCSROptions) (*IssueCe
 
 // parseCLIIssueResult decodes the *casvc.IssueCertificateResult that both
 // 'ca issue' and 'ca sign-csr' print: {certificate: {...}}.
+// KMSKeyCSR creates an ECDSA signing key keyID in the KMS and returns the CSR
+// the KMS signs for it (`kms key generate`, then `kms key csr` into dir).
+//
+// Both verbs open platformctl's quicbaas connection, which goes to platformd's
+// mTLS gRPC listener (helpers.WriteLocalCLIConfig). The suite calls it only on
+// runs that keep that listener; while the mTLS gRPC leg is dropped (#3000) it
+// makes the CSR over platformd's Unix socket (UnixKMSKeyCSR).
+func (c *CLIAdapter) KMSKeyCSR(ctx context.Context, keyID, dir string) ([]byte, error) {
+	generate := []string{"kms", "key", "generate", keyID, "--algorithm", "ECDSA-P256", "--purpose", "sign"}
+	if _, err := c.runCommand(ctx, generate...); err != nil {
+		return nil, ErrCallFailed{Protocol: "CLI", Method: "kms key generate", Err: err}
+	}
+	csrPath := filepath.Join(dir, "key.csr")
+	if _, err := c.runCommand(ctx, "kms", "key", "csr", keyID, "--out", csrPath); err != nil {
+		return nil, ErrCallFailed{Protocol: "CLI", Method: "kms key csr", Err: err}
+	}
+	csrPEM, err := os.ReadFile(csrPath)
+	if err != nil {
+		return nil, ErrCallFailed{Protocol: "CLI", Method: "kms key csr", Err: err}
+	}
+	return csrPEM, nil
+}
+
 func parseCLIIssueResult(output []byte, method string) (*IssueCertificateResult, error) {
 	var resp struct {
 		Certificate *cliCertificate `json:"certificate,omitempty"`

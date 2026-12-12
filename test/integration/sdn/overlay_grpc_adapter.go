@@ -94,6 +94,9 @@ func (g *OverlayGRPCAdapter) Name() string {
 // with mTLS credentials from helpers. The parent context controls the
 // overall timeout for the connectivity verification call.
 func (g *OverlayGRPCAdapter) Setup(ctx context.Context) error {
+	if err := helpers.GRPCMTLSDropped(); err != nil {
+		return err
+	}
 	conn, err := grpc.NewClient(g.endpoint,
 		helpers.GRPCTransportCredentials(),
 	)

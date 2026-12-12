@@ -29,6 +29,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/proxy"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 )
 
 // TestProxyMultiProtocol runs the same route/pool CRUD scenario against
@@ -50,6 +51,7 @@ func TestProxyMultiProtocol(t *testing.T) {
 		adapter := adapter
 		t.Run(adapter.Name(), func(t *testing.T) {
 			if err := adapter.Setup(ctx); err != nil {
+				helpers.SkipOnGRPCMTLSDropped(t, err)
 				t.Fatalf("setup %s: %v", adapter.Name(), err)
 			}
 			t.Cleanup(func() {

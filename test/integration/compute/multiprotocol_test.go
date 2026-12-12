@@ -47,9 +47,14 @@ func TestComputeMultiProtocol(t *testing.T) {
 
 	// The fixture creates, starts and removes the VM the lifecycle-verb case
 	// drives, so that case runs on transports that cannot create a VM.
-	fixture := NewGRPCAdapter()
+	// mTLS gRPC is dropped on the embedded quicbaas transport (#1989, until
+	// #2431); the Unix socket serves the same compute service.
+	var fixture ComputeCommands = NewGRPCAdapter()
+	if helpers.GRPCMTLSDropped() != nil {
+		fixture = NewUnixAdapter()
+	}
 	if err := fixture.Setup(ctx); err != nil {
-		t.Fatalf("gRPC fixture setup failed: %v", err)
+		t.Fatalf("fixture setup failed: %v", err)
 	}
 	t.Cleanup(func() {
 		if err := fixture.Teardown(ctx); err != nil {
@@ -805,7 +810,7 @@ func isInvalidArgument(err error) bool {
 // testVMCreateRefusesUnsupportedField asks for BIOS firmware, which the
 // local-qemu backend cannot boot: the request fails with the transport's
 // refused-field class and leaves no VM behind.
-func testVMCreateRefusesUnsupportedField(t *testing.T, ctx context.Context, adapter ComputeCommands, fixture *GRPCAdapter) {
+func testVMCreateRefusesUnsupportedField(t *testing.T, ctx context.Context, adapter ComputeCommands, fixture ComputeCommands) {
 	isRefused, ok := refusedFieldClasses[adapter.Name()]
 	if !ok {
 		t.Fatalf("no refused-field error class for adapter %s", adapter.Name())
@@ -841,7 +846,7 @@ func testVMCreateRefusesUnsupportedField(t *testing.T, ctx context.Context, adap
 // adapter on a VM the fixture created and started: suspend shows paused,
 // resume and reboot show running, and resuming a running VM answers the
 // transport's wrong-state error class.
-func testVMSuspendResumeReboot(t *testing.T, ctx context.Context, adapter ComputeCommands, fixture *GRPCAdapter) {
+func testVMSuspendResumeReboot(t *testing.T, ctx context.Context, adapter ComputeCommands, fixture ComputeCommands) {
 	isWrongState, ok := wrongStateClasses[adapter.Name()]
 	if !ok {
 		t.Fatalf("no wrong-state error class for adapter %s", adapter.Name())

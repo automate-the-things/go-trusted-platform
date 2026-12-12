@@ -411,6 +411,18 @@ PLATFORMD_QUIC_PORT=""
 PLATFORMD_MCP_PORT=""
 OVSDB_TCP_PORT=""
 
+# Tenant ruling on #1989 Q3: the mTLS gRPC leg is dropped from the suites
+# while platformd runs on the embedded quicbaas transport (#3000). Since
+# #1989 mTLS gRPC is decided by the IAM PEP, and the embedded transport's PEP
+# decides no Check, so platformd refuses to start with gRPC TCP on embedded
+# quicbaas without platform tokens (pkg/api/daemon/config.go
+# validateGRPCAuthorization). start_platformd therefore passes
+# --enable-grpc=false while this is 1, and setup_env_vars exports it so
+# test/integration/helpers/grpcdrop.go skips only the gRPC leg. Exit
+# condition (#3000): an embedded PEP that decides Check, or a remote quicbaas
+# transport in Integration; then set this to 0 and gRPC TCP comes back.
+PLATFORM_GRPC_MTLS_DROPPED="${PLATFORM_GRPC_MTLS_DROPPED:-1}"
+
 # OVS bridge name used by the integration test config (sdn.ovs.bridge).
 # Platformd reads this from test/integration/config.yaml; the bridge is
 # pre-created here so the App.initSDN path finds it immediately and avoids
@@ -1260,9 +1272,18 @@ start_platformd() {
     # services, and the same MCP authorization backend, that production does.
     # Log goes to /tmp (writable on both host and devcontainer without root).
     # Socket path is /tmp/platformd-integration/platformd.sock for the same reason.
+    #
+    # gRPC TCP is off while the mTLS gRPC leg is dropped (#3000, see
+    # PLATFORM_GRPC_MTLS_DROPPED): mTLS stays on for REST, QUIC and MCP, and
+    # the Unix socket still serves gRPC.
+    local grpc_flag="--enable-grpc=true"
+    if [ "${PLATFORM_GRPC_MTLS_DROPPED}" = "1" ]; then
+        grpc_flag="--enable-grpc=false"
+    fi
     /tmp/platformd serve \
         --config "${config_file}" \
         --enable-mtls \
+        "${grpc_flag}" \
         --socket-path="${PLATFORMD_SOCK_PATH}" \
         --rest-port="${PLATFORMD_REST_PORT}" \
         --grpc-port="${PLATFORMD_GRPC_PORT}" \
@@ -1411,6 +1432,12 @@ setup_env_vars() {
     export PLATFORM_GRPC_ENDPOINT="localhost:${PLATFORMD_GRPC_PORT}"
     export PLATFORMD_GRPC_ENDPOINT="localhost:${PLATFORMD_GRPC_PORT}"
     export VTPM_GRPC_ENDPOINT="localhost:${PLATFORMD_GRPC_PORT}"
+    # Tenant ruling on #1989 Q3: mTLS gRPC is dropped from the suites on the
+    # embedded quicbaas transport while #3000 is open (its IAM PEP decides no
+    # Check; start_platformd runs with --enable-grpc=false). Exit condition:
+    # an embedded PEP that decides Check, or a remote quicbaas transport in
+    # Integration. Set at the top of this script.
+    export PLATFORM_GRPC_MTLS_DROPPED
     export TENANT_GRPC_ENDPOINT="localhost:${PLATFORMD_GRPC_PORT}"
     export IAM_GRPC_ENDPOINT="localhost:${PLATFORMD_GRPC_PORT}"
     export ATTESTATION_GRPC_ENDPOINT="localhost:${PLATFORMD_GRPC_PORT}"

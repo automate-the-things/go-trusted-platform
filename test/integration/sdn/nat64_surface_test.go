@@ -62,6 +62,9 @@ func TestNAT64StatusMultiProtocol(t *testing.T) {
 
 	grpcCase := func(name, target string, opts ...grpc.DialOption) {
 		t.Run(name, func(t *testing.T) {
+			if name == "gRPC" {
+				helpers.SkipIfGRPCMTLSDropped(t)
+			}
 			conn, err := grpc.NewClient(target, opts...)
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = conn.Close() })

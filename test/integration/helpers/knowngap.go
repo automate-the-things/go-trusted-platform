@@ -75,6 +75,17 @@ const SecretsUpdateStatusGapIssue = "go-quicbaas #1544"
 // knownGapAdapters are the adapters that reach the embedded transport.
 var knownGapAdapters = map[string]bool{"Unix": true, "CLI": true, "gRPC-UDS": true}
 
+// knownGapAdapter reports whether adapter reaches the embedded transport.
+// With mTLS gRPC dropped (grpcdrop.go, #3000) the daemon's REST IAM
+// backend is the embedded transport too, and its handleError writes the
+// embedded unknown-method error as a 501 whose body carries that text.
+func knownGapAdapter(adapter string) bool {
+	if knownGapAdapters[adapter] {
+		return true
+	}
+	return adapter == "REST" && GRPCMTLSDropped() != nil
+}
+
 // KnownGap reports whether err is the embedded transport's unknown-method
 // error for a ruling-1234 method on an embedded adapter, in which case the
 // caller skips the rest of its check. A listed call that succeeds fails the
@@ -86,7 +97,7 @@ func KnownGap(t testing.TB, adapter, method string, err error) bool {
 		t.Errorf("%s is not in helpers.KnownGaps: ruling 1234 and the Tenant approve only five rows", method)
 		return false
 	}
-	if !knownGapAdapters[adapter] {
+	if !knownGapAdapter(adapter) {
 		return false
 	}
 	if err == nil {

@@ -82,6 +82,9 @@ func NewGRPCAdapter() *GRPCAdapter {
 
 // Setup prepares the adapter for testing
 func (a *GRPCAdapter) Setup(ctx context.Context) error {
+	if err := helpers.GRPCMTLSDropped(); err != nil {
+		return err
+	}
 	tlsConfig := helpers.TLSConfigOrInsecure()
 
 	conn, err := grpc.DialContext(ctx, a.endpoint,

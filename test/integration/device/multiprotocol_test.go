@@ -774,14 +774,14 @@ func issueChallengeForAttest(t *testing.T, ctx context.Context, adapter DeviceCo
 	t.Helper()
 	challenge, err := adapter.IssueAttestationChallenge(ctx, opts)
 	if requireQUICChallengeIssueGap(t, adapter, err) {
-		issuer := NewGRPCAdapter()
+		issuer := newAttestChallengeIssuer()
 		if err := issuer.Setup(ctx); err != nil {
-			t.Fatalf("gRPC issuer Setup: %v", err)
+			t.Fatalf("%s issuer Setup: %v", issuer.Name(), err)
 		}
 		t.Cleanup(func() { _ = issuer.Teardown(context.Background()) })
 		challenge, err = issuer.IssueAttestationChallenge(ctx, opts)
 		if err != nil {
-			t.Fatalf("gRPC IssueAttestationChallenge for a QUIC attest: %v", err)
+			t.Fatalf("%s IssueAttestationChallenge for a QUIC attest: %v", issuer.Name(), err)
 		}
 		return challenge
 	}
@@ -789,6 +789,17 @@ func issueChallengeForAttest(t *testing.T, ctx context.Context, adapter DeviceCo
 		t.Fatalf("%s IssueAttestationChallenge: %v", adapter.Name(), err)
 	}
 	return challenge
+}
+
+// newAttestChallengeIssuer returns the adapter that issues a QUIC attest's
+// challenge: gRPC, or REST when the runner drops mTLS gRPC (#1989 Q3, until
+// #2431). Both present the client certificate the QUIC adapter does, so the
+// challenge is issued to the tenant the QUIC attest is checked against.
+func newAttestChallengeIssuer() DeviceCommands {
+	if helpers.GRPCMTLSDropped() != nil {
+		return NewRESTAdapter()
+	}
+	return NewGRPCAdapter()
 }
 
 // ============================================================================

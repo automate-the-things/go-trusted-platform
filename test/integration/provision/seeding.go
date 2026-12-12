@@ -89,14 +89,23 @@ type lifecycleFixture struct {
 func dialSeedConn(t *testing.T) *grpc.ClientConn {
 	t.Helper()
 
-	tlsConfig := helpers.LoadMTLSConfig()
-	if tlsConfig == nil {
-		t.Fatal(ErrMTLSNotConfigured{Protocol: "gRPC (seeding)"}.Error())
+	var (
+		conn *grpc.ClientConn
+		err  error
+	)
+	if helpers.GRPCMTLSDropped() != nil {
+		// mTLS gRPC is dropped on the embedded quicbaas transport (#1989,
+		// until #2431): seed through the Unix socket instead.
+		conn, err = helpers.AdminGRPCClient(grpcEndpoint())
+	} else {
+		tlsConfig := helpers.LoadMTLSConfig()
+		if tlsConfig == nil {
+			t.Fatal(ErrMTLSNotConfigured{Protocol: "gRPC (seeding)"}.Error())
+		}
+		tlsConfig.MinVersion = tls.VersionTLS13
+		conn, err = grpc.NewClient(grpcEndpoint(),
+			grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)))
 	}
-	tlsConfig.MinVersion = tls.VersionTLS13
-
-	conn, err := grpc.NewClient(grpcEndpoint(),
-		grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)))
 	if err != nil {
 		t.Fatalf("seeding: failed to create gRPC connection to %s: %v", grpcEndpoint(), err)
 	}

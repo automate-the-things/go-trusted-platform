@@ -93,6 +93,9 @@ func NewGRPCAdapterWithTLS(tlsConfig *tls.Config) *GRPCAdapter {
 
 // Setup prepares the adapter for testing
 func (a *GRPCAdapter) Setup(ctx context.Context) error {
+	if err := helpers.GRPCMTLSDropped(); err != nil {
+		return err
+	}
 	tlsConfig := a.tlsConfig
 
 	conn, err := grpc.NewClient(a.endpoint,

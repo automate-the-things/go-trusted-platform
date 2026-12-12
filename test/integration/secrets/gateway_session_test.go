@@ -41,13 +41,19 @@ func TestGatewaySecretStoreSession(t *testing.T) {
 	ctx, cancel := DefaultTestContext()
 	defer cancel()
 
+	// The gateway store dials platformd's mTLS gRPC endpoint, which the
+	// embedded quicbaas transport does not serve to tests (#1989, #2431).
+	helpers.SkipIfGRPCMTLSDropped(t)
+
 	admin := NewGRPCAdapter()
-	require.NoError(t, admin.Setup(ctx))
+	err := admin.Setup(ctx)
+	helpers.SkipOnGRPCMTLSDropped(t, err)
+	require.NoError(t, err)
 	defer func() { assert.NoError(t, admin.Teardown()) }()
 
 	name := GenerateUniqueSecretName("gateway-session")
 	value := []byte("gateway-bgp-session-key")
-	_, err := admin.Store(ctx, DefaultStoreOptions(name, value))
+	_, err = admin.Store(ctx, DefaultStoreOptions(name, value))
 	require.NoError(t, err)
 	defer CleanupSecret(admin, ctx, name)
 

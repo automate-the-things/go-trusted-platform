@@ -290,6 +290,9 @@ func (g *GRPCAdapter) Name() string {
 // Uses grpc.NewClient for lazy connection establishment, then verifies connectivity
 // with a ListBridges call to ensure the backend is reachable.
 func (g *GRPCAdapter) Setup(ctx context.Context) error {
+	if err := helpers.GRPCMTLSDropped(); err != nil {
+		return err
+	}
 	conn, err := grpc.NewClient(g.endpoint,
 		helpers.GRPCTransportCredentials(),
 	)

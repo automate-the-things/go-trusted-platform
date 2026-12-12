@@ -162,6 +162,45 @@ func NewAdminBundleIssuer(issuer CertIssuer, identity AdminIdentity) AdminBundle
 type adminBundleIssuer struct {
 	issuer   CertIssuer
 	identity AdminIdentity
+	// binder binds the admin role to the certificate's subject in IAM once
+	// the certificate is issued; nil skips the binding.
+	binder AdminRoleBinder
+}
+
+// AdminRoleBinder binds the admin role to the subject of the /init operator
+// certificate, so the per-method mTLS PEP authorizes the operator.
+type AdminRoleBinder interface {
+	BindAdminRole(ctx context.Context, tenantID, username string) error
+}
+
+// ErrAdminRoleBinding is returned when the admin certificate was issued but
+// the admin role could not be bound to its subject. No bundle is returned,
+// so /init is refused before the ceremony runs and stays retry-safe.
+type ErrAdminRoleBinding struct {
+	Cause error
+}
+
+// Error returns a human-readable description.
+func (e *ErrAdminRoleBinding) Error() string {
+	return "admin bundle: bind the admin role to the operator certificate subject: " + e.Cause.Error()
+}
+
+// Unwrap returns the underlying failure.
+func (e *ErrAdminRoleBinding) Unwrap() error {
+	return e.Cause
+}
+
+// WithAdminRoleBinder makes issuer bind the admin role to the certificate's
+// subject through binder after it issues the admin bundle. Returns issuer
+// unchanged when binder is nil or issuer is not an admin bundle issuer.
+func WithAdminRoleBinder(issuer AdminBundleIssuer, binder AdminRoleBinder) AdminBundleIssuer {
+	if binder == nil {
+		return issuer
+	}
+	if a, ok := issuer.(*adminBundleIssuer); ok && a != nil {
+		a.binder = binder
+	}
+	return issuer
 }
 
 // IssueAdminBundle issues the admin client certificate and key, carrying the
@@ -182,6 +221,11 @@ func (a *adminBundleIssuer) IssueAdminBundle(ctx context.Context) (*AdminBundle,
 	}
 	if err != nil {
 		return nil, err
+	}
+	if a.binder != nil {
+		if err := a.binder.BindAdminRole(ctx, a.identity.TenantID, common.AdminUsername); err != nil {
+			return nil, &ErrAdminRoleBinding{Cause: err}
+		}
 	}
 	return &AdminBundle{CertPEM: resp.CertificatePEM, KeyPEM: resp.PrivateKeyPEM}, nil
 }

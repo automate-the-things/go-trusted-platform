@@ -28,7 +28,6 @@ import (
 	pb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/services/device"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
-	"google.golang.org/grpc"
 )
 
 func TestMain(m *testing.M) {
@@ -47,7 +46,7 @@ func seedTestProfile() error {
 	defer cancel()
 
 	endpoint := getEnvOrDefault(EnvPlatformGRPCEndpoint, DefaultPlatformGRPCEndpoint)
-	conn, err := grpc.NewClient(endpoint, helpers.GRPCTransportCredentials())
+	conn, err := helpers.AdminGRPCClient(endpoint)
 	if err != nil {
 		return fmt.Errorf("gRPC dial %s: %w", endpoint, err)
 	}

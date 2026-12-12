@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	bmcsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/bmc"
+	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 )
 
 // =============================================================================
@@ -129,6 +130,7 @@ func TestBMCUnix(t *testing.T) {
 func setUpAdapter(t *testing.T, ctx context.Context, adapter BMCCommands) {
 	t.Helper()
 	if err := adapter.Setup(ctx); err != nil {
+		helpers.SkipOnGRPCMTLSDropped(t, err)
 		t.Fatalf("%s: Setup failed: %v", adapter.Name(), err)
 	}
 	t.Cleanup(func() {

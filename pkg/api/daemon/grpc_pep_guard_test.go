@@ -40,6 +40,9 @@ func TestValidateGRPCAuthorization_RejectsEmbeddedPEPPath(t *testing.T) {
 		"absent quicbaas section is the embedded default": func(c *Config) {
 			c.App.QuicBaaSConfig = nil
 		},
+		// mTLS callers are PEP-authorized since #1989, so --enable-mtls
+		// on embedded quicbaas would answer every call Unavailable.
+		"mTLS on embedded quicbaas": func(c *Config) { c.EnableMTLS = true },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -54,7 +57,7 @@ func TestValidateGRPCAuthorization_RejectsEmbeddedPEPPath(t *testing.T) {
 			if want.Transport != transportGRPCTCP {
 				t.Errorf("Transport = %q, want %q", want.Transport, transportGRPCTCP)
 			}
-			for _, remedy := range []string{"platform-token", "--enable-mtls"} {
+			for _, remedy := range []string{"platform-token", "remote quicbaas"} {
 				if !strings.Contains(err.Error(), remedy) {
 					t.Errorf("error %q does not name the %s alternative", err, remedy)
 				}
@@ -65,7 +68,10 @@ func TestValidateGRPCAuthorization_RejectsEmbeddedPEPPath(t *testing.T) {
 
 func TestValidateGRPCAuthorization_AcceptsWorkingModes(t *testing.T) {
 	cases := map[string]func(*Config){
-		"mTLS enabled":            func(c *Config) { c.EnableMTLS = true },
+		"mTLS with a remote quicbaas backend": func(c *Config) {
+			c.EnableMTLS = true
+			c.App.QuicBaaSConfig.Transport = quicbaas.TransportGRPC
+		},
 		"platform tokens enabled": func(c *Config) { c.PlatformToken.Enabled = true },
 		"remote quicbaas transport": func(c *Config) {
 			c.App.QuicBaaSConfig.Transport = quicbaas.TransportGRPC
@@ -82,6 +88,32 @@ func TestValidateGRPCAuthorization_AcceptsWorkingModes(t *testing.T) {
 				t.Fatalf("validateGRPCAuthorization() = %v, want nil", err)
 			}
 		})
+	}
+}
+
+// TestValidateAuthorization_IntegrationHarnessShape pins the configuration
+// build/docker/devcontainer/run-integration-tests.sh start_platformd runs
+// while the mTLS gRPC leg is dropped (#3000): --enable-mtls with
+// --enable-grpc=false on embedded quicbaas without platform tokens. The
+// daemon must start, with mTLS on QUIC and REST, or every Integration suite
+// fails before it runs.
+func TestValidateAuthorization_IntegrationHarnessShape(t *testing.T) {
+	config := pepGuardConfig()
+	config.EnableMTLS = true
+	config.EnableGRPCTCP = false
+	config.EnableQUIC = true
+	if err := config.validateGRPCAuthorization(); err != nil {
+		t.Fatalf("validateGRPCAuthorization() = %v, want nil", err)
+	}
+	if err := config.validateQUICAuthorization(); err != nil {
+		t.Fatalf("validateQUICAuthorization() = %v, want nil", err)
+	}
+
+	// The same shape with gRPC TCP on is the one the harness ran before
+	// --enable-grpc=false: refused at startup.
+	config.EnableGRPCTCP = true
+	if err := config.validateGRPCAuthorization(); err == nil {
+		t.Fatal("validateGRPCAuthorization() = nil with mTLS gRPC TCP on embedded quicbaas, want ErrEmbeddedPEPUnavailable")
 	}
 }
 

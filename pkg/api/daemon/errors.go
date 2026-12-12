@@ -66,16 +66,35 @@ func (e ErrTransportAuthRequired) Error() string {
 // and that point is the embedded quicbaas SDK, which does not implement it:
 // go-quicbaas sdk/go transport/embedded handleIAMPEPCheck answers every Check
 // with ServiceNotConfigured. The listener would start and then answer every
-// scoped call Unavailable. Platform tokens carry their own scope claims and
-// mTLS authorizes by certificate, so either one keeps the PEP off the path.
+// scoped call Unavailable. On gRPC TCP mTLS callers are PEP-authorized too
+// since #1989 (the certificate names the principal, the PEP decides), so
+// --enable-mtls does not avoid it there. Platform tokens carry their own scope claims and keep
+// the PEP off the path; a remote quicbaas backend answers Check itself.
 type ErrEmbeddedPEPUnavailable struct {
 	Transport string
 }
 
 func (e ErrEmbeddedPEPUnavailable) Error() string {
+	remedy := "enable platform tokens (webservice jwt.platform-token.enabled) or use a remote quicbaas backend (quicbaas transport grpc)"
+	if e.Transport == transportQUIC {
+		// The QUIC listener still keeps mTLS callers off the PEP
+		// (Config.quicAuthorizesThroughPEP); gRPC TCP does not since #1989.
+		remedy += ", or enable mTLS (--enable-mtls)"
+	}
 	return e.Transport + ": tokens without scope claims are authorized by the IAM policy enforcement point, " +
-		"which the embedded quicbaas SDK does not implement (IAM.PEP Check is not configured); " +
-		"enable platform tokens (webservice jwt.platform-token.enabled) or enable mTLS (--enable-mtls)"
+		"which the embedded quicbaas SDK does not implement (IAM.PEP Check is not configured); " + remedy
+}
+
+// ErrMTLSUserNotFound is returned when a verified client certificate names
+// no IAM user in its tenant: neither its email SAN nor its identity, as a
+// tenant-scoped username, resolves. The call is denied (#1989).
+type ErrMTLSUserNotFound struct {
+	Subject  string
+	TenantID string
+}
+
+func (e ErrMTLSUserNotFound) Error() string {
+	return fmt.Sprintf("mtls: certificate subject %q names no IAM user in tenant %q", e.Subject, e.TenantID)
 }
 
 // ErrTransportConstructionFailed is returned by New when an enabled transport
