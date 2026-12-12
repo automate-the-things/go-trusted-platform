@@ -163,7 +163,7 @@ func (u *StagedUpgrade) SwapStagedImage(stagedPath, bootPath string) (err error)
 	if err != nil {
 		return fmt.Errorf("luks staged upgrade: copying %s: %w", stagedPath, err)
 	}
-	if err = setStagedImageMode(tmpPath, mode); err != nil {
+	if err := setStagedImageMode(tmpPath, mode); err != nil {
 		return err
 	}
 	if verifyErr := u.VerifyStagedImage(tmpPath); verifyErr != nil {
