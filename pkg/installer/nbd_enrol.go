@@ -11,28 +11,11 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
+//go:build nbd
+
 package installer
 
-import (
-	"context"
-	"crypto/x509"
-)
-
-// IdentityEnroller enrols the node with the platform and returns the IDevID
-// certificate its TPM then holds. It is the enrollment client every node
-// runs: ACME enroll-01 or endorse-01 through the go-quicbaas SDK, whichever
-// the platform configuration selects. The installer adds no enrollment code
-// of its own; it only calls this seam.
-type IdentityEnroller interface {
-	EnrollIdentity(ctx context.Context) (*x509.Certificate, error)
-}
-
-// WithIdentityEnroller supplies the enrollment client a diskless-nbd install
-// runs before it uses its NBD export. Without one, a diskless-nbd install is
-// refused with ErrorTypeEnrollment.
-func WithIdentityEnroller(e IdentityEnroller) InstallerOption {
-	return func(i *installer) { i.enroller = e }
-}
+import "context"
 
 // enrollNBDIdentity enrols a diskless-nbd node before its first attach: the
 // export authenticates the node by its IDevID, so the installer refuses to

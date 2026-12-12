@@ -98,6 +98,59 @@ func TestCacheKeyMatchesMakeCacheKey(t *testing.T) {
 	}
 }
 
+// TestMakeBuild_SkipsWhenTheOutputMatches drives the builder Makefile's build
+// target with a docker that always fails: an output whose manifest carries
+// the inputs' cache key and whose artifacts match their SHA256SUMS (a CI
+// cache hit) builds nothing, anything else reaches the builder.
+func TestMakeBuild_SkipsWhenTheOutputMatches(t *testing.T) {
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Fatal("make is required for this test")
+	}
+	builder := repoBuilderDir(t)
+	key, err := CacheKey(builder, DefaultVersion, DefaultLocalVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const skipped = "nothing to build"
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T, outputDir string)
+		skip    bool
+	}{
+		{"matching output", func(t *testing.T, dir string) { writeOutput(t, dir, DefaultFlavor, "6.12.110-0-virt", key) }, true},
+		{"empty output", func(t *testing.T, dir string) {}, false},
+		{"stale cache key", func(t *testing.T, dir string) { writeOutput(t, dir, DefaultFlavor, "6.12.110-0-virt", "stale") }, false},
+		{"checksum mismatch", func(t *testing.T, dir string) {
+			writeOutput(t, dir, DefaultFlavor, "6.12.110-0-virt", key)
+			if err := os.WriteFile(filepath.Join(dir, DefaultFlavor, "vmlinuz-"+DefaultFlavor), []byte("tampered"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"missing kernel", func(t *testing.T, dir string) {
+			writeOutput(t, dir, DefaultFlavor, "6.12.110-0-virt", key)
+			if err := os.Remove(filepath.Join(dir, DefaultFlavor, "vmlinuz-"+DefaultFlavor)); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			outputDir := t.TempDir()
+			tc.prepare(t, outputDir)
+			out, err := exec.Command("make", "-s", "-C", builder, "build",
+				"OUTPUT_DIR="+outputDir, "DOCKER=false").CombinedOutput()
+			if tc.skip {
+				if err != nil || !strings.Contains(string(out), skipped) {
+					t.Fatalf("make build on a matching output: err %v, want a skip\n%s", err, out)
+				}
+				return
+			}
+			if err == nil || strings.Contains(string(out), skipped) {
+				t.Fatalf("make build skipped the builder: err %v\n%s", err, out)
+			}
+		})
+	}
+}
+
 func TestPinsMatchBuilderMakefile(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(repoBuilderDir(t), "Makefile"))
 	if err != nil {
