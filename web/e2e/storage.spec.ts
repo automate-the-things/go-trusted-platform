@@ -2107,26 +2107,27 @@ test.describe.skip('Storage - Time Series', () => {
   });
 
   test.describe('Metrics List', () => {
-    test('should display sample metrics', async ({ page }) => {
+    test('should show that metrics are not listed', async ({ page }) => {
       await mockTimeSeriesApi(page);
       await mockTenantApi(page);
 
       await page.goto('/storage/timeseries');
 
       await expect(page.getByRole('heading', { name: /time series database/i })).toBeVisible();
-      // Should show sample metrics
-      await expect(page.getByText('cpu.usage')).toBeVisible();
-      await expect(page.getByText('memory.used')).toBeVisible();
+      // The service has no list operation (#2033): no sample metrics, an empty state
+      await expect(page.getByText('Metrics are not listed')).toBeVisible();
+      await expect(page.getByText('cpu.usage')).toHaveCount(0);
+      await expect(page.getByText('memory.used')).toHaveCount(0);
     });
 
-    test('should display metric type badges', async ({ page }) => {
+    test('should offer no Create Metric button', async ({ page }) => {
       await mockTimeSeriesApi(page);
       await mockTenantApi(page);
 
       await page.goto('/storage/timeseries');
 
-      await expect(page.getByText('gauge').first()).toBeVisible();
-      await expect(page.getByText('counter').first()).toBeVisible();
+      await expect(page.getByRole('button', { name: /query data/i })).toBeVisible();
+      await expect(page.getByRole('button', { name: /create metric/i })).toHaveCount(0);
     });
 
     test('should display statistics cards', async ({ page }) => {

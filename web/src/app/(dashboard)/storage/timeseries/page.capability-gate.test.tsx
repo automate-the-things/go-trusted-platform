@@ -4,7 +4,7 @@
 // enabled on this server" card; when it does, Run Query follows the op the
 // query runs on and Delete Data the delete op.
 import * as React from 'react';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import TimeSeriesPage from './page';
 
@@ -70,9 +70,21 @@ function off(...ops: string[]) {
 }
 
 function rowFor(name: string): HTMLElement {
-  const row = screen.getByText(name).closest('tr');
+  const row = screen.queryAllByText(name).map((el) => el.closest('tr')).find((tr) => tr !== null);
   if (!row) throw new Error(`no table row for ${name}`);
   return row;
+}
+
+// The service lists no metrics (#2033), so a row exists only once the
+// operator has queried the metric; query it and close the dialog.
+async function queryMetric(name: string) {
+  ts.aggregate.mockResolvedValue({ data: { results: [], executionTimeMs: 1 } });
+  fireEvent.click(screen.getByRole('button', { name: /Query Data/ }));
+  fireEvent.change(await screen.findByLabelText('Metric Name'), { target: { value: name } });
+  fireEvent.click(screen.getByRole('button', { name: 'Run Query' }));
+  await waitFor(() => rowFor(name));
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  await waitFor(() => expect(screen.queryByLabelText('Metric Name')).toBeNull());
 }
 
 describe('TimeSeriesPage capability gate', () => {
@@ -95,7 +107,7 @@ describe('TimeSeriesPage capability gate', () => {
     const card = screen.getByTestId('timeseries-not-enabled');
     expect(card.textContent).toContain('not enabled on this server');
     expect(card.textContent).toContain(reason);
-    expect(screen.queryByText('cpu.usage')).toBeNull();
+    expect(screen.queryByText('Metrics are not listed')).toBeNull();
     expect(screen.queryByRole('button', { name: /Query Data/ })).toBeNull();
   });
 
@@ -117,13 +129,13 @@ describe('TimeSeriesPage capability gate', () => {
     render(<TimeSeriesPage />);
 
     expect(screen.queryByTestId('timeseries-not-enabled')).toBeNull();
-    expect(screen.queryByText('cpu.usage')).toBeNull();
+    expect(screen.queryByText('Metrics are not listed')).toBeNull();
   });
 
   it('withholds Delete Data while the delete op is off', async () => {
     off(deleteOp);
     render(<TimeSeriesPage />);
-    await screen.findByText('cpu.usage');
+    await queryMetric('cpu.usage');
 
     const del = within(rowFor('cpu.usage')).getByRole('menuitem', { name: /Delete Data/ });
     expect(del.getAttribute('aria-disabled')).toBe('true');
@@ -147,7 +159,7 @@ describe('TimeSeriesPage capability gate', () => {
 
   it('offers every control when the server does', async () => {
     render(<TimeSeriesPage />);
-    await screen.findByText('cpu.usage');
+    await queryMetric('cpu.usage');
 
     const del = within(rowFor('cpu.usage')).getByRole('menuitem', { name: /Delete Data/ });
     expect(del.getAttribute('aria-disabled')).toBe('false');
