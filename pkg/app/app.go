@@ -3383,6 +3383,10 @@ func (app *App) loadCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 		return nil, &WrappedError{Msg: "failed to load CA", Err: err}
 	}
 
+	if err := app.writeEKTrustAnchors(caInstance); err != nil {
+		return nil, err
+	}
+
 	// Set TPM for enrollment operations
 	if tcg, ok := caInstance.(quicbaasca.TCGCA); ok && app.TPM != nil {
 		tcg.SetTPM(app.TPM)
@@ -3473,6 +3477,10 @@ func (app *App) initCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Passw
 		return nil, &MessageError{Msg: "failed to select issuing CA from multi-identity config"}
 	}
 
+	if err := app.writeEKTrustAnchors(caInstance); err != nil {
+		return nil, err
+	}
+
 	// Set TPM for enrollment operations (TCG operations require TPM wiring).
 	if tcg, ok := caInstance.(quicbaasca.TCGCA); ok && app.TPM != nil {
 		tcg.SetTPM(app.TPM)
@@ -3532,7 +3540,12 @@ func (app *App) caParams(storeFactory *CAStoreFactory) (*quicbaasca.Params, erro
 	if err != nil {
 		return nil, err
 	}
+	// NewCA reads only DefaultCertValidityDays (zero = the CA default, as
+	// with no Config) and TCGConfig from Config.
+	config := &quicbaasca.CAConfig{}
+	app.applyEKTrustAnchors(config)
 	return &quicbaasca.Params{
+		Config:             config,
 		Identity:           app.CAConfig.Identity,
 		KeyStoreFactory:    keyStores,
 		BackendForStore:    backendForStoreAdapter(keyStores),
