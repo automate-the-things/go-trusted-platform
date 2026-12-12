@@ -3,6 +3,7 @@
   import { daemon } from '../stores/daemon.svelte';
   import Sidebar from '../components/Sidebar.svelte';
   import StatusBar from '../components/StatusBar.svelte';
+  import BMC from './BMC.svelte';
   import InvitationDetails from './InvitationDetails.svelte';
   import Registry from './Registry.svelte';
   import EABCredentials from './EABCredentials.svelte';
@@ -18,7 +19,9 @@
 <div class="layout">
   <Sidebar />
   <main class="content">
-    {#if nav.active === 'Registry'}
+    {#if nav.active === 'BMC'}
+      <BMC />
+    {:else if nav.active === 'Registry'}
       <Registry />
     {:else if nav.active === 'EAB Credentials'}
       <EABCredentials />
