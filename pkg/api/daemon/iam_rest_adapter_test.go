@@ -44,9 +44,10 @@ func (c inventoryIAMClient) SupportsMethod(_ context.Context, _, method string) 
 }
 
 // TestNewIAMRESTAdapterRemoteBackend: the pinned IAM SDK has no method
-// discovery, so a remote IAM service is not assumed to serve the
-// backend-dependent operations and the adapter the daemon and serve build
-// leaves them disabled, whatever lookup the client has of its own; an
+// discovery, so the adapter the daemon and serve build offers a remote IAM
+// service the backend-dependent operations until the service refuses one
+// (a production backend can enable them), and never consults a lookup the
+// client has of its own; an
 // embedded backend is advertised from the pinned embedded transport's
 // method table.
 func TestNewIAMRESTAdapterRemoteBackend(t *testing.T) {
@@ -58,11 +59,11 @@ func TestNewIAMRESTAdapterRemoteBackend(t *testing.T) {
 
 	remote := NewIAMRESTAdapter(&IAMService{iamClient: remoteIAMClient{}, embedded: false})
 	for _, op := range ops {
-		assert.False(t, remote.SupportsOperation(ctx, op), "a remote backend without a method inventory is not assumed to serve %s", op)
+		assert.True(t, remote.SupportsOperation(ctx, op), "a remote backend is offered %s until it refuses it", op)
 	}
 
 	inventoried := NewIAMRESTAdapter(&IAMService{iamClient: inventoryIAMClient{serves: map[string]bool{"Update": true}}, embedded: false})
-	assert.False(t, inventoried.SupportsOperation(ctx, restiam.OpUpdatePolicy), "a client's own lookup is not a platform inventory contract")
+	assert.True(t, inventoried.SupportsOperation(ctx, restiam.OpValidatePolicy), "a client's own lookup is not a platform inventory contract")
 
 	embedded := NewIAMRESTAdapter(&IAMService{iamClient: remoteIAMClient{}, embedded: true})
 	for _, op := range ops {

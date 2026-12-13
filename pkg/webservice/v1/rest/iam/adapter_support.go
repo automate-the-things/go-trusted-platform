@@ -22,6 +22,8 @@ import (
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // IAM operations whose support depends on the IAM backend: the pinned
@@ -84,11 +86,12 @@ const (
 	// transportEmbedded: the pinned in-process transport (embeddedDispatches).
 	transportEmbedded
 	// transportRemote: a remote IAM service. The pinned IAM SDK has no
-	// method discovery, so its method inventory is not known and the
-	// backend-dependent operations are reported unsupported: a remote
-	// service that lacks one of them must not be offered a control that
-	// fails when submitted. Discovery belongs in the upstream SDK; the
-	// platform defines no inventory contract of its own.
+	// method discovery, so the backend-dependent operations are served,
+	// as main served them before they were gated, until the service
+	// answers one of them as an unknown or unimplemented method; from
+	// then on that operation is reported unsupported (noteUnsupported).
+	// Discovery belongs in the upstream SDK; the platform defines no
+	// inventory contract of its own.
 	transportRemote
 )
 
@@ -97,8 +100,8 @@ type AdapterOption func(*QuicBaaSIAMAdapter)
 
 // WithEmbeddedTransport states the client's transport explicitly: true for
 // the pinned in-process embedded transport, false for a remote IAM service
-// (whose backend-dependent operations are not advertised: the pinned SDK
-// cannot tell which it serves).
+// (whose backend-dependent operations are served until the service answers
+// one as an unknown method: the pinned SDK cannot tell which it serves).
 // A caller that wraps the SDK client passes it, because the adapter can
 // only read the transport of the SDK's own client.
 func WithEmbeddedTransport(embedded bool) AdapterOption {
@@ -140,8 +143,9 @@ func detectTransport(client iamsdk.Client) transportSupport {
 // state: the answer comes from the transport the adapter was constructed
 // with (WithEmbeddedTransport, or the pinned embedded transport read from
 // the SDK client) and that transport's method table. A remote IAM service
-// (WithEmbeddedTransport(false)), or any other transport, does not tell
-// which methods it serves through the pinned SDK, so its operations are not
+// (WithEmbeddedTransport(false)) does not tell which methods it serves
+// through the pinned SDK, so its operations are served until a call answers
+// one as an unknown method (noteUnsupported); any other transport's are not
 // advertised. Without an affirmative answer the operation is reported
 // unsupported; a client the adapter cannot place is not cached and is
 // asked again next time. An operation outside backendMethods is served.
@@ -159,8 +163,8 @@ func (a *QuicBaaSIAMAdapter) SupportsOperation(ctx context.Context, op string) b
 	case a.transport == transportEmbedded:
 		supported = embeddedDispatches[op]
 	case a.transport == transportRemote:
-		// No method inventory: the remote service's support is not known.
-		supported = false
+		// No method inventory: served until the service refuses it.
+		supported = true
 	default:
 		return false
 	}
@@ -171,6 +175,16 @@ func (a *QuicBaaSIAMAdapter) SupportsOperation(ctx context.Context, op string) b
 // backendOperation is a route handler whose operation the IAM backend may
 // not serve. The capabilities endpoint asks CapabilityUnimplemented and
 // reports the route disabled when it answers true.
+// noteUnsupported records op as unsupported when err says the backend does
+// not route the method, read as the adapter reads it for the 501 reply
+// (upstreamUnimplemented): the capabilities then report op disabled
+// instead of offering a control that fails again when submitted.
+func (a *QuicBaaSIAMAdapter) noteUnsupported(op string, err error) {
+	if isUnknownMethod(err) || status.Code(upstreamUnimplemented(op, err)) == codes.Unimplemented {
+		a.support.Store(op, false)
+	}
+}
+
 type backendOperation struct {
 	http.Handler
 	op      string

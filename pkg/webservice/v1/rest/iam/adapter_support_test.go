@@ -15,6 +15,7 @@ package iam
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -26,6 +27,8 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
@@ -233,20 +236,19 @@ func (c *inventoryClaimingClient) SupportsMethod(_ context.Context, _, _ string)
 
 // TestSupportsOperation_NoPlatformMethodInventory: remote discovery belongs
 // in the upstream SDK, which the pinned version does not offer; a client's
-// own SupportsMethod lookup is not a platform contract, so a remote backend
-// keeps the conservative answer whatever such a lookup claims, and the
-// production SDK client over a non-embedded transport is not advertised.
+// own SupportsMethod lookup is not a platform contract, so it is never
+// called: a client the adapter cannot place is not advertised whatever such
+// a lookup claims, and a remote backend is served until it refuses an
+// operation (TestSupportsOperation_RemoteLearnsRefusal).
 func TestSupportsOperation_NoPlatformMethodInventory(t *testing.T) {
 	ctx := context.Background()
 	client, _ := embeddedIAM(t)
 	claiming := &inventoryClaimingClient{Client: client}
-	for _, adapter := range []*QuicBaaSIAMAdapter{
-		NewQuicBaaSIAMAdapter(claiming),
-		NewQuicBaaSIAMAdapter(claiming, WithEmbeddedTransport(false)),
-	} {
-		for op := range backendMethods {
-			assert.False(t, adapter.SupportsOperation(ctx, op), "%s is not advertised from a client's own lookup", op)
-		}
+	unplaced := NewQuicBaaSIAMAdapter(claiming)
+	remote := NewQuicBaaSIAMAdapter(claiming, WithEmbeddedTransport(false))
+	for op := range backendMethods {
+		assert.False(t, unplaced.SupportsOperation(ctx, op), "%s is not advertised from a client's own lookup", op)
+		assert.True(t, remote.SupportsOperation(ctx, op), "a remote service is offered %s until it refuses it", op)
 	}
 	assert.Zero(t, claiming.calls, "no platform-defined inventory call is made")
 }
@@ -283,12 +285,52 @@ func TestSupportsOperation_UnrecognizedClientNeedsExplicitSupport(t *testing.T) 
 	remote := NewQuicBaaSIAMAdapter(wrapped, WithEmbeddedTransport(false))
 	for op, dispatched := range embeddedDispatches {
 		assert.Equal(t, dispatched, embeddedAdapter.SupportsOperation(ctx, op), "embedded %s", op)
-		assert.False(t, remote.SupportsOperation(ctx, op),
-			"a remote IAM service without a method inventory is not assumed to serve %s", op)
+		assert.True(t, remote.SupportsOperation(ctx, op),
+			"a remote IAM service is offered %s until it refuses it", op)
 	}
 
 	assert.Equal(t, embeddedDispatches[OpRotateAppSecret], NewQuicBaaSIAMAdapter(client).SupportsOperation(ctx, OpRotateAppSecret),
 		"the SDK client's own embedded transport is recognised at construction")
+}
+
+
+// TestSupportsOperation_RemoteLearnsRefusal: a production remote IAM
+// backend can enable the five gated operations: each is offered until the
+// service answers it as an unknown method, and from then on it is reported
+// unsupported. Any other failure leaves the operation offered.
+func TestSupportsOperation_RemoteLearnsRefusal(t *testing.T) {
+	ctx := context.Background()
+	client, _ := embeddedIAM(t)
+	// The wrapped embedded transport answers every gated method as
+	// unknown, as a remote service that lacks them would.
+	remote := NewQuicBaaSIAMAdapter(&createCapturingClient{Client: client}, WithEmbeddedTransport(false))
+	app, err := client.App().Register(ctx, supportTenant, &iamsdk.RegisterAppRequest{Name: "remote-learns", Type: iamsdk.ApplicationTypeService, GrantTypes: []iamsdk.GrantType{iamsdk.ParseGrantType("client_credentials")}})
+	require.NoError(t, err)
+	calls := map[string]func() error{
+		OpValidatePolicy: func() error {
+			_, err := remote.ValidatePolicy(ctx, supportTenant, "spec:\n  rules:\n    - name: ok\n      actions: [read]\n")
+			return err
+		},
+		OpUpdateApp: func() error {
+			_, err := remote.UpdateApp(ctx, supportTenant, app.ClientID, &iamsdk.UpdateAppRequest{})
+			return err
+		},
+		OpRotateAppSecret: func() error {
+			_, err := remote.RotateAppSecret(ctx, supportTenant, app.ClientID)
+			return err
+		},
+	}
+	for op, call := range calls {
+		require.True(t, remote.SupportsOperation(ctx, op), "%s offered before any refusal", op)
+		require.Error(t, call(), op)
+		assert.False(t, remote.SupportsOperation(ctx, op), "%s reported unsupported once refused", op)
+	}
+
+	other := NewQuicBaaSIAMAdapter(&createCapturingClient{Client: client}, WithEmbeddedTransport(false))
+	other.noteUnsupported(OpTestPolicy, errors.New("backend unavailable"))
+	assert.True(t, other.SupportsOperation(ctx, OpTestPolicy), "a failure other than an unknown method keeps the operation offered")
+	other.noteUnsupported(OpTestPolicy, status.Error(codes.Unimplemented, "no"))
+	assert.False(t, other.SupportsOperation(ctx, OpTestPolicy))
 }
 
 // Finding 4: the flat alias routes carry the same capability gate as the

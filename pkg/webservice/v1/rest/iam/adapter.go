@@ -695,6 +695,7 @@ func (a *QuicBaaSIAMAdapter) UpdatePolicy(ctx context.Context, tenantID, policyN
 	}
 	p, err := a.client.Policy().Update(ctx, tenantID, policyName, sdkReq)
 	if err != nil {
+		a.noteUnsupported(OpUpdatePolicy, err)
 		// The pinned embedded transport does not dispatch policy update:
 		// refuse it as 501, never 500. Only a typed unknown-method or
 		// Unimplemented error maps to 501; the error text is never matched,
@@ -722,6 +723,7 @@ func (a *QuicBaaSIAMAdapter) ValidatePolicy(ctx context.Context, tenantID, specY
 	}
 	resp, err := a.client.Policy().Validate(ctx, tenantID, policy)
 	if err != nil {
+		a.noteUnsupported(OpValidatePolicy, err)
 		// The pinned embedded transport does not dispatch validation:
 		// refuse it as 501, never 500 (typed errors only, as in update).
 		if isUnknownMethod(err) || status.Code(err) == codes.Unimplemented {
@@ -768,6 +770,7 @@ func (a *QuicBaaSIAMAdapter) TestPolicy(ctx context.Context, tenantID string, re
 	}
 	resp, err := a.client.Policy().Test(ctx, tenantID, sdkReq)
 	if err != nil {
+		a.noteUnsupported(OpTestPolicy, err)
 		return nil, err
 	}
 	return testPolicyResponseFromSDK(resp)
@@ -868,6 +871,7 @@ func (a *QuicBaaSIAMAdapter) UpdateApp(ctx context.Context, tenantID, clientID s
 	}
 	app, err := a.client.App().Update(ctx, tenantID, clientID, req)
 	if err != nil {
+		a.noteUnsupported(OpUpdateApp, err)
 		return nil, appOperationUnsupported("app update", err)
 	}
 	return app, nil
@@ -889,6 +893,7 @@ func (a *QuicBaaSIAMAdapter) RotateAppSecret(ctx context.Context, tenantID, clie
 	}
 	resp, err := a.client.App().RotateSecret(ctx, tenantID, clientID)
 	if err != nil {
+		a.noteUnsupported(OpRotateAppSecret, err)
 		return nil, appOperationUnsupported("app secret rotation", err)
 	}
 	return &RotateSecretResponse{
