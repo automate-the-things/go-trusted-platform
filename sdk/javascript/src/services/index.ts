@@ -59,7 +59,6 @@ export { GatewayService } from './gateway-service.js';
 export { IAMService } from './iam-service.js';
 export { IDevIDService } from './idevid-service.js';
 export { KMSService } from './kms-service.js';
-export type { KMSServiceOptions } from './kms-service.js';
 export { OverlayService } from './overlay-service.js';
 export { PlatformService } from './platform-service.js';
 export { PXEService } from './pxe-service.js';

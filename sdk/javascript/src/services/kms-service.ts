@@ -105,8 +105,14 @@ interface WireBackendStatusResponse {
   capabilities?: Record<string, boolean>;
 }
 
-/** The server's answers carry no operation status; a 2xx answer is a success. */
-const OK_STATUS: KMSStatus = { success: true, message: 'ok' };
+/**
+ * The server's answers carry no operation status; a 2xx answer is a success.
+ * Each response gets its own status object: KMSStatus is writable, so a
+ * shared one would let a caller's change to one result reach every other.
+ */
+function okStatus(): KMSStatus {
+  return { success: true, message: 'ok' };
+}
 
 /** The server's answers carry no timestamp: the time the SDK received it. */
 function receivedAt(wire?: number): number {
@@ -186,9 +192,14 @@ function refusal<T>(code: string, message: string): ApiResponse<T> {
 const UNSUPPORTED_CONTEXT = 'UNSUPPORTED_CONTEXT';
 const CONTEXT_REFUSAL = 'the server does not bind a data key to a context yet; leave context unset';
 
-/** A data-key context counts as set only when it is a nonempty string. */
-function hasContext(context: string | undefined): boolean {
-  return typeof context === 'string' && context.length > 0;
+/**
+ * A data-key context is unset only when it is undefined or the empty string
+ * (the documented unset cases). Any other value, a nonempty string or a
+ * non-string a plain JavaScript caller passes (a Uint8Array, a Buffer), is
+ * a context the server would not bind, so it is refused, never dropped.
+ */
+function hasContext(context: unknown): boolean {
+  return context !== undefined && context !== '';
 }
 
 /** HMAC answers of the webservice listener (pkg/webservice/v1/rest/kms/types.go). */
@@ -205,21 +216,19 @@ const UNAVAILABLE = 'UNAVAILABLE';
 /**
  * The pinned go-quicbaas (v0.12.0-alpha, go-quicbaas#1782) keys each HMAC
  * with a fresh random data key, so a tag /hmac/{name} answers never
- * verifies. Until the pin bump (#2735) hmac() refuses on that backend.
+ * verifies. HMAC is offered only once the server has shown a
+ * compute-and-verify round trip: hmac() verifies each tag it computes until
+ * one verifies, and refuses from the first that does not.
  */
 const HMAC_UNAVAILABLE =
   'the server backend keys each HMAC with a fresh random key, so its tags never verify (go-quicbaas pin bump #2735)';
+/** verifyHMAC before the server has verified a tag hmac() computed. */
+const HMAC_UNPROVEN =
+  'the server has not yet verified a tag it computed (hmac() shows that round trip), so its verdict cannot be trusted; ' +
+  'the pinned backend never verifies its own tags (go-quicbaas pin bump #2735)';
 
-/** KMSService options. */
-export interface KMSServiceOptions {
-  /**
-   * The server's backend verifies the HMAC tags it computes. The pinned
-   * go-quicbaas backend does not (go-quicbaas#1782), so hmac() refuses with
-   * UNAVAILABLE unless this is set; set it for a backend past the pin bump
-   * (#2735).
-   */
-  hmacVerifiable?: boolean;
-}
+/** The HMAC round trip this client has seen the server answer. */
+type HMACRoundTrip = 'unproven' | 'verified' | 'broken';
 
 /** The HMAC routes take the hash by name; unset or UNSPECIFIED is SHA256. */
 function hmacHash(alg: HashAlgorithm | undefined): HashAlgorithm {
@@ -253,17 +262,16 @@ function hmacHash(alg: HashAlgorithm | undefined): HashAlgorithm {
  * ```
  */
 export class KMSService extends BaseService {
-  /** Whether the server's backend verifies the HMAC tags it computes. */
-  private readonly hmacVerifiable: boolean;
+  /** Whether the server has verified an HMAC tag it computed. */
+  private hmacRoundTrip: HMACRoundTrip = 'unproven';
 
   /**
    * Creates a new KMS service instance
    *
    * @param client - The API client to use for requests
    */
-  constructor(client: Transport | ApiClient, options: KMSServiceOptions = {}) {
+  constructor(client: Transport | ApiClient) {
     super(client, '/v1/kms');
-    this.hmacVerifiable = options.hmacVerifiable === true;
   }
 
   /**
@@ -493,7 +501,12 @@ export class KMSService extends BaseService {
         return this.refuse('MALFORMED_DIGEST', 'the server answered a hash field that is not a string');
       }
       if (w.digest !== undefined) {
-        named = w.hash === undefined ? request.algorithm : WIRE_HASH_NAMES[w.hash];
+        // A digest's length cannot tell which hash made it: a reply that
+        // does not name its algorithm is no attributable digest.
+        if (w.hash === undefined) {
+          return this.refuse('UNEXPECTED_HASH_ALGORITHM', 'the server answered a digest without naming its hash algorithm');
+        }
+        named = WIRE_HASH_NAMES[w.hash];
         if (named === undefined) {
           return this.refuse('UNEXPECTED_HASH_ALGORITHM', `the server answered an unknown hash algorithm ${w.hash}`);
         }
@@ -524,7 +537,7 @@ export class KMSService extends BaseService {
       algorithm = named;
     }
     return mapAnswer(resp, (w) => ({
-      status: OK_STATUS,
+      status: okStatus(),
       algorithm,
       hash: digest,
       timestamp: receivedAt(w.timestamp),
@@ -538,8 +551,9 @@ export class KMSService extends BaseService {
    * @returns HMAC value
    */
   async hmac(request: HMACRequest): Promise<ApiResponse<HMACResponse>> {
-    // A tag that never verifies is no HMAC: refused, with no request.
-    if (!this.hmacVerifiable) {
+    // A backend seen to answer a tag that does not verify is refused, with
+    // no request: its tags are no HMAC.
+    if (this.hmacRoundTrip === 'broken') {
       return this.refuse(UNAVAILABLE, HMAC_UNAVAILABLE);
     }
     const hash = hmacHash(request.hashAlgorithm);
@@ -556,9 +570,29 @@ export class KMSService extends BaseService {
       if (typeof tag !== 'string' || base64ByteLength(tag) !== DIGEST_BYTES[hash]) {
         return this.refuse('MALFORMED_HMAC', `the server answered no base64 ${hash} HMAC of ${DIGEST_BYTES[hash]} bytes`);
       }
+      // Until the server has verified a tag it computed, the tag is checked
+      // against the verify route: only a tag that verifies is an HMAC.
+      if (this.hmacRoundTrip !== 'verified') {
+        const ver = await this.client.post<WireVerifyHMACResponse>(
+          this.buildUrl(`/hmac/${this.encodePathSegment(request.keyId)}/verify`),
+          { data: request.message, hmac: tag, hash },
+        );
+        if (!ver.success) {
+          return ver.error === undefined ? { success: false } : { success: false, error: ver.error };
+        }
+        const valid = isRecord(ver.data) ? ver.data.valid : undefined;
+        if (typeof valid !== 'boolean') {
+          return this.refuse('MALFORMED_VERIFY_RESULT', 'the server answered no verdict on the HMAC it computed');
+        }
+        if (!valid) {
+          this.hmacRoundTrip = 'broken';
+          return this.refuse(UNAVAILABLE, HMAC_UNAVAILABLE);
+        }
+        this.hmacRoundTrip = 'verified';
+      }
     }
     return mapAnswer(resp, (w) => ({
-      status: OK_STATUS,
+      status: okStatus(),
       keyId: w.key_id ?? request.keyId,
       // The route MACs with the key's current version and does not name it.
       keyVersion: 0,
@@ -584,6 +618,12 @@ export class KMSService extends BaseService {
     if (!DIGEST_HASHES.has(hash)) {
       return this.refuse('UNSUPPORTED_HASH_ALGORITHM', `the server verifies HMAC only with SHA256, SHA384 or SHA512, not ${hash}`);
     }
+    // A backend that cannot verify its own tags answers valid=false for
+    // every tag, the verdict a tampered tag gets: until the server has
+    // verified a tag hmac() computed, no verdict is asked for.
+    if (this.hmacRoundTrip !== 'verified') {
+      return this.refuse(UNAVAILABLE, this.hmacRoundTrip === 'broken' ? HMAC_UNAVAILABLE : HMAC_UNPROVEN);
+    }
     const resp = await this.client.post<WireVerifyHMACResponse>(
       this.buildUrl(`/hmac/${this.encodePathSegment(request.keyId)}/verify`),
       { data: request.message, hmac: request.hmac, hash },
@@ -593,7 +633,7 @@ export class KMSService extends BaseService {
       return this.refuse('MALFORMED_VERIFY_RESULT', 'the server answered no HMAC verdict');
     }
     return mapAnswer(resp, (w) => ({
-      status: OK_STATUS,
+      status: okStatus(),
       keyId: request.keyId,
       keyVersion: 0,
       valid: w.valid === true,
@@ -642,7 +682,7 @@ export class KMSService extends BaseService {
       }
     }
     return mapAnswer(resp, (w) => ({
-      status: OK_STATUS,
+      status: okStatus(),
       randomBytes: w.bytes ?? w.random_bytes ?? '',
       timestamp: receivedAt(w.timestamp),
     }));
@@ -687,7 +727,7 @@ export class KMSService extends BaseService {
       }
     }
     return mapAnswer(resp, (w) => ({
-      status: OK_STATUS,
+      status: okStatus(),
       plaintextKey: w.plaintext_key ?? '',
       encryptedKey: w.encrypted_key ?? '',
       keyId: w.key_id ?? request.keyId,
@@ -739,7 +779,7 @@ export class KMSService extends BaseService {
       }
     }
     return mapAnswer(resp, (w) => ({
-      status: OK_STATUS,
+      status: okStatus(),
       wrappedKey: w.wrapped_key ?? '',
       wrappingKeyId: w.wrapping_key_id ?? request.wrappingKeyId,
       // The route reports no wrapping algorithm: UNSPECIFIED is the KEK's default.
@@ -770,7 +810,7 @@ export class KMSService extends BaseService {
       }
     }
     return mapAnswer(resp, (w) => ({
-      status: OK_STATUS,
+      status: okStatus(),
       backendType: w.backend_type ?? '',
       backendStatus: w.status ?? '',
       ...(w.device !== undefined && { device: w.device }),
