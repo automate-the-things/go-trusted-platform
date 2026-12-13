@@ -20,6 +20,7 @@ export interface PolicyTestCase {
   action: string;
   resource: string;
   roles: string[];
+  groups: string[];
 }
 
 export interface PolicyTestDecision {
@@ -38,11 +39,19 @@ export const TEST_POLICY_OP = 'POST /api/v1/iam/tenants/{tenant}/policies/test';
 
 const field = 'w-full rounded-md border bg-background p-2 text-sm';
 
+function splitList(value: string): string[] {
+  return value
+    .split(',')
+    .map((r) => r.trim())
+    .filter((r) => r !== '');
+}
+
 export function PolicyTestCard({ policyName, test }: PolicyTestCardProps) {
   const [subjectId, setSubjectId] = useState('');
   const [action, setAction] = useState('');
   const [resource, setResource] = useState('');
   const [roles, setRoles] = useState('');
+  const [groups, setGroups] = useState('');
   const [pending, setPending] = useState(false);
   // The decision is kept with the case and policy it was given for and shown
   // only while the form still holds them: any change, even one made while
@@ -59,10 +68,8 @@ export function PolicyTestCard({ policyName, test }: PolicyTestCardProps) {
     subjectId: subjectId.trim(),
     action: action.trim(),
     resource: resource.trim(),
-    roles: roles
-      .split(',')
-      .map((r) => r.trim())
-      .filter((r) => r !== ''),
+    roles: splitList(roles),
+    groups: splitList(groups),
   };
   const caseKey = JSON.stringify([policyName, testCase]);
 
@@ -102,6 +109,11 @@ export function PolicyTestCard({ policyName, test }: PolicyTestCardProps) {
             <label htmlFor="policy-test-roles" className="text-sm font-medium">Roles (comma separated)</label>
             <input id="policy-test-roles" className={field} value={roles}
               onChange={(e) => setRoles(e.target.value)} />
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="policy-test-groups" className="text-sm font-medium">Groups (comma separated)</label>
+            <input id="policy-test-groups" className={field} value={groups}
+              onChange={(e) => setGroups(e.target.value)} />
           </div>
           <div className="space-y-1">
             <label htmlFor="policy-test-action" className="text-sm font-medium">Action</label>

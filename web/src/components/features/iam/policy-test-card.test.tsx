@@ -18,6 +18,9 @@ function fill() {
   fireEvent.change(screen.getByLabelText('Roles (comma separated)'), {
     target: { value: 'reader, auditor' },
   });
+  fireEvent.change(screen.getByLabelText('Groups (comma separated)'), {
+    target: { value: 'eng, oncall' },
+  });
   fireEvent.change(screen.getByLabelText('Action'), { target: { value: 'read' } });
   fireEvent.change(screen.getByLabelText('Resource'), { target: { value: 'doc/1' } });
 }
@@ -40,6 +43,7 @@ describe('PolicyTestCard', () => {
         action: 'read',
         resource: 'doc/1',
         roles: ['reader', 'auditor'],
+        groups: ['eng', 'oncall'],
       }),
     );
     expect((await screen.findByRole('status')).textContent).toBe('Allowed');
@@ -75,6 +79,18 @@ describe('PolicyTestCard', () => {
 
     expect(screen.queryByRole('status')).toBeNull();
     expect(screen.queryByText('Matched rule: r1')).toBeNull();
+  });
+
+  it('hides the decision once the groups change', async () => {
+    const test = vi.fn().mockResolvedValue({ allowed: true });
+    render(<PolicyTestCard policyName="p1" test={test} />);
+    fill();
+    fireEvent.click(screen.getByRole('button', { name: 'Run test' }));
+    expect((await screen.findByRole('status')).textContent).toBe('Allowed');
+
+    fireEvent.change(screen.getByLabelText('Groups (comma separated)'), { target: { value: 'eng' } });
+
+    expect(screen.queryByRole('status')).toBeNull();
   });
 
   it('hides the decision when the policy changes', async () => {

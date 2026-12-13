@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import PolicyDetailClient from "./policy-detail-client";
 
 // QuicBaaSIAMAdapter.UpdatePolicy answers 400 to any non-empty spec_yaml, so
-// the detail page saves a policy's description and priority only (#1965).
+// the detail page saves a policy's description, priority and labels only (#1965).
 const iam = {
   getPolicy: vi.fn(),
   deletePolicy: vi.fn(async () => ({ success: true, data: {} })),
@@ -24,7 +24,7 @@ describe("PolicyDetailClient test card", () => {
 
     await waitFor(() => expect(iam.testPolicy).toHaveBeenCalledTimes(1));
     expect(iam.testPolicy.mock.calls[0]?.[0]).toEqual({
-      tenantId: "t1", policyName: "p1", subjectId: "alice", action: "read", resource: "doc/1", roles: [],
+      tenantId: "t1", policyName: "p1", subjectId: "alice", action: "read", resource: "doc/1", roles: [], groups: [],
     });
     expect(await screen.findByText("Allowed")).toBeTruthy();
   });
@@ -33,7 +33,14 @@ const toastResult = { toast: vi.fn() };
 const routerResult = { push: vi.fn() };
 const authResult = { tenantId: "t1", isLoading: false };
 const apiResult = {
-  data: { policy: { description: "old desc", priority: 3, spec_yaml: "spec:\n  rules: []\n" } },
+  data: {
+    policy: {
+      description: "old desc",
+      priority: 3,
+      labels: { team: "ops" },
+      spec_yaml: "spec:\n  rules: []\n",
+    },
+  },
   isLoading: false,
   error: null,
   refetch: vi.fn(),
@@ -92,6 +99,7 @@ describe("PolicyDetailClient view", () => {
     const name = screen.getByText("e2e-policy-abc", { exact: true });
     expect(name.textContent).toBe("e2e-policy-abc");
     expect(screen.getByText("old desc").textContent).toBe("old desc");
+    expect(screen.getByTestId("policy-labels").textContent).toBe("team=ops");
   });
 
   // resolveDynamicId already decodes the URL segment; a second decode throws
@@ -125,7 +133,10 @@ describe("PolicyDetailClient edit", () => {
 
     await waitFor(() => expect(iam.updatePolicy).toHaveBeenCalledTimes(1));
     const req = iam.updatePolicy.mock.calls[0][0];
-    expect(req).toEqual({ tenantId: "t1", policyName: "p1", description: "new desc", priority: 3 });
+    // The stored labels go back unchanged: an update without them would clear them.
+    expect(req).toEqual({
+      tenantId: "t1", policyName: "p1", description: "new desc", priority: 3, labels: { team: "ops" },
+    });
     expect(req).not.toHaveProperty("spec_yaml");
     expect(req).not.toHaveProperty("specYaml");
     expect(req).not.toHaveProperty("spec");

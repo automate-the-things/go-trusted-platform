@@ -34,6 +34,7 @@ import { useCapabilities } from '@/hooks/use-capabilities';
 interface PolicyWire {
   description?: string;
   priority?: number;
+  labels?: Record<string, string>;
   spec_yaml?: string;
   specYaml?: string;
   spec?: string;
@@ -152,11 +153,12 @@ export default function PolicyDetailClient() {
         <PolicyEditCard
           initialDescription={p?.description ?? ''}
           initialPriority={p?.priority ?? 0}
+          initialLabels={p?.labels}
           initialSpecYaml={yaml}
-          save={async ({ description, priority }) => {
+          save={async ({ description, priority, labels }) => {
             if (!tenantId) throw new Error('No tenant ID');
-            // The server refuses a spec on update: description and priority only.
-            const r = await iam.updatePolicy({ tenantId, policyName, description, priority });
+            // The server refuses a spec on update: description, priority and labels only.
+            const r = await iam.updatePolicy({ tenantId, policyName, description, priority, labels });
             if (!r.success) throw new Error(r.error?.message ?? 'Failed to update policy');
           }}
           onSaved={() => {
@@ -177,6 +179,22 @@ export default function PolicyDetailClient() {
           <CardDescription>{p?.description || 'No description'}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
+          <div>
+            <h3 className="text-sm font-medium mb-2">Labels</h3>
+            <div data-testid="policy-labels" className="flex flex-wrap gap-1">
+              {Object.keys(p?.labels ?? {}).length === 0 ? (
+                <span className="text-sm text-muted-foreground">— none —</span>
+              ) : (
+                Object.keys(p?.labels ?? {})
+                  .sort()
+                  .map((k) => (
+                    <Badge key={k} variant="outline">
+                      {k}={p?.labels?.[k]}
+                    </Badge>
+                  ))
+              )}
+            </div>
+          </div>
           <div>
             <h3 className="text-sm font-medium mb-2">Spec (YAML)</h3>
             <pre className="rounded-md border bg-muted p-4 text-xs overflow-auto max-h-[500px]">
