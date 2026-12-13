@@ -121,7 +121,7 @@ async function rowAction(
   const item = page.getByRole('menuitem', { name: action });
   await expect(item).toBeVisible();
   if (cap) {
-    await expect(item).toHaveAttribute('data-row-op', cap.op);
+    await expect(item).toHaveAttribute('data-capability-op', cap.op);
     if (!cap.enabled) {
       await expect(item).toBeDisabled();
       await expect(item).toHaveAttribute('title', cap.reason ?? '');
