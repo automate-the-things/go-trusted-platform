@@ -3,6 +3,7 @@
 package vpntest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -213,6 +214,62 @@ func (s *kvStore[EI]) Delete(ctx context.Context, key string) error {
 	delete(s.data, key)
 	delete(s.unindexed, key)
 	return nil
+}
+
+// PutIfAbsent stores value under key only when key is absent, as the qrdb
+// server's compare-and-set does; it makes the store an AtomicKVStore, so a
+// DAO's SaveIfAbsent works over it.
+func (s *kvStore[EI]) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if err := s.faults.putErr(); err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.data[key]; ok {
+		return false, nil
+	}
+	s.data[key] = append([]byte(nil), value...)
+	delete(s.unindexed, key)
+	return true, nil
+}
+
+// CompareAndSwap replaces key's value with next only while it equals
+// expected.
+func (s *kvStore[EI]) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if err := s.faults.putErr(); err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v, ok := s.data[key]; !ok || !bytes.Equal(v, expected) {
+		return false, nil
+	}
+	s.data[key] = append([]byte(nil), next...)
+	return true, nil
+}
+
+// CompareAndDelete removes key only while its value equals expected.
+func (s *kvStore[EI]) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if err := s.faults.deleteErr(); err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v, ok := s.data[key]; !ok || !bytes.Equal(v, expected) {
+		return false, nil
+	}
+	delete(s.data, key)
+	delete(s.unindexed, key)
+	return true, nil
 }
 
 func (s *kvStore[EI]) sortedKeys(prefix string) []string {

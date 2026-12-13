@@ -178,8 +178,8 @@ func TestListPeers_FiltersByTenantAndSorts(t *testing.T) {
 	all, err := svc.allPeers(ctx)
 	require.NoError(t, err)
 	require.Len(t, all, 3)
-	assert.Equal(t, []string{"b/1", "b/2", "a/9"}, []string{all[0].key(), all[1].key(), all[2].key()},
-		"the DAO orders the system-scope read by DeviceID")
+	assert.Equal(t, []string{"a/9", "b/1", "b/2"}, []string{all[0].key(), all[1].key(), all[2].key()},
+		"the system-scope read sorts by tenant, then device")
 
 	tenantB, err := svc.ListPeers(ctx, "b")
 	require.NoError(t, err)
@@ -237,10 +237,10 @@ func TestService_ReindexMakesOldRecordsListable(t *testing.T) {
 	leases, err = svc.leases.List(ctx, "acme")
 	require.NoError(t, err)
 	require.Len(t, leases, 1)
-	assert.Equal(t, old.ExpiresAt.Unix(), leases[0].ExpiresAtUnix)
+	assert.True(t, old.ExpiresAt.Equal(leases[0].ExpiresAt))
 	byGateway, err := svc.leases.ListByGateway(ctx, "gw-1")
 	require.NoError(t, err)
-	assert.Len(t, byGateway, 1, "the lease's other indexes cover it too")
+	assert.Len(t, byGateway, 1, "the gateway list scans the type and finds the lease")
 	all, err := svc.allPeers(ctx)
 	require.NoError(t, err)
 	assert.Len(t, all, 1, "the re-index rewrites records in place and adds none")

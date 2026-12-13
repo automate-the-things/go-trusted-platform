@@ -5,14 +5,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/netip"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	vpncore "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/vpn"
@@ -31,7 +30,7 @@ func newTestLeaseStore(t testing.TB) (*LeaseStore, *vpntest.Faults) {
 // testLease is a complete lease gw-1 issued to device d of tenant, alive at
 // testNow.
 func testLease(tenant, id string) Lease {
-	// Each lease carries its own WireGuard key: the key is unique across leases.
+	// Each lease carries its own WireGuard key.
 	wgKey := sha256.Sum256([]byte("wg/" + tenant + "/" + id))
 	return Lease{
 		LeaseID:                 id,
@@ -121,7 +120,7 @@ func TestLeaseStore_IsolatesTenants(t *testing.T) {
 	tenantB, err := store.List(ctx, "b")
 	require.NoError(t, err)
 	assert.Len(t, tenantB, 2)
-	all, err := listAll(ctx, store.leases, sortLeasesBy)
+	all, err := listAll(ctx, store.leases, sortLeasesBy, nil)
 	require.NoError(t, err)
 	assert.Len(t, all, 3)
 
@@ -161,6 +160,42 @@ func TestLeaseStore_ListOrdersByIssueTime(t *testing.T) {
 		ids = append(ids, l.LeaseID)
 	}
 	assert.Equal(t, []string{"early", "a-tie", "late"}, ids)
+}
+
+// Leases issued at the same instant list by lease ID, on the tenant list and
+// the gateway list alike, even where the store returns them in another order.
+func TestLeaseStore_ListBreaksIssueTimeTiesByLeaseID(t *testing.T) {
+	store, _ := newTestLeaseStore(t)
+	ctx := context.Background()
+	var want []string
+	for i := range 12 {
+		l := testLease("t", fmt.Sprintf("tie-%02d", i))
+		_, err := store.Put(ctx, l)
+		require.NoError(t, err)
+		want = append(want, l.LeaseID)
+	}
+
+	stored, err := listAll(ctx, store.leases, sortLeasesBy, nil)
+	require.NoError(t, err)
+	storageOrder := make([]string, 0, len(stored))
+	for _, l := range stored {
+		storageOrder = append(storageOrder, l.LeaseID)
+	}
+	require.NotEqual(t, want, storageOrder, "precondition: the store's order of equal issue times is not lease-ID order")
+
+	ids := func(leases []*Lease) []string {
+		out := make([]string, 0, len(leases))
+		for _, l := range leases {
+			out = append(out, l.LeaseID)
+		}
+		return out
+	}
+	byTenant, err := store.List(ctx, "t")
+	require.NoError(t, err)
+	assert.Equal(t, want, ids(byTenant))
+	byGateway, err := store.ListByGateway(ctx, "gw-1")
+	require.NoError(t, err)
+	assert.Equal(t, want, ids(byGateway))
 }
 
 func TestLeaseStore_ListByGatewayReturnsOnlyThatGateway(t *testing.T) {
@@ -242,7 +277,7 @@ func TestLeaseStore_RefusesAnIncompleteLease(t *testing.T) {
 			assert.Equal(t, field, invalid.Field)
 		})
 	}
-	all, err := listAll(context.Background(), store.leases, sortLeasesBy)
+	all, err := listAll(context.Background(), store.leases, sortLeasesBy, nil)
 	require.NoError(t, err)
 	assert.Empty(t, all, "a refused lease is never stored")
 
@@ -258,69 +293,49 @@ func TestLeaseStore_AcceptsALeaseWithoutClientKeys(t *testing.T) {
 		l := testLease("t", id)
 		l.WireGuardPublicKey, l.ClientCertificateSHA256, l.Zones = nil, nil, nil
 		_, err := store.Put(context.Background(), l)
-		require.NoError(t, err, "keyless MASQUE leases never collide on the unique key index")
+		require.NoError(t, err, "a MASQUE lease carries no WireGuard key")
 	}
 }
 
-func TestLeaseStore_RefusesADuplicateWireGuardKey(t *testing.T) {
+// Leases of different gateways may hold the same WireGuard key, as they could
+// before the indexed store: the store adds no key-uniqueness refusal, so an
+// upgrade's read-back of such leases cannot fail on it.
+func TestLeaseStore_AcceptsASharedWireGuardKey(t *testing.T) {
 	store, _ := newTestLeaseStore(t)
 	ctx := context.Background()
 	first := testLease("t", "a1")
-	_, err := store.Put(ctx, first)
-	require.NoError(t, err)
-
-	_, err = store.Put(ctx, first)
-	require.NoError(t, err, "a renewal of the same lease keeps its key")
-
 	second := testLease("u", "a2")
+	second.GatewayID = "gw-2"
 	second.WireGuardPublicKey = first.WireGuardPublicKey
-	_, err = store.Put(ctx, second)
-	var dup *ErrDuplicatePublicKey
-	require.True(t, errors.As(err, &dup), "got %T %v", err, err)
-	assert.Equal(t, "u", dup.TenantID)
-	assert.Equal(t, "a2", dup.LeaseID)
-	_, err = store.Get(ctx, "u", "a2")
-	var missing *vpncore.ErrLeaseNotFound
-	assert.True(t, errors.As(err, &missing), "the refused lease is not stored: got %v", err)
-}
-
-// scanSpy records the index scans and refuses a whole-type read.
-type scanSpy struct {
-	quicbaassdk.QRDBKVStore
-	scanned []string
-}
-
-func (s *scanSpy) ScanIndex(ctx context.Context, indexName string, start, end []byte) (map[string][][]byte, error) {
-	s.scanned = append(s.scanned, indexName)
-	return s.QRDBKVStore.ScanIndex(ctx, indexName, start, end)
-}
-
-func (s *scanSpy) Scan(context.Context, string, func(string, []byte) error) error {
-	return errWholeTypeScan
-}
-
-func (s *scanSpy) List(context.Context, string) ([]string, error) {
-	return nil, errWholeTypeScan
-}
-
-func TestLeaseStore_SweepReadsTheExpiryIndex(t *testing.T) {
-	kv, _ := vpntest.NewKVStore()
-	spy := &scanSpy{QRDBKVStore: kv}
-	store, err := NewLeaseStore(spy, logging.DefaultLogger())
-	require.NoError(t, err)
-	store.now = func() time.Time { return testNow }
-	ctx := context.Background()
-	live, gone := testLease("t", "live"), testLease("t", "gone")
-	gone.ExpiresAt = testNow.Add(-time.Second)
-	for _, l := range []Lease{live, gone} {
+	expired := testLease("v", "a3")
+	expired.WireGuardPublicKey = first.WireGuardPublicKey
+	expired.ExpiresAt = testNow.Add(-time.Minute)
+	for _, l := range []Lease{first, second, expired} {
 		_, err := store.Put(ctx, l)
-		require.NoError(t, err)
+		require.NoError(t, err, "lease %s", l.LeaseID)
 	}
+	got, err := store.Get(ctx, "u", "a2")
+	require.NoError(t, err)
+	assert.Equal(t, first.WireGuardPublicKey, got.WireGuardPublicKey)
+}
+
+// A lease the store accepts with an expiry before the Unix epoch (after its
+// issue time) is still found and removed by Sweep, which scans every lease.
+func TestLeaseStore_SweepRemovesALeaseExpiredBeforeTheEpoch(t *testing.T) {
+	store, _ := newTestLeaseStore(t)
+	ctx := context.Background()
+	ancient := testLease("t", "ancient")
+	ancient.IssuedAt = time.Unix(-7200, 0).UTC()
+	ancient.ExpiresAt = time.Unix(-3600, 0).UTC()
+	_, err := store.Put(ctx, ancient)
+	require.NoError(t, err, "the store accepts an expiry before the epoch that follows the issue time")
 
 	removed, err := store.Sweep(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, 1, removed)
-	assert.Equal(t, []string{entityTypeLease + ".ExpiresAtUnix"}, spy.scanned)
+	_, err = store.Get(ctx, "t", "ancient")
+	var missing *vpncore.ErrLeaseNotFound
+	assert.True(t, errors.As(err, &missing), "got %v", err)
 }
 
 func TestLeaseStore_ReportsAnUnavailableStore(t *testing.T) {
@@ -426,39 +441,20 @@ func TestLeaseStore_SweepReportsAFailedDelete(t *testing.T) {
 	assert.Zero(t, removed)
 }
 
-// listHookStorage runs afterList once, when the sweep's expiry index scan has
-// returned: a write it makes lands between the sweep's scan and its delete.
-type listHookStorage struct {
-	quicbaassdk.QRDBKVStore
-	afterList func()
-}
-
-func (s *listHookStorage) ScanIndex(ctx context.Context, indexName string, start, end []byte) (map[string][][]byte, error) {
-	keys, err := s.QRDBKVStore.ScanIndex(ctx, indexName, start, end)
-	if s.afterList != nil {
-		hook := s.afterList
-		s.afterList = nil
-		hook()
-	}
-	return keys, err
-}
-
+// The renewal lands after the sweep has read the expired lease's value and
+// before it deletes: only the re-read under the lock keeps the renewed lease.
 func TestLeaseStore_SweepKeepsARenewalSavedAfterItsList(t *testing.T) {
-	kv, _ := vpntest.NewKVStore()
-	storage := &listHookStorage{QRDBKVStore: kv}
-	store, err := NewLeaseStore(storage, logging.DefaultLogger())
-	require.NoError(t, err)
-	store.now = func() time.Time { return testNow }
+	store, _ := newTestLeaseStore(t)
 	ctx := context.Background()
 	lease := testLease("t", "renewed")
 	lease.ExpiresAt = testNow
-	_, err = store.Put(ctx, lease)
+	_, err := store.Put(ctx, lease)
 	require.NoError(t, err)
 
 	renewal := lease
 	renewal.ExpiresAt = testNow.Add(time.Hour)
 	renewal.Renewals = 1
-	storage.afterList = func() {
+	store.sweepListed = func() {
 		_, err := store.Put(ctx, renewal)
 		require.NoError(t, err)
 	}

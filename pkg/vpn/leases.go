@@ -6,7 +6,7 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
-	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,24 +32,19 @@ type Lease struct {
 	// LeaseID is the gateway-issued lease identifier.
 	LeaseID string `json:"lease_id"`
 	// GatewayID is the gateway that admitted the lease and alone writes it.
-	GatewayID string                `json:"gateway_id" index:"true"`
+	GatewayID string                `json:"gateway_id"`
 	TenantID  string                `json:"tenant_id" index:"true"`
 	DeviceID  string                `json:"device_id"`
 	Address   netip.Prefix          `json:"address"`
 	Zones     []string              `json:"zones,omitempty"`
 	DataPlane vpncore.DataPlaneKind `json:"data_plane"`
-	// WireGuardPublicKey is the peer key the WireGuard plane programs. Two
-	// leases never hold the same key; a MASQUE lease carries none, and the
-	// sparse index skips it.
-	WireGuardPublicKey []byte `json:"wireguard_public_key,omitempty" index:"unique,sparse"`
+	// WireGuardPublicKey is the peer key the WireGuard plane programs.
+	WireGuardPublicKey []byte `json:"wireguard_public_key,omitempty"`
 	// ClientCertificateSHA256 is the fingerprint the MASQUE plane binds a
 	// session by.
 	ClientCertificateSHA256 []byte    `json:"client_certificate_sha256,omitempty"`
 	IssuedAt                time.Time `json:"issued_at"`
 	ExpiresAt               time.Time `json:"expires_at"`
-	// ExpiresAtUnix is ExpiresAt in Unix seconds, set on every save: the
-	// store indexes integers, not time values, and Sweep scans this index.
-	ExpiresAtUnix int64 `json:"expires_at_unix" index:"true"`
 	// ClientExpiresAt is the deadline the client last received while the
 	// gateway host still owes an extension to ExpiresAt; the gateway's
 	// Restore rebuilds the renew bypass from it. Zero when nothing is owed.
@@ -84,6 +79,9 @@ type LeaseStore struct {
 	// re-reads an expired record under mu and a renewing Put cannot land
 	// between that read and the delete.
 	mu sync.Mutex
+	// sweepListed, when set (tests only), runs after Sweep has read the
+	// expired leases and before it deletes any.
+	sweepListed func()
 }
 
 // NewLeaseStore returns a lease store over storage.
@@ -109,7 +107,6 @@ func (s *LeaseStore) Put(ctx context.Context, lease Lease) (*Lease, error) {
 	record.Zones = slices.Clone(lease.Zones)
 	record.WireGuardPublicKey = slices.Clone(lease.WireGuardPublicKey)
 	record.ClientCertificateSHA256 = slices.Clone(lease.ClientCertificateSHA256)
-	record.ExpiresAtUnix = record.ExpiresAt.Unix()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	stored, err := s.lease(ctx, &record)
@@ -120,9 +117,6 @@ func (s *LeaseStore) Put(ctx context.Context, lease Lease) (*Lease, error) {
 		return nil, &ErrLeaseOwnedByOtherGateway{TenantID: record.TenantID, LeaseID: record.LeaseID, GatewayID: record.GatewayID}
 	}
 	if err := s.leases.Save(ctx, &record); err != nil {
-		if len(record.WireGuardPublicKey) != 0 && quicbaassdk.IsDatabaseErrorCode(err, quicbaassdk.ErrConflict) {
-			return nil, &ErrDuplicatePublicKey{TenantID: record.TenantID, LeaseID: record.LeaseID, Cause: err}
-		}
 		return nil, &vpncore.ErrLeaseStoreUnavailable{Cause: err}
 	}
 	return &record, nil
@@ -180,6 +174,7 @@ func (s *LeaseStore) List(ctx context.Context, tenantID string) ([]*Lease, error
 		}
 		return nil, err
 	}
+	slices.SortFunc(leases, compareLeases)
 	return leases, nil
 }
 
@@ -189,11 +184,7 @@ func (s *LeaseStore) ListByGateway(ctx context.Context, gatewayID string) ([]*Le
 	if err := validateID("gateway_id", gatewayID); err != nil {
 		return nil, err
 	}
-	leases, err := pageIndex(ctx, s.leases, "GatewayID", gatewayID, sortLeasesBy, func(l *Lease) bool { return l.GatewayID == gatewayID })
-	if err != nil {
-		return nil, &vpncore.ErrLeaseStoreUnavailable{Cause: err}
-	}
-	return leases, nil
+	return s.list(ctx, func(l *Lease) bool { return l.GatewayID == gatewayID })
 }
 
 // Sweep removes every lease that has expired and returns how many it removed.
@@ -202,9 +193,12 @@ func (s *LeaseStore) ListByGateway(ctx context.Context, gatewayID string) ([]*Le
 // after the sweep listed it is not removed.
 func (s *LeaseStore) Sweep(ctx context.Context) (int, error) {
 	now := s.now()
-	expired, err := s.expired(ctx, now)
+	expired, err := s.list(ctx, func(l *Lease) bool { return l.Expired(now) })
 	if err != nil {
 		return 0, err
+	}
+	if s.sweepListed != nil {
+		s.sweepListed()
 	}
 	removed := 0
 	for _, l := range expired {
@@ -253,21 +247,25 @@ func (s *LeaseStore) lease(ctx context.Context, probe *Lease) (*Lease, error) {
 	return stored, nil
 }
 
-// expired reads the leases whose ExpiresAt is not after now through the
-// ExpiresAtUnix index. The index holds whole seconds, so the scan runs to the
-// next second and Expired decides each record.
-func (s *LeaseStore) expired(ctx context.Context, now time.Time) ([]*Lease, error) {
-	found, err := s.leases.ScanByIndex(ctx, "ExpiresAtUnix", "0", strconv.FormatInt(now.Unix()+1, 10))
+// list reads every lease keep accepts by a scan of the whole type, ordered by
+// compareLeases. ListByGateway and Sweep read this way: only a tenant's list
+// reads the TenantID index.
+func (s *LeaseStore) list(ctx context.Context, keep func(*Lease) bool) ([]*Lease, error) {
+	leases, err := listAll(ctx, s.leases, sortLeasesBy, keep)
 	if err != nil {
 		return nil, &vpncore.ErrLeaseStoreUnavailable{Cause: err}
 	}
-	expired := make([]*Lease, 0, len(found))
-	for _, l := range found {
-		if l.Expired(now) {
-			expired = append(expired, l)
-		}
+	slices.SortFunc(leases, compareLeases)
+	return leases, nil
+}
+
+// compareLeases orders leases by issue time, then by lease ID, so leases
+// issued at the same instant list in one order whatever the store's.
+func compareLeases(a, b *Lease) int {
+	if c := a.IssuedAt.Compare(b.IssuedAt); c != 0 {
+		return c
 	}
-	return expired, nil
+	return strings.Compare(a.LeaseID, b.LeaseID)
 }
 
 // validateLease refuses a lease the control plane would store incomplete.

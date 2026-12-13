@@ -13,6 +13,8 @@
 
 package vpn
 
+import "strconv"
+
 // ErrMissingDependency reports a service built without a collaborator it
 // cannot work without.
 type ErrMissingDependency struct {
@@ -147,19 +149,15 @@ func (e *ErrLeaseOwnedByOtherGateway) Error() string {
 	return "vpn: lease " + e.LeaseID + " of tenant " + e.TenantID + " was not issued by gateway " + e.GatewayID
 }
 
-// ErrDuplicatePublicKey reports that a lease carries a WireGuard public key
-// another stored lease already holds: the unique index on the key refused
-// the write.
-type ErrDuplicatePublicKey struct {
-	TenantID string
-	LeaseID  string
-	Cause    error
+// ErrReadBackTakenOver reports that the daemon holding read-back claim Epoch
+// found another daemon had taken the claim over (its refresh went stale)
+// before it wrote the marker: it writes none and leaves the control plane
+// unavailable, so only the new owner finishes the read-back.
+type ErrReadBackTakenOver struct {
+	Epoch uint64
 }
 
 // Error implements the error interface.
-func (e *ErrDuplicatePublicKey) Error() string {
-	return "vpn: lease " + e.LeaseID + " of tenant " + e.TenantID + " carries a WireGuard public key another lease holds"
+func (e *ErrReadBackTakenOver) Error() string {
+	return "vpn: the store read-back claim epoch " + strconv.FormatUint(e.Epoch, 10) + " was taken over by another daemon"
 }
-
-// Unwrap returns the store's unique-index error.
-func (e *ErrDuplicatePublicKey) Unwrap() error { return e.Cause }
