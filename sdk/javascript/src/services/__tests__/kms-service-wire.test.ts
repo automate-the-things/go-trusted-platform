@@ -36,8 +36,8 @@ function answer(mockClient: ApiClient, method: 'get' | 'post', data: unknown): v
  * the verdict valid.
  */
 function answerMac(mockClient: ApiClient, mac: unknown, valid: unknown = true): void {
-  vi.mocked(mockClient.post).mockImplementation(async (url: string) =>
-    ({ success: true, data: url.endsWith('/verify') ? { valid } : mac }) as never,
+  vi.mocked(mockClient.post).mockImplementation((url: string) =>
+    Promise.resolve({ success: true, data: url.endsWith('/verify') ? { valid } : mac } as never),
   );
 }
 
@@ -324,10 +324,12 @@ describe('KMSService crypto wire shapes', () => {
   });
 
   it('hmac passes a refused round-trip verification through', async () => {
-    vi.mocked(mockClient.post).mockImplementation(async (url: string) =>
-      (url.endsWith('/verify')
-        ? { success: false, error: { code: 'x', message: 'verify down' } }
-        : { success: true, data: { key_id: 'k', hmac: TAG256 } }) as never,
+    vi.mocked(mockClient.post).mockImplementation((url: string) =>
+      Promise.resolve(
+        (url.endsWith('/verify')
+          ? { success: false, error: { code: 'x', message: 'verify down' } }
+          : { success: true, data: { key_id: 'k', hmac: TAG256 } }) as never,
+      ),
     );
     const resp = await service.hmac({ keyId: 'k', message: 'bXNn' });
     expect(resp.success).toBe(false);
