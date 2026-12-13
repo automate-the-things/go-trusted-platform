@@ -38,15 +38,17 @@ var packageManagerCallRe = regexp.MustCompile(`\bnpm (install|ci|run|exec)\b|\bn
 
 // makeDryRun prints the recipes `make -n` would run for targets, with vars
 // on the command line, at the repository root. The variables a parent make
-// passes down are dropped.
+// passes down are dropped. APT_REFRESH is fixed: make expands $(shell ...)
+// under -n, and its default looks up the Debian index over the network.
 func makeDryRun(t *testing.T, targets []string, vars ...string) string {
 	t.Helper()
 	args := append([]string{"-n", "--no-print-directory"}, targets...)
+	args = append(args, "APT_REFRESH=test")
 	args = append(args, vars...)
 	cmd := exec.Command("make", args...)
 	cmd.Dir = repoRoot(t)
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "MAKEFLAGS=") && !strings.HasPrefix(kv, "MAKEOVERRIDES=") && !strings.HasPrefix(kv, "MFLAGS=") && !strings.HasPrefix(kv, "WEB_SRC=") {
+		if !strings.HasPrefix(kv, "MAKEFLAGS=") && !strings.HasPrefix(kv, "MAKEOVERRIDES=") && !strings.HasPrefix(kv, "MFLAGS=") && !strings.HasPrefix(kv, "WEB_SRC=") && !strings.HasPrefix(kv, "WEB_DEPS_FROM_IMAGE=") && !strings.HasPrefix(kv, "APT_REFRESH=") {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
@@ -74,7 +76,7 @@ func TestInteractiveWebShellRunsNoPackageManager(t *testing.T) {
 }
 
 func TestPlaywrightConfigsStartNextWithoutNpm(t *testing.T) {
-	for _, rel := range []string{"web/playwright.config.ts", "web/playwright.integration.config.ts"} {
+	for _, rel := range []string{"web/playwright.config.ts", "web/playwright.integration.config.ts", "test/integration/web/playwright.config.ts"} {
 		data, err := os.ReadFile(filepath.Join(repoRoot(t), rel))
 		require.NoError(t, err)
 		for _, line := range strings.Split(string(data), "\n") {
@@ -83,6 +85,104 @@ func TestPlaywrightConfigsStartNextWithoutNpm(t *testing.T) {
 				require.Contains(t, line, "node node_modules/next/dist/bin/next dev", "%s: %s", rel, line)
 			}
 		}
+	}
+}
+
+// TestDocumentedDevcontainerPlaywrightSuiteRunsNoPackageManager: the
+// devcontainer suite docs/test/integration.md documents launches through
+// Playwright's own entry point, and its config starts Next.js without npm.
+func TestDocumentedDevcontainerPlaywrightSuiteRunsNoPackageManager(t *testing.T) {
+	const cfg = "test/integration/web/playwright.config.ts"
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "docs", "test", "integration.md"))
+	require.NoError(t, err)
+	var documented []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.Contains(line, cfg) {
+			documented = append(documented, line)
+			require.NotRegexp(t, packageManagerCallRe, line, "docs/test/integration.md launches %s through npm or npx", cfg)
+			require.Contains(t, line, "node node_modules/@playwright/test/cli.js test --config ../"+cfg)
+		}
+	}
+	require.NotEmpty(t, documented, "docs/test/integration.md no longer documents %s", cfg)
+	src, err := os.ReadFile(filepath.Join(repoRoot(t), filepath.FromSlash(cfg)))
+	require.NoError(t, err)
+	require.NotRegexp(t, packageManagerCallRe, string(src), "%s names npm or npx", cfg)
+}
+
+// TestWebE2EInTheImageRunsNoPackageManager: with WEB_DEPS_FROM_IMAGE=1 (the
+// integration image's environment) web-e2e, its web-deps prerequisite and the
+// embed build use the image's trees and node; a host run keeps npm ci.
+func TestWebE2EInTheImageRunsNoPackageManager(t *testing.T) {
+	for _, vars := range [][]string{{"WEB_DEPS_FROM_IMAGE=1"}, {"WEB_DEPS_FROM_IMAGE=1", "WEB_E2E_BUILD=0"}} {
+		out := makeDryRun(t, []string{"web-e2e"}, vars...)
+		require.NotRegexp(t, packageManagerCallRe, out, "web-e2e %v calls npm or npx, which the image does not have", vars)
+		require.Contains(t, out, "node node_modules/typescript/bin/tsc -p tsconfig.$c.json", "web-deps %v builds the SDK with its own tsc", vars)
+		require.Contains(t, out, "test -f web/node_modules/next/dist/bin/next", "web-deps %v checks the image's tree", vars)
+		require.Contains(t, out, "node node_modules/@playwright/test/cli.js test", vars)
+	}
+	out := makeDryRun(t, []string{"web-e2e"}, "WEB_DEPS_FROM_IMAGE=1")
+	require.Contains(t, out, "cd web && node node_modules/next/dist/bin/next build --webpack", "the embed build runs Next.js's own entry point")
+
+	host := makeDryRun(t, []string{"web-e2e"}, "WEB_E2E_BUILD=0")
+	require.Contains(t, host, "cd sdk/javascript && npm ci && npm run build", "a host run installs the SDK from its lockfile")
+	require.Contains(t, host, "cd web && npm ci", "a host run installs the console from its lockfile")
+}
+
+// TestInteractiveComposeTargetsNameTheDevcontainerFile: the directory holds
+// compose.yaml too, which docker compose picks by default and which has no
+// devcontainer service, so every interactive target names docker-compose.yml.
+func TestInteractiveComposeTargetsNameTheDevcontainerFile(t *testing.T) {
+	require.Equal(t, []string{"build/docker/devcontainer/docker-compose.yml"}, makeVariable(t, "DEVCONTAINER_DEV_COMPOSE"))
+	for _, target := range []string{"devcontainer-compose-up", "devcontainer-compose-down", "devcontainer-compose-logs", "integration-test-web-shell"} {
+		out := makeDryRun(t, []string{target}, "WEB_SRC=console")
+		calls := 0
+		for _, line := range strings.Split(out, "\n") {
+			if strings.Contains(line, "docker compose") {
+				calls++
+				require.Contains(t, line, "WEB_SRC=console docker compose -f build/docker/devcontainer/docker-compose.yml ", "%s: %s", target, line)
+			}
+		}
+		require.NotZero(t, calls, "%s runs no docker compose", target)
+	}
+	require.Contains(t, makeDryRun(t, []string{"integration-test-web-shell"}, "WEB_SRC=console"),
+		"cd /workspace/console && node node_modules/next/dist/bin/next dev", "the printed commands use the selected frontend")
+}
+
+// TestITImageTagNamesTheFrontend: WEB_SRC selects the lockfile the image
+// installs, so the integration image's content tag changes with it alone.
+func TestITImageTagNamesTheFrontend(t *testing.T) {
+	tag := func(webSrc string) string {
+		cmd := exec.Command("make", "-s", "--no-print-directory", "it-image", "APT_REFRESH=test", "WEB_SRC="+webSrc)
+		cmd.Dir = repoRoot(t)
+		out, err := cmd.Output()
+		require.NoError(t, err, "make it-image WEB_SRC=%s", webSrc)
+		return strings.TrimSpace(string(out))
+	}
+	web := tag("web")
+	require.NotEmpty(t, web)
+	require.Equal(t, web, tag("web"), "the tag is not stable")
+	require.NotEqual(t, web, tag("console"), "two frontends get the same integration image tag")
+}
+
+// TestRuntimeUsesTheFrontendTheImageWasBuiltFor: the image carries WEB_SRC,
+// and the entrypoint's setup and startup and the compose volume use the
+// selected frontend's path.
+func TestRuntimeUsesTheFrontendTheImageWasBuiltFor(t *testing.T) {
+	root := repoRoot(t)
+	df, err := os.ReadFile(filepath.Join(root, "build", "docker", "devcontainer", "Dockerfile"))
+	require.NoError(t, err)
+	require.Contains(t, string(df), "ENV WEB_SRC=${WEB_SRC} WEB_DEPS_FROM_IMAGE=1")
+
+	ep, err := os.ReadFile(filepath.Join(root, "build", "docker", "devcontainer", "entrypoint.sh"))
+	require.NoError(t, err)
+	src := string(ep)
+	require.Contains(t, src, `WEB_DIR="/workspace/${WEB_SRC:-web}"`)
+	require.NotContains(t, src, "/workspace/web", "the entrypoint hardcodes the web frontend")
+	for _, fn := range []string{"setup_web", "start_web_dev"} {
+		_, body, found := strings.Cut(src, "\n"+fn+"() {")
+		require.True(t, found, "the entrypoint has no %s", fn)
+		body, _, _ = strings.Cut(body, "\n}\n")
+		require.Contains(t, body, `cd "${WEB_DIR}"`, fn)
 	}
 }
 
@@ -107,7 +207,7 @@ func TestComposeDevcontainerMountsBothDependencyTrees(t *testing.T) {
 	require.True(t, ok, "docker-compose.yml has no devcontainer service")
 	// Anonymous volumes (no source), which Docker fills from the image: a
 	// named volume keeps the trees of the image it was first filled from.
-	require.Contains(t, svc.Volumes, "/workspace/web/node_modules")
+	require.Contains(t, svc.Volumes, "/workspace/${WEB_SRC:-web}/node_modules", "the volume follows the frontend the image was built for")
 	require.Contains(t, svc.Volumes, "/workspace/sdk/javascript/node_modules")
 	require.Contains(t, makeDryRun(t, []string{"devcontainer-compose-up"}), "--renew-anon-volumes",
 		"compose up reuses the last container's anonymous volumes unless it renews them")

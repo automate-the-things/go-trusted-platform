@@ -381,6 +381,11 @@ COPY --from=web-deps /workspace/sdk/javascript/node_modules /workspace/sdk/javas
 COPY --from=web-deps /workspace/sdk/javascript/dist /workspace/sdk/javascript/dist
 ARG WEB_SRC=web
 COPY --from=web-deps /workspace/${WEB_SRC}/node_modules /workspace/${WEB_SRC}/node_modules
+# The runtime knows which frontend's tree this is: the entrypoint's web setup
+# and startup, and the Makefile run inside (WEB_SRC ?= web reads it), use
+# /workspace/${WEB_SRC}. WEB_DEPS_FROM_IMAGE=1 makes the Makefile's web-deps
+# and web embed build use these trees and node in place of npm.
+ENV WEB_SRC=${WEB_SRC} WEB_DEPS_FROM_IMAGE=1
 RUN set -eu; \
     node -v; \
     for pm in npm npx corepack yarn pnpm; do \

@@ -5,7 +5,10 @@
  * Tests should be run in the devcontainer environment with all services running.
  *
  * Run from the web directory:
- *   npx playwright test --config ../test/integration/web/playwright.config.ts
+ *   node node_modules/@playwright/test/cli.js test --config ../test/integration/web/playwright.config.ts
+ *
+ * The integration image has no package manager (#3089): the launcher and the web
+ * server run the packages' own entry points with node.
  *
  * See https://playwright.dev/docs/test-configuration
  */
@@ -72,7 +75,7 @@ export default defineConfig({
   webServer: [
     {
       // Frontend Next.js server - run from where the command is invoked (web directory)
-      command: 'npm run dev',
+      command: 'node node_modules/next/dist/bin/next dev --webpack',
       url: 'http://localhost:3000',
       reuseExistingServer: !process.env.CI,
       timeout: 120000,

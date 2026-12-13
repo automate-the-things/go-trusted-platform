@@ -788,13 +788,31 @@ run:
 		--enable-mtls
 
 
+# WEB_DEPS_FROM_IMAGE=1 (the integration image sets it, #3089): the image has
+# no npm and carries $(WEB_SRC)'s and the SDK's node_modules, installed from the
+# lockfiles at image build. web-deps and the web embed build then check those
+# trees and run the packages' own entry points with node, as the package.json
+# scripts would. Unset (a host run), they install from the lockfiles with npm.
+WEB_DEPS_FROM_IMAGE ?=
+WEB_IMAGE_DEPS_CHECK = test -f sdk/javascript/node_modules/typescript/bin/tsc && \
+	test -f $(WEB_SRC)/node_modules/next/dist/bin/next || \
+	{ echo "ERROR: the image's $(WEB_SRC) or SDK node_modules is missing: mount them as volumes or rebuild the image" >&2; exit 1; }
+WEB_SDK_NODE_BUILD = cd sdk/javascript && for c in esm cjs types; do \
+	node node_modules/typescript/bin/tsc -p tsconfig.$$c.json || exit 1; done
+
 # Prepare web embed directory when WITH_WEB is set
 .PHONY: _web-embed-prepare
 _web-embed-prepare:
 ifeq ($(strip $(WITH_WEB)),1)
 	@echo "$(CYAN)→ Building web frontend for embedding...$(RESET)"
+ifeq ($(strip $(WEB_DEPS_FROM_IMAGE)),1)
+	@$(WEB_IMAGE_DEPS_CHECK)
+	@$(WEB_SDK_NODE_BUILD)
+	@cd $(WEB_SRC) && node node_modules/next/dist/bin/next build --webpack
+else
 	@cd sdk/javascript && npm install --silent && npm run build
 	@cd $(WEB_SRC) && npm install --silent && npm run build
+endif
 	@mkdir -p $(WEB_EMBED_DIR)
 # `$(WEB_EMBED_DIR)/*` DELIBERATELY does not match dotfiles, and that is
 # now load-bearing rather than incidental. Since #256 the directory's only
@@ -1261,7 +1279,8 @@ web-test:
 # it on the TPM simulator in a temporary directory (global-setup.ts), runs
 # web/e2e/real-server/ in Chromium with real WebAuthn ceremonies and stops it.
 # No mocks. web-deps runs first (npm ci from the lockfiles, so
-# @playwright/test is installed). Run `cd web && node
+# @playwright/test is installed; in the integration image, WEB_DEPS_FROM_IMAGE=1,
+# the image's trees and no npm). Run `cd web && node
 # node_modules/@playwright/test/cli.js install chromium` once on a fresh checkout; the target downloads no browser.
 #   make web-e2e                 # build, then the suite
 #   make web-e2e E2E_PORT=19443  # another TLS port
@@ -1324,9 +1343,15 @@ web-test-webauthn:
 # measured 335 that way against a controlled 8.
 .PHONY: web-deps
 web-deps:
+ifeq ($(strip $(WEB_DEPS_FROM_IMAGE)),1)
+	@echo "[Web] Using the image's node_modules (no npm, #3089), building trusted-platform-sdk..."
+	$(WEB_IMAGE_DEPS_CHECK)
+	$(WEB_SDK_NODE_BUILD)
+else
 	@echo "[Web] Installing from lockfiles and building trusted-platform-sdk..."
 	cd sdk/javascript && npm ci && npm run build
 	cd $(WEB_SRC) && npm ci
+endif
 
 # eslint only. Typecheck was folded into this target before #396; it is now
 # web-typecheck so CI can gate the two independently.
@@ -2519,7 +2544,8 @@ docker-build-it:
 
 # The integration image's content tag (ci-standard.md §9): a hash of the build
 # arguments that change the image (the stage, the warm cache's build tags, the
-# base and its package refresh) and of the whole build context, which is the
+# base and its package refresh, and WEB_SRC, the frontend whose dependencies
+# the web-deps stage installs) and of the whole build context, which is the
 # commit's tree, the diff of a dirty checkout and every untracked file
 # .gitignore keeps. An unchanged tree names the image it already built, so a
 # CI job reuses it; any change names a new one. IT_WARM_CACHE=0 names the
@@ -2532,7 +2558,7 @@ it-image: SHELL := /bin/bash
 it-image:
 	@set -euo pipefail; \
 	{ printf '%s\n' 'GO_IMAGE=$(GO_IMAGE)' 'APT_REFRESH=$(APT_REFRESH)' 'APK_INDEX_SUM=$(APK_INDEX_SUM)' \
-		'TARGET=$(IT_BUILD_TARGET)' 'IT_BUILD_TAGS=$(if $(filter integration-legs,$(IT_BUILD_TARGET)),$(strip $(TEST_BUILD_TAGS)))'; \
+		'WEB_SRC=$(WEB_SRC)' 'TARGET=$(IT_BUILD_TARGET)' 'IT_BUILD_TAGS=$(if $(filter integration-legs,$(IT_BUILD_TARGET)),$(strip $(TEST_BUILD_TAGS)))'; \
 	  git rev-parse 'HEAD^{tree}'; \
 	  git diff --binary HEAD; \
 	  git ls-files -z --others --exclude-standard | xargs -0r sha256sum --; \
@@ -2549,7 +2575,7 @@ it-image:
 # every layer's own inputs, so the key only picks the cache; it never decides a
 # hit.
 IT_BASE_INPUTS = $(TOOLCHAIN_INPUTS) $(sort $(shell git ls-files build/tools-src)) \
-	$(sort $(shell git ls-files sdk/javascript)) web/package.json web/package-lock.json \
+	$(sort $(shell git ls-files sdk/javascript)) $(WEB_SRC)/package.json $(WEB_SRC)/package-lock.json \
 	build/docker/devcontainer/swtpm-provision.sh build/docker/devcontainer/wait-for.sh \
 	build/docker/devcontainer/entrypoint.sh
 
@@ -2558,7 +2584,7 @@ IT_BASE_INPUTS = $(TOOLCHAIN_INPUTS) $(sort $(shell git ls-files build/tools-src
 it-base-tag: SHELL := /bin/bash
 it-base-tag:
 	@set -euo pipefail; \
-	{ printf '%s\n' 'GO_IMAGE=$(GO_IMAGE)' 'APT_REFRESH=$(APT_REFRESH)' 'APK_INDEX_SUM=$(APK_INDEX_SUM)'; \
+	{ printf '%s\n' 'GO_IMAGE=$(GO_IMAGE)' 'APT_REFRESH=$(APT_REFRESH)' 'APK_INDEX_SUM=$(APK_INDEX_SUM)' 'WEB_SRC=$(WEB_SRC)'; \
 	  cat $(IT_BASE_INPUTS); \
 	} | sha256sum | cut -c1-16
 
@@ -2794,24 +2820,30 @@ stress-sdn-local:
 # Docker Compose Based Integration Tests
 # =============================================================================
 
+# The interactive devcontainer's compose file. The directory also holds
+# compose.yaml (DEVCONTAINER_COMPOSE: the integration and toolchain services),
+# which `docker compose` picks by default, so every interactive target names
+# this file.
+DEVCONTAINER_DEV_COMPOSE := build/docker/devcontainer/docker-compose.yml
+
 .PHONY: devcontainer-compose-up
 ## devcontainer-compose-up: Start all integration test services via docker-compose
 devcontainer-compose-up: build-devcontainer
 	@echo "Starting integration test environment with docker-compose..."
 	@echo "Waiting for services to be running (healthy, where a healthcheck is defined)..."
-	@cd build/docker/devcontainer && docker compose up -d --renew-anon-volumes --wait --wait-timeout 120
-	@cd build/docker/devcontainer && docker compose ps
+	@WEB_SRC=$(WEB_SRC) docker compose -f $(DEVCONTAINER_DEV_COMPOSE) up -d --renew-anon-volumes --wait --wait-timeout 120
+	@WEB_SRC=$(WEB_SRC) docker compose -f $(DEVCONTAINER_DEV_COMPOSE) ps
 
 .PHONY: devcontainer-compose-down
 ## devcontainer-compose-down: Stop all integration test services
 devcontainer-compose-down:
 	@echo "Stopping integration test environment..."
-	@cd build/docker/devcontainer && docker compose down -v
+	@WEB_SRC=$(WEB_SRC) docker compose -f $(DEVCONTAINER_DEV_COMPOSE) down -v
 
 .PHONY: devcontainer-compose-logs
 ## devcontainer-compose-logs: View logs from integration test services
 devcontainer-compose-logs:
-	@cd build/docker/devcontainer && docker compose logs -f
+	@WEB_SRC=$(WEB_SRC) docker compose -f $(DEVCONTAINER_DEV_COMPOSE) logs -f
 
 .PHONY: devcontainer-compose-shell
 ## devcontainer-compose-shell: Connect to main devcontainer in compose environment
@@ -2856,12 +2888,12 @@ integration-test-web-shell: devcontainer-compose-up
 	@echo "  Backend running on: https://localhost:8443"
 	@echo ""
 	@echo "  To start frontend dev server:"
-	@echo "    cd /workspace/web && node node_modules/next/dist/bin/next dev --webpack"
+	@echo "    cd /workspace/$(WEB_SRC) && node node_modules/next/dist/bin/next dev --webpack"
 	@echo ""
 	@echo "  Then open: http://localhost:3000/auth/webauthn"
 	@echo ""
 	@echo "  To run E2E tests:"
-	@echo "    cd /workspace/web && node node_modules/@playwright/test/cli.js test"
+	@echo "    cd /workspace/$(WEB_SRC) && node node_modules/@playwright/test/cli.js test"
 	@echo ""
 	@docker exec -it $(DEVCONTAINER_NAME) bash
 

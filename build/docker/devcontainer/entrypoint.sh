@@ -127,6 +127,11 @@ setup_devices() {
 # Web Frontend Setup
 # =============================================================================
 
+# WEB_DIR is the frontend the image's web-deps stage installed: the image
+# carries the Makefile's WEB_SRC (`make build-devcontainer WEB_SRC=...`) as
+# WEB_SRC, so setup and startup use the selected frontend's tree.
+WEB_DIR="/workspace/${WEB_SRC:-web}"
+
 # build_sdk compiles /workspace/sdk/javascript (esm, cjs and types into dist)
 # with the TypeScript compiler of its own node_modules, which the image
 # installs (no npm, #3089).
@@ -146,12 +151,12 @@ build_sdk() {
 setup_web() {
     echo "=== Setting Up Web Frontend ==="
 
-    if [ ! -d /workspace/web ]; then
-        echo "WARNING: /workspace/web directory not found, skipping web setup"
+    if [ ! -d "${WEB_DIR}" ]; then
+        echo "WARNING: ${WEB_DIR} directory not found, skipping web setup"
         return 1
     fi
 
-    cd /workspace/web
+    cd "${WEB_DIR}"
 
     # The image has no npm (#3089): the image build installs the dependencies
     # from the lockfiles (the Dockerfile's web-deps stage). A checkout mounted
@@ -160,7 +165,7 @@ setup_web() {
     # `make devcontainer-shell-full` and `make build-public-html` mount both.
     if [ -f package.json ]; then
         if [ ! -f node_modules/.package-lock.json ]; then
-            echo "ERROR: /workspace/web/node_modules is missing; the image installs it at build (web-deps stage), mount it as a volume or rebuild the image"
+            echo "ERROR: ${WEB_DIR}/node_modules is missing; the image installs it at build (web-deps stage), mount it as a volume or rebuild the image"
             cd /workspace
             return 1
         fi
@@ -182,7 +187,7 @@ setup_web() {
             echo "Playwright browsers already installed at ${PLAYWRIGHT_BROWSERS_PATH}"
         fi
     else
-        echo "WARNING: package.json not found in /workspace/web"
+        echo "WARNING: package.json not found in ${WEB_DIR}"
         return 1
     fi
 
@@ -193,8 +198,8 @@ setup_web() {
 start_web_dev() {
     echo "=== Starting Next.js Development Server ==="
 
-    if [ ! -d /workspace/web ]; then
-        echo "ERROR: /workspace/web directory not found"
+    if [ ! -d "${WEB_DIR}" ]; then
+        echo "ERROR: ${WEB_DIR} directory not found"
         return 1
     fi
 
@@ -202,7 +207,7 @@ start_web_dev() {
     setup_web
 
     # Start Next.js dev server in background
-    cd /workspace/web
+    cd "${WEB_DIR}"
     echo "Starting Next.js on port 3000..."
     node node_modules/next/dist/bin/next dev --webpack > /var/log/nextjs-dev.log 2>&1 &
 

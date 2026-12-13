@@ -64,8 +64,9 @@ services:
       # from the lockfiles (no npm in it, #3089), and these anonymous volumes,
       # which Docker fills from the image, keep the checkout mount above from
       # hiding them. `make devcontainer-compose-up` renews them, so a rebuilt
-      # image's trees replace the last container's.
-      - /workspace/web/node_modules
+      # image's trees replace the last container's. WEB_SRC is the frontend
+      # the image was built for (the Makefile passes it; web by default).
+      - /workspace/${WEB_SRC:-web}/node_modules
       - /workspace/sdk/javascript/node_modules
 
       # Playwright browsers cache
