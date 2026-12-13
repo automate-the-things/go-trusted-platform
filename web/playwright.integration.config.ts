@@ -113,7 +113,7 @@ export default defineConfig({
   ...(skipWebServer ? {} : {
     webServer: [
       {
-        command: 'npm run dev',
+        command: 'node node_modules/next/dist/bin/next dev --webpack',
         url: 'http://localhost:3000',
         reuseExistingServer: !isCI,
         timeout: 120000,
