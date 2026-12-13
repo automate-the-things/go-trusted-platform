@@ -119,16 +119,18 @@ func TestServer_StartWithDHCPEnabled(t *testing.T) {
 	isRoot := os.Getuid() == 0
 
 	config := &ServerConfig{
-		HTTPPort:       28880,
-		TFTPPort:       20169,
-		LocalFilesDir:  t.TempDir(),
-		EnableDHCP:     true,
-		DHCPInterface:  "lo",
-		DHCPRangeStart: "127.0.0.1",
-		DHCPRangeEnd:   "127.0.0.10",
-		DHCPSubnetMask: "255.255.255.0",
-		DHCPLeaseTime:  1 * time.Hour,
-		DHCPServerIP:   "127.0.0.1",
+		HTTPPort:        28880,
+		TFTPPort:        20169,
+		LocalFilesDir:   t.TempDir(),
+		FirmwareDir:     writeStartupFirmware(t, nil),
+		FirmwareOffline: true,
+		EnableDHCP:      true,
+		DHCPInterface:   "lo",
+		DHCPRangeStart:  "127.0.0.1",
+		DHCPRangeEnd:    "127.0.0.10",
+		DHCPSubnetMask:  "255.255.255.0",
+		DHCPLeaseTime:   1 * time.Hour,
+		DHCPServerIP:    "127.0.0.1",
 		BootEntries: []BootEntry{
 			{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"},
 		},
@@ -412,10 +414,12 @@ func TestHTTPServer_proxyArgsURLs_NoHTTPS(t *testing.T) {
 // TestServer_Stop_ShutdownTimeout tests that Stop handles timeout gracefully.
 func TestServer_Stop_ShutdownTimeout(t *testing.T) {
 	config := &ServerConfig{
-		HTTPPort:      29880,
-		TFTPPort:      21069,
-		LocalFilesDir: t.TempDir(),
-		EnableDHCP:    false,
+		HTTPPort:        29880,
+		TFTPPort:        21069,
+		LocalFilesDir:   t.TempDir(),
+		FirmwareDir:     writeStartupFirmware(t, nil),
+		FirmwareOffline: true,
+		EnableDHCP:      false,
 		BootEntries: []BootEntry{
 			{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"},
 		},
