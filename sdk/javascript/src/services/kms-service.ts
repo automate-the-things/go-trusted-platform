@@ -211,24 +211,34 @@ interface WireVerifyHMACResponse {
   valid?: unknown;
 }
 
-/** The refusal code of an operation the server's backend cannot serve. */
-const UNAVAILABLE = 'UNAVAILABLE';
 /**
- * The pinned go-quicbaas (v0.12.0-alpha, go-quicbaas#1782) keys each HMAC
- * with a fresh random data key, so a tag /hmac/{name} answers never
- * verifies. HMAC is offered only once the server has shown a
- * compute-and-verify round trip: hmac() verifies each tag it computes until
- * one verifies, and refuses from the first that does not.
+ * malformedBackendField names the first optional backend status field that
+ * is present with a type other than its wire type (types.go
+ * BackendStatusResponse), or undefined when every present field is well typed.
  */
-const HMAC_UNAVAILABLE =
-  'the server backend keys each HMAC with a fresh random key, so its tags never verify (go-quicbaas pin bump #2735)';
-/** verifyHMAC before the server has verified a tag hmac() computed. */
-const HMAC_UNPROVEN =
-  'the server has not yet verified a tag it computed (hmac() shows that round trip), so its verdict cannot be trusted; ' +
-  'the pinned backend never verifies its own tags (go-quicbaas pin bump #2735)';
-
-/** The HMAC round trip this client has seen the server answer. */
-type HMACRoundTrip = 'unproven' | 'verified' | 'broken';
+function malformedBackendField(w: Record<string, unknown>): string | undefined {
+  for (const name of ['device', 'region', 'key_id'] as const) {
+    if (w[name] !== undefined && typeof w[name] !== 'string') {
+      return name;
+    }
+  }
+  const banks = w.pcr_banks;
+  if (banks !== undefined && !(Array.isArray(banks) && banks.every((b) => typeof b === 'string'))) {
+    return 'pcr_banks';
+  }
+  const registers = w.pcr_registers;
+  if (registers !== undefined && !(Array.isArray(registers) && registers.every((r) => Number.isInteger(r)))) {
+    return 'pcr_registers';
+  }
+  const caps = w.capabilities;
+  if (
+    caps !== undefined &&
+    !(isRecord(caps) && !Array.isArray(caps) && Object.values(caps).every((v) => typeof v === 'boolean'))
+  ) {
+    return 'capabilities';
+  }
+  return undefined;
+}
 
 /** The HMAC routes take the hash by name; unset or UNSPECIFIED is SHA256. */
 function hmacHash(alg: HashAlgorithm | undefined): HashAlgorithm {
@@ -262,9 +272,6 @@ function hmacHash(alg: HashAlgorithm | undefined): HashAlgorithm {
  * ```
  */
 export class KMSService extends BaseService {
-  /** Whether the server has verified an HMAC tag it computed. */
-  private hmacRoundTrip: HMACRoundTrip = 'unproven';
-
   /**
    * Creates a new KMS service instance
    *
@@ -551,11 +558,6 @@ export class KMSService extends BaseService {
    * @returns HMAC value
    */
   async hmac(request: HMACRequest): Promise<ApiResponse<HMACResponse>> {
-    // A backend seen to answer a tag that does not verify is refused, with
-    // no request: its tags are no HMAC.
-    if (this.hmacRoundTrip === 'broken') {
-      return this.refuse(UNAVAILABLE, HMAC_UNAVAILABLE);
-    }
     const hash = hmacHash(request.hashAlgorithm);
     // The server MACs every other name with SHA256, so it is refused here.
     if (!DIGEST_HASHES.has(hash)) {
@@ -569,26 +571,6 @@ export class KMSService extends BaseService {
       const tag = isRecord(resp.data) ? resp.data.hmac : undefined;
       if (typeof tag !== 'string' || base64ByteLength(tag) !== DIGEST_BYTES[hash]) {
         return this.refuse('MALFORMED_HMAC', `the server answered no base64 ${hash} HMAC of ${DIGEST_BYTES[hash]} bytes`);
-      }
-      // Until the server has verified a tag it computed, the tag is checked
-      // against the verify route: only a tag that verifies is an HMAC.
-      if (this.hmacRoundTrip !== 'verified') {
-        const ver = await this.client.post<WireVerifyHMACResponse>(
-          this.buildUrl(`/hmac/${this.encodePathSegment(request.keyId)}/verify`),
-          { data: request.message, hmac: tag, hash },
-        );
-        if (!ver.success) {
-          return ver.error === undefined ? { success: false } : { success: false, error: ver.error };
-        }
-        const valid = isRecord(ver.data) ? ver.data.valid : undefined;
-        if (typeof valid !== 'boolean') {
-          return this.refuse('MALFORMED_VERIFY_RESULT', 'the server answered no verdict on the HMAC it computed');
-        }
-        if (!valid) {
-          this.hmacRoundTrip = 'broken';
-          return this.refuse(UNAVAILABLE, HMAC_UNAVAILABLE);
-        }
-        this.hmacRoundTrip = 'verified';
       }
     }
     return mapAnswer(resp, (w) => ({
@@ -618,12 +600,11 @@ export class KMSService extends BaseService {
     if (!DIGEST_HASHES.has(hash)) {
       return this.refuse('UNSUPPORTED_HASH_ALGORITHM', `the server verifies HMAC only with SHA256, SHA384 or SHA512, not ${hash}`);
     }
-    // A backend that cannot verify its own tags answers valid=false for
-    // every tag, the verdict a tampered tag gets: until the server has
-    // verified a tag hmac() computed, no verdict is asked for.
-    if (this.hmacRoundTrip !== 'verified') {
-      return this.refuse(UNAVAILABLE, this.hmacRoundTrip === 'broken' ? HMAC_UNAVAILABLE : HMAC_UNPROVEN);
-    }
+    // Verification is a request of its own: a tag computed by another client
+    // (or by this one, before a key rotation) gets the server's verdict.
+    // The pinned go-quicbaas (v0.12.0-alpha, go-quicbaas#1782) keys each HMAC
+    // with a fresh random data key, so on that backend every verdict is
+    // valid=false; the web page withholds HMAC until the pin bump (#2735).
     const resp = await this.client.post<WireVerifyHMACResponse>(
       this.buildUrl(`/hmac/${this.encodePathSegment(request.keyId)}/verify`),
       { data: request.message, hmac: request.hmac, hash },
@@ -807,6 +788,12 @@ export class KMSService extends BaseService {
       const backendStatus = isRecord(w) ? w.status : undefined;
       if (typeof backendType !== 'string' || !backendType || typeof backendStatus !== 'string' || !backendStatus) {
         return this.refuse('MALFORMED_BACKEND_STATUS', 'the server answered no backend type or backend status');
+      }
+      // The optional fields reach callers (the Crypto Tools page renders
+      // device as text): a field of the wrong type makes the status unusable.
+      const bad = isRecord(w) ? malformedBackendField(w) : undefined;
+      if (bad !== undefined) {
+        return this.refuse('MALFORMED_BACKEND_STATUS', `the server answered a backend status whose ${bad} has the wrong type`);
       }
     }
     return mapAnswer(resp, (w) => ({
