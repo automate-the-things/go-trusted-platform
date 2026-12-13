@@ -60,6 +60,17 @@ CHANGELOG = _CL.read_text().split("```text\n", 1)[-1].rsplit("```", 1)[0] if _CL
 _ENV = WORKFLOW.read_text()
 
 
+def v5205(src):
+    """v5.20.5 (Tenant order): on GitHub the codex job runs only on a round or carry event."""
+    m = re.search(r"^# code-review-template: v5\.(\d+)\.(\d+)\b", src, re.M)
+    return m is not None and (int(m.group(1)), int(m.group(2))) >= (20, 5)
+
+
+NOROUND = ("\n|| !(github.event.action == 'ready_for_review' || github.event.action == 'synchronize'"
+           "\n|| (github.event.action == 'labeled' && github.event.label.name == 'code-review')"
+           "\n|| (github.event.action == 'unlabeled' && github.event.label.name == 'needs-owner')))")
+
+
 # v5.19.0 (Tenant review B1): the head approval's env, HEAD_APPROVAL_JQ and
 # its inputs, read from the workflow; every approval_of reads it.
 def head_env(src):
@@ -315,6 +326,9 @@ def main():
     if re.search(r"^# code-review-template: v5\.([2-9]\d)\.\d+\b", src, re.M):
         hosted = hosted[:-1] + "\n|| needs.runner.outputs.route == 'claude')"
         unl = unl
+    # v5.20.5: and, on GitHub, every event that is not a round or carry.
+    if v5205(src):
+        hosted = hosted[:-1] + NOROUND
     check(block(texts["scope"], "if") == ("!cancelled()\n&& " if re.search(r"^# code-review-template: v5\.([2-9]\d)\.\d+\b", src, re.M) else "") + "github.event.pull_request.draft != true\n&& github.event.pull_request.state == 'open'" + unl + hosted,
           "S3 scope's if is the draft clause and the open state, no label filter" + (" (Gitea or a fork head)" if v5130 else ""))
     rv = block(texts["review"], "if")
