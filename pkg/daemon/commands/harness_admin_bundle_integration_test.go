@@ -112,9 +112,9 @@ func TestWriteHarnessAdminBundle_ExistingAdminUserIsSuccess(t *testing.T) {
 
 // TestWriteHarnessAdminBundle_SeededAdminIsNotRecreated pins the embedded
 // QuicBaaS case: the stack seeds the system admin, FindByUsername is
-// unimplemented, and a second Create fails with an error the SDK does not
-// classify as already-exists. The listing finds the seeded user, so Create
-// is never called and the daemon starts.
+// unimplemented (the go-quicbaas gap), and a second Create fails with an
+// error the SDK does not classify as already-exists. The harness relies on
+// the seed: Create is never called, nothing lists users, the daemon starts.
 func TestWriteHarnessAdminBundle_SeededAdminIsNotRecreated(t *testing.T) {
 	users := &fakeUsers{
 		findErr:  sdkerrors.NewUnimplemented("iam.User.FindByUsername", "unknown method"),

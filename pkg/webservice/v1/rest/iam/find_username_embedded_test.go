@@ -13,11 +13,12 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
 )
 
-// TestFindUserByUsernameOverEmbedded resolves the system tenant's seeded
-// admin by username over a real embedded QuicBaaS, whose pinned transport
-// routes no IAM.User/FindByUsername, and answers not-found for an unknown
-// username. The owner-invitation inviter and the integration harness both
-// depend on this lookup.
+// TestFindUserByUsernameOverEmbedded pins the go-quicbaas SDK gap over a real
+// embedded QuicBaaS: its pinned transport routes no IAM.User/FindByUsername,
+// and FindUserByUsername reports that as an unknown-method error, never as a
+// user found or not found by a local scan. The gap closes with the
+// v0.16.0-alpha adoption (#906/#937); this test then fails and is replaced by
+// a lookup of the seeded admin.
 func TestFindUserByUsernameOverEmbedded(t *testing.T) {
 	ctx := context.Background()
 	f, err := quicbaas.NewFactory(quicbaas.MemoryTestConfig(t), logging.DefaultLogger(), nil)
@@ -36,18 +37,10 @@ func TestFindUserByUsernameOverEmbedded(t *testing.T) {
 	})
 	users := f.SDK().Identity().IAM().User()
 
-	user, err := iam.FindUserByUsername(ctx, users, "system", "admin")
-	if err != nil {
-		t.Fatalf("FindUserByUsername(system, admin): %v", err)
-	}
-	if user.Username != "admin" || user.TenantID != "system" || user.ID == "" {
-		t.Fatalf("got %+v, want the system tenant's admin", user)
-	}
-
-	// The pinned embedded transport has no FindByUsername: the listing
-	// fallback cannot prove a username absent, so it answers unavailable.
-	_, err = iam.FindUserByUsername(ctx, users, "system", "no-such-user")
-	if !sdkerrors.IsUnavailable(err) || sdkerrors.IsNotFound(err) {
-		t.Fatalf("unknown username: got %v, want an SDK unavailable error", err)
+	for _, name := range []string{"admin", "no-such-user"} {
+		user, err := iam.FindUserByUsername(ctx, users, "system", name)
+		if user != nil || !iam.IsUnknownMethod(err) || sdkerrors.IsNotFound(err) {
+			t.Fatalf("FindUserByUsername(system, %s) = %+v, %v; want the transport's unknown-method error", name, user, err)
+		}
 	}
 }
