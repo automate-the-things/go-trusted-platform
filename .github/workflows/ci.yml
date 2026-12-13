@@ -736,11 +736,12 @@ env:
   # integration stage's layers are built from: the devcontainer Dockerfile and
   # the scripts it copies, scripts/tool-pins.sh, build/tools-src, the root and
   # sdk/go go.mod and go.sum, the content tag's apt and apk index scripts, the
-  # Makefile that names and builds the image, .dockerignore and this workflow.
-  # `make it-image` hashes the whole tree, but every other file reaches only
+  # Makefile that names and builds the image, .dockerignore and this workflow,
+  # and the web-deps stage's inputs: sdk/javascript and web's package files
+  # (#3089). `make it-image` hashes the whole tree, but every other file reaches only
   # the image's last COPY layer, which a source change cannot break. Push,
   # merge_group, schedule and dispatch runs never read it: they always lease.
-  IT_INPUTS_PATTERN: '^(build/docker/devcontainer/|build/tools-src/|go\.(mod|sum)$|sdk/go/go\.(mod|sum)$|scripts/(tool-pins|apt-refresh-key|apk-index-sum)\.sh$|Makefile$|\.dockerignore$|\.github/workflows/ci\.yml$)'
+  IT_INPUTS_PATTERN: '^(build/docker/devcontainer/|build/tools-src/|go\.(mod|sum)$|sdk/go/go\.(mod|sum)$|sdk/javascript/|web/package(-lock)?\.json$|scripts/(tool-pins|apt-refresh-key|apk-index-sum)\.sh$|Makefile$|\.dockerignore$|\.github/workflows/ci\.yml$)'
   # #3080: a PR whose changed files match this extended regex (preflight's
   # it_scan) builds the integration image and runs the trivy scan publish
   # runs on main, so a package-file or Node-pin change meets the scan before
@@ -3321,7 +3322,8 @@ jobs:
       # of the inputs of the stages before `COPY . /workspace` (tools,
       # modules, base-os, base, toolchain and integration's early layers): the
       # Dockerfile, the tool pins, the module sums, build/tools-src, the
-      # devcontainer scripts the integration stage copies, and the package
+      # devcontainer scripts the integration stage copies, the web-deps
+      # stage's sdk/javascript and web package files (#3089), and the package
       # keys. Blob ids from the index, so no file is read twice. A failure
       # leaves the key empty, which builds without the cache.
       - name: Key the integration layer cache
@@ -3330,7 +3332,7 @@ jobs:
         run: |
           set -o pipefail
           if ! key=$({
-            git ls-files -s -- build/docker/devcontainer/Dockerfile scripts/tool-pins.sh go.mod go.sum sdk/go/go.mod sdk/go/go.sum build/tools-src build/docker/devcontainer/swtpm-provision.sh build/docker/devcontainer/wait-for.sh build/docker/devcontainer/entrypoint.sh
+            git ls-files -s -- build/docker/devcontainer/Dockerfile scripts/tool-pins.sh go.mod go.sum sdk/go/go.mod sdk/go/go.sum sdk/javascript web/package.json web/package-lock.json build/tools-src build/docker/devcontainer/swtpm-provision.sh build/docker/devcontainer/wait-for.sh build/docker/devcontainer/entrypoint.sh
             echo "APT_REFRESH=$APT_REFRESH"
             echo "APK_INDEX_SUM=$APK_INDEX_SUM"
           } | sha256sum | cut -c1-32); then

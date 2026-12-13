@@ -1115,9 +1115,14 @@ build-public-html:
 		echo "Building devcontainer image (first time only)..."; \
 		$(MAKE) build-devcontainer; \
 	fi
-	@# Run the build inside devcontainer (web/ is now part of the monorepo)
+	@# Run the build inside devcontainer (web/ is now part of the monorepo).
+	@# The image has no npm (#3089): its web and SDK node_modules, installed
+	@# from the lockfiles at image build, reach the bind-mounted checkout
+	@# through anonymous volumes Docker fills from the image.
 	docker run --rm \
 		-v $(CURDIR):/workspace \
+		-v /workspace/web/node_modules \
+		-v /workspace/sdk/javascript/node_modules \
 		-w /workspace \
 		-e HOME=/root \
 		$(DEVCONTAINER_IMAGE) \
@@ -1147,10 +1152,11 @@ build-public-html:
 				rm -rf /tmp/swagger-ui; \
 			\
 			# Build the Next.js web project from monorepo web/ directory \
-			echo "[WebUI] Installing dependencies..."; \
-			cd /workspace/$(WEB_SRC) && npm ci 2>/dev/null || npm install; \
+			echo "[WebUI] Building trusted-platform-sdk..."; \
+			cd /workspace/sdk/javascript; \
+			for c in esm cjs types; do node node_modules/typescript/bin/tsc -p tsconfig.$$c.json; done; \
 			echo "[WebUI] Building Next.js application..."; \
-			cd /workspace/$(WEB_SRC) && npm run build; \
+			cd /workspace/$(WEB_SRC) && node node_modules/next/dist/bin/next build --webpack; \
 			\
 			# Copy build output to public_html \
 			echo "[WebUI] Copying build artifacts..."; \
@@ -1258,8 +1264,8 @@ web-test:
 # it on the TPM simulator in a temporary directory (global-setup.ts), runs
 # web/e2e/real-server/ in Chromium with real WebAuthn ceremonies and stops it.
 # No mocks. web-deps runs first (npm ci from the lockfiles, so
-# @playwright/test is installed). Run `cd web && npx playwright install
-# chromium` once on a fresh checkout; the target downloads no browser.
+# @playwright/test is installed). Run `cd web && node
+# node_modules/@playwright/test/cli.js install chromium` once on a fresh checkout; the target downloads no browser.
 #   make web-e2e                 # build, then the suite
 #   make web-e2e E2E_PORT=19443  # another TLS port
 #   make web-e2e WEB_E2E_BUILD=0 # reuse bin/platformd
@@ -1277,7 +1283,7 @@ endif
 	@echo "[Web] Running Playwright against a real platformd..."
 	cd $(WEB_SRC) && specs="$(if $(strip $(WEB_E2E_SHARD)),$$(node e2e/shard-real-server.mjs $(subst /, ,$(WEB_E2E_SHARD))))" && \
 		E2E_PORT=$(E2E_PORT) PLATFORMD_BIN=$(abspath $(PLATFORMD)) \
-		npx playwright test --config playwright.real-server.config.ts $$specs
+		node node_modules/@playwright/test/cli.js test --config playwright.real-server.config.ts $$specs
 
 # The web-e2e daemon: bin/platformd with the console embedded (run with
 # WITH_WEB=1), linked with cgo and the tpm_simulator tag so tpm.simulator: true

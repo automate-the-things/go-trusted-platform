@@ -137,19 +137,22 @@ setup_web() {
 
     cd /workspace/web
 
-    # Install npm dependencies if package.json exists and node_modules doesn't
+    # The image has no npm (#3089): the image build installs the dependencies
+    # from the lockfiles (the Dockerfile's web-deps stage). A checkout mounted
+    # over /workspace hides them unless node_modules is a volume the image
+    # fills (docker-compose.yml, `make build-public-html`).
     if [ -f package.json ]; then
-        if [ ! -d node_modules ] || [ ! -f node_modules/.package-lock.json ]; then
-            echo "Installing npm dependencies..."
-            npm install
-        else
-            echo "npm dependencies already installed"
+        if [ ! -f node_modules/.package-lock.json ]; then
+            echo "ERROR: /workspace/web/node_modules is missing; the image installs it at build (web-deps stage), mount it as a volume or rebuild the image"
+            cd /workspace
+            return 1
         fi
+        echo "npm dependencies installed in the image"
 
         # Install Playwright browsers if configured and not already installed
         if [ -n "${PLAYWRIGHT_BROWSERS_PATH}" ] && ! compgen -G "${PLAYWRIGHT_BROWSERS_PATH}/chromium-*" >/dev/null; then
             echo "Installing Playwright browsers to ${PLAYWRIGHT_BROWSERS_PATH}..."
-            npx playwright install chromium firefox webkit
+            node node_modules/@playwright/test/cli.js install chromium firefox webkit
             echo "Playwright browsers installed"
         elif [ -n "${PLAYWRIGHT_BROWSERS_PATH}" ]; then
             echo "Playwright browsers already installed at ${PLAYWRIGHT_BROWSERS_PATH}"
@@ -177,7 +180,7 @@ start_web_dev() {
     # Start Next.js dev server in background
     cd /workspace/web
     echo "Starting Next.js on port 3000..."
-    npm run dev > /var/log/nextjs-dev.log 2>&1 &
+    node node_modules/next/dist/bin/next dev --webpack > /var/log/nextjs-dev.log 2>&1 &
 
     NEXTJS_PID=$!
     echo $NEXTJS_PID > /run/nextjs.pid
@@ -346,7 +349,7 @@ verify_tools() {
     echo "OVS:          $(ovs-vsctl --version 2>/dev/null | head -1 || echo 'NOT FOUND')"
     echo "xorriso:      $(xorriso --version 2>&1 | head -1 || echo 'NOT FOUND')"
     echo "Node:         $(node -v 2>/dev/null || echo 'NOT FOUND')"
-    echo "npm:          $(npm -v 2>/dev/null || echo 'NOT FOUND')"
+    echo "npm:          none (web dependencies installed at image build, #3089)"
     echo ""
     echo "Playwright Status:"
     if [ -n "${PLAYWRIGHT_BROWSERS_PATH}" ] && [ -d "${PLAYWRIGHT_BROWSERS_PATH}" ]; then
