@@ -91,15 +91,21 @@ const (
 	transportUnknown transportSupport = iota
 	// transportEmbedded: the pinned in-process transport (embeddedDispatches).
 	transportEmbedded
-	// transportFullService: a full IAM service, which serves every operation.
-	transportFullService
+	// transportRemote: a remote IAM service. Its method inventory is not
+	// known without a typed capability call (MethodSupport), so the
+	// backend-dependent operations are reported unsupported: a remote
+	// service that lacks one of them must not be offered a control that
+	// fails when submitted.
+	transportRemote
 )
 
 // AdapterOption configures a QuicBaaSIAMAdapter.
 type AdapterOption func(*QuicBaaSIAMAdapter)
 
 // WithEmbeddedTransport states the client's transport explicitly: true for
-// the pinned in-process embedded transport, false for a full IAM service.
+// the pinned in-process embedded transport, false for a remote IAM service
+// (whose backend-dependent operations are advertised only when the client
+// answers MethodSupport).
 // A caller that wraps the SDK client passes it, because the adapter can
 // only read the transport of the SDK's own client.
 func WithEmbeddedTransport(embedded bool) AdapterOption {
@@ -107,7 +113,7 @@ func WithEmbeddedTransport(embedded bool) AdapterOption {
 		if embedded {
 			a.transport = transportEmbedded
 		} else {
-			a.transport = transportFullService
+			a.transport = transportRemote
 		}
 	}
 }
@@ -116,8 +122,8 @@ func WithEmbeddedTransport(embedded bool) AdapterOption {
 // its transport field; it calls nothing. Only the pinned embedded
 // transport itself is recognised: any other transport (a decorator around
 // the embedded one, a remote client) and any other client (a wrapper, a
-// mock) is transportUnknown. A full IAM service is advertised only through
-// MethodSupport or WithEmbeddedTransport(false).
+// mock) is transportUnknown. A remote IAM service's operations are
+// advertised only through MethodSupport.
 func detectTransport(client iamsdk.Client) transportSupport {
 	if client == nil {
 		return transportUnknown
@@ -142,8 +148,10 @@ func detectTransport(client iamsdk.Client) transportSupport {
 // the client's typed capability call (MethodSupport), then the transport
 // the adapter was constructed with (WithEmbeddedTransport, or the pinned
 // embedded transport read from the SDK client): the embedded transport's
-// method table, or served for a full IAM service declared with
-// WithEmbeddedTransport(false). Any other transport is unknown. Without an affirmative answer the operation is
+// method table. A remote IAM service (WithEmbeddedTransport(false)) without
+// MethodSupport, or any other transport, does not tell which methods it
+// serves, so its operations are not advertised. Without an affirmative
+// answer the operation is
 // reported unsupported: a SupportsMethod error or a client the adapter
 // cannot place is not cached and is asked again next time. An operation
 // outside backendMethods is served.
@@ -167,8 +175,9 @@ func (a *QuicBaaSIAMAdapter) SupportsOperation(ctx context.Context, op string) b
 		}
 	case a.transport == transportEmbedded:
 		supported = embeddedDispatches[op]
-	case a.transport == transportFullService:
-		supported = true
+	case a.transport == transportRemote:
+		// No method inventory: the remote service's support is not known.
+		supported = false
 	default:
 		return false
 	}

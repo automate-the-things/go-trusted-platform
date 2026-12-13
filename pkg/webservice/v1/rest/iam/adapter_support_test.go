@@ -271,10 +271,11 @@ func TestSupportsOperation_UnrecognizedClientNeedsExplicitSupport(t *testing.T) 
 	assert.True(t, unknown.SupportsOperation(ctx, "GetApp"), "an operation outside the table is served")
 
 	embeddedAdapter := NewQuicBaaSIAMAdapter(wrapped, WithEmbeddedTransport(true))
-	full := NewQuicBaaSIAMAdapter(wrapped, WithEmbeddedTransport(false))
+	remote := NewQuicBaaSIAMAdapter(wrapped, WithEmbeddedTransport(false))
 	for op, dispatched := range embeddedDispatches {
 		assert.Equal(t, dispatched, embeddedAdapter.SupportsOperation(ctx, op), "embedded %s", op)
-		assert.True(t, full.SupportsOperation(ctx, op), "a full IAM service serves %s", op)
+		assert.False(t, remote.SupportsOperation(ctx, op),
+			"a remote IAM service without a method inventory is not assumed to serve %s", op)
 	}
 
 	assert.Equal(t, embeddedDispatches[OpRotateAppSecret], NewQuicBaaSIAMAdapter(client).SupportsOperation(ctx, OpRotateAppSecret),
