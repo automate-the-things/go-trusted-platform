@@ -141,6 +141,9 @@ export default function AppDetailClient() {
     }
     rotatingRef.current = true;
     setRotating(true);
+    // The confirmed rotation invalidates any secret an earlier one showed,
+    // whether or not its answer arrives: clear it now, as the list does.
+    setRotatedSecret(null);
     rotateMutation.mutate(undefined);
   };
 

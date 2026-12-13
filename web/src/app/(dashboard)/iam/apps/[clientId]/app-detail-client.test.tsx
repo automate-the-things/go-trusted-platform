@@ -121,6 +121,27 @@ describe("AppDetailClient Rotate Secret", () => {
     );
     expect(screen.queryByTestId("app-rotated-secret")).toBeNull();
   });
+
+  it("clears the first secret when a confirmed second rotation fails", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    render(<AppDetailClient />);
+    await screen.findByText("old-name");
+    fireEvent.click(rotateButton());
+    expect((await screen.findByTestId("app-rotated-secret")).textContent).toContain("rotated-1");
+
+    // The server may have committed the second rotation before its answer
+    // was lost: the first secret no longer works and must not stay shown.
+    iam.rotateAppSecret.mockRejectedValueOnce(new Error("connection reset"));
+    await waitFor(() => expect(rotateButton().disabled).toBe(false));
+    fireEvent.click(rotateButton());
+    await waitFor(() =>
+      expect(toastResult.toast).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Error rotating secret" }),
+      ),
+    );
+    expect(screen.queryByTestId("app-rotated-secret")).toBeNull();
+    expect(screen.queryByText("rotated-1")).toBeNull();
+  });
 });
 
 describe("AppDetailClient Save", () => {
