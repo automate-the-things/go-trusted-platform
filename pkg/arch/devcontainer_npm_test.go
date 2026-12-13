@@ -82,7 +82,7 @@ func TestIntegrationImageCarriesNoPackageManager(t *testing.T) {
 	var fromWebDeps int
 	for _, in := range instrs {
 		m := copyRe.FindStringSubmatch(in)
-		if m == nil || m[1] != "web-deps" {
+		if len(m) < 2 || m[1] != "web-deps" {
 			continue
 		}
 		fromWebDeps++
