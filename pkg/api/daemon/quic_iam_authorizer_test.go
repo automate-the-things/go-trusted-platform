@@ -218,13 +218,6 @@ type storedUsersIAM struct {
 	pagesRead  int
 }
 
-// iamStoringAnyUser is an IAM client that holds the testutil client
-// certificate's user (CN test-client in tenant O "Test Platform Client",
-// pkg/testutil/tls.go), with no roles, as stored user 1001.
-func iamStoringAnyUser() *storedUsersIAM {
-	return &storedUsersIAM{users: []*sdkiam.User{{ID: "1001", TenantID: "Test Platform Client", Username: "test-client"}}}
-}
-
 func (c *storedUsersIAM) User() sdkiam.UserClient { return storedUsers{client: c} }
 
 type storedUsers struct {
