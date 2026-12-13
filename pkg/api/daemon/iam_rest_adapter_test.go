@@ -67,6 +67,6 @@ func TestNewIAMRESTAdapterRemoteBackend(t *testing.T) {
 
 	embedded := NewIAMRESTAdapter(&IAMService{iamClient: remoteIAMClient{}, embedded: true})
 	for _, op := range ops {
-		assert.False(t, embedded.SupportsOperation(ctx, op), "the pinned embedded transport does not dispatch %s", op)
+		assert.True(t, embedded.SupportsOperation(ctx, op), "the pinned go-quicbaas v0.16.2 embedded transport dispatches %s", op)
 	}
 }
