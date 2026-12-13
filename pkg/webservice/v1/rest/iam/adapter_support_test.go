@@ -293,7 +293,6 @@ func TestSupportsOperation_UnrecognizedClientNeedsExplicitSupport(t *testing.T) 
 		"the SDK client's own embedded transport is recognised at construction")
 }
 
-
 // TestSupportsOperation_RemoteLearnsRefusal: a production remote IAM
 // backend can enable the five gated operations: each is offered until the
 // service answers it as an unknown method, and from then on it is reported

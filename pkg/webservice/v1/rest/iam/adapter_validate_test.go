@@ -218,7 +218,6 @@ func TestParsePolicyRulesBoundsMergeWork(t *testing.T) {
 	assert.ErrorIs(t, err, errRuleMergeTooLarge{})
 }
 
-
 // TestParsePolicyRulesMergeKeyAsDecoderReadsIt: a key tagged !!merge whose
 // text is not "<<" is an ordinary key to the decoder, so the field checks
 // must not merge its value: the rule's effect would be checked as deny and
@@ -258,7 +257,7 @@ func TestParsePolicyRulesBoundsDecodeExpansion(t *testing.T) {
 		return b.String()
 	}
 	for name, doc := range map[string]string{
-		"one rule":   laughs(4) + "spec:\n  rules:\n    - name: r\n      when: *l4\n",
+		"one rule": laughs(4) + "spec:\n  rules:\n    - name: r\n      when: *l4\n",
 		// Each rule's expansion (fifty aliases of a hundred values, beside
 		// enough values of its own) is within the decoder's own alias
 		// guard; together the rules' expansions are not.
