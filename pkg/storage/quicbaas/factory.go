@@ -65,7 +65,7 @@ type Factory struct {
 	webAuthnDAO      datastore.WebAuthnDAO
 	deviceDAO        *DeviceDAO
 	deviceProfileDAO *DeviceProfileDAO
-	zoneDAO          *ZoneDAO
+	zoneDAO          dnsdao.ZoneDAO
 
 	mu     sync.RWMutex
 	closed bool
@@ -207,8 +207,8 @@ func (f *Factory) Start(ctx context.Context) error {
 
 	f.storage = sdkStorage
 
-	// Adopt the qrdb data store: the user, registration, invitation and
-	// WebAuthn types are served from it. Fail closed on error. Adoption does
+	// Adopt the qrdb data store: the user, registration, invitation,
+	// WebAuthn and DNS zone types are served from it. Fail closed on error. Adoption does
 	// not touch the (possibly still sealed) stores; the raw-KV backfill runs
 	// after unseal through BackfillQRDB.
 	store, err := f.qrdbDataStore()
@@ -479,8 +479,16 @@ func (f *Factory) ZoneDAO() (dnsdao.ZoneDAO, error) {
 		return nil, ErrStorageNotStarted{}
 	}
 
+	if f.kvStore == nil {
+		return nil, ErrStorageNotStarted{}
+	}
+
 	if f.zoneDAO == nil {
-		f.zoneDAO = NewZoneDAO(f.storage, f.logger)
+		dao, err := NewQRDBZoneDAO(f.kvStore)
+		if err != nil {
+			return nil, err
+		}
+		f.zoneDAO = dao
 	}
 	return f.zoneDAO, nil
 }
