@@ -11,7 +11,7 @@ vi.mock('@/hooks/use-capabilities', () => ({
   }),
 }));
 
-import { PolicyEditCard, labelRows, labelsFromRows } from './policy-edit-card';
+import { PolicyEditCard, labelRows, labelsFromRows, type PolicyEditInput } from './policy-edit-card';
 
 afterEach(() => {
   cleanup();
@@ -20,7 +20,7 @@ afterEach(() => {
 
 function renderCard(overrides: {
   initialLabels?: Record<string, string>;
-  save?: (input: { description: string; priority: number; labels: Record<string, string> }) => Promise<void>;
+  save?: (input: PolicyEditInput) => Promise<void>;
   onSaved?: () => void;
   onCancel?: () => void;
 } = {}) {
@@ -67,11 +67,7 @@ describe('PolicyEditCard', () => {
     fireEvent.click(saveButton());
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
     expect(save).toHaveBeenCalledTimes(1);
-    expect(save).toHaveBeenCalledWith({
-      description: 'new desc',
-      priority: 7,
-      labels: { team: 'ops', env: 'prod' },
-    });
+    expect(save).toHaveBeenCalledWith({ description: 'new desc', priority: 7 });
   });
 
   it('shows a refused save in place and keeps the edited description', async () => {
@@ -91,11 +87,18 @@ describe('PolicyEditCard', () => {
     fireEvent.click(saveButton());
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
     expect(save).toHaveBeenCalledTimes(1);
-    expect(save).toHaveBeenCalledWith({
-      description: 'old desc',
-      priority: 3,
-      labels: { team: 'ops', env: 'prod' },
-    });
+    expect(save).toHaveBeenCalledWith({});
+  });
+
+  it('sends only the description on a description-only edit, so a priority changed meanwhile survives', async () => {
+    const { save, onSaved } = renderCard();
+    fireEvent.change(description(), { target: { value: 'only the description' } });
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    const input = vi.mocked(save).mock.calls[0]?.[0] as PolicyEditInput;
+    expect(input).toEqual({ description: 'only the description' });
+    expect('priority' in input).toBe(false);
+    expect('labels' in input).toBe(false);
   });
 
   it('keeps the stored labels on a description-only edit', async () => {
@@ -105,11 +108,7 @@ describe('PolicyEditCard', () => {
     fireEvent.change(description(), { target: { value: 'only the description' } });
     fireEvent.click(saveButton());
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
-    expect(save).toHaveBeenCalledWith({
-      description: 'only the description',
-      priority: 3,
-      labels: { team: 'ops', env: 'prod' },
-    });
+    expect(save).toHaveBeenCalledWith({ description: 'only the description' });
   });
 
   it('keeps a label value holding commas and = on a description-only edit', async () => {
@@ -119,11 +118,7 @@ describe('PolicyEditCard', () => {
     fireEvent.change(description(), { target: { value: 'only the description' } });
     fireEvent.click(saveButton());
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
-    expect(save).toHaveBeenCalledWith({
-      description: 'only the description',
-      priority: 3,
-      labels: { zone: 'east,region=west' },
-    });
+    expect(save).toHaveBeenCalledWith({ description: 'only the description' });
   });
 
   it('saves edited labels verbatim, added and removed rows included', async () => {
@@ -136,11 +131,20 @@ describe('PolicyEditCard', () => {
     fireEvent.change(labelValue(2), { target: { value: 'a=b' } });
     fireEvent.click(saveButton());
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
-    expect(save).toHaveBeenCalledWith({
-      description: 'old desc',
-      priority: 3,
-      labels: { team: 'sec,ops', tier: 'a=b' },
-    });
+    expect(save).toHaveBeenCalledWith({ labels: { team: 'sec,ops', tier: 'a=b' } });
+  });
+
+  it('keeps a stored __proto__ label when another label is edited', async () => {
+    // The REST labels are a string map; JSON.parse makes "__proto__" an own key.
+    const stored = JSON.parse('{"__proto__":"kept","team":"ops"}') as Record<string, string>;
+    const { save, onSaved } = renderCard({ initialLabels: stored });
+    // Rows are sorted by key: 1 = __proto__, 2 = team.
+    fireEvent.change(labelValue(2), { target: { value: 'sec' } });
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    const labels = (vi.mocked(save).mock.calls[0]?.[0] as PolicyEditInput).labels ?? {};
+    expect(Object.prototype.hasOwnProperty.call(labels, '__proto__')).toBe(true);
+    expect(JSON.stringify(labels)).toBe('{"__proto__":"kept","team":"sec"}');
   });
 
   it('refuses a label with no key in place without saving', async () => {
@@ -182,6 +186,14 @@ describe('labelRows / labelsFromRows', () => {
   it('round-trips values holding commas, = and spaces', () => {
     const stored = { zone: 'east,region=west', note: ' padded ', empty: '' };
     expect(labelsFromRows(labelRows(stored))).toEqual({ labels: stored });
+  });
+
+  it('round-trips a __proto__ key as an own label', () => {
+    const stored = JSON.parse('{"__proto__":"x","a":"1"}') as Record<string, string>;
+    const built = labelsFromRows(labelRows(stored));
+    if (!('labels' in built)) throw new Error('unexpected error');
+    expect(Object.keys(built.labels).sort()).toEqual(['__proto__', 'a']);
+    expect(JSON.stringify(built.labels)).toContain('"__proto__":"x"');
   });
 
   it('skips a blank row', () => {

@@ -72,17 +72,22 @@ vi.mock("@/hooks", async (importOriginal) => ({
   useToast: () => toastResult,
 }));
 
+// Operations the server reports disabled, with the reason it gives.
+const disabledOps = new Map<string, string>();
+
 vi.mock("@/hooks/use-capabilities", () => ({
   useCapabilities: () => ({
     loading: false,
     error: undefined,
-    capability: () => ({ enabled: true }),
+    capability: (op: string) =>
+      disabledOps.has(op) ? { enabled: false, reason: disabledOps.get(op) } : { enabled: true },
   }),
 }));
 
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  disabledOps.clear();
   nav.params = { name: "p1" };
   nav.pathname = "/iam/policies/p1";
 });
@@ -135,13 +140,38 @@ describe("PolicyDetailClient edit", () => {
 
     await waitFor(() => expect(iam.updatePolicy).toHaveBeenCalledTimes(1));
     const req = iam.updatePolicy.mock.calls[0][0];
-    // The stored labels go back unchanged: an update without them would clear them.
-    expect(req).toEqual({
-      tenantId: "t1", policyName: "p1", description: "new desc", priority: 3, labels: { team: "ops" },
-    });
+    // Only the changed field goes: the stored priority and labels are left to
+    // the server, so another administrator's change to them is not reversed.
+    expect(req).toEqual({ tenantId: "t1", policyName: "p1", description: "new desc" });
     expect(req).not.toHaveProperty("spec_yaml");
     expect(req).not.toHaveProperty("specYaml");
     expect(req).not.toHaveProperty("spec");
+  });
+});
+
+describe("PolicyDetailClient edit gate", () => {
+  const updateOp = "PUT /api/v1/iam/tenants/{tenant}/policies/{id}";
+
+  it("disables Edit with the server's reason when updates are disabled", () => {
+    disabledOps.set(updateOp, "policy updates are not served by this backend");
+    render(<PolicyDetailClient />);
+    const edit = screen.getByRole("button", { name: "Edit" }) as HTMLButtonElement;
+    expect(edit.disabled).toBe(true);
+    expect(edit.getAttribute("title")).toBe("policy updates are not served by this backend");
+    expect(edit.getAttribute("data-capability-op")).toBe(updateOp);
+
+    fireEvent.click(edit);
+    expect(screen.queryByLabelText("Description")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  });
+
+  it("opens the editor when updates are enabled", () => {
+    render(<PolicyDetailClient />);
+    const edit = screen.getByRole("button", { name: "Edit" }) as HTMLButtonElement;
+    expect(edit.disabled).toBe(false);
+    expect(edit.getAttribute("data-capability-op")).toBe(updateOp);
+    fireEvent.click(edit);
+    expect(screen.getByLabelText("Description")).toBeTruthy();
   });
 });
 

@@ -14,7 +14,7 @@ import { resolveDynamicId } from '@/utils/dynamic-route';
 import { useAuth } from '@/contexts/AuthContext';
 import { useIAM, useApi, useMutation, useToast } from '@/hooks';
 import { useState } from 'react';
-import { PolicyEditCard } from '@/components/features/iam/policy-edit-card';
+import { PolicyEditCard, UPDATE_POLICY_OP } from '@/components/features/iam/policy-edit-card';
 import { Button } from '@/components/ui/button';
 import {
   Card,
@@ -129,9 +129,13 @@ export default function PolicyDetailClient() {
           <ArrowLeft className="h-4 w-4 mr-2" /> Back to Policies
         </Button>
         <div className="flex gap-2">
-          <Button variant="outline" disabled={editing} onClick={() => setEditing(true)}>
-            <Pencil className="h-4 w-4 mr-2" /> Edit
-          </Button>
+          {/* Edit follows the server's update capability: where updates are
+              disabled the editor never opens, and the reason is the title. */}
+          <Gated op={UPDATE_POLICY_OP}>
+            <Button variant="outline" disabled={editing} onClick={() => setEditing(true)}>
+              <Pencil className="h-4 w-4 mr-2" /> Edit
+            </Button>
+          </Gated>
           <Gated op="DELETE /api/v1/iam/tenants/{tenant}/policies/{id}">
             <Button
               variant="destructive"
@@ -155,10 +159,12 @@ export default function PolicyDetailClient() {
           initialPriority={p?.priority ?? 0}
           initialLabels={p?.labels}
           initialSpecYaml={yaml}
-          save={async ({ description, priority, labels }) => {
+          save={async (changed) => {
             if (!tenantId) throw new Error('No tenant ID');
-            // The server refuses a spec on update: description, priority and labels only.
-            const r = await iam.updatePolicy({ tenantId, policyName, description, priority, labels });
+            // The server refuses a spec on update: description, priority and
+            // labels only, and only those the operator changed, so a field
+            // another administrator changed meanwhile keeps its value.
+            const r = await iam.updatePolicy({ tenantId, policyName, ...changed });
             if (!r.success) throw new Error(r.error?.message ?? 'Failed to update policy');
           }}
           onSaved={() => {

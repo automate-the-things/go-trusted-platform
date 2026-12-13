@@ -7,10 +7,15 @@ import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/componen
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
+/**
+ * The fields an edit changed; a field the operator left as it was is
+ * absent, so the update keeps its stored value even when another
+ * administrator changed it after this editor opened.
+ */
 export interface PolicyEditInput {
-  description: string;
-  priority: number;
-  labels: Record<string, string>;
+  description?: string;
+  priority?: number;
+  labels?: Record<string, string>;
 }
 
 /** One editable label: a key and its value, kept verbatim. */
@@ -32,24 +37,37 @@ export function labelRows(labels: Record<string, string> | undefined): LabelRow[
  * a row with a blank key, or a key given twice, is an error.
  */
 export function labelsFromRows(rows: LabelRow[]): { labels: Record<string, string> } | { error: string } {
-  const labels: Record<string, string> = {};
+  // A Map, then Object.fromEntries, defines every key as an own property:
+  // assigning into {} would send a "__proto__" key through the inherited
+  // setter and drop it from the labels.
+  const entries = new Map<string, string>();
   for (const [i, row] of rows.entries()) {
     if (row.key === '' && row.value === '') continue;
     if (row.key.trim() === '') {
       return { error: `Label ${i + 1} has no key` };
     }
-    if (Object.prototype.hasOwnProperty.call(labels, row.key)) {
+    if (entries.has(row.key)) {
       return { error: `Label key "${row.key}" is given twice` };
     }
-    labels[row.key] = row.value;
+    entries.set(row.key, row.value);
   }
-  return { labels };
+  return { labels: Object.fromEntries(entries) };
+}
+
+/** Whether two label maps hold the same own keys and values. */
+function sameLabels(a: Record<string, string>, b: Record<string, string> | undefined): boolean {
+  const other = b ?? {};
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(other).length &&
+    keys.every((k) => Object.prototype.hasOwnProperty.call(other, k) && other[k] === a[k])
+  );
 }
 
 export interface PolicyEditCardProps {
   initialDescription: string;
   initialPriority: number;
-  /** The policy's stored labels; sent back unchanged unless edited. */
+  /** The policy's stored labels; sent only when edited. */
   initialLabels?: Record<string, string> | undefined;
   initialSpecYaml: string;
   save: (input: PolicyEditInput) => Promise<void>;
@@ -97,16 +115,20 @@ export function PolicyEditCard({
     setError(null);
     try {
       const parsed = priority.trim() === '' ? 0 : Number(priority);
-      let nextLabels: Record<string, string> = { ...(initialLabels ?? {}) };
+      // Only the changed fields are sent: an untouched field keeps the
+      // stored value, not the one this editor opened with.
+      const input: PolicyEditInput = {};
+      if (description !== initialDescription) input.description = description;
+      if (parsed !== initialPriority) input.priority = parsed;
       if (labelsEdited) {
         const built = labelsFromRows(rows);
         if ('error' in built) {
           setError(built.error);
           return;
         }
-        nextLabels = built.labels;
+        if (!sameLabels(built.labels, initialLabels)) input.labels = built.labels;
       }
-      await save({ description, priority: parsed, labels: nextLabels });
+      await save(input);
       onSaved();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update policy');
