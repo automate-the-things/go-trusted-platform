@@ -168,7 +168,13 @@ test.describe('IAM applications, real server', () => {
         (r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith(`/tenants/${tenant.id}/apps`),
       );
       await page.getByRole('button', { name: 'Register Application', exact: true }).click();
-      expect((await answer).ok()).toBe(true);
+      const response = await answer;
+      expect(response.ok()).toBe(true);
+      // The secret the server answered, in either spelling (#445): the page
+      // must show exactly that secret, and claim none only when there is none.
+      const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+      const record = (body.app && typeof body.app === 'object' ? body.app : body) as Record<string, unknown>;
+      const returnedSecret = record.client_secret ?? record.clientSecret;
       const created = (await listApps(sdk, tenant)).find((a) => a.name === name);
       expect(created?.clientId).toBeTruthy();
       seeded.push(created!.clientId!);
@@ -179,9 +185,13 @@ test.describe('IAM applications, real server', () => {
       // the server answered none. Done routes back to the list.
       await expect(page).toHaveURL(/\/iam\/apps\/new/);
       await expect(page.getByText(created!.clientId!, { exact: true })).toBeVisible();
-      await expect(
-        page.getByText(/Save the client secret now|No client secret returned/).first(),
-      ).toBeVisible();
+      if (typeof returnedSecret === 'string' && returnedSecret !== '') {
+        await expect(page.getByText(/Save the client secret now/).first()).toBeVisible();
+        await expect(page.getByText(returnedSecret, { exact: true })).toBeVisible();
+        await expect(page.getByText(/No client secret returned/)).toHaveCount(0);
+      } else {
+        await expect(page.getByText(/No client secret returned/).first()).toBeVisible();
+      }
       await page.getByRole('button', { name: 'Done', exact: true }).click();
       await expect(page).toHaveURL(/\/iam\/apps\/?$/);
       await expect(page.getByText(name, { exact: true })).toBeVisible();
