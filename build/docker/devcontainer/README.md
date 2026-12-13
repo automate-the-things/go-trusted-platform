@@ -421,7 +421,7 @@ For issues specific to:
 
 - Base Image: Debian Bookworm
 - Go: 1.25.5
-- Node.js: the `NODE_VERSION` in `scripts/tool-pins.sh` (official release archive, digest-checked; npm bundled, no yarn)
+- Node.js: the `NODE_VERSION` in `scripts/tool-pins.sh` (official release archive, digest-checked); the integration image has the node binary and the web and SDK `node_modules` the build-only `web-deps` stage installs, and no package manager (no npm, npx, corepack or yarn, #3089)
 - QEMU: Debian Bookworm package
 - OVS: Latest from Debian Bookworm repository
 - swtpm: Latest from Debian Bookworm repository
