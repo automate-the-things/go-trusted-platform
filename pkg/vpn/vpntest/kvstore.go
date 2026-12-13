@@ -37,10 +37,28 @@ func (f *Faults) Set(put, get, del, list error) {
 	f.PutError, f.GetError, f.DeleteError, f.ListError = put, get, del, list
 }
 
-func (f *Faults) get() (put, get, del, list error) {
+func (f *Faults) putErr() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.PutError, f.GetError, f.DeleteError, f.ListError
+	return f.PutError
+}
+
+func (f *Faults) getErr() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.GetError
+}
+
+func (f *Faults) deleteErr() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.DeleteError
+}
+
+func (f *Faults) listErr() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ListError
 }
 
 // indexDef mirrors the JSON shape of the qrdb EntityIndex the DAO registers.
@@ -117,7 +135,7 @@ func (s *kvStore[EI]) Put(ctx context.Context, key string, value []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err, _, _, _ := s.faults.get(); err != nil {
+	if err := s.faults.putErr(); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -148,7 +166,7 @@ func (s *kvStore[EI]) Get(ctx context.Context, key string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if _, err, _, _ := s.faults.get(); err != nil {
+	if err := s.faults.getErr(); err != nil {
 		return nil, err
 	}
 	s.mu.RLock()
@@ -164,7 +182,7 @@ func (s *kvStore[EI]) Delete(ctx context.Context, key string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, _, err, _ := s.faults.get(); err != nil {
+	if err := s.faults.deleteErr(); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -188,8 +206,7 @@ func (s *kvStore[EI]) listErr(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	_, _, _, err := s.faults.get()
-	return err
+	return s.faults.listErr()
 }
 
 func (s *kvStore[EI]) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
@@ -227,7 +244,7 @@ func (s *kvStore[EI]) Exists(ctx context.Context, key string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	if _, err, _, _ := s.faults.get(); err != nil {
+	if err := s.faults.getErr(); err != nil {
 		return false, err
 	}
 	s.mu.RLock()
