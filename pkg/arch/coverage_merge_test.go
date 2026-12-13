@@ -238,6 +238,66 @@ exec ` + realGo + ` "$@"
 		"one mode line, the raced and the race-excluded package's blocks")
 }
 
+// TestRaceCoverResolvesTestUnitPkgs pins the second review of #3101: a
+// TEST_UNIT_PKGS entry is a relative path (./pkg/api/errclass/), and
+// RACE_EXCLUDE is written against import paths. test-race-cover resolves the
+// entries with go list and deduplicates the list, so the explicit copy of a
+// race-excluded package that discovery also finds is never raced, and each
+// package is tested once. The fake `go` answers the discovery list and test;
+// the go list of TEST_UNIT_PKGS is the real one.
+func TestRaceCoverResolvesTestUnitPkgs(t *testing.T) {
+	realGo, err := exec.LookPath("go")
+	require.NoError(t, err)
+	const other = "github.com/jeremyhahn/go-trusted-platform/pkg/arch"
+	bin, dir := t.TempDir(), t.TempDir()
+	log := filepath.Join(dir, "go.log")
+	fake := `#!/bin/sh
+case "$1 $*" in
+  "list "*./pkg/...*)
+    printf '%s\n' ` + coverageFixturePkg + ` ` + other + `; exit 0 ;;
+  "test "*)
+    shift; prof=
+    for a in "$@"; do
+      case "$a" in
+        -coverprofile=*) prof=${a#-coverprofile=} ;;
+      esac
+    done
+    echo "test $*" >> ` + log + `
+    echo "mode: atomic" > "$prof"
+    exit 0 ;;
+esac
+exec ` + realGo + ` "$@"
+`
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "go"), []byte(fake), 0o700)) //nolint:gosec // test-only executable stub
+	env := []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")}
+
+	out, err := runCoverageMakeEnv(t, env, "test-race-cover", "COVERAGE_DIR="+dir, "SHARD=0", "SHARDS=1",
+		"TEST_UNIT_PKGS=./pkg/api/errclass/ ./pkg/arch/", "RACE_EXCLUDE=/errclass$$")
+	require.NoError(t, err, out)
+	calls, err := os.ReadFile(log)
+	require.NoError(t, err)
+	var raced, plain string
+	for _, line := range strings.Split(strings.TrimSpace(string(calls)), "\n") {
+		if strings.Contains(line, " -race ") {
+			raced = line
+		} else {
+			plain = line
+		}
+	}
+	require.NotContains(t, raced, "errclass", "an explicit TEST_UNIT_PKGS copy of a RACE_EXCLUDE package is never raced")
+	require.Contains(t, plain, coverageFixturePkg, "the RACE_EXCLUDE package's run without -race")
+	args := strings.Fields(raced + " " + plain)
+	for _, p := range []string{other, coverageFixturePkg} {
+		n := 0
+		for _, a := range args {
+			if a == p {
+				n++
+			}
+		}
+		require.Equal(t, 1, n, "%s, discovered and in TEST_UNIT_PKGS, is tested once: %s | %s", p, raced, plain)
+	}
+}
+
 // makeRecipe returns the recipe lines of every rule of target in the
 // repository's Makefile (a target-specific variable line has none).
 func makeRecipe(t *testing.T, target string) string {

@@ -3221,7 +3221,11 @@ test-race:
 # runs its share of those without -race (same tags, -covermode=atomic) and
 # appends their blocks, and a quarantine never shrinks the gate's denominator
 # (TestRaceCoverMeasuresRaceExcludedPackages). Discovery is fail-closed as in
-# RACE_PKGS_DISCOVER; the shards split the list the same way.
+# RACE_PKGS_DISCOVER. TEST_UNIT_PKGS are resolved to import paths by a go
+# list of their own (fail-closed the same way) and the whole list is
+# deduplicated before the shards split it and RACE_EXCLUDE is applied, so an
+# exclusion matches an explicit package as it does a discovered one and no
+# package runs in two shards (TestRaceCoverResolvesTestUnitPkgs).
 test-race-cover: RACE_TAGS = $(COVERAGE_TAGS)
 test-race-cover:
 	@echo "Running unit tests under the race detector with coverage..."
@@ -3230,7 +3234,8 @@ test-race-cover:
 	pkgs=$$(go list -tags "$(RACE_TAGS)" ./pkg/... ./cmd/...); \
 	pkgs=$$(printf '%s\n' "$$pkgs" | grep -v -E "$(TEST_EXCLUDE)" || true); \
 	[ -n "$$pkgs" ] || { echo "$@: package discovery produced no packages" >&2; exit 1; }; \
-	pkgs=$$(printf '%s\n' $$pkgs $(TEST_UNIT_PKGS) | $(SHARD_PICK)); \
+	unit=$(if $(strip $(TEST_UNIT_PKGS)),$$(go list -tags "$(RACE_TAGS)" $(TEST_UNIT_PKGS))); \
+	pkgs=$$(printf '%s\n' $$pkgs $$unit | sort -u | $(SHARD_PICK)); \
 	[ -n "$$pkgs" ] || { echo "$@: shard $(SHARD) of $(SHARDS) has no packages" >&2; exit 1; }; \
 	racepkgs=$$(printf '%s\n' $$pkgs | grep -v -E "$(RACE_EXCLUDE)" || true); \
 	plainpkgs=$$(printf '%s\n' $$pkgs | grep -E "$(RACE_EXCLUDE)" || true); \
