@@ -901,10 +901,6 @@ func (h *Handlers) Hash(w http.ResponseWriter, r *http.Request) {
 	h.success200(w, r, &HashResponse{Hash: resp.HashAlg.String(), Digest: resp.Hash})
 }
 
-// MaxRandomBytes is the largest draw POST /api/v1/kms/random serves; the
-// console's Generate Random enforces the same limit.
-const MaxRandomBytes = 1024
-
 // GenerateRandom handles POST /api/v1/kms/random.
 func (h *Handlers) GenerateRandom(w http.ResponseWriter, r *http.Request) {
 	if !h.ensureCrypto(w, r) {
@@ -915,8 +911,10 @@ func (h *Handlers) GenerateRandom(w http.ResponseWriter, r *http.Request) {
 		h.respWriter.Error400(w, r, err)
 		return
 	}
-	if req.NumBytes <= 0 || req.NumBytes > MaxRandomBytes {
-		h.respWriter.Error400(w, r, &ErrInvalidRequest{Field: "num_bytes", Reason: "must be an integer from 1 to 1024"})
+	// Every positive count goes to the crypto client: the console's
+	// 1..1024 limit is the console's own, not this route's contract.
+	if req.NumBytes <= 0 {
+		h.respWriter.Error400(w, r, &ErrInvalidRequest{Field: "num_bytes", Reason: "must be > 0"})
 		return
 	}
 	ctx, cancel := h.ctx(r)

@@ -68,8 +68,8 @@ const HASH_ALGORITHMS: HashAlgorithm[] = [
   "SHA512",
 ];
 
-// The largest draw the /random handler serves (MaxRandomBytes in
-// pkg/webservice/v1/rest/kms); it answers 400 outside 1..1024.
+// The largest draw the console's Generate Random asks for: a display limit
+// of the console, not of the /random route, which serves any positive count.
 const RANDOM_MAX_BYTES = 1024;
 const RANDOM_COUNT_HINT = `Enter a whole number of bytes from 1 to ${RANDOM_MAX_BYTES}`;
 
@@ -165,7 +165,7 @@ export default function KMSCryptoToolsPage() {
     const count = numBytes;
     const n = randomByteCount(count);
     setRandomResult(undefined);
-    // A count outside 1..1024 is never sent: the server would refuse it.
+    // A count outside 1..1024 is never sent: the console draws at most 1024 bytes.
     if (n === undefined) {
       toast({ title: "Random failed", description: RANDOM_COUNT_HINT, variant: "destructive" });
       return;

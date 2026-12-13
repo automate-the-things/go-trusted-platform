@@ -399,7 +399,6 @@ func TestCoverage964_ValidationIsBadRequest(t *testing.T) {
 		{"ImportKey unknown usage", func(h *Handlers) http.HandlerFunc { return h.ImportKey }, `{"algorithm":"RSA-2048","usage":["mine"]}`, nil, "usage"},
 		{"UpdateKeyStatus unknown status", func(h *Handlers) http.HandlerFunc { return h.UpdateKeyStatus }, `{"status":"asleep"}`, nameVars, "status"},
 		{"GenerateRandom zero bytes", func(h *Handlers) http.HandlerFunc { return h.GenerateRandom }, `{"num_bytes":0}`, nil, "num_bytes"},
-		{"GenerateRandom over the 1024-byte limit", func(h *Handlers) http.HandlerFunc { return h.GenerateRandom }, `{"num_bytes":1025}`, nil, "num_bytes"},
 		{"CreateDEK missing path", func(h *Handlers) http.HandlerFunc { return h.CreateDEK }, `{"algorithm":"AES-256-GCM"}`, nil, "path"},
 		{"StoreSecret missing path and name", func(h *Handlers) http.HandlerFunc { return h.StoreSecret }, `{"value":"aGk="}`, nil, "path"},
 		{"RollbackSecret zero version", func(h *Handlers) http.HandlerFunc { return h.RollbackSecret }, `{"version":0}`, nameVars, "version"},
@@ -574,11 +573,14 @@ func TestCoverage964_CryptoHandlersForwardKeyAndHash(t *testing.T) {
 		t.Fatalf("random = %d bytes, request = %+v", len(random.Bytes), f.crypto.random)
 	}
 
-	// The limit itself is served.
-	w = covServe(h.GenerateRandom, covRequest(http.MethodPost, "/", `{"num_bytes":1024}`, nil))
+	// The route keeps its contract: every positive count goes to the crypto
+	// client. The console's 1..1024 limit is the console's own (#2849
+	// Codex P1), so a direct caller's 4096-byte draw is served.
+	w = covServe(h.GenerateRandom, covRequest(http.MethodPost, "/", `{"num_bytes":4096}`, nil))
 	covStatus(t, w, http.StatusOK)
-	if f.crypto.random.NumBytes != MaxRandomBytes {
-		t.Fatalf("random request = %+v, want %d bytes", f.crypto.random, MaxRandomBytes)
+	decodeEnvelope(t, w, &random)
+	if f.crypto.random.NumBytes != 4096 || len(random.Bytes) != 4096 {
+		t.Fatalf("random = %d bytes, request = %+v, want 4096", len(random.Bytes), f.crypto.random)
 	}
 }
 
