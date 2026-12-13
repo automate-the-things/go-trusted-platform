@@ -200,6 +200,40 @@ func TestSupportsOperation_EmbeddedTableMatchesTransport(t *testing.T) {
 	assert.True(t, adapter.SupportsOperation(ctx, "GetApp"), "an operation outside the table is served")
 }
 
+
+// The pinned IAM SDK has no groups: every group route, flat and
+// tenant-explicit, is reported unimplemented on the embedded and on a
+// remote backend, so the console never offers a group control that fails.
+func TestCapabilities_GroupRoutesUnimplemented(t *testing.T) {
+	ctx := context.Background()
+	client, _ := embeddedIAM(t)
+	for name, adapter := range map[string]*QuicBaaSIAMAdapter{
+		"embedded": NewQuicBaaSIAMAdapter(client),
+		"remote":   NewQuicBaaSIAMAdapter(client, WithEmbeddedTransport(false)),
+	} {
+		assert.False(t, adapter.SupportsOperation(ctx, OpGroups), name)
+		r := &IAMRouter{handlers: NewIAMHandlers(nil, adapter, &mockPEPClient{}, nil), authz: passAuthz()}
+		router := mux.NewRouter()
+		r.registerFlatRoutes(router)
+		r.registerGroupRoutes(router)
+		groups := 0
+		require.NoError(t, router.Walk(func(route *mux.Route, _ *mux.Router, _ []*mux.Route) error {
+			tpl, _ := route.GetPathTemplate()
+			if !strings.Contains(tpl, "/groups") {
+				return nil
+			}
+			groups++
+			gate, ok := route.GetHandler().(interface {
+				CapabilityUnimplemented(context.Context) bool
+			})
+			require.True(t, ok, "%s: %s is capability-gated", name, tpl)
+			assert.True(t, gate.CapabilityUnimplemented(ctx), "%s: %s is reported unimplemented", name, tpl)
+			return nil
+		}))
+		assert.Equal(t, 14, groups, name)
+	}
+}
+
 // The embedded server's answer to a real TestPolicy call matches what
 // /capabilities advertises for it: a named, stored policy and a full test
 // case still reach a backend without the method, so Run test must be off.
@@ -261,7 +295,7 @@ func TestRouter_ClientWithoutDiscoveryIsUnsupported(t *testing.T) {
 	_, discovers := client.(OperationSupport)
 	require.False(t, discovers, "the fixture has no capability discovery")
 	gates := capabilityGates(t, client)
-	require.Len(t, gates, 10, "every backend-dependent route carries a capability gate")
+	require.Len(t, gates, 17, "every backend-dependent route, the seven flat group routes among them, carries a capability gate")
 	for route, unimplemented := range gates {
 		assert.True(t, unimplemented, "%s is reported unsupported", route)
 	}
@@ -352,10 +386,24 @@ func TestRouter_GatesFlatAndTenantRoutes(t *testing.T) {
 		"PUT /tenants/{tenant}/apps/{id}",
 		"POST /tenants/{tenant}/apps/{id}/rotate",
 	}
+	groupRoutes := []string{
+		"POST /groups",
+		"GET /groups",
+		"GET /groups/{id}",
+		"PUT /groups/{id}",
+		"DELETE /groups/{id}",
+		"POST /groups/{id}/members/{user}",
+		"DELETE /groups/{id}/members/{user}",
+	}
 	want := func(unimplemented bool) map[string]bool {
 		m := make(map[string]bool, len(routes))
 		for _, r := range routes {
 			m[r] = unimplemented
+		}
+		// The pinned IAM SDK has no groups: the flat group routes are
+		// unimplemented whatever the backend serves.
+		for _, r := range groupRoutes {
+			m[r] = true
 		}
 		return m
 	}
@@ -484,12 +532,12 @@ func TestRouter_CapabilityCheckSharedAcrossAliases(t *testing.T) {
 			return nil
 		}))
 		cancel()
-		assert.Equal(t, 10, gated)
+		assert.Equal(t, 17, gated, "ten policy and app routes, seven flat group routes")
 		assert.Less(t, time.Since(start), time.Second, "one read returns within its deadline")
 	}
 	support.mu.Lock()
 	defer support.mu.Unlock()
-	assert.Equal(t, map[string]int{OpValidatePolicy: 1, OpUpdatePolicy: 1, OpUpdateApp: 1, OpRotateAppSecret: 1, OpTestPolicy: 1}, support.started)
+	assert.Equal(t, map[string]int{OpValidatePolicy: 1, OpUpdatePolicy: 1, OpUpdateApp: 1, OpRotateAppSecret: 1, OpTestPolicy: 1, OpGroups: 1}, support.started)
 }
 
 // Finding 2: a rule effect is allow or deny in any case; anything else

@@ -36,6 +36,12 @@ const (
 	OpTestPolicy      = "TestPolicy"
 )
 
+// OpGroups is every IAM group operation. The go-quicbaas v0.16.2 IAM SDK
+// has no group client, so the adapter serves none of them on any transport
+// (ErrGroupsUnsupported) and the capabilities report the group routes
+// disabled instead of offering controls that fail when submitted.
+const OpGroups = "Groups"
+
 // OperationSupport is implemented by an IAM client that can tell whether
 // its backend serves an operation. The router reports an operation its
 // client does not serve as disabled ("unimplemented") in the capabilities.
@@ -148,8 +154,12 @@ func detectTransport(client iamsdk.Client) transportSupport {
 // one as an unknown method (noteUnsupported); any other transport's are not
 // advertised. Without an affirmative answer the operation is reported
 // unsupported; a client the adapter cannot place is not cached and is
-// asked again next time. An operation outside backendMethods is served.
+// asked again next time. OpGroups is never served (the pinned IAM SDK has
+// no groups); any other operation outside backendMethods is served.
 func (a *QuicBaaSIAMAdapter) SupportsOperation(ctx context.Context, op string) bool {
+	if op == OpGroups {
+		return false
+	}
 	if cached, ok := a.support.Load(op); ok {
 		return cached.(bool)
 	}
