@@ -165,30 +165,73 @@ describe('KMSService crypto wire shapes', () => {
     expect(resp.error?.code).toBe('UNEXPECTED_HASH_ALGORITHM');
   });
 
-  // The pinned KMS backend generates a fresh key for each MAC computation, so
-  // a tag it returns never verifies (Tenant ruling, PR #2516): hmac and
-  // verifyHMAC fail closed with UNSUPPORTED and send no request.
-  it.each([undefined, 'SHA256', 'SHA384', 'SHA512', 'SHA1'])(
-    'hmac and verifyHMAC refuse as unsupported with hash algorithm %s and send nothing',
-    async (alg) => {
-      const hashAlgorithm = alg as never;
-      const mac = await service.hmac({ keyId: 'k', message: 'bXNn', hashAlgorithm });
-      const ver = await service.verifyHMAC({ keyId: 'k', message: 'bXNn', hmac: 'bWFj', hashAlgorithm });
-      for (const resp of [mac, ver]) {
-        expect(resp.success).toBe(false);
-        expect(resp.data).toBeUndefined();
-        expect(resp.error?.code).toBe('UNSUPPORTED');
-        expect(resp.error?.message).toContain('cannot verify HMAC tags');
-      }
-      expect(mockClient.post).not.toHaveBeenCalled();
-      expect(mockClient.get).not.toHaveBeenCalled();
-    },
-  );
+  // SHA256 tag: 32 bytes, SHA384: 48, SHA512: 64 (base64).
+  const TAG256 = 'A'.repeat(43) + '=';
+  const TAG384 = 'A'.repeat(64);
+  const TAG512 = 'A'.repeat(86) + '==';
 
-  it('verifyHMAC refuses as unsupported with any key version and sends nothing', async () => {
+  it.each([
+    [undefined, 'SHA256', TAG256],
+    ['UNSPECIFIED', 'SHA256', TAG256],
+    ['SHA256', 'SHA256', TAG256],
+    ['SHA384', 'SHA384', TAG384],
+    ['SHA512', 'SHA512', TAG512],
+  ])('hmac with %s posts { data, hash: %s } to /v1/kms/hmac/{name} and maps the tag', async (alg, wire, tag) => {
+    answer(mockClient, 'post', { key_id: 'mac key', hmac: tag });
+    const resp = await service.hmac({ keyId: 'mac key', message: 'bXNn', hashAlgorithm: alg as never });
+    const { url, body } = posted(mockClient);
+    expect(url.endsWith('/v1/kms/hmac/mac%20key')).toBe(true);
+    expect(body).toEqual({ data: 'bXNn', hash: wire });
+    expect(resp.success).toBe(true);
+    expect(resp.data?.hmac).toBe(tag);
+    expect(resp.data?.keyId).toBe('mac key');
+    expect(resp.data?.hashAlgorithm).toBe(wire);
+    expect(resp.data?.status.success).toBe(true);
+  });
+
+  it.each([
+    ['no tag', { key_id: 'k' }],
+    ['a tag that is not base64', { hmac: '!!!!' }],
+    ['a tag of the wrong length', { hmac: 'AAEC' }],
+  ])('hmac refuses an answer with %s', async (_name, data) => {
+    answer(mockClient, 'post', data);
+    const resp = await service.hmac({ keyId: 'k', message: 'bXNn' });
+    expect(resp.success).toBe(false);
+    expect(resp.error?.code).toBe('MALFORMED_HMAC');
+  });
+
+  it('hmac and verifyHMAC refuse a hash the server does not MAC with and send nothing', async () => {
+    const mac = await service.hmac({ keyId: 'k', message: 'bXNn', hashAlgorithm: 'SHA1' as never });
+    const ver = await service.verifyHMAC({ keyId: 'k', message: 'bXNn', hmac: 'bWFj', hashAlgorithm: 'SHA1' as never });
+    for (const resp of [mac, ver]) {
+      expect(resp.success).toBe(false);
+      expect(resp.error?.code).toBe('UNSUPPORTED_HASH_ALGORITHM');
+    }
+    expect(mockClient.post).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('verifyHMAC posts { data, hmac, hash } to /v1/kms/hmac/{name}/verify and maps valid=%s', async (valid) => {
+    answer(mockClient, 'post', { valid });
+    const resp = await service.verifyHMAC({ keyId: 'k1', message: 'bXNn', hmac: 'bWFj', hashAlgorithm: 'SHA384' });
+    const { url, body } = posted(mockClient);
+    expect(url.endsWith('/v1/kms/hmac/k1/verify')).toBe(true);
+    expect(body).toEqual({ data: 'bXNn', hmac: 'bWFj', hash: 'SHA384' });
+    expect(resp.success).toBe(true);
+    expect(resp.data?.valid).toBe(valid);
+    expect(resp.data?.keyId).toBe('k1');
+  });
+
+  it('verifyHMAC refuses an answer without a boolean verdict', async () => {
+    answer(mockClient, 'post', { valid: 'true' });
+    const resp = await service.verifyHMAC({ keyId: 'k1', message: 'bXNn', hmac: 'bWFj' });
+    expect(resp.success).toBe(false);
+    expect(resp.error?.code).toBe('MALFORMED_VERIFY_RESULT');
+  });
+
+  it('verifyHMAC refuses a key version and sends nothing', async () => {
     const resp = await service.verifyHMAC({ keyId: 'k1', message: 'bXNn', hmac: 'bWFj', keyVersion: 2 });
     expect(resp.success).toBe(false);
-    expect(resp.error?.code).toBe('UNSUPPORTED');
+    expect(resp.error?.code).toBe('UNSUPPORTED_KEY_VERSION');
     expect(mockClient.post).not.toHaveBeenCalled();
   });
 
@@ -433,7 +476,7 @@ describe('KMSService local refusals follow throwOnError', () => {
     ['an unsupported hash algorithm', (s) => s.hash({ data: 'aGVsbG8=', algorithm: 'MD5' as never }), 'UNSUPPORTED_HASH_ALGORITHM'],
     ['a data-key context', (s) => s.generateDataKey({ keyId: 'k1', context: 'tenant' } as never), 'UNSUPPORTED_CONTEXT'],
     ['a wrapping algorithm', (s) => s.generateWrappedDataKey({ wrappingAlgorithm: 'RSA_OAEP' } as never), 'UNSUPPORTED_WRAPPING_ALGORITHM'],
-    ['an HMAC', (s) => s.hmac({ keyId: 'k1', data: 'aGVsbG8=' } as never), 'UNSUPPORTED'],
+    ['an HMAC key version', (s) => s.verifyHMAC({ keyId: 'k1', message: 'bXNn', hmac: 'bWFj', keyVersion: 1 }), 'UNSUPPORTED_KEY_VERSION'],
     ['a short random draw', (s) => s.generateRandom({ numBytes: 4 }), 'SHORT_RANDOM_BYTES'],
   ];
 
