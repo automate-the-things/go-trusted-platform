@@ -26,6 +26,7 @@ import (
 	"github.com/gorilla/mux"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/internal/routereport"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/router"
 
@@ -48,7 +49,7 @@ type KMSRouter struct {
 }
 
 // The service names a route's backing client answers 503 under
-// (ErrServiceUnavailable) and RegisterRoutesReporting reports.
+// (ErrServiceUnavailable) and RegisterRoutes reports to routereport.
 const (
 	serviceKeyManagement = "key-management"
 	serviceCrypto        = "crypto"
@@ -121,18 +122,13 @@ func NewKMSRouter(
 //	GET    /api/v1/kms/secrets/{name}/versions/{ver} - GetSecretVersion
 //	GET    /api/v1/kms/secrets/{name}/policy         - GetRotationPolicy
 //	PUT    /api/v1/kms/secrets/{name}/policy         - SetRotationPolicy
+//
+// When the webservice mounts the router (routereport.Mount, internal to
+// pkg/webservice/v1), each route whose backing SDK client is nil is
+// reported to it while it is mounted, so its capability listing reports
+// the route disabled; the router keeps no record of the routes it mounted.
 func (r *KMSRouter) RegisterRoutes(parent *mux.Router) {
-	r.RegisterRoutesReporting(parent, nil)
-}
-
-// RegisterRoutesReporting mounts every KMS endpoint as RegisterRoutes does
-// and, while it mounts them, calls unavailable (when non-nil) with each
-// route whose backing SDK client is nil and that client's service name.
-// Those routes answer 503, so the caller that mounts the router can report
-// them disabled. The router keeps no record of the routes it mounted: it
-// reports them once, to the caller that owns the parent router, and has no
-// method that hands them out later.
-func (r *KMSRouter) RegisterRoutesReporting(parent *mux.Router, unavailable func(service string, route *mux.Route)) {
+	unavailable := routereport.For(parent)
 	sr := parent.PathPrefix(basePath).Subrouter()
 	// Secret paths and DEK paths contain slashes ("db/password"), which a
 	// client sends escaped as %2F. Matching on the encoded path keeps such a
