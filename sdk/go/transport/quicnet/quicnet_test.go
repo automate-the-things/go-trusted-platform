@@ -299,6 +299,27 @@ func TestListener_RefusesSourceOverLimit(t *testing.T) {
 	}
 }
 
+func TestListener_RefusesPrefixOverLimit(t *testing.T) {
+	pki := newTestPKI(t)
+	cfg := pki.serverConfig()
+	// No per-source limit: only the prefix bucket (127.0.0.0/24) refuses.
+	cfg.PerPrefixRate = 0.001
+	cfg.PerPrefixBurst = 1
+	ln := startListener(t, cfg, nil)
+	addr := ln.Addr().String()
+
+	first, err := Dial(dialCtx(t), addr, pki.clientConfig())
+	if err != nil {
+		t.Fatalf("first dial: %v", err)
+	}
+	defer first.CloseWithError(0, "")
+
+	if c, err := Dial(dialCtx(t), addr, pki.clientConfig()); err == nil {
+		_ = c.CloseWithError(0, "")
+		t.Fatal("second dial from the same prefix was accepted")
+	}
+}
+
 func TestListen_RefusesConfig(t *testing.T) {
 	pki := newTestPKI(t)
 	var cerr *ConfigError
@@ -322,6 +343,10 @@ func TestListen_RefusesConfig(t *testing.T) {
 		{"NaN PerSourceRate", "PerSourceRate", func(c *Config) { c.PerSourceRate = math.NaN() }},
 		{"+Inf RetryAboveRate", "RetryAboveRate", func(c *Config) { c.RetryAboveRate = math.Inf(1) }},
 		{"negative RetryAboveRate", "RetryAboveRate", func(c *Config) { c.RetryAboveRate = -0.5 }},
+		{"NaN PerPrefixRate", "PerPrefixRate", func(c *Config) { c.PerPrefixRate = math.NaN() }},
+		{"-Inf PerPrefixRate", "PerPrefixRate", func(c *Config) { c.PerPrefixRate = math.Inf(-1) }},
+		{"PrefixBits4 33", "PrefixBits4", func(c *Config) { c.PrefixBits4 = 33 }},
+		{"PrefixBits6 -1", "PrefixBits6", func(c *Config) { c.PrefixBits6 = -1 }},
 	} {
 		cfg := pki.serverConfig()
 		tc.set(&cfg)

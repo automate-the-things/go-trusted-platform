@@ -14,7 +14,9 @@
 package quicnet
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"net"
 	"strconv"
 	"testing"
@@ -256,5 +258,124 @@ func BenchmarkSourceLimiter_NewSourceFullTable(b *testing.B) {
 				l.allow(keys[i])
 			}
 		})
+	}
+}
+
+func tcp(ip string) net.Addr { return &net.TCPAddr{IP: net.ParseIP(ip), Port: 40000} }
+
+func TestAdmitter_SourceThenPrefix(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1000, 0)}
+	a, err := newAdmitter(PreAuthLimit{
+		PerSourceRate: 1, PerSourceBurst: 1,
+		PerPrefixRate: 1, PerPrefixBurst: 2,
+	}, clk.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := []struct {
+		addr net.Addr
+		want error
+	}{
+		{tcp("198.51.100.1"), nil},
+		{&net.UDPAddr{IP: net.ParseIP("198.51.100.1"), Port: 9}, ErrSourceRateLimited},
+		// Refused on its source: the prefix still has one token.
+		{tcp("198.51.100.2"), nil},
+		{tcp("198.51.100.3"), ErrPrefixRateLimited},
+		{tcp("198.51.101.1"), nil}, // another /24
+		{tcp("::ffff:198.51.100.4"), ErrPrefixRateLimited},
+	}
+	for i, st := range steps {
+		if err := a.Allow(st.addr); !errors.Is(err, st.want) {
+			t.Fatalf("step %d Allow(%v) = %v, want %v", i, st.addr, err, st.want)
+		}
+	}
+	clk.advance(time.Second)
+	if err := a.Allow(tcp("198.51.100.5")); err != nil {
+		t.Fatalf("after refill: %v", err)
+	}
+}
+
+func TestAdmitter_IPv6PrefixAndBits(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1000, 0)}
+	a, err := newAdmitter(PreAuthLimit{PerPrefixRate: 1, PerPrefixBurst: 1}, clk.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Allow(tcp("2001:db8:1:1::1")); err != nil {
+		t.Fatal(err)
+	}
+	// Same /48, another /64: shares the prefix bucket.
+	if err := a.Allow(tcp("2001:db8:1:2::1")); !errors.Is(err, ErrPrefixRateLimited) {
+		t.Fatalf("same /48 = %v, want ErrPrefixRateLimited", err)
+	}
+	if err := a.Allow(tcp("2001:db8:2::1")); err != nil {
+		t.Fatalf("another /48 = %v", err)
+	}
+
+	narrow, err := newAdmitter(PreAuthLimit{PerPrefixRate: 1, PerPrefixBurst: 1, PrefixBits4: 32, PrefixBits6: 128}, clk.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ip := range []string{"192.0.2.1", "192.0.2.2", "2001:db8::1", "2001:db8::2"} {
+		if err := narrow.Allow(tcp(ip)); err != nil {
+			t.Fatalf("host prefixes: Allow(%s) = %v", ip, err)
+		}
+	}
+
+	var none *Admitter
+	if err := none.Allow(tcp("192.0.2.1")); err != nil {
+		t.Fatalf("nil Admitter refused: %v", err)
+	}
+	off, err := NewAdmitter(PreAuthLimit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10; i++ {
+		if err := off.Allow(tcp("192.0.2.1")); err != nil {
+			t.Fatalf("zero limit refused: %v", err)
+		}
+	}
+}
+
+func TestPrefixKey(t *testing.T) {
+	for _, tc := range []struct {
+		addr   net.Addr
+		b4, b6 int
+		want   string
+	}{
+		{tcp("203.0.113.77"), 24, 48, "203.0.113.0/24"},
+		{tcp("::ffff:203.0.113.77"), 16, 48, "203.0.0.0/16"},
+		{&net.UDPAddr{IP: net.ParseIP("2001:db8:aa:bb::1"), Port: 1}, 24, 48, "2001:db8:aa::/48"},
+		{tcp("2001:db8:aa:bb::1"), 24, 32, "2001:db8::/32"},
+	} {
+		if got := prefixKey(tc.addr, tc.b4, tc.b6); got != tc.want {
+			t.Errorf("prefixKey(%v, %d, %d) = %q, want %q", tc.addr, tc.b4, tc.b6, got, tc.want)
+		}
+	}
+}
+
+func TestPreAuthLimit_Validate(t *testing.T) {
+	if err := (PreAuthLimit{PerSourceRate: 1, PerPrefixRate: 2, PrefixBits4: 32, PrefixBits6: 128}).Validate(); err != nil {
+		t.Fatalf("valid limit: %v", err)
+	}
+	for _, tc := range []struct {
+		field string
+		l     PreAuthLimit
+	}{
+		{"PerSourceRate", PreAuthLimit{PerSourceRate: -1}},
+		{"PerSourceRate", PreAuthLimit{PerSourceRate: math.NaN()}},
+		{"PerPrefixRate", PreAuthLimit{PerPrefixRate: math.Inf(1)}},
+		{"PerPrefixRate", PreAuthLimit{PerPrefixRate: -0.5}},
+		{"PrefixBits4", PreAuthLimit{PrefixBits4: 33}},
+		{"PrefixBits4", PreAuthLimit{PrefixBits4: -1}},
+		{"PrefixBits6", PreAuthLimit{PrefixBits6: 129}},
+	} {
+		var cerr *ConfigError
+		if err := tc.l.Validate(); !errors.As(err, &cerr) || cerr.Field != tc.field {
+			t.Errorf("Validate(%+v) = %v, want ConfigError on %s", tc.l, err, tc.field)
+		}
+		if _, err := NewAdmitter(tc.l); !errors.As(err, &cerr) {
+			t.Errorf("NewAdmitter(%+v) = %v, want ConfigError", tc.l, err)
+		}
 	}
 }

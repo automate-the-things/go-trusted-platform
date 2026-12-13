@@ -28,6 +28,10 @@
 //     IPv6 source is its /64), kept in an LRU-bounded table; an attempt
 //     from a source over its budget is refused with ErrSourceRateLimited
 //     before the handshake starts.
+//   - PerPrefixRate / PerPrefixBurst: a token bucket per aggregated prefix
+//     (PrefixBits4, default /24; PrefixBits6, default /48), checked after
+//     the source's; an attempt from a prefix over its budget is refused
+//     with ErrPrefixRateLimited before the handshake starts.
 //   - Disable0RTT: the listener never accepts 0-RTT data, and the dialer
 //     never sends it. 0-RTT is on in the zero-value Config: early data can
 //     be replayed by an attacker, and Accept returns a connection before
