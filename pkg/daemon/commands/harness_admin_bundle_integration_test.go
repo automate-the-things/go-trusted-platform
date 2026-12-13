@@ -45,14 +45,20 @@ type fakeUsers struct {
 	err      error
 	findErr  error
 	existing []iamclient.User
-	tenantID string
-	req      *iamclient.CreateUserRequest
+	// raceWinner, when set, is the user another writer created: a failing
+	// Create (err) adds it to existing, as a lost create race would.
+	raceWinner *iamclient.User
+	tenantID   string
+	req        *iamclient.CreateUserRequest
 }
 
 func (f *fakeUsers) Create(_ context.Context, tenantID string, req *iamclient.CreateUserRequest) (*iamclient.User, error) {
 	f.tenantID = tenantID
 	f.req = req
 	if f.err != nil {
+		if f.raceWinner != nil {
+			f.existing = append(f.existing, *f.raceWinner)
+		}
 		return nil, f.err
 	}
 	return &iamclient.User{ID: "1", TenantID: tenantID, Username: req.Username}, nil
@@ -88,9 +94,13 @@ func TestWriteHarnessAdminBundle_CreatesSystemAdminUser(t *testing.T) {
 	}
 }
 
-// A restarted daemon finds the admin user already there: that is success.
+// A create that loses a race to another writer looks the admin up again and
+// takes the winner's user: that is success.
 func TestWriteHarnessAdminBundle_ExistingAdminUserIsSuccess(t *testing.T) {
-	users := &fakeUsers{err: sdkerrors.NewAlreadyExists("iam.User.Create", "exists")}
+	users := &fakeUsers{
+		err:        sdkerrors.NewAlreadyExists("iam.User.Create", "exists"),
+		raceWinner: &iamclient.User{ID: "5", TenantID: app.SystemTenantID, Username: common.AdminUsername},
+	}
 	dir := t.TempDir()
 	if err := writeHarnessAdminBundle(context.Background(), newTestLogger(), newFakeIssuer(newTestRoot(t)), users, dir); err != nil {
 		t.Fatalf("writeHarnessAdminBundle: %v", err)
@@ -134,6 +144,56 @@ func TestWriteHarnessAdminBundle_LookupFailureIsRefused(t *testing.T) {
 	}
 	if users.req != nil {
 		t.Fatalf("Create called after a failed lookup")
+	}
+}
+
+// TestWriteHarnessAdminBundle_ConflictWithoutUsableAdminIsRefused: after a
+// create conflict the admin is looked up again, and the bundle is written
+// only for an admin whose id can be recorded as an inviter.
+func TestWriteHarnessAdminBundle_ConflictWithoutUsableAdminIsRefused(t *testing.T) {
+	cases := map[string]*fakeUsers{
+		"conflict, admin still absent": {
+			err: sdkerrors.NewConflict("iam.User.Create", "conflict"),
+		},
+		"already exists, admin id not decimal": {
+			err:        sdkerrors.NewAlreadyExists("iam.User.Create", "exists"),
+			raceWinner: &iamclient.User{ID: "usr-abc", TenantID: app.SystemTenantID, Username: common.AdminUsername},
+		},
+		"conflict, admin id zero": {
+			err:        sdkerrors.NewConflict("iam.User.Create", "conflict"),
+			raceWinner: &iamclient.User{ID: "0", TenantID: app.SystemTenantID, Username: common.AdminUsername},
+		},
+	}
+	for name, users := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			err := writeHarnessAdminBundle(context.Background(), newTestLogger(), newFakeIssuer(newTestRoot(t)), users, dir)
+			var typed ErrHarnessAdminUser
+			if !errors.As(err, &typed) {
+				t.Fatalf("expected ErrHarnessAdminUser, got %T (%v)", err, err)
+			}
+			if _, statErr := os.Stat(filepath.Join(dir, harnessAdminBundleName)); !os.IsNotExist(statErr) {
+				t.Errorf("an unusable admin must leave no admin bundle, stat err = %v", statErr)
+			}
+		})
+	}
+}
+
+// TestWriteHarnessAdminBundle_FoundAdminNeedsUsableID: an admin found on the
+// first lookup must also carry a positive decimal id.
+func TestWriteHarnessAdminBundle_FoundAdminNeedsUsableID(t *testing.T) {
+	users := &fakeUsers{existing: []iamclient.User{{ID: "usr-abc", TenantID: app.SystemTenantID, Username: common.AdminUsername}}}
+	dir := t.TempDir()
+	err := writeHarnessAdminBundle(context.Background(), newTestLogger(), newFakeIssuer(newTestRoot(t)), users, dir)
+	var notUsable ErrHarnessAdminIDNotUsable
+	if !errors.As(err, &notUsable) || notUsable.ID != "usr-abc" {
+		t.Fatalf("expected ErrHarnessAdminIDNotUsable for usr-abc, got %T (%v)", err, err)
+	}
+	if users.req != nil {
+		t.Fatalf("Create called for a found admin")
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, harnessAdminBundleName)); !os.IsNotExist(statErr) {
+		t.Errorf("an unusable admin must leave no admin bundle, stat err = %v", statErr)
 	}
 }
 

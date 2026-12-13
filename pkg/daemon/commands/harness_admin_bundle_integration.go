@@ -26,6 +26,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	certclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/certificate"
 	iamclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
@@ -89,30 +90,55 @@ func writeHarnessAdminBundle(ctx context.Context, logger *logging.Logger, issuer
 }
 
 // ensureHarnessAdminUser makes sure the system tenant has the IAM user
-// common.AdminUsername. QuicBaaS seeds that user when it bootstraps the
-// system tenant, so the harness first looks it up (restiam.FindUserByUsername)
-// and creates it only when the lookup answers not-found. A create that loses a
-// race to another writer (already exists) is success. The embedded transport
-// reports an existing user as a storage error the SDK's IsAlreadyExists does
-// not classify, which is why the lookup comes first.
+// common.AdminUsername with an id that can be recorded as an invitation's
+// inviter (a positive decimal). QuicBaaS seeds that user when it bootstraps
+// the system tenant, so the harness first looks it up
+// (restiam.FindUserByUsername) and creates it only when the lookup answers
+// not-found. A create that loses a race to another writer (already exists or
+// conflict) looks the user up again and takes the winner's user. The embedded
+// transport reports an existing user as a storage error the SDK's
+// IsAlreadyExists does not classify, which is why the lookup comes first.
 func ensureHarnessAdminUser(ctx context.Context, users iamclient.UserClient) error {
-	_, err := restiam.FindUserByUsername(ctx, users, app.SystemTenantID, common.AdminUsername)
-	if err == nil {
-		return nil
+	user, err := restiam.FindUserByUsername(ctx, users, app.SystemTenantID, common.AdminUsername)
+	if err != nil {
+		if !sdkerrors.IsNotFound(err) {
+			return ErrHarnessAdminUser{Username: common.AdminUsername, Cause: err}
+		}
+		user, err = users.Create(ctx, app.SystemTenantID, &iamclient.CreateUserRequest{
+			Username:    common.AdminUsername,
+			Email:       harnessAdminEmail,
+			DisplayName: "Harness system admin",
+			Lifecycle:   "active",
+		})
+		if err != nil {
+			if !sdkerrors.IsAlreadyExists(err) && !sdkerrors.IsConflict(err) {
+				return ErrHarnessAdminUser{Username: common.AdminUsername, Cause: err}
+			}
+			user, err = restiam.FindUserByUsername(ctx, users, app.SystemTenantID, common.AdminUsername)
+			if err != nil {
+				return ErrHarnessAdminUser{Username: common.AdminUsername, Cause: err}
+			}
+		}
 	}
-	if !sdkerrors.IsNotFound(err) {
-		return ErrHarnessAdminUser{Username: common.AdminUsername, Cause: err}
+	if user == nil {
+		return ErrHarnessAdminUser{Username: common.AdminUsername, Cause: ErrHarnessAdminIDNotUsable{}}
 	}
-	_, err = users.Create(ctx, app.SystemTenantID, &iamclient.CreateUserRequest{
-		Username:    common.AdminUsername,
-		Email:       harnessAdminEmail,
-		DisplayName: "Harness system admin",
-		Lifecycle:   "active",
-	})
-	if err != nil && !sdkerrors.IsAlreadyExists(err) && !sdkerrors.IsConflict(err) {
-		return ErrHarnessAdminUser{Username: common.AdminUsername, Cause: err}
+	if id, parseErr := strconv.ParseUint(user.ID, 10, 64); parseErr != nil || id == 0 {
+		return ErrHarnessAdminUser{Username: common.AdminUsername, Cause: ErrHarnessAdminIDNotUsable{ID: user.ID}}
 	}
 	return nil
+}
+
+// ErrHarnessAdminIDNotUsable reports a system admin IAM user that is missing
+// or whose id is not a positive decimal, so invitations it issues could not
+// record it as the inviter.
+type ErrHarnessAdminIDNotUsable struct {
+	ID string
+}
+
+// Error returns a human-readable description of the error.
+func (e ErrHarnessAdminIDNotUsable) Error() string {
+	return "the admin user id " + strconv.Quote(e.ID) + " is not a positive decimal and cannot be recorded as an inviter"
 }
 
 // ErrHarnessAdminUser is returned when the harness cannot create the system
