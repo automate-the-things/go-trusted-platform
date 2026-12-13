@@ -181,6 +181,62 @@ func emptyScalar(n *yaml.Node) bool {
 // parsePolicyRulesFromYAML extracts the rules slice from the canonical
 // IAM Policy YAML document. Returns nil when the YAML cannot be parsed;
 // callers should treat that as "no rules" and substitute a default.
+// sdkPolicySpecYAML is the spec_yaml the IAM SDK stores for a REST policy
+// document. The pinned go-quicbaas decodes spec_yaml strictly as a
+// PolicySpec (subjects, variables, rules), so a document that wraps it
+// in a top-level `spec` mapping (with apiVersion, kind or metadata
+// beside it) is sent as its `spec` mapping alone; a bare PolicySpec, an
+// empty document or one without a `spec` mapping is sent unchanged,
+// except that a rule effect in another case is sent lowercased.
+func sdkPolicySpecYAML(specYAML string) ([]byte, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(specYAML), &doc); err != nil {
+		return nil, ErrInvalidPolicySpec{Reason: "spec_yaml is not a YAML policy document: " + err.Error()}
+	}
+	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return []byte(specYAML), nil
+	}
+	spec, wrapped := doc.Content[0], false
+	if v := mappingValue(spec, "spec"); v != nil && v.Kind == yaml.MappingNode {
+		spec, wrapped = v, true
+	}
+	// The SDK takes only lowercase effects; the rules' effects were
+	// already checked (case-insensitively) by parsePolicyRulesFromYAML.
+	changed := false
+	if rules := mappingValue(spec, "rules"); rules != nil && rules.Kind == yaml.SequenceNode {
+		for _, rule := range rules.Content {
+			if rule.Kind != yaml.MappingNode {
+				continue
+			}
+			effect := mappingValue(rule, "effect")
+			if effect == nil || effect.Kind != yaml.ScalarNode {
+				continue
+			}
+			if lower := strings.ToLower(effect.Value); lower != effect.Value && (lower == "allow" || lower == "deny") {
+				effect.Value, changed = lower, true
+			}
+		}
+	}
+	if !wrapped && !changed {
+		return []byte(specYAML), nil
+	}
+	out, err := yaml.Marshal(spec)
+	if err != nil {
+		return nil, ErrInvalidPolicySpec{Reason: "spec_yaml spec cannot be re-encoded: " + err.Error()}
+	}
+	return out, nil
+}
+
+// mappingValue is the value node of key in a YAML mapping node, or nil.
+func mappingValue(m *yaml.Node, key string) *yaml.Node {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return m.Content[i+1]
+		}
+	}
+	return nil
+}
+
 func parsePolicyRulesFromYAML(specYAML string) ([]iamsdk.Rule, error) {
 	if specYAML == "" {
 		return nil, nil
@@ -629,6 +685,9 @@ func (a *QuicBaaSIAMAdapter) CreatePolicy(ctx context.Context, tenantID string, 
 	// name + description still succeed.
 	rules, err := parsePolicyRulesFromYAML(req.SpecYAML)
 	if err != nil {
+		return nil, err
+	}
+	if sdkReq.SpecYAML, err = sdkPolicySpecYAML(req.SpecYAML); err != nil {
 		return nil, err
 	}
 	if len(rules) > 0 {
