@@ -99,15 +99,29 @@ func TestCLIAdapterNameForID_Errors(t *testing.T) {
 }
 
 // TestCLIAdapterRunJSON_NotJSON: output that is not JSON is a typed failure
-// carrying the output.
+// naming the operation and the decode error, never the output, which can
+// carry an invitation token.
 func TestCLIAdapterRunJSON_NotJSON(t *testing.T) {
 	a := &CLIAdapter{cliPath: "echo"}
 	var out struct{}
-	err := a.runJSON(context.Background(), "Echo", &out, "hello")
+	err := a.runJSON(context.Background(), "Echo", &out, "owner-token-secret")
 	var failed ErrCLICommandFailed
 	require.True(t, errors.As(err, &failed))
 	assert.Equal(t, "Echo", failed.Operation)
-	assert.Contains(t, failed.Output, "hello --output json")
+	assert.Contains(t, failed.Message, "failed to parse response")
+	assert.Empty(t, failed.Output)
+	assert.NotContains(t, err.Error(), "owner-token-secret")
+}
+
+// TestCLIAdapterRunCommand_FailureOmitsStdout: a failed command reports its
+// stderr, never its stdout, which can carry an invitation token.
+func TestCLIAdapterRunCommand_FailureOmitsStdout(t *testing.T) {
+	a := &CLIAdapter{cliPath: "sh"}
+	_, err := a.runCommand(context.Background(), "-c", "printf '%s-%s' owner-token secret; echo refused >&2; exit 1")
+	var failed ErrCLICommandFailed
+	require.True(t, errors.As(err, &failed))
+	assert.Contains(t, failed.Output, "refused")
+	assert.NotContains(t, err.Error(), "owner-token-secret")
 }
 
 func TestCLIAdapterInviteOwnerArgs(t *testing.T) {

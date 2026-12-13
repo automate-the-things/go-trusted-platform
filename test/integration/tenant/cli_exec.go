@@ -123,6 +123,7 @@ func (a *CLIAdapter) pickConfigWriter(remote, local cliConfigWriter) cliConfigWr
 
 // runCommand executes a CLI command and returns its stdout. Stderr is kept
 // apart so warnings never corrupt JSON output, and reported on failure.
+// Stdout is never reported: it can carry a credential (an invitation token).
 func (a *CLIAdapter) runCommand(ctx context.Context, args ...string) ([]byte, error) {
 	if a.configPath != "" {
 		args = append([]string{"--config", a.configPath}, args...)
@@ -135,13 +136,15 @@ func (a *CLIAdapter) runCommand(ctx context.Context, args ...string) ([]byte, er
 		return nil, ErrCLICommandFailed{
 			Operation: strings.Join(args, " "),
 			Message:   err.Error(),
-			Output:    stderr.String() + string(output),
+			Output:    stderr.String(),
 		}
 	}
 	return output, nil
 }
 
 // runJSON runs a CLI command with --output json and decodes stdout into out.
+// A decode failure names the operation and the decode error, never stdout,
+// which can carry a credential (an invitation token).
 func (a *CLIAdapter) runJSON(ctx context.Context, operation string, out any, args ...string) error {
 	output, err := a.runCommand(ctx, append(args, "--output", "json")...)
 	if err != nil {
@@ -151,7 +154,6 @@ func (a *CLIAdapter) runJSON(ctx context.Context, operation string, out any, arg
 		return ErrCLICommandFailed{
 			Operation: operation,
 			Message:   "failed to parse response: " + err.Error(),
-			Output:    string(output),
 		}
 	}
 	return nil

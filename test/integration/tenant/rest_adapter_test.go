@@ -122,4 +122,27 @@ func TestRESTAdapterInitialAdminInvitation_NoInvitation(t *testing.T) {
 	var failed ErrRESTRequestFailed
 	require.True(t, errors.As(err, &failed))
 	assert.Equal(t, "CreateInitialAdminInvitation", failed.Operation)
+	assert.Empty(t, failed.Body)
+}
+
+// A 2xx body that does not decode still carries the owner token; the error
+// names the operation and the decode failure and never echoes the body.
+func TestRESTAdapterInitialAdminInvitation_DecodeErrorOmitsBody(t *testing.T) {
+	const secret = "owner-token-secret"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"invitation":{"token":"` + secret + `","id":"not-a-number"}}`))
+	}))
+	t.Cleanup(srv.Close)
+	a := &RESTAdapter{endpoint: srv.URL, client: srv.Client()}
+
+	_, err := a.CreateInitialAdminInvitation(context.Background(), "t-1",
+		InitialAdminInvitationOptions{Email: "owner@example.com"})
+	var failed ErrRESTRequestFailed
+	require.True(t, errors.As(err, &failed))
+	assert.Equal(t, "CreateInitialAdminInvitation", failed.Operation)
+	assert.Contains(t, failed.Message, "failed to parse response")
+	assert.Empty(t, failed.Body)
+	assert.NotContains(t, err.Error(), secret)
 }
