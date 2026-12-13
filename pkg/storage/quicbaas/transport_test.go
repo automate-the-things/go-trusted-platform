@@ -239,6 +239,7 @@ func TestConfig_Validate_GRPCTransport_Valid(t *testing.T) {
 	cfg := &Config{
 		Transport:      TransportGRPC,
 		Address:        "localhost:10443",
+		TLSCACert:      "/etc/quicbaas/ca.crt",
 		RequestTimeout: 30 * time.Second,
 	}
 
@@ -265,6 +266,7 @@ func TestConfig_Validate_RESTTransport_Valid(t *testing.T) {
 	cfg := &Config{
 		Transport:      TransportREST,
 		Address:        "http://localhost:8443",
+		TLSCACert:      "/etc/quicbaas/ca.crt",
 		RequestTimeout: 30 * time.Second,
 	}
 
@@ -291,6 +293,7 @@ func TestConfig_Validate_QUICTransport_Valid(t *testing.T) {
 	cfg := &Config{
 		Transport:      TransportQUIC,
 		Address:        "localhost:9444",
+		TLSCACert:      "/etc/quicbaas/ca.crt",
 		RequestTimeout: 30 * time.Second,
 	}
 
@@ -432,6 +435,7 @@ func TestConfig_Validate_ParsesTransportStr(t *testing.T) {
 	cfg := &Config{
 		TransportStr:   "grpc",
 		Address:        "localhost:10443",
+		TLSCACert:      "/etc/quicbaas/ca.crt",
 		RequestTimeout: 30 * time.Second,
 	}
 
@@ -494,6 +498,7 @@ func TestConfig_YAMLConfigLoadingScenario_gRPC(t *testing.T) {
 		TransportStr:   "grpc", // Loaded from YAML: transport: grpc
 		Transport:      0,      // Enum not set by mapstructure
 		Address:        "localhost:10443",
+		TLSCACert:      "/etc/quicbaas/ca.crt",
 		RequestTimeout: 30 * time.Second,
 	}
 

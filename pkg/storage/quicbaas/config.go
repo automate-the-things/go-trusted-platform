@@ -124,6 +124,24 @@ type Config struct {
 	// Ignored for other transports.
 	UnixSocket string `yaml:"unix-socket" json:"unix_socket" mapstructure:"unix-socket"`
 
+	// TLSCACert is the CA certificate file the client trusts for the remote
+	// server's certificate. Required for the network transports (grpc, rest,
+	// quic): the SDK refuses a network connection without TLS. Ignored for
+	// embedded and unix transports.
+	TLSCACert string `yaml:"tls-ca-cert" json:"tls_ca_cert" mapstructure:"tls-ca-cert"`
+
+	// TLSClientCert is the client certificate file presented to the remote
+	// server (mTLS). Ignored for embedded and unix transports.
+	TLSClientCert string `yaml:"tls-client-cert" json:"tls_client_cert" mapstructure:"tls-client-cert"`
+
+	// TLSClientKey is the private key file of TLSClientCert. Ignored for
+	// embedded and unix transports.
+	TLSClientKey string `yaml:"tls-client-key" json:"tls_client_key" mapstructure:"tls-client-key"`
+
+	// TLSServerName overrides the server name used to verify the remote
+	// server's certificate. Ignored for embedded and unix transports.
+	TLSServerName string `yaml:"tls-server-name" json:"tls_server_name" mapstructure:"tls-server-name"`
+
 	// StorageBackend specifies the storage backend type:
 	//   - "memory": In-memory storage, no persistence (testing/ephemeral workloads)
 	//   - "file": Simple file-based storage (development/low-volume)
@@ -763,11 +781,13 @@ func (c *Config) Validate() error {
 		if c.Address == "" {
 			return ErrInvalidConfig{Field: "Address", Reason: fmt.Sprintf("address is required for %s transport", c.Transport)}
 		}
+		return c.validateRemoteTLS()
 	case TransportREST:
 		// REST requires address (URL)
 		if c.Address == "" {
 			return ErrInvalidConfig{Field: "Address", Reason: "address (URL) is required for rest transport"}
 		}
+		return c.validateRemoteTLS()
 	default:
 		return ErrInvalidConfig{Field: "Transport", Reason: fmt.Sprintf("unsupported transport type: %d", c.Transport)}
 	}
@@ -932,6 +952,36 @@ func (c *Config) ValidateSPIFFETrustDomain() error {
 		return nil
 	}
 	return validateSPIFFETrustDomain(c.SPIFFETrustDomain)
+}
+
+// validateRemoteTLS checks the client TLS settings of a network transport.
+// The SDK refuses a network connection without TLS, so a missing CA is a
+// configuration error caught here rather than at the first dial. A client
+// certificate and its key come as a pair.
+func (c *Config) validateRemoteTLS() error {
+	if c.TLSCACert == "" {
+		return ErrInvalidConfig{Field: "TLSCACert", Reason: fmt.Sprintf("quicbaas: transport %s needs tls-ca-cert", c.Transport)}
+	}
+	if (c.TLSClientCert == "") != (c.TLSClientKey == "") {
+		return ErrInvalidConfig{Field: "TLSClientKey", Reason: fmt.Sprintf("quicbaas: transport %s needs both tls-client-cert and tls-client-key", c.Transport)}
+	}
+	return nil
+}
+
+// SDKTLSOption returns the SDK option carrying this config's client TLS
+// settings, for the network transports (grpc, rest, quic).
+func (c *Config) SDKTLSOption() quicbaas.Option {
+	return quicbaas.WithTLS(c.SDKTLSConfig())
+}
+
+// SDKTLSConfig maps this config's client TLS keys onto the SDK's TLSConfig.
+func (c *Config) SDKTLSConfig() quicbaas.TLSConfig {
+	return quicbaas.TLSConfig{
+		CertFile:   c.TLSClientCert,
+		KeyFile:    c.TLSClientKey,
+		CAFile:     c.TLSCACert,
+		ServerName: c.TLSServerName,
+	}
 }
 
 // IsEmbedded returns true if the transport is embedded mode.

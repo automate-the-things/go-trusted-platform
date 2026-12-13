@@ -193,6 +193,7 @@ func createUnixSDKClient(cfg *Config) (quicbaas.Client, error) {
 func createGRPCSDKClient(cfg *Config) (quicbaas.Client, error) {
 	opts := []quicbaas.Option{
 		quicbaas.WithTimeout(cfg.RequestTimeout),
+		cfg.SDKTLSOption(),
 	}
 
 	// gRPC is the default transport, no special option needed
@@ -204,6 +205,7 @@ func createRESTSDKClient(cfg *Config) (quicbaas.Client, error) {
 	opts := []quicbaas.Option{
 		quicbaas.WithREST(),
 		quicbaas.WithTimeout(cfg.RequestTimeout),
+		cfg.SDKTLSOption(),
 	}
 
 	return quicbaas.NewClient(cfg.Address, opts...)
@@ -214,6 +216,7 @@ func createQUICSDKClient(cfg *Config) (quicbaas.Client, error) {
 	opts := []quicbaas.Option{
 		quicbaas.WithQUIC(),
 		quicbaas.WithTimeout(cfg.RequestTimeout),
+		cfg.SDKTLSOption(),
 	}
 
 	return quicbaas.NewClient(cfg.Address, opts...)
