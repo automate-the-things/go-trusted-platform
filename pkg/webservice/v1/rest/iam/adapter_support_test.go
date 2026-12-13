@@ -354,7 +354,6 @@ func TestBackendOp_CapabilityCheckTimesOut(t *testing.T) {
 	}
 }
 
-
 // decoratorTransport wraps another transport (as a tracing or retry
 // decorator would) without changing what it dispatches.
 type decoratorTransport struct{ transport.Transport }

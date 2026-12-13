@@ -72,6 +72,7 @@ type mockIAMService struct {
 	listPoliciesErr      error
 	checkPermissionResp  *IAMCheckPermissionResponse
 	checkPermissionErr   error
+	checkPermissionCalls int
 }
 
 func newMockIAMService() *mockIAMService {
@@ -370,6 +371,7 @@ func (m *mockIAMService) ListPolicies(ctx context.Context, req *IAMListRequest) 
 
 // Permission check
 func (m *mockIAMService) CheckPermission(ctx context.Context, req *IAMCheckPermissionRequest) (*IAMCheckPermissionResponse, error) {
+	m.checkPermissionCalls++
 	if m.checkPermissionErr != nil {
 		return nil, m.checkPermissionErr
 	}
@@ -1620,8 +1622,32 @@ func TestIAMGRPCService_ValidatePolicy_MissingSpec(t *testing.T) {
 	}
 }
 
-func TestIAMGRPCService_TestPolicy_Success(t *testing.T) {
-	service, _ := newTestIAMService()
+// A named policy test is answered Unimplemented: the service cannot
+// evaluate one named policy, and an overall permission check is not one.
+func TestIAMGRPCService_TestPolicy_Unimplemented(t *testing.T) {
+	service, mock := newTestIAMService()
+	ctx := context.Background()
+
+	req := &platformv1.TestIAMPolicyRequest{
+		TenantId:   "tenant-1",
+		PolicyName: "deny-all",
+		SubjectId:  "user-123",
+		Action:     "read",
+		Resource:   "documents/123",
+	}
+
+	_, err := service.TestPolicy(ctx, req)
+	st, _ := status.FromError(err)
+	if st.Code() != codes.Unimplemented {
+		t.Errorf("Expected Unimplemented, got %v (%v)", st.Code(), err)
+	}
+	if mock.checkPermissionCalls != 0 {
+		t.Errorf("CheckPermission must not be called, got %d calls", mock.checkPermissionCalls)
+	}
+}
+
+func TestIAMGRPCService_TestPolicy_MissingPolicyName(t *testing.T) {
+	service, mock := newTestIAMService()
 	ctx := context.Background()
 
 	req := &platformv1.TestIAMPolicyRequest{
@@ -1631,13 +1657,13 @@ func TestIAMGRPCService_TestPolicy_Success(t *testing.T) {
 		Resource:  "documents/123",
 	}
 
-	resp, err := service.TestPolicy(ctx, req)
-	if err != nil {
-		t.Fatalf("TestPolicy failed: %v", err)
+	_, err := service.TestPolicy(ctx, req)
+	st, _ := status.FromError(err)
+	if st.Code() != codes.InvalidArgument {
+		t.Errorf("Expected InvalidArgument, got %v (%v)", st.Code(), err)
 	}
-
-	if !resp.GetAllowed() {
-		t.Error("Expected action to be allowed")
+	if mock.checkPermissionCalls != 0 {
+		t.Errorf("CheckPermission must not be called, got %d calls", mock.checkPermissionCalls)
 	}
 }
 

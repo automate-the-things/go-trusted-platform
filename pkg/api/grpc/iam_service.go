@@ -1243,7 +1243,11 @@ func (s *IAMGRPCService) ValidatePolicy(
 	}, nil
 }
 
-// TestPolicy tests a policy against a request.
+// TestPolicy tests one named policy against a request. The request must
+// name the policy; IAMService has no named-policy evaluation, so a valid
+// request is answered Unimplemented: an overall permission check would
+// not show what the named policy decides (a named deny policy could
+// answer allow).
 func (s *IAMGRPCService) TestPolicy(
 	ctx context.Context,
 	req *platformv1.TestIAMPolicyRequest,
@@ -1255,6 +1259,10 @@ func (s *IAMGRPCService) TestPolicy(
 
 	if req.GetTenantId() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrMissingTenantID{}.Error())
+	}
+
+	if req.GetPolicyName() == "" {
+		return nil, status.Error(codes.InvalidArgument, ErrMissingPolicyName{}.Error())
 	}
 
 	if req.GetSubjectId() == "" {
@@ -1269,27 +1277,7 @@ func (s *IAMGRPCService) TestPolicy(
 		return nil, status.Error(codes.InvalidArgument, ErrMissingResource{}.Error())
 	}
 
-	startTime := time.Now()
-
-	// Use CheckPermission for policy testing
-	iamReq := &IAMCheckPermissionRequest{
-		TenantID:  req.GetTenantId(),
-		SubjectID: req.GetSubjectId(),
-		Resource:  req.GetResource(),
-		Action:    req.GetAction(),
-		Context:   req.GetContext(),
-	}
-
-	resp, err := s.service.CheckPermission(ctx, iamReq)
-	if err != nil {
-		return nil, s.mapError("TestPolicy", err)
-	}
-
-	return &platformv1.TestIAMPolicyResponse{
-		Allowed:          resp.Allowed,
-		EvaluationTimeNs: time.Since(startTime).Nanoseconds(),
-		Timestamp:        timestamppb.Now(),
-	}, nil
+	return nil, status.Error(codes.Unimplemented, "TestPolicy: named policy test is not available on this service")
 }
 
 // =============================================================================

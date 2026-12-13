@@ -789,6 +789,7 @@ func decodePolicy(tenantID string, p *iamsdk.Policy) *PolicyResponse {
 		Description: p.Description,
 		Priority:    int32(p.Priority),
 		SpecYAML:    string(p.SpecYAML),
+		Labels:      p.Labels,
 	}
 	if !p.CreatedAt.IsZero() {
 		ts := p.CreatedAt

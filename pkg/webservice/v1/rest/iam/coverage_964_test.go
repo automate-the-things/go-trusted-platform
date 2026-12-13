@@ -828,6 +828,24 @@ func TestCov964DecodeTenantSettings(t *testing.T) {
 	assert.Nil(t, decodeApp("tenant-a", nil))
 }
 
+// Finding 9: a stored policy's labels reach the REST GetPolicy reply.
+func TestGetPolicy_ReturnsStoredLabels(t *testing.T) {
+	ctx := context.Background()
+	client, _ := embeddedIAM(t)
+	adapter := NewQuicBaaSIAMAdapter(client)
+	labels := map[string]string{"team": "ops", "tier": "gold"}
+	_, err := adapter.CreatePolicy(ctx, supportTenant, &CreatePolicyRequest{
+		Name:     "labelled-policy",
+		Labels:   labels,
+		SpecYAML: "spec:\n  rules:\n    - name: r\n      effect: allow\n      actions: [\"read\"]\n      resources: [\"*\"]\n",
+	})
+	require.NoError(t, err)
+	got, err := adapter.GetPolicy(ctx, supportTenant, "labelled-policy")
+	require.NoError(t, err)
+	assert.Equal(t, labels, got.Labels)
+	assert.Equal(t, labels, decodePolicy("tenant-a", &iamsdk.Policy{Name: "p", Labels: labels}).Labels)
+}
+
 func TestCov964ParsePolicyRulesFromYAML(t *testing.T) {
 	tests := []struct {
 		name string
