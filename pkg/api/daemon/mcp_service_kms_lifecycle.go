@@ -21,6 +21,8 @@ import (
 	"time"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	quicbaasauth "github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	baasservice "github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -51,6 +53,39 @@ func serviceTenant(ctx context.Context) context.Context {
 		return tenantctx.WithTenant(ctx, tenantID)
 	}
 	return tenantctx.WithSystem(ctx)
+}
+
+// mcpInProcessPrincipalID names an MCP caller that carries no authenticated
+// principal to the services' per-key authorization, as go-quicbaas's embedded
+// transport names its in-process caller.
+const mcpInProcessPrincipalID = "in-process"
+
+// keyServiceContext binds the tenant and the principal a direct KMS or crypto
+// service call acts for. Those services authorize each key operation against
+// the authenticated subject on ctx (checkKeyAuthz) and refuse a context that
+// carries none. The gRPC path reaches them through the embedded transport,
+// which binds its caller's subject; the MCP provider calls them in process, so
+// it binds the subject here the same way: a subject already bound stays; else
+// the authenticated MCP caller (callerPrincipal) in its tenant; else the
+// in-process principal the embedded transport uses.
+func keyServiceContext(ctx context.Context) context.Context {
+	ctx = serviceTenant(ctx)
+	if _, ok := quicbaasauth.SubjectFromContext(ctx); ok {
+		return ctx
+	}
+	subject := interfaces.Subject{
+		ID:            mcpInProcessPrincipalID,
+		Username:      mcpInProcessPrincipalID,
+		Authenticated: true,
+	}
+	if principal, _ := callerPrincipal(ctx); principal != "" {
+		subject.ID = principal
+		subject.Username = principal
+		if tenantID, ok := callerTenant(ctx); ok {
+			subject.TenantID = tenantID
+		}
+	}
+	return quicbaasauth.SubjectIntoContext(ctx, subject)
 }
 
 // ErrSecretsOperationFailed is returned when a secrets operation fails.
@@ -133,7 +168,7 @@ func (p *MCPServiceProvider) KMSRevokeKey(ctx context.Context, keyID string, rea
 		return nil, ErrKMSInvalidParameter{Parameter: "key_id", Reason: "key ID is required"}
 	}
 
-	resp, err := p.kmsService.RevokeKey(serviceTenant(ctx), &baasservice.RevokeKeyRequest{
+	resp, err := p.kmsService.RevokeKey(keyServiceContext(ctx), &baasservice.RevokeKeyRequest{
 		KeyID:  keyID,
 		Reason: reason,
 	})
@@ -163,7 +198,7 @@ func (p *MCPServiceProvider) KMSExportPublicKey(ctx context.Context, req *mcp.KM
 		return nil, ErrKMSInvalidParameter{Parameter: "format", Reason: "format must be PEM or DER"}
 	}
 
-	resp, err := p.kmsService.GetPublicKey(serviceTenant(ctx), &baasservice.GetPublicKeyRequest{
+	resp, err := p.kmsService.GetPublicKey(keyServiceContext(ctx), &baasservice.GetPublicKeyRequest{
 		KeyID:   req.KeyID,
 		Version: req.Version,
 	})
@@ -199,7 +234,7 @@ func (p *MCPServiceProvider) KMSGetKeyMetadata(ctx context.Context, keyID string
 		return nil, ErrKMSInvalidParameter{Parameter: "key_id", Reason: "key ID is required"}
 	}
 
-	resp, err := p.kmsService.GetKeyMetadata(serviceTenant(ctx), &baasservice.GetKeyMetadataRequest{KeyID: keyID})
+	resp, err := p.kmsService.GetKeyMetadata(keyServiceContext(ctx), &baasservice.GetKeyMetadataRequest{KeyID: keyID})
 	if err != nil {
 		return nil, kmsLookupError("GetKeyMetadata", ErrKMSKeyNotFound{KeyID: keyID}, err)
 	}
@@ -228,7 +263,7 @@ func (p *MCPServiceProvider) KMSUpdateKeyMetadata(ctx context.Context, req *mcp.
 		updateReq.Description = &req.Description
 	}
 
-	resp, err := p.kmsService.UpdateKeyMetadata(serviceTenant(ctx), updateReq)
+	resp, err := p.kmsService.UpdateKeyMetadata(keyServiceContext(ctx), updateReq)
 	if err != nil {
 		return nil, ErrKMSOperationFailed{Operation: "UpdateKeyMetadata", Cause: err}
 	}
@@ -272,7 +307,7 @@ func (p *MCPServiceProvider) KMSSetKeyPolicy(ctx context.Context, req *mcp.KMSSe
 		policy.ExpiresAt = &expiresAt
 	}
 
-	resp, err := p.kmsService.SetKeyPolicy(serviceTenant(ctx), &baasservice.SetKeyPolicyRequest{
+	resp, err := p.kmsService.SetKeyPolicy(keyServiceContext(ctx), &baasservice.SetKeyPolicyRequest{
 		KeyID:  req.KeyID,
 		Policy: policy,
 	})
@@ -293,7 +328,7 @@ func (p *MCPServiceProvider) KMSGetKeyPolicy(ctx context.Context, keyID string) 
 		return nil, ErrKMSInvalidParameter{Parameter: "key_id", Reason: "key ID is required"}
 	}
 
-	resp, err := p.kmsService.GetKeyPolicy(serviceTenant(ctx), &baasservice.GetKeyPolicyRequest{KeyID: keyID})
+	resp, err := p.kmsService.GetKeyPolicy(keyServiceContext(ctx), &baasservice.GetKeyPolicyRequest{KeyID: keyID})
 	if err != nil {
 		return nil, kmsLookupError("GetKeyPolicy", ErrKMSKeyPolicyNotFound{KeyID: keyID}, err)
 	}
@@ -307,7 +342,7 @@ func (p *MCPServiceProvider) KMSGetSupportedAlgorithms(ctx context.Context) ([]s
 		return nil, ErrServiceNotAvailable{Service: "kms"}
 	}
 
-	algorithms, err := p.kmsService.GetSupportedAlgorithms(serviceTenant(ctx))
+	algorithms, err := p.kmsService.GetSupportedAlgorithms(keyServiceContext(ctx))
 	if err != nil {
 		return nil, ErrKMSOperationFailed{Operation: "GetSupportedAlgorithms", Cause: err}
 	}
@@ -321,7 +356,7 @@ func (p *MCPServiceProvider) KMSBackendStatus(ctx context.Context) (interface{},
 		return nil, ErrServiceNotAvailable{Service: "kms"}
 	}
 
-	resp, err := p.kmsService.BackendStatus(serviceTenant(ctx))
+	resp, err := p.kmsService.BackendStatus(keyServiceContext(ctx))
 	if err != nil {
 		return nil, ErrKMSOperationFailed{Operation: "BackendStatus", Cause: err}
 	}
