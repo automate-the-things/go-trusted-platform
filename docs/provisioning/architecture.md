@@ -114,14 +114,39 @@ machine boots (provisioning zone: enrollment traffic only)
    │
    ├─ PollSession → config delivered
    ├─ install (SignDigest for Secure Boot; FIDO2 unlock enrolled)
-   ├─ WebhookComplete
+   ├─ IDevID enrolment (fingerprint recorded)
+   ├─ WebhookComplete (caller's mTLS leaf verified against the
+   │                   recorded IDevID fingerprint, ruling 673)
    │
-   └─ IDevID enrolment → port authenticates → production zone
+   └─ port authenticates → production zone
                                             → attestation
 ```
 
+The IDevID fingerprint recorded at enrolment is advisory until the webhook:
+a re-enrolment before install completion replaces the recorded fingerprint;
+once the install-complete webhook has presented it, the fingerprint is binding
+and a later enrolment does not change it (owner ruling 1234).
+
 Two states have no forward path without an external decision: **pending**
 (needs fulfilment) and **quarantined** (needs an operator).
+
+A state transition that moves the device's VLAN fails closed. When the SDN
+flow manager cannot enforce the new VLAN, the transition is not recorded:
+the device keeps its earlier state, and the RPC that asked for the
+transition (for example `UpdateState`) returns the
+enforcement error. A device is never recorded in a state whose zone it is
+not in.
+
+PXE device records survive a daemon restart (#2028). The daemon builds its
+PXE state manager over a device store backed by the deployment datastore
+(`pkg/compute/pxe/state_datastore.go`, wired in
+`pkg/api/daemon/pxe_device_store.go`). Every registration, state change,
+update and unregistration is written to the store before memory publishes
+it, so a write that fails changes nothing and the caller gets the error.
+On start the manager loads every stored record back, with its state and
+IDevID binding, so a machine that was mid-install when the daemon restarted
+can still report completion. Without a datastore (no quicbaas DAO factory)
+the daemon logs a warning and keeps PXE devices in memory only.
 
 ## What this feature deliberately does not do
 

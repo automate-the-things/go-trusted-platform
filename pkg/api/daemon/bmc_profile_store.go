@@ -202,6 +202,7 @@ func restEnrollOptsToApp(opts *bmcwebsvc.EnrollOptions) *app.BMCEnrollOptions {
 		RotatePassword:     opts.RotatePassword,
 		DNSRegister:        opts.DNSRegister,
 		DANEPublish:        opts.DANEPublish,
+		DeviceID:           opts.DeviceID,
 	}
 }
 

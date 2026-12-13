@@ -38,7 +38,14 @@ const invitations = [
 // Hook results are stable objects: a fresh `data` per render would re-key the
 // page's memoised rows and the table on every pass.
 const mutation = { mutateAsync: vi.fn(), isLoading: false };
-const invitationHooks = { create: mutation, revoke: mutation, resend: mutation };
+// #2056: View Details reads one invitation through the SDK's get.
+const getInvitation = vi.fn();
+const invitationHooks = {
+  create: mutation,
+  revoke: mutation,
+  resend: mutation,
+  service: { get: getInvitation },
+};
 const listResult = { data: { invitations }, isLoading: false, error: null, refetch: vi.fn() };
 const toastResult = { toast: vi.fn() };
 const authResult = { isLoading: false, tenantId: "tenant-1" };
@@ -103,8 +110,8 @@ vi.mock("@/hooks", async (importOriginal) => ({
 // still decided by the page's own canResend/canCancel logic.
 vi.mock("@/components/ui/dropdown-menu", async (importOriginal) => {
   const Pass = ({ children }: { children?: React.ReactNode }) => <>{children}</>;
-  const Item = ({ children }: { children?: React.ReactNode }) => (
-    <div role="menuitem">{children}</div>
+  const Item = ({ children, onClick }: { children?: React.ReactNode; onClick?: () => void }) => (
+    <div role="menuitem" onClick={onClick}>{children}</div>
   );
   return {
     ...(await importOriginal<typeof import("@/components/ui/dropdown-menu")>()),
@@ -140,7 +147,7 @@ describe("InvitationsPage status mapping", () => {
       render(<InvitationsPage />);
       const row = rowFor(email);
       expect(within(row).getByText("Revoked")).toBeTruthy();
-      expect(menuItems(row)).toEqual(["No actions available"]);
+      expect(menuItems(row)).toEqual(["View Details", "No actions available"]);
     },
   );
 
@@ -148,7 +155,49 @@ describe("InvitationsPage status mapping", () => {
     render(<InvitationsPage />);
     const row = rowFor("pending-invitee");
     expect(within(row).getByText("Pending")).toBeTruthy();
-    expect(menuItems(row)).toEqual(["Resend Invitation", "Cancel Invitation"]);
+    expect(menuItems(row)).toEqual(["View Details", "Resend Invitation", "Cancel Invitation"]);
+  });
+});
+
+describe("InvitationsPage invitation details", () => {
+  it("reads the invitation by id and shows the server's record", async () => {
+    getInvitation.mockReset();
+    getInvitation.mockResolvedValueOnce({
+      success: true,
+      data: {
+        invitation: {
+          id: "inv-pending",
+          email: "served-invitee@example.com",
+          role: "operator",
+          status: "accepted",
+          createdAt: "2026-11-01T00:00:00Z",
+          expiresAt: "2099-11-04T00:00:00Z",
+        },
+      },
+    });
+    render(<InvitationsPage />);
+    fireEvent.click(within(rowFor("pending-invitee")).getByText("View Details"));
+
+    const details = await screen.findByTestId("invitation-details");
+    expect(getInvitation).toHaveBeenCalledWith("inv-pending");
+    expect(within(details).getByText("served-invitee@example.com")).toBeTruthy();
+    expect(within(details).getByText("operator")).toBeTruthy();
+    expect(within(details).getByTestId("invitation-details-status").textContent).toBe("Accepted");
+  });
+
+  it("reports a failed read instead of showing stale details", async () => {
+    getInvitation.mockReset();
+    toastResult.toast.mockClear();
+    getInvitation.mockResolvedValueOnce({ success: false, error: { message: "invitation not found" } });
+    render(<InvitationsPage />);
+    fireEvent.click(within(rowFor("pending-invitee")).getByText("View Details"));
+
+    await waitFor(() =>
+      expect(toastResult.toast).toHaveBeenCalledWith(
+        expect.objectContaining({ variant: "destructive", description: "invitation not found" }),
+      ),
+    );
+    expect(screen.queryByTestId("invitation-details")).toBeNull();
   });
 });
 

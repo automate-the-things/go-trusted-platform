@@ -264,3 +264,40 @@ func TestDeviceGRPCService_InvalidDICEFields_AreInvalidArgument(t *testing.T) {
 		})
 	}
 }
+
+// TestDeviceGRPCService_DeviceClass pins that a device class (#1095)
+// round-trips create, get and an update that omits it, that an empty class
+// is accepted, and that an unknown class is InvalidArgument.
+func TestDeviceGRPCService_DeviceClass(t *testing.T) {
+	ctx := context.Background()
+	svc := NewDeviceGRPCService(newMockDeviceService(), newRealProfileService(t), nil)
+	worker := platformv1.DeviceRole_DEVICE_ROLE_WORKER
+
+	created, err := svc.CreateProfile(ctx, &platformv1.CreateProfileRequest{Profile: &platformv1.DeviceProfile{
+		Id: 1095, Name: "mcu", Role: worker, DeviceClass: "esp32-c6",
+	}})
+	require.NoError(t, err)
+	require.Equal(t, "esp32-c6", created.GetProfile().GetDeviceClass())
+
+	_, err = svc.UpdateProfile(ctx, &platformv1.UpdateProfileRequest{Profile: &platformv1.DeviceProfile{
+		Id: 1095, Name: "mcu-renamed", Role: worker,
+	}})
+	require.NoError(t, err)
+	got, err := svc.GetProfile(ctx, &platformv1.GetProfileRequest{Id: 1095})
+	require.NoError(t, err)
+	require.Equal(t, "esp32-c6", got.GetProfile().GetDeviceClass(), "an update that omits the class keeps it")
+
+	_, err = svc.CreateProfile(ctx, &platformv1.CreateProfileRequest{Profile: &platformv1.DeviceProfile{
+		Id: 1096, Name: "plain", Role: worker,
+	}})
+	require.NoError(t, err, "an empty class is accepted")
+
+	_, err = svc.CreateProfile(ctx, &platformv1.CreateProfileRequest{Profile: &platformv1.DeviceProfile{
+		Id: 1097, Name: "bad", Role: worker, DeviceClass: "esp32",
+	}})
+	require.Equal(t, codes.InvalidArgument, status.Code(err), "create: %v", err)
+	_, err = svc.UpdateProfile(ctx, &platformv1.UpdateProfileRequest{Profile: &platformv1.DeviceProfile{
+		Id: 1095, Name: "mcu-renamed", Role: worker, DeviceClass: "ESP32-C6",
+	}})
+	require.Equal(t, codes.InvalidArgument, status.Code(err), "update: %v", err)
+}

@@ -7,7 +7,7 @@ orchestrator targets by default.
 
 For single-box or cluster topologies, see the sibling profiles:
 - [`../single-node/`](../single-node/) — CP + GW + compute collocated (lab / edge)
-- [`../high-availability/`](../high-availability/) — 3× CP Raft (shipped for the x10) + 2× GW + N× compute (gateway and compute pairs planned)
+- [`../high-availability/`](../high-availability/) — 3× CP Raft (shipped for the x10) + 2× GW + N× compute (compute pair shipped for the x10; gateway pair planned)
 
 ---
 
@@ -95,7 +95,8 @@ zone's internal port on `br-fabric`, VLAN 401) and `sdn.overlay.vtep-address`
 the gateway's fabric address `10.4.1.2`. Nothing falls back to loopback: an
 overlay without IPsec that lacks the underlay interface refuses to start
 with `OverlayVTEPSettingError` (#93), and an unset `vtep-address` falls back
-only to the node's detected public IPv4. A node that enables the overlay
+only to the platform `public-ipv4` key (see
+[public addresses](../../../../docs/daemon/configuration.md#public-addresses)). A node that enables the overlay
 uses its own fabric address. The control-plane and compute templates leave
 the overlay disabled. See `docs/sdn/overlay/configuration.md`.
 
