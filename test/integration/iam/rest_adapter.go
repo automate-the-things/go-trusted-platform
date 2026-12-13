@@ -844,9 +844,11 @@ type checkPermissionResponse struct {
 	EvaluationTimeNs int64  `json:"evaluation_time_ns,omitempty"`
 }
 
-// CheckPermission checks if a subject has permission for an action on a resource
+// CheckPermission checks if a subject has permission for an action on a
+// resource through the live permission decision, the route the gRPC
+// CheckIAMPermission RPC mirrors. (policies/test dry-runs one named policy.)
 func (a *RESTAdapter) CheckPermission(ctx context.Context, opts CheckPermissionOptions) (*CheckPermissionResult, error) {
-	path := fmt.Sprintf("/api/v1/iam/tenants/%s/policies/test", opts.TenantID)
+	path := fmt.Sprintf("/api/v1/iam/tenants/%s/permissions/check", opts.TenantID)
 
 	reqBody := checkPermissionRequest{
 		SubjectID:  opts.SubjectID,
