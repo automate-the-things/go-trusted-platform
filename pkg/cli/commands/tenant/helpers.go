@@ -157,6 +157,9 @@ func printInvitationDetails(printer *cli.Printer, inv *platformv1.Invitation) {
 	printer.PrintKeyValue("Status", d.Status)
 	printer.PrintKeyValue("Expires At", orNA(d.ExpiresAt))
 	printer.PrintKeyValue("Created At", orNA(d.CreatedAt))
+	printer.PrintKeyValue("Updated At", orNA(d.UpdatedAt))
+	printer.PrintKeyValue("Accepted At", orNA(d.AcceptedAt))
+	printer.PrintKeyValue("Invited By ID", fmt.Sprintf("%d", d.InvitedByID))
 	printer.PrintKeyValue("Token", d.Token)
 }
 

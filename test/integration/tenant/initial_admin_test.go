@@ -15,6 +15,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // initialAdminTimeout bounds each owner-invitation test.
@@ -36,12 +38,14 @@ var noInviterRefusals = []string{
 const unixLeg = "Unix"
 
 // requireNoInviterRefusal asserts the Unix-socket leg, whose caller has no
-// identity, is refused with the no-inviter FailedPrecondition. Every other
+// identity, is refused with the no-inviter FailedPrecondition: the gRPC code
+// first (ErrUnixRPCFailed unwraps to the status), then the reason. Every other
 // leg, and TestTenantCLI_InviteOwner, resolves the admin's IAM user and must
 // succeed.
 func requireNoInviterRefusal(t *testing.T, leg string, err error) {
 	t.Helper()
 	require.Error(t, err, "%s: an identity-less caller must be refused", leg)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err), "%s: the no-inviter refusal is FailedPrecondition, got %v", leg, err)
 	for _, msg := range noInviterRefusals {
 		if strings.Contains(err.Error(), msg) {
 			return
