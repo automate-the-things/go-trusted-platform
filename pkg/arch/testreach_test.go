@@ -287,7 +287,7 @@ func (r *testReach) absorbCommands(source, text string) {
 		}
 		switch target {
 		case "test", "test-race", "test-race-cover":
-			if sm := makeShardsRe.FindStringSubmatch(m[1]); sm != nil && sm[1] != "1" {
+			if sm := makeShardsRe.FindStringSubmatch(m[1]); len(sm) > 1 && sm[1] != "1" {
 				// A sharded run reaches the suite only when every shard runs:
 				// absorbShardedRuns checks the job's matrix.
 				continue
@@ -384,7 +384,7 @@ func (r *testReach) absorbShardedRuns(root string) error {
 						continue
 					}
 					sm := makeShardsRe.FindStringSubmatch(m[1])
-					if sm == nil || sm[1] == "1" {
+					if len(sm) < 2 || sm[1] == "1" {
 						continue // absorbCommands counted it
 					}
 					n, convErr := strconv.Atoi(sm[1])
@@ -439,7 +439,7 @@ func (r *testReach) absorbShardedRuns(root string) error {
 		}
 		for _, inv := range merges {
 			cm := coverageShardsRe.FindStringSubmatch(inv)
-			if cm == nil || !completeCover[cm[1]] {
+			if len(cm) < 2 || !completeCover[cm[1]] {
 				return TestReachLoadError{File: rel, Detail: fmt.Sprintf("`make %s` must name COVERAGE_SHARDS equal to the SHARDS of a test-race-cover run whose every shard runs in the same workflow", strings.TrimSpace(inv))}
 			}
 		}
