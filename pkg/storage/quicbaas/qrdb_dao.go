@@ -17,7 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -151,27 +151,17 @@ func (d *QRDBGenericDAO[E]) Page(ctx context.Context, query datastore.PageQuery)
 	if query.PageSize < 1 {
 		query.PageSize = 25
 	}
-	var records []qrdbRecord
-	err := d.store.Scan(ctx, d.prefix, func(key string, value []byte) error {
-		id, perr := strconv.ParseUint(strings.TrimPrefix(key, d.prefix), 10, 64)
-		if perr != nil || !strings.HasPrefix(key, d.prefix) {
-			return nil
-		}
-		records = append(records, qrdbRecord{id: id, data: append([]byte(nil), value...)})
-		return nil
-	})
+	// The first scan reads ids only; the second copies the values of the
+	// page's records, so a page holds at most PageSize values in memory.
+	ids, err := scanIDs(ctx, d.store, d.prefix)
 	if err != nil {
 		return datastore.PageResult[E]{}, fmt.Errorf("qrdb generic dao %q: scan: %w", d.entityType, err)
 	}
-	descending := query.SortOrder == datastore.SortDescending
-	sort.Slice(records, func(i, j int) bool {
-		if descending {
-			return records[i].id > records[j].id
-		}
-		return records[i].id < records[j].id
-	})
+	if query.SortOrder == datastore.SortDescending {
+		slices.Reverse(ids)
+	}
 
-	total := len(records)
+	total := len(ids)
 	start := (query.Page - 1) * query.PageSize
 	if start > total || start < 0 {
 		start = total
@@ -180,8 +170,12 @@ func (d *QRDBGenericDAO[E]) Page(ctx context.Context, query datastore.PageQuery)
 	if end > total || end < start {
 		end = total
 	}
-	page := make([]E, 0, end-start)
-	for _, rec := range records[start:end] {
+	records, err := readRecords(ctx, d.store, d.prefix, ids[start:end])
+	if err != nil {
+		return datastore.PageResult[E]{}, fmt.Errorf("qrdb generic dao %q: scan: %w", d.entityType, err)
+	}
+	page := make([]E, 0, len(records))
+	for _, rec := range records {
 		entity := d.newEntity()
 		if err := datastore.DecodeEntity(rec.data, entity); err != nil {
 			return datastore.PageResult[E]{}, fmt.Errorf("qrdb generic dao %q: decode entity %d: %w", d.entityType, rec.id, err)
@@ -195,6 +189,66 @@ func (d *QRDBGenericDAO[E]) Page(ctx context.Context, query datastore.PageQuery)
 		Total:    total,
 		HasMore:  end < total,
 	}, nil
+}
+
+
+// scanIDs returns the ids of the records under prefix, ascending. It copies
+// no value, so a scan costs eight bytes per record, not the record.
+func scanIDs(ctx context.Context, store quicbaassdk.QRDBKVStore, prefix string) ([]uint64, error) {
+	var ids []uint64
+	err := store.Scan(ctx, prefix, func(key string, _ []byte) error {
+		if !strings.HasPrefix(key, prefix) {
+			return nil
+		}
+		id, perr := strconv.ParseUint(strings.TrimPrefix(key, prefix), 10, 64)
+		if perr != nil {
+			return nil
+		}
+		ids = append(ids, id)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids), nil
+}
+
+// readRecords copies the values of the records under prefix whose ids are in
+// ids, and returns them in the order of ids. Only the named records are
+// copied; one deleted since its id was scanned is left out.
+func readRecords(ctx context.Context, store quicbaassdk.QRDBKVStore, prefix string, ids []uint64) ([]qrdbRecord, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	want := make(map[uint64]int, len(ids))
+	for i, id := range ids {
+		want[id] = i
+	}
+	found := make([][]byte, len(ids))
+	err := store.Scan(ctx, prefix, func(key string, value []byte) error {
+		if !strings.HasPrefix(key, prefix) {
+			return nil
+		}
+		id, perr := strconv.ParseUint(strings.TrimPrefix(key, prefix), 10, 64)
+		if perr != nil {
+			return nil
+		}
+		if i, ok := want[id]; ok {
+			found[i] = append([]byte(nil), value...)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	records := make([]qrdbRecord, 0, len(ids))
+	for i, id := range ids {
+		if found[i] != nil {
+			records = append(records, qrdbRecord{id: id, data: found[i]})
+		}
+	}
+	return records, nil
 }
 
 // ForEachPage calls fn for each page from query.Page on. fn returning

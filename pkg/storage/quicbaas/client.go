@@ -100,27 +100,23 @@ func listFacade(ctx context.Context, store quicbaas.QRDBKVStore, entityType stri
 		pageSize = 100
 	}
 	prefix := entityType + "/"
-	var records []qrdbRecord
-	err := store.Scan(ctx, prefix, func(key string, value []byte) error {
-		if !strings.HasPrefix(key, prefix) {
-			return nil
-		}
-		id, perr := strconv.ParseUint(strings.TrimPrefix(key, prefix), 10, 64)
-		if perr != nil || (pageToken != "" && id <= after) {
-			return nil
-		}
-		records = append(records, qrdbRecord{id: id, data: append([]byte(nil), value...)})
-		return nil
-	})
+	// The first scan reads ids only; the second copies the values of the
+	// page's records, so a page holds at most pageSize values in memory.
+	ids, err := scanIDs(ctx, store, prefix)
 	if err != nil {
 		return nil, "", ErrOperationFailed{Operation: "list", Cause: err}
 	}
-	sort.Slice(records, func(i, j int) bool { return records[i].id < records[j].id })
-
+	if pageToken != "" {
+		ids = ids[sort.Search(len(ids), func(i int) bool { return ids[i] > after }):]
+	}
 	next := ""
-	if uint64(len(records)) > pageSize {
-		records = records[:pageSize]
-		next = strconv.FormatUint(records[len(records)-1].id, 10)
+	if uint64(len(ids)) > pageSize {
+		ids = ids[:pageSize]
+		next = strconv.FormatUint(ids[len(ids)-1], 10)
+	}
+	records, err := readRecords(ctx, store, prefix, ids)
+	if err != nil {
+		return nil, "", ErrOperationFailed{Operation: "list", Cause: err}
 	}
 	entities := make([]*service.Entity, 0, len(records))
 	for _, rec := range records {
@@ -497,14 +493,19 @@ func (c *Client) List(ctx context.Context, entityType string, pageSize uint64, p
 // shardID specifies which Raft shard handles this operation (0 = default shard).
 func (c *Client) Query(ctx context.Context, entityType, indexField string, value []byte, shardID uint64) ([]*service.Entity, error) {
 	if store := c.facadeStoreFor(entityType); store != nil {
-		// Same first-1000, no-filter behaviour as the raw-KV path below.
-		entities, _, err := listFacade(c.ensureDeadline(ctx), store, entityType, 1000, "")
+		// The callers filter the records on indexField themselves, so a
+		// result cut at maxFacadeQueryRecords would hide matches: a type
+		// holding more records is an error, never a silent first page.
+		entities, next, err := listFacade(c.ensureDeadline(ctx), store, entityType, maxFacadeQueryRecords, "")
 		if err != nil {
 			var opErr ErrOperationFailed
 			if errors.As(err, &opErr) {
 				err = opErr.Cause
 			}
 			return nil, ErrOperationFailed{Operation: "query", Cause: err}
+		}
+		if next != "" {
+			return nil, ErrOperationFailed{Operation: "query", Cause: ErrQueryTruncated{EntityType: entityType, Limit: maxFacadeQueryRecords}}
 		}
 		return entities, nil
 	}
@@ -580,7 +581,7 @@ func (c *Client) ListEntityTypes(ctx context.Context, pageSize int, pageToken st
 				Cause:     fmt.Errorf("upstream entity types exceed %d pages", maxEntityTypePages),
 			}
 		}
-		resp, err := c.listEntityTypesPage(ctx, pageSize, token)
+		resp, err := c.listEntityTypesPage(ctx, entityTypeUpstreamPageSize, token)
 		if err != nil {
 			return nil, "", 0, err
 		}
@@ -616,7 +617,27 @@ func (c *Client) ListEntityTypes(ctx context.Context, pageSize int, pageToken st
 
 // maxEntityTypePages bounds the upstream pages ListEntityTypes reads when it
 // merges facade types into the upstream set.
-const maxEntityTypePages = 1000
+const maxEntityTypePages = 100
+
+// entityTypeUpstreamPageSize is the page size of each upstream request when
+// ListEntityTypes merges facade types: the caller's page size pages the
+// merged set, never the upstream reads, so a small page does not multiply
+// the upstream requests.
+const entityTypeUpstreamPageSize = 1000
+
+// maxFacadeQueryRecords is the most records Query returns for a facade type.
+const maxFacadeQueryRecords = 1000
+
+// ErrQueryTruncated reports a Query whose entity type holds more records than
+// Query returns: the caller would miss the records past Limit.
+type ErrQueryTruncated struct {
+	EntityType string
+	Limit      int
+}
+
+func (e ErrQueryTruncated) Error() string {
+	return fmt.Sprintf("query %s: more than %d records; the result would be truncated", e.EntityType, e.Limit)
+}
 
 // listEntityTypesPage requests one upstream page of entity type names. The
 // SDK's KV client has no ListEntityTypes method; every transport answers the
