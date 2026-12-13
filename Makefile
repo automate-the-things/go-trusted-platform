@@ -1358,11 +1358,14 @@ web-test-ui:
 # installs (on a host) that tree; the suite directory's node_modules, which
 # .gitignore keeps out, is linked to it unless it is a real directory, and the
 # CLI runs from the suite directory. The config starts Next.js in $(WEB_SRC).
+# The image's /ms-playwright starts empty: the CLI first installs the Chromium
+# revision it expects (a no-op once it is there).
 WEB_IT_DIR := test/integration/web
 .PHONY: web-integration-suite
 web-integration-suite: web-deps
 	@if [ -L $(WEB_IT_DIR)/node_modules ] || [ ! -e $(WEB_IT_DIR)/node_modules ]; then \
 		ln -sfn ../../../$(WEB_SRC)/node_modules $(WEB_IT_DIR)/node_modules; fi
+	cd $(WEB_IT_DIR) && node node_modules/@playwright/test/cli.js install chromium
 	cd $(WEB_IT_DIR) && WEB_SRC=$(WEB_SRC) node node_modules/@playwright/test/cli.js test --config playwright.config.ts
 
 # WebAuthn E2E tests — pass FRONTEND_URL and HEADED via env vars
@@ -1371,8 +1374,17 @@ web-integration-suite: web-deps
 #   make web-test-webauthn FRONTEND_URL=https://server.example.com:8443
 #   make web-test-webauthn FRONTEND_URL=https://server.example.com:8443 HEADED=1
 .PHONY: web-test-webauthn
+# In the image (no npx, #3089) the recipe runs Playwright's own entry point
+# with the same spec filter, FRONTEND_URL default and HEADED switch as
+# $(WEB_SRC)/Makefile's test-webauthn.
+WEB_WEBAUTHN_URL = $(or $(FRONTEND_URL),https://server.example.com:8443)
 web-test-webauthn:
+ifeq ($(strip $(WEB_DEPS_FROM_IMAGE)),1)
+	$(WEB_RUN_PRE) FRONTEND_URL=$(WEB_WEBAUTHN_URL) BACKEND_URL=$(WEB_WEBAUTHN_URL) \
+		node node_modules/@playwright/test/cli.js test --config playwright.integration.config.ts webauthn-e2e.spec.ts $(if $(HEADED),--headed)
+else
 	cd $(WEB_SRC) && $(MAKE) test-webauthn
+endif
 
 # CI-shaped web targets (#396). web-install/web-sdk-build above use
 # `npm install` for a developer's incremental loop; these use `npm ci` so the
@@ -1416,9 +1428,21 @@ web-build-check:
 	$(WEB_RUN_PRE) $(WEB_RUN_BUILD)
 
 .PHONY: web-clean
+# In the image $(WEB_SRC)/node_modules is the image's tree on a volume, and
+# nothing can restore it (no npm, #3089): only the build output goes.
 web-clean:
 	@echo "[Web] Cleaning frontend build artifacts..."
+ifeq ($(strip $(WEB_DEPS_FROM_IMAGE)),1)
+	rm -rf $(WEB_SRC)/.next $(WEB_SRC)/out $(WEB_EMBED_DIR)/*
+else
 	rm -rf $(WEB_SRC)/.next $(WEB_SRC)/out $(WEB_SRC)/node_modules $(WEB_EMBED_DIR)/*
+endif
+
+# The check web-deps runs in the image, as a target: the devcontainer
+# entrypoint's web-setup and web-start run it before they use the trees.
+.PHONY: web-image-deps-check
+web-image-deps-check:
+	@$(WEB_IMAGE_DEPS_CHECK)
 
 # =============================================================================
 
@@ -2915,6 +2939,11 @@ integration-test-web-shell: devcontainer-compose-up
 	@echo ""
 	@echo "$(YELLOW)→ Building backend...$(RESET)"
 	@docker exec $(DEVCONTAINER_NAME) bash -c "cd /workspace && rm -f $(WEB_SHELL_PLATFORMD) && make build-debug config PLATFORMD=$(WEB_SHELL_PLATFORMD)"
+	@echo ""
+	@echo "$(YELLOW)→ Starting the swtpm the config names (/tmp/swtpm/swtpm.sock)...$(RESET)"
+	@docker exec -e AUTO_START_OVS= -e AUTO_START_PLATFORMD= -e AUTO_START_WEB= \
+		$(DEVCONTAINER_NAME) /usr/local/bin/entrypoint.sh swtpm-start || \
+		(docker exec $(DEVCONTAINER_NAME) tail -50 /tmp/swtpm/swtpm.log; exit 1)
 	@echo ""
 	@echo "$(YELLOW)→ Starting backend webservice in background...$(RESET)"
 	@docker exec -d $(DEVCONTAINER_NAME) bash -c "\

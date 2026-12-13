@@ -29,10 +29,12 @@ services:
       - SETFCAP           # Set file capabilities
       - IPC_LOCK          # Lock memory for TPM operations
 
-    # Device access for KVM and network virtualization
+    # Device access for network virtualization. No /dev/kvm mapping: Docker
+    # refuses to create a container whose mapped device the host lacks, and a
+    # privileged container already sees the host's /dev/kvm when there is one
+    # (QEMU falls back to software emulation without it).
     devices:
       - /dev/net/tun:/dev/net/tun     # TUN/TAP networking
-      - /dev/kvm:/dev/kvm             # KVM acceleration (if available)
 
     # Volume mounts
     volumes:
@@ -200,9 +202,9 @@ services:
       - SYS_MODULE
       - IPC_LOCK
 
+    # No /dev/kvm mapping (see devcontainer): privileged, it sees the host's.
     devices:
       - /dev/net/tun:/dev/net/tun
-      - /dev/kvm:/dev/kvm
 
     volumes:
       - ../../../:/workspace:cached

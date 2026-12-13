@@ -549,3 +549,174 @@ func TestCIGateExcusesTheImageOnItsOwnSelection(t *testing.T) {
 		})
 	}
 }
+
+// devcontainerFile reads a file of build/docker/devcontainer.
+func devcontainerFile(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "build", "docker", "devcontainer", name))
+	require.NoError(t, err)
+	return string(data)
+}
+
+// shellFunction returns the body of a top-level `name() {` function of src.
+func shellFunction(t *testing.T, src, name string) string {
+	t.Helper()
+	_, body, found := strings.Cut(src, "\n"+name+"() {")
+	require.True(t, found, "no %s()", name)
+	body, _, found = strings.Cut(body, "\n}\n")
+	require.True(t, found, "%s() has no closing brace", name)
+	return body
+}
+
+// TestWebShellStartsTheSwtpmBeforeTheDaemon: make config selects
+// web-test.example.yaml, whose TPM is the swtpm on /tmp/swtpm/swtpm.sock
+// with the simulator off. The web shell starts that swtpm (entrypoint
+// swtpm-start, which provisions it and returns once the socket exists)
+// before it launches platformd.
+func TestWebShellStartsTheSwtpmBeforeTheDaemon(t *testing.T) {
+	cfg, err := os.ReadFile(filepath.Join(repoRoot(t), "configs", "platform", "standalone", "web-test.example.yaml"))
+	require.NoError(t, err)
+	require.Contains(t, string(cfg), "device: /tmp/swtpm/swtpm.sock")
+	require.Contains(t, string(cfg), "simulator: false")
+
+	src := devcontainerFile(t, "entrypoint.sh")
+	start := shellFunction(t, src, "start_swtpm")
+	require.Contains(t, start, "provision_swtpm_state /tmp/swtpm", "the swtpm has no EK")
+	require.Contains(t, start, "--server type=unixio,path=/tmp/swtpm/swtpm.sock")
+	require.Contains(t, start, `wait_for 10 "swtpm socket /tmp/swtpm/swtpm.sock" test -S /tmp/swtpm/swtpm.sock`)
+	require.Contains(t, start, "</dev/null >>/tmp/swtpm/swtpm.log 2>&1 &",
+		"the backgrounded swtpm holds docker exec's output open")
+	_, cmd, found := strings.Cut(src, "\n    swtpm-start)\n")
+	require.True(t, found, "the entrypoint has no swtpm-start command")
+	cmd, _, _ = strings.Cut(cmd, ";;")
+	require.Contains(t, cmd, "start_swtpm")
+
+	out := makeDryRun(t, []string{"integration-test-web-shell"})
+	swtpm := strings.Index(out, "/usr/local/bin/entrypoint.sh swtpm-start")
+	daemon := strings.Index(out, "--config config.yaml")
+	require.GreaterOrEqual(t, swtpm, 0, "the web shell starts no swtpm")
+	require.Greater(t, daemon, swtpm, "platformd starts before its swtpm")
+}
+
+// TestComposeKVMIsOptional: Docker refuses to create a container whose mapped
+// device the host lacks, so neither KVM user maps /dev/kvm; both are
+// privileged, which exposes the host's /dev/kvm when it exists.
+func TestComposeKVMIsOptional(t *testing.T) {
+	var doc struct {
+		Services map[string]struct {
+			Privileged bool     `yaml:"privileged"`
+			Devices    []string `yaml:"devices"`
+		} `yaml:"services"`
+	}
+	require.NoError(t, yaml.Unmarshal([]byte(devcontainerFile(t, "docker-compose.yml")), &doc))
+	for name, svc := range doc.Services {
+		for _, d := range svc.Devices {
+			require.NotContains(t, d, "/dev/kvm", "%s fails to start on a host without KVM", name)
+		}
+	}
+	for _, name := range []string{"devcontainer", "qemu"} {
+		svc, ok := doc.Services[name]
+		require.True(t, ok, "docker-compose.yml has no %s service", name)
+		require.True(t, svc.Privileged, "%s does not see the host's /dev/kvm", name)
+	}
+}
+
+// TestWebAuthnInTheImageRunsNoNpx: the image has no npx; web-test-webauthn
+// runs Playwright's entry point with the WebAuthn spec, FRONTEND_URL (and
+// BACKEND_URL) and HEADED of the frontend Makefile's test-webauthn.
+func TestWebAuthnInTheImageRunsNoNpx(t *testing.T) {
+	const cli = "node node_modules/@playwright/test/cli.js test --config playwright.integration.config.ts webauthn-e2e.spec.ts"
+	cases := []struct {
+		vars   []string
+		url    string
+		headed bool
+	}{
+		{nil, "https://server.example.com:8443", false},
+		{[]string{"FRONTEND_URL=https://node.example:9443", "HEADED=1"}, "https://node.example:9443", true},
+	}
+	for _, tc := range cases {
+		out := makeDryRun(t, []string{"web-test-webauthn"}, append([]string{"WEB_DEPS_FROM_IMAGE=1", "WEB_SRC=console"}, tc.vars...)...)
+		require.NotRegexp(t, packageManagerCallRe, out, tc.vars)
+		require.Contains(t, out, "sha256sum --quiet --strict -c /usr/local/share/web-deps/inputs.sha256", tc.vars)
+		require.Contains(t, out, "cd console && FRONTEND_URL="+tc.url+" BACKEND_URL="+tc.url, tc.vars)
+		require.Contains(t, out, cli, tc.vars)
+		require.Equal(t, tc.headed, strings.Contains(out, "webauthn-e2e.spec.ts --headed"), tc.vars)
+	}
+	host, err := os.ReadFile(filepath.Join(repoRoot(t), "web", "Makefile"))
+	require.NoError(t, err)
+	require.Contains(t, string(host), "FRONTEND_URL ?= https://server.example.com:8443", "the default drifted from web/Makefile's")
+}
+
+// TestWebCleanInTheImageKeepsNodeModules runs web-clean on a scratch
+// frontend: in the image (a volume nothing can refill) node_modules stays
+// and only the build output goes; on a host node_modules goes too.
+func TestWebCleanInTheImageKeepsNodeModules(t *testing.T) {
+	for _, image := range []bool{true, false} {
+		web, embed := t.TempDir(), t.TempDir()
+		for _, f := range []string{".next/a", "out/a", "node_modules/next/package.json"} {
+			require.NoError(t, os.MkdirAll(filepath.Join(web, filepath.Dir(f)), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(web, f), nil, 0o644))
+		}
+		args := []string{"-s", "--no-print-directory", "web-clean", "WEB_SRC=" + web, "WEB_EMBED_DIR=" + embed}
+		if image {
+			args = append(args, "WEB_DEPS_FROM_IMAGE=1")
+		}
+		cmd := exec.Command("make", args...)
+		cmd.Dir = repoRoot(t)
+		cmd.Env = makeEnv()
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		for _, d := range []string{".next", "out"} {
+			_, err = os.Stat(filepath.Join(web, d))
+			require.True(t, os.IsNotExist(err), "image=%v: %s stays", image, d)
+		}
+		_, err = os.Stat(filepath.Join(web, "node_modules", "next", "package.json"))
+		require.Equal(t, image, err == nil, "image=%v: node_modules kept=%v", image, err == nil)
+	}
+}
+
+// TestEntrypointWebSetupChecksTheInputs runs the entrypoint's setup_web with
+// a stub make: web-setup and web-start (both run setup_web) refuse the trees
+// when make's web-image-deps-check (WEB_IMAGE_DEPS_CHECK, which web-deps runs)
+// fails, before the SDK is built, and go on when it passes.
+func TestEntrypointWebSetupChecksTheInputs(t *testing.T) {
+	require.Contains(t, makeDryRun(t, []string{"web-image-deps-check"}, "WEB_SRC=console"),
+		"sha256sum --quiet --strict -c /usr/local/share/web-deps/inputs.sha256", "the target is not web-deps' check")
+	setup := shellFunction(t, devcontainerFile(t, "entrypoint.sh"), "setup_web")
+	bash, err := exec.LookPath("bash")
+	require.NoError(t, err)
+	for _, pass := range []bool{false, true} {
+		bin, web := t.TempDir(), t.TempDir()
+		argsFile := filepath.Join(bin, "args")
+		rc := "1"
+		if pass {
+			rc = "0"
+		}
+		stub := "#!/bin/sh\necho \"$@\" > " + argsFile + "\nexit " + rc + "\n"
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "make"), []byte(stub), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(web, "package.json"), []byte("{}"), 0o644))
+		script := "WEB_DIR=" + web + "\nbuild_sdk() { echo SDK-BUILT; }\nsetup_web() {" + setup + "\n}\nsetup_web\n"
+		cmd := exec.Command(bash, "-c", script)
+		cmd.Env = append(makeEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "WEB_SRC=console", "PLAYWRIGHT_BROWSERS_PATH=")
+		out, runErr := cmd.CombinedOutput()
+		args, err := os.ReadFile(argsFile)
+		require.NoError(t, err, "setup_web runs no make: %s", out)
+		require.Contains(t, string(args), "-C /workspace --no-print-directory web-image-deps-check WEB_SRC=console WEB_DEPS_FROM_IMAGE=1")
+		require.Equal(t, pass, runErr == nil, "pass=%v: %s", pass, out)
+		require.Equal(t, pass, strings.Contains(string(out), "SDK-BUILT"), "pass=%v: %s", pass, out)
+	}
+}
+
+// TestWebIntegrationSuiteInstallsItsBrowser: the image's /ms-playwright
+// starts empty, so the suite installs the Chromium revision its Playwright
+// CLI expects before it runs.
+func TestWebIntegrationSuiteInstallsItsBrowser(t *testing.T) {
+	out := makeDryRun(t, []string{"web-integration-suite"}, "WEB_DEPS_FROM_IMAGE=1")
+	install := strings.Index(out, "node node_modules/@playwright/test/cli.js install chromium")
+	run := strings.Index(out, "node node_modules/@playwright/test/cli.js test --config playwright.config.ts")
+	require.GreaterOrEqual(t, install, 0, "the suite installs no browser")
+	require.Greater(t, run, install, "the suite runs before its browser is installed")
+	doc, err := os.ReadFile(filepath.Join(repoRoot(t), "docs", "test", "integration.md"))
+	require.NoError(t, err)
+	require.Contains(t, string(doc), "installs the Chromium revision its Playwright CLI expects")
+}
