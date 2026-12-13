@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -198,9 +199,14 @@ func (a *SecretsServerAdapter) GetSecretVersion(ctx context.Context, req *pb.Get
 		return nil, status.Errorf(errclass.Code(err), "get secret version failed: %v", err)
 	}
 
+	data, err := secretVersionData(req.GetSecretId(), info.Data)
+	if err != nil {
+		return nil, err
+	}
+
 	return &pb.GetSecretVersionResponse{
 		Version:   secretVersionToPb(info),
-		Data:      info.Data,
+		Data:      data,
 		Timestamp: time.Now().Unix(),
 	}, nil
 }
@@ -241,9 +247,14 @@ func (a *SecretsServerAdapter) RotateSecret(ctx context.Context, req *pb.RotateS
 		return nil, status.Error(codes.InvalidArgument, "new_data is required")
 	}
 
+	newData, err := secretRawPayload(req.GetNewData())
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "secret rotation failed: %v", err)
+	}
+
 	resp, err := a.client.Rotate(ctx, &secretsclient.RotateSecretRequest{
 		SecretID: req.GetSecretId(),
-		NewData:  req.GetNewData(),
+		NewData:  newData,
 		Metadata: req.GetMetadata(),
 	})
 	if err != nil {
@@ -343,4 +354,29 @@ func secretVersionToPb(info *secretsclient.SecretVersionInfo) *pb.SecretVersion 
 		CreatedAt: unixOrZero(info.CreatedAt),
 		CreatedBy: info.CreatedBy,
 	}
+}
+
+// secretRawPayload encodes data as the stored payload StoreSecret writes: a
+// data map holding the bytes under secretRawKey. A rotated version stored this
+// way reads back through GetSecret and GetSecretVersion like a stored one.
+func secretRawPayload(data []byte) ([]byte, error) {
+	return json.Marshal(map[string]interface{}{secretRawKey: data})
+}
+
+// secretVersionData returns the secret bytes of a stored version payload. The
+// payload of a version written by StoreSecret or RotateSecret is the encoded
+// data map holding the bytes under secretRawKey (or the service's data key),
+// which secretRawData unwraps. A payload that is not such a map was stored as
+// opaque bytes and is returned as it is.
+func secretVersionData(secretID string, payload []byte) ([]byte, error) {
+	var data map[string]interface{}
+	if err := json.Unmarshal(payload, &data); err != nil || data == nil {
+		return payload, nil
+	}
+	_, hasRaw := data[secretRawKey]
+	_, hasServiceData := data[secretServiceDataKey]
+	if !hasRaw && !hasServiceData {
+		return payload, nil
+	}
+	return secretRawData(secretID, data)
 }
