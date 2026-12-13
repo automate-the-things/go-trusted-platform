@@ -402,12 +402,13 @@ webservices:
 
 ## EK Trust Anchors and the AK Root
 
-> **Status: NOT YET IN EFFECT.** Neither part below can be configured with the pinned
-> go-quicbaas v0.12.0-alpha, whose `trustedca.CAConfig` has no EK trust-anchor
-> field. Both arrive with the go-quicbaas release that exposes go-xkms
-> `TCGConfig` through its CA builder (#3069, after the go-xkms v0.49.1-alpha
-> adoption in #3035). This section records the anchor policy that the
-> configuration must follow.
+> **Status: NOT YET IN EFFECT.** Neither part below can be configured with the
+> pinned modules. go-xkms v0.17.0-alpha has no `TCGConfig`, and the
+> `trustedca.CAConfig` of go-quicbaas v0.12.0-alpha has no EK trust-anchor
+> field. Both parts arrive with the go-quicbaas release that exposes go-xkms
+> `TCGConfig` through its CA builder (#3069). That release follows the move to
+> go-xkms v0.49.1-alpha in #3035. This section records the anchor policy that
+> the configuration must follow.
 
 ### EK certificate trust anchors
 
