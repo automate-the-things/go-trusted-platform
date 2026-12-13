@@ -578,7 +578,7 @@ minutes of suites for a job of about 7.
 | 4 | `compute-vm-power`, `daemon`, `device`, `dns`, `pxe` | about 170 s (`compute-vm-power` 121 s; `pxe` on its own daemon) |
 | 5 | `ceremony`, `cli`, `container`, `sdn`, `vtpm`, `tpm` | about 175 s (`sdn` 101 s, `vtpm` 56 s; `tpm` last) |
 | 6 | `iso`, `piv`, `provision`, `proxy`, `registry`, `secrets`, `tenant`, `vpn` | about 135 s (`iso` 84 s) |
-| 7 | `helpers`, `ipxe`, `installer`, `e2e`, `root`, `attestation`, `fido2`, `iam`, `kms`, `luks`, `ntp`, `objectstorage`, `sdn-stress` | about 170 s (`sdn-stress` 63 s, `root` 38 s) |
+| 7 | `helpers`, `avrenroll`, `ipxe`, `installer`, `e2e`, `root`, `attestation`, `fido2`, `iam`, `kms`, `luks`, `ntp`, `objectstorage`, `sdn-stress` | about 170 s (`sdn-stress` 63 s, `root` 38 s) |
 
 Before this split the old leg 6 (`vtpm`, `tpm`, `compute`) took 13 to 15.5
 minutes against 4 to 9 for the others: `compute` alone was 467 s, 276 of them
@@ -613,7 +613,7 @@ Kept out of the runner, or out of its default set:
 | `sdn/topology` | The multi-node topology tests start their nodes with docker-compose (`test/integration/sdn/topology/docker-compose.tmpl`), and the devcontainer has neither docker-compose nor a Docker daemon. The `topology` build tag keeps them out of the `sdn` and `sdn-stress` keys' packages; run anywhere else, they fail with `ErrDockerComposeMissing` | `make integration-test-sdn-topology` on a host with docker-compose |
 | `compute-aws` | A Floci emulator compose file, not a suite; the tests are in `pkg/compute/aws` | `make integration-test-compute-aws` on the host |
 | `diskimage/userspace` | An arm64 userspace container | `make integration-test-diskimage-userspace` |
-| `web` | Playwright (TypeScript), not Go | `npx playwright test --config ../test/integration/web/playwright.config.ts` from `web/` |
+| `web` | Playwright (TypeScript), not Go | `make web-integration-suite` (links `test/integration/web/node_modules` to the frontend's tree, installs the Chromium revision its Playwright CLI expects into `PLAYWRIGHT_BROWSERS_PATH` (the image's `/ms-playwright` starts empty; a no-op once present), then runs `node node_modules/@playwright/test/cli.js test --config playwright.config.ts` from `test/integration/web/`: Playwright's own entry point, the image has no package manager, #3089) |
 
 These targets automatically include the required build tags and environment variables.
 
