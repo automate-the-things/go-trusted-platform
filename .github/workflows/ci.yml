@@ -911,6 +911,7 @@ jobs:
       it_inputs: ${{ steps.diff.outputs.it_inputs }}   # CI Wave 1
       it_scan: ${{ steps.diff.outputs.it_scan }}       # #3080: the PR changes a file IT_SCAN_PATTERN names (true too when the diff is unread)
       gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum (true too when the diff is unread)
+      gomod_dirs: ${{ steps.diff.outputs.gomod_dirs }}   # LOCAL (#2978): space-separated module dirs of the changed go.mod/go.sum (`.` = root; `.` when the diff is unread)
       verdict: ${{ steps.guard.outputs.verdict }}
       proof: ${{ steps.guard.outputs.proof }}   # v1.30
       # v1.80: the tree this run tests; on a merge_group run, the jobs a green
@@ -1531,7 +1532,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}   # v1.84.0
         run: |
-          docs_only=false gomod=false
+          docs_only=false gomod=false gomod_dirs=""
           web_changed=false
           # v1.84.0: code_paths is false only on a PR under the merge queue,
           # not labelled ci:full, whose readable diff has no file matching
@@ -1599,12 +1600,16 @@ jobs:
           # ci:full or not, and true too (fail closed, #2883) when the diff cannot be read.
           if [ "$EVENT" = pull_request ]; then
             if ! names=$(git diff --name-only --no-renames "$BASE...$HEAD"); then
-              gomod=true
+              gomod_dirs="."
               echo "::warning::the PR diff cannot be read, so go.mod/go.sum changes are unknown and govulncheck runs (fail closed)"
-            elif printf '%s\n' "$names" | grep -qE '(^|/)go\.(mod|sum)$'; then
-              gomod=true
+            else
+              # LOCAL (#2978): the module dir of each changed go.mod/go.sum
+              # (`.` for the root), so govulncheck scans each changed module.
+              gomod_dirs=$(printf '%s\n' "$names" | { grep -E '(^|/)go\.(mod|sum)$' || true; } | while IFS= read -r f; do dirname "$f"; done | sort -u | tr '\n' ' ')
+              gomod_dirs=${gomod_dirs% }
             fi
           fi
+          [ -z "$gomod_dirs" ] || gomod=true
           if [ "$code_paths" = false ]; then
             docs_only=true integration_paths=false
           fi
@@ -1636,11 +1641,13 @@ jobs:
           echo "integration image inputs: $it_inputs"
           echo "integration image scan (PR tier): $it_scan"
           echo "go.mod or go.sum changed: $gomod"
+          echo "go.mod or go.sum module dirs: ${gomod_dirs:-none}"
           {
             echo "code_paths=$code_paths"
             echo "go_paths=$go_paths"
             echo "docs_only=$docs_only"
             echo "gomod=$gomod"
+            echo "gomod_dirs=$gomod_dirs"
             echo "integration_paths=$integration_paths"
             echo "it_inputs=$it_inputs"
             echo "it_scan=$it_scan"
@@ -2125,6 +2132,9 @@ jobs:
       # exits non-zero and fails this job. It reads the vulnerability
       # database, so the stage gets the network. The tag list takes commas
       # (devops.md §8).
+      # LOCAL (#2978): it scans each module whose go.mod/go.sum changed
+      # (preflight `gomod_dirs`): `.` runs the root scan below unchanged, a
+      # nested module (kubernetes/) is scanned from its own dir, untagged.
       - name: govulncheck (go.mod or go.sum changed, v1.81)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name == 'pull_request' && needs.preflight.outputs.gomod == 'true' }}
         env:
@@ -2132,8 +2142,30 @@ jobs:
           # CUSTOMIZE (#1178, #1425): every toolchain container here carries a
           # memory limit; govulncheck's symbol scan reached 16.7 GB.
           IN_IMAGE_MEMORY: 20g
+          GOMOD_DIRS: ${{ needs.preflight.outputs.gomod_dirs }}
         run: |
-          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "govulncheck -tags \"\$(make -s print-build-tags | tr -s ' ' ',')\" ./..."   # CUSTOMIZE: the Makefile derives the tag set
+          dirs=${GOMOD_DIRS:-.}
+          rc=0
+          for d in $dirs; do
+            case "$d" in
+              *..*) echo "::error::govulncheck: module dir $d contains '..'"; exit 1 ;;
+            esac
+            if [ ! -d "$d" ]; then
+              echo "::error::govulncheck: module dir $d does not exist"
+              exit 1
+            fi
+            if [ ! -f "$d/go.mod" ]; then
+              echo "::notice::govulncheck: $d has no go.mod (the PR removes the module): nothing to scan there"
+              continue
+            fi
+            echo "govulncheck: scanning module dir $d"
+            if [ "$d" = . ]; then
+              scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "govulncheck -tags \"\$(make -s print-build-tags | tr -s ' ' ',')\" ./..." || rc=1   # CUSTOMIZE: the Makefile derives the tag set
+            else
+              scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "cd '$d' && govulncheck ./..." || rc=1
+            fi
+          done
+          exit "$rc"
 
       # v1.42 (ruling 742 (1)): `make deps-check` left this job. It reads the
       # module proxy, so its answer changes with no change to the tree;
