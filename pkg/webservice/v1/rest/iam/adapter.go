@@ -699,7 +699,7 @@ func (a *QuicBaaSIAMAdapter) CreatePolicy(ctx context.Context, tenantID string, 
 			Actions: []iamsdk.ActionMatcher{{Pattern: "*"}},
 		}}
 	}
-	p, err := a.client.Policy().Create(ctx, tenantID, sdkReq)
+	p, err := a.client.Policy().Create(iamTenantContext(ctx, tenantID), tenantID, sdkReq)
 	if err != nil {
 		return nil, err
 	}
@@ -707,7 +707,7 @@ func (a *QuicBaaSIAMAdapter) CreatePolicy(ctx context.Context, tenantID string, 
 }
 
 func (a *QuicBaaSIAMAdapter) GetPolicy(ctx context.Context, tenantID, policyName string) (*PolicyResponse, error) {
-	p, err := a.client.Policy().Get(ctx, tenantID, policyName)
+	p, err := a.client.Policy().Get(iamTenantContext(ctx, tenantID), tenantID, policyName)
 	if err != nil {
 		return nil, err
 	}
@@ -719,7 +719,7 @@ func (a *QuicBaaSIAMAdapter) ListPolicies(ctx context.Context, tenantID string, 
 	if limit > 0 {
 		sdkReq.Limit = int(limit)
 	}
-	resp, err := a.client.Policy().List(ctx, tenantID, sdkReq)
+	resp, err := a.client.Policy().List(iamTenantContext(ctx, tenantID), tenantID, sdkReq)
 	if err != nil {
 		return nil, err
 	}
@@ -754,7 +754,7 @@ func (a *QuicBaaSIAMAdapter) UpdatePolicy(ctx context.Context, tenantID, policyN
 		prio := int(req.Priority)
 		sdkReq.Priority = &prio
 	}
-	p, err := a.client.Policy().Update(ctx, tenantID, policyName, sdkReq)
+	p, err := a.client.Policy().Update(iamTenantContext(ctx, tenantID), tenantID, policyName, sdkReq)
 	if err != nil {
 		a.noteUnsupported(OpUpdatePolicy, err)
 		// The pinned embedded transport does not dispatch policy update:
@@ -770,7 +770,7 @@ func (a *QuicBaaSIAMAdapter) UpdatePolicy(ctx context.Context, tenantID, policyN
 }
 
 func (a *QuicBaaSIAMAdapter) DeletePolicy(ctx context.Context, tenantID, policyName string) error {
-	return a.client.Policy().Delete(ctx, tenantID, policyName)
+	return a.client.Policy().Delete(iamTenantContext(ctx, tenantID), tenantID, policyName)
 }
 
 func (a *QuicBaaSIAMAdapter) ValidatePolicy(ctx context.Context, tenantID, specYAML string) (*ValidatePolicyResponse, error) {
@@ -782,7 +782,7 @@ func (a *QuicBaaSIAMAdapter) ValidatePolicy(ctx context.Context, tenantID, specY
 		TenantID: tenantID,
 		SpecYAML: []byte(specYAML),
 	}
-	resp, err := a.client.Policy().Validate(ctx, tenantID, policy)
+	resp, err := a.client.Policy().Validate(iamTenantContext(ctx, tenantID), tenantID, policy)
 	if err != nil {
 		a.noteUnsupported(OpValidatePolicy, err)
 		// The pinned embedded transport does not dispatch validation:
@@ -829,7 +829,7 @@ func (a *QuicBaaSIAMAdapter) TestPolicy(ctx context.Context, tenantID string, re
 			Context:  contextMap,
 		}},
 	}
-	resp, err := a.client.Policy().Test(ctx, tenantID, sdkReq)
+	resp, err := a.client.Policy().Test(iamTenantContext(ctx, tenantID), tenantID, sdkReq)
 	if err != nil {
 		a.noteUnsupported(OpTestPolicy, err)
 		return nil, err
@@ -874,14 +874,16 @@ func testPolicyResponseFromSDK(resp *iamsdk.TestPolicyResponse) (*TestPolicyResp
 // (the pinned embedded converter drops both). Such an app is unusable, so it
 // is deleted and the call answers codes.Unimplemented (HTTP 501): refused,
 // never emulated.
-// appTenantContext binds tenantID as the tenant an app call acts for.
-// go-quicbaas v0.16.2 refuses a system-bound caller naming another tenant
-// on the IAM app routes (tenantctx.Target), and the embedded transport binds
-// the system tenant when the context carries none. The REST route has
+// iamTenantContext binds tenantID as the tenant an app or policy call acts
+// for. go-quicbaas v0.16.2 refuses a system-bound caller naming another
+// tenant on the IAM app routes (tenantctx.Target), and the embedded transport
+// binds the system tenant when the context carries none. Its policy routes
+// store and evaluate a policy for the bound tenant: unbound, a created policy
+// never reaches the tenant's decisions and a test is decided without it. The REST route has
 // already confined tenantID to the caller (RequireOwnTenant or the verified
 // session), so the call is bound to it. A context already bound to another
 // non-system tenant is left as it is, so the SDK still refuses it.
-func appTenantContext(ctx context.Context, tenantID string) context.Context {
+func iamTenantContext(ctx context.Context, tenantID string) context.Context {
 	if bound, ok := tenantctx.Lookup(ctx); ok && bound != tenantID && !tenantctx.IsSystem(bound) {
 		return ctx
 	}
@@ -892,13 +894,13 @@ func (a *QuicBaaSIAMAdapter) RegisterApp(ctx context.Context, tenantID string, r
 	// The pinned embedded converter drops ClientSecret and ResourcePrefix.
 	// The created app is returned as the upstream gave it and never deleted;
 	// UPSTREAM go-quicbaas (sdkAppFromInternal) must copy both fields.
-	return a.client.App().Register(appTenantContext(ctx, tenantID), tenantID, req)
+	return a.client.App().Register(iamTenantContext(ctx, tenantID), tenantID, req)
 }
 
 func (a *QuicBaaSIAMAdapter) GetApp(ctx context.Context, tenantID, clientID string) (*iamsdk.Application, error) {
 	// Upstream looks an app up by client ID alone: refuse another tenant's
 	// app as absent, so its existence is not leaked.
-	app, err := a.client.App().Get(appTenantContext(ctx, tenantID), tenantID, clientID)
+	app, err := a.client.App().Get(iamTenantContext(ctx, tenantID), tenantID, clientID)
 	if err != nil {
 		return nil, err
 	}
@@ -909,7 +911,7 @@ func (a *QuicBaaSIAMAdapter) GetApp(ctx context.Context, tenantID, clientID stri
 }
 
 func (a *QuicBaaSIAMAdapter) ListApps(ctx context.Context, tenantID string, limit, offset int32) (*ListAppsResponse, error) {
-	resp, err := a.client.App().List(appTenantContext(ctx, tenantID), tenantID)
+	resp, err := a.client.App().List(iamTenantContext(ctx, tenantID), tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -944,7 +946,7 @@ func (a *QuicBaaSIAMAdapter) UpdateApp(ctx context.Context, tenantID, clientID s
 	if _, err := a.GetApp(ctx, tenantID, clientID); err != nil {
 		return nil, err
 	}
-	app, err := a.client.App().Update(appTenantContext(ctx, tenantID), tenantID, clientID, req)
+	app, err := a.client.App().Update(iamTenantContext(ctx, tenantID), tenantID, clientID, req)
 	if err != nil {
 		a.noteUnsupported(OpUpdateApp, err)
 		return nil, appOperationUnsupported("app update", err)
@@ -956,7 +958,7 @@ func (a *QuicBaaSIAMAdapter) DeleteApp(ctx context.Context, tenantID, clientID s
 	if _, err := a.GetApp(ctx, tenantID, clientID); err != nil {
 		return err
 	}
-	return a.client.App().Delete(appTenantContext(ctx, tenantID), tenantID, clientID)
+	return a.client.App().Delete(iamTenantContext(ctx, tenantID), tenantID, clientID)
 }
 
 func (a *QuicBaaSIAMAdapter) RotateAppSecret(ctx context.Context, tenantID, clientID string) (*RotateSecretResponse, error) {
@@ -966,7 +968,7 @@ func (a *QuicBaaSIAMAdapter) RotateAppSecret(ctx context.Context, tenantID, clie
 	if err != nil {
 		return nil, err
 	}
-	resp, err := a.client.App().RotateSecret(appTenantContext(ctx, tenantID), tenantID, clientID)
+	resp, err := a.client.App().RotateSecret(iamTenantContext(ctx, tenantID), tenantID, clientID)
 	if err != nil {
 		a.noteUnsupported(OpRotateAppSecret, err)
 		return nil, appOperationUnsupported("app secret rotation", err)
