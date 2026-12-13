@@ -401,6 +401,14 @@ func (e *ErrTestPolicyFailed) Error() string {
 
 func (e *ErrTestPolicyFailed) Unwrap() error { return e.Cause }
 
+// ErrPolicyNameRequired is returned by the deprecated TestPolicyDomain: a
+// policy test needs a policy name, which only TestNamedPolicyDomain takes.
+type ErrPolicyNameRequired struct{}
+
+func (e *ErrPolicyNameRequired) Error() string {
+	return "policy test needs a policy name: TestPolicyDomain is deprecated, use TestNamedPolicyDomain"
+}
+
 // App Errors
 
 type ErrRegisterAppFailed struct {

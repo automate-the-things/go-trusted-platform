@@ -567,7 +567,7 @@ func runPolicyTest(flags *cli.CommonFlags, tenantID, policyName, subjectID, role
 	sdkClient := iamsvc.NewClientFromGRPC(base.Client().IAM())
 	ctx := base.Context()
 
-	result, err := sdkClient.TestPolicyDomain(ctx, tenantID, policyName, subjectID,
+	result, err := sdkClient.TestNamedPolicyDomain(ctx, tenantID, policyName, subjectID,
 		parseStringSlice(roles), parseStringSlice(groups),
 		action, resource, parseAttributes(context))
 	if err != nil {

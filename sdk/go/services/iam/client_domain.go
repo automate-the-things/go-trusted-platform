@@ -383,10 +383,22 @@ func (c *Client) ValidatePolicyDomain(ctx context.Context, tenantID string, spec
 	}, nil
 }
 
-// TestPolicyDomain evaluates one simulated request against the named policy
-// and returns domain types. policyName is required: the IAM service runs
-// test cases against a single named policy and rejects a request without one.
-func (c *Client) TestPolicyDomain(ctx context.Context, tenantID, policyName, subjectID string, roles, groups []string, action, resource string, contextAttrs map[string]string) (*TestPolicyResult, error) {
+// TestPolicyDomain is the pre-policy-name signature, kept so existing
+// callers compile.
+//
+// Deprecated: use TestNamedPolicyDomain. The IAM service tests a request
+// against one named policy and refused a request without a policy name
+// before this method was deprecated too; TestPolicyDomain sends no RPC and
+// returns ErrPolicyNameRequired.
+func (c *Client) TestPolicyDomain(ctx context.Context, tenantID, subjectID string, roles, groups []string, action, resource string, contextAttrs map[string]string) (*TestPolicyResult, error) {
+	return nil, &ErrPolicyNameRequired{}
+}
+
+// TestNamedPolicyDomain evaluates one simulated request against the named
+// policy and returns domain types. policyName is required: the IAM service
+// runs test cases against a single named policy and rejects a request
+// without one.
+func (c *Client) TestNamedPolicyDomain(ctx context.Context, tenantID, policyName, subjectID string, roles, groups []string, action, resource string, contextAttrs map[string]string) (*TestPolicyResult, error) {
 	resp, err := c.grpc.TestPolicy(ctx, &platformv1.TestIAMPolicyRequest{
 		TenantId:   tenantID,
 		PolicyName: policyName,
