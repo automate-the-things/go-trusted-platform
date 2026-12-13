@@ -252,12 +252,32 @@ public key stays in memory, and it is what an admission response advertises.
 ## 6. Persistence
 
 Enrolled peers, posture policies and leases exist today: `pkg/vpn` stores them
-as `VPNPeer`, `VPNPosturePolicy` and `VPNLease` records in the platform store,
+as `VPNPeer`, `VPNPosturePolicy` and `VPNLease` records in the qrdb KV store,
 keyed by `<tenant>/<device>`, `<tenant>/<name>` and
 `tenant/<id>/vpn/lease/<lease-id>`. Two keys that hash to the same record ID
 are refused (`ErrKeyCollision`) rather than overwriting each other. A lease
 record also names the gateway that issued it, which is the only gateway that
 may rewrite or delete it.
+
+The three types are qrdb entities reached through the quicbaas SDK's
+`QRDBGenericDAO`, built over the `QRDBKVStore` of the platform SDK client's
+`DataStore()`. Each declares a `TenantID` index; a lease also declares a
+`GatewayID` index and an `ExpiresAtUnix` index, and a unique sparse index on
+its WireGuard public key, so a second lease holding the same key is refused
+with `ErrDuplicatePublicKey` while keyless MASQUE leases never collide. A
+tenant's records are read by `PageByIndex` on `TenantID` (an empty tenant is
+refused, never read as every tenant, and a record the index returns for
+another tenant is dropped); only `DesiredVPN` pages the whole type. The lease
+sweep finds expired leases by `ScanByIndex` on `ExpiresAtUnix` and re-reads
+each one before deleting it, so a renewal saved after the scan survives. At
+control-plane build the daemon runs `Service.ReadBack`: every peer, policy and
+lease written through the platform `Storage` before the indexed DAO is saved
+through the DAO once, which writes its index entries, and a `VPNStoreMarker`
+record then makes later builds skip the read-back, so a record deleted through
+the DAO is never copied back. A node whose platform store has no SDK client, a
+`DataStore()` error, or any failed read-back leaves the VPN control plane nil
+(every route answers not configured) rather than serving a partial list;
+there is no fallback to the platform `Storage` path.
 
 Leases and posture policies are tenant-scoped entities on the control plane,
 reached through the quicbaas SDK's entity/DAO seam (the data-access convention:
