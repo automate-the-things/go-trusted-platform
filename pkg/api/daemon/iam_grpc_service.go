@@ -1731,22 +1731,28 @@ func (s *IAMGRPCService) TestPolicy(ctx context.Context, req *platformv1.TestIAM
 		return nil, s.wrapError(err)
 	}
 
-	// Extract result from the first test case. The decision is the case's
-	// actual effect: Passed only says the effect met the case's expected
-	// result (which this request never sets), not that access is allowed.
-	var allowed bool
-	var matchedRule string
-	var evalTimeNs int64
-	if len(resp.Results) > 0 {
-		allowed = resp.Results[0].ActualResult == sdkiam.EffectAllow
-		matchedRule = resp.Results[0].MatchedRule
-		evalTimeNs = resp.Results[0].EvaluationTimeNs
+	// The decision is the first case's actual effect: Passed only says the
+	// effect met the case's expected result (which this request never
+	// sets), not that access is allowed. A reply with no result, a case
+	// that failed to evaluate or an effect outside allow/deny carries no
+	// decision and is an error, as in the REST mapper, never a deny.
+	if resp == nil || len(resp.Results) == 0 {
+		return nil, status.Error(codes.Internal, "IAM policy test returned no result for the test case")
+	}
+	first := resp.Results[0]
+	if first.Error != "" {
+		return nil, status.Errorf(codes.Internal, "IAM policy test evaluation failed: %s", first.Error)
+	}
+	switch first.ActualResult {
+	case sdkiam.EffectAllow, sdkiam.EffectDeny:
+	default:
+		return nil, status.Errorf(codes.Internal, "IAM policy test returned an unrecognised effect %q", first.ActualResult)
 	}
 
 	return &platformv1.TestIAMPolicyResponse{
-		Allowed:          allowed,
-		MatchedRule:      matchedRule,
-		EvaluationTimeNs: evalTimeNs,
+		Allowed:          first.ActualResult == sdkiam.EffectAllow,
+		MatchedRule:      first.MatchedRule,
+		EvaluationTimeNs: first.EvaluationTimeNs,
 		Timestamp:        timestamppb.Now(),
 	}, nil
 }

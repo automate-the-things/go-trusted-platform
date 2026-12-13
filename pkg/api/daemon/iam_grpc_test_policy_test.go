@@ -23,6 +23,8 @@ import (
 	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -101,6 +103,24 @@ func TestIAMGRPCTestPolicyKeepsPolicyTest(t *testing.T) {
 				resp, err := svc.TestPolicy(ctx, &platformv1.TestIAMPolicyRequest{TenantId: "acme", SubjectId: "alice", Action: "read", Resource: "doc/1"})
 				require.NoError(t, err)
 				assert.Equal(t, tc.allowed, resp.GetAllowed())
+			})
+		}
+	})
+
+	t.Run("a case without a decision is an error, never a deny", func(t *testing.T) {
+		for name, resp := range map[string]*sdkiam.TestPolicyResponse{
+			"no result":            {},
+			"evaluation failed":    {Results: []sdkiam.TestCaseResult{{ActualResult: sdkiam.EffectDeny, Error: "policy compile error"}}},
+			"evaluation failed ok": {Results: []sdkiam.TestCaseResult{{ActualResult: sdkiam.EffectAllow, Error: "timeout"}}},
+			"unknown effect":       {Results: []sdkiam.TestCaseResult{{ActualResult: sdkiam.Effect(7)}}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				pc := &recordingPolicyClient{resp: resp}
+				svc := NewIAMGRPCService(slog.Default(), policyOnlyIAMClient{policy: pc}, nil)
+				got, err := svc.TestPolicy(ctx, &platformv1.TestIAMPolicyRequest{TenantId: "acme", SubjectId: "alice", Action: "read", Resource: "doc/1"})
+				require.Error(t, err)
+				assert.Equal(t, codes.Internal, status.Code(err))
+				assert.Nil(t, got)
 			})
 		}
 	})
