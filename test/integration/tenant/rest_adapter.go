@@ -567,7 +567,9 @@ func (a *RESTAdapter) SealTenantBarrier(ctx context.Context, opts SealTenantBarr
 // route (pkg/api/rest TenantHandlers) answers the protojson
 // CreateInitialAdminInvitationResponse as the whole body, with no envelope,
 // so the body is decoded with protojson and mapped the way the gRPC leg maps
-// it. A zero opts.ExpiresIn keeps the service default.
+// it. A zero opts.ExpiresIn keeps the service default. A 2xx body carries
+// the owner token, so its decode errors name the operation and the decode
+// failure and never the body.
 func (a *RESTAdapter) CreateInitialAdminInvitation(ctx context.Context, tenantID string, opts InitialAdminInvitationOptions) (*InvitationData, error) {
 	if tenantID == "" {
 		return nil, ErrRESTRequestFailed{Operation: "CreateInitialAdminInvitation", Message: "tenant_id is required"}
@@ -591,14 +593,12 @@ func (a *RESTAdapter) CreateInitialAdminInvitation(ctx context.Context, tenantID
 		return nil, ErrRESTRequestFailed{
 			Operation: "CreateInitialAdminInvitation",
 			Message:   "failed to parse response: " + err.Error(),
-			Body:      string(body),
 		}
 	}
 	if resp.GetInvitation() == nil {
 		return nil, ErrRESTRequestFailed{
 			Operation: "CreateInitialAdminInvitation",
 			Message:   "response carries no invitation",
-			Body:      string(body),
 		}
 	}
 	return pbToInvitationData(resp.GetInvitation()), nil
