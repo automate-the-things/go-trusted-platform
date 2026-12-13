@@ -937,11 +937,24 @@ func TestCov964Adapter_CreatePolicy(t *testing.T) {
 	tests := []struct {
 		name      string
 		spec      string
+		wantSpec  string
 		wantRules []iamsdk.Rule
 	}{
 		{
-			name: "rules come from the spec",
-			spec: "spec:\n  rules:\n    - name: read\n      actions: [\"iam:get\"]\n",
+			name:     "rules come from the spec",
+			spec:     "apiVersion: iam/v1\nspec:\n  rules:\n    - name: read\n      actions: [\"iam:get\"]\n",
+			wantSpec: "rules:\n    - name: read\n      actions: [\"iam:get\"]\n",
+			wantRules: []iamsdk.Rule{{
+				Name:      "read",
+				Effect:    iamsdk.EffectAllow,
+				Actions:   []iamsdk.ActionMatcher{{Pattern: "iam:get"}},
+				Resources: []iamsdk.ResourceMatcher{},
+			}},
+		},
+		{
+			name:     "a bare policy spec is sent unchanged",
+			spec:     "rules:\n  - name: read\n    actions: [iam:get]\n",
+			wantSpec: "rules:\n  - name: read\n    actions: [iam:get]\n",
 			wantRules: []iamsdk.Rule{{
 				Name:      "read",
 				Effect:    iamsdk.EffectAllow,
@@ -976,7 +989,7 @@ func TestCov964Adapter_CreatePolicy(t *testing.T) {
 			assert.Equal(t, tt.wantRules, sent.Rules)
 			assert.True(t, sent.Enabled)
 			assert.Equal(t, 4, sent.Priority)
-			assert.Equal(t, []byte(tt.spec), sent.SpecYAML)
+			assert.Equal(t, tt.wantSpec, string(sent.SpecYAML))
 			assert.Equal(t, map[string]string{"team": "sec"}, sent.Labels)
 			assert.Equal(t, "audit", resp.Name)
 			assert.Equal(t, "tenant-a", resp.TenantID)

@@ -300,9 +300,10 @@ func TestSupportsOperation_UnrecognizedClientNeedsExplicitSupport(t *testing.T) 
 func TestSupportsOperation_RemoteLearnsRefusal(t *testing.T) {
 	ctx := context.Background()
 	client, _ := embeddedIAM(t)
-	// The wrapped embedded transport answers every gated method as
-	// unknown, as a remote service that lacks them would.
-	remote := NewQuicBaaSIAMAdapter(&createCapturingClient{Client: client}, WithEmbeddedTransport(false))
+	// The wrapped client answers every gated method as unimplemented, as
+	// a remote service that lacks them would (the pinned embedded
+	// transport itself dispatches all five).
+	remote := NewQuicBaaSIAMAdapter(&gatedRefusingClient{Client: client}, WithEmbeddedTransport(false))
 	app, err := client.App().Register(ctx, supportTenant, &iamsdk.RegisterAppRequest{Name: "remote-learns", Type: iamsdk.ApplicationTypeService, GrantTypes: []iamsdk.GrantType{iamsdk.ParseGrantType("client_credentials")}})
 	require.NoError(t, err)
 	calls := map[string]func() error{
@@ -333,22 +334,39 @@ func TestSupportsOperation_RemoteLearnsRefusal(t *testing.T) {
 }
 
 // Finding 4: the flat alias routes carry the same capability gate as the
-// tenant-explicit routes; over the embedded backend, which lacks all four
-// operations, every one is reported unimplemented.
+// tenant-explicit routes. The pinned embedded backend serves all five
+// operations, so none is reported unimplemented; a backend that refuses
+// them has every flat and tenant route reported unimplemented.
 func TestRouter_GatesFlatAndTenantRoutes(t *testing.T) {
+	ctx := context.Background()
 	client, _ := embeddedIAM(t)
-	assert.Equal(t, map[string]bool{
-		"POST /policies/validate":                  true,
-		"PUT /policies/{id}":                       true,
-		"PUT /apps/{id}":                           true,
-		"POST /apps/{id}/rotate":                   true,
-		"POST /policies/test":                      true,
-		"POST /tenants/{tenant}/policies/test":     true,
-		"POST /tenants/{tenant}/policies/validate": true,
-		"PUT /tenants/{tenant}/policies/{id}":      true,
-		"PUT /tenants/{tenant}/apps/{id}":          true,
-		"POST /tenants/{tenant}/apps/{id}/rotate":  true,
-	}, capabilityGates(t, NewQuicBaaSIAMAdapter(client)))
+	routes := []string{
+		"POST /policies/validate",
+		"PUT /policies/{id}",
+		"PUT /apps/{id}",
+		"POST /apps/{id}/rotate",
+		"POST /policies/test",
+		"POST /tenants/{tenant}/policies/test",
+		"POST /tenants/{tenant}/policies/validate",
+		"PUT /tenants/{tenant}/policies/{id}",
+		"PUT /tenants/{tenant}/apps/{id}",
+		"POST /tenants/{tenant}/apps/{id}/rotate",
+	}
+	want := func(unimplemented bool) map[string]bool {
+		m := make(map[string]bool, len(routes))
+		for _, r := range routes {
+			m[r] = unimplemented
+		}
+		return m
+	}
+	assert.Equal(t, want(false), capabilityGates(t, NewQuicBaaSIAMAdapter(client)))
+
+	refused := NewQuicBaaSIAMAdapter(&gatedRefusingClient{Client: client}, WithEmbeddedTransport(false))
+	for op := range backendMethods {
+		refused.noteUnsupported(op, gatedRefusal(op))
+		require.False(t, refused.SupportsOperation(ctx, op), op)
+	}
+	assert.Equal(t, want(true), capabilityGates(t, refused))
 }
 
 // The capabilities gate on a route follows the client's support.
@@ -550,4 +568,51 @@ func (p capturingPolicies) Create(ctx context.Context, tenantID string, req *iam
 	p.c.sent = req
 	p.c.mu.Unlock()
 	return p.PolicyClient.Create(ctx, tenantID, req)
+}
+
+// gatedRefusingClient is the real embedded IAM client with every gated
+// operation (backendMethods) answered as unimplemented, as a remote IAM
+// service without those methods answers them.
+type gatedRefusingClient struct {
+	iamsdk.Client
+}
+
+func (c *gatedRefusingClient) Policy() iamsdk.PolicyClient {
+	return refusingPolicies{PolicyClient: c.Client.Policy()}
+}
+
+func (c *gatedRefusingClient) App() iamsdk.AppClient {
+	return refusingApps{AppClient: c.Client.App()}
+}
+
+func gatedRefusal(method string) error {
+	return status.Error(codes.Unimplemented, "unknown method "+method)
+}
+
+type refusingPolicies struct {
+	iamsdk.PolicyClient
+}
+
+func (refusingPolicies) Update(context.Context, string, string, *iamsdk.UpdatePolicyRequest) (*iamsdk.Policy, error) {
+	return nil, gatedRefusal("quicbaas.IAM.Policy/Update")
+}
+
+func (refusingPolicies) Validate(context.Context, string, *iamsdk.Policy) (*iamsdk.ValidationResult, error) {
+	return nil, gatedRefusal("quicbaas.IAM.Policy/Validate")
+}
+
+func (refusingPolicies) Test(context.Context, string, *iamsdk.TestPolicyRequest) (*iamsdk.TestPolicyResponse, error) {
+	return nil, gatedRefusal("quicbaas.IAM.Policy/Test")
+}
+
+type refusingApps struct {
+	iamsdk.AppClient
+}
+
+func (refusingApps) Update(context.Context, string, string, *iamsdk.UpdateAppRequest) (*iamsdk.Application, error) {
+	return nil, gatedRefusal("quicbaas.IAM.App/Update")
+}
+
+func (refusingApps) RotateSecret(context.Context, string, string) (*iamsdk.RotateSecretResponse, error) {
+	return nil, gatedRefusal("quicbaas.IAM.App/RotateSecret")
 }

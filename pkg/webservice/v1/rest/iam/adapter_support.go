@@ -62,15 +62,15 @@ var backendMethods = map[string]backendMethod{
 
 // embeddedDispatches is the part of the pinned embedded transport's method
 // table that covers backendMethods: true for a method it dispatches. The
-// pinned go-quicbaas embedded transport dispatches none of the five;
+// pinned go-quicbaas v0.16.2 embedded transport dispatches all five;
 // TestSupportsOperation_EmbeddedTableMatchesTransport checks this table
 // against the real transport so an SDK bump cannot leave it stale.
 var embeddedDispatches = map[string]bool{
-	OpValidatePolicy:  false,
-	OpUpdatePolicy:    false,
-	OpUpdateApp:       false,
-	OpRotateAppSecret: false,
-	OpTestPolicy:      false,
+	OpValidatePolicy:  true,
+	OpUpdatePolicy:    true,
+	OpUpdateApp:       true,
+	OpRotateAppSecret: true,
+	OpTestPolicy:      true,
 }
 
 // embeddedTransportType is the type of the SDK's in-process transport.
