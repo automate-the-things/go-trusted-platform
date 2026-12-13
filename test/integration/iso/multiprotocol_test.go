@@ -861,147 +861,96 @@ func testBuildOperations(t *testing.T, ctx context.Context, cmd ISOCommands, wor
 // Create Tests (All-in-One)
 // =============================================================================
 
+// hermeticCreate is an iso create run prepared by hermeticCreateOptions: its
+// options, the seeded ISO it must keep and the local mirror it reads.
+type hermeticCreate struct {
+	CreateOptions
+	seeded os.FileInfo
+	mirror *alpineMirror
+}
+
+// hermeticCreateOptions prepares an iso create in createWorkDir that reaches
+// no live mirror: the Alpine ISO is seeded, and the offline-repository
+// pre-fetch reads a local mirror the build config names. opts carries the
+// subtest's feature flags; the rest is set here.
+func hermeticCreateOptions(t *testing.T, ctx context.Context, cmd ISOCommands, createWorkDir string, opts CreateOptions) hermeticCreate {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(createWorkDir, 0755), "Should create work dir")
+	seedAlpineISO(t, ctx, cmd, createWorkDir)
+	seeded := statSeededISO(t, createWorkDir)
+	mirror := newAlpineMirror(t)
+	_, platformctlStaticPath, platformConfig := customizeInputs(t)
+
+	opts.PlatformctlStaticPath = platformctlStaticPath
+	opts.PlatformConfig = platformConfig
+	opts.AlpineVersion = DefaultAlpineVersion
+	opts.Mirror = mirror.URL()
+	opts.ConfigFile = mirror.writeBuildConfig(t, createWorkDir)
+	opts.Arch = DefaultArch
+	opts.WorkDir = createWorkDir
+	opts.SecureBoot = false   // Disable for faster tests
+	opts.GenerateKeys = false // Skip key generation for tests
+	return hermeticCreate{CreateOptions: opts, seeded: seeded, mirror: mirror}
+}
+
+// runHermeticCreate runs the iso create hermeticCreateOptions prepares. The
+// create must succeed and the local mirror must have served the pre-fetch.
+func runHermeticCreate(t *testing.T, ctx context.Context, cmd ISOCommands, createWorkDir string, opts CreateOptions) *CreateResult {
+	t.Helper()
+	run := hermeticCreateOptions(t, ctx, cmd, createWorkDir, opts)
+	result, err := cmd.Create(ctx, run.CreateOptions)
+	// Create downloads before it builds, so check the seed even when it fails.
+	assertSeededISOKept(t, run.seeded, createWorkDir)
+	require.NoError(t, err, "iso create")
+	require.NotNil(t, result, "Result should not be nil")
+	require.True(t, result.Success, "iso create should succeed")
+	run.mirror.requireServedPreFetch(t)
+	return result
+}
+
 func testCreateOperations(t *testing.T, ctx context.Context, cmd ISOCommands, workDir string) {
 	testCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
 
 	t.Run("CreateWithDefaults", func(t *testing.T) {
-		createWorkDir := filepath.Join(workDir, "create-default")
-		err := os.MkdirAll(createWorkDir, 0755)
-		require.NoError(t, err, "Should create work dir")
-		seedAlpineISO(t, testCtx, cmd, createWorkDir)
-		seeded := statSeededISO(t, createWorkDir)
-
-		opts := CreateOptions{
-			PlatformctlStaticPath: createStaticInstaller(t),
-			AlpineVersion:         DefaultAlpineVersion,
-			Mirror:                DefaultMirror,
-			Arch:                  DefaultArch,
-			WorkDir:               createWorkDir,
-			SecureBoot:            false, // Disable for faster tests
-			TPMUnseal:             true,
-			LUKS:                  true,
-			GenerateKeys:          false, // Skip key generation for tests
-			Force:                 false,
-		}
-
-		result, err := cmd.Create(testCtx, opts)
-		// Create downloads before it builds, so check the seed even when it fails.
-		assertSeededISOKept(t, seeded, createWorkDir)
-		if err != nil {
-			if isDynamicInstallerRefusal(err) {
-				t.Fatalf("iso create refused the installer: %v", err)
-			}
-			t.Logf("Create not available (expected): %v", err)
-			return
-		}
-		require.NotNil(t, result, "Result should not be nil")
-		if result.Success {
-			assert.NotEmpty(t, result.OutputISO, "Output ISO should be set")
-			t.Logf("Created ISO in %v: %s", result.ElapsedTime, result.OutputISO)
-		}
+		result := runHermeticCreate(t, testCtx, cmd, filepath.Join(workDir, "create-default"), CreateOptions{
+			TPMUnseal: true,
+			LUKS:      true,
+		})
+		assert.NotEmpty(t, result.OutputISO, "Output ISO should be set")
+		t.Logf("Created ISO in %v: %s", result.ElapsedTime, result.OutputISO)
 	})
 
 	t.Run("CreateWithFIPS", func(t *testing.T) {
+		// A FIPS ISO carries the OpenSSL FIPS provider and the FIPS kernel,
+		// which iso create takes from the builder containers
+		// (build/docker/openssl-fips-provider, build/docker/fips-kernel-builder).
+		// Their images are built out of band (the kernel build takes hours)
+		// and no CI runner has them, so the hermetic outcome is create
+		// refusing at the FIPS artifacts step, after the FIPS options were
+		// accepted and before any live mirror is read.
 		createWorkDir := filepath.Join(workDir, "create-fips")
-		err := os.MkdirAll(createWorkDir, 0755)
-		require.NoError(t, err, "Should create work dir")
-		seedAlpineISO(t, testCtx, cmd, createWorkDir)
-		seeded := statSeededISO(t, createWorkDir)
-
-		opts := CreateOptions{
-			PlatformctlStaticPath: createStaticInstaller(t),
-			AlpineVersion:         DefaultAlpineVersion,
-			Mirror:                DefaultMirror,
-			Arch:                  DefaultArch,
-			WorkDir:               createWorkDir,
-			SecureBoot:            false,
-			TPMUnseal:             true,
-			LUKS:                  true,
-			FIPS:                  true, // Enable FIPS mode
-			GenerateKeys:          false,
-			Force:                 false,
-		}
-
-		result, err := cmd.Create(testCtx, opts)
-		// Create downloads before it builds, so check the seed even when it fails.
-		assertSeededISOKept(t, seeded, createWorkDir)
-		if err != nil {
-			if isDynamicInstallerRefusal(err) {
-				t.Fatalf("iso create refused the installer: %v", err)
-			}
-			t.Logf("Create with FIPS not available (expected): %v", err)
-			return
-		}
-		require.NotNil(t, result, "Result should not be nil")
-		if result.Success {
-			// FIPS ISO should have -fips suffix
-			assert.Contains(t, result.OutputISO, "fips", "FIPS ISO should have fips in name")
-		}
+		opts := hermeticCreateOptions(t, testCtx, cmd, createWorkDir, CreateOptions{
+			TPMUnseal: true,
+			LUKS:      true,
+			FIPS:      true,
+		})
+		_, err := cmd.Create(testCtx, opts.CreateOptions)
+		assertSeededISOKept(t, opts.seeded, createWorkDir)
+		require.ErrorContains(t, err, "failed to copy FIPS artifacts")
+		require.Zero(t, opts.mirror.unknownGets.Load(), "create asked the local mirror for a path it does not serve")
 	})
 
 	t.Run("CreateServerType", func(t *testing.T) {
-		createWorkDir := filepath.Join(workDir, "create-server")
-		err := os.MkdirAll(createWorkDir, 0755)
-		require.NoError(t, err, "Should create work dir")
-		seedAlpineISO(t, testCtx, cmd, createWorkDir)
-		seeded := statSeededISO(t, createWorkDir)
-
-		opts := CreateOptions{
-			PlatformctlStaticPath: createStaticInstaller(t),
-			AlpineVersion:         DefaultAlpineVersion,
-			Mirror:                DefaultMirror,
-			Arch:                  DefaultArch,
-			PlatformType:          "server",
-			WorkDir:               createWorkDir,
-			SecureBoot:            false,
-			GenerateKeys:          false,
-			Force:                 false,
-		}
-
-		result, err := cmd.Create(testCtx, opts)
-		// Create downloads before it builds, so check the seed even when it fails.
-		assertSeededISOKept(t, seeded, createWorkDir)
-		if err != nil {
-			if isDynamicInstallerRefusal(err) {
-				t.Fatalf("iso create refused the installer: %v", err)
-			}
-			t.Logf("Create server type not available (expected): %v", err)
-			return
-		}
-		require.NotNil(t, result, "Result should not be nil")
+		runHermeticCreate(t, testCtx, cmd, filepath.Join(workDir, "create-server"), CreateOptions{
+			PlatformType: "server",
+		})
 	})
 
 	t.Run("CreateClientType", func(t *testing.T) {
-		createWorkDir := filepath.Join(workDir, "create-client")
-		err := os.MkdirAll(createWorkDir, 0755)
-		require.NoError(t, err, "Should create work dir")
-		seedAlpineISO(t, testCtx, cmd, createWorkDir)
-		seeded := statSeededISO(t, createWorkDir)
-
-		opts := CreateOptions{
-			PlatformctlStaticPath: createStaticInstaller(t),
-			AlpineVersion:         DefaultAlpineVersion,
-			Mirror:                DefaultMirror,
-			Arch:                  DefaultArch,
-			PlatformType:          "client",
-			WorkDir:               createWorkDir,
-			SecureBoot:            false,
-			GenerateKeys:          false,
-			Force:                 false,
-		}
-
-		result, err := cmd.Create(testCtx, opts)
-		// Create downloads before it builds, so check the seed even when it fails.
-		assertSeededISOKept(t, seeded, createWorkDir)
-		if err != nil {
-			if isDynamicInstallerRefusal(err) {
-				t.Fatalf("iso create refused the installer: %v", err)
-			}
-			t.Logf("Create client type not available (expected): %v", err)
-			return
-		}
-		require.NotNil(t, result, "Result should not be nil")
+		runHermeticCreate(t, testCtx, cmd, filepath.Join(workDir, "create-client"), CreateOptions{
+			PlatformType: "client",
+		})
 	})
 
 	t.Run("CreateInvalidArch", func(t *testing.T) {
