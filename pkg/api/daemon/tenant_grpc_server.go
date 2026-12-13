@@ -18,6 +18,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
@@ -48,6 +49,10 @@ type TenantGRPCServer struct {
 	// daemon wires the invitation service (SetInitialAdminInviter).
 	initialAdmin initialAdminInviter
 	inviters     inviterResolver
+
+	// ownerMu serialises the owner-invitation check and its create, so two
+	// concurrent calls cannot both find a tenant without an owner.
+	ownerMu sync.Mutex
 }
 
 // inviterResolver maps a verified caller's login name or certificate email
@@ -69,6 +74,9 @@ func (s *TenantGRPCServer) SetInviterResolver(r inviterResolver) {
 // InvitationServicer never gains a method that confers tenant ownership.
 type initialAdminInviter interface {
 	CreateInitialAdmin(context.Context, *platformservice.CreateInvitationRequest) (*entities.Invitation, error)
+	// ListByTenant reads the tenant's invitations, so a tenant that already
+	// has an owner, or a live owner invitation, is not given a second one.
+	ListByTenant(ctx context.Context, tenantID string) ([]*entities.Invitation, error)
 }
 
 // SetInitialAdminInviter wires the owner-invitation path.
@@ -323,6 +331,13 @@ func (s *TenantGRPCServer) CreateInitialAdminInvitation(
 	if secs := req.GetExpiresInSeconds(); secs > 0 {
 		createReq.ExpiresIn = time.Duration(secs) * time.Second
 	}
+	// A tenant has one owner: refuse a second owner invitation while one is
+	// accepted or still redeemable. An expired or revoked one does not count.
+	s.ownerMu.Lock()
+	defer s.ownerMu.Unlock()
+	if err := s.refuseSecondOwner(ctx, req.GetTenantId()); err != nil {
+		return nil, err
+	}
 	inv, err := s.initialAdmin.CreateInitialAdmin(ctx, createReq)
 	if err != nil {
 		code := invitationErrorCode(err)
@@ -335,6 +350,29 @@ func (s *TenantGRPCServer) CreateInitialAdminInvitation(
 	return &platformv1.CreateInitialAdminInvitationResponse{
 		Invitation: invitationToProto(inv),
 	}, nil
+}
+
+// refuseSecondOwner answers AlreadyExists when the tenant already has an
+// accepted owner invitation, or a pending one that has not expired.
+func (s *TenantGRPCServer) refuseSecondOwner(ctx context.Context, tenantID string) error {
+	invitations, err := s.initialAdmin.ListByTenant(ctx, tenantID)
+	if err != nil {
+		s.logger.Error("failed to list the tenant's invitations", "tenant", tenantID, "error", err)
+		return status.Error(codes.Internal, "failed to read the tenant's owner invitations")
+	}
+	now := time.Now()
+	for _, inv := range invitations {
+		if inv == nil || !inv.InitialAdmin {
+			continue
+		}
+		switch {
+		case inv.Status == entities.InvitationStatusAccepted:
+			return status.Error(codes.AlreadyExists, "the tenant already has an owner")
+		case inv.CanAccept(now):
+			return status.Error(codes.AlreadyExists, "the tenant already has a pending owner invitation")
+		}
+	}
+	return nil
 }
 
 // resolveInviterID returns the canonical IAM user id of the verified

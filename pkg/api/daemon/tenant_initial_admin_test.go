@@ -24,6 +24,19 @@ import (
 type fakeInitialAdminInviter struct {
 	calls int
 	got   *platformservice.CreateInvitationRequest
+	// stored holds every owner invitation created, plus any a test seeds;
+	// ListByTenant reads it.
+	stored []*entities.Invitation
+}
+
+func (f *fakeInitialAdminInviter) ListByTenant(_ context.Context, tenantID string) ([]*entities.Invitation, error) {
+	var out []*entities.Invitation
+	for _, inv := range f.stored {
+		if inv.TenantID == tenantID {
+			out = append(out, inv)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeInitialAdminInviter) CreateInitialAdmin(
@@ -33,17 +46,20 @@ func (f *fakeInitialAdminInviter) CreateInitialAdmin(
 	f.calls++
 	f.got = req
 	now := time.Now()
-	return &entities.Invitation{
-		ID:        1,
-		Token:     "token-1",
-		TenantID:  req.TenantID,
-		Email:     req.Email,
-		Role:      "owner",
-		Status:    entities.InvitationStatusPending,
-		ExpiresAt: now.Add(time.Hour),
-		CreatedAt: now,
-		UpdatedAt: now,
-	}, nil
+	inv := &entities.Invitation{
+		ID:           uint64(f.calls),
+		Token:        "token-1",
+		TenantID:     req.TenantID,
+		Email:        req.Email,
+		Role:         "owner",
+		Status:       entities.InvitationStatusPending,
+		InitialAdmin: true,
+		ExpiresAt:    now.Add(time.Hour),
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	f.stored = append(f.stored, inv)
+	return inv, nil
 }
 
 // The daemon hands the registry's invitation service to the tenant server
@@ -110,6 +126,70 @@ func TestCreateInitialAdminInvitation_UnknownTenantIsNotFound(t *testing.T) {
 	}
 	if fake.calls != 0 {
 		t.Fatalf("inviter calls = %d, want 0", fake.calls)
+	}
+}
+
+// TestCreateInitialAdminInvitation_OneOwnerPerTenant: a tenant with a live
+// or accepted owner invitation is refused a second one (AlreadyExists), so a
+// tenant never gets two owners; an expired or revoked one does not count.
+func TestCreateInitialAdminInvitation_OneOwnerPerTenant(t *testing.T) {
+	ctx := systemAdminCallerContext("42")
+	cases := map[string]struct {
+		seed     entities.InvitationStatus
+		expired  bool
+		wantCode codes.Code
+	}{
+		"pending":         {seed: entities.InvitationStatusPending, wantCode: codes.AlreadyExists},
+		"accepted":        {seed: entities.InvitationStatusAccepted, wantCode: codes.AlreadyExists},
+		"pending expired": {seed: entities.InvitationStatusPending, expired: true, wantCode: codes.OK},
+		"revoked":         {seed: entities.InvitationStatusRevoked, wantCode: codes.OK},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeInitialAdminInviter{}
+			s := newInitialAdminServer(fake)
+			tenantID := initialAdminTenantID(s)
+			expires := time.Now().Add(time.Hour)
+			if tc.expired {
+				expires = time.Now().Add(-time.Hour)
+			}
+			fake.stored = []*entities.Invitation{{
+				ID: 99, TenantID: tenantID, Email: "first@example.com", Status: tc.seed,
+				InitialAdmin: true, ExpiresAt: expires,
+			}}
+			_, err := s.CreateInitialAdminInvitation(ctx,
+				&platformv1.CreateInitialAdminInvitationRequest{TenantId: tenantID, Email: "second@example.com"})
+			if status.Code(err) != tc.wantCode {
+				t.Fatalf("second owner invitation: code = %v (%v), want %v", status.Code(err), err, tc.wantCode)
+			}
+			wantCalls := 0
+			if tc.wantCode == codes.OK {
+				wantCalls = 1
+			}
+			if fake.calls != wantCalls {
+				t.Fatalf("inviter calls = %d, want %d", fake.calls, wantCalls)
+			}
+		})
+	}
+
+	// Two calls in a row: the first creates, the second is refused.
+	fake := &fakeInitialAdminInviter{}
+	s := newInitialAdminServer(fake)
+	req := &platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "a@example.com"}
+	if _, err := s.CreateInitialAdminInvitation(ctx, req); err != nil {
+		t.Fatalf("first owner invitation: %v", err)
+	}
+	req.Email = "b@example.com"
+	if _, err := s.CreateInitialAdminInvitation(ctx, req); status.Code(err) != codes.AlreadyExists {
+		t.Fatalf("second owner invitation: %v, want AlreadyExists", err)
+	}
+	// An ordinary (non-owner) invitation does not block the owner one.
+	fake2 := &fakeInitialAdminInviter{}
+	s2 := newInitialAdminServer(fake2)
+	fake2.stored = []*entities.Invitation{{ID: 5, TenantID: initialAdminTenantID(s2), Status: entities.InvitationStatusPending, ExpiresAt: time.Now().Add(time.Hour)}}
+	if _, err := s2.CreateInitialAdminInvitation(ctx,
+		&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s2), Email: "o@example.com"}); err != nil {
+		t.Fatalf("owner invitation beside an ordinary one: %v", err)
 	}
 }
 
