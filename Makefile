@@ -788,13 +788,61 @@ run:
 		--enable-mtls
 
 
+# WEB_DEPS_FROM_IMAGE=1 (the integration image sets it, #3089): the image has
+# no npm and carries $(WEB_SRC)'s and the SDK's node_modules, installed from the
+# lockfiles at image build. web-deps and the web embed build then check those
+# trees and run the packages' own entry points with node, as the package.json
+# scripts would. Unset (a host run), they install from the lockfiles with npm.
+WEB_DEPS_FROM_IMAGE ?=
+# The image records the sha256 of the manifests and lockfiles it installed
+# from, outside the bind-mounted checkout (Dockerfile web-deps). A checkout
+# whose files differ (a branch switch, a lockfile edit) fails here instead of
+# running against the previous revision's trees.
+WEB_IMAGE_DEPS_DIGESTS ?= /usr/local/share/web-deps/inputs.sha256
+WEB_IMAGE_DEPS_CHECK = { test -f sdk/javascript/node_modules/typescript/bin/tsc && \
+	test -f $(WEB_SRC)/node_modules/next/dist/bin/next || \
+	{ echo "ERROR: the image's $(WEB_SRC) or SDK node_modules is missing: mount them as volumes or rebuild the image" >&2; exit 1; }; } && \
+	{ sha256sum --quiet --strict -c $(WEB_IMAGE_DEPS_DIGESTS) >/dev/null 2>&1 || \
+	{ echo "ERROR: package.json or package-lock.json of sdk/javascript or $(WEB_SRC) differs from what the image installed ($(WEB_IMAGE_DEPS_DIGESTS)): rebuild the image (make build-devcontainer WEB_SRC=$(WEB_SRC))" >&2; exit 1; }; }
+WEB_SDK_NODE_BUILD = cd sdk/javascript && for c in esm cjs types; do \
+	node node_modules/typescript/bin/tsc -p tsconfig.$$c.json || exit 1; done
+
+# The package.json scripts of the web targets below. In the image they run the
+# packages' own entry points with node, after WEB_IMAGE_DEPS_CHECK; on a host,
+# npm run.
+ifeq ($(strip $(WEB_DEPS_FROM_IMAGE)),1)
+WEB_RUN_PRE   = $(WEB_IMAGE_DEPS_CHECK) && cd $(WEB_SRC) &&
+WEB_RUN_BUILD = node node_modules/next/dist/bin/next build --webpack
+WEB_RUN_LINT  = node node_modules/eslint/bin/eslint.js src
+WEB_RUN_TYPECHECK = node node_modules/typescript/bin/tsc --noEmit
+WEB_RUN_TEST_UNIT = node node_modules/vitest/vitest.mjs run
+WEB_RUN_TEST_E2E  = node node_modules/@playwright/test/cli.js test
+WEB_RUN_TEST_E2E_UI = node node_modules/@playwright/test/cli.js test --ui
+WEB_RUN_SDK_BUILD = $(WEB_IMAGE_DEPS_CHECK) && $(WEB_SDK_NODE_BUILD)
+else
+WEB_RUN_PRE   = cd $(WEB_SRC) &&
+WEB_RUN_BUILD = npm run build
+WEB_RUN_LINT  = npm run lint
+WEB_RUN_TYPECHECK = npm run typecheck
+WEB_RUN_TEST_UNIT = npm run test:unit
+WEB_RUN_TEST_E2E  = npm run test:e2e
+WEB_RUN_TEST_E2E_UI = npm run test:e2e:ui
+WEB_RUN_SDK_BUILD = cd sdk/javascript && npm install --silent && npm run build
+endif
+
 # Prepare web embed directory when WITH_WEB is set
 .PHONY: _web-embed-prepare
 _web-embed-prepare:
 ifeq ($(strip $(WITH_WEB)),1)
 	@echo "$(CYAN)→ Building web frontend for embedding...$(RESET)"
+ifeq ($(strip $(WEB_DEPS_FROM_IMAGE)),1)
+	@$(WEB_IMAGE_DEPS_CHECK)
+	@$(WEB_SDK_NODE_BUILD)
+	@cd $(WEB_SRC) && node node_modules/next/dist/bin/next build --webpack
+else
 	@cd sdk/javascript && npm install --silent && npm run build
 	@cd $(WEB_SRC) && npm install --silent && npm run build
+endif
 	@mkdir -p $(WEB_EMBED_DIR)
 # `$(WEB_EMBED_DIR)/*` DELIBERATELY does not match dotfiles, and that is
 # now load-bearing rather than incidental. Since #256 the directory's only
@@ -1108,16 +1156,18 @@ install-deploy-agent: build-deploy-agent
 # Build the public_html directory using devcontainer
 # This target uses docker to ensure consistent builds regardless of host environment
 .PHONY: build-public-html
-build-public-html:
+# build-devcontainer runs first, every time: Docker checks the current
+# lockfiles and SDK sources (#3089), so the anonymous node_modules volumes are
+# never filled from an image built from another checkout.
+build-public-html: build-devcontainer
 	@echo "Building WebUI using devcontainer (monorepo web/ directory)..."
-	@# Ensure devcontainer image exists
-	@if ! docker images | grep -q "$(DEVCONTAINER_IMAGE)"; then \
-		echo "Building devcontainer image (first time only)..."; \
-		$(MAKE) build-devcontainer; \
-	fi
-	@# Run the build inside devcontainer (web/ is now part of the monorepo)
+	@# Run the build inside devcontainer (web/ is now part of the monorepo).
+	@# The image has no npm (#3089): its $(WEB_SRC) and SDK node_modules,
+	@# installed from the lockfiles at image build, reach the bind-mounted
+	@# checkout through anonymous volumes Docker fills from the image.
 	docker run --rm \
 		-v $(CURDIR):/workspace \
+		$(DEVCONTAINER_NODE_MOUNTS) \
 		-w /workspace \
 		-e HOME=/root \
 		$(DEVCONTAINER_IMAGE) \
@@ -1147,10 +1197,11 @@ build-public-html:
 				rm -rf /tmp/swagger-ui; \
 			\
 			# Build the Next.js web project from monorepo web/ directory \
-			echo "[WebUI] Installing dependencies..."; \
-			cd /workspace/$(WEB_SRC) && npm ci 2>/dev/null || npm install; \
+			echo "[WebUI] Building trusted-platform-sdk..."; \
+			cd /workspace/sdk/javascript; \
+			for c in esm cjs types; do node node_modules/typescript/bin/tsc -p tsconfig.$$c.json; done; \
 			echo "[WebUI] Building Next.js application..."; \
-			cd /workspace/$(WEB_SRC) && npm run build; \
+			cd /workspace/$(WEB_SRC) && node node_modules/next/dist/bin/next build --webpack; \
 			\
 			# Copy build output to public_html \
 			echo "[WebUI] Copying build artifacts..."; \
@@ -1236,12 +1287,12 @@ web-install:
 .PHONY: web-sdk-build
 web-sdk-build:
 	@echo "[Web] Building trusted-platform-sdk..."
-	cd sdk/javascript && npm install --silent && npm run build
+	$(WEB_RUN_SDK_BUILD)
 
 .PHONY: web-build
 web-build: web-sdk-build
 	@echo "[Web] Building Next.js frontend..."
-	cd $(WEB_SRC) && npm run build
+	$(WEB_RUN_PRE) $(WEB_RUN_BUILD)
 	@echo "[Web] Copying build output to $(WEB_PUBLIC_HTML)/"
 	mkdir -p $(WEB_PUBLIC_HTML)
 	cp -R $(WEB_SRC)/out/* $(WEB_PUBLIC_HTML)/
@@ -1250,7 +1301,7 @@ web-build: web-sdk-build
 .PHONY: web-test
 web-test:
 	@echo "[Web] Running Playwright E2E tests..."
-	cd $(WEB_SRC) && npm run test:e2e
+	$(WEB_RUN_PRE) $(WEB_RUN_TEST_E2E)
 
 # Playwright against a real platformd (#2034, epic #1665): builds platformd
 # with the console embedded (web-e2e-platformd: cgo, tpm_simulator), then
@@ -1258,8 +1309,9 @@ web-test:
 # it on the TPM simulator in a temporary directory (global-setup.ts), runs
 # web/e2e/real-server/ in Chromium with real WebAuthn ceremonies and stops it.
 # No mocks. web-deps runs first (npm ci from the lockfiles, so
-# @playwright/test is installed). Run `cd web && npx playwright install
-# chromium` once on a fresh checkout; the target downloads no browser.
+# @playwright/test is installed; in the integration image, WEB_DEPS_FROM_IMAGE=1,
+# the image's trees and no npm). Run `cd web && node
+# node_modules/@playwright/test/cli.js install chromium` once on a fresh checkout; the target downloads no browser.
 #   make web-e2e                 # build, then the suite
 #   make web-e2e E2E_PORT=19443  # another TLS port
 #   make web-e2e WEB_E2E_BUILD=0 # reuse bin/platformd
@@ -1277,7 +1329,7 @@ endif
 	@echo "[Web] Running Playwright against a real platformd..."
 	cd $(WEB_SRC) && specs="$(if $(strip $(WEB_E2E_SHARD)),$$(node e2e/shard-real-server.mjs $(subst /, ,$(WEB_E2E_SHARD))))" && \
 		E2E_PORT=$(E2E_PORT) PLATFORMD_BIN=$(abspath $(PLATFORMD)) \
-		npx playwright test --config playwright.real-server.config.ts $$specs
+		node node_modules/@playwright/test/cli.js test --config playwright.real-server.config.ts $$specs
 
 # The web-e2e daemon: bin/platformd with the console embedded (run with
 # WITH_WEB=1), linked with cgo and the tpm_simulator tag so tpm.simulator: true
@@ -1293,12 +1345,28 @@ web-e2e-platformd: _web-embed-prepare
 .PHONY: web-test-unit
 web-test-unit:
 	@echo "[Web] Running unit tests (vitest)..."
-	cd $(WEB_SRC) && npm run test:unit
+	$(WEB_RUN_PRE) $(WEB_RUN_TEST_UNIT)
 
 .PHONY: web-test-ui
 web-test-ui:
 	@echo "[Web] Running Playwright E2E tests with UI..."
-	cd $(WEB_SRC) && npm run test:e2e:ui
+	$(WEB_RUN_PRE) $(WEB_RUN_TEST_E2E_UI)
+
+# The devcontainer Playwright suite (test/integration/web, docs/test/
+# integration.md): its config, fixtures and specs import @playwright/test,
+# which only $(WEB_SRC)/node_modules carries. web-deps checks (in the image) or
+# installs (on a host) that tree; the suite directory's node_modules, which
+# .gitignore keeps out, is linked to it unless it is a real directory, and the
+# CLI runs from the suite directory. The config starts Next.js in $(WEB_SRC).
+# The image's /ms-playwright starts empty: the CLI first installs the Chromium
+# revision it expects (a no-op once it is there).
+WEB_IT_DIR := test/integration/web
+.PHONY: web-integration-suite
+web-integration-suite: web-deps
+	@if [ -L $(WEB_IT_DIR)/node_modules ] || [ ! -e $(WEB_IT_DIR)/node_modules ]; then \
+		ln -sfn ../../../$(WEB_SRC)/node_modules $(WEB_IT_DIR)/node_modules; fi
+	cd $(WEB_IT_DIR) && node node_modules/@playwright/test/cli.js install chromium
+	cd $(WEB_IT_DIR) && WEB_SRC=$(WEB_SRC) node node_modules/@playwright/test/cli.js test --config playwright.config.ts
 
 # WebAuthn E2E tests — pass FRONTEND_URL and HEADED via env vars
 # Examples:
@@ -1306,8 +1374,17 @@ web-test-ui:
 #   make web-test-webauthn FRONTEND_URL=https://server.example.com:8443
 #   make web-test-webauthn FRONTEND_URL=https://server.example.com:8443 HEADED=1
 .PHONY: web-test-webauthn
+# In the image (no npx, #3089) the recipe runs Playwright's own entry point
+# with the same spec filter, FRONTEND_URL default and HEADED switch as
+# $(WEB_SRC)/Makefile's test-webauthn.
+WEB_WEBAUTHN_URL = $(or $(FRONTEND_URL),https://server.example.com:8443)
 web-test-webauthn:
+ifeq ($(strip $(WEB_DEPS_FROM_IMAGE)),1)
+	$(WEB_RUN_PRE) FRONTEND_URL=$(WEB_WEBAUTHN_URL) BACKEND_URL=$(WEB_WEBAUTHN_URL) \
+		node node_modules/@playwright/test/cli.js test --config playwright.integration.config.ts webauthn-e2e.spec.ts $(if $(HEADED),--headed)
+else
 	cd $(WEB_SRC) && $(MAKE) test-webauthn
+endif
 
 # CI-shaped web targets (#396). web-install/web-sdk-build above use
 # `npm install` for a developer's incremental loop; these use `npm ci` so the
@@ -1321,33 +1398,51 @@ web-test-webauthn:
 # measured 335 that way against a controlled 8.
 .PHONY: web-deps
 web-deps:
+ifeq ($(strip $(WEB_DEPS_FROM_IMAGE)),1)
+	@echo "[Web] Using the image's node_modules (no npm, #3089), building trusted-platform-sdk..."
+	$(WEB_IMAGE_DEPS_CHECK)
+	$(WEB_SDK_NODE_BUILD)
+else
 	@echo "[Web] Installing from lockfiles and building trusted-platform-sdk..."
 	cd sdk/javascript && npm ci && npm run build
 	cd $(WEB_SRC) && npm ci
+endif
 
 # eslint only. Typecheck was folded into this target before #396; it is now
 # web-typecheck so CI can gate the two independently.
 .PHONY: web-lint
 web-lint:
 	@echo "[Web] Running ESLint..."
-	cd $(WEB_SRC) && npm run lint
+	$(WEB_RUN_PRE) $(WEB_RUN_LINT)
 
 .PHONY: web-typecheck
 web-typecheck:
 	@echo "[Web] Running TypeScript checks..."
-	cd $(WEB_SRC) && npm run typecheck
+	$(WEB_RUN_PRE) $(WEB_RUN_TYPECHECK)
 
 # `next build` only — web-build above also copies the output into the tracked
 # public_html/ and tars it, which is a release step, not a check.
 .PHONY: web-build-check
 web-build-check:
 	@echo "[Web] Building Next.js frontend (check only)..."
-	cd $(WEB_SRC) && npm run build
+	$(WEB_RUN_PRE) $(WEB_RUN_BUILD)
 
 .PHONY: web-clean
+# In the image $(WEB_SRC)/node_modules is the image's tree on a volume, and
+# nothing can restore it (no npm, #3089): only the build output goes.
 web-clean:
 	@echo "[Web] Cleaning frontend build artifacts..."
+ifeq ($(strip $(WEB_DEPS_FROM_IMAGE)),1)
+	rm -rf $(WEB_SRC)/.next $(WEB_SRC)/out $(WEB_EMBED_DIR)/*
+else
 	rm -rf $(WEB_SRC)/.next $(WEB_SRC)/out $(WEB_SRC)/node_modules $(WEB_EMBED_DIR)/*
+endif
+
+# The check web-deps runs in the image, as a target: the devcontainer
+# entrypoint's web-setup and web-start run it before they use the trees.
+.PHONY: web-image-deps-check
+web-image-deps-check:
+	@$(WEB_IMAGE_DEPS_CHECK)
 
 # =============================================================================
 
@@ -1796,6 +1891,11 @@ integration-test-luks: build-devcontainer
 .PHONY: integration-test-fido2
 integration-test-fido2: build-devcontainer
 	$(call run-integration-suite,fido2)
+
+## integration-test-avrenroll: Run the AVR enrollment bench harness tests (no platformd) in devcontainer
+.PHONY: integration-test-avrenroll
+integration-test-avrenroll: build-devcontainer
+	$(call run-integration-suite,avrenroll)
 
 ## integration-test-proxy: Run reverse-proxy multi-protocol + gatewayd traffic integration tests in devcontainer
 .PHONY: integration-test-proxy
@@ -2433,9 +2533,19 @@ APK_INDEX_SUM ?=
 export GO_BUILD_PROXY
 DEVCONTAINER_BUILD_ARGS = --build-arg GO_IMAGE=$(GO_IMAGE) \
 	--build-arg APT_REFRESH=$(APT_REFRESH) \
+	--build-arg WEB_SRC=$(WEB_SRC) \
 	$(if $(GO_BUILD_PROXY),--secret id=goproxy$(comma)env=GO_BUILD_PROXY) \
 	$(if $(wildcard $(MODULE_ENV_FILE)),--secret id=gomodauth$(comma)src=$(MODULE_ENV_FILE)) \
 	-f $(DEVCONTAINER_DOCKERFILE)
+
+# The image has no npm (#3089): the web-deps stage installs the web console's
+# and the SDK's node_modules from their lockfiles. A checkout bind-mounted over
+# /workspace hides them, so every `docker run` that mounts it also mounts these
+# anonymous volumes, which Docker fills from the image (docker-compose.yml's
+# devcontainer service mounts the same two paths). WEB_SRC reaches the build as
+# an argument, so the image holds the selected frontend's tree at its path.
+DEVCONTAINER_NODE_MOUNTS = -v /workspace/$(WEB_SRC)/node_modules \
+	-v /workspace/sdk/javascript/node_modules
 
 # The BuildKit builder the devcontainer images build on. Empty builds on the
 # daemon's own builder. CI names this project's docker-container builder, so
@@ -2506,7 +2616,8 @@ docker-build-it:
 
 # The integration image's content tag (ci-standard.md §9): a hash of the build
 # arguments that change the image (the stage, the warm cache's build tags, the
-# base and its package refresh) and of the whole build context, which is the
+# base and its package refresh, and WEB_SRC, the frontend whose dependencies
+# the web-deps stage installs) and of the whole build context, which is the
 # commit's tree, the diff of a dirty checkout and every untracked file
 # .gitignore keeps. An unchanged tree names the image it already built, so a
 # CI job reuses it; any change names a new one. IT_WARM_CACHE=0 names the
@@ -2519,7 +2630,7 @@ it-image: SHELL := /bin/bash
 it-image:
 	@set -euo pipefail; \
 	{ printf '%s\n' 'GO_IMAGE=$(GO_IMAGE)' 'APT_REFRESH=$(APT_REFRESH)' 'APK_INDEX_SUM=$(APK_INDEX_SUM)' \
-		'TARGET=$(IT_BUILD_TARGET)' 'IT_BUILD_TAGS=$(if $(filter integration-legs,$(IT_BUILD_TARGET)),$(strip $(TEST_BUILD_TAGS)))'; \
+		'WEB_SRC=$(WEB_SRC)' 'TARGET=$(IT_BUILD_TARGET)' 'IT_BUILD_TAGS=$(if $(filter integration-legs,$(IT_BUILD_TARGET)),$(strip $(TEST_BUILD_TAGS)))'; \
 	  git rev-parse 'HEAD^{tree}'; \
 	  git diff --binary HEAD; \
 	  git ls-files -z --others --exclude-standard | xargs -0r sha256sum --; \
@@ -2529,12 +2640,14 @@ it-image:
 # stage and layer before the integration stage's `COPY . /workspace` (tools,
 # modules, base-os, base and the integration packages). It hashes what those
 # layers are built from: the Dockerfile, the pin file, the module files, every
-# build/tools-src file, the devcontainer scripts the stage copies, and the
-# package keys. CI keys the BuildKit registry cache of those layers on it, so a
+# build/tools-src file, the devcontainer scripts the stage copies, the web-deps
+# stage's inputs (the sdk/javascript sources and web's package files, #3089),
+# and the package keys. CI keys the BuildKit registry cache of those layers on it, so a
 # new tree rebuilds only the COPY and warm stages (#2896). BuildKit still checks
 # every layer's own inputs, so the key only picks the cache; it never decides a
 # hit.
 IT_BASE_INPUTS = $(TOOLCHAIN_INPUTS) $(sort $(shell git ls-files build/tools-src)) \
+	$(sort $(shell git ls-files sdk/javascript)) $(WEB_SRC)/package.json $(WEB_SRC)/package-lock.json \
 	build/docker/devcontainer/swtpm-provision.sh build/docker/devcontainer/wait-for.sh \
 	build/docker/devcontainer/entrypoint.sh
 
@@ -2543,7 +2656,7 @@ IT_BASE_INPUTS = $(TOOLCHAIN_INPUTS) $(sort $(shell git ls-files build/tools-src
 it-base-tag: SHELL := /bin/bash
 it-base-tag:
 	@set -euo pipefail; \
-	{ printf '%s\n' 'GO_IMAGE=$(GO_IMAGE)' 'APT_REFRESH=$(APT_REFRESH)' 'APK_INDEX_SUM=$(APK_INDEX_SUM)'; \
+	{ printf '%s\n' 'GO_IMAGE=$(GO_IMAGE)' 'APT_REFRESH=$(APT_REFRESH)' 'APK_INDEX_SUM=$(APK_INDEX_SUM)' 'WEB_SRC=$(WEB_SRC)'; \
 	  cat $(IT_BASE_INPUTS); \
 	} | sha256sum | cut -c1-16
 
@@ -2573,6 +2686,7 @@ devcontainer-shell: build-devcontainer
 	@docker run --rm -it --privileged \
 		--name trusted-platform-shell \
 		-v $(PWD):/workspace \
+		$(DEVCONTAINER_NODE_MOUNTS) \
 		$(DOCKER_MODULE_MOUNTS) \
 		-w /workspace \
 		$(DEVCONTAINER_IMAGE) \
@@ -2778,24 +2892,30 @@ stress-sdn-local:
 # Docker Compose Based Integration Tests
 # =============================================================================
 
+# The interactive devcontainer's compose file. The directory also holds
+# compose.yaml (DEVCONTAINER_COMPOSE: the integration and toolchain services),
+# which `docker compose` picks by default, so every interactive target names
+# this file.
+DEVCONTAINER_DEV_COMPOSE := build/docker/devcontainer/docker-compose.yml
+
 .PHONY: devcontainer-compose-up
 ## devcontainer-compose-up: Start all integration test services via docker-compose
 devcontainer-compose-up: build-devcontainer
 	@echo "Starting integration test environment with docker-compose..."
 	@echo "Waiting for services to be running (healthy, where a healthcheck is defined)..."
-	@cd build/docker/devcontainer && docker compose up -d --wait --wait-timeout 120
-	@cd build/docker/devcontainer && docker compose ps
+	@WEB_SRC=$(WEB_SRC) docker compose -f $(DEVCONTAINER_DEV_COMPOSE) up -d --renew-anon-volumes --wait --wait-timeout 120
+	@WEB_SRC=$(WEB_SRC) docker compose -f $(DEVCONTAINER_DEV_COMPOSE) ps
 
 .PHONY: devcontainer-compose-down
 ## devcontainer-compose-down: Stop all integration test services
 devcontainer-compose-down:
 	@echo "Stopping integration test environment..."
-	@cd build/docker/devcontainer && docker compose down -v
+	@WEB_SRC=$(WEB_SRC) docker compose -f $(DEVCONTAINER_DEV_COMPOSE) down -v
 
 .PHONY: devcontainer-compose-logs
 ## devcontainer-compose-logs: View logs from integration test services
 devcontainer-compose-logs:
-	@cd build/docker/devcontainer && docker compose logs -f
+	@WEB_SRC=$(WEB_SRC) docker compose -f $(DEVCONTAINER_DEV_COMPOSE) logs -f
 
 .PHONY: devcontainer-compose-shell
 ## devcontainer-compose-shell: Connect to main devcontainer in compose environment
@@ -2813,26 +2933,34 @@ integration-test-compose-full: devcontainer-compose-up
 		./test/integration/vtpm/...
 	@$(MAKE) devcontainer-compose-down
 
+# The debug daemon integration-test-web-shell builds and then starts: one
+# path for both, so the shell never runs a binary another build left behind.
+WEB_SHELL_PLATFORMD := bin/platformd-debug
+
 .PHONY: integration-test-web-shell
 ## integration-test-web-shell: Start shell with backend running for manual web testing
 integration-test-web-shell: devcontainer-compose-up
 	@echo "$(CYAN)Starting web testing environment...$(RESET)"
 	@echo ""
 	@echo "$(YELLOW)→ Building backend...$(RESET)"
-	@docker exec $(DEVCONTAINER_NAME) bash -c "cd /workspace && make build-debug config"
+	@docker exec $(DEVCONTAINER_NAME) bash -c "cd /workspace && rm -f $(WEB_SHELL_PLATFORMD) && make build-debug config PLATFORMD=$(WEB_SHELL_PLATFORMD)"
+	@echo ""
+	@echo "$(YELLOW)→ Starting the swtpm the config names (/tmp/swtpm/swtpm.sock)...$(RESET)"
+	@docker exec -e AUTO_START_OVS= -e AUTO_START_PLATFORMD= -e AUTO_START_WEB= \
+		$(DEVCONTAINER_NAME) /usr/local/bin/entrypoint.sh swtpm-start || \
+		(docker exec $(DEVCONTAINER_NAME) tail -50 /tmp/swtpm/swtpm.log; exit 1)
 	@echo ""
 	@echo "$(YELLOW)→ Starting backend webservice in background...$(RESET)"
 	@docker exec -d $(DEVCONTAINER_NAME) bash -c "\
 		cd /workspace/pkg && \
-		../bin/platformd-debug --config config.yaml --raw-so-pin 123456 --raw-pin 123456 --init serve > /tmp/platformd.log 2>&1"
+		/workspace/$(WEB_SHELL_PLATFORMD) --config config.yaml --raw-so-pin 123456 --raw-pin 123456 --init serve > /tmp/platformd.log 2>&1"
 	@docker exec $(DEVCONTAINER_NAME) bash -c "$(DEVCONTAINER_WAIT_FOR) && \
 		wait_for 120 'platformd REST on https://localhost:8443' curl -sk -o /dev/null https://localhost:8443/" || \
 		(docker exec $(DEVCONTAINER_NAME) tail -50 /tmp/platformd.log; exit 1)
 	@echo ""
-	@echo "$(YELLOW)→ Installing frontend dependencies...$(RESET)"
-	@docker exec $(DEVCONTAINER_NAME) bash -c "\
-		cd /workspace/web && \
-		npm install --silent"
+	@echo "$(YELLOW)→ Building the SDK (dependencies come from the image, no npm: #3089)...$(RESET)"
+	@docker exec -e AUTO_START_OVS= -e AUTO_START_PLATFORMD= -e AUTO_START_WEB= \
+		$(DEVCONTAINER_NAME) /usr/local/bin/entrypoint.sh web-setup
 	@echo ""
 	@echo "$(GREEN)═══════════════════════════════════════════════════════════════$(RESET)"
 	@echo "$(GREEN)  Environment Ready!$(RESET)"
@@ -2841,12 +2969,12 @@ integration-test-web-shell: devcontainer-compose-up
 	@echo "  Backend running on: https://localhost:8443"
 	@echo ""
 	@echo "  To start frontend dev server:"
-	@echo "    cd /workspace/web && npm run dev"
+	@echo "    cd /workspace/$(WEB_SRC) && node node_modules/next/dist/bin/next dev --webpack"
 	@echo ""
 	@echo "  Then open: http://localhost:3000/auth/webauthn"
 	@echo ""
 	@echo "  To run E2E tests:"
-	@echo "    cd /workspace/web && npm run test:e2e"
+	@echo "    cd /workspace/$(WEB_SRC) && node node_modules/@playwright/test/cli.js test"
 	@echo ""
 	@docker exec -it $(DEVCONTAINER_NAME) bash
 
@@ -2870,6 +2998,7 @@ devcontainer-shell-full: build-devcontainer
 		--shm-size=2g \
 		-e AUTO_START_OVS=true \
 		-v $(PWD):/workspace \
+		$(DEVCONTAINER_NODE_MOUNTS) \
 		$(DOCKER_MODULE_MOUNTS) \
 		-w /workspace \
 		$(DEVCONTAINER_IMAGE) \
@@ -3176,6 +3305,15 @@ TEST_UNIT_PKGS := ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap
 # never-matching ^$$ keeps the filter a no-op.
 RACE_EXCLUDE := ^$$
 
+# RACE_TAGS: the tags test-race builds and discovers under; test-race-cover
+# sets COVERAGE_TAGS, the superset the coverage gate measures under (#3097).
+RACE_TAGS ?= $(BUILD_TAGS)
+
+# COVERAGE_TAGS: the tags of the coverage gate's run, BUILD_TAGS and the
+# pkcs11 and objstore backends. No file is built only without one of them, so
+# a run under COVERAGE_TAGS also runs every test a BUILD_TAGS run does.
+COVERAGE_TAGS = $(BUILD_TAGS) pkcs11 objstore
+
 .PHONY: test-race
 ## test-race: Run unit tests under the race detector (CI gate job)
 # Discovery is FAIL-CLOSED: `go list` runs in its own checked assignment — its
@@ -3185,7 +3323,7 @@ RACE_EXCLUDE := ^$$
 # gate would pass having raced only TEST_UNIT_PKGS. `-tags` matches the test
 # invocation so tag-specific package-loading failures surface here, not there.
 RACE_PKGS_DISCOVER = \
-	pkgs=$$(go list -tags "$(BUILD_TAGS)" ./pkg/... ./cmd/...); \
+	pkgs=$$(go list -tags "$(RACE_TAGS)" ./pkg/... ./cmd/...); \
 	pkgs=$$(printf '%s\n' "$$pkgs" | grep -v -E "$(TEST_EXCLUDE)" | grep -v -E "$(RACE_EXCLUDE)"); \
 	[ -n "$$pkgs" ] || { echo "$@: package discovery produced no packages" >&2; exit 1; }; \
 	pkgs=$$(printf '%s\n' $$pkgs $(TEST_UNIT_PKGS) | $(SHARD_PICK)); \
@@ -3195,7 +3333,71 @@ test-race:
 	@echo "Running unit tests under the race detector..."
 	@set -e; \
 	$(RACE_PKGS_DISCOVER); \
-	go test -race -tags "$(BUILD_TAGS)" -skip "$(TEST_SKIP)" -timeout 20m $$pkgs
+	go test -race -tags "$(RACE_TAGS)" -skip "$(TEST_SKIP)" -timeout 20m $$pkgs
+
+.PHONY: test-race-cover
+## test-race-cover: test-race under COVERAGE_TAGS, writing this shard's coverage profile (CI Race shards)
+# #3097: the coverage gate's profile comes from the Race shards, not from a
+# run of its own. Each shard runs its share of test-race's packages under
+# -race -covermode=atomic and COVERAGE_TAGS and writes
+# $(COVERAGE_DIR)/race-$(SHARD).out, cut by coverage-filter to the packages
+# `make coverage` measures, so TEST_UNIT_PKGS stay out of the figure as they
+# do there. coverage-merge merges the shards' profiles and applies the gate.
+# No -skip: `make coverage` ran every test, TEST_SKIP's quarantined ones too,
+# so the shards run the same tests it did (TestCoverageRunsTheTestsCoverageRan).
+# The package set is the coverage gate's, not test-race's: a package in
+# RACE_EXCLUDE (a tracked race) still counts toward the gate, so the shard
+# runs its share of those without -race (same tags, -covermode=atomic) and
+# appends their blocks, and a quarantine never shrinks the gate's denominator
+# (TestRaceCoverMeasuresRaceExcludedPackages). Discovery is fail-closed as in
+# RACE_PKGS_DISCOVER. TEST_UNIT_PKGS are resolved to import paths by a go
+# list of their own (fail-closed the same way) and the whole list is
+# deduplicated before the shards split it and RACE_EXCLUDE is applied, so an
+# exclusion matches an explicit package as it does a discovered one and no
+# package runs in two shards (TestRaceCoverResolvesTestUnitPkgs).
+test-race-cover: RACE_TAGS = $(COVERAGE_TAGS)
+test-race-cover:
+	@echo "Running unit tests under the race detector with coverage..."
+	@mkdir -p $(COVERAGE_DIR)
+	@set -e; \
+	pkgs=$$(go list -tags "$(RACE_TAGS)" ./pkg/... ./cmd/...); \
+	pkgs=$$(printf '%s\n' "$$pkgs" | grep -v -E "$(TEST_EXCLUDE)" || true); \
+	[ -n "$$pkgs" ] || { echo "$@: package discovery produced no packages" >&2; exit 1; }; \
+	unit=$(if $(strip $(TEST_UNIT_PKGS)),$$(go list -tags "$(RACE_TAGS)" $(TEST_UNIT_PKGS))); \
+	pkgs=$$(printf '%s\n' $$pkgs $$unit | sort -u | $(SHARD_PICK)); \
+	[ -n "$$pkgs" ] || { echo "$@: shard $(SHARD) of $(SHARDS) has no packages" >&2; exit 1; }; \
+	racepkgs=$$(printf '%s\n' $$pkgs | grep -v -E "$(RACE_EXCLUDE)" || true); \
+	plainpkgs=$$(printf '%s\n' $$pkgs | grep -E "$(RACE_EXCLUDE)" || true); \
+	raw=$(COVERAGE_DIR)/race-$(SHARD).raw; \
+	rm -f $$raw $$raw.plain; \
+	if [ -n "$$racepkgs" ]; then \
+		go test -race -covermode=atomic -coverprofile=$$raw -tags "$(RACE_TAGS)" -timeout 20m $$racepkgs; \
+	fi; \
+	if [ -n "$$plainpkgs" ]; then \
+		echo "$@: RACE_EXCLUDE packages, measured without -race:" $$plainpkgs; \
+		go test -covermode=atomic -coverprofile=$$raw.plain -tags "$(RACE_TAGS)" -timeout 20m $$plainpkgs; \
+		if [ -f $$raw ]; then tail -n +2 $$raw.plain >> $$raw; else mv $$raw.plain $$raw; fi; \
+	fi; \
+	$(MAKE) --no-print-directory coverage-filter COVERAGE_RAW=$$raw COVERAGE_OUT=$(COVERAGE_DIR)/race-$(SHARD).out; \
+	rm -f $$raw $$raw.plain
+
+.PHONY: coverage-filter
+## coverage-filter: Keep only the lines of COVERAGE_RAW for the packages `make coverage` measures, into COVERAGE_OUT
+# The package set is `make coverage`'s: ./pkg/... and ./cmd/... less
+# TEST_EXCLUDE. A profile line names its file by import path, so the line is
+# kept when the file's directory is one of those packages. Fail-closed: a
+# go list that fails (even after printing some packages), an empty package set
+# or a profile with no mode line is an error. go list runs in an assignment of
+# its own, as in RACE_PKGS_DISCOVER, so its exit status is the one `set -e`
+# sees, not grep's.
+coverage-filter:
+	@set -e; \
+	[ -n "$(COVERAGE_RAW)" ] && [ -n "$(COVERAGE_OUT)" ] || { echo "$@: set COVERAGE_RAW and COVERAGE_OUT" >&2; exit 1; }; \
+	covpkgs=$$(go list ./pkg/... ./cmd/...) || { echo "$@: go list of the coverage packages failed" >&2; exit 1; }; \
+	covpkgs=$$(printf '%s\n' "$$covpkgs" | grep -v -E "$(TEST_EXCLUDE)" || true); \
+	[ -n "$$covpkgs" ] || { echo "$@: coverage package discovery produced no packages" >&2; exit 1; }; \
+	head -n 1 "$(COVERAGE_RAW)" | grep -q '^mode: ' || { echo "$@: $(COVERAGE_RAW) has no mode line" >&2; exit 1; }; \
+	printf '%s\n' $$covpkgs | awk 'NR == FNR { keep[$$0] = 1; next } FNR == 1 { print; next } { f = $$1; sub(/:.*$$/, "", f); sub(/\/[^\/]*$$/, "", f); if (f in keep) print }' - "$(COVERAGE_RAW)" > "$(COVERAGE_OUT)"
 
 ## print-race-pkgs: Print test-race's package set on one line (batch.yml race-full and bench read it)
 #
@@ -3217,7 +3419,7 @@ print-test-skip:
 coverage:
 	@echo "$(CYAN)$(BOLD)→ Running tests with coverage...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
-	@{ $(GOTEST) -p 4 -tags "$(BUILD_TAGS) pkcs11 objstore" -coverprofile=$(COVERAGE_FILE) -covermode=atomic \
+	@{ $(GOTEST) -p 4 -tags "$(COVERAGE_TAGS)" -coverprofile=$(COVERAGE_FILE) -covermode=atomic \
 		$$(go list ./pkg/... ./cmd/... | grep -v -E "$(TEST_EXCLUDE)"); \
 		echo $$? > $(COVERAGE_DIR)/test.status; } 2>&1 | tee $(COVERAGE_DIR)/test.log
 	@TEST_EXIT=$$(cat $(COVERAGE_DIR)/test.status); rm -f $(COVERAGE_DIR)/test.status; \
@@ -3234,6 +3436,35 @@ coverage:
 .PHONY: coverage-report
 ## coverage-report: Generate HTML coverage report
 coverage-report: coverage
+	@$(MAKE) --no-print-directory coverage-gate
+
+# COVERAGE_SHARDS: the Race shards whose profiles coverage-merge merges.
+COVERAGE_SHARDS ?= 4
+
+.PHONY: coverage-merge
+## coverage-merge: Merge the Race shards' profiles into COVERAGE_FILE and apply the coverage gate (CI)
+# #3097: race-0.out to race-<COVERAGE_SHARDS - 1>.out under COVERAGE_DIR, each
+# written by `make test-race-cover SHARD=<n>`. Fail-closed: a missing or empty
+# shard profile, one with a mode line and no coverage block, or two shards
+# with different modes, is an error, never a
+# figure measured over fewer packages. The shards share no package, so the
+# merge keeps the first mode line and every block line.
+coverage-merge:
+	@set -e; \
+	profiles=; i=0; \
+	while [ $$i -lt $(COVERAGE_SHARDS) ]; do \
+		p=$(COVERAGE_DIR)/race-$$i.out; \
+		[ -s "$$p" ] || { echo "$@: $$p is missing or empty: Race shard $$i of $(COVERAGE_SHARDS) wrote no profile" >&2; exit 1; }; \
+		tail -n +2 "$$p" | grep -q . || { echo "$@: $$p has no coverage block: Race shard $$i of $(COVERAGE_SHARDS) measured nothing" >&2; exit 1; }; \
+		profiles="$$profiles $$p"; i=$$((i + 1)); \
+	done; \
+	awk 'FNR == 1 { if (NR == 1) { mode = $$0; print } else if ($$0 != mode) { print FILENAME ": " $$0 ", not " mode > "/dev/stderr"; bad = 1 }; next } { print } END { exit bad }' $$profiles > $(COVERAGE_FILE).tmp; \
+	mv $(COVERAGE_FILE).tmp $(COVERAGE_FILE)
+	@$(MAKE) --no-print-directory coverage-gate
+
+.PHONY: coverage-gate
+## coverage-gate: Write the HTML report of COVERAGE_FILE and fail below COVERAGE_THRESHOLD
+coverage-gate:
 	@echo "$(CYAN)→ Generating HTML coverage report...$(RESET)"
 	@$(GO) tool cover -html=$(COVERAGE_FILE) -o $(COVERAGE_HTML)
 	@COVERAGE=$$($(GO) tool cover -func=$(COVERAGE_FILE) | grep total | awk '{print $$3}'); \

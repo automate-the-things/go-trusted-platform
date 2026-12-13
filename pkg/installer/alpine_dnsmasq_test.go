@@ -57,14 +57,14 @@ func TestBuildDNSMasqConf_DomainScopedUpstreamPreserved(t *testing.T) {
 	conf := BuildDNSMasqConf(&DNSMasqConfig{
 		Enabled: true,
 		UpstreamServers: []string{
-			"/example.internal/10.4.200.10#9053",
-			"10.4.200.10#8053",
+			"/example.internal/198.18.200.10#9053",
+			"198.18.200.10#8053",
 		},
 		LocalDomain: "example.internal",
 	})
 
-	assert.Contains(t, conf, "server=/example.internal/10.4.200.10#9053\n")
-	assert.Contains(t, conf, "server=10.4.200.10#8053\n")
+	assert.Contains(t, conf, "server=/example.internal/198.18.200.10#9053\n")
+	assert.Contains(t, conf, "server=198.18.200.10#8053\n")
 	assert.Contains(t, conf, "domain=example.internal\n")
 	assert.NotContains(t, conf, "local=")
 }
@@ -143,13 +143,13 @@ func TestBuildDNSMasqConf_NormalizesPortSeparator(t *testing.T) {
 		Enabled: true,
 		UpstreamServers: []string{
 			"10.0.1.1:9053",
-			"/example.internal/10.4.200.10:9053",
+			"/example.internal/198.18.200.10:9053",
 		},
 		LocalDomain: "example.internal",
 	})
 
 	assert.Contains(t, conf, "server=10.0.1.1#9053\n")
-	assert.Contains(t, conf, "server=/example.internal/10.4.200.10#9053\n")
+	assert.Contains(t, conf, "server=/example.internal/198.18.200.10#9053\n")
 	assert.NotContains(t, conf, ":9053")
 	assert.NotContains(t, conf, "local=")
 }
@@ -211,8 +211,8 @@ func TestNormalizeDNSMasqUpstream(t *testing.T) {
 		{"domain-scoped bracketed hash form", "/example.internal/[::1]#9053", "/example.internal/::1#9053"},
 		{"bare bracketed ipv6 unbracketed", "[::1]", "::1"},
 		{"double hash passed through", "192.0.2.140#9053#extra", "192.0.2.140#9053#extra"},
-		{"domain-scoped hash unchanged", "/example.internal/10.4.200.10#9053", "/example.internal/10.4.200.10#9053"},
-		{"domain-scoped colon rewritten", "/example.internal/10.4.200.10:9053", "/example.internal/10.4.200.10#9053"},
+		{"domain-scoped hash unchanged", "/example.internal/198.18.200.10#9053", "/example.internal/198.18.200.10#9053"},
+		{"domain-scoped colon rewritten", "/example.internal/198.18.200.10:9053", "/example.internal/198.18.200.10#9053"},
 		{"hostname colon rewritten", "cp.example.internal:9053", "cp.example.internal#9053"},
 		{"surrounding whitespace trimmed", " 127.0.0.1:9053 ", "127.0.0.1#9053"},
 		{"unparseable passed through", "/unterminated-scope", "/unterminated-scope"},
@@ -241,7 +241,7 @@ func TestDnsmasqZoneHasUpstreamRoute(t *testing.T) {
 		{"unscoped remote routes the zone", "example.internal", []string{"192.0.2.140#9053"}, true},
 		{"unscoped loopback routes the zone", "example.internal", []string{"127.0.0.1#9053"}, true},
 		{"unscoped colon shorthand routes the zone", "example.internal", []string{"10.0.1.1:9053"}, true},
-		{"scoped exact match routes the zone", "example.internal", []string{"/example.internal/10.4.200.10#9053"}, true},
+		{"scoped exact match routes the zone", "example.internal", []string{"/example.internal/198.18.200.10#9053"}, true},
 		{"parent scope covers subdomain", "node.example.internal", []string{"/example.internal/10.0.0.1#9053"}, true},
 		{"scope match is case-insensitive", "Example.Internal", []string{"/EXAMPLE.INTERNAL/10.0.0.1#9053"}, true},
 		{"trailing dot on scope still matches", "example.internal", []string{"/example.internal./10.0.0.1#9053"}, true},
