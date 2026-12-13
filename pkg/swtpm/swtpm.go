@@ -112,8 +112,21 @@ func newSWTPM(config *Config, logger *logging.Logger, tools tools) (*SWTPM, erro
 		return nil, &SentinelCauseError{Sentinel: ErrInvalidConfig, Cause: &MessageError{Msg: "StateDir is required"}}
 	}
 
+	// swtpm_setup and swtpm get absolute paths: the setup directory sits
+	// beside the state directory, and a relative one would reach them as a
+	// relative --tpmstate.
+	stateDir, err := filepath.Abs(config.StateDir)
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrInvalidConfig, Cause: &MessageError{Msg: fmt.Sprintf("StateDir %q: %v", config.StateDir, err)}}
+	}
+	config.StateDir = stateDir
+
 	if config.SocketPath == "" {
 		config.SocketPath = filepath.Join(config.StateDir, "swtpm.sock")
+	} else if socketPath, err := filepath.Abs(config.SocketPath); err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrInvalidConfig, Cause: &MessageError{Msg: fmt.Sprintf("SocketPath %q: %v", config.SocketPath, err)}}
+	} else {
+		config.SocketPath = socketPath
 	}
 
 	if len(config.PCRBanks) == 0 {

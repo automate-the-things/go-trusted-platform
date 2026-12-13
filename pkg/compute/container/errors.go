@@ -52,6 +52,10 @@ var (
 	// ErrInvalidServiceMode is returned when an unsupported service mode is specified.
 	ErrInvalidServiceMode = errors.New("invalid service mode")
 
+	// ErrStandaloneModeUnsupported is returned when a spec asks for the
+	// standalone service mode or carries a standalone block.
+	ErrStandaloneModeUnsupported = errors.New("standalone service mode is not supported: platformd generates no init-system unit and node-agent launch is not wired")
+
 	// ErrInvalidResourceConfig is returned when resource configuration is invalid.
 	ErrInvalidResourceConfig = errors.New("invalid resource configuration")
 
@@ -128,24 +132,6 @@ var (
 
 	// ErrOpenFlowRuleFailed is returned when OpenFlow rule installation fails.
 	ErrOpenFlowRuleFailed = errors.New("OpenFlow rule installation failed")
-)
-
-// Service errors
-var (
-	// ErrServiceError is returned when service management fails.
-	ErrServiceError = errors.New("service error")
-
-	// ErrUnsupportedInitSystem is returned when the init system is not supported.
-	ErrUnsupportedInitSystem = errors.New("unsupported init system")
-
-	// ErrServiceFileGeneration is returned when service file generation fails.
-	ErrServiceFileGeneration = errors.New("service file generation failed")
-
-	// ErrServiceStart is returned when starting a service fails.
-	ErrServiceStart = errors.New("service start failed")
-
-	// ErrServiceStop is returned when stopping a service fails.
-	ErrServiceStop = errors.New("service stop failed")
 )
 
 // Image errors

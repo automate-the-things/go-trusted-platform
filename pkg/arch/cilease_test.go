@@ -944,9 +944,13 @@ type ciShellJob struct {
 }
 
 const (
-	registryConfigMake = `registry_config=$(mktemp -d "$RUNNER_TEMP/docker-config.XXXXXX") || exit 1`
-	registryConfigUse  = `DOCKER_CONFIG=$registry_config docker `
-	registryConfigRm   = `rm -rf "$registry_config"`
+	// registryConfigMake starts the line that makes a registry step's own
+	// Docker config: scripts/ci-docker-config.sh (#2896) writes the auths
+	// entry, under umask 077, into a fresh RUNNER_TEMP directory.
+	registryConfigMake   = `registry_config=$(scripts/ci-docker-config.sh `
+	registryConfigHelper = "../../scripts/ci-docker-config.sh"
+	registryConfigUse    = `DOCKER_CONFIG=$registry_config docker `
+	registryConfigRm     = `rm -rf "$registry_config"`
 )
 
 var registryRefRemoval = regexp.MustCompile(`docker (rmi|image rm)\b[^\n]*"\$(ref|IT_IMAGE_REF)"`)
@@ -971,15 +975,12 @@ func registryCredentialFindings(jobs map[string]ciShellJob) []error {
 			if !strings.Contains(step.Run, "docker login") && !strings.Contains(normalized, registryConfigUse) {
 				continue
 			}
-			if !strings.Contains(step.Run, `"auths`) || !strings.Contains(step.Run, "umask 077") || !strings.Contains(step.Run, "base64") {
-				errs = append(errs, fmt.Errorf("%s / %q does not write its registry auths (umask 077, base64 user:password) into its own config.json", id, step.Name))
-			}
 			lines := strings.Split(step.Run, "\n")
 			made, trapped := -1, -1
 			for i, line := range lines {
 				line = strings.TrimSpace(line)
 				switch {
-				case line == registryConfigMake && made < 0:
+				case strings.Contains(line, registryConfigMake) && made < 0:
 					made = i
 				case strings.HasPrefix(line, "trap "):
 					if made >= 0 && strings.Contains(line, registryConfigRm) && strings.HasSuffix(line, " EXIT") {
@@ -1001,7 +1002,7 @@ func registryCredentialFindings(jobs map[string]ciShellJob) []error {
 				}
 			}
 			if made < 0 {
-				errs = append(errs, fmt.Errorf("%s / %q logs in without %s", id, step.Name, registryConfigMake))
+				errs = append(errs, fmt.Errorf("%s / %q does not write its registry auths into its own config.json with %s", id, step.Name, registryConfigMake))
 			}
 			if trapped < 0 {
 				errs = append(errs, fmt.Errorf("%s / %q does not remove the Docker config in its EXIT trap", id, step.Name))
@@ -1048,24 +1049,46 @@ func TestRegistryCredentialFindingsRejectTheRunnersDockerConfig(t *testing.T) {
 		}{Name: "push", Run: run})
 		return map[string]ciShellJob{"integration-image": j}
 	}
+	makeLine := registryConfigMake + `"$IT_REGISTRY") || exit 1`
+	// A step writing its own config beside the helper, as before #2896.
+	ownConfig := "registry_config=$(mktemp -d \"$RUNNER_TEMP/docker-config.XXXXXX\") || exit 1"
 	writer := "umask 077\nauth=$(printf '%s:%s' \"$REGISTRY_USER\" \"$REGISTRY_PASSWORD\" | base64 | tr -d '\\n')\nprintf '{\"auths\": {\"r\": {\"auth\": \"%s\"}}}' \"$auth\" > \"$registry_config/config.json\"\n"
-	good := registryConfigMake + "\ntrap 'image_unlock; " + registryConfigRm + "' EXIT\n" + writer +
+	good := makeLine + "\ntrap 'image_unlock; " + registryConfigRm + "' EXIT\n" +
 		"DOCKER_CONFIG=$registry_config docker push \"$ref\"\n"
 	require.Empty(t, registryCredentialFindings(job(good)))
+	guarded := "if ! " + registryConfigMake + `"${IT_IMAGE_REF%%/*}"); then` + "\n  exit 0\nfi\ntrap '" + registryConfigRm + "' EXIT\n" +
+		"DOCKER_CONFIG=$registry_config timeout 900 docker pull \"$ref\"\n"
+	require.Empty(t, registryCredentialFindings(job(guarded)))
 	for name, run := range map[string]string{
 		"docker login":   good + "printf x | DOCKER_CONFIG=$registry_config docker login --password-stdin r\n",
 		"default config": "printf x | docker login --password-stdin r\ndocker push \"$ref\"\n",
-		"no auths":       registryConfigMake + "\ntrap '" + registryConfigRm + "' EXIT\nDOCKER_CONFIG=$registry_config docker push \"$ref\"\n",
-		"no trap":        registryConfigMake + "\n" + writer + "DOCKER_CONFIG=$registry_config docker push \"$ref\"\n",
-		"trap replaced":  registryConfigMake + "\ntrap '" + registryConfigRm + "' EXIT\ntrap image_unlock EXIT\n" + writer + "DOCKER_CONFIG=$registry_config docker push \"$ref\"\n",
+		"own config":     ownConfig + "\ntrap '" + registryConfigRm + "' EXIT\n" + writer + "DOCKER_CONFIG=$registry_config docker push \"$ref\"\n",
+		"no trap":        makeLine + "\nDOCKER_CONFIG=$registry_config docker push \"$ref\"\n",
+		"trap replaced":  makeLine + "\ntrap '" + registryConfigRm + "' EXIT\ntrap image_unlock EXIT\nDOCKER_CONFIG=$registry_config docker push \"$ref\"\n",
 		"push outside":   good + "docker push \"$ref\"\n",
 		"producer rmi":   good + "trap 'docker rmi \"$ref\"' EXIT\n",
 		// Codex round 3 on #2386: a bounded pull is still a registry step.
-		"bounded pull no trap":  registryConfigMake + "\n" + writer + "(set -o pipefail; DOCKER_CONFIG=$registry_config timeout 900 docker pull \"$ref\" 2>&1 | tee \"$log\")\n",
-		"bounded pull no auths": registryConfigMake + "\ntrap '" + registryConfigRm + "' EXIT\nDOCKER_CONFIG=$registry_config timeout 900 docker pull \"$ref\"\n",
+		"bounded pull no trap":    makeLine + "\n(set -o pipefail; DOCKER_CONFIG=$registry_config timeout 900 docker pull \"$ref\" 2>&1 | tee \"$log\")\n",
+		"bounded pull own config": ownConfig + "\ntrap '" + registryConfigRm + "' EXIT\nDOCKER_CONFIG=$registry_config timeout 900 docker pull \"$ref\"\n",
 	} {
 		require.NotEmpty(t, registryCredentialFindings(job(run)), name)
 	}
+}
+
+// TestCIDockerConfigHelperWritesItsOwnAuths: the one Docker-config helper
+// the registry steps call (#2896) writes the base64 user:password auths
+// entry under umask 077 into its own directory, never by docker login.
+func TestCIDockerConfigHelperWritesItsOwnAuths(t *testing.T) {
+	data, err := os.ReadFile(registryConfigHelper)
+	require.NoError(t, err)
+	script := string(data)
+	for _, want := range []string{"set -euo pipefail", `mktemp -d "${RUNNER_TEMP`, "umask 077", "base64", `"auths`, "config.json"} {
+		require.Contains(t, script, want)
+	}
+	require.NotContains(t, script, "docker login")
+	info, err := os.Stat(registryConfigHelper)
+	require.NoError(t, err)
+	require.NotZero(t, info.Mode()&0o111, "the helper is executable")
 }
 
 // TestCIRegistryStepsKeepTheRunnersDockerContext holds Codex P1 (a) on #1919:
