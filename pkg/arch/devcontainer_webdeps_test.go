@@ -151,3 +151,35 @@ func TestITBaseInputsNameTheWebDepsInputs(t *testing.T) {
 	require.True(t, slices.ContainsFunc(inputs, func(f string) bool { return strings.HasPrefix(f, "sdk/javascript/src/") }),
 		"IT_BASE_INPUTS names no SDK source")
 }
+
+// TestSDKOnlyDiffBuildsTheIntegrationImage: the Dockerfile's web-deps stage
+// compiles sdk/javascript, so a ci:full pull request that changes only SDK
+// sources builds the integration image, though INTEGRATION_PATTERN misses
+// it: preflight's it_inputs keeps the job's paths clause true.
+func TestSDKOnlyDiffBuildsTheIntegrationImage(t *testing.T) {
+	const rel = ".github/workflows/ci.yml"
+	wf := loadCIWorkflow(t, repoRoot(t), rel)
+	var patterns struct {
+		Integration string `yaml:"INTEGRATION_PATTERN"`
+		ITInputs    string `yaml:"IT_INPUTS_PATTERN"`
+	}
+	env := mappingValue(wf.Doc, "env")
+	require.NotNil(t, env, "%s has no workflow env", rel)
+	require.NoError(t, env.Decode(&patterns))
+	require.NotEmpty(t, patterns.Integration)
+	require.NotEmpty(t, patterns.ITInputs)
+
+	sdkOnly := []string{"sdk/javascript/src/index.ts", "sdk/javascript/tsconfig.json"}
+	integration := regexp.MustCompile(patterns.Integration)
+	itInputs := regexp.MustCompile(patterns.ITInputs)
+	for _, f := range sdkOnly {
+		require.False(t, integration.MatchString(f), "%s now hits INTEGRATION_PATTERN; this check no longer proves it_inputs", f)
+		require.True(t, itInputs.MatchString(f), "IT_INPUTS_PATTERN misses %s, which the web-deps stage compiles", f)
+	}
+
+	idx := slices.IndexFunc(wf.Jobs, func(j ciJob) bool { return j.ID == "integration-image" })
+	require.NotEqual(t, -1, idx, "%s has no integration-image job", rel)
+	require.Contains(t, wf.Jobs[idx].If,
+		"(needs.preflight.outputs.integration_paths != 'false' || "+itScanExpr+" || "+itInputsExpr+")",
+		"integration-image skips a ci:full pull request whose diff hits only IT_INPUTS_PATTERN")
+}

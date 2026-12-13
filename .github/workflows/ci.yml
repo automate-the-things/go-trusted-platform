@@ -3169,7 +3169,10 @@ jobs:
     # true (a package file or the Node pin changed), only to build the image
     # and run the trivy scan publish runs on main; integration_paths does not
     # skip such a PR.
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || needs.preflight.outputs.it_scan == 'true') && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run' || (needs.preflight.outputs.verdict == 'proven' && github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main')) && (needs.preflight.outputs.integration_paths != 'false' || needs.preflight.outputs.it_scan == 'true') && !(contains(needs.preflight.outputs.mq_skip, ',integration-image,') && contains(needs.preflight.outputs.mq_skip, ',integration,')) }}
+    # #3089: a ci:full PR whose diff hits IT_INPUTS_PATTERN (preflight's
+    # it_inputs) runs it too, though INTEGRATION_PATTERN misses: an SDK-only
+    # change is compiled by the Dockerfile's web-deps stage.
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || needs.preflight.outputs.it_scan == 'true') && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run' || (needs.preflight.outputs.verdict == 'proven' && github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main')) && (needs.preflight.outputs.integration_paths != 'false' || needs.preflight.outputs.it_scan == 'true' || needs.preflight.outputs.it_inputs == 'true') && !(contains(needs.preflight.outputs.mq_skip, ',integration-image,') && contains(needs.preflight.outputs.mq_skip, ',integration,')) }}
     # The job builds its own integration image (`make docker-build-it`) and
     # reads nothing from the Devcontainer image job, as in the handbook's CI
     # template, so it does not wait for it. It keeps the guard (preflight,
