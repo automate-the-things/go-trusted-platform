@@ -216,8 +216,7 @@ func (s *CAGRPCService) IssueCertificate(ctx context.Context, req *platformv1.Is
 	}
 
 	// Parse key algorithm
-	keyAlg, err := s.protoKeyAlgorithmToX509(certReq.GetKeyAlgorithm())
-	if err != nil {
+	if _, err := s.protoKeyAlgorithmToX509(certReq.GetKeyAlgorithm()); err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
@@ -257,12 +256,7 @@ func (s *CAGRPCService) IssueCertificate(ctx context.Context, req *platformv1.Is
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
-	caReq.KeyAttributes = &xkmssdk.KeyAttributes{
-		CN:           subject.GetCommonName(),
-		KeyAlgorithm: keyAlg,
-		StoreType:    storeType,
-		KeyType:      xkmssdk.KeyTypeTLS,
-	}
+	caReq.KeyAttributes = issuance.KeyAttributes(subject.GetCommonName(), certReq.GetKeyAlgorithm(), storeType)
 
 	// Issue the certificate
 	issued, err := ca.IssueCertificate(ctx, caReq)

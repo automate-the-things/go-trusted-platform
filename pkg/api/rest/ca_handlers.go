@@ -611,8 +611,7 @@ func (h *CAHandlers) handleIssueCertificate(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	keyAlg, err := protoKeyAlgorithmToX509(certReq.GetKeyAlgorithm())
-	if err != nil {
+	if _, err := protoKeyAlgorithmToX509(certReq.GetKeyAlgorithm()); err != nil {
 		h.writeError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -653,12 +652,7 @@ func (h *CAHandlers) handleIssueCertificate(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	caReq.KeyAttributes = &xkmssdk.KeyAttributes{
-		CN:           subject.GetCommonName(),
-		KeyAlgorithm: keyAlg,
-		StoreType:    storeType,
-		KeyType:      xkmssdk.KeyTypeTLS,
-	}
+	caReq.KeyAttributes = issuance.KeyAttributes(subject.GetCommonName(), certReq.GetKeyAlgorithm(), storeType)
 
 	// Issue the certificate
 	cert, err := ca.IssueCertificate(r.Context(), caReq)
