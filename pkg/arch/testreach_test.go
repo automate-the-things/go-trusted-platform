@@ -454,7 +454,7 @@ func (r *testReach) absorbShardedRuns(root string) error {
 			}
 		}
 		if len(completeCover) > 0 && !hostedMerge {
-			return TestReachLoadError{File: rel, Detail: fmt.Sprintf("a complete test-race-cover run writes coverage profiles, but no step of the %s job held to `%s` runs `make coverage-merge`, so nothing applies the coverage gate to them", coverageJobID, hostedRunnerCond)}
+			return TestReachLoadError{File: rel, Detail: fmt.Sprintf("a complete test-race-cover run writes coverage profiles, but no step of the %s job held to %#q runs `make coverage-merge`, so nothing applies the coverage gate to them", coverageJobID, hostedRunnerCond)}
 		}
 		for _, inv := range merges {
 			cm := coverageShardsRe.FindStringSubmatch(inv)
