@@ -13,6 +13,7 @@ import (
 	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/internal/routereport"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 )
 
@@ -45,15 +46,72 @@ func TestKMSRouter_NoGuardOfItsOwn(t *testing.T) {
 func reportedUnavailable(t *testing.T, kr *KMSRouter) map[string]string {
 	t.Helper()
 	got := map[string]string{}
-	kr.RegisterRoutesReporting(mux.NewRouter(), func(service string, route *mux.Route) {
+	routereport.Mount(mux.NewRouter(), func(service string, route *mux.Route) {
 		template, err := route.GetPathTemplate()
 		if err != nil {
 			t.Fatalf("path template: %v", err)
 		}
 		methods, _ := route.GetMethods()
 		got[strings.Join(methods, ",")+" "+template] = service
-	})
+	}, kr.RegisterRoutes)
 	return got
+}
+
+// TestKMSRouter_RegisterRoutesIsTheOnlyRegistration: RegisterRoutes is the
+// router's one public registration method, and no exported method takes
+// *mux.Route values in a parameter or a callback (#2849 Codex P1:
+// RegisterRoutesReporting handed external callers the live routes). The
+// webservice's capability reporting goes through internal/routereport.
+func TestKMSRouter_RegisterRoutesIsTheOnlyRegistration(t *testing.T) {
+	routeType := reflect.TypeOf((*mux.Route)(nil))
+	var mentions func(reflect.Type) bool
+	mentions = func(tp reflect.Type) bool {
+		switch {
+		case tp == routeType:
+			return true
+		case tp.Kind() == reflect.Func:
+			for i := 0; i < tp.NumIn(); i++ {
+				if mentions(tp.In(i)) {
+					return true
+				}
+			}
+			for i := 0; i < tp.NumOut(); i++ {
+				if mentions(tp.Out(i)) {
+					return true
+				}
+			}
+		case tp.Kind() == reflect.Slice || tp.Kind() == reflect.Map:
+			return mentions(tp.Elem())
+		}
+		return false
+	}
+	rt := reflect.TypeOf(&KMSRouter{})
+	for i := 0; i < rt.NumMethod(); i++ {
+		m := rt.Method(i)
+		if strings.HasPrefix(m.Name, "RegisterRoutes") && m.Name != "RegisterRoutes" {
+			t.Errorf("KMSRouter.%s: a second public registration method", m.Name)
+		}
+		for in := 1; in < m.Type.NumIn(); in++ {
+			if mentions(m.Type.In(in)) {
+				t.Errorf("KMSRouter.%s takes %s: mounted routes reach an external caller", m.Name, m.Type.In(in))
+			}
+		}
+	}
+}
+
+// TestKMSRouter_PlainRegisterRoutesReportsNothing: a caller mounting the
+// router itself gets no report and no leftover binding on its router.
+func TestKMSRouter_PlainRegisterRoutesReportsNothing(t *testing.T) {
+	logger := logging.DefaultLogger()
+	parent := mux.NewRouter()
+	NewKMSRouter(logger, nil, nil, nil, nil, response.NewResponseWriter(logger, nil)).RegisterRoutes(parent)
+	if routereport.For(parent) != nil {
+		t.Fatal("a plain RegisterRoutes left a report callback bound")
+	}
+	if n := len(reportedUnavailable(t, NewKMSRouter(logger, nil, nil, nil, nil,
+		response.NewResponseWriter(logger, nil)))); n == 0 {
+		t.Fatal("the webservice mount reported no unavailable route with every client nil")
+	}
 }
 
 // TestKMSRouter_ExposesNoMountedRoutes: the router reports unavailable

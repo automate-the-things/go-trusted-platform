@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	bmcwebsvc "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/internal/routereport"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	restattestation "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/attestation"
@@ -1233,9 +1234,9 @@ func (v1Router *Router) kmsRoutes() {
 	// A route whose backing SDK client is not configured answers 503: the
 	// capability listing reports it disabled under that client's name, so a
 	// partially configured server offers only what it serves.
-	kmsRouter.RegisterRoutesReporting(mount, func(service string, route *mux.Route) {
+	routereport.Mount(mount, func(service string, route *mux.Route) {
 		v1Router.serviceRegistry.recordUnavailable("kms-"+service, route)
-	})
+	}, kmsRouter.RegisterRoutes)
 }
 
 func (v1Router *Router) sdnRoutes() {
