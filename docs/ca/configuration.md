@@ -400,6 +400,52 @@ webservices:
           - admin@example.com
 ```
 
+## EK Trust Anchors and the AK Root
+
+> **Status: NOT YET IN EFFECT.** Neither part below can be configured with the pinned
+> go-quicbaas v0.12.0-alpha, whose `trustedca.CAConfig` has no EK trust-anchor
+> field. Both arrive with the go-quicbaas release that exposes go-xkms
+> `TCGConfig` through its CA builder (#3069, after the go-xkms v0.49.1-alpha
+> adoption in #3035). This section records the anchor policy that the
+> configuration must follow.
+
+### EK certificate trust anchors
+
+From go-xkms v0.49.1-alpha on, the CA refuses every IAK and IDevID request when
+its EK-certificate trust-anchor set (`TCGConfig.TrustAnchors`) is empty. It does
+not fall back to a default set. The `certificate-authority` block passes the set
+to go-xkms through the go-quicbaas CA builder. The set contains:
+
+| Anchor | Why it is trusted |
+|--------|-------------------|
+| TPM manufacturer roots | They sign the EK certificates of discrete and firmware TPMs. |
+| TPM endorsement intermediate | It issues the EK certificates that the platform creates. A platform-issued EK certificate is an EK credential whose issuer is not the TPM manufacturer (TCG EK Credential Profile v2.6 §2.2). |
+| Platform intermediate (interim) | It is recorded as the platform EK anchor until the endorsement intermediate is the default EK issuer, and is then removed. |
+
+The platform root is never an anchor. An EK certificate signed directly by the
+root is refused, as is one that chains to any CA outside the set.
+
+The platform issues EK certificates only through the `endorse-01` ACME
+challenge and the platform provisioning paths. Each issuance follows a
+residency challenge.
+
+Provisioning follows TCG *TPM 2.0 Keys for Device Identity and Attestation*
+v1.10 §6.1.2:
+
+1. The EK certificate is verified against the anchor set (step 5b) before
+   MakeCredential.
+2. The IAK or IDevID certificate is issued only after ActivateCredential returns
+   the nonce (steps 6-9).
+
+### The `ak-root` endorsement
+
+The attestation verifier is seeded with an `ak-root` endorsement that names the
+platform's AK issuer. The seed is set in production code and replaces the
+test-only `reference-signer`. Without an `ak-root`, the verifier cannot check
+AKs and refuses admission. The verifier accepts only AK certificates from that
+issuer. TPM residency is verified before the verifier relies on any certificate
+that carries TCG OIDs (TCG DevID v1.10 §4).
+
 ## Revocation and Extensions
 
 There is no `revocation:`, `policy:` or `ca.database` block. Revocation
