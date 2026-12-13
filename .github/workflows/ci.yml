@@ -1235,7 +1235,7 @@ jobs:
           HS: ${{ vars.CI_HOSTED_SHARE }}
           PRIVATE: ${{ github.event.repository.private }}
           OW: 90                                              # v1.79 two-way overflow
-          RUN_D: 10   # v1.85.2 CUSTOMIZE (go-trusted-platform): a pull request run: lint, vet, image, build-go, web-e2e, integration-image and four Integration shards (#3097)
+          RUN_D: 11   # v1.85.2 CUSTOMIZE (go-trusted-platform): a full pull request run: lint, vet, image, build-go, integration-image, two web-e2e shards and four Integration legs (#3097)
           C1: ${{ vars.CI_SELF_HOSTED_BIGDISK }}
           C2: ${{ vars.CI_SELF_HOSTED_BIGDISK_DOCKER }}
           POOL: ${{ vars.CI_RUNNER_POOL }}                    # v1.64
@@ -2946,10 +2946,13 @@ jobs:
   # the same packages under the same tags (make test-race-cover), so this job
   # only merges their profiles and applies the gate (make coverage-merge):
   # the packages and statements measured are make coverage's, and
-  # TEST_UNIT_PKGS stay out of the figure. Where the shards' profiles are
-  # not to be had (a self-hosted run: ruling 862 fetches no artifact over the
-  # WAN), it runs the whole suite with coverage as before (make
-  # coverage-report).
+  # TEST_UNIT_PKGS stay out of the figure. The Race shards are hosted on
+  # every event (ruling 999), so a hosted coverage job requires all four
+  # artifacts: a failed download fails the job, and coverage-merge refuses a
+  # missing, empty or block-less profile. Only a self-hosted coverage job
+  # (ruling 862 fetches no artifact over the WAN) runs the whole suite with
+  # coverage as before (make coverage-report); the runner's image carries
+  # cpio and libssl-dev.
   coverage:
     name: Coverage [make coverage-merge, 80% gate]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}   # v1.48
@@ -2977,29 +2980,20 @@ jobs:
           cache: ${{ runner.environment != 'self-hosted' }}
           go-version: ${{ env.GO_VERSION }}
 
+      # Required on a hosted runner: no continue-on-error, so a download
+      # error fails the gate instead of choosing another measurement.
       - name: Download the Race shards' coverage profiles
         if: runner.environment == 'github-hosted'
-        continue-on-error: true
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           pattern: race-coverage-*
           path: build/coverage
           merge-multiple: true
 
-      # Every shard's profile, or none: a run whose shards ran where no
-      # artifact reaches this job measures the suite itself, below.
-      - name: Count the shards' profiles
-        id: shards
-        run: |
-          n=0
-          for i in 0 1 2 3; do
-            if [ -s "build/coverage/race-$i.out" ]; then n=$((n + 1)); fi
-          done
-          echo "profiles=$n" >> "$GITHUB_OUTPUT"
-          if [ "$n" -ne 4 ]; then echo "::warning::$n of the 4 Race shards' coverage profiles reached this job; it runs the unit suite with coverage itself"; fi
-
+      # coverage-merge checks race-0.out to race-3.out are all there, each
+      # with a coverage block, before it applies the gate.
       - name: make coverage-merge
-        if: steps.shards.outputs.profiles == '4'
+        if: runner.environment == 'github-hosted'
         # Ruling 869, as in the race job.
         env:
           GOFLAGS: -mod=readonly -buildvcs=false
@@ -3007,13 +3001,8 @@ jobs:
           scripts/ci-go-integrity.sh
           make coverage-merge COVERAGE_SHARDS=4
 
-      # cpio and libssl-dev, for the same tests as in the race job.
-      - name: Install cpio and the OpenSSL headers
-        if: runner.environment == 'github-hosted' && steps.shards.outputs.profiles != '4'
-        run: sudo apt-get update && sudo apt-get install -y cpio libssl-dev
-
-      - name: make coverage-report (no Race shard profiles)
-        if: steps.shards.outputs.profiles != '4'
+      - name: make coverage-report (a self-hosted runner, no Race shard profiles)
+        if: runner.environment != 'github-hosted'
         # Ruling 869, as in the race job.
         env:
           GOFLAGS: -mod=readonly -buildvcs=false
