@@ -442,19 +442,19 @@ func TestDeviceProfileDAO_FullProfileRoundTrip_Mock(t *testing.T) {
 			entities.DefaultEnrollmentNetwork: {
 				VLAN:       100,
 				AuthMethod: entities.AuthMethodNone,
-				Gateway:    "192.168.1.1",
+				Gateway:    "203.0.113.1",
 				DNS:        []string{"8.8.8.8", "8.8.4.4"},
 				DHCPPool: &entities.DHCPPoolConfig{
-					Network:    "192.168.1.0/24",
-					RangeStart: "192.168.1.100",
-					RangeEnd:   "192.168.1.200",
+					Network:    "203.0.113.0/24",
+					RangeStart: "203.0.113.100",
+					RangeEnd:   "203.0.113.200",
 					LeaseTime:  3600,
 				},
 				ACLs: []entities.ACLConfig{{
 					Priority: 10,
 					Protocol: "tcp",
 					SrcIP:    "any",
-					DstIP:    "192.168.1.0/24",
+					DstIP:    "203.0.113.0/24",
 					DstPort:  443,
 					Action:   "allow",
 				}},
@@ -462,8 +462,8 @@ func TestDeviceProfileDAO_FullProfileRoundTrip_Mock(t *testing.T) {
 			entities.DefaultPostEnrollmentNetwork: {
 				VLAN:       200,
 				AuthMethod: entities.AuthMethod802_1X,
-				Gateway:    "10.0.0.1",
-				DNS:        []string{"10.0.0.53"},
+				Gateway:    "198.51.100.1",
+				DNS:        []string{"198.51.100.53"},
 			},
 			entities.DefaultFailureNetwork: {
 				VLAN:       999,
