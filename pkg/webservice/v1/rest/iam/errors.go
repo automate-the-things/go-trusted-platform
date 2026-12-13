@@ -181,6 +181,18 @@ type errRuleMergeTooDeep struct{}
 
 func (errRuleMergeTooDeep) Error() string { return "nests merge keys too deeply" }
 
+// errRuleKeyNotScalar is effectiveRuleFields' answer for a rule key that is
+// not a plain scalar (an alias or a collection used as a key).
+type errRuleKeyNotScalar struct{}
+
+func (errRuleKeyNotScalar) Error() string { return "has a key that is not a plain scalar" }
+
+// errRuleMergeTooLarge is effectiveRuleFields' answer for a document whose
+// merge keys cost more than maxRuleMergeWork visits and field copies.
+type errRuleMergeTooLarge struct{}
+
+func (errRuleMergeTooLarge) Error() string { return "expands merge keys beyond the work limit" }
+
 // ErrPolicyTestNoDecision is returned when a policy test yields no
 // allow/deny decision for the submitted case: the upstream evaluation
 // failed, so the handler answers 500 with a fixed message and logs the

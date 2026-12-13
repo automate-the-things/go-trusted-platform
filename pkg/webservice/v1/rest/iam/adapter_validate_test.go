@@ -15,17 +15,21 @@ package iam
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
-// TestAdapterValidatePolicyRefusesWhatCreateRefuses: a spec CreatePolicy
-// cannot carry is answered invalid with the rule's own error, and the
-// backend is never asked to certify it; Create still refuses it.
-func TestAdapterValidatePolicyRefusesWhatCreateRefuses(t *testing.T) {
+// TestAdapterValidatePolicyDelegatesWhatCreateRefuses: a spec CreatePolicy
+// cannot carry is refused by Create with the rule's own error, while
+// Validate hands the original document to IAM and answers with its verdict.
+func TestAdapterValidatePolicyDelegatesWhatCreateRefuses(t *testing.T) {
 	cases := map[string]struct {
 		spec   string
 		reason string
@@ -77,16 +81,18 @@ func TestAdapterValidatePolicyRefusesWhatCreateRefuses(t *testing.T) {
 			client.policies.validRes = &iamsdk.ValidationResult{Valid: true}
 			adapter := NewQuicBaaSIAMAdapter(client)
 
+			_, err := adapter.CreatePolicy(context.Background(), "tenant-a", &CreatePolicyRequest{Name: "p", SpecYAML: tc.spec})
+			var invalid ErrInvalidPolicySpec
+			require.ErrorAs(t, err, &invalid, "the create guard refuses it")
+			assert.Contains(t, invalid.Reason, tc.reason)
+
+			// Validate is IAM's verdict on the original document: the
+			// flat conversion's checks are Create's, not Validate's.
 			resp, err := adapter.ValidatePolicy(context.Background(), "tenant-a", tc.spec)
 			require.NoError(t, err)
-			assert.False(t, resp.Valid)
-			require.Len(t, resp.Errors, 1)
-			assert.Contains(t, resp.Errors[0], tc.reason)
-			assert.Nil(t, client.policies.validated, "the backend is not asked about a spec Create refuses")
-
-			_, err = adapter.CreatePolicy(context.Background(), "tenant-a", &CreatePolicyRequest{Name: "p", SpecYAML: tc.spec})
-			var invalid ErrInvalidPolicySpec
-			require.ErrorAs(t, err, &invalid, "the create guard still refuses it")
+			assert.True(t, resp.Valid, "the backend's verdict is the answer")
+			require.NotNil(t, client.policies.validated, "the backend sees the document")
+			assert.Equal(t, tc.spec, string(client.policies.validated.SpecYAML))
 		})
 	}
 
@@ -151,6 +157,66 @@ spec:
 		require.ErrorAs(t, err, &invalid)
 		assert.Contains(t, invalid.Reason, "rule 1 is not a mapping")
 	})
+}
+
+
+// TestParsePolicyRulesRefusesAliasKeys: an alias used as a rule key names
+// its anchor in the node but decodes to the anchored text, so the field
+// checks and the decoder could read different fields. Such a key is
+// refused before any field is checked; an aliased empty effect never
+// reaches the allow default.
+func TestParsePolicyRulesRefusesAliasKeys(t *testing.T) {
+	for name, doc := range map[string]string{
+		"aliased effect key at the rule": "k: &priority effect\nspec:\n  rules:\n    - name: r\n      *priority : \"\"\n      actions: [read]\n",
+		"aliased key in a merged mapping": "k: &actions effect\nbase: &base\n  *actions : \"\"\nspec:\n  rules:\n    - <<: *base\n      name: r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := parsePolicyRulesFromYAML(doc)
+			var invalid ErrInvalidPolicySpec
+			require.ErrorAs(t, err, &invalid)
+			assert.Contains(t, invalid.Reason, "rule 1 has a key that is not a plain scalar")
+		})
+	}
+}
+
+// TestParsePolicyRulesBoundsMergeWork: merge keys that reference the same
+// mappings many times at every level are resolved once each (the document
+// parses), and a document whose expansion still exceeds the work bound is
+// refused rather than expanded.
+func TestParsePolicyRulesBoundsMergeWork(t *testing.T) {
+	// Each level merges the previous level ten times: unmemoised, the
+	// expansion visits 10^12 mappings.
+	var b strings.Builder
+	b.WriteString("l0: &l0\n  actions: [read]\n")
+	for i := 1; i <= 12; i++ {
+		fmt.Fprintf(&b, "l%d: &l%d\n  <<: [", i, i)
+		for j := 0; j < 10; j++ {
+			if j > 0 {
+				b.WriteString(", ")
+			}
+			fmt.Fprintf(&b, "*l%d", i-1)
+		}
+		b.WriteString("]\n")
+	}
+	b.WriteString("spec:\n  rules:\n    - <<: *l12\n      name: r\n      effect: deny\n")
+	done := make(chan error, 1)
+	go func() {
+		_, err := parsePolicyRulesFromYAML(b.String())
+		done <- err
+	}()
+	select {
+	case <-done:
+		// Refused or parsed, the expansion finished within its bound.
+	case <-time.After(5 * time.Second):
+		t.Fatal("merge expansion is not bounded")
+	}
+
+	r := newRuleFieldResolver()
+	r.work = maxRuleMergeWork
+	var n yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte("a: 1\n"), &n))
+	_, err := r.resolve(n.Content[0], 0)
+	assert.ErrorIs(t, err, errRuleMergeTooLarge{})
 }
 
 // TestTestPolicyResponseFromSDKEvaluationTime: the REST policy test

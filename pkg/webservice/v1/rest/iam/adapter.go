@@ -43,8 +43,44 @@ const maxRuleMergeDepth = 16
 // are merged in, an explicit key overriding a merged one and an earlier
 // merged mapping overriding a later one, as the YAML decoder does.
 func effectiveRuleFields(n *yaml.Node, depth int) (map[string]*yaml.Node, error) {
+	return newRuleFieldResolver().resolve(n, depth)
+}
+
+// maxRuleMergeWork bounds the field copies and node visits one policy
+// document's merge keys may cost, however often a mapping is referenced.
+const maxRuleMergeWork = 10000
+
+// ruleFieldResolver resolves rule mappings for one policy document. Each
+// mapping is resolved once and its result reused (memo), a mapping met
+// again while it is being resolved is a cycle, and every visit and field
+// copy is charged against a work budget shared by the whole document.
+type ruleFieldResolver struct {
+	memo   map[*yaml.Node]map[string]*yaml.Node
+	active map[*yaml.Node]bool
+	work   int
+}
+
+func newRuleFieldResolver() *ruleFieldResolver {
+	return &ruleFieldResolver{
+		memo:   map[*yaml.Node]map[string]*yaml.Node{},
+		active: map[*yaml.Node]bool{},
+	}
+}
+
+func (r *ruleFieldResolver) charge(n int) error {
+	r.work += n
+	if r.work > maxRuleMergeWork {
+		return errRuleMergeTooLarge{}
+	}
+	return nil
+}
+
+func (r *ruleFieldResolver) resolve(n *yaml.Node, depth int) (map[string]*yaml.Node, error) {
 	if depth > maxRuleMergeDepth {
 		return nil, errRuleMergeTooDeep{}
+	}
+	if err := r.charge(1); err != nil {
+		return nil, err
 	}
 	for n != nil && n.Kind == yaml.AliasNode {
 		n = n.Alias
@@ -52,11 +88,25 @@ func effectiveRuleFields(n *yaml.Node, depth int) (map[string]*yaml.Node, error)
 	if n == nil || n.Kind != yaml.MappingNode {
 		return nil, errRuleNotMapping{}
 	}
+	if fields, ok := r.memo[n]; ok {
+		return fields, nil
+	}
+	if r.active[n] {
+		return nil, errRuleMergeTooDeep{}
+	}
+	r.active[n] = true
+	defer delete(r.active, n)
 	explicit := make(map[string]*yaml.Node, len(n.Content)/2)
 	merged := map[string]*yaml.Node{}
 	for k := 0; k+1 < len(n.Content); k += 2 {
 		key, val := n.Content[k], n.Content[k+1]
-		if key.Kind != yaml.ScalarNode || key.ShortTag() != "!!merge" {
+		// A key must be a plain scalar: an alias key's Value is its anchor
+		// name, not the text the decoder reads, so the field checks and
+		// the decoder could disagree about which field the rule sets.
+		if key.Kind != yaml.ScalarNode {
+			return nil, errRuleKeyNotScalar{}
+		}
+		if key.ShortTag() != "!!merge" {
 			explicit[key.Value] = val
 			continue
 		}
@@ -68,8 +118,11 @@ func effectiveRuleFields(n *yaml.Node, depth int) (map[string]*yaml.Node, error)
 			sources = val.Content
 		}
 		for _, src := range sources {
-			fields, err := effectiveRuleFields(src, depth+1)
+			fields, err := r.resolve(src, depth+1)
 			if err != nil {
+				return nil, err
+			}
+			if err := r.charge(len(fields)); err != nil {
 				return nil, err
 			}
 			for name, v := range fields {
@@ -79,9 +132,13 @@ func effectiveRuleFields(n *yaml.Node, depth int) (map[string]*yaml.Node, error)
 			}
 		}
 	}
+	if err := r.charge(len(explicit)); err != nil {
+		return nil, err
+	}
 	for name, v := range explicit {
 		merged[name] = v
 	}
+	r.memo[n] = merged
 	return merged, nil
 }
 
@@ -136,11 +193,12 @@ func parsePolicyRulesFromYAML(specYAML string) ([]iamsdk.Rule, error) {
 		return nil, nil
 	}
 	src := make([]yamlRule, 0, len(nodes))
+	resolver := newRuleFieldResolver()
 	for i := range nodes {
 		n := &nodes[i]
 		// Aliases and merge keys are resolved first, so the checks below
 		// see the rule's effective fields, as the decoder does.
-		fields, err := effectiveRuleFields(n, 0)
+		fields, err := resolver.resolve(n, 0)
 		if err != nil {
 			return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf("rule %d %s", i+1, err.Error())}
 		}
@@ -623,17 +681,10 @@ func (a *QuicBaaSIAMAdapter) DeletePolicy(ctx context.Context, tenantID, policyN
 }
 
 func (a *QuicBaaSIAMAdapter) ValidatePolicy(ctx context.Context, tenantID, specYAML string) (*ValidatePolicyResponse, error) {
-	// A document CreatePolicy would refuse (a rule with subjects, when or
-	// unless clauses, an unknown key or effect) is not valid here either:
-	// the same representability checks run first and their rule error is
-	// the answer, so Validate never passes a spec Create cannot carry.
-	if _, err := parsePolicyRulesFromYAML(specYAML); err != nil {
-		var invalid ErrInvalidPolicySpec
-		if errors.As(err, &invalid) {
-			return &ValidatePolicyResponse{Valid: false, Errors: []string{invalid.Reason}}, nil
-		}
-		return nil, err
-	}
+	// IAM validates the original document: the flat CreatePolicy
+	// conversion's representability checks stay on creation, so a policy
+	// IAM accepts (role-scoped subjects, conditions) gets IAM's verdict
+	// here, as it does over gRPC.
 	policy := &iamsdk.Policy{
 		TenantID: tenantID,
 		SpecYAML: []byte(specYAML),
