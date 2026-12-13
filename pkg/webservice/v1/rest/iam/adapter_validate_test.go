@@ -218,6 +218,62 @@ func TestParsePolicyRulesBoundsMergeWork(t *testing.T) {
 	assert.ErrorIs(t, err, errRuleMergeTooLarge{})
 }
 
+
+// TestParsePolicyRulesMergeKeyAsDecoderReadsIt: a key tagged !!merge whose
+// text is not "<<" is an ordinary key to the decoder, so the field checks
+// must not merge its value: the rule's effect would be checked as deny and
+// decoded as the omitted allow default.
+func TestParsePolicyRulesMergeKeyAsDecoderReadsIt(t *testing.T) {
+	_, err := parsePolicyRulesFromYAML("spec:\n  rules:\n    - name: r\n      !!merge foo: {effect: deny}\n      actions: [read]\n")
+	var invalid ErrInvalidPolicySpec
+	require.ErrorAs(t, err, &invalid)
+	assert.Contains(t, invalid.Reason, `rule 1 has unknown field "foo"`)
+
+	t.Run("an explicitly tagged <<", func(t *testing.T) {
+		rules, err := parsePolicyRulesFromYAML("d: &d {effect: deny}\nspec:\n  rules:\n    - name: r\n      !!merge <<: *d\n")
+		require.NoError(t, err)
+		require.Len(t, rules, 1)
+		assert.Equal(t, iamsdk.EffectDeny, rules[0].Effect)
+	})
+}
+
+// TestParsePolicyRulesBoundsDecodeExpansion: the decoder expands a rule
+// value's aliases at every use. That expansion is charged to the
+// document's work limit, for one rule and summed across rules, rather
+// than left to the decoder's own per-rule alias guard.
+func TestParsePolicyRulesBoundsDecodeExpansion(t *testing.T) {
+	laughs := func(levels int) string {
+		var b strings.Builder
+		b.WriteString("l0: &l0 [x, x, x, x, x, x, x, x, x, x]\n")
+		for i := 1; i <= levels; i++ {
+			fmt.Fprintf(&b, "l%d: &l%d [", i, i)
+			for j := 0; j < 10; j++ {
+				if j > 0 {
+					b.WriteString(", ")
+				}
+				fmt.Fprintf(&b, "*l%d", i-1)
+			}
+			b.WriteString("]\n")
+		}
+		return b.String()
+	}
+	for name, doc := range map[string]string{
+		"one rule":   laughs(4) + "spec:\n  rules:\n    - name: r\n      when: *l4\n",
+		// Each rule's expansion (fifty aliases of a hundred values, beside
+		// enough values of its own) is within the decoder's own alias
+		// guard; together the rules' expansions are not.
+		"many rules": "w0: &w0 [" + strings.Repeat("x, ", 99) + "x]\nw1: &w1 [" + strings.Repeat("*w0, ", 49) + "*w0]\n" +
+			"spec:\n  rules:\n" + strings.Repeat("    - name: r\n      unless: ["+strings.Repeat("y, ", 79)+"y]\n      when: *w1\n", 25),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := parsePolicyRulesFromYAML(doc)
+			var invalid ErrInvalidPolicySpec
+			require.ErrorAs(t, err, &invalid)
+			assert.Contains(t, invalid.Reason, "beyond the work limit")
+		})
+	}
+}
+
 // TestTestPolicyResponseFromSDKEvaluationTime: the REST policy test
 // reports the case's evaluation time, as the daemon's gRPC mapper does.
 func TestTestPolicyResponseFromSDKEvaluationTime(t *testing.T) {

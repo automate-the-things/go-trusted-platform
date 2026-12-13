@@ -35,9 +35,11 @@ import (
 // keys.
 const maxRuleMergeDepth = 16
 
-// maxRuleMergeWork bounds the field copies and node visits one policy
-// document's merge keys may cost, however often a mapping is referenced.
-const maxRuleMergeWork = 10000
+// maxRuleMergeWork bounds the work one policy document's rules may cost:
+// the field copies and node visits of their merge keys, however often a
+// mapping is referenced, and every node the decoder visits when it expands
+// a rule's aliases and merge keys.
+const maxRuleMergeWork = 100000
 
 // ruleFieldResolver resolves rule mappings for one policy document. Each
 // mapping is resolved once and its result reused (memo), a mapping met
@@ -95,7 +97,7 @@ func (r *ruleFieldResolver) resolve(n *yaml.Node, depth int) (map[string]*yaml.N
 		if key.Kind != yaml.ScalarNode {
 			return nil, errRuleKeyNotScalar{}
 		}
-		if key.ShortTag() != "!!merge" {
+		if !isMergeKey(key) {
 			explicit[key.Value] = val
 			continue
 		}
@@ -133,6 +135,38 @@ func (r *ruleFieldResolver) resolve(n *yaml.Node, depth int) (map[string]*yaml.N
 
 // emptyScalar reports whether n (an alias followed) is a null or an empty
 // scalar.
+// isMergeKey reports whether key is a merge key as the yaml.v3 decoder
+// reads one: the plain text "<<", untagged or tagged !!merge. A key tagged
+// !!merge with any other text is an ordinary key to the decoder, so it must
+// be one here too, or the field checks would see fields the rule does not
+// set.
+func isMergeKey(key *yaml.Node) bool {
+	return key.Kind == yaml.ScalarNode && key.Value == "<<" &&
+		(key.Tag == "" || key.Tag == "!" || key.ShortTag() == "!!merge")
+}
+
+// chargeExpansion charges one unit of work for every node the decoder
+// visits when it decodes n: an alias is expanded at each use and a merged
+// mapping is decoded again at each merge, so the walk follows aliases
+// without memo, as the decoder does, and stops at the work limit.
+func (r *ruleFieldResolver) chargeExpansion(n *yaml.Node) error {
+	if n == nil {
+		return nil
+	}
+	if err := r.charge(1); err != nil {
+		return err
+	}
+	if n.Kind == yaml.AliasNode {
+		return r.chargeExpansion(n.Alias)
+	}
+	for _, c := range n.Content {
+		if err := r.chargeExpansion(c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func emptyScalar(n *yaml.Node) bool {
 	for n != nil && n.Kind == yaml.AliasNode {
 		n = n.Alias
@@ -206,6 +240,11 @@ func parsePolicyRulesFromYAML(specYAML string) ([]iamsdk.Rule, error) {
 		if ev, ok := fields["effect"]; ok && emptyScalar(ev) {
 			return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf(
 				"rule %d has an empty effect; the effect must be allow or deny", i+1)}
+		}
+		// The decoder expands the rule's aliases and merge keys afresh;
+		// that expansion is charged to the document's work limit first.
+		if err := resolver.chargeExpansion(n); err != nil {
+			return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf("rule %d %s", i+1, err.Error())}
 		}
 		var r yamlRule
 		if err := n.Decode(&r); err != nil {

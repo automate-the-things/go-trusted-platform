@@ -191,7 +191,7 @@ func (errRuleKeyNotScalar) Error() string { return "has a key that is not a plai
 // merge keys cost more than maxRuleMergeWork visits and field copies.
 type errRuleMergeTooLarge struct{}
 
-func (errRuleMergeTooLarge) Error() string { return "expands merge keys beyond the work limit" }
+func (errRuleMergeTooLarge) Error() string { return "expands aliases or merge keys beyond the work limit" }
 
 // ErrPolicyTestNoDecision is returned when a policy test yields no
 // allow/deny decision for the submitted case: the upstream evaluation
