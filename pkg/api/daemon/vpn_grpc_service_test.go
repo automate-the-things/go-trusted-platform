@@ -437,7 +437,6 @@ func TestBuildVPNControlPlaneFrom_UnstartedFactory(t *testing.T) {
 		"a factory without a started platform store has no control plane")
 }
 
-
 // The default deployment: a started factory with the embedded transport, as
 // the daemon builds it. The control plane opens its store through the
 // factory's SDK client (the one with the embedded qrdb wiring) and serves
