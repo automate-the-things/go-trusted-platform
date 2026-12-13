@@ -26,6 +26,22 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
+// stubPeerChecker records the certificate principal it is asked about and
+// answers a fixed verdict. It lives in this untagged file so every tag set
+// that builds the package tests has it (auth_test.go is codec_msgpack only).
+type stubPeerChecker struct {
+	allowed bool
+	err     error
+	asked   *platformtoken.AuthorizedContext
+	calls   int
+}
+
+func (c *stubPeerChecker) CheckPeerPermission(_ context.Context, authCtx *platformtoken.AuthorizedContext, _, _ string) (bool, error) {
+	c.asked = authCtx
+	c.calls++
+	return c.allowed, c.err
+}
+
 // peerAuthenticatorStub is a PeerAuthenticator test double.
 type peerAuthenticatorStub struct {
 	authCtx  *platformtoken.AuthorizedContext
@@ -51,7 +67,10 @@ func TestAuthenticateRequest_PeerAuthenticator_AttachesPrincipal(t *testing.T) {
 	leaf := &x509.Certificate{Raw: []byte("leaf")}
 	want := &platformtoken.AuthorizedContext{Subject: "admin", Scopes: []string{"*:*"}}
 	stub := &peerAuthenticatorStub{authCtx: want}
-	mw := NewAuthMiddleware(WithQUICPeerAuthenticator(stub), WithQUICRequireAuth(true))
+	// The peer checker (the IAM PEP in the daemon) decides the certificate
+	// principal; its wildcard scope does not (#2016).
+	mw := NewAuthMiddleware(WithQUICPeerAuthenticator(stub), WithQUICRequireAuth(true),
+		WithQUICPeerAuthorizationChecker(&stubPeerChecker{allowed: true}))
 
 	ctx, resp := mw.AuthenticateRequest(peerContext(&tls.ConnectionState{
 		VerifiedChains: [][]*x509.Certificate{{leaf}},
@@ -68,6 +87,45 @@ func TestAuthenticateRequest_PeerAuthenticator_AttachesPrincipal(t *testing.T) {
 	}
 	if resp := AuthorizeSubOpcode(ctx, PIVSubOpcodePermissions, quicwire.PIVSubGenerate); resp != nil {
 		t.Errorf("authenticated operator refused: status=%d payload=%s", resp.Status, resp.Payload)
+	}
+}
+
+// TestGuardRequest_PeerDecisionReusedBySubOpcode checks that a phase-3.5
+// handler's AuthorizeSubOpcode reuses the decision GuardRequest made for the
+// same sub-opcode instead of asking the PEP a second time, and still asks it
+// for a permission GuardRequest did not decide (#2082 review).
+func TestGuardRequest_PeerDecisionReusedBySubOpcode(t *testing.T) {
+	leaf := &x509.Certificate{Raw: []byte("leaf")}
+	stub := &peerAuthenticatorStub{authCtx: &platformtoken.AuthorizedContext{Subject: "7001", TenantID: "acme"}}
+	checker := &stubPeerChecker{allowed: true}
+	mw := NewAuthMiddleware(WithQUICPeerAuthenticator(stub), WithQUICRequireAuth(true),
+		WithQUICPeerAuthorizationChecker(checker))
+
+	ctx, resp := mw.GuardRequest(peerContext(&tls.ConnectionState{
+		VerifiedChains: [][]*x509.Certificate{{leaf}},
+	}), &quicwire.Request{Opcode: quicwire.OpPIVCategory, Payload: []byte{quicwire.PIVSubGenerate}})
+	if resp != nil {
+		t.Fatalf("guard refused: status=%d payload=%s", resp.Status, resp.Payload)
+	}
+	if checker.calls != 1 {
+		t.Fatalf("GuardRequest asked the PEP %d times, want 1", checker.calls)
+	}
+	if resp := AuthorizeSubOpcode(ctx, PIVSubOpcodePermissions, quicwire.PIVSubGenerate); resp != nil {
+		t.Fatalf("decided sub-opcode refused: status=%d payload=%s", resp.Status, resp.Payload)
+	}
+	if checker.calls != 1 {
+		t.Errorf("AuthorizeSubOpcode asked the PEP again for the decided permission: %d calls", checker.calls)
+	}
+
+	// A permission GuardRequest did not decide is still asked, and a denial
+	// there refuses.
+	other := map[byte]OpcodePermission{1: {Resource: "device", Action: "delete"}}
+	checker.allowed = false
+	if resp := AuthorizeSubOpcode(ctx, other, 1); resp == nil {
+		t.Error("an undecided permission was allowed without the PEP")
+	}
+	if checker.calls != 2 {
+		t.Errorf("undecided permission: PEP calls = %d, want 2", checker.calls)
 	}
 }
 

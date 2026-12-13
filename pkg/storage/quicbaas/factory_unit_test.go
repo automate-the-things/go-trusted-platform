@@ -52,7 +52,7 @@ func TestNewFactory_EmbeddedMode(t *testing.T) {
 }
 
 func TestNewFactory_RemoteModeGRPC(t *testing.T) {
-	cfg := RemoteConfig(TransportGRPC, "localhost:10443")
+	cfg := remoteTLSTestConfig(TransportGRPC, "localhost:10443")
 	logger := logging.DefaultLogger()
 
 	factory, err := NewFactory(cfg, logger, nil)
@@ -71,7 +71,7 @@ func TestNewFactory_RemoteModeGRPC(t *testing.T) {
 }
 
 func TestNewFactory_RemoteModeREST(t *testing.T) {
-	cfg := RemoteConfig(TransportREST, "http://localhost:8443")
+	cfg := remoteTLSTestConfig(TransportREST, "http://localhost:8443")
 	logger := logging.DefaultLogger()
 
 	factory, err := NewFactory(cfg, logger, nil)
@@ -90,7 +90,7 @@ func TestNewFactory_RemoteModeREST(t *testing.T) {
 }
 
 func TestNewFactory_RemoteModeQUIC(t *testing.T) {
-	cfg := RemoteConfig(TransportQUIC, "localhost:9444")
+	cfg := remoteTLSTestConfig(TransportQUIC, "localhost:9444")
 	logger := logging.DefaultLogger()
 
 	factory, err := NewFactory(cfg, logger, nil)
@@ -180,7 +180,7 @@ func TestFactory_DataDir_Embedded(t *testing.T) {
 }
 
 func TestFactory_DataDir_Remote(t *testing.T) {
-	cfg := RemoteConfig(TransportGRPC, "localhost:10443")
+	cfg := remoteTLSTestConfig(TransportGRPC, "localhost:10443")
 	logger := logging.DefaultLogger()
 
 	factory, err := NewFactory(cfg, logger, nil)
@@ -203,7 +203,7 @@ func TestFactory_QuicBaaSClient(t *testing.T) {
 }
 
 func TestFactory_QuicBaaSClient_Remote(t *testing.T) {
-	cfg := RemoteConfig(TransportGRPC, "localhost:10443")
+	cfg := remoteTLSTestConfig(TransportGRPC, "localhost:10443")
 	logger := logging.DefaultLogger()
 
 	factory, err := NewFactory(cfg, logger, nil)
@@ -262,17 +262,17 @@ func TestFactory_TransportTypes(t *testing.T) {
 		},
 		{
 			name:      "grpc",
-			config:    RemoteConfig(TransportGRPC, "localhost:10443"),
+			config:    remoteTLSTestConfig(TransportGRPC, "localhost:10443"),
 			transport: TransportGRPC,
 		},
 		{
 			name:      "rest",
-			config:    RemoteConfig(TransportREST, "http://localhost:8443"),
+			config:    remoteTLSTestConfig(TransportREST, "http://localhost:8443"),
 			transport: TransportREST,
 		},
 		{
 			name:      "quic",
-			config:    RemoteConfig(TransportQUIC, "localhost:9444"),
+			config:    remoteTLSTestConfig(TransportQUIC, "localhost:9444"),
 			transport: TransportQUIC,
 		},
 		{
@@ -315,7 +315,7 @@ func TestFactory_IsEmbedded_Values(t *testing.T) {
 			case TransportUnix:
 				cfg = UnixSocketConfig("/var/run/test.sock")
 			default:
-				cfg = RemoteConfig(tt.transport, "localhost:10443")
+				cfg = remoteTLSTestConfig(tt.transport, "localhost:10443")
 			}
 
 			logger := logging.DefaultLogger()
@@ -362,7 +362,7 @@ func TestFactory_SetCA_ClosedReturnsError(t *testing.T) {
 // nil) when the factory is in remote transport mode because the remote server
 // manages its own CA.
 func TestFactory_SetCA_RemoteModeNoOp(t *testing.T) {
-	cfg := RemoteConfig(TransportGRPC, "localhost:10443")
+	cfg := remoteTLSTestConfig(TransportGRPC, "localhost:10443")
 	logger := logging.DefaultLogger()
 
 	factory, err := NewFactory(cfg, logger, nil)

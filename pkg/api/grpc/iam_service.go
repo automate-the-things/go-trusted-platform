@@ -1503,6 +1503,29 @@ func iamUserToProto(user *IAMUserResponse) *platformv1.IAMUser {
 		Attributes: user.Attributes,
 		CreatedAt:  timestamppb.New(time.Unix(user.CreatedAt, 0)),
 		UpdatedAt:  timestamppb.New(time.Unix(user.UpdatedAt, 0)),
+		Lifecycle:  iamUserLifecycle(user),
+		Status:     user.Status,
+	}
+}
+
+// iamUserLifecycle returns the user's stored lifecycle, or, when only the
+// status is stored, the lifecycle derived from it: the same rule as the REST
+// encoder (userLifecycle in pkg/webservice/v1/rest/iam).
+func iamUserLifecycle(user *IAMUserResponse) string {
+	if user.Lifecycle != "" {
+		return user.Lifecycle
+	}
+	switch user.Status {
+	case "active":
+		return "active"
+	case "suspended":
+		return "suspended"
+	case "pending_verification":
+		return "pending"
+	case "deleted":
+		return "deleting"
+	default:
+		return ""
 	}
 }
 

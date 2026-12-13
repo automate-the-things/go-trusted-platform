@@ -178,6 +178,7 @@ func TestValidate_GRPCTransport_Success(t *testing.T) {
 	config := &Config{
 		Transport:      TransportGRPC,
 		Address:        "localhost:9000",
+		TLSCACert:      "/etc/quicbaas/ca.crt",
 		RequestTimeout: 5 * time.Second,
 	}
 	err := config.Validate()
@@ -189,6 +190,7 @@ func TestValidate_RESTTransport_Success(t *testing.T) {
 	config := &Config{
 		Transport:      TransportREST,
 		Address:        "http://localhost:8080",
+		TLSCACert:      "/etc/quicbaas/ca.crt",
 		RequestTimeout: 5 * time.Second,
 	}
 	err := config.Validate()

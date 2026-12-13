@@ -965,6 +965,89 @@ func TestUpdateUser_Success(t *testing.T) {
 	assert.Equal(t, "Updated Name", payload.Name)
 }
 
+// userLifecycleCases are stored users and the lifecycle and status every
+// REST reply must carry for them (#2016): a certificate peer whose user
+// arrives with neither is refused as not active, so the server never drops
+// them. A user with only the SDK's coarser status gets the lifecycle it
+// names.
+var userLifecycleCases = []struct {
+	name          string
+	stored        iamsdk.User
+	wantLifecycle string
+	wantStatus    string
+}{
+	{name: "lifecycle and status", stored: iamsdk.User{Lifecycle: "locked", Status: iamsdk.UserStatusActive}, wantLifecycle: "locked", wantStatus: "active"},
+	{name: "lifecycle only", stored: iamsdk.User{Lifecycle: "active"}, wantLifecycle: "active"},
+	{name: "status only", stored: iamsdk.User{Status: iamsdk.UserStatusSuspended}, wantLifecycle: "suspended", wantStatus: "suspended"},
+	{name: "pending verification", stored: iamsdk.User{Status: iamsdk.UserStatusPendingVerification}, wantLifecycle: "pending", wantStatus: "pending_verification"},
+	{name: "deleted", stored: iamsdk.User{Status: iamsdk.UserStatusDeleted}, wantLifecycle: "deleting", wantStatus: "deleted"},
+}
+
+// TestUserReplies_CarryLifecycle pins that get, list, create and update all
+// return the stored user's lifecycle and status.
+func TestUserReplies_CarryLifecycle(t *testing.T) {
+	t.Parallel()
+	for _, tc := range userLifecycleCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stored := func(tenantID, userID string) *iamsdk.User {
+				u := tc.stored
+				u.ID, u.TenantID, u.Email = userID, tenantID, "ops@example.com"
+				return &u
+			}
+			iamClient := &mockIAMClient{
+				getUserFn: func(ctx context.Context, tenantID, userID string) (*iamsdk.User, error) {
+					return stored(tenantID, userID), nil
+				},
+				createUserFn: func(ctx context.Context, tenantID string, req *iamsdk.CreateUserRequest) (*iamsdk.User, error) {
+					return stored(tenantID, "user-123"), nil
+				},
+				updateUserFn: func(ctx context.Context, tenantID, userID string, req *iamsdk.UpdateUserRequest) (*iamsdk.User, error) {
+					return stored(tenantID, userID), nil
+				},
+				listUsersFn: func(ctx context.Context, tenantID string, req *iamsdk.ListUsersRequest) (*iamsdk.ListUsersResponse, error) {
+					return &iamsdk.ListUsersResponse{Users: []iamsdk.User{*stored(tenantID, "user-123")}}, nil
+				},
+			}
+			vars := map[string]string{"tenant": "tenant-1", "id": "user-123"}
+			path := "/api/v1/iam/tenants/tenant-1/users/user-123"
+
+			check := func(t *testing.T, writer *mockHttpWriter) {
+				t.Helper()
+				require.Equal(t, http.StatusOK, writer.lastStatus)
+				payload, ok := writer.lastPayload.(UserResponse)
+				require.True(t, ok)
+				assert.Equal(t, tc.wantLifecycle, payload.Lifecycle)
+				assert.Equal(t, tc.wantStatus, payload.Status)
+			}
+
+			handlers, writer := newTestHandlers(iamClient, &mockPEPClient{})
+			handlers.GetUser(httptest.NewRecorder(), createRequestWithVars(http.MethodGet, path, nil, vars))
+			check(t, writer)
+
+			handlers, writer = newTestHandlers(iamClient, &mockPEPClient{})
+			handlers.CreateUser(httptest.NewRecorder(), createRequestWithVars(http.MethodPost,
+				"/api/v1/iam/tenants/tenant-1/users", CreateUserRequest{Email: "ops@example.com"}, vars))
+			check(t, writer)
+
+			handlers, writer = newTestHandlers(iamClient, &mockPEPClient{})
+			handlers.UpdateUser(httptest.NewRecorder(), createRequestWithVars(http.MethodPut, path,
+				UpdateUserRequest{Name: "Ops"}, vars))
+			check(t, writer)
+
+			handlers, writer = newTestHandlers(iamClient, &mockPEPClient{})
+			handlers.ListUsers(httptest.NewRecorder(), createRequestWithVars(http.MethodGet,
+				"/api/v1/iam/tenants/tenant-1/users", nil, vars))
+			require.Equal(t, http.StatusOK, writer.lastStatus)
+			reply := &platformv1.ListIAMUsersResponse{}
+			decodeProtoReply(t, writer, reply)
+			require.Len(t, reply.GetUsers(), 1)
+			assert.Equal(t, tc.wantLifecycle, reply.GetUsers()[0].GetLifecycle())
+			assert.Equal(t, tc.wantStatus, reply.GetUsers()[0].GetStatus())
+		})
+	}
+}
+
 func TestUpdateUser_NotFound(t *testing.T) {
 	t.Parallel()
 	iamClient := &mockIAMClient{
