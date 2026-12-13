@@ -13,10 +13,11 @@
 
 //go:build integration
 
-// Owner ruling 1234 approves this table for four operations; the Tenant
-// approved a fifth, quicbaas.Secrets/UpdateStatus, on 2026-11-26. No others;
-// a row that starts passing fails the gate; delete this file and its call
-// sites with the go-quicbaas tag that routes them.
+// Owner ruling 1234 approved this table for four operations and the Tenant
+// a fifth on 2026-11-26. go-quicbaas v0.16.2 routes IAM role assignment and
+// secret rotation and status, so one row is left: a row that starts passing
+// fails the gate; delete this file and its call sites with the go-quicbaas
+// tag that routes it.
 
 package helpers
 
@@ -25,14 +26,10 @@ import (
 	"testing"
 )
 
-// The five go-quicbaas methods the embedded transport does not route at the
-// pinned tag (owner ruling 1234 and the Tenant's 2026-11-26 fifth row).
+// The go-quicbaas method the embedded transport does not route at the
+// pinned tag (owner ruling 1234).
 const (
-	MethodIAMUserAssignRole   = "quicbaas.IAM.User/AssignRole"
-	MethodIAMUserRevokeRole   = "quicbaas.IAM.User/RevokeRole"
-	MethodIAMGroupAddMember   = "quicbaas.IAM.Group/AddMember"
-	MethodSecretsRotate       = "quicbaas.Secrets/Rotate"
-	MethodSecretsUpdateStatus = "quicbaas.Secrets/UpdateStatus"
+	MethodIAMGroupAddMember = "quicbaas.IAM.Group/AddMember"
 )
 
 // KnownGapsRemovedBy names the change that deletes the table.
@@ -44,33 +41,13 @@ type KnownGapRow struct {
 	RemovedBy string
 }
 
-// KnownGaps is the ruling-1234 table: exactly these five rows, no others.
+// KnownGaps is the ruling-1234 table: exactly this one row, no others.
 var KnownGaps = map[string]KnownGapRow{
-	MethodIAMUserAssignRole: {
-		Reason:    "the embedded transport has no quicbaas.IAM.User route at the pinned go-quicbaas tag",
-		RemovedBy: KnownGapsRemovedBy,
-	},
-	MethodIAMUserRevokeRole: {
-		Reason:    "the embedded transport has no quicbaas.IAM.User route at the pinned go-quicbaas tag",
-		RemovedBy: KnownGapsRemovedBy,
-	},
 	MethodIAMGroupAddMember: {
 		Reason:    "the embedded transport has no quicbaas.IAM.Group route at the pinned go-quicbaas tag",
 		RemovedBy: KnownGapsRemovedBy,
 	},
-	MethodSecretsRotate: {
-		Reason:    "the embedded transport does not route secret rotation at the pinned go-quicbaas tag (" + SecretsSDKGapIssue + ")",
-		RemovedBy: KnownGapsRemovedBy,
-	},
-	MethodSecretsUpdateStatus: {
-		Reason:    "the embedded transport does not route secret status updates at the pinned go-quicbaas tag (" + SecretsUpdateStatusGapIssue + ")",
-		RemovedBy: KnownGapsRemovedBy,
-	},
 }
-
-// SecretsUpdateStatusGapIssue is the go-quicbaas issue for the missing
-// embedded quicbaas.Secrets/UpdateStatus route.
-const SecretsUpdateStatusGapIssue = "go-quicbaas #1544"
 
 // knownGapAdapters are the adapters that reach the embedded transport.
 var knownGapAdapters = map[string]bool{"Unix": true, "CLI": true, "gRPC-UDS": true}
@@ -83,7 +60,7 @@ var knownGapAdapters = map[string]bool{"Unix": true, "CLI": true, "gRPC-UDS": tr
 func KnownGap(t testing.TB, adapter, method string, err error) bool {
 	t.Helper()
 	if _, ok := KnownGaps[method]; !ok {
-		t.Errorf("%s is not in helpers.KnownGaps: ruling 1234 and the Tenant approve only five rows", method)
+		t.Errorf("%s is not in helpers.KnownGaps: ruling 1234 approves only the rows in the table", method)
 		return false
 	}
 	if !knownGapAdapters[adapter] {

@@ -29,15 +29,11 @@ func (r *recordingTB) Errorf(format string, args ...any) {
 }
 
 var knownGapMethods = []string{
-	MethodIAMUserAssignRole,
-	MethodIAMUserRevokeRole,
 	MethodIAMGroupAddMember,
-	MethodSecretsRotate,
-	MethodSecretsUpdateStatus,
 }
 
 func TestKnownGap_UnknownMethodOnEmbeddedSkips(t *testing.T) {
-	unixErr := errors.New("rpc error: code = Internal desc = UNIMPLEMENTED: embedded: unknown method: quicbaas.IAM.User/AssignRole")
+	unixErr := errors.New("rpc error: code = Internal desc = UNIMPLEMENTED: embedded: unknown method: quicbaas.IAM.Group/AddMember")
 	cliErr := fmt.Errorf("CLI command failed: exit status 1\nstderr: Error: %v", unixErr)
 	cases := []struct {
 		adapter string
@@ -49,23 +45,12 @@ func TestKnownGap_UnknownMethodOnEmbeddedSkips(t *testing.T) {
 	}
 	for _, tc := range cases {
 		rec := &recordingTB{TB: t}
-		if !KnownGap(rec, tc.adapter, MethodIAMUserAssignRole, tc.err) {
+		if !KnownGap(rec, tc.adapter, MethodIAMGroupAddMember, tc.err) {
 			t.Errorf("%s: KnownGap = false, want true for %v", tc.adapter, tc.err)
 		}
 		if len(rec.failures) != 0 {
 			t.Errorf("%s: recorded failures %q, want none", tc.adapter, rec.failures)
 		}
-	}
-}
-
-func TestKnownGap_SecretsRotateUnimplementedSkips(t *testing.T) {
-	err := errors.New("rpc error: code = Unimplemented desc = secret rotation failed: UNIMPLEMENTED: embedded: unknown method: quicbaas.Secrets/Rotate")
-	rec := &recordingTB{TB: t}
-	if !KnownGap(rec, "Unix", MethodSecretsRotate, err) {
-		t.Fatalf("KnownGap = false, want true for %v", err)
-	}
-	if len(rec.failures) != 0 {
-		t.Fatalf("recorded failures %q, want none", rec.failures)
 	}
 }
 
@@ -93,7 +78,7 @@ func TestKnownGap_OtherErrorIsNotMasked(t *testing.T) {
 		errors.New("rpc error: code = Internal desc = UNIMPLEMENTED: embedded: unknown method: quicbaas.IAM.PEP/Check"),
 	} {
 		rec := &recordingTB{TB: t}
-		if KnownGap(rec, "Unix", MethodIAMUserAssignRole, err) {
+		if KnownGap(rec, "Unix", MethodIAMGroupAddMember, err) {
 			t.Errorf("KnownGap = true for %v, want false", err)
 		}
 		if len(rec.failures) != 0 {
@@ -103,13 +88,13 @@ func TestKnownGap_OtherErrorIsNotMasked(t *testing.T) {
 }
 
 func TestKnownGap_NonEmbeddedAdapterIsNotMasked(t *testing.T) {
-	err := errors.New("rpc error: code = Internal desc = UNIMPLEMENTED: embedded: unknown method: quicbaas.IAM.User/AssignRole")
+	err := errors.New("rpc error: code = Internal desc = UNIMPLEMENTED: embedded: unknown method: quicbaas.IAM.Group/AddMember")
 	for _, adapter := range []string{"REST", "gRPC", "QUIC", "MCP"} {
 		rec := &recordingTB{TB: t}
-		if KnownGap(rec, adapter, MethodIAMUserAssignRole, err) {
+		if KnownGap(rec, adapter, MethodIAMGroupAddMember, err) {
 			t.Errorf("%s: KnownGap = true, want false", adapter)
 		}
-		if KnownGap(rec, adapter, MethodIAMUserAssignRole, nil) {
+		if KnownGap(rec, adapter, MethodIAMGroupAddMember, nil) {
 			t.Errorf("%s: KnownGap(nil) = true, want false", adapter)
 		}
 		if len(rec.failures) != 0 {
@@ -129,9 +114,9 @@ func TestKnownGap_UnlistedMethodFails(t *testing.T) {
 	}
 }
 
-func TestKnownGaps_ExactlyTheFiveRulingRows(t *testing.T) {
-	if len(KnownGaps) != 5 {
-		t.Fatalf("len(KnownGaps) = %d, want 5 (ruling 1234 and the Tenant's fifth row)", len(KnownGaps))
+func TestKnownGaps_ExactlyTheRemainingRulingRows(t *testing.T) {
+	if len(KnownGaps) != len(knownGapMethods) {
+		t.Fatalf("len(KnownGaps) = %d, want %d (the ruling 1234 rows still open)", len(KnownGaps), len(knownGapMethods))
 	}
 	for _, method := range knownGapMethods {
 		row, ok := KnownGaps[method]
