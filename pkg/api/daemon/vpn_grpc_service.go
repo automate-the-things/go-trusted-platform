@@ -69,34 +69,40 @@ func NewVPNGRPCService(logger *logging.Logger, backend VPNBackend) *VPNGRPCServi
 	return &VPNGRPCService{logger: logger, backend: backend}
 }
 
-// buildVPNControlPlane builds the control-plane VPN service on the platform
-// store, or returns nil when the daemon runs without one.
+// buildVPNControlPlane builds the control-plane VPN service on the App's
+// quicbaas DAO factory, or returns nil when the daemon runs without one.
 func buildVPNControlPlane(config *Config, logger *logging.Logger) *vpn.Service {
-	storage := platformStorage(config)
-	if storage == nil {
+	factory := platformFactory(config)
+	if factory == nil {
 		return nil
 	}
-	return buildVPNControlPlaneOn(context.Background(), storage, logger)
+	return buildVPNControlPlaneFrom(context.Background(), factory, logger)
 }
 
-// vpnSDKSource is the platform store that hands out its quicbaas SDK client;
-// *quicbaas.Client is one.
-type vpnSDKSource interface {
-	SDK() quicbaassdk.Client
+// buildVPNControlPlaneFrom opens the VPN store through the factory's SDK
+// client, which carries the embedded qrdb wiring of an embedded daemon, and
+// reads back the records the factory's legacy client holds from before the
+// indexed DAO. A factory without a started legacy client has no platform
+// store, so there is no control plane.
+func buildVPNControlPlaneFrom(ctx context.Context, factory *quicbaas.Factory, logger *logging.Logger) *vpn.Service {
+	legacy := factory.Client()
+	if legacy == nil {
+		return nil
+	}
+	return buildVPNControlPlaneOn(ctx, factory.SDK(), legacy, logger)
 }
 
 // buildVPNControlPlaneOn builds the VPN control plane over the qrdb KV store
-// of storage's SDK client, then reads back the VPN records storage holds from
-// before the indexed DAO. A store with no SDK client, a DataStore error or a
-// failed read-back leaves the control plane nil with the logged error: there
-// is no fallback to the platform Storage path.
-func buildVPNControlPlaneOn(ctx context.Context, storage quicbaas.Storage, logger *logging.Logger) *vpn.Service {
-	source, ok := storage.(vpnSDKSource)
-	if !ok || source.SDK() == nil {
+// of sdk, then reads back the VPN records legacy holds from before the
+// indexed DAO. A nil SDK client, a DataStore error or a failed read-back
+// leaves the control plane nil with the logged error: there is no fallback to
+// the platform Storage path.
+func buildVPNControlPlaneOn(ctx context.Context, sdk quicbaassdk.Client, legacy quicbaas.Storage, logger *logging.Logger) *vpn.Service {
+	if sdk == nil {
 		logger.Error(&vpn.ErrMissingDependency{Name: "the platform quicbaas SDK client"}, "vpn control plane unavailable")
 		return nil
 	}
-	store, err := source.SDK().DataStore()
+	store, err := sdk.DataStore()
 	if err != nil {
 		logger.Error(&vpn.ErrStoreUnavailable{Op: "open the qrdb data store", Cause: err}, "vpn control plane unavailable")
 		return nil
@@ -106,7 +112,7 @@ func buildVPNControlPlaneOn(ctx context.Context, storage quicbaas.Storage, logge
 		logger.Error(err, "vpn control plane unavailable")
 		return nil
 	}
-	if err := service.ReadBack(ctx, storage); err != nil {
+	if err := service.ReadBack(ctx, legacy); err != nil {
 		logger.Error(err, "vpn control plane unavailable")
 		return nil
 	}

@@ -423,14 +423,12 @@ func TestBuildVPNControlPlane(t *testing.T) {
 	assert.Nil(t, buildVPNControlPlane(&Config{}, logging.DefaultLogger()), "no platform storage means no control plane")
 }
 
-// vpnSDKStorage is a platform store that hands out an SDK client, as
-// *quicbaas.Client does.
-type vpnSDKStorage struct {
-	*quicbaas.MockStorage
-	sdk quicbaassdk.Client
+func TestBuildVPNControlPlaneFrom_UnstartedFactory(t *testing.T) {
+	factory, err := quicbaas.NewFactory(quicbaas.TestConfig(t), logging.DefaultLogger(), nil)
+	require.NoError(t, err)
+	assert.Nil(t, buildVPNControlPlaneFrom(context.Background(), factory, logging.DefaultLogger()),
+		"a factory without a started platform store has no control plane")
 }
-
-func (s *vpnSDKStorage) SDK() quicbaassdk.Client { return s.sdk }
 
 // vpnFakeSDK is an SDK client whose DataStore returns store or err; every
 // other method is the nil embedded interface and is never called.
@@ -442,62 +440,59 @@ type vpnFakeSDK struct {
 
 func (c *vpnFakeSDK) DataStore() (quicbaassdk.QRDBKVStore, error) { return c.store, c.err }
 
-func newVPNSDKStorage(t *testing.T, sdk quicbaassdk.Client) *vpnSDKStorage {
+// newVPNLegacyStorage is the started platform Storage the read-back copies
+// from.
+func newVPNLegacyStorage(t *testing.T) *quicbaas.MockStorage {
 	t.Helper()
 	old := quicbaas.NewMockStorage()
 	require.NoError(t, old.Start(context.Background()))
-	return &vpnSDKStorage{MockStorage: old, sdk: sdk}
+	return old
 }
 
 func TestBuildVPNControlPlaneOn(t *testing.T) {
 	ctx := context.Background()
 	logger := logging.DefaultLogger()
 
-	t.Run("store without an SDK client", func(t *testing.T) {
-		old := quicbaas.NewMockStorage()
-		require.NoError(t, old.Start(ctx))
-		assert.Nil(t, buildVPNControlPlaneOn(ctx, old, logger))
-	})
-
 	t.Run("nil SDK client", func(t *testing.T) {
-		assert.Nil(t, buildVPNControlPlaneOn(ctx, newVPNSDKStorage(t, nil), logger))
+		assert.Nil(t, buildVPNControlPlaneOn(ctx, nil, newVPNLegacyStorage(t), logger))
 	})
 
 	t.Run("DataStore error", func(t *testing.T) {
 		sdk := &vpnFakeSDK{err: errors.New("qrdb transport down")}
-		assert.Nil(t, buildVPNControlPlaneOn(ctx, newVPNSDKStorage(t, sdk), logger))
+		assert.Nil(t, buildVPNControlPlaneOn(ctx, sdk, newVPNLegacyStorage(t), logger))
 	})
 
 	t.Run("read-back of the old store fails", func(t *testing.T) {
 		store, _ := vpntest.NewKVStore()
-		old := newVPNSDKStorage(t, &vpnFakeSDK{store: store})
+		old := newVPNLegacyStorage(t)
 		old.ListError = errors.New("raft leader lost")
-		assert.Nil(t, buildVPNControlPlaneOn(ctx, old, logger))
+		assert.Nil(t, buildVPNControlPlaneOn(ctx, &vpnFakeSDK{store: store}, old, logger))
 	})
 
 	t.Run("read-back marker cannot be written", func(t *testing.T) {
 		store, faults := vpntest.NewKVStore()
 		faults.Set(errors.New("put refused"), nil, nil, nil)
-		assert.Nil(t, buildVPNControlPlaneOn(ctx, newVPNSDKStorage(t, &vpnFakeSDK{store: store}), logger))
+		assert.Nil(t, buildVPNControlPlaneOn(ctx, &vpnFakeSDK{store: store}, newVPNLegacyStorage(t), logger))
 	})
 
 	t.Run("re-index of the DAO store fails", func(t *testing.T) {
 		store, faults := vpntest.NewKVStore()
 		require.NoError(t, store.Put(ctx, "VPNPeer/43", []byte(`{"id":43,"tenant_id":"acme","device_id":"laptop-2"}`)))
 		faults.Set(nil, nil, nil, errors.New("raft leader lost"))
-		assert.Nil(t, buildVPNControlPlaneOn(ctx, newVPNSDKStorage(t, &vpnFakeSDK{store: store}), logger))
+		assert.Nil(t, buildVPNControlPlaneOn(ctx, &vpnFakeSDK{store: store}, newVPNLegacyStorage(t), logger))
 	})
 
 	t.Run("working store", func(t *testing.T) {
 		store, faults := vpntest.NewKVStore()
-		old := newVPNSDKStorage(t, &vpnFakeSDK{store: store})
+		sdk := &vpnFakeSDK{store: store}
+		old := newVPNLegacyStorage(t)
 		// A peer written through the platform Storage before the indexed DAO.
 		old.SetData("VPNPeer", 42, []byte(`{"id":42,"tenant_id":"acme","device_id":"laptop-1"}`))
 		// A peer the DAO store holds from before the TenantID index.
 		faults.SetUnindexed(true)
 		require.NoError(t, store.Put(ctx, "VPNPeer/43", []byte(`{"id":43,"tenant_id":"acme","device_id":"laptop-2"}`)))
 		faults.SetUnindexed(false)
-		controlPlane := buildVPNControlPlaneOn(ctx, old, logger)
+		controlPlane := buildVPNControlPlaneOn(ctx, sdk, old, logger)
 		require.NotNil(t, controlPlane)
 		peers, err := controlPlane.ListPeers(ctx, "acme")
 		require.NoError(t, err)
@@ -507,6 +502,6 @@ func TestBuildVPNControlPlaneOn(t *testing.T) {
 		// The marker written by the first build makes the next build skip
 		// the read-back, so a failing old store no longer matters.
 		old.ListError = errors.New("old store gone")
-		assert.NotNil(t, buildVPNControlPlaneOn(ctx, old, logger))
+		assert.NotNil(t, buildVPNControlPlaneOn(ctx, sdk, old, logger))
 	})
 }

@@ -73,11 +73,8 @@ func selectProxyStore(ctx context.Context, config *Config, logger *logging.Logge
 // platformStorage returns the quicbaas storage client behind the App's DAO
 // factory, or nil when the daemon runs without one.
 func platformStorage(config *Config) quicbaas.Storage {
-	if config == nil || config.App == nil {
-		return nil
-	}
-	factory, ok := config.App.DAOFactory().(*quicbaas.Factory)
-	if !ok || factory == nil {
+	factory := platformFactory(config)
+	if factory == nil {
 		return nil
 	}
 	client := factory.Client()
@@ -85,4 +82,17 @@ func platformStorage(config *Config) quicbaas.Storage {
 		return nil
 	}
 	return client
+}
+
+// platformFactory returns the App's quicbaas DAO factory, or nil when the
+// daemon runs without one.
+func platformFactory(config *Config) *quicbaas.Factory {
+	if config == nil || config.App == nil {
+		return nil
+	}
+	factory, ok := config.App.DAOFactory().(*quicbaas.Factory)
+	if !ok {
+		return nil
+	}
+	return factory
 }
