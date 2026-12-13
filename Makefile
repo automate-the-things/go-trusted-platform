@@ -3214,6 +3214,8 @@ test-race:
 # $(COVERAGE_DIR)/race-$(SHARD).out, cut by coverage-filter to the packages
 # `make coverage` measures, so TEST_UNIT_PKGS stay out of the figure as they
 # do there. coverage-merge merges the shards' profiles and applies the gate.
+# No -skip: `make coverage` ran every test, TEST_SKIP's quarantined ones too,
+# so the shards run the same tests it did (TestCoverageRunsTheTestsCoverageRan).
 test-race-cover: RACE_TAGS = $(COVERAGE_TAGS)
 test-race-cover:
 	@echo "Running unit tests under the race detector with coverage..."
@@ -3221,7 +3223,7 @@ test-race-cover:
 	@set -e; \
 	$(RACE_PKGS_DISCOVER); \
 	raw=$(COVERAGE_DIR)/race-$(SHARD).raw; \
-	go test -race -covermode=atomic -coverprofile=$$raw -tags "$(RACE_TAGS)" -skip "$(TEST_SKIP)" -timeout 20m $$pkgs; \
+	go test -race -covermode=atomic -coverprofile=$$raw -tags "$(RACE_TAGS)" -timeout 20m $$pkgs; \
 	$(MAKE) --no-print-directory coverage-filter COVERAGE_RAW=$$raw COVERAGE_OUT=$(COVERAGE_DIR)/race-$(SHARD).out; \
 	rm -f $$raw
 
@@ -3229,12 +3231,16 @@ test-race-cover:
 ## coverage-filter: Keep only the lines of COVERAGE_RAW for the packages `make coverage` measures, into COVERAGE_OUT
 # The package set is `make coverage`'s: ./pkg/... and ./cmd/... less
 # TEST_EXCLUDE. A profile line names its file by import path, so the line is
-# kept when the file's directory is one of those packages. Fail-closed: an
-# empty package set or a profile with no mode line is an error.
+# kept when the file's directory is one of those packages. Fail-closed: a
+# go list that fails (even after printing some packages), an empty package set
+# or a profile with no mode line is an error. go list runs in an assignment of
+# its own, as in RACE_PKGS_DISCOVER, so its exit status is the one `set -e`
+# sees, not grep's.
 coverage-filter:
 	@set -e; \
 	[ -n "$(COVERAGE_RAW)" ] && [ -n "$(COVERAGE_OUT)" ] || { echo "$@: set COVERAGE_RAW and COVERAGE_OUT" >&2; exit 1; }; \
-	covpkgs=$$(go list ./pkg/... ./cmd/... | grep -v -E "$(TEST_EXCLUDE)"); \
+	covpkgs=$$(go list ./pkg/... ./cmd/...) || { echo "$@: go list of the coverage packages failed" >&2; exit 1; }; \
+	covpkgs=$$(printf '%s\n' "$$covpkgs" | grep -v -E "$(TEST_EXCLUDE)" || true); \
 	[ -n "$$covpkgs" ] || { echo "$@: coverage package discovery produced no packages" >&2; exit 1; }; \
 	head -n 1 "$(COVERAGE_RAW)" | grep -q '^mode: ' || { echo "$@: $(COVERAGE_RAW) has no mode line" >&2; exit 1; }; \
 	printf '%s\n' $$covpkgs | awk 'NR == FNR { keep[$$0] = 1; next } FNR == 1 { print; next } { f = $$1; sub(/:.*$$/, "", f); sub(/\/[^\/]*$$/, "", f); if (f in keep) print }' - "$(COVERAGE_RAW)" > "$(COVERAGE_OUT)"
@@ -3285,7 +3291,8 @@ COVERAGE_SHARDS ?= 4
 ## coverage-merge: Merge the Race shards' profiles into COVERAGE_FILE and apply the coverage gate (CI)
 # #3097: race-0.out to race-<COVERAGE_SHARDS - 1>.out under COVERAGE_DIR, each
 # written by `make test-race-cover SHARD=<n>`. Fail-closed: a missing or empty
-# shard profile, or two shards with different modes, is an error, never a
+# shard profile, one with a mode line and no coverage block, or two shards
+# with different modes, is an error, never a
 # figure measured over fewer packages. The shards share no package, so the
 # merge keeps the first mode line and every block line.
 coverage-merge:
@@ -3294,6 +3301,7 @@ coverage-merge:
 	while [ $$i -lt $(COVERAGE_SHARDS) ]; do \
 		p=$(COVERAGE_DIR)/race-$$i.out; \
 		[ -s "$$p" ] || { echo "$@: $$p is missing or empty: Race shard $$i of $(COVERAGE_SHARDS) wrote no profile" >&2; exit 1; }; \
+		tail -n +2 "$$p" | grep -q . || { echo "$@: $$p has no coverage block: Race shard $$i of $(COVERAGE_SHARDS) measured nothing" >&2; exit 1; }; \
 		profiles="$$profiles $$p"; i=$$((i + 1)); \
 	done; \
 	awk 'FNR == 1 { if (NR == 1) { mode = $$0; print } else if ($$0 != mode) { print FILENAME ": " $$0 ", not " mode > "/dev/stderr"; bad = 1 }; next } { print } END { exit bad }' $$profiles > $(COVERAGE_FILE).tmp; \
