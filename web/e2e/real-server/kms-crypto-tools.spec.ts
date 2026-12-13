@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Page, Request, Response } from '@playwright/test';
 import { PlatformClient } from 'trusted-platform-sdk';
 import { expect, requestFetch, test } from './fixtures';
@@ -226,13 +227,17 @@ test.describe('KMS Crypto tools (real server)', () => {
     const caps = await kmsCapabilities(sdk);
     requireOffered(caps, HASH_OP);
     await openTools(systemPage);
-    await systemPage.getByLabel('Data to hash', { exact: true }).fill('real-server crypto tools');
+    const message = 'real-server crypto tools';
+    // The page hashes with its default SHA256. The expected digest is
+    // computed here from the text typed, not taken from the reply: a request
+    // that sent other bytes (empty, double-encoded) answers another digest.
+    const expected = createHash('sha256').update(message, 'utf8').digest();
+    await systemPage.getByLabel('Data to hash', { exact: true }).fill(message);
     const r = await press(systemPage, 'Hash', 'POST', HASH_PATH);
     expect(r.ok(), `Hash answered ${r.status()}: ${await refusalText(r)}`).toBe(true);
     const answer = unwrapPayload<{ digest?: string }>(await r.json());
-    // The page hashes with its default SHA256: a 32-byte digest.
-    expect(Buffer.from(answer.digest ?? '', 'base64').length).toBe(32);
-    await expect(systemPage.getByTestId('hash-digest')).toHaveText(b64Hex(answer.digest ?? ''));
+    expect(b64Hex(answer.digest ?? ''), 'the server digest is not SHA-256 of the text typed').toBe(expected.toString('hex'));
+    await expect(systemPage.getByTestId('hash-digest')).toHaveText(expected.toString('hex'));
   });
 
   test('Random shows the bytes the server answers', async ({ systemPage, baseURL }) => {
