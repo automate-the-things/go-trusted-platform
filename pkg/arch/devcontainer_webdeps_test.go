@@ -151,4 +151,3 @@ func TestITBaseInputsNameTheWebDepsInputs(t *testing.T) {
 	require.True(t, slices.ContainsFunc(inputs, func(f string) bool { return strings.HasPrefix(f, "sdk/javascript/src/") }),
 		"IT_BASE_INPUTS names no SDK source")
 }
-
