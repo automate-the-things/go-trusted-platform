@@ -361,6 +361,33 @@ func TestServicePolicy_OnlyTheWireGuardProcessServesTheVPNPlane(t *testing.T) {
 	}
 }
 
+// TestServicePolicy_IdentityModeAdmitsTheFollowersByIdentity proves a child
+// given its parent's identity serves in identity mode (docs/gateway/
+// supervisor.md (f), "Caller identity"): the wireguard socket admits the vpn
+// process that follows it as its one peer, a process nothing follows admits
+// none, and without an identity the policy stays in uid mode.
+func TestServicePolicy_IdentityModeAdmitsTheFollowersByIdentity(t *testing.T) {
+	identity, err := ipc.NewIdentity(nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = identity.Close() })
+	opts := serviceOptions{uid: 2001, gid: 2001}
+
+	wireguard, err := process.DefinitionByName(process.WireGuardProcess)
+	require.NoError(t, err)
+	policy := withIdentity(servicePolicy(wireguard, opts, nil), wireguard, identity)
+	assert.Same(t, identity, policy.Identity)
+	assert.Equal(t, []string{"vpn"}, policy.VPNPeers)
+
+	vpnDef, err := process.DefinitionByName("vpn")
+	require.NoError(t, err)
+	assert.Empty(t, withIdentity(servicePolicy(vpnDef, opts, nil), vpnDef, identity).VPNPeers,
+		"a process nothing follows admits no peer")
+
+	uidMode := withIdentity(servicePolicy(wireguard, opts, nil), wireguard, nil)
+	assert.Nil(t, uidMode.Identity)
+	assert.Empty(t, uidMode.VPNPeers)
+}
+
 // constructOnlyOVS satisfies the runtime OVS client for a test that only
 // constructs the perf service; any call on it panics.
 type constructOnlyOVS struct{ ovs.ClientInterface }
@@ -937,13 +964,17 @@ func TestServeProcess_TheProxyProcessRefusesADisabledProxy(t *testing.T) {
 	assert.Nil(t, run.built, "an empty host list would host every service")
 }
 
-func TestServeProcess_TheProvisioningProcessHostsOnlyItsSections(t *testing.T) {
+func TestServeProcess_EachProvisioningProcessHostsOnlyItsSection(t *testing.T) {
+	// provisioning split into one process per service (#2610 slice 11):
+	// the dhcp child hosts dhcp alone, although pxe is enabled beside it.
 	run := newServiceRun()
 	run.handler = &fakeServiceHandler{name: gateway.ServiceDHCP}
-	run.loaded.Gateway.PXE = &gateway.PXEServiceConfig{Enabled: true, HTTPPort: 8080}
+	run.loaded.Gateway.PXE = &gateway.PXEServiceConfig{
+		Enabled: true, Interface: "eth1", KernelPath: "/srv/boot/vmlinuz", InitrdPath: "/srv/boot/initrd.img", HTTPPort: 8080,
+	}
 	opts := serviceTestOptions(t)
 
-	cancel, done := startServiceProcess(t, "provisioning", run, opts)
+	cancel, done := startServiceProcess(t, gateway.ServiceDHCP, run, opts)
 	require.Eventually(t, func() bool {
 		_, active, ok := processStatus(t, opts.socket)
 		return ok && active[gateway.ServiceDHCP]
@@ -952,9 +983,9 @@ func TestServeProcess_TheProvisioningProcessHostsOnlyItsSections(t *testing.T) {
 	cancel()
 	require.NoError(t, <-done)
 	require.Len(t, run.hardened, 1)
-	assert.Equal(t, "provisioning", run.hardened[0].Name)
-	assert.Equal(t, []string{gateway.ServiceDHCP, gateway.ServicePXE}, run.built.Gateway.HostedServices,
-		"transit is enabled but belongs to the routing process; edge is not enabled")
+	assert.Equal(t, gateway.ServiceDHCP, run.hardened[0].Name)
+	assert.Equal(t, []string{gateway.ServiceDHCP}, run.built.Gateway.HostedServices,
+		"pxe and transit are enabled but belong to their own processes; edge is not enabled")
 	assert.Nil(t, run.built.Gateway.Supervisor, "a child supervises nothing")
 }
 

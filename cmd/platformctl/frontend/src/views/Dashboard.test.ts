@@ -64,6 +64,19 @@ describe('Dashboard', () => {
     expect(screen.getByText('Services (2)')).toBeTruthy();
   });
 
+  it('the BMC nav item opens the BMC view, and Dashboard returns to the cards', async () => {
+    await renderLoaded();
+    await fireEvent.click(screen.getByRole('button', { name: /BMC/ }));
+    expect(screen.getByRole('heading', { name: 'BMC' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Dashboard' })).toBeNull();
+    expect(screen.queryByText('Services (2)')).toBeNull();
+
+    await fireEvent.click(screen.getByRole('button', { name: /Dashboard/ }));
+    expect(screen.getByRole('heading', { name: 'Dashboard' })).toBeTruthy();
+    expect(await screen.findByText('Services (2)')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'BMC' })).toBeNull();
+  });
+
   it('Start calls StartService with the stopped service name', async () => {
     await renderLoaded();
     await fireEvent.click(screen.getByRole('button', { name: 'Start' }));
@@ -120,6 +133,15 @@ describe('Dashboard', () => {
     render(Dashboard);
     expect(await screen.findByText('daemon unreachable')).toBeTruthy();
     expect(screen.queryByText('kms')).toBeNull();
+  });
+
+  // InvitationService (row #2056): the Invitation Details view is reachable
+  // from the connected app, not only from its own unit test.
+  it('shows the Invitation Details view with its lookups', async () => {
+    await renderLoaded();
+    expect(screen.getByRole('heading', { name: 'Invitation Details' })).toBeTruthy();
+    expect(screen.getByLabelText('Invitation ID')).toBeTruthy();
+    expect(screen.getByLabelText('Invitation token')).toBeTruthy();
   });
 });
 

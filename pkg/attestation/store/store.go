@@ -18,9 +18,8 @@
 // FileStore is the single-node file-backed store under
 // <PlatformDir>/attestation/{manifests,events}/<id>.json. DAOStore is
 // the replicated implementation on the platform's QuicBaaS GenericDAO
-// seam, so every HA node reads the same manifests and events;
-// ImportFileStore copies a FileStore into it once. The
-// AttestationService consumes the Store interface directly.
+// seam, so every HA node reads the same manifests and events; no
+// node-local files are imported into it. The AttestationService consumes the Store interface directly.
 package store
 
 import (
@@ -414,81 +413,6 @@ func sortLimitEvents(out []*Event, limit int) []*Event {
 		out = out[:limit]
 	}
 	return out
-}
-
-// readAllManifestsStrict returns every manifest file, newest first. Unlike
-// ListManifests it skips nothing: the first file it cannot read or decode
-// fails the call with an error naming that path. ImportFileStore uses it so
-// an import never reports success over a record it dropped.
-func (s *FileStore) readAllManifestsStrict() ([]*manifest.HostManifest, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out, err := readJSONDirStrict[manifest.HostManifest](s.manifests, nil)
-	if err != nil {
-		return nil, err
-	}
-	return sortLimitManifests(out, 0), nil
-}
-
-// readAllEventsStrict is readAllManifestsStrict for events.
-func (s *FileStore) readAllEventsStrict() ([]*Event, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out, err := readJSONDirStrict[Event](s.events, checkImportedEvent)
-	if err != nil {
-		return nil, err
-	}
-	return sortLimitEvents(out, 0), nil
-}
-
-// readJSONDirStrict decodes every *.json file in dir. A missing dir is
-// empty; any file that cannot be read or decoded fails with its path.
-//
-// check, when not nil, vets each decoded record; its error fails the read
-// with the record's path.
-func readJSONDirStrict[T any](dir string, check func(*T) error) ([]*T, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	out := make([]*T, 0, len(entries))
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-			continue
-		}
-		path := filepath.Join(dir, e.Name())
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, &WrappedError{Msg: fmt.Sprintf("attestation/store: read %s", path), Err: err}
-		}
-		var v T
-		if err := json.Unmarshal(data, &v); err != nil {
-			return nil, &WrappedError{Msg: fmt.Sprintf("attestation/store: decode %s", path), Err: err}
-		}
-		if check != nil {
-			if err := check(&v); err != nil {
-				return nil, &WrappedError{Msg: fmt.Sprintf("attestation/store: invalid %s", path), Err: err}
-			}
-		}
-		out = append(out, &v)
-	}
-	return out, nil
-}
-
-// checkImportedEvent refuses a stored event that lacks an ID or a
-// timestamp ({} or null decode to one). PutEvent would give it a fresh ID
-// and time, so each import would add another audit event.
-func checkImportedEvent(e *Event) error {
-	if e.ID == "" {
-		return errors.New("event has no id")
-	}
-	if e.Timestamp.IsZero() {
-		return fmt.Errorf("event %s has no timestamp", e.ID)
-	}
-	return nil
 }
 
 func matchesManifest(f ListFilter, m *manifest.HostManifest) bool {

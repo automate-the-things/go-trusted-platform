@@ -174,6 +174,17 @@ func (s *InvitationService) checkRoleListed(ctx context.Context, tenantID, role 
 	if s.roleLister == nil {
 		return ErrInvitationRolesUnavailable{TenantID: tenantID}
 	}
+	if finder, ok := s.roleLister.(InvitationRoleFinder); ok {
+		found, err := finder.HasRole(ctx, tenantID, role)
+		if err != nil {
+			s.logger.Error(err, "failed to look up IAM role for invitation", "tenant_id", tenantID)
+			return ErrInvitationRolesUnavailable{TenantID: tenantID, Cause: err}
+		}
+		if found {
+			return nil
+		}
+		return ErrInvalidInvitation{Reason: fmt.Sprintf("role %q is not an IAM role of the tenant", role)}
+	}
 	names, err := s.roleLister.RoleNames(ctx, tenantID)
 	if err != nil {
 		s.logger.Error(err, "failed to list IAM roles for invitation", "tenant_id", tenantID)
@@ -190,6 +201,14 @@ func (s *InvitationService) checkRoleListed(ctx context.Context, tenantID, role 
 // InvitationRoleLister names the roles in a tenant's IAM role list (#1992).
 type InvitationRoleLister interface {
 	RoleNames(ctx context.Context, tenantID string) ([]string, error)
+}
+
+// InvitationRoleFinder is an InvitationRoleLister that can also look one role
+// up by name. When the lister wired in satisfies it, the invitation role check
+// asks HasRole instead of scanning RoleNames, so a tenant whose role list is
+// capped at one page still accepts a role past that page (#2427).
+type InvitationRoleFinder interface {
+	HasRole(ctx context.Context, tenantID, name string) (bool, error)
 }
 
 // ErrInvitationRolesUnavailable is returned when the tenant's IAM role list

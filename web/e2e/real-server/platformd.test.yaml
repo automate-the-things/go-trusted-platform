@@ -583,6 +583,23 @@ vtpm:
     - sha256
 
 # =============================================================================
+# COMPUTE, the local container orchestrator (state in the run directory; #2045)
+# =============================================================================
+# The daemon starts the container orchestrator with or without this block
+# (`platformd serve` logs "Compute orchestrator initialized successfully"), so
+# the compute routes answer from it: an unknown container or VM id is refused
+# with the server's not-found reason, not SERVICE_NOT_CONFIGURED. work_dir
+# keeps the orchestrator's own state in the run directory instead of
+# /var/lib/platformd/compute, which the unprivileged harness cannot create.
+# Container launches are refused on a runner without docker or podman on PATH
+# (the host has a TPM, so a launch must be measured), and the embedded Podman
+# runtime keeps its storage in /var/lib/containers, which the harness cannot
+# create either: the server answers a create with that reason.
+
+compute:
+  work_dir: trusted-data/compute
+
+# =============================================================================
 # Default-config sections NOT enabled here (no simulator path)
 # =============================================================================
 # - acme.client: the default daemon enrols its own account against the

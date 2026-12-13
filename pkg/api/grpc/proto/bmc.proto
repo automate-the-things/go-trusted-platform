@@ -297,6 +297,10 @@ message BMCEnrollRequest {
   optional bool dns_register = 4;
   // DanePublish overrides the profile's enrollment.dane_publish flag.
   optional bool dane_publish = 5;
+  // DeviceId names the device the enrollment is stamped on (profile_id
+  // names the BMC profile). Zero or absent, the device already enrolled at
+  // the profile's BMC host is re-enrolled; with none the enroll is refused.
+  uint64 device_id = 6;
 }
 
 // BMCFactoryCertMeta carries auditable metadata from the factory TLS certificate
