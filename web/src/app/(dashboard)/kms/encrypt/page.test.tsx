@@ -205,6 +205,18 @@ describe('KMSCryptoToolsPage', () => {
     expect((await screen.findByTestId('wrapped-key')).textContent).toBe('d3JhcA==');
   });
 
+  it.each([
+    ['Key encryption key name', 'Generate Data Key', '/api/v1/kms/data-keys', 'key_id'],
+    ['Wrapping key name', 'Generate Wrapped Key', '/api/v1/kms/data-keys/wrapped', 'wrapping_key_id'],
+  ])('sends the %s exactly as typed, never rewritten', async (label, button, path, field) => {
+    const sent = stubControlPlane(routes());
+    renderPage();
+    change(label, ' kek ');
+    await click(button);
+    expect(sent).toContainEqual({ method: 'POST', path, body: { [field]: ' kek ' } });
+    expect(sent).not.toContainEqual({ method: 'POST', path, body: { [field]: 'kek' } });
+  });
+
   it('hides a data key once the key encryption key name changes', async () => {
     stubControlPlane(routes());
     renderPage();

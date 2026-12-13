@@ -122,7 +122,7 @@ export default function KMSCryptoToolsPage() {
   // The verdict keeps the inputs it was computed for, so an edit hides it
   // and a late answer for old inputs never marks new inputs valid.
   const [verdict, setVerdict] = React.useState<{ valid: boolean; inputs: string } | undefined>(undefined);
-  const hmacInputs = [hmacKey.trim(), hmacMessage, hmacValue.trim()].join("\u0000");
+  const hmacInputs = [hmacKey, hmacMessage, hmacValue.trim()].join("\u0000");
   const shownVerdict = verdict !== undefined && verdict.inputs === hmacInputs ? verdict.valid : undefined;
   const [kekName, setKekName] = React.useState("");
   const [wrappingKeyName, setWrappingKeyName] = React.useState("");
@@ -134,14 +134,14 @@ export default function KMSCryptoToolsPage() {
   const [wrappedResult, setWrappedResult] = React.useState<{ keyId: string; wrappedKey: string } | undefined>(
     undefined,
   );
-  const shownDataKey = dataKeyResult?.keyId === kekName.trim() ? dataKeyResult : undefined;
+  const shownDataKey = dataKeyResult?.keyId === kekName ? dataKeyResult : undefined;
   // The digest and the wrapped key keep the inputs they were computed
   // for, so an edit hides them, a refusal clears them and a late answer for
   // old inputs is never shown under new ones.
   const [hashResult, setHashResult] = React.useState<{ inputs: string; digest: string } | undefined>(undefined);
   const hashInputs = [hashAlgorithm, hashData].join("\u0000");
   const shownHash = hashResult?.inputs === hashInputs ? hashResult : undefined;
-  const shownWrapped = wrappedResult?.keyId === wrappingKeyName.trim() ? wrappedResult : undefined;
+  const shownWrapped = wrappedResult?.keyId === wrappingKeyName ? wrappedResult : undefined;
 
   const run = async <T,>(title: string, call: () => Promise<T>): Promise<T | undefined> => {
     try {
@@ -177,7 +177,7 @@ export default function KMSCryptoToolsPage() {
   const onHMAC = async () => {
     setVerdict(undefined);
     const resp = await run("HMAC failed", () =>
-      hmac.mutateAsync({ keyId: hmacKey.trim(), message: textToBase64(hmacMessage) }),
+      hmac.mutateAsync({ keyId: hmacKey, message: textToBase64(hmacMessage) }),
     );
     if (resp) setHmacValue(resp.hmac);
   };
@@ -186,7 +186,7 @@ export default function KMSCryptoToolsPage() {
     const inputs = hmacInputs;
     const resp = await run("Verify HMAC failed", () =>
       verify.mutateAsync({
-        keyId: hmacKey.trim(),
+        keyId: hmacKey,
         message: textToBase64(hmacMessage),
         hmac: hmacValue.trim(),
       }),
@@ -195,14 +195,16 @@ export default function KMSCryptoToolsPage() {
   };
 
   const onDataKey = async () => {
-    const keyId = kekName.trim();
+    // The key name is sent as typed: a name is never rewritten.
+    const keyId = kekName;
     setDataKeyResult(undefined);
     const resp = await run("Data key failed", () => dataKey.mutateAsync({ keyId }));
     if (resp) setDataKeyResult({ keyId, plaintextKey: resp.plaintextKey, encryptedKey: resp.encryptedKey });
   };
 
   const onWrapped = async () => {
-    const keyId = wrappingKeyName.trim();
+    // The key name is sent as typed: a name is never rewritten.
+    const keyId = wrappingKeyName;
     setWrappedResult(undefined);
     const resp = await run("Wrapped data key failed", () => wrapped.mutateAsync({ wrappingKeyId: keyId }));
     if (resp) setWrappedResult({ keyId, wrappedKey: resp.wrappedKey });
