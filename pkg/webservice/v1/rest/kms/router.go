@@ -21,9 +21,12 @@
 package kms
 
 import (
+	"net/http"
+
 	"github.com/gorilla/mux"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/internal/routereport"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/router"
 
@@ -36,10 +39,23 @@ import (
 const basePath = "/kms"
 
 // KMSRouter wires REST endpoints onto the QuicBaaS SDK clients.
+//
+// The router applies no session guard of its own: whoever mounts it puts
+// the guard in front of the parent router it is given (the webservice
+// mounts it behind the admin role and the system-tenant guard).
 type KMSRouter struct {
 	handlers *Handlers
 	router.WebServiceRouter
 }
+
+// The service names a route's backing client answers 503 under
+// (ErrServiceUnavailable) and RegisterRoutes reports to routereport.
+const (
+	serviceKeyManagement = "key-management"
+	serviceCrypto        = "crypto"
+	serviceDEK           = "dek"
+	serviceSecrets       = "secrets"
+)
 
 // NewKMSRouter constructs a router from the four SDK clients. Any of
 // them may be nil; the corresponding handlers will return a service
@@ -106,63 +122,84 @@ func NewKMSRouter(
 //	GET    /api/v1/kms/secrets/{name}/versions/{ver} - GetSecretVersion
 //	GET    /api/v1/kms/secrets/{name}/policy         - GetRotationPolicy
 //	PUT    /api/v1/kms/secrets/{name}/policy         - SetRotationPolicy
+//
+// When the webservice mounts the router (routereport.Mount, internal to
+// pkg/webservice/v1), each route whose backing SDK client is nil is
+// reported to it while it is mounted, so its capability listing reports
+// the route disabled; the router keeps no record of the routes it mounted.
 func (r *KMSRouter) RegisterRoutes(parent *mux.Router) {
+	unavailable := routereport.For(parent)
 	sr := parent.PathPrefix(basePath).Subrouter()
 	// Secret paths and DEK paths contain slashes ("db/password"), which a
 	// client sends escaped as %2F. Matching on the encoded path keeps such a
 	// name inside its single {name} or {path} segment; the handlers unescape
 	// the variable (Handlers.pathVar).
 	sr.UseEncodedPath()
+	// handle mounts one route and reports it unavailable when the SDK
+	// client behind it is nil (its handler answers 503).
+	handle := func(service string, configured bool) func(path string, fn http.HandlerFunc, method string) {
+		return func(path string, fn http.HandlerFunc, method string) {
+			route := sr.HandleFunc(path, fn).Methods(method)
+			if !configured && unavailable != nil {
+				unavailable(service, route)
+			}
+		}
+	}
+	h := r.handlers
 
 	// Keys
-	sr.HandleFunc("/keys/import", r.handlers.ImportKey).Methods("POST")
-	sr.HandleFunc("/keys", r.handlers.GenerateKey).Methods("POST")
-	sr.HandleFunc("/keys", r.handlers.ListKeys).Methods("GET")
-	sr.HandleFunc("/keys/{name}", r.handlers.GetKey).Methods("GET")
-	sr.HandleFunc("/keys/{name}", r.handlers.DeleteKey).Methods("DELETE")
-	sr.HandleFunc("/keys/{name}/rotate", r.handlers.RotateKey).Methods("POST")
-	sr.HandleFunc("/keys/{name}/revoke", r.handlers.RevokeKey).Methods("POST")
-	sr.HandleFunc("/keys/{name}/status", r.handlers.UpdateKeyStatus).Methods("PUT")
-	sr.HandleFunc("/keys/{name}/versions", r.handlers.ListKeyVersions).Methods("GET")
-	sr.HandleFunc("/keys/{name}/metadata", r.handlers.GetKeyMetadata).Methods("GET")
-	sr.HandleFunc("/keys/{name}/metadata", r.handlers.UpdateKeyMetadata).Methods("PUT")
-	sr.HandleFunc("/keys/{name}/policy", r.handlers.GetKeyPolicy).Methods("GET")
-	sr.HandleFunc("/keys/{name}/policy", r.handlers.SetKeyPolicy).Methods("PUT")
-	sr.HandleFunc("/algorithms", r.handlers.ListAlgorithms).Methods("GET")
-	sr.HandleFunc("/backend/status", r.handlers.BackendStatus).Methods("GET")
+	keys := handle(serviceKeyManagement, h.kms != nil)
+	keys("/keys/import", h.ImportKey, "POST")
+	keys("/keys", h.GenerateKey, "POST")
+	keys("/keys", h.ListKeys, "GET")
+	keys("/keys/{name}", h.GetKey, "GET")
+	keys("/keys/{name}", h.DeleteKey, "DELETE")
+	keys("/keys/{name}/rotate", h.RotateKey, "POST")
+	keys("/keys/{name}/revoke", h.RevokeKey, "POST")
+	keys("/keys/{name}/status", h.UpdateKeyStatus, "PUT")
+	keys("/keys/{name}/versions", h.ListKeyVersions, "GET")
+	keys("/keys/{name}/metadata", h.GetKeyMetadata, "GET")
+	keys("/keys/{name}/metadata", h.UpdateKeyMetadata, "PUT")
+	keys("/keys/{name}/policy", h.GetKeyPolicy, "GET")
+	keys("/keys/{name}/policy", h.SetKeyPolicy, "PUT")
+	keys("/algorithms", h.ListAlgorithms, "GET")
+	keys("/backend/status", h.BackendStatus, "GET")
 
 	// Crypto
-	sr.HandleFunc("/encrypt/{name}", r.handlers.Encrypt).Methods("POST")
-	sr.HandleFunc("/decrypt/{name}", r.handlers.Decrypt).Methods("POST")
-	sr.HandleFunc("/sign/{name}", r.handlers.Sign).Methods("POST")
-	sr.HandleFunc("/verify/{name}", r.handlers.Verify).Methods("POST")
-	sr.HandleFunc("/hmac/{name}/verify", r.handlers.VerifyHMAC).Methods("POST")
-	sr.HandleFunc("/hmac/{name}", r.handlers.HMAC).Methods("POST")
-	sr.HandleFunc("/hash", r.handlers.Hash).Methods("POST")
-	sr.HandleFunc("/random", r.handlers.GenerateRandom).Methods("POST")
+	crypto := handle(serviceCrypto, h.crypto != nil)
+	crypto("/encrypt/{name}", h.Encrypt, "POST")
+	crypto("/decrypt/{name}", h.Decrypt, "POST")
+	crypto("/sign/{name}", h.Sign, "POST")
+	crypto("/verify/{name}", h.Verify, "POST")
+	crypto("/hmac/{name}/verify", h.VerifyHMAC, "POST")
+	crypto("/hmac/{name}", h.HMAC, "POST")
+	crypto("/hash", h.Hash, "POST")
+	crypto("/random", h.GenerateRandom, "POST")
 
 	// Data keys: minted and returned, never stored (stored DEKs are /deks)
-	sr.HandleFunc("/data-keys", r.handlers.GenerateDataKey).Methods("POST")
-	sr.HandleFunc("/data-keys/wrapped", r.handlers.GenerateWrappedDataKey).Methods("POST")
+	crypto("/data-keys", h.GenerateDataKey, "POST")
+	crypto("/data-keys/wrapped", h.GenerateWrappedDataKey, "POST")
 
 	// DEKs
-	sr.HandleFunc("/deks", r.handlers.CreateDEK).Methods("POST")
-	sr.HandleFunc("/deks", r.handlers.ListDEKs).Methods("GET")
-	sr.HandleFunc("/deks/{path:.+}/status", r.handlers.GetDEKStatus).Methods("GET")
-	sr.HandleFunc("/deks/{path:.+}/rotate", r.handlers.RotateDEK).Methods("POST")
-	sr.HandleFunc("/deks/{path:.+}", r.handlers.GetDEK).Methods("GET")
-	sr.HandleFunc("/deks/{path:.+}", r.handlers.DeleteDEK).Methods("DELETE")
+	deks := handle(serviceDEK, h.dek != nil)
+	deks("/deks", h.CreateDEK, "POST")
+	deks("/deks", h.ListDEKs, "GET")
+	deks("/deks/{path:.+}/status", h.GetDEKStatus, "GET")
+	deks("/deks/{path:.+}/rotate", h.RotateDEK, "POST")
+	deks("/deks/{path:.+}", h.GetDEK, "GET")
+	deks("/deks/{path:.+}", h.DeleteDEK, "DELETE")
 
 	// Secrets
-	sr.HandleFunc("/secrets", r.handlers.StoreSecret).Methods("POST")
-	sr.HandleFunc("/secrets", r.handlers.ListSecrets).Methods("GET")
-	sr.HandleFunc("/secrets/{name}/versions/{version}", r.handlers.GetSecretVersion).Methods("GET")
-	sr.HandleFunc("/secrets/{name}/versions", r.handlers.ListSecretVersions).Methods("GET")
-	sr.HandleFunc("/secrets/{name}/rotate", r.handlers.RotateSecret).Methods("POST")
-	sr.HandleFunc("/secrets/{name}/rollback", r.handlers.RollbackSecret).Methods("POST")
-	sr.HandleFunc("/secrets/{name}/status", r.handlers.UpdateSecretStatus).Methods("PUT")
-	sr.HandleFunc("/secrets/{name}/policy", r.handlers.SetRotationPolicy).Methods("PUT")
-	sr.HandleFunc("/secrets/{name}/policy", r.handlers.GetRotationPolicy).Methods("GET")
-	sr.HandleFunc("/secrets/{name}", r.handlers.GetSecret).Methods("GET")
-	sr.HandleFunc("/secrets/{name}", r.handlers.DeleteSecret).Methods("DELETE")
+	secrets := handle(serviceSecrets, h.secrets != nil)
+	secrets("/secrets", h.StoreSecret, "POST")
+	secrets("/secrets", h.ListSecrets, "GET")
+	secrets("/secrets/{name}/versions/{version}", h.GetSecretVersion, "GET")
+	secrets("/secrets/{name}/versions", h.ListSecretVersions, "GET")
+	secrets("/secrets/{name}/rotate", h.RotateSecret, "POST")
+	secrets("/secrets/{name}/rollback", h.RollbackSecret, "POST")
+	secrets("/secrets/{name}/status", h.UpdateSecretStatus, "PUT")
+	secrets("/secrets/{name}/policy", h.SetRotationPolicy, "PUT")
+	secrets("/secrets/{name}/policy", h.GetRotationPolicy, "GET")
+	secrets("/secrets/{name}", h.GetSecret, "GET")
+	secrets("/secrets/{name}", h.DeleteSecret, "DELETE")
 }
