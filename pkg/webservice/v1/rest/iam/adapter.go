@@ -137,36 +137,35 @@ func (a *QuicBaaSIAMAdapter) GetUser(ctx context.Context, tenantID, userID strin
 	return a.client.User().Get(ctx, tenantID, userID)
 }
 
-// FindUserByUsername looks a user up by its tenant-scoped username through
-// the SDK. It has no fallback: an SDK that does not answer the call returns
-// its error to the caller.
+// FindUserByUsername looks a user up by its tenant-scoped username
+// (FindUserByUsername).
 func (a *QuicBaaSIAMAdapter) FindUserByUsername(ctx context.Context, tenantID, username string) (*iamsdk.User, error) {
-	return a.client.User().FindByUsername(ctx, tenantID, username)
+	return FindUserByUsername(ctx, a.client.User(), tenantID, username)
 }
 
-// emailLookupPageSize is the page size GetUserByEmail lists users with when
-// it falls back to reading the tenant's users.
-const emailLookupPageSize = 100
-
-// GetUserByEmail delegates to iamsdk.UserClient.GetByEmail. The embedded
-// transport of go-quicbaas v0.12.0-alpha routes no IAM.User/GetByEmail, so
-// login's workspace-role lookup (WorkspaceRoleResolver) would fail there;
-// only on that unknown-method error does GetUserByEmail read the tenant's
-// users instead, page by page, and return the first user whose canonical email
-// (canonicalEmail: trimmed and lower-cased) equals the canonical form of email,
-// as the upstream lookup matches. It answers an SDK not-found error only when the listing is
-// provably complete: the last page holds fewer than emailLookupPageSize users.
-// A full page with no next-page token may hide later users (the v0.12.0-alpha
-// embedded user list ignores PageToken), so that miss fails closed with an SDK
-// unavailable error naming the truncated listing. Every other GetByEmail
-// error, and any List error, is returned.
-func (a *QuicBaaSIAMAdapter) GetUserByEmail(ctx context.Context, tenantID, email string) (*iamsdk.User, error) {
-	users := a.client.User()
-	user, err := users.GetByEmail(ctx, tenantID, email)
+// FindUserByUsername delegates to iamsdk.UserClient.FindByUsername. The
+// embedded transport of go-quicbaas v0.12.0-alpha routes no
+// IAM.User/FindByUsername, so the system admin could not be resolved there;
+// only on that unknown-method error does it read the tenant's users instead
+// (scanUsers) and return the user whose username equals username exactly.
+// Every other FindByUsername error is returned.
+func FindUserByUsername(ctx context.Context, users iamsdk.UserClient, tenantID, username string) (*iamsdk.User, error) {
+	user, err := users.FindByUsername(ctx, tenantID, username)
 	if err == nil || !isUnknownMethod(err) {
 		return user, err
 	}
-	want := canonicalEmail(email)
+	return scanUsers(ctx, users, tenantID, "iam.FindUserByUsername", "the username "+username,
+		func(u *iamsdk.User) bool { return u.Username == username })
+}
+
+// scanUsers reads the tenant's users page by page and returns the first one
+// match accepts. It answers an SDK not-found error only when the listing is
+// provably complete: the last page holds fewer than emailLookupPageSize users.
+// A full page with no next-page token may hide later users (the v0.12.0-alpha
+// embedded user list ignores PageToken), so that miss fails closed with an SDK
+// unavailable error naming the truncated listing. Any List error is returned.
+// op names the lookup in the errors; what names the key ("the email x").
+func scanUsers(ctx context.Context, users iamsdk.UserClient, tenantID, op, what string, match func(*iamsdk.User) bool) (*iamsdk.User, error) {
 	tok := ""
 	for {
 		resp, err := users.List(ctx, tenantID, &iamsdk.ListUsersRequest{PageSize: emailLookupPageSize, PageToken: tok})
@@ -177,7 +176,7 @@ func (a *QuicBaaSIAMAdapter) GetUserByEmail(ctx context.Context, tenantID, email
 			break
 		}
 		for i := range resp.Users {
-			if canonicalEmail(resp.Users[i].Email) == want {
+			if match(&resp.Users[i]) {
 				found := resp.Users[i]
 				return &found, nil
 			}
@@ -185,13 +184,35 @@ func (a *QuicBaaSIAMAdapter) GetUserByEmail(ctx context.Context, tenantID, email
 		tok = resp.Pagination.NextPageToken
 		if tok == "" {
 			if len(resp.Users) >= emailLookupPageSize {
-				return nil, sdkerrors.NewUnavailable("iam.GetUserByEmail",
-					"the user listing of tenant "+tenantID+" was truncated at a full page with no next-page token; cannot tell whether a user has the email "+email)
+				return nil, sdkerrors.NewUnavailable(op,
+					"the user listing of tenant "+tenantID+" was truncated at a full page with no next-page token; cannot tell whether a user has "+what)
 			}
 			break
 		}
 	}
-	return nil, sdkerrors.NewNotFound("iam.GetUserByEmail", "no user in tenant "+tenantID+" has the email "+email)
+	return nil, sdkerrors.NewNotFound(op, "no user in tenant "+tenantID+" has "+what)
+}
+
+// emailLookupPageSize is the page size GetUserByEmail lists users with when
+// it falls back to reading the tenant's users.
+const emailLookupPageSize = 100
+
+// GetUserByEmail delegates to iamsdk.UserClient.GetByEmail. The embedded
+// transport of go-quicbaas v0.12.0-alpha routes no IAM.User/GetByEmail, so
+// login's workspace-role lookup (WorkspaceRoleResolver) would fail there;
+// only on that unknown-method error does GetUserByEmail read the tenant's
+// users instead (scanUsers) and return the first user whose canonical email
+// (canonicalEmail: trimmed and lower-cased) equals the canonical form of email,
+// as the upstream lookup matches. Every other GetByEmail error is returned.
+func (a *QuicBaaSIAMAdapter) GetUserByEmail(ctx context.Context, tenantID, email string) (*iamsdk.User, error) {
+	users := a.client.User()
+	user, err := users.GetByEmail(ctx, tenantID, email)
+	if err == nil || !isUnknownMethod(err) {
+		return user, err
+	}
+	want := canonicalEmail(email)
+	return scanUsers(ctx, users, tenantID, "iam.GetUserByEmail", "the email "+email,
+		func(u *iamsdk.User) bool { return canonicalEmail(u.Email) == want })
 }
 
 // canonicalEmail returns the form in which go-quicbaas compares emails: the

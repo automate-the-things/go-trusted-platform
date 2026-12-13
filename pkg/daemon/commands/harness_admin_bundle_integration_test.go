@@ -43,6 +43,8 @@ import (
 type fakeUsers struct {
 	iamclient.UserClient
 	err      error
+	findErr  error
+	existing []iamclient.User
 	tenantID string
 	req      *iamclient.CreateUserRequest
 }
@@ -54,6 +56,24 @@ func (f *fakeUsers) Create(_ context.Context, tenantID string, req *iamclient.Cr
 		return nil, f.err
 	}
 	return &iamclient.User{ID: "1", TenantID: tenantID, Username: req.Username}, nil
+}
+
+// FindByUsername answers findErr when set (the embedded transport's
+// unimplemented lookup), else looks through existing.
+func (f *fakeUsers) FindByUsername(_ context.Context, _, username string) (*iamclient.User, error) {
+	if f.findErr != nil {
+		return nil, f.findErr
+	}
+	for i := range f.existing {
+		if f.existing[i].Username == username {
+			return &f.existing[i], nil
+		}
+	}
+	return nil, sdkerrors.NewNotFound("iam.User.FindByUsername", "no user")
+}
+
+func (f *fakeUsers) List(_ context.Context, _ string, _ *iamclient.ListUsersRequest) (*iamclient.ListUsersResponse, error) {
+	return &iamclient.ListUsersResponse{Users: f.existing}, nil
 }
 
 // The harness creates the system tenant's admin IAM user, named by the
@@ -77,6 +97,43 @@ func TestWriteHarnessAdminBundle_ExistingAdminUserIsSuccess(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, harnessAdminBundleName)); err != nil {
 		t.Fatalf("admin bundle: %v", err)
+	}
+}
+
+// TestWriteHarnessAdminBundle_SeededAdminIsNotRecreated pins the embedded
+// QuicBaaS case: the stack seeds the system admin, FindByUsername is
+// unimplemented, and a second Create fails with an error the SDK does not
+// classify as already-exists. The listing finds the seeded user, so Create
+// is never called and the daemon starts.
+func TestWriteHarnessAdminBundle_SeededAdminIsNotRecreated(t *testing.T) {
+	users := &fakeUsers{
+		findErr:  sdkerrors.NewUnimplemented("iam.User.FindByUsername", "unknown method"),
+		existing: []iamclient.User{{ID: "7", TenantID: app.SystemTenantID, Username: common.AdminUsername}},
+		err:      errors.New("api.create user: already_exists: resource already exists"),
+	}
+	dir := t.TempDir()
+	if err := writeHarnessAdminBundle(context.Background(), newTestLogger(), newFakeIssuer(newTestRoot(t)), users, dir); err != nil {
+		t.Fatalf("writeHarnessAdminBundle: %v", err)
+	}
+	if users.req != nil {
+		t.Fatalf("Create called with %+v for a seeded admin", users.req)
+	}
+	if _, err := os.Stat(filepath.Join(dir, harnessAdminBundleName)); err != nil {
+		t.Fatalf("admin bundle: %v", err)
+	}
+}
+
+// TestWriteHarnessAdminBundle_LookupFailureIsRefused: a lookup error other
+// than not-found is not taken as "absent".
+func TestWriteHarnessAdminBundle_LookupFailureIsRefused(t *testing.T) {
+	users := &fakeUsers{findErr: sdkerrors.NewUnavailable("iam.User.FindByUsername", "down")}
+	err := writeHarnessAdminBundle(context.Background(), newTestLogger(), newFakeIssuer(newTestRoot(t)), users, t.TempDir())
+	var typed ErrHarnessAdminUser
+	if !errors.As(err, &typed) {
+		t.Fatalf("expected ErrHarnessAdminUser, got %T (%v)", err, err)
+	}
+	if users.req != nil {
+		t.Fatalf("Create called after a failed lookup")
 	}
 }
 

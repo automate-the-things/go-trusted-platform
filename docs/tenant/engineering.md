@@ -193,8 +193,12 @@ unit suite (`TestTenantGRPCServer_*`, `TestSDKQUIC_Tenant*` in
 through every transport in `TestTenantMultiProtocol`.
 
 The owner-invitation tests run as the suite's credentials. The system admin is
-the system tenant's IAM user, which the integration harness creates and the
-server resolves by the certificate's username; an identity-less caller — the
+the system tenant's IAM user `admin`, which QuicBaaS seeds (the integration
+harness creates it only when a lookup finds none) and the server resolves by
+the certificate's username. The pinned embedded transport routes no
+`IAM.User/FindByUsername`, so on that unknown-method error alone
+`restiam.FindUserByUsername` reads the tenant's user listing, as
+`GetUserByEmail` does; an identity-less caller — the
 Unix-socket operator — is refused with `FailedPrecondition`, and its leg
 asserts that refusal (`docs/plans/301.md` question 5).
 

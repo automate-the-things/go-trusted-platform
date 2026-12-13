@@ -35,6 +35,7 @@ import (
 	appbackends "github.com/jeremyhahn/go-trusted-platform/pkg/app/backends"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
 )
 
 const (
@@ -87,11 +88,22 @@ func writeHarnessAdminBundle(ctx context.Context, logger *logging.Logger, issuer
 	return writeHarnessBundle(ctx, logger, issuer, appbackends.AdminCertificateRequest(), "admin", filepath.Join(dir, harnessAdminBundleName))
 }
 
-// ensureHarnessAdminUser creates the system tenant's IAM user
-// common.AdminUsername through the SDK. A user that already exists (a
-// restarted daemon) is success.
+// ensureHarnessAdminUser makes sure the system tenant has the IAM user
+// common.AdminUsername. QuicBaaS seeds that user when it bootstraps the
+// system tenant, so the harness first looks it up (restiam.FindUserByUsername)
+// and creates it only when the lookup answers not-found. A create that loses a
+// race to another writer (already exists) is success. The embedded transport
+// reports an existing user as a storage error the SDK's IsAlreadyExists does
+// not classify, which is why the lookup comes first.
 func ensureHarnessAdminUser(ctx context.Context, users iamclient.UserClient) error {
-	_, err := users.Create(ctx, app.SystemTenantID, &iamclient.CreateUserRequest{
+	_, err := restiam.FindUserByUsername(ctx, users, app.SystemTenantID, common.AdminUsername)
+	if err == nil {
+		return nil
+	}
+	if !sdkerrors.IsNotFound(err) {
+		return ErrHarnessAdminUser{Username: common.AdminUsername, Cause: err}
+	}
+	_, err = users.Create(ctx, app.SystemTenantID, &iamclient.CreateUserRequest{
 		Username:    common.AdminUsername,
 		Email:       harnessAdminEmail,
 		DisplayName: "Harness system admin",
@@ -112,7 +124,7 @@ type ErrHarnessAdminUser struct {
 
 // Error returns a human-readable description of the error.
 func (e ErrHarnessAdminUser) Error() string {
-	return "integration build: create the system admin IAM user " + e.Username + ": " + e.Cause.Error()
+	return "integration build: ensure the system admin IAM user " + e.Username + ": " + e.Cause.Error()
 }
 
 // Unwrap returns the SDK error.
