@@ -1200,8 +1200,10 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 		var pepClient restiam.PEPClient
 		if platformDaemon != nil {
 			if iamSvc := platformDaemon.IAMService(); iamSvc != nil {
-				if c := iamSvc.Client(); c != nil {
-					iamClient = restiam.NewQuicBaaSIAMAdapter(c)
+				if iamSvc.Client() != nil {
+					// The adapter states the configured backend
+					// (embedded or remote) for the capabilities report.
+					iamClient = daemon.NewIAMRESTAdapter(iamSvc)
 				}
 				if p := iamSvc.PEP(); p != nil {
 					pepClient = restiam.NewQuicBaaSPEPAdapter(p)

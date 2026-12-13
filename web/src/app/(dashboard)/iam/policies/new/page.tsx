@@ -16,6 +16,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
+import { Gated } from '@/components/features/capabilities/gated';
 import {
   Select,
   SelectContent,
@@ -24,9 +25,14 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Loader2 } from 'lucide-react';
-import { Gated } from '@/components/features/capabilities/gated';
 
 import type { CreateIAMPolicyRequest } from 'trusted-platform-sdk';
+import { buildPolicyYaml } from '@/components/features/iam/policy-yaml';
+import { VALIDATE_POLICY_OP } from '@/components/features/iam/policy-validate-card';
+import { errorMessage } from '@/lib/backend-unavailable';
+
+/** The server's op the Create Policy button performs (#2054). */
+const CREATE_POLICY_OP = 'POST /api/v1/iam/tenants/{tenant}/policies';
 
 export default function NewPolicyPage() {
   const router = useRouter();
@@ -39,38 +45,46 @@ export default function NewPolicyPage() {
   const [actions, setActions] = useState('read');
   const [resources, setResources] = useState('*');
 
+  const policyYaml = (tenant: string) =>
+    buildPolicyYaml({ name, tenantId: tenant, description, effect, actions, resources });
+
+  // The verdict is kept with the YAML it was given for and shown only while
+  // the form still builds that YAML: any edit hides a stale verdict.
+  const [validation, setValidation] = useState<{
+    yaml: string;
+    result?: { valid: boolean; errors?: string[] };
+    error?: string;
+  } | null>(null);
+  const [validating, setValidating] = useState(false);
+
+  const onValidate = async () => {
+    if (!tenantId) return;
+    const yaml = policyYaml(tenantId);
+    setValidating(true);
+    setValidation(null);
+    try {
+      const r = await iam.validatePolicy({ tenantId, specYaml: yaml });
+      if (!r.success) throw new Error(errorMessage(r.error, 'Validation failed'));
+      if (!r.data) throw new Error('Empty validation response');
+      setValidation({ yaml, result: r.data });
+    } catch (err) {
+      setValidation({ yaml, error: errorMessage(err) });
+    } finally {
+      setValidating(false);
+    }
+  };
+
+  const currentYaml = tenantId ? policyYaml(tenantId) : '';
+  const verdict = validation !== null && validation.yaml === currentYaml ? validation : null;
+
   const createMutation = useMutation(
     async () => {
       if (!tenantId) throw new Error('No tenant available');
-      const ruleActions = actions
-        .split(',')
-        .map((s) => s.trim())
-        .filter((s) => s.length > 0);
-      const ruleResources = resources
-        .split(',')
-        .map((s) => s.trim())
-        .filter((s) => s.length > 0);
-      const yaml = [
-        'apiVersion: v1',
-        'kind: Policy',
-        'metadata:',
-        `  name: ${name}`,
-        `  tenant: ${tenantId}`,
-        `  description: ${description || ''}`,
-        'spec:',
-        '  rules:',
-        '    - name: rule-1',
-        `      effect: ${effect}`,
-        `      actions: [${ruleActions.join(', ')}]`,
-        `      resources: [${ruleResources.map((r) => `"${r}"`).join(', ')}]`,
-      ].join('\n');
-      // The platform IAM REST handler reads the YAML from the
-      // snake_case `spec_yaml` field; send all three known names so
-      // the call works regardless of how the SDK serializes the
-      // request shape.
-      // The SDK request plus the spec keys the REST API also reads.
-      const request: CreateIAMPolicyRequest & { spec: string; spec_yaml: string } = {
-        tenantId, name, description, specYaml: yaml, spec: yaml, spec_yaml: yaml,
+      const yaml = policyYaml(tenantId);
+      // The SDK maps specYaml to the REST `spec_yaml` field; no other
+      // spec keys go on the wire.
+      const request: CreateIAMPolicyRequest = {
+        tenantId, name, description, specYaml: yaml,
       };
       return iam.createPolicy(request);
     },
@@ -157,11 +171,42 @@ export default function NewPolicyPage() {
               rows={3}
             />
           </div>
+          {verdict?.result && (
+            <div className="space-y-2">
+              <p
+                role="status"
+                className={verdict.result.valid ? 'text-sm' : 'text-sm text-destructive'}
+              >
+                {verdict.result.valid ? 'Policy is valid' : 'Policy is not valid'}
+              </p>
+              {!verdict.result.valid && (verdict.result.errors ?? []).length > 0 && (
+                <ul className="list-disc pl-5 text-sm text-destructive">
+                  {(verdict.result.errors ?? []).map((e, i) => (
+                    <li key={i}>{e}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+          {verdict?.error && (
+            <p role="status" className="text-sm text-destructive">
+              Validation failed: {verdict.error}
+            </p>
+          )}
           <div className="flex gap-2 justify-end">
             <Button variant="outline" onClick={() => router.push('/iam/policies')}>
               Cancel
             </Button>
-            <Gated op="POST /api/v1/iam/tenants/{tenant}/policies">
+            <Gated op={VALIDATE_POLICY_OP}>
+              <Button
+                variant="outline"
+                onClick={() => void onValidate()}
+                disabled={!name || !tenantId || validating}
+              >
+                {validating ? 'Validating' : 'Validate'}
+              </Button>
+            </Gated>
+            <Gated op={CREATE_POLICY_OP}>
               <Button
                 onClick={() => createMutation.mutate(undefined)}
                 disabled={!name || createMutation.isLoading}
