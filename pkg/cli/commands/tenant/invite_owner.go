@@ -191,8 +191,9 @@ func resolveTenantID(ctx context.Context, client *sdktenant.Client, name string)
 	for offset := int32(0); ; {
 		page, total, listErr := client.ListDomain(ctx, tenantListPage, offset)
 		if listErr != nil {
-			// The by-name answer stands: the list is only a fallback.
-			return "", lookupError("invite-owner", name, err)
+			// The by-name 404 proved nothing when the list could not be
+			// read: the tenant may exist on a page never seen.
+			return "", ErrOperationFailed{Operation: "invite-owner", TenantID: name, Err: listErr}
 		}
 		for _, cand := range page {
 			if cand != nil && cand.Name == name && cand.ID != "" {
