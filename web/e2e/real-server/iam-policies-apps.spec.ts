@@ -138,6 +138,25 @@ test.describe('IAM policies and apps (real server)', () => {
       await runTest.click();
       const testResponse = await tested;
       expect(testResponse.status(), await testResponse.text()).toBe(200);
+      // The policy allows read on kv://e2e/*: the decision must say so.
+      await expect(adminPage.getByRole('status').filter({ hasText: /^Allowed$/ })).toBeVisible({
+        timeout: 15_000,
+      });
+
+      // An action the policy does not grant must come back denied.
+      await adminPage.getByLabel('Action', { exact: true }).fill('delete');
+      const deniedCall = adminPage.waitForResponse(
+        (r) =>
+          r.request().method() === 'POST' &&
+          new URL(r.url()).pathname === `/api/v1/iam/tenants/${tenant.id}/policies/test`,
+        { timeout: 15_000 },
+      );
+      await runTest.click();
+      const deniedResponse = await deniedCall;
+      expect(deniedResponse.status(), await deniedResponse.text()).toBe(200);
+      await expect(adminPage.getByRole('status').filter({ hasText: /^Denied$/ })).toBeVisible({
+        timeout: 15_000,
+      });
     }
 
     // UpdatePolicy: the edit must answer 200 and persist (page text and SDK
