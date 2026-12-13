@@ -17,20 +17,34 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"time"
 
 	"github.com/spf13/cobra"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	sdktenant "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/tenant"
 )
 
-// inviteOwnerOptions holds the flags of `platformctl tenant invite-owner`.
-// ErrNoOwnerInvitation is the cause of an invite-owner failure whose
+// errNoOwnerInvitation is the cause of an invite-owner failure whose
 // successful answer carried no invitation or no token.
-var ErrNoOwnerInvitation = errors.New("the server answered with no owner invitation token")
+var errNoOwnerInvitation = errors.New("the server answered with no owner invitation token")
 
+// errEmptyTenantLookup is the cause of an invite-owner failure whose tenant
+// lookup succeeded with no tenant or a tenant without an id.
+var errEmptyTenantLookup = errors.New("the server answered the tenant lookup with no tenant id")
+
+// inviteOwnerOut is where invite-owner writes the invitation; tests swap it.
+var inviteOwnerOut io.Writer = os.Stdout
+
+// tenantListPage is the page size of the by-list tenant lookup.
+const tenantListPage int32 = 100
+
+// inviteOwnerOptions holds the flags of `platformctl tenant invite-owner`.
 type inviteOwnerOptions struct {
 	Tenant    string
 	Email     string
@@ -103,20 +117,20 @@ func runTenantInviteOwner(flags *cli.CommonFlags, opts *inviteOwnerOptions) erro
 
 	ctx := context.Background()
 
-	t, err := tenantClient.GetByNameDomain(ctx, opts.Tenant)
+	tenantID, err := resolveTenantID(ctx, tenantClient, opts.Tenant)
 	if err != nil {
-		return lookupError("invite-owner", opts.Tenant, err)
+		return err
 	}
 
 	resp, err := grpcClient.CreateInitialAdminInvitation(ctx, &platformv1.CreateInitialAdminInvitationRequest{
-		TenantId:         t.ID,
+		TenantId:         tenantID,
 		Email:            opts.Email,
 		ExpiresInSeconds: int64(opts.ExpiresIn / time.Second),
 	})
 	if err != nil {
 		return ErrOperationFailed{
 			Operation: "invite-owner",
-			TenantID:  t.ID,
+			TenantID:  tenantID,
 			Err:       err,
 		}
 	}
@@ -126,23 +140,68 @@ func runTenantInviteOwner(flags *cli.CommonFlags, opts *inviteOwnerOptions) erro
 	if inv == nil || inv.GetToken() == "" {
 		return ErrOperationFailed{
 			Operation: "invite-owner",
-			TenantID:  t.ID,
-			Err:       ErrNoOwnerInvitation,
+			TenantID:  tenantID,
+			Err:       errNoOwnerInvitation,
 		}
 	}
 
-	printer := base.Printer()
-
+	// The token is shown once: a failed write is the command failing, never
+	// a success line over a token the user did not get.
+	var printErr error
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(toInvitationDetail(inv))
+		printErr = cli.NewPrinterWithWriter(flags.OutputFormat, flags.NoColor, inviteOwnerOut).Print(toInvitationDetail(inv))
 
 	case cli.OutputFormatTable:
-		printer.PrintSuccess(fmt.Sprintf("Owner invitation created for tenant %s", opts.Tenant))
-		printInvitationDetails(printer, inv)
-		return nil
+		printErr = printInvitationDetails(inviteOwnerOut, inv)
+		if printErr == nil {
+			_, printErr = fmt.Fprintf(inviteOwnerOut, "[SUCCESS] Owner invitation created for tenant %s\n", opts.Tenant)
+		}
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
+	}
+	if printErr != nil {
+		return ErrOperationFailed{
+			Operation: "invite-owner",
+			TenantID:  tenantID,
+			Err:       fmt.Errorf("the invitation was created but its token could not be written: %w", printErr),
+		}
+	}
+	return nil
+}
+
+// resolveTenantID returns the id of the tenant named name. It asks the
+// by-name lookup first; on NotFound it pages the tenant list for an exact
+// name, because the daemon's REST listener does not serve the by-name route
+// the SDK's REST transport calls and answers it NotFound for every tenant.
+// A lookup that succeeds with no tenant or no id is a failure, never a call
+// with an empty id.
+func resolveTenantID(ctx context.Context, client *sdktenant.Client, name string) (string, error) {
+	t, err := client.GetByNameDomain(ctx, name)
+	if err == nil {
+		if t == nil || t.ID == "" {
+			return "", ErrOperationFailed{Operation: "invite-owner", TenantID: name, Err: errEmptyTenantLookup}
+		}
+		return t.ID, nil
+	}
+	if status.Code(err) != codes.NotFound {
+		return "", lookupError("invite-owner", name, err)
+	}
+	for offset := int32(0); ; {
+		page, total, listErr := client.ListDomain(ctx, tenantListPage, offset)
+		if listErr != nil {
+			// The by-name answer stands: the list is only a fallback.
+			return "", lookupError("invite-owner", name, err)
+		}
+		for _, cand := range page {
+			if cand != nil && cand.Name == name && cand.ID != "" {
+				return cand.ID, nil
+			}
+		}
+		offset += int32(len(page))
+		if len(page) < int(tenantListPage) || (total > 0 && offset >= total) {
+			return "", ErrTenantNotFound{Name: name}
+		}
 	}
 }

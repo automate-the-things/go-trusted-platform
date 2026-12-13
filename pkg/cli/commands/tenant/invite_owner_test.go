@@ -18,6 +18,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net"
 	"path/filepath"
 	"strings"
@@ -47,6 +50,8 @@ type inviteOwnerServer struct {
 	refuse error
 	// lookupFail, when set, is the answer GetTenantByName gives every call.
 	lookupFail error
+	// lookupAnswer, when set, is the success GetTenantByName gives.
+	lookupAnswer *platformv1.GetTenantByNameResponse
 	// answer, when set, is the success CreateInitialAdminInvitation gives.
 	answer *platformv1.CreateInitialAdminInvitationResponse
 }
@@ -54,6 +59,9 @@ type inviteOwnerServer struct {
 func (s *inviteOwnerServer) GetTenantByName(ctx context.Context, r *platformv1.GetTenantByNameRequest) (*platformv1.GetTenantByNameResponse, error) {
 	if s.lookupFail != nil {
 		return nil, s.lookupFail
+	}
+	if s.lookupAnswer != nil {
+		return s.lookupAnswer, nil
 	}
 	return s.inProcTenantServer.GetTenantByName(ctx, r)
 }
@@ -215,13 +223,71 @@ func TestRunTenantInviteOwner_LookupNotFound(t *testing.T) {
 	srv, flags := startInviteOwnerServer(t)
 	srv.lookupFail = status.Error(codes.NotFound, "tenant not found")
 
-	err := runTenantInviteOwner(flags(cli.OutputFormatTable), &inviteOwnerOptions{
+	// The by-name route answers NotFound for a tenant the list holds (the
+	// daemon REST listener): the tenant list resolves it.
+	require.NoError(t, runTenantInviteOwner(flags(cli.OutputFormatTable), &inviteOwnerOptions{
 		Tenant: "acme",
+		Email:  "owner@example.com",
+	}))
+	reqs := srv.requests()
+	require.Len(t, reqs, 1)
+	assert.Equal(t, "t-acme", reqs[0].GetTenantId())
+
+	// A name neither the lookup nor the list knows is an unknown tenant.
+	err := runTenantInviteOwner(flags(cli.OutputFormatTable), &inviteOwnerOptions{
+		Tenant: "nope",
 		Email:  "owner@example.com",
 	})
 	var nf ErrTenantNotFound
 	require.True(t, errors.As(err, &nf), "got %v", err)
-	assert.Empty(t, srv.requests())
+	assert.Len(t, srv.requests(), 1)
+}
+
+// TestRunTenantInviteOwner_EmptyLookupFails: a by-name lookup that succeeds
+// with no tenant fails the command; it neither panics nor mints with an
+// empty id.
+func TestRunTenantInviteOwner_EmptyLookupFails(t *testing.T) {
+	for name, answer := range map[string]*platformv1.GetTenantByNameResponse{
+		"no tenant": {},
+		"no id":     {Tenant: &platformv1.Tenant{Name: "acme"}},
+	} {
+		srv, flags := startInviteOwnerServer(t)
+		srv.lookupAnswer = answer
+		err := runTenantInviteOwner(flags(cli.OutputFormatTable), &inviteOwnerOptions{Tenant: "acme", Email: "owner@example.com"})
+		var opErr ErrOperationFailed
+		require.True(t, errors.As(err, &opErr), "%s: got %v", name, err)
+		assert.ErrorIs(t, err, errEmptyTenantLookup, name)
+		assert.Empty(t, srv.requests(), name)
+	}
+}
+
+// failingWriter refuses every write.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("stdout closed") }
+
+// TestRunTenantInviteOwner_UndeliveredTokenFails: when the invitation cannot
+// be written, every format fails the command instead of reporting success.
+func TestRunTenantInviteOwner_UndeliveredTokenFails(t *testing.T) {
+	saved := inviteOwnerOut
+	t.Cleanup(func() { inviteOwnerOut = saved })
+	for _, format := range []cli.OutputFormat{cli.OutputFormatTable, cli.OutputFormatJSON, cli.OutputFormatYAML} {
+		_, flags := startInviteOwnerServer(t)
+		inviteOwnerOut = failingWriter{}
+		err := runTenantInviteOwner(flags(format), &inviteOwnerOptions{Tenant: "acme", Email: "owner@example.com"})
+		var opErr ErrOperationFailed
+		require.True(t, errors.As(err, &opErr), "%s: got %v", format, err)
+		assert.Contains(t, err.Error(), "token could not be written", format)
+	}
+	// The table writes the token before the success line.
+	var buf bytes.Buffer
+	inviteOwnerOut = &buf
+	_, flags := startInviteOwnerServer(t)
+	require.NoError(t, runTenantInviteOwner(flags(cli.OutputFormatTable), &inviteOwnerOptions{Tenant: "acme", Email: "owner@example.com"}))
+	out := buf.String()
+	require.Contains(t, out, "Token: tok-abc")
+	require.Contains(t, out, "[SUCCESS]")
+	assert.Less(t, strings.Index(out, "Token: tok-abc"), strings.Index(out, "[SUCCESS]"))
 }
 
 func TestRunTenantInviteOwner_ExpiresInSeconds(t *testing.T) {
@@ -307,7 +373,7 @@ func TestInviteOwner_OutputFormats(t *testing.T) {
 	assert.Contains(t, buf.String(), "token: tok-abc")
 
 	buf.Reset()
-	printInvitationDetails(cli.NewPrinterWithWriter(cli.OutputFormatTable, true, &buf), inv)
+	require.NoError(t, printInvitationDetails(&buf, inv))
 	table := buf.String()
 	for _, want := range []string{"tok-abc", "t-acme", "owner@example.com", "tenant-owner", testInvExpires.Format(time.RFC3339)} {
 		assert.True(t, strings.Contains(table, want), "table lacks %q:\n%s", want, table)
@@ -319,7 +385,7 @@ func TestInviteOwner_OutputFormats(t *testing.T) {
 	full.UpdatedAt = timestamppb.New(updated)
 	full.AcceptedAt = timestamppb.New(accepted)
 	buf.Reset()
-	printInvitationDetails(cli.NewPrinterWithWriter(cli.OutputFormatTable, true, &buf), full)
+	require.NoError(t, printInvitationDetails(&buf, full))
 	table = buf.String()
 	for _, row := range [][2]string{
 		{"Invited By ID", "7"},
@@ -332,7 +398,7 @@ func TestInviteOwner_OutputFormats(t *testing.T) {
 	assert.Regexp(t, `Accepted At:?\s+N/A`, buf2Table(t, inv))
 
 	// A nil invitation in the response prints nothing rather than panicking.
-	assert.Equal(t, InvitationDetail{}, toInvitationDetail(nil))
+	assert.Equal(t, invitationDetail{}, toInvitationDetail(nil))
 
 	// Every format runs end to end against the server.
 	_, flags := startInviteOwnerServer(t)
@@ -345,7 +411,7 @@ func TestInviteOwner_OutputFormats(t *testing.T) {
 func buf2Table(t *testing.T, inv *platformv1.Invitation) string {
 	t.Helper()
 	var buf bytes.Buffer
-	printInvitationDetails(cli.NewPrinterWithWriter(cli.OutputFormatTable, true, &buf), inv)
+	require.NoError(t, printInvitationDetails(&buf, inv))
 	return buf.String()
 }
 
@@ -368,8 +434,51 @@ func TestRunTenantInviteOwner_NoInvitationFails(t *testing.T) {
 			err := runTenantInviteOwner(flags(format), &inviteOwnerOptions{Tenant: "acme", Email: "owner@example.com"})
 			var opErr ErrOperationFailed
 			require.True(t, errors.As(err, &opErr), "%s/%s: got %v", name, format, err)
-			assert.ErrorIs(t, err, ErrNoOwnerInvitation, "%s/%s", name, format)
+			assert.ErrorIs(t, err, errNoOwnerInvitation, "%s/%s", name, format)
 			assert.Len(t, srv.requests(), 1, "%s/%s: one mint, no retry", name, format)
+		}
+	}
+}
+
+// TestInviteOwner_ExportsOnlyTheCommand: the invite-owner verb exports its
+// constructor and nothing else; the invitation's output shape, its
+// formatting and its errors stay inside the package.
+func TestInviteOwner_ExportsOnlyTheCommand(t *testing.T) {
+	fset := token.NewFileSet()
+	for file, allowed := range map[string]map[string]bool{
+		"invite_owner.go": {"NewInviteOwnerCommand": true},
+		"helpers.go":      nil,
+	} {
+		f, err := parser.ParseFile(fset, file, nil, parser.SkipObjectResolution)
+		require.NoError(t, err)
+		for _, decl := range f.Decls {
+			var names []string
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if d.Recv == nil {
+					names = append(names, d.Name.Name)
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					switch sp := spec.(type) {
+					case *ast.TypeSpec:
+						names = append(names, sp.Name.Name)
+					case *ast.ValueSpec:
+						for _, n := range sp.Names {
+							names = append(names, n.Name)
+						}
+					}
+				}
+			}
+			for _, n := range names {
+				if !ast.IsExported(n) || allowed[n] {
+					continue
+				}
+				if file == "helpers.go" && !strings.Contains(n, "Invitation") {
+					continue // the tenant helpers predate the verb
+				}
+				t.Errorf("%s exports %s", file, n)
+			}
 		}
 	}
 }

@@ -15,6 +15,7 @@ package tenant
 
 import (
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -97,9 +98,9 @@ func printTenantDetails(printer *cli.Printer, t *sdktenant.Tenant) {
 	}
 }
 
-// InvitationDetail is the JSON and YAML shape of an invitation returned by
+// invitationDetail is the JSON and YAML shape of an invitation returned by
 // the owner-invitation path, field for field.
-type InvitationDetail struct {
+type invitationDetail struct {
 	ID          uint64 `json:"id" yaml:"id"`
 	Token       string `json:"token" yaml:"token"`
 	TenantID    string `json:"tenant_id" yaml:"tenant_id"`
@@ -122,11 +123,11 @@ func formatTimestamp(ts *timestamppb.Timestamp) string {
 }
 
 // toInvitationDetail converts the wire invitation; nil gives the zero value.
-func toInvitationDetail(inv *platformv1.Invitation) InvitationDetail {
+func toInvitationDetail(inv *platformv1.Invitation) invitationDetail {
 	if inv == nil {
-		return InvitationDetail{}
+		return invitationDetail{}
 	}
-	return InvitationDetail{
+	return invitationDetail{
 		ID:          inv.GetId(),
 		Token:       inv.GetToken(),
 		TenantID:    inv.GetTenantId(),
@@ -142,7 +143,10 @@ func toInvitationDetail(inv *platformv1.Invitation) InvitationDetail {
 }
 
 // printInvitationDetails prints an invitation as key-value lines.
-func printInvitationDetails(printer *cli.Printer, inv *platformv1.Invitation) {
+// printInvitationDetails writes an invitation as key-value lines to w and
+// returns the first write error, so a caller never reports a token it failed
+// to deliver as printed.
+func printInvitationDetails(w io.Writer, inv *platformv1.Invitation) error {
 	d := toInvitationDetail(inv)
 	orNA := func(s string) string {
 		if s == "" {
@@ -150,17 +154,25 @@ func printInvitationDetails(printer *cli.Printer, inv *platformv1.Invitation) {
 		}
 		return s
 	}
-	printer.PrintKeyValue("Invitation ID", fmt.Sprintf("%d", d.ID))
-	printer.PrintKeyValue("Tenant ID", d.TenantID)
-	printer.PrintKeyValue("Email", d.Email)
-	printer.PrintKeyValue("Role", d.Role)
-	printer.PrintKeyValue("Status", d.Status)
-	printer.PrintKeyValue("Expires At", orNA(d.ExpiresAt))
-	printer.PrintKeyValue("Created At", orNA(d.CreatedAt))
-	printer.PrintKeyValue("Updated At", orNA(d.UpdatedAt))
-	printer.PrintKeyValue("Accepted At", orNA(d.AcceptedAt))
-	printer.PrintKeyValue("Invited By ID", fmt.Sprintf("%d", d.InvitedByID))
-	printer.PrintKeyValue("Token", d.Token)
+	rows := [][2]string{
+		{"Invitation ID", fmt.Sprintf("%d", d.ID)},
+		{"Tenant ID", d.TenantID},
+		{"Email", d.Email},
+		{"Role", d.Role},
+		{"Status", d.Status},
+		{"Expires At", orNA(d.ExpiresAt)},
+		{"Created At", orNA(d.CreatedAt)},
+		{"Updated At", orNA(d.UpdatedAt)},
+		{"Accepted At", orNA(d.AcceptedAt)},
+		{"Invited By ID", fmt.Sprintf("%d", d.InvitedByID)},
+		{"Token", d.Token},
+	}
+	for _, row := range rows {
+		if _, err := fmt.Fprintf(w, "%s: %s\n", row[0], row[1]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // printComputeQuota prints compute quota details from domain types.
