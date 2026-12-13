@@ -21,14 +21,14 @@ export interface PolicyEditCardProps {
   onCancel: () => void;
 }
 
+/** The server's op the Save button performs (#2054). */
+export const UPDATE_POLICY_OP = 'PUT /api/v1/iam/tenants/{tenant}/policies/{id}';
+
 /**
  * Edits a policy's description and priority; the caller's save reaches the SDK
  * updatePolicy. The server refuses every non-empty spec_yaml on update, so the
  * spec is shown read-only: to change it, delete and re-create the policy.
  */
-/** The server's op the Save button performs (#2054). */
-export const UPDATE_POLICY_OP = 'PUT /api/v1/iam/tenants/{tenant}/policies/{id}';
-
 export function PolicyEditCard({
   initialDescription,
   initialPriority,

@@ -18,9 +18,9 @@ import { Gated } from '@/components/features/capabilities/gated';
 import { NotEnabled } from '@/components/features/capabilities/not-enabled';
 import { useCapabilities } from '@/hooks/use-capabilities';
 
-// Application record as the REST API sends it: camelCase or snake_case keys (#445).
 import { AppRenameForm } from '@/components/features/iam/app-rename-form';
 
+// Application record as the REST API sends it: camelCase or snake_case keys (#445).
 interface AppWire {
   name?: string;
   redirect_uris?: string[];

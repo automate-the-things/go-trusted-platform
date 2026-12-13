@@ -398,9 +398,9 @@ export default function PoliciesPage() {
         </CardContent>
       </Card>
 
-      {/* No policy test control: the server's TestPolicy sends no policy
-          name upstream and cannot produce a decision, so the operation stays
-          unavailable until it is supported (#2054). */}
+      {/* No policy test control on this page yet: TestPolicy takes a stored
+          policy's name, but the embedded IAM backend does not serve the
+          operation (/capabilities reports it disabled) (#2054). */}
     </div>
   );
 }

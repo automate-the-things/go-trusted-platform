@@ -55,8 +55,8 @@ afterEach(() => {
 });
 
 describe("PoliciesPage", () => {
-  // #2054: the server's TestPolicy cannot produce a decision (the adapter
-  // sends no policy name), so the page keeps the operation unavailable.
+  // #2054: the page has no policy test control yet; the embedded IAM
+  // backend does not serve TestPolicy, so the page never calls it.
   it("offers no policy test control", async () => {
     render(<PoliciesPage />);
 

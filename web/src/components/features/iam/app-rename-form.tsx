@@ -14,13 +14,13 @@ export interface AppRenameFormProps {
   onSave: (name: string) => void;
 }
 
+/** The server's op the rename Save button performs (#2054). */
+export const UPDATE_APP_OP = 'PUT /api/v1/iam/tenants/{tenant}/apps/{id}';
+
 /**
  * AppRenameForm edits an IAM application's name. Save stays disabled
  * until the trimmed draft is non-empty and differs from the current name.
  */
-/** The server's op the rename Save button performs (#2054). */
-export const UPDATE_APP_OP = 'PUT /api/v1/iam/tenants/{tenant}/apps/{id}';
-
 export function AppRenameForm({ name, saving, onSave }: AppRenameFormProps) {
   const [draft, setDraft] = useState(name);
   const [prevName, setPrevName] = useState(name);
