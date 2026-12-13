@@ -1849,21 +1849,33 @@ func TestTestPolicy_Success(t *testing.T) {
 	assert.Equal(t, "admin-policy", payload.MatchedPolicy)
 }
 
-// The IAM service tests a named policy: a request without policy_name is
-// refused at the request boundary and never reaches the client.
-func TestTestPolicy_MissingPolicyName(t *testing.T) {
+// policy_name is optional, as the SDKs and the gRPC request (which has no
+// name field) send it: both the unnamed and the named request forms reach
+// the IAM client, which receives the name when one is given.
+func TestTestPolicy_PolicyNameIsOptional(t *testing.T) {
 	t.Parallel()
-	client := &mockIAMClient{}
-	handlers, writer := newTestHandlers(client, &mockPEPClient{})
+	for name, policyName := range map[string]string{"unnamed": "", "named": "read-only"} {
+		t.Run(name, func(t *testing.T) {
+			var got *TestPolicyRequest
+			client := &mockIAMClient{
+				testPolicyFn: func(ctx context.Context, tenantID string, req *TestPolicyRequest) (*TestPolicyResponse, error) {
+					got = req
+					return &TestPolicyResponse{Allowed: true, MatchedRule: "r"}, nil
+				},
+			}
+			handlers, writer := newTestHandlers(client, &mockPEPClient{})
 
-	body := TestPolicyRequest{SubjectID: "user-123", Action: "read", Resource: "files/*"}
-	req := createRequestWithVars(http.MethodPost, "/api/v1/iam/tenants/tenant-1/policies/test", body, map[string]string{"tenant": "tenant-1"})
-	rec := httptest.NewRecorder()
+			body := TestPolicyRequest{PolicyName: policyName, SubjectID: "user-123", Action: "read", Resource: "files/*"}
+			req := createRequestWithVars(http.MethodPost, "/api/v1/iam/tenants/tenant-1/policies/test", body, map[string]string{"tenant": "tenant-1"})
+			rec := httptest.NewRecorder()
 
-	handlers.TestPolicy(rec, req)
+			handlers.TestPolicy(rec, req)
 
-	assert.Equal(t, http.StatusBadRequest, writer.lastStatus)
-	assert.ErrorContains(t, writer.lastError, "policy_name is required")
+			assert.Equal(t, http.StatusOK, writer.lastStatus)
+			require.NotNil(t, got, "the request reaches the IAM client")
+			assert.Equal(t, policyName, got.PolicyName)
+		})
+	}
 }
 
 // A test that returns no decision answers 500, not a "denied" 200.

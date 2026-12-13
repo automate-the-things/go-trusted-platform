@@ -1495,10 +1495,8 @@ func (h *IAMHandlers) TestPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.PolicyName == "" {
-		h.respWriter.Error400(w, r, ErrInvalidRequestBody{Reason: "policy_name is required"})
-		return
-	}
+	// policy_name is optional, as on main and in the SDKs: an unnamed
+	// request goes to IAM like the gRPC TestPolicy, which has no name.
 	if req.SubjectID == "" {
 		h.respWriter.Error400(w, r, ErrInvalidRequestBody{Reason: "subject_id is required"})
 		return
