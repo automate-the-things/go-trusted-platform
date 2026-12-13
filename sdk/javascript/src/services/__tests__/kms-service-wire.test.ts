@@ -49,7 +49,8 @@ describe('KMSService crypto wire shapes', () => {
     mockClient = createMockApiClient();
     answer(mockClient, 'get', {});
     answer(mockClient, 'post', {});
-    service = new KMSService(mockClient);
+    // The HMAC tests below run against a backend whose tags verify.
+    service = new KMSService(mockClient, { hmacVerifiable: true });
   });
 
   it('hash posts { data, hash } to /v1/kms/hash and maps digest', async () => {
@@ -226,6 +227,39 @@ describe('KMSService crypto wire shapes', () => {
     const resp = await service.verifyHMAC({ keyId: 'k1', message: 'bXNn', hmac: 'bWFj' });
     expect(resp.success).toBe(false);
     expect(resp.error?.code).toBe('MALFORMED_VERIFY_RESULT');
+  });
+
+  it('hmac refuses UNAVAILABLE on the pinned backend, whose tags never verify, and sends nothing', async () => {
+    answer(mockClient, 'post', { key_id: 'k', hmac: TAG256 });
+    const resp = await new KMSService(mockClient).hmac({ keyId: 'k', message: 'bXNn' });
+    expect(resp.success).toBe(false);
+    expect(resp.data).toBeUndefined();
+    expect(resp.error?.code).toBe('UNAVAILABLE');
+    expect(resp.error?.message).toMatch(/#2735/);
+    expect(mockClient.post).not.toHaveBeenCalled();
+  });
+
+  it('verifyHMAC accepts the tag, key, hash and key version hmac() answered', async () => {
+    answer(mockClient, 'post', { key_id: 'k1', hmac: TAG384 });
+    const mac = await service.hmac({ keyId: 'k1', message: 'bXNn', hashAlgorithm: 'SHA384' });
+    expect(mac.success).toBe(true);
+    const out = mac.data;
+    if (out === undefined) throw new Error('hmac answered no data');
+    expect(out.keyVersion).toBe(0);
+    vi.mocked(mockClient.post).mockClear();
+    answer(mockClient, 'post', { valid: true });
+    const ver = await service.verifyHMAC({
+      keyId: out.keyId,
+      keyVersion: out.keyVersion,
+      message: 'bXNn',
+      hmac: out.hmac,
+      hashAlgorithm: out.hashAlgorithm,
+    });
+    expect(ver.success).toBe(true);
+    expect(ver.data?.valid).toBe(true);
+    const { url, body } = posted(mockClient);
+    expect(url.endsWith('/v1/kms/hmac/k1/verify')).toBe(true);
+    expect(body).toEqual({ data: 'bXNn', hmac: TAG384, hash: 'SHA384' });
   });
 
   it('verifyHMAC refuses a key version and sends nothing', async () => {
@@ -429,11 +463,13 @@ describe('KMSService crypto wire shapes', () => {
     expect(resp.data?.wrappedKey).toBe('d3JhcA==');
   });
 
-  it('generateWrappedDataKey reports no wrapping algorithm the server did not return', async () => {
+  it('generateWrappedDataKey reports UNSPECIFIED for the wrapping algorithm the server did not return', async () => {
     answer(mockClient, 'post', { wrapping_key_id: 'wk', wrapped_key: 'd3JhcA==' });
     const resp = await service.generateWrappedDataKey({ wrappingKeyId: 'wk' });
     expect(resp.success).toBe(true);
-    expect(resp.data !== undefined && 'wrappingAlgorithm' in resp.data).toBe(false);
+    // The field stays required for strict callers: a string, never undefined.
+    const alg: string = resp.data?.wrappingAlgorithm ?? 'missing';
+    expect(alg).toBe('UNSPECIFIED');
   });
 
   it('generateWrappedDataKey refuses an explicit wrapping algorithm and sends no request', async () => {
@@ -461,6 +497,43 @@ describe('KMSService crypto wire shapes', () => {
     expect(resp.data?.capabilities).toEqual({ sign: true });
   });
 
+  it.each([
+    ['an empty object', {}],
+    ['null', null],
+    ['no status', { backend_type: 'software' }],
+    ['no backend type', { status: 'ready' }],
+    ['a numeric status', { backend_type: 'software', status: 1 }],
+  ])('getBackendStatus refuses a reply with %s', async (_name, data) => {
+    answer(mockClient, 'get', data);
+    const resp = await service.getBackendStatus();
+    expect(resp.success).toBe(false);
+    expect(resp.data).toBeUndefined();
+    expect(resp.error?.code).toBe('MALFORMED_BACKEND_STATUS');
+  });
+
+  it.each([
+    ['a null digest', { hash: 'SHA-256', digest: null }],
+    ['a numeric digest', { digest: 7 }],
+    ['a numeric hash name', { hash: 7, digest: HELLO_DIGESTS.SHA256 }],
+  ])('hash refuses a reply with %s instead of throwing', async (_name, data) => {
+    answer(mockClient, 'post', data);
+    const resp = await service.hash({ data: 'aGVsbG8=', algorithm: 'SHA256' });
+    expect(resp.success).toBe(false);
+    expect(resp.error?.code).toBe('MALFORMED_DIGEST');
+  });
+
+  it.each([
+    ['a null reply', null, 'MISSING_RANDOM_BYTES'],
+    ['an empty string reply', '', 'MISSING_RANDOM_BYTES'],
+    ['null bytes', { bytes: null }, 'MISSING_RANDOM_BYTES'],
+    ['numeric bytes', { bytes: 3 }, 'SHORT_RANDOM_BYTES'],
+  ])('generateRandom refuses %s instead of throwing', async (_name, data, code) => {
+    answer(mockClient, 'post', data);
+    const resp = await service.generateRandom({ numBytes: 3 });
+    expect(resp.success).toBe(false);
+    expect(resp.error?.code).toBe(code);
+  });
+
   it('passes a refusal through unchanged', async () => {
     vi.mocked(mockClient.post).mockResolvedValue({ success: false, error: { code: 'x', message: 'no kms' } } as never);
     const resp = await service.hash({ data: 'aA==', algorithm: 'SHA256' as never });
@@ -478,6 +551,7 @@ describe('KMSService local refusals follow throwOnError', () => {
     ['a wrapping algorithm', (s) => s.generateWrappedDataKey({ wrappingAlgorithm: 'RSA_OAEP' } as never), 'UNSUPPORTED_WRAPPING_ALGORITHM'],
     ['an HMAC key version', (s) => s.verifyHMAC({ keyId: 'k1', message: 'bXNn', hmac: 'bWFj', keyVersion: 1 }), 'UNSUPPORTED_KEY_VERSION'],
     ['a short random draw', (s) => s.generateRandom({ numBytes: 4 }), 'SHORT_RANDOM_BYTES'],
+    ['an HMAC on the pinned backend', (s) => s.hmac({ keyId: 'k1', message: 'bXNn' }), 'UNAVAILABLE'],
   ];
 
   function serviceOn(throwOnError: boolean): KMSService {

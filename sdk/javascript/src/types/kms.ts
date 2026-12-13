@@ -759,8 +759,8 @@ export interface GenerateWrappedDataKeyResponse {
   wrappedKey: string;
   /** Wrapping key ID */
   wrappingKeyId: string;
-  /** Wrapping algorithm, when the server reports one (the REST route reports none) */
-  wrappingAlgorithm?: WrappingAlgorithm;
+  /** Wrapping algorithm; UNSPECIFIED (the KEK's default) when the server reports none, as the REST route does */
+  wrappingAlgorithm: WrappingAlgorithm;
   /** Timestamp (unix epoch) */
   timestamp: number;
 }

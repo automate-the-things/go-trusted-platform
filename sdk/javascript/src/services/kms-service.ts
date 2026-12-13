@@ -200,6 +200,27 @@ interface WireVerifyHMACResponse {
   valid?: unknown;
 }
 
+/** The refusal code of an operation the server's backend cannot serve. */
+const UNAVAILABLE = 'UNAVAILABLE';
+/**
+ * The pinned go-quicbaas (v0.12.0-alpha, go-quicbaas#1782) keys each HMAC
+ * with a fresh random data key, so a tag /hmac/{name} answers never
+ * verifies. Until the pin bump (#2735) hmac() refuses on that backend.
+ */
+const HMAC_UNAVAILABLE =
+  'the server backend keys each HMAC with a fresh random key, so its tags never verify (go-quicbaas pin bump #2735)';
+
+/** KMSService options. */
+export interface KMSServiceOptions {
+  /**
+   * The server's backend verifies the HMAC tags it computes. The pinned
+   * go-quicbaas backend does not (go-quicbaas#1782), so hmac() refuses with
+   * UNAVAILABLE unless this is set; set it for a backend past the pin bump
+   * (#2735).
+   */
+  hmacVerifiable?: boolean;
+}
+
 /** The HMAC routes take the hash by name; unset or UNSPECIFIED is SHA256. */
 function hmacHash(alg: HashAlgorithm | undefined): HashAlgorithm {
   return alg === undefined || alg === 'UNSPECIFIED' ? 'SHA256' : alg;
@@ -232,13 +253,17 @@ function hmacHash(alg: HashAlgorithm | undefined): HashAlgorithm {
  * ```
  */
 export class KMSService extends BaseService {
+  /** Whether the server's backend verifies the HMAC tags it computes. */
+  private readonly hmacVerifiable: boolean;
+
   /**
    * Creates a new KMS service instance
    *
    * @param client - The API client to use for requests
    */
-  constructor(client: Transport | ApiClient) {
+  constructor(client: Transport | ApiClient, options: KMSServiceOptions = {}) {
     super(client, '/v1/kms');
+    this.hmacVerifiable = options.hmacVerifiable === true;
   }
 
   /**
@@ -459,6 +484,14 @@ export class KMSService extends BaseService {
         return this.refuse('MALFORMED_DIGEST', 'the server answered no hash reply');
       }
       let named: HashAlgorithm | undefined;
+      // A field of the wrong type (a null digest, a numeric name) is a
+      // malformed reply, never a TypeError out of the SDK.
+      if (w.digest !== undefined && typeof w.digest !== 'string') {
+        return this.refuse('MALFORMED_DIGEST', 'the server answered a digest that is not a string');
+      }
+      if (w.hash !== undefined && typeof w.hash !== 'string') {
+        return this.refuse('MALFORMED_DIGEST', 'the server answered a hash field that is not a string');
+      }
       if (w.digest !== undefined) {
         named = w.hash === undefined ? request.algorithm : WIRE_HASH_NAMES[w.hash];
         if (named === undefined) {
@@ -505,6 +538,10 @@ export class KMSService extends BaseService {
    * @returns HMAC value
    */
   async hmac(request: HMACRequest): Promise<ApiResponse<HMACResponse>> {
+    // A tag that never verifies is no HMAC: refused, with no request.
+    if (!this.hmacVerifiable) {
+      return this.refuse(UNAVAILABLE, HMAC_UNAVAILABLE);
+    }
     const hash = hmacHash(request.hashAlgorithm);
     // The server MACs every other name with SHA256, so it is refused here.
     if (!DIGEST_HASHES.has(hash)) {
@@ -538,8 +575,9 @@ export class KMSService extends BaseService {
    * @returns Verification result
    */
   async verifyHMAC(request: VerifyHMACRequest): Promise<ApiResponse<VerifyHMACResponse>> {
-    // The route verifies with the key's current version only.
-    if (request.keyVersion !== undefined) {
+    // The route verifies with the key's current version only. 0 names the
+    // current version: it is the keyVersion hmac() answers.
+    if (request.keyVersion !== undefined && request.keyVersion !== 0) {
       return this.refuse('UNSUPPORTED_KEY_VERSION', 'the server verifies HMAC with the current key version only; leave keyVersion unset');
     }
     const hash = hmacHash(request.hashAlgorithm);
@@ -577,10 +615,19 @@ export class KMSService extends BaseService {
     const resp = await this.client.post<WireGenerateRandomResponse>(this.buildUrl('/random'), {
       num_bytes: request.numBytes,
     });
-    if (resp.success && resp.data !== undefined) {
-      const drawn = resp.data.bytes ?? resp.data.random_bytes;
-      if (drawn === undefined) {
+    if (resp.success) {
+      // A reply that is no object (null, '') or whose draw is no string is
+      // no draw: refused, never a TypeError out of the SDK.
+      const w: unknown = resp.data;
+      if (!isRecord(w)) {
         return this.refuse('MISSING_RANDOM_BYTES', 'the server answered no random bytes');
+      }
+      const drawn = w.bytes ?? w.random_bytes;
+      if (drawn === undefined || drawn === null) {
+        return this.refuse('MISSING_RANDOM_BYTES', 'the server answered no random bytes');
+      }
+      if (typeof drawn !== 'string') {
+        return this.refuse('SHORT_RANDOM_BYTES', 'the server answered random bytes that are not a base64 string');
       }
       // A draw shorter than asked would carry less entropy than the caller
       // counts on, so only exactly request.numBytes bytes are a success.
@@ -695,6 +742,8 @@ export class KMSService extends BaseService {
       status: OK_STATUS,
       wrappedKey: w.wrapped_key ?? '',
       wrappingKeyId: w.wrapping_key_id ?? request.wrappingKeyId,
+      // The route reports no wrapping algorithm: UNSPECIFIED is the KEK's default.
+      wrappingAlgorithm: 'UNSPECIFIED',
       timestamp: receivedAt(),
     }));
   }
@@ -710,6 +759,16 @@ export class KMSService extends BaseService {
    */
   async getBackendStatus(): Promise<ApiResponse<BackendStatusResponse>> {
     const resp = await this.client.get<WireBackendStatusResponse>(this.buildUrl('/backend/status'));
+    // A status without the backend's type and state ({} or null) says
+    // nothing about the backend: it is no successful status.
+    if (resp.success) {
+      const w: unknown = resp.data;
+      const backendType = isRecord(w) ? w.backend_type : undefined;
+      const backendStatus = isRecord(w) ? w.status : undefined;
+      if (typeof backendType !== 'string' || !backendType || typeof backendStatus !== 'string' || !backendStatus) {
+        return this.refuse('MALFORMED_BACKEND_STATUS', 'the server answered no backend type or backend status');
+      }
+    }
     return mapAnswer(resp, (w) => ({
       status: OK_STATUS,
       backendType: w.backend_type ?? '',
