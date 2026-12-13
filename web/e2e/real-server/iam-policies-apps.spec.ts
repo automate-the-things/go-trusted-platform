@@ -67,6 +67,22 @@ async function expectGatedBy(control: Locator, cap: Capability): Promise<boolean
 }
 
 test.describe('IAM policies and apps (real server)', () => {
+  // Each test registers the removal of what it created as soon as the
+  // server holds it; afterEach runs them on success, failure and early
+  // return, newest first, so no policy or app outlives its test.
+  let cleanups: Array<() => Promise<unknown>> = [];
+  test.afterEach(async () => {
+    const pending = cleanups.reverse();
+    cleanups = [];
+    for (const undo of pending) {
+      try {
+        await undo();
+      } catch (err) {
+        console.warn(`real-server cleanup failed: ${String(err)}`);
+      }
+    }
+  });
+
   test('creates a policy through the form, views, validates and edits it', async ({ adminPage, sdk, tenant }) => {
     const name = unique('e2e-policy');
     const description = 'created by the real-server spec';
@@ -88,6 +104,9 @@ test.describe('IAM policies and apps (real server)', () => {
     );
     await create.click();
     const createResponse = await posted;
+    // Registered before the status is checked: a refused answer may still
+    // have left the policy behind.
+    cleanups.push(() => sdk.iam.deletePolicy(tenant.id, name));
     expect(createResponse.ok(), await createResponse.text()).toBe(true);
     const created = await sdk.iam.getPolicy(tenant.id, name);
     expect(created.success, JSON.stringify(created.error)).toBe(true);
@@ -171,18 +190,23 @@ test.describe('IAM policies and apps (real server)', () => {
       });
     }
 
-    // UpdatePolicy: the edit must answer 200 and persist (page text and SDK
-    // read) when the server enables it; otherwise Save is disabled with the
-    // entry's reason and the policy keeps its description.
-    await adminPage.getByRole('button', { name: 'Edit' }).click();
-    await adminPage.getByLabel('Description', { exact: true }).fill('edited by the real-server spec');
-    const save = adminPage.getByRole('button', { name: 'Save', exact: true });
-    if (!(await expectGatedBy(save, await capability(sdk, UPDATE_POLICY_OP)))) {
+    // UpdatePolicy: Edit follows the server's PUT entry. Disabled, it carries
+    // the entry's reason before any edit mode and the policy keeps its
+    // description; enabled, the edit must answer 200 and persist (page text
+    // and SDK read).
+    const updateCap = await capability(sdk, UPDATE_POLICY_OP);
+    const edit = adminPage.getByRole('button', { name: 'Edit', exact: true });
+    if (!(await expectGatedBy(edit, updateCap))) {
+      await expect(adminPage.getByLabel('Description', { exact: true })).toHaveCount(0);
       const kept = await sdk.iam.getPolicy(tenant.id, name);
       expect(kept.success).toBe(true);
       expect(unwrap(kept.data, 'policy').description).toBe(description);
       return;
     }
+    await edit.click();
+    await adminPage.getByLabel('Description', { exact: true }).fill('edited by the real-server spec');
+    const save = adminPage.getByRole('button', { name: 'Save', exact: true });
+    expect(await expectGatedBy(save, updateCap)).toBe(true);
     const put = adminPage.waitForResponse(
       (r) =>
         r.request().method() === 'PUT' &&
@@ -213,6 +237,7 @@ test.describe('IAM policies and apps (real server)', () => {
     const app = unwrap(registered.data, 'app');
     const clientId = String(app.client_id ?? app.clientId ?? '');
     expect(clientId).not.toBe('');
+    cleanups.push(() => sdk.iam.deleteApp(tenant.id, clientId));
 
     // GetApp
     await adminPage.goto(`/iam/apps/${encodeURIComponent(clientId)}`);
