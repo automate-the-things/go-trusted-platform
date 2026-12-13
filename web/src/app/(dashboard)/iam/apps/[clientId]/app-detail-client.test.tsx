@@ -144,6 +144,30 @@ describe("AppDetailClient Rotate Secret", () => {
   });
 });
 
+// The row plan (#2054 slice 4) shows response types and resource prefix
+// beside the grant types and redirect URIs.
+describe("AppDetailClient fields", () => {
+  it("shows the response types and resource prefix GetApp returned", async () => {
+    iam.getApp.mockResolvedValueOnce({
+      success: true,
+      data: {
+        app: {
+          client_id: "app-1",
+          name: "old-name",
+          response_types: ["code", "id_token"],
+          resource_prefix: "console/",
+        },
+      },
+    } as Awaited<ReturnType<typeof iam.getApp>>);
+    render(<AppDetailClient />);
+    await screen.findByText("old-name");
+    expect(screen.getByText("Response Types")).toBeTruthy();
+    expect(screen.getByText("code")).toBeTruthy();
+    expect(screen.getByText("id_token")).toBeTruthy();
+    expect(screen.getByTestId("app-resource-prefix").textContent).toBe("console/");
+  });
+});
+
 describe("AppDetailClient Save", () => {
   it("shows the name UpdateApp returned after Save", async () => {
     render(<AppDetailClient />);
@@ -200,6 +224,54 @@ describe("AppDetailClient Save", () => {
     expect(sent).not.toHaveProperty("grantTypes");
     const shown = await screen.findByText("new-name");
     expect(shown.textContent).toBe("new-name");
+  });
+
+  // A reply that carries the record is the server's word on every field:
+  // the page drops the redirect URIs and grant types GetApp read, even when
+  // the reply's lists are empty.
+  it("shows the record UpdateApp returned, not the fields GetApp read", async () => {
+    iam.getApp.mockResolvedValueOnce({
+      success: true,
+      data: {
+        app: {
+          client_id: "app-1",
+          name: "old-name",
+          redirect_uris: ["https://old.example.com/callback"],
+          grant_types: ["client_credentials"],
+          response_types: ["token"],
+          resource_prefix: "old/",
+        },
+      },
+    } as Awaited<ReturnType<typeof iam.getApp>>);
+    iam.updateApp.mockResolvedValueOnce({
+      success: true,
+      data: {
+        app: {
+          clientId: "app-1",
+          name: "new-name",
+          redirectUris: [],
+          grantTypes: ["authorization_code"],
+          responseTypes: ["code"],
+          resourcePrefix: "console/",
+        },
+        timestamp: "",
+      },
+    } as unknown as Awaited<ReturnType<typeof iam.updateApp>>);
+    render(<AppDetailClient />);
+    await screen.findByText("old-name");
+    expect(screen.getByText("https://old.example.com/callback")).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Application name"), {
+      target: { value: "new-name" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("new-name")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText("https://old.example.com/callback")).toBeNull());
+    expect(screen.queryByText("client_credentials")).toBeNull();
+    expect(screen.getByText("authorization_code")).toBeTruthy();
+    expect(screen.getByTestId("app-response-types").textContent).toBe("code");
+    expect(screen.getByTestId("app-resource-prefix").textContent).toBe("console/");
   });
 
   // The server may answer the PUT with an empty body: the rename still

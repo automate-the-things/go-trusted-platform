@@ -24,12 +24,48 @@ import { AppRenameForm } from '@/components/features/iam/app-rename-form';
 
 // Application record as the REST API sends it: camelCase or snake_case keys (#445).
 interface AppWire {
+  clientId?: string;
+  client_id?: string;
   name?: string;
   redirect_uris?: string[];
   redirectUris?: string[];
   grant_types?: string[];
   grantTypes?: string[];
+  response_types?: string[];
+  responseTypes?: string[];
+  resource_prefix?: string;
+  resourcePrefix?: string;
   created_at?: string;
+  createdAt?: string;
+}
+
+// The record the page shows, in one spelling: camelCase only, so a later
+// merge can never leave a stale snake_case value shadowing a fresh one.
+interface AppView {
+  name?: string;
+  redirectUris: string[];
+  grantTypes: string[];
+  responseTypes: string[];
+  resourcePrefix?: string;
+  createdAt?: string;
+}
+
+function toAppView(raw: AppWire | null | undefined): AppView {
+  const r = raw ?? {};
+  return {
+    name: r.name,
+    redirectUris: r.redirectUris ?? r.redirect_uris ?? [],
+    grantTypes: r.grantTypes ?? r.grant_types ?? [],
+    responseTypes: r.responseTypes ?? r.response_types ?? [],
+    resourcePrefix: r.resourcePrefix ?? r.resource_prefix,
+    createdAt: r.createdAt || r.created_at,
+  };
+}
+
+// The app record inside a GetApp/UpdateApp reply, wrapped in `app` or bare.
+function unwrapApp(value: unknown): AppWire | null {
+  const raw = value as (AppWire & { app?: AppWire }) | null | undefined;
+  return raw?.app ?? raw ?? null;
 }
 
 /**
@@ -172,14 +208,20 @@ export default function AppDetailClient() {
         // Show the app UpdateApp answered (the submitted name when the answer
         // carries none): a GetApp re-read can still return the old name.
         // The SDK maps the server's reply to camelCase data.app.
+        // When the reply carries the record (its client ID), the record is
+        // the server's word on every field, empty lists included; an empty
+        // reply leaves the fields the name-only PUT did not touch.
         const returned = updated?.app;
         const newName = returned?.name || name;
         setApp((prev) => {
-          const prevRaw = prev as unknown as (AppWire & { app?: AppWire }) | null | undefined;
-          const current: AppWire = prevRaw?.app ?? prevRaw ?? {};
-          const next: AppWire = { ...current, name: newName };
-          if (returned?.redirectUris?.length) next.redirectUris = returned.redirectUris;
-          if (returned?.grantTypes?.length) next.grantTypes = returned.grantTypes;
+          const current = toAppView(unwrapApp(prev));
+          const next: AppView = returned?.clientId
+            ? {
+                ...toAppView(returned as AppWire),
+                name: newName,
+                createdAt: returned.createdAt || current.createdAt,
+              }
+            : { ...current, name: newName };
           return { app: next } as unknown as NonNullable<typeof prev>;
         });
       },
@@ -230,10 +272,8 @@ export default function AppDetailClient() {
   }
 
   // Reads the REST wire shape, which differs from the SDK/proto declaration — #445; typed once that contract is decided.
-  const rawApp = app as unknown as (AppWire & { app?: AppWire }) | null | undefined;
-  const a: AppWire | null = rawApp?.app ?? rawApp ?? null;
-  const redirectUris: string[] = a?.redirect_uris ?? a?.redirectUris ?? [];
-  const grantTypes: string[] = a?.grant_types ?? a?.grantTypes ?? [];
+  const a: AppView = toAppView(unwrapApp(app));
+  const { redirectUris, grantTypes, responseTypes } = a;
 
   return (
     <div className="container mx-auto py-6 space-y-6">
@@ -246,7 +286,7 @@ export default function AppDetailClient() {
             <Button
               variant="outline"
               disabled={rotating}
-              onClick={() => handleRotate(a?.name || clientId)}
+              onClick={() => handleRotate(a.name || clientId)}
             >
               <KeyRound className="h-4 w-4 mr-2" /> Rotate Secret
             </Button>
@@ -256,7 +296,7 @@ export default function AppDetailClient() {
               variant="destructive"
               disabled={deleteMutation.isLoading}
               onClick={() => {
-                if (window.confirm(`Delete application "${a?.name || clientId}"?`)) {
+                if (window.confirm(`Delete application "${a.name || clientId}"?`)) {
                   deleteMutation.mutate(undefined);
                 }
               }}
@@ -286,7 +326,7 @@ export default function AppDetailClient() {
 
       <Card>
         <CardHeader>
-          <CardTitle>{a?.name || clientId}</CardTitle>
+          <CardTitle>{a.name || clientId}</CardTitle>
           <CardDescription className="font-mono text-xs">{clientId}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -318,17 +358,41 @@ export default function AppDetailClient() {
               </ul>
             )}
           </div>
+          <div>
+            <h3 className="text-sm font-medium mb-2">Response Types</h3>
+            <div className="flex flex-wrap gap-1" data-testid="app-response-types">
+              {responseTypes.length === 0 ? (
+                <span className="text-sm text-muted-foreground">— none —</span>
+              ) : (
+                responseTypes.map((t) => (
+                  <Badge key={t} variant="outline">
+                    {t}
+                  </Badge>
+                ))
+              )}
+            </div>
+          </div>
+          <div>
+            <h3 className="text-sm font-medium mb-2">Resource Prefix</h3>
+            {a.resourcePrefix ? (
+              <span className="font-mono text-xs" data-testid="app-resource-prefix">
+                {a.resourcePrefix}
+              </span>
+            ) : (
+              <span className="text-sm text-muted-foreground">— none —</span>
+            )}
+          </div>
           <AppRenameForm
-            name={a?.name ?? ''}
+            name={a.name ?? ''}
             saving={updateMutation.isLoading}
             unavailableReason={updateUnavailable}
             onSave={(name) => {
               if (!updateUnavailable) updateMutation.mutate(name);
             }}
           />
-          {a?.created_at && (
+          {a.createdAt && (
             <div className="text-xs text-muted-foreground">
-              Created {new Date(a.created_at).toLocaleString()}
+              Created {new Date(a.createdAt).toLocaleString()}
             </div>
           )}
         </CardContent>
