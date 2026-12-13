@@ -200,7 +200,6 @@ func TestSupportsOperation_EmbeddedTableMatchesTransport(t *testing.T) {
 	assert.True(t, adapter.SupportsOperation(ctx, "GetApp"), "an operation outside the table is served")
 }
 
-
 // The pinned IAM SDK has no groups: every group route, flat and
 // tenant-explicit, is reported unimplemented on the embedded and on a
 // remote backend, so the console never offers a group control that fails.
