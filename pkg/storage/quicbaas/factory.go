@@ -180,29 +180,12 @@ func (f *Factory) Start(ctx context.Context) error {
 	// Create SDK-based storage for DAO operations (all modes use SDK)
 	sdkStorage, err := NewSDKStorage(f.sdkClient.Client())
 	if err != nil {
-		// Clean up on storage creation failure
-		if f.sdkClient != nil {
-			f.sdkClient.Close()
-		}
-		stopCtx := context.Background()
-		f.client.Stop(stopCtx)
-		if f.config.IsEmbedded() && f.embeddedServer != nil {
-			f.embeddedServer.Stop(stopCtx)
-		}
-		return err
+		return f.abortStart(nil, err)
 	}
 
 	// Start the SDK storage
 	if err := sdkStorage.Start(ctx); err != nil {
-		if f.sdkClient != nil {
-			f.sdkClient.Close()
-		}
-		stopCtx := context.Background()
-		f.client.Stop(stopCtx)
-		if f.config.IsEmbedded() && f.embeddedServer != nil {
-			f.embeddedServer.Stop(stopCtx)
-		}
-		return err
+		return f.abortStart(nil, err)
 	}
 
 	f.storage = sdkStorage
@@ -216,18 +199,59 @@ func (f *Factory) Start(ctx context.Context) error {
 	}
 	if err != nil {
 		f.storage = nil
-		stopCtx := context.Background()
-		sdkStorage.Stop(stopCtx)
-		if f.sdkClient != nil {
-			f.sdkClient.Close()
-		}
-		f.client.Stop(stopCtx)
-		if f.config.IsEmbedded() && f.embeddedServer != nil {
-			f.embeddedServer.Stop(stopCtx)
-		}
-		return err
+		return f.abortStart(sdkStorage, err)
 	}
+	f.warnLegacyKVRecords(ctx, sdkStorage)
 	return nil
+}
+
+// abortStart undoes a Start that failed after the SDK client was built and
+// returns cause. f.sdkClient is always set by then. A cleanup error is
+// logged, never returned: cause is what the caller needs.
+func (f *Factory) abortStart(storage Storage, cause error) error {
+	stopCtx := context.Background()
+	logCleanup := func(step string, err error) {
+		if err != nil && f.logger != nil {
+			f.logger.Warn("quicbaas factory start cleanup failed", "step", step, "error", err, "cause", cause)
+		}
+	}
+	if storage != nil {
+		logCleanup("storage stop", storage.Stop(stopCtx))
+	}
+	logCleanup("sdk client close", f.sdkClient.Close())
+	logCleanup("client stop", f.client.Stop(stopCtx))
+	if f.config.IsEmbedded() && f.embeddedServer != nil {
+		logCleanup("embedded server stop", f.embeddedServer.Stop(stopCtx))
+	}
+	return cause
+}
+
+// warnLegacyKVRecords logs a warning for each facade entity type that still
+// holds records in the KV service. Those records were written before the
+// factory served the type from the qrdb data store, and are no longer read
+// (owner ruling 1872: a development deployment is wiped and redeployed). It
+// returns the types found; a probe that fails is logged and skipped.
+func (f *Factory) warnLegacyKVRecords(ctx context.Context, legacy Storage) []string {
+	var found []string
+	for _, typ := range facadeEntityTypes {
+		entities, _, err := legacy.List(ctx, typ, 1, "", 0)
+		if err != nil {
+			if f.logger != nil {
+				f.logger.Debug("quicbaas factory: legacy KV probe failed", "entity_type", typ, "error", err)
+			}
+			continue
+		}
+		if len(entities) == 0 {
+			continue
+		}
+		found = append(found, typ)
+		if f.logger != nil {
+			f.logger.Warn("quicbaas factory: records stored through the KV service are no longer read; "+
+				"this type is served from the qrdb data store, so wipe and redeploy",
+				"entity_type", typ)
+		}
+	}
+	return found
 }
 
 // adoptQRDBStore makes the qrdb data store the factory's store for the user,
