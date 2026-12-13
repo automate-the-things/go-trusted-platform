@@ -794,11 +794,41 @@ run:
 # trees and run the packages' own entry points with node, as the package.json
 # scripts would. Unset (a host run), they install from the lockfiles with npm.
 WEB_DEPS_FROM_IMAGE ?=
-WEB_IMAGE_DEPS_CHECK = test -f sdk/javascript/node_modules/typescript/bin/tsc && \
+# The image records the sha256 of the manifests and lockfiles it installed
+# from, outside the bind-mounted checkout (Dockerfile web-deps). A checkout
+# whose files differ (a branch switch, a lockfile edit) fails here instead of
+# running against the previous revision's trees.
+WEB_IMAGE_DEPS_DIGESTS ?= /usr/local/share/web-deps/inputs.sha256
+WEB_IMAGE_DEPS_CHECK = { test -f sdk/javascript/node_modules/typescript/bin/tsc && \
 	test -f $(WEB_SRC)/node_modules/next/dist/bin/next || \
-	{ echo "ERROR: the image's $(WEB_SRC) or SDK node_modules is missing: mount them as volumes or rebuild the image" >&2; exit 1; }
+	{ echo "ERROR: the image's $(WEB_SRC) or SDK node_modules is missing: mount them as volumes or rebuild the image" >&2; exit 1; }; } && \
+	{ sha256sum --quiet --strict -c $(WEB_IMAGE_DEPS_DIGESTS) >/dev/null 2>&1 || \
+	{ echo "ERROR: package.json or package-lock.json of sdk/javascript or $(WEB_SRC) differs from what the image installed ($(WEB_IMAGE_DEPS_DIGESTS)): rebuild the image (make build-devcontainer WEB_SRC=$(WEB_SRC))" >&2; exit 1; }; }
 WEB_SDK_NODE_BUILD = cd sdk/javascript && for c in esm cjs types; do \
 	node node_modules/typescript/bin/tsc -p tsconfig.$$c.json || exit 1; done
+
+# The package.json scripts of the web targets below. In the image they run the
+# packages' own entry points with node, after WEB_IMAGE_DEPS_CHECK; on a host,
+# npm run.
+ifeq ($(strip $(WEB_DEPS_FROM_IMAGE)),1)
+WEB_RUN_PRE   = $(WEB_IMAGE_DEPS_CHECK) && cd $(WEB_SRC) &&
+WEB_RUN_BUILD = node node_modules/next/dist/bin/next build --webpack
+WEB_RUN_LINT  = node node_modules/eslint/bin/eslint.js src
+WEB_RUN_TYPECHECK = node node_modules/typescript/bin/tsc --noEmit
+WEB_RUN_TEST_UNIT = node node_modules/vitest/vitest.mjs run
+WEB_RUN_TEST_E2E  = node node_modules/@playwright/test/cli.js test
+WEB_RUN_TEST_E2E_UI = node node_modules/@playwright/test/cli.js test --ui
+WEB_RUN_SDK_BUILD = $(WEB_IMAGE_DEPS_CHECK) && $(WEB_SDK_NODE_BUILD)
+else
+WEB_RUN_PRE   = cd $(WEB_SRC) &&
+WEB_RUN_BUILD = npm run build
+WEB_RUN_LINT  = npm run lint
+WEB_RUN_TYPECHECK = npm run typecheck
+WEB_RUN_TEST_UNIT = npm run test:unit
+WEB_RUN_TEST_E2E  = npm run test:e2e
+WEB_RUN_TEST_E2E_UI = npm run test:e2e:ui
+WEB_RUN_SDK_BUILD = cd sdk/javascript && npm install --silent && npm run build
+endif
 
 # Prepare web embed directory when WITH_WEB is set
 .PHONY: _web-embed-prepare
@@ -1257,12 +1287,12 @@ web-install:
 .PHONY: web-sdk-build
 web-sdk-build:
 	@echo "[Web] Building trusted-platform-sdk..."
-	cd sdk/javascript && npm install --silent && npm run build
+	$(WEB_RUN_SDK_BUILD)
 
 .PHONY: web-build
 web-build: web-sdk-build
 	@echo "[Web] Building Next.js frontend..."
-	cd $(WEB_SRC) && npm run build
+	$(WEB_RUN_PRE) $(WEB_RUN_BUILD)
 	@echo "[Web] Copying build output to $(WEB_PUBLIC_HTML)/"
 	mkdir -p $(WEB_PUBLIC_HTML)
 	cp -R $(WEB_SRC)/out/* $(WEB_PUBLIC_HTML)/
@@ -1271,7 +1301,7 @@ web-build: web-sdk-build
 .PHONY: web-test
 web-test:
 	@echo "[Web] Running Playwright E2E tests..."
-	cd $(WEB_SRC) && npm run test:e2e
+	$(WEB_RUN_PRE) $(WEB_RUN_TEST_E2E)
 
 # Playwright against a real platformd (#2034, epic #1665): builds platformd
 # with the console embedded (web-e2e-platformd: cgo, tpm_simulator), then
@@ -1315,12 +1345,25 @@ web-e2e-platformd: _web-embed-prepare
 .PHONY: web-test-unit
 web-test-unit:
 	@echo "[Web] Running unit tests (vitest)..."
-	cd $(WEB_SRC) && npm run test:unit
+	$(WEB_RUN_PRE) $(WEB_RUN_TEST_UNIT)
 
 .PHONY: web-test-ui
 web-test-ui:
 	@echo "[Web] Running Playwright E2E tests with UI..."
-	cd $(WEB_SRC) && npm run test:e2e:ui
+	$(WEB_RUN_PRE) $(WEB_RUN_TEST_E2E_UI)
+
+# The devcontainer Playwright suite (test/integration/web, docs/test/
+# integration.md): its config, fixtures and specs import @playwright/test,
+# which only $(WEB_SRC)/node_modules carries. web-deps checks (in the image) or
+# installs (on a host) that tree; the suite directory's node_modules, which
+# .gitignore keeps out, is linked to it unless it is a real directory, and the
+# CLI runs from the suite directory. The config starts Next.js in $(WEB_SRC).
+WEB_IT_DIR := test/integration/web
+.PHONY: web-integration-suite
+web-integration-suite: web-deps
+	@if [ -L $(WEB_IT_DIR)/node_modules ] || [ ! -e $(WEB_IT_DIR)/node_modules ]; then \
+		ln -sfn ../../../$(WEB_SRC)/node_modules $(WEB_IT_DIR)/node_modules; fi
+	cd $(WEB_IT_DIR) && WEB_SRC=$(WEB_SRC) node node_modules/@playwright/test/cli.js test --config playwright.config.ts
 
 # WebAuthn E2E tests — pass FRONTEND_URL and HEADED via env vars
 # Examples:
@@ -1358,19 +1401,19 @@ endif
 .PHONY: web-lint
 web-lint:
 	@echo "[Web] Running ESLint..."
-	cd $(WEB_SRC) && npm run lint
+	$(WEB_RUN_PRE) $(WEB_RUN_LINT)
 
 .PHONY: web-typecheck
 web-typecheck:
 	@echo "[Web] Running TypeScript checks..."
-	cd $(WEB_SRC) && npm run typecheck
+	$(WEB_RUN_PRE) $(WEB_RUN_TYPECHECK)
 
 # `next build` only — web-build above also copies the output into the tracked
 # public_html/ and tars it, which is a release step, not a check.
 .PHONY: web-build-check
 web-build-check:
 	@echo "[Web] Building Next.js frontend (check only)..."
-	cd $(WEB_SRC) && npm run build
+	$(WEB_RUN_PRE) $(WEB_RUN_BUILD)
 
 .PHONY: web-clean
 web-clean:
@@ -2861,18 +2904,22 @@ integration-test-compose-full: devcontainer-compose-up
 		./test/integration/vtpm/...
 	@$(MAKE) devcontainer-compose-down
 
+# The debug daemon integration-test-web-shell builds and then starts: one
+# path for both, so the shell never runs a binary another build left behind.
+WEB_SHELL_PLATFORMD := bin/platformd-debug
+
 .PHONY: integration-test-web-shell
 ## integration-test-web-shell: Start shell with backend running for manual web testing
 integration-test-web-shell: devcontainer-compose-up
 	@echo "$(CYAN)Starting web testing environment...$(RESET)"
 	@echo ""
 	@echo "$(YELLOW)→ Building backend...$(RESET)"
-	@docker exec $(DEVCONTAINER_NAME) bash -c "cd /workspace && make build-debug config"
+	@docker exec $(DEVCONTAINER_NAME) bash -c "cd /workspace && rm -f $(WEB_SHELL_PLATFORMD) && make build-debug config PLATFORMD=$(WEB_SHELL_PLATFORMD)"
 	@echo ""
 	@echo "$(YELLOW)→ Starting backend webservice in background...$(RESET)"
 	@docker exec -d $(DEVCONTAINER_NAME) bash -c "\
 		cd /workspace/pkg && \
-		../bin/platformd-debug --config config.yaml --raw-so-pin 123456 --raw-pin 123456 --init serve > /tmp/platformd.log 2>&1"
+		/workspace/$(WEB_SHELL_PLATFORMD) --config config.yaml --raw-so-pin 123456 --raw-pin 123456 --init serve > /tmp/platformd.log 2>&1"
 	@docker exec $(DEVCONTAINER_NAME) bash -c "$(DEVCONTAINER_WAIT_FOR) && \
 		wait_for 120 'platformd REST on https://localhost:8443' curl -sk -o /dev/null https://localhost:8443/" || \
 		(docker exec $(DEVCONTAINER_NAME) tail -50 /tmp/platformd.log; exit 1)

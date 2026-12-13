@@ -47,24 +47,45 @@ func makeDryRun(t *testing.T, targets []string, vars ...string) string {
 	args = append(args, vars...)
 	cmd := exec.Command("make", args...)
 	cmd.Dir = repoRoot(t)
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "MAKEFLAGS=") && !strings.HasPrefix(kv, "MAKEOVERRIDES=") && !strings.HasPrefix(kv, "MFLAGS=") && !strings.HasPrefix(kv, "WEB_SRC=") && !strings.HasPrefix(kv, "WEB_DEPS_FROM_IMAGE=") && !strings.HasPrefix(kv, "APT_REFRESH=") {
-			cmd.Env = append(cmd.Env, kv)
-		}
-	}
+	cmd.Env = makeEnv()
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "make -n %v %v: %s", targets, vars, out)
 	return string(out)
 }
 
-// makeVariable prints a Makefile variable's value.
-func makeVariable(t *testing.T, name string) []string {
+// makeEnv is the test's environment without what a parent make passes down
+// and without the variables the integration image exports (WEB_SRC,
+// WEB_DEPS_FROM_IMAGE): a test run inside an image built for another frontend
+// sees the Makefile's defaults unless it passes them.
+func makeEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "MAKEFLAGS=") && !strings.HasPrefix(kv, "MAKEOVERRIDES=") && !strings.HasPrefix(kv, "MFLAGS=") && !strings.HasPrefix(kv, "WEB_SRC=") && !strings.HasPrefix(kv, "WEB_DEPS_FROM_IMAGE=") && !strings.HasPrefix(kv, "WEB_IMAGE_DEPS_DIGESTS=") && !strings.HasPrefix(kv, "APT_REFRESH=") {
+			env = append(env, kv)
+		}
+	}
+	return env
+}
+
+// makeExpand returns a Makefile variable's expanded value, with vars on the
+// command line, verbatim (no shell between make and the test).
+func makeExpand(t *testing.T, name string, vars ...string) string {
 	t.Helper()
-	cmd := exec.Command("make", "-s", "--no-print-directory", "--eval", "print-var-under-test: ; @echo $("+name+")", "print-var-under-test")
+	args := []string{"-s", "--no-print-directory", "--eval", "print-var-under-test: ; @:$(info $(" + name + "))", "print-var-under-test", "APT_REFRESH=test"}
+	args = append(args, vars...)
+	cmd := exec.Command("make", args...)
 	cmd.Dir = repoRoot(t)
+	cmd.Env = makeEnv()
 	out, err := cmd.Output()
-	require.NoError(t, err, "make print %s", name)
-	return strings.Fields(string(out))
+	require.NoError(t, err, "make print %s %v", name, vars)
+	return strings.TrimSuffix(string(out), "\n")
+}
+
+// makeVariable returns a Makefile variable's words, with vars on the command
+// line.
+func makeVariable(t *testing.T, name string, vars ...string) []string {
+	t.Helper()
+	return strings.Fields(makeExpand(t, name, vars...))
 }
 
 func TestInteractiveWebShellRunsNoPackageManager(t *testing.T) {
@@ -89,18 +110,19 @@ func TestPlaywrightConfigsStartNextWithoutNpm(t *testing.T) {
 }
 
 // TestDocumentedDevcontainerPlaywrightSuiteRunsNoPackageManager: the
-// devcontainer suite docs/test/integration.md documents launches through
-// Playwright's own entry point, and its config starts Next.js without npm.
+// devcontainer suite docs/test/integration.md documents (make
+// web-integration-suite) launches through Playwright's own entry point from
+// the suite's directory, and its config starts Next.js without npm.
 func TestDocumentedDevcontainerPlaywrightSuiteRunsNoPackageManager(t *testing.T) {
 	const cfg = "test/integration/web/playwright.config.ts"
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), "docs", "test", "integration.md"))
 	require.NoError(t, err)
 	var documented []string
 	for _, line := range strings.Split(string(data), "\n") {
-		if strings.Contains(line, cfg) {
+		if strings.Contains(line, "make web-integration-suite") {
 			documented = append(documented, line)
 			require.NotRegexp(t, packageManagerCallRe, line, "docs/test/integration.md launches %s through npm or npx", cfg)
-			require.Contains(t, line, "node node_modules/@playwright/test/cli.js test --config ../"+cfg)
+			require.Contains(t, line, "`node node_modules/@playwright/test/cli.js test --config playwright.config.ts` from `test/integration/web/`")
 		}
 	}
 	require.NotEmpty(t, documented, "docs/test/integration.md no longer documents %s", cfg)
@@ -245,13 +267,20 @@ func TestDockerignoreKeepsTheSDKDistOutOfTheContext(t *testing.T) {
 		"a local SDK build would overwrite the one the web-deps stage compiles")
 }
 
+// TestITBaseInputsNameTheWebDepsInputs: the content tag hashes the selected
+// frontend's manifest and lockfile, for each frontend WEB_SRC can select, and
+// never the other one's. WEB_SRC is passed explicitly: the image exports its
+// own, which the subprocess would otherwise inherit.
 func TestITBaseInputsNameTheWebDepsInputs(t *testing.T) {
-	inputs := makeVariable(t, "IT_BASE_INPUTS")
-	for _, want := range []string{"sdk/javascript/package.json", "sdk/javascript/package-lock.json", "sdk/javascript/tsconfig.json", "web/package.json", "web/package-lock.json"} {
-		require.Contains(t, inputs, want)
+	for _, tc := range []struct{ src, other string }{{"web", "console"}, {"console", "web"}} {
+		inputs := makeVariable(t, "IT_BASE_INPUTS", "WEB_SRC="+tc.src)
+		for _, want := range []string{"sdk/javascript/package.json", "sdk/javascript/package-lock.json", "sdk/javascript/tsconfig.json", tc.src + "/package.json", tc.src + "/package-lock.json"} {
+			require.Contains(t, inputs, want, "WEB_SRC=%s", tc.src)
+		}
+		require.NotContains(t, inputs, tc.other+"/package-lock.json", "WEB_SRC=%s", tc.src)
+		require.True(t, slices.ContainsFunc(inputs, func(f string) bool { return strings.HasPrefix(f, "sdk/javascript/src/") }),
+			"IT_BASE_INPUTS names no SDK source (WEB_SRC=%s)", tc.src)
 	}
-	require.True(t, slices.ContainsFunc(inputs, func(f string) bool { return strings.HasPrefix(f, "sdk/javascript/src/") }),
-		"IT_BASE_INPUTS names no SDK source")
 }
 
 // TestSDKOnlyDiffBuildsTheIntegrationImage: the Dockerfile's web-deps stage
@@ -285,3 +314,187 @@ func TestSDKOnlyDiffBuildsTheIntegrationImage(t *testing.T) {
 		"(needs.preflight.outputs.integration_paths != 'false' || "+itScanExpr+" || "+itInputsExpr+")",
 		"integration-image skips a ci:full pull request whose diff hits only IT_INPUTS_PATTERN")
 }
+
+// TestComposeServicesUseTheImageModuleCache: the image's verified module
+// cache is /gomodcache and GOPROXY=off, so a service of the image that points
+// GOMODCACHE elsewhere, or mounts a volume over a module cache path, builds
+// against an empty cache and fails at the first import.
+func TestComposeServicesUseTheImageModuleCache(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "build", "docker", "devcontainer", "docker-compose.yml"))
+	require.NoError(t, err)
+	var doc struct {
+		Services map[string]struct {
+			Image       string            `yaml:"image"`
+			Volumes     []string          `yaml:"volumes"`
+			Environment map[string]string `yaml:"environment"`
+		} `yaml:"services"`
+	}
+	require.NoError(t, yaml.Unmarshal(data, &doc))
+	require.Contains(t, doc.Services, "devcontainer")
+	for name, svc := range doc.Services {
+		if svc.Image != doc.Services["devcontainer"].Image {
+			continue
+		}
+		_, set := svc.Environment["GOMODCACHE"]
+		require.False(t, set, "service %s overrides the image's GOMODCACHE", name)
+		for _, v := range svc.Volumes {
+			parts := strings.Split(v, ":")
+			target := v
+			if len(parts) > 1 {
+				target = parts[1]
+			}
+			require.NotEqual(t, "/go/pkg/mod", target, "service %s mounts a module cache volume", name)
+			require.NotEqual(t, "/gomodcache", target, "service %s hides the image's module cache", name)
+		}
+	}
+	df, err := os.ReadFile(filepath.Join(repoRoot(t), "build", "docker", "devcontainer", "Dockerfile"))
+	require.NoError(t, err)
+	require.Contains(t, string(df), "GOMODCACHE=/gomodcache", "the image no longer sets the cache the compose services rely on")
+}
+
+// TestWebShellStartsTheDaemonItBuilt: integration-test-web-shell builds the
+// debug daemon to one explicit path and starts that path, whatever PLATFORMD
+// defaults to.
+func TestWebShellStartsTheDaemonItBuilt(t *testing.T) {
+	for _, vars := range [][]string{nil, {"PLATFORMD=bin/other"}} {
+		out := makeDryRun(t, []string{"integration-test-web-shell"}, vars...)
+		bin := strings.Join(makeVariable(t, "WEB_SHELL_PLATFORMD"), " ")
+		require.NotEmpty(t, bin)
+		require.Contains(t, out, "make build-debug config PLATFORMD="+bin, vars)
+		require.Contains(t, out, "rm -f "+bin, "a binary another build left at %s would be started on a failed build", bin)
+		require.Contains(t, out, "/workspace/"+bin+" --config config.yaml", vars)
+		require.NotContains(t, out, "../bin/platformd-debug", vars)
+	}
+}
+
+// TestWebTargetsInTheImageRunNoPackageManager: in the image every web target
+// checks the image's trees and runs the package's own entry point; on a host
+// each keeps its npm script.
+func TestWebTargetsInTheImageRunNoPackageManager(t *testing.T) {
+	targets := map[string][2]string{
+		"web-test":        {"node node_modules/@playwright/test/cli.js test", "npm run test:e2e"},
+		"web-test-ui":     {"node node_modules/@playwright/test/cli.js test --ui", "npm run test:e2e:ui"},
+		"web-test-unit":   {"node node_modules/vitest/vitest.mjs run", "npm run test:unit"},
+		"web-lint":        {"node node_modules/eslint/bin/eslint.js src", "npm run lint"},
+		"web-typecheck":   {"node node_modules/typescript/bin/tsc --noEmit", "npm run typecheck"},
+		"web-build-check": {"node node_modules/next/dist/bin/next build --webpack", "npm run build"},
+		"web-build":       {"node node_modules/next/dist/bin/next build --webpack", "npm run build"},
+		"web-sdk-build":   {"node node_modules/typescript/bin/tsc -p tsconfig.$c.json", "npm run build"},
+	}
+	for target, want := range targets {
+		out := makeDryRun(t, []string{target}, "WEB_DEPS_FROM_IMAGE=1", "WEB_SRC=console")
+		require.NotRegexp(t, packageManagerCallRe, out, "%s calls npm or npx, which the image does not have", target)
+		require.Contains(t, out, want[0], target)
+		require.Contains(t, out, "test -f console/node_modules/next/dist/bin/next", "%s checks the image's tree", target)
+		require.Contains(t, out, "sha256sum --quiet --strict -c /usr/local/share/web-deps/inputs.sha256", "%s checks the image's inputs", target)
+		if target != "web-sdk-build" {
+			require.Contains(t, out, "cd console && "+want[0], target)
+		}
+		host := makeDryRun(t, []string{target})
+		require.Contains(t, host, want[1], "%s on a host", target)
+	}
+}
+
+// TestImageDepsCheckRefusesChangedInputs runs WEB_IMAGE_DEPS_CHECK in a
+// workspace laid out as the image's: it passes on the inputs the image
+// recorded and fails once a manifest or lockfile differs.
+func TestImageDepsCheckRefusesChangedInputs(t *testing.T) {
+	df, err := os.ReadFile(filepath.Join(repoRoot(t), "build", "docker", "devcontainer", "Dockerfile"))
+	require.NoError(t, err)
+	require.Contains(t, string(df), `"${WEB_SRC}/package.json" "${WEB_SRC}/package-lock.json"`, "the web-deps stage records the frontend's inputs")
+	require.Contains(t, string(df), "COPY --from=web-deps /usr/local/share/web-deps/inputs.sha256 /usr/local/share/web-deps/inputs.sha256",
+		"the integration image carries the record outside /workspace")
+
+	for _, src := range []string{"web", "console"} {
+		ws := t.TempDir()
+		digests := filepath.Join(t.TempDir(), "inputs.sha256")
+		inputs := []string{"sdk/javascript/package.json", "sdk/javascript/package-lock.json", src + "/package.json", src + "/package-lock.json"}
+		for _, f := range append([]string{"sdk/javascript/node_modules/typescript/bin/tsc", src + "/node_modules/next/dist/bin/next"}, inputs...) {
+			require.NoError(t, os.MkdirAll(filepath.Join(ws, filepath.Dir(f)), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(ws, f), []byte(f+"\n"), 0o644))
+		}
+		record := exec.Command("sha256sum", inputs...)
+		record.Dir = ws
+		sums, err := record.Output()
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(digests, sums, 0o644))
+
+		check := makeExpand(t, "WEB_IMAGE_DEPS_CHECK", "WEB_SRC="+src, "WEB_IMAGE_DEPS_DIGESTS="+digests)
+		run := func() (string, error) {
+			cmd := exec.Command("sh", "-c", check)
+			cmd.Dir = ws
+			out, err := cmd.CombinedOutput()
+			return string(out), err
+		}
+		out, err := run()
+		require.NoError(t, err, "WEB_SRC=%s: the recorded inputs fail the check: %s", src, out)
+
+		for _, f := range inputs {
+			p := filepath.Join(ws, f)
+			orig, err := os.ReadFile(p)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(p, append(orig, "changed\n"...), 0o644))
+			out, err = run()
+			require.Error(t, err, "WEB_SRC=%s: a changed %s passes the check", src, f)
+			require.Contains(t, out, "rebuild the image", f)
+			require.NoError(t, os.WriteFile(p, orig, 0o644))
+		}
+		require.NoError(t, os.Remove(digests))
+		_, err = run()
+		require.Error(t, err, "WEB_SRC=%s: an image without the record passes the check", src)
+	}
+}
+
+// TestWebIntegrationSuiteResolvesTheFrontendTree: the devcontainer suite's
+// config and specs import @playwright/test relative to test/integration/web,
+// so web-integration-suite links that directory's node_modules to the
+// frontend's tree before it runs the CLI there, and the config starts Next.js
+// in the frontend's directory. The link step runs here against a tree laid
+// out like a clean image's, and the package resolves through it.
+func TestWebIntegrationSuiteResolvesTheFrontendTree(t *testing.T) {
+	const itDir = "test/integration/web"
+	for _, src := range []string{"web", "console"} {
+		out := makeDryRun(t, []string{"web-integration-suite"}, "WEB_DEPS_FROM_IMAGE=1", "WEB_SRC="+src)
+		require.NotRegexp(t, packageManagerCallRe, out)
+		require.Contains(t, out, "test -f "+src+"/node_modules/next/dist/bin/next", "web-integration-suite checks the image's tree first")
+		require.Contains(t, out, "cd "+itDir+" && WEB_SRC="+src+" node node_modules/@playwright/test/cli.js test --config playwright.config.ts")
+
+		// The link step: the recipe line from its `if` through `fi`.
+		var link string
+		if i := strings.Index(out, "if [ -L "+itDir+"/node_modules ]"); i >= 0 {
+			if j := strings.Index(out[i:], "fi\n"); j >= 0 {
+				link = out[i : i+j+2]
+			}
+		}
+		require.Contains(t, link, "ln -sfn ../../../"+src+"/node_modules "+itDir+"/node_modules")
+		require.NotEmpty(t, link, "web-integration-suite makes no node_modules link")
+
+		ws := t.TempDir()
+		cli := filepath.Join(ws, src, "node_modules", "@playwright", "test", "cli.js")
+		require.NoError(t, os.MkdirAll(filepath.Dir(cli), 0o755))
+		require.NoError(t, os.WriteFile(cli, nil, 0o644))
+		require.NoError(t, os.MkdirAll(filepath.Join(ws, filepath.FromSlash(itDir)), 0o755))
+		for range 2 { // the second run finds the link and replaces it
+			cmd := exec.Command("sh", "-c", link)
+			cmd.Dir = ws
+			b, err := cmd.CombinedOutput()
+			require.NoError(t, err, "%s", b)
+			_, err = os.Stat(filepath.Join(ws, filepath.FromSlash(itDir), "node_modules", "@playwright", "test", "cli.js"))
+			require.NoError(t, err, "WEB_SRC=%s: @playwright/test does not resolve from %s", src, itDir)
+		}
+	}
+
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), filepath.FromSlash(itDir), "playwright.config.ts"))
+	require.NoError(t, err)
+	cfg := string(data)
+	require.Contains(t, cfg, "cwd: frontendDir,", "the web server starts wherever Playwright was launched")
+	require.Contains(t, cfg, "path.resolve(integrationTestDir, '..', '..', '..', process.env.WEB_SRC || 'web')")
+	ignore, err := os.ReadFile(filepath.Join(repoRoot(t), filepath.FromSlash(itDir), ".gitignore"))
+	require.NoError(t, err)
+	require.Contains(t, strings.Split(string(ignore), "\n"), "node_modules", "the link would be committed")
+}
+
+// TestCIGateExcusesTheImageOnItsOwnSelection runs CI Gate's verify step: on
+// an SDK-only ci:full pull request (integration_paths false, it_inputs true)
+// a skipped integration-image fails the gate while a skipped integration leg
+// passes; with nothing selecting the image both skips pass.

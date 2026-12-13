@@ -54,9 +54,6 @@ services:
       - ../../../../go-luks2:/sources/go-luks2:cached
       - ../../../../go-signal:/sources/go-signal:cached
 
-      # Go module cache for faster builds
-      - trusted-platform-go-mod-cache:/go/pkg/mod
-
       # Go build cache
       - trusted-platform-go-build-cache:/root/.cache/go-build
 
@@ -91,7 +88,8 @@ services:
       # Go environment
       GOPATH: /go
       GOCACHE: /root/.cache/go-build
-      GOMODCACHE: /go/pkg/mod
+      # No GOMODCACHE: the image's verified module cache (/gomodcache) is
+      # the only one, and GOPROXY=off refuses a fetch into an empty one.
       CGO_ENABLED: "1"
 
       # Networking configuration
@@ -210,7 +208,6 @@ services:
       - ../../../:/workspace:cached
       - trusted-platform-qemu-images:/var/lib/qemu
       - trusted-platform-swtpm-coord-data:/var/lib/swtpm
-      - trusted-platform-go-mod-cache:/go/pkg/mod
 
     working_dir: /workspace
 
@@ -289,8 +286,6 @@ services:
 # Named volumes for persistent data (all prefixed with trusted-platform-)
 volumes:
   # Go caches (shared across services)
-  trusted-platform-go-mod-cache:
-    driver: local
   trusted-platform-go-build-cache:
     driver: local
 

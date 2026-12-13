@@ -4,8 +4,11 @@
  * This configuration is for running integration tests against a real backend.
  * Tests should be run in the devcontainer environment with all services running.
  *
- * Run from the web directory:
- *   node node_modules/@playwright/test/cli.js test --config ../test/integration/web/playwright.config.ts
+ * Run it with `make web-integration-suite` (WEB_SRC selects the frontend). The
+ * target links this directory's node_modules to $(WEB_SRC)/node_modules, so the
+ * config, the fixtures and the specs resolve @playwright/test from the frontend's
+ * tree, then runs from here:
+ *   node node_modules/@playwright/test/cli.js test --config playwright.config.ts
  *
  * The integration image has no package manager (#3089): the launcher and the web
  * server run the packages' own entry points with node.
@@ -13,13 +16,17 @@
  * See https://playwright.dev/docs/test-configuration
  */
 
-// Note: This file is loaded from the web directory, so @playwright/test resolves
-// from web/node_modules
+// @playwright/test resolves through ./node_modules, the link
+// `make web-integration-suite` makes to the frontend's tree.
 import { defineConfig, devices } from '@playwright/test';
 import path from 'path';
 
 // Get the directory where this config file lives
 const integrationTestDir = path.dirname(__filename);
+
+// The frontend Next.js serves: the image's WEB_SRC (web unless it was built
+// for another), at the repository root three levels up.
+const frontendDir = path.resolve(integrationTestDir, '..', '..', '..', process.env.WEB_SRC || 'web');
 
 export default defineConfig({
   testDir: integrationTestDir,
@@ -74,8 +81,10 @@ export default defineConfig({
   // Web server configuration
   webServer: [
     {
-      // Frontend Next.js server - run from where the command is invoked (web directory)
+      // Frontend Next.js server, started in the frontend's directory whatever
+      // directory Playwright was launched from.
       command: 'node node_modules/next/dist/bin/next dev --webpack',
+      cwd: frontendDir,
       url: 'http://localhost:3000',
       reuseExistingServer: !process.env.CI,
       timeout: 120000,

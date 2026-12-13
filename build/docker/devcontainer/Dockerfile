@@ -265,6 +265,15 @@ RUN set -eu; \
     test -f node_modules/@playwright/test/cli.js; \
     test -f node_modules/next/dist/bin/next; \
     rm -rf /tmp/npm-* "${HOME:-/root}/.npm"
+# The inputs these trees were installed from, by digest, relative to
+# /workspace and outside it, where the checkout's bind mount cannot hide them:
+# the Makefile's WEB_IMAGE_DEPS_CHECK refuses the trees once a mounted
+# checkout's manifests or lockfiles differ.
+RUN set -eu; \
+    install -d -m 0755 /usr/local/share/web-deps; \
+    sha256sum sdk/javascript/package.json sdk/javascript/package-lock.json \
+      "${WEB_SRC}/package.json" "${WEB_SRC}/package-lock.json" \
+      > /usr/local/share/web-deps/inputs.sha256
 
 # ---------------------------------------------------------------------------
 # The suite runs as root, privileged: it starts Open vSwitch, swtpm and qemu,
@@ -381,6 +390,7 @@ COPY --from=web-deps /workspace/sdk/javascript/node_modules /workspace/sdk/javas
 COPY --from=web-deps /workspace/sdk/javascript/dist /workspace/sdk/javascript/dist
 ARG WEB_SRC=web
 COPY --from=web-deps /workspace/${WEB_SRC}/node_modules /workspace/${WEB_SRC}/node_modules
+COPY --from=web-deps /usr/local/share/web-deps/inputs.sha256 /usr/local/share/web-deps/inputs.sha256
 # The runtime knows which frontend's tree this is: the entrypoint's web setup
 # and startup, and the Makefile run inside (WEB_SRC ?= web reads it), use
 # /workspace/${WEB_SRC}. WEB_DEPS_FROM_IMAGE=1 makes the Makefile's web-deps
