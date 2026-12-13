@@ -1,0 +1,90 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package iam
+
+import (
+	"context"
+	"testing"
+
+	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// TestAdapterValidatePolicyRefusesWhatCreateRefuses: a spec CreatePolicy
+// cannot carry is answered invalid with the rule's own error, and the
+// backend is never asked to certify it; Create still refuses it.
+func TestAdapterValidatePolicyRefusesWhatCreateRefuses(t *testing.T) {
+	cases := map[string]struct {
+		spec   string
+		reason string
+	}{
+		"subjects": {
+			spec:   "spec:\n  rules:\n    - name: r1\n      effect: allow\n      actions: [read]\n      subjects: [{role: admin}]\n",
+			reason: `rule "r1" has when, unless or subjects clauses`,
+		},
+		"when": {
+			spec:   "spec:\n  rules:\n    - name: r2\n      effect: allow\n      actions: [read]\n      when: [{attr: x}]\n",
+			reason: `rule "r2" has when, unless or subjects clauses`,
+		},
+		"unless": {
+			spec:   "spec:\n  rules:\n    - name: r3\n      effect: deny\n      actions: [read]\n      unless: [{attr: x}]\n",
+			reason: `rule "r3" has when, unless or subjects clauses`,
+		},
+		"unknown effect": {
+			spec:   "spec:\n  rules:\n    - name: r4\n      effect: alow\n      actions: [read]\n",
+			reason: `rule "r4" has effect "alow"`,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			client := cov964NewClient()
+			client.policies.validRes = &iamsdk.ValidationResult{Valid: true}
+			adapter := NewQuicBaaSIAMAdapter(client)
+
+			resp, err := adapter.ValidatePolicy(context.Background(), "tenant-a", tc.spec)
+			require.NoError(t, err)
+			assert.False(t, resp.Valid)
+			require.Len(t, resp.Errors, 1)
+			assert.Contains(t, resp.Errors[0], tc.reason)
+			assert.Nil(t, client.policies.validated, "the backend is not asked about a spec Create refuses")
+
+			_, err = adapter.CreatePolicy(context.Background(), "tenant-a", &CreatePolicyRequest{Name: "p", SpecYAML: tc.spec})
+			var invalid ErrInvalidPolicySpec
+			require.ErrorAs(t, err, &invalid, "the create guard still refuses it")
+		})
+	}
+
+	t.Run("a representable spec goes to the backend", func(t *testing.T) {
+		client := cov964NewClient()
+		client.policies.validRes = &iamsdk.ValidationResult{Valid: true}
+		resp, err := NewQuicBaaSIAMAdapter(client).ValidatePolicy(context.Background(), "tenant-a",
+			"spec:\n  rules:\n    - name: ok\n      effect: allow\n      actions: [read]\n      resources: [doc/*]\n")
+		require.NoError(t, err)
+		assert.True(t, resp.Valid)
+		require.NotNil(t, client.policies.validated)
+	})
+}
+
+// TestTestPolicyResponseFromSDKEvaluationTime: the REST policy test
+// reports the case's evaluation time, as the daemon's gRPC mapper does.
+func TestTestPolicyResponseFromSDKEvaluationTime(t *testing.T) {
+	resp, err := testPolicyResponseFromSDK(&iamsdk.TestPolicyResponse{Results: []iamsdk.TestCaseResult{{
+		ActualResult: iamsdk.EffectAllow, MatchedRule: "allow-read", EvaluationTimeNs: 4321,
+	}}})
+	require.NoError(t, err)
+	assert.True(t, resp.Allowed)
+	assert.Equal(t, "allow-read", resp.MatchedRule)
+	assert.Equal(t, int64(4321), resp.EvaluationTimeNs)
+}

@@ -546,6 +546,17 @@ func (a *QuicBaaSIAMAdapter) DeletePolicy(ctx context.Context, tenantID, policyN
 }
 
 func (a *QuicBaaSIAMAdapter) ValidatePolicy(ctx context.Context, tenantID, specYAML string) (*ValidatePolicyResponse, error) {
+	// A document CreatePolicy would refuse (a rule with subjects, when or
+	// unless clauses, an unknown key or effect) is not valid here either:
+	// the same representability checks run first and their rule error is
+	// the answer, so Validate never passes a spec Create cannot carry.
+	if _, err := parsePolicyRulesFromYAML(specYAML); err != nil {
+		var invalid ErrInvalidPolicySpec
+		if errors.As(err, &invalid) {
+			return &ValidatePolicyResponse{Valid: false, Errors: []string{invalid.Reason}}, nil
+		}
+		return nil, err
+	}
 	policy := &iamsdk.Policy{
 		TenantID: tenantID,
 		SpecYAML: []byte(specYAML),
@@ -625,8 +636,9 @@ func testPolicyResponseFromSDK(resp *iamsdk.TestPolicyResponse) (*TestPolicyResp
 		return nil, ErrPolicyTestNoDecision{Reason: fmt.Sprintf("unrecognised effect %q", first.ActualResult)}
 	}
 	return &TestPolicyResponse{
-		MatchedRule: first.MatchedRule,
-		Allowed:     first.ActualResult == iamsdk.EffectAllow,
+		MatchedRule:      first.MatchedRule,
+		Allowed:          first.ActualResult == iamsdk.EffectAllow,
+		EvaluationTimeNs: first.EvaluationTimeNs,
 	}, nil
 }
 
