@@ -1,5 +1,3 @@
-//go:build ignore
-
 // Command e2e-init is the only content of the container image the web
 // real-server suite runs (#2045): web/e2e/real-server/global-setup.ts builds
 // it with CGO_ENABLED=0, so the image needs no libc and nothing is pulled
@@ -10,7 +8,9 @@
 // With "echo <text>..." it prints the text and exits; invoked as echo (the
 // image links /bin/echo to it) it prints its arguments.
 //
-// The build constraint keeps it out of ./... (it is built by file path).
+// It carries no build constraint: a package whose files are all excluded
+// fails `go test` at setup, and the touched-package gate tests it as an
+// importer. It imports only the standard library.
 package main
 
 import (
