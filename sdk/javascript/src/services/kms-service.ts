@@ -572,6 +572,24 @@ export class KMSService extends BaseService {
       if (typeof tag !== 'string' || base64ByteLength(tag) !== DIGEST_BYTES[hash]) {
         return this.refuse('MALFORMED_HMAC', `the server answered no base64 ${hash} HMAC of ${DIGEST_BYTES[hash]} bytes`);
       }
+      // A tag the server cannot verify is no usable HMAC: the pinned
+      // go-quicbaas (go-quicbaas#1782) keys each HMAC with a fresh random
+      // data key, so every verdict on its tags is valid=false. Each tag is
+      // checked against the verify route before it is answered; the check
+      // is this call's only, never a client-wide verdict.
+      const check = await this.client.post<WireVerifyHMACResponse>(
+        this.buildUrl(`/hmac/${this.encodePathSegment(request.keyId)}/verify`),
+        { data: request.message, hmac: tag, hash },
+      );
+      if (!check.success) {
+        return this.refuse(
+          'HMAC_UNVERIFIABLE',
+          `the server computed an HMAC but could not verify it: ${check.error?.message ?? 'no verdict'}`,
+        );
+      }
+      if (!(isRecord(check.data) && check.data.valid === true)) {
+        return this.refuse('HMAC_UNVERIFIABLE', 'the server cannot verify the HMAC it computed; this backend offers no usable HMAC');
+      }
     }
     return mapAnswer(resp, (w) => ({
       status: okStatus(),
