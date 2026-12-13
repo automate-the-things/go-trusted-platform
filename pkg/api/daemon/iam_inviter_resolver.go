@@ -23,7 +23,6 @@ import (
 
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
-	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
 )
 
 // ErrInviterIDNotUsable reports an IAM user whose canonical id is not a
@@ -36,16 +35,25 @@ func (e ErrInviterIDNotUsable) Error() string {
 	return fmt.Sprintf("the inviter's IAM user id %q is not a positive decimal and cannot be recorded as the inviter", e.ID)
 }
 
+// inviterIAMLookup is the IAM surface the inviter resolver reads: a login
+// email or a tenant-scoped username to its IAM user. It is declared here, at
+// its one consumer, so the REST handlers' IAMClient contract stays as it is;
+// restiam.QuicBaaSIAMAdapter satisfies it.
+type inviterIAMLookup interface {
+	GetUserByEmail(ctx context.Context, tenantID, email string) (*iamsdk.User, error)
+	FindUserByUsername(ctx context.Context, tenantID, username string) (*iamsdk.User, error)
+}
+
 // iamInviterResolver reads IAM, not the platform-local user store, so the unclaimed /init admin and IAM-only system administrators resolve (#2362).
 type iamInviterResolver struct {
-	client   restiam.IAMClient
+	client   inviterIAMLookup
 	tenantID string
 	// callerTenant looks the inviter up in the caller's bound tenant when
 	// there is one, with tenantID as the fallback.
 	callerTenant bool
 }
 
-func newIAMInviterResolver(client restiam.IAMClient, tenantID string) *iamInviterResolver {
+func newIAMInviterResolver(client inviterIAMLookup, tenantID string) *iamInviterResolver {
 	return &iamInviterResolver{client: client, tenantID: tenantID}
 }
 
@@ -53,7 +61,7 @@ func newIAMInviterResolver(client restiam.IAMClient, tenantID string) *iamInvite
 // tenant, so a workspace administrator who exists only in that tenant
 // resolves; an unbound caller (the Unix operator) is looked up in
 // fallbackTenantID.
-func newCallerTenantInviterResolver(client restiam.IAMClient, fallbackTenantID string) *iamInviterResolver {
+func newCallerTenantInviterResolver(client inviterIAMLookup, fallbackTenantID string) *iamInviterResolver {
 	return &iamInviterResolver{client: client, tenantID: fallbackTenantID, callerTenant: true}
 }
 

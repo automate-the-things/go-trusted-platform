@@ -129,10 +129,6 @@ func (m *mockIAMClient) GetUserByEmail(ctx context.Context, tenantID, email stri
 	return nil, status.Error(codes.Unimplemented, "not implemented")
 }
 
-func (m *mockIAMClient) FindUserByUsername(ctx context.Context, tenantID, username string) (*iamsdk.User, error) {
-	return nil, status.Error(codes.Unimplemented, "not implemented")
-}
-
 func (m *mockIAMClient) UpdateUser(ctx context.Context, tenantID, userID string, req *iamsdk.UpdateUserRequest) (*iamsdk.User, error) {
 	if m.updateUserFn != nil {
 		return m.updateUserFn(ctx, tenantID, userID, req)
