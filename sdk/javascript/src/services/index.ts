@@ -58,10 +58,8 @@ export type {
 export { GatewayService } from './gateway-service.js';
 export {
   IAMService,
-  MissingPolicyNameError,
   MISSING_POLICY_DECISION,
   MISSING_ROTATED_SECRET,
-  MISSING_POLICY_NAME,
 } from './iam-service.js';
 export { IDevIDService } from './idevid-service.js';
 export { KMSService } from './kms-service.js';

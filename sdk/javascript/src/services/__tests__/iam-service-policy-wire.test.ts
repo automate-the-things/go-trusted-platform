@@ -10,9 +10,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   IAMService,
-  MissingPolicyNameError,
   MISSING_POLICY_DECISION,
-  MISSING_POLICY_NAME,
 } from '../iam-service.js';
 import type { ApiClient } from '../../client/api-client.js';
 
@@ -83,15 +81,21 @@ describe('IAMService policy validate/test wire', () => {
     });
   });
 
-  it('testPolicy answers a request without a policy name with an ApiResponse error and posts nothing', async () => {
+  it('testPolicy keeps the tenant-wide request: without a policy name it posts no policy_name', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { allowed: true } });
+    // The request shape of existing callers, with no policyName field at all.
+    const res = await service.testPolicy({ tenantId: 't1', subjectId: 'u1', action: 'read', resource: '/x' });
+    expect(res.success).toBe(true);
+    expect(res.data?.allowed).toBe(true);
     for (const policyName of ['', '   ']) {
-      const res = await service.testPolicy({ tenantId: 't1', policyName, subjectId: 'u1', action: 'read', resource: '/x' });
-      expect(res.success).toBe(false);
-      expect(res.data).toBeUndefined();
-      expect(res.error?.code).toBe(MISSING_POLICY_NAME);
-      expect(res.error?.message).toBe(new MissingPolicyNameError().message);
+      await service.testPolicy({ tenantId: 't1', policyName, subjectId: 'u1', action: 'read', resource: '/x' });
     }
-    expect(mockClient.post).not.toHaveBeenCalled();
+    expect(mockClient.post).toHaveBeenCalledTimes(3);
+    for (const call of vi.mocked(mockClient.post).mock.calls) {
+      expect(call[0]).toBe('/v1/iam/tenants/t1/policies/test');
+      expect((call[1] as Record<string, unknown>).policy_name).toBeUndefined();
+      expect((call[1] as Record<string, unknown>).subject_id).toBe('u1');
+    }
   });
 
   it('testPolicy answers a response without a decision with an ApiResponse error, never allowed:false', async () => {

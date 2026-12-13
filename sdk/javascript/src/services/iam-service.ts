@@ -216,9 +216,6 @@ function toAppResponse(res: ApiResponse<IAMAppResponse>): ApiResponse<IAMAppResp
  * });
  * ```
  */
-/** ApiResponse error code testPolicy returns for a request without a policy name. */
-export const MISSING_POLICY_NAME = 'MISSING_POLICY_NAME';
-
 /** ApiResponse error code testPolicy returns when the server's answer carries no boolean decision. */
 export const MISSING_POLICY_DECISION = 'MISSING_POLICY_DECISION';
 
@@ -228,18 +225,6 @@ export const MISSING_POLICY_DECISION = 'MISSING_POLICY_DECISION';
  * have happened server-side, so the caller must not retry blindly.
  */
 export const MISSING_ROTATED_SECRET = 'MISSING_ROTATED_SECRET';
-
-/**
- * Carries the message of testPolicy's MISSING_POLICY_NAME error: the IAM
- * service evaluates a test case against one named policy, so a request
- * without one is refused before it is sent.
- */
-export class MissingPolicyNameError extends Error {
-  constructor() {
-    super('testPolicy requires policyName: the IAM service evaluates a test case against one named policy');
-    this.name = 'MissingPolicyNameError';
-  }
-}
 
 export class IAMService extends BaseService {
   /**
@@ -732,17 +717,19 @@ export class IAMService extends BaseService {
    * Test a policy: POST /v1/iam/tenants/{tenant}/policies/test with the
    * snake_case body the server decodes ({tenant_id, policy_name, subject_id, roles, groups,
    * action, resource, context, attributes}). Omitted optional fields stay
-   * undefined and drop out of the JSON.
+   * undefined and drop out of the JSON. policyName is optional: a caller
+   * that names a policy opts into evaluating the case against that one
+   * policy; a request without one is sent as before, without policy_name,
+   * and the server answers it.
    */
   async testPolicy(request: TestIAMPolicyRequest): Promise<ApiResponse<TestIAMPolicyResponse>> {
-    if (typeof request.policyName !== 'string' || request.policyName.trim() === '') {
-      return errorResponse({ code: MISSING_POLICY_NAME, message: new MissingPolicyNameError().message });
-    }
+    const policyName =
+      typeof request.policyName === 'string' && request.policyName.trim() !== '' ? request.policyName : undefined;
     const res = await this.client.post<TestIAMPolicyResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies/test`),
       {
         tenant_id: request.tenantId,
-        policy_name: request.policyName,
+        policy_name: policyName,
         subject_id: request.subjectId,
         roles: request.roles,
         groups: request.groups,

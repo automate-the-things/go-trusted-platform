@@ -686,8 +686,11 @@ export interface ValidateIAMPolicyResponse {
 export interface TestIAMPolicyRequest {
   /** Tenant ID */
   tenantId: string;
-  /** Name of the policy to evaluate the case against (required: the IAM service runs a case against one named policy) */
-  policyName: string;
+  /**
+   * Name of the policy to evaluate the case against. Optional: without it
+   * the request is the tenant-wide policy test it always was.
+   */
+  policyName?: string;
   /** Subject ID */
   subjectId: string;
   /** Roles */
