@@ -127,6 +127,22 @@ setup_devices() {
 # Web Frontend Setup
 # =============================================================================
 
+# build_sdk compiles /workspace/sdk/javascript (esm, cjs and types into dist)
+# with the TypeScript compiler of its own node_modules, which the image
+# installs (no npm, #3089).
+build_sdk() {
+    local sdk=/workspace/sdk/javascript
+    if [ ! -f "${sdk}/node_modules/typescript/bin/tsc" ]; then
+        echo "ERROR: ${sdk}/node_modules is missing; the image installs it at build (web-deps stage), mount it as a volume or rebuild the image"
+        return 1
+    fi
+    echo "Building trusted-platform-sdk from ${sdk}..."
+    local c
+    for c in esm cjs types; do
+        (cd "${sdk}" && node node_modules/typescript/bin/tsc -p "tsconfig.${c}.json") || return 1
+    done
+}
+
 setup_web() {
     echo "=== Setting Up Web Frontend ==="
 
@@ -139,8 +155,9 @@ setup_web() {
 
     # The image has no npm (#3089): the image build installs the dependencies
     # from the lockfiles (the Dockerfile's web-deps stage). A checkout mounted
-    # over /workspace hides them unless node_modules is a volume the image
-    # fills (docker-compose.yml, `make build-public-html`).
+    # over /workspace hides them unless each node_modules is a volume the
+    # image fills: docker-compose.yml, `make devcontainer-shell`,
+    # `make devcontainer-shell-full` and `make build-public-html` mount both.
     if [ -f package.json ]; then
         if [ ! -f node_modules/.package-lock.json ]; then
             echo "ERROR: /workspace/web/node_modules is missing; the image installs it at build (web-deps stage), mount it as a volume or rebuild the image"
@@ -148,6 +165,13 @@ setup_web() {
             return 1
         fi
         echo "npm dependencies installed in the image"
+
+        # web resolves trusted-platform-sdk into sdk/javascript/dist, which a
+        # mounted checkout hides or leaves stale: build the mounted sources.
+        if ! build_sdk; then
+            cd /workspace
+            return 1
+        fi
 
         # Install Playwright browsers if configured and not already installed
         if [ -n "${PLAYWRIGHT_BROWSERS_PATH}" ] && ! compgen -G "${PLAYWRIGHT_BROWSERS_PATH}/chromium-*" >/dev/null; then
@@ -418,7 +442,7 @@ Available Commands:
     platformd-start     Start platform daemon with all API servers
     platformd-stop      Stop platform daemon
     platformd-shell     Start platform daemon with OVS and drop to shell
-    web-setup           Install web dependencies and Playwright browsers
+    web-setup           Build the mounted SDK, install Playwright browsers
     web-start           Start Next.js development server
     web-stop            Stop Next.js development server
     integration-shell   Start all services and drop to shell for integration tests

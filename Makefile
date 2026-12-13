@@ -1108,21 +1108,18 @@ install-deploy-agent: build-deploy-agent
 # Build the public_html directory using devcontainer
 # This target uses docker to ensure consistent builds regardless of host environment
 .PHONY: build-public-html
-build-public-html:
+# build-devcontainer runs first, every time: Docker checks the current
+# lockfiles and SDK sources (#3089), so the anonymous node_modules volumes are
+# never filled from an image built from another checkout.
+build-public-html: build-devcontainer
 	@echo "Building WebUI using devcontainer (monorepo web/ directory)..."
-	@# Ensure devcontainer image exists
-	@if ! docker images | grep -q "$(DEVCONTAINER_IMAGE)"; then \
-		echo "Building devcontainer image (first time only)..."; \
-		$(MAKE) build-devcontainer; \
-	fi
 	@# Run the build inside devcontainer (web/ is now part of the monorepo).
-	@# The image has no npm (#3089): its web and SDK node_modules, installed
-	@# from the lockfiles at image build, reach the bind-mounted checkout
-	@# through anonymous volumes Docker fills from the image.
+	@# The image has no npm (#3089): its $(WEB_SRC) and SDK node_modules,
+	@# installed from the lockfiles at image build, reach the bind-mounted
+	@# checkout through anonymous volumes Docker fills from the image.
 	docker run --rm \
 		-v $(CURDIR):/workspace \
-		-v /workspace/web/node_modules \
-		-v /workspace/sdk/javascript/node_modules \
+		$(DEVCONTAINER_NODE_MOUNTS) \
 		-w /workspace \
 		-e HOME=/root \
 		$(DEVCONTAINER_IMAGE) \
@@ -2439,9 +2436,19 @@ APK_INDEX_SUM ?=
 export GO_BUILD_PROXY
 DEVCONTAINER_BUILD_ARGS = --build-arg GO_IMAGE=$(GO_IMAGE) \
 	--build-arg APT_REFRESH=$(APT_REFRESH) \
+	--build-arg WEB_SRC=$(WEB_SRC) \
 	$(if $(GO_BUILD_PROXY),--secret id=goproxy$(comma)env=GO_BUILD_PROXY) \
 	$(if $(wildcard $(MODULE_ENV_FILE)),--secret id=gomodauth$(comma)src=$(MODULE_ENV_FILE)) \
 	-f $(DEVCONTAINER_DOCKERFILE)
+
+# The image has no npm (#3089): the web-deps stage installs the web console's
+# and the SDK's node_modules from their lockfiles. A checkout bind-mounted over
+# /workspace hides them, so every `docker run` that mounts it also mounts these
+# anonymous volumes, which Docker fills from the image (docker-compose.yml's
+# devcontainer service mounts the same two paths). WEB_SRC reaches the build as
+# an argument, so the image holds the selected frontend's tree at its path.
+DEVCONTAINER_NODE_MOUNTS = -v /workspace/$(WEB_SRC)/node_modules \
+	-v /workspace/sdk/javascript/node_modules
 
 # The BuildKit builder the devcontainer images build on. Empty builds on the
 # daemon's own builder. CI names this project's docker-container builder, so
@@ -2535,12 +2542,14 @@ it-image:
 # stage and layer before the integration stage's `COPY . /workspace` (tools,
 # modules, base-os, base and the integration packages). It hashes what those
 # layers are built from: the Dockerfile, the pin file, the module files, every
-# build/tools-src file, the devcontainer scripts the stage copies, and the
-# package keys. CI keys the BuildKit registry cache of those layers on it, so a
+# build/tools-src file, the devcontainer scripts the stage copies, the web-deps
+# stage's inputs (the sdk/javascript sources and web's package files, #3089),
+# and the package keys. CI keys the BuildKit registry cache of those layers on it, so a
 # new tree rebuilds only the COPY and warm stages (#2896). BuildKit still checks
 # every layer's own inputs, so the key only picks the cache; it never decides a
 # hit.
 IT_BASE_INPUTS = $(TOOLCHAIN_INPUTS) $(sort $(shell git ls-files build/tools-src)) \
+	$(sort $(shell git ls-files sdk/javascript)) web/package.json web/package-lock.json \
 	build/docker/devcontainer/swtpm-provision.sh build/docker/devcontainer/wait-for.sh \
 	build/docker/devcontainer/entrypoint.sh
 
@@ -2579,6 +2588,7 @@ devcontainer-shell: build-devcontainer
 	@docker run --rm -it --privileged \
 		--name trusted-platform-shell \
 		-v $(PWD):/workspace \
+		$(DEVCONTAINER_NODE_MOUNTS) \
 		$(DOCKER_MODULE_MOUNTS) \
 		-w /workspace \
 		$(DEVCONTAINER_IMAGE) \
@@ -2789,7 +2799,7 @@ stress-sdn-local:
 devcontainer-compose-up: build-devcontainer
 	@echo "Starting integration test environment with docker-compose..."
 	@echo "Waiting for services to be running (healthy, where a healthcheck is defined)..."
-	@cd build/docker/devcontainer && docker compose up -d --wait --wait-timeout 120
+	@cd build/docker/devcontainer && docker compose up -d --renew-anon-volumes --wait --wait-timeout 120
 	@cd build/docker/devcontainer && docker compose ps
 
 .PHONY: devcontainer-compose-down
@@ -2835,10 +2845,9 @@ integration-test-web-shell: devcontainer-compose-up
 		wait_for 120 'platformd REST on https://localhost:8443' curl -sk -o /dev/null https://localhost:8443/" || \
 		(docker exec $(DEVCONTAINER_NAME) tail -50 /tmp/platformd.log; exit 1)
 	@echo ""
-	@echo "$(YELLOW)→ Installing frontend dependencies...$(RESET)"
-	@docker exec $(DEVCONTAINER_NAME) bash -c "\
-		cd /workspace/web && \
-		npm install --silent"
+	@echo "$(YELLOW)→ Building the SDK (dependencies come from the image, no npm: #3089)...$(RESET)"
+	@docker exec -e AUTO_START_OVS= -e AUTO_START_PLATFORMD= -e AUTO_START_WEB= \
+		$(DEVCONTAINER_NAME) /usr/local/bin/entrypoint.sh web-setup
 	@echo ""
 	@echo "$(GREEN)═══════════════════════════════════════════════════════════════$(RESET)"
 	@echo "$(GREEN)  Environment Ready!$(RESET)"
@@ -2847,12 +2856,12 @@ integration-test-web-shell: devcontainer-compose-up
 	@echo "  Backend running on: https://localhost:8443"
 	@echo ""
 	@echo "  To start frontend dev server:"
-	@echo "    cd /workspace/web && npm run dev"
+	@echo "    cd /workspace/web && node node_modules/next/dist/bin/next dev --webpack"
 	@echo ""
 	@echo "  Then open: http://localhost:3000/auth/webauthn"
 	@echo ""
 	@echo "  To run E2E tests:"
-	@echo "    cd /workspace/web && npm run test:e2e"
+	@echo "    cd /workspace/web && node node_modules/@playwright/test/cli.js test"
 	@echo ""
 	@docker exec -it $(DEVCONTAINER_NAME) bash
 
@@ -2876,6 +2885,7 @@ devcontainer-shell-full: build-devcontainer
 		--shm-size=2g \
 		-e AUTO_START_OVS=true \
 		-v $(PWD):/workspace \
+		$(DEVCONTAINER_NODE_MOUNTS) \
 		$(DOCKER_MODULE_MOUNTS) \
 		-w /workspace \
 		$(DEVCONTAINER_IMAGE) \

@@ -60,8 +60,13 @@ services:
       # Go build cache
       - trusted-platform-go-build-cache:/root/.cache/go-build
 
-      # Node module cache for faster npm installs
-      - trusted-platform-node-modules-cache:/workspace/web/node_modules
+      # The web console's and the SDK's node_modules: the image installs both
+      # from the lockfiles (no npm in it, #3089), and these anonymous volumes,
+      # which Docker fills from the image, keep the checkout mount above from
+      # hiding them. `make devcontainer-compose-up` renews them, so a rebuilt
+      # image's trees replace the last container's.
+      - /workspace/web/node_modules
+      - /workspace/sdk/javascript/node_modules
 
       # Playwright browsers cache
       - trusted-platform-playwright-browsers:/ms-playwright
@@ -289,8 +294,6 @@ volumes:
     driver: local
 
   # Node.js and frontend caches
-  trusted-platform-node-modules-cache:
-    driver: local
   trusted-platform-playwright-browsers:
     driver: local
 

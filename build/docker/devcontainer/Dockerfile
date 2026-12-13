@@ -255,9 +255,12 @@ RUN set -eu; \
     npm ci; \
     npm run build; \
     test -d dist
-COPY web/package.json web/package-lock.json web/
+# WEB_SRC is the Makefile's frontend directory (`make build-devcontainer
+# WEB_SRC=...`): its lockfile is installed, at the same path under /workspace.
+ARG WEB_SRC=web
+COPY ${WEB_SRC}/package.json ${WEB_SRC}/package-lock.json ${WEB_SRC}/
 RUN set -eu; \
-    cd web; \
+    cd "${WEB_SRC}"; \
     npm ci; \
     test -f node_modules/@playwright/test/cli.js; \
     test -f node_modules/next/dist/bin/next; \
@@ -376,7 +379,8 @@ RUN apt-get update && apt-get install -y \
 COPY --from=web-deps /usr/local/bin/node /usr/local/bin/node
 COPY --from=web-deps /workspace/sdk/javascript/node_modules /workspace/sdk/javascript/node_modules
 COPY --from=web-deps /workspace/sdk/javascript/dist /workspace/sdk/javascript/dist
-COPY --from=web-deps /workspace/web/node_modules /workspace/web/node_modules
+ARG WEB_SRC=web
+COPY --from=web-deps /workspace/${WEB_SRC}/node_modules /workspace/${WEB_SRC}/node_modules
 RUN set -eu; \
     node -v; \
     for pm in npm npx corepack yarn pnpm; do \
