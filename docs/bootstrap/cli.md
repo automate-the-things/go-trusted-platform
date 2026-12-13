@@ -202,6 +202,16 @@ Safe to run repeatedly — it opens BMC sessions and reads. It is the fastest wa
 to prove credentials and reachability before a real run, and the discovered MAC
 set is the union of the ones declared in YAML and the ones the BMC reports.
 
+The table's columns are `HOSTNAME`, `ROLE`, `MAC`, `BMC` (`bmc` or
+`manual`), `SYSTEM INFO` and `EK`. `EK` is the node's EK certificate serial
+and where it came from, `<serial> (config)` for the node's `ek_cert` or
+`ek_cert_file` in `bootstrap.yaml` and `<serial> (bmc)` for one its BMC
+returned, or `none`. No supported BMC returns the host TPM's EK yet, so a
+node shows `none` unless `bootstrap.yaml` names one; read it on the node with
+`platformctl tpm ek` and point `ek_cert_file` at the PEM. The seed prestages
+the EK on the node's profile, or marks a node with `none` for first use
+([architecture](architecture.md#phase-4--seed)).
+
 ---
 
 ## 4. `platformctl bootstrap deploy`

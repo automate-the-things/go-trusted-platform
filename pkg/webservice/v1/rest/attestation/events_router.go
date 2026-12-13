@@ -23,6 +23,7 @@ import (
 
 	attestationstore "github.com/jeremyhahn/go-trusted-platform/pkg/attestation/store"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/internal/protorest"
 )
@@ -42,6 +43,9 @@ type EventsRouter struct {
 	logger     *logging.Logger
 	reader     EventReader
 	respWriter response.HttpWriter
+	// tenantOf, when set, scopes every read to the request's tenant: only
+	// events of hosts the map places in that tenant are served (#2425).
+	tenantOf attestationstore.HostTenantFunc
 }
 
 // NewEventsRouter constructs an events router. reader may be nil;
@@ -49,6 +53,14 @@ type EventsRouter struct {
 // attestation service wired" apart from "no events recorded."
 func NewEventsRouter(logger *logging.Logger, reader EventReader, respWriter response.HttpWriter) *EventsRouter {
 	return &EventsRouter{logger: logger, reader: reader, respWriter: respWriter}
+}
+
+// WithTenantScope scopes the router's reads by tenantOf: a request is served
+// only the events of hosts in its tenant (the tenant middleware's tenant ID),
+// and a request that carries no tenant is refused with 403.
+func (r *EventsRouter) WithTenantScope(tenantOf attestationstore.HostTenantFunc) *EventsRouter {
+	r.tenantOf = tenantOf
+	return r
 }
 
 // RegisterRoutes mounts the events surface on the supplied parent
@@ -77,7 +89,17 @@ func (r *EventsRouter) listEvents(w http.ResponseWriter, req *http.Request) {
 		r.respWriter.Error400(w, req, err)
 		return
 	}
-	events, err := r.reader.ListEvents(filter)
+	var events []*attestationstore.Event
+	if r.tenantOf != nil {
+		tenantID := tenant.GetTenantID(req.Context())
+		if tenantID == "" {
+			r.respWriter.Error403(w, req, ErrAttestationEventsNoTenant{}, nil)
+			return
+		}
+		events, err = attestationstore.ListTenantEvents(r.reader, tenantID, r.tenantOf, filter)
+	} else {
+		events, err = r.reader.ListEvents(filter)
+	}
 	if err != nil {
 		r.respWriter.Error500(w, req, err)
 		return
@@ -135,4 +157,12 @@ type ErrAttestationEventsUnavailable struct{}
 
 func (ErrAttestationEventsUnavailable) Error() string {
 	return "attestation: events surface not configured"
+}
+
+// ErrAttestationEventsNoTenant is the 403 a tenant-scoped events read
+// returns when the request carries no tenant.
+type ErrAttestationEventsNoTenant struct{}
+
+func (ErrAttestationEventsNoTenant) Error() string {
+	return "attestation: events read needs a tenant"
 }

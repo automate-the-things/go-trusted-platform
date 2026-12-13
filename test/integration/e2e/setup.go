@@ -111,7 +111,13 @@ func SetupTestInfrastructure(ctx context.Context, t *testing.T, config *TestConf
 		return nil, fmt.Errorf("failed to create OVS flow controller: %w", err)
 	}
 
+	// The port decision is the embedded sdn_port policy (#2612).
+	decider, err := policy.NewEmbeddedPortDecider(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create port decider: %w", err)
+	}
 	policyEngine, err := policy.NewEngine(policy.Config{
+		Decider:        decider,
 		BridgeName:     config.ProvisioningNetwork.Bridge,
 		FlowController: flowController,
 		PortController: flowController,
