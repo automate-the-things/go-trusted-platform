@@ -38,7 +38,6 @@ func TestUnwiredKMS_EveryRouteIsUnavailable(t *testing.T) {
 	logger := logging.DefaultLogger()
 	parent := mux.NewRouter()
 	kr := NewKMSRouter(logger, nil, nil, nil, nil, response.NewResponseWriter(logger, nil))
-	kr.SetSystemTenantGuard(admitAll)
 	kr.RegisterRoutes(parent)
 
 	routes := 0

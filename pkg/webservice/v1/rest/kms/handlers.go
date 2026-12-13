@@ -234,7 +234,7 @@ func parseHashAlgorithm(s string) cryptoclient.HashAlgorithm {
 
 func (h *Handlers) ensureKMS(w http.ResponseWriter, r *http.Request) bool {
 	if h.kms == nil {
-		h.respWriter.Error503(w, r, &ErrServiceUnavailable{Service: "key-management"})
+		h.respWriter.Error503(w, r, &ErrServiceUnavailable{Service: serviceKeyManagement})
 		return false
 	}
 	return true
@@ -712,7 +712,7 @@ func keyPolicyToResponse(pol *kmsclient.KeyPolicy) *KeyPolicyResponse {
 
 func (h *Handlers) ensureCrypto(w http.ResponseWriter, r *http.Request) bool {
 	if h.crypto == nil {
-		h.respWriter.Error503(w, r, &ErrServiceUnavailable{Service: "crypto"})
+		h.respWriter.Error503(w, r, &ErrServiceUnavailable{Service: serviceCrypto})
 		return false
 	}
 	return true
@@ -901,6 +901,10 @@ func (h *Handlers) Hash(w http.ResponseWriter, r *http.Request) {
 	h.success200(w, r, &HashResponse{Hash: resp.HashAlg.String(), Digest: resp.Hash})
 }
 
+// MaxRandomBytes is the largest draw POST /api/v1/kms/random serves; the
+// console's Generate Random enforces the same limit.
+const MaxRandomBytes = 1024
+
 // GenerateRandom handles POST /api/v1/kms/random.
 func (h *Handlers) GenerateRandom(w http.ResponseWriter, r *http.Request) {
 	if !h.ensureCrypto(w, r) {
@@ -911,8 +915,8 @@ func (h *Handlers) GenerateRandom(w http.ResponseWriter, r *http.Request) {
 		h.respWriter.Error400(w, r, err)
 		return
 	}
-	if req.NumBytes <= 0 {
-		h.respWriter.Error400(w, r, &ErrInvalidRequest{Field: "num_bytes", Reason: "must be > 0"})
+	if req.NumBytes <= 0 || req.NumBytes > MaxRandomBytes {
+		h.respWriter.Error400(w, r, &ErrInvalidRequest{Field: "num_bytes", Reason: "must be an integer from 1 to 1024"})
 		return
 	}
 	ctx, cancel := h.ctx(r)
@@ -1039,7 +1043,7 @@ func parseDataKeyAlgorithm(s string) (platformv1.KMSKeyAlgorithm, error) {
 
 func (h *Handlers) ensureDEK(w http.ResponseWriter, r *http.Request) bool {
 	if h.dek == nil {
-		h.respWriter.Error503(w, r, &ErrServiceUnavailable{Service: "dek"})
+		h.respWriter.Error503(w, r, &ErrServiceUnavailable{Service: serviceDEK})
 		return false
 	}
 	return true
@@ -1199,7 +1203,7 @@ func (h *Handlers) GetDEKStatus(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handlers) ensureSecrets(w http.ResponseWriter, r *http.Request) bool {
 	if h.secrets == nil {
-		h.respWriter.Error503(w, r, &ErrServiceUnavailable{Service: "secrets"})
+		h.respWriter.Error503(w, r, &ErrServiceUnavailable{Service: serviceSecrets})
 		return false
 	}
 	return true

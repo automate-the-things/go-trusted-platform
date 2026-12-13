@@ -52,7 +52,7 @@ func TestSecrets_GetEscapedSlashPathReachesTheSecret(t *testing.T) {
 		Data:    map[string]interface{}{"value": base64.StdEncoding.EncodeToString(stored)},
 	}}
 	parent := mux.NewRouter()
-	(&KMSRouter{handlers: newParityTestHandlers(nil, fake), systemTenant: admitAll}).RegisterRoutes(parent)
+	(&KMSRouter{handlers: newParityTestHandlers(nil, fake)}).RegisterRoutes(parent)
 
 	w := httptest.NewRecorder()
 	parent.ServeHTTP(w, httptest.NewRequest(http.MethodGet, basePath+"/secrets/"+url.PathEscape("db/primary/password"), nil))
