@@ -497,4 +497,55 @@ func TestWebIntegrationSuiteResolvesTheFrontendTree(t *testing.T) {
 // TestCIGateExcusesTheImageOnItsOwnSelection runs CI Gate's verify step: on
 // an SDK-only ci:full pull request (integration_paths false, it_inputs true)
 // a skipped integration-image fails the gate while a skipped integration leg
-// passes; with nothing selecting the image both skips pass.
+// passes; with nothing selecting the image both skips pass. IMAGE_SEL is
+// the integration-image job's own selection clause.
+func TestCIGateExcusesTheImageOnItsOwnSelection(t *testing.T) {
+	const imageSel = "needs.preflight.outputs.integration_paths != 'false' || " + itScanExpr + " || " + itInputsExpr
+	steps := gateStepNodes(t)
+	require.GreaterOrEqual(t, len(steps), 2, "ci-gate has fewer than two steps")
+	gateEnv := mappingValue(steps[1], "env")
+	require.NotNil(t, gateEnv, "the gate's check step has no env")
+	sel := mappingValue(gateEnv, "IMAGE_SEL")
+	require.NotNil(t, sel, "the gate reads no IMAGE_SEL")
+	require.Equal(t, "${{ "+imageSel+" }}", sel.Value)
+	wf := loadCIWorkflow(t, repoRoot(t), ciWorkflowFile)
+	idx := slices.IndexFunc(wf.Jobs, func(j ciJob) bool { return j.ID == "integration-image" })
+	require.NotEqual(t, -1, idx, "ci.yml has no integration-image job")
+	require.Contains(t, wf.Jobs[idx].If, "("+imageSel+")", "IMAGE_SEL drifted from the integration-image job's if:")
+
+	step, checks := loadGateStep(t)
+	envOf := func(job string) string {
+		i := slices.IndexFunc(checks, func(c ciGateCheck) bool { return c.Job == job })
+		require.GreaterOrEqual(t, i, 0, "the gate checks no %s", job)
+		return checks[i].EnvVar
+	}
+	imageVar, legVar := envOf("integration-image"), envOf("integration")
+	bash, err := exec.LookPath("bash")
+	require.NoError(t, err)
+
+	cases := []struct {
+		name     string
+		imageSel string
+		results  map[string]string
+		wantPass bool
+	}{
+		{"an SDK-only PR whose image skipped", "true", map[string]string{imageVar: "skipped", legVar: "skipped"}, false},
+		{"an SDK-only PR whose image built and legs skipped", "true", map[string]string{legVar: "skipped"}, true},
+		{"a PR selecting neither, both skipped", "false", map[string]string{imageVar: "skipped", legVar: "skipped"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := []string{
+				fullTierEnv + "=true",
+				docsOnlyEnv + "=false",
+				draftEnv + "=false",
+				nightlyEnv + "=false",
+				scheduleEnv + "=false",
+				pullRequestEnv + "=true",
+				"INTEGRATION_SEL=false",
+				"IMAGE_SEL=" + tc.imageSel,
+			}
+			runGateScript(t, bash, step, checks, env, tc.results, tc.wantPass)
+		})
+	}
+}

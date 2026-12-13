@@ -4672,6 +4672,10 @@ jobs:
           DOCS_ONLY: ${{ needs.preflight.outputs.docs_only }}
           # v1.76: false only on a ci:full PR whose diff misses INTEGRATION_PATTERN.
           INTEGRATION_SEL: ${{ needs.preflight.outputs.integration_paths != 'false' }}
+          # LOCAL (#3080): integration-image's own selection, its if: clause
+          # on preflight's outputs: an SDK-only ci:full PR (it_inputs true,
+          # integration_paths false) builds the image but no integration leg.
+          IMAGE_SEL: ${{ needs.preflight.outputs.integration_paths != 'false' || needs.preflight.outputs.it_scan == 'true' || needs.preflight.outputs.it_inputs == 'true' }}
           # LOCAL (#2896): false only on a pull request whose diff misses every
           # Go input (preflight's go_paths); it scopes the Go-only jobs.
           GO_SEL: ${{ needs.preflight.outputs.go_paths != 'false' }}
@@ -4758,8 +4762,12 @@ jobs:
                   echo "SKIP $name (full tier not selected - passes)"
                 # v1.76; CUSTOMIZE: the template's `full` job is this repo's
                 # integration-image and integration jobs, so only they read it.
-                elif [ "$tier" = full ] && [ "$PULL_REQUEST" = true ] && [ "$INTEGRATION_SEL" != true ] \
-                  && { [ "$name" = integration-image ] || [ "$name" = integration ]; }; then
+                # LOCAL (#3080): integration-image passes a skip only when its
+                # own selection (IMAGE_SEL) is false, the integration legs on
+                # INTEGRATION_SEL.
+                elif [ "$tier" = full ] && [ "$PULL_REQUEST" = true ] && [ "$name" = integration-image ] && [ "$IMAGE_SEL" != true ]; then
+                  echo "SKIP $name (no changed file selects the integration image - passes)"
+                elif [ "$tier" = full ] && [ "$PULL_REQUEST" = true ] && [ "$INTEGRATION_SEL" != true ] && [ "$name" = integration ]; then
                   echo "SKIP $name (no changed file matches INTEGRATION_PATTERN - passes)"
                 # LOCAL (#2896): the Go-only jobs skip on a pull request that
                 # changes only web/ files no Go file names; never on a
