@@ -308,6 +308,14 @@ func (r *testReach) absorbCommands(source, text string) {
 
 // shardedRun is the union of one workflow's sharded invocations of one
 // unit-suite target with one SHARDS value.
+// coverageJobID is the CI job that applies the coverage gate to the Race
+// shards' profiles, and hostedRunnerCond the step condition that holds its
+// merge to a GitHub-hosted runner (#3097).
+const (
+	coverageJobID    = "coverage"
+	hostedRunnerCond = "runner.environment == 'github-hosted'"
+)
+
 type shardedRun struct {
 	file, target string
 	shards       int
@@ -331,7 +339,10 @@ func (s *shardedRun) complete() bool {
 // omit a fifth of the package list. A `make coverage-merge` must merge
 // exactly the shard count of a complete test-race-cover run in the same
 // workflow, or the gate could pass on a subset of the profiles; a mismatch
-// is a load error.
+// is a load error. A workflow with a complete test-race-cover run must also
+// merge its profiles in the coverage job on a GitHub-hosted runner (the
+// only kind that downloads them), or the job could pass without applying the
+// gate; a missing merge is a load error too.
 func (r *testReach) absorbShardedRuns(root string) error {
 	files, err := filepath.Glob(filepath.Join(root, workflowsDir, "*.yml"))
 	if err != nil {
@@ -350,6 +361,7 @@ func (r *testReach) absorbShardedRuns(root string) error {
 					Matrix map[string]any `yaml:"matrix"`
 				} `yaml:"strategy"`
 				Steps []struct {
+					If  string `yaml:"if"`
 					Run string `yaml:"run"`
 				} `yaml:"steps"`
 			} `yaml:"jobs"`
@@ -359,6 +371,7 @@ func (r *testReach) absorbShardedRuns(root string) error {
 		}
 		runs := map[string]*shardedRun{}
 		var merges []string
+		hostedMerge := false // the coverage job merges on a GitHub-hosted runner
 		ids := make([]string, 0, len(wf.Jobs))
 		for id := range wf.Jobs {
 			ids = append(ids, id)
@@ -378,6 +391,9 @@ func (r *testReach) absorbShardedRuns(root string) error {
 					}
 					if target == "coverage-merge" {
 						merges = append(merges, m[1])
+						if id == coverageJobID && strings.Contains(step.If, hostedRunnerCond) {
+							hostedMerge = true
+						}
 						continue
 					}
 					if target != "test" && target != "test-race" && target != "test-race-cover" {
@@ -436,6 +452,9 @@ func (r *testReach) absorbShardedRuns(root string) error {
 			if run.target == "test-race-cover" {
 				completeCover[strconv.Itoa(run.shards)] = true
 			}
+		}
+		if len(completeCover) > 0 && !hostedMerge {
+			return TestReachLoadError{File: rel, Detail: fmt.Sprintf("a complete test-race-cover run writes coverage profiles, but no step of the %s job held to `%s` runs `make coverage-merge`, so nothing applies the coverage gate to them", coverageJobID, hostedRunnerCond)}
 		}
 		for _, inv := range merges {
 			cm := coverageShardsRe.FindStringSubmatch(inv)
@@ -709,7 +728,7 @@ func shardedFixture(matrix, shards, merge string) string {
 	if merge == "" {
 		return wf // no coverage job
 	}
-	return wf + "  coverage:\n    steps:\n      - run: make coverage-merge COVERAGE_SHARDS=" + merge + "\n"
+	return wf + "  coverage:\n    steps:\n      - if: " + hostedRunnerCond + "\n        run: make coverage-merge COVERAGE_SHARDS=" + merge + "\n"
 }
 
 func reachFixture(t *testing.T, workflow, runner string) string {
@@ -859,6 +878,30 @@ func TestUnreachedFindingsRejectACoverageMergeOfOtherShards(t *testing.T) {
 			require.ErrorContains(t, err, "must name COVERAGE_SHARDS equal to the SHARDS of a test-race-cover run")
 		})
 	}
+}
+
+// TestUnreachedFindingsRequireTheHostedCoverageMerge: a complete
+// test-race-cover run's profiles must be merged and gated by the coverage
+// job on a GitHub-hosted runner (review of #3101). Removing that step, or
+// moving it off the hosted runner or out of the coverage job, would leave a
+// coverage job that passes without applying the 80% gate.
+func TestUnreachedFindingsRequireTheHostedCoverageMerge(t *testing.T) {
+	full := shardedFixture("[0, 1, 2, 3]", "4", "4")
+	for name, workflow := range map[string]string{
+		"the merge step removed": shardedFixture("[0, 1, 2, 3]", "4", ""),
+		"the merge step on any runner": strings.Replace(full, "      - if: "+hostedRunnerCond+"\n        run: make coverage-merge",
+			"      - run: make coverage-merge", 1),
+		"the merge step on a self-hosted runner": strings.Replace(full, hostedRunnerCond, "runner.environment != 'github-hosted'", 1),
+		"the merge in another job":               strings.Replace(full, "  coverage:\n", "  report:\n", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NotEqual(t, full, workflow, "the fixture edit applied")
+			_, err := unreachedFindings(reachFixture(t, workflow, fixtureRunnerNoPkg), map[string]string{})
+			require.ErrorContains(t, err, "no step of the coverage job held to")
+		})
+	}
+	_, err := unreachedFindings(reachFixture(t, full, fixtureRunnerNoPkg), map[string]string{})
+	require.NoError(t, err, "the hosted merge of every shard")
 }
 
 // TestUnreachedFindingsRejectStaleListEntries covers every way an entry goes
