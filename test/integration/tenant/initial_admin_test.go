@@ -199,12 +199,27 @@ func TestTenantInviteOwner_MultiProtocol(t *testing.T) {
 				requireOwnerInvitation(t, inv, tenant.ID, email, 24*time.Hour)
 			}
 
-			_, err = adapter.CreateInitialAdminInvitation(ctx, tenant.ID, InitialAdminInvitationOptions{})
-			require.Error(t, err, "%s: an invitation with no email is refused", adapter.Name())
-			// gRPC and Unix wrap errNoInvitation; QUIC and MCP carry only its
-			// message, so check both forms on every leg.
-			require.False(t, errors.Is(err, errNoInvitation), "%s: the refusal comes from the server, not an empty answer", adapter.Name())
-			require.NotContains(t, err.Error(), errNoInvitation.Error(), "%s: the refusal comes from the server, not an empty answer", adapter.Name())
+			// A fresh tenant with no owner and no pending invitation, so the
+			// only thing wrong with the request is the missing email.
+			bare := createInviteTarget(t, ctx, adapter, "noemail-"+strings.ToLower(adapter.Name()))
+			_, err = adapter.CreateInitialAdminInvitation(ctx, bare.ID, InitialAdminInvitationOptions{})
+			requireMissingEmailRefusal(t, adapter.Name(), err)
 		})
 	}
+}
+
+// requireMissingEmailRefusal asserts err is the server's invalid-argument
+// refusal of a request with no email: on legs that carry a gRPC status the
+// code is InvalidArgument, and on every leg the message names the email.
+// gRPC and Unix wrap errNoInvitation; QUIC and MCP carry only its message,
+// so an empty answer is ruled out in both forms.
+func requireMissingEmailRefusal(t *testing.T, leg string, err error) {
+	t.Helper()
+	require.Error(t, err, "%s: an invitation with no email is refused", leg)
+	require.False(t, errors.Is(err, errNoInvitation), "%s: the refusal comes from the server, not an empty answer", leg)
+	require.NotContains(t, err.Error(), errNoInvitation.Error(), "%s: the refusal comes from the server, not an empty answer", leg)
+	if code := status.Code(err); code != codes.Unknown {
+		require.Equal(t, codes.InvalidArgument, code, "%s: %v", leg, err)
+	}
+	require.Contains(t, strings.ToLower(err.Error()), "email is required", "%s: the refusal names the missing email: %v", leg, err)
 }
