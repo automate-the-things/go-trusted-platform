@@ -96,7 +96,7 @@ func (writer *ResponseWriter) WriteYaml(w http.ResponseWriter, status int, respo
 	w.WriteHeader(status)
 	w.Write(yamlResponse)
 
-	writer.logResponse(w, status, string(yamlResponse))
+	writer.logResponse(w, status, loggedBody(response, yamlResponse))
 }
 
 // Writes a response to the http client using an application/json content-type header and JSON serializer
@@ -118,7 +118,7 @@ func (writer *ResponseWriter) WriteJson(w http.ResponseWriter, status int, respo
 	w.WriteHeader(status)
 	w.Write(jsonResponse)
 
-	writer.logResponse(w, status, string(jsonResponse))
+	writer.logResponse(w, status, loggedBody(response, jsonResponse))
 }
 
 func (writer *ResponseWriter) Success200(w http.ResponseWriter, r *http.Request, payload interface{}) {
@@ -213,6 +213,67 @@ func (writer *ResponseWriter) Error503(w http.ResponseWriter, r *http.Request, e
 func (writer *ResponseWriter) logResponse(w http.ResponseWriter, status int, response interface{}) {
 	writer.logger.Debugf("header: %s, status: %d, response: %s",
 		w.Header(), status, response)
+}
+
+// withheldBody is logged in place of a response body that carries a
+// credential.
+const withheldBody = "<withheld: the response carries a credential>"
+
+// loggedBody is the body logResponse records for response, whose encoded
+// form is body: the body itself, or withheldBody when the response holds a
+// credential (a non-empty field tagged secret:"true", such as a newly
+// issued client secret), which never goes to a log.
+func loggedBody(response interface{}, body []byte) string {
+	if holdsSecret(reflect.ValueOf(response), 0) {
+		return withheldBody
+	}
+	return string(body)
+}
+
+// maxSecretDepth bounds the walk of holdsSecret through nested values.
+const maxSecretDepth = 8
+
+// holdsSecret reports whether v, or a value nested in it, has a non-empty
+// field tagged secret:"true".
+func holdsSecret(v reflect.Value, depth int) bool {
+	if !v.IsValid() || depth > maxSecretDepth {
+		return false
+	}
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if v.IsNil() {
+			return false
+		}
+		return holdsSecret(v.Elem(), depth+1)
+	case reflect.Struct:
+		t := v.Type()
+		for i := 0; i < v.NumField(); i++ {
+			f := t.Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			if f.Tag.Get("secret") == "true" && !v.Field(i).IsZero() {
+				return true
+			}
+			if holdsSecret(v.Field(i), depth+1) {
+				return true
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		for i := 0; i < v.Len(); i++ {
+			if holdsSecret(v.Index(i), depth+1) {
+				return true
+			}
+		}
+	case reflect.Map:
+		iter := v.MapRange()
+		for iter.Next() {
+			if holdsSecret(iter.Value(), depth+1) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (writer *ResponseWriter) logRequest(r *http.Request) {
