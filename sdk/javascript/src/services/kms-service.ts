@@ -191,17 +191,18 @@ function hasContext(context: string | undefined): boolean {
   return typeof context === 'string' && context.length > 0;
 }
 
-/**
- * hmacUnsupported refuses an HMAC call before the wire. The pinned KMS
- * backend generates a fresh key for each MAC computation, so a tag it
- * returns never verifies: the SDK fails closed rather than return one as a
- * success (Tenant ruling on PR #2516).
- */
-function hmacUnsupported<T>(): ApiResponse<T> {
-  return refusal(
-    'UNSUPPORTED',
-    'the pinned KMS backend cannot verify HMAC tags: it generates a fresh key for each MAC computation',
-  );
+/** HMAC answers of the webservice listener (pkg/webservice/v1/rest/kms/types.go). */
+interface WireHMACResponse {
+  key_id?: string;
+  hmac?: string;
+}
+interface WireVerifyHMACResponse {
+  valid?: unknown;
+}
+
+/** The HMAC routes take the hash by name; unset or UNSPECIFIED is SHA256. */
+function hmacHash(alg: HashAlgorithm | undefined): HashAlgorithm {
+  return alg === undefined || alg === 'UNSPECIFIED' ? 'SHA256' : alg;
 }
 
 /**
@@ -251,17 +252,6 @@ export class KMSService extends BaseService {
       throw ApiError.fromResponse({ code, message });
     }
     return refusal(code, message);
-  }
-
-  /** settle is refuse for a failed answer built before the call. */
-  private settle<T>(resp: ApiResponse<T>): Promise<ApiResponse<T>> {
-    try {
-      return Promise.resolve(
-        resp.success || resp.error === undefined ? resp : this.refuse<T>(resp.error.code, resp.error.message),
-      );
-    } catch (err) {
-      return Promise.reject(err);
-    }
   }
 
   // =========================================================================
@@ -514,8 +504,31 @@ export class KMSService extends BaseService {
    * @param request - HMAC request
    * @returns HMAC value
    */
-  hmac(_request: HMACRequest): Promise<ApiResponse<HMACResponse>> {
-    return this.settle(hmacUnsupported<HMACResponse>());
+  async hmac(request: HMACRequest): Promise<ApiResponse<HMACResponse>> {
+    const hash = hmacHash(request.hashAlgorithm);
+    // The server MACs every other name with SHA256, so it is refused here.
+    if (!DIGEST_HASHES.has(hash)) {
+      return this.refuse('UNSUPPORTED_HASH_ALGORITHM', `the server computes HMAC only with SHA256, SHA384 or SHA512, not ${hash}`);
+    }
+    const resp = await this.client.post<WireHMACResponse>(
+      this.buildUrl(`/hmac/${this.encodePathSegment(request.keyId)}`),
+      { data: request.message, hash },
+    );
+    if (resp.success) {
+      const tag = isRecord(resp.data) ? resp.data.hmac : undefined;
+      if (typeof tag !== 'string' || base64ByteLength(tag) !== DIGEST_BYTES[hash]) {
+        return this.refuse('MALFORMED_HMAC', `the server answered no base64 ${hash} HMAC of ${DIGEST_BYTES[hash]} bytes`);
+      }
+    }
+    return mapAnswer(resp, (w) => ({
+      status: OK_STATUS,
+      keyId: w.key_id ?? request.keyId,
+      // The route MACs with the key's current version and does not name it.
+      keyVersion: 0,
+      hmac: w.hmac ?? '',
+      hashAlgorithm: hash,
+      timestamp: receivedAt(),
+    }));
   }
 
   /**
@@ -524,8 +537,30 @@ export class KMSService extends BaseService {
    * @param request - HMAC verification request
    * @returns Verification result
    */
-  verifyHMAC(_request: VerifyHMACRequest): Promise<ApiResponse<VerifyHMACResponse>> {
-    return this.settle(hmacUnsupported<VerifyHMACResponse>());
+  async verifyHMAC(request: VerifyHMACRequest): Promise<ApiResponse<VerifyHMACResponse>> {
+    // The route verifies with the key's current version only.
+    if (request.keyVersion !== undefined) {
+      return this.refuse('UNSUPPORTED_KEY_VERSION', 'the server verifies HMAC with the current key version only; leave keyVersion unset');
+    }
+    const hash = hmacHash(request.hashAlgorithm);
+    if (!DIGEST_HASHES.has(hash)) {
+      return this.refuse('UNSUPPORTED_HASH_ALGORITHM', `the server verifies HMAC only with SHA256, SHA384 or SHA512, not ${hash}`);
+    }
+    const resp = await this.client.post<WireVerifyHMACResponse>(
+      this.buildUrl(`/hmac/${this.encodePathSegment(request.keyId)}/verify`),
+      { data: request.message, hmac: request.hmac, hash },
+    );
+    // A reply without a boolean verdict is no verdict: never read it as valid.
+    if (resp.success && !(isRecord(resp.data) && typeof resp.data.valid === 'boolean')) {
+      return this.refuse('MALFORMED_VERIFY_RESULT', 'the server answered no HMAC verdict');
+    }
+    return mapAnswer(resp, (w) => ({
+      status: OK_STATUS,
+      keyId: request.keyId,
+      keyVersion: 0,
+      valid: w.valid === true,
+      timestamp: receivedAt(),
+    }));
   }
 
   // =========================================================================
