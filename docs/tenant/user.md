@@ -58,8 +58,8 @@ CLI verbs take the tenant **name**. The API is keyed by **ID**, with a separate
 Signed in as a tenant, you can name only your own tenant; any other name is
 refused the same way whether or not that tenant exists. Over `--transport rest`
 the name lookup is still system-only, so a tenant cannot name even its own
-tenant there yet; use gRPC, QUIC or the Unix socket. Over `--transport mcp`
-only `create` and `list` run ([cli.md](cli.md) §1).
+tenant there yet; use gRPC, QUIC or the Unix socket. Every verb, `invite-owner`
+included, runs over `--transport mcp` ([cli.md](cli.md) §2).
 
 ### Giving the tenant its first owner
 
@@ -71,6 +71,10 @@ platformctl tenant invite-owner tenant-a --email owner@example.com --expires-in 
 
 The output carries the invitation's token once: hand it to the invited user,
 who becomes the tenant's owner on accepting it, and do not keep the output.
+It is `TenantService.CreateInitialAdminInvitation`: REST
+`POST /api/v1/tenants/{id}/initial-admin-invitation`, QUIC opcode `0x9E`
+sub-opcode `0x05` (tenant barrier category), MCP tool
+`tenant_create_initial_admin_invitation` ([api.md](api.md) §2).
 Call it signed in as your own IAM user (gRPC, REST, QUIC or MCP): the server
 records you as the inviter, so the Unix-socket operator, which has no IAM
 user, is refused with "no user id to record as the inviter". A tenant's own
