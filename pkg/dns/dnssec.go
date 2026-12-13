@@ -314,6 +314,45 @@ func (s *DNSSECService) validateKeyPair(pair *DNSSECKeyPair) error {
 	return rrsig.Sign(signer, []dns.RR{testRR})
 }
 
+
+// replaceKeyTagZero returns pair unchanged unless its DNSKEY has key tag 0.
+// Such a key is deleted from the store and a new key of the same type is
+// generated (with a non-zero tag) and returned with its signer.
+func (s *DNSSECService) replaceKeyTagZero(tenantID, zoneName string, kt KeyType, algorithm uint8, pair *DNSSECKeyPair) (*DNSSECKeyPair, error) {
+	if pair == nil || pair.DNSKEY == nil || pair.DNSKEY.KeyTag() != 0 {
+		return pair, nil
+	}
+	ctx := context.Background()
+	s.logger.Warn("stored DNSSEC key has key tag 0, replacing it",
+		slog.String("tenant", tenantID),
+		slog.String("zone", zoneName),
+		slog.String("keyType", string(kt)))
+	if err := s.keyStore.DeleteKey(ctx, tenantID, zoneName, kt); err != nil {
+		return nil, &DNSSECError{
+			Op:   "SignZone",
+			Zone: zoneName,
+			Err:  &WrappedError{Msg: "failed to delete a stored key with key tag 0", Err: err},
+		}
+	}
+	key, err := s.generateSigningKey(ctx, tenantID, zoneName, kt, algorithm)
+	if err != nil {
+		return nil, &DNSSECError{
+			Op:   "SignZone",
+			Zone: zoneName,
+			Err:  &WrappedError{Msg: "failed to replace a stored key with key tag 0", Err: err},
+		}
+	}
+	signer, err := s.keyStore.GetSigner(ctx, tenantID, zoneName, kt)
+	if err != nil {
+		return nil, &DNSSECError{
+			Op:   "SignZone",
+			Zone: zoneName,
+			Err:  &WrappedError{Msg: "failed to get the signer of a replaced key", Err: err},
+		}
+	}
+	return &DNSSECKeyPair{DNSKEY: key, PrivateKey: signer}, nil
+}
+
 // KeysExist checks if keys exist for the specified zone in the xkms.
 // The tenantID is used to scope the key lookup to the correct tenant.
 func (s *DNSSECService) KeysExist(tenantID, zoneName string) bool {
@@ -370,6 +409,15 @@ func (s *DNSSECService) SignZone(zone *entities.Zone) error {
 		kskPair.DNSKEY = ksk
 		zskPair.DNSKEY = zsk
 	} else {
+		// A key stored before generated keys were checked for key tag 0
+		// can never sign (the signer refuses tag 0 as "bad key"), so it is
+		// replaced. Such a key never produced a signature that validated.
+		if kskPair, err = s.replaceKeyTagZero(tenantID, zoneName, KeyTypeKSK, algorithm, kskPair); err != nil {
+			return err
+		}
+		if zskPair, err = s.replaceKeyTagZero(tenantID, zoneName, KeyTypeZSK, algorithm, zskPair); err != nil {
+			return err
+		}
 		// Keys loaded — validate they can sign. Stale keys from a previous
 		// install that wasn't properly cleaned will fail validation.
 		if err := s.validateKeyPair(kskPair); err != nil {
