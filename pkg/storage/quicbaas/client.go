@@ -146,21 +146,22 @@ func (c *Client) createSDKClient(svc service.QuicBaaS) (quicbaas.Client, error) 
 		if c.config.Address == "" {
 			return nil, ErrInvalidConfig{Field: "Address", Reason: "required for grpc transport"}
 		}
-		// gRPC is the default transport, no special option needed
+		// gRPC is the default transport; TLS is required by the SDK.
+		opts = append(opts, c.config.SDKTLSOption())
 		return quicbaas.NewClient(c.config.Address, opts...)
 
 	case TransportREST:
 		if c.config.Address == "" {
 			return nil, ErrInvalidConfig{Field: "Address", Reason: "required for rest transport"}
 		}
-		opts = append(opts, quicbaas.WithREST())
+		opts = append(opts, quicbaas.WithREST(), c.config.SDKTLSOption())
 		return quicbaas.NewClient(c.config.Address, opts...)
 
 	case TransportQUIC:
 		if c.config.Address == "" {
 			return nil, ErrInvalidConfig{Field: "Address", Reason: "required for quic transport"}
 		}
-		opts = append(opts, quicbaas.WithQUIC())
+		opts = append(opts, quicbaas.WithQUIC(), c.config.SDKTLSOption())
 		return quicbaas.NewClient(c.config.Address, opts...)
 
 	default:

@@ -63,7 +63,7 @@ func TestFactory_ActiveCA_EmbeddedPassesThrough(t *testing.T) {
 }
 
 func TestFactory_ActiveCA_RemoteModeIsNilAndRestoreNoOp(t *testing.T) {
-	factory, err := NewFactory(RemoteConfig(TransportGRPC, "localhost:10443"), logging.DefaultLogger(), nil)
+	factory, err := NewFactory(remoteTLSTestConfig(TransportGRPC, "localhost:10443"), logging.DefaultLogger(), nil)
 	require.NoError(t, err)
 
 	assert.Nil(t, factory.ActiveCA())
