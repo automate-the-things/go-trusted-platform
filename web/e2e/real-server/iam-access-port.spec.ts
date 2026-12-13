@@ -17,6 +17,17 @@ import { statusMessage } from './fixtures/wire';
  * navigation and the SDK read-back of what the server persisted.
  */
 
+/** The group ops: the pinned IAM SDK has no groups, so the server withholds each. */
+const GROUP_OPS = [
+  'GET /api/v1/iam/tenants/{tenant}/groups',
+  'POST /api/v1/iam/tenants/{tenant}/groups',
+  'GET /api/v1/iam/tenants/{tenant}/groups/{id}',
+  'PUT /api/v1/iam/tenants/{tenant}/groups/{id}',
+  'DELETE /api/v1/iam/tenants/{tenant}/groups/{id}',
+  'POST /api/v1/iam/tenants/{tenant}/groups/{id}/members/{user}',
+  'DELETE /api/v1/iam/tenants/{tenant}/groups/{id}/members/{user}',
+];
+
 /** A seed name no other case or spec uses. */
 let seq = 0;
 function uniqueName(): string {
@@ -41,15 +52,6 @@ async function roleDescription(sdk: PlatformClient, tenantId: string, id: string
   const role = recordOf(read.data);
   expect(role.id, `the read answers role ${id}`).toBe(id);
   return role.description ?? '';
-}
-
-/** The description the server answers for this group ('' when it keeps none). */
-async function groupDescription(sdk: PlatformClient, tenantId: string, id: string): Promise<string> {
-  const read = await sdk.iam.getGroup(tenantId, id);
-  expect(read.success, `the server reads group ${id}: ${JSON.stringify(read.error)}`).toBe(true);
-  const group = recordOf(read.data);
-  expect(group.id, `the read answers group ${id}`).toBe(id);
-  return group.description ?? '';
 }
 
 /**
@@ -114,16 +116,6 @@ test.describe('IAM access, real server', () => {
     const id = recordOf(res.data).id ?? '';
     expect(id).not.toBe('');
     cleanups.push(() => sdk.iam.deleteRole(tenantId, id));
-    return { id, name };
-  }
-
-  async function seedGroup(sdk: PlatformClient, tenantId: string, description = ''): Promise<{ id: string; name: string }> {
-    const name = uniqueName();
-    const res = await sdk.iam.createGroup({ tenantId, id: idFromName(name), name, description });
-    expect(res.success, JSON.stringify(res.error)).toBe(true);
-    const id = recordOf(res.data).id ?? '';
-    expect(id).not.toBe('');
-    cleanups.push(() => sdk.iam.deleteGroup(tenantId, id));
     return { id, name };
   }
 
@@ -244,65 +236,37 @@ test.describe('IAM access, real server', () => {
   });
 
   test.describe('Groups', () => {
-    test('should display groups list', async ({ adminPage, sdk, tenant }) => {
-      const a = await seedGroup(sdk, tenant.id, 'Engineering team');
-      const b = await seedGroup(sdk, tenant.id, 'Operations team');
+    // The go-quicbaas v0.16.2 IAM SDK has no groups: the server answers every
+    // group op 501 and lists it disabled ("unimplemented"), so the console
+    // shows its not-enabled card and no group can be seeded, listed, created
+    // or deleted. The test below asserts that state end to end.
+    // gap: should display groups list: the pinned IAM SDK has no groups, so the server lists no group (GET groups answers 501)
+    // gap: should create a new group: the pinned IAM SDK has no groups; the create op is reported disabled and answers 501
+    // gap: should delete group: the pinned IAM SDK has no groups, so no group exists to delete
+    // gap: should add member to group: the pinned IAM SDK has no groups, and the console has no add-member control on the access pages
+    // gap: should remove member from group: the pinned IAM SDK has no groups, and the console has no remove-member control on the access pages
 
-      await adminPage.goto('/iam/groups');
-      await expect(adminPage.getByRole('heading', { name: 'Groups', exact: true })).toBeVisible();
-      await search(adminPage, 'Search groups...', 'e2e-acc-');
-      await expectDescription(adminPage.getByRole('row', { name: new RegExp(escapeRe(a.name)) }), groupDescription(sdk, tenant.id, a.id));
-      await expectDescription(adminPage.getByRole('row', { name: new RegExp(escapeRe(b.name)) }), groupDescription(sdk, tenant.id, b.id));
-    });
+    test('groups are not enabled: the server withholds every group op', async ({ adminPage, sdk, tenant }) => {
+      const caps = await sdk.capabilities.list();
+      expect(caps.success, `capabilities.list: ${JSON.stringify(caps.error)}`).toBe(true);
+      const listed = caps.data?.capabilities ?? [];
+      for (const op of GROUP_OPS) {
+        const cap = listed.find((c) => c.op === op);
+        expect(cap, `the capabilities list ${op}`).toBeDefined();
+        expect(cap?.enabled, `${op} is withheld`).toBe(false);
+        expect(cap?.reason, `${op} reason`).toBe('unimplemented');
+      }
 
-    test('should create a new group', async ({ adminPage, sdk, tenant }) => {
       const name = uniqueName();
-      cleanups.push(() => sdk.iam.deleteGroup(tenant.id, idFromName(name)));
+      const created = await sdk.iam.createGroup({ tenantId: tenant.id, id: idFromName(name), name, description: '' });
+      if (created.success) cleanups.push(() => sdk.iam.deleteGroup(tenant.id, idFromName(name)));
+      expect(created.success, 'the server refuses a group create').toBe(false);
+      expect((created.error as { status?: number } | undefined)?.status, JSON.stringify(created.error)).toBe(501);
 
       await adminPage.goto('/iam/groups');
-      await adminPage.getByRole('button', { name: /add group/i }).click();
-      await expect(adminPage).toHaveURL(/\/iam\/groups\/new/);
-
-      await adminPage.locator('#name').fill(name);
-      await adminPage.locator('#description').fill('A new group');
-      const answer = adminPage.waitForResponse(isCall('POST', /\/iam\/tenants\/[^/]+\/groups$/));
-      await adminPage.getByRole('button', { name: 'Create Group' }).click();
-      const res = await answer;
-
-      expect(res.status(), await statusMessage(res, (s) => s < 300)).toBeLessThan(300);
-      await expect(adminPage.getByText('Group created', { exact: true }).first()).toBeVisible();
-      await expect(adminPage).toHaveURL(/\/iam\/groups\/?$/);
-      await search(adminPage, 'Search groups...', name);
-      await expectDescription(
-        adminPage.getByRole('row', { name: new RegExp(escapeRe(name)) }),
-        groupDescription(sdk, tenant.id, idFromName(name)),
-      );
-      const got = await sdk.iam.getGroup(tenant.id, idFromName(name));
-      expect(recordOf(got.data).name).toBe(name);
-    });
-
-    // gap: should add member to group: the console has no add-member control (groups/[id]/group-detail-client.tsx renders members read-only) and GetGroup (groupToResponse in pkg/webservice/v1/rest/iam/handlers.go) answers no member list, so no page can show a member the server added
-    // gap: should remove member from group: the console has no remove-member control and GetGroup answers no member list, so no page can show a member the server removed
-
-    test('should delete group', async ({ adminPage, sdk, tenant }) => {
-      const group = await seedGroup(sdk, tenant.id);
-
-      await adminPage.goto('/iam/groups');
-      await search(adminPage, 'Search groups...', group.name);
-      const row = adminPage.getByRole('row', { name: new RegExp(escapeRe(group.name)) });
-      await expect(row).toBeVisible();
-
-      adminPage.on('dialog', (dialog) => dialog.accept());
-      await row.getByRole('button').last().click();
-      const answer = adminPage.waitForResponse(isCall('DELETE', new RegExp(`/groups/${escapeRe(group.id)}$`)));
-      await adminPage.getByRole('menuitem', { name: /delete/i }).click();
-      const res = await answer;
-
-      expect(res.status(), await statusMessage(res, (s) => s < 300)).toBeLessThan(300);
-      await expect(adminPage.getByText('Group deleted', { exact: true }).first()).toBeVisible();
-      await expect(row).toHaveCount(0);
-      const got = await sdk.iam.getGroup(tenant.id, group.id);
-      expect(got.success).toBe(false);
+      await expect(adminPage.getByTestId('iam-groups-not-enabled')).toBeVisible();
+      await expect(adminPage.getByTestId('iam-groups-not-enabled')).toContainText('unimplemented');
+      await expect(adminPage.getByRole('button', { name: /add group/i })).toHaveCount(0);
     });
   });
 
