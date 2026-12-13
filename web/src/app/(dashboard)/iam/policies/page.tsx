@@ -397,6 +397,10 @@ export default function PoliciesPage() {
           />
         </CardContent>
       </Card>
+
+      {/* No policy test control on this page yet: TestPolicy takes a stored
+          policy's name, but the embedded IAM backend does not serve the
+          operation (/capabilities reports it disabled) (#2054). */}
     </div>
   );
 }

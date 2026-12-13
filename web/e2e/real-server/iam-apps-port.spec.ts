@@ -1,5 +1,5 @@
 import { type Page } from '@playwright/test';
-import type { PlatformClient } from 'trusted-platform-sdk';
+import type { Capability, PlatformClient } from 'trusted-platform-sdk';
 import { test, expect, type Tenant } from './fixtures';
 
 /**
@@ -8,8 +8,29 @@ import { test, expect, type Tenant } from './fixtures';
  * through sdk.iam.registerApp under a unique name and deleted in afterEach;
  * every assertion reads what the server answered (the SDK listing, the
  * response the page received, or the page state that answer produced).
- * A client secret is never read or printed.
+ * A client secret is read only to compare it with what the page shows; it is
+ * never printed.
  */
+
+const ROTATE_OP = 'POST /api/v1/iam/tenants/{tenant}/apps/{id}/rotate';
+const UPDATE_APP_OP = 'PUT /api/v1/iam/tenants/{tenant}/apps/{id}';
+
+/** The server's own capability entry for `op`, read through the SDK. */
+async function capability(sdk: PlatformClient, op: string): Promise<Capability> {
+  const res = await sdk.capabilities.list();
+  expect(res.success, `capabilities.list: ${JSON.stringify(res.error)}`).toBe(true);
+  const found = (res.data?.capabilities ?? []).find((c) => c.op === op);
+  expect(found, `the capabilities list has no entry for ${op}`).toBeDefined();
+  return found!;
+}
+
+/** The client secret of a RotateSecret answer, enveloped or bare. */
+function rotatedSecretOf(body: unknown): string {
+  const b = (body ?? {}) as { payload?: Record<string, unknown> } & Record<string, unknown>;
+  const r = b.payload ?? b;
+  const secret = r.client_secret ?? r.clientSecret;
+  return typeof secret === 'string' ? secret : '';
+}
 
 /** An application as ListApps sends it: proto IAMApp in protojson, camelCase. */
 interface ListedApp {
@@ -147,12 +168,31 @@ test.describe('IAM applications, real server', () => {
         (r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith(`/tenants/${tenant.id}/apps`),
       );
       await page.getByRole('button', { name: 'Register Application', exact: true }).click();
-      expect((await answer).ok()).toBe(true);
+      const response = await answer;
+      expect(response.ok()).toBe(true);
+      // The secret the server answered, in either spelling (#445): the page
+      // must show exactly that secret, and claim none only when there is none.
+      const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+      const record = (body.app && typeof body.app === 'object' ? body.app : body) as Record<string, unknown>;
+      const returnedSecret = record.client_secret ?? record.clientSecret;
       const created = (await listApps(sdk, tenant)).find((a) => a.name === name);
       expect(created?.clientId).toBeTruthy();
       seeded.push(created!.clientId!);
 
       await expect(page.getByText('Application registered').first()).toBeVisible();
+      // The page stays on /iam/apps/new to show the new client's credentials
+      // once (#2054): the client id, and the one-time secret or the alert that
+      // the server answered none. Done routes back to the list.
+      await expect(page).toHaveURL(/\/iam\/apps\/new/);
+      await expect(page.getByText(created!.clientId!, { exact: true })).toBeVisible();
+      if (typeof returnedSecret === 'string' && returnedSecret !== '') {
+        await expect(page.getByText(/Save the client secret now/).first()).toBeVisible();
+        await expect(page.getByText(returnedSecret, { exact: true })).toBeVisible();
+        await expect(page.getByText(/No client secret returned/)).toHaveCount(0);
+      } else {
+        await expect(page.getByText(/No client secret returned/).first()).toBeVisible();
+      }
+      await page.getByRole('button', { name: 'Done', exact: true }).click();
       await expect(page).toHaveURL(/\/iam\/apps\/?$/);
       await expect(page.getByText(name, { exact: true })).toBeVisible();
     });
@@ -332,13 +372,43 @@ test.describe('IAM applications, real server', () => {
 
     // gap: should show loading state: the mock delays the app listing to catch the spinner; the real server answers at once, so the loading state cannot be held.
 
-    test('should show toast when rotate secret is clicked', async ({ adminPage: page, sdk, tenant }) => {
+    test('should rotate the secret, or show the rotate gate, from the row menu', async ({ adminPage: page, sdk, tenant }) => {
       const name = appName();
       await seed(sdk, tenant, name);
       await openApps(page);
       await openRowMenu(page, name);
-      await page.getByRole('menuitem', { name: /rotate secret/i }).click();
-      await expect(page.getByText('Feature coming soon').first()).toBeVisible();
+      const rotate = page.getByRole('menuitem', { name: /rotate secret/i });
+      await expect(rotate).toBeVisible();
+      // Rotate is gated on the server's POST .../apps/{id}/rotate capability
+      // (#2054). An operation the server does not enable leaves the item
+      // disabled with the entry's reason as its title; clicking a disabled
+      // item waits out the test timeout, so assert the gate instead.
+      const cap = await capability(sdk, ROTATE_OP);
+      if (!cap.enabled) {
+        await expect(rotate).toBeDisabled();
+        await expect(rotate).toHaveAttribute('title', cap.reason ?? '');
+        return;
+      }
+      // An enabled rotation must succeed and the page must show the
+      // replacement secret the server answered.
+      await expect(rotate).toBeEnabled();
+      page.once('dialog', (d) => void d.accept());
+      const answer = page.waitForResponse(
+        (r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/rotate'),
+      );
+      await rotate.click();
+      const res = await answer;
+      expect(res.status(), 'the rotation must answer 200').toBe(200);
+      const secret = rotatedSecretOf(await res.json());
+      expect(secret !== '', 'the rotation answered a client secret').toBe(true);
+      await expect(page.getByText('Client secret rotated').first()).toBeVisible();
+      const shown = page
+        .getByRole('alert')
+        .filter({ hasText: 'New client secret for' })
+        .locator('code');
+      await expect(shown).toBeVisible();
+      // Compared as a boolean so a failure never prints the secret.
+      expect((await shown.textContent()) === secret, 'the page shows the secret the server answered').toBe(true);
     });
 
     test('should display client ID truncated in table', async ({ adminPage: page, sdk, tenant }) => {
@@ -365,7 +435,23 @@ test.describe('IAM applications, real server', () => {
       const clientId = await seed(sdk, tenant, name);
       await openApps(page);
       await openRowMenu(page, name);
-      await page.getByRole('menuitem', { name: /edit/i }).click();
+      const edit = page.getByRole('menuitem', { name: /^edit$/i });
+      await expect(edit).toBeVisible();
+      // Edit is gated on the server's PUT .../apps/{id} capability, read
+      // here from the server itself rather than from the control's state: a
+      // control disabled for any other reason fails. Disabled by the server,
+      // the item carries the entry's reason as its title (clicking a disabled
+      // item waits out the test timeout, so the gate is asserted instead).
+      const cap = await capability(sdk, UPDATE_APP_OP);
+      if (!cap.enabled) {
+        await expect(edit).toBeDisabled();
+        await expect(edit).toHaveAttribute('title', cap.reason ?? '');
+        await expect(page).toHaveURL(/\/iam\/apps\/?$/);
+        return;
+      }
+      // Enabled by the server, Edit must be enabled and must navigate.
+      await expect(edit).toBeEnabled();
+      await edit.click();
       await expect(page).toHaveURL(new RegExp(`/iam/apps/${escapeRe(clientId)}`));
     });
   });

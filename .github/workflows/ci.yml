@@ -208,12 +208,12 @@
 # empty: every job runs. fips never runs on a pull request, so a
 # merge_group run always runs it (its `if:` is unchanged,
 # pkg/arch/citiers_test.go). signatures and preflight always run.
-# (4) Not folded here: race (four -race shards of `make test-race`) and
-# coverage (`make coverage-report`, one unsharded run with the pkcs11 and
-# objstore tags) both run the unit suite. One run needs a sharded
-# race-plus-coverage target in the Makefile (the template's
-# `coverage-shard`), outside this workflow-only change; it is the project's
-# follow-up. In the merge queue both now skip on a proven tree.
+# (4) Folded (#3097): the four Race shards run `make test-race-cover`
+# (-race -covermode=atomic under the coverage run's tags, BUILD_TAGS pkcs11
+# objstore) and upload their profiles; the coverage job merges them and
+# applies the 80% gate (`make coverage-merge`), so the unit suite runs once.
+# A self-hosted run, which fetches no artifact, still runs
+# `make coverage-report`. In the merge queue both skip on a proven tree.
 # v1.79 (2026-12-03, Tenant Agent order 05:45Z; DS-11261): two-way overflow
 # in `Balanced runner pool (ruling 1137)`, ahead of every other choice, for
 # a public repository. A backlog is a queued job of this repository that has
@@ -535,8 +535,9 @@
 #     the tag set (`make -s print-build-tags`), and `make test` runs
 #     `make check-go-build-tags`, which fails if any CI target drops it.
 #   - The test stage is make test, make test-sdk-go and make test-race, not
-#     make coverage: coverage has no -race. The coverage job runs
-#     make coverage-report, which gates at COVERAGE_THRESHOLD 80 (measured
+#     make coverage: the Race shards write the coverage profiles
+#     (make test-race-cover, #3097) and the coverage job's make coverage-merge
+#     gates at COVERAGE_THRESHOLD 80 (measured
 #     80.9%, CI Wave 1); #965's 90% floor is reached by ratcheting it up.
 #   - make build is followed by the CGO build (build-no-web), the untagged
 #     `go build ./...`, the Raspberry Pi cross-build and the sdk/go module.
@@ -574,7 +575,7 @@
 # (ci-template v1.14; vuln, lint and web after preflight, #1425, v1.30, as
 # bigdisk jobs). image and sdkjs (the docs tier, v1.24) start after the
 # seconds-long `preflight` job. integration starts after image (isolation, see
-# there) and runs as five parallel legs, one job per leg of the suite runner
+# there) and runs as four parallel legs, one job per leg of the suite runner
 # (#1119). A run takes as long as changes, image and the slowest integration
 # leg. ci-gate, the one required check, needs every gated job and fails
 # closed on any result but success. push runs on main only: automerge.yml's
@@ -736,11 +737,12 @@ env:
   # integration stage's layers are built from: the devcontainer Dockerfile and
   # the scripts it copies, scripts/tool-pins.sh, build/tools-src, the root and
   # sdk/go go.mod and go.sum, the content tag's apt and apk index scripts, the
-  # Makefile that names and builds the image, .dockerignore and this workflow.
-  # `make it-image` hashes the whole tree, but every other file reaches only
+  # Makefile that names and builds the image, .dockerignore and this workflow,
+  # and the web-deps stage's inputs: sdk/javascript and web's package files
+  # (#3089). `make it-image` hashes the whole tree, but every other file reaches only
   # the image's last COPY layer, which a source change cannot break. Push,
   # merge_group, schedule and dispatch runs never read it: they always lease.
-  IT_INPUTS_PATTERN: '^(build/docker/devcontainer/|build/tools-src/|go\.(mod|sum)$|sdk/go/go\.(mod|sum)$|scripts/(tool-pins|apt-refresh-key|apk-index-sum)\.sh$|Makefile$|\.dockerignore$|\.github/workflows/ci\.yml$)'
+  IT_INPUTS_PATTERN: '^(build/docker/devcontainer/|build/tools-src/|go\.(mod|sum)$|sdk/go/go\.(mod|sum)$|sdk/javascript/|web/package(-lock)?\.json$|scripts/(tool-pins|apt-refresh-key|apk-index-sum)\.sh$|Makefile$|\.dockerignore$|\.github/workflows/ci\.yml$)'
   # #3080: a PR whose changed files match this extended regex (preflight's
   # it_scan) builds the integration image and runs the trivy scan publish
   # runs on main, so a package-file or Node-pin change meets the scan before
@@ -913,6 +915,7 @@ jobs:
       gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum (true too when the diff is unread)
       verdict: ${{ steps.guard.outputs.verdict }}
       proof: ${{ steps.guard.outputs.proof }}   # v1.30
+      gocache_producer: ${{ steps.gocache.outputs.producer }}   # #3097: true on the proven main push that refreshes the day's Go build caches
       # v1.80: the tree this run tests; on a merge_group run, the jobs a green
       # pull_request run of the same tree proved (`,lint,image,`, empty when
       # none) and that run's id.
@@ -1180,6 +1183,41 @@ jobs:
           echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
           echo "proof=$PROOF" >> "$GITHUB_OUTPUT"
 
+      # #3097: the daily producer of the per-class Go build caches (race,
+      # fips, web-e2e). Those jobs save their class's cache only on a push to
+      # main, and a proven push (verdict `proven`) skips them, so on its own
+      # main would rarely save one. On a proven push to main on github.com,
+      # when some class has no cache saved today (a key ending in the UTC
+      # day), this outputs true and the three jobs run on that push too:
+      # the first proven push of a day refreshes the caches, later ones skip
+      # as before. A cache list that cannot be read leaves false (a warning):
+      # the caches stay a day older, no job runs on a guess.
+      - name: Daily Go build cache producer (a proven push to main)
+        id: gocache
+        if: ${{ github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.guard.outputs.verdict == 'proven' }}
+        env:
+          API: ${{ github.api_url }}/repos/${{ github.repository }}/actions/caches
+          JOB_TOKEN: ${{ github.token }}
+        run: |
+          day=$(date -u +%Y%m%d)
+          produce=false
+          for c in race-0 race-1 race-2 race-3 fips-0 fips-1 fips-2 fips-3 web-e2e; do
+            # curl and jq in assignments of their own: a pipe would report
+            # jq's status only, and a failed read would look like no cache.
+            if ! list=$(curl -fsS -H "Authorization: Bearer $JOB_TOKEN" -H 'Accept: application/vnd.github+json' \
+                "$API?ref=refs/heads/main&key=gocache-$c-&per_page=100") \
+              || ! keys=$(printf '%s' "$list" | jq -r 'if (.actions_caches | type) == "array" then .actions_caches[].key else error("no actions_caches") end'); then
+              echo "::warning::the Actions cache list could not be read: no daily Go build cache refresh on this push"
+              produce=false
+              break
+            fi
+            if ! printf '%s\n' "$keys" | grep -q -e "-$day\$"; then
+              echo "::notice::gocache-$c has no cache saved on $day: race, fips and web-e2e run on this proven push to refresh the caches"
+              produce=true
+            fi
+          done
+          echo "producer=$produce" >> "$GITHUB_OUTPUT"
+
       # v1.60: the less-used pool, hosted (CI_HOSTED_SHARE) or self-hosted
       # (CI_SELF_HOSTED_BIGDISK, CI_SELF_HOSTED_BIGDISK_DOCKER); forks and
       # events the self-hosted runners refuse stay hosted.
@@ -1234,7 +1272,7 @@ jobs:
           HS: ${{ vars.CI_HOSTED_SHARE }}
           PRIVATE: ${{ github.event.repository.private }}
           OW: 90                                              # v1.79 two-way overflow
-          RUN_D: 13   # v1.85.2 CUSTOMIZE (go-trusted-platform): a pull request run: lint, vet, image, build-go, web-e2e, integration-image and seven Integration shards
+          RUN_D: 11   # v1.85.2 CUSTOMIZE (go-trusted-platform): a full pull request run: lint, vet, image, build-go, integration-image, two web-e2e shards and four Integration legs (#3097)
           C1: ${{ vars.CI_SELF_HOSTED_BIGDISK }}
           C2: ${{ vars.CI_SELF_HOSTED_BIGDISK_DOCKER }}
           POOL: ${{ vars.CI_RUNNER_POOL }}                    # v1.64
@@ -2822,7 +2860,9 @@ jobs:
     name: Race (shard ${{ matrix.shard }}/4)
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}   # v1.48
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && needs.preflight.outputs.go_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',race,') }}
+    # #3097: also on the proven main push that refreshes the day's caches
+    # (preflight's gocache_producer).
+    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run' || needs.preflight.outputs.gocache_producer == 'true') && needs.preflight.outputs.go_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',race,') }}
     needs: preflight
     timeout-minutes: 60
     strategy:
@@ -2852,8 +2892,38 @@ jobs:
 
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          cache: ${{ runner.environment != 'self-hosted' }}
+          cache: false   # #3097: the class cache below
           go-version: ${{ env.GO_VERSION }}
+
+      # #3097: this job class's own Go build cache. setup-go's
+      # cache is one key for every hosted job, so the first job to save it (a
+      # 32 MB one) kept it and every job compiled cold. A class restores its
+      # own newest entry and saves one a day from a push to main (GitHub
+      # scopes a cache to the ref that saved it; every pull request and
+      # merge_group ref reads main's), so the classes fit the 10 GB quota.
+      # The key is the class, the toolchain and the UTC day, never the go.sum
+      # hash: a go.sum change does not save a second archive the same day
+      # (the next day's entry carries it). GitHub-hosted runners only (ruling
+      # 862: a pool host fetches no cache over the WAN).
+      - name: Key the race shard's Go build cache
+        id: gocache
+        if: runner.environment == 'github-hosted'
+        run: |
+          {
+            echo "prefix=gocache-race-${{ matrix.shard }}-$RUNNER_OS-$(go env GOVERSION)-"
+            echo "day=$(date -u +%Y%m%d)"
+            echo "gocache=$(go env GOCACHE)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore the race shard's Go build cache
+        id: gocache-restore
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.gocache.outputs.gocache }}
+          key: ${{ steps.gocache.outputs.prefix }}${{ steps.gocache.outputs.day }}
+          restore-keys: |
+            ${{ steps.gocache.outputs.prefix }}
 
       # cpio: pkg/diskimage/netboot repacks an initramfs with it. libssl-dev:
       # pkg/app's IDevID mTLS tests run go-tpm-tools' simulator, which
@@ -2864,7 +2934,11 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: sudo apt-get update && sudo apt-get install -y cpio libssl-dev
 
-      - name: make test-race
+      # #3097: the shard also writes the coverage gate's profile of its
+      # packages (make test-race-cover: -race -covermode=atomic under the
+      # coverage run's tags, BUILD_TAGS pkcs11 objstore), which the coverage
+      # job merges; the gate no longer runs the unit suite a second time.
+      - name: make test-race-cover
         # Ruling 869 (provisional, pending InfoSec's review of M-8 and O-2):
         # the pool's LAN-first GOPROXY, never direct, with the checksum
         # database on and read-only module mode, which the job's integrity
@@ -2873,7 +2947,17 @@ jobs:
           GOFLAGS: -mod=readonly -buildvcs=false
         run: |
           scripts/ci-go-integrity.sh
-          make test-race SHARD=${{ matrix.shard }} SHARDS=4
+          make test-race-cover SHARD=${{ matrix.shard }} SHARDS=4
+
+      - name: Upload the shard's coverage profile
+        if: runner.environment == 'github-hosted'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: race-coverage-${{ matrix.shard }}
+          path: build/coverage/race-${{ matrix.shard }}.out
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
 
       # CI audit item 2: the plain `make test` left the image job, because
       # this job's four shards run the same package set under -race
@@ -2886,17 +2970,34 @@ jobs:
           GOFLAGS: -mod=readonly -buildvcs=false
         run: make check-insecure-tls check-go-build-tags test-noopa
 
-  # CUSTOMIZE (coverage, CI Wave 1): the unit suite with a coverage profile
-  # and the hard gate, `make coverage-report` (COVERAGE_THRESHOLD 80, measured
-  # 80.9%; ratchet it up toward #965's 90). Modelled on the race job: same
-  # runner, if: guard, preflight need, mask, setup-go and apt steps, no
-  # matrix, since the gate needs one profile of the whole package set.
+      # #3097: main saves the class's cache once a day (the key's day), after
+      # a green run, so a pull request or merge_group run starts warm.
+      - name: Save the race shard's Go build cache (a push to main)
+        if: ${{ runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gocache.outputs.prefix != '' && steps.gocache-restore.outputs.cache-hit != 'true' && success() }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.gocache.outputs.gocache }}
+          key: ${{ steps.gocache.outputs.prefix }}${{ steps.gocache.outputs.day }}
+
+  # CUSTOMIZE (coverage, CI Wave 1): the hard gate on the unit suite's
+  # coverage (COVERAGE_THRESHOLD 80, measured 80.9%; ratchet it up toward
+  # #965's 90). #3097: the profile comes from the four Race shards, which run
+  # the same packages under the same tags (make test-race-cover), so this job
+  # only merges their profiles and applies the gate (make coverage-merge):
+  # the packages and statements measured are make coverage's, and
+  # TEST_UNIT_PKGS stay out of the figure. The Race shards are hosted on
+  # every event (ruling 999), so a hosted coverage job requires all four
+  # artifacts: a failed download fails the job, and coverage-merge refuses a
+  # missing, empty or block-less profile. Only a self-hosted coverage job
+  # (ruling 862 fetches no artifact over the WAN) runs the whole suite with
+  # coverage as before (make coverage-report); the runner's image carries
+  # cpio and libssl-dev.
   coverage:
-    name: Coverage [make coverage-report, 80% gate]
+    name: Coverage [make coverage-merge, 80% gate]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}   # v1.48
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
     if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && needs.preflight.outputs.go_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',coverage,') }}
-    needs: preflight
+    needs: [preflight, race]
     timeout-minutes: 120
     env:
       GOFLAGS: -buildvcs=false -mod=readonly   # ruling 869: modules are never rewritten on the pool
@@ -2918,12 +3019,29 @@ jobs:
           cache: ${{ runner.environment != 'self-hosted' }}
           go-version: ${{ env.GO_VERSION }}
 
-      # cpio and libssl-dev, for the same tests as in the race job.
-      - name: Install cpio and the OpenSSL headers
+      # Required on a hosted runner: no continue-on-error, so a download
+      # error fails the gate instead of choosing another measurement.
+      - name: Download the Race shards' coverage profiles
         if: runner.environment == 'github-hosted'
-        run: sudo apt-get update && sudo apt-get install -y cpio libssl-dev
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: race-coverage-*
+          path: build/coverage
+          merge-multiple: true
 
-      - name: make coverage-report
+      # coverage-merge checks race-0.out to race-3.out are all there, each
+      # with a coverage block, before it applies the gate.
+      - name: make coverage-merge
+        if: runner.environment == 'github-hosted'
+        # Ruling 869, as in the race job.
+        env:
+          GOFLAGS: -mod=readonly -buildvcs=false
+        run: |
+          scripts/ci-go-integrity.sh
+          make coverage-merge COVERAGE_SHARDS=4
+
+      - name: make coverage-report (a self-hosted runner, no Race shard profiles)
+        if: runner.environment != 'github-hosted'
         # Ruling 869, as in the race job.
         env:
           GOFLAGS: -mod=readonly -buildvcs=false
@@ -3021,7 +3139,7 @@ jobs:
     name: Web Console E2E (shard ${{ matrix.shard }}/2)
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # v1.48
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || needs.preflight.outputs.web_changed == 'true') && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',web-e2e,') }}
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || needs.preflight.outputs.web_changed == 'true') && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run' || needs.preflight.outputs.gocache_producer == 'true') && !contains(needs.preflight.outputs.mq_skip, ',web-e2e,') }}
     needs: preflight
     # Speed: the specs (11.7 min of a 24 min job) run as two shards balanced
     # by measured time (Makefile WEB_E2E_SHARD, web/e2e/shard-real-server.mjs,
@@ -3059,8 +3177,36 @@ jobs:
 
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          cache: ${{ runner.environment != 'self-hosted' }}
+          cache: false   # #3097: the class cache below
           go-version: ${{ env.GO_VERSION }}
+
+      # #3097: this job class's own Go build cache. setup-go's
+      # cache is one key for every hosted job, so the first job to save it (a
+      # 32 MB one) kept it and every job compiled cold. A class restores its
+      # own newest entry and saves one a day from a push to main (GitHub
+      # scopes a cache to the ref that saved it; every pull request and
+      # merge_group ref reads main's), so the classes fit the 10 GB quota.
+      # GitHub-hosted runners only (ruling 862: a pool host fetches no cache
+      # over the WAN).
+      - name: Key the web-e2e platformd Go build cache
+        id: gocache
+        if: runner.environment == 'github-hosted'
+        run: |
+          {
+            echo "prefix=gocache-web-e2e-$RUNNER_OS-$(go env GOVERSION)-"
+            echo "day=$(date -u +%Y%m%d)"
+            echo "gocache=$(go env GOCACHE)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore the web-e2e platformd Go build cache
+        id: gocache-restore
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.gocache.outputs.gocache }}
+          key: ${{ steps.gocache.outputs.prefix }}${{ steps.gocache.outputs.day }}
+          restore-keys: |
+            ${{ steps.gocache.outputs.prefix }}
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -3135,6 +3281,15 @@ jobs:
           scripts/ci-go-integrity.sh
           make web-e2e WEB_E2E_BUILD=1 WEB_E2E_SHARD=${{ matrix.shard }}/2
 
+      # #3097: main saves the class's cache once a day (the key's day), after
+      # a green run (shard 1: both shards build the same platformd), so a pull request or merge_group run starts warm.
+      - name: Save the web-e2e platformd Go build cache (a push to main)
+        if: ${{ runner.environment == 'github-hosted' && matrix.shard == 1 && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gocache.outputs.prefix != '' && steps.gocache-restore.outputs.cache-hit != 'true' && success() }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.gocache.outputs.gocache }}
+          key: ${{ steps.gocache.outputs.prefix }}${{ steps.gocache.outputs.day }}
+
       - name: Upload the Playwright report
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -3168,7 +3323,10 @@ jobs:
     # true (a package file or the Node pin changed), only to build the image
     # and run the trivy scan publish runs on main; integration_paths does not
     # skip such a PR.
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || needs.preflight.outputs.it_scan == 'true') && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run' || (needs.preflight.outputs.verdict == 'proven' && github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main')) && (needs.preflight.outputs.integration_paths != 'false' || needs.preflight.outputs.it_scan == 'true') && !(contains(needs.preflight.outputs.mq_skip, ',integration-image,') && contains(needs.preflight.outputs.mq_skip, ',integration,')) }}
+    # #3089: a ci:full PR whose diff hits IT_INPUTS_PATTERN (preflight's
+    # it_inputs) runs it too, though INTEGRATION_PATTERN misses: an SDK-only
+    # change is compiled by the Dockerfile's web-deps stage.
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || needs.preflight.outputs.it_scan == 'true') && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run' || (needs.preflight.outputs.verdict == 'proven' && github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main')) && (needs.preflight.outputs.integration_paths != 'false' || needs.preflight.outputs.it_scan == 'true' || needs.preflight.outputs.it_inputs == 'true') && !(contains(needs.preflight.outputs.mq_skip, ',integration-image,') && contains(needs.preflight.outputs.mq_skip, ',integration,')) }}
     # The job builds its own integration image (`make docker-build-it`) and
     # reads nothing from the Devcontainer image job, as in the handbook's CI
     # template, so it does not wait for it. It keeps the guard (preflight,
@@ -3321,7 +3479,8 @@ jobs:
       # of the inputs of the stages before `COPY . /workspace` (tools,
       # modules, base-os, base, toolchain and integration's early layers): the
       # Dockerfile, the tool pins, the module sums, build/tools-src, the
-      # devcontainer scripts the integration stage copies, and the package
+      # devcontainer scripts the integration stage copies, the web-deps
+      # stage's sdk/javascript and web package files (#3089), and the package
       # keys. Blob ids from the index, so no file is read twice. A failure
       # leaves the key empty, which builds without the cache.
       - name: Key the integration layer cache
@@ -3330,7 +3489,7 @@ jobs:
         run: |
           set -o pipefail
           if ! key=$({
-            git ls-files -s -- build/docker/devcontainer/Dockerfile scripts/tool-pins.sh go.mod go.sum sdk/go/go.mod sdk/go/go.sum build/tools-src build/docker/devcontainer/swtpm-provision.sh build/docker/devcontainer/wait-for.sh build/docker/devcontainer/entrypoint.sh
+            git ls-files -s -- build/docker/devcontainer/Dockerfile scripts/tool-pins.sh go.mod go.sum sdk/go/go.mod sdk/go/go.sum sdk/javascript web/package.json web/package-lock.json build/tools-src build/docker/devcontainer/swtpm-provision.sh build/docker/devcontainer/wait-for.sh build/docker/devcontainer/entrypoint.sh
             echo "APT_REFRESH=$APT_REFRESH"
             echo "APK_INDEX_SUM=$APK_INDEX_SUM"
           } | sha256sum | cut -c1-32); then
@@ -3627,8 +3786,14 @@ jobs:
     permissions:
       contents: read
       packages: write         # the push to ghcr.io, on main only
+    # The package keys the integration-image job's tag hashed, so `make -s
+    # it-image` in `ci-image-cache.sh pull it` names the tag that job saved
+    # into it.tar (#3089): without APT_REFRESH here the Makefile re-reads
+    # scripts/apt-refresh-key.sh, whose key moves when Debian publishes (or
+    # its fallback hour turns) during the build, and the load misses.
     env:
       APK_INDEX_SUM: ${{ needs.integration-image.outputs.apk_index_sum }}
+      APT_REFRESH: ${{ needs.integration-image.outputs.apt_refresh }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -3731,7 +3896,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [1, 2, 3, 4, 5, 6, 7]
+        leg: [1, 2, 3, 4]   # #3097: four legs, not seven; each leg loads the 3.5 GB image
     # Backstop above the 20-minute target, for a leg that hangs. A leg whose
     # daemon lacks the image also downloads and `docker load`s the 3.2 GB
     # artifact: about 9.5 min at the 5.7 MB/s of #1299 (run 72198) plus the
@@ -4255,7 +4420,8 @@ jobs:
       matrix:
         shard: [0, 1, 2, 3]
     needs: preflight
-    if: ${{ github.event_name != 'pull_request' && (needs.preflight.outputs.verdict == 'run') }}
+    # #3097: also on the proven main push that refreshes the day's caches.
+    if: ${{ github.event_name != 'pull_request' && (needs.preflight.outputs.verdict == 'run' || needs.preflight.outputs.gocache_producer == 'true') }}
     timeout-minutes: 60
     env:
       GOFLAGS: -buildvcs=false -mod=readonly   # ruling 869: modules are never rewritten on the pool
@@ -4280,8 +4446,36 @@ jobs:
 
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          cache: ${{ runner.environment != 'self-hosted' }}
+          cache: false   # #3097: the class cache below
           go-version: ${{ env.GO_VERSION }}
+
+      # #3097: this job class's own Go build cache. setup-go's
+      # cache is one key for every hosted job, so the first job to save it (a
+      # 32 MB one) kept it and every job compiled cold. A class restores its
+      # own newest entry and saves one a day from a push to main (GitHub
+      # scopes a cache to the ref that saved it; every pull request and
+      # merge_group ref reads main's), so the classes fit the 10 GB quota.
+      # GitHub-hosted runners only (ruling 862: a pool host fetches no cache
+      # over the WAN).
+      - name: Key the FIPS shard's Go build cache
+        id: gocache
+        if: runner.environment == 'github-hosted'
+        run: |
+          {
+            echo "prefix=gocache-fips-${{ matrix.shard }}-$RUNNER_OS-$(go env GOVERSION)-"
+            echo "day=$(date -u +%Y%m%d)"
+            echo "gocache=$(go env GOCACHE)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore the FIPS shard's Go build cache
+        id: gocache-restore
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.gocache.outputs.gocache }}
+          key: ${{ steps.gocache.outputs.prefix }}${{ steps.gocache.outputs.day }}
+          restore-keys: |
+            ${{ steps.gocache.outputs.prefix }}
 
       - name: Install cpio and the OpenSSL headers
         if: runner.environment == 'github-hosted'
@@ -4291,6 +4485,15 @@ jobs:
         run: |
           scripts/ci-go-integrity.sh
           make test-fips SHARD=${{ matrix.shard }} SHARDS=4
+
+      # #3097: main saves the class's cache once a day (the key's day), after
+      # a green run, so a pull request or merge_group run starts warm.
+      - name: Save the FIPS shard's Go build cache (a push to main)
+        if: ${{ runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gocache.outputs.prefix != '' && steps.gocache-restore.outputs.cache-hit != 'true' && success() }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.gocache.outputs.gocache }}
+          key: ${{ steps.gocache.outputs.prefix }}${{ steps.gocache.outputs.day }}
 
   # ==========================================================================
   # The gate
@@ -4507,10 +4710,11 @@ jobs:
       # workflow on every run, so a stale suite or a drifted workflow fails CI.
       # Tenant 2026-12-05 12:07Z: v5.14.4 and v5.12.10-18 run here too.
       # code-review v5.19.0: its suite runs here too.
+      # code-review v5.20.6 (owner ruling 1993): its suite runs here too.
       - name: Code review suites (python3 required)
         run: |
           set -eu
-          for v in 5130 5142 5144 5145 5147 5150 5152 5160 5161 51210 51211 51213 51218 5180 5190; do
+          for v in 5130 5142 5144 5145 5147 5150 5152 5160 5161 51210 51211 51213 51218 5180 5190 5206; do
             echo "== code-review-v$v-tests.py"
             if [ "$v" = 51218 ] || [ "$v" = 5180 ] || [ "$v" = 5190 ]; then
               # v5.12.18, v5.18.0 and v5.19.0 take no argument: they read
@@ -4667,6 +4871,12 @@ jobs:
           DOCS_ONLY: ${{ needs.preflight.outputs.docs_only }}
           # v1.76: false only on a ci:full PR whose diff misses INTEGRATION_PATTERN.
           INTEGRATION_SEL: ${{ needs.preflight.outputs.integration_paths != 'false' }}
+          # LOCAL (#3080): integration-image's own selection, the tier clause
+          # and the paths clause of its if: on preflight's outputs: an
+          # SDK-only ci:full PR (it_inputs true, integration_paths false)
+          # builds the image but no integration leg, and a PR without ci:full
+          # whose it_scan is true selects the image though FULL_TIER is false.
+          IMAGE_SEL: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || needs.preflight.outputs.it_scan == 'true') && (needs.preflight.outputs.integration_paths != 'false' || needs.preflight.outputs.it_scan == 'true' || needs.preflight.outputs.it_inputs == 'true') }}
           # LOCAL (#2896): false only on a pull request whose diff misses every
           # Go input (preflight's go_paths); it scopes the Go-only jobs.
           GO_SEL: ${{ needs.preflight.outputs.go_paths != 'false' }}
@@ -4749,12 +4959,22 @@ jobs:
                   echo "SKIP $name (tree tested by pull_request run ${MQ_PROOF} - passes)"
                 elif [ "$tier" = diff ] && [ "${DIFF_EVENT}" != true ]; then
                   echo "SKIP $name (pull_request and merge_group only - passes)"
+                # LOCAL (#3080): a pull request whose own image selection
+                # (IMAGE_SEL: the tier and paths clauses of integration-image's
+                # if:) is true must build the image, even without ci:full
+                # (FULL_TIER false): its skip fails before the full-tier excuse.
+                elif [ "$name" = integration-image ] && [ "$PULL_REQUEST" = true ] && [ "$IMAGE_SEL" = true ]; then
+                  echo "FAIL $name (skipped although this pull request selects it - see its job)"; status=1
                 elif [ "$tier" = full ] && [ "$FULL_TIER" = false ]; then
                   echo "SKIP $name (full tier not selected - passes)"
                 # v1.76; CUSTOMIZE: the template's `full` job is this repo's
                 # integration-image and integration jobs, so only they read it.
-                elif [ "$tier" = full ] && [ "$PULL_REQUEST" = true ] && [ "$INTEGRATION_SEL" != true ] \
-                  && { [ "$name" = integration-image ] || [ "$name" = integration ]; }; then
+                # LOCAL (#3080): integration-image passes a skip only when its
+                # own selection (IMAGE_SEL) is false, the integration legs on
+                # INTEGRATION_SEL.
+                elif [ "$tier" = full ] && [ "$PULL_REQUEST" = true ] && [ "$name" = integration-image ] && [ "$IMAGE_SEL" != true ]; then
+                  echo "SKIP $name (no changed file selects the integration image - passes)"
+                elif [ "$tier" = full ] && [ "$PULL_REQUEST" = true ] && [ "$INTEGRATION_SEL" != true ] && [ "$name" = integration ]; then
                   echo "SKIP $name (no changed file matches INTEGRATION_PATTERN - passes)"
                 # LOCAL (#2896): the Go-only jobs skip on a pull request that
                 # changes only web/ files no Go file names; never on a
