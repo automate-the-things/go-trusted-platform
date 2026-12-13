@@ -15,9 +15,11 @@ package response
 
 import (
 	"bytes"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -87,4 +89,78 @@ func TestResponseLogWithholdsSecrets(t *testing.T) {
 		assert.Equal(t, withheldBody, loggedBody(nestedBeyondDepth("plain"), []byte("body")),
 			"an uninspected subtree may hold a credential")
 	})
+}
+
+// TestResponseLogInspectsOnlyWhenDebugIsOn: the credential walk runs only
+// for a response that is logged, so a writer below debug level never walks
+// the payload.
+func TestResponseLogInspectsOnlyWhenDebugIsOn(t *testing.T) {
+	walks := 0
+	saved := inspectResponse
+	inspectResponse = func(v reflect.Value, depth int) bool {
+		walks++
+		return saved(v, depth)
+	}
+	t.Cleanup(func() { inspectResponse = saved })
+
+	for _, tc := range []struct {
+		level slog.Level
+		walks int
+	}{{slog.LevelInfo, 0}, {slog.LevelDebug, 1}} {
+		walks = 0
+		var logs bytes.Buffer
+		writer := NewResponseWriter(logging.NewLogger(tc.level, &logs), nil)
+		for _, accept := range []string{"application/json", "application/yaml"} {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/iam/tenants/t/apps", nil)
+			req.Header.Set("accept", accept)
+			writer.Success200(httptest.NewRecorder(), req, &issuedCredential{ClientID: "app-1"})
+		}
+		assert.Equal(t, 2*tc.walks, walks, "walks at level %s", tc.level)
+	}
+}
+
+// secretNode is a recursive type whose credential sits below itself.
+type secretNode struct {
+	Next  *secretNode `json:"next"`
+	Token string      `json:"token" secret:"true"`
+}
+
+// plainNode is a recursive type with no tagged field anywhere.
+type plainNode struct {
+	Next     *plainNode `json:"next"`
+	Children []plainNode
+	Name     string
+}
+
+// TestTypeMayHoldSecret: types that cannot hold a tagged field are skipped
+// without visiting their elements; any type that can is still walked.
+func TestTypeMayHoldSecret(t *testing.T) {
+	cannot := map[string]interface{}{
+		"bytes":         []byte("x"),
+		"raw message":   json.RawMessage(`{"client_secret":"x"}`),
+		"string slice":  []string{"a"},
+		"untagged":      struct{ Body []byte }{},
+		"recursive":     plainNode{},
+		"untagged maps": map[string][]int{},
+	}
+	for name, v := range cannot {
+		assert.False(t, typeMayHoldSecret(reflect.TypeOf(v)), name)
+	}
+	can := map[string]interface{}{
+		"tagged":           issuedCredential{},
+		"tagged slice":     []issuedCredential{},
+		"interface slice":  []interface{}{},
+		"recursive tagged": &secretNode{},
+		"interface map":    map[string]interface{}{},
+	}
+	for name, v := range can {
+		assert.True(t, typeMayHoldSecret(reflect.TypeOf(v)), name)
+	}
+
+	deep := &secretNode{Next: &secretNode{Next: &secretNode{Token: "x"}}}
+	assert.True(t, holdsSecret(reflect.ValueOf(deep), 0), "a recursive type is still walked")
+
+	// A large byte body is skipped by type and the response is logged.
+	body := make([]byte, 1<<20)
+	assert.Equal(t, "body", loggedBody(struct{ Data []byte }{Data: body}, []byte("body")))
 }
