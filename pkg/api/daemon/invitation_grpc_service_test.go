@@ -274,7 +274,6 @@ func TestInvitationGRPCService_GetInvitation_CallerTenantEnforced(t *testing.T) 
 	}
 }
 
-
 // TestInvitationGRPCService_ReadsOmitToken asserts a reader of the tenant's
 // invitations never receives the redeemable token: an owner invitation
 // minted by CreateInitialAdminInvitation lives in the same store, so
@@ -311,7 +310,6 @@ func TestInvitationGRPCService_ReadsOmitToken(t *testing.T) {
 		t.Fatal("the stored invitation keeps its token; only the read omits it")
 	}
 }
-
 
 // TestInvitationGRPCService_UsernameCallerNotResolved asserts the bare
 // username lookup stays on the owner-invitation path: an ordinary invitation
