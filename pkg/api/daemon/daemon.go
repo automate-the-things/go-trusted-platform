@@ -1645,6 +1645,11 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// so all transports return identical results.
 	if daemon.concreteRestServer != nil {
 		daemon.concreteRestServer.SetCAHolder(caHolder, restGuard)
+		// Auth-factor certificate issuance is decided by the IAM PEP
+		// (#1987); without one it is refused.
+		if iamPEP != nil {
+			daemon.concreteRestServer.SetAuthFactorPEP(iamPEP)
+		}
 		daemon.concreteRestServer.SetCALifecycle(caService, restGuard)
 	}
 
@@ -1835,6 +1840,8 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			port, _ = strconv.Atoi(portStr)
 		}
 		cdParams.BaseURL = configdelivery.ProvisionBaseURL(config.App.FQDN(), port)
+		// provisioning.require-ek: unset keeps EK matching enforced.
+		config.App.Provisioning.Apply(&cdParams)
 
 		// Wire the control-plane Secure Boot DB signer so resign-mode
 		// "remote" nodes can have their UKI digest signed without the DB

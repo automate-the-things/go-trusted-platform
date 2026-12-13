@@ -265,6 +265,23 @@ func NewService(opts ...ServiceOption) Service {
 	return svc
 }
 
+// NewServiceWithStore creates a PXE service whose device state lives on the
+// durable device store kv (row #2424): devices, their states and versions
+// survive a restart and are shared by every service on the same store. The
+// devices already on kv are loaded before it returns. A WithStateManager
+// option is overridden by the store-backed manager; NewService keeps the
+// in-memory manager for tests.
+func NewServiceWithStore(ctx context.Context, kv DeviceKV, opts ...ServiceOption) (Service, error) {
+	sm, err := NewKVStateManager(ctx, kv)
+	if err != nil {
+		return nil, err
+	}
+	all := make([]ServiceOption, 0, len(opts)+1)
+	all = append(all, opts...)
+	all = append(all, WithStateManager(sm))
+	return NewService(all...), nil
+}
+
 // Initialize validates and applies the configuration, creating the iPXE server if needed.
 func (s *service) Initialize(ctx context.Context, config *ServiceConfig) error {
 	if s.initialized.Load() {
@@ -536,6 +553,10 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 	}
 
 	existing, err := s.stateManager.GetByMAC(mac)
+	var notFound ErrDeviceNotFound
+	if err != nil && !errors.As(err, &notFound) {
+		return nil, err
+	}
 	if err == nil && existing != nil {
 		return nil, ErrDeviceAlreadyExists{
 			DeviceID:   existing.ID,
@@ -543,7 +564,11 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 		}
 	}
 
-	if holder, held := s.stateManager.DeviceIDByPort(portID); held {
+	holder, held, err := s.stateManager.lookupPort(portID)
+	if err != nil {
+		return nil, err
+	}
+	if held {
 		return nil, ErrPortInUse{PortID: portID, DeviceID: holder}
 	}
 
@@ -668,7 +693,7 @@ func (s *service) ListDevices(ctx context.Context, filter *DeviceFilter) ([]*Dev
 	}
 	defer s.ops.RUnlock()
 
-	return s.stateManager.List(filter), nil
+	return s.stateManager.ListDevices(filter)
 }
 
 // RemoveDevice removes a device from the service.

@@ -468,6 +468,7 @@ func TestEngine_AuthenticatePort_FromProvisioning(t *testing.T) {
 func TestEngine_ApplyPolicy_FromEnrolledState(t *testing.T) {
 	controller := newMockFlowController()
 	config := Config{
+		Decider:        testPortDecider(),
 		BridgeName:     "br0",
 		FlowController: controller,
 	}

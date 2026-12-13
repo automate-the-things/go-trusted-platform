@@ -15,7 +15,6 @@ package container
 
 import (
 	"context"
-	"embed"
 	"io"
 	"io/fs"
 	"net/http"
@@ -25,9 +24,6 @@ import (
 	"sync"
 	"time"
 )
-
-//go:embed policies/*.rego
-var builtinPolicies embed.FS
 
 // PolicyBundle contains compiled policies from all sources.
 type PolicyBundle struct {
@@ -59,7 +55,9 @@ type PolicySource struct {
 type PolicySourceType string
 
 const (
-	// PolicySourceBuiltin identifies embedded builtin policies.
+	// PolicySourceBuiltin identifies embedded builtin policies. The loader
+	// no longer produces it: the builtin container policies are in the
+	// shared OPA engine's embedded set.
 	PolicySourceBuiltin PolicySourceType = "builtin"
 
 	// PolicySourceDirectory identifies policies loaded from a directory.
@@ -140,12 +138,10 @@ func NewPolicyLoader(config PolicyConfig) *PolicyLoader {
 func (l *PolicyLoader) LoadPolicies(ctx context.Context) (*PolicyBundle, error) {
 	bundle := NewPolicyBundle()
 
-	// Load builtin policies first
-	if l.config.EnableBuiltinPolicies {
-		if err := l.loadBuiltinPolicies(bundle); err != nil {
-			return nil, err
-		}
-	}
+	// The builtin container policies are in the shared OPA engine's
+	// embedded set (pkg/policy/opa/policies/container_*.rego); the
+	// evaluator selects them, so the loader reads only the directory and
+	// the bundle.
 
 	// Load custom policies from directory
 	if l.config.CustomPolicyDir != "" {
@@ -162,49 +158,6 @@ func (l *PolicyLoader) LoadPolicies(ctx context.Context) (*PolicyBundle, error) 
 	}
 
 	return bundle, nil
-}
-
-// loadBuiltinPolicies loads the embedded builtin policies.
-func (l *PolicyLoader) loadBuiltinPolicies(bundle *PolicyBundle) error {
-	count := 0
-
-	err := fs.WalkDir(builtinPolicies, "policies", func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-
-		if d.IsDir() {
-			return nil
-		}
-
-		if !strings.HasSuffix(path, ".rego") {
-			return nil
-		}
-
-		content, err := builtinPolicies.ReadFile(path)
-		if err != nil {
-			return err
-		}
-
-		// Use the file name without .rego as the policy name
-		name := strings.TrimSuffix(filepath.Base(path), ".rego")
-		bundle.AddPolicy("builtin/"+name, string(content))
-		count++
-
-		return nil
-	})
-
-	if err != nil {
-		return err
-	}
-
-	bundle.AddSource(PolicySource{
-		Type:        PolicySourceBuiltin,
-		Location:    "embedded",
-		PolicyCount: count,
-	})
-
-	return nil
 }
 
 // loadFromDirectory loads all .rego files from a directory.
