@@ -311,10 +311,14 @@ func newGatedTestRouter(t *testing.T, registry *testHandlerRegistry) *mux.Router
 	}
 	registry.idevidService = &stubIDevIDServer{}
 	registry.vtpmService = &stubVTPMService{}
-	registry.kmsKeyMgmt = &stubKMSClient{}
-	registry.kmsCrypto = &stubCryptoClient{}
-	registry.kmsDEK = &stubDEKClient{}
-	registry.kmsSecrets = &stubSecretsClient{}
+	// A fixture that sets a KMS client itself configures the KMS clients
+	// it means to (a partially configured server); otherwise all four.
+	if registry.kmsKeyMgmt == nil && registry.kmsCrypto == nil && registry.kmsDEK == nil && registry.kmsSecrets == nil {
+		registry.kmsKeyMgmt = &stubKMSClient{}
+		registry.kmsCrypto = &stubCryptoClient{}
+		registry.kmsDEK = &stubDEKClient{}
+		registry.kmsSecrets = &stubSecretsClient{}
+	}
 	registry.platformRouter = restplatform.NewPlatformRouter(logger, respWriter)
 	registry.computeService = &stubComputeServer{}
 	registry.registryService = &stubRegistryService{}
