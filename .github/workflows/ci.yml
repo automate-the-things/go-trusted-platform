@@ -4518,10 +4518,11 @@ jobs:
       # workflow on every run, so a stale suite or a drifted workflow fails CI.
       # Tenant 2026-12-05 12:07Z: v5.14.4 and v5.12.10-18 run here too.
       # code-review v5.19.0: its suite runs here too.
+      # code-review v5.20.6 (owner ruling 1993): its suite runs here too.
       - name: Code review suites (python3 required)
         run: |
           set -eu
-          for v in 5130 5142 5144 5145 5147 5150 5152 5160 5161 51210 51211 51213 51218 5180 5190; do
+          for v in 5130 5142 5144 5145 5147 5150 5152 5160 5161 51210 51211 51213 51218 5180 5190 5206; do
             echo "== code-review-v$v-tests.py"
             if [ "$v" = 51218 ] || [ "$v" = 5180 ] || [ "$v" = 5190 ]; then
               # v5.12.18, v5.18.0 and v5.19.0 take no argument: they read
