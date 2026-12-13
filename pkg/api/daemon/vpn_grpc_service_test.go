@@ -481,17 +481,28 @@ func TestBuildVPNControlPlaneOn(t *testing.T) {
 		assert.Nil(t, buildVPNControlPlaneOn(ctx, newVPNSDKStorage(t, &vpnFakeSDK{store: store}), logger))
 	})
 
+	t.Run("re-index of the DAO store fails", func(t *testing.T) {
+		store, faults := vpntest.NewKVStore()
+		require.NoError(t, store.Put(ctx, "VPNPeer/43", []byte(`{"id":43,"tenant_id":"acme","device_id":"laptop-2"}`)))
+		faults.Set(nil, nil, nil, errors.New("raft leader lost"))
+		assert.Nil(t, buildVPNControlPlaneOn(ctx, newVPNSDKStorage(t, &vpnFakeSDK{store: store}), logger))
+	})
+
 	t.Run("working store", func(t *testing.T) {
-		store, _ := vpntest.NewKVStore()
+		store, faults := vpntest.NewKVStore()
 		old := newVPNSDKStorage(t, &vpnFakeSDK{store: store})
 		// A peer written through the platform Storage before the indexed DAO.
 		old.SetData("VPNPeer", 42, []byte(`{"id":42,"tenant_id":"acme","device_id":"laptop-1"}`))
+		// A peer the DAO store holds from before the TenantID index.
+		faults.SetUnindexed(true)
+		require.NoError(t, store.Put(ctx, "VPNPeer/43", []byte(`{"id":43,"tenant_id":"acme","device_id":"laptop-2"}`)))
+		faults.SetUnindexed(false)
 		controlPlane := buildVPNControlPlaneOn(ctx, old, logger)
 		require.NotNil(t, controlPlane)
 		peers, err := controlPlane.ListPeers(ctx, "acme")
 		require.NoError(t, err)
-		require.Len(t, peers, 1, "the read-back makes the old peer listable by its tenant index")
-		assert.Equal(t, "laptop-1", peers[0].DeviceID)
+		require.Len(t, peers, 2, "the read-back and the re-index make both old peers listable by their tenant index")
+		assert.ElementsMatch(t, []string{"laptop-1", "laptop-2"}, []string{peers[0].DeviceID, peers[1].DeviceID})
 
 		// The marker written by the first build makes the next build skip
 		// the read-back, so a failing old store no longer matters.
