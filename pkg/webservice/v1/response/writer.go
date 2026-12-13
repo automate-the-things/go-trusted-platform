@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/internal/keymaterial"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 	"gopkg.in/yaml.v2"
 )
@@ -231,20 +232,45 @@ func (writer *ResponseWriter) logResponse(w http.ResponseWriter, status int, res
 		w.Header(), status, response)
 }
 
-// withheldBody is logged in place of a response body that carries a
-// credential.
-const withheldBody = "<withheld: the response carries a credential>"
+// redactedResponse is what the debug log shows in place of a body that
+// carries key material.
+const redactedResponse = "[redacted: response carries key material]"
+
+// carriesKeyMaterial reports whether a handler marked v with
+// keymaterial.Wrap. The mark lives in a package internal to the v1 web
+// service, so only its handlers can opt a payload into redaction.
+func carriesKeyMaterial(v interface{}) bool {
+	return keymaterial.Carries(v)
+}
 
 // loggedBody is the body logResponse records for response, whose encoded
-// form is body: the body itself, or withheldBody when the response holds a
-// credential (a non-empty field tagged secret:"true", such as a newly
-// issued client secret), which never goes to a log.
+// form is body: the body itself; redactedResponse when the response or its
+// envelope payload is marked as carrying key material; or withheldBody when
+// the response holds a credential (a non-empty field tagged secret:"true",
+// such as a newly issued client secret), which never goes to a log.
 func loggedBody(response interface{}, body []byte) string {
+	if carriesKeyMaterial(response) {
+		return redactedResponse
+	}
+	switch envelope := response.(type) {
+	case restwire.WebServiceResponse:
+		if carriesKeyMaterial(envelope.Payload) {
+			return redactedResponse
+		}
+	case *restwire.WebServiceResponse:
+		if envelope != nil && carriesKeyMaterial(envelope.Payload) {
+			return redactedResponse
+		}
+	}
 	if inspectResponse(reflect.ValueOf(response), 0) {
 		return withheldBody
 	}
 	return string(body)
 }
+
+// withheldBody is logged in place of a response body that carries a
+// credential.
+const withheldBody = "<withheld: the response carries a credential>"
 
 // inspectResponse is the walk loggedBody runs; a test replaces it to count
 // the walks a write performs.
