@@ -578,8 +578,10 @@ export interface IAMPolicy {
   /** Priority */
   priority: number;
   /**
-   * Policy spec as plain YAML text (not base64); the server parses it as YAML.
-   * listPolicies decodes a base64-encoded spec from the wire into this form.
+   * Policy spec. getPolicy, createPolicy and updatePolicy return it as plain
+   * YAML text. listPolicies returns it as the list route sends it: the spec
+   * bytes base64-encoded (YAML text from a transport that sends text);
+   * decodeIAMPolicySpec turns either into the YAML text.
    */
   specYaml: string;
   /** Labels */

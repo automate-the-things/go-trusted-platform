@@ -87,7 +87,7 @@ const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=
  * it is not base64 of UTF-8 text. Plain policy YAML always carries a ':' or
  * whitespace, which base64 cannot, so a plain spec is never mistaken for one.
  */
-function decodePolicySpec(value: string): string {
+export function decodeIAMPolicySpec(value: string): string {
   if (value === '' || !BASE64_RE.test(value)) {
     return value;
   }
@@ -104,9 +104,9 @@ function decodePolicySpec(value: string): string {
 
 /**
  * Puts a policy's spec, from specYaml or spec_yaml, into specYaml as plain
- * YAML. Every policy read (get, list, create, update) goes through this one
+ * YAML. The single-policy reads (get, create, update) go through this one
  * decoder: transports that carry spec_yaml as protobuf bytes send base64,
- * the REST handler sends the text, and decodePolicySpec tells them apart.
+ * the REST handler sends the text, and decodeIAMPolicySpec tells them apart.
  */
 function normalizePolicySpec(policy: IAMPolicy): IAMPolicy {
   const raw = policy as IAMPolicy & { spec_yaml?: unknown };
@@ -114,7 +114,7 @@ function normalizePolicySpec(policy: IAMPolicy): IAMPolicy {
   if (typeof spec !== 'string') {
     return policy;
   }
-  return { ...policy, specYaml: decodePolicySpec(spec) };
+  return { ...policy, specYaml: decodeIAMPolicySpec(spec) };
 }
 
 /**
@@ -663,14 +663,10 @@ export class IAMService extends BaseService {
         limit: request.pageSize,
       })
     );
-    // The list can carry each spec's bytes base64-encoded (spec_yaml or
-    // specYaml); IAMPolicy.specYaml is plain YAML, so decode it here and a
-    // listed spec can go straight back to createPolicy/updatePolicy.
-    const data = response.data;
-    if (!response.success || !data || !Array.isArray(data.policies)) {
-      return response;
-    }
-    return { ...response, data: { ...data, policies: data.policies.map(normalizePolicySpec) } };
+    // The listing keeps its published contract: each spec is returned as
+    // the list route sends it (the protobuf bytes, base64-encoded). Callers
+    // that want the YAML text decode it with decodeIAMPolicySpec.
+    return response;
   }
 
   /**
