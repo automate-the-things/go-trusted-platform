@@ -24,6 +24,7 @@ import (
 
 	"github.com/gorilla/mux"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -139,8 +140,10 @@ func capabilityGates(t *testing.T, adapter *QuicBaaSIAMAdapter) map[string]bool 
 	require.NoError(t, router.Walk(func(route *mux.Route, _ *mux.Router, _ []*mux.Route) error {
 		tpl, _ := route.GetPathTemplate()
 		methods, _ := route.GetMethods()
-		if gate, ok := route.GetHandler().(interface{ CapabilityUnimplemented() bool }); ok {
-			gated[methods[0]+" "+tpl] = gate.CapabilityUnimplemented()
+		if gate, ok := route.GetHandler().(interface {
+			CapabilityUnimplemented(context.Context) bool
+		}); ok {
+			gated[methods[0]+" "+tpl] = gate.CapabilityUnimplemented(context.Background())
 		}
 		return nil
 	}))
@@ -306,9 +309,9 @@ func TestBackendOp_CapabilityFollowsSupport(t *testing.T) {
 	t.Parallel()
 	noop := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 	h := &backendOperation{Handler: noop, op: OpUpdateApp, support: fixedSupport{OpUpdateApp: false}}
-	assert.True(t, h.CapabilityUnimplemented())
+	assert.True(t, h.CapabilityUnimplemented(context.Background()))
 	h = &backendOperation{Handler: noop, op: OpUpdateApp, support: fixedSupport{OpUpdateApp: true}}
-	assert.False(t, h.CapabilityUnimplemented())
+	assert.False(t, h.CapabilityUnimplemented(context.Background()))
 }
 
 // hangingSupport answers only after release closes, ignoring its context
@@ -344,11 +347,81 @@ func TestBackendOp_CapabilityCheckTimesOut(t *testing.T) {
 		support := hangingSupport{release: make(chan struct{}), ignoreCtx: ignoreCtx, sawDeadline: make(chan bool, 1)}
 		h := &backendOperation{Handler: noop, op: OpUpdateApp, support: support, timeout: 20 * time.Millisecond}
 		start := time.Now()
-		assert.True(t, h.CapabilityUnimplemented(), "ignoreCtx=%v: a check that times out disables the route", ignoreCtx)
+		assert.True(t, h.CapabilityUnimplemented(context.Background()), "ignoreCtx=%v: a check that times out disables the route", ignoreCtx)
 		assert.Less(t, time.Since(start), 2*time.Second, "ignoreCtx=%v: the check is bounded by its timeout", ignoreCtx)
 		assert.True(t, <-support.sawDeadline, "ignoreCtx=%v: the check carries a deadline", ignoreCtx)
 		close(support.release)
 	}
+}
+
+
+// decoratorTransport wraps another transport (as a tracing or retry
+// decorator would) without changing what it dispatches.
+type decoratorTransport struct{ transport.Transport }
+
+// Finding 5: an SDK client over a decorator around the embedded transport
+// is not a full IAM service: the adapter cannot place it, so all five
+// backend-dependent operations are reported unsupported.
+func TestSupportsOperation_DecoratedEmbeddedTransportIsUnknown(t *testing.T) {
+	ctx := context.Background()
+	_, f := embeddedIAM(t)
+	client := iamsdk.NewClient(decoratorTransport{Transport: f.SDK().Transport()})
+	adapter := NewQuicBaaSIAMAdapter(client)
+	assert.Equal(t, transportUnknown, adapter.transport)
+	for _, op := range []string{OpValidatePolicy, OpUpdatePolicy, OpUpdateApp, OpRotateAppSecret, OpTestPolicy} {
+		assert.False(t, adapter.SupportsOperation(ctx, op), "a decorated embedded transport does not advertise %s", op)
+	}
+}
+
+// blockingSupportClient is an IAM client whose capability check never
+// answers; it counts the checks started per operation.
+type blockingSupportClient struct {
+	IAMClient
+	mu      sync.Mutex
+	started map[string]int
+	block   chan struct{}
+}
+
+func (c *blockingSupportClient) SupportsOperation(_ context.Context, op string) bool {
+	c.mu.Lock()
+	c.started[op]++
+	c.mu.Unlock()
+	<-c.block
+	return true
+}
+
+// Finding 4: a check that never answers is started once per operation,
+// however many capabilities reads come in over the flat and the
+// tenant-scoped alias routes; every read returns within its deadline.
+func TestRouter_CapabilityCheckSharedAcrossAliases(t *testing.T) {
+	client, _ := embeddedIAM(t)
+	support := &blockingSupportClient{IAMClient: NewQuicBaaSIAMAdapter(client), started: map[string]int{}, block: make(chan struct{})}
+	defer close(support.block)
+	r := &IAMRouter{handlers: NewIAMHandlers(nil, support, &mockPEPClient{}, nil), authz: passAuthz()}
+	router := mux.NewRouter()
+	r.registerFlatRoutes(router)
+	r.registerPolicyRoutes(router)
+	r.registerAppRoutes(router)
+	for i := 0; i < 20; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		start := time.Now()
+		gated := 0
+		require.NoError(t, router.Walk(func(route *mux.Route, _ *mux.Router, _ []*mux.Route) error {
+			if gate, ok := route.GetHandler().(interface {
+				CapabilityUnimplemented(context.Context) bool
+			}); ok {
+				gated++
+				assert.True(t, gate.CapabilityUnimplemented(ctx), "an unanswered check disables the route")
+			}
+			return nil
+		}))
+		cancel()
+		assert.Equal(t, 10, gated)
+		assert.Less(t, time.Since(start), time.Second, "one read returns within its deadline")
+	}
+	support.mu.Lock()
+	defer support.mu.Unlock()
+	assert.Equal(t, map[string]int{OpValidatePolicy: 1, OpUpdatePolicy: 1, OpUpdateApp: 1, OpRotateAppSecret: 1, OpTestPolicy: 1}, support.started)
 }
 
 // Finding 2: a rule effect is allow or deny in any case; anything else

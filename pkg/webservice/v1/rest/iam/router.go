@@ -84,6 +84,9 @@ type Authorization struct {
 type IAMRouter struct {
 	handlers *IAMHandlers
 	authz    Authorization
+	// checks is the capability check state shared by every alias route
+	// of a backend-dependent operation.
+	checks opChecks
 	router.WebServiceRouter
 }
 

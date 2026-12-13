@@ -17,6 +17,7 @@ import (
 	"context"
 	"net/http"
 	"reflect"
+	"sync"
 	"time"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
@@ -112,8 +113,11 @@ func WithEmbeddedTransport(embedded bool) AdapterOption {
 }
 
 // detectTransport places the IAM SDK's own client by the dynamic type of
-// its transport field; it calls nothing. Any other client (a wrapper, a
-// mock) is transportUnknown.
+// its transport field; it calls nothing. Only the pinned embedded
+// transport itself is recognised: any other transport (a decorator around
+// the embedded one, a remote client) and any other client (a wrapper, a
+// mock) is transportUnknown. A full IAM service is advertised only through
+// MethodSupport or WithEmbeddedTransport(false).
 func detectTransport(client iamsdk.Client) transportSupport {
 	if client == nil {
 		return transportUnknown
@@ -129,16 +133,17 @@ func detectTransport(client iamsdk.Client) transportSupport {
 	if field.Elem().Type() == embeddedTransportType {
 		return transportEmbedded
 	}
-	return transportFullService
+	return transportUnknown
 }
 
 // SupportsOperation reports whether the IAM backend dispatches op. It
 // never issues the operation, or any other IAM call that could change
 // state: the answer comes from read-only information only, in this order:
 // the client's typed capability call (MethodSupport), then the transport
-// the adapter was constructed with (WithEmbeddedTransport, or read from the
-// SDK client): the pinned embedded transport's method table, or served for
-// a full IAM service. Without an affirmative answer the operation is
+// the adapter was constructed with (WithEmbeddedTransport, or the pinned
+// embedded transport read from the SDK client): the embedded transport's
+// method table, or served for a full IAM service declared with
+// WithEmbeddedTransport(false). Any other transport is unknown. Without an affirmative answer the operation is
 // reported unsupported: a SupportsMethod error or a client the adapter
 // cannot place is not cached and is asked again next time. An operation
 // outside backendMethods is served.
@@ -183,6 +188,9 @@ type backendOperation struct {
 	http.Handler
 	op      string
 	support OperationSupport
+	// check is the op's capability check state, shared by every alias
+	// route of op; nil means a check of this handler's own.
+	check *opCheck
 	// timeout bounds the capability check; zero means
 	// capabilityCheckTimeout.
 	timeout time.Duration
@@ -192,35 +200,103 @@ type backendOperation struct {
 // does not answer cannot hold the capabilities endpoint open.
 const capabilityCheckTimeout = 5 * time.Second
 
+// opCheck is the capability check state of one operation: at most one
+// SupportsOperation call runs at a time for it, whichever alias route or
+// capabilities request asks.
+type opCheck struct {
+	mu sync.Mutex
+	// running is the in-flight check, nil when none runs.
+	running *checkRun
+	// last is the answer of the last check that finished.
+	last     bool
+	answered bool
+}
+
+// checkRun is one in-flight check: done closes when supported is set.
+type checkRun struct {
+	done      chan struct{}
+	supported bool
+}
+
+// opChecks holds the check state of every operation of one router.
+type opChecks struct {
+	mu  sync.Mutex
+	ops map[string]*opCheck
+}
+
+func (c *opChecks) get(op string) *opCheck {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ops == nil {
+		c.ops = map[string]*opCheck{}
+	}
+	check, ok := c.ops[op]
+	if !ok {
+		check = &opCheck{}
+		c.ops[op] = check
+	}
+	return check
+}
+
 // CapabilityUnimplemented reports whether the backend does not serve the
-// route's operation. The check runs under a timeout, which also bounds a
-// client that ignores its context: a backend that does not answer in time
-// is reported as not serving the operation (the route is advertised
-// disabled), and the answer is not cached, so the next capabilities
-// request asks again.
-func (b *backendOperation) CapabilityUnimplemented() bool {
+// route's operation. ctx is the capabilities request's context, whose
+// deadline bounds the wait. At most one check per operation runs: a call
+// while one is in flight (from any alias route of the operation) waits on
+// that check's answer, it never starts a second one. The check itself runs
+// under its own timeout, detached from any one request: a backend that
+// does not answer in time is reported as not serving the operation (the
+// route is advertised disabled), and the adapter does not cache that, so a
+// later capabilities request asks again once the check has ended.
+func (b *backendOperation) CapabilityUnimplemented(ctx context.Context) bool {
 	timeout := b.timeout
 	if timeout <= 0 {
 		timeout = capabilityCheckTimeout
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	check := b.check
+	if check == nil {
+		check = &opCheck{}
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	answer := make(chan bool, 1)
-	go func() { answer <- b.support.SupportsOperation(ctx, b.op) }()
+	run := check.start(b.support, b.op, timeout)
 	select {
-	case supported := <-answer:
-		return !supported
-	case <-ctx.Done():
+	case <-run.done:
+		return !run.supported
+	case <-waitCtx.Done():
 		return true
 	}
 }
 
+// start returns the in-flight check of op, starting one when none runs.
+func (c *opCheck) start(support OperationSupport, op string, timeout time.Duration) *checkRun {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.running != nil {
+		return c.running
+	}
+	run := &checkRun{done: make(chan struct{})}
+	c.running = run
+	go func() {
+		checkCtx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		supported := support.SupportsOperation(checkCtx, op)
+		c.mu.Lock()
+		run.supported = supported
+		c.running = nil
+		c.last, c.answered = supported, true
+		c.mu.Unlock()
+		close(run.done)
+	}()
+	return run
+}
+
 // backendOp wraps h so the capabilities report follows the backend's
-// support for op; a client that cannot tell leaves h as it is.
+// support for op; a client that cannot tell leaves h as it is. Every alias
+// route of op shares the router's check state for op.
 func (r *IAMRouter) backendOp(op string, h http.Handler) http.Handler {
 	support, ok := r.handlers.iamClient.(OperationSupport)
 	if !ok {
 		return h
 	}
-	return &backendOperation{Handler: h, op: op, support: support}
+	return &backendOperation{Handler: h, op: op, support: support, check: r.checks.get(op)}
 }
