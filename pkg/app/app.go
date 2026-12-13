@@ -843,17 +843,19 @@ func (app *App) parsePrivateAndPublicIPs() error {
 			slog.Bool("public-ip-lookup", false))
 	default:
 		publicIPv4, publicIPv6, err := parsePublicIPs(wantV4, wantV6)
-		if err != nil {
-			// Public IP lookup failure is non-fatal - platform can work without it
-			// This commonly happens in air-gapped, NAT, or firewalled environments
-			app.Logger.Warn("Failed to detect public IP addresses (non-fatal)", "error", err)
-			// Leave public IPs as nil - zone generation will omit records that require public IP
-		} else {
-			if wantV4 {
-				app.PublicIPv4 = publicIPv4
-			}
-			if wantV6 {
-				app.PublicIPv6 = publicIPv6
+		// A failed family is non-fatal (air-gapped, NAT, firewalled or
+		// single-stack nodes): it stays unset, zone generation omits the
+		// records that need it, and one warning per family says why.
+		if wantV4 && publicIPv4 != nil {
+			app.PublicIPv4 = publicIPv4
+		}
+		if wantV6 && publicIPv6 != nil {
+			app.PublicIPv6 = publicIPv6
+		}
+		for _, family := range []string{"ipv4", "ipv6"} {
+			if cause := publicIPLookupCause(err, family); cause != nil {
+				app.Logger.Warn("public address lookup failed; address left unset (non-fatal)",
+					slog.String("family", family), slog.String("error", cause.Error()))
 			}
 		}
 	}
@@ -4640,21 +4642,36 @@ func parsePublicIPs(wantV4, wantV6 bool) (net.IP, net.IP, error) {
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport}
 
+	// Each family is asked and checked on its own: one family's failure
+	// does not discard the other (#2572).
 	var ipv4, ipv6 net.IP
-	var err error
+	var err4, err6 error
 	if wantV4 {
-		ipv4, err = lookupPublicIP(ctx, client, publicIPv4URL)
-		if err != nil {
-			return nil, nil, err
-		}
+		ipv4, err4 = lookupPublicIP(ctx, client, publicIPv4URL, "ipv4")
 	}
 	if wantV6 {
-		ipv6, err = lookupPublicIP(ctx, client, publicIPv6URL)
-		if err != nil {
-			return nil, nil, err
+		ipv6, err6 = lookupPublicIP(ctx, client, publicIPv6URL, "ipv6")
+	}
+	return ipv4, ipv6, errors.Join(err4, err6)
+}
+
+// publicIPLookupCause returns the *PublicIPLookupError for family within
+// err, the errors.Join result of parsePublicIPs, or nil.
+func publicIPLookupCause(err error, family string) error {
+	if err == nil {
+		return nil
+	}
+	errs := []error{err}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		errs = joined.Unwrap()
+	}
+	for _, e := range errs {
+		var lookupErr *PublicIPLookupError
+		if errors.As(e, &lookupErr) && lookupErr.Family == family {
+			return lookupErr
 		}
 	}
-	return ipv4, ipv6, nil
+	return nil
 }
 
 // publicIPv4URL and publicIPv6URL are the public IP lookup endpoints;
@@ -4668,25 +4685,53 @@ var (
 var publicIPLookupTimeout = 5 * time.Second
 
 // lookupPublicIP fetches one {"ip": "..."} answer from url under ctx.
-func lookupPublicIP(ctx context.Context, client *http.Client, url string) (net.IP, error) {
+func lookupPublicIP(ctx context.Context, client *http.Client, url, family string) (net.IP, error) {
+	fail := func(err error) (net.IP, error) {
+		return nil, &PublicIPLookupError{Family: family, Err: err}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fail(fmt.Errorf("status %d", resp.StatusCode))
+	}
 
+	// The answer is a small JSON object; anything past 4 KiB is refused.
 	var data struct {
 		IP string `json:"ip"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		return nil, err
+	if err := json.NewDecoder(io.LimitReader(resp.Body, publicIPLookupMaxBody)).Decode(&data); err != nil {
+		return fail(fmt.Errorf("answer is not a JSON {\"ip\": ...} object within %d bytes: %w", publicIPLookupMaxBody, err))
 	}
-	return net.ParseIP(data.IP), nil
+	ip := net.ParseIP(data.IP)
+	if ip == nil {
+		return fail(fmt.Errorf("answer %q is not an IP address", data.IP))
+	}
+	// The same family rule as the public-ipv4 / public-ipv6 keys.
+	isV4 := ip.To4() != nil
+	if family == "ipv4" && !isV4 {
+		return fail(fmt.Errorf("answer %s is not an IPv4 address", ip))
+	}
+	if family == "ipv6" && isV4 {
+		return fail(fmt.Errorf("answer %s is not an IPv6 address", ip))
+	}
+	if ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() {
+		return fail(fmt.Errorf("answer %s is not a usable public address", ip))
+	}
+	if isV4 {
+		ip = ip.To4()
+	}
+	return ip, nil
 }
+
+// publicIPLookupMaxBody bounds how much of a lookup answer is read.
+const publicIPLookupMaxBody = 4 << 10
 
 // DNSResolverForService returns a net.Resolver using the service-level override
 // if set, falling back to the platform-wide dns.resolver config, then to the
