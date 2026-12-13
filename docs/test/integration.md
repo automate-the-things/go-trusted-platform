@@ -395,7 +395,7 @@ on d416ba86d `TestInstall` timed out the same way. `iso` keeps 35 minutes;
 `iso-vm` gets its own 55, from the VM tests' own bounds: the 20-minute
 install (`vmInstallTimeout`), the 30-minute boot context and the 2-minute
 cleanup margin, 52, plus the Alpine ISO seed, rounded up (main-fix). It runs
-in leg 1, apart from `iso` (leg 6) and `sdn` (leg 5), and gets the same
+in leg 1, apart from `iso` (leg 4) and `sdn` (leg 3), and gets the same
 `prepare_iso_customize` staging as `iso`.
 The suite fails, rather than fall back to the CGO build, when
 `PLATFORMCTL_STATIC_PATH` is unset or names no file. The `device`
@@ -566,25 +566,25 @@ cache the bring-up only links the binaries and starts OVS, swtpm and
 
 The legs are balanced by the suite times of merge-queue run 48806780145
 (from the job logs, each key's `--- Testing` line to the next). A leg job
-spends about 3.5 minutes outside its suites (the image download and `docker
-load`, then the binary links and the bring-up), so each leg holds 2.5 to 3.5
-minutes of suites for a job of about 7.
+spends about 3.5 to 5 minutes outside its suites (the image download and
+`docker load`, then the binary links and the bring-up), so each leg holds 4.5
+to 5.5 minutes of suites for a job of about 11. There were seven legs of 2.5
+to 3.5 minutes each until #3097: every leg downloaded and loaded the 3.5 GB
+image for about 3.8 minutes of tests, so four legs spend about 11 minutes of
+the slowest leg's wall (8.8 before) for three fewer image loads.
 
 | Leg | Keys | Suites in run 48806780145 |
 |-----|------|---------------------------|
-| 1 | `iso-vm` | 209 s |
-| 2 | `compute` | 196 s (`TestComputeMultiProtocol` 190 s, with the restart on `local-qemu`) |
-| 3 | `acme`, `authenticode`, `ca`, `compute-vm` | about 170 s (`compute-vm` 155 s) |
-| 4 | `compute-vm-power`, `daemon`, `device`, `dns`, `pxe` | about 170 s (`compute-vm-power` 121 s; `pxe` on its own daemon) |
-| 5 | `ceremony`, `cli`, `container`, `sdn`, `vtpm`, `tpm` | about 175 s (`sdn` 101 s, `vtpm` 56 s; `tpm` last) |
-| 6 | `iso`, `piv`, `provision`, `proxy`, `registry`, `secrets`, `tenant`, `vpn` | about 135 s (`iso` 84 s) |
-| 7 | `helpers`, `ipxe`, `installer`, `e2e`, `root`, `attestation`, `fido2`, `iam`, `kms`, `luks`, `ntp`, `objectstorage`, `sdn-stress` | about 170 s (`sdn-stress` 63 s, `root` 38 s) |
+| 1 | `iso-vm`, `acme`, `authenticode`, `ca`, `daemon`, `device`, `dns`, `pxe`, `vtpm` | about 330 s (`iso-vm` 209 s, `vtpm` 56 s; `pxe` on its own daemon) |
+| 2 | `compute`, `helpers`, `ipxe`, `installer`, `e2e`, `attestation`, `fido2`, `iam`, `kms`, `luks`, `ntp`, `objectstorage`, `sdn-stress` | about 330 s (`compute` 196 s, `sdn-stress` 63 s) |
+| 3 | `compute-vm`, `ceremony`, `cli`, `container`, `sdn`, `tpm` | about 275 s (`compute-vm` 155 s, `sdn` 101 s; `tpm` last) |
+| 4 | `compute-vm-power`, `iso`, `piv`, `provision`, `proxy`, `registry`, `secrets`, `tenant`, `vpn`, `root` | about 295 s (`compute-vm-power` 121 s, `iso` 84 s, `root` 38 s) |
 
-Before this split the old leg 6 (`vtpm`, `tpm`, `compute`) took 13 to 15.5
+Before the seven-leg split the old leg 6 (`vtpm`, `tpm`, `compute`) took 13 to 15.5
 minutes against 4 to 9 for the others: `compute` alone was 467 s, 276 of them
 the `TestQEMUOrchestrator` tests that now run as `compute-vm` and
-`compute-vm-power`. `iso` and `sdn` are in different legs, `iso-vm` and
-`compute` have a leg each, and `pxe` is never in `tpm`'s leg. The
+`compute-vm-power`. `iso` and `sdn` are in different legs, `iso-vm` is in
+neither's, and `pxe` is never in `tpm`'s leg. The
 `integration-image` job's build and warm compile run before the legs. They are
 on the run's critical path, though not inside any leg's wall.
 
@@ -750,7 +750,7 @@ The Makefile automatically handles:
   `TestIntegrationConfig_LoadsWithDNSServer` (`pkg/app`) loads the file the way
   platformd does and checks the `dns:` keys strictly. The file has no `pxe:`
   section, so the shared platformd has no PXE backend. The `pxe` suite runs
-  in leg 4 on its own daemon: after the shared-daemon suites, the runner
+  in leg 1 on its own daemon: after the shared-daemon suites, the runner
   restarts platformd with `test/integration/pxe/platformd-pxe.yaml` appended
   (`prepare_pxe_config`, `TARGET_OWN_DAEMON`, `RUN_PXE`), and that overlay's
   `http-port: 18089` gives its iPXE HTTP server its own port, apart from the
@@ -857,7 +857,7 @@ them a page a unit test reads (`DOCS_TESTED_PATTERN`, `ci.yml:151`, today
 the privileged integration suite and the `image` job's unit suite
 starve a shared runner when they overlap (`ci.yml:629-632`), so the run's one
 integration image is built when `image` ends, and `integration` starts after
-it as seven parallel legs (see "Legs"). Every other job but `CI Gate` needs at
+it as four parallel legs (see "Legs"). Every other job but `CI Gate` needs at
 most `changes`.
 
 `CI Gate` needs `changes`, `image`, `lint-gates`, `arch-gates`, `sdkjs`, `web`,

@@ -330,8 +330,9 @@ func TestRunnerSelectionStepEnv(t *testing.T) {
 	}
 	body := string(readCI(t))
 	for _, v := range []string{"HS: ${{ vars.CI_HOSTED_SHARE }}", "C1: ${{ vars.CI_SELF_HOSTED_BIGDISK }}", "C2: ${{ vars.CI_SELF_HOSTED_BIGDISK_DOCKER }}", "PRIVATE: ${{ github.event.repository.private }}", "OW: 90",
-		// ci-template v1.85.2 (this run's bigdisk-docker jobs, measured).
-		"RUN_D: 13   # v1.85.2 CUSTOMIZE (go-trusted-platform)",
+		// ci-template v1.85.2 (this run's bigdisk-docker jobs, measured):
+		// 13 less the three integration legs #3097 dropped.
+		"RUN_D: 10   # v1.85.2 CUSTOMIZE (go-trusted-platform)",
 		// ci-template v1.64 (the hosted default) and v1.63 (main-only labels).
 		"POOL: ${{ vars.CI_RUNNER_POOL }}", "ML: ${{ vars.CI_MAIN_RUNNER_LABEL }}", "MLD: ${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}",
 		// ci-template v1.67 (the queue runner label).

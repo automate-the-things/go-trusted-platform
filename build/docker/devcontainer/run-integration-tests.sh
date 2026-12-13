@@ -223,7 +223,7 @@ declare -A TARGET_NO_DAEMON=(
 # diskimage, netboot, nat64 and ipsec need inputs only their make targets
 # build on the host; lb, testenv-enrollment and ipxe-* are slices of
 # packages already listed (sdn, root, ipxe).
-# pxe is in the list (leg 3) but not on the shared daemon: it needs its own
+# pxe is in the list (leg 1) but not on the shared daemon: it needs its own
 # daemon config (the pxe: overlay, see prepare_pxe_config), which the shared
 # platformd does not carry, so it is a TARGET_OWN_DAEMON suite and runs after
 # the shared-daemon suites on a fresh swtpm and a platformd restarted with the
@@ -270,19 +270,18 @@ declare -A TARGET_OWN_DAEMON=(
 # everything: its daemon-free suites at once, then its daemon-backed ones in
 # ALL_TARGETS order, so tpm stays last on its daemon, and compute after them on
 # a restarted one. The legs are balanced by the suites' measured times
-# (docs/test/integration.md, "Legs"): each leg's suites take 2.5 to 3.5
-# minutes, about 7 minutes a job with the image load and the bring-up. The two
-# longest suites, iso-vm and compute (its multi-protocol tests), have a leg
-# each; compute's QEMU orchestrator tests run apart from it as compute-vm and
-# compute-vm-power. iso and sdn are apart, and pxe is never with tpm.
+# (docs/test/integration.md, "Legs"): each leg's suites take 4.5 to 5.5
+# minutes, about 11 minutes a job with the image load and the bring-up. Four
+# legs, not seven (#3097): each leg downloads and loads the 3.5 GB image, which
+# cost more than the 2.5 to 3.5 minutes of suites a seventh of the run gave it.
+# compute's QEMU orchestrator tests run apart from it as compute-vm and
+# compute-vm-power. iso and sdn are apart, iso-vm is with neither, and pxe is
+# never with tpm.
 INTEGRATION_LEGS=(
-    "iso-vm"
-    "compute"
-    "acme authenticode ca compute-vm"
-    "compute-vm-power daemon device dns pxe"
-    "ceremony cli container sdn vtpm tpm"
-    "iso piv provision proxy registry secrets tenant vpn"
-    "helpers ipxe installer e2e root attestation fido2 iam kms luks ntp objectstorage sdn-stress"
+    "iso-vm acme authenticode ca daemon device dns pxe vtpm"
+    "compute helpers ipxe installer e2e attestation fido2 iam kms luks ntp objectstorage sdn-stress"
+    "compute-vm ceremony cli container sdn tpm"
+    "compute-vm-power iso piv provision proxy registry secrets tenant vpn root"
 )
 
 RUN_TARGET="all"

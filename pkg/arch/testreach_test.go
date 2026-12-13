@@ -163,7 +163,8 @@ type testReach struct {
 	unitPkgs    map[string]bool
 
 	// runsMakeTest is true when at least one workflow step invokes `make
-	// test` or `make test-race`, the only stages that discover packages.
+	// test`, `make test-race` or `make test-race-cover` (#3097: the race
+	// shards with coverage), the only stages that discover packages.
 	runsMakeTest bool
 
 	// stages describes every workflow step and runner path that runs tests,
@@ -276,7 +277,7 @@ func (r *testReach) absorbCommands(source, text string) {
 			}
 		}
 		switch target {
-		case "test", "test-race":
+		case "test", "test-race", "test-race-cover":
 			r.runsMakeTest = true
 			r.stages = append(r.stages, source+": make "+target)
 		case "test-pkg":
@@ -533,7 +534,7 @@ func TestDeliberatelyUnreachedHasNoStaleEntries(t *testing.T) {
 func TestWorkflowsRunTheUnitSuite(t *testing.T) {
 	r, err := loadTestReach(repoRoot(t))
 	require.NoError(t, err)
-	require.True(t, r.runsMakeTest, "no workflow step runs `make test` or `make test-race`; stages seen: %v", r.stages)
+	require.True(t, r.runsMakeTest, "no workflow step runs `make test`, `make test-race` or `make test-race-cover`; stages seen: %v", r.stages)
 	require.NotEmpty(t, r.stages)
 }
 
@@ -620,6 +621,11 @@ func TestUnreachedFindingsHonourEveryRoute(t *testing.T) {
 		},
 		"race job counts as the unit suite": {
 			workflow: "steps:\n  - run: make test-race\n",
+			runner:   fixtureRunnerNoPkg,
+			want:     []string{"pkg/b", "pkg/c"},
+		},
+		"race-with-coverage job counts as the unit suite": {
+			workflow: "steps:\n  - run: make test-race-cover SHARD=0 SHARDS=4\n",
 			runner:   fixtureRunnerNoPkg,
 			want:     []string{"pkg/b", "pkg/c"},
 		},
