@@ -9,6 +9,20 @@ workflow. The workflow's own header keeps only the current version and what a
 reader needs to act. The text of each entry is as it was in the header.
 
 ```text
+# v5.20.6 (owner ruling 1993): THE BLOCKING SET IS vars.REVIEW_BLOCKING
+# (CUSTOMIZE). An APPROVED verdict with P1 findings outside it adds
+# <!-- codex-review:tracked p1=<n> -->. Tests: code-review-v5206-tests.py.
+# The v5.20.5 entry is in the changelog.
+#
+# v5.20.5 (Tenant order): THE CODEX JOB RUNS ONLY ON A ROUND OR CARRY EVENT.
+# On GitHub the review job (the codex runner) runs only on ready_for_review,
+# synchronize (the same-patch carry), `labeled` code-review and `unlabeled`
+# needs-owner. Every other event runs the hosted scope job and gate alone,
+# the gate as `Code Review (codex)`, with the same rules and result. Who may
+# approve, the round limit and the verdict rules are unchanged. Tests:
+# code-review-v5200-tests.py (E).
+# The v5.20.4 entry is in the changelog.
+#
 # v5.20.3 (ruling 1900, no silent pull request failure): THE CODEX STATUS
 # COMMENT LEAVES THE JOB THAT CHECKS OUT THE HEAD. The codex job's
 # review-status:codex comment moves to a new API-only job, review-status

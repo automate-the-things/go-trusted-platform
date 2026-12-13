@@ -738,15 +738,17 @@ func TestTemplateService_ToProfile_CarriesDICEOverrides(t *testing.T) {
 	const diceID = "a1b2c3d4e5f60718"
 	fwHash := strings.Repeat("ab", entities.GoldenFWHashBytes)
 	profile, err := service.ToProfileWithConfigOverrides(ctx, template.ID,
-		&entities.DeviceProfile{Name: "dice-node", DICEDeviceID: diceID, GoldenFWHash: fwHash}, nil)
+		&entities.DeviceProfile{Name: "dice-node", DICEDeviceID: diceID, GoldenFWHash: fwHash, DeviceClass: entities.DeviceClassNRF54L15}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, diceID, profile.DICEDeviceID)
+	assert.Equal(t, entities.DeviceClassNRF54L15, profile.DeviceClass)
 	assert.Equal(t, fwHash, profile.GoldenFWHash)
 
 	bare, err := service.ToProfile(ctx, template.ID, &entities.DeviceProfile{Name: "plain"})
 	require.NoError(t, err)
 	assert.Empty(t, bare.DICEDeviceID)
 	assert.Empty(t, bare.GoldenFWHash)
+	assert.Empty(t, bare.DeviceClass)
 }
 
 func TestTemplateService_ToProfile_NoConfig(t *testing.T) {
