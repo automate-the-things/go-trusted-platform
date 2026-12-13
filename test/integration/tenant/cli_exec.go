@@ -272,7 +272,7 @@ func parseCLITime(field, value string) (time.Time, error) {
 }
 
 // cliInvitation is the JSON shape `platformctl tenant invite-owner -o json`
-// prints (pkg/cli/commands/tenant InvitationDetail).
+// prints (pkg/cli/commands/tenant invitationDetail).
 type cliInvitation struct {
 	ID          uint64 `json:"id"`
 	Token       string `json:"token"`

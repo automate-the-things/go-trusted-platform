@@ -213,7 +213,19 @@ func TestWriteHarnessAdminBundle_AdminUserFailure(t *testing.T) {
 }
 
 func TestWriteHarnessAdminBundle_NilUsers(t *testing.T) {
-	err := writeHarnessAdminBundle(context.Background(), newTestLogger(), newFakeIssuer(newTestRoot(t)), nil, t.TempDir())
+	// No IAM user client (a CA-only daemon, as the TLS identity tests run):
+	// both bundles are still written, and no user is ensured.
+	dir := t.TempDir()
+	if err := writeHarnessAdminBundle(context.Background(), newTestLogger(), newFakeIssuer(newTestRoot(t)), nil, dir); err != nil {
+		t.Fatalf("writeHarnessAdminBundle without an IAM user client: %v", err)
+	}
+	for _, name := range []string{harnessAdminBundleName, harnessTenantBundleName} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("bundle %s: %v", name, err)
+		}
+	}
+	// No issuer is still refused.
+	err := writeHarnessAdminBundle(context.Background(), newTestLogger(), nil, nil, t.TempDir())
 	var typed ErrProvisionMissingSDK
 	if !errors.As(err, &typed) {
 		t.Fatalf("expected ErrProvisionMissingSDK, got %T (%v)", err, err)
