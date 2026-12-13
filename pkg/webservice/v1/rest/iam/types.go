@@ -14,6 +14,8 @@
 package iam
 
 import (
+	"bytes"
+	"encoding/json"
 	"time"
 )
 
@@ -203,6 +205,50 @@ type UpdatePolicyRequest struct {
 	Priority    int32             `json:"priority,omitempty"`
 	SpecYAML    string            `json:"spec_yaml,omitempty"`
 	Labels      map[string]string `json:"labels,omitempty"`
+
+	// descriptionSet and prioritySet record that a decoded JSON body
+	// carried the key (with a non-null value): an update changes only the
+	// fields its body names, so a field another administrator changed
+	// meanwhile survives an update that did not touch it.
+	descriptionSet bool
+	prioritySet    bool
+}
+
+// UnmarshalJSON decodes the body and records which of description and
+// priority it names, so an explicit empty description or zero priority is
+// told apart from an omitted one.
+func (r *UpdatePolicyRequest) UnmarshalJSON(data []byte) error {
+	type plain UpdatePolicyRequest
+	var p plain
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return err
+	}
+	p.descriptionSet = presentJSONValue(keys, "description")
+	p.prioritySet = presentJSONValue(keys, "priority")
+	*r = UpdatePolicyRequest(p)
+	return nil
+}
+
+// presentJSONValue reports whether keys holds key with a non-null value.
+func presentJSONValue(keys map[string]json.RawMessage, key string) bool {
+	v, ok := keys[key]
+	return ok && string(bytes.TrimSpace(v)) != "null"
+}
+
+// updatesDescription reports whether the update changes the description:
+// a decoded body named it, or a Go caller set a non-empty one.
+func (r *UpdatePolicyRequest) updatesDescription() bool {
+	return r.descriptionSet || r.Description != ""
+}
+
+// updatesPriority reports whether the update changes the priority: a
+// decoded body named it, or a Go caller set a non-zero one.
+func (r *UpdatePolicyRequest) updatesPriority() bool {
+	return r.prioritySet || r.Priority != 0
 }
 
 // PolicyResponse is the response for policy operations

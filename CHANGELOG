@@ -64,10 +64,18 @@
   `POST /api/v1/iam/tenants/{tenant}/policies/test`; a request without it is
   refused as 400 before it reaches the IAM service, which evaluates a test
   case against one named policy and already refused a request without a
-  policy name. JavaScript SDK callers set `policyName` on `testPolicy`
-  (refused locally with `MISSING_POLICY_NAME` otherwise). The gRPC
-  `TestIAMPolicyRequest`, the Go SDK `TestPolicyDomain` and
-  `platformctl iam policy test` are unchanged: the gRPC `TestPolicy` is the
-  tenant-wide decision of a permission check, on the daemon and on the
-  gRPC IAM service alike. A REST test that yields no decision now answers
-  500 with a fixed message; the upstream reason is logged, not returned.
+  policy name. The JavaScript SDK `testPolicy` takes an optional
+  `policyName` and sends `policy_name` only when it is set, so existing
+  callers compile and post main's request shape. The gRPC
+  `TestIAMPolicyRequest`, its daemon handler, the Go SDK `TestPolicyDomain`
+  and `platformctl iam policy test` keep main's behaviour. A REST test that
+  yields no decision now answers 500 with a fixed message; the upstream
+  reason is logged, not returned.
+- IAM (#2054): `PUT /api/v1/iam/tenants/{tenant}/policies/{id}` changes only
+  the fields its body names: an omitted (or null) description or priority
+  keeps its stored value, and an explicit `0` or `""` is still applied. A
+  policy rule whose `effect` is null or empty is refused instead of being
+  read as allow; YAML aliases and `<<` merge keys in policy rules are
+  resolved before the rule is checked. A remote IAM backend that does not
+  report the methods it serves has its gated policy and app operations
+  disabled in the capabilities listing.

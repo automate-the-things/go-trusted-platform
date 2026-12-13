@@ -46,6 +46,30 @@ func TestAdapterValidatePolicyRefusesWhatCreateRefuses(t *testing.T) {
 			spec:   "spec:\n  rules:\n    - name: r4\n      effect: alow\n      actions: [read]\n",
 			reason: `rule "r4" has effect "alow"`,
 		},
+		"null effect": {
+			spec:   "spec:\n  rules:\n    - name: r5\n      effect: null\n      actions: [read]\n",
+			reason: "rule 1 has an empty effect",
+		},
+		"empty effect": {
+			spec:   "spec:\n  rules:\n    - name: r6\n      effect: \"\"\n      actions: [read]\n",
+			reason: "rule 1 has an empty effect",
+		},
+		"tilde effect": {
+			spec:   "spec:\n  rules:\n    - name: r7\n      effect: ~\n      actions: [read]\n",
+			reason: "rule 1 has an empty effect",
+		},
+		"merged empty effect": {
+			spec:   "base: &base\n  effect:\nspec:\n  rules:\n    - <<: *base\n      name: r8\n      actions: [read]\n",
+			reason: "rule 1 has an empty effect",
+		},
+		"merged unsupported clause": {
+			spec:   "base: &base\n  when: [{attr: x}]\nspec:\n  rules:\n    - <<: *base\n      name: r9\n      effect: allow\n",
+			reason: `rule "r9" has when, unless or subjects clauses`,
+		},
+		"merged unknown field": {
+			spec:   "base: &base\n  efect: deny\nspec:\n  rules:\n    - <<: *base\n      name: r10\n",
+			reason: `rule 1 has unknown field "efect"`,
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -74,6 +98,58 @@ func TestAdapterValidatePolicyRefusesWhatCreateRefuses(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, resp.Valid)
 		require.NotNil(t, client.policies.validated)
+	})
+}
+
+// TestParsePolicyRulesYAMLReuse: a rule written through an alias or a merge
+// key is read with its effective fields, as the YAML decoder resolves them,
+// and an omitted effect keeps the allow default.
+func TestParsePolicyRulesYAMLReuse(t *testing.T) {
+	doc := `defaults: &defaults
+  effect: deny
+  actions: [read]
+base: &base
+  name: base
+  effect: allow
+  resources: [doc/*]
+spec:
+  rules:
+    - *base
+    - <<: *defaults
+      name: merged
+      resources: [secret/*]
+    - <<: [*defaults, *base]
+      name: overridden
+      effect: allow
+    - name: no-effect
+      actions: [list]
+`
+	rules, err := parsePolicyRulesFromYAML(doc)
+	require.NoError(t, err)
+	require.Len(t, rules, 4)
+
+	assert.Equal(t, "base", rules[0].Name)
+	assert.Equal(t, iamsdk.EffectAllow, rules[0].Effect)
+	require.Len(t, rules[0].Resources, 1)
+	assert.Equal(t, "doc/*", rules[0].Resources[0].Pattern)
+
+	assert.Equal(t, "merged", rules[1].Name)
+	assert.Equal(t, iamsdk.EffectDeny, rules[1].Effect)
+	require.Len(t, rules[1].Actions, 1)
+	assert.Equal(t, "read", rules[1].Actions[0].Pattern)
+	assert.Equal(t, "secret/*", rules[1].Resources[0].Pattern)
+
+	assert.Equal(t, "overridden", rules[2].Name)
+	assert.Equal(t, iamsdk.EffectAllow, rules[2].Effect)
+	assert.Equal(t, "doc/*", rules[2].Resources[0].Pattern)
+
+	assert.Equal(t, iamsdk.EffectAllow, rules[3].Effect, "an omitted effect is allow")
+
+	t.Run("an alias to a scalar rule is still refused", func(t *testing.T) {
+		_, err := parsePolicyRulesFromYAML("x: &x read\nspec:\n  rules:\n    - *x\n")
+		var invalid ErrInvalidPolicySpec
+		require.ErrorAs(t, err, &invalid)
+		assert.Contains(t, invalid.Reason, "rule 1 is not a mapping")
 	})
 }
 

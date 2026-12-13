@@ -299,8 +299,12 @@ func (c *cov964Policies) Update(ctx context.Context, tenantID, policyName string
 	if err != nil {
 		return nil, err
 	}
-	p.Description = *req.Description
-	p.Priority = *req.Priority
+	if req.Description != nil {
+		p.Description = *req.Description
+	}
+	if req.Priority != nil {
+		p.Priority = *req.Priority
+	}
 	p.UpdatedAt = time.Unix(1700000100, 0).UTC()
 	return p, nil
 }

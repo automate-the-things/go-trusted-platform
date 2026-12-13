@@ -169,6 +169,18 @@ func (e ErrInvalidPolicySpec) Error() string {
 	return fmt.Sprintf("invalid policy spec: %s", e.Reason)
 }
 
+// errRuleNotMapping is effectiveRuleFields' answer for a rule (or a merged
+// value) that is not a mapping.
+type errRuleNotMapping struct{}
+
+func (errRuleNotMapping) Error() string { return "is not a mapping" }
+
+// errRuleMergeTooDeep is effectiveRuleFields' answer for merge keys nested
+// beyond maxRuleMergeDepth.
+type errRuleMergeTooDeep struct{}
+
+func (errRuleMergeTooDeep) Error() string { return "nests merge keys too deeply" }
+
 // ErrPolicyTestNoDecision is returned when a policy test yields no
 // allow/deny decision for the submitted case: the upstream evaluation
 // failed, so the handler answers 500 with a fixed message and logs the

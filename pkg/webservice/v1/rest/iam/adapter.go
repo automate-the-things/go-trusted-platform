@@ -34,6 +34,69 @@ import (
 // parsePolicyRulesFromYAML extracts the rules slice from the canonical
 // IAM Policy YAML document. Returns nil when the YAML cannot be parsed;
 // callers should treat that as "no rules" and substitute a default.
+// maxRuleMergeDepth bounds how deep effectiveRuleFields follows nested
+// merge keys.
+const maxRuleMergeDepth = 16
+
+// effectiveRuleFields returns the fields a rule node decodes to: an alias
+// is followed to its target and the mappings named by a merge key ("<<")
+// are merged in, an explicit key overriding a merged one and an earlier
+// merged mapping overriding a later one, as the YAML decoder does.
+func effectiveRuleFields(n *yaml.Node, depth int) (map[string]*yaml.Node, error) {
+	if depth > maxRuleMergeDepth {
+		return nil, errRuleMergeTooDeep{}
+	}
+	for n != nil && n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+	if n == nil || n.Kind != yaml.MappingNode {
+		return nil, errRuleNotMapping{}
+	}
+	explicit := make(map[string]*yaml.Node, len(n.Content)/2)
+	merged := map[string]*yaml.Node{}
+	for k := 0; k+1 < len(n.Content); k += 2 {
+		key, val := n.Content[k], n.Content[k+1]
+		if key.Kind != yaml.ScalarNode || key.ShortTag() != "!!merge" {
+			explicit[key.Value] = val
+			continue
+		}
+		for val != nil && val.Kind == yaml.AliasNode {
+			val = val.Alias
+		}
+		sources := []*yaml.Node{val}
+		if val != nil && val.Kind == yaml.SequenceNode {
+			sources = val.Content
+		}
+		for _, src := range sources {
+			fields, err := effectiveRuleFields(src, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			for name, v := range fields {
+				if _, seen := merged[name]; !seen {
+					merged[name] = v
+				}
+			}
+		}
+	}
+	for name, v := range explicit {
+		merged[name] = v
+	}
+	return merged, nil
+}
+
+// emptyScalar reports whether n (an alias followed) is a null or an empty
+// scalar.
+func emptyScalar(n *yaml.Node) bool {
+	for n != nil && n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+	if n == nil {
+		return true
+	}
+	return n.Kind == yaml.ScalarNode && (n.ShortTag() == "!!null" || strings.TrimSpace(n.Value) == "")
+}
+
 func parsePolicyRulesFromYAML(specYAML string) ([]iamsdk.Rule, error) {
 	if specYAML == "" {
 		return nil, nil
@@ -75,14 +138,24 @@ func parsePolicyRulesFromYAML(specYAML string) ([]iamsdk.Rule, error) {
 	src := make([]yamlRule, 0, len(nodes))
 	for i := range nodes {
 		n := &nodes[i]
-		if n.Kind != yaml.MappingNode {
-			return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf("rule %d is not a mapping", i+1)}
+		// Aliases and merge keys are resolved first, so the checks below
+		// see the rule's effective fields, as the decoder does.
+		fields, err := effectiveRuleFields(n, 0)
+		if err != nil {
+			return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf("rule %d %s", i+1, err.Error())}
 		}
-		for k := 0; k+1 < len(n.Content); k += 2 {
-			if key := n.Content[k].Value; !knownRuleKeys[key] {
+		for key := range fields {
+			if !knownRuleKeys[key] {
 				return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf(
 					"rule %d has unknown field %q; a rule takes name, effect, priority, actions and resources", i+1, key)}
 			}
+		}
+		// An effect key that is present but null or empty is refused: it
+		// decodes to the same empty string as an omitted key, and must not
+		// take the omitted key's allow default.
+		if ev, ok := fields["effect"]; ok && emptyScalar(ev) {
+			return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf(
+				"rule %d has an empty effect; the effect must be allow or deny", i+1)}
 		}
 		var r yamlRule
 		if err := n.Decode(&r); err != nil {
@@ -520,12 +593,16 @@ func (a *QuicBaaSIAMAdapter) UpdatePolicy(ctx context.Context, tenantID, policyN
 	if req.SpecYAML != "" {
 		return nil, errors.New("update via spec_yaml not supported by IAM SDK; delete and re-create instead")
 	}
-	desc := req.Description
-	prio := int(req.Priority)
-	sdkReq := &iamsdk.UpdatePolicyRequest{
-		Description: &desc,
-		Priority:    &prio,
-		Labels:      req.Labels,
+	// Only the fields the request names are sent: a field it leaves out
+	// keeps its stored value, whoever changed it last.
+	sdkReq := &iamsdk.UpdatePolicyRequest{Labels: req.Labels}
+	if req.updatesDescription() {
+		desc := req.Description
+		sdkReq.Description = &desc
+	}
+	if req.updatesPriority() {
+		prio := int(req.Priority)
+		sdkReq.Priority = &prio
 	}
 	p, err := a.client.Policy().Update(ctx, tenantID, policyName, sdkReq)
 	if err != nil {
