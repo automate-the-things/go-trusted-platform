@@ -65,7 +65,7 @@ type Factory struct {
 	webAuthnDAO      datastore.WebAuthnDAO
 	deviceDAO        *DeviceDAO
 	deviceProfileDAO *DeviceProfileDAO
-	zoneDAO          *ZoneDAO
+	zoneDAO          dnsdao.ZoneDAO
 
 	mu     sync.RWMutex
 	closed bool
@@ -207,10 +207,11 @@ func (f *Factory) Start(ctx context.Context) error {
 
 	f.storage = sdkStorage
 
-	// Adopt the qrdb data store: the user, registration, invitation and
-	// WebAuthn types are served from it. Fail closed on error. Adoption does
-	// not touch the (possibly still sealed) stores; the raw-KV backfill runs
-	// after unseal through BackfillQRDB.
+	// Adopt the qrdb data store: the user, registration, WebAuthn,
+	// invitation and DNS zone types
+	// are served from it. Fail closed on error. Adoption does not touch the
+	// (possibly still sealed) stores; the raw-KV IAM backfill runs after
+	// unseal through BackfillQRDB.
 	store, err := f.qrdbDataStore()
 	if err == nil {
 		err = f.adoptQRDBStore(ctx, store)
@@ -231,22 +232,8 @@ func (f *Factory) Start(ctx context.Context) error {
 	return nil
 }
 
-// qrdbDataStore returns the qrdb store the factory adopts. On the embedded
-// server it is the in-process qrdb node's own client store: the IAM entities
-// carry qrdb index tags (#2413), and the SDK's embedded DataStore() at the
-// pinned go-quicbaas is built without an IndexServicer, so it refuses every
-// index registration. Both stores reach the same engine and keyspace. On any
-// other transport, or when the node client is absent, it is the SDK's
-// DataStore().
-func (f *Factory) qrdbDataStore() (quicbaas.QRDBKVStore, error) {
-	if store := embeddedNodeKVStore(f.embeddedServer); store != nil {
-		return store, nil
-	}
-	return f.sdkClient.Client().DataStore()
-}
-
 // adoptQRDBStore makes the qrdb data store the factory's store for the user,
-// registration, invitation and WebAuthn DAOs and points the client's facade at it, so
+// registration and WebAuthn DAOs and points the client's facade at it, so
 // those types are read and written only at their slash-separated qrdb keys.
 // The store stays sealed until the barrier gate unseals it after Start, so
 // adoption reads and writes nothing: the raw-KV IAM records written before
@@ -260,6 +247,20 @@ func (f *Factory) adoptQRDBStore(_ context.Context, store quicbaas.QRDBKVStore) 
 		f.client.setFacadeStore(store)
 	}
 	return nil
+}
+
+// qrdbDataStore returns the qrdb store the factory adopts. On the embedded
+// server it is the in-process qrdb node's own client store: the IAM entities
+// carry qrdb index tags (#2413), and the SDK's embedded DataStore() at the
+// pinned go-quicbaas is built without an IndexServicer, so it refuses every
+// index registration. Both stores reach the same engine and keyspace. On any
+// other transport, or when the node client is absent, it is the SDK's
+// DataStore().
+func (f *Factory) qrdbDataStore() (quicbaas.QRDBKVStore, error) {
+	if store := embeddedNodeKVStore(f.embeddedServer); store != nil {
+		return store, nil
+	}
+	return f.sdkClient.Client().DataStore()
 }
 
 // BackfillQRDB copies the user, registration, invitation and WebAuthn records
@@ -479,8 +480,16 @@ func (f *Factory) ZoneDAO() (dnsdao.ZoneDAO, error) {
 		return nil, ErrStorageNotStarted{}
 	}
 
+	if f.kvStore == nil {
+		return nil, ErrStorageNotStarted{}
+	}
+
 	if f.zoneDAO == nil {
-		f.zoneDAO = NewZoneDAO(f.storage, f.logger)
+		dao, err := NewQRDBZoneDAO(f.kvStore)
+		if err != nil {
+			return nil, err
+		}
+		f.zoneDAO = dao
 	}
 	return f.zoneDAO, nil
 }

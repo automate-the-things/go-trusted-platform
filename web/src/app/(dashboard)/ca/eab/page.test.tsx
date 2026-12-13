@@ -375,6 +375,32 @@ describe('EABCredentialsPage', () => {
     expect(sent.some((r) => r.method === 'GET' && r.path === '/api/v1/eab/credentials/5/url')).toBe(true);
   });
 
+  it('asks for the QR code at 256 pixels through GET /eab/credentials/{id}/qrcode?size=256', async () => {
+    stubControlPlane(
+      routes({
+        'GET /api/v1/eab/credentials/5': ok({ credential }),
+        // Only the sized request is answered: a QR code without ?size=256 is refused.
+        'GET /api/v1/eab/credentials/5/qrcode': refused(400, 'size missing'),
+        'GET /api/v1/eab/credentials/5/qrcode?size=256': ok({
+          qrCode: 'iVBORw0KGgo',
+          contentType: 'image/png',
+          timestamp: '',
+        }),
+      }),
+    );
+    renderPage();
+
+    await screen.findByText('kid-five');
+    await waitEnabled('View kid-five');
+    await click('View kid-five');
+    await screen.findByTestId('eab-detail');
+
+    await waitEnabled('Show QR code');
+    await click('Show QR code');
+    const img = (await screen.findByTestId('eab-qrcode')) as HTMLImageElement;
+    expect(img.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo');
+  });
+
   it('disables lookup, validate, QR code and URL when their ops are off', async () => {
     const sent = stubControlPlane(
       routes({ 'GET /api/v1/eab/credentials/5': ok({ credential }) }, [KEY_OP, VALIDATE_OP, QRCODE_OP, URL_OP]),

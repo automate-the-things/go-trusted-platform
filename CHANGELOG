@@ -55,3 +55,7 @@
   re-exported by the go-quicbaas SDK) and fail closed. The NTP service's
   unresolved-NTS-material guard now refuses any `<scheme>://` value instead
   of a fixed scheme list.
+- KMS: the SDK REST transport serves `ImportKey`, `UpdateKeyStatus`,
+  `GetKeyVersions` and `BackendStatus` on the webservice KMS routes; key
+  version paging and import of exportable or deletion-protected keys are
+  refused as InvalidArgument (#1948). See docs/kms/api.md §2.

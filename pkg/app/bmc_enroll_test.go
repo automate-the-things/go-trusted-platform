@@ -771,6 +771,32 @@ func TestParsePEMCert_EmptyInput(t *testing.T) {
 	}
 }
 
+func TestResolveEnrollDevice_RefusesDeviceEnrolledAtAnotherHost(t *testing.T) {
+	devs := map[uint64]*entities.Device{
+		1: {ID: 1, BMCEnrollment: &entities.BMCEnrollment{Host: "10.0.0.9"}},
+		2: {ID: 2, BMCEnrollment: &entities.BMCEnrollment{Host: "10.0.0.5"}},
+		3: {ID: 3},
+	}
+	load := func(_ context.Context, id uint64) (*entities.Device, error) { return devs[id], nil }
+	list := func(context.Context) ([]*entities.Device, error) { return nil, nil }
+
+	_, err := resolveEnrollDevice(context.Background(), load, list, 1, "10.0.0.5")
+	var mismatch bmc.ErrEnrollDeviceHostMismatch
+	if !errors.As(err, &mismatch) || mismatch.DeviceID != 1 || mismatch.EnrolledHost != "10.0.0.9" || mismatch.Host != "10.0.0.5" {
+		t.Fatalf("err = %v, want ErrEnrollDeviceHostMismatch for device 1", err)
+	}
+	if devs[1].BMCEnrollment.Host != "10.0.0.9" {
+		t.Fatal("refused enrollment changed the other host's device")
+	}
+	// The same host (re-enroll) and a device with no enrollment are allowed.
+	for _, id := range []uint64{2, 3} {
+		dev, err := resolveEnrollDevice(context.Background(), load, list, id, "10.0.0.5")
+		if err != nil || dev.ID != id {
+			t.Fatalf("device %d: dev=%v err=%v", id, dev, err)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // TestEnrollCredentials
 // ---------------------------------------------------------------------------

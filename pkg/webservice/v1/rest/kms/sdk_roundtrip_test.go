@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 	"google.golang.org/grpc/codes"
@@ -409,5 +410,250 @@ func TestSDKRoundTrip_HashUnspecifiedTakesTheServerDefault(t *testing.T) {
 	}
 	if resp.GetAlgorithm() != platformv1.HashAlgorithm_HASH_ALGORITHM_SHA256 {
 		t.Fatalf("algorithm = %v", resp.GetAlgorithm())
+	}
+}
+
+// importingKMS records the import request the route hands the service and
+// answers with the key it names.
+type importingKMS struct {
+	kmsclient.Client
+	req *kmsclient.ImportKeyRequest
+}
+
+func (k *importingKMS) ImportKey(_ context.Context, req *kmsclient.ImportKeyRequest) (*kmsclient.ImportKeyResponse, error) {
+	k.req = req
+	return &kmsclient.ImportKeyResponse{KeyID: "imported-kek", Version: 1, Algorithm: req.Algorithm}, nil
+}
+
+// TestSDKRoundTrip_ImportKey proves ImportKey reaches the webservice import
+// route over the SDK REST transport with every field intact (#1948).
+func TestSDKRoundTrip_ImportKey(t *testing.T) {
+	kms := &importingKMS{}
+	client := kmsOverSDK(t, kms, nil)
+
+	material := []byte{0x01, 0x02, 0x03, 0xfe}
+	resp, err := client.ImportKey(context.Background(), &platformv1.ImportKeyRequest{
+		KeyMaterial:   material,
+		WrappingKeyId: "wrap-kek",
+		Name:          "imported",
+		Description:   "an imported key",
+		KeySpec: &platformv1.KMSKeySpec{
+			Algorithm: platformv1.KMSKeyAlgorithm_KMS_KEY_ALGORITHM_ECDSA_P384,
+			Usage:     []platformv1.KeyUsage{platformv1.KeyUsage_KEY_USAGE_SIGN, platformv1.KeyUsage_KEY_USAGE_VERIFY},
+		},
+		Tags: map[string]string{"team": "platform"},
+	})
+	if err != nil {
+		t.Fatalf("ImportKey: %v", err)
+	}
+	got := kms.req
+	if got == nil {
+		t.Fatal("the service saw no import request")
+	}
+	wantUsage := []kmsclient.KeyUsage{kmsclient.KeyUsageSign, kmsclient.KeyUsageVerify}
+	if !reflect.DeepEqual(got.KeyMaterial, material) || got.WrappingKeyID != "wrap-kek" ||
+		got.Name != "imported" || got.Description != "an imported key" ||
+		got.Algorithm != kmsclient.AlgorithmECDSAP384 || !reflect.DeepEqual(got.Usage, wantUsage) ||
+		!reflect.DeepEqual(got.Tags, map[string]string{"team": "platform"}) {
+		t.Fatalf("service request = %+v", got)
+	}
+	key := resp.GetKey()
+	if key.GetKeyId() != "imported-kek" || key.GetVersion() != 1 ||
+		key.GetAlgorithm() != platformv1.KMSKeyAlgorithm_KMS_KEY_ALGORITHM_ECDSA_P384 {
+		t.Fatalf("reply key = %v", key)
+	}
+	meta := resp.GetMetadata()
+	if meta.GetKeyId() != "imported-kek" || meta.GetVersion() != 1 ||
+		meta.GetAlgorithm() != platformv1.KMSKeyAlgorithm_KMS_KEY_ALGORITHM_ECDSA_P384 {
+		t.Fatalf("reply metadata = %v", meta)
+	}
+	if !resp.GetStatus().GetSuccess() {
+		t.Fatalf("reply status = %v", resp.GetStatus())
+	}
+}
+
+// statusKMS records the status request and answers with reply, or, when
+// reply is unset, with the status it was asked to set.
+type statusKMS struct {
+	kmsclient.Client
+	req   *kmsclient.UpdateKeyStatusRequest
+	reply *kmsclient.KeyStatus
+}
+
+func (k *statusKMS) UpdateKeyStatus(_ context.Context, req *kmsclient.UpdateKeyStatusRequest) (*kmsclient.UpdateKeyStatusResponse, error) {
+	k.req = req
+	st := req.Status
+	if k.reply != nil {
+		st = *k.reply
+	}
+	return &kmsclient.UpdateKeyStatusResponse{KeyID: req.KeyID, Version: req.Version, Status: st}, nil
+}
+
+// TestSDKRoundTrip_UpdateKeyStatus proves UpdateKeyStatus reaches the
+// webservice status route: the key id travels in the path, the version and
+// status in the body (#1948).
+func TestSDKRoundTrip_UpdateKeyStatus(t *testing.T) {
+	kms := &statusKMS{}
+	client := kmsOverSDK(t, kms, nil)
+
+	resp, err := client.UpdateKeyStatus(context.Background(), &platformv1.UpdateKeyStatusRequest{
+		KeyId:   "kek",
+		Version: 3,
+		Status:  platformv1.KeyStatus_KEY_STATUS_DISABLED,
+	})
+	if err != nil {
+		t.Fatalf("UpdateKeyStatus: %v", err)
+	}
+	if kms.req == nil || kms.req.KeyID != "kek" || kms.req.Version != 3 || kms.req.Status != kmsclient.KeyStatusDisabled {
+		t.Fatalf("service request = %+v", kms.req)
+	}
+	if resp.GetKeyId() != "kek" || resp.GetVersion() != 3 ||
+		resp.GetKeyStatus() != platformv1.KeyStatus_KEY_STATUS_DISABLED || !resp.GetStatus().GetSuccess() {
+		t.Fatalf("reply = %v", resp)
+	}
+}
+
+// TestSDKRoundTrip_UpdateKeyStatusNamesEveryStatus pins the status mapping of
+// the REST transport to the daemon's platformKMSStatusToSDK and
+// sdkStatusToPlatformKMS, value for value, over the real route (#1948).
+func TestSDKRoundTrip_UpdateKeyStatusNamesEveryStatus(t *testing.T) {
+	requests := []struct {
+		sent platformv1.KeyStatus
+		want kmsclient.KeyStatus
+	}{
+		{platformv1.KeyStatus_KEY_STATUS_ENABLED, kmsclient.KeyStatusEnabled},
+		{platformv1.KeyStatus_KEY_STATUS_DISABLED, kmsclient.KeyStatusDisabled},
+		{platformv1.KeyStatus_KEY_STATUS_PENDING_DELETION, kmsclient.KeyStatusPendingDeletion},
+		{platformv1.KeyStatus_KEY_STATUS_DESTROYED, kmsclient.KeyStatusDeleted},
+	}
+	for _, tc := range requests {
+		t.Run("request "+tc.sent.String(), func(t *testing.T) {
+			kms := &statusKMS{}
+			client := kmsOverSDK(t, kms, nil)
+			if _, err := client.UpdateKeyStatus(context.Background(), &platformv1.UpdateKeyStatusRequest{
+				KeyId: "kek", Status: tc.sent,
+			}); err != nil {
+				t.Fatalf("UpdateKeyStatus: %v", err)
+			}
+			if kms.req == nil || kms.req.Status != tc.want {
+				t.Fatalf("service request = %+v, want status %v", kms.req, tc.want)
+			}
+		})
+	}
+
+	replies := []struct {
+		answered kmsclient.KeyStatus
+		want     platformv1.KeyStatus
+	}{
+		{kmsclient.KeyStatusEnabled, platformv1.KeyStatus_KEY_STATUS_ENABLED},
+		{kmsclient.KeyStatusRotating, platformv1.KeyStatus_KEY_STATUS_ENABLED},
+		{kmsclient.KeyStatusDisabled, platformv1.KeyStatus_KEY_STATUS_DISABLED},
+		{kmsclient.KeyStatusCompromised, platformv1.KeyStatus_KEY_STATUS_DISABLED},
+		{kmsclient.KeyStatusPendingDeletion, platformv1.KeyStatus_KEY_STATUS_PENDING_DELETION},
+		{kmsclient.KeyStatusDeleted, platformv1.KeyStatus_KEY_STATUS_DESTROYED},
+	}
+	for _, tc := range replies {
+		t.Run("reply "+tc.answered.String(), func(t *testing.T) {
+			answered := tc.answered
+			client := kmsOverSDK(t, &statusKMS{reply: &answered}, nil)
+			resp, err := client.UpdateKeyStatus(context.Background(), &platformv1.UpdateKeyStatusRequest{
+				KeyId: "kek", Status: platformv1.KeyStatus_KEY_STATUS_ENABLED,
+			})
+			if err != nil {
+				t.Fatalf("UpdateKeyStatus: %v", err)
+			}
+			if resp.GetKeyStatus() != tc.want {
+				t.Fatalf("reply status = %v, want %v", resp.GetKeyStatus(), tc.want)
+			}
+		})
+	}
+}
+
+// versionedKMS answers ListKeyVersions with two versions of the key.
+type versionedKMS struct {
+	kmsclient.Client
+	keyID   string
+	created time.Time
+	retired time.Time
+}
+
+func (k *versionedKMS) ListKeyVersions(_ context.Context, keyID string) (*kmsclient.ListKeyVersionsResponse, error) {
+	k.keyID = keyID
+	return &kmsclient.ListKeyVersionsResponse{KeyID: keyID, Versions: []kmsclient.KeyVersionInfo{
+		{Version: 1, Status: kmsclient.KeyStatusDisabled, Algorithm: kmsclient.AlgorithmECDSAP384,
+			CreatedAt: k.created, DisabledAt: k.retired},
+		{Version: 2, Status: kmsclient.KeyStatusEnabled, Algorithm: kmsclient.AlgorithmECDSAP384,
+			CreatedAt: k.retired},
+	}}, nil
+}
+
+// TestSDKRoundTrip_GetKeyVersions proves GetKeyVersions reaches the
+// webservice versions route and every version comes back in one reply with
+// the request's key id (#1948).
+func TestSDKRoundTrip_GetKeyVersions(t *testing.T) {
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	retired := time.Date(2026, 6, 7, 8, 9, 10, 0, time.UTC)
+	kms := &versionedKMS{created: created, retired: retired}
+	client := kmsOverSDK(t, kms, nil)
+
+	resp, err := client.GetKeyVersions(context.Background(), &platformv1.GetKeyVersionsRequest{KeyId: "kek"})
+	if err != nil {
+		t.Fatalf("GetKeyVersions: %v", err)
+	}
+	if kms.keyID != "kek" {
+		t.Fatalf("service saw key %q", kms.keyID)
+	}
+	if resp.GetKeyId() != "kek" || resp.GetHasMore() || resp.GetNextCursor() != "" {
+		t.Fatalf("reply = %v", resp)
+	}
+	versions := resp.GetVersions()
+	if len(versions) != 2 {
+		t.Fatalf("versions = %v", versions)
+	}
+	first, second := versions[0], versions[1]
+	if first.GetVersion() != 1 || first.GetStatus() != platformv1.KeyStatus_KEY_STATUS_DISABLED ||
+		first.GetAlgorithm() != platformv1.KMSKeyAlgorithm_KMS_KEY_ALGORITHM_ECDSA_P384 ||
+		first.GetCreatedAt() != created.Unix() || first.GetDisabledAt() != retired.Unix() {
+		t.Fatalf("first version = %v", first)
+	}
+	if second.GetVersion() != 2 || second.GetStatus() != platformv1.KeyStatus_KEY_STATUS_ENABLED ||
+		second.GetCreatedAt() != retired.Unix() || second.GetDisabledAt() != 0 {
+		t.Fatalf("second version = %v", second)
+	}
+}
+
+// backendKMS answers BackendStatus with every field set.
+type backendKMS struct {
+	kmsclient.Client
+}
+
+func (backendKMS) BackendStatus(context.Context) (*kmsclient.BackendStatusResponse, error) {
+	return &kmsclient.BackendStatusResponse{
+		BackendType:  "tpm2",
+		Status:       "healthy",
+		Device:       "/dev/tpmrm0",
+		Region:       "lab-1",
+		KeyID:        "srk",
+		PCRBanks:     []string{"sha256", "sha384"},
+		PCRRegisters: []int{0, 7, 23},
+		Capabilities: map[string]bool{"seal": true, "export": false},
+	}, nil
+}
+
+// TestSDKRoundTrip_BackendStatus proves BackendStatus reaches the webservice
+// backend status route and every field of its reply arrives (#1948).
+func TestSDKRoundTrip_BackendStatus(t *testing.T) {
+	client := kmsOverSDK(t, backendKMS{}, nil)
+
+	resp, err := client.BackendStatus(context.Background(), &platformv1.BackendStatusRequest{})
+	if err != nil {
+		t.Fatalf("BackendStatus: %v", err)
+	}
+	if !resp.GetStatus().GetSuccess() || resp.GetBackendType() != "tpm2" || resp.GetBackendStatus() != "healthy" ||
+		resp.GetDevice() != "/dev/tpmrm0" || resp.GetRegion() != "lab-1" || resp.GetKeyId() != "srk" ||
+		!reflect.DeepEqual(resp.GetPcrBanks(), []string{"sha256", "sha384"}) ||
+		!reflect.DeepEqual(resp.GetPcrRegisters(), []int32{0, 7, 23}) ||
+		!reflect.DeepEqual(resp.GetCapabilities(), map[string]bool{"seal": true, "export": false}) {
+		t.Fatalf("reply = %v", resp)
 	}
 }
