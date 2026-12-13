@@ -65,7 +65,7 @@ export default defineConfig({
 
   // Uses webpack mode (not turbopack) for better compatibility with linked SDK
   webServer: {
-    command: 'npm run dev:webpack',
+    command: 'node node_modules/next/dist/bin/next dev --webpack',
     url: 'http://localhost:3000',
     reuseExistingServer: !process.env.CI,
     timeout: 120000,

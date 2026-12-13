@@ -576,7 +576,7 @@ the slowest leg's wall (8.8 before) for three fewer image loads.
 | Leg | Keys | Suites in run 48806780145 |
 |-----|------|---------------------------|
 | 1 | `iso-vm`, `acme`, `authenticode`, `ca`, `daemon`, `device`, `dns`, `pxe`, `vtpm` | about 330 s (`iso-vm` 209 s, `vtpm` 56 s; `pxe` on its own daemon) |
-| 2 | `compute`, `helpers`, `ipxe`, `installer`, `e2e`, `attestation`, `fido2`, `iam`, `kms`, `luks`, `ntp`, `objectstorage`, `sdn-stress` | about 330 s (`compute` 196 s, `sdn-stress` 63 s) |
+| 2 | `compute`, `helpers`, `avrenroll`, `ipxe`, `installer`, `e2e`, `attestation`, `fido2`, `iam`, `kms`, `luks`, `ntp`, `objectstorage`, `sdn-stress` | about 330 s (`compute` 196 s, `sdn-stress` 63 s) |
 | 3 | `compute-vm`, `ceremony`, `cli`, `container`, `sdn`, `tpm` | about 275 s (`compute-vm` 155 s, `sdn` 101 s; `tpm` last) |
 | 4 | `compute-vm-power`, `iso`, `piv`, `provision`, `proxy`, `registry`, `secrets`, `tenant`, `vpn`, `root` | about 295 s (`compute-vm-power` 121 s, `iso` 84 s, `root` 38 s) |
 
@@ -613,7 +613,7 @@ Kept out of the runner, or out of its default set:
 | `sdn/topology` | The multi-node topology tests start their nodes with docker-compose (`test/integration/sdn/topology/docker-compose.tmpl`), and the devcontainer has neither docker-compose nor a Docker daemon. The `topology` build tag keeps them out of the `sdn` and `sdn-stress` keys' packages; run anywhere else, they fail with `ErrDockerComposeMissing` | `make integration-test-sdn-topology` on a host with docker-compose |
 | `compute-aws` | A Floci emulator compose file, not a suite; the tests are in `pkg/compute/aws` | `make integration-test-compute-aws` on the host |
 | `diskimage/userspace` | An arm64 userspace container | `make integration-test-diskimage-userspace` |
-| `web` | Playwright (TypeScript), not Go | `npx playwright test --config ../test/integration/web/playwright.config.ts` from `web/` |
+| `web` | Playwright (TypeScript), not Go | `make web-integration-suite` (links `test/integration/web/node_modules` to the frontend's tree, installs the Chromium revision its Playwright CLI expects into `PLAYWRIGHT_BROWSERS_PATH` (the image's `/ms-playwright` starts empty; a no-op once present), then runs `node node_modules/@playwright/test/cli.js test --config playwright.config.ts` from `test/integration/web/`: Playwright's own entry point, the image has no package manager, #3089) |
 
 These targets automatically include the required build tags and environment variables.
 
