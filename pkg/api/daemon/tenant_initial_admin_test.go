@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -24,19 +25,31 @@ import (
 type fakeInitialAdminInviter struct {
 	calls int
 	got   *platformservice.CreateInvitationRequest
-	// stored holds every owner invitation created, plus any a test seeds;
-	// ListByTenant reads it.
+	// stored holds every owner invitation created.
 	stored []*entities.Invitation
+	// owned and ownedErr answer TenantHasOwner.
+	owned    bool
+	ownedErr error
 }
 
-func (f *fakeInitialAdminInviter) ListByTenant(_ context.Context, tenantID string) ([]*entities.Invitation, error) {
-	var out []*entities.Invitation
-	for _, inv := range f.stored {
-		if inv.TenantID == tenantID {
-			out = append(out, inv)
-		}
+func (f *fakeInitialAdminInviter) TenantHasOwner(context.Context, string) (bool, error) {
+	return f.owned, f.ownedErr
+}
+
+// fakePermissions answers the owner-invitation path's tenant:write check
+// and records what it was asked.
+type fakePermissions struct {
+	allow bool
+	err   error
+	got   *iamsdk.CheckRequest
+}
+
+func (p *fakePermissions) Check(_ context.Context, req *iamsdk.CheckRequest) (*iamsdk.CheckResponse, error) {
+	p.got = req
+	if p.err != nil {
+		return nil, p.err
 	}
-	return out, nil
+	return &iamsdk.CheckResponse{Allowed: p.allow}, nil
 }
 
 func (f *fakeInitialAdminInviter) CreateInitialAdmin(
@@ -97,6 +110,7 @@ func newInitialAdminServer(inviter initialAdminInviter) *TenantGRPCServer {
 	if inviter != nil {
 		s.SetInitialAdminInviter(inviter)
 	}
+	s.SetPermissionDecider(&fakePermissions{allow: true})
 	return s
 }
 
@@ -135,32 +149,22 @@ func TestCreateInitialAdminInvitation_UnknownTenantIsNotFound(t *testing.T) {
 func TestCreateInitialAdminInvitation_OneOwnerPerTenant(t *testing.T) {
 	ctx := systemAdminCallerContext("42")
 	cases := map[string]struct {
-		seed     entities.InvitationStatus
-		expired  bool
+		owned    bool
+		ownedErr error
 		wantCode codes.Code
 	}{
-		"pending":         {seed: entities.InvitationStatusPending, wantCode: codes.AlreadyExists},
-		"accepted":        {seed: entities.InvitationStatusAccepted, wantCode: codes.AlreadyExists},
-		"pending expired": {seed: entities.InvitationStatusPending, expired: true, wantCode: codes.OK},
-		"revoked":         {seed: entities.InvitationStatusRevoked, wantCode: codes.OK},
+		"owned":                 {owned: true, wantCode: codes.AlreadyExists},
+		"no owner":              {wantCode: codes.OK},
+		"ownership unreadable":  {ownedErr: errors.New("store down"), wantCode: codes.Internal},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			fake := &fakeInitialAdminInviter{}
+			fake := &fakeInitialAdminInviter{owned: tc.owned, ownedErr: tc.ownedErr}
 			s := newInitialAdminServer(fake)
-			tenantID := initialAdminTenantID(s)
-			expires := time.Now().Add(time.Hour)
-			if tc.expired {
-				expires = time.Now().Add(-time.Hour)
-			}
-			fake.stored = []*entities.Invitation{{
-				ID: 99, TenantID: tenantID, Email: "first@example.com", Status: tc.seed,
-				InitialAdmin: true, ExpiresAt: expires,
-			}}
 			_, err := s.CreateInitialAdminInvitation(ctx,
-				&platformv1.CreateInitialAdminInvitationRequest{TenantId: tenantID, Email: "second@example.com"})
+				&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"})
 			if status.Code(err) != tc.wantCode {
-				t.Fatalf("second owner invitation: code = %v (%v), want %v", status.Code(err), err, tc.wantCode)
+				t.Fatalf("owner invitation: code = %v (%v), want %v", status.Code(err), err, tc.wantCode)
 			}
 			wantCalls := 0
 			if tc.wantCode == codes.OK {
@@ -171,25 +175,60 @@ func TestCreateInitialAdminInvitation_OneOwnerPerTenant(t *testing.T) {
 			}
 		})
 	}
+}
 
-	// Two calls in a row: the first creates, the second is refused.
+// TestCreateInitialAdminInvitation_NeedsTenantWrite: membership of the system
+// tenant is not enough; the resolved caller needs tenant:write from the IAM
+// decision point, and no decision point, a denial or a failed check refuses
+// before anything is created.
+func TestCreateInitialAdminInvitation_NeedsTenantWrite(t *testing.T) {
+	ctx := systemAdminCallerContext("42")
+	cases := map[string]permissionDecider{
+		"denied":            &fakePermissions{allow: false},
+		"check failed":      &fakePermissions{err: errors.New("pep down")},
+		"no decision point": nil,
+	}
+	for name, pep := range cases {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeInitialAdminInviter{}
+			s := newInitialAdminServer(fake)
+			s.SetPermissionDecider(pep)
+			_, err := s.CreateInitialAdminInvitation(ctx,
+				&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"})
+			if status.Code(err) != codes.PermissionDenied {
+				t.Fatalf("code = %v (%v), want PermissionDenied", status.Code(err), err)
+			}
+			if fake.calls != 0 {
+				t.Fatalf("an invitation was created without tenant:write")
+			}
+		})
+	}
+
+	pep := &fakePermissions{allow: true}
+	s := newInitialAdminServer(&fakeInitialAdminInviter{})
+	s.SetPermissionDecider(pep)
+	if _, err := s.CreateInitialAdminInvitation(ctx,
+		&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"}); err != nil {
+		t.Fatalf("granted: %v", err)
+	}
+	if pep.got == nil || pep.got.Subject.ID != "42" || pep.got.Subject.TenantID != initialAdminSystemTenant ||
+		pep.got.Resource != "tenant" || pep.got.Action != "write" {
+		t.Fatalf("check asked %+v, want subject 42 of %q on tenant/write", pep.got, initialAdminSystemTenant)
+	}
+}
+
+// TestCreateInitialAdminInvitation_MalformedEmailIsInvalidArgument: an
+// address registration would refuse is refused before anything is stored.
+func TestCreateInitialAdminInvitation_MalformedEmailIsInvalidArgument(t *testing.T) {
 	fake := &fakeInitialAdminInviter{}
 	s := newInitialAdminServer(fake)
-	req := &platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "a@example.com"}
-	if _, err := s.CreateInitialAdminInvitation(ctx, req); err != nil {
-		t.Fatalf("first owner invitation: %v", err)
+	_, err := s.CreateInitialAdminInvitation(systemAdminCallerContext("42"),
+		&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "not-an-address"})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("code = %v (%v), want InvalidArgument", status.Code(err), err)
 	}
-	req.Email = "b@example.com"
-	if _, err := s.CreateInitialAdminInvitation(ctx, req); status.Code(err) != codes.AlreadyExists {
-		t.Fatalf("second owner invitation: %v, want AlreadyExists", err)
-	}
-	// An ordinary (non-owner) invitation does not block the owner one.
-	fake2 := &fakeInitialAdminInviter{}
-	s2 := newInitialAdminServer(fake2)
-	fake2.stored = []*entities.Invitation{{ID: 5, TenantID: initialAdminTenantID(s2), Status: entities.InvitationStatusPending, ExpiresAt: time.Now().Add(time.Hour)}}
-	if _, err := s2.CreateInitialAdminInvitation(ctx,
-		&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s2), Email: "o@example.com"}); err != nil {
-		t.Fatalf("owner invitation beside an ordinary one: %v", err)
+	if fake.calls != 0 {
+		t.Fatalf("an invitation was created for a malformed address")
 	}
 }
 

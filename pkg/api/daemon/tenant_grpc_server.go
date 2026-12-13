@@ -17,10 +17,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
-	"sync"
 	"time"
 
+	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 
@@ -48,35 +49,60 @@ type TenantGRPCServer struct {
 	// initialAdmin mints a tenant's owner invitation; nil until the
 	// daemon wires the invitation service (SetInitialAdminInviter).
 	initialAdmin initialAdminInviter
-	inviters     inviterResolver
+	inviters     ownerInviterResolver
 
-	// ownerMu serialises the owner-invitation check and its create, so two
-	// concurrent calls cannot both find a tenant without an owner.
-	ownerMu sync.Mutex
+	// permissions decides tenant:write for the owner-invitation caller; nil
+	// refuses every owner invitation (no decision point, no permission).
+	permissions permissionDecider
 }
 
-// inviterResolver maps a verified caller's login name or certificate email
-// to the stored IAM user, so the owner invitation records the canonical
-// inviter id. The platform user service satisfies it.
+// inviterResolver maps a verified caller's certificate or session email to
+// the stored IAM user, so an invitation records the canonical inviter id.
+// The ordinary invitation service needs only this.
 type inviterResolver interface {
 	GetByEmail(ctx context.Context, email string) (*entities.User, error)
+}
+
+// ownerInviterResolver is the owner-invitation path's resolver: it also
+// resolves a bare login name (the system admin's certificate subject) by
+// username in the system tenant.
+type ownerInviterResolver interface {
+	inviterResolver
 	GetByUsername(ctx context.Context, username string) (*entities.User, error)
 }
 
 // SetInviterResolver wires the user lookup that turns a non-numeric caller
 // subject into the IAM user id recorded as the inviter.
-func (s *TenantGRPCServer) SetInviterResolver(r inviterResolver) {
+func (s *TenantGRPCServer) SetInviterResolver(r ownerInviterResolver) {
 	s.inviters = r
 }
+
+// permissionDecider is the IAM policy decision point the owner-invitation
+// path asks; the SDK's IAMPEPClient satisfies it.
+type permissionDecider interface {
+	Check(ctx context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error)
+}
+
+// SetPermissionDecider wires the IAM decision point that grants tenant:write
+// to the owner-invitation caller.
+func (s *TenantGRPCServer) SetPermissionDecider(p permissionDecider) {
+	s.permissions = p
+}
+
+// The permission an owner invitation needs: it confers ownership of a tenant.
+const (
+	ownerInvitationResource = "tenant"
+	ownerInvitationAction   = "write"
+)
 
 // initialAdminInviter is the one owner-minting capability the tenant
 // server needs. It is declared here, at its point of use, so the general
 // InvitationServicer never gains a method that confers tenant ownership.
 type initialAdminInviter interface {
 	CreateInitialAdmin(context.Context, *platformservice.CreateInvitationRequest) (*entities.Invitation, error)
-	// ListByTenant reads the tenant's invitations, so a tenant that already
-	// has an owner, or a live owner invitation, is not given a second one.
-	ListByTenant(ctx context.Context, tenantID string) ([]*entities.Invitation, error)
+	// TenantHasOwner reads the tenant's ownership state, so a tenant that
+	// already has an owner is not given a second one.
+	TenantHasOwner(ctx context.Context, tenantID string) (bool, error)
 }
 
 // SetInitialAdminInviter wires the owner-invitation path.
@@ -309,6 +335,11 @@ func (s *TenantGRPCServer) CreateInitialAdminInvitation(
 	if req.GetEmail() == "" {
 		return nil, status.Error(codes.InvalidArgument, "email is required")
 	}
+	// Registration takes only an address ValidateEmail admits, and the
+	// invitation's own: a token for any other address could never be used.
+	if err := platformservice.ValidateEmail(req.GetEmail()); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 	// An owner invitation names an existing tenant: a link for a tenant
 	// that does not exist could never be redeemed (#2362).
 	if s.manager == nil {
@@ -321,6 +352,9 @@ func (s *TenantGRPCServer) CreateInitialAdminInvitation(
 	if err != nil {
 		return nil, err
 	}
+	if err := s.authorizeOwnerInvitation(ctx, inviterID); err != nil {
+		return nil, err
+	}
 
 	createReq := &platformservice.CreateInvitationRequest{
 		TenantID:    req.GetTenantId(),
@@ -331,10 +365,11 @@ func (s *TenantGRPCServer) CreateInitialAdminInvitation(
 	if secs := req.GetExpiresInSeconds(); secs > 0 {
 		createReq.ExpiresIn = time.Duration(secs) * time.Second
 	}
-	// A tenant has one owner: refuse a second owner invitation while one is
-	// accepted or still redeemable. An expired or revoked one does not count.
-	s.ownerMu.Lock()
-	defer s.ownerMu.Unlock()
+	// A tenant has one owner: refuse while it has one. A tenant without one
+	// has at most one live owner invitation, whose record is keyed by the
+	// tenant: issuing again replaces it, so the old token stops working.
+	// That is how a system admin recovers an invitation whose token never
+	// reached them.
 	if err := s.refuseSecondOwner(ctx, req.GetTenantId()); err != nil {
 		return nil, err
 	}
@@ -353,24 +388,39 @@ func (s *TenantGRPCServer) CreateInitialAdminInvitation(
 }
 
 // refuseSecondOwner answers AlreadyExists when the tenant already has an
-// accepted owner invitation, or a pending one that has not expired.
+// owner, by its ownership state rather than its invitation history.
 func (s *TenantGRPCServer) refuseSecondOwner(ctx context.Context, tenantID string) error {
-	invitations, err := s.initialAdmin.ListByTenant(ctx, tenantID)
+	owned, err := s.initialAdmin.TenantHasOwner(ctx, tenantID)
 	if err != nil {
-		s.logger.Error("failed to list the tenant's invitations", "tenant", tenantID, "error", err)
-		return status.Error(codes.Internal, "failed to read the tenant's owner invitations")
+		s.logger.Error("failed to read the tenant's ownership", "tenant", tenantID, "error", err)
+		return status.Error(codes.Internal, "failed to read whether the tenant has an owner")
 	}
-	now := time.Now()
-	for _, inv := range invitations {
-		if inv == nil || !inv.InitialAdmin {
-			continue
-		}
-		switch {
-		case inv.Status == entities.InvitationStatusAccepted:
-			return status.Error(codes.AlreadyExists, "the tenant already has an owner")
-		case inv.CanAccept(now):
-			return status.Error(codes.AlreadyExists, "the tenant already has a pending owner invitation")
-		}
+	if owned {
+		return status.Error(codes.AlreadyExists, "the tenant already has an owner")
+	}
+	return nil
+}
+
+// authorizeOwnerInvitation asks the IAM decision point whether the resolved
+// caller (IAM user inviterID of the system tenant) holds tenant:write.
+// Membership of the system tenant is not enough: an owner invitation confers
+// a tenant's ownership. No decision point, a denial, or a failed check
+// refuses the call.
+func (s *TenantGRPCServer) authorizeOwnerInvitation(ctx context.Context, inviterID uint64) error {
+	if s.permissions == nil {
+		return status.Error(codes.PermissionDenied, "no IAM decision point is wired to grant tenant:write")
+	}
+	resp, err := s.permissions.Check(ctx, &sdkiam.CheckRequest{
+		Subject:  sdkiam.CheckSubject{ID: strconv.FormatUint(inviterID, 10), TenantID: s.systemTenantID},
+		Action:   ownerInvitationAction,
+		Resource: ownerInvitationResource,
+	})
+	if err != nil {
+		s.logger.Error("tenant:write check failed", "error", err)
+		return status.Error(codes.PermissionDenied, "the tenant:write check could not be decided")
+	}
+	if resp == nil || !resp.Allowed {
+		return status.Error(codes.PermissionDenied, "the caller lacks tenant:write")
 	}
 	return nil
 }
@@ -381,18 +431,24 @@ func (s *TenantGRPCServer) refuseSecondOwner(ctx context.Context, tenantID strin
 // The caller is refused FailedPrecondition when no resolver is wired, no
 // IAM user matches, or the IAM user's id is not a positive decimal.
 func (s *TenantGRPCServer) resolveInviterID(ctx context.Context) (uint64, error) {
-	return resolveCallerUserID(ctx, s.inviters, s.logger, true)
+	// A nil s.inviters converts to nil interfaces: no resolver either way.
+	return resolveCallerUserID(ctx, s.inviters, s.inviters, s.logger)
+}
+
+// usernameResolver resolves a bare login name to its IAM user.
+type usernameResolver interface {
+	GetByUsername(ctx context.Context, username string) (*entities.User, error)
 }
 
 // resolveCallerUserID returns the caller's numeric IAM user id: a numeric
 // subject as is, otherwise the stored IAM user found by one of the caller's
 // verified emails (a login session carries an email as its subject). The
 // initial-admin flow and the invitation server record inviters and revokers
-// through it. byUsername admits a bare login name (the system admin's
+// through it. usernames admits a bare login name (the system admin's
 // certificate subject) as a tenant-scoped username: only the owner-invitation
-// path sets it, so an ordinary invitation's actor is never resolved by
-// username.
-func resolveCallerUserID(ctx context.Context, resolver inviterResolver, logger *slog.Logger, byUsername bool) (uint64, error) {
+// path passes usernames, so an ordinary invitation's actor is never resolved
+// by username.
+func resolveCallerUserID(ctx context.Context, resolver inviterResolver, usernames usernameResolver, logger *slog.Logger) (uint64, error) {
 	if id, ok := callerUserID(ctx); ok {
 		return id, nil
 	}
@@ -409,8 +465,8 @@ func resolveCallerUserID(ctx context.Context, resolver inviterResolver, logger *
 		switch {
 		case strings.Contains(name, "@"):
 			user, err = resolver.GetByEmail(ctx, name)
-		case byUsername:
-			user, err = resolver.GetByUsername(ctx, name)
+		case usernames != nil:
+			user, err = usernames.GetByUsername(ctx, name)
 		default:
 			continue
 		}
