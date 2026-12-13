@@ -209,6 +209,9 @@ export default function PolicyDetailClient() {
         validate={async (y) => {
           if (!tenantId) throw new Error('No tenant ID');
           const r = await iam.validatePolicy({ tenantId, specYaml: y });
+          // The SDK error keeps the server's reason and HTTP status, which
+          // the card reads to hold Validate off on a 501 or not-configured 503.
+          if (!r.success) throw r.error ?? new Error('Failed to validate policy');
           if (!r.data) throw new Error('Empty validation response');
           return r.data;
         }}

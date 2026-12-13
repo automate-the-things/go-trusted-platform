@@ -9,6 +9,7 @@
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Gated } from '@/components/features/capabilities/gated';
+import { backendUnavailableReason, errorMessage } from '@/lib/backend-unavailable';
 import {
   Card,
   CardContent,
@@ -24,6 +25,10 @@ export interface PolicyValidateResult {
 
 export interface PolicyValidateCardProps {
   specYaml: string;
+  /**
+   * Resolves the server's verdict. A failure rejects with the SDK error (or
+   * an Error), so its message and HTTP status reach the card.
+   */
   validate: (specYaml: string) => Promise<PolicyValidateResult>;
 }
 
@@ -40,6 +45,10 @@ export function PolicyValidateCard({ specYaml, validate }: PolicyValidateCardPro
     setDraft(specYaml);
   }
   const [pending, setPending] = useState(false);
+  // Set only when the server answers 501 or a not-configured 503: the
+  // backend cannot validate policies on this deployment, so Validate is held
+  // off with the server's words.
+  const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
   // The verdict is kept with the YAML it was given for and shown only while
   // the field still holds that YAML: an edit, even one made while the request
   // was pending, hides it.
@@ -56,7 +65,12 @@ export function PolicyValidateCard({ specYaml, validate }: PolicyValidateCardPro
     try {
       setOutcome({ input, result: await validate(input) });
     } catch (err) {
-      setOutcome({ input, error: err instanceof Error ? err.message : 'Unknown error' });
+      const reason = backendUnavailableReason(err);
+      if (reason) {
+        setUnavailable(reason);
+      } else {
+        setOutcome({ input, error: errorMessage(err) });
+      }
     } finally {
       setPending(false);
     }
@@ -83,11 +97,16 @@ export function PolicyValidateCard({ specYaml, validate }: PolicyValidateCardPro
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
         />
-        <Gated op={VALIDATE_POLICY_OP}>
+        <Gated op={VALIDATE_POLICY_OP} unavailableReason={unavailable}>
           <Button onClick={onValidate} disabled={!draft.trim() || pending}>
             {pending ? 'Validating' : 'Validate'}
           </Button>
         </Gated>
+        {unavailable && (
+          <p data-testid="policy-validate-unavailable" className="text-sm text-muted-foreground">
+            {unavailable}
+          </p>
+        )}
         {!specYaml && (
           <p data-testid="policy-validate-no-spec" className="text-sm text-muted-foreground">
             The server returned no policy spec; paste the YAML to validate

@@ -10,7 +10,9 @@ const iam = {
   getPolicy: vi.fn(),
   deletePolicy: vi.fn(async () => ({ success: true, data: {} })),
   updatePolicy: vi.fn(async (_req: Record<string, unknown>) => ({ success: true, data: {} })),
-  validatePolicy: vi.fn(async () => ({ success: true, data: { valid: true } })),
+  validatePolicy: vi.fn(
+    async (_req: Record<string, unknown>): Promise<Record<string, unknown>> => ({ success: true, data: { valid: true } }),
+  ),
   testPolicy: vi.fn(async (_req: Record<string, unknown>) => ({ success: true, data: { allowed: true } })),
 };
 
@@ -140,5 +142,50 @@ describe("PolicyDetailClient edit", () => {
     expect(req).not.toHaveProperty("spec_yaml");
     expect(req).not.toHaveProperty("specYaml");
     expect(req).not.toHaveProperty("spec");
+  });
+});
+
+describe("PolicyDetailClient validate", () => {
+  const validateButton = () => screen.getByRole("button", { name: "Validate" }) as HTMLButtonElement;
+
+  // The app rename form's gate (#2054): a 501, or the structured 503 for a
+  // backend that is not configured, holds Validate off with the server's reason.
+  it.each([
+    [{ code: "UNIMPLEMENTED", message: "policy validation not supported", status: 501 }, "HTTP 501"],
+    [
+      {
+        code: "SERVICE_UNAVAILABLE",
+        message: "iam not configured",
+        status: 503,
+        details: { reason: "SERVICE_NOT_CONFIGURED" },
+      },
+      "HTTP 503",
+    ],
+  ])("disables Validate with the server's reason after %o", async (error, status) => {
+    iam.validatePolicy.mockResolvedValueOnce({ success: false, error });
+    render(<PolicyDetailClient />);
+    fireEvent.click(validateButton());
+
+    const reason = await screen.findByTestId("policy-validate-unavailable");
+    expect(reason.textContent).toBe(`${error.message} (${status})`);
+    expect(validateButton().disabled).toBe(true);
+    expect(validateButton().title).toBe(`${error.message} (${status})`);
+    expect(screen.queryByText(/Empty validation response/)).toBeNull();
+    fireEvent.click(validateButton());
+    expect(iam.validatePolicy).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the SDK error reason of any other failure and keeps Validate on", async () => {
+    iam.validatePolicy.mockResolvedValueOnce({
+      success: false,
+      error: { code: "SERVICE_UNAVAILABLE", message: "iam backend restarting", status: 503 },
+    });
+    render(<PolicyDetailClient />);
+    fireEvent.click(validateButton());
+
+    expect(await screen.findByText("Validation failed: iam backend restarting")).toBeTruthy();
+    expect(screen.queryByText(/Empty validation response/)).toBeNull();
+    expect(screen.queryByTestId("policy-validate-unavailable")).toBeNull();
+    await waitFor(() => expect(validateButton().disabled).toBe(false));
   });
 });
