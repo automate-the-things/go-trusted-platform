@@ -95,7 +95,7 @@ func TestInteractiveShellsMountTheImageDependencies(t *testing.T) {
 }
 
 func TestComposeDevcontainerMountsBothDependencyTrees(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(repoRoot(t), "build/docker/devcontainer/docker-compose.yml"))
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "build", "docker", "devcontainer", "docker-compose.yml"))
 	require.NoError(t, err)
 	var doc struct {
 		Services map[string]struct {
@@ -114,12 +114,14 @@ func TestComposeDevcontainerMountsBothDependencyTrees(t *testing.T) {
 }
 
 func TestEntrypointBuildsTheMountedSDKBeforeNext(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(repoRoot(t), "build/docker/devcontainer/entrypoint.sh"))
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "build", "docker", "devcontainer", "entrypoint.sh"))
 	require.NoError(t, err)
 	src := string(data)
 	require.NotRegexp(t, packageManagerCallRe, src, "the entrypoint calls npm or npx")
-	setup := src[strings.Index(src, "\nsetup_web() {"):]
-	setup = setup[:strings.Index(setup, "\n}\n")]
+	_, setup, found := strings.Cut(src, "\nsetup_web() {")
+	require.True(t, found, "the entrypoint has no setup_web")
+	setup, _, found = strings.Cut(setup, "\n}\n")
+	require.True(t, found, "setup_web has no closing brace")
 	require.Contains(t, setup, "build_sdk", "setup_web (which start_web_dev runs first) builds the mounted SDK")
 	require.Contains(t, src, "node node_modules/typescript/bin/tsc -p \"tsconfig.${c}.json\"")
 }
