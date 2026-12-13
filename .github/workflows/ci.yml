@@ -4672,10 +4672,12 @@ jobs:
           DOCS_ONLY: ${{ needs.preflight.outputs.docs_only }}
           # v1.76: false only on a ci:full PR whose diff misses INTEGRATION_PATTERN.
           INTEGRATION_SEL: ${{ needs.preflight.outputs.integration_paths != 'false' }}
-          # LOCAL (#3080): integration-image's own selection, its if: clause
-          # on preflight's outputs: an SDK-only ci:full PR (it_inputs true,
-          # integration_paths false) builds the image but no integration leg.
-          IMAGE_SEL: ${{ needs.preflight.outputs.integration_paths != 'false' || needs.preflight.outputs.it_scan == 'true' || needs.preflight.outputs.it_inputs == 'true' }}
+          # LOCAL (#3080): integration-image's own selection, the tier clause
+          # and the paths clause of its if: on preflight's outputs: an
+          # SDK-only ci:full PR (it_inputs true, integration_paths false)
+          # builds the image but no integration leg, and a PR without ci:full
+          # whose it_scan is true selects the image though FULL_TIER is false.
+          IMAGE_SEL: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || needs.preflight.outputs.it_scan == 'true') && (needs.preflight.outputs.integration_paths != 'false' || needs.preflight.outputs.it_scan == 'true' || needs.preflight.outputs.it_inputs == 'true') }}
           # LOCAL (#2896): false only on a pull request whose diff misses every
           # Go input (preflight's go_paths); it scopes the Go-only jobs.
           GO_SEL: ${{ needs.preflight.outputs.go_paths != 'false' }}
@@ -4758,6 +4760,12 @@ jobs:
                   echo "SKIP $name (tree tested by pull_request run ${MQ_PROOF} - passes)"
                 elif [ "$tier" = diff ] && [ "${DIFF_EVENT}" != true ]; then
                   echo "SKIP $name (pull_request and merge_group only - passes)"
+                # LOCAL (#3080): a pull request whose own image selection
+                # (IMAGE_SEL: the tier and paths clauses of integration-image's
+                # if:) is true must build the image, even without ci:full
+                # (FULL_TIER false): its skip fails before the full-tier excuse.
+                elif [ "$name" = integration-image ] && [ "$PULL_REQUEST" = true ] && [ "$IMAGE_SEL" = true ]; then
+                  echo "FAIL $name (skipped although this pull request selects it - see its job)"; status=1
                 elif [ "$tier" = full ] && [ "$FULL_TIER" = false ]; then
                   echo "SKIP $name (full tier not selected - passes)"
                 # v1.76; CUSTOMIZE: the template's `full` job is this repo's

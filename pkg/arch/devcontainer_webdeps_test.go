@@ -500,18 +500,22 @@ func TestWebIntegrationSuiteResolvesTheFrontendTree(t *testing.T) {
 // passes; with nothing selecting the image both skips pass. IMAGE_SEL is
 // the integration-image job's own selection clause.
 func TestCIGateExcusesTheImageOnItsOwnSelection(t *testing.T) {
-	const imageSel = "needs.preflight.outputs.integration_paths != 'false' || " + itScanExpr + " || " + itInputsExpr
+	// The image job's if: has a tier clause (any event but a PR, a ci:full PR,
+	// or a PR whose it_scan is true) and a paths clause; IMAGE_SEL is both.
+	const tierSel = "github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || " + itScanExpr
+	const pathsSel = "needs.preflight.outputs.integration_paths != 'false' || " + itScanExpr + " || " + itInputsExpr
 	steps := gateStepNodes(t)
 	require.GreaterOrEqual(t, len(steps), 2, "ci-gate has fewer than two steps")
 	gateEnv := mappingValue(steps[1], "env")
 	require.NotNil(t, gateEnv, "the gate's check step has no env")
 	sel := mappingValue(gateEnv, "IMAGE_SEL")
 	require.NotNil(t, sel, "the gate reads no IMAGE_SEL")
-	require.Equal(t, "${{ "+imageSel+" }}", sel.Value)
+	require.Equal(t, "${{ ("+tierSel+") && ("+pathsSel+") }}", sel.Value)
 	wf := loadCIWorkflow(t, repoRoot(t), ciWorkflowFile)
 	idx := slices.IndexFunc(wf.Jobs, func(j ciJob) bool { return j.ID == "integration-image" })
 	require.NotEqual(t, -1, idx, "ci.yml has no integration-image job")
-	require.Contains(t, wf.Jobs[idx].If, "("+imageSel+")", "IMAGE_SEL drifted from the integration-image job's if:")
+	require.True(t, strings.HasPrefix(wf.Jobs[idx].If, "${{ ("+tierSel+")"), "IMAGE_SEL's tier clause drifted from the integration-image job's if:")
+	require.Contains(t, wf.Jobs[idx].If, "("+pathsSel+")", "IMAGE_SEL's paths clause drifted from the integration-image job's if:")
 
 	step, checks := loadGateStep(t)
 	envOf := func(job string) string {
@@ -525,18 +529,24 @@ func TestCIGateExcusesTheImageOnItsOwnSelection(t *testing.T) {
 
 	cases := []struct {
 		name     string
+		fullTier string
 		imageSel string
 		results  map[string]string
 		wantPass bool
 	}{
-		{"an SDK-only PR whose image skipped", "true", map[string]string{imageVar: "skipped", legVar: "skipped"}, false},
-		{"an SDK-only PR whose image built and legs skipped", "true", map[string]string{legVar: "skipped"}, true},
-		{"a PR selecting neither, both skipped", "false", map[string]string{imageVar: "skipped", legVar: "skipped"}, true},
+		{"an SDK-only PR whose image skipped", "true", "true", map[string]string{imageVar: "skipped", legVar: "skipped"}, false},
+		{"an SDK-only PR whose image built and legs skipped", "true", "true", map[string]string{legVar: "skipped"}, true},
+		{"a PR selecting neither, both skipped", "true", "false", map[string]string{imageVar: "skipped", legVar: "skipped"}, true},
+		// #3080 (codex finding 1): a PR without ci:full whose it_scan selects
+		// the image cannot pass with the image skipped.
+		{"a PR without ci:full selecting the image, image skipped", "false", "true", map[string]string{imageVar: "skipped", legVar: "skipped"}, false},
+		{"a PR without ci:full selecting the image, image built", "false", "true", map[string]string{legVar: "skipped"}, true},
+		{"a PR without ci:full selecting nothing, both skipped", "false", "false", map[string]string{imageVar: "skipped", legVar: "skipped"}, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			env := []string{
-				fullTierEnv + "=true",
+				fullTierEnv + "=" + tc.fullTier,
 				docsOnlyEnv + "=false",
 				draftEnv + "=false",
 				nightlyEnv + "=false",
