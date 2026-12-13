@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -143,20 +144,36 @@ func (a *QuicBaaSIAMAdapter) FindUserByUsername(ctx context.Context, tenantID, u
 	return FindUserByUsername(ctx, a.client.User(), tenantID, username)
 }
 
-// FindUserByUsername delegates to iamsdk.UserClient.FindByUsername. The
-// embedded transport of go-quicbaas v0.12.0-alpha routes no
-// IAM.User/FindByUsername, so the system admin could not be resolved there;
-// only on that unknown-method error does it read the tenant's users instead
-// (scanUsers) and return the user whose username equals username exactly.
-// Every other FindByUsername error is returned.
+// FindUserByUsername delegates to iamsdk.UserClient.FindByUsername, and
+// every answer of that call, not-found included, is returned as the SDK gave
+// it. The embedded transport of the pinned go-quicbaas v0.12.0-alpha routes no
+// IAM.User/FindByUsername (the SDK gap closes with the v0.16.0-alpha adoption,
+// #906/#937); only on that unknown-method error does it read the tenant's
+// users through the SDK's List (scanUsers) for the user whose username equals
+// username exactly. A listing cannot prove a user absent (it may skip users
+// the SDK lookup would find), so a fallback miss is an SDK unavailable error,
+// never not-found: a caller never takes an existing administrator for a
+// missing one.
 func FindUserByUsername(ctx context.Context, users iamsdk.UserClient, tenantID, username string) (*iamsdk.User, error) {
 	user, err := users.FindByUsername(ctx, tenantID, username)
 	if err == nil || !isUnknownMethod(err) {
 		return user, err
 	}
-	return scanUsers(ctx, users, tenantID, "iam.FindUserByUsername", "the username "+username,
+	const op = "iam.FindUserByUsername"
+	user, err = scanUsers(ctx, users, tenantID, op, "the username "+username,
 		func(u *iamsdk.User) bool { return u.Username == username })
+	if sdkerrors.IsNotFound(err) {
+		return nil, fmt.Errorf("%w: %w", sdkerrors.NewUnavailable(op,
+			"the SDK transport routes no FindByUsername and the user listing of tenant "+tenantID+" holds no username "+username), ErrUsernameNotProvenAbsent)
+	}
+	return user, err
 }
+
+// ErrUsernameNotProvenAbsent marks FindUserByUsername's listing-fallback
+// miss: the error is unavailable, never not-found, and a caller that may
+// create the user (and handles the create conflict) tells it apart from a
+// failed lookup with errors.Is.
+var ErrUsernameNotProvenAbsent = errors.New("the listing fallback cannot prove the username absent")
 
 // scanUsers reads the tenant's users page by page and returns the first one
 // match accepts. It answers an SDK not-found error only when the listing is
@@ -167,6 +184,7 @@ func FindUserByUsername(ctx context.Context, users iamsdk.UserClient, tenantID, 
 // op names the lookup in the errors; what names the key ("the email x").
 func scanUsers(ctx context.Context, users iamsdk.UserClient, tenantID, op, what string, match func(*iamsdk.User) bool) (*iamsdk.User, error) {
 	tok := ""
+	seen := map[string]bool{}
 	for {
 		resp, err := users.List(ctx, tenantID, &iamsdk.ListUsersRequest{PageSize: emailLookupPageSize, PageToken: tok})
 		if err != nil {
@@ -181,7 +199,15 @@ func scanUsers(ctx context.Context, users iamsdk.UserClient, tenantID, op, what 
 				return &found, nil
 			}
 		}
-		tok = resp.Pagination.NextPageToken
+		next := resp.Pagination.NextPageToken
+		if next != "" && seen[next] {
+			// A listing that hands back a token it already served ignores
+			// PageToken: it would re-read the same page for ever.
+			return nil, sdkerrors.NewUnavailable(op,
+				"the user listing of tenant "+tenantID+" repeated the page token "+next+"; cannot tell whether a user has "+what)
+		}
+		seen[next] = true
+		tok = next
 		if tok == "" {
 			if len(resp.Users) >= emailLookupPageSize {
 				return nil, sdkerrors.NewUnavailable(op,

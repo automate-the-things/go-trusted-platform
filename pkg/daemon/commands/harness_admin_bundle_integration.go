@@ -24,6 +24,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -108,7 +109,10 @@ func writeHarnessAdminBundle(ctx context.Context, logger *logging.Logger, issuer
 func ensureHarnessAdminUser(ctx context.Context, users iamclient.UserClient) error {
 	user, err := restiam.FindUserByUsername(ctx, users, app.SystemTenantID, common.AdminUsername)
 	if err != nil {
-		if !sdkerrors.IsNotFound(err) {
+		// Not-found, or the listing fallback's miss (it cannot prove the user
+		// absent): create it. A create that finds the user there
+		// already is refused below and looked up again.
+		if !sdkerrors.IsNotFound(err) && !errors.Is(err, restiam.ErrUsernameNotProvenAbsent) {
 			return ErrHarnessAdminUser{Username: common.AdminUsername, Cause: err}
 		}
 		user, err = users.Create(ctx, app.SystemTenantID, &iamclient.CreateUserRequest{

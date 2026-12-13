@@ -44,8 +44,10 @@ func TestFindUserByUsernameOverEmbedded(t *testing.T) {
 		t.Fatalf("got %+v, want the system tenant's admin", user)
 	}
 
+	// The pinned embedded transport has no FindByUsername: the listing
+	// fallback cannot prove a username absent, so it answers unavailable.
 	_, err = iam.FindUserByUsername(ctx, users, "system", "no-such-user")
-	if !sdkerrors.IsNotFound(err) {
-		t.Fatalf("unknown username: got %v, want an SDK not-found error", err)
+	if !sdkerrors.IsUnavailable(err) || sdkerrors.IsNotFound(err) {
+		t.Fatalf("unknown username: got %v, want an SDK unavailable error", err)
 	}
 }

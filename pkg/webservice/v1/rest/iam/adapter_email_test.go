@@ -184,3 +184,64 @@ func TestGetUserByEmail_FallbackFullPageWithoutTokenIsNotNotFound(t *testing.T) 
 	assert.True(t, sdkerrors.IsUnavailable(err), "got %v", err)
 	assert.Equal(t, []string{""}, users.listTokens)
 }
+
+// usernameLookupUserClient answers FindByUsername with findErr and serves
+// List as emailLookupUserClient does.
+type usernameLookupUserClient struct {
+	*emailLookupUserClient
+	findErr error
+}
+
+func (c *usernameLookupUserClient) FindByUsername(context.Context, string, string) (*iamsdk.User, error) {
+	return nil, c.findErr
+}
+
+// TestFindUserByUsername_FallbackMissIsNotNotFound: the listing fallback for
+// a transport without FindByUsername never answers not-found, so a caller
+// never takes an administrator the listing missed for an absent one; a hit
+// is returned, and the SDK's own answer passes as is with no listing.
+func TestFindUserByUsername_FallbackMissIsNotNotFound(t *testing.T) {
+	t.Parallel()
+	unknown := embedded.NewUnknownMethodError("quicbaas.IAM.User", "FindByUsername")
+	miss := &usernameLookupUserClient{
+		emailLookupUserClient: &emailLookupUserClient{pages: twoUserPages(iamsdk.User{ID: "u2", Username: "other"})},
+		findErr:               unknown,
+	}
+	_, err := FindUserByUsername(context.Background(), miss, "system", "admin")
+	require.Error(t, err)
+	assert.False(t, sdkerrors.IsNotFound(err), "a fallback miss must not be not-found: %v", err)
+	assert.True(t, sdkerrors.IsUnavailable(err), "got %v", err)
+	assert.ErrorIs(t, err, ErrUsernameNotProvenAbsent)
+
+	hit := &usernameLookupUserClient{
+		emailLookupUserClient: &emailLookupUserClient{pages: twoUserPages(iamsdk.User{ID: "u9", Username: "admin"})},
+		findErr:               unknown,
+	}
+	user, err := FindUserByUsername(context.Background(), hit, "system", "admin")
+	require.NoError(t, err)
+	assert.Equal(t, "u9", user.ID)
+
+	sdkNotFound := &usernameLookupUserClient{
+		emailLookupUserClient: &emailLookupUserClient{},
+		findErr:               sdkerrors.NewNotFound("iam.User.FindByUsername", "no user"),
+	}
+	_, err = FindUserByUsername(context.Background(), sdkNotFound, "system", "admin")
+	assert.True(t, sdkerrors.IsNotFound(err), "the SDK's own not-found passes as is: %v", err)
+	assert.Empty(t, sdkNotFound.listTokens, "no listing when the SDK answers")
+}
+
+// TestScanUsers_RepeatedPageTokenFailsClosed: a listing that ignores
+// PageToken and hands back the same token ends the scan unavailable instead
+// of re-reading the page for ever.
+func TestScanUsers_RepeatedPageTokenFailsClosed(t *testing.T) {
+	t.Parallel()
+	page := iamsdk.ListUsersResponse{
+		Users:      []iamsdk.User{{ID: "u1", Username: "a"}},
+		Pagination: iamsdk.PaginationInfo{NextPageToken: "p2", HasMore: true},
+	}
+	loop := &emailLookupUserClient{pages: map[string]iamsdk.ListUsersResponse{"": page, "p2": page}}
+	_, err := scanUsers(context.Background(), loop, "system", "op", "the username admin",
+		func(u *iamsdk.User) bool { return u.Username == "admin" })
+	assert.True(t, sdkerrors.IsUnavailable(err), "got %v", err)
+	assert.Equal(t, []string{"", "p2"}, loop.listTokens)
+}
