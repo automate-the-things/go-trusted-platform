@@ -1,8 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useParams, usePathname, useRouter } from 'next/navigation';
-import { ArrowLeft, Loader2, Trash2 } from 'lucide-react';
+import { ArrowLeft, KeyRound, Loader2, Trash2 } from 'lucide-react';
 import { resolveDynamicId } from '@/utils/dynamic-route';
 import { backendUnavailableReason, errorMessage } from '@/lib/backend-unavailable';
 import { useAuth } from '@/contexts/AuthContext';
@@ -31,6 +31,13 @@ interface AppWire {
   grantTypes?: string[];
   created_at?: string;
 }
+
+/**
+ * The server's op the Rotate Secret action performs (#2054). The detail page
+ * carries it so any app is rotatable by its client ID, not only the apps on
+ * the first page of the list.
+ */
+const ROTATE_OP = 'POST /api/v1/iam/tenants/{tenant}/apps/{id}/rotate';
 
 export default function AppDetailClient() {
   const params = useParams();
@@ -75,6 +82,67 @@ export default function AppDetailClient() {
       },
     },
   );
+
+  // The rotated secret is shown once, until dismissed. One rotation at a
+  // time: a second would invalidate the secret the first shows. The ref
+  // guards the handler at once, the state disables the action.
+  const [rotatedSecret, setRotatedSecret] = useState<string | null>(null);
+  const rotatingRef = useRef(false);
+  const [rotating, setRotating] = useState(false);
+
+  const rotateMutation = useMutation(
+    async () => {
+      if (!tenantId) throw new Error('No tenant ID');
+      return iam.rotateAppSecret(tenantId, clientId);
+    },
+    {
+      onSuccess: (data) => {
+        rotatingRef.current = false;
+        setRotating(false);
+        // The REST handler writes snake_case client_secret; the SDK type
+        // names it clientSecret.
+        const secret =
+          data?.clientSecret ?? (data as { client_secret?: string } | undefined)?.client_secret;
+        if (!secret) {
+          // The old secret is gone but no new one came back: never report
+          // success, and never leave an earlier secret on screen.
+          setRotatedSecret(null);
+          toast({
+            title: 'Secret rotated, but no new secret was returned',
+            description:
+              'The old client secret no longer works. Rotate again to obtain a new secret.',
+            variant: 'destructive',
+          });
+          return;
+        }
+        setRotatedSecret(secret);
+        toast({ title: 'Client secret rotated', variant: 'success' });
+      },
+      onError: (err) => {
+        rotatingRef.current = false;
+        setRotating(false);
+        toast({
+          title: 'Error rotating secret',
+          description: errorMessage(err),
+          variant: 'destructive',
+        });
+      },
+    },
+  );
+
+  const handleRotate = (name: string) => {
+    if (rotatingRef.current) return;
+    if (
+      !window.confirm(
+        `Rotate the client secret of "${name}"? The current secret stops working at once.`,
+      )
+    ) {
+      return;
+    }
+    rotatingRef.current = true;
+    setRotating(true);
+    rotateMutation.mutate(undefined);
+  };
 
   // Set only when the server answers 501/503 to a rename: the backend lacks
   // App Update on this deployment, so Save stays disabled with the reason.
@@ -170,20 +238,48 @@ export default function AppDetailClient() {
         <Button variant="ghost" size="sm" onClick={() => router.push('/iam/apps')}>
           <ArrowLeft className="h-4 w-4 mr-2" /> Back to Applications
         </Button>
-        <Gated op="DELETE /api/v1/iam/tenants/{tenant}/apps/{id}">
-          <Button
-            variant="destructive"
-            disabled={deleteMutation.isLoading}
-            onClick={() => {
-              if (window.confirm(`Delete application "${a?.name || clientId}"?`)) {
-                deleteMutation.mutate(undefined);
-              }
-            }}
-          >
-            <Trash2 className="h-4 w-4 mr-2" /> Delete
-          </Button>
-        </Gated>
+        <div className="flex items-center gap-2">
+          <Gated op={ROTATE_OP}>
+            <Button
+              variant="outline"
+              disabled={rotating}
+              onClick={() => handleRotate(a?.name || clientId)}
+            >
+              <KeyRound className="h-4 w-4 mr-2" /> Rotate Secret
+            </Button>
+          </Gated>
+          <Gated op="DELETE /api/v1/iam/tenants/{tenant}/apps/{id}">
+            <Button
+              variant="destructive"
+              disabled={deleteMutation.isLoading}
+              onClick={() => {
+                if (window.confirm(`Delete application "${a?.name || clientId}"?`)) {
+                  deleteMutation.mutate(undefined);
+                }
+              }}
+            >
+              <Trash2 className="h-4 w-4 mr-2" /> Delete
+            </Button>
+          </Gated>
+        </div>
       </div>
+
+      {rotatedSecret && (
+        <Card data-testid="app-rotated-secret">
+          <CardHeader>
+            <CardTitle>New client secret</CardTitle>
+            <CardDescription>
+              Copy it now: it is shown once and cannot be read again.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <code className="block break-all font-mono text-sm">{rotatedSecret}</code>
+            <Button variant="ghost" size="sm" onClick={() => setRotatedSecret(null)}>
+              Dismiss
+            </Button>
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>

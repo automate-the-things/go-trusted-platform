@@ -18,6 +18,15 @@ const iam = {
     data: { app: { client_id: "app-1", name: "new-name" }, timestamp: "" },
   })),
   deleteApp: vi.fn(async () => ({ success: true, data: {} })),
+  rotateAppSecret: vi.fn(async (_tenantId: string, _clientId: string) => ({
+    success: true,
+    data: { clientId: "app-1", name: "old-name", clientSecret: "rotated-1", timestamp: "" } as {
+      clientId?: string;
+      name?: string;
+      clientSecret?: string;
+      timestamp?: string;
+    },
+  })),
 };
 const routerResult = { push: vi.fn() };
 const authResult = { tenantId: "t1" };
@@ -40,17 +49,78 @@ vi.mock("@/hooks", async (importOriginal) => ({
   useToast: () => toastResult,
 }));
 
+// Operations the server reports disabled, with the reason it gives.
+const disabledOps = new Map<string, string>();
+
 vi.mock("@/hooks/use-capabilities", () => ({
   useCapabilities: () => ({
     loading: false,
     error: undefined,
-    capability: () => ({ enabled: true }),
+    capability: (op: string) =>
+      disabledOps.has(op) ? { enabled: false, reason: disabledOps.get(op) } : { enabled: true },
   }),
 }));
 
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.restoreAllMocks();
+  disabledOps.clear();
+});
+
+// Rotation lives on the detail page as well as the list: an app beyond the
+// list's first server page is reached by its client ID (#2054).
+describe("AppDetailClient Rotate Secret", () => {
+  const ROTATE_OP = "POST /api/v1/iam/tenants/{tenant}/apps/{id}/rotate";
+  const rotateButton = () => screen.getByRole("button", { name: "Rotate Secret" }) as HTMLButtonElement;
+
+  it("rotates the page's app by its client ID and shows the new secret once", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    render(<AppDetailClient />);
+    await screen.findByText("old-name");
+    expect(rotateButton().getAttribute("data-capability-op")).toBe(ROTATE_OP);
+    fireEvent.click(rotateButton());
+
+    await waitFor(() => expect(iam.rotateAppSecret).toHaveBeenCalledWith("t1", "app-1"));
+    const shown = await screen.findByTestId("app-rotated-secret");
+    expect(shown.textContent).toContain("rotated-1");
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByTestId("app-rotated-secret")).toBeNull();
+  });
+
+  it("does not rotate when the confirm is declined", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(false);
+    render(<AppDetailClient />);
+    await screen.findByText("old-name");
+    fireEvent.click(rotateButton());
+    expect(iam.rotateAppSecret).not.toHaveBeenCalled();
+  });
+
+  it("disables Rotate Secret with the server's reason when the op is off", async () => {
+    disabledOps.set(ROTATE_OP, "rotation is not served by this backend");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    render(<AppDetailClient />);
+    await screen.findByText("old-name");
+    expect(rotateButton().disabled).toBe(true);
+    expect(rotateButton().getAttribute("title")).toBe("rotation is not served by this backend");
+    fireEvent.click(rotateButton());
+    expect(confirm).not.toHaveBeenCalled();
+    expect(iam.rotateAppSecret).not.toHaveBeenCalled();
+  });
+
+  it("shows no secret and reports the loss when the server returns none", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    iam.rotateAppSecret.mockResolvedValueOnce({ success: true, data: { clientId: "app-1" } });
+    render(<AppDetailClient />);
+    await screen.findByText("old-name");
+    fireEvent.click(rotateButton());
+    await waitFor(() =>
+      expect(toastResult.toast).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Secret rotated, but no new secret was returned" }),
+      ),
+    );
+    expect(screen.queryByTestId("app-rotated-secret")).toBeNull();
+  });
 });
 
 describe("AppDetailClient Save", () => {
