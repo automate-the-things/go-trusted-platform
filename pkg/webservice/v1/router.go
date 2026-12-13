@@ -1223,8 +1223,10 @@ func (v1Router *Router) kmsRoutes() {
 	// request (fail closed).
 	mount := v1Router.gated(common.ROLE_ADMIN).NewRoute().Subrouter()
 	if _, guard, err := v1Router.authorization(); err != nil {
-		v1Router.logger.Error(err,
-			"KMS routes refuse every request: the RBAC guard could not be built")
+		// Logger.Error drops its trailing arguments: the diagnostic
+		// docs/kms/api.md names goes in the message itself.
+		v1Router.logger.Errorf(
+			"KMS routes refuse every request: the RBAC guard could not be built: %v", err)
 		mount.Use(v1Router.denyAll(err))
 	} else {
 		mount.Use(mux.MiddlewareFunc(guard.RequireTenant(v1Router.restHandlerRegistry.TenantID())))
