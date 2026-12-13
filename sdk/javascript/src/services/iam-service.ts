@@ -743,7 +743,7 @@ export class IAMService extends BaseService {
       timestamp: typeof raw.timestamp === 'string' ? raw.timestamp : '',
     };
     if (errors.length > 0) {
-      data.errors = errors as string[];
+      data.errors = errors;
     }
     return { ...res, data };
   }
