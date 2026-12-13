@@ -300,13 +300,17 @@ export default function InvitationsPage() {
                   </div>
                 </div>
                 <div className={styles.invitationActions}>
-                  <button
-                    onClick={() => copyInvitationLink(invitation.token)}
-                    className={styles.copyButton}
-                    title="Copy invitation link"
-                  >
-                    Copy Link
-                  </button>
+                  {/* An owner invitation's token is withheld on reads (issued
+                      once, at creation): with no token there is no link to copy. */}
+                  {invitation.token && (
+                    <button
+                      onClick={() => copyInvitationLink(invitation.token)}
+                      className={styles.copyButton}
+                      title="Copy invitation link"
+                    >
+                      Copy Link
+                    </button>
+                  )}
                   <button
                     onClick={() => handleRevokeInvitation(invitation.id)}
                     className={styles.revokeButton}
