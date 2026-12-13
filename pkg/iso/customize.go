@@ -2080,6 +2080,13 @@ func (c *Customizer) UpdateEFIBootloader(ctx context.Context) error {
 		return &MessageError{Msg: fmt.Sprintf("EFI bootloader not found: %s", bootx64Path)}
 	}
 
+	// A media-signing build boots UEFI into a DB-signed UKI, not GRUB: the
+	// firmware then verifies the kernel, initrd and command line, where a
+	// signed GRUB would load them unchecked (#356).
+	if c.mediaSigningEnabled() {
+		return c.installSignedISOUKI(ctx, bootx64Path)
+	}
+
 	// Find grub-mkstandalone
 	grubMkstandalone := "grub-mkstandalone"
 	if _, err := exec.LookPath(grubMkstandalone); err != nil {
@@ -2182,17 +2189,6 @@ search --no-floppy --set=root --label "%s"
 	}
 	c.logger.Debug("Generated new bootx64.efi", "size", newInfo.Size())
 
-	// Sign BEFORE the two consumers below, not after.
-	//
-	// The ISO filesystem copy (bootx64Path) and the El Torito boot image
-	// (efi.img, built from newEFIPath) are separate copies of this binary, and
-	// firmware boots the El Torito one. Signing after the copy would leave the
-	// image firmware actually loads unsigned while the filesystem copy looked
-	// correct -- the fix would appear to work and change nothing.
-	if err := c.signISOBootloader(ctx, newEFIPath); err != nil {
-		return err
-	}
-
 	// Replace the original bootx64.efi with the new one
 	if err := copyFile(newEFIPath, bootx64Path); err != nil {
 		return &WrappedError{Msg: "failed to replace bootx64.efi", Err: err}
@@ -2211,9 +2207,12 @@ search --no-floppy --set=root --label "%s"
 	return nil
 }
 
-// signISOBootloader signs the regenerated EFI bootloader with the Secure Boot
-// DB key staged on the media, so firmware enforcing Secure Boot will load the
-// installer ISO instead of refusing it with "Access Denied" (#59).
+// signISOBootloader signs the media's UEFI boot file -- the installer UKI
+// (installSignedISOUKI) -- with the Secure Boot DB key staged on the media, so
+// firmware enforcing Secure Boot will load the installer ISO instead of
+// refusing it with "Access Denied" (#59). It signs before the file is copied
+// to the ISO filesystem and into the El Torito efi.img firmware boots, so
+// both copies carry the signature.
 //
 // No-op unless this build signs with media-staged keys. When it does, the key
 // material is guaranteed: CopySecureBootKeys runs earlier in Customize and
@@ -2222,9 +2221,8 @@ search --no-floppy --set=root --label "%s"
 // (authenticode.LoadSigningPair). There is deliberately no
 // "keys missing" branch here -- that build has already failed.
 //
-// SCOPE: this signs the BOOTLOADER only. The kernel and initrd on the ISO
-// remain unsigned, and with no shim in the chain nothing verifies them once
-// grub is running. Firmware verifies the loader, not the system. See #354.
+// The UKI holds the kernel, initrd and command line, so the firmware's check
+// of this one signature covers all three (#356).
 func (c *Customizer) signISOBootloader(ctx context.Context, efiPath string) error {
 	if !c.mediaSigningEnabled() {
 		return nil
@@ -2297,7 +2295,7 @@ func (c *Customizer) regenerateEFIImage(bootx64Src, efiImgDst string) error {
 	}
 
 	// Format as FAT filesystem
-	mkfsCmd := exec.Command("mkfs.vfat", "-F", "12", efiImgDst)
+	mkfsCmd := exec.Command("mkfs.vfat", "-F", efiImageFATType(imgSizeMB), efiImgDst)
 	if output, err := mkfsCmd.CombinedOutput(); err != nil {
 		return &CommandOutputError{Msg: "failed to format efi.img", Err: err, Detail: fmt.Sprintf(", output: %s", string(output))}
 	}

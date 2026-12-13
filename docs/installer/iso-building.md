@@ -51,16 +51,24 @@ platformctl iso create --secure-boot=false
 
 ### Secure Boot on the installer media
 
-**What is signed.** With `--secure-boot` and media signing, the ISO's EFI
-bootloader (`efi/boot/bootx64.efi`, and the copy inside the El Torito
-`efi.img` that firmware actually loads) is signed with the staged DB key. This
-is what lets firmware in enforcing mode boot the installer at all.
+**What is signed.** With `--secure-boot` and media signing, UEFI does not boot
+GRUB. The build turns the first entry of the ISO's `boot/grub/grub.cfg` (its
+`linux` kernel and command line, and its `initrd` files, joined in order when
+there are several) into a unified kernel image. It signs that image with the
+staged DB key and installs it as `efi/boot/bootx64.efi` and as the copy inside
+the El Torito `efi.img` that firmware loads. The kernel, the initrd and the
+command line are sections of that one signed image, so firmware in enforcing
+mode verifies all three before the installer runs, and refuses media whose
+image was changed. The systemd stub comes from the media's own
+`systemd-efistub` package under `apks-prefetch/<arch>/`, or else from the build
+host's stub. With neither, the build fails (`UKIStubMissingError`).
 
-**What is not.** The kernel and initrd on the ISO are **not** signed, and there
-is no shim in the chain, so nothing verifies them once GRUB is running.
-Firmware verifies the loader, not the system. Tracked in
-issue #354 — do not read a successful enforcing boot of the
-installer as end-to-end verification of the installer's payload.
+**What is not.** Only the boot chain is verified. The modloop, the apk
+repository and the overlay the installer reads from the media after boot are
+not covered by the firmware's check. The UEFI boot has no menu: the other
+`grub.cfg` entries are not reachable, and the command line cannot be edited at
+boot. A build without media signing keeps the unsigned GRUB loader, and so does
+BIOS boot, which has no Secure Boot.
 
 **Failure is fatal, deliberately.** A media-signing build whose bootloader
 cannot be signed fails the build. Emitting the ISO instead would produce media
@@ -93,7 +101,7 @@ Selected flags; [cli.md](cli.md) §3.1 lists them all.
 | `--platform-config` | single-node/default | Path to platformd.yaml template (baked into ISO). Default: `$PLATFORM_CONFIG_DIR/templates/single-node/default.yaml`; with `PLATFORM_CONFIG_DIR` unset, the in-tree public template `configs/platform/templates/single-node/default.yaml` |
 | `--overrides` | (none) | Path to override YAML (deep-merged onto `--platform-config` template before baking) |
 | `--config-server` | (none) | Base URL for dynamic config fetch at install time. Bakes `platform_config=<URL>` into kernel cmdline. See §Config Delivery Modes below |
-| `--secure-boot` | true | Enable Secure Boot support. SINGLE SOURCE OF TRUTH for the baked config: the customize step forces `secure-boot.enabled` in the baked platform config to match this flag (adding a media-staged DB signing reference when the config carries none — an existing `db` ref and `resign-mode`, e.g. remote/KMS signing, are preserved untouched), so the ISO can never generate-and-enroll keys while shipping an unsigned UKI, or the reverse. A baked `secure-boot.enforce: true` additionally makes the build fail-closed on enrollment material: the staged media must carry the PK/KEK enrollment certificates the installer will enroll (validated as X.509, named by the baked `pk`/`kek` media cert-uris or the `PK.crt`/`KEK.crt` convention) — the installer warns past their absence at install time, so the build is the only gate against an enforce-requested node without enforcement. The override pass also mirrors `SecureBootConfig.Validate` for enforcing configs — `pk`/`kek` `key-uri` present with a `kms://` or `file://` scheme — so a config the target would deterministically reject fails the build instead; staged enrollment certificates may be PEM or DER (the installer parses both). Staging always REPLACES the ISO's `secure-boot-keys` directory (a stale private key from a previous build can never survive a switch to remote signing; a `--keys-dir` overlapping the staging directory is rejected before anything is removed), a media-signing build validates the staged DB pair as usable signing material — parseable key + certificate with matching public keys (`authenticode.LoadSigningPair`, the same loader the installer uses), not merely present files — and a remote/KMS-signing build never runs local key generation — neither in staging nor in the `iso create` Step-3 orchestration, which classifies the platform config's db reference first (`SecureBootRemoteSigning`): no local private signing key is needed or produced. A media-signing build also **signs the ISO's own EFI bootloader** with the staged DB key, so firmware already enforcing Secure Boot will load the installer instead of refusing it with `Access Denied` — see *Secure Boot on the installer media* below |
+| `--secure-boot` | true | Enable Secure Boot support. SINGLE SOURCE OF TRUTH for the baked config: the customize step forces `secure-boot.enabled` in the baked platform config to match this flag (adding a media-staged DB signing reference when the config carries none — an existing `db` ref and `resign-mode`, e.g. remote/KMS signing, are preserved untouched), so the ISO can never generate-and-enroll keys while shipping an unsigned UKI, or the reverse. A baked `secure-boot.enforce: true` additionally makes the build fail-closed on enrollment material: the staged media must carry the PK/KEK enrollment certificates the installer will enroll (validated as X.509, named by the baked `pk`/`kek` media cert-uris or the `PK.crt`/`KEK.crt` convention) — the installer warns past their absence at install time, so the build is the only gate against an enforce-requested node without enforcement. The override pass also mirrors `SecureBootConfig.Validate` for enforcing configs — `pk`/`kek` `key-uri` present with a `kms://` or `file://` scheme — so a config the target would deterministically reject fails the build instead; staged enrollment certificates may be PEM or DER (the installer parses both). Staging always REPLACES the ISO's `secure-boot-keys` directory (a stale private key from a previous build can never survive a switch to remote signing; a `--keys-dir` overlapping the staging directory is rejected before anything is removed), a media-signing build validates the staged DB pair as usable signing material — parseable key + certificate with matching public keys (`authenticode.LoadSigningPair`, the same loader the installer uses), not merely present files — and a remote/KMS-signing build never runs local key generation — neither in staging nor in the `iso create` Step-3 orchestration, which classifies the platform config's db reference first (`SecureBootRemoteSigning`): no local private signing key is needed or produced. A media-signing build also **boots UEFI into a signed unified kernel image** built from the ISO's first GRUB entry and signed with the staged DB key, so firmware already enforcing Secure Boot loads the installer (instead of refusing it with `Access Denied`) and verifies its kernel, initrd and command line — see *Secure Boot on the installer media* below |
 | `--tpm-unseal` | true | Enable TPM auto-unseal |
 | `--luks` | true | Enable LUKS encryption |
 | `--fips` | false | Enable FIPS mode |
