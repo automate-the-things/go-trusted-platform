@@ -6,9 +6,14 @@ import { unwrapPayload } from './fixtures/wire';
 /*
  * The KMS Crypto tools page on /kms/encrypt against the real server (#2057,
  * UI epic #1665). Each card's result is compared with what the server
- * answered to its KMS route, or, when the server does not offer the route,
- * the button is checked to be withheld with the server's reason and a click
- * sends nothing. No page.route mocks.
+ * answered to its KMS route. No page.route mocks.
+ *
+ * The real-server fixture runs local KMS on embedded go-quicbaas, so it
+ * must offer backend status, hash, random, both data-key operations and key
+ * create: the first test asserts that, and every success test requires its
+ * operation rather than skipping, so a daemon that stops registering KMS
+ * fails this suite. Withheld controls are tested against a server that
+ * lacks the service, in (dashboard)/kms/encrypt/page.test.tsx.
  */
 
 const STATUS_OP = 'GET /api/v1/kms/backend/status';
@@ -64,6 +69,14 @@ function systemSdk(page: Page, baseURL: string | undefined): PlatformClient {
     fetch: requestFetch(page.context().request),
     retry: { maxRetries: 0 },
   });
+}
+
+/** The KMS operations the configured fixture must offer. */
+const FIXTURE_OPS = [STATUS_OP, HASH_OP, RANDOM_OP, DATA_KEY_OP, WRAPPED_OP, CREATE_KEY_OP];
+
+/** Fails the test unless the server offers op. */
+function requireOffered(caps: Record<string, Capability>, op: string): void {
+  expect(caps[op].enabled, `the KMS fixture does not offer ${op}: ${caps[op].reason}`).toBe(true);
 }
 
 /** The server's answers for every KMS crypto op from its capabilities list. */
@@ -188,17 +201,15 @@ test.describe('KMS Crypto tools (real server)', () => {
     await expect(page).toHaveURL(/\/auth\/webauthn/);
   });
 
-  test('Backend status is withheld when the server does not offer it', async ({ systemPage, baseURL }) => {
-    const sdk = systemSdk(systemPage, baseURL);
-    const caps = await kmsCapabilities(sdk);
-    test.skip(caps[STATUS_OP].enabled, 'the server offers backend status');
-    await expectWithheld(systemPage, 'Refresh', caps[STATUS_OP], 'GET', STATUS_PATH);
+  test('the KMS fixture offers backend status, hash, random, data keys and key create', async ({ systemPage, baseURL }) => {
+    const caps = await kmsCapabilities(systemSdk(systemPage, baseURL));
+    for (const op of FIXTURE_OPS) requireOffered(caps, op);
   });
 
   test('Backend status shows the backend type and status the server answers', async ({ systemPage, baseURL }) => {
     const sdk = systemSdk(systemPage, baseURL);
     const caps = await kmsCapabilities(sdk);
-    test.skip(!caps[STATUS_OP].enabled, 'the server does not offer backend status');
+    requireOffered(caps, STATUS_OP);
     const res = answerTo(systemPage, 'GET', STATUS_PATH);
     await openTools(systemPage);
     const r = await res;
@@ -210,13 +221,10 @@ test.describe('KMS Crypto tools (real server)', () => {
     await expect(systemPage.getByText(answer.status ?? '', { exact: true }).first()).toBeVisible();
   });
 
-  test('Hash shows the digest the server answers, or is withheld', async ({ systemPage, baseURL }) => {
+  test('Hash shows the digest the server answers', async ({ systemPage, baseURL }) => {
     const sdk = systemSdk(systemPage, baseURL);
     const caps = await kmsCapabilities(sdk);
-    if (!caps[HASH_OP].enabled) {
-      await expectWithheld(systemPage, 'Hash', caps[HASH_OP], 'POST', HASH_PATH);
-      return;
-    }
+    requireOffered(caps, HASH_OP);
     await openTools(systemPage);
     await systemPage.getByLabel('Data to hash', { exact: true }).fill('real-server crypto tools');
     const r = await press(systemPage, 'Hash', 'POST', HASH_PATH);
@@ -227,13 +235,10 @@ test.describe('KMS Crypto tools (real server)', () => {
     await expect(systemPage.getByTestId('hash-digest')).toHaveText(b64Hex(answer.digest ?? ''));
   });
 
-  test('Random shows the bytes the server answers, or is withheld', async ({ systemPage, baseURL }) => {
+  test('Random shows the bytes the server answers', async ({ systemPage, baseURL }) => {
     const sdk = systemSdk(systemPage, baseURL);
     const caps = await kmsCapabilities(sdk);
-    if (!caps[RANDOM_OP].enabled) {
-      await expectWithheld(systemPage, 'Generate Random', caps[RANDOM_OP], 'POST', RANDOM_PATH);
-      return;
-    }
+    requireOffered(caps, RANDOM_OP);
     await openTools(systemPage);
     await systemPage.getByLabel('Byte count', { exact: true }).fill('16');
     const r = await press(systemPage, 'Generate Random', 'POST', RANDOM_PATH);
@@ -347,10 +352,8 @@ test.describe('KMS Crypto tools (real server)', () => {
   // the page shows the refusal, with no digest.
   test('a tenant administrator is refused every KMS route', async ({ adminPage, sdk }) => {
     const caps = await kmsCapabilities(sdk);
-    if (!caps[HASH_OP].enabled) {
-      await expectWithheld(adminPage, 'Hash', caps[HASH_OP], 'POST', HASH_PATH);
-      return;
-    }
+    // The route is offered; the tenant guard refuses the caller.
+    requireOffered(caps, HASH_OP);
     await openTools(adminPage);
     await adminPage.getByLabel('Data to hash', { exact: true }).fill('real-server crypto tools');
     const r = await press(adminPage, 'Hash', 'POST', HASH_PATH);
@@ -359,17 +362,11 @@ test.describe('KMS Crypto tools (real server)', () => {
     await expectRefusal(adminPage, r, 'Hash failed', 'hash-digest');
   });
 
-  test('Data key is withheld when the server does not offer it', async ({ systemPage, baseURL }) => {
-    const sdk = systemSdk(systemPage, baseURL);
-    const caps = await kmsCapabilities(sdk);
-    test.skip(caps[DATA_KEY_OP].enabled, 'the server offers data keys');
-    await expectWithheld(systemPage, 'Generate Data Key', caps[DATA_KEY_OP], 'POST', DATA_KEY_PATH);
-  });
-
   test('Data key shows both keys the server answers under a created key', async ({ systemPage, baseURL }) => {
     const sdk = systemSdk(systemPage, baseURL);
     const caps = await kmsCapabilities(sdk);
-    test.skip(!caps[DATA_KEY_OP].enabled || !caps[CREATE_KEY_OP].enabled, 'data keys or key create not offered');
+    requireOffered(caps, DATA_KEY_OP);
+    requireOffered(caps, CREATE_KEY_OP);
     const made: string[] = [];
     try {
       const kek = await createKey(sdk, KEK, WRAP_USAGE, made);
@@ -390,7 +387,7 @@ test.describe('KMS Crypto tools (real server)', () => {
   test('Data key shows the server refusal for a key it does not hold', async ({ systemPage, baseURL }) => {
     const sdk = systemSdk(systemPage, baseURL);
     const caps = await kmsCapabilities(sdk);
-    test.skip(!caps[DATA_KEY_OP].enabled, 'the server does not offer data keys');
+    requireOffered(caps, DATA_KEY_OP);
     await openTools(systemPage);
     await systemPage.getByLabel('Key encryption key name', { exact: true }).fill(unknownKey(KEK));
     const r = await press(systemPage, 'Generate Data Key', 'POST', DATA_KEY_PATH);
@@ -398,17 +395,11 @@ test.describe('KMS Crypto tools (real server)', () => {
     await expectRefusal(systemPage, r, 'Data key failed', 'data-key-plaintext');
   });
 
-  test('Wrapped data key is withheld when the server does not offer it', async ({ systemPage, baseURL }) => {
-    const sdk = systemSdk(systemPage, baseURL);
-    const caps = await kmsCapabilities(sdk);
-    test.skip(caps[WRAPPED_OP].enabled, 'the server offers wrapped data keys');
-    await expectWithheld(systemPage, 'Generate Wrapped Key', caps[WRAPPED_OP], 'POST', WRAPPED_PATH);
-  });
-
   test('Wrapped data key shows what the server answers under a created key', async ({ systemPage, baseURL }) => {
     const sdk = systemSdk(systemPage, baseURL);
     const caps = await kmsCapabilities(sdk);
-    test.skip(!caps[WRAPPED_OP].enabled || !caps[CREATE_KEY_OP].enabled, 'wrapped data keys or key create not offered');
+    requireOffered(caps, WRAPPED_OP);
+    requireOffered(caps, CREATE_KEY_OP);
     const made: string[] = [];
     try {
       const wrapping = await createKey(sdk, WRAPPING_KEY, WRAP_USAGE, made);
@@ -427,7 +418,7 @@ test.describe('KMS Crypto tools (real server)', () => {
   test('Wrapped data key shows the server refusal for a key it does not hold', async ({ systemPage, baseURL }) => {
     const sdk = systemSdk(systemPage, baseURL);
     const caps = await kmsCapabilities(sdk);
-    test.skip(!caps[WRAPPED_OP].enabled, 'the server does not offer wrapped data keys');
+    requireOffered(caps, WRAPPED_OP);
     await openTools(systemPage);
     await systemPage.getByLabel('Wrapping key name', { exact: true }).fill(unknownKey(WRAPPING_KEY));
     const r = await press(systemPage, 'Generate Wrapped Key', 'POST', WRAPPED_PATH);
