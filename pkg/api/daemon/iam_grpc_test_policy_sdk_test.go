@@ -25,9 +25,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestIAMGRPCTestPolicySDK: a Go SDK client that sets policy_name on the
-// gRPC TestPolicy request reaches the daemon over TLS with the policy name,
-// and gets the case's decision back, not InvalidArgument.
+// TestIAMGRPCTestPolicySDK: a Go SDK client's gRPC TestPolicy request
+// reaches the daemon over TLS and gets the case's decision back.
 func TestIAMGRPCTestPolicySDK(t *testing.T) {
 	policy := &recordingPolicyClient{result: sdkiam.TestCaseResult{
 		ActualResult: sdkiam.EffectAllow, MatchedRule: "allow-read", EvaluationTimeNs: 1200,
@@ -35,7 +34,7 @@ func TestIAMGRPCTestPolicySDK(t *testing.T) {
 	client := iamOperatorGRPCClient(t, NewIAMGRPCService(slog.Default(), policyOnlyIAMClient{policy: policy}, nil))
 
 	resp, err := client.TestPolicy(operatorContext(), &platformv1.TestIAMPolicyRequest{
-		TenantId: "acme", PolicyName: "readers", SubjectId: "alice",
+		TenantId: "acme", SubjectId: "alice",
 		Roles: []string{"reader"}, Action: "read", Resource: "doc/1",
 		Context: map[string]string{"ip": "198.51.100.1"},
 	})
@@ -43,7 +42,6 @@ func TestIAMGRPCTestPolicySDK(t *testing.T) {
 	assert.True(t, resp.GetAllowed())
 	assert.Equal(t, "allow-read", resp.GetMatchedRule())
 	require.NotNil(t, policy.got)
-	assert.Equal(t, "readers", policy.got.PolicyName)
 	require.Len(t, policy.got.TestCases, 1)
 	assert.Equal(t, "alice", policy.got.TestCases[0].Subject.ID)
 
@@ -51,7 +49,7 @@ func TestIAMGRPCTestPolicySDK(t *testing.T) {
 		empty := &recordingPolicyClient{noResult: true}
 		c := iamOperatorGRPCClient(t, NewIAMGRPCService(slog.Default(), policyOnlyIAMClient{policy: empty}, nil))
 		resp, err := c.TestPolicy(operatorContext(), &platformv1.TestIAMPolicyRequest{
-			TenantId: "acme", PolicyName: "readers", SubjectId: "alice",
+			TenantId: "acme", SubjectId: "alice",
 			Action: "read", Resource: "doc/1",
 		})
 		require.Error(t, err)

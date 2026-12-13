@@ -1685,10 +1685,6 @@ func (s *IAMGRPCService) TestPolicy(ctx context.Context, req *platformv1.TestIAM
 	if req.GetResource() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "resource"}.Error())
 	}
-	// The IAM service runs test cases against one named policy.
-	if req.GetPolicyName() == "" {
-		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "policy_name"}.Error())
-	}
 
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
@@ -1712,7 +1708,6 @@ func (s *IAMGRPCService) TestPolicy(ctx context.Context, req *platformv1.TestIAM
 	}
 
 	sdkReq := &sdkiam.TestPolicyRequest{
-		PolicyName: req.GetPolicyName(),
 		TestCases: []sdkiam.TestCase{
 			{
 				Name: "check",
@@ -1753,7 +1748,7 @@ func (s *IAMGRPCService) TestPolicy(ctx context.Context, req *platformv1.TestIAM
 	if noDecision != nil {
 		// The reason can carry upstream text: log it; the client gets the
 		// fixed message from GRPCStatus.
-		s.logger.Error("policy test returned no decision", "reason", noDecision.Reason, "tenant_id", req.GetTenantId(), "policy_name", req.GetPolicyName())
+		s.logger.Error("policy test returned no decision", "reason", noDecision.Reason, "tenant_id", req.GetTenantId())
 		return nil, *noDecision
 	}
 	first := resp.Results[0]

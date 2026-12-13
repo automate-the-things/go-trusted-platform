@@ -59,21 +59,16 @@
   `GetKeyVersions` and `BackendStatus` on the webservice KMS routes; key
   version paging and import of exportable or deletion-protected keys are
   refused as InvalidArgument (#1948). See docs/kms/api.md §2.
-- BREAKING (IAM, #2054): a policy test now names the policy it runs against.
-  `policy_name` is required on `POST /api/v1/iam/tenants/{tenant}/policies/test`
-  and on the gRPC `TestIAMPolicyRequest`; a request without it is refused as
-  400 / `InvalidArgument` before it reaches the IAM service, which evaluates a
-  test case against one named policy and already refused a request without a
-  policy name, so such a request never received a decision before either. The
-  gRPC `TestPolicy` answers a named test `Unimplemented`: its IAM service has
-  no named-policy evaluation, and it no longer answers with an overall
-  permission check. To upgrade, send the policy's name: REST and gRPC callers
-  set `policy_name`; Go SDK callers switch to the new
-  `iam.Client.TestNamedPolicyDomain(ctx, tenantID, policyName, subjectID, ...)`
-  (`TestPolicyDomain` keeps its signature and compiles, but is deprecated and
-  returns `ErrPolicyNameRequired` without a call); JavaScript SDK callers set `policyName` on
-  `testPolicy` (refused locally with `MISSING_POLICY_NAME` otherwise), and
-  `platformctl iam policy test` takes `--policy <name>`. Policy create is
-  unchanged: it still takes the required `name`. A test that yields no
-  decision now answers 500 / `Internal` with a fixed message; the upstream
-  reason is logged, not returned.
+- BREAKING (IAM, #2054): a REST policy test now names the policy it runs
+  against. `policy_name` is required on
+  `POST /api/v1/iam/tenants/{tenant}/policies/test`; a request without it is
+  refused as 400 before it reaches the IAM service, which evaluates a test
+  case against one named policy and already refused a request without a
+  policy name. JavaScript SDK callers set `policyName` on `testPolicy`
+  (refused locally with `MISSING_POLICY_NAME` otherwise). The gRPC
+  `TestIAMPolicyRequest`, the Go SDK `TestPolicyDomain` and
+  `platformctl iam policy test` are unchanged. The gRPC `TestPolicy` of the
+  IAM service without named-policy evaluation answers `Unimplemented`
+  instead of an overall permission check. A test that yields no decision
+  now answers 500 / `Internal` with a fixed message; the upstream reason is
+  logged, not returned.

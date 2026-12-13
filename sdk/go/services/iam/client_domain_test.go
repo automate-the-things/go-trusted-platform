@@ -16,7 +16,6 @@ package iam
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 
 	"google.golang.org/grpc"
@@ -42,43 +41,21 @@ func (f *fakeIAMServiceClient) TestPolicy(_ context.Context, in *platformv1.Test
 	return &platformv1.TestIAMPolicyResponse{Allowed: true}, nil
 }
 
-// TestClient_TestPolicyDomain_DeprecatedRefusesWithoutRPC: the
-// pre-policy-name signature still compiles, sends nothing and names the
-// method to use instead.
-func TestClient_TestPolicyDomain_DeprecatedRefusesWithoutRPC(t *testing.T) {
-	fake := &fakeIAMServiceClient{}
-	_, err := NewClientFromGRPC(fake).TestPolicyDomain(context.Background(), "acme", "alice",
-		[]string{"reader"}, nil, "read", "doc/1", nil)
-	var want *ErrPolicyNameRequired
-	if !errors.As(err, &want) {
-		t.Fatalf("err = %v, want *ErrPolicyNameRequired", err)
-	}
-	if !strings.Contains(err.Error(), "TestNamedPolicyDomain") {
-		t.Errorf("err = %q, want it to name TestNamedPolicyDomain", err)
-	}
-	if fake.testReq != nil {
-		t.Error("TestPolicyDomain must not send an RPC")
-	}
-}
-
-// TestClient_TestNamedPolicyDomain_ContextNotSubjectAttributes: the policy
-// name is sent, and request context goes in Context only. The daemon
+// TestClient_TestPolicyDomain_ContextNotSubjectAttributes: request context
+// goes in Context only. The daemon
 // builds the simulated subject from Attributes, so copying context there
 // would let a subject-attribute rule match a value supplied only as
 // request context.
-func TestClient_TestNamedPolicyDomain_ContextNotSubjectAttributes(t *testing.T) {
+func TestClient_TestPolicyDomain_ContextNotSubjectAttributes(t *testing.T) {
 	fake := &fakeIAMServiceClient{}
 	reqCtx := map[string]string{"ip": "198.51.100.1", "department": "ops"}
 
-	if _, err := NewClientFromGRPC(fake).TestNamedPolicyDomain(context.Background(), "acme", "readers", "alice",
+	if _, err := NewClientFromGRPC(fake).TestPolicyDomain(context.Background(), "acme", "alice",
 		[]string{"reader"}, nil, "read", "doc/1", reqCtx); err != nil {
-		t.Fatalf("TestNamedPolicyDomain: %v", err)
+		t.Fatalf("TestPolicyDomain: %v", err)
 	}
 	if fake.testReq == nil {
 		t.Fatal("TestPolicy was not called")
-	}
-	if got := fake.testReq.GetPolicyName(); got != "readers" {
-		t.Errorf("PolicyName = %q, want %q: the daemon rejects a test request without one", got, "readers")
 	}
 	if got := fake.testReq.GetContext(); len(got) != 2 || got["ip"] != "198.51.100.1" || got["department"] != "ops" {
 		t.Errorf("Context = %v, want %v", got, reqCtx)

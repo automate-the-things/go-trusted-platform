@@ -55,30 +55,16 @@ type policyOnlyIAMClient struct {
 
 func (c policyOnlyIAMClient) Policy() sdkiam.PolicyClient { return c.policy }
 
-// TestIAMGRPCTestPolicyPolicyName: the IAM service runs test cases against
-// one named policy, so the gRPC TestPolicy requires policy_name and forwards
-// it; allowed is the case's actual effect, not whether it met an expectation.
-func TestIAMGRPCTestPolicyPolicyName(t *testing.T) {
+// TestIAMGRPCTestPolicyActualEffect: allowed is the case's actual effect, not whether it met an expectation.
+func TestIAMGRPCTestPolicyActualEffect(t *testing.T) {
 	ctx := context.WithValue(context.Background(), ContextKeyIdentity, &auth.Identity{TenantID: "acme"})
 	base := func() *platformv1.TestIAMPolicyRequest {
 		return &platformv1.TestIAMPolicyRequest{
-			TenantId: "acme", SubjectId: "alice", Action: "read", Resource: "doc/1", PolicyName: "readers",
+			TenantId: "acme", SubjectId: "alice", Action: "read", Resource: "doc/1",
 		}
 	}
 
-	t.Run("missing policy_name is InvalidArgument", func(t *testing.T) {
-		policy := &recordingPolicyClient{}
-		svc := NewIAMGRPCService(slog.Default(), policyOnlyIAMClient{policy: policy}, nil)
-		req := base()
-		req.PolicyName = ""
-		resp, err := svc.TestPolicy(ctx, req)
-		assert.Equal(t, codes.InvalidArgument, status.Code(err))
-		assert.ErrorContains(t, err, "policy_name")
-		assert.Nil(t, resp)
-		assert.Nil(t, policy.got, "no test may run without a policy name")
-	})
-
-	t.Run("policy_name is forwarded and the actual effect decides", func(t *testing.T) {
+	t.Run("the actual effect decides", func(t *testing.T) {
 		policy := &recordingPolicyClient{result: sdkiam.TestCaseResult{
 			Passed: true, ActualResult: sdkiam.EffectDeny, MatchedRule: "deny-all",
 		}}
@@ -86,7 +72,6 @@ func TestIAMGRPCTestPolicyPolicyName(t *testing.T) {
 		resp, err := svc.TestPolicy(ctx, base())
 		require.NoError(t, err)
 		require.NotNil(t, policy.got)
-		assert.Equal(t, "readers", policy.got.PolicyName)
 		assert.False(t, resp.GetAllowed(), "a passing deny case is denied")
 		assert.Equal(t, "deny-all", resp.GetMatchedRule())
 	})
@@ -99,7 +84,7 @@ func TestIAMGRPCTestPolicyPolicyName(t *testing.T) {
 func TestIAMGRPCTestPolicyNoDecision(t *testing.T) {
 	ctx := context.WithValue(context.Background(), ContextKeyIdentity, &auth.Identity{TenantID: "acme"})
 	req := &platformv1.TestIAMPolicyRequest{
-		TenantId: "acme", SubjectId: "alice", Action: "read", Resource: "doc/1", PolicyName: "readers",
+		TenantId: "acme", SubjectId: "alice", Action: "read", Resource: "doc/1",
 	}
 	cases := map[string]*recordingPolicyClient{
 		"empty results":  {noResult: true},

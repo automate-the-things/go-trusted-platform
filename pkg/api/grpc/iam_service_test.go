@@ -1622,31 +1622,9 @@ func TestIAMGRPCService_ValidatePolicy_MissingSpec(t *testing.T) {
 	}
 }
 
-// A named policy test is answered Unimplemented: the service cannot
-// evaluate one named policy, and an overall permission check is not one.
+// A policy test is answered Unimplemented: the service cannot evaluate
+// one named policy, and an overall permission check is not one.
 func TestIAMGRPCService_TestPolicy_Unimplemented(t *testing.T) {
-	service, mock := newTestIAMService()
-	ctx := context.Background()
-
-	req := &platformv1.TestIAMPolicyRequest{
-		TenantId:   "tenant-1",
-		PolicyName: "deny-all",
-		SubjectId:  "user-123",
-		Action:     "read",
-		Resource:   "documents/123",
-	}
-
-	_, err := service.TestPolicy(ctx, req)
-	st, _ := status.FromError(err)
-	if st.Code() != codes.Unimplemented {
-		t.Errorf("Expected Unimplemented, got %v (%v)", st.Code(), err)
-	}
-	if mock.checkPermissionCalls != 0 {
-		t.Errorf("CheckPermission must not be called, got %d calls", mock.checkPermissionCalls)
-	}
-}
-
-func TestIAMGRPCService_TestPolicy_MissingPolicyName(t *testing.T) {
 	service, mock := newTestIAMService()
 	ctx := context.Background()
 
@@ -1659,8 +1637,8 @@ func TestIAMGRPCService_TestPolicy_MissingPolicyName(t *testing.T) {
 
 	_, err := service.TestPolicy(ctx, req)
 	st, _ := status.FromError(err)
-	if st.Code() != codes.InvalidArgument {
-		t.Errorf("Expected InvalidArgument, got %v (%v)", st.Code(), err)
+	if st.Code() != codes.Unimplemented {
+		t.Errorf("Expected Unimplemented, got %v (%v)", st.Code(), err)
 	}
 	if mock.checkPermissionCalls != 0 {
 		t.Errorf("CheckPermission must not be called, got %d calls", mock.checkPermissionCalls)
