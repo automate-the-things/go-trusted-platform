@@ -145,7 +145,8 @@ message EnrolVPNPeerResponse {
 }
 
 message ListVPNPeersRequest {
-  // tenant_id limits the list to one tenant. Empty lists every tenant.
+  // tenant_id is the one tenant to list; it is required. An empty tenant_id is
+  // refused with InvalidArgument: no list returns every tenant.
   string tenant_id = 1;
 }
 
@@ -194,7 +195,8 @@ message DeleteVPNPosturePolicyRequest {
 message DeleteVPNPosturePolicyResponse {}
 
 message ListVPNPosturePoliciesRequest {
-  // tenant_id limits the list to one tenant. Empty lists every tenant.
+  // tenant_id is the one tenant to list; it is required. An empty tenant_id is
+  // refused with InvalidArgument: no list returns every tenant.
   string tenant_id = 1;
 }
 

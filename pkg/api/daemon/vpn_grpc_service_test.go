@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -204,7 +205,13 @@ func TestVPNGRPCService_RefusesCrossTenantCaller(t *testing.T) {
 	for name, call := range calls {
 		for _, tenant := range []string{"globex", ""} {
 			t.Run(name+"/tenant="+tenant, func(t *testing.T) {
-				assert.Equal(t, codes.PermissionDenied, status.Code(call(tenant)))
+				want := codes.PermissionDenied
+				if tenant == "" && strings.HasPrefix(name, "List") {
+					// #2421: a list with no tenant is InvalidArgument for a
+					// tenant-bound caller, as for the unbound operator.
+					want = codes.InvalidArgument
+				}
+				assert.Equal(t, want, status.Code(call(tenant)))
 			})
 		}
 	}
@@ -428,6 +435,38 @@ func TestBuildVPNControlPlaneFrom_UnstartedFactory(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, buildVPNControlPlaneFrom(context.Background(), factory, logging.DefaultLogger()),
 		"a factory without a started platform store has no control plane")
+}
+
+
+// The default deployment: a started factory with the embedded transport, as
+// the daemon builds it. The control plane opens its store through the
+// factory's SDK client (the one with the embedded qrdb wiring) and serves
+// tenant lists.
+func TestBuildVPNControlPlaneFrom_EmbeddedFactory(t *testing.T) {
+	ctx := context.Background()
+	factory, err := quicbaas.NewFactory(quicbaas.TestConfig(t), logging.DefaultLogger(), nil)
+	require.NoError(t, err)
+	require.NoError(t, factory.Start(ctx))
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		assert.NoError(t, factory.Stop(stopCtx))
+	})
+
+	service := buildVPNControlPlaneFrom(ctx, factory, logging.DefaultLogger())
+	require.NotNil(t, service, "the embedded daemon has a vpn control plane")
+
+	server := NewVPNGRPCService(logging.DefaultLogger(), service)
+	for _, tenant := range []string{"acme", "globex"} {
+		_, err := server.EnrolPeer(operatorContext(), &platformv1.EnrolVPNPeerRequest{
+			Peer: &platformv1.VPNPeer{TenantId: tenant, DeviceId: "laptop-1"},
+		})
+		require.NoError(t, err, "enrol in %s", tenant)
+	}
+	listed, err := server.ListPeers(operatorContext(), &platformv1.ListVPNPeersRequest{TenantId: "acme"})
+	require.NoError(t, err)
+	require.Len(t, listed.GetPeers(), 1)
+	assert.Equal(t, "acme", listed.GetPeers()[0].GetTenantId())
 }
 
 // vpnFakeSDK is an SDK client whose DataStore returns store or err; every

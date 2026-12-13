@@ -46,7 +46,7 @@ func (r *ToolRegistry) registerVPNTools() {
 	tenant := vpnStringProperty("Tenant ID")
 	device := vpnStringProperty("Device ID of the peer")
 	policyName := vpnStringProperty("Posture policy name ([A-Za-z0-9_.-], at most 64 characters)")
-	tenantFilter := vpnStringProperty("Limit the list to one tenant; omit for every tenant")
+	tenantFilter := vpnStringProperty("The tenant to list; required, since no list returns every tenant")
 
 	r.addTool(mcpwire.ToolDefinition{
 		Name: "vpn_peer_enrol",

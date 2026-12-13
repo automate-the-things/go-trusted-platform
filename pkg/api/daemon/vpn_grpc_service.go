@@ -18,6 +18,7 @@ import (
 	"errors"
 	"maps"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -84,12 +85,52 @@ func buildVPNControlPlane(config *Config, logger *logging.Logger) *vpn.Service {
 // reads back the records the factory's legacy client holds from before the
 // indexed DAO. A factory without a started legacy client has no platform
 // store, so there is no control plane.
+// buildVPNControlPlaneFrom opens the VPN store through the factory: on an
+// embedded daemon the in-process qrdb node's own client, whose transport
+// carries the index service the tenant index needs, else the factory's SDK
+// client. It reads back the records the factory's legacy client holds from
+// before the indexed DAO. A factory without a started legacy client has no
+// platform store, so there is no control plane.
+// vpnStoreSource opens the qrdb KV store the VPN DAOs are built over.
+type vpnStoreSource interface {
+	DataStore() (quicbaassdk.QRDBKVStore, error)
+}
+
+// qrdbNodeStore is the KV store of the embedded qrdb node's own client. The
+// SDK's embedded qrdb wiring carries no index service, so a DAO with a
+// declared index fails over it; the node client's transport has one.
+type qrdbNodeStore struct {
+	client *qrdbsdk.Client
+}
+
+// DataStore returns the node client's KV store.
+func (n qrdbNodeStore) DataStore() (quicbaassdk.QRDBKVStore, error) {
+	return n.client.KVStore(), nil
+}
+
+// vpnStoreSourceOf picks the store the VPN control plane opens: the embedded
+// qrdb node's client when the factory runs the embedded server, else the
+// factory's SDK client. It is nil when neither is available.
+func vpnStoreSourceOf(factory *quicbaas.Factory) vpnStoreSource {
+	if es := factory.EmbeddedServer(); es != nil {
+		if srv := es.Server(); srv != nil {
+			if node := srv.GetQRDBNodeClient(); node != nil {
+				return qrdbNodeStore{client: node}
+			}
+		}
+	}
+	if sdk := factory.SDK(); sdk != nil {
+		return sdk
+	}
+	return nil
+}
+
 func buildVPNControlPlaneFrom(ctx context.Context, factory *quicbaas.Factory, logger *logging.Logger) *vpn.Service {
 	legacy := factory.Client()
 	if legacy == nil {
 		return nil
 	}
-	return buildVPNControlPlaneOn(ctx, factory.SDK(), legacy, logger)
+	return buildVPNControlPlaneOn(ctx, vpnStoreSourceOf(factory), legacy, logger)
 }
 
 // buildVPNControlPlaneOn builds the VPN control plane over the qrdb KV store
@@ -97,7 +138,7 @@ func buildVPNControlPlaneFrom(ctx context.Context, factory *quicbaas.Factory, lo
 // indexed DAO. A nil SDK client, a DataStore error or a failed read-back
 // leaves the control plane nil with the logged error: there is no fallback to
 // the platform Storage path.
-func buildVPNControlPlaneOn(ctx context.Context, sdk quicbaassdk.Client, legacy quicbaas.Storage, logger *logging.Logger) *vpn.Service {
+func buildVPNControlPlaneOn(ctx context.Context, sdk vpnStoreSource, legacy quicbaas.Storage, logger *logging.Logger) *vpn.Service {
 	if sdk == nil {
 		logger.Error(&vpn.ErrMissingDependency{Name: "the platform quicbaas SDK client"}, "vpn control plane unavailable")
 		return nil
@@ -164,12 +205,14 @@ func (s *VPNGRPCService) ListPeers(ctx context.Context, req *platformv1.ListVPNP
 	if err := s.requireBackend(); err != nil {
 		return nil, err
 	}
+	// An empty tenant is InvalidArgument for every caller, before the tenant
+	// check: no tenant-scoped API lists every tenant (#2421).
+	if err := requireListTenant(req.GetTenantId()); err != nil {
+		return nil, err
+	}
 	if err := authorizeVPNTenant(ctx, req.GetTenantId()); err != nil {
 		return nil, err
 	}
-	// An empty tenant is refused by the backend (InvalidArgument), even for
-	// the unbound local operator: no tenant-scoped API lists every tenant
-	// (#2421).
 	peers, err := s.backend.ListPeers(ctx, req.GetTenantId())
 	if err != nil {
 		s.logger.Error(err, "vpn peer list failed")
@@ -287,11 +330,12 @@ func (s *VPNGRPCService) ListPosturePolicies(ctx context.Context, req *platformv
 	if err := s.requireBackend(); err != nil {
 		return nil, err
 	}
+	if err := requireListTenant(req.GetTenantId()); err != nil {
+		return nil, err
+	}
 	if err := authorizeVPNTenant(ctx, req.GetTenantId()); err != nil {
 		return nil, err
 	}
-	// An empty tenant is refused by the backend (InvalidArgument), even for
-	// the unbound local operator (#2421).
 	policies, err := s.backend.ListPosturePolicies(ctx, req.GetTenantId())
 	if err != nil {
 		s.logger.Error(err, "vpn posture policy list failed")
@@ -343,6 +387,16 @@ func vpnErrToGRPC(err error) error {
 // A bound caller with no tenant is refused outright, so "" never matches ""
 // and an unbound tenant never reaches the backend.
 // Every other case defers to authorizeIAMTenant.
+// requireListTenant refuses the empty tenant of a list request with
+// InvalidArgument, the same answer for a tenant-bound caller as for the
+// unbound local operator (#2421).
+func requireListTenant(tenant string) error {
+	if tenant == "" {
+		return vpnErrToGRPC(&vpn.ErrInvalidArgument{Field: "tenant_id", Reason: "is required"})
+	}
+	return nil
+}
+
 func authorizeVPNTenant(ctx context.Context, requested string) error {
 	if caller, bound := callerTenant(ctx); bound && caller == "" {
 		return status.Error(codes.PermissionDenied, "vpn: caller is not bound to a tenant")

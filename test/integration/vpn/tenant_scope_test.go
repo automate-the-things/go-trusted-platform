@@ -36,15 +36,17 @@ type tenantScopeFixture struct {
 }
 
 // newTenantScopeFixture enrols the two tenants' records through the CLI and
-// removes them when the test ends. It skips on a node without a vpn control
-// plane, and when the CLI context cannot write a second tenant (a context
-// bound to the harness tenant), since the scope cannot then be seeded.
+// removes them when the test ends. The CLI runs as the unbound local operator
+// over the daemon's Unix socket, so it can seed both tenants. The tests need a
+// configured vpn control plane: a node without one, or a store that fails,
+// fails the test, so the isolation assertions always run. Only a build
+// without the policy engine (no opa tag) leaves the posture-policy half out.
 func newTenantScopeFixture(t *testing.T, ctx context.Context) *tenantScopeFixture {
 	t.Helper()
 
 	cli := NewCLIAdapter()
 	if err := cli.Setup(ctx); err != nil {
-		t.Skipf("CLI adapter unavailable: %v", err)
+		t.Fatalf("CLI adapter unavailable: %v", err)
 	}
 	t.Cleanup(func() { _ = cli.Teardown() })
 
@@ -60,8 +62,8 @@ func newTenantScopeFixture(t *testing.T, ctx context.Context) *tenantScopeFixtur
 
 	cctx, cancel := ShortContext(ctx)
 	defer cancel()
-	if _, err := cli.ListPeers(cctx, f.tenantA); IsNotConfigured(err) {
-		t.Skipf("node runs no vpn control plane: %v", err)
+	if _, err := cli.ListPeers(cctx, f.tenantA); err != nil {
+		t.Fatalf("CLI peer list --tenant %s: %v (the tenant-scope checks need a configured vpn control plane)", f.tenantA, err)
 	}
 
 	t.Cleanup(func() {
@@ -73,11 +75,10 @@ func newTenantScopeFixture(t *testing.T, ctx context.Context) *tenantScopeFixtur
 		_ = cli.DeletePosturePolicy(cctx, f.tenantB, f.policyB)
 	})
 
-	if _, err := cli.EnrolPeer(cctx, f.tenantA, f.deviceA, nil); err != nil {
-		t.Fatalf("CLI EnrolPeer in %s: %v", f.tenantA, err)
-	}
-	if _, err := cli.EnrolPeer(cctx, f.tenantB, f.deviceB, nil); err != nil {
-		t.Skipf("CLI context cannot enrol in a second tenant %s: %v", f.tenantB, err)
+	for _, seed := range []struct{ tenant, device string }{{f.tenantA, f.deviceA}, {f.tenantB, f.deviceB}} {
+		if _, err := cli.EnrolPeer(cctx, seed.tenant, seed.device, nil); err != nil {
+			t.Fatalf("CLI EnrolPeer in %s: %v", seed.tenant, err)
+		}
 	}
 
 	_, err := cli.SetPosturePolicy(cctx, f.tenantA, f.policyA, testPostureModule)
@@ -87,12 +88,19 @@ func newTenantScopeFixture(t *testing.T, ctx context.Context) *tenantScopeFixtur
 			t.Fatalf("CLI SetPosturePolicy in %s: %v", f.tenantB, err)
 		}
 		f.policiesConfigured = true
-	case IsNotConfigured(err):
-		t.Logf("build stores no posture policies (%v); policy scope not checked", err)
+	case isPolicyEngineUnavailable(err):
+		t.Logf("build has no policy engine (%v); policy scope not checked", err)
 	default:
 		t.Fatalf("CLI SetPosturePolicy in %s: %v", f.tenantA, err)
 	}
 	return f
+}
+
+// isPolicyEngineUnavailable reports whether err is the refusal of a build
+// without the policy engine (vpn.ErrPolicyEngineUnavailable), and not some
+// other unavailable store.
+func isPolicyEngineUnavailable(err error) bool {
+	return matches(err, []string{"the policy engine is unavailable"})
 }
 
 // listsPolicy reports whether policies holds the named policy.

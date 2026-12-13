@@ -710,7 +710,8 @@ func (x *EnrolVPNPeerResponse) GetPeer() *VPNPeer {
 
 type ListVPNPeersRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// tenant_id limits the list to one tenant. Empty lists every tenant.
+	// tenant_id is the one tenant to list; it is required. An empty tenant_id is
+	// refused with InvalidArgument: no list returns every tenant.
 	TenantId      string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1248,7 +1249,8 @@ func (*DeleteVPNPosturePolicyResponse) Descriptor() ([]byte, []int) {
 
 type ListVPNPosturePoliciesRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// tenant_id limits the list to one tenant. Empty lists every tenant.
+	// tenant_id is the one tenant to list; it is required. An empty tenant_id is
+	// refused with InvalidArgument: no list returns every tenant.
 	TenantId      string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

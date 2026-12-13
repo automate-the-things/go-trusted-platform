@@ -67,9 +67,10 @@ export class VPNService extends BaseService {
   }
 
   /**
-   * List the enrolled peers of one tenant, or of every tenant
+   * List the enrolled peers of one tenant. No call lists every tenant.
    *
-   * @param tenantId - The tenant; empty or omitted lists every tenant
+   * @param tenantId - The tenant; omitted, the server uses the caller's tenant,
+   *   and refuses the request (400) for a caller bound to no tenant
    * @returns The enrolled peers
    */
   async listPeers(tenantId?: string): Promise<ApiResponse<ListVPNPeersResponse>> {
@@ -158,9 +159,10 @@ export class VPNService extends BaseService {
   }
 
   /**
-   * List the posture policies of one tenant, or of every tenant
+   * List the posture policies of one tenant. No call lists every tenant.
    *
-   * @param tenantId - The tenant; empty or omitted lists every tenant
+   * @param tenantId - The tenant; omitted, the server uses the caller's tenant,
+   *   and refuses the request (400) for a caller bound to no tenant
    * @returns The policies
    */
   async listPosturePolicies(

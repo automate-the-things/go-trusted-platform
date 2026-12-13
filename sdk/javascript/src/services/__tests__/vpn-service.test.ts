@@ -87,7 +87,7 @@ describe('VPNService', () => {
       expect(mockClient.get).toHaveBeenCalledWith('/v1/vpn/peers?tenant_id=acme');
     });
 
-    it('leaves the tenant filter off to list every tenant', async () => {
+    it('leaves the tenant filter off for the server to use the caller tenant', async () => {
       vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: { peers: [] } });
 
       await service.listPeers();
@@ -227,7 +227,7 @@ describe('VPNService', () => {
       expect(mockClient.get).toHaveBeenCalledWith('/v1/vpn/posture-policies?tenant_id=acme');
     });
 
-    it('leaves the tenant filter off to list every tenant', async () => {
+    it('leaves the tenant filter off for the server to use the caller tenant', async () => {
       vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: { policies: [] } });
 
       await service.listPosturePolicies();
