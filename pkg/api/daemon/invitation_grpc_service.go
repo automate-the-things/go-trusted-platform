@@ -190,7 +190,6 @@ func invitationToProto(inv *entities.Invitation) *platformv1.Invitation {
 	return out
 }
 
-
 // invitationReadToProto converts inv for a read (GetInvitation,
 // ListInvitations): the token is a redeemable credential, owner invitations
 // included, so it is returned on issuance only and never to a reader of the
