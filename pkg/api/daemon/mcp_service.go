@@ -2074,7 +2074,7 @@ func (p *MCPServiceProvider) KMSCreateKey(ctx context.Context, req *mcp.KMSCreat
 	}
 
 	// Generate the key
-	resp, err := p.kmsService.GenerateKey(ctx, genReq)
+	resp, err := p.kmsService.GenerateKey(serviceTenant(ctx), genReq)
 	if err != nil {
 		return nil, ErrKMSOperationFailed{Operation: "CreateKey", Cause: err}
 	}
@@ -2098,7 +2098,7 @@ func (p *MCPServiceProvider) KMSDeleteKey(ctx context.Context, keyID string) err
 		return ErrKMSInvalidParameter{Parameter: "key_id", Reason: "key ID is required"}
 	}
 
-	_, err := p.kmsService.DeleteKey(ctx, &baasservice.DeleteKeyRequest{
+	_, err := p.kmsService.DeleteKey(serviceTenant(ctx), &baasservice.DeleteKeyRequest{
 		KeyID: keyID,
 	})
 	if err != nil {
@@ -2120,7 +2120,7 @@ func (p *MCPServiceProvider) KMSGetKey(ctx context.Context, keyID string, versio
 		return nil, ErrKMSInvalidParameter{Parameter: "key_id", Reason: "key ID is required"}
 	}
 
-	resp, err := p.kmsService.GetKey(ctx, &baasservice.GetKeyRequest{
+	resp, err := p.kmsService.GetKey(serviceTenant(ctx), &baasservice.GetKeyRequest{
 		KeyID:   keyID,
 		Version: version,
 	})
@@ -2142,7 +2142,7 @@ func (p *MCPServiceProvider) KMSListKeys(ctx context.Context, limit int, offset 
 		pageSize = 50
 	}
 
-	resp, err := p.kmsService.ListKeys(ctx, &baasservice.ListKeysRequest{
+	resp, err := p.kmsService.ListKeys(serviceTenant(ctx), &baasservice.ListKeysRequest{
 		Limit: pageSize,
 	})
 	if err != nil {
@@ -2167,7 +2167,7 @@ func (p *MCPServiceProvider) KMSRotateKey(ctx context.Context, keyID string) (in
 		return nil, ErrKMSInvalidParameter{Parameter: "key_id", Reason: "key ID is required"}
 	}
 
-	resp, err := p.kmsService.RotateKey(ctx, &baasservice.RotateKeyRequest{
+	resp, err := p.kmsService.RotateKey(serviceTenant(ctx), &baasservice.RotateKeyRequest{
 		KeyID: keyID,
 	})
 	if err != nil {
@@ -2202,7 +2202,7 @@ func (p *MCPServiceProvider) KMSEncrypt(ctx context.Context, req *mcp.KMSEncrypt
 		Nonce:     req.Nonce,
 	}
 
-	resp, err := p.cryptoService.Encrypt(ctx, encReq)
+	resp, err := p.cryptoService.Encrypt(serviceTenant(ctx), encReq)
 	if err != nil {
 		return nil, ErrKMSEncryptionFailed{KeyID: req.KeyID, Cause: err}
 	}
@@ -2235,7 +2235,7 @@ func (p *MCPServiceProvider) KMSDecrypt(ctx context.Context, req *mcp.KMSDecrypt
 		KeyVersion: uint64(req.KeyVersion),
 	}
 
-	resp, err := p.cryptoService.Decrypt(ctx, decReq)
+	resp, err := p.cryptoService.Decrypt(serviceTenant(ctx), decReq)
 	if err != nil {
 		return nil, ErrKMSDecryptionFailed{KeyID: req.KeyID, Cause: err}
 	}
@@ -2267,7 +2267,7 @@ func (p *MCPServiceProvider) KMSSign(ctx context.Context, req *mcp.KMSSignReques
 		PreHashed:     req.PreHashed,
 	}
 
-	resp, err := p.cryptoService.Sign(ctx, signReq)
+	resp, err := p.cryptoService.Sign(serviceTenant(ctx), signReq)
 	if err != nil {
 		return nil, ErrKMSSigningFailed{KeyID: req.KeyID, Cause: err}
 	}
@@ -2304,7 +2304,7 @@ func (p *MCPServiceProvider) KMSVerify(ctx context.Context, req *mcp.KMSVerifyRe
 		KeyVersion:    uint64(req.KeyVersion),
 	}
 
-	resp, err := p.cryptoService.Verify(ctx, verifyReq)
+	resp, err := p.cryptoService.Verify(serviceTenant(ctx), verifyReq)
 	if err != nil {
 		return nil, ErrKMSVerificationFailed{KeyID: req.KeyID, Cause: err}
 	}
@@ -2326,7 +2326,7 @@ func (p *MCPServiceProvider) KMSGenerateRandom(ctx context.Context, numBytes int
 
 	// The KMS answers, as it does for gRPC GenerateRandom; the SDK enforces
 	// its own size limit.
-	resp, err := p.cryptoService.GenerateRandom(ctx, &baasservice.GenerateRandomRequest{NumBytes: numBytes})
+	resp, err := p.cryptoService.GenerateRandom(serviceTenant(ctx), &baasservice.GenerateRandomRequest{NumBytes: numBytes})
 	if err != nil {
 		return nil, ErrKMSRandomGenerationFailed{Cause: err}
 	}
@@ -2374,7 +2374,7 @@ func (p *MCPServiceProvider) KMSGenerateDataKey(ctx context.Context, req *mcp.KM
 	}
 
 	// Generate the data key
-	resp, err := p.cryptoService.GenerateDataKey(ctx, genReq)
+	resp, err := p.cryptoService.GenerateDataKey(serviceTenant(ctx), genReq)
 	if err != nil {
 		return nil, ErrKMSDataKeyGenerationFailed{KeyID: req.KeyID, Cause: err}
 	}
@@ -2433,7 +2433,7 @@ func (p *MCPServiceProvider) KMSGenerateWrappedDataKey(ctx context.Context, req 
 	}
 
 	// Generate the wrapped data key
-	resp, err := p.cryptoService.GenerateWrappedDataKey(ctx, genReq)
+	resp, err := p.cryptoService.GenerateWrappedDataKey(serviceTenant(ctx), genReq)
 	if err != nil {
 		return nil, ErrKMSDataKeyGenerationFailed{KeyID: req.KeyID, Cause: err}
 	}
