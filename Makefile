@@ -3216,16 +3216,36 @@ test-race:
 # do there. coverage-merge merges the shards' profiles and applies the gate.
 # No -skip: `make coverage` ran every test, TEST_SKIP's quarantined ones too,
 # so the shards run the same tests it did (TestCoverageRunsTheTestsCoverageRan).
+# The package set is the coverage gate's, not test-race's: a package in
+# RACE_EXCLUDE (a tracked race) still counts toward the gate, so the shard
+# runs its share of those without -race (same tags, -covermode=atomic) and
+# appends their blocks, and a quarantine never shrinks the gate's denominator
+# (TestRaceCoverMeasuresRaceExcludedPackages). Discovery is fail-closed as in
+# RACE_PKGS_DISCOVER; the shards split the list the same way.
 test-race-cover: RACE_TAGS = $(COVERAGE_TAGS)
 test-race-cover:
 	@echo "Running unit tests under the race detector with coverage..."
 	@mkdir -p $(COVERAGE_DIR)
 	@set -e; \
-	$(RACE_PKGS_DISCOVER); \
+	pkgs=$$(go list -tags "$(RACE_TAGS)" ./pkg/... ./cmd/...); \
+	pkgs=$$(printf '%s\n' "$$pkgs" | grep -v -E "$(TEST_EXCLUDE)" || true); \
+	[ -n "$$pkgs" ] || { echo "$@: package discovery produced no packages" >&2; exit 1; }; \
+	pkgs=$$(printf '%s\n' $$pkgs $(TEST_UNIT_PKGS) | $(SHARD_PICK)); \
+	[ -n "$$pkgs" ] || { echo "$@: shard $(SHARD) of $(SHARDS) has no packages" >&2; exit 1; }; \
+	racepkgs=$$(printf '%s\n' $$pkgs | grep -v -E "$(RACE_EXCLUDE)" || true); \
+	plainpkgs=$$(printf '%s\n' $$pkgs | grep -E "$(RACE_EXCLUDE)" || true); \
 	raw=$(COVERAGE_DIR)/race-$(SHARD).raw; \
-	go test -race -covermode=atomic -coverprofile=$$raw -tags "$(RACE_TAGS)" -timeout 20m $$pkgs; \
+	rm -f $$raw $$raw.plain; \
+	if [ -n "$$racepkgs" ]; then \
+		go test -race -covermode=atomic -coverprofile=$$raw -tags "$(RACE_TAGS)" -timeout 20m $$racepkgs; \
+	fi; \
+	if [ -n "$$plainpkgs" ]; then \
+		echo "$@: RACE_EXCLUDE packages, measured without -race:" $$plainpkgs; \
+		go test -covermode=atomic -coverprofile=$$raw.plain -tags "$(RACE_TAGS)" -timeout 20m $$plainpkgs; \
+		if [ -f $$raw ]; then tail -n +2 $$raw.plain >> $$raw; else mv $$raw.plain $$raw; fi; \
+	fi; \
 	$(MAKE) --no-print-directory coverage-filter COVERAGE_RAW=$$raw COVERAGE_OUT=$(COVERAGE_DIR)/race-$(SHARD).out; \
-	rm -f $$raw
+	rm -f $$raw $$raw.plain
 
 .PHONY: coverage-filter
 ## coverage-filter: Keep only the lines of COVERAGE_RAW for the packages `make coverage` measures, into COVERAGE_OUT

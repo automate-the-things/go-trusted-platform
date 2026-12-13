@@ -181,6 +181,63 @@ func TestCoverageFilterFailsWhenGoListFails(t *testing.T) {
 	require.Contains(t, out, "go list of the coverage packages failed")
 }
 
+// TestRaceCoverMeasuresRaceExcludedPackages pins the review of #3101: a
+// package added to RACE_EXCLUDE (a tracked race) stays in the coverage gate's
+// denominator. test-race-cover runs it without -race, under the same tags and
+// -covermode=atomic, and its blocks land in the shard's profile beside the
+// raced packages'. A `go` on PATH stands in for list (two coverage packages)
+// and test (one block per package, its arguments logged).
+func TestRaceCoverMeasuresRaceExcludedPackages(t *testing.T) {
+	realGo, err := exec.LookPath("go")
+	require.NoError(t, err)
+	const other = "github.com/jeremyhahn/go-trusted-platform/pkg/api"
+	bin, dir := t.TempDir(), t.TempDir()
+	log := filepath.Join(dir, "go.log")
+	fake := `#!/bin/sh
+case "$1 $*" in
+  "list "*./pkg/...*)
+    printf '%s\n' ` + coverageFixturePkg + ` ` + other + `; exit 0 ;;
+  "test "*)
+    shift; prof=; pkgs=
+    for a in "$@"; do
+      case "$a" in
+        -coverprofile=*) prof=${a#-coverprofile=} ;;
+        github.com/*) pkgs="$pkgs $a" ;;
+      esac
+    done
+    echo "test $*" >> ` + log + `
+    echo "mode: atomic" > "$prof"
+    for p in $pkgs; do echo "$p/f.go:1.1,2.2 1 1" >> "$prof"; done
+    exit 0 ;;
+esac
+exec ` + realGo + ` "$@"
+`
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "go"), []byte(fake), 0o700)) //nolint:gosec // test-only executable stub
+	env := []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")}
+
+	out, err := runCoverageMakeEnv(t, env, "test-race-cover", "COVERAGE_DIR="+dir, "SHARD=0", "SHARDS=1",
+		"TEST_UNIT_PKGS=", "RACE_EXCLUDE=/errclass$$")
+	require.NoError(t, err, out)
+	calls, err := os.ReadFile(log)
+	require.NoError(t, err)
+	var raced, plain string
+	for _, line := range strings.Split(strings.TrimSpace(string(calls)), "\n") {
+		if strings.Contains(line, " -race ") {
+			raced = line
+		} else {
+			plain = line
+		}
+	}
+	require.Contains(t, raced, other, "the raced run")
+	require.NotContains(t, raced, coverageFixturePkg, "a RACE_EXCLUDE package is never raced")
+	require.Contains(t, plain, coverageFixturePkg, "the RACE_EXCLUDE package's run without -race")
+	require.Contains(t, plain, "-covermode=atomic")
+	got, err := os.ReadFile(filepath.Join(dir, "race-0.out"))
+	require.NoError(t, err)
+	require.Equal(t, "mode: atomic\n"+other+"/f.go:1.1,2.2 1 1\n"+coverageFixturePkg+"/f.go:1.1,2.2 1 1\n", string(got),
+		"one mode line, the raced and the race-excluded package's blocks")
+}
+
 // makeRecipe returns the recipe lines of every rule of target in the
 // repository's Makefile (a target-specific variable line has none).
 func makeRecipe(t *testing.T, target string) string {
