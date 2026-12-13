@@ -16,7 +16,6 @@ package iam
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -144,36 +143,19 @@ func (a *QuicBaaSIAMAdapter) FindUserByUsername(ctx context.Context, tenantID, u
 	return FindUserByUsername(ctx, a.client.User(), tenantID, username)
 }
 
-// FindUserByUsername delegates to iamsdk.UserClient.FindByUsername, and
-// every answer of that call, not-found included, is returned as the SDK gave
-// it. The embedded transport of the pinned go-quicbaas v0.12.0-alpha routes no
-// IAM.User/FindByUsername (the SDK gap closes with the v0.16.0-alpha adoption,
-// #906/#937); only on that unknown-method error does it read the tenant's
-// users through the SDK's List (scanUsers) for the user whose username equals
-// username exactly. A listing cannot prove a user absent (it may skip users
-// the SDK lookup would find), so a fallback miss is an SDK unavailable error,
-// never not-found: a caller never takes an existing administrator for a
-// missing one.
+// FindUserByUsername is the routed SDK lookup iamsdk.UserClient.FindByUsername
+// and nothing else: every answer, not-found and unknown-method included, is
+// returned as the SDK gave it. The embedded transport of the pinned
+// go-quicbaas v0.12.0-alpha routes no IAM.User/FindByUsername; that SDK gap
+// closes with the v0.16.0-alpha adoption (#906/#937), never with a local
+// listing scan (docs/plans/301.md: no fallback).
 func FindUserByUsername(ctx context.Context, users iamsdk.UserClient, tenantID, username string) (*iamsdk.User, error) {
-	user, err := users.FindByUsername(ctx, tenantID, username)
-	if err == nil || !isUnknownMethod(err) {
-		return user, err
-	}
-	const op = "iam.FindUserByUsername"
-	user, err = scanUsers(ctx, users, tenantID, op, "the username "+username,
-		func(u *iamsdk.User) bool { return u.Username == username })
-	if sdkerrors.IsNotFound(err) {
-		return nil, fmt.Errorf("%w: %w", sdkerrors.NewUnavailable(op,
-			"the SDK transport routes no FindByUsername and the user listing of tenant "+tenantID+" holds no username "+username), ErrUsernameNotProvenAbsent)
-	}
-	return user, err
+	return users.FindByUsername(ctx, tenantID, username)
 }
 
-// ErrUsernameNotProvenAbsent marks FindUserByUsername's listing-fallback
-// miss: the error is unavailable, never not-found, and a caller that may
-// create the user (and handles the create conflict) tells it apart from a
-// failed lookup with errors.Is.
-var ErrUsernameNotProvenAbsent = errors.New("the listing fallback cannot prove the username absent")
+// IsUnknownMethod reports whether err says the SDK transport routes no such
+// method (the go-quicbaas SDK gap), as against a failed call.
+func IsUnknownMethod(err error) bool { return isUnknownMethod(err) }
 
 // scanUsers reads the tenant's users page by page and returns the first one
 // match accepts. It answers an SDK not-found error only when the listing is

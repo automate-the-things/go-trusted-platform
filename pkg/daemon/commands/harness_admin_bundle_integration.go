@@ -24,7 +24,6 @@ package commands
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -102,17 +101,24 @@ func writeHarnessAdminBundle(ctx context.Context, logger *logging.Logger, issuer
 // inviter (a positive decimal). QuicBaaS seeds that user when it bootstraps
 // the system tenant, so the harness first looks it up
 // (restiam.FindUserByUsername) and creates it only when the lookup answers
-// not-found. A create that loses a race to another writer (already exists or
+// not-found; a transport that routes no lookup leaves the seed as it is. A create that loses a race to another writer (already exists or
 // conflict) looks the user up again and takes the winner's user. The embedded
 // transport reports an existing user as a storage error the SDK's
 // IsAlreadyExists does not classify, which is why the lookup comes first.
 func ensureHarnessAdminUser(ctx context.Context, users iamclient.UserClient) error {
 	user, err := restiam.FindUserByUsername(ctx, users, app.SystemTenantID, common.AdminUsername)
+	if restiam.IsUnknownMethod(err) {
+		// The SDK transport routes no FindByUsername (the go-quicbaas gap
+		// #906/#937): nothing can tell whether the seeded admin is there, so
+		// the harness creates nothing and relies on QuicBaaS's seed. A
+		// create here would collide with that seed as an error the SDK does
+		// not classify.
+		return nil
+	}
 	if err != nil {
-		// Not-found, or the listing fallback's miss (it cannot prove the user
-		// absent): create it. A create that finds the user there
-		// already is refused below and looked up again.
-		if !sdkerrors.IsNotFound(err) && !errors.Is(err, restiam.ErrUsernameNotProvenAbsent) {
+		// Not-found: create it. A create that finds the user there already
+		// is refused below and looked up again.
+		if !sdkerrors.IsNotFound(err) {
 			return ErrHarnessAdminUser{Username: common.AdminUsername, Cause: err}
 		}
 		user, err = users.Create(ctx, app.SystemTenantID, &iamclient.CreateUserRequest{

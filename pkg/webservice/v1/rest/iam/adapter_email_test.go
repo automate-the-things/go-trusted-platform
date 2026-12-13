@@ -196,30 +196,21 @@ func (c *usernameLookupUserClient) FindByUsername(context.Context, string, strin
 	return nil, c.findErr
 }
 
-// TestFindUserByUsername_FallbackMissIsNotNotFound: the listing fallback for
-// a transport without FindByUsername never answers not-found, so a caller
-// never takes an administrator the listing missed for an absent one; a hit
-// is returned, and the SDK's own answer passes as is with no listing.
-func TestFindUserByUsername_FallbackMissIsNotNotFound(t *testing.T) {
+// TestFindUserByUsername_SDKAnswerOnly: the lookup is the routed SDK call
+// alone. An unknown-method answer is returned as the gap it is, with no
+// listing scan standing in for it; a hit and the SDK's not-found pass as is.
+func TestFindUserByUsername_SDKAnswerOnly(t *testing.T) {
 	t.Parallel()
 	unknown := embedded.NewUnknownMethodError("quicbaas.IAM.User", "FindByUsername")
-	miss := &usernameLookupUserClient{
-		emailLookupUserClient: &emailLookupUserClient{pages: twoUserPages(iamsdk.User{ID: "u2", Username: "other"})},
-		findErr:               unknown,
-	}
-	_, err := FindUserByUsername(context.Background(), miss, "system", "admin")
-	require.Error(t, err)
-	assert.False(t, sdkerrors.IsNotFound(err), "a fallback miss must not be not-found: %v", err)
-	assert.True(t, sdkerrors.IsUnavailable(err), "got %v", err)
-	assert.ErrorIs(t, err, ErrUsernameNotProvenAbsent)
-
-	hit := &usernameLookupUserClient{
+	gap := &usernameLookupUserClient{
 		emailLookupUserClient: &emailLookupUserClient{pages: twoUserPages(iamsdk.User{ID: "u9", Username: "admin"})},
 		findErr:               unknown,
 	}
-	user, err := FindUserByUsername(context.Background(), hit, "system", "admin")
-	require.NoError(t, err)
-	assert.Equal(t, "u9", user.ID)
+	user, err := FindUserByUsername(context.Background(), gap, "system", "admin")
+	require.Error(t, err)
+	assert.Nil(t, user, "a listed user never answers for the unrouted lookup")
+	assert.True(t, IsUnknownMethod(err), "got %v", err)
+	assert.Empty(t, gap.listTokens, "no listing scan")
 
 	sdkNotFound := &usernameLookupUserClient{
 		emailLookupUserClient: &emailLookupUserClient{},
@@ -227,6 +218,7 @@ func TestFindUserByUsername_FallbackMissIsNotNotFound(t *testing.T) {
 	}
 	_, err = FindUserByUsername(context.Background(), sdkNotFound, "system", "admin")
 	assert.True(t, sdkerrors.IsNotFound(err), "the SDK's own not-found passes as is: %v", err)
+	assert.False(t, IsUnknownMethod(err))
 	assert.Empty(t, sdkNotFound.listTokens, "no listing when the SDK answers")
 }
 
