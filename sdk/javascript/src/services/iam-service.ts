@@ -70,6 +70,7 @@ import type {
   ListIAMPoliciesResponse,
   DeleteIAMPolicyResponse,
   // Application types
+  IAMApp,
   RegisterIAMAppRequest,
   ListIAMAppsRequest,
   UpdateIAMAppRequest,
@@ -149,6 +150,46 @@ function toPolicyResponse(res: ApiResponse<IAMPolicyResponse>): ApiResponse<IAMP
   }
   const timestamp = typeof outer.timestamp === 'string' ? outer.timestamp : '';
   return { ...res, data: { policy: normalizePolicySpec(policy), timestamp } };
+}
+
+/**
+ * The REST handler answers an app update with the bare snake_case
+ * AppResponse (client_id, tenant_id, name, redirect_uris, grant_types,
+ * response_types, resource_prefix, created_at, updated_at); callers read
+ * IAMAppResponse.app in camelCase. A reply already wrapped in `app` keeps
+ * its wrapper. A failed reply passes through unchanged.
+ */
+function toAppResponse(res: ApiResponse<IAMAppResponse>): ApiResponse<IAMAppResponse> {
+  if (!res.success || !res.data || typeof res.data !== 'object') {
+    return res;
+  }
+  const outer = res.data as unknown as Record<string, unknown>;
+  const wrapped = outer.app !== null && typeof outer.app === 'object';
+  const raw = (wrapped ? outer.app : outer) as Record<string, unknown>;
+  const str = (camel: string, snake: string): string => {
+    const v = raw[camel] ?? raw[snake];
+    return typeof v === 'string' ? v : '';
+  };
+  const list = (camel: string, snake: string): string[] => {
+    const v = raw[camel] ?? raw[snake];
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  };
+  const app: IAMApp = {
+    clientId: str('clientId', 'client_id'),
+    tenantId: str('tenantId', 'tenant_id'),
+    name: str('name', 'name'),
+    redirectUris: list('redirectUris', 'redirect_uris'),
+    grantTypes: list('grantTypes', 'grant_types'),
+    responseTypes: list('responseTypes', 'response_types'),
+    createdAt: str('createdAt', 'created_at'),
+    updatedAt: str('updatedAt', 'updated_at'),
+  };
+  const prefix = raw.resourcePrefix ?? raw.resource_prefix;
+  if (typeof prefix === 'string') {
+    app.resourcePrefix = prefix;
+  }
+  const timestamp = typeof outer.timestamp === 'string' ? outer.timestamp : '';
+  return { ...res, data: { app, timestamp } };
 }
 
 /**
@@ -791,7 +832,8 @@ export class IAMService extends BaseService {
     // PUT /v1/iam/tenants/{tenantId}/apps/{clientId} decodes the server's
     // snake_case UpdateAppRequest (tenant_id, name, redirect_uris, grant_types,
     // response_types, resource_prefix); the client ID travels in the path only.
-    return this.client.put<IAMAppResponse>(
+    // The reply is the bare snake_case AppResponse; toAppResponse maps it.
+    const res = await this.client.put<IAMAppResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/apps/${this.encodePathSegment(request.clientId)}`),
       {
         tenant_id: request.tenantId,
@@ -802,6 +844,7 @@ export class IAMService extends BaseService {
         resource_prefix: request.resourcePrefix,
       }
     );
+    return toAppResponse(res);
   }
 
   /**

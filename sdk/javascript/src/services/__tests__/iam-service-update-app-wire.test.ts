@@ -71,6 +71,47 @@ describe('IAMService.updateApp wire', () => {
     expect(body).not.toHaveProperty('grantTypes');
   });
 
+  it('maps the bare snake_case AppResponse the REST handler answers to data.app', async () => {
+    vi.mocked(client.put).mockResolvedValue({
+      success: true,
+      data: {
+        client_id: 'app-1',
+        tenant_id: 't1',
+        name: 'Renamed',
+        redirect_uris: ['https://app.example.com/cb'],
+        grant_types: ['client_credentials'],
+        response_types: ['code'],
+        resource_prefix: 'console/',
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-13T00:00:00Z',
+      },
+    });
+    const result = await service.updateApp({ tenantId: 't1', clientId: 'app-1', name: 'Renamed' });
+    expect(result.success).toBe(true);
+    expect(result.data?.app).toEqual({
+      clientId: 'app-1',
+      tenantId: 't1',
+      name: 'Renamed',
+      redirectUris: ['https://app.example.com/cb'],
+      grantTypes: ['client_credentials'],
+      responseTypes: ['code'],
+      resourcePrefix: 'console/',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-13T00:00:00Z',
+    });
+  });
+
+  it('keeps a reply already wrapped in app', async () => {
+    vi.mocked(client.put).mockResolvedValue({
+      success: true,
+      data: { app: { clientId: 'app-1', tenantId: 't1', name: 'Wrapped' }, timestamp: 'ts' },
+    });
+    const result = await service.updateApp({ tenantId: 't1', clientId: 'app-1', name: 'Wrapped' });
+    expect(result.data?.app.name).toBe('Wrapped');
+    expect(result.data?.app.clientId).toBe('app-1');
+    expect(result.data?.timestamp).toBe('ts');
+  });
+
   it('returns a refusal from put unchanged', async () => {
     const refused: ApiResponse<IAMAppResponse> = {
       success: false,
