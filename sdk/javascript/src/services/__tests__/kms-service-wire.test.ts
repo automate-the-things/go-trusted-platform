@@ -244,7 +244,9 @@ describe('KMSService crypto wire shapes', () => {
     const mac = await service.hmac({ keyId: 'k1', message: 'bXNn', hashAlgorithm: 'SHA384' });
     expect(mac.success).toBe(true);
     const out = mac.data;
-    if (out === undefined) throw new Error('hmac answered no data');
+    if (out === undefined) {
+      throw new Error('hmac answered no data');
+    }
     expect(out.keyVersion).toBe(0);
     vi.mocked(mockClient.post).mockClear();
     answer(mockClient, 'post', { valid: true });
