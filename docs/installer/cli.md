@@ -278,7 +278,11 @@ lacked them. Each is required only under its condition. `platform-initrd`
 beside `platformd` is required whenever `platformd` is staged, because the
 initramfs unlock hook runs it. The `--ca-bundle` file and the build config's
 `objcopy_binary` are required when the build names them. Unset (or, for
-objcopy, the default `objcopy`, the target's own) stages nothing.
+objcopy, the default `objcopy`, the target's own) stages nothing. A package
+the build config's `installer.extra_packages` names must be in the mirror's
+APKINDEX when the media carries an offline repository (pre-fetch): the node
+installs it from that repository with no network, so a missing one fails the
+build instead of the install.
 
 Dynamic configuration and trust bootstrap:
 
