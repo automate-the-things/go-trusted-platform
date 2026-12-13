@@ -19,7 +19,6 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	service "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 
@@ -93,7 +92,7 @@ func TestW1bInitCertManagement_WithBMCConfigNilCA(t *testing.T) {
 			Address:  "1.2.3.4",
 			Port:     623,
 			Protocol: bmc.ProtocolIPMI,
-			Certificate: &common.Identity{
+			Certificate: &bmc.Identity{
 				Subject: xkmsca.CASubject{CommonName: "bmc01.internal"},
 			},
 		},

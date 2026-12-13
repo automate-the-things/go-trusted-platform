@@ -52,6 +52,7 @@ func luksErrorToHTTP(err error) int {
 	case errors.Is(err, ErrLUKSRootRequired):
 		return http.StatusForbidden
 	case errors.Is(err, ErrLUKSDeviceRequired),
+		errors.Is(err, ErrLUKSConfirmRequired),
 		errors.Is(err, ErrLUKSPassphraseRequired),
 		errors.Is(err, ErrLUKSNewPassphraseRequired),
 		errors.Is(err, ErrLUKSCredentialIDRequired),

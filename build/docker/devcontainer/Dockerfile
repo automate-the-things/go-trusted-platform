@@ -16,9 +16,12 @@
 #                (scripts/in-toolchain-image.sh), so `trivy image` never scans
 #                third-party fixtures in it. `make build`, `make test`,
 #                `make security` and `make deps-check` run here, in CI too.
+#   web-deps     build-only: Node with npm, the web console's and the SDK's
+#                node_modules (npm ci from the lockfiles) and the SDK's dist
 #   integration  base + the integration suite's system packages (swtpm,
 #                tpm2-tss, Open vSwitch, qemu, cryptsetup, the ISO and
-#                initramfs tools, Node and the Playwright libraries) and the
+#                initramfs tools, the node binary, web-deps' node_modules and
+#                the Playwright libraries; no npm, npx or corepack) and the
 #                source at /workspace. `make integration-test` runs it under the
 #                privileged compose service (compose.yaml beside this file).
 #   integration-legs
@@ -44,15 +47,15 @@
 # links glibc.
 
 ARG GO_IMAGE
-# Build-time module and tool downloads go through this proxy (devcontainer.md
-# §4). The caller's environment supplies another; no tracked file does.
-ARG GO_BUILD_PROXY=https://proxy.golang.org,direct
+# Build-time module and tool downloads go through https://proxy.golang.org, or
+# the caller's proxy, which reaches each fetching RUN only as the BuildKit
+# secret goproxy (devcontainer.md §4): never a build argument or ENV, which
+# BuildKit records in the image history and config.
 
 # ---------------------------------------------------------------------------
 FROM ${GO_IMAGE} AS tools
-ARG GO_BUILD_PROXY
 ARG TARGETARCH
-ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOPROXY=${GO_BUILD_PROXY} GOBIN=/out
+ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOBIN=/out
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
 # swag builds from its build/tools-src module: `go install swag@version` would
 # link the stale dependencies swag's own go.mod requires, which the image's
@@ -60,7 +63,10 @@ COPY scripts/tool-pins.sh /tmp/tool-pins.sh
 # the Makefile builds each from its build/tools-src module, whose cache the
 # modules stage downloads.
 COPY build/tools-src/swag/ /tmp/tools-src/swag/
-RUN set -eu; \
+RUN --mount=type=secret,id=goproxy \
+    set -eu; \
+    GO_BUILD_PROXY="$(cat /run/secrets/goproxy 2>/dev/null || :)"; \
+    GOPROXY="${GO_BUILD_PROXY:-https://proxy.golang.org}"; export GOPROXY; \
     . /tmp/tool-pins.sh; \
     go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"; \
     go build -C /tmp/tools-src/swag -mod=readonly -trimpath \
@@ -82,8 +88,7 @@ RUN set -eu; \
 # github.com/jeremyhahn/* modules resolve from the forge through git, which the
 # golang bookworm image carries.
 FROM ${GO_IMAGE} AS modules
-ARG GO_BUILD_PROXY
-ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOMODCACHE=/gomodcache GOPROXY=${GO_BUILD_PROXY}
+ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOMODCACHE=/gomodcache
 WORKDIR /src
 
 # Download the module caches in their own layer. Credentials for the project
@@ -100,8 +105,10 @@ WORKDIR /src
 COPY go.mod go.sum ./
 COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
 COPY build/tools-src/ ./build/tools-src/
-RUN --mount=type=secret,id=gomodauth \
+RUN --mount=type=secret,id=gomodauth --mount=type=secret,id=goproxy \
     set -eu; \
+    GO_BUILD_PROXY="$(cat /run/secrets/goproxy 2>/dev/null || :)"; \
+    GOPROXY="${GO_BUILD_PROXY:-https://proxy.golang.org}"; export GOPROXY; \
     if [ -s /run/secrets/gomodauth ]; then \
       set -a; . /run/secrets/gomodauth; set +a; \
       echo "==> go mod download: Gitea module credentials mounted"; \
@@ -210,6 +217,65 @@ WORKDIR /src
 USER dev:dev
 
 # ---------------------------------------------------------------------------
+# Build-only: Node.js with its npm, and the web console's dependencies (#3089).
+# The integration stage copies the node binary and the installed trees from
+# here and no package manager: npm bundles its own tar and other modules, and
+# the trivy image gate reports their CVEs whatever this repository pins. The
+# SDK is built here because web depends on it through file:../sdk/javascript,
+# whose entry points resolve into its dist. Install scripts do not run, as on
+# the CI pool (InfoSec O-3). Only the lockfiles and the SDK sources key these
+# layers, so a source change elsewhere does not reinstall.
+FROM base-os AS web-deps
+ARG TARGETARCH
+# The official release archive pinned in scripts/tool-pins.sh, checked against
+# its digest before it is unpacked into /usr/local.
+COPY scripts/tool-pins.sh /tmp/tool-pins.sh
+RUN set -eu; \
+    . /tmp/tool-pins.sh; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) arch=x64; sum="${NODE_SHA256_LINUX_AMD64}" ;; \
+      arm64) arch=arm64; sum="${NODE_SHA256_LINUX_ARM64}" ;; \
+      *) echo "no node pin for ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    f="node-${NODE_VERSION}-linux-${arch}.tar.xz"; \
+    curl -fsSL --retry 12 --retry-delay 20 --retry-max-time 300 -o "/tmp/${f}" "https://nodejs.org/dist/${NODE_VERSION}/${f}"; \
+    echo "${sum}  /tmp/${f}" > /tmp/node.sha256; \
+    sha256sum -c /tmp/node.sha256; \
+    tar -xJf "/tmp/${f}" -C /usr/local --strip-components=1 --no-same-owner; \
+    rm -f "/tmp/${f}" /tmp/node.sha256 /tmp/tool-pins.sh; \
+    node -v; npm -v
+ENV npm_config_ignore_scripts=true \
+    npm_config_fund=false \
+    npm_config_audit=false \
+    npm_config_update_notifier=false
+WORKDIR /workspace
+COPY sdk/javascript/ sdk/javascript/
+RUN set -eu; \
+    cd sdk/javascript; \
+    npm ci; \
+    npm run build; \
+    test -d dist
+# WEB_SRC is the Makefile's frontend directory (`make build-devcontainer
+# WEB_SRC=...`): its lockfile is installed, at the same path under /workspace.
+ARG WEB_SRC=web
+COPY ${WEB_SRC}/package.json ${WEB_SRC}/package-lock.json ${WEB_SRC}/
+RUN set -eu; \
+    cd "${WEB_SRC}"; \
+    npm ci; \
+    test -f node_modules/@playwright/test/cli.js; \
+    test -f node_modules/next/dist/bin/next; \
+    rm -rf /tmp/npm-* "${HOME:-/root}/.npm"
+# The inputs these trees were installed from, by digest, relative to
+# /workspace and outside it, where the checkout's bind mount cannot hide them:
+# the Makefile's WEB_IMAGE_DEPS_CHECK refuses the trees once a mounted
+# checkout's manifests or lockfiles differ.
+RUN set -eu; \
+    install -d -m 0755 /usr/local/share/web-deps; \
+    sha256sum sdk/javascript/package.json sdk/javascript/package-lock.json \
+      "${WEB_SRC}/package.json" "${WEB_SRC}/package-lock.json" \
+      > /usr/local/share/web-deps/inputs.sha256
+
+# ---------------------------------------------------------------------------
 # The suite runs as root, privileged: it starts Open vSwitch, swtpm and qemu,
 # and attaches loopback LUKS2 volumes (docs/test/integration.md). It is the
 # devcontainer for interactive work too (`make devcontainer-shell`).
@@ -313,26 +379,29 @@ RUN apt-get update && apt-get install -y \
     cryptsetup-bin \
     && rm -rf /var/lib/apt/lists/*
 
-# Node.js, for the web console and its Playwright suite (test/integration/web):
-# the official release archive pinned in scripts/tool-pins.sh, checked against
-# its digest before it is unpacked into /usr/local. npm and npx come with it;
-# nothing here uses yarn.
-COPY scripts/tool-pins.sh /tmp/tool-pins.sh
+# Node.js, for the web console (`make build-public-html`, the entrypoint's web
+# commands): the node binary and the web and SDK dependency trees, installed by
+# the web-deps stage from the lockfiles. No npm, npx or corepack (#3089): the
+# in-image calls run the packages' own entry points with node, e.g.
+# `node node_modules/next/dist/bin/next build`. The trees go in before the
+# source, which overlays the rest of sdk/javascript and web.
+COPY --from=web-deps /usr/local/bin/node /usr/local/bin/node
+COPY --from=web-deps /workspace/sdk/javascript/node_modules /workspace/sdk/javascript/node_modules
+COPY --from=web-deps /workspace/sdk/javascript/dist /workspace/sdk/javascript/dist
+ARG WEB_SRC=web
+COPY --from=web-deps /workspace/${WEB_SRC}/node_modules /workspace/${WEB_SRC}/node_modules
+COPY --from=web-deps /usr/local/share/web-deps/inputs.sha256 /usr/local/share/web-deps/inputs.sha256
+# The runtime knows which frontend's tree this is: the entrypoint's web setup
+# and startup, and the Makefile run inside (WEB_SRC ?= web reads it), use
+# /workspace/${WEB_SRC}. WEB_DEPS_FROM_IMAGE=1 makes the Makefile's web-deps
+# and web embed build use these trees and node in place of npm.
+ENV WEB_SRC=${WEB_SRC} WEB_DEPS_FROM_IMAGE=1
 RUN set -eu; \
-    . /tmp/tool-pins.sh; \
-    case "${TARGETARCH:-amd64}" in \
-      amd64) arch=x64; sum="${NODE_SHA256_LINUX_AMD64}" ;; \
-      arm64) arch=arm64; sum="${NODE_SHA256_LINUX_ARM64}" ;; \
-      *) echo "no node pin for ${TARGETARCH}" >&2; exit 1 ;; \
-    esac; \
-    f="node-${NODE_VERSION}-linux-${arch}.tar.xz"; \
-    curl -fsSL --retry 12 --retry-delay 20 --retry-max-time 300 -o "/tmp/${f}" "https://nodejs.org/dist/${NODE_VERSION}/${f}"; \
-    echo "${sum}  /tmp/${f}" > /tmp/node.sha256; \
-    sha256sum -c /tmp/node.sha256; \
-    tar -xJf "/tmp/${f}" -C /usr/local --strip-components=1 --no-same-owner; \
-    rm -f "/tmp/${f}" /tmp/node.sha256 /tmp/tool-pins.sh \
-      /usr/local/CHANGELOG.md /usr/local/LICENSE /usr/local/README.md; \
-    node -v; npm -v
+    node -v; \
+    for pm in npm npx corepack yarn pnpm; do \
+      if command -v "$pm" >/dev/null; then echo "package manager $pm in the integration image" >&2; exit 1; fi; \
+    done; \
+    test ! -e /usr/local/lib/node_modules
 
 # Playwright browser runtime libraries and fonts. The suite runs headless, so
 # no X server.
@@ -409,10 +478,28 @@ CMD ["bash"]
 # in the runner). IT_BUILD_TAGS is the tag set the Makefile passes the runner,
 # and GOFLAGS and GOWORK are compose.yaml's integration environment: the cache
 # entries a leg finds are the ones its own build asks for only when both match.
+#
+# A fresh builder (CI makes one per run) starts with an empty cache mount, and
+# BuildKit exports no cache mount through --cache-to. The itgocache build
+# context seeds it: docker-build-it passes IT_GOCACHE_CONTEXT, a directory of
+# Go build cache entries (CI restores one with actions/cache, keyed on go.sum
+# and the Go version), as `--build-context itgocache=<dir>`, and the RUN copies
+# it into an empty mount. Without it this empty stage is the context, so a
+# local build is unchanged. The warm run deletes the entries it did not use.
+# The stage holds one file, not none, so the bind mount never sources an empty
+# rootfs; a seed is a Go build cache only when it has the cache's README.
+FROM scratch AS itgocache
+COPY go.sum /no-seed
+
 FROM integration AS integration-legs
 ARG IT_BUILD_TAGS
 RUN --mount=type=cache,id=go-trusted-platform-it-gocache,target=/buildcache,sharing=locked \
+    --mount=type=bind,from=itgocache,target=/seedcache \
     set -eu; \
     : "${IT_BUILD_TAGS:?pass the Makefile TEST_BUILD_TAGS: make docker-build-it}"; \
+    if [ -z "$(ls -A /buildcache)" ] && [ -f /seedcache/README ]; then \
+      echo "=== Seeding the build cache from the itgocache context: $(du -sh /seedcache | cut -f1) ==="; \
+      cp -a /seedcache/. /buildcache/; \
+    fi; \
     GOFLAGS="-mod=readonly -buildvcs=false" GOWORK=off \
       bash build/docker/devcontainer/run-integration-tests.sh warm "${IT_BUILD_TAGS}" /buildcache

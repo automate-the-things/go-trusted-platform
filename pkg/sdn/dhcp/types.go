@@ -127,6 +127,12 @@ type InterfaceConfig struct {
 
 	// Options contains DHCP options for this network.
 	Options DHCPOptions
+
+	// PXE, when set, adds the network-boot options (next-server, boot
+	// file by client architecture, the iPXE script for iPXE clients) to
+	// every OFFER and ACK sent to a PXE client on this interface. Nil
+	// sends none.
+	PXE *PXEOptions
 }
 
 // Clone returns a deep copy of the InterfaceConfig.
@@ -140,6 +146,7 @@ func (c *InterfaceConfig) Clone() *InterfaceConfig {
 		Address: c.Address,
 		PoolID:  c.PoolID,
 		Options: *c.Options.Clone(),
+		PXE:     c.PXE.Clone(),
 	}
 	return clone
 }
@@ -431,6 +438,12 @@ type PXEOptions struct {
 	// ArchitectureFilters maps client architecture to boot files.
 	// Key is the architecture code (e.g., 7 for UEFI x64).
 	ArchitectureFilters map[uint16]string
+
+	// IPXEScript is the boot file given to a client that is already
+	// running iPXE (user class "iPXE"), usually the HTTP URL of its boot
+	// script. Without it such a client is handed the iPXE firmware again
+	// and loops. Empty gives every client the TFTP boot file.
+	IPXEScript string
 }
 
 // Clone returns a deep copy of PXEOptions.

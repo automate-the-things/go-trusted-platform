@@ -96,13 +96,14 @@ func startService(t *testing.T) runningService {
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", httpPort)
 
 	server, err := NewServer(&ServerConfig{
-		BindHost:        "127.0.0.1",
-		HTTPPort:        httpPort,
-		TFTPPort:        tftpPort,
-		ExternalURL:     baseURL,
-		FirmwareDir:     writeStartupFirmware(t, serviceFirmware),
-		FirmwareOffline: true,
-		ProxyCACertPool: proxyCAs,
+		BindHost:                      "127.0.0.1",
+		HTTPPort:                      httpPort,
+		TFTPPort:                      tftpPort,
+		ExternalURL:                   baseURL,
+		FirmwareDir:                   writeStartupFirmware(t, serviceFirmware),
+		FirmwareOffline:               true,
+		ProxyCACertPool:               proxyCAs,
+		proxyAllowPrivateDestinations: true,
 		BootEntries: []BootEntry{
 			{
 				Name:        "alpine-test",
