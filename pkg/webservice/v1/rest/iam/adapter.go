@@ -31,20 +31,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// parsePolicyRulesFromYAML extracts the rules slice from the canonical
-// IAM Policy YAML document. Returns nil when the YAML cannot be parsed;
-// callers should treat that as "no rules" and substitute a default.
-// maxRuleMergeDepth bounds how deep effectiveRuleFields follows nested
-// merge keys.
+// maxRuleMergeDepth bounds how deep ruleFieldResolver follows nested merge
+// keys.
 const maxRuleMergeDepth = 16
-
-// effectiveRuleFields returns the fields a rule node decodes to: an alias
-// is followed to its target and the mappings named by a merge key ("<<")
-// are merged in, an explicit key overriding a merged one and an earlier
-// merged mapping overriding a later one, as the YAML decoder does.
-func effectiveRuleFields(n *yaml.Node, depth int) (map[string]*yaml.Node, error) {
-	return newRuleFieldResolver().resolve(n, depth)
-}
 
 // maxRuleMergeWork bounds the field copies and node visits one policy
 // document's merge keys may cost, however often a mapping is referenced.
@@ -154,6 +143,9 @@ func emptyScalar(n *yaml.Node) bool {
 	return n.Kind == yaml.ScalarNode && (n.ShortTag() == "!!null" || strings.TrimSpace(n.Value) == "")
 }
 
+// parsePolicyRulesFromYAML extracts the rules slice from the canonical
+// IAM Policy YAML document. Returns nil when the YAML cannot be parsed;
+// callers should treat that as "no rules" and substitute a default.
 func parsePolicyRulesFromYAML(specYAML string) ([]iamsdk.Rule, error) {
 	if specYAML == "" {
 		return nil, nil

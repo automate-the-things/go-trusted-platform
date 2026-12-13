@@ -169,25 +169,25 @@ func (e ErrInvalidPolicySpec) Error() string {
 	return fmt.Sprintf("invalid policy spec: %s", e.Reason)
 }
 
-// errRuleNotMapping is effectiveRuleFields' answer for a rule (or a merged
+// errRuleNotMapping is ruleFieldResolver's answer for a rule (or a merged
 // value) that is not a mapping.
 type errRuleNotMapping struct{}
 
 func (errRuleNotMapping) Error() string { return "is not a mapping" }
 
-// errRuleMergeTooDeep is effectiveRuleFields' answer for merge keys nested
+// errRuleMergeTooDeep is ruleFieldResolver's answer for merge keys nested
 // beyond maxRuleMergeDepth.
 type errRuleMergeTooDeep struct{}
 
 func (errRuleMergeTooDeep) Error() string { return "nests merge keys too deeply" }
 
-// errRuleKeyNotScalar is effectiveRuleFields' answer for a rule key that is
+// errRuleKeyNotScalar is ruleFieldResolver's answer for a rule key that is
 // not a plain scalar (an alias or a collection used as a key).
 type errRuleKeyNotScalar struct{}
 
 func (errRuleKeyNotScalar) Error() string { return "has a key that is not a plain scalar" }
 
-// errRuleMergeTooLarge is effectiveRuleFields' answer for a document whose
+// errRuleMergeTooLarge is ruleFieldResolver's answer for a document whose
 // merge keys cost more than maxRuleMergeWork visits and field copies.
 type errRuleMergeTooLarge struct{}
 
