@@ -69,13 +69,20 @@ func init() {
 // <dir>/client-bundle.pem. It issues fresh certificates on every start; the
 // harness wipes the directory before each run anyway.
 func writeHarnessAdminBundle(ctx context.Context, logger *logging.Logger, issuer appbackends.CertIssuer, users iamclient.UserClient, dir string) error {
-	if issuer == nil || users == nil {
+	if issuer == nil {
 		return ErrProvisionMissingSDK{}
 	}
 	// The system admin is the system tenant's IAM user named by the
 	// certificate subject: the owner-invitation path records it as the
-	// inviter. It exists before client-bundle.pem does.
-	if err := ensureHarnessAdminUser(ctx, users); err != nil {
+	// inviter. It exists before client-bundle.pem does. A daemon with no IAM
+	// user client (a CA-only identity, as the TLS identity tests run) still
+	// gets its bundles: only the owner-invitation suites need the user, and
+	// the harness daemon always has the client.
+	if users == nil {
+		if logger != nil {
+			logger.Warn("integration build: no IAM user client; the system admin IAM user is not ensured")
+		}
+	} else if err := ensureHarnessAdminUser(ctx, users); err != nil {
 		return err
 	}
 	// The tenant bundle is written first: the harness waits for
