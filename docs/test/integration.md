@@ -578,7 +578,7 @@ minutes of suites for a job of about 7.
 | 4 | `compute-vm-power`, `daemon`, `device`, `dns`, `pxe` | about 170 s (`compute-vm-power` 121 s; `pxe` on its own daemon) |
 | 5 | `ceremony`, `cli`, `container`, `sdn`, `vtpm`, `tpm` | about 175 s (`sdn` 101 s, `vtpm` 56 s; `tpm` last) |
 | 6 | `iso`, `piv`, `provision`, `proxy`, `registry`, `secrets`, `tenant`, `vpn` | about 135 s (`iso` 84 s) |
-| 7 | `helpers`, `ipxe`, `installer`, `e2e`, `root`, `attestation`, `fido2`, `iam`, `kms`, `luks`, `ntp`, `objectstorage`, `sdn-stress` | about 170 s (`sdn-stress` 63 s, `root` 38 s) |
+| 7 | `helpers`, `avrenroll`, `ipxe`, `installer`, `e2e`, `root`, `attestation`, `fido2`, `iam`, `kms`, `luks`, `ntp`, `objectstorage`, `sdn-stress` | about 170 s (`sdn-stress` 63 s, `root` 38 s) |
 
 Before this split the old leg 6 (`vtpm`, `tpm`, `compute`) took 13 to 15.5
 minutes against 4 to 9 for the others: `compute` alone was 467 s, 276 of them

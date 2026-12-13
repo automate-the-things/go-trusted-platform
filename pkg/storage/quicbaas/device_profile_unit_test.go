@@ -577,6 +577,7 @@ func TestDeviceProfileDAO_FindByDICEDeviceID_Mock(t *testing.T) {
 		Model:        "Model-DICE",
 		DICEDeviceID: "00aabbccdd",
 		GoldenFWHash: "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+		DeviceClass:  entities.DeviceClassAVR,
 	}
 	require.NoError(t, dao.Save(ctx, other))
 	require.NoError(t, dao.Save(ctx, profile))
@@ -586,6 +587,7 @@ func TestDeviceProfileDAO_FindByDICEDeviceID_Mock(t *testing.T) {
 		require.NoError(t, err, id)
 		assert.Equal(t, profile.ID, retrieved.ID, id)
 		assert.Equal(t, profile.GoldenFWHash, retrieved.GoldenFWHash, id)
+		assert.Equal(t, entities.DeviceClassAVR, retrieved.DeviceClass, id)
 	}
 
 	for _, id := range []string{"00aabbccee", ""} {

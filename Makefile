@@ -1797,6 +1797,11 @@ integration-test-luks: build-devcontainer
 integration-test-fido2: build-devcontainer
 	$(call run-integration-suite,fido2)
 
+## integration-test-avrenroll: Run the AVR enrollment bench harness tests (no platformd) in devcontainer
+.PHONY: integration-test-avrenroll
+integration-test-avrenroll: build-devcontainer
+	$(call run-integration-suite,avrenroll)
+
 ## integration-test-proxy: Run reverse-proxy multi-protocol + gatewayd traffic integration tests in devcontainer
 .PHONY: integration-test-proxy
 integration-test-proxy: build-devcontainer
