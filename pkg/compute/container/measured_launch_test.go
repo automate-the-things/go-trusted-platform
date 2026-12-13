@@ -14,7 +14,6 @@
 package container
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -191,12 +190,6 @@ func TestStart_MeasuresBeforeLaunch(t *testing.T) {
 	if stored.State == "running" {
 		t.Error("the container must not have been started")
 	}
-}
-
-// mockQuotePCRValue is the PCR value newMockQuoteTPM reports for the workload
-// PCR, which is what a matching golden set must contain.
-func mockQuotePCRValue() []byte {
-	return bytes.Repeat([]byte{0xAB}, SHA256Size)
 }
 
 // staticDigestResolver returns a fixed digest for every image.
