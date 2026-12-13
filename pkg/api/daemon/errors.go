@@ -82,9 +82,15 @@ func (e ErrEmbeddedPEPUnavailable) Error() string {
 			"which the embedded quicbaas SDK does not implement (IAM.PEP Check is not configured); " +
 			"configure a remote quicbaas IAM service (a non-embedded quicbaas transport)"
 	}
-	return e.Transport + ": tokens without scope claims are authorized by the IAM policy enforcement point, " +
-		"which the embedded quicbaas SDK does not implement (IAM.PEP Check is not configured); " +
-		"enable platform tokens (webservice jwt.platform-token.enabled) or enable mTLS (--enable-mtls)"
+	reason := e.Transport + ": tokens without scope claims are authorized by the IAM policy enforcement point, " +
+		"which the embedded quicbaas SDK does not implement (IAM.PEP Check is not configured); "
+	if e.Transport == transportQUIC {
+		// QUIC refuses mTLS on the embedded PEP too: a certificate principal
+		// is decided by the same PEP (#2016), so mTLS is no remedy here.
+		return reason + "enable platform tokens (webservice jwt.platform-token.enabled) " +
+			"or configure a remote quicbaas IAM service (a non-embedded quicbaas transport)"
+	}
+	return reason + "enable platform tokens (webservice jwt.platform-token.enabled) or enable mTLS (--enable-mtls)"
 }
 
 // ErrTransportConstructionFailed is returned by New when an enabled transport

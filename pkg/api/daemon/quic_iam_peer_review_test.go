@@ -2,6 +2,9 @@ package daemon
 
 import (
 	"context"
+	"crypto/x509"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -11,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 )
 
 // The tests in this file answer the Codex review of #2082 (Refs #2016).
@@ -121,4 +126,85 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_RefusesUnfinishedPaging(t *testi
 		require.True(t, ok)
 		assert.Equal(t, "7601", user.ID)
 	})
+}
+
+func newIAMMTLSPeerAuthenticator(t *testing.T, roots *x509.CertPool, users ...*sdkiam.User) quicCertificatePeerAuthenticator {
+	t.Helper()
+	peer := quicCertificatePeerAuthenticator{authenticator: newTestMTLSPeerAuthenticator(t, roots).authenticator}
+	if users != nil {
+		peer.users = &storedUsersIAM{pageSize: 10, users: users}
+	}
+	return peer
+}
+
+// TestQUICCertificatePeerAuthenticator_RolesFromIAM: a certificate caller carries the
+// roles of its stored IAM user, so a non-admin user is refused by an
+// admin-gated guard (the ROLE_ADMIN check rest_service.go makes).
+func TestQUICCertificatePeerAuthenticator_RolesFromIAM(t *testing.T) {
+	t.Parallel()
+	bundle := testutil.GenerateTestTLSBundle(t)
+	chain := []*x509.Certificate{leafOf(t, bundle.ClientCert), bundle.CACert}
+	const tenant = "Test Platform Client"
+	adminGuard := func(authCtx *platformtoken.AuthorizedContext) bool {
+		return authCtx != nil && slices.Contains(authCtx.Roles, common.ROLE_ADMIN)
+	}
+
+	t.Run("non-admin user", func(t *testing.T) {
+		peer := newIAMMTLSPeerAuthenticator(t, bundle.CAPool,
+			&sdkiam.User{ID: "7701", TenantID: tenant, Username: "test-client", Lifecycle: "active", Roles: []string{"kms-operator"}})
+		authCtx, err := peer.AuthenticatePeer(context.Background(), chain)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"kms-operator"}, authCtx.Roles)
+		assert.False(t, adminGuard(authCtx), "a non-admin certificate user is refused by an admin-gated guard")
+	})
+	t.Run("admin user", func(t *testing.T) {
+		peer := newIAMMTLSPeerAuthenticator(t, bundle.CAPool,
+			&sdkiam.User{ID: "7702", TenantID: tenant, Username: "test-client", Lifecycle: "active", Roles: []string{common.ROLE_ADMIN}})
+		authCtx, err := peer.AuthenticatePeer(context.Background(), chain)
+		require.NoError(t, err)
+		assert.True(t, adminGuard(authCtx))
+	})
+	t.Run("no stored user", func(t *testing.T) {
+		peer := newIAMMTLSPeerAuthenticator(t, bundle.CAPool,
+			&sdkiam.User{ID: "7703", TenantID: tenant, Username: "someone-else", Lifecycle: "active"})
+		_, err := peer.AuthenticatePeer(context.Background(), chain)
+		assert.Error(t, err)
+	})
+	t.Run("disabled user", func(t *testing.T) {
+		peer := newIAMMTLSPeerAuthenticator(t, bundle.CAPool,
+			&sdkiam.User{ID: "7704", TenantID: tenant, Username: "test-client", Lifecycle: "disabled", Roles: []string{common.ROLE_ADMIN}})
+		_, err := peer.AuthenticatePeer(context.Background(), chain)
+		assert.Error(t, err)
+	})
+	t.Run("no IAM client", func(t *testing.T) {
+		peer := newIAMMTLSPeerAuthenticator(t, bundle.CAPool)
+		authCtx, err := peer.AuthenticatePeer(context.Background(), chain)
+		require.NoError(t, err)
+		assert.False(t, adminGuard(authCtx), "without IAM a certificate holds no role")
+	})
+}
+
+// TestMTLSPeer_PEPSubjectMatchesHandlerSubject: the PEP decides on the same
+// subject the handlers see (callerSubject parses it as the IAM user ID in
+// resolveCallerUserID).
+func TestMTLSPeer_PEPSubjectMatchesHandlerSubject(t *testing.T) {
+	t.Parallel()
+	bundle := testutil.GenerateTestTLSBundle(t)
+	chain := []*x509.Certificate{leafOf(t, bundle.ClientCert), bundle.CACert}
+	user := &sdkiam.User{ID: "7801", TenantID: "Test Platform Client", Username: "test-client", Lifecycle: "active", Roles: []string{"kms-operator"}}
+	peer := newIAMMTLSPeerAuthenticator(t, bundle.CAPool, user)
+
+	authCtx, err := peer.AuthenticatePeer(context.Background(), chain)
+	require.NoError(t, err)
+	handlerID, err := strconv.ParseUint(authCtx.Subject, 10, 64)
+	require.NoError(t, err, "the handler resolves the subject as the IAM user ID")
+
+	var asked []*sdkiam.CheckRequest
+	authz := &iamTokenAuthorizer{pep: pepGrantingRole("kms-operator", "kms", "delete", &asked), iam: peer.users}
+	allowed, err := authz.CheckPeerPermission(context.Background(), authCtx, "kms", "delete")
+	require.NoError(t, err)
+	assert.True(t, allowed)
+	require.Len(t, asked, 1)
+	assert.Equal(t, authCtx.Subject, asked[0].Subject.ID, "the PEP and the handler use one subject")
+	assert.Equal(t, strconv.FormatUint(handlerID, 10), asked[0].Subject.ID)
 }
