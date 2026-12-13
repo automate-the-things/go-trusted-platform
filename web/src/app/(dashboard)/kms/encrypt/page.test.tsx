@@ -131,6 +131,28 @@ describe('KMSCryptoToolsPage', () => {
     expect(screen.queryByTestId('kms-random-bytes')).toBeNull();
   });
 
+  it.each(['0', '1025', '2.5', '-3', ''])('refuses a byte count of %j outside 1..1024 and sends nothing', async (count) => {
+    const sent = stubControlPlane(routes());
+    renderPage();
+    change('Byte count', count);
+    const button = screen.getByRole('button', { name: 'Generate Random' }) as HTMLButtonElement;
+    // The server offers random: only the count holds the button back.
+    await waitFor(() => expect(button.getAttribute('data-capability-enabled')).toBe('true'));
+    expect(button.disabled).toBe(true);
+    expect(screen.getByTestId('kms-num-bytes-error').textContent).toBe('Enter a whole number of bytes from 1 to 1024');
+    await click('Generate Random');
+    expect(sent.some((r) => r.path === '/api/v1/kms/random')).toBe(false);
+  });
+
+  it('sends a byte count of exactly 1024', async () => {
+    const sent = stubControlPlane(routes());
+    renderPage();
+    change('Byte count', '1024');
+    expect(screen.queryByTestId('kms-num-bytes-error')).toBeNull();
+    await click('Generate Random');
+    expect(sent).toContainEqual({ method: 'POST', path: '/api/v1/kms/random', body: { num_bytes: 1024 } });
+  });
+
   it('hides the random bytes once the byte count changes', async () => {
     stubControlPlane(routes());
     renderPage();

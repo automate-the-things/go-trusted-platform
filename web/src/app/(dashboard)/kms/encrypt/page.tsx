@@ -68,6 +68,19 @@ const HASH_ALGORITHMS: HashAlgorithm[] = [
   "SHA512",
 ];
 
+// The largest draw the /random handler serves (MaxRandomBytes in
+// pkg/webservice/v1/rest/kms); it answers 400 outside 1..1024.
+const RANDOM_MAX_BYTES = 1024;
+const RANDOM_COUNT_HINT = `Enter a whole number of bytes from 1 to ${RANDOM_MAX_BYTES}`;
+
+/** randomByteCount reads the byte count field: an integer from 1 to 1024, or undefined. */
+function randomByteCount(text: string): number | undefined {
+  const trimmed = text.trim();
+  if (!/^[0-9]+$/.test(trimmed)) return undefined;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) && n >= 1 && n <= RANDOM_MAX_BYTES ? n : undefined;
+}
+
 /**
  * failureMessage reads the server's reason from a refused call:
  * useMutation rejects with a MutationError object, not an Error.
@@ -102,6 +115,7 @@ export default function KMSCryptoToolsPage() {
   // so stale bytes are never offered as a fresh draw.
   const [randomResult, setRandomResult] = React.useState<{ count: string; bytes: string } | undefined>(undefined);
   const shownRandom = randomResult?.count === numBytes ? randomResult : undefined;
+  const randomCount = randomByteCount(numBytes);
   const [hmacKey, setHmacKey] = React.useState("");
   const [hmacMessage, setHmacMessage] = React.useState("");
   const [hmacValue, setHmacValue] = React.useState("");
@@ -149,8 +163,14 @@ export default function KMSCryptoToolsPage() {
 
   const onRandom = async () => {
     const count = numBytes;
+    const n = randomByteCount(count);
     setRandomResult(undefined);
-    const resp = await run("Random failed", () => random.mutateAsync({ numBytes: Number(count) || 0 }));
+    // A count outside 1..1024 is never sent: the server would refuse it.
+    if (n === undefined) {
+      toast({ title: "Random failed", description: RANDOM_COUNT_HINT, variant: "destructive" });
+      return;
+    }
+    const resp = await run("Random failed", () => random.mutateAsync({ numBytes: n }));
     if (resp) setRandomResult({ count, bytes: resp.randomBytes });
   };
 
@@ -281,13 +301,20 @@ export default function KMSCryptoToolsPage() {
               id="kms-num-bytes"
               type="number"
               min={1}
-              max={1024}
+              max={RANDOM_MAX_BYTES}
+              step={1}
               value={numBytes}
+              aria-invalid={randomCount === undefined}
               onChange={(e) => setNumBytes(e.target.value)}
             />
+            {randomCount === undefined && (
+              <p data-testid="kms-num-bytes-error" className="text-sm text-destructive">
+                {RANDOM_COUNT_HINT}
+              </p>
+            )}
           </div>
           <Gated op={RANDOM_OP}>
-            <Button onClick={() => void onRandom()} disabled={random.isLoading}>
+            <Button onClick={() => void onRandom()} disabled={random.isLoading || randomCount === undefined}>
               {random.isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Generate Random
             </Button>
