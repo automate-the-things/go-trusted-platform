@@ -348,6 +348,15 @@ var tierLabel = map[string]string{
 // goScopeClause is the pull request scope of the Go-only jobs (#2896): they
 // skip on a pull request run whose diff changes only web/ files no Go file
 // names (preflight's go_paths, never false off a pull request or on ci:full).
+// gocacheProducerExpr is the verdict clause of a Go build cache class's
+// `if:` (#3097): the schedule guard, or preflight's daily cache producer on a
+// proven push to main.
+const gocacheProducerExpr = scheduleGuardExpr + " || needs.preflight.outputs.gocache_producer == 'true'"
+
+// gocacheProducerJobs are the jobs that save a per-class Go build cache and
+// carry gocacheProducerExpr.
+var gocacheProducerJobs = map[string]bool{"race": true, "fips": true, "web-e2e": true}
+
 const goScopeClause = " && needs.preflight.outputs.go_paths != 'false'"
 
 // goScopedJobs are the jobs that carry goScopeClause, and exactly the names
@@ -383,6 +392,11 @@ func jobTierIf(j ciJob, jobs map[string]ciJob) string {
 	body, ok := strings.CutSuffix(j.If, end)
 	if !ok {
 		return j.If
+	}
+	// #3097: a Go build cache class also runs on the proven main push that
+	// refreshes the day's caches; the rest of its `if:` is its tier.
+	if gocacheProducerJobs[j.ID] {
+		body = strings.Replace(body, "("+gocacheProducerExpr+")", "("+scheduleGuardExpr+")", 1)
 	}
 	// ci-template v1.85 (#3026): a toolchain consumer's `if:` opens with
 	// toolchainGuard; the rest is its tier.
