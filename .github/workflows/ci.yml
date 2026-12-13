@@ -741,6 +741,12 @@ env:
   # the image's last COPY layer, which a source change cannot break. Push,
   # merge_group, schedule and dispatch runs never read it: they always lease.
   IT_INPUTS_PATTERN: '^(build/docker/devcontainer/|build/tools-src/|go\.(mod|sum)$|sdk/go/go\.(mod|sum)$|scripts/(tool-pins|apt-refresh-key|apk-index-sum)\.sh$|Makefile$|\.dockerignore$|\.github/workflows/ci\.yml$)'
+  # #3080: a PR whose changed files match this extended regex (preflight's
+  # it_scan) builds the integration image and runs the trivy scan publish
+  # runs on main, so a package-file or Node-pin change meets the scan before
+  # it merges. CUSTOMIZE: the files that change what lands in the image's
+  # scanned packages (package manifests, the tool pins, the devcontainer).
+  IT_SCAN_PATTERN: '(^|/)package(-lock)?\.json$|^scripts/tool-pins\.sh$|^build/docker/devcontainer/Dockerfile$'
   # CUSTOMIZE: the docs/ pages unit tests read; a PR that changes one runs
   # every PR-tier step. They are the doc-contract tests in pkg/config
   # (docs/daemon/*.md), cmd/platformd (docs/daemon/cli.md) and pkg/webservice
@@ -903,6 +909,7 @@ jobs:
       go_paths: ${{ steps.diff.outputs.go_paths }}   # LOCAL (#2896): false only on a PR whose every changed file is GO_SCOPE_SKIP_PATTERN and named by no Go file
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
       it_inputs: ${{ steps.diff.outputs.it_inputs }}   # CI Wave 1
+      it_scan: ${{ steps.diff.outputs.it_scan }}       # #3080: the PR changes a file IT_SCAN_PATTERN names (true too when the diff is unread)
       gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum (true too when the diff is unread)
       verdict: ${{ steps.guard.outputs.verdict }}
       proof: ${{ steps.guard.outputs.proof }}   # v1.30
@@ -1551,6 +1558,16 @@ jobs:
               printf '%s\n' "$files" | grep -qE "$IT_INPUTS_PATTERN" || it_inputs=false
             fi
           fi
+          # #3080: it_scan is true on a pull request whose changed files hit
+          # IT_SCAN_PATTERN, or whose diff is unread or empty; false on every
+          # other event (main pushes already scan in publish-integration-image).
+          it_scan=false
+          if [ "$EVENT" = pull_request ]; then
+            it_scan=true
+            if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
+              printf '%s\n' "$files" | grep -qE "$IT_SCAN_PATTERN" || it_scan=false
+            fi
+          fi
           if [ "$EVENT" = pull_request ]; then
             tested=$(bash scripts/web-test-read-paths.sh)
             if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
@@ -1617,6 +1634,7 @@ jobs:
           echo "go paths: $go_paths"
           echo "integration paths: $integration_paths"
           echo "integration image inputs: $it_inputs"
+          echo "integration image scan (PR tier): $it_scan"
           echo "go.mod or go.sum changed: $gomod"
           {
             echo "code_paths=$code_paths"
@@ -1625,6 +1643,7 @@ jobs:
             echo "gomod=$gomod"
             echo "integration_paths=$integration_paths"
             echo "it_inputs=$it_inputs"
+            echo "it_scan=$it_scan"
             echo "web_changed=$web_changed"
           } >> "$GITHUB_OUTPUT"
 
@@ -3145,7 +3164,11 @@ jobs:
     # publish-integration-image pushes it; on a hit it does nothing. The
     # template's `if:` (v1.85.3, `verdict == 'run'` only) skips it there,
     # so main would never publish the image the queue ran.
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run' || (needs.preflight.outputs.verdict == 'proven' && github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main')) && needs.preflight.outputs.integration_paths != 'false' && !(contains(needs.preflight.outputs.mq_skip, ',integration-image,') && contains(needs.preflight.outputs.mq_skip, ',integration,')) }}
+    # #3080: a PR without ci:full runs it too when preflight's it_scan is
+    # true (a package file or the Node pin changed), only to build the image
+    # and run the trivy scan publish runs on main; integration_paths does not
+    # skip such a PR.
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || needs.preflight.outputs.it_scan == 'true') && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run' || (needs.preflight.outputs.verdict == 'proven' && github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main')) && (needs.preflight.outputs.integration_paths != 'false' || needs.preflight.outputs.it_scan == 'true') && !(contains(needs.preflight.outputs.mq_skip, ',integration-image,') && contains(needs.preflight.outputs.mq_skip, ',integration,')) }}
     # The job builds its own integration image (`make docker-build-it`) and
     # reads nothing from the Devcontainer image job, as in the handbook's CI
     # template, so it does not wait for it. It keeps the guard (preflight,
@@ -3368,6 +3391,16 @@ jobs:
       # run's only image build (#2995): --load imports into the daemon of the
       # builder's node, which need not be the one this job's `docker save`
       # asks, so a build that left no image here fails this step.
+      # #3080: the toolchain image the PR-tier scan (below the lease) runs
+      # in, taken as publish-integration-image takes it; taken here, before
+      # the lease, so no toolchain work runs while the lease is held (#1146).
+      - name: Take the toolchain image (the PR-tier scan runs in it)
+        if: github.event_name == 'pull_request' && needs.preflight.outputs.it_scan == 'true' && env.IT_PUBLISHED != '1'
+        env:
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}
+          IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
+        run: scripts/ci-image-cache.sh pull toolchain || make docker-build-toolchain
+
       - name: Lease the integration image
         id: build
         if: env.IT_PUBLISHED != '1'
@@ -3490,6 +3523,22 @@ jobs:
           echo "image_id=$image_id" >> "$GITHUB_OUTPUT"
           echo "image_identity=$image_identity" >> "$GITHUB_OUTPUT"
 
+      # #3080: the trivy scan publish-integration-image runs on main, run on a
+      # pull request whose diff touches a package file or the Node pin
+      # (preflight's it_scan), so such a PR meets the scan before it merges.
+      # The toolchain image it runs in is taken before the lease step above.
+      - name: Scan the integration image (PR tier, #3080)
+        if: github.event_name == 'pull_request' && needs.preflight.outputs.it_scan == 'true' && env.IT_PUBLISHED != '1'
+        env:
+          IN_IMAGE_NETWORK: bridge   # the scan reads the trivy database
+        run: |
+          source "$RUNNER_TEMP/image-lock.sh"
+          trap image_unlock EXIT
+          image_lock go-trusted-platform-ci-image-lock 600 || exit 1
+          docker tag "$IT_LEASE_ID" "$IT_IMAGE"
+          image_unlock
+          scripts/ci-image-cache.sh scan it
+
       # The legs share this job's runner label, not its daemon (#1119): a leg
       # placed on another runner pulls the image from the LAN registry
       # (ruling 675), tagged by the image id, so the push names exactly the
@@ -3530,8 +3579,9 @@ jobs:
         id: save
         # v1.85 (#3026): no save when ghcr.io already carries the image, and
         # never beside the LAN registry (#1146): a proven main push publishes
-        # from a hosted runner only.
-        if: env.IT_PUBLISHED != '1' && env.IT_REGISTRY == ''
+        # from a hosted runner only. #3080: and never on a scan-only pull
+        # request (it_scan without ci:full), which runs no legs to load it.
+        if: env.IT_PUBLISHED != '1' && env.IT_REGISTRY == '' && env.CI_FULL_TIER == 'true'
         run: |
           if [ "$RUNNER_ENVIRONMENT" != "github-hosted" ] && [ -z "$IT_REGISTRY" ]; then
             echo "::warning::CI_IMAGE_REGISTRY is unset: the integration image goes to the legs as a GitHub artifact over the uplink, not through the LAN registry (ruling 675)"
