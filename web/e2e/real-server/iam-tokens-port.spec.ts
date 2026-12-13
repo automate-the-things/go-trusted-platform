@@ -1,5 +1,5 @@
 import type { Locator, Page, Response } from '@playwright/test';
-import type { PlatformClient } from 'trusted-platform-sdk';
+import type { Capability, PlatformClient } from 'trusted-platform-sdk';
 import { test, expect, type Tenant } from './fixtures';
 import { unwrapPayload } from './fixtures/wire';
 
@@ -93,9 +93,45 @@ function cardValue(page: Page, title: string): Locator {
     .locator('.text-2xl');
 }
 
-async function rowAction(page: Page, name: string, action: 'Rotate Secret' | 'Delete'): Promise<void> {
+const ROTATE_OP = 'POST /api/v1/iam/tenants/{tenant}/apps/{id}/rotate';
+
+/** The server's own capability entry for `op`, read through the SDK. */
+async function capability(sdk: PlatformClient, op: string): Promise<Capability> {
+  const res = await sdk.capabilities.list();
+  expect(res.success, `capabilities.list: ${JSON.stringify(res.error)}`).toBe(true);
+  const found = (res.data?.capabilities ?? []).find((c) => c.op === op);
+  expect(found, `the capabilities list has no entry for ${op}`).toBeDefined();
+  return found!;
+}
+
+/**
+ * Opens the row menu and clicks action. With cap, the item must follow the
+ * server's entry for its op: it names the op, is enabled when the entry is
+ * and otherwise is disabled with the entry's reason as its title (clicking a
+ * disabled item would wait out the test timeout, so the menu is closed and
+ * false answered). Without cap the item must be enabled and is clicked.
+ */
+async function rowAction(
+  page: Page,
+  name: string,
+  action: 'Rotate Secret' | 'Delete',
+  cap?: Capability,
+): Promise<boolean> {
   await rowOf(page, name).getByRole('button').last().click();
-  await page.getByRole('menuitem', { name: action }).click();
+  const item = page.getByRole('menuitem', { name: action });
+  await expect(item).toBeVisible();
+  if (cap) {
+    await expect(item).toHaveAttribute('data-capability-op', cap.op);
+    if (!cap.enabled) {
+      await expect(item).toBeDisabled();
+      await expect(item).toHaveAttribute('title', cap.reason ?? '');
+      await page.keyboard.press('Escape');
+      return false;
+    }
+  }
+  await expect(item).toBeEnabled({ timeout: 10_000 });
+  await item.click();
+  return true;
 }
 
 function toast(page: Page, text: string): Locator {
@@ -302,7 +338,13 @@ test.describe('IAM API credentials, real server', () => {
       const probe = await sdk.iam.rotateAppSecret(tenant.id, clientId);
       expect(probe.success, 'the server refuses to rotate a deleted app').toBe(false);
       adminPage.once('dialog', (d) => void d.accept());
-      await rowAction(adminPage, name, 'Rotate Secret');
+      // The item follows the server's rotate entry. A server that does not
+      // serve the rotation disables it with the entry's reason and the console
+      // never sends the call; one that serves it must show the refusal.
+      const cap = await capability(sdk, ROTATE_OP);
+      const clicked = await rowAction(adminPage, name, 'Rotate Secret', cap);
+      expect(clicked, 'the item is enabled exactly when the server enables rotation').toBe(cap.enabled);
+      if (!cap.enabled) return;
       await expect(toast(adminPage, 'Error rotating secret')).toBeVisible();
       const message = refusalOf(probe);
       expect(message).not.toBe('');

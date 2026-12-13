@@ -127,35 +127,70 @@ setup_devices() {
 # Web Frontend Setup
 # =============================================================================
 
+# WEB_DIR is the frontend the image's web-deps stage installed: the image
+# carries the Makefile's WEB_SRC (`make build-devcontainer WEB_SRC=...`) as
+# WEB_SRC, so setup and startup use the selected frontend's tree.
+WEB_DIR="/workspace/${WEB_SRC:-web}"
+
+# build_sdk compiles /workspace/sdk/javascript (esm, cjs and types into dist)
+# with the TypeScript compiler of its own node_modules, which the image
+# installs (no npm, #3089).
+build_sdk() {
+    local sdk=/workspace/sdk/javascript
+    if [ ! -f "${sdk}/node_modules/typescript/bin/tsc" ]; then
+        echo "ERROR: ${sdk}/node_modules is missing; the image installs it at build (web-deps stage), mount it as a volume or rebuild the image"
+        return 1
+    fi
+    echo "Building trusted-platform-sdk from ${sdk}..."
+    local c
+    for c in esm cjs types; do
+        (cd "${sdk}" && node node_modules/typescript/bin/tsc -p "tsconfig.${c}.json") || return 1
+    done
+}
+
 setup_web() {
     echo "=== Setting Up Web Frontend ==="
 
-    if [ ! -d /workspace/web ]; then
-        echo "WARNING: /workspace/web directory not found, skipping web setup"
+    if [ ! -d "${WEB_DIR}" ]; then
+        echo "WARNING: ${WEB_DIR} directory not found, skipping web setup"
         return 1
     fi
 
-    cd /workspace/web
+    cd "${WEB_DIR}"
 
-    # Install npm dependencies if package.json exists and node_modules doesn't
+    # The image has no npm (#3089): the image build installs the dependencies
+    # from the lockfiles (the Dockerfile's web-deps stage). A checkout mounted
+    # over /workspace hides them unless each node_modules is a volume the
+    # image fills: docker-compose.yml, `make devcontainer-shell`,
+    # `make devcontainer-shell-full` and `make build-public-html` mount both.
     if [ -f package.json ]; then
-        if [ ! -d node_modules ] || [ ! -f node_modules/.package-lock.json ]; then
-            echo "Installing npm dependencies..."
-            npm install
-        else
-            echo "npm dependencies already installed"
+        # The trees must be the ones the image installed for this checkout's
+        # manifests and lockfiles: a branch switch or a lockfile edit leaves
+        # node_modules/.package-lock.json in place, so check the /workspace
+        # digests the way `make web-deps` does (web-image-deps-check).
+        if ! make -s -C /workspace --no-print-directory web-image-deps-check WEB_SRC="${WEB_SRC:-web}" WEB_DEPS_FROM_IMAGE=1; then
+            cd /workspace
+            return 1
+        fi
+        echo "npm dependencies installed in the image match the checkout"
+
+        # web resolves trusted-platform-sdk into sdk/javascript/dist, which a
+        # mounted checkout hides or leaves stale: build the mounted sources.
+        if ! build_sdk; then
+            cd /workspace
+            return 1
         fi
 
         # Install Playwright browsers if configured and not already installed
         if [ -n "${PLAYWRIGHT_BROWSERS_PATH}" ] && ! compgen -G "${PLAYWRIGHT_BROWSERS_PATH}/chromium-*" >/dev/null; then
             echo "Installing Playwright browsers to ${PLAYWRIGHT_BROWSERS_PATH}..."
-            npx playwright install chromium firefox webkit
+            node node_modules/@playwright/test/cli.js install chromium firefox webkit
             echo "Playwright browsers installed"
         elif [ -n "${PLAYWRIGHT_BROWSERS_PATH}" ]; then
             echo "Playwright browsers already installed at ${PLAYWRIGHT_BROWSERS_PATH}"
         fi
     else
-        echo "WARNING: package.json not found in /workspace/web"
+        echo "WARNING: package.json not found in ${WEB_DIR}"
         return 1
     fi
 
@@ -166,8 +201,8 @@ setup_web() {
 start_web_dev() {
     echo "=== Starting Next.js Development Server ==="
 
-    if [ ! -d /workspace/web ]; then
-        echo "ERROR: /workspace/web directory not found"
+    if [ ! -d "${WEB_DIR}" ]; then
+        echo "ERROR: ${WEB_DIR} directory not found"
         return 1
     fi
 
@@ -175,9 +210,9 @@ start_web_dev() {
     setup_web
 
     # Start Next.js dev server in background
-    cd /workspace/web
+    cd "${WEB_DIR}"
     echo "Starting Next.js on port 3000..."
-    npm run dev > /var/log/nextjs-dev.log 2>&1 &
+    node node_modules/next/dist/bin/next dev --webpack > /var/log/nextjs-dev.log 2>&1 &
 
     NEXTJS_PID=$!
     echo $NEXTJS_PID > /run/nextjs.pid
@@ -242,7 +277,8 @@ start_swtpm() {
         --server type=unixio,path=/tmp/swtpm/swtpm.sock \
         --ctrl type=unixio,path=/tmp/swtpm/swtpm.sock.ctrl \
         --flags startup-clear,not-need-init \
-        --log level=1,file=/tmp/swtpm/swtpm.log &
+        --log level=1,file=/tmp/swtpm/swtpm.log \
+        </dev/null >>/tmp/swtpm/swtpm.log 2>&1 &
 
     SWTPM_PID=$!
     echo $SWTPM_PID > /run/swtpm.pid
@@ -346,7 +382,7 @@ verify_tools() {
     echo "OVS:          $(ovs-vsctl --version 2>/dev/null | head -1 || echo 'NOT FOUND')"
     echo "xorriso:      $(xorriso --version 2>&1 | head -1 || echo 'NOT FOUND')"
     echo "Node:         $(node -v 2>/dev/null || echo 'NOT FOUND')"
-    echo "npm:          $(npm -v 2>/dev/null || echo 'NOT FOUND')"
+    echo "npm:          none (web dependencies installed at image build, #3089)"
     echo ""
     echo "Playwright Status:"
     if [ -n "${PLAYWRIGHT_BROWSERS_PATH}" ] && [ -d "${PLAYWRIGHT_BROWSERS_PATH}" ]; then
@@ -415,7 +451,9 @@ Available Commands:
     platformd-start     Start platform daemon with all API servers
     platformd-stop      Stop platform daemon
     platformd-shell     Start platform daemon with OVS and drop to shell
-    web-setup           Install web dependencies and Playwright browsers
+    swtpm-start         Provision and start swtpm at /tmp/swtpm/swtpm.sock
+    swtpm-stop          Stop swtpm
+    web-setup           Build the mounted SDK, install Playwright browsers
     web-start           Start Next.js development server
     web-stop            Stop Next.js development server
     integration-shell   Start all services and drop to shell for integration tests
@@ -528,6 +566,15 @@ case "${1:-bash}" in
         start_ovs
         start_platformd
         exec /bin/bash
+        ;;
+    swtpm-start)
+        # The provisioned swtpm at /tmp/swtpm/swtpm.sock that
+        # standalone/web-test.example.yaml (make config) names; returns once
+        # its socket exists.
+        start_swtpm
+        ;;
+    swtpm-stop)
+        stop_swtpm
         ;;
     web-setup)
         setup_web
