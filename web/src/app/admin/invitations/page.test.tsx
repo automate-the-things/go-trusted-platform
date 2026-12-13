@@ -145,6 +145,23 @@ describe('invitations page', () => {
 
     expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/auth/webauthn?invitation=tok-1`);
   });
+
+  it('offers no Copy Link for a listed invitation whose token the server withheld', async () => {
+    const owner = {
+      id: 'inv-3',
+      email: 'owner@acme.example',
+      role: 'admin',
+      token: '',
+      expiresAt: '2026-12-01T00:00:00Z',
+      createdAt: '2026-11-23T00:00:00Z',
+    };
+    stubControlPlane({ ...routes(), [`GET ${INVITATIONS}`]: ok({ invitations: [owner] }) });
+    render(<InvitationsPage />);
+    await screen.findByText('owner@acme.example');
+
+    expect(screen.queryByRole('button', { name: 'Copy Link' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Revoke' })).toBeTruthy();
+  });
 });
 
 // The server refuses invitation calls from a non-owner; the page must not
