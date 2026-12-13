@@ -1500,6 +1500,8 @@ func (h *IAMHandlers) TestPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// policy_name is optional, as on main and in the SDKs: an unnamed
+	// request goes to IAM like the gRPC TestPolicy, which has no name.
 	if req.SubjectID == "" {
 		h.respWriter.Error400(w, r, ErrInvalidRequestBody{Reason: "subject_id is required"})
 		return
@@ -1517,6 +1519,16 @@ func (h *IAMHandlers) TestPolicy(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	resp, err := h.iamClient.TestPolicy(ctx, tenantID, &req)
+	var noDecision ErrPolicyTestNoDecision
+	if errors.As(err, &noDecision) {
+		// The reason can carry upstream evaluation text: log it, answer a
+		// fixed message.
+		if h.logger != nil {
+			h.logger.Error(err, "tenant_id", tenantID, "policy_name", req.PolicyName)
+		}
+		h.respWriter.Error500(w, r, ErrPolicyTestFailed{})
+		return
+	}
 	if err != nil {
 		h.handleError(w, r, err)
 		return
