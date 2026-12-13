@@ -17,6 +17,7 @@ import (
 	"context"
 	"net/http"
 	"reflect"
+	"time"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
@@ -182,12 +183,36 @@ type backendOperation struct {
 	http.Handler
 	op      string
 	support OperationSupport
+	// timeout bounds the capability check; zero means
+	// capabilityCheckTimeout.
+	timeout time.Duration
 }
 
+// capabilityCheckTimeout bounds one capability check, so a backend that
+// does not answer cannot hold the capabilities endpoint open.
+const capabilityCheckTimeout = 5 * time.Second
+
 // CapabilityUnimplemented reports whether the backend does not serve the
-// route's operation.
+// route's operation. The check runs under a timeout, which also bounds a
+// client that ignores its context: a backend that does not answer in time
+// is reported as not serving the operation (the route is advertised
+// disabled), and the answer is not cached, so the next capabilities
+// request asks again.
 func (b *backendOperation) CapabilityUnimplemented() bool {
-	return !b.support.SupportsOperation(context.Background(), b.op)
+	timeout := b.timeout
+	if timeout <= 0 {
+		timeout = capabilityCheckTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	answer := make(chan bool, 1)
+	go func() { answer <- b.support.SupportsOperation(ctx, b.op) }()
+	select {
+	case supported := <-answer:
+		return !supported
+	case <-ctx.Done():
+		return true
+	}
 }
 
 // backendOp wraps h so the capabilities report follows the backend's

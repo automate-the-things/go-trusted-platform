@@ -311,6 +311,46 @@ func TestBackendOp_CapabilityFollowsSupport(t *testing.T) {
 	assert.False(t, h.CapabilityUnimplemented())
 }
 
+// hangingSupport answers only after release closes, ignoring its context
+// when ignoreCtx is set; it records whether the check saw a deadline.
+type hangingSupport struct {
+	release     chan struct{}
+	ignoreCtx   bool
+	sawDeadline chan bool
+}
+
+func (h hangingSupport) SupportsOperation(ctx context.Context, _ string) bool {
+	_, ok := ctx.Deadline()
+	h.sawDeadline <- ok
+	if h.ignoreCtx {
+		<-h.release
+		return true
+	}
+	select {
+	case <-h.release:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// A backend that does not answer the capability check in time is reported
+// as not serving the operation, whether or not its client honours the
+// check's context, and the check never waits past its timeout.
+func TestBackendOp_CapabilityCheckTimesOut(t *testing.T) {
+	t.Parallel()
+	noop := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	for _, ignoreCtx := range []bool{false, true} {
+		support := hangingSupport{release: make(chan struct{}), ignoreCtx: ignoreCtx, sawDeadline: make(chan bool, 1)}
+		h := &backendOperation{Handler: noop, op: OpUpdateApp, support: support, timeout: 20 * time.Millisecond}
+		start := time.Now()
+		assert.True(t, h.CapabilityUnimplemented(), "ignoreCtx=%v: a check that times out disables the route", ignoreCtx)
+		assert.Less(t, time.Since(start), 2*time.Second, "ignoreCtx=%v: the check is bounded by its timeout", ignoreCtx)
+		assert.True(t, <-support.sawDeadline, "ignoreCtx=%v: the check carries a deadline", ignoreCtx)
+		close(support.release)
+	}
+}
+
 // Finding 2: a rule effect is allow or deny in any case; anything else
 // written is refused rather than read as allow. (A rule with no effect
 // keeps its documented allow default; see TestCov964ParsePolicyRulesFromYAML.)
