@@ -27,6 +27,10 @@ import (
 )
 
 // inviteOwnerOptions holds the flags of `platformctl tenant invite-owner`.
+// ErrNoOwnerInvitation is the cause of an invite-owner failure whose
+// successful answer carried no invitation or no token.
+var ErrNoOwnerInvitation = errors.New("the server answered with no owner invitation token")
+
 type inviteOwnerOptions struct {
 	Tenant    string
 	Email     string
@@ -116,16 +120,26 @@ func runTenantInviteOwner(flags *cli.CommonFlags, opts *inviteOwnerOptions) erro
 			Err:       err,
 		}
 	}
+	// A success with no invitation or no token leaves nothing to deliver:
+	// fail rather than print an empty credential, and never mint again.
+	inv := resp.GetInvitation()
+	if inv == nil || inv.GetToken() == "" {
+		return ErrOperationFailed{
+			Operation: "invite-owner",
+			TenantID:  t.ID,
+			Err:       ErrNoOwnerInvitation,
+		}
+	}
 
 	printer := base.Printer()
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(toInvitationDetail(resp.GetInvitation()))
+		return printer.Print(toInvitationDetail(inv))
 
 	case cli.OutputFormatTable:
 		printer.PrintSuccess(fmt.Sprintf("Owner invitation created for tenant %s", opts.Tenant))
-		printInvitationDetails(printer, resp.GetInvitation())
+		printInvitationDetails(printer, inv)
 		return nil
 
 	default:

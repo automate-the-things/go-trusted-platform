@@ -47,6 +47,8 @@ type inviteOwnerServer struct {
 	refuse error
 	// lookupFail, when set, is the answer GetTenantByName gives every call.
 	lookupFail error
+	// answer, when set, is the success CreateInitialAdminInvitation gives.
+	answer *platformv1.CreateInitialAdminInvitationResponse
 }
 
 func (s *inviteOwnerServer) GetTenantByName(ctx context.Context, r *platformv1.GetTenantByNameRequest) (*platformv1.GetTenantByNameResponse, error) {
@@ -62,6 +64,9 @@ func (s *inviteOwnerServer) CreateInitialAdminInvitation(_ context.Context, r *p
 	s.reqs = append(s.reqs, r)
 	if s.refuse != nil {
 		return nil, s.refuse
+	}
+	if s.answer != nil {
+		return s.answer, nil
 	}
 	return &platformv1.CreateInitialAdminInvitationResponse{Invitation: testInvitation(r.GetTenantId(), r.GetEmail())}, nil
 }
@@ -307,6 +312,24 @@ func TestInviteOwner_OutputFormats(t *testing.T) {
 	for _, want := range []string{"tok-abc", "t-acme", "owner@example.com", "tenant-owner", testInvExpires.Format(time.RFC3339)} {
 		assert.True(t, strings.Contains(table, want), "table lacks %q:\n%s", want, table)
 	}
+	// The table carries the inviter and every timestamp, field for field.
+	updated := testInvCreated.Add(time.Hour)
+	accepted := testInvCreated.Add(2 * time.Hour)
+	full := testInvitation("t-acme", "owner@example.com")
+	full.UpdatedAt = timestamppb.New(updated)
+	full.AcceptedAt = timestamppb.New(accepted)
+	buf.Reset()
+	printInvitationDetails(cli.NewPrinterWithWriter(cli.OutputFormatTable, true, &buf), full)
+	table = buf.String()
+	for _, row := range [][2]string{
+		{"Invited By ID", "7"},
+		{"Updated At", updated.Format(time.RFC3339)},
+		{"Accepted At", accepted.Format(time.RFC3339)},
+	} {
+		assert.Regexp(t, row[0]+`:?\s+`+row[1], table, "table row %s", row[0])
+	}
+	// A pending invitation not yet updated or accepted shows N/A there.
+	assert.Regexp(t, `Accepted At:?\s+N/A`, buf2Table(t, inv))
 
 	// A nil invitation in the response prints nothing rather than panicking.
 	assert.Equal(t, InvitationDetail{}, toInvitationDetail(nil))
@@ -315,5 +338,38 @@ func TestInviteOwner_OutputFormats(t *testing.T) {
 	_, flags := startInviteOwnerServer(t)
 	for _, format := range []cli.OutputFormat{cli.OutputFormatTable, cli.OutputFormatJSON, cli.OutputFormatYAML} {
 		require.NoError(t, runTenantInviteOwner(flags(format), &inviteOwnerOptions{Tenant: "acme", Email: "owner@example.com"}), format)
+	}
+}
+
+// buf2Table renders inv as the invite-owner table.
+func buf2Table(t *testing.T, inv *platformv1.Invitation) string {
+	t.Helper()
+	var buf bytes.Buffer
+	printInvitationDetails(cli.NewPrinterWithWriter(cli.OutputFormatTable, true, &buf), inv)
+	return buf.String()
+}
+
+// TestRunTenantInviteOwner_NoInvitationFails asserts a successful answer
+// with no invitation, or an invitation with no token, ends the verb with an
+// operation error in every format, after one mint and no retry.
+func TestRunTenantInviteOwner_NoInvitationFails(t *testing.T) {
+	noToken := testInvitation("t-acme", "owner@example.com")
+	noToken.Token = ""
+	for name, answer := range map[string]*platformv1.CreateInitialAdminInvitationResponse{
+		"no invitation": {},
+		"no token":      {Invitation: noToken},
+	} {
+		for _, format := range []cli.OutputFormat{cli.OutputFormatTable, cli.OutputFormatJSON, cli.OutputFormatYAML} {
+			srv, flags := startInviteOwnerServer(t)
+			srv.invMu.Lock()
+			srv.answer = answer
+			srv.invMu.Unlock()
+
+			err := runTenantInviteOwner(flags(format), &inviteOwnerOptions{Tenant: "acme", Email: "owner@example.com"})
+			var opErr ErrOperationFailed
+			require.True(t, errors.As(err, &opErr), "%s/%s: got %v", name, format, err)
+			assert.ErrorIs(t, err, ErrNoOwnerInvitation, "%s/%s", name, format)
+			assert.Len(t, srv.requests(), 1, "%s/%s: one mint, no retry", name, format)
+		}
 	}
 }
