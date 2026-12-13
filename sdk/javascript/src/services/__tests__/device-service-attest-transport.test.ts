@@ -19,7 +19,7 @@ const consumed409 = {
 };
 
 function lostThen409() {
-  const fetchImpl = vi.fn<Parameters<typeof fetch>, ReturnType<typeof fetch>>();
+  const fetchImpl = vi.fn<typeof fetch>();
   fetchImpl.mockRejectedValueOnce(new TypeError('fetch failed'));
   fetchImpl.mockImplementation(() =>
     Promise.resolve(

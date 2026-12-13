@@ -58,7 +58,7 @@ type Client struct {
 // facadeEntityTypes are the entity types the factory serves from the qrdb
 // facade: Put, Get, Delete, Query and
 // List all use the facade for them.
-var facadeEntityTypes = []string{entityTypeRegistration, entityTypeUser, entityTypeWebAuthn, entityTypeInvitation}
+var facadeEntityTypes = []string{entityTypeInvitation, entityTypeRegistration, entityTypeUser, entityTypeWebAuthn, entityTypeZone}
 
 // setFacadeStore points Put, Get, Delete, Query, List and ListEntityTypes at the qrdb data store for
 // the facade entity types.
@@ -507,7 +507,7 @@ func (e ErrFacadeIndexQuery) Error() string {
 
 // Query searches for entities using secondary indexes.
 // shardID specifies which Raft shard handles this operation (0 = default shard).
-// A facade entity type (User, Registration, WebAuthn, Invitation) is refused
+// A facade entity type (User, Registration, WebAuthn, Invitation, Zone) is refused
 // with ErrFacadeIndexQuery: its index lookups go through its qrdb DAO.
 func (c *Client) Query(ctx context.Context, entityType, indexField string, value []byte, shardID uint64) ([]*service.Entity, error) {
 	if c.facadeStoreFor(entityType) != nil {

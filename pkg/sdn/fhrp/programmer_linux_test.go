@@ -35,7 +35,7 @@ import (
 
 func TestNetlinkProgrammer_UnknownInterfaceFailsClosed(t *testing.T) {
 	hw := VirtualMAC(FamilyIPv4, 7)
-	pfx := netip.MustParsePrefix("10.99.0.1/24")
+	pfx := netip.MustParsePrefix("198.51.100.1/24")
 	for name, p := range map[string]Programmer{
 		"default handle": NewNetlinkProgrammer(),
 		"explicit handle": func() Programmer {
@@ -55,7 +55,7 @@ func TestNetlinkProgrammer_UnknownInterfaceFailsClosed(t *testing.T) {
 }
 
 func TestRawTransport_UnknownInterfaceFailsClosed(t *testing.T) {
-	_, err := NewRawTransport().Open("no-such-if-585", FamilyIPv4, netip.MustParseAddr("10.99.0.2"))
+	_, err := NewRawTransport().Open("no-such-if-585", FamilyIPv4, netip.MustParseAddr("198.51.100.2"))
 	require.Error(t, err)
 	_, err = NewRawTransport().Open("no-such-if-585", FamilyIPv6, netip.MustParseAddr("fd00::2"))
 	require.Error(t, err)
@@ -96,7 +96,7 @@ func TestBindToDevice_ReportsFailures(t *testing.T) {
 }
 
 func TestAddrOf(t *testing.T) {
-	assert.Equal(t, netip.MustParseAddr("10.0.0.1"), addrOf(&net.IPAddr{IP: net.ParseIP("10.0.0.1")}))
+	assert.Equal(t, netip.MustParseAddr("198.51.100.1"), addrOf(&net.IPAddr{IP: net.ParseIP("198.51.100.1")}))
 	assert.Equal(t, netip.MustParseAddr("fd00::1"), addrOf(&net.IPAddr{IP: net.ParseIP("fd00::1")}))
 	assert.False(t, addrOf(&net.UDPAddr{}).IsValid(), "a non-IPAddr yields the zero address")
 }

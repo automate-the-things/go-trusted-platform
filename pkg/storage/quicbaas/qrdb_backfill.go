@@ -36,10 +36,9 @@ func backfillQRDBStore(ctx context.Context, raw Storage, store quicbaassdk.QRDBK
 
 func backfillQRDBType[E entities.KeyValueEntity](ctx context.Context, raw Storage, store quicbaassdk.QRDBKVStore, entityType string, newEntity func() E) error {
 	// The DAO, and with it the type's qrdb indexes, is created only when there
-	// is a raw record to copy: the engine checks a unique index on every save
-	// to the store once it is registered (a User Email index refuses an
-	// Invitation that shares an address), so an empty backfill must not
-	// register indexes the store's owner never asked for.
+	// is a raw record to copy, so an empty backfill registers no index on the
+	// store. Indexes are scoped to their entity type (qrdbIndexScope): a User
+	// and an Invitation sharing an address never collide.
 	var dao *QRDBGenericDAO[E]
 	token := ""
 	for {
