@@ -415,6 +415,10 @@ type DeviceProfile struct {
 	// by it (FindByDICEDeviceID), case-insensitively.
 	DICEDeviceID string `yaml:"dice-device-id,omitempty" json:"dice_device_id,omitempty"`
 
+	// DeviceClass is the MCU board family the device enrolls as (one of
+	// ValidDeviceClasses). Empty means the profile is not an MCU device.
+	DeviceClass DeviceClass `yaml:"device-class,omitempty" json:"device_class,omitempty"`
+
 	// GoldenFWHash is the hex-encoded expected firmware measurement
 	// (FWHash, GoldenFWHashBytes bytes) of the device bound to this
 	// profile. Empty means no golden firmware hash is recorded.

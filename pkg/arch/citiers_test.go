@@ -114,10 +114,16 @@ const (
 	// #3080: a pull request without ci:full runs it too when preflight's
 	// it_scan is true (the PR-tier trivy scan of the integration image), and
 	// integration_paths does not skip such a pull request.
-	integrationFullTierProvenIf = "${{ (" + fullTierExpr + " || " + itScanExpr + ") && " + draftGuard + " && (" + scheduleGuardExpr + " || (needs.preflight.outputs.verdict == 'proven' && github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main')) && (needs.preflight.outputs.integration_paths != 'false' || " + itScanExpr + ") }}"
+	integrationFullTierProvenIf = "${{ (" + fullTierExpr + " || " + itScanExpr + ") && " + draftGuard + " && (" + scheduleGuardExpr + " || (needs.preflight.outputs.verdict == 'proven' && github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main')) && (needs.preflight.outputs.integration_paths != 'false' || " + itScanExpr + " || " + itInputsExpr + ") }}"
 	// itScanExpr is preflight's #3080 it_scan: the PR changes a package
 	// file, the Node pin or the devcontainer Dockerfile.
 	itScanExpr = "needs.preflight.outputs.it_scan == 'true'"
+	// itInputsExpr is preflight's CI Wave 1 it_inputs: the PR changes a file
+	// the integration image's layers are built from (IT_INPUTS_PATTERN), the
+	// SDK sources the web-deps stage compiles among them (#3089). A ci:full
+	// pull request that hits it builds the image though INTEGRATION_PATTERN
+	// misses.
+	itInputsExpr = "needs.preflight.outputs.it_inputs == 'true'"
 	// toolchainGuard is the ci-template v1.85 prefix of a toolchain
 	// consumer's `if:` (#3026): it runs after the toolchain job, built or
 	// skipped.

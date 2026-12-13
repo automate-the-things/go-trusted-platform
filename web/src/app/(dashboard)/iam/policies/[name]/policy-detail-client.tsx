@@ -13,6 +13,8 @@ import { ArrowLeft, Loader2, Pencil, Trash2 } from 'lucide-react';
 import { resolveDynamicId } from '@/utils/dynamic-route';
 import { useAuth } from '@/contexts/AuthContext';
 import { useIAM, useApi, useMutation, useToast } from '@/hooks';
+import { useState } from 'react';
+import { PolicyEditCard, UPDATE_POLICY_OP } from '@/components/features/iam/policy-edit-card';
 import { Button } from '@/components/ui/button';
 import {
   Card,
@@ -22,6 +24,8 @@ import {
   CardTitle,
 } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { PolicyValidateCard } from '@/components/features/iam';
+import { PolicyTestCard } from '@/components/features/iam/policy-test-card';
 import { Gated } from '@/components/features/capabilities/gated';
 import { NotEnabled } from '@/components/features/capabilities/not-enabled';
 import { useCapabilities } from '@/hooks/use-capabilities';
@@ -30,6 +34,7 @@ import { useCapabilities } from '@/hooks/use-capabilities';
 interface PolicyWire {
   description?: string;
   priority?: number;
+  labels?: Record<string, string>;
   spec_yaml?: string;
   specYaml?: string;
   spec?: string;
@@ -43,15 +48,17 @@ export default function PolicyDetailClient() {
   const iam = useIAM();
   const { toast } = useToast();
 
-  const policyName = decodeURIComponent(
-    resolveDynamicId(params, pathname, 'policies', 'name'),
-  );
+  // resolveDynamicId already decodes the URL segment; decoding again would
+  // throw on a bare "%" and turn an encoded "%2F" in the name into "/".
+  const policyName = resolveDynamicId(params, pathname, 'policies', 'name');
+
+  const [editing, setEditing] = useState(false);
 
   const { loading: capsLoading, capability } = useCapabilities();
   const getCap = capability('GET /api/v1/iam/tenants/{tenant}/policies/{id}');
   const canGet = !capsLoading && getCap.enabled;
 
-  const { data: policy, isLoading, error } = useApi(
+  const { data: policy, isLoading, error, refetch } = useApi(
     () => {
       if (!tenantId) return Promise.reject(new Error('No tenant ID'));
       return iam.getPolicy(tenantId, policyName);
@@ -122,9 +129,13 @@ export default function PolicyDetailClient() {
           <ArrowLeft className="h-4 w-4 mr-2" /> Back to Policies
         </Button>
         <div className="flex gap-2">
-          <Button variant="outline" disabled>
-            <Pencil className="h-4 w-4 mr-2" /> Edit
-          </Button>
+          {/* Edit follows the server's update capability: where updates are
+              disabled the editor never opens, and the reason is the title. */}
+          <Gated op={UPDATE_POLICY_OP}>
+            <Button variant="outline" disabled={editing} onClick={() => setEditing(true)}>
+              <Pencil className="h-4 w-4 mr-2" /> Edit
+            </Button>
+          </Gated>
           <Gated op="DELETE /api/v1/iam/tenants/{tenant}/policies/{id}">
             <Button
               variant="destructive"
@@ -142,15 +153,54 @@ export default function PolicyDetailClient() {
         </div>
       </div>
 
+      {editing && (
+        <PolicyEditCard
+          initialDescription={p?.description ?? ''}
+          initialPriority={p?.priority ?? 0}
+          initialLabels={p?.labels}
+          initialSpecYaml={yaml}
+          save={async (changed) => {
+            if (!tenantId) throw new Error('No tenant ID');
+            // The server refuses a spec on update: description, priority and
+            // labels only, and only those the operator changed, so a field
+            // another administrator changed meanwhile keeps its value.
+            const r = await iam.updatePolicy({ tenantId, policyName, ...changed });
+            if (!r.success) throw new Error(r.error?.message ?? 'Failed to update policy');
+          }}
+          onSaved={() => {
+            toast({ title: 'Policy updated', variant: 'success' });
+            setEditing(false);
+            refetch();
+          }}
+          onCancel={() => setEditing(false)}
+        />
+      )}
+
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
-            {policyName}
+            <span>{policyName}</span>
             <Badge variant="outline">priority {p?.priority ?? 0}</Badge>
           </CardTitle>
           <CardDescription>{p?.description || 'No description'}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
+          <div>
+            <h3 className="text-sm font-medium mb-2">Labels</h3>
+            <div data-testid="policy-labels" className="flex flex-wrap gap-1">
+              {Object.keys(p?.labels ?? {}).length === 0 ? (
+                <span className="text-sm text-muted-foreground">— none —</span>
+              ) : (
+                Object.keys(p?.labels ?? {})
+                  .sort()
+                  .map((k) => (
+                    <Badge key={k} variant="outline">
+                      {k}={p?.labels?.[k]}
+                    </Badge>
+                  ))
+              )}
+            </div>
+          </div>
           <div>
             <h3 className="text-sm font-medium mb-2">Spec (YAML)</h3>
             <pre className="rounded-md border bg-muted p-4 text-xs overflow-auto max-h-[500px]">
@@ -159,6 +209,30 @@ export default function PolicyDetailClient() {
           </div>
         </CardContent>
       </Card>
+
+      <PolicyValidateCard
+        specYaml={yaml}
+        validate={async (y) => {
+          if (!tenantId) throw new Error('No tenant ID');
+          const r = await iam.validatePolicy({ tenantId, specYaml: y });
+          // The SDK error keeps the server's reason and HTTP status, which
+          // the card reads to hold Validate off on a 501 or not-configured 503.
+          if (!r.success) throw r.error ?? new Error('Failed to validate policy');
+          if (!r.data) throw new Error('Empty validation response');
+          return r.data;
+        }}
+      />
+
+      <PolicyTestCard
+        policyName={policyName}
+        test={async (c) => {
+          if (!tenantId) throw new Error('No tenant ID');
+          const r = await iam.testPolicy({ tenantId, policyName, ...c });
+          if (!r.success) throw new Error(r.error?.message ?? 'Failed to test policy');
+          if (!r.data) throw new Error('Empty policy test response');
+          return r.data;
+        }}
+      />
     </div>
   );
 }
