@@ -44,31 +44,17 @@ const basePath = "/kms"
 // mounts it behind the admin role and the system-tenant guard).
 type KMSRouter struct {
 	handlers *Handlers
-	// unconfigured maps each route RegisterRoutes mounted whose backing
-	// SDK client is nil to that client's service name.
-	unconfigured map[*mux.Route]string
 	router.WebServiceRouter
 }
 
 // The service names a route's backing client answers 503 under
-// (ErrServiceUnavailable) and UnconfiguredRoutes reports.
+// (ErrServiceUnavailable) and RegisterRoutesReporting reports.
 const (
 	serviceKeyManagement = "key-management"
 	serviceCrypto        = "crypto"
 	serviceDEK           = "dek"
 	serviceSecrets       = "secrets"
 )
-
-// UnconfiguredRoutes returns the routes RegisterRoutes mounted whose
-// backing SDK client is nil, each with the missing client's service name.
-// Those routes answer 503, so a capability listing reports them disabled.
-func (r *KMSRouter) UnconfiguredRoutes() map[*mux.Route]string {
-	out := make(map[*mux.Route]string, len(r.unconfigured))
-	for route, name := range r.unconfigured {
-		out[route] = name
-	}
-	return out
-}
 
 // NewKMSRouter constructs a router from the four SDK clients. Any of
 // them may be nil; the corresponding handlers will return a service
@@ -136,20 +122,30 @@ func NewKMSRouter(
 //	GET    /api/v1/kms/secrets/{name}/policy         - GetRotationPolicy
 //	PUT    /api/v1/kms/secrets/{name}/policy         - SetRotationPolicy
 func (r *KMSRouter) RegisterRoutes(parent *mux.Router) {
+	r.RegisterRoutesReporting(parent, nil)
+}
+
+// RegisterRoutesReporting mounts every KMS endpoint as RegisterRoutes does
+// and, while it mounts them, calls unavailable (when non-nil) with each
+// route whose backing SDK client is nil and that client's service name.
+// Those routes answer 503, so the caller that mounts the router can report
+// them disabled. The router keeps no record of the routes it mounted: it
+// reports them once, to the caller that owns the parent router, and has no
+// method that hands them out later.
+func (r *KMSRouter) RegisterRoutesReporting(parent *mux.Router, unavailable func(service string, route *mux.Route)) {
 	sr := parent.PathPrefix(basePath).Subrouter()
 	// Secret paths and DEK paths contain slashes ("db/password"), which a
 	// client sends escaped as %2F. Matching on the encoded path keeps such a
 	// name inside its single {name} or {path} segment; the handlers unescape
 	// the variable (Handlers.pathVar).
 	sr.UseEncodedPath()
-	r.unconfigured = map[*mux.Route]string{}
-	// handle mounts one route and records it as unconfigured when the SDK
+	// handle mounts one route and reports it unavailable when the SDK
 	// client behind it is nil (its handler answers 503).
 	handle := func(service string, configured bool) func(path string, fn http.HandlerFunc, method string) {
 		return func(path string, fn http.HandlerFunc, method string) {
 			route := sr.HandleFunc(path, fn).Methods(method)
-			if !configured {
-				r.unconfigured[route] = service
+			if !configured && unavailable != nil {
+				unavailable(service, route)
 			}
 		}
 	}

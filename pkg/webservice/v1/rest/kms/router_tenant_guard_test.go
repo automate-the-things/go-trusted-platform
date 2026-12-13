@@ -3,6 +3,7 @@ package kms
 import (
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -39,25 +40,49 @@ func TestKMSRouter_NoGuardOfItsOwn(t *testing.T) {
 	}
 }
 
-// TestKMSRouter_UnconfiguredRoutesPerClient: a router with only the
-// key-management client reports every crypto, data-key, DEK and secrets
-// route as unconfigured under its client's name, and no key route (#2849
-// Codex P1: the capability listing enabled Hash, Random and the data-key
-// operations, which then answered 503).
-func TestKMSRouter_UnconfiguredRoutesPerClient(t *testing.T) {
-	logger := logging.DefaultLogger()
-	kr := NewKMSRouter(logger, &fakeKMSClient{}, nil, nil, nil, response.NewResponseWriter(logger, nil))
-	kr.RegisterRoutes(mux.NewRouter())
-
+// reportedUnavailable mounts kr and collects the routes it reports
+// unavailable during registration, keyed "METHOD template".
+func reportedUnavailable(t *testing.T, kr *KMSRouter) map[string]string {
+	t.Helper()
 	got := map[string]string{}
-	for route, service := range kr.UnconfiguredRoutes() {
+	kr.RegisterRoutesReporting(mux.NewRouter(), func(service string, route *mux.Route) {
 		template, err := route.GetPathTemplate()
 		if err != nil {
 			t.Fatalf("path template: %v", err)
 		}
 		methods, _ := route.GetMethods()
 		got[strings.Join(methods, ",")+" "+template] = service
+	})
+	return got
+}
+
+// TestKMSRouter_ExposesNoMountedRoutes: the router reports unavailable
+// routes only while it mounts them; no exported method hands out the live
+// *mux.Route values afterwards (#2849 Codex P1: UnconfiguredRoutes let any
+// holder of the router change route matchers and handlers).
+func TestKMSRouter_ExposesNoMountedRoutes(t *testing.T) {
+	routeType := reflect.TypeOf((*mux.Route)(nil))
+	rt := reflect.TypeOf(&KMSRouter{})
+	for i := 0; i < rt.NumMethod(); i++ {
+		m := rt.Method(i)
+		for o := 0; o < m.Type.NumOut(); o++ {
+			out := m.Type.Out(o)
+			if out == routeType || (out.Kind() == reflect.Map && out.Key() == routeType) ||
+				((out.Kind() == reflect.Slice || out.Kind() == reflect.Map) && out.Elem() == routeType) {
+				t.Errorf("KMSRouter.%s returns %s: mounted routes leak out of registration", m.Name, out)
+			}
+		}
 	}
+}
+
+// TestKMSRouter_UnconfiguredRoutesPerClient: a router with only the
+// key-management client reports every crypto, data-key, DEK and secrets
+// route as unavailable under its client's name, and no key route (#2849
+// Codex P1: the capability listing enabled Hash, Random and the data-key
+// operations, which then answered 503).
+func TestKMSRouter_UnconfiguredRoutesPerClient(t *testing.T) {
+	logger := logging.DefaultLogger()
+	got := reportedUnavailable(t, NewKMSRouter(logger, &fakeKMSClient{}, nil, nil, nil, response.NewResponseWriter(logger, nil)))
 	for op, service := range map[string]string{
 		"POST /kms/hash":                  serviceCrypto,
 		"POST /kms/random":                serviceCrypto,
@@ -88,8 +113,7 @@ func TestKMSRouter_UnconfiguredRoutesPerClient(t *testing.T) {
 	// With every client set, no route is unconfigured.
 	full := NewKMSRouter(logger, &fakeKMSClient{}, &fakeCryptoClient{}, stubDEK{}, &fakeSecretsClient{},
 		response.NewResponseWriter(logger, nil))
-	full.RegisterRoutes(mux.NewRouter())
-	if n := len(full.UnconfiguredRoutes()); n != 0 {
+	if n := len(reportedUnavailable(t, full)); n != 0 {
 		t.Fatalf("all clients set: %d unconfigured routes, want 0", n)
 	}
 }

@@ -1230,13 +1230,12 @@ func (v1Router *Router) kmsRoutes() {
 	}
 	// Keys, DEKs, secrets, and the crypto operations that use them —
 	// encrypt, decrypt, sign. The whole surface is credential-bearing.
-	kmsRouter.RegisterRoutes(mount)
 	// A route whose backing SDK client is not configured answers 503: the
 	// capability listing reports it disabled under that client's name, so a
 	// partially configured server offers only what it serves.
-	for route, service := range kmsRouter.UnconfiguredRoutes() {
+	kmsRouter.RegisterRoutesReporting(mount, func(service string, route *mux.Route) {
 		v1Router.serviceRegistry.recordUnavailable("kms-"+service, route)
-	}
+	})
 }
 
 func (v1Router *Router) sdnRoutes() {
