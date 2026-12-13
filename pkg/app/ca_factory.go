@@ -115,16 +115,12 @@ func (f *CAStoreFactory) CreateKeyStore(cn string) (interface{}, error) {
 	f.app.Logger.Debug("Creating QuicBaaS keystore for CA",
 		"cn", cn)
 
-	// Get QuicBaaS clients from the app
-	dbSvc := f.app.QuicBaaSService()
-	if dbSvc == nil {
-		return nil, &MessageError{Msg: "QuicBaaS service not initialized"}
-	}
-
-	// Get SDK client for KMS and Crypto operations
+	// The keystore reaches KMS and Crypto through the SDK client only, so a
+	// remote quicbaasd (grpc/rest/quic/unix) serves it as well as the
+	// embedded server does. The embedded service handle is not required.
 	sdkClient := f.app.QuicBaaSSDKClient()
 	if sdkClient == nil {
-		return nil, &MessageError{Msg: "QuicBaaS SDK client not initialized"}
+		return nil, &MessageError{Msg: "QuicBaaS service not initialized"}
 	}
 
 	// Create certificate store for this CA (certs are stored separately from keys)
