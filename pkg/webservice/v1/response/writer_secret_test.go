@@ -34,16 +34,27 @@ type credentialList struct {
 	Items []issuedCredential `json:"items" yaml:"items"`
 }
 
+// nestedBeyondDepth wraps leaf in maps nested deeper than maxSecretDepth:
+// each level costs a map and an interface level of the walk.
+func nestedBeyondDepth(leaf interface{}) interface{} {
+	v := leaf
+	for i := 0; i <= maxSecretDepth; i++ {
+		v = map[string]interface{}{"next": v}
+	}
+	return v
+}
+
 // TestResponseLogWithholdsSecrets: a response that carries a credential
 // (a non-empty secret:"true" field, at any depth) reaches the client in
 // full, but its body never reaches the log; any other response is logged.
 func TestResponseLogWithholdsSecrets(t *testing.T) {
 	const secret = "s3cr3t-client-secret"
 	cases := map[string]interface{}{
-		"pointer payload": &issuedCredential{ClientID: "app-1", ClientSecret: secret},
-		"value payload":   issuedCredential{ClientID: "app-1", ClientSecret: secret},
-		"nested payload":  credentialList{Items: []issuedCredential{{ClientID: "app-1", ClientSecret: secret}}},
-		"map payload":     map[string]interface{}{"app": &issuedCredential{ClientID: "app-1", ClientSecret: secret}},
+		"pointer payload":        &issuedCredential{ClientID: "app-1", ClientSecret: secret},
+		"value payload":          issuedCredential{ClientID: "app-1", ClientSecret: secret},
+		"nested payload":         credentialList{Items: []issuedCredential{{ClientID: "app-1", ClientSecret: secret}}},
+		"map payload":            map[string]interface{}{"app": &issuedCredential{ClientID: "app-1", ClientSecret: secret}},
+		"beyond the depth limit": nestedBeyondDepth(&issuedCredential{ClientID: "app-1", ClientSecret: secret}),
 	}
 	for name, payload := range cases {
 		for _, accept := range []string{"application/json", "application/yaml"} {
@@ -70,5 +81,10 @@ func TestResponseLogWithholdsSecrets(t *testing.T) {
 		writer.WriteJson(rec, http.StatusOK, &issuedCredential{ClientID: "app-1"})
 		assert.Contains(t, logs.String(), "app-1")
 		assert.NotContains(t, logs.String(), withheldBody)
+	})
+
+	t.Run("a subtree beyond the depth limit is not logged", func(t *testing.T) {
+		assert.Equal(t, withheldBody, loggedBody(nestedBeyondDepth("plain"), []byte("body")),
+			"an uninspected subtree may hold a credential")
 	})
 }

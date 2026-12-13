@@ -1657,7 +1657,7 @@ func (s *IAMGRPCService) ValidatePolicy(ctx context.Context, req *platformv1.Val
 	}, nil
 }
 
-// TestPolicy tests the tenant's policies against a simulated request.
+// TestPolicy tests a policy against a simulated request.
 //
 // This method evaluates all tenant policies against the provided subject,
 // action, and resource without affecting real authorization. Use this to
@@ -1666,28 +1666,85 @@ func (s *IAMGRPCService) ValidatePolicy(ctx context.Context, req *platformv1.Val
 // Required fields: tenant_id, subject_id, action, resource
 // Optional fields: roles, groups, attributes, context
 func (s *IAMGRPCService) TestPolicy(ctx context.Context, req *platformv1.TestIAMPolicyRequest) (*platformv1.TestIAMPolicyResponse, error) {
-	// The request names no policy: the pinned SDK's Policy().Test runs
-	// cases against one named policy and refuses a request without one, so
-	// the test is the PEP's tenant-wide decision, the one CheckPermission
-	// answers (the gRPC server's TestPolicy evaluates the same way).
-	resp, err := s.CheckPermission(ctx, &platformv1.CheckIAMPermissionRequest{
-		TenantId:   req.GetTenantId(),
-		SubjectId:  req.GetSubjectId(),
-		Roles:      req.GetRoles(),
-		Groups:     req.GetGroups(),
-		Action:     req.GetAction(),
-		Resource:   req.GetResource(),
-		Context:    req.GetContext(),
-		Attributes: req.GetAttributes(),
-	})
-	if err != nil {
+	if s.iamClient == nil {
+		return nil, ErrIAMServiceNotAvailable{}
+	}
+
+	if req.GetTenantId() == "" {
+		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "tenant_id"}.Error())
+	}
+	if err := authorizeIAMTenant(ctx, req.GetTenantId()); err != nil {
 		return nil, err
 	}
+	if req.GetSubjectId() == "" {
+		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "subject_id"}.Error())
+	}
+	if req.GetAction() == "" {
+		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "action"}.Error())
+	}
+	if req.GetResource() == "" {
+		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "resource"}.Error())
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
+	defer cancel()
+
+	// Convert attributes from map[string]string to map[string]interface{}
+	var attrs map[string]interface{}
+	if reqAttrs := req.GetAttributes(); len(reqAttrs) > 0 {
+		attrs = make(map[string]interface{}, len(reqAttrs))
+		for k, v := range reqAttrs {
+			attrs[k] = v
+		}
+	}
+
+	// Convert context from map[string]string to map[string]interface{}
+	var reqContext map[string]interface{}
+	if reqCtx := req.GetContext(); len(reqCtx) > 0 {
+		reqContext = make(map[string]interface{}, len(reqCtx))
+		for k, v := range reqCtx {
+			reqContext[k] = v
+		}
+	}
+
+	sdkReq := &sdkiam.TestPolicyRequest{
+		TestCases: []sdkiam.TestCase{
+			{
+				Name: "check",
+				Subject: sdkiam.Subject{
+					ID:         req.GetSubjectId(),
+					TenantID:   req.GetTenantId(),
+					Roles:      req.GetRoles(),
+					Groups:     req.GetGroups(),
+					Attributes: attrs,
+				},
+				Action:   req.GetAction(),
+				Resource: req.GetResource(),
+				Context:  reqContext,
+			},
+		},
+	}
+
+	resp, err := s.iamClient.Policy().Test(ctx, req.GetTenantId(), sdkReq)
+	if err != nil {
+		s.logger.Error("failed to test policy", "error", err, "tenant_id", req.GetTenantId())
+		return nil, s.wrapError(err)
+	}
+
+	// Extract result from the first test case
+	var allowed bool
+	var matchedRule string
+	var evalTimeNs int64
+	if len(resp.Results) > 0 {
+		allowed = resp.Results[0].Passed
+		matchedRule = resp.Results[0].MatchedRule
+		evalTimeNs = resp.Results[0].EvaluationTimeNs
+	}
+
 	return &platformv1.TestIAMPolicyResponse{
-		Allowed:          resp.GetAllowed(),
-		MatchedPolicy:    resp.GetMatchedPolicy(),
-		MatchedRule:      resp.GetMatchedRule(),
-		EvaluationTimeNs: resp.GetEvaluationTimeNs(),
+		Allowed:          allowed,
+		MatchedRule:      matchedRule,
+		EvaluationTimeNs: evalTimeNs,
 		Timestamp:        timestamppb.Now(),
 	}, nil
 }

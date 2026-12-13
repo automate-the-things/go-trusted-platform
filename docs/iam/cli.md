@@ -175,19 +175,16 @@ platformctl iam tenant update --id acme --max-users 200
 | **`validate`** | — | `--tenant`, `--file` (required) |
 | **`test`** | — | `--tenant`, `--subject`, `--action`, `--resource` (required), `--roles`, `--groups`, `--context` (`key=value`) |
 
-**`validate` checks a draft; `test` checks what is stored.** `validate`
-reads a local YAML file and tells you whether it is a well-formed policy; it
-sends nothing to the policy store, so validate the draft before `create`.
-`test` evaluates a concrete request on the daemon against the tenant's
-stored policies, so it says nothing about a draft that has not been applied
-yet. The request names no policy: the answer is the tenant-wide decision
-all stored policies reach together, the same one a permission check gives,
-with the policy and rule that decided it.
+**`validate` and `test` are the two verbs to use before `create`.** `validate`
+checks the YAML is a well-formed policy; `test` evaluates it against a concrete
+request and tells you what it would decide. Applying an authorization policy
+without testing it is how a lockout happens.
 
 ```bash
 platformctl iam policy validate --tenant tenant-a --file ops-policy.yaml
+platformctl iam policy test     --tenant tenant-a --subject u-0f21 \
+    --action read --resource /api/v1/devices --roles operator
 platformctl iam policy create   --tenant tenant-a --name ops --file ops-policy.yaml
-platformctl iam policy test --tenant tenant-a --subject u-0f21 --action read --resource /api/v1/devices --roles operator
 ```
 
 ---

@@ -230,14 +230,21 @@ func loggedBody(response interface{}, body []byte) string {
 	return string(body)
 }
 
-// maxSecretDepth bounds the walk of holdsSecret through nested values.
-const maxSecretDepth = 8
+// maxSecretDepth bounds the walk of holdsSecret through nested values;
+// pointers and interfaces each take a level.
+const maxSecretDepth = 32
 
 // holdsSecret reports whether v, or a value nested in it, has a non-empty
-// field tagged secret:"true".
+// field tagged secret:"true". A subtree the walk cannot finish within
+// maxSecretDepth (a composite value still to inspect at the limit, a
+// reference cycle included) counts as holding one: what was not inspected
+// is never logged.
 func holdsSecret(v reflect.Value, depth int) bool {
-	if !v.IsValid() || depth > maxSecretDepth {
+	if !v.IsValid() {
 		return false
+	}
+	if depth > maxSecretDepth {
+		return unresolvedSubtree(v)
 	}
 	switch v.Kind() {
 	case reflect.Pointer, reflect.Interface:
@@ -272,6 +279,21 @@ func holdsSecret(v reflect.Value, depth int) bool {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+// unresolvedSubtree reports whether v, met at the depth limit, could still
+// hold a tagged field: any non-nil pointer or interface and any struct,
+// non-empty slice, array or map. A scalar holds none.
+func unresolvedSubtree(v reflect.Value) bool {
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		return !v.IsNil()
+	case reflect.Struct:
+		return v.NumField() > 0
+	case reflect.Slice, reflect.Array, reflect.Map:
+		return v.Len() > 0
 	}
 	return false
 }
