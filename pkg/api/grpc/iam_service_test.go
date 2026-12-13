@@ -72,7 +72,6 @@ type mockIAMService struct {
 	listPoliciesErr      error
 	checkPermissionResp  *IAMCheckPermissionResponse
 	checkPermissionErr   error
-	checkPermissionCalls int
 }
 
 func newMockIAMService() *mockIAMService {
@@ -371,7 +370,6 @@ func (m *mockIAMService) ListPolicies(ctx context.Context, req *IAMListRequest) 
 
 // Permission check
 func (m *mockIAMService) CheckPermission(ctx context.Context, req *IAMCheckPermissionRequest) (*IAMCheckPermissionResponse, error) {
-	m.checkPermissionCalls++
 	if m.checkPermissionErr != nil {
 		return nil, m.checkPermissionErr
 	}
@@ -1622,10 +1620,8 @@ func TestIAMGRPCService_ValidatePolicy_MissingSpec(t *testing.T) {
 	}
 }
 
-// A policy test is answered Unimplemented: the service cannot evaluate
-// one named policy, and an overall permission check is not one.
-func TestIAMGRPCService_TestPolicy_Unimplemented(t *testing.T) {
-	service, mock := newTestIAMService()
+func TestIAMGRPCService_TestPolicy_Success(t *testing.T) {
+	service, _ := newTestIAMService()
 	ctx := context.Background()
 
 	req := &platformv1.TestIAMPolicyRequest{
@@ -1635,13 +1631,13 @@ func TestIAMGRPCService_TestPolicy_Unimplemented(t *testing.T) {
 		Resource:  "documents/123",
 	}
 
-	_, err := service.TestPolicy(ctx, req)
-	st, _ := status.FromError(err)
-	if st.Code() != codes.Unimplemented {
-		t.Errorf("Expected Unimplemented, got %v (%v)", st.Code(), err)
+	resp, err := service.TestPolicy(ctx, req)
+	if err != nil {
+		t.Fatalf("TestPolicy failed: %v", err)
 	}
-	if mock.checkPermissionCalls != 0 {
-		t.Errorf("CheckPermission must not be called, got %d calls", mock.checkPermissionCalls)
+
+	if !resp.GetAllowed() {
+		t.Error("Expected action to be allowed")
 	}
 }
 

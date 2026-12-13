@@ -67,8 +67,7 @@
   policy name. JavaScript SDK callers set `policyName` on `testPolicy`
   (refused locally with `MISSING_POLICY_NAME` otherwise). The gRPC
   `TestIAMPolicyRequest`, the Go SDK `TestPolicyDomain` and
-  `platformctl iam policy test` are unchanged. The gRPC `TestPolicy` of the
-  IAM service without named-policy evaluation answers `Unimplemented`
-  instead of an overall permission check. A test that yields no decision
-  now answers 500 / `Internal` with a fixed message; the upstream reason is
-  logged, not returned.
+  `platformctl iam policy test` are unchanged: the gRPC `TestPolicy` is the
+  tenant-wide decision of a permission check, on the daemon and on the
+  gRPC IAM service alike. A REST test that yields no decision now answers
+  500 with a fixed message; the upstream reason is logged, not returned.

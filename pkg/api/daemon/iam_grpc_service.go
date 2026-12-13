@@ -1657,7 +1657,7 @@ func (s *IAMGRPCService) ValidatePolicy(ctx context.Context, req *platformv1.Val
 	}, nil
 }
 
-// TestPolicy tests a policy against a simulated request.
+// TestPolicy tests the tenant's policies against a simulated request.
 //
 // This method evaluates all tenant policies against the provided subject,
 // action, and resource without affecting real authorization. Use this to
@@ -1666,99 +1666,28 @@ func (s *IAMGRPCService) ValidatePolicy(ctx context.Context, req *platformv1.Val
 // Required fields: tenant_id, subject_id, action, resource
 // Optional fields: roles, groups, attributes, context
 func (s *IAMGRPCService) TestPolicy(ctx context.Context, req *platformv1.TestIAMPolicyRequest) (*platformv1.TestIAMPolicyResponse, error) {
-	if s.iamClient == nil {
-		return nil, ErrIAMServiceNotAvailable{}
-	}
-
-	if req.GetTenantId() == "" {
-		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "tenant_id"}.Error())
-	}
-	if err := authorizeIAMTenant(ctx, req.GetTenantId()); err != nil {
+	// The request names no policy: the pinned SDK's Policy().Test runs
+	// cases against one named policy and refuses a request without one, so
+	// the test is the PEP's tenant-wide decision, the one CheckPermission
+	// answers (the gRPC server's TestPolicy evaluates the same way).
+	resp, err := s.CheckPermission(ctx, &platformv1.CheckIAMPermissionRequest{
+		TenantId:   req.GetTenantId(),
+		SubjectId:  req.GetSubjectId(),
+		Roles:      req.GetRoles(),
+		Groups:     req.GetGroups(),
+		Action:     req.GetAction(),
+		Resource:   req.GetResource(),
+		Context:    req.GetContext(),
+		Attributes: req.GetAttributes(),
+	})
+	if err != nil {
 		return nil, err
 	}
-	if req.GetSubjectId() == "" {
-		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "subject_id"}.Error())
-	}
-	if req.GetAction() == "" {
-		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "action"}.Error())
-	}
-	if req.GetResource() == "" {
-		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "resource"}.Error())
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
-	defer cancel()
-
-	// Convert attributes from map[string]string to map[string]interface{}
-	var attrs map[string]interface{}
-	if reqAttrs := req.GetAttributes(); len(reqAttrs) > 0 {
-		attrs = make(map[string]interface{}, len(reqAttrs))
-		for k, v := range reqAttrs {
-			attrs[k] = v
-		}
-	}
-
-	// Convert context from map[string]string to map[string]interface{}
-	var reqContext map[string]interface{}
-	if reqCtx := req.GetContext(); len(reqCtx) > 0 {
-		reqContext = make(map[string]interface{}, len(reqCtx))
-		for k, v := range reqCtx {
-			reqContext[k] = v
-		}
-	}
-
-	sdkReq := &sdkiam.TestPolicyRequest{
-		TestCases: []sdkiam.TestCase{
-			{
-				Name: "check",
-				Subject: sdkiam.Subject{
-					ID:         req.GetSubjectId(),
-					TenantID:   req.GetTenantId(),
-					Roles:      req.GetRoles(),
-					Groups:     req.GetGroups(),
-					Attributes: attrs,
-				},
-				Action:   req.GetAction(),
-				Resource: req.GetResource(),
-				Context:  reqContext,
-			},
-		},
-	}
-
-	resp, err := s.iamClient.Policy().Test(ctx, req.GetTenantId(), sdkReq)
-	if err != nil {
-		s.logger.Error("failed to test policy", "error", err, "tenant_id", req.GetTenantId())
-		return nil, s.wrapError(err)
-	}
-
-	// A test answers with a decision for the submitted case or not at all:
-	// no result, an evaluation error or an effect outside allow/deny is an
-	// error (the REST adapter applies the same checks). The SDK's Effect is
-	// an int whose zero value is EffectDeny, so a result that omits its
-	// effect reads as deny; it cannot be told apart here.
-	var noDecision *ErrIAMPolicyTestNoDecision
-	switch {
-	case resp == nil || len(resp.Results) == 0:
-		noDecision = &ErrIAMPolicyTestNoDecision{Reason: "the IAM service returned no result for the test case"}
-	case resp.Results[0].Error != "":
-		noDecision = &ErrIAMPolicyTestNoDecision{Reason: "evaluation failed: " + resp.Results[0].Error}
-	case resp.Results[0].ActualResult != sdkiam.EffectAllow && resp.Results[0].ActualResult != sdkiam.EffectDeny:
-		noDecision = &ErrIAMPolicyTestNoDecision{Reason: fmt.Sprintf("unrecognised effect %q", resp.Results[0].ActualResult)}
-	}
-	if noDecision != nil {
-		// The reason can carry upstream text: log it; the client gets the
-		// fixed message from GRPCStatus.
-		s.logger.Error("policy test returned no decision", "reason", noDecision.Reason, "tenant_id", req.GetTenantId())
-		return nil, *noDecision
-	}
-	first := resp.Results[0]
-
-	// Passed only says whether the case met its expected result; the
-	// decision is the case's actual effect.
 	return &platformv1.TestIAMPolicyResponse{
-		Allowed:          first.ActualResult == sdkiam.EffectAllow,
-		MatchedRule:      first.MatchedRule,
-		EvaluationTimeNs: first.EvaluationTimeNs,
+		Allowed:          resp.GetAllowed(),
+		MatchedPolicy:    resp.GetMatchedPolicy(),
+		MatchedRule:      resp.GetMatchedRule(),
+		EvaluationTimeNs: resp.GetEvaluationTimeNs(),
 		Timestamp:        timestamppb.Now(),
 	}, nil
 }

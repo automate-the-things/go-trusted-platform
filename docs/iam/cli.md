@@ -180,8 +180,9 @@ reads a local YAML file and tells you whether it is a well-formed policy; it
 sends nothing to the policy store, so validate the draft before `create`.
 `test` evaluates a concrete request on the daemon against the tenant's
 stored policies, so it says nothing about a draft that has not been applied
-yet. A daemon whose IAM backend does not run policy tests answers
-`Unimplemented`.
+yet. The request names no policy: the answer is the tenant-wide decision
+all stored policies reach together, the same one a permission check gives,
+with the policy and rule that decided it.
 
 ```bash
 platformctl iam policy validate --tenant tenant-a --file ops-policy.yaml

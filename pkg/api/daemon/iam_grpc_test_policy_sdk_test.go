@@ -16,6 +16,7 @@
 package daemon
 
 import (
+	"errors"
 	"log/slog"
 	"testing"
 
@@ -26,12 +27,12 @@ import (
 )
 
 // TestIAMGRPCTestPolicySDK: a Go SDK client's gRPC TestPolicy request
-// reaches the daemon over TLS and gets the case's decision back.
+// reaches the daemon over TLS and gets the tenant-wide decision back.
 func TestIAMGRPCTestPolicySDK(t *testing.T) {
-	policy := &recordingPolicyClient{result: sdkiam.TestCaseResult{
-		ActualResult: sdkiam.EffectAllow, MatchedRule: "allow-read", EvaluationTimeNs: 1200,
+	pep := &recordingPEPClient{resp: &sdkiam.CheckResponse{
+		Allowed: true, MatchedRule: "allow-read", EvaluationTimeNs: 1200,
 	}}
-	client := iamOperatorGRPCClient(t, NewIAMGRPCService(slog.Default(), policyOnlyIAMClient{policy: policy}, nil))
+	client := iamOperatorGRPCClient(t, NewIAMGRPCService(slog.Default(), policyOnlyIAMClient{policy: &namedPolicyClient{}}, pep))
 
 	resp, err := client.TestPolicy(operatorContext(), &platformv1.TestIAMPolicyRequest{
 		TenantId: "acme", SubjectId: "alice",
@@ -41,13 +42,12 @@ func TestIAMGRPCTestPolicySDK(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, resp.GetAllowed())
 	assert.Equal(t, "allow-read", resp.GetMatchedRule())
-	require.NotNil(t, policy.got)
-	require.Len(t, policy.got.TestCases, 1)
-	assert.Equal(t, "alice", policy.got.TestCases[0].Subject.ID)
+	require.NotNil(t, pep.got)
+	assert.Equal(t, "alice", pep.got.Subject.ID)
 
-	t.Run("no decision is an error", func(t *testing.T) {
-		empty := &recordingPolicyClient{noResult: true}
-		c := iamOperatorGRPCClient(t, NewIAMGRPCService(slog.Default(), policyOnlyIAMClient{policy: empty}, nil))
+	t.Run("a PEP failure is an error", func(t *testing.T) {
+		failing := &recordingPEPClient{err: errors.New("backend down")}
+		c := iamOperatorGRPCClient(t, NewIAMGRPCService(slog.Default(), policyOnlyIAMClient{policy: &namedPolicyClient{}}, failing))
 		resp, err := c.TestPolicy(operatorContext(), &platformv1.TestIAMPolicyRequest{
 			TenantId: "acme", SubjectId: "alice",
 			Action: "read", Resource: "doc/1",
