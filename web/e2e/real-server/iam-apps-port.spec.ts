@@ -1,5 +1,5 @@
 import { type Page } from '@playwright/test';
-import type { PlatformClient } from 'trusted-platform-sdk';
+import type { Capability, PlatformClient } from 'trusted-platform-sdk';
 import { test, expect, type Tenant } from './fixtures';
 
 /**
@@ -8,8 +8,28 @@ import { test, expect, type Tenant } from './fixtures';
  * through sdk.iam.registerApp under a unique name and deleted in afterEach;
  * every assertion reads what the server answered (the SDK listing, the
  * response the page received, or the page state that answer produced).
- * A client secret is never read or printed.
+ * A client secret is read only to compare it with what the page shows; it is
+ * never printed.
  */
+
+const ROTATE_OP = 'POST /api/v1/iam/tenants/{tenant}/apps/{id}/rotate';
+
+/** The server's own capability entry for `op`, read through the SDK. */
+async function capability(sdk: PlatformClient, op: string): Promise<Capability> {
+  const res = await sdk.capabilities.list();
+  expect(res.success, `capabilities.list: ${JSON.stringify(res.error)}`).toBe(true);
+  const found = (res.data?.capabilities ?? []).find((c) => c.op === op);
+  expect(found, `the capabilities list has no entry for ${op}`).toBeDefined();
+  return found!;
+}
+
+/** The client secret of a RotateSecret answer, enveloped or bare. */
+function rotatedSecretOf(body: unknown): string {
+  const b = (body ?? {}) as { payload?: Record<string, unknown> } & Record<string, unknown>;
+  const r = b.payload ?? b;
+  const secret = r.client_secret ?? r.clientSecret;
+  return typeof secret === 'string' ? secret : '';
+}
 
 /** An application as ListApps sends it: proto IAMApp in protojson, camelCase. */
 interface ListedApp {
@@ -349,30 +369,35 @@ test.describe('IAM applications, real server', () => {
       const rotate = page.getByRole('menuitem', { name: /rotate secret/i });
       await expect(rotate).toBeVisible();
       // Rotate is gated on the server's POST .../apps/{id}/rotate capability
-      // (#2054): a backend that does not serve the rotation advertises it
-      // unimplemented, and the item is disabled with the reason as its title.
-      // Clicking a disabled item waits out the test timeout, so assert the gate.
-      const enabled = await expect(rotate)
-        .toBeEnabled({ timeout: 10_000 })
-        .then(() => true, () => false);
-      if (!enabled) {
+      // (#2054). An operation the server does not enable leaves the item
+      // disabled with the entry's reason as its title; clicking a disabled
+      // item waits out the test timeout, so assert the gate instead.
+      const cap = await capability(sdk, ROTATE_OP);
+      if (!cap.enabled) {
         await expect(rotate).toBeDisabled();
-        await expect(rotate).toHaveAttribute('title', /.+/);
+        await expect(rotate).toHaveAttribute('title', cap.reason ?? '');
         return;
       }
+      // An enabled rotation must succeed and the page must show the
+      // replacement secret the server answered.
+      await expect(rotate).toBeEnabled();
       page.once('dialog', (d) => void d.accept());
       const answer = page.waitForResponse(
         (r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/rotate'),
       );
       await rotate.click();
       const res = await answer;
-      if (res.ok()) {
-        await expect(
-          page.getByText(/Client secret rotated|Secret rotated, but no new secret was returned/).first(),
-        ).toBeVisible();
-      } else {
-        await expect(page.getByText(/error/i).first()).toBeVisible();
-      }
+      expect(res.status(), 'the rotation must answer 200').toBe(200);
+      const secret = rotatedSecretOf(await res.json());
+      expect(secret !== '', 'the rotation answered a client secret').toBe(true);
+      await expect(page.getByText('Client secret rotated').first()).toBeVisible();
+      const shown = page
+        .getByRole('alert')
+        .filter({ hasText: 'New client secret for' })
+        .locator('code');
+      await expect(shown).toBeVisible();
+      // Compared as a boolean so a failure never prints the secret.
+      expect((await shown.textContent()) === secret, 'the page shows the secret the server answered').toBe(true);
     });
 
     test('should display client ID truncated in table', async ({ adminPage: page, sdk, tenant }) => {
