@@ -64,15 +64,15 @@ network:
 
 		case r.Method == http.MethodPost:
 			profileCreated = true
-			var req profileRequest
+			var req createProfileRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Errorf("failed to decode profile request: %v", err)
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
 			// Parse the merged config from the profile request.
-			if req.Config != nil {
-				if err := json.Unmarshal(req.Config, &receivedProfileConfig); err != nil {
+			if req.Overrides.Config != nil {
+				if err := json.Unmarshal(req.Overrides.Config, &receivedProfileConfig); err != nil {
 					t.Errorf("config should be valid JSON: %v", err)
 				}
 			}
@@ -205,14 +205,14 @@ os:
 			json.NewEncoder(w).Encode(resp)
 
 		case r.Method == http.MethodPost:
-			var req profileRequest
+			var req createProfileRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Errorf("failed to decode profile request: %v", err)
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			if req.Config != nil {
-				json.Unmarshal(req.Config, &receivedConfig)
+			if req.Overrides.Config != nil {
+				json.Unmarshal(req.Overrides.Config, &receivedConfig)
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
@@ -288,9 +288,9 @@ func TestSeeder_MergedConfig_MissingTemplate(t *testing.T) {
 			json.NewEncoder(w).Encode(resp)
 
 		case r.Method == http.MethodPost:
-			var req profileRequest
+			var req createProfileRequest
 			json.NewDecoder(r.Body).Decode(&req)
-			profileConfigs = append(profileConfigs, req.Config)
+			profileConfigs = append(profileConfigs, req.Overrides.Config)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
 			json.NewEncoder(w).Encode(map[string]interface{}{"code": 201, "success": true, "payload": map[string]interface{}{"id": "1"}})
