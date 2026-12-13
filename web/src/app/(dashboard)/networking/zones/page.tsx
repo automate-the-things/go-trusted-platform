@@ -279,38 +279,64 @@ export default function ZonesPage() {
   const [isolateFromInput, setIsolateFromInput] = React.useState('');
   const [servicesInput, setServicesInput] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
+  const submitCap = editTarget ? updateCap : createCap;
 
   const [deleteTarget, setDeleteTarget] = React.useState<ZoneResponse | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = React.useState(false);
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
   const [deleting, setDeleting] = React.useState(false);
 
-  // loadZones sets state only after the SDK call resolves, so the mount
-  // effect starts it without a synchronous setState; fetchZones (Retry,
-  // Refresh, after a write) shows the spinner first.
-  const loadZones = React.useCallback(async () => {
+  // readZones performs the list call and sets no state; applyZones stores
+  // its outcome. The mount effect sets state only in the promise callback;
+  // fetchZones (Retry, Refresh, after a write) shows the spinner first.
+  const readZones = React.useCallback(async (): Promise<
+    { zones: ZoneResponse[] } | { error: string }
+  > => {
     try {
       const response = await sdn.listNetworkZones();
       throwOnError(response);
-      setZones((response.data?.zones ?? []) as ZoneResponse[]);
-      setLoadError(null);
+      return { zones: (response.data?.zones ?? []) as ZoneResponse[] };
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : String(err));
+      return { error: err instanceof Error ? err.message : String(err) };
     }
-    setLoading(false);
   }, [sdn]);
+
+  const applyZones = React.useCallback(
+    (result: { zones: ZoneResponse[] } | { error: string }) => {
+      if ('error' in result) {
+        setLoadError(result.error);
+      } else {
+        setZones(result.zones);
+        setLoadError(null);
+      }
+      setLoading(false);
+    },
+    [],
+  );
 
   const fetchZones = React.useCallback(async () => {
     setLoading(true);
     setLoadError(null);
-    await loadZones();
-  }, [loadZones]);
+    applyZones(await readZones());
+  }, [readZones, applyZones]);
 
   React.useEffect(() => {
-    if (!capsLoading && listCap.enabled) {
-      void loadZones();
-    }
-  }, [loadZones, capsLoading, listCap.enabled]);
+    if (capsLoading || !listCap.enabled) return;
+    let live = true;
+    void readZones().then((result) => {
+      if (live) applyZones(result);
+    });
+    return () => {
+      live = false;
+    };
+  }, [readZones, applyZones, capsLoading, listCap.enabled]);
+
+  // Every refetch after a mutation, and Retry/Refresh, goes through here so
+  // the zones are never read while the server withholds the list op.
+  const refreshZones = React.useCallback(() => {
+    if (capsLoading || !listCap.enabled) return;
+    void fetchZones();
+  }, [capsLoading, listCap.enabled, fetchZones]);
 
   const zoneNames = React.useMemo(() => zones.map((z) => z.name), [zones]);
 
@@ -370,7 +396,7 @@ export default function ZonesPage() {
         toast(zoneChangeToast('created', res.data?.restart_required));
       }
       setFormOpen(false);
-      void fetchZones();
+      refreshZones();
     } catch (err) {
       toast({
         title: editTarget ? 'Failed to update zone' : 'Failed to create zone',
@@ -380,7 +406,7 @@ export default function ZonesPage() {
     } finally {
       setSubmitting(false);
     }
-  }, [form, editTarget, identityOk, fetchZones, sdn, toast]);
+  }, [form, editTarget, identityOk, refreshZones, sdn, toast]);
 
   const openDeleteConfirm = React.useCallback((zone: ZoneResponse) => {
     setDeleteTarget(zone);
@@ -398,13 +424,13 @@ export default function ZonesPage() {
       toast(zoneChangeToast('deleted', res.data?.restart_required));
       setDeleteConfirmOpen(false);
       setDeleteTarget(null);
-      void fetchZones();
+      refreshZones();
     } catch (err) {
       setDeleteError(err instanceof Error ? err.message : 'Unknown error');
     } finally {
       setDeleting(false);
     }
-  }, [deleteTarget, fetchZones, sdn, toast]);
+  }, [deleteTarget, refreshZones, sdn, toast]);
 
   // isolate_from helpers
   const addIsolateFrom = React.useCallback(() => {
@@ -633,7 +659,7 @@ export default function ZonesPage() {
               variant="outline"
               size="icon"
               aria-label="Refresh zones"
-              onClick={fetchZones}
+              onClick={refreshZones}
             >
               <RefreshCw className="h-4 w-4" />
             </Button>
@@ -658,7 +684,7 @@ export default function ZonesPage() {
                 variant="outline"
                 size="sm"
                 className="ml-4"
-                onClick={fetchZones}
+                onClick={refreshZones}
               >
                 Retry
               </Button>
@@ -698,14 +724,14 @@ export default function ZonesPage() {
               variant="outline"
               size="icon"
               aria-label="Refresh zones"
-              onClick={fetchZones}
+              onClick={refreshZones}
               disabled={loading}
             >
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             </Button>
           </Gated>
           <Gated op="POST /api/v1/sdn/zones">
-            <Button type="button" onClick={openCreate}>
+            <Button type="button" onClick={openCreate} data-testid="zone-create">
               <Plus className="mr-2 h-4 w-4" />
               Create Zone
             </Button>
@@ -736,7 +762,7 @@ export default function ZonesPage() {
         </div>
       </div>
 
-      <Card>
+      <Card data-testid="zones-table">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <Shield className="h-5 w-5" />
@@ -791,6 +817,7 @@ export default function ZonesPage() {
                 <Label htmlFor="zone-name">Name *</Label>
                 <Input
                   id="zone-name"
+                  data-testid="zone-name"
                   value={form.name}
                   onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
                   placeholder="my-zone"
@@ -1022,8 +1049,12 @@ export default function ZonesPage() {
             <Gated op={editTarget ? 'PUT /api/v1/sdn/zones/{name}' : 'POST /api/v1/sdn/zones'}>
               <Button
                 type="button"
-                disabled={(!editTarget && !form.name.trim()) || submitting || !identityOk}
+                disabled={
+                  (!editTarget && !form.name.trim()) || submitting || !identityOk || !submitCap.enabled
+                }
+                title={submitCap.enabled ? undefined : submitCap.reason}
                 onClick={handleSubmit}
+                data-testid="zone-submit"
               >
                 {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 {editTarget ? 'Save Changes' : 'Create Zone'}
@@ -1077,7 +1108,9 @@ export default function ZonesPage() {
                 type="button"
                 variant="destructive"
                 onClick={handleDelete}
-                disabled={deleting}
+                disabled={deleting || !deleteCap.enabled}
+                title={deleteCap.enabled ? undefined : deleteCap.reason}
+                data-testid="zone-delete-confirm"
               >
                 {deleting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Delete

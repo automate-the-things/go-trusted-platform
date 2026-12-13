@@ -59,7 +59,7 @@ describe('coverage matrix: SDNService bridge and port rows (#2064)', () => {
     expect(lines.filter((l) => l === '| `SDNService.ApplyPolicy` | `POST /policies` | - | - | - | missing |')).toHaveLength(1);
   });
 
-  it('lists the zone operations on the zones page', () => {
+  it('lists the zone operations on the zones page, covered by its real-server spec (#2065)', () => {
     for (const op of ['CreateNetworkZone', 'UpdateNetworkZone', 'DeleteNetworkZone', 'ListNetworkZones']) {
       const row = lines.filter((l) => l.startsWith(`| \`SDNService.${op}\` |`));
       expect(row, op).toHaveLength(1);
@@ -77,5 +77,10 @@ describe('coverage matrix: SDNService bridge and port rows (#2064)', () => {
     expect(fs.existsSync(portActionsSpecPath), portActionsSpec).toBe(true);
     const bridgesSpecPath = path.resolve(process.cwd(), 'e2e/real-server/sdn-bridges.spec.ts');
     expect(fs.existsSync(bridgesSpecPath), bridgesSpec).toBe(true);
+    // #2065: item 28 names both zones specs.
+    const zonesSpecPath = path.resolve(process.cwd(), 'e2e/real-server/networking-zones.spec.ts');
+    expect(fs.existsSync(zonesSpecPath), 'networking-zones.spec.ts').toBe(true);
+    const zonesCapsSpecPath = path.resolve(process.cwd(), 'e2e/real-server/network-zones.spec.ts');
+    expect(fs.existsSync(zonesCapsSpecPath), 'network-zones.spec.ts').toBe(true);
   });
 });
