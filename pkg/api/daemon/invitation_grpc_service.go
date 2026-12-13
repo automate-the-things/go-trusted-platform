@@ -63,7 +63,7 @@ func (s *InvitationGRPCService) callerUserID(ctx context.Context) (uint64, error
 	if s.logger != nil {
 		logger = s.logger.Slog()
 	}
-	return resolveCallerUserID(ctx, s.inviters, logger)
+	return resolveCallerUserID(ctx, s.inviters, logger, false)
 }
 
 // verifiedActor is the user recorded as the inviter or revoker: always the
@@ -190,6 +190,19 @@ func invitationToProto(inv *entities.Invitation) *platformv1.Invitation {
 	return out
 }
 
+
+// invitationReadToProto converts inv for a read (GetInvitation,
+// ListInvitations): the token is a redeemable credential, owner invitations
+// included, so it is returned on issuance only and never to a reader of the
+// tenant's invitations.
+func invitationReadToProto(inv *entities.Invitation) *platformv1.Invitation {
+	out := invitationToProto(inv)
+	if out != nil {
+		out.Token = ""
+	}
+	return out
+}
+
 // invitationStatusToProto maps the domain invitation status to the
 // proto enum. Map-based dispatch keeps lookup O(1).
 var invitationStatusToProtoMap = map[entities.InvitationStatus]platformv1.InvitationStatus{
@@ -265,7 +278,7 @@ func (s *InvitationGRPCService) GetInvitation(
 		}
 	}
 	return &platformv1.GetInvitationResponse{
-		Invitation: invitationToProto(inv),
+		Invitation: invitationReadToProto(inv),
 		Timestamp:  timestamppb.Now(),
 	}, nil
 }
@@ -329,7 +342,7 @@ func (s *InvitationGRPCService) ListInvitations(
 		if req.EmailFilter != "" && !containsFold(inv.Email, req.EmailFilter) {
 			continue
 		}
-		out = append(out, invitationToProto(inv))
+		out = append(out, invitationReadToProto(inv))
 	}
 	return &platformv1.ListInvitationsResponse{
 		Invitations: out,

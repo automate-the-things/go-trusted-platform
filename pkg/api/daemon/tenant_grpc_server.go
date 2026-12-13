@@ -343,15 +343,18 @@ func (s *TenantGRPCServer) CreateInitialAdminInvitation(
 // The caller is refused FailedPrecondition when no resolver is wired, no
 // IAM user matches, or the IAM user's id is not a positive decimal.
 func (s *TenantGRPCServer) resolveInviterID(ctx context.Context) (uint64, error) {
-	return resolveCallerUserID(ctx, s.inviters, s.logger)
+	return resolveCallerUserID(ctx, s.inviters, s.logger, true)
 }
 
 // resolveCallerUserID returns the caller's numeric IAM user id: a numeric
 // subject as is, otherwise the stored IAM user found by one of the caller's
 // verified emails (a login session carries an email as its subject). The
 // initial-admin flow and the invitation server record inviters and revokers
-// through it.
-func resolveCallerUserID(ctx context.Context, resolver inviterResolver, logger *slog.Logger) (uint64, error) {
+// through it. byUsername admits a bare login name (the system admin's
+// certificate subject) as a tenant-scoped username: only the owner-invitation
+// path sets it, so an ordinary invitation's actor is never resolved by
+// username.
+func resolveCallerUserID(ctx context.Context, resolver inviterResolver, logger *slog.Logger, byUsername bool) (uint64, error) {
 	if id, ok := callerUserID(ctx); ok {
 		return id, nil
 	}
@@ -365,10 +368,13 @@ func resolveCallerUserID(ctx context.Context, resolver inviterResolver, logger *
 		)
 		// A name with "@" is an email; any other name is a tenant-scoped
 		// username, such as the system admin's certificate subject.
-		if strings.Contains(name, "@") {
+		switch {
+		case strings.Contains(name, "@"):
 			user, err = resolver.GetByEmail(ctx, name)
-		} else {
+		case byUsername:
 			user, err = resolver.GetByUsername(ctx, name)
+		default:
+			continue
 		}
 		if err != nil {
 			var notFound platformservice.ErrUserNotFound

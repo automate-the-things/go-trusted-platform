@@ -274,6 +274,68 @@ func TestInvitationGRPCService_GetInvitation_CallerTenantEnforced(t *testing.T) 
 	}
 }
 
+
+// TestInvitationGRPCService_ReadsOmitToken asserts a reader of the tenant's
+// invitations never receives the redeemable token: an owner invitation
+// minted by CreateInitialAdminInvitation lives in the same store, so
+// GetInvitation and ListInvitations return it without its token, while
+// issuance (CreateInvitation) still carries it once.
+func TestInvitationGRPCService_ReadsOmitToken(t *testing.T) {
+	owner := newTestInvitation()
+	owner.Role = platformservice.DefaultTenantOwnerRole
+	fake := &fakeInvitationServicer{
+		getByIDResult: owner,
+		listResult:    []*entities.Invitation{owner},
+		createResult:  newTestInvitation(),
+	}
+	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+	reader := tokenCallerContext("tenant-1")
+
+	got, err := svc.GetInvitation(reader, &platformv1.GetInvitationRequest{InvitationId: owner.ID})
+	if err != nil {
+		t.Fatalf("GetInvitation: %v", err)
+	}
+	if got.GetInvitation().GetId() != owner.ID || got.GetInvitation().GetToken() != "" {
+		t.Fatalf("GetInvitation: want id %d and no token, got %v", owner.ID, got.GetInvitation())
+	}
+
+	list, err := svc.ListInvitations(reader, &platformv1.ListInvitationsRequest{TenantId: "tenant-1"})
+	if err != nil {
+		t.Fatalf("ListInvitations: %v", err)
+	}
+	if len(list.GetInvitations()) != 1 || list.GetInvitations()[0].GetToken() != "" {
+		t.Fatalf("ListInvitations: want one invitation and no token, got %v", list.GetInvitations())
+	}
+
+	if owner.Token == "" {
+		t.Fatal("the stored invitation keeps its token; only the read omits it")
+	}
+}
+
+
+// TestInvitationGRPCService_UsernameCallerNotResolved asserts the bare
+// username lookup stays on the owner-invitation path: an ordinary invitation
+// whose caller's subject is a login name, not an id or an email, is refused
+// for lack of an actor, and the resolver is never asked for the username.
+func TestInvitationGRPCService_UsernameCallerNotResolved(t *testing.T) {
+	fake := &fakeInvitationServicer{createResult: newTestInvitation()}
+	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
+	resolver := &fakeInviterResolver{usernames: map[string]*entities.User{initialAdminInviterUsername: {ID: 9}}}
+	svc.SetInviterResolver(resolver)
+
+	_, err := svc.CreateInvitation(systemAdminCallerContext(initialAdminInviterUsername), &platformv1.CreateInvitationRequest{
+		TenantId: initialAdminSystemTenant,
+		Email:    "member@example.com",
+		Role:     "member",
+	})
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("username caller: want FailedPrecondition, got %v", err)
+	}
+	if resolver.usernameCalls != 0 {
+		t.Fatalf("an ordinary invitation looked up the caller by username %d times", resolver.usernameCalls)
+	}
+}
+
 func TestInvitationGRPCService_WithService_GetByToken(t *testing.T) {
 	fake := &fakeInvitationServicer{getByTokenResult: newTestInvitation()}
 	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
