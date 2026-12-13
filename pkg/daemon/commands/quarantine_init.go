@@ -24,11 +24,13 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	policystore "github.com/jeremyhahn/go-trusted-platform/pkg/policy/store"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy/zoneflows"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 )
 
 // deviceStateStoreAdapter adapts device.DeviceService to the
@@ -252,7 +254,17 @@ func initSDNPolicy(a *app.App, slogger *slog.Logger) *sdnPolicyComponents {
 		zfm = nil
 	}
 
+	// The port decision is the evidence engine's sdn_port policy (#2612),
+	// with the policy store as the engine's source.
+	decider, err := newSDNPortDecider(context.Background(), platformStorage(a))
+	if err != nil {
+		slogger.Error("sdn policy: port decider unavailable, flow policy not initialized",
+			slog.String("error", err.Error()))
+		return nil
+	}
+
 	eng, err := policy.NewEngine(policy.Config{
+		Decider:         decider,
 		BridgeName:      bridgeName,
 		FlowController:  fc,
 		PortController:  fc,
@@ -277,6 +289,31 @@ func initSDNPolicy(a *app.App, slogger *slog.Logger) *sdnPolicyComponents {
 		ZoneFlowManager: zfm,
 		ResolvedZones:   resolvedZones,
 	}
+}
+
+// newSDNPortDecider builds the SDN port decider (#2612). With a platform
+// store, the policy store over it is the engine's module source, so a
+// stored sdn_port module overrides the embedded one; without one the
+// decider holds the embedded set only.
+func newSDNPortDecider(ctx context.Context, storage quicbaas.Storage) (*policy.OPAPortDecider, error) {
+	if storage == nil {
+		return policy.NewEmbeddedPortDecider(ctx)
+	}
+	store, err := policystore.NewService(storage, nil)
+	if err != nil {
+		return nil, err
+	}
+	return policy.NewPortDecider(ctx, store)
+}
+
+// platformStorage is the app's platform store, or nil when the app has no
+// QuicBaaS DAO factory (the policy store lives only there).
+func platformStorage(a *app.App) quicbaas.Storage {
+	factory, ok := a.DAOFactory().(*quicbaas.Factory)
+	if !ok || factory == nil || factory.Client() == nil {
+		return nil
+	}
+	return factory.Client()
 }
 
 // newSharedZoneFlowManager builds the zone flow manager initSDNPolicy

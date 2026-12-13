@@ -1002,9 +1002,12 @@ func (x *LUKSEnrollRecoveryResponse) GetRecoveryKey() string {
 
 // LUKSRemoveKeyRequest removes a keyslot.
 type LUKSRemoveKeyRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Device        string                 `protobuf:"bytes,1,opt,name=device,proto3" json:"device,omitempty"`
-	Slot          int32                  `protobuf:"varint,2,opt,name=slot,proto3" json:"slot,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Device string                 `protobuf:"bytes,1,opt,name=device,proto3" json:"device,omitempty"`
+	Slot   int32                  `protobuf:"varint,2,opt,name=slot,proto3" json:"slot,omitempty"`
+	// confirm must be true: removing a keyslot destroys a way to unlock the
+	// volume, so the daemon refuses the request without it.
+	Confirm       bool `protobuf:"varint,3,opt,name=confirm,proto3" json:"confirm,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1051,6 +1054,13 @@ func (x *LUKSRemoveKeyRequest) GetSlot() int32 {
 		return x.Slot
 	}
 	return 0
+}
+
+func (x *LUKSRemoveKeyRequest) GetConfirm() bool {
+	if x != nil {
+		return x.Confirm
+	}
+	return false
 }
 
 // LUKSRemoveKeyResponse returns the outcome of removal.
@@ -1379,10 +1389,11 @@ const file_luks_proto_rawDesc = "" +
 	"\x13existing_passphrase\x18\x02 \x01(\tR\x12existingPassphrase\"S\n" +
 	"\x1aLUKSEnrollRecoveryResponse\x12\x12\n" +
 	"\x04slot\x18\x01 \x01(\x05R\x04slot\x12!\n" +
-	"\frecovery_key\x18\x02 \x01(\tR\vrecoveryKey\"B\n" +
+	"\frecovery_key\x18\x02 \x01(\tR\vrecoveryKey\"\\\n" +
 	"\x14LUKSRemoveKeyRequest\x12\x16\n" +
 	"\x06device\x18\x01 \x01(\tR\x06device\x12\x12\n" +
-	"\x04slot\x18\x02 \x01(\x05R\x04slot\"1\n" +
+	"\x04slot\x18\x02 \x01(\x05R\x04slot\x12\x18\n" +
+	"\aconfirm\x18\x03 \x01(\bR\aconfirm\"1\n" +
 	"\x15LUKSRemoveKeyResponse\x12\x18\n" +
 	"\aremoved\x18\x01 \x01(\bR\aremoved\"C\n" +
 	"\x15LUKSTestUnlockRequest\x12\x16\n" +

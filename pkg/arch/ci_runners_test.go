@@ -122,6 +122,8 @@ func runnerProblems(body []byte) []string {
 		case isFailureIssueRunner(j):
 			// ci-template v1.81: the failure-issue caller runs no runner of
 			// its own; failure-issue.yml's job is hosted.
+		case j.name == forgejoPublishJob:
+			// ci-template v1.85: Forgejo only, never on a GitHub runner.
 		case j.runsOn == nil:
 			problems = append(problems, where+" has no runs-on")
 		case j.runsOn.Kind != yaml.ScalarNode:
@@ -149,7 +151,10 @@ func runnerProblems(body []byte) []string {
 		// A self-hosted runner is persistent: fork pull requests must
 		// never reach it, so the job's if: carries the same-repository guard.
 		if j.runsOn != nil && (j.runsOn.Kind != yaml.ScalarNode || (j.runsOn.Value != hostedRunner && !isSelectionRunsOn(j.runsOn.Value) && !isPoolPreflight(j) && !isHostedGitleaks(j))) &&
-			!strings.Contains(j.cond, sameRepoExpr) {
+			!strings.Contains(j.cond, sameRepoExpr) &&
+			// ci-template v1.85: the Forgejo publish job runs on a main push
+			// only, which no fork pull request reaches.
+			(j.name != forgejoPublishJob || !strings.Contains(j.cond, forgejoPublishMainPush)) {
 			problems = append(problems, where+": self-hosted runner without the fork guard")
 		}
 	}
@@ -271,11 +276,15 @@ const (
 	// v1.66: a merge_group run reaches the balance only on its queue ref.
 	selectionQueueGuard = "refs/heads/gh-readonly-queue/*) ;;\n"
 	selectionTie        = `[ "$SQ" -le "$HQ" ] && pick=self`
-	// selectionPoolGate is ci-template v1.64's hosted default: unless the
-	// repository variable CI_RUNNER_POOL is `balanced` the step emits the
-	// hosted label for both outputs and exits, before the event case, the
-	// v1.63 main-only labels or any API call.
-	selectionPoolGate = `if [ "${POOL:-}" != balanced ]; then`
+	// selectionPoolGate is the hosted value of ci-template v1.86.1's
+	// CI_RUNNER_POOL (v1.64: every value but `balanced`): under `hosted` the
+	// step emits the hosted label for both outputs and exits, before the
+	// event case, the v1.63 main-only labels or any API call.
+	selectionPoolGate = `if [ "$POOL" = hosted ]; then`
+	// selectionPoolValues is v1.86.1's value check: CI_RUNNER_POOL is
+	// hosted, self-hosted or balanced; any other value fails the step with
+	// an ::error:: (exit 1) before the hosted default.
+	selectionPoolValues = "case \"${POOL:-}\" in\n  hosted | self-hosted | balanced) ;;\n  *)\n"
 	// ci-template v1.67: preflight's first step holds a pull request run
 	// (a draft, a conflict with the base, a hold label); the guard follows
 	// it and sets `held`, and the selection, after both, skips on `held`.
@@ -367,7 +376,21 @@ var selectionRunsOn = map[string]string{
 	"template-harness":  hostedRunner,   // v1.78: hosted on every event, as preflight
 	"gitleaks":          gitleaksRunsOn, // v1.80: hosted on github.com, PR diff only
 	"ci-gate":           selectionGate,
+	// ci-template v1.85 (#3026): the toolchain image is built once, and the
+	// integration image published, on a hosted runner on github.com.
+	"toolchain":                 hostedRunner,
+	"publish-integration-image": hostedRunner,
 }
+
+// forgejoPublishJob is ci-template v1.85's Forgejo publish job (#3026). Its
+// `if:` holds it off github.com, so it runs on the Forgejo release runner's
+// label list and never on a GitHub runner: the hosted-first rule and the
+// v1.48 selection do not apply to it.
+const forgejoPublishJob = "publish-images"
+
+// forgejoPublishMainPush is the part of forgejoPublishJob's `if:` that holds
+// it to a main push, its fork guard.
+const forgejoPublishMainPush = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 
 // isSelectionRunsOn reports whether runsOn is one of the v1.48 forms.
 func isSelectionRunsOn(runsOn string) bool {
@@ -400,6 +423,9 @@ func selectionProblems(body []byte) []string {
 		// ci-template v1.81: the failure-issue caller reads no selection; it
 		// has no runs-on, and failure-issue.yml's job is hosted.
 		if uses := mapValue(job, "uses"); uses != nil && isFailureIssueRunner(runnerJob{name: name, uses: uses.Value, runsOn: mapValue(job, "runs-on"), steps: mapValue(job, "steps") != nil}) {
+			continue
+		}
+		if name == forgejoPublishJob {
 			continue
 		}
 		want, known := selectionRunsOn[name]
@@ -516,6 +542,12 @@ func selectionProblems(body []byte) []string {
 		problems = append(problems, "the selection step's run lacks "+strconv.Quote(selectionPoolGate)+" before its event case: unless CI_RUNNER_POOL is balanced every job is hosted (ci-template v1.64)")
 	} else if gate, _, _ := strings.Cut(run[pool:], "\nfi\n"); !strings.Contains(gate, `emit "$HOSTED" "$HOSTED"`) || !strings.Contains(gate, "exit 0") {
 		problems = append(problems, "the selection step's v1.64 hosted default does not emit the hosted label and exit")
+	}
+	// v1.86.1: the value check comes before the hosted default and fails.
+	if vc := strings.Index(run, selectionPoolValues); vc < 0 || (pool >= 0 && vc > pool) {
+		problems = append(problems, "the selection step's run lacks "+strconv.Quote(selectionPoolValues)+" before the hosted default: CI_RUNNER_POOL is hosted, self-hosted or balanced (ci-template v1.86.1)")
+	} else if arm, _, _ := strings.Cut(run[vc+len(selectionPoolValues):], ";;"); !strings.Contains(arm, "::error::") || !strings.Contains(arm, "exit 1") {
+		problems = append(problems, "the selection step's CI_RUNNER_POOL check does not fail with an ::error:: on another value (ci-template v1.86.1)")
 	}
 	if arms := eventArms(allowList); !slices.Equal(arms, selectionEventArms) {
 		problems = append(problems, fmt.Sprintf("the selection step's event case has the arms %q, want %q: only a push to refs/heads/main, a pull request from this repository or a merge queue run may reach a self-hosted runner (DS-10475, v1.66)", arms, selectionEventArms))
@@ -683,6 +715,13 @@ func TestSelectionProblems_Mutations(t *testing.T) {
 		{"the hosted default that no longer exits", func(b string) string {
 			return inSelectionStep(t, b, "emit \"$HOSTED\" \"$HOSTED\"\n            exit 0\n          fi\n          # v1.52", "emit \"$HOSTED\" \"$HOSTED\"\n          fi\n          # v1.52")
 		}, "does not emit the hosted label and exit"},
+		// ci-template v1.86.1: another CI_RUNNER_POOL value fails the step.
+		{"the CI_RUNNER_POOL value check dropped", func(b string) string {
+			return inSelectionStep(t, b, "hosted | self-hosted | balanced) ;;", "hosted | self-hosted | balanced | *) ;;")
+		}, "before the hosted default"},
+		{"another CI_RUNNER_POOL value no longer fails", func(b string) string {
+			return inSelectionStep(t, b, "(ci-template v1.86.1)\"\n              exit 1 ;;", "(ci-template v1.86.1)\"\n              exit 0 ;;")
+		}, "does not fail with an ::error::"},
 		{"POOL read from another variable", func(b string) string {
 			return inSelectionStep(t, b, "POOL: "+selectionPoolEnv, "POOL: ${{ vars.CI_RUNNER_POOL_X }}")
 		}, "env POOL is not"},
@@ -695,7 +734,9 @@ func TestSelectionProblems_Mutations(t *testing.T) {
 			return inSelectionStep(t, b, "push)\n", "push|schedule)\n")
 		}, "event case has the arms"},
 		{"a workflow_dispatch run let through", func(b string) string {
-			return inSelectionStep(t, b, "            *)\n", "            workflow_dispatch) ;;\n            *)\n")
+			// v1.86.1: anchored on the event case's own `*)` arm; the
+			// CI_RUNNER_POOL value check before it has a `*)` arm too.
+			return inSelectionStep(t, b, "            *)\n              hosted_only ", "            workflow_dispatch) ;;\n            *)\n              hosted_only ")
 		}, "event case has the arms"},
 		{"pull_request_target let through with the fork check", func(b string) string {
 			return inSelectionStep(t, b, "pull_request)\n", "pull_request|pull_request_target)\n")
