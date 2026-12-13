@@ -43,15 +43,19 @@ const userRows: Array<[string, string]> = [
   ['SetUserPrivilege', `PUT ${base}/users/{slot:[0-9]+}/privilege`],
 ]
 
-function rowFor(op: string, route: string): string {
-  return `| \`BMCService.${op}\` | \`${route}\` | ${page} | - | ${spec} | covered |`
+// #2039: the platformctl BMC view performs the 15 row operations through the
+// desktop daemon's BMC binding; the user operations have no platformctl view.
+const desktopView = '`BMC.svelte`'
+
+function rowFor(op: string, route: string, platformctl = '-'): string {
+  return `| \`BMCService.${op}\` | \`${route}\` | ${page} | ${platformctl} | ${spec} | covered |`
 }
 
 describe('coverage matrix: BMCService (#2039 scope, #2430)', () => {
-  it('lists the 15 row #2039 operations as covered by the real-server BMC spec', () => {
+  it('lists the 15 row #2039 operations as covered by the real-server BMC spec and the platformctl BMC view', () => {
     expect(coveredRows).toHaveLength(15)
     for (const [op, route] of coveredRows) {
-      expect(matrix.filter((line) => line === rowFor(op, route)), op).toHaveLength(1)
+      expect(matrix.filter((line) => line === rowFor(op, route, desktopView)), op).toHaveLength(1)
     }
   })
 
@@ -109,5 +113,7 @@ describe('coverage matrix: BMCService (#2039 scope, #2430)', () => {
     expect(fs.existsSync(bmcPage), 'src/app/(dashboard)/devices/bmc/page.tsx').toBe(true)
     const bmcSpec = path.resolve(process.cwd(), 'e2e/real-server/bmc.spec.ts')
     expect(fs.existsSync(bmcSpec), 'e2e/real-server/bmc.spec.ts').toBe(true)
+    const bmcView = path.resolve(process.cwd(), '..', 'cmd/platformctl/frontend/src/views/BMC.svelte')
+    expect(fs.existsSync(bmcView), 'cmd/platformctl/frontend/src/views/BMC.svelte').toBe(true)
   })
 })
