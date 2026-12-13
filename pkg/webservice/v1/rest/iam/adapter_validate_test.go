@@ -159,7 +159,6 @@ spec:
 	})
 }
 
-
 // TestParsePolicyRulesRefusesAliasKeys: an alias used as a rule key names
 // its anchor in the node but decodes to the anchored text, so the field
 // checks and the decoder could read different fields. Such a key is
@@ -167,7 +166,7 @@ spec:
 // reaches the allow default.
 func TestParsePolicyRulesRefusesAliasKeys(t *testing.T) {
 	for name, doc := range map[string]string{
-		"aliased effect key at the rule": "k: &priority effect\nspec:\n  rules:\n    - name: r\n      *priority : \"\"\n      actions: [read]\n",
+		"aliased effect key at the rule":  "k: &priority effect\nspec:\n  rules:\n    - name: r\n      *priority : \"\"\n      actions: [read]\n",
 		"aliased key in a merged mapping": "k: &actions effect\nbase: &base\n  *actions : \"\"\nspec:\n  rules:\n    - <<: *base\n      name: r\n",
 	} {
 		t.Run(name, func(t *testing.T) {
