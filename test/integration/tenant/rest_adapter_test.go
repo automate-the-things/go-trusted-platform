@@ -17,7 +17,6 @@ package tenant
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -34,9 +33,10 @@ import (
 )
 
 // inviteServer answers POST /api/v1/tenants/t-1/initial-admin-invitation the
-// way the daemon's REST handler does: a protojson request body, and a
-// protojson payload (camelCase names, EmitUnpopulated) in the standard
-// envelope. It records the decoded request.
+// way the daemon's REST handler (pkg/api/rest TenantHandlers) does: a
+// protojson request body, and the protojson response (camelCase names) as the
+// whole body, with no envelope; a refusal is its TenantErrorResponse. It
+// records the decoded request.
 func inviteServer(t *testing.T, got *platformv1.CreateInitialAdminInvitationRequest, status int, resp *platformv1.CreateInitialAdminInvitationResponse) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -51,16 +51,12 @@ func inviteServer(t *testing.T, got *platformv1.CreateInitialAdminInvitationRequ
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		if resp == nil {
-			_, _ = w.Write([]byte(`{"code":403,"error":"system tenant only","success":false,"payload":null}`))
+			_, _ = w.Write([]byte(`{"error":"system tenant only","code":403,"timestamp":"2026-12-07T00:00:00Z"}`))
 			return
 		}
-		payload, err := protojson.MarshalOptions{EmitUnpopulated: true}.Marshal(resp)
+		out, err := protojson.Marshal(resp)
 		require.NoError(t, err)
-		env, err := json.Marshal(map[string]any{
-			"code": status, "error": "", "success": true, "payload": json.RawMessage(payload),
-		})
-		require.NoError(t, err)
-		_, _ = w.Write(env)
+		_, _ = w.Write(out)
 	}))
 	t.Cleanup(srv.Close)
 	return srv

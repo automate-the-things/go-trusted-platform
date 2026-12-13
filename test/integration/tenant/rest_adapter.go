@@ -564,9 +564,10 @@ func (a *RESTAdapter) SealTenantBarrier(ctx context.Context, opts SealTenantBarr
 
 // CreateInitialAdminInvitation calls POST
 // /api/v1/tenants/{id}/initial-admin-invitation (system tenant only). The
-// route answers a protojson CreateInitialAdminInvitationResponse in the
-// standard envelope, so the payload is decoded with protojson and mapped the
-// way the gRPC leg maps it. A zero opts.ExpiresIn keeps the service default.
+// route (pkg/api/rest TenantHandlers) answers the protojson
+// CreateInitialAdminInvitationResponse as the whole body, with no envelope,
+// so the body is decoded with protojson and mapped the way the gRPC leg maps
+// it. A zero opts.ExpiresIn keeps the service default.
 func (a *RESTAdapter) CreateInitialAdminInvitation(ctx context.Context, tenantID string, opts InitialAdminInvitationOptions) (*InvitationData, error) {
 	if tenantID == "" {
 		return nil, ErrRESTRequestFailed{Operation: "CreateInitialAdminInvitation", Message: "tenant_id is required"}
@@ -585,21 +586,11 @@ func (a *RESTAdapter) CreateInitialAdminInvitation(ctx context.Context, tenantID
 		return nil, err
 	}
 
-	var env struct {
-		Payload json.RawMessage `json:"payload"`
-	}
 	var resp platformv1.CreateInitialAdminInvitationResponse
-	if err := json.Unmarshal(body, &env); err != nil {
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, &resp); err != nil {
 		return nil, ErrRESTRequestFailed{
 			Operation: "CreateInitialAdminInvitation",
 			Message:   "failed to parse response: " + err.Error(),
-			Body:      string(body),
-		}
-	}
-	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(env.Payload, &resp); err != nil {
-		return nil, ErrRESTRequestFailed{
-			Operation: "CreateInitialAdminInvitation",
-			Message:   "failed to parse response payload: " + err.Error(),
 			Body:      string(body),
 		}
 	}
