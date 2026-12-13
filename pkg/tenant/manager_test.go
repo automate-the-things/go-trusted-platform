@@ -1333,6 +1333,16 @@ func TestGetTenantByName_IAMListError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when IAM list fails")
 	}
+	// An uncached lookup with IAM unavailable is a backend failure, never
+	// an unknown tenant.
+	var notFound ErrTenantNotFound
+	if errors.As(err, &notFound) {
+		t.Fatalf("an IAM outage was reported as ErrTenantNotFound: %v", err)
+	}
+	var storage ErrStorageFailed
+	if !errors.As(err, &storage) || !errors.Is(err, iamClient.listErr) {
+		t.Fatalf("expected ErrStorageFailed wrapping the IAM error, got %T (%v)", err, err)
+	}
 }
 
 // Tests for ListTenants

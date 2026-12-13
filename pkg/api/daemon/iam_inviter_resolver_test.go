@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
@@ -12,14 +13,53 @@ import (
 	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
 )
 
-// fakeInviterIAMClient answers only GetUserByEmail; every other IAMClient
-// method panics through the nil embedded interface.
+// fakeInviterIAMClient is the resolver's IAM lookup (inviterIAMLookup).
 type fakeInviterIAMClient struct {
-	restiam.IAMClient
 	user     *iamsdk.User
 	err      error
 	tenantID string
 	email    string
+	username string
+}
+
+// The daemon wires the QuicBaaS adapter in as the resolver's lookup, while the
+// REST handlers' IAMClient contract carries no username lookup (the resolver
+// declares its own narrow interface).
+var _ inviterIAMLookup = (*restiam.QuicBaaSIAMAdapter)(nil)
+
+func TestInviterIAMLookup_RESTContractUnchanged(t *testing.T) {
+	if _, ok := reflect.TypeOf((*restiam.IAMClient)(nil)).Elem().MethodByName("FindUserByUsername"); ok {
+		t.Fatal("restiam.IAMClient carries FindUserByUsername; the inviter lookup belongs to inviterIAMLookup")
+	}
+}
+
+func (f *fakeInviterIAMClient) FindUserByUsername(_ context.Context, tenantID, username string) (*iamsdk.User, error) {
+	f.tenantID = tenantID
+	f.username = username
+	return f.user, f.err
+}
+
+func TestIAMInviterResolver_ResolvesUsername(t *testing.T) {
+	client := &fakeInviterIAMClient{user: &iamsdk.User{ID: "9", Username: "admin"}}
+	user, err := newIAMInviterResolver(client, "system").GetByUsername(context.Background(), "admin")
+	if err != nil {
+		t.Fatalf("GetByUsername: %v", err)
+	}
+	if user == nil || user.ID != 9 {
+		t.Fatalf("got %+v, want id 9", user)
+	}
+	if client.tenantID != "system" || client.username != "admin" || client.email != "" {
+		t.Fatalf("lookup used tenant %q username %q email %q", client.tenantID, client.username, client.email)
+	}
+}
+
+func TestIAMInviterResolver_UnknownUsernameIsUserNotFound(t *testing.T) {
+	client := &fakeInviterIAMClient{err: sdkerrors.NewNotFound("iam.FindByUsername", "no user")}
+	_, err := newIAMInviterResolver(client, "system").GetByUsername(context.Background(), "nobody")
+	var notFound platformservice.ErrUserNotFound
+	if !errors.As(err, &notFound) {
+		t.Fatalf("got %v, want ErrUserNotFound", err)
+	}
 }
 
 func (f *fakeInviterIAMClient) GetUserByEmail(_ context.Context, tenantID, email string) (*iamsdk.User, error) {

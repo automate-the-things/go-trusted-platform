@@ -32,9 +32,205 @@ import (
 	"time"
 
 	certclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/certificate"
+	iamclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 )
+
+// fakeUsers records the IAM user the harness creates and answers err.
+type fakeUsers struct {
+	iamclient.UserClient
+	err      error
+	findErr  error
+	existing []iamclient.User
+	// raceWinner, when set, is the user another writer created: a failing
+	// Create (err) adds it to existing, as a lost create race would.
+	raceWinner *iamclient.User
+	tenantID   string
+	req        *iamclient.CreateUserRequest
+}
+
+func (f *fakeUsers) Create(_ context.Context, tenantID string, req *iamclient.CreateUserRequest) (*iamclient.User, error) {
+	f.tenantID = tenantID
+	f.req = req
+	if f.err != nil {
+		if f.raceWinner != nil {
+			f.existing = append(f.existing, *f.raceWinner)
+		}
+		return nil, f.err
+	}
+	return &iamclient.User{ID: "1", TenantID: tenantID, Username: req.Username}, nil
+}
+
+// FindByUsername answers findErr when set (the embedded transport's
+// unimplemented lookup), else looks through existing.
+func (f *fakeUsers) FindByUsername(_ context.Context, _, username string) (*iamclient.User, error) {
+	if f.findErr != nil {
+		return nil, f.findErr
+	}
+	for i := range f.existing {
+		if f.existing[i].Username == username {
+			return &f.existing[i], nil
+		}
+	}
+	return nil, sdkerrors.NewNotFound("iam.User.FindByUsername", "no user")
+}
+
+func (f *fakeUsers) List(_ context.Context, _ string, _ *iamclient.ListUsersRequest) (*iamclient.ListUsersResponse, error) {
+	return &iamclient.ListUsersResponse{Users: f.existing}, nil
+}
+
+// The harness creates the system tenant's admin IAM user, named by the
+// certificate subject, before it writes client-bundle.pem.
+func TestWriteHarnessAdminBundle_CreatesSystemAdminUser(t *testing.T) {
+	users := &fakeUsers{}
+	if err := writeHarnessAdminBundle(context.Background(), newTestLogger(), newFakeIssuer(newTestRoot(t)), users, t.TempDir()); err != nil {
+		t.Fatalf("writeHarnessAdminBundle: %v", err)
+	}
+	if users.req == nil || users.tenantID != app.SystemTenantID || users.req.Username != common.AdminUsername {
+		t.Fatalf("created tenant %q req %+v; want the %s user in %s", users.tenantID, users.req, common.AdminUsername, app.SystemTenantID)
+	}
+}
+
+// A create that loses a race to another writer looks the admin up again and
+// takes the winner's user: that is success.
+func TestWriteHarnessAdminBundle_ExistingAdminUserIsSuccess(t *testing.T) {
+	users := &fakeUsers{
+		err:        sdkerrors.NewAlreadyExists("iam.User.Create", "exists"),
+		raceWinner: &iamclient.User{ID: "5", TenantID: app.SystemTenantID, Username: common.AdminUsername},
+	}
+	dir := t.TempDir()
+	if err := writeHarnessAdminBundle(context.Background(), newTestLogger(), newFakeIssuer(newTestRoot(t)), users, dir); err != nil {
+		t.Fatalf("writeHarnessAdminBundle: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, harnessAdminBundleName)); err != nil {
+		t.Fatalf("admin bundle: %v", err)
+	}
+}
+
+// TestWriteHarnessAdminBundle_SeededAdminIsNotRecreated pins the embedded
+// QuicBaaS case: the stack seeds the system admin, FindByUsername is
+// unimplemented (the go-quicbaas gap), and a second Create fails with an
+// error the SDK does not classify as already-exists. The harness relies on
+// the seed: Create is never called, nothing lists users, the daemon starts.
+func TestWriteHarnessAdminBundle_SeededAdminIsNotRecreated(t *testing.T) {
+	users := &fakeUsers{
+		findErr:  sdkerrors.NewUnimplemented("iam.User.FindByUsername", "unknown method"),
+		existing: []iamclient.User{{ID: "7", TenantID: app.SystemTenantID, Username: common.AdminUsername}},
+		err:      errors.New("api.create user: already_exists: resource already exists"),
+	}
+	dir := t.TempDir()
+	if err := writeHarnessAdminBundle(context.Background(), newTestLogger(), newFakeIssuer(newTestRoot(t)), users, dir); err != nil {
+		t.Fatalf("writeHarnessAdminBundle: %v", err)
+	}
+	if users.req != nil {
+		t.Fatalf("Create called with %+v for a seeded admin", users.req)
+	}
+	if _, err := os.Stat(filepath.Join(dir, harnessAdminBundleName)); err != nil {
+		t.Fatalf("admin bundle: %v", err)
+	}
+}
+
+// TestWriteHarnessAdminBundle_LookupFailureIsRefused: a lookup error other
+// than not-found is not taken as "absent".
+func TestWriteHarnessAdminBundle_LookupFailureIsRefused(t *testing.T) {
+	users := &fakeUsers{findErr: sdkerrors.NewUnavailable("iam.User.FindByUsername", "down")}
+	err := writeHarnessAdminBundle(context.Background(), newTestLogger(), newFakeIssuer(newTestRoot(t)), users, t.TempDir())
+	var typed ErrHarnessAdminUser
+	if !errors.As(err, &typed) {
+		t.Fatalf("expected ErrHarnessAdminUser, got %T (%v)", err, err)
+	}
+	if users.req != nil {
+		t.Fatalf("Create called after a failed lookup")
+	}
+}
+
+// TestWriteHarnessAdminBundle_ConflictWithoutUsableAdminIsRefused: after a
+// create conflict the admin is looked up again, and the bundle is written
+// only for an admin whose id can be recorded as an inviter.
+func TestWriteHarnessAdminBundle_ConflictWithoutUsableAdminIsRefused(t *testing.T) {
+	cases := map[string]*fakeUsers{
+		"conflict, admin still absent": {
+			err: sdkerrors.NewConflict("iam.User.Create", "conflict"),
+		},
+		"already exists, admin id not decimal": {
+			err:        sdkerrors.NewAlreadyExists("iam.User.Create", "exists"),
+			raceWinner: &iamclient.User{ID: "usr-abc", TenantID: app.SystemTenantID, Username: common.AdminUsername},
+		},
+		"conflict, admin id zero": {
+			err:        sdkerrors.NewConflict("iam.User.Create", "conflict"),
+			raceWinner: &iamclient.User{ID: "0", TenantID: app.SystemTenantID, Username: common.AdminUsername},
+		},
+	}
+	for name, users := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			err := writeHarnessAdminBundle(context.Background(), newTestLogger(), newFakeIssuer(newTestRoot(t)), users, dir)
+			var typed ErrHarnessAdminUser
+			if !errors.As(err, &typed) {
+				t.Fatalf("expected ErrHarnessAdminUser, got %T (%v)", err, err)
+			}
+			if _, statErr := os.Stat(filepath.Join(dir, harnessAdminBundleName)); !os.IsNotExist(statErr) {
+				t.Errorf("an unusable admin must leave no admin bundle, stat err = %v", statErr)
+			}
+		})
+	}
+}
+
+// TestWriteHarnessAdminBundle_FoundAdminNeedsUsableID: an admin found on the
+// first lookup must also carry a positive decimal id.
+func TestWriteHarnessAdminBundle_FoundAdminNeedsUsableID(t *testing.T) {
+	users := &fakeUsers{existing: []iamclient.User{{ID: "usr-abc", TenantID: app.SystemTenantID, Username: common.AdminUsername}}}
+	dir := t.TempDir()
+	err := writeHarnessAdminBundle(context.Background(), newTestLogger(), newFakeIssuer(newTestRoot(t)), users, dir)
+	var notUsable ErrHarnessAdminIDNotUsable
+	if !errors.As(err, &notUsable) || notUsable.ID != "usr-abc" {
+		t.Fatalf("expected ErrHarnessAdminIDNotUsable for usr-abc, got %T (%v)", err, err)
+	}
+	if users.req != nil {
+		t.Fatalf("Create called for a found admin")
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, harnessAdminBundleName)); !os.IsNotExist(statErr) {
+		t.Errorf("an unusable admin must leave no admin bundle, stat err = %v", statErr)
+	}
+}
+
+// A failed user creation writes no bundle: the harness would otherwise run
+// with an admin that cannot be recorded as an inviter.
+func TestWriteHarnessAdminBundle_AdminUserFailure(t *testing.T) {
+	users := &fakeUsers{err: sdkerrors.NewUnavailable("iam.User.Create", "down")}
+	dir := t.TempDir()
+	err := writeHarnessAdminBundle(context.Background(), newTestLogger(), newFakeIssuer(newTestRoot(t)), users, dir)
+	var typed ErrHarnessAdminUser
+	if !errors.As(err, &typed) || typed.Username != common.AdminUsername {
+		t.Fatalf("expected ErrHarnessAdminUser, got %T (%v)", err, err)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, harnessAdminBundleName)); !os.IsNotExist(statErr) {
+		t.Errorf("a failed user creation must leave no admin bundle, stat err = %v", statErr)
+	}
+}
+
+func TestWriteHarnessAdminBundle_NilUsers(t *testing.T) {
+	// No IAM user client (a CA-only daemon, as the TLS identity tests run):
+	// both bundles are still written, and no user is ensured.
+	dir := t.TempDir()
+	if err := writeHarnessAdminBundle(context.Background(), newTestLogger(), newFakeIssuer(newTestRoot(t)), nil, dir); err != nil {
+		t.Fatalf("writeHarnessAdminBundle without an IAM user client: %v", err)
+	}
+	for _, name := range []string{harnessAdminBundleName, harnessTenantBundleName} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("bundle %s: %v", name, err)
+		}
+	}
+	// No issuer is still refused.
+	err := writeHarnessAdminBundle(context.Background(), newTestLogger(), nil, nil, t.TempDir())
+	var typed ErrProvisionMissingSDK
+	if !errors.As(err, &typed) {
+		t.Fatalf("expected ErrProvisionMissingSDK, got %T (%v)", err, err)
+	}
+}
 
 // fakeIssuer is an appbackends.CertIssuer that mints client certificates
 // signed by a test root, with the requested tenant as the subject O, failing
@@ -111,7 +307,7 @@ func TestWriteHarnessAdminBundle_WritesVerifiableAdminCredential(t *testing.T) {
 	dir := t.TempDir()
 	issuer := newFakeIssuer(newTestRoot(t))
 
-	if err := writeHarnessAdminBundle(context.Background(), newTestLogger(), issuer, dir); err != nil {
+	if err := writeHarnessAdminBundle(context.Background(), newTestLogger(), issuer, &fakeUsers{}, dir); err != nil {
 		t.Fatalf("writeHarnessAdminBundle: %v", err)
 	}
 
@@ -153,7 +349,7 @@ func TestWriteHarnessAdminBundle_WritesVerifiableAdminCredential(t *testing.T) {
 }
 
 func TestWriteHarnessAdminBundle_NilIssuer(t *testing.T) {
-	err := writeHarnessAdminBundle(context.Background(), newTestLogger(), nil, t.TempDir())
+	err := writeHarnessAdminBundle(context.Background(), newTestLogger(), nil, &fakeUsers{}, t.TempDir())
 	var typed ErrProvisionMissingSDK
 	if !errors.As(err, &typed) {
 		t.Fatalf("expected ErrProvisionMissingSDK, got %T (%v)", err, err)
@@ -175,7 +371,7 @@ func TestWriteHarnessAdminBundle_IssuerFailure(t *testing.T) {
 			issuer := newFakeIssuer(newTestRoot(t))
 			issuer.failOnTenant = tc.failOnTenant
 
-			err := writeHarnessAdminBundle(context.Background(), newTestLogger(), issuer, dir)
+			err := writeHarnessAdminBundle(context.Background(), newTestLogger(), issuer, &fakeUsers{}, dir)
 			var typed ErrProvisionIssue
 			if !errors.As(err, &typed) || typed.Role != tc.wantRole {
 				t.Fatalf("expected ErrProvisionIssue{Role: %s}, got %T (%v)", tc.wantRole, err, err)
@@ -195,7 +391,7 @@ func TestWriteHarnessAdminBundle_PersistFailure(t *testing.T) {
 		t.Fatalf("seed not-a-dir: %v", err)
 	}
 
-	err := writeHarnessAdminBundle(context.Background(), newTestLogger(), newFakeIssuer(newTestRoot(t)), notADir)
+	err := writeHarnessAdminBundle(context.Background(), newTestLogger(), newFakeIssuer(newTestRoot(t)), &fakeUsers{}, notADir)
 	var typed ErrProvisionPersist
 	if !errors.As(err, &typed) {
 		t.Fatalf("expected ErrProvisionPersist, got %T (%v)", err, err)
