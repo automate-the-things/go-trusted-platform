@@ -8,13 +8,10 @@ import { createdUserId } from './fixtures/iam-user-id';
  *
  * Each page reads the capabilities from the daemon itself, and every control
  * carries its op's answer in data-capability-op / data-capability-enabled.
- * Add member, Remove and Check permission are enabled when the server offers
- * their ops. The members test creates its own disposable IAM user and group
- * (setup asserted, both deleted in finally) and adds that user to the group,
- * so Remove always has a member. When the server answers 501/503 (a backend without Group
- * AddMember/RemoveMember or an IAM decision point, as the embedded
- * deployment; docs/SPEC.md, #949) the controls show its reason, are disabled
- * and carry data-integration-gap="true".
+ * The go-quicbaas v0.16.2 IAM SDK has no groups: the server withholds every
+ * group op ("unimplemented") and the group detail shows its not-enabled card.
+ * Check permission is enabled when the server offers its op; when the server
+ * answers 501/503 (no IAM decision point) it shows its reason and is disabled.
  * The tenant routes are system-only: the tenants test runs as the system
  * admin (systemPage / systemRequest) and creates and deletes one disposable
  * tenant; a separate test checks the tenant admin is refused.
@@ -73,109 +70,27 @@ function entry(caps: CapabilityEntry[], op: string): CapabilityEntry {
 }
 
 test.describe('IAM group members, permission check and tenants against the real platformd', () => {
-  test('group detail adds and removes a member of a disposable group', async ({ adminPage, sdk, tenant }) => {
+  test('group detail shows groups are not enabled: the server withholds every group op', async ({ adminPage, sdk, tenant }) => {
+    // The go-quicbaas v0.16.2 IAM SDK has no groups: the server lists every
+    // group op disabled ("unimplemented") and answers it 501, so no group or
+    // member can be created and the group detail shows its not-enabled card.
     const caps = await capabilityList(sdk);
-    for (const op of [
-      USER_CREATE_OP,
-      USER_DELETE_OP,
-      GROUP_CREATE_OP,
-      GROUP_GET_OP,
-      GROUP_DELETE_OP,
-      MEMBER_ADD_OP,
-      MEMBER_REMOVE_OP,
-    ]) {
+    for (const op of [GROUP_CREATE_OP, GROUP_GET_OP, GROUP_DELETE_OP, MEMBER_ADD_OP, MEMBER_REMOVE_OP]) {
       const e = entry(caps, op);
-      expect(e.enabled, `the spec needs ${op}: ${e.reason ?? ''}`).toBe(true);
+      expect(e.enabled, `${op} is withheld`).toBe(false);
+      expect(e.reason, `${op} reason`).toBe('unimplemented');
     }
-    // The member is a disposable IAM user: the session's sub is neither the
-    // platform user ID nor the mirrored IAM user's ID.
     const groupId = `e2e-g-${Date.now().toString(36)}`;
-    let groupCreated = false;
-    let member: string | undefined;
-    try {
-      const createdUser = await sdk.iam.createUser({
-        tenantId: tenant.id,
-        email: `e2e-m-${Date.now().toString(36)}@example.com`,
-        name: 'E2E member',
-      });
-      expect(createdUser.success, `createUser: ${JSON.stringify(createdUser.error)}`).toBe(true);
-      member = createdUserId(createdUser.data);
-      expect(member, 'createUser answers the user ID').toBeDefined();
-      const memberId = member as string;
+    const created = await sdk.iam.createGroup({ tenantId: tenant.id, id: groupId, name: `E2E group ${groupId}` });
+    if (created.success) await sdk.iam.deleteGroup(tenant.id, groupId);
+    expect(created.success, 'the server refuses a group create').toBe(false);
+    expect((created.error as { status?: number } | undefined)?.status, JSON.stringify(created.error)).toBe(501);
 
-      const created = await sdk.iam.createGroup({ tenantId: tenant.id, id: groupId, name: `E2E group ${groupId}` });
-      expect(created.success, `createGroup ${groupId}: ${JSON.stringify(created.error)}`).toBe(true);
-      groupCreated = true;
-      const got = await sdk.iam.getGroup(tenant.id, groupId);
-      expect(got.success, `getGroup ${groupId} after create: ${JSON.stringify(got.error)}`).toBe(true);
-
-      await adminPage.goto(`/iam/groups/${encodeURIComponent(groupId)}`);
-      const add = adminPage.getByRole('button', { name: 'Add member', exact: true });
-      await expect(add).toHaveAttribute('data-capability-op', MEMBER_ADD_OP);
-      await expect(add).toHaveAttribute('data-capability-enabled', 'true');
-      await expect(add).toBeEnabled();
-      await adminPage.getByLabel('User ID').fill(memberId);
-      const membersPath = `/groups/${encodeURIComponent(groupId)}/members`;
-      const posted = adminPage.waitForResponse(
-        (r) => r.request().method() === 'POST' && new URL(r.url()).pathname.includes(membersPath),
-      );
-      await add.click();
-      const addResponse = await posted;
-
-      // The server either adds the member, or answers 501/503 for a backend
-      // without Group AddMember: then Add member shows its reason.
-      const listed = adminPage.getByText(memberId, { exact: true });
-      const unavailable = adminPage.getByTestId('iam-group-add-unavailable');
-      if (addResponse.status() === 501 || addResponse.status() === 503) {
-        await expect(unavailable).toBeVisible();
-        await expect(add).toHaveAttribute('data-integration-gap', 'true');
-        await expect(add).toBeDisabled();
-        await expect(unavailable).not.toBeEmpty();
-        return;
-      }
-      expect(addResponse.ok(), `add member: HTTP ${addResponse.status()}`).toBe(true);
-
-      // The add succeeded. GET group then lists the member, or, on a backend
-      // without Group ListMembers (the embedded SDK: groupMembers answers
-      // members_unavailable), shows the listing reason and names the added
-      // member, which then has no Remove to drive.
-      const listingUnavailable = adminPage.getByTestId('iam-group-members-listing-unavailable');
-      const added = adminPage.getByTestId('iam-group-member-added');
-      await expect(listed.or(added)).toBeVisible();
-      if (await added.isVisible()) {
-        await expect(added).toContainText(memberId);
-        await expect(listingUnavailable).toBeVisible();
-        await expect(listingUnavailable).not.toBeEmpty();
-        return;
-      }
-
-      const remove = adminPage.getByRole('button', { name: 'Remove', exact: true });
-      await expect(remove).toHaveCount(1);
-      await expect(remove).toHaveAttribute('data-capability-op', MEMBER_REMOVE_OP);
-      await expect(remove).toHaveAttribute('data-capability-enabled', 'true');
-      await remove.click();
-      const empty = adminPage.getByText('No members', { exact: true });
-      const removeUnavailable = adminPage.getByTestId('iam-group-remove-unavailable');
-      await expect(empty.or(removeUnavailable)).toBeVisible();
-      if (await removeUnavailable.isVisible()) {
-        await expect(remove).toHaveAttribute('data-integration-gap', 'true');
-        await expect(remove).toBeDisabled();
-        return;
-      }
-      await expect(listed).toBeHidden();
-    } finally {
-      // Both deletes run before either is asserted, so a failed group delete
-      // does not leave the user behind. A created user whose ID cannot be
-      // read is reported by the setup assertion above.
-      const deleted = groupCreated ? await sdk.iam.deleteGroup(tenant.id, groupId) : undefined;
-      const userDeleted = member !== undefined ? await sdk.iam.deleteUser(tenant.id, member) : undefined;
-      if (deleted) {
-        expect(deleted.success, `deleteGroup ${groupId}: ${JSON.stringify(deleted.error)}`).toBe(true);
-      }
-      if (userDeleted) {
-        expect(userDeleted.success, `deleteUser ${member}: ${JSON.stringify(userDeleted.error)}`).toBe(true);
-      }
-    }
+    await adminPage.goto(`/iam/groups/${encodeURIComponent(groupId)}`);
+    const card = adminPage.getByTestId('iam-group-not-enabled');
+    await expect(card).toBeVisible();
+    await expect(card).toContainText('unimplemented');
+    await expect(adminPage.getByRole('button', { name: 'Add member', exact: true })).toHaveCount(0);
   });
 
   test('permissions page Check permission sends the check or shows the server reason', async ({
