@@ -278,9 +278,21 @@ func (a *SecretsServerAdapter) RollbackSecret(ctx context.Context, req *pb.Rollb
 		return nil, status.Errorf(errclass.Code(err), "secret rollback failed: %v", err)
 	}
 
+	// go-quicbaas v0.16.2 answers TargetVersion+1 as the new version, which
+	// is not the version the rollback wrote when later versions exist.
+	// Report the newest version the secret now has.
+	newVersion := resp.NewVersion
+	if listed, listErr := a.client.ListVersions(ctx, req.GetSecretId()); listErr == nil {
+		for i := range listed.Versions {
+			if listed.Versions[i].Version > newVersion {
+				newVersion = listed.Versions[i].Version
+			}
+		}
+	}
+
 	return &pb.RollbackSecretResponse{
 		SecretId:   resp.SecretID,
-		NewVersion: uint64(resp.NewVersion),
+		NewVersion: uint64(newVersion),
 		Timestamp:  time.Now().Unix(),
 	}, nil
 }

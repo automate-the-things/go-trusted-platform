@@ -345,6 +345,33 @@ func TestSecretsServerAdapter_VersionsDelegateToSecretsClient(t *testing.T) {
 	assert.Equal(t, pb.SecretStatus_SECRET_STATUS_DISABLED, updated.GetStatus())
 }
 
+// v0162RollbackClient answers a rollback the way go-quicbaas v0.16.2 does:
+// NewVersion is TargetVersion+1 although the rollback appended the
+// secret's newest version.
+type v0162RollbackClient struct {
+	versionSecretsClient
+}
+
+func (c *v0162RollbackClient) Rollback(ctx context.Context, req *secretsclient.RollbackSecretRequest) (*secretsclient.RollbackSecretResponse, error) {
+	return &secretsclient.RollbackSecretResponse{SecretID: req.SecretID, NewVersion: req.TargetVersion + 1}, nil
+}
+
+func (c *v0162RollbackClient) ListVersions(ctx context.Context, secretID string) (*secretsclient.ListSecretVersionsResponse, error) {
+	return &secretsclient.ListSecretVersionsResponse{Versions: []secretsclient.SecretVersionInfo{
+		{SecretID: secretID, Version: 3}, {SecretID: secretID, Version: 1}, {SecretID: secretID, Version: 2},
+	}}, nil
+}
+
+// TestSecretsServerAdapter_RollbackReportsNewestVersion stores, rotates and
+// rolls a secret back to version 1: the rollback wrote version 3, so the
+// adapter reports 3, not the SDK's TargetVersion+1.
+func TestSecretsServerAdapter_RollbackReportsNewestVersion(t *testing.T) {
+	adapter := NewSecretsServerAdapter(&v0162RollbackClient{}, slog.Default())
+	rolled, err := adapter.RollbackSecret(context.Background(), &pb.RollbackSecretRequest{SecretId: "db/pw", TargetVersion: 1})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(3), rolled.GetNewVersion())
+}
+
 func TestSecretsServerAdapter_VersionsErrors(t *testing.T) {
 	ctx := context.Background()
 	calls := map[string]func(a *SecretsServerAdapter, id string) error{
