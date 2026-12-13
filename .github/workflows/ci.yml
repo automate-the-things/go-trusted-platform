@@ -914,6 +914,7 @@ jobs:
       gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum (true too when the diff is unread)
       verdict: ${{ steps.guard.outputs.verdict }}
       proof: ${{ steps.guard.outputs.proof }}   # v1.30
+      gocache_producer: ${{ steps.gocache.outputs.producer }}   # #3097: true on the proven main push that refreshes the day's Go build caches
       # v1.80: the tree this run tests; on a merge_group run, the jobs a green
       # pull_request run of the same tree proved (`,lint,image,`, empty when
       # none) and that run's id.
@@ -1180,6 +1181,41 @@ jobs:
           echo "verdict: $verdict${PROOF:+ (proof: run $PROOF)}"
           echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
           echo "proof=$PROOF" >> "$GITHUB_OUTPUT"
+
+      # #3097: the daily producer of the per-class Go build caches (race,
+      # fips, web-e2e). Those jobs save their class's cache only on a push to
+      # main, and a proven push (verdict `proven`) skips them, so on its own
+      # main would rarely save one. On a proven push to main on github.com,
+      # when some class has no cache saved today (a key ending in the UTC
+      # day), this outputs true and the three jobs run on that push too:
+      # the first proven push of a day refreshes the caches, later ones skip
+      # as before. A cache list that cannot be read leaves false (a warning):
+      # the caches stay a day older, no job runs on a guess.
+      - name: Daily Go build cache producer (a proven push to main)
+        id: gocache
+        if: ${{ github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.guard.outputs.verdict == 'proven' }}
+        env:
+          API: ${{ github.api_url }}/repos/${{ github.repository }}/actions/caches
+          JOB_TOKEN: ${{ github.token }}
+        run: |
+          day=$(date -u +%Y%m%d)
+          produce=false
+          for c in race-0 race-1 race-2 race-3 fips-0 fips-1 fips-2 fips-3 web-e2e; do
+            # curl and jq in assignments of their own: a pipe would report
+            # jq's status only, and a failed read would look like no cache.
+            if ! list=$(curl -fsS -H "Authorization: Bearer $JOB_TOKEN" -H 'Accept: application/vnd.github+json' \
+                "$API?ref=refs/heads/main&key=gocache-$c-&per_page=100") \
+              || ! keys=$(printf '%s' "$list" | jq -r 'if (.actions_caches | type) == "array" then .actions_caches[].key else error("no actions_caches") end'); then
+              echo "::warning::the Actions cache list could not be read: no daily Go build cache refresh on this push"
+              produce=false
+              break
+            fi
+            if ! printf '%s\n' "$keys" | grep -q -e "-$day\$"; then
+              echo "::notice::gocache-$c has no cache saved on $day: race, fips and web-e2e run on this proven push to refresh the caches"
+              produce=true
+            fi
+          done
+          echo "producer=$produce" >> "$GITHUB_OUTPUT"
 
       # v1.60: the less-used pool, hosted (CI_HOSTED_SHARE) or self-hosted
       # (CI_SELF_HOSTED_BIGDISK, CI_SELF_HOSTED_BIGDISK_DOCKER); forks and
@@ -2823,7 +2859,9 @@ jobs:
     name: Race (shard ${{ matrix.shard }}/4)
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}   # v1.48
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && needs.preflight.outputs.go_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',race,') }}
+    # #3097: also on the proven main push that refreshes the day's caches
+    # (preflight's gocache_producer).
+    if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run' || needs.preflight.outputs.gocache_producer == 'true') && needs.preflight.outputs.go_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',race,') }}
     needs: preflight
     timeout-minutes: 60
     strategy:
@@ -2862,15 +2900,16 @@ jobs:
       # own newest entry and saves one a day from a push to main (GitHub
       # scopes a cache to the ref that saved it; every pull request and
       # merge_group ref reads main's), so the classes fit the 10 GB quota.
-      # GitHub-hosted runners only (ruling 862: a pool host fetches no cache
-      # over the WAN).
+      # The key is the class, the toolchain and the UTC day, never the go.sum
+      # hash: a go.sum change does not save a second archive the same day
+      # (the next day's entry carries it). GitHub-hosted runners only (ruling
+      # 862: a pool host fetches no cache over the WAN).
       - name: Key the race shard's Go build cache
         id: gocache
         if: runner.environment == 'github-hosted'
         run: |
           {
             echo "prefix=gocache-race-${{ matrix.shard }}-$RUNNER_OS-$(go env GOVERSION)-"
-            echo "sum=${{ hashFiles('go.sum') }}-"
             echo "day=$(date -u +%Y%m%d)"
             echo "gocache=$(go env GOCACHE)"
           } >> "$GITHUB_OUTPUT"
@@ -2881,9 +2920,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.gocache.outputs.gocache }}
-          key: ${{ steps.gocache.outputs.prefix }}${{ steps.gocache.outputs.sum }}${{ steps.gocache.outputs.day }}
+          key: ${{ steps.gocache.outputs.prefix }}${{ steps.gocache.outputs.day }}
           restore-keys: |
-            ${{ steps.gocache.outputs.prefix }}${{ steps.gocache.outputs.sum }}
             ${{ steps.gocache.outputs.prefix }}
 
       # cpio: pkg/diskimage/netboot repacks an initramfs with it. libssl-dev:
@@ -2938,7 +2976,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.gocache.outputs.gocache }}
-          key: ${{ steps.gocache.outputs.prefix }}${{ steps.gocache.outputs.sum }}${{ steps.gocache.outputs.day }}
+          key: ${{ steps.gocache.outputs.prefix }}${{ steps.gocache.outputs.day }}
 
   # CUSTOMIZE (coverage, CI Wave 1): the hard gate on the unit suite's
   # coverage (COVERAGE_THRESHOLD 80, measured 80.9%; ratchet it up toward
@@ -3100,7 +3138,7 @@ jobs:
     name: Web Console E2E (shard ${{ matrix.shard }}/2)
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # v1.48
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || needs.preflight.outputs.web_changed == 'true') && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',web-e2e,') }}
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || needs.preflight.outputs.web_changed == 'true') && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run' || needs.preflight.outputs.gocache_producer == 'true') && !contains(needs.preflight.outputs.mq_skip, ',web-e2e,') }}
     needs: preflight
     # Speed: the specs (11.7 min of a 24 min job) run as two shards balanced
     # by measured time (Makefile WEB_E2E_SHARD, web/e2e/shard-real-server.mjs,
@@ -3155,7 +3193,6 @@ jobs:
         run: |
           {
             echo "prefix=gocache-web-e2e-$RUNNER_OS-$(go env GOVERSION)-"
-            echo "sum=${{ hashFiles('go.sum') }}-"
             echo "day=$(date -u +%Y%m%d)"
             echo "gocache=$(go env GOCACHE)"
           } >> "$GITHUB_OUTPUT"
@@ -3166,9 +3203,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.gocache.outputs.gocache }}
-          key: ${{ steps.gocache.outputs.prefix }}${{ steps.gocache.outputs.sum }}${{ steps.gocache.outputs.day }}
+          key: ${{ steps.gocache.outputs.prefix }}${{ steps.gocache.outputs.day }}
           restore-keys: |
-            ${{ steps.gocache.outputs.prefix }}${{ steps.gocache.outputs.sum }}
             ${{ steps.gocache.outputs.prefix }}
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -3251,7 +3287,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.gocache.outputs.gocache }}
-          key: ${{ steps.gocache.outputs.prefix }}${{ steps.gocache.outputs.sum }}${{ steps.gocache.outputs.day }}
+          key: ${{ steps.gocache.outputs.prefix }}${{ steps.gocache.outputs.day }}
 
       - name: Upload the Playwright report
         if: failure()
@@ -4373,7 +4409,8 @@ jobs:
       matrix:
         shard: [0, 1, 2, 3]
     needs: preflight
-    if: ${{ github.event_name != 'pull_request' && (needs.preflight.outputs.verdict == 'run') }}
+    # #3097: also on the proven main push that refreshes the day's caches.
+    if: ${{ github.event_name != 'pull_request' && (needs.preflight.outputs.verdict == 'run' || needs.preflight.outputs.gocache_producer == 'true') }}
     timeout-minutes: 60
     env:
       GOFLAGS: -buildvcs=false -mod=readonly   # ruling 869: modules are never rewritten on the pool
@@ -4415,7 +4452,6 @@ jobs:
         run: |
           {
             echo "prefix=gocache-fips-${{ matrix.shard }}-$RUNNER_OS-$(go env GOVERSION)-"
-            echo "sum=${{ hashFiles('go.sum') }}-"
             echo "day=$(date -u +%Y%m%d)"
             echo "gocache=$(go env GOCACHE)"
           } >> "$GITHUB_OUTPUT"
@@ -4426,9 +4462,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.gocache.outputs.gocache }}
-          key: ${{ steps.gocache.outputs.prefix }}${{ steps.gocache.outputs.sum }}${{ steps.gocache.outputs.day }}
+          key: ${{ steps.gocache.outputs.prefix }}${{ steps.gocache.outputs.day }}
           restore-keys: |
-            ${{ steps.gocache.outputs.prefix }}${{ steps.gocache.outputs.sum }}
             ${{ steps.gocache.outputs.prefix }}
 
       - name: Install cpio and the OpenSSL headers
@@ -4447,7 +4482,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.gocache.outputs.gocache }}
-          key: ${{ steps.gocache.outputs.prefix }}${{ steps.gocache.outputs.sum }}${{ steps.gocache.outputs.day }}
+          key: ${{ steps.gocache.outputs.prefix }}${{ steps.gocache.outputs.day }}
 
   # ==========================================================================
   # The gate
