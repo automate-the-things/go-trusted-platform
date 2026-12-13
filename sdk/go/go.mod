@@ -1,6 +1,8 @@
 module github.com/jeremyhahn/go-trusted-platform/sdk/go
 
-go 1.27.5
+go 1.27.4
+
+toolchain go1.27.5
 
 require (
 	github.com/google/go-tpm v0.9.8
