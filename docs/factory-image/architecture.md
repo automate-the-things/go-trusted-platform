@@ -341,7 +341,7 @@ What persists: the image, the staged media directory, the U-Boot output
 > event log, replay it per bank, compare with the predicted PCRs), and so is the
 > QEMU live-log boot that feeds it (`make integration-test-diskimage-eventlog
 > DISKIMAGE_MANIFEST_KEY=kms://<key>`, refused before it builds without a key).
-> Registration is not wired yet ([docs/plans/669.md](../plans/669.md) slice 6);
+> Registration is not wired yet ([docs/plans/669.md](../plans/669.md) slice 5, which waits on the go-quicbaas SDK pin);
 > until then a node's quote is checked against its device profile's
 > `PCRBaseline` table.
 
@@ -366,7 +366,7 @@ the boot chain in §2 measures:
 | 11 | the UKI's sections, measured by systemd-stub | the UKI |
 
 PCRs 1, 2 and 5 hold events that U-Boot's own code fixes: boot variables,
-drivers, and `ExitBootServices`. They go in the manifest only if slice 5's
+drivers, and `ExitBootServices`. They go in the manifest only if slice 4's
 event-log replay shows that two boots of one image give the same value.
 PCR 11 is in the table on the same condition: the replay must show that
 systemd-stub measures under U-Boot's TCG2 protocol. The manifest never
@@ -378,10 +378,11 @@ proves the U-Boot version, not the firmware before it.
 The build replays the event sequence that the boot chain extends, from the
 same bytes it writes to the card, for each configured bank (`sha256` by
 default). The bank list is a build input. A missing input fails the build;
-the build never writes a partial manifest. Slice 5 proves the prediction:
-`make integration-test-diskimage` boots the image on the QEMU `virt` stand-in
-and checks that the live TCG event log, replayed, gives the manifest's
-values (`measure.CheckEventLog`). The x86 ISO path gets the same check.
+the build never writes a partial manifest. Slice 4 of the plan proves the prediction:
+`make integration-test-diskimage-eventlog` boots the image on the QEMU `virt`
+stand-in and checks that the live TCG event log, replayed, gives the signed
+manifest's values (`measure.CheckManifestEventLog`). The x86 ISO path gets
+the same check.
 
 **The CoRIM.** One `signed-corim` (`#6.18`, COSE_Sign1, content type
 `application/rim+cbor`) per build, written as `<image>.corim` beside the
