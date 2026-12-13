@@ -24,6 +24,7 @@ const HMAC_OP = 'POST /api/v1/kms/hmac/{name}';
 const VERIFY_OP = 'POST /api/v1/kms/hmac/{name}/verify';
 const DATA_KEY_OP = 'POST /api/v1/kms/data-keys';
 const WRAPPED_OP = 'POST /api/v1/kms/data-keys/wrapped';
+const DECRYPT_OP = 'POST /api/v1/kms/decrypt/{name}';
 
 const STATUS_PATH = '/api/v1/kms/backend/status';
 const HASH_PATH = '/api/v1/kms/hash';
@@ -35,7 +36,7 @@ const NOT_OFFERED = 'not offered by this server';
 const HMAC_WITHHELD = 'HMAC waits on the go-quicbaas pin bump (#2735)';
 
 const CREATE_KEY_OP = 'POST /api/v1/kms/keys';
-const KMS_OPS = [STATUS_OP, HASH_OP, RANDOM_OP, HMAC_OP, VERIFY_OP, DATA_KEY_OP, WRAPPED_OP, CREATE_KEY_OP];
+const KMS_OPS = [STATUS_OP, HASH_OP, RANDOM_OP, HMAC_OP, VERIFY_OP, DATA_KEY_OP, WRAPPED_OP, CREATE_KEY_OP, DECRYPT_OP];
 
 // Name prefixes of the keys a test creates. When the server offers key
 // create, each test makes its own key under a unique name, requires the
@@ -48,6 +49,7 @@ const WRAPPING_KEY = 'e2e-crypto-tools-wrap';
 
 const hmacPath = (name: string): string => `/api/v1/kms/hmac/${name}`;
 const verifyPath = (name: string): string => `/api/v1/kms/hmac/${name}/verify`;
+const decryptPath = (name: string): string => `/api/v1/kms/decrypt/${encodeURIComponent(name)}`;
 
 type Usage = 'ENCRYPT' | 'DECRYPT' | 'SIGN' | 'VERIFY' | 'WRAP' | 'UNWRAP';
 const HMAC_USAGE: Usage[] = ['SIGN', 'VERIFY'];
@@ -73,7 +75,7 @@ function systemSdk(page: Page, baseURL: string | undefined): PlatformClient {
 }
 
 /** The KMS operations the configured fixture must offer. */
-const FIXTURE_OPS = [STATUS_OP, HASH_OP, RANDOM_OP, DATA_KEY_OP, WRAPPED_OP, CREATE_KEY_OP];
+const FIXTURE_OPS = [STATUS_OP, HASH_OP, RANDOM_OP, DATA_KEY_OP, WRAPPED_OP, CREATE_KEY_OP, DECRYPT_OP];
 
 /** Fails the test unless the server offers op. */
 function requireOffered(caps: Record<string, Capability>, op: string): void {
@@ -372,6 +374,7 @@ test.describe('KMS Crypto tools (real server)', () => {
     const caps = await kmsCapabilities(sdk);
     requireOffered(caps, DATA_KEY_OP);
     requireOffered(caps, CREATE_KEY_OP);
+    requireOffered(caps, DECRYPT_OP);
     const made: string[] = [];
     try {
       const kek = await createKey(sdk, KEK, WRAP_USAGE, made);
@@ -384,6 +387,16 @@ test.describe('KMS Crypto tools (real server)', () => {
       expect(answer.encrypted_key).toBeTruthy();
       await expect(systemPage.getByTestId('data-key-plaintext')).toHaveText(answer.plaintext_key ?? '');
       await expect(systemPage.getByTestId('data-key-encrypted')).toHaveText(answer.encrypted_key ?? '');
+      // The encrypted copy is the data key: the key encryption key decrypts
+      // it back to the plaintext key the page shows.
+      const opened = await systemPage.context().request.post(new URL(decryptPath(kek), baseURL).href, {
+        data: { ciphertext: answer.encrypted_key },
+        failOnStatusCode: false,
+      });
+      expect(opened.ok(), `Decrypt answered ${opened.status()}: ${await opened.text()}`).toBe(true);
+      const recovered = unwrapPayload<{ plaintext?: string }>(await opened.json());
+      expect(recovered.plaintext).toBeTruthy();
+      expect(b64Hex(recovered.plaintext ?? '')).toBe(b64Hex(answer.plaintext_key ?? ''));
     } finally {
       await deleteKeys(sdk, made);
     }
