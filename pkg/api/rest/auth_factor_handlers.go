@@ -17,6 +17,7 @@ package rest
 import (
 	"context"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/json"
 	"encoding/pem"
 	"log/slog"
@@ -27,7 +28,10 @@ import (
 
 	"github.com/gorilla/mux"
 	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/auth/iamuser"
 )
 
 // authCA is the minimal interface required from the CA by AuthFactorHandlers.
@@ -86,6 +90,15 @@ func (e ErrCSRRequired) Error() string { return "csr_pem is required" }
 type ErrInvalidCSRPEM struct{ Reason string }
 
 func (e ErrInvalidCSRPEM) Error() string { return "invalid csr_pem: " + e.Reason }
+
+// ErrCSRNotBound is returned when a CSR names an identity other than the
+// account the certificate is issued to: a subject CN or OU, or a SAN, that is
+// not the target user's username, tenant or email.
+type ErrCSRNotBound struct{ Reason string }
+
+func (e ErrCSRNotBound) Error() string {
+	return "csr_pem does not name the target account: " + e.Reason
+}
 
 // ErrCertIssueFailed is returned when CSR signing fails.
 type ErrCertIssueFailed struct{ Reason string }
@@ -277,6 +290,64 @@ type AuthFactorHandlers struct {
 	authMu    sync.RWMutex
 	pep       AuthFactorPEP
 	principal AuthFactorPrincipalResolver
+
+	// users looks up the account a certificate is issued to, in the
+	// caller's tenant; nil refuses certificate issuance.
+	users AuthFactorUsers
+}
+
+// AuthFactorUsers looks up the IAM account a client certificate is issued
+// to. The go-quicbaas SDK UserClient satisfies it.
+type AuthFactorUsers interface {
+	Get(ctx context.Context, tenantID, userID string) (*sdkiam.User, error)
+}
+
+// WithUsers sets the IAM user lookup that binds an issued certificate to its
+// target account: the certificate's CN is the account's username, its OU the
+// caller's tenant, and its only SAN the account's email. Only an active
+// account is issued a certificate. Without it the issuance route refuses
+// every request.
+func (h *AuthFactorHandlers) WithUsers(users AuthFactorUsers) *AuthFactorHandlers {
+	h.users = users
+	return h
+}
+
+// authFactorEnrollScope is the token scope a bearer must carry to issue.
+const authFactorEnrollScope = AuthFactorResource + ":" + AuthFactorEnrollAction
+
+// WithAuthorization sets the IAM PEP that decides certificate issuance and
+// resolves the request's principal through guard (SetAuthorization with
+// GuardPrincipal). A nil guard or pep refuses issuance.
+func (h *AuthFactorHandlers) WithAuthorization(guard *ScopeGuard, pep AuthFactorPEP) *AuthFactorHandlers {
+	h.SetAuthorization(pep, GuardPrincipal(guard, h.logger))
+	return h
+}
+
+// GuardPrincipal resolves the principal of an auth-factor request through
+// guard. A bearer carries the scopes it was issued with: a scoped-down token
+// held by a factor administrator must not borrow the holder's full
+// permission, so a bearer must itself grant authfactor:enroll as well as the
+// PEP allowing its holder. A nil guard resolves no principal.
+func GuardPrincipal(guard *ScopeGuard, logger *slog.Logger) AuthFactorPrincipalResolver {
+	if guard == nil {
+		return nil
+	}
+	return func(r *http.Request) (AuthFactorPrincipal, bool) {
+		caller, err := guard.identify(r)
+		if err != nil || caller == nil || caller.Subject == "" {
+			return AuthFactorPrincipal{}, false
+		}
+		if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			if scopeErr := caller.RequireScope(authFactorEnrollScope); scopeErr != nil {
+				if logger != nil {
+					logger.Warn("auth-factor issuance refused: the bearer does not grant the scope",
+						"subject", caller.Subject, "scope", authFactorEnrollScope)
+				}
+				return AuthFactorPrincipal{}, false
+			}
+		}
+		return AuthFactorPrincipal{Subject: caller.Subject, TenantID: caller.TenantID, Roles: caller.Roles}, true
+	}
 }
 
 // NewAuthFactorHandlers creates an AuthFactorHandlers. ca may be nil when the
@@ -452,7 +523,8 @@ func (h *AuthFactorHandlers) handleMTLSProbe(w http.ResponseWriter, r *http.Requ
 // EKU profile. Authorization is the IAM PEP's decision (callerAuthorized):
 // the request's authenticated principal needs authfactor:enroll, and the
 // request is refused with 403 otherwise, whatever client certificate it
-// presents.
+// presents. The decision names the target account and tenant, and only an active
+// account of the principal's tenant is issued a certificate.
 func (h *AuthFactorHandlers) handleIssueCert(w http.ResponseWriter, r *http.Request) {
 	// Read the CA once: a swap mid-request must not split signing and
 	// the bundle across two CAs.
@@ -468,11 +540,14 @@ func (h *AuthFactorHandlers) handleIssueCert(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	// Authorization: the IAM PEP decides for the authenticated principal.
-	if !h.callerAuthorized(r, userID) {
+	// Authorization: the IAM PEP decides for the authenticated principal,
+	// naming the target account and tenant.
+	caller, ok := h.callerAuthorized(r, userID)
+	if !ok {
 		h.writeError(w, http.StatusForbidden, ErrForbiddenUserID{})
 		return
 	}
+	tenantID := caller.TenantID
 
 	var req IssueMTLSCertRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -484,10 +559,32 @@ func (h *AuthFactorHandlers) handleIssueCert(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	// Validate that the payload is a PEM-encoded certificate request.
+	// Validate that the payload is a PEM-encoded, self-signed certificate
+	// request.
 	block, _ := pem.Decode([]byte(req.CSRPEM))
 	if block == nil || (block.Type != "CERTIFICATE REQUEST" && block.Type != "NEW CERTIFICATE REQUEST") {
 		h.writeError(w, http.StatusBadRequest, ErrInvalidCSRPEM{Reason: "PEM block not found or not a CERTIFICATE REQUEST"})
+		return
+	}
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		h.writeError(w, http.StatusBadRequest, ErrInvalidCSRPEM{Reason: err.Error()})
+		return
+	}
+	if err := csr.CheckSignature(); err != nil {
+		h.writeError(w, http.StatusBadRequest, ErrInvalidCSRPEM{Reason: "signature: " + err.Error()})
+		return
+	}
+
+	// Bind the certificate to the target account: the CSR may name no other
+	// identity, and the CA is told the account's username and tenant.
+	target, status, err := h.issueTarget(r.Context(), tenantID, userID)
+	if err != nil {
+		h.writeError(w, status, err)
+		return
+	}
+	if err := csrBoundTo(csr, target, tenantID); err != nil {
+		h.writeError(w, http.StatusBadRequest, err)
 		return
 	}
 
@@ -496,11 +593,21 @@ func (h *AuthFactorHandlers) handleIssueCert(w http.ResponseWriter, r *http.Requ
 	opts := &quicbaasca.SignOptions{
 		Profile:      "client",
 		ValidityDays: 365,
+		Subject: &quicbaasca.CASubject{
+			CommonName:         target.Username,
+			OrganizationalUnit: tenantID,
+		},
+		TenantID: tenantID,
 	}
 	cert, err := ca.SignCSR(r.Context(), []byte(req.CSRPEM), opts)
 	if err != nil {
 		h.logger.Error("CSR signing failed", "user_id", userID, "error", err)
 		h.writeError(w, http.StatusBadRequest, ErrCertIssueFailed{Reason: err.Error()})
+		return
+	}
+	if err := certBoundTo(cert, target, tenantID); err != nil {
+		h.logger.Error("issued certificate is not bound to its account", "user_id", userID, "error", err)
+		h.writeError(w, http.StatusInternalServerError, ErrCertIssueFailed{Reason: err.Error()})
 		return
 	}
 
@@ -521,21 +628,23 @@ func (h *AuthFactorHandlers) handleIssueCert(w http.ResponseWriter, r *http.Requ
 	})
 }
 
-// callerAuthorized returns true when the IAM PEP grants the request's
-// authenticated principal action AuthFactorEnrollAction on resource
-// AuthFactorResource for the enrolment of userID's certificate. A request
-// with no principal, no PEP wired, a PEP error or a denial is refused;
-// client-certificate names grant nothing.
-func (h *AuthFactorHandlers) callerAuthorized(r *http.Request, userID string) bool {
+// callerAuthorized returns the request's authenticated principal when the
+// IAM PEP grants it action AuthFactorEnrollAction on resource
+// AuthFactorResource for the enrolment of userID's certificate. The decision
+// names the target account and tenant, so a policy can tell adding a factor
+// to one's own account from adding it to another's. A request with no
+// principal, a principal without a subject or tenant, no PEP wired, a PEP
+// error or a denial is refused; client-certificate names grant nothing.
+func (h *AuthFactorHandlers) callerAuthorized(r *http.Request, userID string) (AuthFactorPrincipal, bool) {
 	h.authMu.RLock()
 	pep, resolve := h.pep, h.principal
 	h.authMu.RUnlock()
 	if pep == nil || resolve == nil {
-		return false
+		return AuthFactorPrincipal{}, false
 	}
 	principal, ok := resolve(r)
-	if !ok || principal.Subject == "" {
-		return false
+	if !ok || principal.Subject == "" || principal.TenantID == "" {
+		return AuthFactorPrincipal{}, false
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), authFactorPEPTimeout)
 	defer cancel()
@@ -548,12 +657,105 @@ func (h *AuthFactorHandlers) callerAuthorized(r *http.Request, userID string) bo
 		Action:   AuthFactorEnrollAction,
 		Resource: AuthFactorResource,
 		TenantID: principal.TenantID,
+		Context: map[string]interface{}{
+			"target_user_id":   userID,
+			"target_tenant_id": principal.TenantID,
+		},
 	})
 	if err != nil {
 		h.logger.Warn("auth-factor IAM check failed", "user_id", userID, "subject", principal.Subject, "error", err)
-		return false
+		return AuthFactorPrincipal{}, false
 	}
-	return resp != nil && resp.Allowed
+	if resp == nil || !resp.Allowed {
+		return AuthFactorPrincipal{}, false
+	}
+	return principal, true
+}
+
+// issueTarget looks up the account a certificate is issued to in the
+// caller's tenant. Only an active account (iamuser.Active, the one lifecycle
+// rule every authentication path applies) is issued a certificate: an
+// account of another tenant, none, or one that is not active is refused as
+// forbidden, so the route does not tell them apart or reveal a lifecycle.
+func (h *AuthFactorHandlers) issueTarget(ctx context.Context, tenantID, userID string) (*sdkiam.User, int, error) {
+	if h.users == nil {
+		return nil, http.StatusServiceUnavailable, ErrAuthServiceNotAvailable{}
+	}
+	ctx, cancel := context.WithTimeout(ctx, authFactorPEPTimeout)
+	defer cancel()
+	user, err := h.users.Get(ctx, tenantID, userID)
+	switch {
+	case err != nil && sdkerrors.IsNotFound(err):
+		return nil, http.StatusForbidden, ErrForbiddenUserID{}
+	case err != nil:
+		h.logger.Warn("auth-factor target lookup failed", "user_id", userID, "error", err)
+		return nil, http.StatusServiceUnavailable, ErrAuthServiceNotAvailable{}
+	case user == nil || user.Username == "" || (user.TenantID != "" && user.TenantID != tenantID):
+		return nil, http.StatusForbidden, ErrForbiddenUserID{}
+	case !iamuser.Active(user):
+		return nil, http.StatusForbidden, ErrForbiddenUserID{}
+	}
+	return user, 0, nil
+}
+
+// The only subject attributes a client certificate CSR may name.
+var (
+	oidCommonName         = asn1.ObjectIdentifier{2, 5, 4, 3}
+	oidOrganizationalUnit = asn1.ObjectIdentifier{2, 5, 4, 11}
+)
+
+// csrBoundTo refuses a CSR that names any identity but the target account:
+// its subject may name no attribute but CN and OU (a SERIALNUMBER, O,
+// emailAddress or any other attribute is refused, since a certificate's
+// identity field is configurable and a CA may copy the CSR subject); its CN,
+// when set, must be the username; each OU the tenant; each email SAN the
+// account's email; and it may carry no DNS, IP or URI SAN. The CA copies a
+// CSR's SANs onto the certificate, and certificate principals resolve an
+// email SAN before the CN, so an unchecked SAN would let the holder
+// authenticate as another account.
+func csrBoundTo(csr *x509.CertificateRequest, user *sdkiam.User, tenantID string) error {
+	for _, name := range csr.Subject.Names {
+		if !name.Type.Equal(oidCommonName) && !name.Type.Equal(oidOrganizationalUnit) {
+			return ErrCSRNotBound{Reason: "subject names an attribute other than CN and OU"}
+		}
+	}
+	if cn := csr.Subject.CommonName; cn != "" && cn != user.Username {
+		return ErrCSRNotBound{Reason: "subject CN is not the account's username"}
+	}
+	for _, ou := range csr.Subject.OrganizationalUnit {
+		if ou != tenantID {
+			return ErrCSRNotBound{Reason: "subject OU is not the account's tenant"}
+		}
+	}
+	for _, email := range csr.EmailAddresses {
+		if user.Email == "" || !strings.EqualFold(email, user.Email) {
+			return ErrCSRNotBound{Reason: "email SAN is not the account's email"}
+		}
+	}
+	if len(csr.DNSNames) > 0 || len(csr.IPAddresses) > 0 || len(csr.URIs) > 0 {
+		return ErrCSRNotBound{Reason: "a client certificate carries no DNS, IP or URI SAN"}
+	}
+	return nil
+}
+
+// certBoundTo checks the issued certificate names the target account and
+// nothing else, whatever the CA did with the subject override.
+func certBoundTo(cert *x509.Certificate, user *sdkiam.User, tenantID string) error {
+	if cert.Subject.CommonName != user.Username {
+		return ErrCSRNotBound{Reason: "issued CN is not the account's username"}
+	}
+	if len(cert.Subject.OrganizationalUnit) != 1 || cert.Subject.OrganizationalUnit[0] != tenantID {
+		return ErrCSRNotBound{Reason: "issued OU is not the account's tenant"}
+	}
+	for _, email := range cert.EmailAddresses {
+		if !strings.EqualFold(email, user.Email) {
+			return ErrCSRNotBound{Reason: "issued email SAN is not the account's email"}
+		}
+	}
+	if len(cert.DNSNames) > 0 || len(cert.IPAddresses) > 0 || len(cert.URIs) > 0 {
+		return ErrCSRNotBound{Reason: "issued certificate carries a DNS, IP or URI SAN"}
+	}
+	return nil
 }
 
 // =============================================================================
