@@ -57,7 +57,7 @@ func (c policyOnlyIAMClient) Policy() sdkiam.PolicyClient { return c.policy }
 func TestIAMGRPCTestPolicyKeepsPolicyTest(t *testing.T) {
 	ctx := context.WithValue(context.Background(), ContextKeyIdentity, &auth.Identity{TenantID: "acme"})
 	policy := &recordingPolicyClient{resp: &sdkiam.TestPolicyResponse{Results: []sdkiam.TestCaseResult{
-		{Passed: true, MatchedRule: "r1", EvaluationTimeNs: 1200},
+		{Passed: false, ActualResult: sdkiam.EffectAllow, MatchedRule: "r1", EvaluationTimeNs: 1200},
 	}}}
 	svc := NewIAMGRPCService(slog.Default(), policyOnlyIAMClient{policy: policy}, nil)
 
@@ -84,6 +84,26 @@ func TestIAMGRPCTestPolicyKeepsPolicyTest(t *testing.T) {
 	assert.Equal(t, "198.51.100.1", tc.Context["ip"])
 	assert.Equal(t, "read", tc.Action)
 	assert.Equal(t, "doc/1", tc.Resource)
+
+	t.Run("the decision is the actual effect, not Passed", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			result  sdkiam.TestCaseResult
+			allowed bool
+		}{
+			"a passing deny is denied":   {sdkiam.TestCaseResult{Passed: true, ActualResult: sdkiam.EffectDeny}, false},
+			"a failing allow is allowed": {sdkiam.TestCaseResult{Passed: false, ActualResult: sdkiam.EffectAllow}, true},
+			"a passing allow is allowed": {sdkiam.TestCaseResult{Passed: true, ActualResult: sdkiam.EffectAllow}, true},
+			"a failing deny is denied":   {sdkiam.TestCaseResult{Passed: false, ActualResult: sdkiam.EffectDeny}, false},
+		} {
+			t.Run(name, func(t *testing.T) {
+				pc := &recordingPolicyClient{resp: &sdkiam.TestPolicyResponse{Results: []sdkiam.TestCaseResult{tc.result}}}
+				svc := NewIAMGRPCService(slog.Default(), policyOnlyIAMClient{policy: pc}, nil)
+				resp, err := svc.TestPolicy(ctx, &platformv1.TestIAMPolicyRequest{TenantId: "acme", SubjectId: "alice", Action: "read", Resource: "doc/1"})
+				require.NoError(t, err)
+				assert.Equal(t, tc.allowed, resp.GetAllowed())
+			})
+		}
+	})
 
 	t.Run("a Policy().Test failure is an error", func(t *testing.T) {
 		failing := &recordingPolicyClient{err: errors.New("backend down")}

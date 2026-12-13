@@ -229,3 +229,21 @@ func TestTestPolicyResponseFromSDKEvaluationTime(t *testing.T) {
 	assert.Equal(t, "allow-read", resp.MatchedRule)
 	assert.Equal(t, int64(4321), resp.EvaluationTimeNs)
 }
+
+// TestTestPolicyResponseFromSDKDecidesOnActualResult: the REST decision is
+// the case's actual effect, never its Passed flag, as over gRPC.
+func TestTestPolicyResponseFromSDKDecidesOnActualResult(t *testing.T) {
+	for name, tc := range map[string]struct {
+		result  iamsdk.TestCaseResult
+		allowed bool
+	}{
+		"a passing deny is denied":   {iamsdk.TestCaseResult{Passed: true, ActualResult: iamsdk.EffectDeny}, false},
+		"a failing allow is allowed": {iamsdk.TestCaseResult{Passed: false, ActualResult: iamsdk.EffectAllow}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := testPolicyResponseFromSDK(&iamsdk.TestPolicyResponse{Results: []iamsdk.TestCaseResult{tc.result}})
+			require.NoError(t, err)
+			assert.Equal(t, tc.allowed, resp.Allowed)
+		})
+	}
+}

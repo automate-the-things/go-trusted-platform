@@ -1731,12 +1731,14 @@ func (s *IAMGRPCService) TestPolicy(ctx context.Context, req *platformv1.TestIAM
 		return nil, s.wrapError(err)
 	}
 
-	// Extract result from the first test case
+	// Extract result from the first test case. The decision is the case's
+	// actual effect: Passed only says the effect met the case's expected
+	// result (which this request never sets), not that access is allowed.
 	var allowed bool
 	var matchedRule string
 	var evalTimeNs int64
 	if len(resp.Results) > 0 {
-		allowed = resp.Results[0].Passed
+		allowed = resp.Results[0].ActualResult == sdkiam.EffectAllow
 		matchedRule = resp.Results[0].MatchedRule
 		evalTimeNs = resp.Results[0].EvaluationTimeNs
 	}
