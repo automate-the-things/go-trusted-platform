@@ -408,6 +408,21 @@ func (b *PreFetchBuilder) BuildLocalRepository(ctx context.Context) error {
 		}
 	}
 
+	// A package the build names in extra_packages is installed offline from
+	// this repository, so one the mirror does not carry fails the build
+	// (#353): warning past it marked an incomplete repository as the node's
+	// only package source. Missing transitive dependencies are still only
+	// warned on, as they may be virtual names no index entry provides.
+	for _, name := range b.config.ExtraPackages {
+		if b.findPackage(name) == nil {
+			return &ErrPreFetchFailed{
+				Operation: "resolve_packages",
+				Reason:    "extra_packages names a package the mirror does not carry",
+				Err:       &ErrPackageNotFound{Package: name},
+			}
+		}
+	}
+
 	// Resolve all dependencies
 	allPackages, err := b.resolveAllDependencies(packages)
 	if err != nil {
