@@ -63,7 +63,7 @@ func (s *InvitationGRPCService) callerUserID(ctx context.Context) (uint64, error
 	if s.logger != nil {
 		logger = s.logger.Slog()
 	}
-	return resolveCallerUserID(ctx, s.inviters, logger, false)
+	return resolveCallerUserID(ctx, s.inviters, nil, logger)
 }
 
 // verifiedActor is the user recorded as the inviter or revoker: always the

@@ -1509,7 +1509,8 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			// The invitation service resolves in the caller's own tenant
 			// (a workspace administrator may exist only there); the
 			// tenant server's initial-admin path stays on the system tenant.
-			var inviters, callerInviters inviterResolver
+			var inviters ownerInviterResolver
+			var callerInviters inviterResolver
 			if iamService != nil {
 				iamClient := restiam.NewQuicBaaSIAMAdapter(iamService.Client())
 				inviters = newIAMInviterResolver(iamClient, config.PlatformTenantID)
@@ -1525,6 +1526,11 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			if inv, ok := svc.(initialAdminInviter); ok && daemon.TenantGRPCServer() != nil {
 				tenantServer := daemon.TenantGRPCServer()
 				tenantServer.SetInitialAdminInviter(inv)
+				// An owner invitation needs tenant:write, decided by the
+				// IAM PEP; without one every owner invitation is refused.
+				if iamPEP != nil {
+					tenantServer.SetPermissionDecider(iamPEP)
+				}
 				if inviters != nil {
 					tenantServer.SetInviterResolver(inviters)
 				}
