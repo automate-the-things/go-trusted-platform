@@ -191,7 +191,6 @@ func (d *QRDBGenericDAO[E]) Page(ctx context.Context, query datastore.PageQuery)
 	}, nil
 }
 
-
 // scanIDs returns the ids of the records under prefix, ascending. It copies
 // no value, so a scan costs eight bytes per record, not the record.
 func scanIDs(ctx context.Context, store quicbaassdk.QRDBKVStore, prefix string) ([]uint64, error) {
