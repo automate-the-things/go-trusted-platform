@@ -69,18 +69,24 @@ async function expectGatedBy(control: Locator, cap: Capability): Promise<boolean
 test.describe('IAM policies and apps (real server)', () => {
   // Each test registers the removal of what it created as soon as the
   // server holds it; afterEach runs them on success, failure and early
-  // return, newest first, so no policy or app outlives its test.
-  let cleanups: Array<() => Promise<unknown>> = [];
+  // return, newest first, so no policy or app outlives its test. Every
+  // removal runs even when an earlier one fails; an SDK refusal or a throw
+  // counts as a failure, and the resources left behind are reported by name.
+  type Cleanup = { what: string; undo: () => Promise<{ success: boolean; error?: unknown }> };
+  let cleanups: Cleanup[] = [];
   test.afterEach(async () => {
     const pending = cleanups.reverse();
     cleanups = [];
-    for (const undo of pending) {
+    const left: string[] = [];
+    for (const { what, undo } of pending) {
       try {
-        await undo();
+        const res = await undo();
+        if (!res.success) left.push(`${what}: ${JSON.stringify(res.error)}`);
       } catch (err) {
-        console.warn(`real-server cleanup failed: ${String(err)}`);
+        left.push(`${what}: ${String(err)}`);
       }
     }
+    expect(left, 'real-server cleanup left resources behind').toEqual([]);
   });
 
   test('creates a policy through the form, views, validates and edits it', async ({ adminPage, sdk, tenant }) => {
@@ -106,7 +112,7 @@ test.describe('IAM policies and apps (real server)', () => {
     const createResponse = await posted;
     // Registered before the status is checked: a refused answer may still
     // have left the policy behind.
-    cleanups.push(() => sdk.iam.deletePolicy(tenant.id, name));
+    cleanups.push({ what: `policy ${name}`, undo: () => sdk.iam.deletePolicy(tenant.id, name) });
     expect(createResponse.ok(), await createResponse.text()).toBe(true);
     const created = await sdk.iam.getPolicy(tenant.id, name);
     expect(created.success, JSON.stringify(created.error)).toBe(true);
@@ -237,7 +243,7 @@ test.describe('IAM policies and apps (real server)', () => {
     const app = unwrap(registered.data, 'app');
     const clientId = String(app.client_id ?? app.clientId ?? '');
     expect(clientId).not.toBe('');
-    cleanups.push(() => sdk.iam.deleteApp(tenant.id, clientId));
+    cleanups.push({ what: `app ${clientId}`, undo: () => sdk.iam.deleteApp(tenant.id, clientId) });
 
     // GetApp
     await adminPage.goto(`/iam/apps/${encodeURIComponent(clientId)}`);
