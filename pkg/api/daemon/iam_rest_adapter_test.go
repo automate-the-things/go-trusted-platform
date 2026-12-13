@@ -32,8 +32,8 @@ type remoteIAMClient struct {
 	quicbaassdk.IAMClient
 }
 
-// inventoryIAMClient is a remote IAM client with a method inventory: it
-// serves the methods named in serves.
+// inventoryIAMClient is a remote IAM client with a SupportsMethod lookup of
+// its own, which is no platform contract.
 type inventoryIAMClient struct {
 	quicbaassdk.IAMClient
 	serves map[string]bool
@@ -43,11 +43,12 @@ func (c inventoryIAMClient) SupportsMethod(_ context.Context, _, method string) 
 	return c.serves[method], nil
 }
 
-// TestNewIAMRESTAdapterRemoteBackend: a remote IAM service whose client
-// has no method inventory (MethodSupport) is not assumed to serve the
-// backend-dependent operations, so the adapter the daemon and serve build
-// leaves them disabled; an embedded backend is advertised from the pinned
-// embedded transport's method table.
+// TestNewIAMRESTAdapterRemoteBackend: the pinned IAM SDK has no method
+// discovery, so a remote IAM service is not assumed to serve the
+// backend-dependent operations and the adapter the daemon and serve build
+// leaves them disabled, whatever lookup the client has of its own; an
+// embedded backend is advertised from the pinned embedded transport's
+// method table.
 func TestNewIAMRESTAdapterRemoteBackend(t *testing.T) {
 	ctx := context.Background()
 	ops := []string{
@@ -61,8 +62,7 @@ func TestNewIAMRESTAdapterRemoteBackend(t *testing.T) {
 	}
 
 	inventoried := NewIAMRESTAdapter(&IAMService{iamClient: inventoryIAMClient{serves: map[string]bool{"Update": true}}, embedded: false})
-	assert.True(t, inventoried.SupportsOperation(ctx, restiam.OpUpdatePolicy), "the remote inventory lists Policy.Update")
-	assert.False(t, inventoried.SupportsOperation(ctx, restiam.OpValidatePolicy), "the remote inventory lacks Policy.Validate")
+	assert.False(t, inventoried.SupportsOperation(ctx, restiam.OpUpdatePolicy), "a client's own lookup is not a platform inventory contract")
 
 	embedded := NewIAMRESTAdapter(&IAMService{iamClient: remoteIAMClient{}, embedded: true})
 	for _, op := range ops {

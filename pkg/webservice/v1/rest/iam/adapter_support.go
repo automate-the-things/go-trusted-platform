@@ -71,14 +71,6 @@ var embeddedDispatches = map[string]bool{
 	OpTestPolicy:      false,
 }
 
-// MethodSupport is the typed capability call: an IAM client that can tell
-// from its own method table, without issuing the operation, whether its
-// backend dispatches service/method. A non-nil error means the answer is
-// not known (for example a transient failure).
-type MethodSupport interface {
-	SupportsMethod(ctx context.Context, service, method string) (bool, error)
-}
-
 // embeddedTransportType is the type of the SDK's in-process transport.
 var embeddedTransportType = reflect.TypeOf((*embedded.Transport)(nil))
 
@@ -91,11 +83,12 @@ const (
 	transportUnknown transportSupport = iota
 	// transportEmbedded: the pinned in-process transport (embeddedDispatches).
 	transportEmbedded
-	// transportRemote: a remote IAM service. Its method inventory is not
-	// known without a typed capability call (MethodSupport), so the
+	// transportRemote: a remote IAM service. The pinned IAM SDK has no
+	// method discovery, so its method inventory is not known and the
 	// backend-dependent operations are reported unsupported: a remote
 	// service that lacks one of them must not be offered a control that
-	// fails when submitted.
+	// fails when submitted. Discovery belongs in the upstream SDK; the
+	// platform defines no inventory contract of its own.
 	transportRemote
 )
 
@@ -104,8 +97,8 @@ type AdapterOption func(*QuicBaaSIAMAdapter)
 
 // WithEmbeddedTransport states the client's transport explicitly: true for
 // the pinned in-process embedded transport, false for a remote IAM service
-// (whose backend-dependent operations are advertised only when the client
-// answers MethodSupport).
+// (whose backend-dependent operations are not advertised: the pinned SDK
+// cannot tell which it serves).
 // A caller that wraps the SDK client passes it, because the adapter can
 // only read the transport of the SDK's own client.
 func WithEmbeddedTransport(embedded bool) AdapterOption {
@@ -122,8 +115,8 @@ func WithEmbeddedTransport(embedded bool) AdapterOption {
 // its transport field; it calls nothing. Only the pinned embedded
 // transport itself is recognised: any other transport (a decorator around
 // the embedded one, a remote client) and any other client (a wrapper, a
-// mock) is transportUnknown. A remote IAM service's operations are
-// advertised only through MethodSupport.
+// mock) is transportUnknown, and its backend-dependent operations are
+// reported unsupported.
 func detectTransport(client iamsdk.Client) transportSupport {
 	if client == nil {
 		return transportUnknown
@@ -144,35 +137,25 @@ func detectTransport(client iamsdk.Client) transportSupport {
 
 // SupportsOperation reports whether the IAM backend dispatches op. It
 // never issues the operation, or any other IAM call that could change
-// state: the answer comes from read-only information only, in this order:
-// the client's typed capability call (MethodSupport), then the transport
-// the adapter was constructed with (WithEmbeddedTransport, or the pinned
-// embedded transport read from the SDK client): the embedded transport's
-// method table. A remote IAM service (WithEmbeddedTransport(false)) without
-// MethodSupport, or any other transport, does not tell which methods it
-// serves, so its operations are not advertised. Without an affirmative
-// answer the operation is
-// reported unsupported: a SupportsMethod error or a client the adapter
-// cannot place is not cached and is asked again next time. An operation
-// outside backendMethods is served.
+// state: the answer comes from the transport the adapter was constructed
+// with (WithEmbeddedTransport, or the pinned embedded transport read from
+// the SDK client) and that transport's method table. A remote IAM service
+// (WithEmbeddedTransport(false)), or any other transport, does not tell
+// which methods it serves through the pinned SDK, so its operations are not
+// advertised. Without an affirmative answer the operation is reported
+// unsupported; a client the adapter cannot place is not cached and is
+// asked again next time. An operation outside backendMethods is served.
 func (a *QuicBaaSIAMAdapter) SupportsOperation(ctx context.Context, op string) bool {
 	if cached, ok := a.support.Load(op); ok {
 		return cached.(bool)
 	}
-	method, ok := backendMethods[op]
-	if !ok {
+	if _, ok := backendMethods[op]; !ok {
 		return true
 	}
 	var supported bool
 	switch {
 	case a.client == nil:
 		return false
-	case isMethodSupport(a.client):
-		var err error
-		supported, err = a.client.(MethodSupport).SupportsMethod(ctx, method.service, method.method)
-		if err != nil {
-			return false
-		}
 	case a.transport == transportEmbedded:
 		supported = embeddedDispatches[op]
 	case a.transport == transportRemote:
@@ -183,11 +166,6 @@ func (a *QuicBaaSIAMAdapter) SupportsOperation(ctx context.Context, op string) b
 	}
 	a.support.Store(op, supported)
 	return supported
-}
-
-func isMethodSupport(client iamsdk.Client) bool {
-	_, ok := client.(MethodSupport)
-	return ok
 }
 
 // backendOperation is a route handler whose operation the IAM backend may
@@ -300,12 +278,20 @@ func (c *opCheck) start(support OperationSupport, op string, timeout time.Durati
 }
 
 // backendOp wraps h so the capabilities report follows the backend's
-// support for op; a client that cannot tell leaves h as it is. Every alias
-// route of op shares the router's check state for op.
+// support for op. A client that cannot tell (no OperationSupport, such as a
+// decorator exposing only IAMClient) gives no affirmative answer, so the
+// route is reported unsupported. Every alias route of op shares the
+// router's check state for op.
 func (r *IAMRouter) backendOp(op string, h http.Handler) http.Handler {
 	support, ok := r.handlers.iamClient.(OperationSupport)
 	if !ok {
-		return h
+		support = unknownSupport{}
 	}
 	return &backendOperation{Handler: h, op: op, support: support, check: r.checks.get(op)}
 }
+
+// unknownSupport is the support of a client without capability discovery:
+// no backend-dependent operation is affirmed.
+type unknownSupport struct{}
+
+func (unknownSupport) SupportsOperation(context.Context, string) bool { return false }

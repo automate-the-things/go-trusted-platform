@@ -21,9 +21,8 @@ import (
 // router and states the configured backend: the pinned embedded transport
 // or a remote IAM service. The capabilities report advertises a
 // backend-dependent operation from the embedded transport's method table,
-// or, for a remote IAM service, only from the client's method inventory
-// (MethodSupport): a remote service whose inventory is unknown is not
-// assumed to serve any of them.
+// and, for a remote IAM service, advertises none of them: the pinned IAM
+// SDK has no method discovery, so a remote service's inventory is unknown.
 func NewIAMRESTAdapter(svc *IAMService) *restiam.QuicBaaSIAMAdapter {
 	return restiam.NewQuicBaaSIAMAdapter(svc.Client(), restiam.WithEmbeddedTransport(svc.EmbeddedBackend()))
 }

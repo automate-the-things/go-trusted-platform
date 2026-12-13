@@ -15,7 +15,6 @@ package iam
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -129,7 +128,7 @@ func passAuthz() Authorization {
 // capabilityGates registers the flat and tenant-explicit IAM routes on a
 // real router over adapter and reads every route's capability gate, as
 // the capabilities endpoint does.
-func capabilityGates(t *testing.T, adapter *QuicBaaSIAMAdapter) map[string]bool {
+func capabilityGates(t *testing.T, adapter IAMClient) map[string]bool {
 	t.Helper()
 	r := &IAMRouter{handlers: NewIAMHandlers(nil, adapter, &mockPEPClient{}, nil), authz: passAuthz()}
 	router := mux.NewRouter()
@@ -219,41 +218,51 @@ func TestTestPolicy_EmbeddedAnswerMatchesCapability(t *testing.T) {
 	assert.Equal(t, err == nil, adapter.SupportsOperation(ctx, OpTestPolicy), "TestPolicy err: %v", err)
 }
 
-// scriptedSupportClient answers the typed capability call from a script.
-type scriptedSupportClient struct {
+// inventoryClaimingClient has a SupportsMethod lookup that claims every
+// method: the platform defines no such inventory contract, so the adapter
+// never asks it.
+type inventoryClaimingClient struct {
 	iamsdk.Client
-	mu      sync.Mutex
-	answers []scriptedAnswer
-	calls   int
+	calls int
 }
 
-type scriptedAnswer struct {
-	supported bool
-	err       error
-}
-
-func (c *scriptedSupportClient) SupportsMethod(_ context.Context, _, _ string) (bool, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	a := c.answers[c.calls]
+func (c *inventoryClaimingClient) SupportsMethod(_ context.Context, _, _ string) (bool, error) {
 	c.calls++
-	return a.supported, a.err
+	return true, nil
 }
 
-// Finding 3: a transient failure is not cached; the next definitive
-// answer is, for the adapter's lifetime.
-func TestSupportsOperation_CachesOnlyDefinitiveAnswers(t *testing.T) {
+// TestSupportsOperation_NoPlatformMethodInventory: remote discovery belongs
+// in the upstream SDK, which the pinned version does not offer; a client's
+// own SupportsMethod lookup is not a platform contract, so a remote backend
+// keeps the conservative answer whatever such a lookup claims, and the
+// production SDK client over a non-embedded transport is not advertised.
+func TestSupportsOperation_NoPlatformMethodInventory(t *testing.T) {
 	ctx := context.Background()
 	client, _ := embeddedIAM(t)
-	scripted := &scriptedSupportClient{Client: client, answers: []scriptedAnswer{
-		{err: errors.New("transient: connection reset")},
-		{supported: true},
-	}}
-	adapter := NewQuicBaaSIAMAdapter(scripted)
-	assert.False(t, adapter.SupportsOperation(ctx, OpRotateAppSecret), "an inconclusive answer leaves the route disabled")
-	assert.True(t, adapter.SupportsOperation(ctx, OpRotateAppSecret), "the definitive answer after a transient error is taken")
-	assert.True(t, adapter.SupportsOperation(ctx, OpRotateAppSecret))
-	assert.Equal(t, 2, scripted.calls, "only the definitive answer is cached")
+	claiming := &inventoryClaimingClient{Client: client}
+	for _, adapter := range []*QuicBaaSIAMAdapter{
+		NewQuicBaaSIAMAdapter(claiming),
+		NewQuicBaaSIAMAdapter(claiming, WithEmbeddedTransport(false)),
+	} {
+		for op := range backendMethods {
+			assert.False(t, adapter.SupportsOperation(ctx, op), "%s is not advertised from a client's own lookup", op)
+		}
+	}
+	assert.Zero(t, claiming.calls, "no platform-defined inventory call is made")
+}
+
+// TestRouter_ClientWithoutDiscoveryIsUnsupported: a client exposing only
+// IAMClient (no OperationSupport) gives no affirmative answer, so every
+// backend-dependent route is reported unsupported, never enabled.
+func TestRouter_ClientWithoutDiscoveryIsUnsupported(t *testing.T) {
+	var client IAMClient = &mockIAMClient{}
+	_, discovers := client.(OperationSupport)
+	require.False(t, discovers, "the fixture has no capability discovery")
+	gates := capabilityGates(t, client)
+	require.Len(t, gates, 10, "every backend-dependent route carries a capability gate")
+	for route, unimplemented := range gates {
+		assert.True(t, unimplemented, "%s is reported unsupported", route)
+	}
 }
 
 // A client the adapter cannot place (a wrapper hiding the SDK client's
