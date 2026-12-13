@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -55,6 +56,13 @@ func coverageBlocks(t *testing.T) []string {
 // combined output.
 func runCoverageMake(t *testing.T, target string, vars ...string) (string, error) {
 	t.Helper()
+	return runCoverageMakeEnv(t, nil, target, vars...)
+}
+
+// runCoverageMakeEnv is runCoverageMake with env's entries set over the
+// inherited environment.
+func runCoverageMakeEnv(t *testing.T, env []string, target string, vars ...string) (string, error) {
+	t.Helper()
 	cmd := exec.Command("make", append([]string{"-s", "--no-print-directory", target}, vars...)...)
 	cmd.Dir = repoRoot(t)
 	for _, kv := range os.Environ() {
@@ -62,6 +70,7 @@ func runCoverageMake(t *testing.T, target string, vars ...string) (string, error
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
+	cmd.Env = append(cmd.Env, env...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
@@ -107,6 +116,14 @@ func TestCoverageMergeGatesTheShardsMergedProfile(t *testing.T) {
 		require.Contains(t, out, "Race shard 2 of 3 wrote no profile")
 	})
 
+	t.Run("a shard profile with a mode line and no block", func(t *testing.T) {
+		dir := t.TempDir()
+		writeShardProfiles(t, dir, shard0, "mode: atomic\n")
+		out, err := runCoverageMake(t, "coverage-merge", "COVERAGE_DIR="+dir, "COVERAGE_SHARDS=2", "COVERAGE_THRESHOLD=0")
+		require.Error(t, err, out)
+		require.Contains(t, out, "has no coverage block: Race shard 1 of 2 measured nothing")
+	})
+
 	t.Run("shards of different modes", func(t *testing.T) {
 		dir := t.TempDir()
 		writeShardProfiles(t, dir, shard0, "mode: set\n"+blocks[1]+" 2 0\n")
@@ -141,4 +158,65 @@ func TestCoverageFilterKeepsTheCoverageGatesPackages(t *testing.T) {
 	out, err = runCoverageMake(t, "coverage-filter", "COVERAGE_RAW="+in, "COVERAGE_OUT="+outFile)
 	require.Error(t, err, out)
 	require.Contains(t, out, "has no mode line")
+}
+
+// TestCoverageFilterFailsWhenGoListFails: a go list that prints some packages
+// and then fails must fail the filter, not shrink the package set (and the
+// gate's denominator) to what it printed. A `go` on PATH that answers `list`
+// with one package and exit status 1 stands in for it.
+func TestCoverageFilterFailsWhenGoListFails(t *testing.T) {
+	realGo, err := exec.LookPath("go")
+	require.NoError(t, err)
+	bin := t.TempDir()
+	fake := "#!/bin/sh\nif [ \"$1\" = list ]; then echo " + coverageFixturePkg + "; exit 1; fi\nexec " + realGo + " \"$@\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "go"), []byte(fake), 0o700)) //nolint:gosec // test-only executable stub
+
+	blocks := coverageBlocks(t)
+	dir := t.TempDir()
+	in, outFile := filepath.Join(dir, "race-0.raw"), filepath.Join(dir, "race-0.out")
+	require.NoError(t, os.WriteFile(in, []byte("mode: atomic\n"+blocks[0]+" 4 1\n"), 0o600))
+	out, err := runCoverageMakeEnv(t, []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")},
+		"coverage-filter", "COVERAGE_RAW="+in, "COVERAGE_OUT="+outFile)
+	require.Error(t, err, out)
+	require.Contains(t, out, "go list of the coverage packages failed")
+}
+
+// makeRecipe returns the recipe lines of every rule of target in the
+// repository's Makefile (a target-specific variable line has none).
+func makeRecipe(t *testing.T, target string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "Makefile"))
+	require.NoError(t, err)
+	var b strings.Builder
+	in := false
+	for _, line := range strings.Split(string(data), "\n") {
+		switch {
+		case strings.HasPrefix(line, "\t"):
+			if in {
+				b.WriteString(line)
+				b.WriteString("\n")
+			}
+		case strings.HasPrefix(line, target+":") && !strings.Contains(line, "="):
+			in = true
+		default:
+			in = false
+		}
+	}
+	require.NotEmpty(t, b.String(), "no recipe for %s in the Makefile", target)
+	return b.String()
+}
+
+// testSelection returns the go test flags of recipe that select tests.
+var testSelection = regexp.MustCompile(`\s-(skip|run)[ =]("[^"]*"|\S+)`)
+
+// TestCoverageRunsTheTestsCoverageRan: the Race shards' coverage run
+// (test-race-cover) replaced `make coverage` as the gate's source (#3097), so
+// it selects the same tests: no -skip or -run that `make coverage` lacks.
+// TEST_SKIP's quarantined tests ran under `make coverage` and count here too.
+func TestCoverageRunsTheTestsCoverageRan(t *testing.T) {
+	coverage := makeRecipe(t, "coverage")
+	raceCover := makeRecipe(t, "test-race-cover")
+	require.Contains(t, raceCover, "go test -race -covermode=atomic")
+	require.Equal(t, testSelection.FindAllString(coverage, -1), testSelection.FindAllString(raceCover, -1),
+		"test-race-cover and coverage select different tests")
 }
