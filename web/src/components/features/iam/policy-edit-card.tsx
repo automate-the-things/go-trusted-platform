@@ -13,29 +13,35 @@ export interface PolicyEditInput {
   labels: Record<string, string>;
 }
 
-/** Formats labels as `key=value, key=value`, keys sorted. */
-export function formatLabels(labels: Record<string, string> | undefined): string {
+/** One editable label: a key and its value, kept verbatim. */
+export interface LabelRow {
+  key: string;
+  value: string;
+}
+
+/** The stored labels as editor rows, keys sorted. */
+export function labelRows(labels: Record<string, string> | undefined): LabelRow[] {
   return Object.keys(labels ?? {})
     .sort()
-    .map((k) => `${k}=${(labels ?? {})[k]}`)
-    .join(', ');
+    .map((key) => ({ key, value: (labels ?? {})[key] ?? '' }));
 }
 
 /**
- * Parses `key=value, key=value` into labels. Blank input is no labels; an
- * entry without `=` or with an empty key is an error.
+ * Builds labels from editor rows. Keys and values are kept verbatim, so a
+ * value may hold commas or `=`. A row with neither key nor value is skipped;
+ * a row with a blank key, or a key given twice, is an error.
  */
-export function parseLabels(text: string): { labels: Record<string, string> } | { error: string } {
+export function labelsFromRows(rows: LabelRow[]): { labels: Record<string, string> } | { error: string } {
   const labels: Record<string, string> = {};
-  for (const part of text.split(',')) {
-    const entry = part.trim();
-    if (entry === '') continue;
-    const eq = entry.indexOf('=');
-    const key = eq < 0 ? '' : entry.slice(0, eq).trim();
-    if (key === '') {
-      return { error: `Label "${entry}" is not key=value` };
+  for (const [i, row] of rows.entries()) {
+    if (row.key === '' && row.value === '') continue;
+    if (row.key.trim() === '') {
+      return { error: `Label ${i + 1} has no key` };
     }
-    labels[key] = entry.slice(eq + 1).trim();
+    if (Object.prototype.hasOwnProperty.call(labels, row.key)) {
+      return { error: `Label key "${row.key}" is given twice` };
+    }
+    labels[row.key] = row.value;
   }
   return { labels };
 }
@@ -70,11 +76,20 @@ export function PolicyEditCard({
 }: PolicyEditCardProps) {
   const [description, setDescription] = useState(initialDescription);
   const [priority, setPriority] = useState(String(initialPriority));
-  const [labels, setLabels] = useState(formatLabels(initialLabels));
+  const [rows, setRows] = useState<LabelRow[]>(() => labelRows(initialLabels));
+  // Untouched labels go back exactly as stored.
+  const [labelsEdited, setLabelsEdited] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const canSave = !pending;
+
+  const editRows = (next: LabelRow[]) => {
+    setRows(next);
+    setLabelsEdited(true);
+  };
+  const setRow = (index: number, patch: Partial<LabelRow>) =>
+    editRows(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
 
   const handleSave = async () => {
     if (!canSave) return;
@@ -82,12 +97,16 @@ export function PolicyEditCard({
     setError(null);
     try {
       const parsed = priority.trim() === '' ? 0 : Number(priority);
-      const parsedLabels = parseLabels(labels);
-      if ('error' in parsedLabels) {
-        setError(parsedLabels.error);
-        return;
+      let nextLabels: Record<string, string> = { ...(initialLabels ?? {}) };
+      if (labelsEdited) {
+        const built = labelsFromRows(rows);
+        if ('error' in built) {
+          setError(built.error);
+          return;
+        }
+        nextLabels = built.labels;
       }
-      await save({ description, priority: parsed, labels: parsedLabels.labels });
+      await save({ description, priority: parsed, labels: nextLabels });
       onSaved();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update policy');
@@ -121,15 +140,45 @@ export function PolicyEditCard({
             onChange={(e) => setPriority(e.target.value)}
           />
         </div>
-        <div className="space-y-2">
-          <Label htmlFor="policy-edit-labels">Labels (key=value, comma separated)</Label>
-          <Input
-            id="policy-edit-labels"
-            value={labels}
+        <fieldset className="space-y-2" aria-labelledby="policy-edit-labels-legend">
+          <p id="policy-edit-labels-legend" className="text-sm font-medium">
+            Labels
+          </p>
+          {rows.length === 0 && <p className="text-xs text-muted-foreground">No labels</p>}
+          {rows.map((row, i) => (
+            <div key={i} className="flex gap-2">
+              <Input
+                aria-label={`Label ${i + 1} key`}
+                placeholder="key"
+                value={row.key}
+                disabled={pending}
+                onChange={(e) => setRow(i, { key: e.target.value })}
+              />
+              <Input
+                aria-label={`Label ${i + 1} value`}
+                placeholder="value"
+                value={row.value}
+                disabled={pending}
+                onChange={(e) => setRow(i, { value: e.target.value })}
+              />
+              <Button
+                variant="outline"
+                aria-label={`Remove label ${i + 1}`}
+                disabled={pending}
+                onClick={() => editRows(rows.filter((_, j) => j !== i))}
+              >
+                Remove
+              </Button>
+            </div>
+          ))}
+          <Button
+            variant="outline"
             disabled={pending}
-            onChange={(e) => setLabels(e.target.value)}
-          />
-        </div>
+            onClick={() => editRows([...rows, { key: '', value: '' }])}
+          >
+            Add label
+          </Button>
+        </fieldset>
         <div className="space-y-2">
           <p id="policy-edit-spec-label" className="text-sm font-medium">
             Spec (YAML, read-only)

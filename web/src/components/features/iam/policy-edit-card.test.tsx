@@ -11,7 +11,7 @@ vi.mock('@/hooks/use-capabilities', () => ({
   }),
 }));
 
-import { PolicyEditCard, formatLabels, parseLabels } from './policy-edit-card';
+import { PolicyEditCard, labelRows, labelsFromRows } from './policy-edit-card';
 
 afterEach(() => {
   cleanup();
@@ -19,6 +19,7 @@ afterEach(() => {
 });
 
 function renderCard(overrides: {
+  initialLabels?: Record<string, string>;
   save?: (input: { description: string; priority: number; labels: Record<string, string> }) => Promise<void>;
   onSaved?: () => void;
   onCancel?: () => void;
@@ -30,7 +31,7 @@ function renderCard(overrides: {
     <PolicyEditCard
       initialDescription="old desc"
       initialPriority={3}
-      initialLabels={{ team: 'ops', env: 'prod' }}
+      initialLabels={overrides.initialLabels ?? { team: 'ops', env: 'prod' }}
       initialSpecYaml={'rules:\n  - allow\n'}
       save={save}
       onSaved={onSaved}
@@ -42,7 +43,8 @@ function renderCard(overrides: {
 
 const description = () => screen.getByLabelText('Description') as HTMLInputElement;
 const priority = () => screen.getByLabelText('Priority') as HTMLInputElement;
-const labels = () => screen.getByLabelText('Labels (key=value, comma separated)') as HTMLInputElement;
+const labelKey = (n: number) => screen.getByLabelText(`Label ${n} key`) as HTMLInputElement;
+const labelValue = (n: number) => screen.getByLabelText(`Label ${n} value`) as HTMLInputElement;
 // The server refuses every non-empty spec_yaml on update, so the card offers
 // no spec field to edit.
 const expectNoSpecField = () => expect(screen.queryByLabelText('Spec (YAML)')).toBeNull();
@@ -98,7 +100,8 @@ describe('PolicyEditCard', () => {
 
   it('keeps the stored labels on a description-only edit', async () => {
     const { save, onSaved } = renderCard();
-    expect(labels().value).toBe('env=prod, team=ops');
+    expect(labelKey(1).value).toBe('env');
+    expect(labelValue(1).value).toBe('prod');
     fireEvent.change(description(), { target: { value: 'only the description' } });
     fireEvent.click(saveButton());
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
@@ -109,26 +112,54 @@ describe('PolicyEditCard', () => {
     });
   });
 
-  it('saves edited labels', async () => {
+  it('keeps a label value holding commas and = on a description-only edit', async () => {
+    const stored = { zone: 'east,region=west' };
+    const { save, onSaved } = renderCard({ initialLabels: stored });
+    expect(labelValue(1).value).toBe('east,region=west');
+    fireEvent.change(description(), { target: { value: 'only the description' } });
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(save).toHaveBeenCalledWith({
+      description: 'only the description',
+      priority: 3,
+      labels: { zone: 'east,region=west' },
+    });
+  });
+
+  it('saves edited labels verbatim, added and removed rows included', async () => {
     const { save, onSaved } = renderCard();
-    fireEvent.change(labels(), { target: { value: 'team=sec, tier = gold' } });
+    // Rows are sorted by key: 1 = env, 2 = team.
+    fireEvent.change(labelValue(2), { target: { value: 'sec,ops' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Remove label 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add label' }));
+    fireEvent.change(labelKey(2), { target: { value: 'tier' } });
+    fireEvent.change(labelValue(2), { target: { value: 'a=b' } });
     fireEvent.click(saveButton());
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
     expect(save).toHaveBeenCalledWith({
       description: 'old desc',
       priority: 3,
-      labels: { team: 'sec', tier: 'gold' },
+      labels: { team: 'sec,ops', tier: 'a=b' },
     });
   });
 
-  it('refuses a malformed label in place without saving', async () => {
+  it('refuses a label with no key in place without saving', async () => {
     const { save, onSaved } = renderCard();
-    fireEvent.change(labels(), { target: { value: 'team=ops, broken' } });
+    fireEvent.change(labelKey(1), { target: { value: '' } });
     fireEvent.click(saveButton());
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toContain('Label "broken" is not key=value');
+    expect(alert.textContent).toContain('Label 1 has no key');
     expect(save).not.toHaveBeenCalled();
     expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it('refuses a key given twice in place without saving', async () => {
+    const { save } = renderCard();
+    fireEvent.change(labelKey(2), { target: { value: 'env' } });
+    fireEvent.click(saveButton());
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Label key "env" is given twice');
+    expect(save).not.toHaveBeenCalled();
   });
 
   it('cancels without saving', () => {
@@ -139,24 +170,31 @@ describe('PolicyEditCard', () => {
   });
 });
 
-describe('parseLabels / formatLabels', () => {
-  it('reads blank input as no labels', () => {
-    expect(parseLabels('')).toEqual({ labels: {} });
-    expect(parseLabels('  ,  ')).toEqual({ labels: {} });
+describe('labelRows / labelsFromRows', () => {
+  it('lists stored labels sorted by key', () => {
+    expect(labelRows(undefined)).toEqual([]);
+    expect(labelRows({ b: '2', a: '1' })).toEqual([
+      { key: 'a', value: '1' },
+      { key: 'b', value: '2' },
+    ]);
   });
 
-  it('keeps an empty value and trims around the separator', () => {
-    expect(parseLabels(' a = 1 ,b=')).toEqual({ labels: { a: '1', b: '' } });
+  it('round-trips values holding commas, = and spaces', () => {
+    const stored = { zone: 'east,region=west', note: ' padded ', empty: '' };
+    expect(labelsFromRows(labelRows(stored))).toEqual({ labels: stored });
   });
 
-  it('refuses an entry with no = or an empty key', () => {
-    expect(parseLabels('a')).toEqual({ error: 'Label "a" is not key=value' });
-    expect(parseLabels('=v')).toEqual({ error: 'Label "=v" is not key=value' });
+  it('skips a blank row', () => {
+    expect(labelsFromRows([{ key: '', value: '' }])).toEqual({ labels: {} });
   });
 
-  it('formats sorted by key and round-trips', () => {
-    expect(formatLabels(undefined)).toBe('');
-    expect(formatLabels({ b: '2', a: '1' })).toBe('a=1, b=2');
-    expect(parseLabels(formatLabels({ b: '2', a: '1' }))).toEqual({ labels: { a: '1', b: '2' } });
+  it('refuses a blank key and a repeated key', () => {
+    expect(labelsFromRows([{ key: ' ', value: 'v' }])).toEqual({ error: 'Label 1 has no key' });
+    expect(
+      labelsFromRows([
+        { key: 'a', value: '1' },
+        { key: 'a', value: '2' },
+      ]),
+    ).toEqual({ error: 'Label key "a" is given twice' });
   });
 });
