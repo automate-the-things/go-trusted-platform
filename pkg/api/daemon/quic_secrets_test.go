@@ -323,7 +323,7 @@ func TestHandleSecretsCategoryVersions(t *testing.T) {
 		var out pb.RotateSecretResponse
 		require.NoError(t, quicwire.DecodePayload(resp.Payload, &out))
 		assert.Equal(t, uint64(3), out.GetNewVersion())
-		assert.Equal(t, []byte("v3"), svc.versions.lastRotate.NewData)
+		assert.JSONEq(t, `{"_raw":"djM="}`, string(svc.versions.lastRotate.NewData))
 		assert.Equal(t, "ops", svc.versions.lastRotate.Metadata["by"])
 	})
 
