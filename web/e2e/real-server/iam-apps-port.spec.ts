@@ -13,6 +13,7 @@ import { test, expect, type Tenant } from './fixtures';
  */
 
 const ROTATE_OP = 'POST /api/v1/iam/tenants/{tenant}/apps/{id}/rotate';
+const UPDATE_APP_OP = 'PUT /api/v1/iam/tenants/{tenant}/apps/{id}';
 
 /** The server's own capability entry for `op`, read through the SDK. */
 async function capability(sdk: PlatformClient, op: string): Promise<Capability> {
@@ -426,18 +427,20 @@ test.describe('IAM applications, real server', () => {
       await openRowMenu(page, name);
       const edit = page.getByRole('menuitem', { name: /^edit$/i });
       await expect(edit).toBeVisible();
-      // Edit is gated on the server's PUT .../apps/{id} capability: a
-      // transport that does not serve App update advertises it unimplemented,
-      // and the item is disabled with the reason as its title. Clicking a
-      // disabled item waits out the test timeout, so assert the gate instead.
-      const enabled = await expect(edit)
-        .toBeEnabled({ timeout: 10_000 })
-        .then(() => true, () => false);
-      if (!enabled) {
+      // Edit is gated on the server's PUT .../apps/{id} capability, read
+      // here from the server itself rather than from the control's state: a
+      // control disabled for any other reason fails. Disabled by the server,
+      // the item carries the entry's reason as its title (clicking a disabled
+      // item waits out the test timeout, so the gate is asserted instead).
+      const cap = await capability(sdk, UPDATE_APP_OP);
+      if (!cap.enabled) {
         await expect(edit).toBeDisabled();
+        await expect(edit).toHaveAttribute('title', cap.reason ?? '');
         await expect(page).toHaveURL(/\/iam\/apps\/?$/);
         return;
       }
+      // Enabled by the server, Edit must be enabled and must navigate.
+      await expect(edit).toBeEnabled();
       await edit.click();
       await expect(page).toHaveURL(new RegExp(`/iam/apps/${escapeRe(clientId)}`));
     });
