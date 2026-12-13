@@ -153,9 +153,9 @@ func TestCreateInitialAdminInvitation_OneOwnerPerTenant(t *testing.T) {
 		ownedErr error
 		wantCode codes.Code
 	}{
-		"owned":                 {owned: true, wantCode: codes.AlreadyExists},
-		"no owner":              {wantCode: codes.OK},
-		"ownership unreadable":  {ownedErr: errors.New("store down"), wantCode: codes.Internal},
+		"owned":                {owned: true, wantCode: codes.AlreadyExists},
+		"no owner":             {wantCode: codes.OK},
+		"ownership unreadable": {ownedErr: errors.New("store down"), wantCode: codes.Internal},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

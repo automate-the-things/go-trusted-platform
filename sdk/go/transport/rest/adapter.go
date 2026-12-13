@@ -1324,6 +1324,18 @@ var templatedRouteTable = map[string]templatedRoute{
 	// GET /api/v1/sdn/policies/{id}
 	"/platform.v1.SDNService/GetPolicy": itemRoute("/api/v1/sdn/policies/{id}", http.MethodGet, "{id}", "policy_id"),
 
+	// GET /api/v1/tenants?limit=&offset= -- both servers read the page from
+	// the query; a GET body is never read, so the page beyond the first was
+	// unreachable while offset rode the body.
+	"/platform.v1.TenantService/ListTenants": {
+		path:   "/api/v1/tenants",
+		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "limit", field: "limit"},
+			{name: "offset", field: "offset"},
+		},
+	},
+
 	// GET /api/v1/tenants/{id}
 	"/platform.v1.TenantService/GetTenant": itemRoute("/api/v1/tenants/{id}", http.MethodGet, "{id}", "tenant_id"),
 
@@ -1727,7 +1739,6 @@ var grpcMethodToRESTMap = map[string]struct {
 
 	// Tenant Service
 	"/platform.v1.TenantService/CreateTenant": {"/api/v1/tenants", http.MethodPost},
-	"/platform.v1.TenantService/ListTenants":  {"/api/v1/tenants", http.MethodGet},
 	"/platform.v1.TenantService/Sync":         {"/api/v1/tenants/sync", http.MethodPost},
 
 	// PXE Service
