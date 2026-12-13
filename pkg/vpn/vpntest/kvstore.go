@@ -21,13 +21,30 @@ var ErrIndexNotRegistered = errors.New("vpntest kvstore: index not registered")
 
 // Faults fails store operations while a field is set: PutError fails Put,
 // GetError Get and Exists, DeleteError Delete, ListError List, Scan, QueryIndex and
-// ScanIndex.
+// ScanIndex. While unindexed is set (SetUnindexed), a Put leaves its key out
+// of every index, as a record written before its type declared the index is.
 type Faults struct {
 	mu          sync.Mutex
 	PutError    error
 	GetError    error
 	DeleteError error
 	ListError   error
+	unindexed   bool
+}
+
+// SetUnindexed makes later Puts leave their keys out of every index (true),
+// or index them again (false). A key put while unindexed stays out of the
+// indexes until it is put again with unindexed false.
+func (f *Faults) SetUnindexed(unindexed bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.unindexed = unindexed
+}
+
+func (f *Faults) skipIndex() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.unindexed
 }
 
 // Set replaces every fault under the lock.
@@ -87,10 +104,11 @@ type index struct {
 // skips an absent or empty value, and a unique index refuses a second key
 // holding the same term with a conflict DatabaseError.
 type kvStore[EI any] struct {
-	mu      sync.RWMutex
-	data    map[string][]byte
-	indexes map[string]index
-	faults  *Faults
+	mu        sync.RWMutex
+	data      map[string][]byte
+	indexes   map[string]index
+	unindexed map[string]bool
+	faults    *Faults
 }
 
 // NewKVStore returns an empty store and the handle that injects its faults.
@@ -100,7 +118,7 @@ func NewKVStore() (quicbaassdk.QRDBKVStore, *Faults) {
 }
 
 func newKVStore[EI any](_ func(quicbaassdk.QRDBKVStore, string, []EI) error, faults *Faults) quicbaassdk.QRDBKVStore {
-	s := &kvStore[EI]{data: map[string][]byte{}, indexes: map[string]index{}, faults: faults}
+	s := &kvStore[EI]{data: map[string][]byte{}, indexes: map[string]index{}, unindexed: map[string]bool{}, faults: faults}
 	return any(s).(quicbaassdk.QRDBKVStore)
 }
 
@@ -149,7 +167,7 @@ func (s *kvStore[EI]) Put(ctx context.Context, key string, value []byte) error {
 			continue
 		}
 		for k, v := range s.data {
-			if k == key || !strings.HasPrefix(k, ix.prefix) {
+			if k == key || s.unindexed[k] || !strings.HasPrefix(k, ix.prefix) {
 				continue
 			}
 			if other, ok := ix.term(v); ok && other == t {
@@ -159,6 +177,11 @@ func (s *kvStore[EI]) Put(ctx context.Context, key string, value []byte) error {
 		}
 	}
 	s.data[key] = append([]byte(nil), value...)
+	if s.faults.skipIndex() {
+		s.unindexed[key] = true
+	} else {
+		delete(s.unindexed, key)
+	}
 	return nil
 }
 
@@ -188,6 +211,7 @@ func (s *kvStore[EI]) Delete(ctx context.Context, key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.data, key)
+	delete(s.unindexed, key)
 	return nil
 }
 
@@ -294,6 +318,9 @@ func (s *kvStore[EI]) QueryIndex(ctx context.Context, indexName string, value []
 	want := ix.norm(string(value))
 	var keys [][]byte
 	for _, k := range s.sortedKeys(ix.prefix) {
+		if s.unindexed[k] {
+			continue
+		}
 		if t, ok := ix.term(s.data[k]); ok && t == want {
 			keys = append(keys, []byte(k))
 		}
@@ -324,7 +351,7 @@ func (s *kvStore[EI]) ScanIndex(ctx context.Context, indexName string, start, en
 	out := map[string][][]byte{}
 	for _, k := range s.sortedKeys(ix.prefix) {
 		t, ok := ix.term(s.data[k])
-		if !ok {
+		if !ok || s.unindexed[k] {
 			continue
 		}
 		if start != nil && less(t, ix.norm(string(start))) {

@@ -38,7 +38,9 @@ func (m *storeMarker) SetEntityID(id uint64) { m.ID = id }
 // has one (the two stores share a key) the DAO's own record is saved again,
 // which writes its index entries. A marker record then makes later builds
 // skip the read-back, so a record deleted through the DAO is never copied
-// back. Any error is returned before the marker is written: the caller must
+// back. Before the marker it re-indexes every record the DAO already holds
+// (Service.reindex), so a record the DAO stored before its type declared an
+// index is listable too. Any error is returned before the marker is written: the caller must
 // not serve a partial list.
 func (s *Service) ReadBack(ctx context.Context, old quicbaas.Storage) error {
 	if old == nil {
@@ -59,6 +61,9 @@ func (s *Service) ReadBack(ctx context.Context, old quicbaas.Storage) error {
 	}
 	setExpiry := func(l *Lease) { l.ExpiresAtUnix = l.ExpiresAt.Unix() }
 	if err := readBackType(ctx, old, s.leases.leases, entityTypeLease, func() *Lease { return &Lease{} }, setExpiry); err != nil {
+		return err
+	}
+	if err := s.reindex(ctx); err != nil {
 		return err
 	}
 	if err := s.markers.Save(ctx, &storeMarker{ID: storeMarkerID, Version: storeVersionIndexed}); err != nil {

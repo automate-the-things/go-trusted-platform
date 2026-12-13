@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	vpncore "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/vpn"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 )
 
 const (
@@ -271,6 +272,42 @@ func (s *Service) ListPosturePolicies(ctx context.Context, tenantID string) ([]*
 // DAO. Only DesiredVPN calls it.
 func (s *Service) allPosturePolicies(ctx context.Context) ([]*PosturePolicy, error) {
 	return listAll(ctx, s.policies, sortPosturePoliciesBy)
+}
+
+// reindex saves every stored peer, posture policy and lease again through its
+// DAO, so the indexes the types declare (TenantID, and a lease's GatewayID,
+// ExpiresAtUnix and WireGuard key) cover records written before the types
+// declared them: the server indexes a record when it is put, and a tenant
+// list reads the TenantID index only. It reads each type by a full scan, as
+// DesiredVPN does, and stops at the first error so the caller never serves a
+// list that misses records. ReadBack runs it once, before its marker.
+func (s *Service) reindex(ctx context.Context) error {
+	if err := reindexType(ctx, s.peers, entityTypePeer, sortPeersBy, nil); err != nil {
+		return err
+	}
+	if err := reindexType(ctx, s.policies, entityTypePosturePolicy, sortPosturePoliciesBy, nil); err != nil {
+		return err
+	}
+	setExpiry := func(l *Lease) { l.ExpiresAtUnix = l.ExpiresAt.Unix() }
+	return reindexType(ctx, s.leases.leases, entityTypeLease, sortLeasesBy, setExpiry)
+}
+
+// reindexType saves every record of dao's type again. fix, when set, fills
+// the fields an index reads that an older record lacks.
+func reindexType[E entities.KeyValueEntity](ctx context.Context, dao quicbaassdk.QRDBGenericDAO[E], entityType, sortField string, fix func(E)) error {
+	records, err := listAll(ctx, dao, sortField)
+	if err != nil {
+		return &ErrStoreUnavailable{Op: "reindex " + entityType, Cause: err}
+	}
+	for _, record := range records {
+		if fix != nil {
+			fix(record)
+		}
+		if err := dao.Save(ctx, record); err != nil {
+			return &ErrStoreUnavailable{Op: "reindex " + entityType, Cause: err}
+		}
+	}
+	return nil
 }
 
 // Status returns the VPN session state each gateway last reported, sorted by
