@@ -59,14 +59,12 @@
   `GetKeyVersions` and `BackendStatus` on the webservice KMS routes; key
   version paging and import of exportable or deletion-protected keys are
   refused as InvalidArgument (#1948). See docs/kms/api.md §2.
-- BREAKING (IAM, #2054): a REST policy test now names the policy it runs
-  against. `policy_name` is required on
-  `POST /api/v1/iam/tenants/{tenant}/policies/test`; a request without it is
-  refused as 400 before it reaches the IAM service, which evaluates a test
-  case against one named policy and already refused a request without a
-  policy name. The JavaScript SDK `testPolicy` takes an optional
-  `policyName` and sends `policy_name` only when it is set, so existing
-  callers compile and post main's request shape. The gRPC
+- IAM (#2054): a REST policy test may name the policy it runs against.
+  `POST /api/v1/iam/tenants/{tenant}/policies/test` accepts an optional
+  `policy_name` and passes it to the IAM service; a request without it is
+  sent on unnamed, as on main. The JavaScript SDK `testPolicy` takes an
+  optional `policyName` and sends `policy_name` only when it is set, so
+  existing callers compile and post main's request shape. The gRPC
   `TestIAMPolicyRequest`, its daemon handler, the Go SDK `TestPolicyDomain`
   and `platformctl iam policy test` keep main's behaviour. A REST test that
   yields no decision now answers 500 with a fixed message; the upstream
