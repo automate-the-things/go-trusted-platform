@@ -332,7 +332,7 @@ func TestRunnerSelectionStepEnv(t *testing.T) {
 	for _, v := range []string{"HS: ${{ vars.CI_HOSTED_SHARE }}", "C1: ${{ vars.CI_SELF_HOSTED_BIGDISK }}", "C2: ${{ vars.CI_SELF_HOSTED_BIGDISK_DOCKER }}", "PRIVATE: ${{ github.event.repository.private }}", "OW: 90",
 		// ci-template v1.85.2 (this run's bigdisk-docker jobs): the count
 		// TestRunnerSelectionRunDCountsTheDockerJobs takes from the matrices.
-		"RUN_D: 11   # v1.85.2 CUSTOMIZE (go-trusted-platform)",
+		"RUN_D: 9   # v1.85.2 CUSTOMIZE (go-trusted-platform)",
 		// ci-template v1.64 (the hosted default) and v1.63 (main-only labels).
 		"POOL: ${{ vars.CI_RUNNER_POOL }}", "ML: ${{ vars.CI_MAIN_RUNNER_LABEL }}", "MLD: ${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}",
 		// ci-template v1.67 (the queue runner label).

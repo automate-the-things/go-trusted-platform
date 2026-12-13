@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// #3097: the race, fips and web-e2e jobs each restore and save a Go build
+// #3097: the race and fips jobs each restore and save a Go build
 // cache of their own class. A class saves once a UTC day from a push to main;
 // a proven push skips those jobs, so preflight's daily producer step
 // (gocache_producer) runs them on the first proven push of a day whose
