@@ -132,7 +132,7 @@ func testForeignTenantREST(t *testing.T, ctx context.Context) {
 	}
 	for _, tc := range cases {
 		got, respBody := restCall(t, ctx, client, tc.method, base+tc.path, tc.body)
-		require.Equal(t, tc.want, got, "%s: %s %s answered %s", tc.name, tc.method, tc.path, respBody)
+		require.Equal(t, tc.want, got, "%s: %s %s answered %s", tc.name, tc.method, tc.path, withheldBody(got, respBody))
 	}
 }
 
@@ -284,7 +284,7 @@ func TestForeignTenant_InviteOwnerRefused(t *testing.T) {
 			require.NoError(t, err)
 			path := "/api/v1/tenants/" + tenantID + "/initial-admin-invitation"
 			got, respBody := restCall(t, ctx, client, http.MethodPost, GetRESTEndpoint()+path, body)
-			require.Equal(t, http.StatusForbidden, got, "POST %s answered %s", path, respBody)
+			require.Equal(t, http.StatusForbidden, got, "POST %s answered %s", path, withheldBody(got, respBody))
 		}
 	})
 
