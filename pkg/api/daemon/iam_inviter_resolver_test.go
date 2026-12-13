@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
@@ -12,15 +13,24 @@ import (
 	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
 )
 
-// fakeInviterIAMClient answers only GetUserByEmail; every other IAMClient
-// method panics through the nil embedded interface.
+// fakeInviterIAMClient is the resolver's IAM lookup (inviterIAMLookup).
 type fakeInviterIAMClient struct {
-	restiam.IAMClient
 	user     *iamsdk.User
 	err      error
 	tenantID string
 	email    string
 	username string
+}
+
+// The daemon wires the QuicBaaS adapter in as the resolver's lookup, while the
+// REST handlers' IAMClient contract carries no username lookup (the resolver
+// declares its own narrow interface).
+var _ inviterIAMLookup = (*restiam.QuicBaaSIAMAdapter)(nil)
+
+func TestInviterIAMLookup_RESTContractUnchanged(t *testing.T) {
+	if _, ok := reflect.TypeOf((*restiam.IAMClient)(nil)).Elem().MethodByName("FindUserByUsername"); ok {
+		t.Fatal("restiam.IAMClient carries FindUserByUsername; the inviter lookup belongs to inviterIAMLookup")
+	}
 }
 
 func (f *fakeInviterIAMClient) FindUserByUsername(_ context.Context, tenantID, username string) (*iamsdk.User, error) {

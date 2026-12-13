@@ -53,7 +53,6 @@ type IAMClient interface {
 	CreateUser(ctx context.Context, tenantID string, req *iamsdk.CreateUserRequest) (*iamsdk.User, error)
 	GetUser(ctx context.Context, tenantID, userID string) (*iamsdk.User, error)
 	GetUserByEmail(ctx context.Context, tenantID, email string) (*iamsdk.User, error)
-	FindUserByUsername(ctx context.Context, tenantID, username string) (*iamsdk.User, error)
 	ListUsers(ctx context.Context, tenantID string, req *iamsdk.ListUsersRequest) (*iamsdk.ListUsersResponse, error)
 	UpdateUser(ctx context.Context, tenantID, userID string, req *iamsdk.UpdateUserRequest) (*iamsdk.User, error)
 	// SetUserRoles replaces the user's roles with the referenced ones (role
