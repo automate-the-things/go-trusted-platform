@@ -32,11 +32,13 @@ func TestUpdatePolicyChangesOnlyNamedFields(t *testing.T) {
 		wantDesc *string
 		wantPrio *int
 	}{
-		"description only": {body: `{"description":"reads only"}`, wantDesc: strPtr("reads only")},
-		"priority only":    {body: `{"priority":7}`, wantPrio: intPtr(7)},
-		"labels only":      {body: `{"labels":{"tier":"1"}}`},
-		"explicit zeros":   {body: `{"description":"","priority":0}`, wantDesc: strPtr(""), wantPrio: intPtr(0)},
-		"null is omitted":  {body: `{"description":null,"priority":null}`},
+		"description only":  {body: `{"description":"reads only"}`, wantDesc: strPtr("reads only")},
+		"priority only":     {body: `{"priority":7}`, wantPrio: intPtr(7)},
+		"labels only":       {body: `{"labels":{"tier":"1"}}`},
+		"explicit zeros":    {body: `{"description":"","priority":0}`, wantDesc: strPtr(""), wantPrio: intPtr(0)},
+		"null is omitted":   {body: `{"description":null,"priority":null}`},
+		"title-case zeros":  {body: `{"Description":"","Priority":0}`, wantDesc: strPtr(""), wantPrio: intPtr(0)},
+		"upper-case values": {body: `{"DESCRIPTION":"x","PRIORITY":3}`, wantDesc: strPtr("x"), wantPrio: intPtr(3)},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

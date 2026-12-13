@@ -14,7 +14,6 @@
 package iam
 
 import (
-	"bytes"
 	"encoding/json"
 	"time"
 )
@@ -217,26 +216,30 @@ type UpdatePolicyRequest struct {
 // UnmarshalJSON decodes the body and records which of description and
 // priority it names, so an explicit empty description or zero priority is
 // told apart from an omitted one.
+//
+// Description and priority decode into pointers of a wire struct, so their
+// presence follows the decoder's own key matching (case-insensitive, as for
+// every other field): "Priority":0 sets the priority as "priority":0 does.
 func (r *UpdatePolicyRequest) UnmarshalJSON(data []byte) error {
 	type plain UpdatePolicyRequest
-	var p plain
-	if err := json.Unmarshal(data, &p); err != nil {
+	var w struct {
+		*plain
+		Description *string `json:"description"`
+		Priority    *int32  `json:"priority"`
+	}
+	w.plain = (*plain)(r)
+	*r = UpdatePolicyRequest{}
+	if err := json.Unmarshal(data, &w); err != nil {
 		return err
 	}
-	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(data, &keys); err != nil {
-		return err
+	r.descriptionSet, r.prioritySet = w.Description != nil, w.Priority != nil
+	if w.Description != nil {
+		r.Description = *w.Description
 	}
-	p.descriptionSet = presentJSONValue(keys, "description")
-	p.prioritySet = presentJSONValue(keys, "priority")
-	*r = UpdatePolicyRequest(p)
+	if w.Priority != nil {
+		r.Priority = *w.Priority
+	}
 	return nil
-}
-
-// presentJSONValue reports whether keys holds key with a non-null value.
-func presentJSONValue(keys map[string]json.RawMessage, key string) bool {
-	v, ok := keys[key]
-	return ok && string(bytes.TrimSpace(v)) != "null"
 }
 
 // updatesDescription reports whether the update changes the description:
