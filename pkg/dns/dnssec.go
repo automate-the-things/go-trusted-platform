@@ -314,7 +314,6 @@ func (s *DNSSECService) validateKeyPair(pair *DNSSECKeyPair) error {
 	return rrsig.Sign(signer, []dns.RR{testRR})
 }
 
-
 // replaceKeyTagZero returns pair unchanged unless its DNSKEY has key tag 0.
 // Such a key is deleted from the store and a new key of the same type is
 // generated (with a non-zero tag) and returned with its signer.

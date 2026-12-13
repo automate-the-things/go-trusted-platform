@@ -136,7 +136,6 @@ func TestPrepareKeyRollover_RegeneratesAKeyWithKeyTagZero(t *testing.T) {
 	assert.Equal(t, 4, store.generated)
 }
 
-
 // storedZeroTagKeyStore hands back, for the key types in zero, a stored
 // DNSKEY whose key tag is 0 until that key is deleted, as a store holds a
 // key generated before generated keys were checked for tag 0.
