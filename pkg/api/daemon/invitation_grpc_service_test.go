@@ -278,17 +278,22 @@ func TestInvitationGRPCService_GetInvitation_CallerTenantEnforced(t *testing.T) 
 // invitations never receives an owner invitation's token: the owner
 // invitation minted by CreateInitialAdminInvitation lives in the same store,
 // so GetInvitation and ListInvitations return it without its token. An
-// ordinary invitation listed beside it keeps its token (the console's Copy
+// ordinary invitation listed beside it, admin role included, keeps its token (the console's Copy
 // Link builds the link from it).
 func TestInvitationGRPCService_ReadsOmitToken(t *testing.T) {
 	owner := newTestInvitation()
 	owner.Role = platformservice.DefaultTenantOwnerRole
+	owner.InitialAdmin = true
 	member := newTestInvitation()
 	member.ID = owner.ID + 1
 	member.Token = "member-token"
+	admin := newTestInvitation()
+	admin.ID = owner.ID + 2
+	admin.Role = platformservice.DefaultTenantOwnerRole
+	admin.Token = "admin-token"
 	fake := &fakeInvitationServicer{
 		getByIDResult: owner,
-		listResult:    []*entities.Invitation{owner, member},
+		listResult:    []*entities.Invitation{owner, member, admin},
 		createResult:  newTestInvitation(),
 	}
 	svc := NewInvitationGRPCService(logging.DefaultLogger(), fake)
@@ -306,11 +311,14 @@ func TestInvitationGRPCService_ReadsOmitToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListInvitations: %v", err)
 	}
-	if len(list.GetInvitations()) != 2 || list.GetInvitations()[0].GetToken() != "" {
+	if len(list.GetInvitations()) != 3 || list.GetInvitations()[0].GetToken() != "" {
 		t.Fatalf("ListInvitations: want the owner invitation with no token, got %v", list.GetInvitations())
 	}
 	if list.GetInvitations()[1].GetToken() != "member-token" {
 		t.Fatalf("ListInvitations: an ordinary invitation keeps its token, got %v", list.GetInvitations()[1])
+	}
+	if list.GetInvitations()[2].GetToken() != "admin-token" {
+		t.Fatalf("ListInvitations: an ordinary admin-role invitation keeps its token, got %v", list.GetInvitations()[2])
 	}
 
 	if owner.Token == "" {
