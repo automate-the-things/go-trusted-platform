@@ -191,12 +191,14 @@ func invitationToProto(inv *entities.Invitation) *platformv1.Invitation {
 }
 
 // invitationReadToProto converts inv for a read (GetInvitation,
-// ListInvitations): the token is a redeemable credential, owner invitations
-// included, so it is returned on issuance only and never to a reader of the
-// tenant's invitations.
+// ListInvitations). An owner invitation's token grants the tenant's owner
+// role, so it is returned on issuance only (CreateInitialAdminInvitation) and
+// never to a reader of the tenant's invitations. An ordinary invitation keeps
+// its token on reads: the console's Copy Link builds the invitation link from
+// the listed token.
 func invitationReadToProto(inv *entities.Invitation) *platformv1.Invitation {
 	out := invitationToProto(inv)
-	if out != nil {
+	if out != nil && inv.Role == platformservice.DefaultTenantOwnerRole {
 		out.Token = ""
 	}
 	return out
