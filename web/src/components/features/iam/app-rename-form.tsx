@@ -12,6 +12,11 @@ export interface AppRenameFormProps {
   saving: boolean;
   /** Called with the trimmed new name when Save is clicked. */
   onSave: (name: string) => void;
+  /**
+   * Set when the server answered a rename 501/503: the backend cannot
+   * rename apps here, so Save stays disabled with this reason.
+   */
+  unavailableReason?: string | undefined;
 }
 
 /** The server's op the rename Save button performs (#2054). */
@@ -21,7 +26,7 @@ export const UPDATE_APP_OP = 'PUT /api/v1/iam/tenants/{tenant}/apps/{id}';
  * AppRenameForm edits an IAM application's name. Save stays disabled
  * until the trimmed draft is non-empty and differs from the current name.
  */
-export function AppRenameForm({ name, saving, onSave }: AppRenameFormProps) {
+export function AppRenameForm({ name, saving, onSave, unavailableReason }: AppRenameFormProps) {
   const [draft, setDraft] = useState(name);
   const [prevName, setPrevName] = useState(name);
 
@@ -40,7 +45,7 @@ export function AppRenameForm({ name, saving, onSave }: AppRenameFormProps) {
       className="space-y-2"
       onSubmit={(e) => {
         e.preventDefault();
-        if (!unchanged && !saving) onSave(trimmed);
+        if (!unchanged && !saving && !unavailableReason) onSave(trimmed);
       }}
     >
       <Label htmlFor="app-rename-input">Application name</Label>
@@ -50,12 +55,17 @@ export function AppRenameForm({ name, saving, onSave }: AppRenameFormProps) {
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
         />
-        <Gated op={UPDATE_APP_OP}>
+        <Gated op={UPDATE_APP_OP} unavailableReason={unavailableReason}>
           <Button type="submit" disabled={unchanged || saving}>
             {saving ? 'Saving…' : 'Save'}
           </Button>
         </Gated>
       </div>
+      {unavailableReason && (
+        <p data-testid="app-rename-unavailable" className="text-sm text-muted-foreground">
+          {unavailableReason}
+        </p>
+      )}
     </form>
   );
 }

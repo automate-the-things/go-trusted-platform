@@ -1,8 +1,10 @@
 'use client';
 
+import { useState } from 'react';
 import { useParams, usePathname, useRouter } from 'next/navigation';
 import { ArrowLeft, Loader2, Trash2 } from 'lucide-react';
 import { resolveDynamicId } from '@/utils/dynamic-route';
+import { backendUnavailableReason, errorMessage } from '@/lib/backend-unavailable';
 import { useAuth } from '@/contexts/AuthContext';
 import { useIAM, useApi, useMutation, useToast } from '@/hooks';
 import { Button } from '@/components/ui/button';
@@ -74,6 +76,10 @@ export default function AppDetailClient() {
     },
   );
 
+  // Set only when the server answers 501/503 to a rename: the backend lacks
+  // App Update on this deployment, so Save stays disabled with the reason.
+  const [updateUnavailable, setUpdateUnavailable] = useState<string | undefined>(undefined);
+
   const updateMutation = useMutation(
     async (name: string) => {
       if (!tenantId) throw new Error('No tenant ID');
@@ -94,19 +100,28 @@ export default function AppDetailClient() {
         toast({ title: 'Application updated', variant: 'success' });
         // Show the app UpdateApp answered (the submitted name when the answer
         // carries none): a GetApp re-read can still return the old name.
-        const raw = updated as unknown as (AppWire & { app?: AppWire }) | null | undefined;
-        const returned: AppWire | null = raw?.app ?? raw ?? null;
+        // The SDK maps the server's reply to camelCase data.app.
+        const returned = updated?.app;
+        const newName = returned?.name || name;
         setApp((prev) => {
           const prevRaw = prev as unknown as (AppWire & { app?: AppWire }) | null | undefined;
           const current: AppWire = prevRaw?.app ?? prevRaw ?? {};
-          const next: AppWire = { ...current, ...returned, name: returned?.name || name };
+          const next: AppWire = { ...current, name: newName };
+          if (returned?.redirectUris?.length) next.redirectUris = returned.redirectUris;
+          if (returned?.grantTypes?.length) next.grantTypes = returned.grantTypes;
           return { app: next } as unknown as NonNullable<typeof prev>;
         });
       },
       onError: (err) => {
+        // A 501 or not-configured 503: the backend cannot rename apps on
+        // this deployment, so Save is held off with the server's words.
+        const reason = backendUnavailableReason(err);
+        if (reason) {
+          setUpdateUnavailable(reason);
+        }
         toast({
           title: 'Failed to update application',
-          description: err instanceof Error ? err.message : 'Unknown error',
+          description: errorMessage(err),
           variant: 'destructive',
         });
       },
@@ -207,7 +222,10 @@ export default function AppDetailClient() {
           <AppRenameForm
             name={a?.name ?? ''}
             saving={updateMutation.isLoading}
-            onSave={(name) => updateMutation.mutate(name)}
+            unavailableReason={updateUnavailable}
+            onSave={(name) => {
+              if (!updateUnavailable) updateMutation.mutate(name);
+            }}
           />
           {a?.created_at && (
             <div className="text-xs text-muted-foreground">

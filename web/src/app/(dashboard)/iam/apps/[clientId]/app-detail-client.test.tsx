@@ -161,4 +161,39 @@ describe("AppDetailClient Save", () => {
     );
     expect(screen.getByText("old-name")).toBeTruthy();
   });
+
+  // A 501 means the backend cannot rename apps here: Save is held off with
+  // the server's reason, the toast carries the server's message, and a
+  // second submit sends nothing.
+  it("disables Save with the server's reason after a 501 and sends no second PUT", async () => {
+    iam.updateApp.mockResolvedValueOnce({
+      success: false,
+      error: { code: "UNIMPLEMENTED", message: "app update not supported", status: 501 },
+    } as unknown as Awaited<ReturnType<typeof iam.updateApp>>);
+    render(<AppDetailClient />);
+    await screen.findByText("old-name");
+
+    fireEvent.change(screen.getByLabelText("Application name"), {
+      target: { value: "new-name" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(toastResult.toast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Failed to update application",
+          description: "app update not supported",
+        }),
+      ),
+    );
+    const save = await screen.findByRole("button", { name: "Save" });
+    await waitFor(() => expect(save.getAttribute("data-integration-gap")).toBe("true"));
+    expect((save as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("app-rename-unavailable").textContent).toContain("app update not supported");
+
+    fireEvent.click(save);
+    const form = save.closest("form");
+    if (form) fireEvent.submit(form);
+    expect(iam.updateApp).toHaveBeenCalledTimes(1);
+  });
 });

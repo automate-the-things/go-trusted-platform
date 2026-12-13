@@ -51,4 +51,24 @@ describe('AppRenameForm', () => {
     fireEvent.change(input, { target: { value: 'billing' } });
     expect((screen.getByRole('button', { name: /sav/i }) as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it('holds Save off with the unavailable reason and never calls onSave', () => {
+    const onSave = vi.fn();
+    render(
+      <AppRenameForm
+        name="portal"
+        saving={false}
+        onSave={onSave}
+        unavailableReason="app update not supported (HTTP 501)"
+      />,
+    );
+    fireEvent.change(screen.getByLabelText(/application name/i), { target: { value: 'billing' } });
+    const save = screen.getByRole('button', { name: /save/i });
+    expect((save as HTMLButtonElement).disabled).toBe(true);
+    expect(save.getAttribute('data-integration-gap')).toBe('true');
+    expect(screen.getByTestId('app-rename-unavailable').textContent).toBe('app update not supported (HTTP 501)');
+    const form = save.closest('form');
+    if (form) fireEvent.submit(form);
+    expect(onSave).not.toHaveBeenCalled();
+  });
 });
