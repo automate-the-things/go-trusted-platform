@@ -220,6 +220,14 @@ function toAppResponse(res: ApiResponse<IAMAppResponse>): ApiResponse<IAMAppResp
 export const MISSING_POLICY_DECISION = 'MISSING_POLICY_DECISION';
 
 /**
+ * ApiResponse error code validatePolicy returns when the server answered
+ * success with a reply that is not a validation result: no boolean valid,
+ * errors that are not a list of strings, or a valid answer that lists
+ * errors. Such a reply must never be shown as a valid policy.
+ */
+export const MALFORMED_POLICY_VALIDATION = 'MALFORMED_POLICY_VALIDATION';
+
+/**
  * ApiResponse error code rotateAppSecret returns when the server answered
  * success but delivered no usable replacement secret. The rotation may still
  * have happened server-side, so the caller must not retry blindly.
@@ -626,7 +634,9 @@ export class IAMService extends BaseService {
    */
   async createPolicy(request: CreateIAMPolicyRequest): Promise<ApiResponse<IAMPolicyResponse>> {
     // POST /v1/iam/tenants/{tenantId}/policies: the body is the snake_case
-    // CreatePolicyRequest the server decodes (spec_yaml is required).
+    // CreatePolicyRequest the server decodes (spec_yaml is required). A spec
+    // as listPolicies returns it (base64) is sent as its YAML text, so a
+    // listed policy can be passed straight back.
     const res = await this.client.post<IAMPolicyResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies`),
       {
@@ -634,7 +644,7 @@ export class IAMService extends BaseService {
         name: request.name,
         description: request.description,
         priority: request.priority,
-        spec_yaml: request.specYaml,
+        spec_yaml: decodeIAMPolicySpec(request.specYaml),
         labels: request.labels,
       }
     );
@@ -682,7 +692,8 @@ export class IAMService extends BaseService {
         tenant_id: request.tenantId,
         description: request.description,
         priority: request.priority,
-        spec_yaml: request.specYaml,
+        // A listed (base64) spec is sent as its YAML text, as in create.
+        spec_yaml: request.specYaml === undefined ? undefined : decodeIAMPolicySpec(request.specYaml),
         labels: request.labels,
       }
     );
@@ -703,10 +714,38 @@ export class IAMService extends BaseService {
    * the snake_case body the server decodes ({tenant_id, spec_yaml}).
    */
   async validatePolicy(request: ValidateIAMPolicyRequest): Promise<ApiResponse<ValidateIAMPolicyResponse>> {
-    return this.client.post<ValidateIAMPolicyResponse>(
+    const res = await this.client.post<ValidateIAMPolicyResponse>(
       this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/policies/validate`),
-      { tenant_id: request.tenantId, spec_yaml: request.specYaml }
+      { tenant_id: request.tenantId, spec_yaml: decodeIAMPolicySpec(request.specYaml) }
     );
+    // A failed reply carries no result to check: pass it through.
+    if (!res.success) {
+      return res;
+    }
+    // Every success is checked: a reply without a boolean valid, with
+    // errors that are not strings, or valid with errors listed is not a
+    // validation result, and is reported rather than shown as valid.
+    const raw = (res.data !== null && typeof res.data === 'object' ? res.data : {}) as Record<string, unknown>;
+    const errors = raw.errors ?? [];
+    const malformed = (message: string) =>
+      errorResponse<ValidateIAMPolicyResponse>({ code: MALFORMED_POLICY_VALIDATION, message });
+    if (typeof raw.valid !== 'boolean') {
+      return malformed('policy validation response carries no valid decision');
+    }
+    if (!Array.isArray(errors) || !errors.every((e) => typeof e === 'string')) {
+      return malformed('policy validation response errors are not a list of strings');
+    }
+    if (raw.valid && errors.length > 0) {
+      return malformed('policy validation response is valid but lists errors');
+    }
+    const data: ValidateIAMPolicyResponse = {
+      valid: raw.valid,
+      timestamp: typeof raw.timestamp === 'string' ? raw.timestamp : '',
+    };
+    if (errors.length > 0) {
+      data.errors = errors as string[];
+    }
+    return { ...res, data };
   }
 
   /**

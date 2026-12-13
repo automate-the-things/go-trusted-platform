@@ -10,6 +10,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   IAMService,
+  MALFORMED_POLICY_VALIDATION,
   MISSING_POLICY_DECISION,
 } from '../iam-service.js';
 import type { ApiClient } from '../../client/api-client.js';
@@ -53,6 +54,35 @@ describe('IAMService policy validate/test wire', () => {
       tenant_id: 't/1',
       spec_yaml: 'a: b',
     });
+  });
+
+  it('validatePolicy returns a well-formed result', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({
+      success: true,
+      data: { valid: false, errors: ['rule 1 has unknown field "x"'], timestamp: 'now' },
+    });
+    const res = await service.validatePolicy({ tenantId: 't1', specYaml: 'a: b' });
+    expect(res.success).toBe(true);
+    expect(res.data).toEqual({ valid: false, errors: ['rule 1 has unknown field "x"'], timestamp: 'now' });
+
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { valid: true } });
+    const ok = await service.validatePolicy({ tenantId: 't1', specYaml: 'a: b' });
+    expect(ok.data).toEqual({ valid: true, timestamp: '' });
+  });
+
+  it.each([
+    ['an empty body', {}],
+    ['null', null],
+    ['a string valid', { valid: 'true' }],
+    ['errors that are not a list', { valid: false, errors: 'bad' }],
+    ['errors that are not strings', { valid: false, errors: [{ message: 'bad' }] }],
+    ['valid with errors listed', { valid: true, errors: ['rule 1 is not a mapping'] }],
+  ])('validatePolicy never reports %s as a valid policy', async (_name, data) => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data });
+    const res = await service.validatePolicy({ tenantId: 't1', specYaml: 'a: b' });
+    expect(res.success).toBe(false);
+    expect(res.data).toBeUndefined();
+    expect(res.error?.code).toBe(MALFORMED_POLICY_VALIDATION);
   });
 
   it('testPolicy posts the snake_case test request', async () => {

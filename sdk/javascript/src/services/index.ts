@@ -59,6 +59,7 @@ export { GatewayService } from './gateway-service.js';
 export {
   IAMService,
   decodeIAMPolicySpec,
+  MALFORMED_POLICY_VALIDATION,
   MISSING_POLICY_DECISION,
   MISSING_ROTATED_SECRET,
 } from './iam-service.js';

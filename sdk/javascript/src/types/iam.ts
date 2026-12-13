@@ -581,7 +581,8 @@ export interface IAMPolicy {
    * Policy spec. getPolicy, createPolicy and updatePolicy return it as plain
    * YAML text. listPolicies returns it as the list route sends it: the spec
    * bytes base64-encoded (YAML text from a transport that sends text);
-   * decodeIAMPolicySpec turns either into the YAML text.
+   * decodeIAMPolicySpec turns either into the YAML text. createPolicy,
+   * updatePolicy and validatePolicy accept either form and send the YAML.
    */
   specYaml: string;
   /** Labels */
@@ -604,7 +605,7 @@ export interface CreateIAMPolicyRequest {
   description?: string;
   /** Priority */
   priority?: number;
-  /** Policy spec as plain YAML text (not base64); the server parses it as YAML */
+  /** Policy spec as YAML text, or base64 of it as listPolicies returns it; the server gets the YAML */
   specYaml: string;
   /** Labels */
   labels?: Record<string, string>;
@@ -644,7 +645,7 @@ export interface UpdateIAMPolicyRequest {
   description?: string;
   /** Updated priority */
   priority?: number;
-  /** Updated policy spec as plain YAML text (not base64); the server parses it as YAML */
+  /** Updated policy spec as YAML text, or base64 of it as listPolicies returns it; the server gets the YAML */
   specYaml?: string;
   /** Updated labels */
   labels?: Record<string, string>;
@@ -666,7 +667,7 @@ export interface DeleteIAMPolicyRequest {
 export interface ValidateIAMPolicyRequest {
   /** Tenant ID */
   tenantId: string;
-  /** Policy spec as plain YAML text (not base64); the server parses it as YAML */
+  /** Policy spec as YAML text, or base64 of it as listPolicies returns it; the server gets the YAML */
   specYaml: string;
 }
 

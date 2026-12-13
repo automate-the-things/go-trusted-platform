@@ -74,6 +74,31 @@ describe('IAMService.listPolicies spec contract', () => {
     );
   });
 
+  it('round-trips: a listed spec passed straight to createPolicy posts the plain YAML', async () => {
+    listing([{ name: 'p1', tenantId: 't1', priority: 3, specYaml: b64(SPEC) }]);
+    const res = await service.listPolicies({ tenantId: 't1' });
+    const listed = res.data?.policies[0];
+    if (!listed) {
+      throw new Error('no policy listed');
+    }
+    await service.createPolicy({ tenantId: 't1', name: 'p1-copy', priority: listed.priority, specYaml: listed.specYaml });
+    expect(mockClient.post).toHaveBeenCalledWith(
+      '/v1/iam/tenants/t1/policies',
+      expect.objectContaining({ spec_yaml: SPEC })
+    );
+    await service.validatePolicy({ tenantId: 't1', specYaml: listed.specYaml });
+    expect(mockClient.post).toHaveBeenLastCalledWith(
+      '/v1/iam/tenants/t1/policies/validate',
+      { tenant_id: 't1', spec_yaml: SPEC }
+    );
+    vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: {} });
+    await service.updatePolicy({ tenantId: 't1', policyName: 'p1', specYaml: listed.specYaml });
+    expect(mockClient.put).toHaveBeenCalledWith(
+      '/v1/iam/tenants/t1/policies/p1',
+      expect.objectContaining({ spec_yaml: SPEC })
+    );
+  });
+
   it('passes a failed listing through untouched', async () => {
     vi.mocked(mockClient.get).mockResolvedValue({
       success: false,
