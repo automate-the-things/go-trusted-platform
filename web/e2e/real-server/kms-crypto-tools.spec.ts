@@ -114,10 +114,23 @@ async function createKey(sdk: PlatformClient, prefix: string, usage: Usage[], ma
   return name;
 }
 
-/** Deletes the keys a test created. */
+/**
+ * Deletes the keys a test created and fails teardown when any deletion
+ * failed (a refusal or a thrown error), naming each key left behind, so a
+ * test never passes while it leaks keys into the server.
+ */
 async function deleteKeys(sdk: PlatformClient, made: string[]): Promise<void> {
+  const failed: string[] = [];
   for (const keyId of made) {
-    await sdk.kms.deleteKey({ keyId, force: true }).catch(() => undefined);
+    try {
+      const res = await sdk.kms.deleteKey({ keyId, force: true });
+      if (!res.success) failed.push(`${keyId}: ${JSON.stringify(res.error)}`);
+    } catch (err) {
+      failed.push(`${keyId}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  if (failed.length > 0) {
+    throw new Error(`teardown: ${failed.length} key deletion(s) failed:\n${failed.join('\n')}`);
   }
 }
 
