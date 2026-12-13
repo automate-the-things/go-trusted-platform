@@ -229,6 +229,9 @@ func (s *ProfileService) saveValidated(ctx context.Context, profile *entities.De
 	if err := profile.ValidateDICEFields(); err != nil {
 		return err
 	}
+	if err := profile.ValidateDeviceClass(); err != nil {
+		return err
+	}
 	// A profile written armed for first use (a seed, a reseed, an admin
 	// re-arm) gives back any earlier claim on its first-use pin key, so the
 	// next EK to present itself can be pinned. The claim is released before
@@ -353,6 +356,10 @@ func (s *ProfileService) Update(ctx context.Context, profile *entities.DevicePro
 	// values, and a supplied value replaces them.
 	if profile.DICEDeviceID == "" {
 		profile.DICEDeviceID = existing.DICEDeviceID
+	}
+	// The device class (#1095) follows the same omission rule.
+	if profile.DeviceClass == "" {
+		profile.DeviceClass = existing.DeviceClass
 	}
 	if profile.GoldenFWHash == "" {
 		profile.GoldenFWHash = existing.GoldenFWHash
@@ -634,7 +641,8 @@ func (s *ProfileService) UnassignFromDevice(ctx context.Context, profileID uint6
 	profile.EKCert = ""
 	// The DICE device id binds the profile to one device like the EK serial
 	// does; a detached profile must not resolve by it. The golden FWHash
-	// describes the firmware build, not the device, so it stays.
+	// describes the firmware build, not the device, so it stays, as does
+	// the device class (the board family).
 	profile.DICEDeviceID = ""
 	profile.Assigned = false
 	profile.AssignedAt = time.Time{}
