@@ -33,6 +33,7 @@ import (
 
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/jeremyhahn/go-trusted-platform/kubernetes/reader"
@@ -80,13 +81,17 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	meta, err := metadata.NewForConfig(cfg)
+	if err != nil {
+		return err
+	}
 	lists, err := reader.Discover(disc)
 	if err != nil {
 		return err
 	}
 	gvrs := reader.Resources(lists, *namespace != "")
 	out := bufio.NewWriter(stdout)
-	if err := reader.Read(ctx, dyn, gvrs, *namespace, out); err != nil {
+	if err := reader.Read(ctx, dyn, meta, gvrs, *namespace, out); err != nil {
 		return err
 	}
 	return out.Flush()
