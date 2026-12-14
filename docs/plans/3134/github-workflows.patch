@@ -1,0 +1,230 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 9996ef498d..69f46f37fe 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -1916,6 +1916,7 @@ jobs:
+       - name: Publish the toolchain image when the registry lacks its hash
+         env:
+           IN_IMAGE_NETWORK: bridge   # v1.42: the scan reads the trivy database
++          TOOLS_FETCH: 1   # #3134: the publisher builds the tools image it publishes
+         run: |
+           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
+             for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+@@ -2027,12 +2028,13 @@ jobs:
+         if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.77
+         env:
+           HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
++          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # #3134: the tools image
+         run: |
+           # v1.85.0: the run resolved or built its one toolchain image; on a
+           # GitHub-hosted runner a job that could not take it fails and never
+           # builds a second copy. A pool runner builds from its host's cache
+           # (ruling 862: no artifact over the WAN).
+-          if [ -n "$HANDED_OVER" ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
++          if [ -n "$HANDED_OVER" ]; then
+             echo "::error::this run handed over the toolchain image ($HANDED_OVER) and this job could not take it; no job builds a second copy"
+             exit 1
+           fi
+@@ -2045,10 +2047,27 @@ jobs:
+           if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
+             bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
+           fi
++          # #3134: trivy and govulncheck come from main's tools image (keyed
++          # by scripts/tool-pins.sh); a pool runner without it fails here,
++          # naming the key, and never fetches them from github.com.
++          scripts/ci-image-cache.sh pull tools || [ "$RUNNER_ENVIRONMENT" = github-hosted ] ||
++            { echo "::error::no published tools image $(make -s tools-image) for this scripts/tool-pins.sh; a pool runner never fetches trivy or govulncheck from the internet (#3134)"; exit 1; }
+           make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+           rm -f "$RUNNER_TEMP/gomodauth.env"
+           echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+ 
++      # #3134: the module cache volume of this go.sum set, filled once per
++      # host before the first build step. On a pool runner it comes from
++      # main's published copy (scripts/ci-image-cache.sh pull mod, the log
++      # names the LAN source) and a miss fails naming the key; it is never
++      # filled from proxy.golang.org (scripts/in-toolchain-image.sh v7).
++      - name: Fill the module cache volume
++        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
++        env:
++          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}
++          IN_IMAGE_MEMORY: 4g   # go mod download or the tar fill
++        run: scripts/in-toolchain-image.sh --modcache-volume "$TOOLCHAIN_IMAGE" >/dev/null
++
+       # Ruling 901: the images the job built or pulled carry no private address in their history or
+       # config, checked after the build and before any use, on every runner kind.
+       - name: Check the images carry no private address
+@@ -2178,9 +2197,10 @@ jobs:
+         if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.77
+         env:
+           HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
++          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # #3134: the tools image
+         run: |
+           # As the lint job's (see there): a hosted job never builds a second copy.
+-          if [ -n "$HANDED_OVER" ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
++          if [ -n "$HANDED_OVER" ]; then
+             echo "::error::this run handed over the toolchain image ($HANDED_OVER) and this job could not take it; no job builds a second copy"
+             exit 1
+           fi
+@@ -2192,10 +2212,27 @@ jobs:
+           if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
+             bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
+           fi
++          # #3134: trivy and govulncheck come from main's tools image (keyed
++          # by scripts/tool-pins.sh); a pool runner without it fails here,
++          # naming the key, and never fetches them from github.com.
++          scripts/ci-image-cache.sh pull tools || [ "$RUNNER_ENVIRONMENT" = github-hosted ] ||
++            { echo "::error::no published tools image $(make -s tools-image) for this scripts/tool-pins.sh; a pool runner never fetches trivy or govulncheck from the internet (#3134)"; exit 1; }
+           make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+           rm -f "$RUNNER_TEMP/gomodauth.env"
+           echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+ 
++      # #3134: the module cache volume of this go.sum set, filled once per
++      # host before the first build step. On a pool runner it comes from
++      # main's published copy (scripts/ci-image-cache.sh pull mod, the log
++      # names the LAN source) and a miss fails naming the key; it is never
++      # filled from proxy.golang.org (scripts/in-toolchain-image.sh v7).
++      - name: Fill the module cache volume
++        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
++        env:
++          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}
++          IN_IMAGE_MEMORY: 4g   # go mod download or the tar fill
++        run: scripts/in-toolchain-image.sh --modcache-volume "$TOOLCHAIN_IMAGE" >/dev/null
++
+       # Ruling 901, as the lint job's.
+       - name: Check the images carry no private address
+         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+@@ -2322,9 +2359,10 @@ jobs:
+         if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.77
+         env:
+           HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
++          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # #3134: the tools image
+         run: |
+           # As the lint job's (see there): a hosted job never builds a second copy.
+-          if [ -n "$HANDED_OVER" ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
++          if [ -n "$HANDED_OVER" ]; then
+             echo "::error::this run handed over the toolchain image ($HANDED_OVER) and this job could not take it; no job builds a second copy"
+             exit 1
+           fi
+@@ -2336,10 +2374,27 @@ jobs:
+           if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
+             bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
+           fi
++          # #3134: trivy and govulncheck come from main's tools image (keyed
++          # by scripts/tool-pins.sh); a pool runner without it fails here,
++          # naming the key, and never fetches them from github.com.
++          scripts/ci-image-cache.sh pull tools || [ "$RUNNER_ENVIRONMENT" = github-hosted ] ||
++            { echo "::error::no published tools image $(make -s tools-image) for this scripts/tool-pins.sh; a pool runner never fetches trivy or govulncheck from the internet (#3134)"; exit 1; }
+           make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+           rm -f "$RUNNER_TEMP/gomodauth.env"
+           echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+ 
++      # #3134: the module cache volume of this go.sum set, filled once per
++      # host before the first build step. On a pool runner it comes from
++      # main's published copy (scripts/ci-image-cache.sh pull mod, the log
++      # names the LAN source) and a miss fails naming the key; it is never
++      # filled from proxy.golang.org (scripts/in-toolchain-image.sh v7).
++      - name: Fill the module cache volume
++        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
++        env:
++          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}
++          IN_IMAGE_MEMORY: 4g   # go mod download or the tar fill
++        run: scripts/in-toolchain-image.sh --modcache-volume "$TOOLCHAIN_IMAGE" >/dev/null
++
+       # Ruling 901, as the lint job's.
+       - name: Check the images carry no private address
+         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+@@ -2450,9 +2505,10 @@ jobs:
+         if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.77
+         env:
+           HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
++          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # #3134: the tools image
+         run: |
+           # As the lint job's (see there): a hosted job never builds a second copy.
+-          if [ -n "$HANDED_OVER" ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
++          if [ -n "$HANDED_OVER" ]; then
+             echo "::error::this run handed over the toolchain image ($HANDED_OVER) and this job could not take it; no job builds a second copy"
+             exit 1
+           fi
+@@ -2464,10 +2520,27 @@ jobs:
+           if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
+             bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
+           fi
++          # #3134: trivy and govulncheck come from main's tools image (keyed
++          # by scripts/tool-pins.sh); a pool runner without it fails here,
++          # naming the key, and never fetches them from github.com.
++          scripts/ci-image-cache.sh pull tools || [ "$RUNNER_ENVIRONMENT" = github-hosted ] ||
++            { echo "::error::no published tools image $(make -s tools-image) for this scripts/tool-pins.sh; a pool runner never fetches trivy or govulncheck from the internet (#3134)"; exit 1; }
+           make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+           rm -f "$RUNNER_TEMP/gomodauth.env"
+           echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+ 
++      # #3134: the module cache volume of this go.sum set, filled once per
++      # host before the first build step. On a pool runner it comes from
++      # main's published copy (scripts/ci-image-cache.sh pull mod, the log
++      # names the LAN source) and a miss fails naming the key; it is never
++      # filled from proxy.golang.org (scripts/in-toolchain-image.sh v7).
++      - name: Fill the module cache volume
++        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
++        env:
++          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}
++          IN_IMAGE_MEMORY: 4g   # go mod download or the tar fill
++        run: scripts/in-toolchain-image.sh --modcache-volume "$TOOLCHAIN_IMAGE" >/dev/null
++
+       # Ruling 901, as the lint job's.
+       - name: Check the images carry no private address
+         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+@@ -3156,7 +3229,17 @@ jobs:
+         env:
+           GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}
+           IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
+-        run: scripts/ci-image-cache.sh pull toolchain || make docker-build-toolchain
++        run: |
++          # #3134: a handed-over ref is pulled or the step fails naming it; only a
++          # run with no handed-over image builds, its trivy and govulncheck from
++          # main's tools image, so a pool runner never fetches from github.com.
++          scripts/ci-image-cache.sh pull toolchain && exit 0
++          if [ -n "$IMAGE_REF" ]; then
++            echo "::error::the handed-over toolchain image $IMAGE_REF could not be pulled; this job does not rebuild it (#3134)"; exit 1
++          fi
++          scripts/ci-image-cache.sh pull tools || [ "$RUNNER_ENVIRONMENT" = github-hosted ] ||
++            { echo "::error::no published tools image $(make -s tools-image) for this scripts/tool-pins.sh (#3134)"; exit 1; }
++          make docker-build-toolchain
+ 
+       - name: Lease the integration image
+         id: build
+@@ -4607,3 +4690,4 @@ jobs:
+     with:
+       needs: ${{ toJSON(needs) }}
+       gate-job: ci-gate
++
+diff --git a/.github/workflows/toolchain-image.yml b/.github/workflows/toolchain-image.yml
+index a171692f09..5804ce7937 100644
+--- a/.github/workflows/toolchain-image.yml
++++ b/.github/workflows/toolchain-image.yml
+@@ -1,4 +1,7 @@
+-# toolchain-image: v2 (ci-template v1.81, 2026-12-04, Tenant Agent order
++# toolchain-image: v3 (#3134): the publish job also publishes the tools
++# image (ci-tools, keyed by scripts/tool-pins.sh) and the Go module cache
++# (ci-mod, keyed per go.sum set) that pool runners pull over the LAN.
++# v2 (ci-template v1.81, 2026-12-04, Tenant Agent order
+ # 12:40Z): every publish run on main calls failure-issue.yml v1 from the new
+ # `failure-issue` job: a failed publish opens or updates the workflow's ONE
+ # issue, labelled `main-fix` and `task:ready`, on the milestone "Dev
+@@ -68,7 +71,16 @@ jobs:
+             for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+               if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
+             done )
+-          scripts/ci-image-cache.sh publish MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
++          scripts/ci-image-cache.sh publish toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
++          # v3 (#3134): the tools image (trivy and govulncheck, keyed by
++          # scripts/tool-pins.sh) and the module cache of this go.sum set
++          # (keyed as the volume go-trusted-platform-ci-mod-<key>), published
++          # here once so a pool runner never fetches them from the internet.
++          # Both scan and fill in the toolchain image, so it is in the daemon.
++          tc=$(make -s toolchain-image)
++          docker image inspect "$tc" >/dev/null 2>&1 || scripts/ci-image-cache.sh pull toolchain
++          scripts/ci-image-cache.sh publish tools
++          scripts/ci-image-cache.sh publish mod MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+ 
+       - name: Tear down
+         if: always()

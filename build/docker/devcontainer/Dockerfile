@@ -1,8 +1,10 @@
 # go-trusted-platform devcontainer: one Dockerfile, the shipped stages built
 # FROM base-os (handbook devcontainer.md §1).
 #
-#   tools        build-only: govulncheck and trivy, built or downloaded into /out;
-#                swag (integration only) into /out-integration
+#   tools        build-only: govulncheck and trivy, built or downloaded into /out,
+#                published as the tools image (tools-image); never built by the
+#                toolchain target, which copies them from the toolsbin context
+#   swag         build-only: swag (integration only) into /out-integration
 #   modules      build-only: the module caches of the root module, sdk/go and
 #                the build/tools-src tool modules, fetched with the forge
 #                credentials
@@ -49,24 +51,26 @@ ARG GO_IMAGE
 # BuildKit records in the image history and config.
 
 # ---------------------------------------------------------------------------
+# tools: govulncheck and trivy, fetched from the internet (proxy.golang.org and
+# github.com). Only `make docker-build-tools` builds this stage, into the
+# content-addressed tools image go-trusted-platform-ci-tools:<hash of
+# scripts/tool-pins.sh> (stage tools-image), which a GitHub-hosted runner
+# publishes once per pin set (toolchain-image.yml, scripts/ci-image-cache.sh
+# publish tools). The toolchain target never builds it (#3134): a pool
+# runner's toolchain build took trivy from github.com at run time and a WAN
+# fault evicted a merge group. golangci-lint, actionlint and gosec are not
+# here: the Makefile builds each from its build/tools-src module, whose cache
+# the modules stage downloads.
 FROM ${GO_IMAGE} AS tools
 ARG TARGETARCH
 ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOBIN=/out
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
-# swag builds from its build/tools-src module: `go install swag@version` would
-# link the stale dependencies swag's own go.mod requires, which the image's
-# trivy gate reports (#933). golangci-lint, actionlint and gosec are not here:
-# the Makefile builds each from its build/tools-src module, whose cache the
-# modules stage downloads.
-COPY build/tools-src/swag/ /tmp/tools-src/swag/
 RUN --mount=type=secret,id=goproxy \
     set -eu; \
     GO_BUILD_PROXY="$(cat /run/secrets/goproxy 2>/dev/null || :)"; \
     GOPROXY="${GO_BUILD_PROXY:-https://proxy.golang.org}"; export GOPROXY; \
     . /tmp/tool-pins.sh; \
     go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"; \
-    go build -C /tmp/tools-src/swag -mod=readonly -trimpath \
-      -o /out-integration/swag github.com/swaggo/swag/cmd/swag; \
     case "${TARGETARCH:-amd64}" in \
       amd64) arch=64bit; sum="${TRIVY_SHA256_LINUX_AMD64}" ;; \
       arm64) arch=ARM64; sum="${TRIVY_SHA256_LINUX_ARM64}" ;; \
@@ -79,6 +83,30 @@ RUN --mount=type=secret,id=goproxy \
     sha256sum -c /tmp/trivy.sha256; \
     tar -xzf "/tmp/${f}" -C /out trivy; \
     rm -f "/tmp/${f}"
+
+# The published tools image: the two binaries alone, at /out.
+FROM scratch AS tools-image
+COPY --from=tools /out/ /out/
+
+# toolsbin: the directory of the tools image's binaries, which the Makefile
+# passes as the named build context toolsbin (`--build-context
+# toolsbin=<dir>`, extracted from go-trusted-platform-ci-tools:<hash>). Empty
+# here, so a toolchain build without it fails at its COPY, naming the files,
+# and never fetches them.
+FROM scratch AS toolsbin
+
+# swag (integration only) builds from its build/tools-src module: `go install
+# swag@version` would link the stale dependencies swag's own go.mod requires,
+# which the image's trivy gate reports (#933).
+FROM ${GO_IMAGE} AS swag
+ENV GOTOOLCHAIN=local CGO_ENABLED=0
+COPY build/tools-src/swag/ /tmp/tools-src/swag/
+RUN --mount=type=secret,id=goproxy \
+    set -eu; \
+    GO_BUILD_PROXY="$(cat /run/secrets/goproxy 2>/dev/null || :)"; \
+    GOPROXY="${GO_BUILD_PROXY:-https://proxy.golang.org}"; export GOPROXY; \
+    go build -C /tmp/tools-src/swag -mod=readonly -trimpath \
+      -o /out-integration/swag github.com/swaggo/swag/cmd/swag
 
 # ---------------------------------------------------------------------------
 # github.com/jeremyhahn/* modules resolve from the forge through git, which the
@@ -208,7 +236,8 @@ RUN set -eu; \
     apt-get install -y --no-install-recommends bash curl jq shellcheck; \
     rm -rf /var/lib/apt/lists/*; \
     git config --system --add safe.directory '*'
-COPY --from=tools /out/ /usr/local/bin/
+# trivy and govulncheck from the tools image (#3134), never fetched here.
+COPY --from=toolsbin /trivy /govulncheck /usr/local/bin/
 WORKDIR /src
 USER dev:dev
 
@@ -332,7 +361,7 @@ RUN echo "=== Installation Verification ===" && \
     echo "cryptsetup: $(cryptsetup --version)"
 
 # swag generates the Swagger/OpenAPI docs.
-COPY --from=tools /out-integration/swag /go/bin/swag
+COPY --from=swag /out-integration/swag /go/bin/swag
 COPY build/docker/devcontainer/swtpm-provision.sh /usr/local/lib/devcontainer/swtpm-provision.sh
 COPY build/docker/devcontainer/wait-for.sh /usr/local/lib/devcontainer/wait-for.sh
 COPY build/docker/devcontainer/entrypoint.sh /usr/local/bin/entrypoint.sh

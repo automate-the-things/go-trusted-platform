@@ -1,4 +1,14 @@
 #!/usr/bin/env bash
+# ci-image-cache.sh v10 (#3134): two more families on github.com, so a pool
+# job reaches no internet host at run time. `tools`
+# (ghcr.io/<repo>/ci-tools, `make -s tools-image`, keyed by
+# scripts/tool-pins.sh): trivy and govulncheck, which a pool toolchain build
+# copies (docker-build-toolchain's toolsbin context) instead of fetching from
+# github.com. `mod` (ghcr.io/<repo>/ci-mod, `make -s mod-image`, keyed as
+# in-toolchain-image.sh's module cache volume): the Go module cache of one
+# go.sum set, which fills a pool host's cold volume instead of
+# proxy.golang.org. Both are published from main only, by
+# toolchain-image.yml on a GitHub-hosted runner, as the toolchain image.
 # ci-image-cache.sh v9 (#3080): adds `scan [toolchain|it]`, the trivy scan
 # publish runs, alone, on the daemon's image (a pull request that changes a
 # package file or the Node pin runs it on the integration image); publish
@@ -164,9 +174,9 @@ trivy_scan() {
 ghcr() {
   # cfg is script-level: the EXIT trap reads it after this function unwinds
   # (v7; a local cfg ended every failure in `cfg: unbound variable`).
-  local cmd=${1:-} fam=toolchain local_tag repo path hash tag ref digest want got try
+  local cmd=${1:-} fam=toolchain local_tag repo pkg path hash tag ref digest want got try tc vol
   [ $# -gt 0 ] && shift
-  case ${1:-} in toolchain|it) fam=$1; shift ;; esac
+  case ${1:-} in toolchain|it|tools|mod) fam=$1; shift ;; esac
   local_tag=$(make -s "$fam-image") || die "make -s $fam-image failed"
   case $local_tag in
     *:*) ;;
@@ -174,7 +184,13 @@ ghcr() {
   esac
   repo=${GITHUB_REPOSITORY:-}
   [ -n "$repo" ] || die "GITHUB_REPOSITORY is not set"
-  path="$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')/$([ "$fam" = it ] && echo ci-it || echo toolchain)"
+  case $fam in
+    it) pkg=ci-it ;;
+    tools) pkg=ci-tools ;;
+    mod) pkg=ci-mod ;;
+    *) pkg=toolchain ;;
+  esac
+  path="$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')/$pkg"
   hash=$(content_hash "$fam" "$local_tag") || exit 1
   # The ONE tag every event class reads, and only main writes.
   tag="$hash-main"
@@ -307,13 +323,32 @@ ghcr() {
       fi
       if [ "$fam" = toolchain ]; then
         make docker-build-toolchain "$@"
+      elif [ "$fam" = tools ]; then
+        # v10 (#3134): trivy and govulncheck, fetched here, on a GitHub-hosted
+        # runner, once per scripts/tool-pins.sh; a pool build copies them.
+        make docker-build-tools "$@"
+      elif [ "$fam" = mod ]; then
+        # v10 (#3134): the module cache of this go.sum set, filled here once
+        # (in-toolchain-image.sh downloads it off the pool) and published as
+        # an image of /gomodcache alone, which a pool runner's cold volume is
+        # filled from. It is data, never run: no trivy scan (the third-party
+        # fixtures in a module cache read as secrets, DS-11241).
+        tc=$(make -s toolchain-image) || die "make -s toolchain-image failed"
+        docker image inspect "$tc" >/dev/null 2>&1 || die "the daemon holds no $tc to fill the module cache in (publish toolchain first)"
+        vol=$(scripts/in-toolchain-image.sh --modcache-volume "$tc") || die "the module cache volume for $local_tag could not be filled"
+        docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
+          -v "$vol:/gomodcache:ro" --entrypoint tar "$tc" -C / --exclude=gomodcache/.complete -cf - gomodcache \
+          | docker import -m "the Go module cache of go.sum set $hash (#3134)" - "$local_tag" >/dev/null \
+          || die "the module cache image $local_tag could not be written"
       else
         # v6: the integration image is published as the run built it (its
         # build upgrades Alpine packages, so a rebuild can differ); never
         # rebuilt here.
         docker image inspect "$local_tag" >/dev/null 2>&1 || die "the daemon holds no $local_tag to publish (load the run's build first)"
       fi
-      trivy_scan "$fam" "$local_tag" || die "trivy image found a fixed CRITICAL or HIGH vulnerability in $local_tag; refusing the push"
+      if [ "$fam" != mod ]; then
+        trivy_scan "$fam" "$local_tag" || die "trivy image found a fixed CRITICAL or HIGH vulnerability in $local_tag; refusing the push"
+      fi
       scripts/ci-image-history.sh "$local_tag" \
         || die "$local_tag carries a private address in its history or config; refusing the push"
       docker tag "$local_tag" "$ref"
@@ -336,7 +371,7 @@ ghcr() {
       exit 0
       ;;
     *)
-      die "usage: ci-image-cache.sh resolve|pull|scan [toolchain|it] | save toolchain|it <file> | publish [toolchain|it] [make args]"
+      die "usage: ci-image-cache.sh resolve|pull [toolchain|it|tools|mod] | scan [toolchain|it] | save toolchain|it <file> | publish [toolchain|it|tools|mod] [make args]"
       ;;
   esac
 }

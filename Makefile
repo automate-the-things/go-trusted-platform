@@ -2220,8 +2220,57 @@ docker-build-integration:
 		--target integration -t $(IT_IMAGE) .
 
 ## docker-build-toolchain: Build the toolchain image as $(TOOLCHAIN_IMAGE)
-docker-build-toolchain:
-	$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --target toolchain -t $(TOOLCHAIN_IMAGE) .
+## trivy and govulncheck come from the tools image $(TOOLS_IMAGE) through the
+## toolsbin build context; the toolchain build fetches neither (#3134).
+docker-build-toolchain: toolchain-toolsbin
+	$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --build-context toolsbin="$(TOOLS_BIN_DIR)" \
+		--target toolchain -t $(TOOLCHAIN_IMAGE) .
+
+# The tools image (#3134): trivy and govulncheck, the two tools the toolchain
+# image fetched from the internet (github.com, proxy.golang.org) at build time.
+# Content-addressed by scripts/tool-pins.sh, which pins both (with trivy's
+# SHA-256), so one build serves every toolchain hash until a pin moves. A
+# GitHub-hosted runner publishes it once per pin set (toolchain-image.yml,
+# scripts/ci-image-cache.sh publish tools); every other build takes it from the
+# daemon (scripts/ci-image-cache.sh pull tools) and copies the two binaries into
+# TOOLS_BIN_DIR, the toolsbin build context of docker-build-toolchain.
+# TOOLS_FETCH=1 lets a build with no tools image in the daemon build it from
+# the internet (docker-build-tools); it is 0 on a self-hosted (pool) runner,
+# where the build fails naming the key instead, and 1 everywhere else.
+TOOLS_TAG = $(shell sha256sum < scripts/tool-pins.sh | cut -c1-16)
+TOOLS_IMAGE = go-trusted-platform-ci-tools:$(TOOLS_TAG)
+TOOLS_BIN_DIR ?= $(or $(RUNNER_TEMP),$(HOME)/.cache)/go-trusted-platform-toolsbin/$(TOOLS_TAG)
+TOOLS_FETCH ?= $(if $(filter self-hosted,$(RUNNER_ENVIRONMENT)),0,1)
+
+.PHONY: tools-image docker-build-tools toolchain-toolsbin
+## tools-image: Print the tools image tag (CI reads it with make -s)
+tools-image:
+	@echo $(TOOLS_IMAGE)
+
+## docker-build-tools: Build the tools image (trivy, govulncheck) as $(TOOLS_IMAGE), from the internet
+docker-build-tools:
+	$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --target tools-image -t $(TOOLS_IMAGE) .
+
+# toolchain-toolsbin: TOOLS_BIN_DIR holds trivy and govulncheck from
+# $(TOOLS_IMAGE). With no tools image in the daemon it builds one only when
+# TOOLS_FETCH=1; a pool runner fails here, naming the key.
+toolchain-toolsbin: SHELL := /bin/bash
+toolchain-toolsbin:
+	@set -euo pipefail; d='$(TOOLS_BIN_DIR)'; \
+	if [ -x "$$d/trivy" ] && [ -x "$$d/govulncheck" ]; then exit 0; fi; \
+	if ! docker image inspect '$(TOOLS_IMAGE)' >/dev/null 2>&1; then \
+	  if [ '$(TOOLS_FETCH)' != 1 ]; then \
+	    echo "toolchain: the daemon holds no tools image $(TOOLS_IMAGE) (key $(TOOLS_TAG), the hash of scripts/tool-pins.sh) and TOOLS_FETCH=0: a pool runner takes main's published copy (scripts/ci-image-cache.sh pull tools) and never fetches trivy or govulncheck from the internet (#3134)" >&2; \
+	    exit 1; \
+	  fi; \
+	  $(MAKE) --no-print-directory docker-build-tools; \
+	fi; \
+	rm -rf "$$d.tmp"; mkdir -p "$$d.tmp"; \
+	c=$$(docker create '$(TOOLS_IMAGE)' /none); \
+	trap 'docker rm -f "$$c" >/dev/null 2>&1 || true' EXIT; \
+	docker cp "$$c:/out/." "$$d.tmp/"; \
+	[ -x "$$d.tmp/trivy" ] && [ -x "$$d.tmp/govulncheck" ] || { echo "toolchain: $(TOOLS_IMAGE) lacks /out/trivy or /out/govulncheck" >&2; exit 1; }; \
+	rm -rf "$$d"; mv "$$d.tmp" "$$d"
 
 # IT_WARM_CACHE=0 makes docker-build-it skip the warm build cache: it builds
 # the integration stage, so a suite run compiles from an empty /gocache.
@@ -2306,6 +2355,11 @@ it-base-tag:
 ## toolchain-image: Print the toolchain image tag (CI reads it with make -s)
 toolchain-image:
 	@echo $(TOOLCHAIN_IMAGE)
+
+.PHONY: mod-image
+## mod-image: Print the module cache image tag, keyed as the module cache volume (CI reads it with make -s)
+mod-image:
+	@echo go-trusted-platform-ci-mod:$$(scripts/in-toolchain-image.sh --modcache-key)
 
 .PHONY: docker-run
 ## docker-run: Run CMD in the toolchain image with the checkout mounted (CMD='make lint')

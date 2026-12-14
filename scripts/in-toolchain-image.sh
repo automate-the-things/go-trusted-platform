@@ -84,8 +84,36 @@
 # the stage itself. Bridge stages are unchanged: they keep the writable cache
 # under /gocache. `--modcache-volume <image>` only populates and prints the
 # volume's name, for `make docker-run` (compose.yaml).
+# v7 (#3134): on a self-hosted (pool) runner a cold volume is filled from the
+# module cache main publishes once per go.sum set,
+# go-trusted-platform-ci-mod:<key> (scripts/ci-image-cache.sh pull mod), and
+# never from a module proxy; a miss fails naming the key. `--modcache-key`
+# prints <key> alone (`make -s mod-image`).
 #
 set -euo pipefail
+
+# modcache_key: the module cache's key (v6): the first 16 hex of a sha256 over
+# the contents of go.sum, sdk/go/go.sum and every build/tools-src/*/go.sum, in
+# sorted path order. A file that is missing is left out. The volume is
+# go-trusted-platform-ci-mod-<key> and the published copy (v7)
+# go-trusted-platform-ci-mod:<key> (`make -s mod-image`).
+modcache_key() {
+  local f files=() sorted=() sum
+  for f in go.sum sdk/go/go.sum build/tools-src/*/go.sum; do
+    if [ -f "$f" ]; then files+=("$f"); fi
+  done
+  if [ "${#files[@]}" -gt 0 ]; then
+    mapfile -t sorted < <(printf '%s\n' "${files[@]}" | LC_ALL=C sort)
+    sum=$(cat -- "${sorted[@]}" | sha256sum)
+  else
+    sum=$(printf '' | sha256sum)
+  fi
+  printf '%s\n' "${sum:0:16}"
+}
+if [ "${1:-}" = --modcache-key ]; then
+  modcache_key
+  exit 0
+fi
 
 modcache_only=
 if [ "${1:-}" = --modcache-volume ]; then
@@ -95,6 +123,7 @@ fi
 if [ "$#" -lt 1 ] || { [ -z "$modcache_only" ] && [ "$#" -lt 2 ]; }; then
   echo "usage: $0 <image> <command...>" >&2
   echo "       $0 --modcache-volume <image>" >&2
+  echo "       $0 --modcache-key" >&2
   exit 2
 fi
 image=$1
@@ -193,37 +222,74 @@ cleanup() { docker rm -f -v "$name" "$modname" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
 # modcache_volume: the module cache volume's name for this checkout (v6):
-# go-trusted-platform-ci-mod-<the first 16 hex of a sha256 over the contents
-# of go.sum, sdk/go/go.sum and every build/tools-src/*/go.sum, in sorted path
-# order>. A file that is missing is left out.
+# go-trusted-platform-ci-mod-<modcache_key>.
 modcache_volume() {
-  local f files=() sorted=() sum
-  for f in go.sum sdk/go/go.sum build/tools-src/*/go.sum; do
-    if [ -f "$f" ]; then files+=("$f"); fi
-  done
-  if [ "${#files[@]}" -gt 0 ]; then
-    mapfile -t sorted < <(printf '%s\n' "${files[@]}" | LC_ALL=C sort)
-    sum=$(cat -- "${sorted[@]}" | sha256sum)
-  else
-    sum=$(printf '' | sha256sum)
-  fi
-  printf 'go-trusted-platform-ci-mod-%s\n' "${sum:0:16}"
+  printf 'go-trusted-platform-ci-mod-%s\n' "$(modcache_key)"
 }
 
 # modcache_populate <volume>: make sure the volume holds the module cache.
-# A volume with /gomodcache/.complete is used as it is. Otherwise one bridge
-# container of the same image, as root, downloads the modules of go.mod,
-# sdk/go and each build/tools-src module into it (only those files are copied
-# in), verifies them, opens the cache for reading by any uid and writes
-# .complete last. Concurrent populates of one volume are safe: the go command
-# locks the cache. A populate that fails leaves no .complete and exits here.
+# A volume with /gomodcache/.complete is used as it is. Otherwise, on a
+# self-hosted (pool) runner, v7 (#3134): the volume is filled from the
+# published copy of this go.sum set alone (modcache_fill_published), never
+# from a module proxy: a populate that met a cold volume in the middle of a
+# build step fetched from proxy.golang.org and a WAN fault evicted a merge
+# group. Anywhere else (a GitHub-hosted runner, a workstation) it is
+# downloaded (modcache_download). A populate that fails leaves no .complete
+# and exits here.
 modcache_populate() {
-  local vol=$1 margs v fill
+  local vol=$1
   if docker volume inspect "$vol" >/dev/null 2>&1 &&
     docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
       -v "$vol:/gomodcache:ro" --entrypoint test "$image" -f /gomodcache/.complete; then
     return 0
   fi
+  if [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ]; then
+    modcache_fill_published "$vol"
+    return 0
+  fi
+  modcache_download "$vol"
+}
+
+# modcache_fill_published <volume> (v7, #3134): the volume from
+# go-trusted-platform-ci-mod:<key>, the module cache main publishes once per
+# go.sum set (toolchain-image.yml: scripts/ci-image-cache.sh publish mod),
+# pulled through scripts/ci-image-cache.sh from the registry cache and copied
+# in by a network=none container, which writes .complete last. A miss fails
+# naming the key.
+modcache_fill_published() {
+  local vol=$1 key mod c
+  key=$(modcache_key)
+  mod=go-trusted-platform-ci-mod:$key
+  if ! "$(dirname "$0")/ci-image-cache.sh" pull mod >&2 ||
+    ! docker image inspect "$mod" >/dev/null 2>&1; then
+    echo "in-toolchain-image: module cache volume $vol: no published module cache for key $key ($mod): main publishes it once per go.sum set (toolchain-image.yml); a pool runner never fills it from the internet (#3134)" >&2
+    exit 1
+  fi
+  echo "in-toolchain-image: populating module cache volume $vol from $mod (the published copy, LAN source)" >&2
+  c=''
+  # shellcheck disable=SC2016 # expands in the container, not here
+  if ! { docker volume create "$vol" >/dev/null &&
+    c=$(docker create "$mod" /none) &&
+    docker cp "$c:/gomodcache" - |
+    docker run -i --rm --name "$modname" --network none --cap-drop ALL \
+      --security-opt no-new-privileges:true --user 0:0 \
+      -v "$vol:/gomodcache" --entrypoint sh "$image" \
+      -c 'set -eu; tar -C / --no-same-owner -xf -; rm -f /gomodcache/.complete; chmod -R a+rX /gomodcache; touch /gomodcache/.complete'; }; then
+    [ -z "$c" ] || docker rm -f "$c" >/dev/null 2>&1 || true
+    echo "in-toolchain-image: module cache volume $vol: fill from $mod failed" >&2
+    exit 1
+  fi
+  docker rm -f "$c" >/dev/null 2>&1 || true
+}
+
+# modcache_download <volume>: off the pool only. One bridge container of the
+# same image, as root, downloads the modules of go.mod, sdk/go and each
+# build/tools-src module into the volume (only those files are copied in),
+# verifies them, opens the cache for reading by any uid and writes .complete
+# last. Concurrent populates of one volume are safe: the go command locks the
+# cache.
+modcache_download() {
+  local vol=$1 margs v fill
   echo "in-toolchain-image: populating module cache volume $vol" >&2
   margs=(
     --name "$modname"
