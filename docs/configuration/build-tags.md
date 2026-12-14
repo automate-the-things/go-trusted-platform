@@ -186,11 +186,12 @@ Platform-specific build tags used by the Makefile.
 | `platform_web` | `WITH_WEB=1` | Embed web frontend into binary |
 | `desktop` | `WITH_DESKTOP=1` | Build the desktop GUI into `platformctl` (requires Wails v2); only `cmd/platformctl` reads it |
 | `platform_p2p` | `WITH_P2P=1` | Include P2P/libp2p networking support |
+| `kubernetes` | `WITH_KUBERNETES=1` (default; device and appliance profiles set 0; never in `gatewayd`) | The shared Kubernetes tag ([architecture §10](../kubernetes/architecture.md#10-the-kubernetes-build-tag)): builds the `platformctl kube` group (assess, import, cluster). Without it `platformctl kube` is a stub that fails with a descriptive error. Neither state links a `k8s.io` module into `platformctl` or `platformd`: manifests are read as plain documents, and a live cluster is read by the separate `platformctl-kube-reader` plugin |
 | `key_safety` | **Unavailable** | Would add the `platformctl kms` key-safety command (`pkg/cli/commands/kms/key_safety.go`), but a build with it fails: that file calls `SetKeySafety`, `GetKeySafety`, `ClearKeySafety`, `SafetyCheck` and `SafetyReport` (`key_safety.go:343,381,457,490,545`) on `platformv1.KeyManagementServiceClient` (`sdk/go/client.go:508`), and that interface (`sdk/go/gen/kms_grpc.pb.go:54`) declares none of them. Do not pass `GO_BUILD_TAGS=key_safety` until the platform KMS client supports those calls; no `WITH_*` variable sets it |
 
 Some files are selected by the **absence** of a tag (`!iam`, `!cluster`,
 `!fips`, `!awscompute`, `!azurecompute`, `!gcpcompute`, `!key_safety`,
-`!platform_p2p`, `!platform_web`, `!desktop`). The tagged build never sees
+`!platform_p2p`, `!platform_web`, `!desktop`, `!kubernetes`). The tagged build never sees
 them; the compile-everything target runs a second, untagged pass so they are
 still compiled (see the comment above it in the `Makefile`).
 

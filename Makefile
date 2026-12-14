@@ -232,6 +232,16 @@ ifeq ($(strip $(WITH_L2_REDIS)),1)
     BUILD_TAGS += l2_redis
 endif
 
+# kubernetes: the shared Kubernetes build tag (docs/kubernetes/architecture.md
+# §10, SPEC row kubernetes-commands). On in the server build; device and
+# appliance profiles build with WITH_KUBERNETES=0, and gatewayd leaves it out.
+# Without it `platformctl kube` is a stub returning kube.ErrNotBuilt. Neither
+# state links a k8s.io module (pkg/cli/commands/kube linkage_test.go).
+WITH_KUBERNETES ?= 1
+ifeq ($(strip $(WITH_KUBERNETES)),1)
+    BUILD_TAGS += kubernetes
+endif
+
 # go-xkms tags
 ifeq ($(strip $(WITH_PKCS8)),1)
     BUILD_TAGS += pkcs8
@@ -1006,7 +1016,7 @@ platform-initrd-arm64-static: platform-initrd-arm64
 # Build with P2P:    make build-gatewayd WITH_P2P=1
 
 # Gateway daemon build tags - core SDN functionality
-GATEWAYD_BUILD_TAGS     := $(BUILD_TAGS)
+GATEWAYD_BUILD_TAGS     := $(filter-out kubernetes,$(BUILD_TAGS))
 
 .PHONY: build-gatewayd
 build-gatewayd:
@@ -1465,7 +1475,7 @@ SHARD_PICK = awk -v n=$(SHARDS) -v s=$(SHARD) '(NR - 1) % n == s'
 test: check-insecure-tls check-go-build-tags
 	@echo "Running all unit tests..."
 	go test -tags "$(BUILD_TAGS)" -v -skip "$(TEST_SKIP)" $$({ go list ./pkg/... ./cmd/... 2>/dev/null | grep -v -E "$(TEST_EXCLUDE)"; printf '%s\n' $(TEST_UNIT_PKGS); } | $(SHARD_PICK))
-	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa)
+	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa test-nokubernetes test-kube-reader)
 
 .PHONY: test-fips
 ## test-fips: FIPS 140-3 suite: build ./... and run `make test`, both with the fips tag under GODEBUG=fips140=only
@@ -1523,6 +1533,32 @@ NOOPA_PKGS := ./pkg/policy/opa/ ./pkg/compute/container/ \
 	./pkg/vpn/... ./pkg/api/daemon/... ./pkg/sdn/gateway/commands/...
 test-noopa:
 	go test -count=1 -tags "$(NOOPA_TAGS)" -skip "$(TEST_SKIP)" $(NOOPA_PKGS)
+
+.PHONY: test-nokubernetes
+## test-nokubernetes: Unit tests of the !kubernetes build: the `platformctl kube` stub (SPEC row kubernetes-commands)
+#
+# BUILD_TAGS carries kubernetes (WITH_KUBERNETES=1), so `make test` never
+# compiles kube_stub.go. This runs the group and the root command with the tag
+# dropped: the stub's ErrNotBuilt and the linkage test (no k8s.io module in
+# platformctl or platformd in either tag state). `make test` runs it once
+# (shard 0), like test-noopa.
+NOKUBERNETES_TAGS := $(filter-out kubernetes,$(BUILD_TAGS))
+NOKUBERNETES_PKGS := ./pkg/cli/commands/kube/
+test-nokubernetes:
+	go test -count=1 -tags "$(NOKUBERNETES_TAGS)" -skip "$(TEST_SKIP)" $(NOKUBERNETES_PKGS)
+
+.PHONY: test-kube-reader build-kube-reader
+## test-kube-reader: Unit tests of the nested kubernetes module (the platformctl-kube-reader plugin)
+#
+# kubernetes/ is a nested module so client-go is never in the root module's
+# graph; `go test ./...` at the root does not enter it. `make test` runs it
+# once (shard 0).
+test-kube-reader:
+	cd kubernetes && $(GOBIN)/go test -count=1 ./...
+
+## build-kube-reader: Build the live-cluster reader plugin next to platformctl
+build-kube-reader:
+	cd kubernetes && CGO_ENABLED=0 $(GOBIN)/go build -v -o $(abspath $(dir $(PLATFORMCTL)))/platformctl-kube-reader -ldflags="-w -s" ./cmd/platformctl-kube-reader
 
 .PHONY: test-pkg
 ## test-pkg: Run unit tests for ONE package with the derived tag set, e.g. make test-pkg PKG=./pkg/api/daemon/
