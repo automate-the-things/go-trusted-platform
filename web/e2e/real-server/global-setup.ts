@@ -1,4 +1,4 @@
-import { spawn } from 'child_process';
+import { execFileSync, spawn } from 'child_process';
 import fs from 'fs';
 import https from 'https';
 import os from 'os';
@@ -47,6 +47,39 @@ export interface ServerState {
 /** Where setup generates the WebAuthn attestation CA in a run directory. */
 export function attestationDir(runDir: string): string {
   return path.join(runDir, 'webauthn-attestation');
+}
+
+/**
+ * Where global setup puts the static e2e-init helper the compute specs pack
+ * into their container image (fixtures/e2e-init, #2045).
+ */
+export function e2eInitPath(runDir: string): string {
+  return path.join(runDir, 'e2e-init');
+}
+
+/** Where global setup records why the e2e-init helper could not be built. */
+export function e2eInitErrorPath(runDir: string): string {
+  return path.join(runDir, 'e2e-init.error');
+}
+
+/**
+ * Builds the e2e-init helper with CGO_ENABLED=0 into the run directory. A
+ * failed build does not stop the suite: its reason is written beside the
+ * path, and the live container tests skip with it.
+ */
+function buildInitHelper(runDir: string): void {
+  const src = path.join(__dirname, 'fixtures', 'e2e-init', 'main.go');
+  try {
+    execFileSync('go', ['build', '-trimpath', '-o', e2eInitPath(runDir), src], {
+      cwd: REPO_ROOT,
+      env: { ...process.env, CGO_ENABLED: '0' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (err) {
+    const e = err as { stderr?: Buffer; message?: string };
+    const reason = (e.stderr?.toString() || e.message || String(err)).trim();
+    fs.writeFileSync(e2eInitErrorPath(runDir), `could not build the e2e-init helper: ${reason}`);
+  }
 }
 
 /**
@@ -111,6 +144,8 @@ async function globalSetup(): Promise<void> {
   // (pkg/attestation/service/service.go:73-74), so the harness stores the
   // manifests the verify and delete specs act on in the attestation FileStore.
   seedManifests(dir);
+  // The static binary the compute specs' container image runs (#2045).
+  buildInitHelper(dir);
   const template = fs.readFileSync(path.join(__dirname, 'platformd.test.yaml'), 'utf8');
   // The public port from E2E_PORT and an internal port of its own, so the
   // two TLS listeners never bind one address.
