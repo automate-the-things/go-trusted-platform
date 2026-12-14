@@ -1,4 +1,14 @@
 #!/usr/bin/env bash
+# ci-image-cache.sh v10 (#3134): two more families, `tools` (trivy and
+# govulncheck, `make -s tools-image`, keyed by scripts/tool-pins.sh) and
+# `modcache` (the Go module cache, `make -s modcache-image`, keyed like the CI
+# module cache volume), at ghcr.io/<owner>/<repo>/tools and .../modcache.
+# Every verb takes them; publish builds them with `make docker-build-tools` or
+# `make docker-build-modcache` and runs no trivy scan on them (the toolchain
+# image that carries the same binaries is scanned; a module cache holds
+# third-party fixtures trivy's secret scan refuses, DS-11241), but checks their
+# history as every push does. A pool job takes them from the registry and
+# never from the internet.
 # ci-image-cache.sh v9 (#3080): adds `scan [toolchain|it]`, the trivy scan
 # publish runs, alone, on the daemon's image (a pull request that changes a
 # package file or the Node pin runs it on the integration image); publish
@@ -166,7 +176,7 @@ ghcr() {
   # (v7; a local cfg ended every failure in `cfg: unbound variable`).
   local cmd=${1:-} fam=toolchain local_tag repo path hash tag ref digest want got try
   [ $# -gt 0 ] && shift
-  case ${1:-} in toolchain|it) fam=$1; shift ;; esac
+  case ${1:-} in toolchain|it|tools|modcache) fam=$1; shift ;; esac
   local_tag=$(make -s "$fam-image") || die "make -s $fam-image failed"
   case $local_tag in
     *:*) ;;
@@ -174,7 +184,7 @@ ghcr() {
   esac
   repo=${GITHUB_REPOSITORY:-}
   [ -n "$repo" ] || die "GITHUB_REPOSITORY is not set"
-  path="$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')/$([ "$fam" = it ] && echo ci-it || echo toolchain)"
+  path="$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')/$([ "$fam" = it ] && echo ci-it || echo "$fam")"
   hash=$(content_hash "$fam" "$local_tag") || exit 1
   # The ONE tag every event class reads, and only main writes.
   tag="$hash-main"
@@ -307,13 +317,20 @@ ghcr() {
       fi
       if [ "$fam" = toolchain ]; then
         make docker-build-toolchain "$@"
+      elif [ "$fam" = tools ] || [ "$fam" = modcache ]; then
+        # v10 (#3134): built here, from the Dockerfile's tools-bin or
+        # modcache stage.
+        make "docker-build-$fam" "$@"
       else
         # v6: the integration image is published as the run built it (its
         # build upgrades Alpine packages, so a rebuild can differ); never
         # rebuilt here.
         docker image inspect "$local_tag" >/dev/null 2>&1 || die "the daemon holds no $local_tag to publish (load the run's build first)"
       fi
-      trivy_scan "$fam" "$local_tag" || die "trivy image found a fixed CRITICAL or HIGH vulnerability in $local_tag; refusing the push"
+      case $fam in
+        tools | modcache) echo "ci-image-cache: $local_tag is not scanned (v10: the toolchain image carries the same tools; a module cache is never scanned, DS-11241)" ;;
+        *) trivy_scan "$fam" "$local_tag" || die "trivy image found a fixed CRITICAL or HIGH vulnerability in $local_tag; refusing the push" ;;
+      esac
       scripts/ci-image-history.sh "$local_tag" \
         || die "$local_tag carries a private address in its history or config; refusing the push"
       docker tag "$local_tag" "$ref"
@@ -336,7 +353,7 @@ ghcr() {
       exit 0
       ;;
     *)
-      die "usage: ci-image-cache.sh resolve|pull|scan [toolchain|it] | save toolchain|it <file> | publish [toolchain|it] [make args]"
+      die "usage: ci-image-cache.sh resolve|pull|scan [toolchain|it|tools|modcache] | save toolchain|it|tools|modcache <file> | publish [toolchain|it|tools|modcache] [make args]"
       ;;
   esac
 }
@@ -344,6 +361,11 @@ ghcr() {
 case ${GITHUB_SERVER_URL:-} in
   '') echo "ci-image-cache: no forge on this host; nothing to do"; exit 0 ;;
   https://github.com) ghcr "$@" ;;
+esac
+# v10: the forge registry caches the toolchain image alone; a tools or
+# modcache request misses (the caller builds it, or fails on a pool).
+case ${2:-} in
+  tools | modcache) echo "ci-image-cache: this forge's registry does not cache the $2 image"; exit 1 ;;
 esac
 host=${GITHUB_SERVER_URL#*://}
 host=${host%%/*}
