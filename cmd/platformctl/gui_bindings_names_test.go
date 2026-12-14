@@ -16,31 +16,24 @@ package main
 import (
 	"io"
 	"log/slog"
-	"os"
 	"reflect"
-	"strings"
+	"slices"
 	"testing"
 )
 
 // Wails exposes each bound struct to the frontend as window.go.main.<Type>.
-// The desktop end-to-end frontend test (frontend/src/App.test.ts) mocks
-// exactly those names; this test keeps its GO_BOUND_BINDINGS line and
-// newGUIBindings in step, so the frontend test drives the names the window
-// really binds.
+// The desktop frontend, now in trusted-platform-console, calls exactly these
+// names; this test pins them so a rename here is a deliberate change to that
+// contract.
 func TestGUIBindingNamesMatchFrontendE2E(t *testing.T) {
 	_, bindings := newGUIBindings(slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	names := make([]string, 0, len(bindings))
 	for _, b := range bindings {
-		names = append(names, "'"+reflect.TypeOf(b).Elem().Name()+"'")
+		names = append(names, reflect.TypeOf(b).Elem().Name())
 	}
-	want := "const GO_BOUND_BINDINGS = [" + strings.Join(names, ", ") + "];"
-
-	src, err := os.ReadFile("frontend/src/App.test.ts")
-	if err != nil {
-		t.Fatalf("read the frontend end-to-end test: %v", err)
-	}
-	if !strings.Contains(string(src), want) {
-		t.Fatalf("frontend/src/App.test.ts does not declare %q: the frontend test must mock the bindings newGUIBindings binds", want)
+	want := []string{"ConnectionBinding", "DaemonBinding", "CABinding", "BMCBinding", "IDevIDBinding", "InvitationBinding", "EABBinding", "RegistryBinding"}
+	if !slices.Equal(names, want) {
+		t.Fatalf("newGUIBindings binds %v, the frontend calls %v", names, want)
 	}
 }

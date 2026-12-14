@@ -16,13 +16,9 @@
 #                (scripts/in-toolchain-image.sh), so `trivy image` never scans
 #                third-party fixtures in it. `make build`, `make test`,
 #                `make security` and `make deps-check` run here, in CI too.
-#   web-deps     build-only: Node with npm, the web console's and the SDK's
-#                node_modules (npm ci from the lockfiles) and the SDK's dist
 #   integration  base + the integration suite's system packages (swtpm,
 #                tpm2-tss, Open vSwitch, qemu, cryptsetup, the ISO and
-#                initramfs tools, the node binary, web-deps' node_modules and
-#                the Playwright libraries; no npm, npx or corepack) and the
-#                source at /workspace. `make integration-test` runs it under the
+#                initramfs tools) and the source at /workspace. `make integration-test` runs it under the
 #                privileged compose service (compose.yaml beside this file).
 #   integration-legs
 #                integration + a warm build cache: everything a suite run
@@ -217,65 +213,6 @@ WORKDIR /src
 USER dev:dev
 
 # ---------------------------------------------------------------------------
-# Build-only: Node.js with its npm, and the web console's dependencies (#3089).
-# The integration stage copies the node binary and the installed trees from
-# here and no package manager: npm bundles its own tar and other modules, and
-# the trivy image gate reports their CVEs whatever this repository pins. The
-# SDK is built here because web depends on it through file:../sdk/javascript,
-# whose entry points resolve into its dist. Install scripts do not run, as on
-# the CI pool (InfoSec O-3). Only the lockfiles and the SDK sources key these
-# layers, so a source change elsewhere does not reinstall.
-FROM base-os AS web-deps
-ARG TARGETARCH
-# The official release archive pinned in scripts/tool-pins.sh, checked against
-# its digest before it is unpacked into /usr/local.
-COPY scripts/tool-pins.sh /tmp/tool-pins.sh
-RUN set -eu; \
-    . /tmp/tool-pins.sh; \
-    case "${TARGETARCH:-amd64}" in \
-      amd64) arch=x64; sum="${NODE_SHA256_LINUX_AMD64}" ;; \
-      arm64) arch=arm64; sum="${NODE_SHA256_LINUX_ARM64}" ;; \
-      *) echo "no node pin for ${TARGETARCH}" >&2; exit 1 ;; \
-    esac; \
-    f="node-${NODE_VERSION}-linux-${arch}.tar.xz"; \
-    curl -fsSL --retry 12 --retry-delay 20 --retry-max-time 300 -o "/tmp/${f}" "https://nodejs.org/dist/${NODE_VERSION}/${f}"; \
-    echo "${sum}  /tmp/${f}" > /tmp/node.sha256; \
-    sha256sum -c /tmp/node.sha256; \
-    tar -xJf "/tmp/${f}" -C /usr/local --strip-components=1 --no-same-owner; \
-    rm -f "/tmp/${f}" /tmp/node.sha256 /tmp/tool-pins.sh; \
-    node -v; npm -v
-ENV npm_config_ignore_scripts=true \
-    npm_config_fund=false \
-    npm_config_audit=false \
-    npm_config_update_notifier=false
-WORKDIR /workspace
-COPY sdk/javascript/ sdk/javascript/
-RUN set -eu; \
-    cd sdk/javascript; \
-    npm ci; \
-    npm run build; \
-    test -d dist
-# WEB_SRC is the Makefile's frontend directory (`make build-devcontainer
-# WEB_SRC=...`): its lockfile is installed, at the same path under /workspace.
-ARG WEB_SRC=web
-COPY ${WEB_SRC}/package.json ${WEB_SRC}/package-lock.json ${WEB_SRC}/
-RUN set -eu; \
-    cd "${WEB_SRC}"; \
-    npm ci; \
-    test -f node_modules/@playwright/test/cli.js; \
-    test -f node_modules/next/dist/bin/next; \
-    rm -rf /tmp/npm-* "${HOME:-/root}/.npm"
-# The inputs these trees were installed from, by digest, relative to
-# /workspace and outside it, where the checkout's bind mount cannot hide them:
-# the Makefile's WEB_IMAGE_DEPS_CHECK refuses the trees once a mounted
-# checkout's manifests or lockfiles differ.
-RUN set -eu; \
-    install -d -m 0755 /usr/local/share/web-deps; \
-    sha256sum sdk/javascript/package.json sdk/javascript/package-lock.json \
-      "${WEB_SRC}/package.json" "${WEB_SRC}/package-lock.json" \
-      > /usr/local/share/web-deps/inputs.sha256
-
-# ---------------------------------------------------------------------------
 # The suite runs as root, privileged: it starts Open vSwitch, swtpm and qemu,
 # and attaches loopback LUKS2 volumes (docs/test/integration.md). It is the
 # devcontainer for interactive work too (`make devcontainer-shell`).
@@ -379,79 +316,22 @@ RUN apt-get update && apt-get install -y \
     cryptsetup-bin \
     && rm -rf /var/lib/apt/lists/*
 
-# Node.js, for the web console (`make build-public-html`, the entrypoint's web
-# commands): the node binary and the web and SDK dependency trees, installed by
-# the web-deps stage from the lockfiles. No npm, npx or corepack (#3089): the
-# in-image calls run the packages' own entry points with node, e.g.
-# `node node_modules/next/dist/bin/next build`. The trees go in before the
-# source, which overlays the rest of sdk/javascript and web.
-COPY --from=web-deps /usr/local/bin/node /usr/local/bin/node
-COPY --from=web-deps /workspace/sdk/javascript/node_modules /workspace/sdk/javascript/node_modules
-COPY --from=web-deps /workspace/sdk/javascript/dist /workspace/sdk/javascript/dist
-ARG WEB_SRC=web
-COPY --from=web-deps /workspace/${WEB_SRC}/node_modules /workspace/${WEB_SRC}/node_modules
-COPY --from=web-deps /usr/local/share/web-deps/inputs.sha256 /usr/local/share/web-deps/inputs.sha256
-# The runtime knows which frontend's tree this is: the entrypoint's web setup
-# and startup, and the Makefile run inside (WEB_SRC ?= web reads it), use
-# /workspace/${WEB_SRC}. WEB_DEPS_FROM_IMAGE=1 makes the Makefile's web-deps
-# and web embed build use these trees and node in place of npm.
-ENV WEB_SRC=${WEB_SRC} WEB_DEPS_FROM_IMAGE=1
-RUN set -eu; \
-    node -v; \
-    for pm in npm npx corepack yarn pnpm; do \
-      if command -v "$pm" >/dev/null; then echo "package manager $pm in the integration image" >&2; exit 1; fi; \
-    done; \
-    test ! -e /usr/local/lib/node_modules
-
-# Playwright browser runtime libraries and fonts. The suite runs headless, so
-# no X server.
-RUN apt-get update && apt-get install -y \
-    libnss3 \
-    libnspr4 \
-    libatk1.0-0 \
-    libatk-bridge2.0-0 \
-    libcups2 \
-    libdrm2 \
-    libdbus-1-3 \
-    libxkbcommon0 \
-    libxcomposite1 \
-    libxdamage1 \
-    libxfixes3 \
-    libxrandr2 \
-    libgbm1 \
-    libpango-1.0-0 \
-    libcairo2 \
-    libasound2 \
-    libatspi2.0-0 \
-    libwayland-client0 \
-    fonts-liberation \
-    fonts-noto-color-emoji \
-    libvpx7 \
-    libopus0 \
-    libharfbuzz0b \
-    && rm -rf /var/lib/apt/lists/*
-
-ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=0
-
 RUN mkdir -p \
       /var/run/swtpm \
       /var/lib/swtpm \
-      /var/log/swtpm \
-      /ms-playwright && \
-    chmod 777 /var/run/swtpm /var/lib/swtpm /var/log/swtpm /ms-playwright && \
+      /var/log/swtpm && \
+    chmod 777 /var/run/swtpm /var/lib/swtpm /var/log/swtpm && \
     echo -e "*\t-\tmemlock\tunlimited" >> /etc/security/limits.conf
 
 RUN echo "=== Installation Verification ===" && \
     echo "Go: $(go version)" && \
-    echo "Node: $(node -v)" && \
     echo "swtpm: $(swtpm --version 2>&1 | head -1)" && \
     echo "QEMU: $(qemu-system-x86_64 --version | head -1)" && \
     echo "OVS: $(ovs-vsctl --version | head -1)" && \
     echo "tpm2_startup: $(command -v tpm2_startup)" && \
     echo "cryptsetup: $(cryptsetup --version)"
 
-# `make build-public-html` runs swag by this path.
+# swag generates the Swagger/OpenAPI docs.
 COPY --from=tools /out-integration/swag /go/bin/swag
 COPY build/docker/devcontainer/swtpm-provision.sh /usr/local/lib/devcontainer/swtpm-provision.sh
 COPY build/docker/devcontainer/wait-for.sh /usr/local/lib/devcontainer/wait-for.sh

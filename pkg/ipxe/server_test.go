@@ -255,10 +255,12 @@ func TestServer_StartStop(t *testing.T) {
 	// OS-allocated ports avoid conflicts with anything already
 	// listening on the host (e.g. a fixed-port daemon).
 	config := &ServerConfig{
-		HTTPPort:      freeTCPPort(t),
-		TFTPPort:      freeUDPPort(t),
-		LocalFilesDir: t.TempDir(),
-		EnableDHCP:    false,
+		HTTPPort:        freeTCPPort(t),
+		TFTPPort:        freeUDPPort(t),
+		LocalFilesDir:   t.TempDir(),
+		FirmwareDir:     writeStartupFirmware(t, nil),
+		FirmwareOffline: true,
+		EnableDHCP:      false,
 		BootEntries: []BootEntry{
 			{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"},
 		},
@@ -346,10 +348,12 @@ func TestServer_StopWhenNotRunning(t *testing.T) {
 
 func TestServer_StartAlreadyRunning(t *testing.T) {
 	config := &ServerConfig{
-		HTTPPort:      28080,
-		TFTPPort:      20069,
-		LocalFilesDir: t.TempDir(),
-		EnableDHCP:    false,
+		HTTPPort:        28080,
+		TFTPPort:        20069,
+		LocalFilesDir:   t.TempDir(),
+		FirmwareDir:     writeStartupFirmware(t, nil),
+		FirmwareOffline: true,
+		EnableDHCP:      false,
 		BootEntries: []BootEntry{
 			{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"},
 		},
@@ -388,10 +392,12 @@ func TestServer_StartAlreadyRunning(t *testing.T) {
 
 func TestServer_WaitForReady(t *testing.T) {
 	config := &ServerConfig{
-		HTTPPort:      38080,
-		TFTPPort:      30069,
-		LocalFilesDir: t.TempDir(),
-		EnableDHCP:    false,
+		HTTPPort:        38080,
+		TFTPPort:        30069,
+		LocalFilesDir:   t.TempDir(),
+		FirmwareDir:     writeStartupFirmware(t, nil),
+		FirmwareOffline: true,
+		EnableDHCP:      false,
 		BootEntries: []BootEntry{
 			{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"},
 		},
@@ -462,10 +468,12 @@ func TestServer_WaitForReadyTimeout(t *testing.T) {
 
 func TestServer_WaitForReadyDefaultTimeout(t *testing.T) {
 	config := &ServerConfig{
-		HTTPPort:      48080,
-		TFTPPort:      40069,
-		LocalFilesDir: t.TempDir(),
-		EnableDHCP:    false,
+		HTTPPort:        48080,
+		TFTPPort:        40069,
+		LocalFilesDir:   t.TempDir(),
+		FirmwareDir:     writeStartupFirmware(t, nil),
+		FirmwareOffline: true,
+		EnableDHCP:      false,
 		BootEntries: []BootEntry{
 			{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"},
 		},
@@ -621,10 +629,12 @@ func TestServer_BuildDHCPConfig(t *testing.T) {
 
 func TestServer_RunWithSignals(t *testing.T) {
 	config := &ServerConfig{
-		HTTPPort:      58080,
-		TFTPPort:      50069,
-		LocalFilesDir: t.TempDir(),
-		EnableDHCP:    false,
+		HTTPPort:        58080,
+		TFTPPort:        50069,
+		LocalFilesDir:   t.TempDir(),
+		FirmwareDir:     writeStartupFirmware(t, nil),
+		FirmwareOffline: true,
+		EnableDHCP:      false,
 		BootEntries: []BootEntry{
 			{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"},
 		},
@@ -669,10 +679,12 @@ func TestServer_RunWithSignals(t *testing.T) {
 
 func TestServer_RunWithSignals_ContextCancel(t *testing.T) {
 	config := &ServerConfig{
-		HTTPPort:      59080,
-		TFTPPort:      50169,
-		LocalFilesDir: t.TempDir(),
-		EnableDHCP:    false,
+		HTTPPort:        59080,
+		TFTPPort:        50169,
+		LocalFilesDir:   t.TempDir(),
+		FirmwareDir:     writeStartupFirmware(t, nil),
+		FirmwareOffline: true,
+		EnableDHCP:      false,
 		BootEntries: []BootEntry{
 			{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"},
 		},
@@ -762,10 +774,12 @@ func TestServer_DHCPConfigWithoutOptionalFields(t *testing.T) {
 
 func TestServer_MultipleStopCalls(t *testing.T) {
 	config := &ServerConfig{
-		HTTPPort:      58080,
-		TFTPPort:      60069,
-		LocalFilesDir: t.TempDir(),
-		EnableDHCP:    false,
+		HTTPPort:        58080,
+		TFTPPort:        60069,
+		LocalFilesDir:   t.TempDir(),
+		FirmwareDir:     writeStartupFirmware(t, nil),
+		FirmwareOffline: true,
+		EnableDHCP:      false,
 		BootEntries: []BootEntry{
 			{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"},
 		},
@@ -800,10 +814,12 @@ func TestServer_MultipleStopCalls(t *testing.T) {
 // Uses high ports to avoid conflicts with other services.
 func createMinimalConfig(t *testing.T) *ServerConfig {
 	return &ServerConfig{
-		HTTPPort:      58080,
-		TFTPPort:      50069,
-		LocalFilesDir: t.TempDir(),
-		EnableDHCP:    false,
+		HTTPPort:        58080,
+		TFTPPort:        50069,
+		LocalFilesDir:   t.TempDir(),
+		FirmwareDir:     writeStartupFirmware(t, nil),
+		FirmwareOffline: true,
+		EnableDHCP:      false,
 		BootEntries: []BootEntry{
 			{
 				Name:        "test",
@@ -904,10 +920,12 @@ func TestServer_BuildDHCPConfig_WithOptionalFields(t *testing.T) {
 
 func TestServer_StartErrorAlreadyRunning(t *testing.T) {
 	config := &ServerConfig{
-		HTTPPort:      48080,
-		TFTPPort:      40069,
-		LocalFilesDir: t.TempDir(),
-		EnableDHCP:    false,
+		HTTPPort:        48080,
+		TFTPPort:        40069,
+		LocalFilesDir:   t.TempDir(),
+		FirmwareDir:     writeStartupFirmware(t, nil),
+		FirmwareOffline: true,
+		EnableDHCP:      false,
 		BootEntries: []BootEntry{
 			{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"},
 		},
