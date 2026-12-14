@@ -94,13 +94,6 @@ const (
 	// serves pushes and same-repository pull requests.
 	docsOnlyGuardedSameRepoIf = "${{ needs.preflight.outputs.docs_only != 'true' && " + draftGuard + " && (" + scheduleGuardExpr + ") && (" + sameRepoExpr + ") }}"
 	fullTierGuardedIf         = "${{ (" + fullTierExpr + ") && " + draftGuard + " && (" + scheduleGuardExpr + ") }}"
-	// webFullTierGuardedIf is fullTierGuardedIf that also runs on a pull
-	// request whose diff touches web/, pkg/api/rest/, pkg/api/daemon/ or
-	// pkg/webservice/ (preflight's web_changed output,
-	// Tenant 15:45Z 11-28): web-e2e runs the real-server Playwright specs in
-	// a web PR's own run. It is a full-tier job: the gate lets its skip
-	// through only off the full tier, and a run that fails fails the gate.
-	webFullTierGuardedIf = "${{ (" + fullTierExpr + " || needs.preflight.outputs.web_changed == 'true') && " + draftGuard + " && (" + scheduleGuardExpr + ") }}"
 	// integrationFullTierGuardedIf is fullTierGuardedIf that also skips a
 	// ci:full pull request whose diff misses INTEGRATION_PATTERN (ci-template
 	// v1.76, preflight's integration_paths, never false off a pull request):
@@ -111,7 +104,18 @@ const (
 	// `if:` (#3026): a proven main push on github.com runs it too, so the
 	// integration image is built once and handed to publish-integration-image
 	// when ghcr.io lacks it.
-	integrationFullTierProvenIf = "${{ (" + fullTierExpr + ") && " + draftGuard + " && (" + scheduleGuardExpr + " || (needs.preflight.outputs.verdict == 'proven' && github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main')) && needs.preflight.outputs.integration_paths != 'false' }}"
+	// #3080: a pull request without ci:full runs it too when preflight's
+	// it_scan is true (the PR-tier trivy scan of the integration image), and
+	// integration_paths does not skip such a pull request.
+	integrationFullTierProvenIf = "${{ (" + fullTierExpr + " || " + itScanExpr + ") && " + draftGuard + " && (" + scheduleGuardExpr + " || (needs.preflight.outputs.verdict == 'proven' && github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main')) && (needs.preflight.outputs.integration_paths != 'false' || " + itScanExpr + " || " + itInputsExpr + ") }}"
+	// itScanExpr is preflight's #3080 it_scan: the PR changes a package
+	// file, the Node pin or the devcontainer Dockerfile.
+	itScanExpr = "needs.preflight.outputs.it_scan == 'true'"
+	// itInputsExpr is preflight's CI Wave 1 it_inputs: the PR changes a file
+	// the integration image's layers are built from (IT_INPUTS_PATTERN). A
+	// ci:full pull request that hits it builds the image though
+	// INTEGRATION_PATTERN misses.
+	itInputsExpr = "needs.preflight.outputs.it_inputs == 'true'"
 	// toolchainGuard is the ci-template v1.85 prefix of a toolchain
 	// consumer's `if:` (#3026): it runs after the toolchain job, built or
 	// skipped.
@@ -291,7 +295,6 @@ var tierByIf = map[string]string{
 	docsOnlyGuardedIf:            tierDocs,
 	docsOnlyGuardedSameRepoIf:    tierDocs,
 	fullTierGuardedIf:            tierFull,
-	webFullTierGuardedIf:         tierFull,
 	integrationFullTierGuardedIf: tierFull,
 	integrationFullTierProvenIf:  tierFull,
 	mainOnlyGuardedIf:            tierMain,
@@ -305,7 +308,6 @@ var scheduleGuardedIf = map[string]bool{
 	docsOnlyGuardedIf:            true,
 	docsOnlyGuardedSameRepoIf:    true,
 	fullTierGuardedIf:            true,
-	webFullTierGuardedIf:         true,
 	integrationFullTierGuardedIf: true,
 	integrationFullTierProvenIf:  true,
 	mainOnlyGuardedIf:            true,
@@ -334,8 +336,9 @@ var tierLabel = map[string]string{
 }
 
 // goScopeClause is the pull request scope of the Go-only jobs (#2896): they
-// skip on a pull request run whose diff changes only web/ files no Go file
-// names (preflight's go_paths, never false off a pull request or on ci:full).
+// skip on a pull request run whose diff changes only GO_SCOPE_SKIP_PATTERN
+// files no Go file names (preflight's go_paths, never false off a pull
+// request or on ci:full).
 const goScopeClause = " && needs.preflight.outputs.go_paths != 'false'"
 
 // goScopedJobs are the jobs that carry goScopeClause, and exactly the names
@@ -885,47 +888,6 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 	wf := loadCIWorkflow(t, repoRoot(t), ciWorkflowFile)
 	for _, finding := range ciTierFindings(wf) {
 		t.Error(finding)
-	}
-}
-
-// TestCIGateRequiresTheHostedJobs pins the jobs the gate must require on a
-// named tier and runner: web-e2e runs the real-server Playwright specs
-// (ruling 1031) on the preflight runner_docker selection (DS-10475), which is
-// GitHub-hosted unless the hosted pool is full on a push to main or a
-// same-repository pull request.
-func TestCIGateRequiresTheHostedJobs(t *testing.T) {
-	wf := loadCIWorkflow(t, repoRoot(t), ciWorkflowFile)
-	jobs := make(map[string]ciJob, len(wf.Jobs))
-	for _, j := range wf.Jobs {
-		jobs[j.ID] = j
-	}
-	gate, ok := jobs[ciGateJobID]
-	if !ok {
-		t.Fatal("the workflow has no ci-gate job")
-	}
-	checked, _ := gateFindings(wf, gate, jobs)
-	for _, tc := range []struct {
-		job, tier, runsOn string
-	}{
-		{job: "web-e2e", tier: tierFull, runsOn: selectionDocker},
-	} {
-		j, ok := jobs[tc.job]
-		if !ok {
-			t.Errorf("%s: the workflow has no such job", tc.job)
-			continue
-		}
-		if got := tierByIf[jobTierIf(j, jobs)]; got != tc.tier {
-			t.Errorf("%s: its if: puts it in tier %q, want %q", tc.job, got, tc.tier)
-		}
-		if j.RunsOn != tc.runsOn {
-			t.Errorf("%s: runs-on is %q, want %q", tc.job, j.RunsOn, tc.runsOn)
-		}
-		if !slices.Contains(gate.Needs, tc.job) {
-			t.Errorf("%s: not in ci-gate's needs", tc.job)
-		}
-		if c, ok := checked[tc.job]; !ok || c.Tier != tc.tier {
-			t.Errorf("%s: ci-gate has no %s check line for it", tc.job, tc.tier)
-		}
 	}
 }
 

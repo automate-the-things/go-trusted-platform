@@ -1,8 +1,13 @@
 # go-trusted-platform devcontainer: one Dockerfile, the shipped stages built
 # FROM base-os (handbook devcontainer.md §1).
 #
-#   tools        build-only: govulncheck and trivy, built or downloaded into /out;
-#                swag (integration only) into /out-integration
+#   tools-fetch  build-only: govulncheck and trivy, built or downloaded into /out
+#                (the only stage that reaches github.com)
+#   tools-bin    scratch + /out: the tools image, content-addressed by
+#                scripts/tool-pins.sh (`make -s tools-image`); CI publishes it
+#                and the toolchain build takes it as the named build context
+#                `tools` (#3134)
+#   swag         build-only: swag (integration only) into /out-integration
 #   modules      build-only: the module caches of the root module, sdk/go and
 #                the build/tools-src tool modules, fetched with the forge
 #                credentials
@@ -11,6 +16,10 @@
 #                user, an empty /gocache and an empty /gomodcache mount point
 #   base         base-os + the verified module cache; GOPROXY=off (integration
 #                only)
+#   modcache     scratch + the modules stage's verified /gomodcache: the module
+#                cache image, keyed like the CI module cache volume
+#                (`make -s modcache-image`); scripts/in-toolchain-image.sh
+#                fills a cold volume from it, never from a module proxy (#3134)
 #   toolchain    base-os + every tool the Makefile calls, and no module cache:
 #                it is mounted read-only at /gomodcache at run time
 #                (scripts/in-toolchain-image.sh), so `trivy image` never scans
@@ -18,8 +27,7 @@
 #                `make security` and `make deps-check` run here, in CI too.
 #   integration  base + the integration suite's system packages (swtpm,
 #                tpm2-tss, Open vSwitch, qemu, cryptsetup, the ISO and
-#                initramfs tools, Node and the Playwright libraries) and the
-#                source at /workspace. `make integration-test` runs it under the
+#                initramfs tools) and the source at /workspace. `make integration-test` runs it under the
 #                privileged compose service (compose.yaml beside this file).
 #   integration-legs
 #                integration + a warm build cache: everything a suite run
@@ -50,24 +58,25 @@ ARG GO_IMAGE
 # BuildKit records in the image history and config.
 
 # ---------------------------------------------------------------------------
-FROM ${GO_IMAGE} AS tools
+# The tools image's inputs (#3134). No other stage builds FROM or copies from
+# tools-fetch: the toolchain stage copies trivy and govulncheck from the named
+# build context `tools`, which `make docker-build-toolchain` always passes (a
+# directory unpacked from the tools image, `make -s tools-image`). CI pulls
+# that image by digest, so a CI toolchain build never curls github.com; only
+# `make docker-build-tools` (toolchain-image.yml on main, the hosted toolchain
+# job, a developer host) builds this stage. golangci-lint, actionlint and
+# gosec are not here: the Makefile builds each from its build/tools-src module,
+# whose cache the modules stage downloads.
+FROM ${GO_IMAGE} AS tools-fetch
 ARG TARGETARCH
 ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOBIN=/out
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
-# swag builds from its build/tools-src module: `go install swag@version` would
-# link the stale dependencies swag's own go.mod requires, which the image's
-# trivy gate reports (#933). golangci-lint, actionlint and gosec are not here:
-# the Makefile builds each from its build/tools-src module, whose cache the
-# modules stage downloads.
-COPY build/tools-src/swag/ /tmp/tools-src/swag/
 RUN --mount=type=secret,id=goproxy \
     set -eu; \
     GO_BUILD_PROXY="$(cat /run/secrets/goproxy 2>/dev/null || :)"; \
     GOPROXY="${GO_BUILD_PROXY:-https://proxy.golang.org}"; export GOPROXY; \
     . /tmp/tool-pins.sh; \
     go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"; \
-    go build -C /tmp/tools-src/swag -mod=readonly -trimpath \
-      -o /out-integration/swag github.com/swaggo/swag/cmd/swag; \
     case "${TARGETARCH:-amd64}" in \
       amd64) arch=64bit; sum="${TRIVY_SHA256_LINUX_AMD64}" ;; \
       arm64) arch=ARM64; sum="${TRIVY_SHA256_LINUX_ARM64}" ;; \
@@ -80,6 +89,24 @@ RUN --mount=type=secret,id=goproxy \
     sha256sum -c /tmp/trivy.sha256; \
     tar -xzf "/tmp/${f}" -C /out trivy; \
     rm -f "/tmp/${f}"
+
+# The tools image: the binaries alone, so `make docker-build-toolchain` unpacks
+# /out from it into the `tools` build context.
+FROM scratch AS tools-bin
+COPY --from=tools-fetch /out/ /out/
+
+# swag builds from its build/tools-src module: `go install swag@version` would
+# link the stale dependencies swag's own go.mod requires, which the image's
+# trivy gate reports (#933). The integration image alone carries it.
+FROM ${GO_IMAGE} AS swag
+ENV GOTOOLCHAIN=local CGO_ENABLED=0
+COPY build/tools-src/swag/ /tmp/tools-src/swag/
+RUN --mount=type=secret,id=goproxy \
+    set -eu; \
+    GO_BUILD_PROXY="$(cat /run/secrets/goproxy 2>/dev/null || :)"; \
+    GOPROXY="${GO_BUILD_PROXY:-https://proxy.golang.org}"; export GOPROXY; \
+    go build -C /tmp/tools-src/swag -mod=readonly -trimpath \
+      -o /out-integration/swag github.com/swaggo/swag/cmd/swag
 
 # ---------------------------------------------------------------------------
 # github.com/jeremyhahn/* modules resolve from the forge through git, which the
@@ -119,6 +146,15 @@ RUN --mount=type=secret,id=gomodauth --mount=type=secret,id=goproxy \
 RUN set -eu; \
     go mod verify; \
     (cd sdk/go && go mod verify)
+
+# ---------------------------------------------------------------------------
+# The module cache image (#3134): the modules stage's verified cache alone,
+# tagged `make -s modcache-image` (the CI module cache volume's key, a sha256
+# over the go.sum files). CI publishes it; scripts/in-toolchain-image.sh copies
+# it into a cold go-trusted-platform-ci-mod-<key> volume and verifies it there
+# with GOPROXY=off and no network, so no job step fetches a module.
+FROM scratch AS modcache
+COPY --from=modules /gomodcache /gomodcache
 
 # ---------------------------------------------------------------------------
 FROM ${GO_IMAGE} AS base-os
@@ -209,6 +245,8 @@ RUN set -eu; \
     apt-get install -y --no-install-recommends bash curl jq shellcheck; \
     rm -rf /var/lib/apt/lists/*; \
     git config --system --add safe.directory '*'
+# `tools` is a named build context, not a stage (#3134): the tools image's
+# /out, unpacked by `make docker-build-toolchain`.
 COPY --from=tools /out/ /usr/local/bin/
 WORKDIR /src
 USER dev:dev
@@ -287,6 +325,14 @@ RUN apt-get update && apt-get install -y \
     busybox-static \
     && rm -rf /var/lib/apt/lists/*
 
+# iPXE firmware for the pxe target's platformd: its pxe: overlay
+# (test/integration/pxe/platformd-pxe.yaml) sets firmware-dir to /usr/lib/ipxe
+# and firmware-offline, so the daemon loads ipxe.efi and undionly.kpxe from
+# here and never downloads them from boot.ipxe.org while it starts (#3130).
+RUN apt-get update && apt-get install -y --no-install-recommends ipxe \
+    && rm -rf /var/lib/apt/lists/* \
+    && test -s /usr/lib/ipxe/ipxe.efi && test -s /usr/lib/ipxe/undionly.kpxe
+
 # Network virtualization and SDN tooling (Open vSwitch).
 RUN apt-get update && apt-get install -y \
     openvswitch-switch \
@@ -317,79 +363,26 @@ RUN apt-get update && apt-get install -y \
     cryptsetup-bin \
     && rm -rf /var/lib/apt/lists/*
 
-# Node.js, for the web console and its Playwright suite (test/integration/web):
-# the official release archive pinned in scripts/tool-pins.sh, checked against
-# its digest before it is unpacked into /usr/local. npm and npx come with it;
-# nothing here uses yarn.
-COPY scripts/tool-pins.sh /tmp/tool-pins.sh
-RUN set -eu; \
-    . /tmp/tool-pins.sh; \
-    case "${TARGETARCH:-amd64}" in \
-      amd64) arch=x64; sum="${NODE_SHA256_LINUX_AMD64}" ;; \
-      arm64) arch=arm64; sum="${NODE_SHA256_LINUX_ARM64}" ;; \
-      *) echo "no node pin for ${TARGETARCH}" >&2; exit 1 ;; \
-    esac; \
-    f="node-${NODE_VERSION}-linux-${arch}.tar.xz"; \
-    curl -fsSL --retry 12 --retry-delay 20 --retry-max-time 300 -o "/tmp/${f}" "https://nodejs.org/dist/${NODE_VERSION}/${f}"; \
-    echo "${sum}  /tmp/${f}" > /tmp/node.sha256; \
-    sha256sum -c /tmp/node.sha256; \
-    tar -xJf "/tmp/${f}" -C /usr/local --strip-components=1 --no-same-owner; \
-    rm -f "/tmp/${f}" /tmp/node.sha256 /tmp/tool-pins.sh \
-      /usr/local/CHANGELOG.md /usr/local/LICENSE /usr/local/README.md; \
-    node -v; npm -v
-
-# Playwright browser runtime libraries and fonts. The suite runs headless, so
-# no X server.
-RUN apt-get update && apt-get install -y \
-    libnss3 \
-    libnspr4 \
-    libatk1.0-0 \
-    libatk-bridge2.0-0 \
-    libcups2 \
-    libdrm2 \
-    libdbus-1-3 \
-    libxkbcommon0 \
-    libxcomposite1 \
-    libxdamage1 \
-    libxfixes3 \
-    libxrandr2 \
-    libgbm1 \
-    libpango-1.0-0 \
-    libcairo2 \
-    libasound2 \
-    libatspi2.0-0 \
-    libwayland-client0 \
-    fonts-liberation \
-    fonts-noto-color-emoji \
-    libvpx7 \
-    libopus0 \
-    libharfbuzz0b \
-    && rm -rf /var/lib/apt/lists/*
-
-ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=0
-
 RUN mkdir -p \
       /var/run/swtpm \
       /var/lib/swtpm \
-      /var/log/swtpm \
-      /ms-playwright && \
-    chmod 777 /var/run/swtpm /var/lib/swtpm /var/log/swtpm /ms-playwright && \
+      /var/log/swtpm && \
+    chmod 777 /var/run/swtpm /var/lib/swtpm /var/log/swtpm && \
     echo -e "*\t-\tmemlock\tunlimited" >> /etc/security/limits.conf
 
 RUN echo "=== Installation Verification ===" && \
     echo "Go: $(go version)" && \
-    echo "Node: $(node -v)" && \
     echo "swtpm: $(swtpm --version 2>&1 | head -1)" && \
     echo "QEMU: $(qemu-system-x86_64 --version | head -1)" && \
     echo "OVS: $(ovs-vsctl --version | head -1)" && \
     echo "tpm2_startup: $(command -v tpm2_startup)" && \
     echo "cryptsetup: $(cryptsetup --version)"
 
-# `make build-public-html` runs swag by this path.
-COPY --from=tools /out-integration/swag /go/bin/swag
+# swag generates the Swagger/OpenAPI docs.
+COPY --from=swag /out-integration/swag /go/bin/swag
 COPY build/docker/devcontainer/swtpm-provision.sh /usr/local/lib/devcontainer/swtpm-provision.sh
 COPY build/docker/devcontainer/wait-for.sh /usr/local/lib/devcontainer/wait-for.sh
+COPY build/docker/devcontainer/swtpm-instance.sh /usr/local/lib/devcontainer/swtpm-instance.sh
 COPY build/docker/devcontainer/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 

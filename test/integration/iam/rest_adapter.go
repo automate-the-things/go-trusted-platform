@@ -844,9 +844,11 @@ type checkPermissionResponse struct {
 	EvaluationTimeNs int64  `json:"evaluation_time_ns,omitempty"`
 }
 
-// CheckPermission checks if a subject has permission for an action on a resource
+// CheckPermission checks if a subject has permission for an action on a
+// resource: the live decision of the permissions/check route (a policy
+// test needs a policy name and answers for that one policy only).
 func (a *RESTAdapter) CheckPermission(ctx context.Context, opts CheckPermissionOptions) (*CheckPermissionResult, error) {
-	path := fmt.Sprintf("/api/v1/iam/tenants/%s/policies/test", opts.TenantID)
+	path := fmt.Sprintf("/api/v1/iam/tenants/%s/permissions/check", opts.TenantID)
 
 	reqBody := checkPermissionRequest{
 		SubjectID:  opts.SubjectID,
@@ -863,13 +865,11 @@ func (a *RESTAdapter) CheckPermission(ctx context.Context, opts CheckPermissionO
 		return nil, err
 	}
 
+	// The handler answers Success200: the decision is the envelope's
+	// payload.
 	var resp checkPermissionResponse
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, &RESTAdapterError{
-			Operation: "CheckPermission",
-			Message:   "failed to parse response: " + err.Error(),
-			Body:      string(body),
-		}
+	if err := decodeEnvelope("CheckPermission", body, &resp); err != nil {
+		return nil, err
 	}
 
 	return &CheckPermissionResult{
