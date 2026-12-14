@@ -2127,10 +2127,13 @@ TOOLCHAIN_TAG = $(shell cat $(TOOLCHAIN_INPUTS) | sha256sum | cut -c1-16)
 TOOLCHAIN_IMAGE = go-trusted-platform-toolchain:$(TOOLCHAIN_TAG)
 
 # The tools image (#3134): trivy and govulncheck alone (the Dockerfile's
-# tools-bin stage), content-addressed by the pin file. CI publishes it and pulls
-# it by digest; `make docker-build-toolchain` copies its /out into the build
-# context `tools`, so a toolchain build never downloads either tool.
-TOOLS_TAG = $(shell sha256sum < scripts/tool-pins.sh | cut -c1-16)
+# tools-bin stage), content-addressed by everything that builds it: the pin
+# file, the text of the Dockerfile's tools-fetch and tools-bin stages (the
+# download URL, checksum check and arch mapping) and GO_IMAGE, which compiles
+# govulncheck. CI publishes it and pulls it by digest; `make
+# docker-build-toolchain` copies its /out into the build context `tools`, so a
+# toolchain build never downloads either tool.
+TOOLS_TAG = $(shell { cat scripts/tool-pins.sh; sed -n '/^FROM .* AS tools-fetch$$/,/^COPY --from=tools-fetch /p' $(DEVCONTAINER_DOCKERFILE); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
 TOOLS_IMAGE = go-trusted-platform-tools:$(TOOLS_TAG)
 
 # The module cache image (#3134): the Dockerfile's modcache stage, tagged with
@@ -2245,12 +2248,19 @@ docker-build-integration:
 ## docker-build-toolchain: Build the toolchain image as $(TOOLCHAIN_IMAGE)
 ## trivy and govulncheck come from $(TOOLS_IMAGE), unpacked into the build
 ## context `tools` (#3134); it is built first only when the daemon lacks it,
-## and never on a pool runner (RUNNER_ENVIRONMENT not github-hosted).
+## and never on a pool runner (RUNNER_ENVIRONMENT set and not github-hosted).
+## With TOOLS_IMAGE_ID set (CI: the id scripts/ci-image-cache.sh pull
+## verified) the daemon's $(TOOLS_IMAGE) must carry that id.
 # bash for this recipe alone: pipefail and the EXIT trap.
 docker-build-toolchain: SHELL := /bin/bash
 docker-build-toolchain:
 	set -euo pipefail; ctx=$$(mktemp -d); trap 'rm -rf "$$ctx"' EXIT; \
-	if ! docker image inspect $(TOOLS_IMAGE) >/dev/null 2>&1; then \
+	if [ -n "$${TOOLS_IMAGE_ID:-}" ]; then \
+	  got=$$(docker image inspect -f '{{.Id}}' $(TOOLS_IMAGE) 2>/dev/null || :); \
+	  if [ "$$got" != "$$TOOLS_IMAGE_ID" ]; then \
+	    echo "docker-build-toolchain: $(TOOLS_IMAGE) is $${got:-absent}, not the verified $$TOOLS_IMAGE_ID; refusing it" >&2; exit 1; \
+	  fi; \
+	elif ! docker image inspect $(TOOLS_IMAGE) >/dev/null 2>&1; then \
 	  if [ -n "$${RUNNER_ENVIRONMENT:-}" ] && [ "$$RUNNER_ENVIRONMENT" != github-hosted ]; then \
 	    echo "docker-build-toolchain: no $(TOOLS_IMAGE) on this pool runner; it never downloads trivy or govulncheck (pull it: scripts/ci-image-cache.sh pull tools)" >&2; exit 1; \
 	  fi; \

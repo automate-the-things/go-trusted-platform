@@ -247,9 +247,12 @@ ghcr() {
         want=${IMAGE_ID:-}
         [ -n "$want" ] && [ "$got" = "$want" ] || die "$local_tag loaded as $got, not the builder's ${want:-<no id>}"
         echo "ci-image-cache: loaded $local_tag ($got), built once in this run"
+        [ -z "${PULL_ID_FILE:-}" ] || printf '%s\n' "$got" > "$PULL_ID_FILE"
         exit 0
       fi
-      if [ -n "$held" ] && [ "$class" = pr ]; then
+      # v10 (#3134): a caller that asks for the verified id (PULL_ID_FILE)
+      # gets the digest's image, never a held tag taken on trust.
+      if [ -n "$held" ] && [ "$class" = pr ] && [ -z "${PULL_ID_FILE:-}" ]; then
         echo "ci-image-cache: the daemon holds $local_tag; no pull (a pr job)"
         exit 0
       fi
@@ -285,6 +288,9 @@ ghcr() {
       docker tag "ghcr.io/$path@$digest" "$local_tag"
       docker image rm "ghcr.io/$path@$digest" >/dev/null 2>&1 || true   # untags only
       echo "ci-image-cache: pulled ghcr.io/$path@$digest ($tag) as $local_tag"
+      # v10 (#3134): the image id of main's digest, for a caller that checks
+      # the tag it builds from (make docker-build-toolchain TOOLS_IMAGE_ID).
+      [ -z "${PULL_ID_FILE:-}" ] || printf '%s\n' "$got" > "$PULL_ID_FILE"
       exit 0
       ;;
     save)
@@ -366,10 +372,14 @@ case ${GITHUB_SERVER_URL:-} in
   '') echo "ci-image-cache: no forge on this host; nothing to do"; exit 0 ;;
   https://github.com) ghcr "$@" ;;
 esac
-# v10: the forge registry caches the toolchain image alone; a tools or
-# modcache request misses (the caller builds it, or fails on a pool).
-case ${2:-} in
-  tools | modcache) echo "ci-image-cache: this forge's registry does not cache the $2 image"; exit 1 ;;
+# v10: the forge registry caches the toolchain image alone. A tools or
+# modcache publish is a no-op that succeeds (toolchain-image.yml goes on to
+# the toolchain); any other tools or modcache request misses, and the caller
+# builds the image: a forge runner leaves RUNNER_ENVIRONMENT unset, which every
+# caller (ci.yml, the Makefile, in-toolchain-image.sh) reads as "not a pool".
+case ${1:-}:${2:-} in
+  publish:tools | publish:modcache) echo "ci-image-cache: this forge's registry does not cache the $2 image; nothing to publish"; exit 0 ;;
+  *:tools | *:modcache) echo "ci-image-cache: this forge's registry does not cache the $2 image"; exit 1 ;;
 esac
 host=${GITHUB_SERVER_URL#*://}
 host=${host%%/*}

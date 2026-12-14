@@ -2,8 +2,11 @@ package arch
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -31,6 +34,22 @@ const (
 	offlinePullTools       = "scripts/ci-image-cache.sh pull tools"
 	offlineToolchainBuild  = "make docker-build-toolchain"
 )
+
+// offlineBranchExits reports whether the if-branch that starts cmds runs an
+// `exit` with a non-zero status before its `fi` (or `else`/`elif`).
+func offlineBranchExits(cmds string) bool {
+	lines := strings.Split(cmds, "\n")
+	for _, l := range lines[1:] {
+		t := strings.TrimSpace(l)
+		switch {
+		case t == "fi" || strings.HasPrefix(t, "else") || strings.HasPrefix(t, "elif "):
+			return false
+		case strings.HasPrefix(t, "exit ") && t != "exit 0":
+			return true
+		}
+	}
+	return false
+}
 
 // offlineHostedOnly is a hard-coded hosted runs-on: the job never reaches a
 // pool. A runs-on expression (preflight's runner or runner_docker) can.
@@ -86,6 +105,8 @@ func offlineToolchainProblems(data []byte) ([]string, int, error) {
 			guard := strings.Index(cmds, offlineHandedOverGuard)
 			if guard < 0 || guard > at {
 				problems = append(problems, where+": runs "+offlineToolchainBuild+" without failing first, on every runner, when the run handed the image over ("+offlineHandedOverGuard+")")
+			} else if !offlineBranchExits(cmds[guard:]) {
+				problems = append(problems, where+": the "+offlineHandedOverGuard+" branch does not exit non-zero before "+offlineToolchainBuild)
 			}
 			pull := strings.Index(cmds, offlinePullTools)
 			if pull < 0 || pull > at {
@@ -119,7 +140,7 @@ func offlineStages(dockerfile string) (map[string]string, map[string][]string) {
 		if m := offlineFrom.FindStringSubmatch(t); m != nil {
 			cur = m[2]
 			if cur == "" {
-				cur = "stage-" + string(rune('0'+n))
+				cur = "stage-" + strconv.Itoa(n)
 			}
 			n++
 			deps[cur] = append(deps[cur], m[1])
@@ -217,13 +238,93 @@ func offlinePopulateProblems(script string) []string {
 		}
 	}
 	if b, ok := offlineShellFunc(script, "modcache_populate"); ok {
-		for _, want := range []string{"GOPROXY=off", "--network none", "modcache_image_get"} {
+		for _, want := range []string{"GOPROXY=off", "--network none", "modcache_image_get", offlineVerifyToolsSrc} {
 			if !strings.Contains(b, want) {
 				problems = append(problems, "modcache_populate() lacks "+want)
 			}
 		}
+		// #3134 review: docker cp takes no lock, so two populates of one
+		// volume serialise on the daemon-wide lock before any copy.
+		code := offlineCommands(b)
+		lock, cp := strings.Index(code, "modcache_lock "), strings.Index(code, "docker cp")
+		if lock < 0 || cp < 0 || lock > cp {
+			problems = append(problems, "modcache_populate() copies into the volume without first taking modcache_lock")
+		}
+	}
+	if b, ok := offlineShellFunc(script, "modcache_lock"); !ok {
+		problems = append(problems, "in-toolchain-image.sh has no modcache_lock()")
+	} else if !strings.Contains(b, `docker create --name "$lock"`) {
+		problems = append(problems, `modcache_lock() does not take the lock with docker create --name "$lock" (the daemon creates a name once)`)
 	}
 	return problems
+}
+
+// offlineVerifyToolsSrc is the populate's go mod verify of every
+// build/tools-src module, which it copies in with the root's.
+const offlineVerifyToolsSrc = `for d in build/tools-src/*/; do (cd "$d" && go mod verify); done`
+
+// offlinePermJob is a job's permissions and steps; offlinePermWorkflow the
+// workflow's default permissions and jobs.
+type offlinePermJob struct {
+	Permissions yaml.Node  `yaml:"permissions"`
+	Steps       []poolStep `yaml:"steps"`
+}
+
+type offlinePermWorkflow struct {
+	Permissions yaml.Node                 `yaml:"permissions"`
+	Jobs        map[string]offlinePermJob `yaml:"jobs"`
+}
+
+// offlinePackagesRead reports whether a permissions node grants packages
+// read (or write): `packages: read|write`, `read-all` or `write-all`.
+func offlinePackagesRead(n yaml.Node) bool {
+	switch n.Kind {
+	case yaml.ScalarNode:
+		return n.Value == "read-all" || n.Value == "write-all"
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if n.Content[i].Value == "packages" {
+				v := n.Content[i+1].Value
+				return v == "read" || v == "write"
+			}
+		}
+	}
+	return false
+}
+
+// offlinePermissionProblems lists every job that pulls the tools or module
+// cache image from ghcr.io without packages: read: its token would be
+// refused, and a pool job would then fail with a misleading "no image".
+func offlinePermissionProblems(data []byte) ([]string, int, error) {
+	var wf offlinePermWorkflow
+	if err := yaml.Unmarshal(data, &wf); err != nil {
+		return nil, 0, err
+	}
+	var problems []string
+	pulls := 0
+	names := make([]string, 0, len(wf.Jobs))
+	for name := range wf.Jobs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		job := wf.Jobs[name]
+		perm := job.Permissions
+		if perm.Kind == 0 {
+			perm = wf.Permissions
+		}
+		for _, st := range job.Steps {
+			cmds := offlineCommands(st.Run)
+			if !strings.Contains(cmds, offlinePullTools) && !strings.Contains(cmds, "--modcache-volume") {
+				continue
+			}
+			pulls++
+			if !offlinePackagesRead(perm) {
+				problems = append(problems, name+": "+st.Name+": pulls the tools or module cache image with no packages: read")
+			}
+		}
+	}
+	return problems, pulls, nil
 }
 
 func TestCIPoolToolchainBuildsTakeTheHandedOverImage(t *testing.T) {
@@ -331,5 +432,220 @@ modcache_populate() {
 `
 	if p := offlinePopulateProblems(oldScript); len(p) < 4 {
 		t.Errorf("old in-toolchain-image.sh shape: problems %q; want the proxy, the download and the network named", p)
+	}
+}
+
+// #3134 review: every job that pulls the tools or module cache image from
+// ghcr.io can read packages.
+func TestCIPoolJobsPullingImagesReadPackages(t *testing.T) {
+	data, err := os.ReadFile("../../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatalf("read ci.yml: %v", err)
+	}
+	problems, pulls, err := offlinePermissionProblems(data)
+	if err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+	if pulls == 0 {
+		t.Fatal("no ci.yml step pulls the tools or module cache image; the check found nothing to check")
+	}
+	for _, p := range problems {
+		t.Error(p)
+	}
+	bad := `permissions:
+  contents: read
+jobs:
+  lint:
+    permissions:
+      contents: read
+    steps:
+      - name: Build
+        run: scripts/ci-image-cache.sh pull tools
+  test:
+    steps:
+      - name: Fill
+        run: scripts/in-toolchain-image.sh --modcache-volume img
+  ok:
+    permissions:
+      packages: read
+    steps:
+      - name: Build
+        run: scripts/ci-image-cache.sh pull tools
+`
+	if p, n, err := offlinePermissionProblems([]byte(bad)); err != nil || n != 3 || len(p) != 2 {
+		t.Errorf("jobs without packages: read: %d pulls, problems %q, err %v; want 3 pulls and 2 problems", n, p, err)
+	}
+}
+
+// #3134 review: on a forge (not github.com) the registry caches no tools or
+// module cache image: a publish of either is a no-op that succeeds, so
+// toolchain-image.yml goes on to the toolchain, and any other request misses.
+func TestCIImageCacheForgeToolsAndModcache(t *testing.T) {
+	script := filepath.Join(repoRoot(t), "scripts", "ci-image-cache.sh")
+	for _, c := range []struct {
+		args []string
+		ok   bool
+	}{
+		{[]string{"publish", "tools"}, true},
+		{[]string{"publish", "modcache"}, true},
+		{[]string{"pull", "tools"}, false},
+		{[]string{"pull", "modcache"}, false},
+		{[]string{"resolve", "tools"}, false},
+	} {
+		cmd := exec.Command("bash", append([]string{script}, c.args...)...) // #nosec G204 -- the repository's own script
+		cmd.Dir = repoRoot(t)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GITHUB_SERVER_URL=https://forge.example.invalid"}
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != c.ok {
+			t.Errorf("ci-image-cache.sh %v on a forge: err %v, want success %v: %s", c.args, err, c.ok, out)
+		}
+	}
+}
+
+// #3134 review: the tools image key changes with everything that builds the
+// image: the tools-fetch stage's text and GO_IMAGE (scripts/tool-pins.sh is
+// hashed whole), and not with the rest of the Dockerfile.
+func TestToolsImageKeyCoversItsBuild(t *testing.T) {
+	root := repoRoot(t)
+	df, err := os.ReadFile(filepath.Join(root, "build", "docker", "devcontainer", "Dockerfile"))
+	if err != nil {
+		t.Fatalf("read Dockerfile: %v", err)
+	}
+	base := makeExpand(t, "TOOLS_TAG")
+	if len(base) != 16 {
+		t.Fatalf("TOOLS_TAG %q is not 16 hex", base)
+	}
+	write := func(name, body string) string {
+		p := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	stage := strings.Replace(string(df), "no trivy pin for ${TARGETARCH}", "no trivy pin (changed) for ${TARGETARCH}", 1)
+	if stage == string(df) {
+		t.Fatal("the tools-fetch stage has no 'no trivy pin for' line to change")
+	}
+	if got := makeExpand(t, "TOOLS_TAG", "DEVCONTAINER_DOCKERFILE="+write("stage", stage)); got == base {
+		t.Error("TOOLS_TAG does not change with the tools-fetch stage's text")
+	}
+	if got := makeExpand(t, "TOOLS_TAG", "DEVCONTAINER_DOCKERFILE="+write("tail", string(df)+"\n# a change outside the tools stages\n")); got != base {
+		t.Errorf("TOOLS_TAG changes (%s, was %s) with a Dockerfile line outside the tools stages", got, base)
+	}
+	if got := makeExpand(t, "TOOLS_TAG", "GO_IMAGE=golang:0.0.0-test"); got == base {
+		t.Error("TOOLS_TAG does not change with GO_IMAGE")
+	}
+}
+
+// #3134 review: docker-build-toolchain uses a held tools image only when its
+// id is the one ci-image-cache.sh pull verified, and tells a pool runner as
+// ci.yml and in-toolchain-image.sh do (RUNNER_ENVIRONMENT set, not hosted).
+func TestDockerBuildToolchainTrustsOnlyTheVerifiedToolsImage(t *testing.T) {
+	data, err := os.ReadFile("../../Makefile")
+	if err != nil {
+		t.Fatalf("read Makefile: %v", err)
+	}
+	mk := string(data)
+	start := strings.Index(mk, "\ndocker-build-toolchain:\n")
+	if start < 0 {
+		t.Fatal("the Makefile has no docker-build-toolchain recipe")
+	}
+	recipe := mk[start+1:]
+	if end := strings.Index(recipe, "\n\n"); end >= 0 {
+		recipe = recipe[:end]
+	}
+	for _, want := range []string{
+		`if [ -n "$${TOOLS_IMAGE_ID:-}" ]; then`,
+		`docker image inspect -f '{{.Id}}' $(TOOLS_IMAGE)`,
+		`[ "$$got" != "$$TOOLS_IMAGE_ID" ]`,
+		`[ -n "$${RUNNER_ENVIRONMENT:-}" ] && [ "$$RUNNER_ENVIRONMENT" != github-hosted ]`,
+	} {
+		if !strings.Contains(recipe, want) {
+			t.Errorf("docker-build-toolchain lacks %s", want)
+		}
+	}
+	script, err := os.ReadFile("../../scripts/ci-image-cache.sh")
+	if err != nil {
+		t.Fatalf("read ci-image-cache.sh: %v", err)
+	}
+	if n := strings.Count(string(script), `printf '%s\n' "$got" > "$PULL_ID_FILE"`); n != 2 {
+		t.Errorf("ci-image-cache.sh pull writes the verified id to PULL_ID_FILE %d times; want 2 (the handed-over load and main's digest)", n)
+	}
+	if !strings.Contains(string(script), `[ "$class" = pr ] && [ -z "${PULL_ID_FILE:-}" ]`) {
+		t.Error("ci-image-cache.sh pull takes a held tag on trust when the caller asks for the verified id")
+	}
+}
+
+// The #3134 review's shapes: a handed-over guard that does not exit, more
+// than ten unnamed Dockerfile stages, and an unlocked populate.
+func TestCIPoolOfflineChecksRefuseTheReviewShapes(t *testing.T) {
+	ci := `jobs:
+  lint:
+    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}
+    steps:
+      - name: Build the toolchain image
+        env:
+          HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref }}
+        run: |
+          if [ -n "$HANDED_OVER" ]; then
+            echo "handed over"
+          fi
+          scripts/ci-image-cache.sh pull tools
+          make docker-build-toolchain
+  test:
+    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}
+    steps:
+      - name: Build the toolchain image
+        env:
+          HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref }}
+        run: |
+          if [ -n "$HANDED_OVER" ]; then
+            exit 1
+          fi
+          scripts/ci-image-cache.sh pull tools
+          make docker-build-toolchain
+`
+	problems, builds, err := offlineToolchainProblems([]byte(ci))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if builds != 2 || len(problems) != 1 || !strings.HasPrefix(problems[0], "lint: ") || !strings.Contains(problems[0], "does not exit") {
+		t.Errorf("a guard that does not exit: %d builds, problems %q; want 2 builds and 1 problem, in lint", builds, problems)
+	}
+
+	var df strings.Builder
+	for i := 0; i < 12; i++ {
+		df.WriteString("FROM scratch\nRUN true\n")
+	}
+	_, deps := offlineStages(df.String())
+	for _, want := range []string{"stage-0", "stage-9", "stage-10", "stage-11"} {
+		if _, ok := deps[want]; !ok {
+			t.Errorf("offlineStages names the unnamed stages %v; want %s", deps, want)
+		}
+	}
+
+	script := `#!/usr/bin/env bash
+modcache_key() {
+  echo k
+}
+modcache_volume() {
+  echo v
+}
+modcache_image_get() {
+  :
+}
+modcache_populate() {
+  margs=(--network none --env GOPROXY=off)
+  modcache_image_get k
+  docker cp a - | docker cp - b
+  fill='go mod verify'
+}
+`
+	p := offlinePopulateProblems(script)
+	joined := strings.Join(p, "\n")
+	for _, want := range []string{"tools-src", "without first taking modcache_lock", "no modcache_lock()"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("an unlocked populate that skips build/tools-src: problems %q; want one naming %q", p, want)
+		}
 	}
 }
