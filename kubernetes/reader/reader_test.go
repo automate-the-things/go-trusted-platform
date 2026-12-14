@@ -24,7 +24,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/discovery"
+	fakediscovery "k8s.io/client-go/discovery/fake"
 	fakedynamic "k8s.io/client-go/dynamic/fake"
+	fakemetadata "k8s.io/client-go/metadata/fake"
 	kubetesting "k8s.io/client-go/testing"
 )
 
@@ -85,37 +88,95 @@ func fakeClient(objs ...runtime.Object) *fakedynamic.FakeDynamicClient {
 	}, objs...)
 }
 
-func TestReadWritesStreamAndRedactsSecrets(t *testing.T) {
+func TestReadWritesStreamAndReadsSecretsAsMetadata(t *testing.T) {
 	dyn := fakeClient(
 		obj("v1", "Pod", "shop", "web-0", nil),
 		obj("apps/v1", "Deployment", "shop", "web", nil),
-		obj("v1", "Secret", "shop", "db", map[string]any{"data": map[string]any{"password": "c2VjcmV0"}}),
 	)
+	// A Secret listed through the dynamic client would carry its data: the
+	// reader must never ask for it there.
+	dyn.PrependReactor("list", "secrets", func(kubetesting.Action) (bool, runtime.Object, error) {
+		t.Fatal("Secrets listed with their data")
+		return true, nil, nil
+	})
+	meta := fakeMetadata(&metav1.PartialObjectMetadata{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "shop", Annotations: map[string]string{
+			lastApplied: `{"data":{"password":"c2VjcmV0"}}`, "team": "payments",
+		}},
+	})
 	var out bytes.Buffer
-	if err := Read(context.Background(), dyn, []schema.GroupVersionResource{deployments, pods, secrets}, "", &out); err != nil {
+	if err := Read(context.Background(), dyn, meta, []schema.GroupVersionResource{deployments, pods, secrets}, "", &out); err != nil {
 		t.Fatal(err)
 	}
 	s := out.String()
-	for _, want := range []string{`"kind":"Deployment"`, `"name":"web-0"`, `"password":"` + Redacted + `"`} {
+	for _, want := range []string{`"kind":"Deployment"`, `"name":"web-0"`, `"kind":"Secret"`, `"name":"db"`, `"team":"payments"`} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("output lacks %s:\n%s", want, s)
 		}
 	}
-	if strings.Contains(s, "c2VjcmV0") {
-		t.Fatalf("secret value leaked:\n%s", s)
+	for _, leak := range []string{"c2VjcmV0", lastApplied, `"data"`} {
+		if strings.Contains(s, leak) {
+			t.Fatalf("output carries %s:\n%s", leak, s)
+		}
 	}
 	if got := strings.Count(s, "\n---\n"); got != 3 {
 		t.Fatalf("%d documents, want 3:\n%s", got, s)
 	}
 }
 
+func fakeMetadata(objs ...runtime.Object) *fakemetadata.FakeMetadataClient {
+	scheme := runtime.NewScheme()
+	if err := metav1.AddMetaToScheme(scheme); err != nil {
+		panic(err)
+	}
+	return fakemetadata.NewSimpleMetadataClient(scheme, objs...)
+}
+
 func TestReadFailsOnForbiddenList(t *testing.T) {
-	dyn := fakeClient()
-	dyn.PrependReactor("list", "secrets", func(kubetesting.Action) (bool, runtime.Object, error) {
+	meta := fakeMetadata()
+	meta.PrependReactor("list", "secrets", func(kubetesting.Action) (bool, runtime.Object, error) {
 		return true, nil, errors.New("forbidden")
 	})
-	err := Read(context.Background(), dyn, []schema.GroupVersionResource{secrets}, "shop", &bytes.Buffer{})
+	err := Read(context.Background(), fakeClient(), meta, []schema.GroupVersionResource{secrets}, "shop", &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "list /v1, Resource=secrets") {
 		t.Fatalf("got %v, want the list error naming secrets", err)
 	}
+	dyn := fakeClient()
+	dyn.PrependReactor("list", "pods", func(kubetesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("forbidden")
+	})
+	err = Read(context.Background(), dyn, fakeMetadata(), []schema.GroupVersionResource{pods}, "shop", &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "list /v1, Resource=pods") {
+		t.Fatalf("got %v, want the list error naming pods", err)
+	}
+}
+
+func TestDiscoverFailsOnPartialDiscovery(t *testing.T) {
+	core := []*metav1.APIResourceList{
+		{GroupVersion: "v1", APIResources: []metav1.APIResource{{Name: "pods", Namespaced: true, Kind: "Pod", Verbs: []string{"list"}}}},
+	}
+	whole := preferredDiscovery{FakeDiscovery: &fakediscovery.FakeDiscovery{Fake: &kubetesting.Fake{}}, lists: core}
+	if lists, err := Discover(whole); err != nil || len(lists) != 1 {
+		t.Fatalf("whole discovery: got %d lists, %v", len(lists), err)
+	}
+	partial := whole
+	partial.err = &discovery.ErrGroupDiscoveryFailed{Groups: map[schema.GroupVersion]error{
+		{Group: "metrics.k8s.io", Version: "v1beta1"}: errors.New("service unavailable"),
+	}}
+	if lists, err := Discover(partial); err == nil || lists != nil || !strings.Contains(err.Error(), "metrics.k8s.io") {
+		t.Fatalf("partial discovery: got %d lists, %v; want an error naming the failed group and no lists", len(lists), err)
+	}
+}
+
+// preferredDiscovery answers ServerPreferredResources with lists and err, as
+// a server does when some groups fail discovery while others succeed.
+type preferredDiscovery struct {
+	*fakediscovery.FakeDiscovery
+	lists []*metav1.APIResourceList
+	err   error
+}
+
+func (p preferredDiscovery) ServerPreferredResources() ([]*metav1.APIResourceList, error) {
+	return p.lists, p.err
 }
