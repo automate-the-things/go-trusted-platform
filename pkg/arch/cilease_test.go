@@ -505,8 +505,8 @@ func TestLegLoadFindingsRejectStoreDependentLoads(t *testing.T) {
 const (
 	ciImageJob = "integration-image"
 	ciLegJob   = "integration"
-	// ciDistJob pulls the image onto each legs' daemon before the legs
-	// start (#3133); the legs only lease.
+	// ciDistJob pulls the image onto the legs' daemons before the legs
+	// start (#3133); a leg pulls only where no distribution slot reached.
 	ciDistJob         = "integration-distribute"
 	ciRegistryEnv     = "IT_REGISTRY"
 	ciRegistryValue   = "${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}"
@@ -525,7 +525,7 @@ const (
 	reasonPullNotGuarded     = "pulls from the LAN registry without the lease step first and an image_tag to pull"
 	reasonPullNoLayerCompare = "does not compare the pulled image's layer identity with IT_IMAGE_IDENTITY"
 	reasonNoRegistryPull     = "has no step that pulls the image job's image_tag from the LAN registry"
-	reasonLegPulls           = "pulls the image in a leg's own path; the integration-distribute job pulls it before the legs start (#3133)"
+	reasonLegPulls           = "pulls the image in a leg before finding the distributed reference missing; the integration-distribute job pulls it before the legs start (#3133)"
 	reasonPullRemovesRef     = "removes the registry reference another leg on the same daemon may still re-tag from"
 	reasonPullRetagExits     = "re-tags the registry reference without a fallback, so a failed tag fails the leg"
 	reasonPullExitHoldsLock  = "exits after image_lock without image_unlock, so the other legs on the daemon wait on a held lock"
@@ -714,8 +714,10 @@ func registryPathFindings(t *testing.T, wf ciWorkflow) []error {
 		if strings.Contains(step.Uses, ciDownloadArtfct) && !strings.Contains(step.If, ciLegNoRegistry) {
 			finding(ciLegJob, step.Line, reasonDownloadWithRef)
 		}
-		if strings.Contains(step.Run, "docker pull") {
-			finding(ciLegJob, step.Line, reasonLegPulls)
+		if pull := strings.Index(step.Run, "docker pull"); pull >= 0 {
+			if miss := strings.Index(step.Run, ciLegRefMissing); miss < 0 || miss > pull {
+				finding(ciLegJob, step.Line, reasonLegPulls)
+			}
 		}
 	}
 
@@ -777,7 +779,7 @@ func TestCIIntegrationImageUsesTheLANRegistryOnSelfHostedRunners(t *testing.T) {
 }
 
 // ciDistUnfinished ends the distribution job's warnings.
-const ciDistUnfinished = " this daemon's distribution did not finish; a leg placed on it fails naming it"
+const ciDistUnfinished = " this daemon's distribution did not finish; a leg placed on it pulls the image itself"
 
 // ciJobSpan is the byte span of the job id's text in the workflow: from its
 // key line to the next top-level line of the jobs map.
@@ -852,8 +854,8 @@ func TestRegistryPathFindingsRejectArtifactsBesideTheRegistry(t *testing.T) {
 		{
 			name:   "pull on a leased leg",
 			job:    ciDistJob,
-			old:    "if: " + ciLegNotLeased + " && " + ciLegRegistry + "\n",
-			new:    "if: " + ciLegRegistry + "\n",
+			old:    ciLegNotLeased + " && " + ciLegRegistry + "\n",
+			new:    ciLegRegistry + "\n",
 			reason: reasonPullNotGuarded,
 		},
 		{
@@ -885,10 +887,10 @@ func TestRegistryPathFindingsRejectArtifactsBesideTheRegistry(t *testing.T) {
 			reason: reasonPullExitHoldsLock,
 		},
 		{
-			name:   "a leg pulls in its own path",
+			name:   "a leg pulls before finding the distributed image missing",
 			job:    ciLegJob,
-			old:    "          if ! docker image inspect \"$IT_IMAGE_REF\" >/dev/null 2>&1; then\n",
-			new:    "          docker pull \"$IT_IMAGE_REF\" || true\n          if ! docker image inspect \"$IT_IMAGE_REF\" >/dev/null 2>&1; then\n",
+			old:    "          " + ciLegRefMissing + "\n",
+			new:    "          docker pull \"$IT_IMAGE_REF\" || true\n          " + ciLegRefMissing + "\n",
 			reason: reasonLegPulls,
 		},
 	}

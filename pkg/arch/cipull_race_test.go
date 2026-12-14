@@ -508,9 +508,9 @@ func TestCIRegistryPullFailsClosedWithoutTheImage(t *testing.T) {
 	}
 }
 
-// ciPullLeftNoImage ends the pull step's warning when it leases no image:
-// the leg goes on to the artifact load, which fails it without one.
-const ciPullLeftNoImage = "; the leg takes the run's artifact or fails"
+// ciPullLeftNoImage ends the leg's pull step warning when it leases no
+// image: the fail-closed step (or, off the pool, the load) fails the leg.
+const ciPullLeftNoImage = "; no lease follows: the leg fails closed on the pool"
 
 // requireLegFailsClosed checks that the Load step failed the leg with the
 // error naming the missing image's tag, id and layer identity, and that no
@@ -685,13 +685,22 @@ func TestCIImageLockTakesANamedLock(t *testing.T) {
 // must wait for the holder instead of removing its lock; each docker pull is
 // bounded so the holder ends well before the pull lock's stale age.
 func TestCIRegistryPullKeepsItsLockPastTheImageLockAge(t *testing.T) {
-	step := ciStepRun(t, ciDistJob, "pull")
+	for job, step := range map[string]string{ciDistJob: ciStepRun(t, ciDistJob, "pull"), ciLegJob: ciStepRun(t, ciLegJob, "pull")} {
+		t.Run(job, func(t *testing.T) { requirePullKeepsItsLock(t, step) })
+	}
+}
+
+// requirePullKeepsItsLock checks one pull step's pull lock against its
+// bounded pulls and runs a waiter on it.
+func requirePullKeepsItsLock(t *testing.T, step string) {
+	t.Helper()
 	const lock = "go-trusted-platform-ci-pull-0123456789ab"
 	var args []string
 	var pulls []string
 	for _, line := range strings.Split(step, "\n") {
-		line = strings.TrimSpace(line)
+		line = strings.TrimPrefix(strings.TrimSpace(line), "if ! ")
 		if rest, ok := strings.CutPrefix(line, `image_lock "go-trusted-platform-ci-pull-${digest:0:12}"`); ok {
+			rest = strings.TrimSuffix(strings.TrimSpace(rest), "; then")
 			args = strings.Fields(strings.TrimSuffix(strings.TrimSpace(rest), "|| exit 1"))
 		}
 		if strings.Contains(line, "docker pull ") {
@@ -875,11 +884,10 @@ func TestCIRegistryPullHoldsItsPullLockAcrossThePull(t *testing.T) {
 
 // Containerd fails a pull that races another on its ref lock with errors a
 // second attempt clears; the step retries those, at most 3 attempts, and
-// falls back to the leg's build on any other error at once.
+// gives up on any other error at once, leaving the pull to the leg.
 func TestCIRegistryPullRetriesTransientContainerdErrors(t *testing.T) {
 	pull := ciStepRun(t, ciDistJob, "pull")
 	legLease := ciStepRun(t, ciLegJob, "pull")
-	load := ciStepRun(t, ciLegJob, "Load the integration image")
 	const lease = `failed to prepare extraction snapshot "extract-1": lease does not exist: not found`
 	const commitRef = `failed commit on ref "layer-sha256:9998": commit failed: rename /var/lib/containerd/io.containerd.content.v1.content/ingest/1/data /var/lib/containerd/io.containerd.content.v1.content/blobs/sha256/9998: no such file or directory`
 	t.Run("lease does not exist once", func(t *testing.T) {
@@ -915,11 +923,15 @@ func TestCIRegistryPullRetriesTransientContainerdErrors(t *testing.T) {
 		"commit failed on ref every attempt": {errs: commitRef + ";" + commitRef + ";" + commitRef, attempts: 3, sleeps: "5\n15"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := runRegistrySteps(t, nil, []string{"FAKE_PULL_ERRS=" + tc.errs}, pull, legLease, load)
-			requireLegFailsClosed(t, r)
-			require.Equal(t, tc.attempts, strings.Count(r.read("pull-context")+"\n", "\n"), "pull attempts:\n%s", r.log)
+			// The distribution gives up; the leg on its daemon pulls once
+			// itself, finds the errors cleared and leases (#3145 review P1).
+			r := runRegistrySteps(t, nil, []string{"FAKE_PULL_ERRS=" + tc.errs}, pull, legLease)
+			require.NoError(t, r.err, r.log)
+			require.Equal(t, tc.attempts+1, strings.Count(r.read("pull-context")+"\n", "\n"), "pull attempts:\n%s", r.log)
 			require.Equal(t, tc.sleeps, r.read("sleeps"), r.log)
-			require.NotContains(t, r.output, "leased=true", r.log)
+			require.Contains(t, r.log, "the leg pulls it once under the digest's pull lock", r.log)
+			require.Contains(t, r.output, "leased=true", r.log)
+			require.Contains(t, r.env, "IT_LEASE_ID=sha256:1111\n", r.log)
 			require.Contains(t, r.log, "::warning::pulling "+"registry.invalid:5000/go-trusted-platform/it-image:1111 onto daemon unknown from the LAN registry failed (exit 1); this daemon's distribution did not finish", r.log)
 		})
 	}
