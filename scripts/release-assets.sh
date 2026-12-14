@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+# release-assets.sh: the assets of a go-trusted-platform release v<version>
+# (handbook software/conventions/gui-projects.md §4), built by the Makefile's
+# own targets. .github/workflows/release.yml runs it on a tag on main.
+#
+#   release-assets.sh names <version>          the asset file names, one a line
+#   release-assets.sh build <version> <dir>    builds every asset into <dir>
+#                                              (absent or empty) and checks it
+#   release-assets.sh integrity <file>         the npm integrity of a tarball
+#   release-assets.sh push-images <version>    tags main's toolchain and
+#                                              integration images <version> on
+#                                              ghcr.io and pushes them
+#
+# <version> is the tag without its v: 0.2.0-alpha. The assets:
+#   <binary>-<version>-linux-<arch>        platformd, platformctl, gatewayd for
+#                                          amd64 (make build) and arm64 (make
+#                                          build-arm64 build-gatewayd-arm64)
+#   go-trusted-platform-server-<version>-linux-amd64.tar.gz
+#                                          the server and what it needs to start
+#                                          with no external service (the
+#                                          console's e2e tests): bin/platformd,
+#                                          bin/platformctl, config.yaml (the
+#                                          web-test configuration on the
+#                                          in-process TPM simulator) and
+#                                          start.sh
+#   go-trusted-platform-sdk-<version>.tgz  npm pack of sdk/javascript, built,
+#                                          its version <version>
+# and one <asset>.sha256 in sha256sum format for each. The server tarball is
+# reproducible: sorted, owner 0, mtime the commit's, gzip without a name or
+# time. The SDK is packed from the committed tree (git archive), so the
+# checkout is never modified.
+#
+# push-images needs GITHUB_REPOSITORY and GHCR_TOKEN (the job's
+# GITHUB_TOKEN, packages: write), and the daemon holding `make -s
+# toolchain-image` and `make -s it-image` (scripts/ci-image-cache.sh pull).
+# A tag ghcr.io already holds is never overwritten: published assets are
+# immutable (release-versioning.md §3).
+set -euo pipefail
+
+die() { echo "release-assets: $*" >&2; exit 1; }
+
+BINARIES=(platformd platformctl gatewayd)
+ARCHES=(amd64 arm64)
+CORE=go-trusted-platform
+
+check_version() {
+  [[ ${1:-} =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
+    || die "'${1:-}' is not <major>.<minor>.<patch>[-<pre>] (the tag without its v)"
+}
+
+server_name() { printf '%s-server-%s' "$CORE" "$1"; }
+sdk_asset() { printf '%s-sdk-%s.tgz' "$CORE" "$1"; }
+
+names() {
+  local v=$1 b a f
+  for b in "${BINARIES[@]}"; do
+    for a in "${ARCHES[@]}"; do
+      f="$b-$v-linux-$a"
+      printf '%s\n%s.sha256\n' "$f" "$f"
+    done
+  done
+  f="$(server_name "$v")-linux-amd64.tar.gz"
+  printf '%s\n%s.sha256\n' "$f" "$f"
+  f=$(sdk_asset "$v")
+  printf '%s\n%s.sha256\n' "$f" "$f"
+}
+
+# The npm integrity (SRI sha512) of a file: what package-lock.json records
+# for a tarball dependency and `npm ci` checks.
+integrity() {
+  [ -s "${1:-}" ] || die "no file '${1:-}' to hash"
+  printf 'sha512-%s\n' "$(openssl dgst -sha512 -binary "$1" | base64 -w0)"
+}
+
+# The web-test configuration with the in-process TPM simulator in place of
+# the devcontainer's swtpm socket, so the server starts with nothing beside it.
+server_config() {
+  local src=configs/platform/standalone/web-test.example.yaml cfg out
+  cfg=$(<"$src")
+  out=${cfg//$'\n  simulator: false\n'/$'\n  simulator: true\n'}
+  [ "$out" != "$cfg" ] || die "$src no longer sets 'simulator: false' under tpm:"
+  printf '# %s, as released: the TPM is the in-process simulator.\n%s\n' "$src" "$out"
+}
+
+server_start_script() {
+  cat <<'EOF'
+#!/bin/sh
+# Starts this release's platformd on a fresh platform, from this directory:
+# trusted-data/ is wiped, the platform is initialised (--init) and the
+# webservice listens on :8443 (config.yaml). Extra arguments go to `serve`.
+set -eu
+cd "$(dirname "$0")"
+rm -rf trusted-data
+mkdir -p trusted-data/etc
+cp etc/softhsm.conf trusted-data/etc/softhsm.conf
+exec bin/platformd --config config.yaml --init serve "$@"
+EOF
+}
+
+build() {
+  local v=$1 out=$2 root t work b a n f pack want got
+  [ ! -e "$out" ] || [ -z "$(ls -A "$out")" ] || die "$out is not empty"
+  mkdir -p "$out"
+  out=$(cd "$out" && pwd)
+  root=$(git rev-parse --show-toplevel)
+  cd "$root"
+  t=$(git log -1 --format=%ct)
+  work=$(mktemp -d)
+  # shellcheck disable=SC2064 # expand now: work is local
+  trap "rm -rf '$work'" EXIT
+
+  # The binaries, by the Makefile's build targets, stamped with the version.
+  make build build-arm64 build-gatewayd-arm64 "APP_VERSION=$v" >&2
+  for b in "${BINARIES[@]}"; do
+    install -m 0755 "bin/$b" "$out/$b-$v-linux-amd64"
+    install -m 0755 "bin/aarch64/$b" "$out/$b-$v-linux-arm64"
+  done
+
+  # The standalone server.
+  n=$(server_name "$v")
+  mkdir -p "$work/server/$n/bin" "$work/server/$n/etc"
+  install -m 0755 bin/platformd bin/platformctl "$work/server/$n/bin/"
+  server_config > "$work/server/$n/config.yaml"
+  server_start_script > "$work/server/$n/start.sh"
+  chmod 0755 "$work/server/$n/start.sh"
+  install -m 0644 configs/softhsm.conf "$work/server/$n/etc/softhsm.conf"
+  tar -C "$work/server" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$t" \
+    -cf - "$n" | gzip -9n > "$out/$n-linux-amd64.tar.gz"
+
+  # The JavaScript SDK, from the committed tree, versioned and built.
+  git archive --format=tar HEAD sdk/javascript | tar -xf - -C "$work"
+  mkdir -p "$work/pack"
+  (
+    cd "$work/sdk/javascript"
+    npm ci --ignore-scripts --no-audit --no-fund >&2
+    npm version "$v" --no-git-tag-version --allow-same-version >/dev/null
+    npm run build >&2
+    npm pack --ignore-scripts --json --pack-destination "$work/pack" > "$work/pack.json"
+  )
+  pack=$(node -p 'require(process.argv[1])[0].filename' "$work/pack.json")
+  want=$(node -p 'require(process.argv[1])[0].integrity' "$work/pack.json")
+  mv "$work/pack/$pack" "$out/$(sdk_asset "$v")"
+  got=$(integrity "$out/$(sdk_asset "$v")")
+  [ "$got" = "$want" ] || die "the SDK tarball's integrity $got is not npm pack's $want"
+
+  # One sha256sum file per asset, then the set is checked against names.
+  while IFS= read -r f; do
+    case $f in *.sha256) ;; *) (cd "$out" && sha256sum "$f" > "$f.sha256") ;; esac
+  done < <(names "$v")
+  check "$v" "$out"
+}
+
+# The directory holds exactly the named assets, none empty, every
+# checksum matching.
+check() {
+  local v=$1 out=$2 f
+  if ! diff <(names "$v" | LC_ALL=C sort) <(cd "$out" && find . -mindepth 1 -maxdepth 1 -printf '%P\n' | LC_ALL=C sort) >&2; then
+    die "$out holds other files than the release names"
+  fi
+  while IFS= read -r f; do
+    [ -s "$out/$f" ] || die "$f is empty"
+    case $f in *.sha256) (cd "$out" && sha256sum --quiet -c "$f") || die "$f does not match" ;; esac
+  done < <(names "$v")
+  names "$v"
+}
+
+push_images() {
+  local v=$1 repo fam local_tag path ref cfg
+  repo=${GITHUB_REPOSITORY:-}
+  [ -n "$repo" ] || die "GITHUB_REPOSITORY is not set"
+  [ -n "${GHCR_TOKEN:-}" ] || die "GHCR_TOKEN is not set (the job's GITHUB_TOKEN)"
+  repo=$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')
+  cfg=$(mktemp -d)
+  # shellcheck disable=SC2064 # expand now: cfg is local
+  trap "rm -rf '$cfg'" EXIT
+  printf '%s' "$GHCR_TOKEN" | DOCKER_CONFIG=$cfg docker login ghcr.io -u x-access-token --password-stdin >/dev/null
+  for fam in toolchain it; do
+    local_tag=$(make -s "$fam-image") || die "make -s $fam-image failed"
+    path="$repo/$([ "$fam" = it ] && echo ci-it || echo toolchain)"
+    ref="ghcr.io/$path:$v"
+    docker image inspect "$local_tag" >/dev/null 2>&1 || die "the daemon holds no $local_tag (scripts/ci-image-cache.sh pull $fam)"
+    if DOCKER_CONFIG=$cfg docker manifest inspect "$ref" >/dev/null 2>&1; then
+      die "ghcr.io already holds $ref; a published version is never overwritten"
+    fi
+    docker tag "$local_tag" "$ref"
+    DOCKER_CONFIG=$cfg docker push -q "$ref" >/dev/null || die "the push of $ref failed"
+    docker image inspect --format '{{index .RepoDigests 0}}' "$ref"
+    docker image rm "$ref" >/dev/null 2>&1 || true   # untags only
+  done
+}
+
+cmd=${1:-}
+[ $# -gt 0 ] && shift
+case $cmd in
+  names) check_version "${1:-}"; names "$1" ;;
+  build)
+    check_version "${1:-}"
+    [ -n "${2:-}" ] || die "usage: release-assets.sh build <version> <dir>"
+    build "$1" "$2"
+    ;;
+  integrity) integrity "${1:-}" ;;
+  push-images) check_version "${1:-}"; push_images "$1" ;;
+  *) die "usage: release-assets.sh names|build|push-images <version> [<dir>] | integrity <file>" ;;
+esac
