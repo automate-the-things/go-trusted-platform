@@ -38,7 +38,7 @@ func TestErrors_NameWhereTheBootStopped(t *testing.T) {
 		{"unknown model", unknownModel, []string{"rpi9", "rpi4", "rpi5"}},
 		{"invalid identity", &InvalidIdentityError{Field: "serial", Value: "xyz"}, []string{"serial", "xyz"}},
 		{"dhcp stage", &DHCPError{Stage: "ack", Err: cause}, []string{"dhcp ack", cause.Error()}},
-		{"tftp file", &TFTPError{File: "9ffefdef/start4.elf", Err: cause}, []string{"tftp 9ffefdef/start4.elf", cause.Error()}},
+		{"tftp file", &TFTPError{File: "a1b2c3d4/start4.elf", Err: cause}, []string{"tftp a1b2c3d4/start4.elf", cause.Error()}},
 		{"timeout", &TimeoutError{What: "DISCOVER", After: 20 * time.Second}, []string{"DISCOVER", "20s"}},
 		{"socket option", &SocketError{Option: "SO_BROADCAST", Err: cause}, []string{"SO_BROADCAST", cause.Error()}},
 		{"missing http option", &HTTPBootConfigError{Field: "host"}, []string{"host is required"}},

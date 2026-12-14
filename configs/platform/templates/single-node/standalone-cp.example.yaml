@@ -4,7 +4,7 @@
 # platformd standalone on an existing host that already runs the network:
 # edge-01, the VLAN 405 boot node, serves as the control plane for the rack
 # Raspberry Pi workers (bond0.405, 192.0.2.1) until the CM4 control plane is
-# proven (configs/bootstrap/edge-01-vlan405.example.yaml).
+# proven (configs/bootstrap/pi-netboot.example.yaml).
 #
 # It is the single-node default (default.yaml) made PLAN-FREE: platformd
 # configures no host network on this box. The host's interfaces, VLANs,
