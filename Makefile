@@ -3268,6 +3268,11 @@ lint-cli:
 	fi
 	@echo "CLI lint passed — no direct protocol imports found."
 
+# GO_LINT_PKGS: the packages golangci-lint checks (ci-template v1.86.0). CI's
+# affected-package selection (scripts/ci-affected.py) passes the selected
+# package directories on a scoped pull request; every other run lints ./...
+GO_LINT_PKGS ?= ./...
+
 .PHONY: lint
 ## lint: Run golangci-lint on all packages (GOLANGCI_LINT_TIMEOUT bounds the run; see its comment)
 lint: $(GOLANGCI_LINT) $(ACTIONLINT)
@@ -3275,7 +3280,7 @@ lint: $(GOLANGCI_LINT) $(ACTIONLINT)
 	@$(ACTIONLINT) || { echo "$(RED)$(BOLD)✗ actionlint failed$(RESET)"; exit 1; }
 	@echo "$(CYAN)$(BOLD)→ Running linters ($(GOLANGCI_LINT_VERSION))...$(RESET)"
 	@mkdir -p $(GOLANGCI_LINT_CACHE)
-	@if $(GOLANGCI_LINT) run --allow-serial-runners --timeout=$(GOLANGCI_LINT_TIMEOUT) $(if $(GO_BUILD_TAGS_CSV),--build-tags=$(GO_BUILD_TAGS_CSV)) ./...; then \
+	@if $(GOLANGCI_LINT) run --allow-serial-runners --timeout=$(GOLANGCI_LINT_TIMEOUT) $(if $(GO_BUILD_TAGS_CSV),--build-tags=$(GO_BUILD_TAGS_CSV)) $(GO_LINT_PKGS); then \
 		echo "$(GREEN)✓ Linting complete$(RESET)"; \
 	else \
 		echo "$(RED)$(BOLD)✗ Linting failed with errors$(RESET)"; \
