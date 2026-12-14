@@ -13,7 +13,17 @@
 # tarball's npm integrity in the notes. Published assets are immutable
 # (release-versioning.md §3): the job fails when the release or an image tag
 # already exists, and never overwrites one. The job's GITHUB_TOKEN (contents:
-# write and packages: write, on this job only) is the only credential.
+# write, packages: write and actions: read, on this job only) is the only
+# credential.
+#
+# #3146: the integration image is the one main's CI published for the tagged
+# commit. Its tag (`make -s it-image`) hashes the package keys APK_INDEX_SUM
+# and APT_REFRESH with the tree, and APT_REFRESH follows Debian's live
+# indexes, so the release never re-reads them: it downloads ci-it-keys, the
+# keys ci.yml's integration-image job recorded on main's run of this commit,
+# checks them (release-assets.sh it-keys) and names the image with them,
+# before the build can touch the checkout. No recorded keys, keys that name
+# another tag, or no such image on ghcr.io fails the release.
 name: Release
 
 on:
@@ -35,6 +45,7 @@ jobs:
     permissions:
       contents: write         # the GitHub release and its assets
       packages: write         # the image tags on ghcr.io
+      actions: read           # ci-it-keys from main's CI run of the tagged commit
     env:
       GOFLAGS: -buildvcs=false -mod=readonly
     steps:
@@ -70,24 +81,50 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Build the release assets
+      # #3146: the package keys main's CI hashed into this commit's
+      # integration image tag, from the newest run of ci.yml on main for
+      # this commit that recorded them (a re-run records them again).
+      - name: Read the integration image keys main's CI recorded
         env:
-          VERSION: ${{ steps.tag.outputs.version }}
-        run: scripts/release-assets.sh build "$VERSION" "$RUNNER_TEMP/release" > "$RUNNER_TEMP/assets"
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mapfile -t runs < <(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --commit "$GITHUB_SHA" --limit 20 --json databaseId --jq '.[].databaseId')
+          keys=
+          for id in "${runs[@]}"; do
+            if gh run download "$id" -R "$GITHUB_REPOSITORY" --name ci-it-keys --dir "$RUNNER_TEMP/ci-it-keys-$id" >/dev/null 2>&1; then
+              keys=$RUNNER_TEMP/ci-it-keys-$id/ci-it-keys.env
+              break
+            fi
+          done
+          [ -n "$keys" ] || { echo "::error::no ci.yml run on main for $GITHUB_SHA recorded its integration image (artifact ci-it-keys); main's push CI names and publishes it"; exit 1; }
+          scripts/release-assets.sh it-keys "$keys" >> "$GITHUB_ENV"
 
+      # Before the build: the tag hashes the checkout, so it is named on the
+      # tree main's CI hashed.
       - name: Load main's toolchain and integration images
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CI_CACHE_CLASS: main
         run: |
           scripts/ci-image-cache.sh pull toolchain || make docker-build-toolchain
-          scripts/ci-image-cache.sh pull it || { echo "::error::ghcr.io holds no integration image for this commit's content hash; main's CI publishes it"; exit 1; }
+          scripts/ci-image-cache.sh pull it || { echo "::error::ghcr.io holds no integration image $(make -s it-image) for this commit; main's CI publishes it"; exit 1; }
+
+      - name: Build the release assets
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: scripts/release-assets.sh build "$VERSION" "$RUNNER_TEMP/release" > "$RUNNER_TEMP/assets"
 
       - name: Push the images tagged with the version
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.tag.outputs.version }}
-        run: scripts/release-assets.sh push-images "$VERSION" > "$RUNNER_TEMP/images"
+        run: |
+          # make -s it-image hashes the diff and every untracked file
+          # .gitignore keeps: a build that left one names another tag.
+          dirty=$(git status --porcelain)
+          [ -z "$dirty" ] || { echo "::error::the build changed the checkout, so the integration image tag moved:"; printf '%s\n' "$dirty"; exit 1; }
+          scripts/release-assets.sh push-images "$VERSION" > "$RUNNER_TEMP/images"
 
       - name: Publish the GitHub release
         env:
