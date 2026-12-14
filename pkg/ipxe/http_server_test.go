@@ -1389,6 +1389,46 @@ func TestHTTPServer_handleProxy_FollowsHTTPSRedirect(t *testing.T) {
 	assert.Equal(t, "kernel-bytes", body)
 }
 
+
+// The proxy follows at most five HTTPS redirect hops: a chain of five
+// reaches the asset, and a sixth hop is refused before it is fetched.
+func TestHTTPServer_handleProxy_RedirectLimitFive(t *testing.T) {
+	var sixthHits atomic.Int64
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var chain string
+		var hop int
+		if _, err := fmt.Sscanf(r.URL.Path, "/%4s/%d", &chain, &hop); err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		hops := map[string]int{"five": 5, "sixx": 6}[chain]
+		if hop == 6 {
+			sixthHits.Add(1)
+		}
+		if hop < hops {
+			http.Redirect(w, r, fmt.Sprintf("/%s/%d", chain, hop+1), http.StatusFound)
+			return
+		}
+		w.Write([]byte("asset-bytes"))
+	}))
+	defer upstream.Close()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(upstream.Certificate())
+	cfg := DefaultServerConfig()
+	cfg.ProxyCACertPool = pool
+	cfg.proxyAllowPrivateDestinations = true
+	server := newTestHTTPServer(t, cfg)
+
+	status, body := proxyGet(server, proxyPathFor(t, server, upstream.URL+"/five/0"))
+	assert.Equal(t, http.StatusOK, status, "five redirect hops are followed")
+	assert.Equal(t, "asset-bytes", body)
+
+	status, _ = proxyGet(server, proxyPathFor(t, server, upstream.URL+"/sixx/0"))
+	assert.Equal(t, http.StatusBadGateway, status, "a sixth redirect hop is refused")
+	assert.Equal(t, int64(0), sixthHits.Load(), "the sixth hop's target is never fetched")
+}
+
 func TestHTTPServer_handleProxy_RedirectHopRecheckedForPrivate(t *testing.T) {
 	var otherHits atomic.Int64
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
