@@ -1,5 +1,7 @@
 # UI coverage matrix: backend operations against the web UI, platformctl and Playwright
 
+> The web console (`web/`, `public_html/`, `test/integration/web/`) and the desktop frontend (`cmd/platformctl/frontend/`) moved to the trusted-platform-console repository (#3124); paths and make targets for them in this file refer to that repository.
+
 Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.Rpc`) declared in `pkg/api/grpc/proto/*.proto`: 532 operations in 36 services.
 
 ## How to read this file
