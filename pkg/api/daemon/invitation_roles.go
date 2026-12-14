@@ -15,19 +15,24 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 
+	qbiam "github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 )
 
 // wireInvitationRoleLister gives the invitation service the tenant IAM role
 // list its Create checks a role against (#1992). Without an IAM client the
 // service keeps no lister and refuses every invitation, because no role can
 // be checked.
-func wireInvitationRoleLister(logger *logging.Logger, svc platformservice.InvitationServicer, client iam.Client) {
+func wireInvitationRoleLister(logger *logging.Logger, svc platformservice.InvitationServicer, client iam.Client, stores identityStoreProvider) {
 	settable, ok := svc.(interface {
 		SetRoleLister(platformservice.InvitationRoleLister)
 	})
@@ -40,7 +45,7 @@ func wireInvitationRoleLister(logger *logging.Logger, svc platformservice.Invita
 		}
 		return
 	}
-	settable.SetRoleLister(newInvitationRoleLister(client.Role()))
+	settable.SetRoleLister(newInvitationRoleLister(client.Role(), stores))
 }
 
 // invitationRolePageSize is the page size the role lister asks IAM for.
@@ -61,11 +66,83 @@ type roleListClient interface {
 // an invitation's role is checked against (#1992). It satisfies
 // platformservice.InvitationRoleLister.
 type invitationRoleLister struct {
-	roles roleListClient
+	roles  roleListClient
+	stores identityStoreProvider
 }
 
-func newInvitationRoleLister(roles roleListClient) *invitationRoleLister {
-	return &invitationRoleLister{roles: roles}
+// identityStoreProvider is the embedded QuicBaaS service's view of its IAM
+// identity store, the store the embedded transport answers IAM requests from.
+type identityStoreProvider interface {
+	GetIdentityStore(ctx context.Context) (*qbiam.IdentityStore, error)
+}
+
+// embeddedIdentityStores returns the identity store provider of the embedded
+// QuicBaaS server behind the App's datastore, or nil on a remote backend (or
+// when the embedded service exposes no identity store).
+func embeddedIdentityStores(application *app.App) identityStoreProvider {
+	if application == nil {
+		return nil
+	}
+	factory, ok := application.DAOFactory().(*quicbaas.Factory)
+	if !ok || factory == nil {
+		return nil
+	}
+	server := factory.EmbeddedServer()
+	if server == nil {
+		return nil
+	}
+	return lazyIdentityStores{server: server}
+}
+
+// lazyIdentityStores resolves the embedded service at each lookup: the
+// embedded server's service exists only once the server has started.
+type lazyIdentityStores struct {
+	server *quicbaas.EmbeddedServer
+}
+
+func (l lazyIdentityStores) GetIdentityStore(ctx context.Context) (*qbiam.IdentityStore, error) {
+	provider, ok := l.server.Service().(identityStoreProvider)
+	if !ok {
+		return nil, errors.New("embedded QuicBaaS service exposes no IAM identity store")
+	}
+	return provider.GetIdentityStore(ctx)
+}
+
+// HasRole reports whether the tenant holds an IAM role of this name. With the
+// embedded identity store it looks the role up by name (#2427): the embedded
+// role list ignores the page size asked for and stops at the store's first
+// page, so a role past it cannot be found by listing. Without the store (a
+// remote backend) it scans RoleNames. It satisfies
+// platformservice.InvitationRoleFinder.
+func (l *invitationRoleLister) HasRole(ctx context.Context, tenantID, name string) (bool, error) {
+	if name == "" {
+		return false, nil
+	}
+	if l.stores == nil {
+		names, err := l.RoleNames(ctx, tenantID)
+		if err != nil {
+			return false, err
+		}
+		return slices.Contains(names, name), nil
+	}
+	store, err := l.stores.GetIdentityStore(ctx)
+	if err != nil {
+		return false, err
+	}
+	if store == nil {
+		return false, errors.New("embedded QuicBaaS IAM identity store is not available")
+	}
+	if _, err := store.GetRoleByName(ctx, tenantID, name); err != nil {
+		if qbiam.IsRoleNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+func newInvitationRoleLister(roles roleListClient, stores identityStoreProvider) *invitationRoleLister {
+	return &invitationRoleLister{roles: roles, stores: stores}
 }
 
 // RoleNames returns the name of every role in the tenant's IAM role list,

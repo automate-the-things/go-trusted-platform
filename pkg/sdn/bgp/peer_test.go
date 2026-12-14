@@ -78,7 +78,7 @@ func (m *mockPeerSpeaker) IsStarted() bool {
 
 func validNeighborConfig() *PeerNeighborConfig {
 	return &PeerNeighborConfig{
-		Address:     netip.MustParseAddr("192.168.1.1"),
+		Address:     netip.MustParseAddr("192.0.2.1"),
 		RemoteAS:    65001,
 		LocalAS:     65000,
 		Type:        PeerTypeEBGP,
@@ -419,7 +419,7 @@ func TestRemovePeer(t *testing.T) {
 			t.Fatalf("Start() error = %v", err)
 		}
 
-		err = pm.RemovePeer(ctx, netip.MustParseAddr("192.168.1.100"))
+		err = pm.RemovePeer(ctx, netip.MustParseAddr("192.0.2.100"))
 		if err == nil {
 			t.Error("expected error for non-existent peer")
 		}
@@ -519,7 +519,7 @@ func TestGetPeer(t *testing.T) {
 			t.Fatalf("failed to create manager: %v", err)
 		}
 
-		_, err = pm.GetPeer(netip.MustParseAddr("192.168.1.100"))
+		_, err = pm.GetPeer(netip.MustParseAddr("192.0.2.100"))
 		if err == nil {
 			t.Error("expected error for non-existent peer")
 		}
@@ -621,7 +621,7 @@ func TestGetPeerHealth(t *testing.T) {
 			t.Fatalf("failed to create manager: %v", err)
 		}
 
-		_, err = pm.GetPeerHealth(netip.MustParseAddr("192.168.1.100"))
+		_, err = pm.GetPeerHealth(netip.MustParseAddr("192.0.2.100"))
 		if err == nil {
 			t.Error("expected error for non-existent peer")
 		}
@@ -650,7 +650,7 @@ func TestListPeers(t *testing.T) {
 	}
 
 	// Add some peers
-	for i, addr := range []string{"192.168.1.1", "192.168.1.2", "192.168.1.3"} {
+	for i, addr := range []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"} {
 		cfg := &PeerNeighborConfig{
 			Address:  netip.MustParseAddr(addr),
 			RemoteAS: uint32(65001 + i),
@@ -683,7 +683,7 @@ func TestListUnhealthyPeers(t *testing.T) {
 	}
 
 	// Add peers
-	addresses := []string{"192.168.1.1", "192.168.1.2", "192.168.1.3"}
+	addresses := []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"}
 	for i, addr := range addresses {
 		cfg := &PeerNeighborConfig{
 			Address:  netip.MustParseAddr(addr),
@@ -696,7 +696,7 @@ func TestListUnhealthyPeers(t *testing.T) {
 	}
 
 	// Make first peer established
-	if err := pm.UpdatePeerState(netip.MustParseAddr("192.168.1.1"), PeerStateEstablished); err != nil {
+	if err := pm.UpdatePeerState(netip.MustParseAddr("192.0.2.1"), PeerStateEstablished); err != nil {
 		t.Fatalf("UpdatePeerState() error = %v", err)
 	}
 
@@ -722,7 +722,7 @@ func TestListEstablishedPeers(t *testing.T) {
 	}
 
 	// Add peers
-	addresses := []string{"192.168.1.1", "192.168.1.2", "192.168.1.3"}
+	addresses := []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"}
 	for i, addr := range addresses {
 		cfg := &PeerNeighborConfig{
 			Address:  netip.MustParseAddr(addr),
@@ -824,7 +824,7 @@ func TestEnableDisablePeer(t *testing.T) {
 			t.Fatalf("Start() error = %v", err)
 		}
 
-		err = pm.EnablePeer(ctx, netip.MustParseAddr("192.168.1.100"))
+		err = pm.EnablePeer(ctx, netip.MustParseAddr("192.0.2.100"))
 		if err == nil {
 			t.Error("expected error for non-existent peer")
 		}
@@ -844,7 +844,7 @@ func TestEnableDisablePeer(t *testing.T) {
 			t.Fatalf("Start() error = %v", err)
 		}
 
-		err = pm.DisablePeer(ctx, netip.MustParseAddr("192.168.1.100"))
+		err = pm.DisablePeer(ctx, netip.MustParseAddr("192.0.2.100"))
 		if err == nil {
 			t.Error("expected error for non-existent peer")
 		}
@@ -1018,7 +1018,7 @@ func TestUpdatePeerState(t *testing.T) {
 			t.Fatalf("failed to create manager: %v", err)
 		}
 
-		err = pm.UpdatePeerState(netip.MustParseAddr("192.168.1.100"), PeerStateEstablished)
+		err = pm.UpdatePeerState(netip.MustParseAddr("192.0.2.100"), PeerStateEstablished)
 		if err == nil {
 			t.Error("expected error for non-existent peer")
 		}
@@ -1149,7 +1149,7 @@ func TestPeerCounts(t *testing.T) {
 	}
 
 	// Add peers
-	for i, addr := range []string{"192.168.1.1", "192.168.1.2", "192.168.1.3"} {
+	for i, addr := range []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"} {
 		cfg := &PeerNeighborConfig{
 			Address:  netip.MustParseAddr(addr),
 			RemoteAS: uint32(65001 + i),
@@ -1165,7 +1165,7 @@ func TestPeerCounts(t *testing.T) {
 	}
 
 	// Make some established
-	for _, addr := range []string{"192.168.1.1", "192.168.1.2"} {
+	for _, addr := range []string{"192.0.2.1", "192.0.2.2"} {
 		if err := pm.UpdatePeerState(netip.MustParseAddr(addr), PeerStateEstablished); err != nil {
 			t.Fatalf("UpdatePeerState() error = %v", err)
 		}
@@ -1192,7 +1192,7 @@ func TestGetPeersByType(t *testing.T) {
 	}
 
 	// Add eBGP peers
-	for _, addr := range []string{"192.168.1.1", "192.168.1.2"} {
+	for _, addr := range []string{"192.0.2.1", "192.0.2.2"} {
 		cfg := &PeerNeighborConfig{
 			Address:  netip.MustParseAddr(addr),
 			RemoteAS: 65001,
@@ -1205,7 +1205,7 @@ func TestGetPeersByType(t *testing.T) {
 
 	// Add iBGP peer
 	cfg := &PeerNeighborConfig{
-		Address:  netip.MustParseAddr("192.168.1.3"),
+		Address:  netip.MustParseAddr("192.0.2.3"),
 		RemoteAS: 65000,
 		Type:     PeerTypeIBGP,
 	}
@@ -1244,9 +1244,9 @@ func TestGetPeersByAS(t *testing.T) {
 		addr     string
 		remoteAS uint32
 	}{
-		{"192.168.1.1", 65001},
-		{"192.168.1.2", 65001},
-		{"192.168.1.3", 65002},
+		{"192.0.2.1", 65001},
+		{"192.0.2.2", 65001},
+		{"192.0.2.3", 65002},
 	}
 
 	for _, c := range configs {

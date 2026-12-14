@@ -59,8 +59,8 @@ func TestPool_Clone(t *testing.T) {
 		original := &Pool{
 			ID:           "pool-1",
 			Name:         "test-pool",
-			CIDR:         netip.MustParsePrefix("192.168.1.0/24"),
-			Gateway:      netip.MustParseAddr("192.168.1.1"),
+			CIDR:         netip.MustParsePrefix("192.0.2.0/24"),
+			Gateway:      netip.MustParseAddr("192.0.2.1"),
 			Description:  "Test pool",
 			Tags:         []string{"test", "dev"},
 			TotalIPs:     254,
@@ -112,7 +112,7 @@ func TestAllocation_Clone(t *testing.T) {
 		original := &Allocation{
 			ID:       "alloc-1",
 			PoolID:   "pool-1",
-			IP:       netip.MustParseAddr("192.168.1.10"),
+			IP:       netip.MustParseAddr("192.0.2.10"),
 			DeviceID: "device-1",
 			Tags:     []string{"tag1", "tag2"},
 			Metadata: map[string]string{"key": "value"},
@@ -236,7 +236,7 @@ func TestAllocationRequest_Clone(t *testing.T) {
 			DeviceID:    "device-1",
 			Tags:        []string{"tag1"},
 			Metadata:    map[string]string{"key": "value"},
-			RequestedIP: netip.MustParseAddr("192.168.1.10"),
+			RequestedIP: netip.MustParseAddr("192.0.2.10"),
 		}
 
 		clone := original.Clone()

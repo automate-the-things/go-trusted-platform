@@ -12,7 +12,7 @@ func poolConfig(id, backendURL string) BackendPoolConfig {
 }
 
 func TestBuildTransportDefaults(t *testing.T) {
-	pc := poolConfig("p", "http://10.0.0.1:8080")
+	pc := poolConfig("p", "http://192.0.2.1:8080")
 	backends, err := parseBackends(&pc)
 	if err != nil {
 		t.Fatalf("parseBackends: %v", err)
@@ -36,7 +36,7 @@ func TestBuildTransportDefaults(t *testing.T) {
 }
 
 func TestBuildTransportOverrides(t *testing.T) {
-	pc := poolConfig("p", "http://10.0.0.1:8080")
+	pc := poolConfig("p", "http://192.0.2.1:8080")
 	pc.MaxIdleConnsPerHost = 7
 	pc.IdleConnTimeout = 5 * time.Second
 	backends, err := parseBackends(&pc)
@@ -108,8 +108,8 @@ func TestParseBackendsInvalidURL(t *testing.T) {
 }
 
 func TestPoolConfigHash(t *testing.T) {
-	a := poolConfig("p", "http://10.0.0.1:8080")
-	b := poolConfig("p", "http://10.0.0.1:8080")
+	a := poolConfig("p", "http://192.0.2.1:8080")
+	b := poolConfig("p", "http://192.0.2.1:8080")
 	if poolConfigHash(&a) != poolConfigHash(&b) {
 		t.Error("identical configs must hash equal")
 	}
@@ -120,7 +120,7 @@ func TestPoolConfigHash(t *testing.T) {
 }
 
 func TestCompilePoolsCarriesUnchangedTransport(t *testing.T) {
-	cfg := &Config{Pools: []BackendPoolConfig{poolConfig("p", "http://10.0.0.1:8080")}}
+	cfg := &Config{Pools: []BackendPoolConfig{poolConfig("p", "http://192.0.2.1:8080")}}
 	deps := Deps{}.withDefaults()
 	first, retired, err := compilePools(cfg, deps, nil)
 	if err != nil {
@@ -142,13 +142,13 @@ func TestCompilePoolsCarriesUnchangedTransport(t *testing.T) {
 }
 
 func TestCompilePoolsRetiresChangedTransport(t *testing.T) {
-	cfg := &Config{Pools: []BackendPoolConfig{poolConfig("p", "http://10.0.0.1:8080")}}
+	cfg := &Config{Pools: []BackendPoolConfig{poolConfig("p", "http://192.0.2.1:8080")}}
 	deps := Deps{}.withDefaults()
 	first, _, err := compilePools(cfg, deps, nil)
 	if err != nil {
 		t.Fatalf("compilePools: %v", err)
 	}
-	changed := &Config{Pools: []BackendPoolConfig{poolConfig("p", "http://10.0.0.9:8080")}}
+	changed := &Config{Pools: []BackendPoolConfig{poolConfig("p", "http://192.0.2.9:8080")}}
 	second, retired, err := compilePools(changed, deps, first)
 	if err != nil {
 		t.Fatalf("compilePools reload: %v", err)
@@ -163,15 +163,15 @@ func TestCompilePoolsRetiresChangedTransport(t *testing.T) {
 
 func TestCompilePoolsRetiresRemovedPool(t *testing.T) {
 	cfg := &Config{Pools: []BackendPoolConfig{
-		poolConfig("keep", "http://10.0.0.1:8080"),
-		poolConfig("drop", "http://10.0.0.2:8080"),
+		poolConfig("keep", "http://192.0.2.1:8080"),
+		poolConfig("drop", "http://192.0.2.2:8080"),
 	}}
 	deps := Deps{}.withDefaults()
 	first, _, err := compilePools(cfg, deps, nil)
 	if err != nil {
 		t.Fatalf("compilePools: %v", err)
 	}
-	shrunk := &Config{Pools: []BackendPoolConfig{poolConfig("keep", "http://10.0.0.1:8080")}}
+	shrunk := &Config{Pools: []BackendPoolConfig{poolConfig("keep", "http://192.0.2.1:8080")}}
 	second, retired, err := compilePools(shrunk, deps, first)
 	if err != nil {
 		t.Fatalf("compilePools reload: %v", err)
@@ -193,7 +193,7 @@ func TestCompilePoolsPropagatesErrors(t *testing.T) {
 		}
 	})
 	t.Run("unknown balancer", func(t *testing.T) {
-		pc := poolConfig("p", "http://10.0.0.1:8080")
+		pc := poolConfig("p", "http://192.0.2.1:8080")
 		pc.Balancer = "bogus"
 		cfg := &Config{Pools: []BackendPoolConfig{pc}}
 		if _, _, err := compilePools(cfg, deps, nil); !errors.Is(err, ErrUnknownBalancer) {
@@ -202,7 +202,7 @@ func TestCompilePoolsPropagatesErrors(t *testing.T) {
 	})
 	t.Run("trust resolver failure", func(t *testing.T) {
 		resolveErr := errors.New("boom")
-		pc := poolConfig("p", "https://10.0.0.1:8443")
+		pc := poolConfig("p", "https://192.0.2.1:8443")
 		pc.TLS.TrustClass = "internal"
 		cfg := &Config{Pools: []BackendPoolConfig{pc}}
 		d := Deps{Trust: &fakeTrust{err: resolveErr}}.withDefaults()

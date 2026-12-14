@@ -113,13 +113,14 @@ type Gateway struct {
 // fhrpDatapathServices are the services of the process that holds the
 // datapath and the FHRP speaker: the datapath row of the supervisor's class
 // table (process/class.go), the one supervised process that keeps
-// CAP_NET_ADMIN and owns the fhrp state directory.
+// CAP_NET_ADMIN and owns the fhrp state directory. hostfw runs in a
+// kernel-class process of its own (#2610 slice 12) with no fhrp state
+// directory, so it is not listed.
 var fhrpDatapathServices = []string{
 	ServiceFirewall,
 	ServiceNAT,
 	ServiceLoadBalancer,
 	ServiceNAT64,
-	ServiceHostFW,
 	ServiceTunnels,
 	ServiceFHRP,
 	ServiceOverlay,
