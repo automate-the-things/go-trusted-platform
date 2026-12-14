@@ -286,6 +286,14 @@ RUN apt-get update && apt-get install -y \
     busybox-static \
     && rm -rf /var/lib/apt/lists/*
 
+# iPXE firmware for the pxe target's platformd: its pxe: overlay
+# (test/integration/pxe/platformd-pxe.yaml) sets firmware-dir to /usr/lib/ipxe
+# and firmware-offline, so the daemon loads ipxe.efi and undionly.kpxe from
+# here and never downloads them from boot.ipxe.org while it starts (#3130).
+RUN apt-get update && apt-get install -y --no-install-recommends ipxe \
+    && rm -rf /var/lib/apt/lists/* \
+    && test -s /usr/lib/ipxe/ipxe.efi && test -s /usr/lib/ipxe/undionly.kpxe
+
 # Network virtualization and SDN tooling (Open vSwitch).
 RUN apt-get update && apt-get install -y \
     openvswitch-switch \
