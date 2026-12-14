@@ -192,6 +192,14 @@ BUILD_TAGS := iam rest quic mcp cluster gms_pure_go opa nbd
 ifeq ($(strip $(WITH_RAFT)),1)
     BUILD_TAGS += raft
 endif
+
+# WITH_TPM_SIMULATOR=1 compiles go-xkms's in-process TPM simulator in (the
+# tpm_simulator tag; it needs CGO, so build-no-web). Development only: the
+# release's standalone server for the console's e2e tests
+# (scripts/release-assets.sh), never a released bare binary.
+ifeq ($(strip $(WITH_TPM_SIMULATOR)),1)
+    BUILD_TAGS += tpm_simulator
+endif
 ifeq ($(strip $(WITH_TIMESERIES)),1)
     BUILD_TAGS += timeseries qrdb_ts
 endif
