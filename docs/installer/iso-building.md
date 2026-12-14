@@ -58,17 +58,22 @@ there are several) into a unified kernel image. It signs that image with the
 staged DB key and installs it as `efi/boot/bootx64.efi` and as the copy inside
 the El Torito `efi.img` that firmware loads. The kernel, the initrd and the
 command line are sections of that one signed image, so firmware in enforcing
-mode verifies all three before the installer runs, and refuses media whose
-image was changed. The systemd stub comes from the media's own
-`systemd-efistub` package under `apks-prefetch/<arch>/`, or else from the build
-host's stub. With neither, the build fails (`UKIStubMissingError`).
+mode verifies all three before the installer runs, and refuses that image if
+it was changed after signing. The systemd stub comes from the media's own
+`systemd-efistub` package under `apks-prefetch/<arch>/`, used only after the
+build has checked it against the APKINDEX beside it: the version, size and
+control checksum the index lists, and the data hash its control segment
+records. The APKINDEX's own signature is not checked at build time. A package
+that fails the check, or more than one version of it, fails the build. With no
+package the build host's stub is used; with neither, the build fails
+(`UKIStubMissingError`). A `grub.cfg` whose `set default=` names an entry other
+than the first is refused.
 
 **What is not.** Only the boot chain is verified. The modloop, the apk
 repository and the overlay the installer reads from the media after boot are
 not covered by the firmware's check. The UEFI boot has no menu: the other
 `grub.cfg` entries are not reachable, and the command line cannot be edited at
-boot. A build without media signing keeps the unsigned GRUB loader, and so does
-BIOS boot, which has no Secure Boot.
+boot. A build without media signing keeps the unsigned GRUB loader.
 
 **Failure is fatal, deliberately.** A media-signing build whose bootloader
 cannot be signed fails the build. Emitting the ISO instead would produce media
