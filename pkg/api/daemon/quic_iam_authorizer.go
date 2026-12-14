@@ -32,9 +32,10 @@ type tokenPrincipal struct {
 	Subject  string
 	TenantID string
 	Roles    []string
-	// Groups and Attributes are the stored user's group IDs and ABAC
-	// attributes; the certificate path fills them from the IAM user so the
-	// PEP sees the same subject the REST session middleware builds.
+	// Groups are the token's group IDs. Attributes are the stored user's
+	// ABAC attributes; the certificate path fills them from the IAM user's
+	// metadata. The go-quicbaas v0.16 SDK user carries no group membership,
+	// so a certificate principal has no groups.
 	Groups     []string
 	Attributes map[string]interface{}
 }
@@ -124,7 +125,6 @@ func (a *iamTokenAuthorizer) CheckPeerPermission(ctx context.Context, authCtx *p
 		Subject:    authCtx.Subject,
 		TenantID:   authCtx.TenantID,
 		Roles:      user.Roles,
-		Groups:     user.Groups,
 		Attributes: certificateUserAttributes(user),
 	}, resource, action)
 }
