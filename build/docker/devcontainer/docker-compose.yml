@@ -59,18 +59,6 @@ services:
       # Go build cache
       - trusted-platform-go-build-cache:/root/.cache/go-build
 
-      # The web console's and the SDK's node_modules: the image installs both
-      # from the lockfiles (no npm in it, #3089), and these anonymous volumes,
-      # which Docker fills from the image, keep the checkout mount above from
-      # hiding them. `make devcontainer-compose-up` renews them, so a rebuilt
-      # image's trees replace the last container's. WEB_SRC is the frontend
-      # the image was built for (the Makefile passes it; web by default).
-      - /workspace/${WEB_SRC:-web}/node_modules
-      - /workspace/sdk/javascript/node_modules
-
-      # Playwright browsers cache
-      - trusted-platform-playwright-browsers:/ms-playwright
-
       # OVS persistent data (optional)
       - trusted-platform-ovs-db:/etc/openvswitch
       - trusted-platform-ovs-run:/var/run/openvswitch
@@ -104,19 +92,8 @@ services:
       PLATFORM_MCP_PORT: "9445"
       PLATFORM_SOCKET_PATH: "/run/platformd.sock"
 
-      # Frontend configuration
-      NEXT_PUBLIC_API_URL: "https://localhost:8443"
-      NEXT_PUBLIC_GRPC_URL: "https://localhost:10443"
-      NEXT_PUBLIC_QUIC_URL: "https://localhost:9444"
-      NEXT_PUBLIC_MCP_URL: "https://localhost:9445"
-
-      # Playwright configuration
-      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
-      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "0"
-
       # Development settings
       ENV: dev
-      NODE_ENV: development
 
     # Resource limits
     ulimits:
@@ -132,7 +109,6 @@ services:
 
     # Port mappings for multi-protocol API access
     ports:
-      - "3000:3000"       # Next.js dev server
       - "8443:8443"       # REST/HTTPS
       - "10443:10443"     # gRPC TCP
       - "9444:9444/udp"   # QUIC (UDP)
@@ -289,10 +265,6 @@ services:
 volumes:
   # Go caches (shared across services)
   trusted-platform-go-build-cache:
-    driver: local
-
-  # Node.js and frontend caches
-  trusted-platform-playwright-browsers:
     driver: local
 
   # OVS data for main devcontainer

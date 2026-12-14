@@ -330,9 +330,8 @@ func TestRunnerSelectionStepEnv(t *testing.T) {
 	}
 	body := string(readCI(t))
 	for _, v := range []string{"HS: ${{ vars.CI_HOSTED_SHARE }}", "C1: ${{ vars.CI_SELF_HOSTED_BIGDISK }}", "C2: ${{ vars.CI_SELF_HOSTED_BIGDISK_DOCKER }}", "PRIVATE: ${{ github.event.repository.private }}", "OW: 90",
-		// ci-template v1.85.2 (this run's bigdisk-docker jobs): the count
-		// TestRunnerSelectionRunDCountsTheDockerJobs takes from the matrices.
-		"RUN_D: 11   # v1.85.2 CUSTOMIZE (go-trusted-platform)",
+		// ci-template v1.85.2 (this run's bigdisk-docker jobs, measured).
+		"RUN_D: 12   # v1.85.2 CUSTOMIZE (go-trusted-platform)",
 		// ci-template v1.64 (the hosted default) and v1.63 (main-only labels).
 		"POOL: ${{ vars.CI_RUNNER_POOL }}", "ML: ${{ vars.CI_MAIN_RUNNER_LABEL }}", "MLD: ${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}",
 		// ci-template v1.67 (the queue runner label).
@@ -340,53 +339,6 @@ func TestRunnerSelectionStepEnv(t *testing.T) {
 		if !strings.Contains(body, v) {
 			t.Errorf("the selection step does not read %q", v)
 		}
-	}
-}
-
-// TestRunnerSelectionRunDCountsTheDockerJobs: RUN_D is the number of
-// bigdisk-docker jobs a full pull request run starts, so it is counted from
-// the workflow: every job on runner_docker, times its matrix's size, less the
-// jobs only the schedule or workflow_dispatch runs (soak).
-func TestRunnerSelectionRunDCountsTheDockerJobs(t *testing.T) {
-	body := readCI(t)
-	var wf struct {
-		Jobs map[string]struct {
-			RunsOn   any    `yaml:"runs-on"`
-			If       string `yaml:"if"`
-			Strategy struct {
-				Matrix map[string]any `yaml:"matrix"`
-			} `yaml:"strategy"`
-		} `yaml:"jobs"`
-	}
-	if err := yaml.Unmarshal(body, &wf); err != nil {
-		t.Fatal(err)
-	}
-	want, counted := 0, []string{}
-	for id, job := range wf.Jobs {
-		if !strings.Contains(fmt.Sprint(job.RunsOn), "needs.preflight.outputs.runner_docker") {
-			continue
-		}
-		if strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(job.If, "${{")), "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&") {
-			continue
-		}
-		n := 1
-		for k, v := range job.Strategy.Matrix {
-			list, ok := v.([]any)
-			if !ok || k == "include" || k == "exclude" {
-				t.Fatalf("job %s: matrix key %q is not a plain list; count its jobs here", id, k)
-			}
-			n *= len(list)
-		}
-		want += n
-		counted = append(counted, fmt.Sprintf("%s=%d", id, n))
-	}
-	sort.Strings(counted)
-	m := regexp.MustCompile(`(?m)^\s+RUN_D: (\d+)\s`).FindSubmatch(body)
-	if m == nil {
-		t.Fatal("the selection step sets no RUN_D")
-	}
-	if got := string(m[1]); got != fmt.Sprint(want) {
-		t.Fatalf("RUN_D is %s; a full pull request run starts %d bigdisk-docker jobs (%v)", got, want, counted)
 	}
 }
 

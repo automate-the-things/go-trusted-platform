@@ -395,7 +395,7 @@ on d416ba86d `TestInstall` timed out the same way. `iso` keeps 35 minutes;
 `iso-vm` gets its own 55, from the VM tests' own bounds: the 20-minute
 install (`vmInstallTimeout`), the 30-minute boot context and the 2-minute
 cleanup margin, 52, plus the Alpine ISO seed, rounded up (main-fix). It runs
-in leg 1, apart from `iso` (leg 4) and `sdn` (leg 3), and gets the same
+in leg 1, apart from `iso` (leg 6) and `sdn` (leg 5), and gets the same
 `prepare_iso_customize` staging as `iso`.
 The suite fails, rather than fall back to the CGO build, when
 `PLATFORMCTL_STATIC_PATH` is unset or names no file. The `device`
@@ -566,25 +566,25 @@ cache the bring-up only links the binaries and starts OVS, swtpm and
 
 The legs are balanced by the suite times of merge-queue run 48806780145
 (from the job logs, each key's `--- Testing` line to the next). A leg job
-spends about 3.5 to 5 minutes outside its suites (the image download and
-`docker load`, then the binary links and the bring-up), so each leg holds 4.5
-to 5.5 minutes of suites for a job of about 11. There were seven legs of 2.5
-to 3.5 minutes each until #3097: every leg downloaded and loaded the 3.5 GB
-image for about 3.8 minutes of tests, so four legs spend about 11 minutes of
-the slowest leg's wall (8.8 before) for three fewer image loads.
+spends about 3.5 minutes outside its suites (the image download and `docker
+load`, then the binary links and the bring-up), so each leg holds 2.5 to 3.5
+minutes of suites for a job of about 7.
 
 | Leg | Keys | Suites in run 48806780145 |
 |-----|------|---------------------------|
-| 1 | `iso-vm`, `acme`, `authenticode`, `ca`, `daemon`, `device`, `dns`, `pxe`, `vtpm` | about 330 s (`iso-vm` 209 s, `vtpm` 56 s; `pxe` on its own daemon) |
-| 2 | `compute`, `helpers`, `avrenroll`, `ipxe`, `installer`, `e2e`, `attestation`, `fido2`, `iam`, `kms`, `luks`, `ntp`, `objectstorage`, `sdn-stress` | about 330 s (`compute` 196 s, `sdn-stress` 63 s) |
-| 3 | `compute-vm`, `ceremony`, `cli`, `container`, `sdn`, `tpm` | about 275 s (`compute-vm` 155 s, `sdn` 101 s; `tpm` last) |
-| 4 | `compute-vm-power`, `iso`, `piv`, `provision`, `proxy`, `registry`, `secrets`, `tenant`, `vpn`, `root` | about 295 s (`compute-vm-power` 121 s, `iso` 84 s, `root` 38 s) |
+| 1 | `iso-vm` | 209 s |
+| 2 | `compute` | 196 s (`TestComputeMultiProtocol` 190 s, with the restart on `local-qemu`) |
+| 3 | `acme`, `authenticode`, `ca`, `compute-vm` | about 170 s (`compute-vm` 155 s) |
+| 4 | `compute-vm-power`, `daemon`, `device`, `dns`, `pxe` | about 170 s (`compute-vm-power` 121 s; `pxe` on its own daemon) |
+| 5 | `ceremony`, `cli`, `container`, `sdn`, `vtpm`, `tpm` | about 175 s (`sdn` 101 s, `vtpm` 56 s; `tpm` last) |
+| 6 | `iso`, `piv`, `provision`, `proxy`, `registry`, `secrets`, `tenant`, `vpn` | about 135 s (`iso` 84 s) |
+| 7 | `helpers`, `avrenroll`, `ipxe`, `installer`, `e2e`, `root`, `attestation`, `fido2`, `iam`, `kms`, `luks`, `ntp`, `objectstorage`, `sdn-stress` | about 170 s (`sdn-stress` 63 s, `root` 38 s) |
 
-Before the seven-leg split the old leg 6 (`vtpm`, `tpm`, `compute`) took 13 to 15.5
+Before this split the old leg 6 (`vtpm`, `tpm`, `compute`) took 13 to 15.5
 minutes against 4 to 9 for the others: `compute` alone was 467 s, 276 of them
 the `TestQEMUOrchestrator` tests that now run as `compute-vm` and
-`compute-vm-power`. `iso` and `sdn` are in different legs, `iso-vm` is in
-neither's, and `pxe` is never in `tpm`'s leg. The
+`compute-vm-power`. `iso` and `sdn` are in different legs, `iso-vm` and
+`compute` have a leg each, and `pxe` is never in `tpm`'s leg. The
 `integration-image` job's build and warm compile run before the legs. They are
 on the run's critical path, though not inside any leg's wall.
 
@@ -613,7 +613,6 @@ Kept out of the runner, or out of its default set:
 | `sdn/topology` | The multi-node topology tests start their nodes with docker-compose (`test/integration/sdn/topology/docker-compose.tmpl`), and the devcontainer has neither docker-compose nor a Docker daemon. The `topology` build tag keeps them out of the `sdn` and `sdn-stress` keys' packages; run anywhere else, they fail with `ErrDockerComposeMissing` | `make integration-test-sdn-topology` on a host with docker-compose |
 | `compute-aws` | A Floci emulator compose file, not a suite; the tests are in `pkg/compute/aws` | `make integration-test-compute-aws` on the host |
 | `diskimage/userspace` | An arm64 userspace container | `make integration-test-diskimage-userspace` |
-| `web` | Playwright (TypeScript), not Go | `make web-integration-suite` (links `test/integration/web/node_modules` to the frontend's tree, installs the Chromium revision its Playwright CLI expects into `PLAYWRIGHT_BROWSERS_PATH` (the image's `/ms-playwright` starts empty; a no-op once present), then runs `node node_modules/@playwright/test/cli.js test --config playwright.config.ts` from `test/integration/web/`: Playwright's own entry point, the image has no package manager, #3089) |
 
 These targets automatically include the required build tags and environment variables.
 
@@ -750,7 +749,7 @@ The Makefile automatically handles:
   `TestIntegrationConfig_LoadsWithDNSServer` (`pkg/app`) loads the file the way
   platformd does and checks the `dns:` keys strictly. The file has no `pxe:`
   section, so the shared platformd has no PXE backend. The `pxe` suite runs
-  in leg 1 on its own daemon: after the shared-daemon suites, the runner
+  in leg 4 on its own daemon: after the shared-daemon suites, the runner
   restarts platformd with `test/integration/pxe/platformd-pxe.yaml` appended
   (`prepare_pxe_config`, `TARGET_OWN_DAEMON`, `RUN_PXE`), and that overlay's
   `http-port: 18089` gives its iPXE HTTP server its own port, apart from the
@@ -820,7 +819,6 @@ devcontainer image so a developer and CI run the same thing:
 | `lint-gates` | PR | `make lint-gates`, the repo's grep gates (today `check-insecure-tls`), on the runner (`ci.yml:459`) |
 | `arch-gates` | PR | No direct go-objstore import outside a storage seam (this repo has none) (`ci.yml:466`) |
 | `sdkjs` | docs | The JS SDK's unit tests and lint, on the runner (`ci.yml:495`) |
-| `web` | full | The web console's tests, typecheck and build (`ci.yml:535-566`) |
 | `integration-image` | full | `make docker-build-it` once per run, or the daemon's image of the same content tag; outputs the image id a leg on its daemon leases and the layer identity a leg that loads the image compares, and, on a self-hosted runner with `CI_IMAGE_REGISTRY` set, pushes the image to that LAN registry for a leg on another daemon to pull (ruling 675), else uploads it as the artifact such a leg loads (see "Legs"); needs `image` (`ci.yml:568-678`) |
 | `integration` | full | A matrix job per leg: `make integration-test-leg LEG=<n> IT_PREBUILT=1` in the run's leased integration image, under a per-leg `IT_PROJECT` and the run's content tag `IT_IMAGE` and the `IT_MEMORY` limit, torn down on every exit (see "Legs" and "Memory limits"); needs `integration-image` (`ci.yml:680-853`) |
 | `soak` | nightly | `make integration-test` looped for `SOAK_MINUTES` (below), under the same `IT_MEMORY` limit (`ci.yml:867-974`) |
@@ -832,7 +830,7 @@ of `ci.yml:63-72`). The PR tier is the `changes`, `image`, `lint-gates` and
 `arch-gates` jobs; from v1.28 it includes the `image` job's `make deps-check`,
 a lint-class gate that runs on every event, as `make lint` does. The docs tier
 is `sdkjs` and the `image` job's build and test steps. The full tier adds
-`web`, `integration`, `fips` and the `image` job's security and trivy steps;
+`integration`, `fips` and the `image` job's security and trivy steps;
 it runs on every push to `main`, on `workflow_dispatch`, on the schedule, and
 on a PR labelled `ci:full`. The workflow env `CI_FULL_TIER` (`ci.yml:143`)
 holds that selection for steps and `CI Gate`. The nightly tier is the `soak`
@@ -857,10 +855,10 @@ them a page a unit test reads (`DOCS_TESTED_PATTERN`, `ci.yml:151`, today
 the privileged integration suite and the `image` job's unit suite
 starve a shared runner when they overlap (`ci.yml:629-632`), so the run's one
 integration image is built when `image` ends, and `integration` starts after
-it as four parallel legs (see "Legs"). Every other job but `CI Gate` needs at
+it as seven parallel legs (see "Legs"). Every other job but `CI Gate` needs at
 most `changes`.
 
-`CI Gate` needs `changes`, `image`, `lint-gates`, `arch-gates`, `sdkjs`, `web`,
+`CI Gate` needs `changes`, `image`, `lint-gates`, `arch-gates`, `sdkjs`,
 `integration-image`, `integration` and `soak` (`ci.yml:936`) and checks each
 with its tier (`ci.yml:995-1003`). It passes when every PR-tier job passed, every docs-tier
 job passed or skipped on a docs-only PR (`docs_only` reading exactly `true`),
