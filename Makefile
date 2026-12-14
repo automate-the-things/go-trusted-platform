@@ -1354,21 +1354,30 @@ test-sdk-go:
 sdk-consumer-check:
 	@scripts/sdk-consumer-check.sh
 
+# The JavaScript SDK targets run npm on the host: the devcontainer image
+# carries no Node.js or npm since the web console left this repository, so
+# inside `make devcontainer-shell` they stop here with the reason, not with
+# `npm: command not found` (#3108).
+SDK_JS_REQUIRE_NPM = @command -v npm > /dev/null 2>&1 || { echo "ERROR: $@ needs Node.js and npm, which the devcontainer image does not carry: run make $@ on the host" >&2; exit 2; }
+
 .PHONY: test-sdk-js
 ## test-sdk-js: Run JavaScript SDK unit tests (sdk/javascript vitest suite)
 test-sdk-js:
+	$(SDK_JS_REQUIRE_NPM)
 	@echo "Running JavaScript SDK unit tests..."
 	cd sdk/javascript && npm ci && npm test
 
 .PHONY: lint-sdk-js
 ## lint-sdk-js: Lint the JavaScript SDK (sdk/javascript eslint)
 lint-sdk-js:
+	$(SDK_JS_REQUIRE_NPM)
 	@echo "Linting JavaScript SDK..."
 	cd sdk/javascript && npm ci && npm run lint
 
 .PHONY: typecheck-sdk-js
 ## typecheck-sdk-js: Typecheck the JavaScript SDK (sdk/javascript tsc --noEmit)
 typecheck-sdk-js:
+	$(SDK_JS_REQUIRE_NPM)
 	@echo "Typechecking JavaScript SDK..."
 	cd sdk/javascript && npm ci && npm run typecheck
 
@@ -2126,6 +2135,23 @@ TOOLCHAIN_INPUTS := $(DEVCONTAINER_DOCKERFILE) scripts/tool-pins.sh \
 TOOLCHAIN_TAG = $(shell cat $(TOOLCHAIN_INPUTS) | sha256sum | cut -c1-16)
 TOOLCHAIN_IMAGE = go-trusted-platform-toolchain:$(TOOLCHAIN_TAG)
 
+# The tools image (#3134): trivy and govulncheck alone (the Dockerfile's
+# tools-bin stage), content-addressed by everything that builds it: the pin
+# file, the text of the Dockerfile's tools-fetch and tools-bin stages (the
+# download URL, checksum check and arch mapping) and GO_IMAGE, which compiles
+# govulncheck. CI publishes it and pulls it by digest; `make
+# docker-build-toolchain` copies its /out into the build context `tools`, so a
+# toolchain build never downloads either tool.
+TOOLS_TAG = $(shell { cat scripts/tool-pins.sh; sed -n '/^FROM .* AS tools-fetch$$/,/^COPY --from=tools-fetch /p' $(DEVCONTAINER_DOCKERFILE); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
+TOOLS_IMAGE = go-trusted-platform-tools:$(TOOLS_TAG)
+
+# The module cache image (#3134): the Dockerfile's modcache stage, tagged with
+# the key of the CI module cache volume (scripts/in-toolchain-image.sh
+# --modcache-key: a sha256 over the go.sum files), which that script fills a
+# cold volume from instead of a module proxy.
+MODCACHE_KEY = $(shell scripts/in-toolchain-image.sh --modcache-key)
+MODCACHE_IMAGE = go-trusted-platform-modcache:$(MODCACHE_KEY)
+
 # The integration image and the compose project `make integration-test` uses.
 # CI passes per-run values.
 IT_IMAGE ?= go-trusted-platform-it:local
@@ -2214,7 +2240,7 @@ BUILDX_CLIENT_LOAD ?=
 DEVCONTAINER_CLIENT_LOAD = $(and $(BUILDX_BUILDER),$(BUILDX_CLIENT_LOAD))
 DEVCONTAINER_BUILD = $(if $(BUILDX_BUILDER),docker buildx build --builder $(BUILDX_BUILDER) $(if $(DEVCONTAINER_CLIENT_LOAD),--output type=docker$(comma)dest=-,--load),DOCKER_BUILDKIT=1 docker build)
 
-.PHONY: docker-build docker-build-integration docker-build-toolchain
+.PHONY: docker-build docker-build-integration docker-build-toolchain docker-build-tools docker-build-modcache
 ## docker-build: Build the integration image and the toolchain image
 docker-build: docker-build-integration docker-build-toolchain
 
@@ -2229,8 +2255,42 @@ docker-build-integration:
 		--target integration -t $(IT_IMAGE) .
 
 ## docker-build-toolchain: Build the toolchain image as $(TOOLCHAIN_IMAGE)
+## trivy and govulncheck come from $(TOOLS_IMAGE), unpacked into the build
+## context `tools` (#3134); it is built first only when the daemon lacks it,
+## and never on a pool runner (RUNNER_ENVIRONMENT set and not github-hosted).
+## With TOOLS_IMAGE_ID set (CI: the id scripts/ci-image-cache.sh pull
+## verified) the daemon's $(TOOLS_IMAGE) must carry that id.
+# bash for this recipe alone: pipefail and the EXIT trap.
+docker-build-toolchain: SHELL := /bin/bash
 docker-build-toolchain:
-	$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --target toolchain -t $(TOOLCHAIN_IMAGE) .
+	set -euo pipefail; ctx=$$(mktemp -d); trap 'rm -rf "$$ctx"' EXIT; \
+	if [ -n "$${TOOLS_IMAGE_ID:-}" ]; then \
+	  got=$$(docker image inspect -f '{{.Id}}' $(TOOLS_IMAGE) 2>/dev/null || :); \
+	  if [ "$$got" != "$$TOOLS_IMAGE_ID" ]; then \
+	    echo "docker-build-toolchain: $(TOOLS_IMAGE) is $${got:-absent}, not the verified $$TOOLS_IMAGE_ID; refusing it" >&2; exit 1; \
+	  fi; \
+	elif ! docker image inspect $(TOOLS_IMAGE) >/dev/null 2>&1; then \
+	  if [ -n "$${RUNNER_ENVIRONMENT:-}" ] && [ "$$RUNNER_ENVIRONMENT" != github-hosted ]; then \
+	    echo "docker-build-toolchain: no $(TOOLS_IMAGE) on this pool runner; it never downloads trivy or govulncheck (pull it: scripts/ci-image-cache.sh pull tools)" >&2; exit 1; \
+	  fi; \
+	  $(MAKE) --no-print-directory docker-build-tools; \
+	fi; \
+	c=$$(docker create $(TOOLS_IMAGE) /none); \
+	if ! docker cp "$$c:/out" "$$ctx/"; then docker rm -f "$$c" >/dev/null 2>&1 || true; exit 1; fi; \
+	docker rm -f "$$c" >/dev/null; \
+	echo "docker-build-toolchain: trivy and govulncheck from $(TOOLS_IMAGE)"; \
+	$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --build-context tools="$$ctx" --target toolchain -t $(TOOLCHAIN_IMAGE) .
+
+## docker-build-tools: Build the tools image (trivy, govulncheck) as $(TOOLS_IMAGE)
+## The one target that downloads trivy from github.com; CI pulls the image.
+docker-build-tools: APT_REFRESH := unused
+docker-build-tools:
+	$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --target tools-bin -t $(TOOLS_IMAGE) .
+
+## docker-build-modcache: Build the module cache image as $(MODCACHE_IMAGE)
+docker-build-modcache: APT_REFRESH := unused
+docker-build-modcache:
+	$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --target modcache -t $(MODCACHE_IMAGE) .
 
 # IT_WARM_CACHE=0 makes docker-build-it skip the warm build cache: it builds
 # the integration stage, so a suite run compiles from an empty /gocache.
@@ -2300,7 +2360,7 @@ it-image:
 # hit.
 IT_BASE_INPUTS = $(TOOLCHAIN_INPUTS) $(sort $(shell git ls-files build/tools-src)) \
 	build/docker/devcontainer/swtpm-provision.sh build/docker/devcontainer/wait-for.sh \
-	build/docker/devcontainer/entrypoint.sh
+	build/docker/devcontainer/swtpm-instance.sh build/docker/devcontainer/entrypoint.sh
 
 .PHONY: it-base-tag
 ## it-base-tag: Print the content key of the integration image's layers before the source copy
@@ -2315,6 +2375,15 @@ it-base-tag:
 ## toolchain-image: Print the toolchain image tag (CI reads it with make -s)
 toolchain-image:
 	@echo $(TOOLCHAIN_IMAGE)
+
+.PHONY: tools-image modcache-image
+## tools-image: Print the tools image tag (CI reads it with make -s)
+tools-image:
+	@echo $(TOOLS_IMAGE)
+
+## modcache-image: Print the module cache image tag (CI reads it with make -s)
+modcache-image:
+	@echo $(MODCACHE_IMAGE)
 
 .PHONY: docker-run
 ## docker-run: Run CMD in the toolchain image with the checkout mounted (CMD='make lint')
@@ -3271,12 +3340,16 @@ lint-cli:
 
 .PHONY: lint
 ## lint: Run golangci-lint on all packages (GOLANGCI_LINT_TIMEOUT bounds the run; see its comment)
+# GO_LINT_PKGS: the packages golangci-lint reads (ci-template v1.86.0); CI's
+# affected-package selection (scripts/ci-affected.py) narrows it on a scoped
+# pull request, every other run lints ./...
+GO_LINT_PKGS ?= ./...
 lint: $(GOLANGCI_LINT) $(ACTIONLINT)
 	@echo "$(CYAN)$(BOLD)→ Running actionlint ($(ACTIONLINT_VERSION))...$(RESET)"
 	@$(ACTIONLINT) || { echo "$(RED)$(BOLD)✗ actionlint failed$(RESET)"; exit 1; }
 	@echo "$(CYAN)$(BOLD)→ Running linters ($(GOLANGCI_LINT_VERSION))...$(RESET)"
 	@mkdir -p $(GOLANGCI_LINT_CACHE)
-	@if $(GOLANGCI_LINT) run --allow-serial-runners --timeout=$(GOLANGCI_LINT_TIMEOUT) $(if $(GO_BUILD_TAGS_CSV),--build-tags=$(GO_BUILD_TAGS_CSV)) ./...; then \
+	@if $(GOLANGCI_LINT) run --allow-serial-runners --timeout=$(GOLANGCI_LINT_TIMEOUT) $(if $(GO_BUILD_TAGS_CSV),--build-tags=$(GO_BUILD_TAGS_CSV)) $(GO_LINT_PKGS); then \
 		echo "$(GREEN)✓ Linting complete$(RESET)"; \
 	else \
 		echo "$(RED)$(BOLD)✗ Linting failed with errors$(RESET)"; \

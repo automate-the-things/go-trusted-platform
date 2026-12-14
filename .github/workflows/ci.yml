@@ -1,4 +1,15 @@
-# ci-template: v1.86.1 — canonical CI for all first-party Go repos.
+# ci-template: v1.86.3 — canonical CI for all first-party Go repos.
+# v1.86.3 (owner ruling 12-14): a download-artifact step that fails or times
+# out is retried once, ten minutes each try; only when the retry fails too
+# does the job go on to the registry pull it already has (IMAGE_TAR is set
+# only for a download that succeeded). Any other download (no handover into
+# runner.temp, so no registry pull) fails the job when its retry fails. The
+# job summary says which path the job took.
+# testdata/ci-download-timeout-tests.py.
+# v1.86.2: every actions/download-artifact step carries timeout-minutes: 10,
+# so a stalled artifact download fails its step in ten minutes instead of
+# holding the job to its ceiling. Only the timeout: no continue-on-error and
+# no fall-through to the registry pull.
 # v1.86.1 (owner order 12-11, ruling 1959): one repository variable,
 # CI_RUNNER_POOL, chooses where every movable job runs, with no workflow
 # change: `hosted`, `self-hosted` or `balanced` (overflow both ways; a
@@ -1098,6 +1109,13 @@ jobs:
       # `toolchain_hit` false (a miss, which the toolchain job builds once).
       toolchain_ref: ${{ steps.toolchain.outputs.ref }}
       toolchain_hit: ${{ steps.toolchain.outputs.hit }}
+      # #3134: the tools image (trivy, govulncheck; keyed by
+      # scripts/tool-pins.sh) and the Go module cache image (keyed by the
+      # go.sum files, as the module cache volume), resolved once like the
+      # toolchain: main's `<key>-main` digest reference, or empty on a miss.
+      # A pool job takes both from the registry and never from the internet.
+      tools_ref: ${{ steps.toolchain.outputs.tools_ref }}
+      modcache_ref: ${{ steps.toolchain.outputs.modcache_ref }}
     steps:
       # v1.67 (Tenant Agent order 2026-12-01 18:17Z): a pull_request run is
       # held, and ends here, when the PR is a draft, conflicts with its base
@@ -1895,6 +1913,7 @@ jobs:
             race=Race (shard
             coverage=Coverage [
             integration-image=Integration image
+            integration-distribute=Integration distribution
           # v1.86.0: <gate check key>=<job name prefix> of the job whose
           # `ci-scope` annotation says whether the pull request run tested
           # an affected-package selection. A key whose deciding job
@@ -1908,6 +1927,7 @@ jobs:
             image=Devcontainer image [
             integration-image=Integration image
             integration=Integration image
+            integration-distribute=Integration image
         run: |
           set -uo pipefail
           tree=$(git rev-parse 'HEAD^{tree}' 2>/dev/null) || tree=
@@ -2041,6 +2061,17 @@ jobs:
             echo "hit=false" >> "$GITHUB_OUTPUT"
             echo "::notice title=toolchain-image::no published toolchain image for this content hash; the toolchain job builds it once for this run"
           fi
+          # #3134: the tools and module cache images, published by
+          # toolchain-image.yml on main. A miss leaves the ref empty: a
+          # hosted job builds the image, a pool job fails naming its key.
+          for fam in tools modcache; do
+            if r=$(scripts/ci-image-cache.sh resolve "$fam"); then
+              echo "${fam}_ref=$r" >> "$GITHUB_OUTPUT"
+              echo "$fam image: $r"
+            else
+              echo "::notice title=$fam-image::no published $fam image for $(make -s "$fam-image"); a pool job of this run fails naming it"
+            fi
+          done
 
       - name: No direct go-objstore import outside the storage seam
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -2084,6 +2115,7 @@ jobs:
     timeout-minutes: 60       # CUSTOMIZE: ceil(1.5 x a cold toolchain build's p95)
     permissions:
       contents: read
+      packages: read          # #3134: pulls main's tools image; writes nothing
     outputs:
       artifact: ${{ steps.save.outputs.artifact }}
       id: ${{ steps.save.outputs.id }}
@@ -2115,7 +2147,14 @@ jobs:
         run: scripts/ci-mask-lan.sh
 
       - name: Build the toolchain image once
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_REF: ${{ needs.preflight.outputs.tools_ref }}   # #3134
         run: |
+          # #3134: trivy and govulncheck from main's tools image when it holds
+          # these pins; on a miss (a pull request that changes
+          # scripts/tool-pins.sh) this hosted job builds the tools image.
+          scripts/ci-image-cache.sh pull tools || true
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
             for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
               if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
@@ -2252,6 +2291,10 @@ jobs:
       packages: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          # v1.86.0: the pull request's merge commit and its base (HEAD^1),
+          # the diff ci-affected.py selects from.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
       # v1.27: mask the forge credential, and the token inside a credentialed
       # URL, before any step can echo it.
@@ -2293,11 +2336,37 @@ jobs:
       # a pool job never pulls an artifact over the WAN (ruling 862) and
       # builds from its host's cache instead.
       - name: Download the run's toolchain image (v1.85.0)
+        id: dl_toolchain
         if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
+      - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
+        id: dl_toolchain_retry
+        if: ${{ (needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+      - name: Record the download path (v1.86.3)
+        if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        env:
+          WHAT: "Download the run's toolchain image (v1.85.0)"
+          FIRST: ${{ steps.dl_toolchain.outcome }}
+          RETRY: ${{ steps.dl_toolchain_retry.outcome }}
+        run: |
+          case "$FIRST/$RETRY" in
+            success/*) took='the artifact, on the first try' ;;
+            */success) took='the artifact, on the retry' ;;
+            *) took="the registry pull: both downloads failed ($FIRST, $RETRY)"
+               echo "::warning title=download::$WHAT failed twice; the job goes on to the registry pull" ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
       - name: Pull the toolchain image from the registry cache
         id: tcache
         env:
@@ -2305,7 +2374,7 @@ jobs:
           # v1.85.0: the digest preflight resolved once, or the run's one build
           # (artifact and image id); empty on a pool runner's miss.
           IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
-          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
+          IMAGE_TAR: ${{ (steps.dl_toolchain.outcome == 'success' || steps.dl_toolchain_retry.outcome == 'success') && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}   # v1.86.3
           IMAGE_ID: ${{ needs.toolchain.outputs.id }}
         run: |
           # v1.77: on github.com, ghcr.io by digest (toolchain-image.yml
@@ -2324,13 +2393,21 @@ jobs:
         if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.77
         env:
           HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}
+          IMAGE_REF: ${{ needs.preflight.outputs.tools_ref }}   # #3134
         run: |
-          # v1.85.0: the run resolved or built its one toolchain image; on a
-          # GitHub-hosted runner a job that could not take it fails and never
-          # builds a second copy. A pool runner builds from its host's cache
-          # (ruling 862: no artifact over the WAN).
-          if [ -n "$HANDED_OVER" ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+          # v1.85.0, #3134: the run resolved or built its one toolchain image;
+          # a job on ANY runner that could not take it fails and never builds
+          # a second copy (a pool build reached github.com and the module
+          # proxy at run time: run 48545017556).
+          if [ -n "$HANDED_OVER" ]; then
             echo "::error::this run handed over the toolchain image ($HANDED_OVER) and this job could not take it; no job builds a second copy"
+            exit 1
+          fi
+          # #3134: trivy and govulncheck come from the tools image (COPY
+          # --from); a pool runner never downloads them.
+          if ! scripts/ci-image-cache.sh pull tools && [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then
+            echo "::error::no tools image $(make -s tools-image) (ref '$IMAGE_REF'); a pool runner never fetches trivy or govulncheck from the internet"
             exit 1
           fi
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
@@ -2345,6 +2422,20 @@ jobs:
           make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
           rm -f "$RUNNER_TEMP/gomodauth.env"
           echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+
+      # #3134: the module cache volume for this go.sum set, filled before any
+      # build step needs it, from the module cache image main published
+      # (preflight's modcache_ref) over the registry, never from a module
+      # proxy: a cold volume once made a build step fetch from
+      # proxy.golang.org (run 48371281172). A warm volume is used as it is;
+      # a pool runner without the image fails naming the key.
+      - name: Fill the module cache volume
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        env:
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}
+          MODCACHE_REF: ${{ needs.preflight.outputs.modcache_ref }}
+          IN_IMAGE_MEMORY: 4g   # go mod verify over the copied cache
+        run: scripts/in-toolchain-image.sh --modcache-volume "$TOOLCHAIN_IMAGE"
 
       # Ruling 901: the images the job built or pulled carry no private address in their history or
       # config, checked after the build and before any use, on every runner kind.
@@ -2364,11 +2455,57 @@ jobs:
           IN_IMAGE_MEMORY: 4g
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make fmt-check
 
+      # v1.86.0 (ruling 1926): the affected-package selection,
+      # scripts/ci-affected.py (template v1, ships beside ci.yml). On a pull
+      # request under the merge queue it lists the module with `go list` in
+      # the toolchain image (one call; the tag sets it needs), places every
+      # changed file, and selects the changed packages, their reverse
+      # dependencies and the packages whose tests import them; anything it
+      # cannot place, and any error, selects everything (scope `full`). It
+      # annotates `ci-scope` (the merge queue proof reads it: a scoped job is
+      # never proven) and never runs on another event, so the merge queue,
+      # main and the nightly test every package with the full tag set.
+      - name: Affected packages (v1.86.0)
+        id: affected
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name == 'pull_request' }}
+        env:
+          EVENT: ${{ github.event_name }}
+          CI_MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}
+          CI_AFFECTED_SELECTION: ${{ vars.CI_AFFECTED_SELECTION }}   # `off` turns selection off
+        run: python3 -I scripts/ci-affected.py select --event "$EVENT" --image "$TOOLCHAIN_IMAGE" --makefile-var GO_LINT_PKGS
+
       - name: make lint
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && steps.affected.outputs.scope != 'scoped' }}
         env:
           IN_IMAGE_MEMORY: 16g
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make lint
+
+      # v1.86.0: lint by package selection, not golangci-lint
+      # --new-from-rev. A diff filter hides a finding on an unchanged line
+      # that the change causes (a function a change leaves unused, a
+      # caller in another package that no longer type-checks); linting
+      # every selected package whole, its importers included, reports
+      # them. The Makefile's lint target takes GO_LINT_PKGS (default
+      # ./...) for golangci-lint (vet runs in the vet job); without the
+      # variable the selector answers `full`. An empty selection (only docs
+      # or component files beside the Go ones) lints nothing here.
+      # CUSTOMIZE: this repository sets no workflow-level GO_BUILD_TAGS
+      # (make lint passes none), so the selection's tags are empty and the
+      # step passes GO_BUILD_TAGS only when the selector names some.
+      - name: make lint (affected packages, v1.86.0)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && steps.affected.outputs.scope == 'scoped' && steps.affected.outputs.pkgs != '' }}
+        env:
+          IN_IMAGE_MEMORY: 16g
+          PKGS: ${{ steps.affected.outputs.pkgs }}
+          TAGS: ${{ steps.affected.outputs.tags }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint ${TAGS:+GO_BUILD_TAGS=\"$TAGS\"} GO_LINT_PKGS=\"$PKGS\""
+
+      # v1.86.0: the component contract, on every event: a Go package that
+      # embeds a file of a CI_COMPONENTS component would let a component-only
+      # pull request skip the Go jobs that read it.
+      - name: Component contract (v1.86.0)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.CI_COMPONENTS != '' }}
+        run: python3 -I scripts/ci-affected.py contract --image "$TOOLCHAIN_IMAGE"
 
       # v1.26.1: a docs-only PR skips the test stage, so it runs the
       # releasability test alone; any other run gets it from the test stage.
@@ -2454,11 +2591,37 @@ jobs:
 
       # As the lint job's (see there): the run's one toolchain image.
       - name: Download the run's toolchain image (v1.85.0)
+        id: dl_toolchain
         if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
+      - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
+        id: dl_toolchain_retry
+        if: ${{ (needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+      - name: Record the download path (v1.86.3)
+        if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        env:
+          WHAT: "Download the run's toolchain image (v1.85.0)"
+          FIRST: ${{ steps.dl_toolchain.outcome }}
+          RETRY: ${{ steps.dl_toolchain_retry.outcome }}
+        run: |
+          case "$FIRST/$RETRY" in
+            success/*) took='the artifact, on the first try' ;;
+            */success) took='the artifact, on the retry' ;;
+            *) took="the registry pull: both downloads failed ($FIRST, $RETRY)"
+               echo "::warning title=download::$WHAT failed twice; the job goes on to the registry pull" ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
       - name: Pull the toolchain image from the registry cache
         id: tcache
         env:
@@ -2466,7 +2629,7 @@ jobs:
           # v1.85.0: the digest preflight resolved once, or the run's one build
           # (artifact and image id); empty on a pool runner's miss.
           IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
-          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
+          IMAGE_TAR: ${{ (steps.dl_toolchain.outcome == 'success' || steps.dl_toolchain_retry.outcome == 'success') && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}   # v1.86.3
           IMAGE_ID: ${{ needs.toolchain.outputs.id }}
         run: |
           # As the lint job's (see there).
@@ -2481,10 +2644,21 @@ jobs:
         if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.77
         env:
           HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}
+          IMAGE_REF: ${{ needs.preflight.outputs.tools_ref }}   # #3134
         run: |
-          # As the lint job's (see there): a hosted job never builds a second copy.
-          if [ -n "$HANDED_OVER" ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+          # v1.85.0, #3134: the run resolved or built its one toolchain image;
+          # a job on ANY runner that could not take it fails and never builds
+          # a second copy (a pool build reached github.com and the module
+          # proxy at run time: run 48545017556).
+          if [ -n "$HANDED_OVER" ]; then
             echo "::error::this run handed over the toolchain image ($HANDED_OVER) and this job could not take it; no job builds a second copy"
+            exit 1
+          fi
+          # #3134: trivy and govulncheck come from the tools image (COPY
+          # --from); a pool runner never downloads them.
+          if ! scripts/ci-image-cache.sh pull tools && [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then
+            echo "::error::no tools image $(make -s tools-image) (ref '$IMAGE_REF'); a pool runner never fetches trivy or govulncheck from the internet"
             exit 1
           fi
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
@@ -2498,6 +2672,20 @@ jobs:
           make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
           rm -f "$RUNNER_TEMP/gomodauth.env"
           echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+
+      # #3134: the module cache volume for this go.sum set, filled before any
+      # build step needs it, from the module cache image main published
+      # (preflight's modcache_ref) over the registry, never from a module
+      # proxy: a cold volume once made a build step fetch from
+      # proxy.golang.org (run 48371281172). A warm volume is used as it is;
+      # a pool runner without the image fails naming the key.
+      - name: Fill the module cache volume
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        env:
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}
+          MODCACHE_REF: ${{ needs.preflight.outputs.modcache_ref }}
+          IN_IMAGE_MEMORY: 4g   # go mod verify over the copied cache
+        run: scripts/in-toolchain-image.sh --modcache-volume "$TOOLCHAIN_IMAGE"
 
       # Ruling 901, as the lint job's.
       - name: Check the images carry no private address
@@ -2598,11 +2786,37 @@ jobs:
 
       # As the lint job's (see there): the run's one toolchain image.
       - name: Download the run's toolchain image (v1.85.0)
+        id: dl_toolchain
         if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
+      - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
+        id: dl_toolchain_retry
+        if: ${{ (needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+      - name: Record the download path (v1.86.3)
+        if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        env:
+          WHAT: "Download the run's toolchain image (v1.85.0)"
+          FIRST: ${{ steps.dl_toolchain.outcome }}
+          RETRY: ${{ steps.dl_toolchain_retry.outcome }}
+        run: |
+          case "$FIRST/$RETRY" in
+            success/*) took='the artifact, on the first try' ;;
+            */success) took='the artifact, on the retry' ;;
+            *) took="the registry pull: both downloads failed ($FIRST, $RETRY)"
+               echo "::warning title=download::$WHAT failed twice; the job goes on to the registry pull" ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
       - name: Pull the toolchain image from the registry cache
         id: tcache
         env:
@@ -2610,7 +2824,7 @@ jobs:
           # v1.85.0: the digest preflight resolved once, or the run's one build
           # (artifact and image id); empty on a pool runner's miss.
           IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
-          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
+          IMAGE_TAR: ${{ (steps.dl_toolchain.outcome == 'success' || steps.dl_toolchain_retry.outcome == 'success') && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}   # v1.86.3
           IMAGE_ID: ${{ needs.toolchain.outputs.id }}
         run: |
           # As the lint job's (see there).
@@ -2625,10 +2839,21 @@ jobs:
         if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.77
         env:
           HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}
+          IMAGE_REF: ${{ needs.preflight.outputs.tools_ref }}   # #3134
         run: |
-          # As the lint job's (see there): a hosted job never builds a second copy.
-          if [ -n "$HANDED_OVER" ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+          # v1.85.0, #3134: the run resolved or built its one toolchain image;
+          # a job on ANY runner that could not take it fails and never builds
+          # a second copy (a pool build reached github.com and the module
+          # proxy at run time: run 48545017556).
+          if [ -n "$HANDED_OVER" ]; then
             echo "::error::this run handed over the toolchain image ($HANDED_OVER) and this job could not take it; no job builds a second copy"
+            exit 1
+          fi
+          # #3134: trivy and govulncheck come from the tools image (COPY
+          # --from); a pool runner never downloads them.
+          if ! scripts/ci-image-cache.sh pull tools && [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then
+            echo "::error::no tools image $(make -s tools-image) (ref '$IMAGE_REF'); a pool runner never fetches trivy or govulncheck from the internet"
             exit 1
           fi
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
@@ -2642,6 +2867,20 @@ jobs:
           make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
           rm -f "$RUNNER_TEMP/gomodauth.env"
           echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+
+      # #3134: the module cache volume for this go.sum set, filled before any
+      # build step needs it, from the module cache image main published
+      # (preflight's modcache_ref) over the registry, never from a module
+      # proxy: a cold volume once made a build step fetch from
+      # proxy.golang.org (run 48371281172). A warm volume is used as it is;
+      # a pool runner without the image fails naming the key.
+      - name: Fill the module cache volume
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        env:
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}
+          MODCACHE_REF: ${{ needs.preflight.outputs.modcache_ref }}
+          IN_IMAGE_MEMORY: 4g   # go mod verify over the copied cache
+        run: scripts/in-toolchain-image.sh --modcache-volume "$TOOLCHAIN_IMAGE"
 
       # Ruling 901, as the lint job's.
       - name: Check the images carry no private address
@@ -2726,11 +2965,37 @@ jobs:
 
       # As the lint job's (see there): the run's one toolchain image.
       - name: Download the run's toolchain image (v1.85.0)
+        id: dl_toolchain
         if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
+      - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
+        id: dl_toolchain_retry
+        if: ${{ (needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+      - name: Record the download path (v1.86.3)
+        if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        env:
+          WHAT: "Download the run's toolchain image (v1.85.0)"
+          FIRST: ${{ steps.dl_toolchain.outcome }}
+          RETRY: ${{ steps.dl_toolchain_retry.outcome }}
+        run: |
+          case "$FIRST/$RETRY" in
+            success/*) took='the artifact, on the first try' ;;
+            */success) took='the artifact, on the retry' ;;
+            *) took="the registry pull: both downloads failed ($FIRST, $RETRY)"
+               echo "::warning title=download::$WHAT failed twice; the job goes on to the registry pull" ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
       - name: Pull the toolchain image from the registry cache
         id: tcache
         env:
@@ -2738,7 +3003,7 @@ jobs:
           # v1.85.0: the digest preflight resolved once, or the run's one build
           # (artifact and image id); empty on a pool runner's miss.
           IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
-          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
+          IMAGE_TAR: ${{ (steps.dl_toolchain.outcome == 'success' || steps.dl_toolchain_retry.outcome == 'success') && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}   # v1.86.3
           IMAGE_ID: ${{ needs.toolchain.outputs.id }}
         run: |
           # As the lint job's (see there).
@@ -2753,10 +3018,21 @@ jobs:
         if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.77
         env:
           HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}
+          IMAGE_REF: ${{ needs.preflight.outputs.tools_ref }}   # #3134
         run: |
-          # As the lint job's (see there): a hosted job never builds a second copy.
-          if [ -n "$HANDED_OVER" ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+          # v1.85.0, #3134: the run resolved or built its one toolchain image;
+          # a job on ANY runner that could not take it fails and never builds
+          # a second copy (a pool build reached github.com and the module
+          # proxy at run time: run 48545017556).
+          if [ -n "$HANDED_OVER" ]; then
             echo "::error::this run handed over the toolchain image ($HANDED_OVER) and this job could not take it; no job builds a second copy"
+            exit 1
+          fi
+          # #3134: trivy and govulncheck come from the tools image (COPY
+          # --from); a pool runner never downloads them.
+          if ! scripts/ci-image-cache.sh pull tools && [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then
+            echo "::error::no tools image $(make -s tools-image) (ref '$IMAGE_REF'); a pool runner never fetches trivy or govulncheck from the internet"
             exit 1
           fi
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
@@ -2770,6 +3046,20 @@ jobs:
           make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
           rm -f "$RUNNER_TEMP/gomodauth.env"
           echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+
+      # #3134: the module cache volume for this go.sum set, filled before any
+      # build step needs it, from the module cache image main published
+      # (preflight's modcache_ref) over the registry, never from a module
+      # proxy: a cold volume once made a build step fetch from
+      # proxy.golang.org (run 48371281172). A warm volume is used as it is;
+      # a pool runner without the image fails naming the key.
+      - name: Fill the module cache volume
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        env:
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}
+          MODCACHE_REF: ${{ needs.preflight.outputs.modcache_ref }}
+          IN_IMAGE_MEMORY: 4g   # go mod verify over the copied cache
+        run: scripts/in-toolchain-image.sh --modcache-volume "$TOOLCHAIN_IMAGE"
 
       # Ruling 901, as the lint job's.
       - name: Check the images carry no private address
@@ -3292,6 +3582,15 @@ jobs:
           CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
         run: scripts/ci-mask-lan.sh
 
+      # v1.86.0: a hosted runner short of disk deletes its unused toolsets in
+      # the background (scripts/ci-free-disk.sh); the step before the first
+      # disk-heavy step waits for it. Nothing happens on a pool runner or
+      # when CI_FREE_DISK_MIN_GB (repository variable, default 40) is free.
+      - name: Free the hosted runner's disk in the background (v1.86.0)
+        env:
+          CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
+        run: scripts/ci-free-disk.sh start
+
       # Ruling 675: IT_REGISTRY is the LAN registry (host:port) the legs pull
       # the image from, on self-hosted runners only; empty selects the
       # artifact path. The endpoint lives in the repository variable, never
@@ -3325,6 +3624,24 @@ jobs:
       # The integration-legs stage, the image every leg runs in.
       - name: Name the integration image
         run: echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"
+
+      # #3146: the keys this tag hashed, recorded for release.yml on main.
+      # APT_REFRESH follows Debian's live indexes, so a tag cut later cannot
+      # re-read it; the release downloads ci-it-keys from main's run of the
+      # tagged commit and names this very image (release-assets.sh it-keys).
+      - name: Record the integration image keys for a release
+        if: github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        run: printf 'APK_INDEX_SUM=%s\nAPT_REFRESH=%s\nIT_IMAGE=%s\n' "$APK_INDEX_SUM" "$APT_REFRESH" "$IT_IMAGE" > "$RUNNER_TEMP/ci-it-keys.env"
+
+      - name: Upload the integration image keys
+        if: github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ci-it-keys
+          path: ${{ runner.temp }}/ci-it-keys.env
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
 
       # #3026 slice 1: main's build of this content hash, pulled from ghcr.io
       # (`it:<hash>-main`, which publish-integration-image pushes), so the
@@ -3454,12 +3771,30 @@ jobs:
       # #3080: the toolchain image the PR-tier scan (below the lease) runs
       # in, taken as publish-integration-image takes it; taken here, before
       # the lease, so no toolchain work runs while the lease is held (#1146).
+      - name: Wait for the freed disk (v1.86.0)
+        run: scripts/ci-free-disk.sh wait
+
       - name: Take the toolchain image (the PR-tier scan runs in it)
         if: github.event_name == 'pull_request' && needs.preflight.outputs.it_scan == 'true' && env.IT_PUBLISHED != '1'
         env:
           GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}
           IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
-        run: scripts/ci-image-cache.sh pull toolchain || make docker-build-toolchain
+          HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref }}   # #3134
+          TOOLS_REF: ${{ needs.preflight.outputs.tools_ref }}
+        run: |
+          scripts/ci-image-cache.sh pull toolchain && exit 0
+          # #3134: as the lint job's build step: a handed-over image that
+          # did not arrive fails the job, and a pool build takes trivy and
+          # govulncheck from the tools image, never from the internet.
+          if [ -n "$HANDED_OVER" ]; then
+            echo "::error::this run handed over the toolchain image ($HANDED_OVER) and this job could not take it; no job builds a second copy"
+            exit 1
+          fi
+          if ! IMAGE_REF=$TOOLS_REF scripts/ci-image-cache.sh pull tools && [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then
+            echo "::error::no tools image $(make -s tools-image) (ref '$TOOLS_REF'); a pool runner never fetches trivy or govulncheck from the internet"
+            exit 1
+          fi
+          make docker-build-toolchain
 
       - name: Lease the integration image
         id: build
@@ -3484,8 +3819,9 @@ jobs:
         run: |
           lease="go-trusted-platform-ci-lease-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
           image_lock() {
-            local lock=${1:-go-trusted-platform-ci-image-lock} stale=${2:-600} base=go-trusted-platform-ci-image-lock:base held at t i
-            for ((i = 0; i < stale + 60; i++)); do
+            local lock=${1:-go-trusted-platform-ci-image-lock} stale=${2:-600} limit=${3:-} base=go-trusted-platform-ci-image-lock:base held at t i
+            limit=${limit:-$((stale + 60))}
+            for ((i = 0; i < limit; i++)); do
               docker image inspect "$base" >/dev/null 2>&1 ||
                 head -c 1024 /dev/zero | docker import - "$base" >/dev/null 2>&1 || true
               IMAGE_LOCK_ID=$(docker create --pull never --name "$lock" "$base" true 2>/dev/null) && return 0
@@ -3498,7 +3834,7 @@ jobs:
               fi
               sleep 1
             done
-            echo "::error::the image lock $lock was not free within $((stale + 60)) s (stale age $stale s)"
+            echo "::error::the image lock $lock was not free within $limit s (stale age $stale s)"
             return 1
           }
           image_unlock() {
@@ -3728,11 +4064,37 @@ jobs:
       # a pool job never pulls an artifact over the WAN (ruling 862) and
       # builds from its host's cache instead.
       - name: Download the run's toolchain image (v1.85.0)
+        id: dl_toolchain
         if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
+      - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
+        id: dl_toolchain_retry
+        if: ${{ (needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+      - name: Record the download path (v1.86.3)
+        if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        env:
+          WHAT: "Download the run's toolchain image (v1.85.0)"
+          FIRST: ${{ steps.dl_toolchain.outcome }}
+          RETRY: ${{ steps.dl_toolchain_retry.outcome }}
+        run: |
+          case "$FIRST/$RETRY" in
+            success/*) took='the artifact, on the first try' ;;
+            */success) took='the artifact, on the retry' ;;
+            *) took="the registry pull: both downloads failed ($FIRST, $RETRY)"
+               echo "::warning title=download::$WHAT failed twice; the job goes on to the registry pull" ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Take the toolchain image (the scan runs in it)
         env:
@@ -3740,20 +4102,45 @@ jobs:
           # v1.85.0: the digest preflight resolved once, or the run's one build
           # (artifact and image id); empty on a pool runner's miss.
           IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
-          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
+          IMAGE_TAR: ${{ (steps.dl_toolchain.outcome == 'success' || steps.dl_toolchain_retry.outcome == 'success') && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}   # v1.86.3
           IMAGE_ID: ${{ needs.toolchain.outputs.id }}
         run: scripts/ci-image-cache.sh pull toolchain
 
       - name: Download the run's integration image
+        id: dl_it
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
           name: ${{ needs.integration-image.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-it
+      - name: Download the run's integration image, retried once (v1.86.3)
+        id: dl_it_retry
+        if: ${{ steps.dl_it.outcome != 'success' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
+        with:
+          name: ${{ needs.integration-image.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-it
+      - name: Record the download path (v1.86.3)
+        env:
+          WHAT: "Download the run's integration image"
+          FIRST: ${{ steps.dl_it.outcome }}
+          RETRY: ${{ steps.dl_it_retry.outcome }}
+        run: |
+          case "$FIRST/$RETRY" in
+            success/*) took='the artifact, on the first try' ;;
+            */success) took='the artifact, on the retry' ;;
+            *) took="the registry pull: both downloads failed ($FIRST, $RETRY)"
+               echo "::warning title=download::$WHAT failed twice; the job goes on to the registry pull" ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish the integration image when ghcr.io lacks its hash
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          IMAGE_TAR: ${{ runner.temp }}/handoff-it/it.tar
+          IMAGE_TAR: ${{ (steps.dl_it.outcome == 'success' || steps.dl_it_retry.outcome == 'success') && format('{0}/handoff-it/it.tar', runner.temp) || '' }}   # v1.86.3
           IMAGE_ID: ${{ needs.integration-image.outputs.id }}
           IN_IMAGE_NETWORK: bridge   # the scan reads the trivy database
         run: |
@@ -3763,6 +4150,234 @@ jobs:
       - name: Tear down
         if: always()
         run: rm -rf "$RUNNER_TEMP/handoff-toolchain" "$RUNNER_TEMP/handoff-it"
+
+  # #3133: the integration image reaches the pool daemons before any leg
+  # starts. One distribution job per leg slot, on the legs' runner label, so
+  # the daemons the legs land on are mostly the daemons these jobs landed
+  # on: each leases the image job's image where its daemon holds it, or
+  # pulls it from the LAN registry once per digest under the digest's pull
+  # lock (go-trusted-platform-ci-pull-<digest>). Actions does not promise a
+  # slot on every daemon: a leg whose daemon no slot reached pulls the image
+  # itself, under the same lock (see its "Lease the distributed integration
+  # image" step). Distribution is best-effort: a slot that fails or times
+  # out never skips the legs (continue-on-error), and the legs then lease or
+  # pull. The job runs wherever the legs run (their if:), so the legs never
+  # skip on its account. Off github.com, or on a GitHub-hosted runner, each
+  # job gets a throwaway VM, so it runs one slot whose steps all skip.
+  integration-distribute:
+    name: Integration distribution
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # v1.48
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && needs.preflight.outputs.integration_paths != 'false' && !(contains(needs.preflight.outputs.mq_skip, ',integration-distribute,') && contains(needs.preflight.outputs.mq_skip, ',integration,')) }}
+    needs: [integration-image, preflight]
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: ${{ github.server_url == 'https://github.com' && fromJSON('[1, 2, 3, 4, 5, 6, 7]') || fromJSON('[1]') }}
+    # Above the worst case of its waits, so no slot is killed holding a lock:
+    # the lease step's image lock (660 s), then at most two rounds of the
+    # pull step, each the image lock (660 s), the digest's pull lock (bounded
+    # at 900 s), three pulls of 900 s with 20 s of retry sleeps and the image
+    # lock again (660 s): 10540 s, under 180 minutes. A slot waits that long
+    # only behind a dead lock holder.
+    timeout-minutes: 180
+    env:
+      DIST_SLOT: ${{ matrix.slot }}
+      IT_IMAGE_ID: ${{ needs.integration-image.outputs.image_id }}
+      IT_IMAGE_IDENTITY: ${{ needs.integration-image.outputs.image_identity }}
+      # The package keys the integration-image job's tag hashed, so `make -s
+      # it-image` names that job's tag here (ci-standard.md §9).
+      APK_INDEX_SUM: ${{ needs.integration-image.outputs.apk_index_sum }}
+      APT_REFRESH: ${{ needs.integration-image.outputs.apt_refresh }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: github.server_url == 'https://github.com' && runner.environment != 'github-hosted'
+
+      # Ruling 887 (ci-template v1.53): the LAN addresses this runner's
+      # environment names, masked before any step that builds can print one.
+      - name: Mask the LAN addresses
+        if: github.server_url == 'https://github.com' && runner.environment != 'github-hosted'
+        env:
+          # v1.53: the internal registry is the Actions secret CI_IMAGE_REGISTRY,
+          # never a `vars` value. Actions prints a step's env in its log header
+          # before the run body, so an add-mask comes too late for a variable;
+          # the runner masks a secret from its first byte. A GitHub-hosted run
+          # receives none. ci-mask-lan.sh also masks the bare host name.
+          # CUSTOMIZE: one such line per other *_REGISTRY secret this job reads
+          # (testdata/ci-mask-lan-tests.py M1 to M5).
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      - name: Name the integration image
+        if: github.server_url == 'https://github.com' && runner.environment != 'github-hosted'
+        run: echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"
+
+      # #3133: a daemon that holds the image job's image by its id (the image
+      # job's own) needs no pull: a created, never-started container, the
+      # distribution lease, holds it there for the legs, so the reaper keeps
+      # it until the lease is stale.
+      - name: Lease the integration image on this runner's daemon
+        id: lease
+        if: github.server_url == 'https://github.com' && runner.environment != 'github-hosted'
+        run: |
+          lease="go-trusted-platform-ci-lease-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-dist$DIST_SLOT-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+          image_lock() {
+            local lock=${1:-go-trusted-platform-ci-image-lock} stale=${2:-600} limit=${3:-} base=go-trusted-platform-ci-image-lock:base held at t i
+            limit=${limit:-$((stale + 60))}
+            for ((i = 0; i < limit; i++)); do
+              docker image inspect "$base" >/dev/null 2>&1 ||
+                head -c 1024 /dev/zero | docker import - "$base" >/dev/null 2>&1 || true
+              IMAGE_LOCK_ID=$(docker create --pull never --name "$lock" "$base" true 2>/dev/null) && return 0
+              IMAGE_LOCK_ID=
+              if read -r held at < <(docker container inspect -f '{{.Id}} {{.Created}}' "$lock" 2>/dev/null) &&
+                [ -n "$at" ] && t=$(date -d "$at" +%s 2>/dev/null) && [ $(($(date +%s) - t)) -ge "$stale" ]; then
+                echo "removing the stale image lock $lock (created $at)"
+                docker rm "$held" >/dev/null 2>&1 || true
+                continue
+              fi
+              sleep 1
+            done
+            echo "::error::the image lock $lock was not free within $limit s (stale age $stale s)"
+            return 1
+          }
+          image_unlock() {
+            [ -z "${IMAGE_LOCK_ID:-}" ] || docker rm "$IMAGE_LOCK_ID" >/dev/null 2>&1 || true
+            IMAGE_LOCK_ID=
+          }
+          take_lease() {
+            id=$(docker image inspect -f '{{.Id}}' "$IT_IMAGE" 2>/dev/null) || return 1
+            docker create --pull never --name "$lease" "$id" true >/dev/null || return 1
+            [ "$(docker image inspect -f '{{.Id}}' "$IT_IMAGE" 2>/dev/null)" = "$id" ] && return 0
+            docker rm "$lease" >/dev/null 2>&1 || true
+            return 1
+          }
+          declare -f image_lock image_unlock take_lease > "$RUNNER_TEMP/image-lock.sh"
+          trap image_unlock EXIT
+          echo "IT_LEASE=$lease" >> "$GITHUB_ENV"
+          image_lock go-trusted-platform-ci-image-lock 600 || exit 1
+          if docker create --pull never --name "$lease" "$IT_IMAGE_ID" true >/dev/null; then
+            docker tag "$IT_IMAGE_ID" "$IT_IMAGE"
+            echo "IT_LEASE_ID=$IT_IMAGE_ID" >> "$GITHUB_ENV"
+            echo "leased=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::the integration image $IT_IMAGE_ID is not on this runner's daemon; distributing it from the LAN registry"
+          fi
+          image_unlock
+
+      # Ruling 675, #3133: the image job pushed the image to the LAN registry;
+      # this job pulls it onto the daemon it landed on, once per digest under
+      # the digest's pull lock, before any leg starts, so no leg extracts the
+      # multi-GB image in its own critical path (4 legs on 2026-12-09 ran past
+      # the old 900 s cap while host disk load stalled the extraction). The
+      # pull keeps a bound, but a timeout (exit 124) is its own failure: it
+      # names the layer that was extracting and the elapsed time. As after a
+      # load, the job leases the id the pull gave the tag and checks the
+      # image job's layer identity; the lease stays for the legs (the reaper
+      # takes it once stale). It logs in through a per-step Docker config,
+      # like the push, that keeps the runner's Docker context, so the pull and
+      # the re-tag reach the same daemon. The registry tag stays on the daemon:
+      # the legs re-tag from it. The digest's pull lock is waited on for at
+      # most 900 s here: a slot behind another pull leaves it to the legs. A
+      # failed pull, a failed re-tag or a lock wait past 900 s ends the step
+      # with a warning naming the daemon, and a leg placed on that daemon
+      # pulls the image itself; another image fails that leg closed (rulings
+      # 862, 876: no WAN fetch, no unverified rebuild).
+      - name: Distribute the integration image to this runner's daemon
+        id: pull
+        if: steps.lease.outcome == 'success' && steps.lease.outputs.leased != 'true' && needs.integration-image.outputs.image_tag != ''
+        env:
+          IT_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+          IT_IMAGE_TAG: ${{ needs.integration-image.outputs.image_tag }}
+          REGISTRY_USER: ${{ secrets.CI_IMAGE_REGISTRY_USER }}
+          REGISTRY_PASSWORD: ${{ secrets.CI_IMAGE_REGISTRY_PASSWORD }}
+        run: |
+          [ -n "$IT_REGISTRY" ] || { echo "::warning::this runner receives no LAN registry; this daemon's distribution did not finish; a leg placed on it pulls the image itself"; exit 0; }
+          IT_IMAGE_REF="$IT_REGISTRY/go-trusted-platform/it-image:$IT_IMAGE_TAG"
+          source "$RUNNER_TEMP/image-lock.sh"
+          if ! registry_config=$(scripts/ci-docker-config.sh "${IT_IMAGE_REF%%/*}"); then
+            echo "::warning::the runner's Docker context could not be read; this daemon's distribution did not finish; a leg placed on it pulls the image itself"
+            exit 0
+          fi
+          trap 'image_unlock; rm -rf "$registry_config" "${pull_log:-}"' EXIT
+          pull_log=$(mktemp "$RUNNER_TEMP/pull-log.XXXXXX") || exit 1
+          daemon=$(docker info -f '{{.Name}} ({{.ID}})' 2>/dev/null) || daemon=unknown
+          # The layer a timed-out pull was extracting: the first layer the
+          # pull started (Pulling fs layer) that it never completed.
+          pull_stalled_layer() {
+            local id _
+            while read -r id _; do
+              id=${id%:}
+              grep -q "^$id: Pull complete" "$1" || { echo "$id"; return 0; }
+            done < <(grep ': Pulling fs layer' "$1")
+            echo unknown
+          }
+          # One pull per digest per daemon: the legs sharing a daemon take the
+          # digest's pull lock in turn, and a leg after the first finds the
+          # image there. Containerd fails a pull that races another on its ref
+          # lock with errors a later attempt clears: 3 attempts for those.
+          case $IT_IMAGE_REF in
+            *@sha256:*) digest=${IT_IMAGE_REF##*@sha256:} ;;
+            *) digest=$(printf '%s' "$IT_IMAGE_REF" | sha256sum | cut -d' ' -f1) ;;
+          esac
+          # The reaper removes old, unleased registry references under the
+          # global image lock (#2386), so a cached reference is checked and
+          # re-tagged under that lock too; one the reaper took goes back to the
+          # pull path, at most twice.
+          image_lock go-trusted-platform-ci-image-lock 600 || exit 1
+          tries=0
+          while ! docker image inspect "$IT_IMAGE_REF" >/dev/null 2>&1 && [ "$tries" -lt 2 ]; do
+            image_unlock
+            tries=$((tries + 1))
+            if ! image_lock "go-trusted-platform-ci-pull-${digest:0:12}" 3600 900; then
+              echo "::warning::another pull of $IT_IMAGE_REF held the digest's pull lock on daemon $daemon past 900 s; this daemon's distribution did not finish; a leg placed on it pulls the image itself"
+              image_unlock
+              exit 0
+            fi
+            if docker image inspect "$IT_IMAGE_REF" >/dev/null 2>&1; then
+              echo "$IT_IMAGE_REF is already on this runner's daemon; not pulling it again"
+            else
+              for delay in 5 15 ''; do
+                started=$(date +%s)
+                rc=0
+                (set -o pipefail; DOCKER_CONFIG=$registry_config timeout 900 docker pull "$IT_IMAGE_REF" 2>&1 | tee "$pull_log") || rc=$?
+                [ "$rc" -ne 0 ] || break
+                if [ "$rc" -eq 124 ]; then
+                  echo "::warning::pulling $IT_IMAGE_REF onto daemon $daemon timed out (exit 124) after $(($(date +%s) - started)) s while extracting layer $(pull_stalled_layer "$pull_log"); this daemon's distribution did not finish; a leg placed on it pulls the image itself"
+                  image_unlock
+                  exit 0
+                fi
+                if [ -z "$delay" ] || ! grep -Eq 'lease does not exist|failed to extract layer|failed to commit snapshot|failed to cleanup extract|failed commit on ref' "$pull_log"; then
+                  echo "::warning::pulling $IT_IMAGE_REF onto daemon $daemon from the LAN registry failed (exit $rc); this daemon's distribution did not finish; a leg placed on it pulls the image itself"
+                  image_unlock
+                  exit 0
+                fi
+                echo "pulling $IT_IMAGE_REF hit a transient containerd error; retrying in $delay s"
+                sleep "$delay"
+              done
+            fi
+            image_unlock
+            image_lock go-trusted-platform-ci-image-lock 600 || exit 1
+          done
+          if ! docker tag "$IT_IMAGE_REF" "$IT_IMAGE"; then
+            echo "::warning::re-tagging $IT_IMAGE_REF as $IT_IMAGE failed; this daemon's distribution did not finish; a leg placed on it pulls the image itself"
+            image_unlock
+            exit 0
+          fi
+          if pulled_id=$(docker image inspect -f '{{.Id}}' "$IT_IMAGE") &&
+            docker create --pull never --name "$IT_LEASE" "$pulled_id" true >/dev/null; then
+            pulled_identity=$(docker image inspect -f '{{json .RootFS.Layers}}' "$pulled_id" | sha256sum | cut -d' ' -f1)
+            if [ "$pulled_identity" = "$IT_IMAGE_IDENTITY" ]; then
+              echo "IT_LEASE_ID=$pulled_id" >> "$GITHUB_ENV"
+              echo "leased=true" >> "$GITHUB_OUTPUT"
+              echo "distributed $IT_IMAGE_REF to daemon $daemon; leased=true"
+            else
+              echo "::warning::the LAN registry gave $IT_IMAGE as layers $pulled_identity, not the image job's $IT_IMAGE_IDENTITY; this daemon's distribution did not finish; a leg placed on it fails closed naming it"
+              docker container rm "$IT_LEASE" >/dev/null
+            fi
+          else
+            echo "::warning::the image pulled from $IT_IMAGE_REF could not be leased; this daemon's distribution did not finish; a leg placed on it pulls the image itself"
+          fi
+          image_unlock
 
   # The suite runs in the devcontainer `integration` image built at this
   # commit, under the compose service in build/docker/devcontainer/
@@ -3786,7 +4401,7 @@ jobs:
     # through integration-image, whose image every leg runs in. v1.29.3:
     # the guard (preflight, v1.34) as the template has it; the image job
     # skips with the guard already.
-    needs: [integration-image, preflight]
+    needs: [integration-distribute, integration-image, preflight]
     # One job per leg of the suite runner's INTEGRATION_LEGS, in parallel
     # (#1119, ruling 211 (4)): no leg is to run over 20 minutes. Each leg is
     # its own compose project, so its platformd, OVS and swtpm sit in their
@@ -3841,6 +4456,15 @@ jobs:
           CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
         run: scripts/ci-mask-lan.sh
 
+      # v1.86.0: a hosted runner short of disk deletes its unused toolsets in
+      # the background (scripts/ci-free-disk.sh); the step before the first
+      # disk-heavy step waits for it. Nothing happens on a pool runner or
+      # when CI_FREE_DISK_MIN_GB (repository variable, default 40) is free.
+      - name: Free the hosted runner's disk in the background (v1.86.0)
+        env:
+          CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
+        run: scripts/ci-free-disk.sh start
+
       - name: Reap stale CI stacks
         run: scripts/reap-stale-ci-stacks.sh go-trusted-platform-ci-
 
@@ -3849,6 +4473,9 @@ jobs:
       # teardown removes a tag, and each leg's lease keeps the image.
       - name: Name the integration image
         run: echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"
+
+      - name: Wait for the freed disk (v1.86.0)
+        run: scripts/ci-free-disk.sh wait
 
       # Holds the integration-image job's image by its id for this leg: a
       # created, never-started container names it, so the reaper keeps it.
@@ -3859,8 +4486,9 @@ jobs:
         run: |
           lease="go-trusted-platform-ci-lease-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
           image_lock() {
-            local lock=${1:-go-trusted-platform-ci-image-lock} stale=${2:-600} base=go-trusted-platform-ci-image-lock:base held at t i
-            for ((i = 0; i < stale + 60; i++)); do
+            local lock=${1:-go-trusted-platform-ci-image-lock} stale=${2:-600} limit=${3:-} base=go-trusted-platform-ci-image-lock:base held at t i
+            limit=${limit:-$((stale + 60))}
+            for ((i = 0; i < limit; i++)); do
               docker image inspect "$base" >/dev/null 2>&1 ||
                 head -c 1024 /dev/zero | docker import - "$base" >/dev/null 2>&1 || true
               IMAGE_LOCK_ID=$(docker create --pull never --name "$lock" "$base" true 2>/dev/null) && return 0
@@ -3873,7 +4501,7 @@ jobs:
               fi
               sleep 1
             done
-            echo "::error::the image lock $lock was not free within $((stale + 60)) s (stale age $stale s)"
+            echo "::error::the image lock $lock was not free within $limit s (stale age $stale s)"
             return 1
           }
           image_unlock() {
@@ -3896,21 +4524,24 @@ jobs:
             echo "IT_LEASE_ID=$IT_IMAGE_ID" >> "$GITHUB_ENV"
             echo "leased=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::the integration image $IT_IMAGE_ID is not on this runner's daemon; fetching it from the LAN registry or the run's artifact"
+            echo "::notice::the integration image $IT_IMAGE_ID is not on this runner's daemon by that id; leasing the distributed copy or loading the run's artifact"
           fi
           image_unlock
 
-      # Ruling 675: a leg placed on another runner's daemon (run 68296, legs
-      # 1, 2 and 4) pulls the image the image job pushed to the LAN registry,
-      # over the LAN, not the uplink. As after a load, the leg leases the id
-      # the pull gave the tag and checks the image job's layer identity. It
-      # logs in through a per-step Docker config, like the push, that keeps
-      # the runner's Docker context, so the pull and the re-tag reach the
-      # same daemon. The registry tag stays on the daemon: another leg sharing it may have
-      # pulled too and still waits on the image lock to re-tag from it. A
-      # failed pull, a failed re-tag or another image leaves the lease to
-      # the artifact load step, which fails the leg when it gets no image.
-      - name: Pull the integration image from the LAN registry
+      # #3133: the integration-distribute job put the image job's image on this
+      # daemon from the LAN registry (ruling 675) before any leg started, so a
+      # leg normally only leases it: under the image lock it re-tags the
+      # distributed reference, leases the id it names and checks the image
+      # job's layer identity, and never waits on a pull lock. Actions does not
+      # place the distribution slots on every daemon a leg can land on, so a
+      # leg whose daemon holds no distributed reference pulls it once, as the
+      # distribution does: under the digest's pull lock (go-trusted-platform-
+      # ci-pull-<digest>), at most three tries of 900 s, through a per-step
+      # Docker config that keeps the runner's Docker context. A failed
+      # fallback pull, a failed re-tag or another image leaves no lease, and
+      # the fail-closed step below fails the leg on the pool naming the
+      # daemon (rulings 862, 876): an identity mismatch is never retried.
+      - name: Lease the distributed integration image
         id: pull
         if: steps.lease.outputs.leased != 'true' && needs.integration-image.outputs.image_tag != ''
         env:
@@ -3922,39 +4553,41 @@ jobs:
           [ -n "$IT_REGISTRY" ] || { echo "::warning::this runner receives no LAN registry; the leg takes the run's artifact or fails"; exit 0; }
           IT_IMAGE_REF="$IT_REGISTRY/go-trusted-platform/it-image:$IT_IMAGE_TAG"
           source "$RUNNER_TEMP/image-lock.sh"
-          if ! registry_config=$(scripts/ci-docker-config.sh "${IT_IMAGE_REF%%/*}"); then
-            echo "::warning::the runner's Docker context could not be read; the leg takes the run's artifact or fails"
-            exit 0
-          fi
-          trap 'image_unlock; rm -rf "$registry_config" "${pull_log:-}"' EXIT
-          pull_log=$(mktemp "$RUNNER_TEMP/pull-log.XXXXXX") || exit 1
-          # One pull per digest per daemon: the legs sharing a daemon take the
-          # digest's pull lock in turn, and a leg after the first finds the
-          # image there. Containerd fails a pull that races another on its ref
-          # lock with errors a later attempt clears: 3 attempts for those.
+          trap image_unlock EXIT
+          daemon=$(docker info -f '{{.Name}} ({{.ID}})' 2>/dev/null) || daemon=unknown
           case $IT_IMAGE_REF in
             *@sha256:*) digest=${IT_IMAGE_REF##*@sha256:} ;;
             *) digest=$(printf '%s' "$IT_IMAGE_REF" | sha256sum | cut -d' ' -f1) ;;
           esac
-          # The reaper removes old, unleased registry references under the
-          # global image lock (#2386), so a cached reference is checked and
-          # re-tagged under that lock too; one the reaper took goes back to the
-          # pull path, at most twice.
           image_lock go-trusted-platform-ci-image-lock 600 || exit 1
-          tries=0
-          while ! docker image inspect "$IT_IMAGE_REF" >/dev/null 2>&1 && [ "$tries" -lt 2 ]; do
+          if ! docker image inspect "$IT_IMAGE_REF" >/dev/null 2>&1; then
+            dist=$(docker ps -a --filter "name=go-trusted-platform-ci-lease-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-dist" --format '{{.Names}}' 2>/dev/null | tr '\n' ' ') || dist=
+            dist=${dist% }
+            if [ -n "$dist" ]; then
+              missing="the distribution to daemon $daemon did not finish: its leases ($dist) are there but $IT_IMAGE_REF is not"
+            else
+              missing="the distribution to daemon $daemon did not finish: no integration-distribute job of run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT left the image there"
+            fi
             image_unlock
-            tries=$((tries + 1))
+            echo "::notice::$missing; the leg pulls it once under the digest's pull lock"
+            if ! registry_config=$(scripts/ci-docker-config.sh "${IT_IMAGE_REF%%/*}"); then
+              echo "::warning::the runner's Docker context could not be read for the leg's pull; no lease follows: the leg fails closed on the pool"
+              echo "missing=$missing" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            trap 'image_unlock; rm -rf "$registry_config" "${pull_log:-}"' EXIT
+            pull_log=$(mktemp "$RUNNER_TEMP/pull-log.XXXXXX") || exit 1
             image_lock "go-trusted-platform-ci-pull-${digest:0:12}" 3600 || exit 1
             if docker image inspect "$IT_IMAGE_REF" >/dev/null 2>&1; then
-              echo "$IT_IMAGE_REF is already on this runner's daemon; not pulling it again"
+              echo "$IT_IMAGE_REF reached daemon $daemon while the leg waited on the pull lock; not pulling it again"
             else
               for delay in 5 15 ''; do
-                if (set -o pipefail; DOCKER_CONFIG=$registry_config timeout 900 docker pull "$IT_IMAGE_REF" 2>&1 | tee "$pull_log"); then
-                  break
-                fi
+                rc=0
+                (set -o pipefail; DOCKER_CONFIG=$registry_config timeout 900 docker pull "$IT_IMAGE_REF" 2>&1 | tee "$pull_log") || rc=$?
+                [ "$rc" -ne 0 ] || break
                 if [ -z "$delay" ] || ! grep -Eq 'lease does not exist|failed to extract layer|failed to commit snapshot|failed to cleanup extract|failed commit on ref' "$pull_log"; then
-                  echo "::warning::pulling $IT_IMAGE_REF from the LAN registry failed; the leg takes the run's artifact or fails"
+                  echo "::warning::the leg's pull of $IT_IMAGE_REF onto daemon $daemon failed (exit $rc); no lease follows: the leg fails closed on the pool"
+                  echo "missing=$missing" >> "$GITHUB_OUTPUT"
                   image_unlock
                   exit 0
                 fi
@@ -3964,9 +4597,9 @@ jobs:
             fi
             image_unlock
             image_lock go-trusted-platform-ci-image-lock 600 || exit 1
-          done
+          fi
           if ! docker tag "$IT_IMAGE_REF" "$IT_IMAGE"; then
-            echo "::warning::re-tagging $IT_IMAGE_REF as $IT_IMAGE failed; the leg takes the run's artifact or fails"
+            echo "::warning::re-tagging $IT_IMAGE_REF as $IT_IMAGE on daemon $daemon failed; no lease follows: the leg fails closed on the pool"
             image_unlock
             exit 0
           fi
@@ -3976,33 +4609,89 @@ jobs:
             if [ "$pulled_identity" = "$IT_IMAGE_IDENTITY" ]; then
               echo "IT_LEASE_ID=$pulled_id" >> "$GITHUB_ENV"
               echo "leased=true" >> "$GITHUB_OUTPUT"
+              echo "leased $IT_IMAGE_REF on daemon $daemon; leased=true"
             else
-              echo "::warning::the LAN registry gave $IT_IMAGE as layers $pulled_identity, not the image job's $IT_IMAGE_IDENTITY; the leg takes the run's artifact or fails"
+              echo "::warning::$IT_IMAGE on daemon $daemon has layers $pulled_identity, not the image job's $IT_IMAGE_IDENTITY; no lease follows: the leg fails closed on the pool"
               docker container rm "$IT_LEASE" >/dev/null
             fi
           else
-            echo "::warning::the image pulled from $IT_IMAGE_REF could not be leased; the leg takes the run's artifact or fails"
+            echo "::warning::the image distributed as $IT_IMAGE_REF could not be leased on daemon $daemon; no lease follows: the leg fails closed on the pool"
           fi
           image_unlock
 
       # Without a registry (GitHub-hosted runners, or CI_IMAGE_REGISTRY
       # unset), such a leg loads the image job's `docker save` of the image.
       - name: Download the integration image (Gitea)
+        id: dl_it_image
         if: steps.lease.outputs.leased != 'true' && needs.integration-image.outputs.image_tag == '' && github.server_url != 'https://github.com'
         uses: actions/download-artifact@a9bc5e6ef2cb54c177f32aa5726adaa15e7e2d59 # v3.1.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
           name: ${{ needs.integration-image.outputs.artifact }}
           path: ${{ runner.temp }}/it-image
+      - name: Download the integration image (Gitea), retried once (v1.86.3)
+        id: dl_it_image_retry
+        if: ${{ (steps.lease.outputs.leased != 'true' && needs.integration-image.outputs.image_tag == '' && github.server_url != 'https://github.com') && steps.dl_it_image.outcome != 'success' }}
+        uses: actions/download-artifact@a9bc5e6ef2cb54c177f32aa5726adaa15e7e2d59 # v3.1.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
+        with:
+          name: ${{ needs.integration-image.outputs.artifact }}
+          path: ${{ runner.temp }}/it-image
+      - name: Record the download path (v1.86.3)
+        if: ${{ steps.lease.outputs.leased != 'true' && needs.integration-image.outputs.image_tag == '' && github.server_url != 'https://github.com' }}
+        env:
+          WHAT: "Download the integration image (Gitea)"
+          FIRST: ${{ steps.dl_it_image.outcome }}
+          RETRY: ${{ steps.dl_it_image_retry.outcome }}
+        run: |
+          case "$FIRST/$RETRY" in
+            success/*) took='the artifact, on the first try' ;;
+            */success) took='the artifact, on the retry' ;;
+            *) took="the registry pull: both downloads failed ($FIRST, $RETRY)"
+               echo "::warning title=download::$WHAT failed twice; the job goes on to the registry pull" ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Download the integration image (GitHub)
+        id: dl_it_image_2
         # Ruling 862: hosted runners only. On the pool the image comes from the
         # LAN registry or the lease; a failed pull fails the job rather than
         # fetching the artifact over the owner's WAN.
         if: steps.lease.outputs.leased != 'true' && needs.integration-image.outputs.image_tag == '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
           name: ${{ needs.integration-image.outputs.artifact }}
           path: ${{ runner.temp }}/it-image
+      - name: Download the integration image (GitHub), retried once (v1.86.3)
+        id: dl_it_image_2_retry
+        if: ${{ (steps.lease.outputs.leased != 'true' && needs.integration-image.outputs.image_tag == '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted') && steps.dl_it_image_2.outcome != 'success' }}
+        # Ruling 862: hosted runners only. On the pool the image comes from the
+        # LAN registry or the lease; a failed pull fails the job rather than
+        # fetching the artifact over the owner's WAN.
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
+        with:
+          name: ${{ needs.integration-image.outputs.artifact }}
+          path: ${{ runner.temp }}/it-image
+      - name: Record the download path (v1.86.3)
+        if: ${{ steps.lease.outputs.leased != 'true' && needs.integration-image.outputs.image_tag == '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
+        env:
+          WHAT: "Download the integration image (GitHub)"
+          FIRST: ${{ steps.dl_it_image_2.outcome }}
+          RETRY: ${{ steps.dl_it_image_2_retry.outcome }}
+        run: |
+          case "$FIRST/$RETRY" in
+            success/*) took='the artifact, on the first try' ;;
+            */success) took='the artifact, on the retry' ;;
+            *) took="the registry pull: both downloads failed ($FIRST, $RETRY)"
+               echo "::warning title=download::$WHAT failed twice; the job goes on to the registry pull" ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       # Rulings 862 and 876 (876 supersedes 675 for pool legs): on a pool
       # runner the image job's image reaches this daemon only by the lease or
@@ -4013,9 +4702,11 @@ jobs:
       # image (#2995). Hosted runners and
       # Gitea keep their paths.
       - name: No verified integration image on this pool runner
+        env:
+          MISSING: ${{ steps.pull.outputs.missing }}
         if: steps.lease.outputs.leased != 'true' && steps.pull.outputs.leased != 'true' && runner.environment != 'github-hosted' && github.server_url == 'https://github.com'
         run: |
-          echo "::error::neither the lease nor the LAN registry pull gave this pool runner the image job's integration image ($IT_IMAGE_IDENTITY): it is never fetched over the WAN nor rebuilt unverified (rulings 862, 876)"
+          echo "::error::neither the lease nor the distributed or pulled image gave this pool runner the image job's integration image ($IT_IMAGE_IDENTITY)${MISSING:+: $MISSING}: it is never fetched over the WAN nor rebuilt unverified (rulings 862, 876)"
           exit 1
 
       # The load keeps the image, not its id (run 70938): the id is the
@@ -4201,8 +4892,9 @@ jobs:
         run: |
           lease="go-trusted-platform-ci-lease-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
           image_lock() {
-            local lock=${1:-go-trusted-platform-ci-image-lock} stale=${2:-600} base=go-trusted-platform-ci-image-lock:base held at t i
-            for ((i = 0; i < stale + 60; i++)); do
+            local lock=${1:-go-trusted-platform-ci-image-lock} stale=${2:-600} limit=${3:-} base=go-trusted-platform-ci-image-lock:base held at t i
+            limit=${limit:-$((stale + 60))}
+            for ((i = 0; i < limit; i++)); do
               docker image inspect "$base" >/dev/null 2>&1 ||
                 head -c 1024 /dev/zero | docker import - "$base" >/dev/null 2>&1 || true
               IMAGE_LOCK_ID=$(docker create --pull never --name "$lock" "$base" true 2>/dev/null) && return 0
@@ -4215,7 +4907,7 @@ jobs:
               fi
               sleep 1
             done
-            echo "::error::the image lock $lock was not free within $((stale + 60)) s (stale age $stale s)"
+            echo "::error::the image lock $lock was not free within $limit s (stale age $stale s)"
             return 1
           }
           image_unlock() {
@@ -4698,7 +5390,7 @@ jobs:
     # of its own (`ready_for_review`). With no merge queue a draft still
     # fails CI Gate (v1.70): a skipped required check counts as passed.
     if: ${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') && !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' && startsWith(needs.preflight.outputs.hold, 'draft')) }}
-    needs: [preflight, toolchain, lint, vet, image, build-go, lint-gates, sdkjs, race, coverage, integration-image, integration, soak, fips, signatures, template-harness, gitleaks]   # v1.34, v1.30 lint, v1.35 signatures, v1.42 no vuln, v1.78 template-harness, v1.80 no gosec and gitleaks, v1.85.0 toolchain
+    needs: [preflight, toolchain, lint, vet, image, build-go, lint-gates, sdkjs, race, coverage, integration-image, integration-distribute, integration, soak, fips, signatures, template-harness, gitleaks]   # v1.34, v1.30 lint, v1.35 signatures, v1.42 no vuln, v1.78 template-harness, v1.80 no gosec and gitleaks, v1.85.0 toolchain
     steps:
       # v1.70 (a Codex P1 on v1.67): a held pull request run (a draft, a
       # conflict with the base, or a hold label; only a pull_request run is
@@ -4768,6 +5460,7 @@ jobs:
           RESULT_RACE: ${{ needs.race.result }}
           RESULT_COVERAGE: ${{ needs.coverage.result }}
           RESULT_INTEGRATION_IMAGE: ${{ needs.integration-image.result }}
+          RESULT_INTEGRATION_DISTRIBUTE: ${{ needs.integration-distribute.result }}
           RESULT_INTEGRATION: ${{ needs.integration.result }}
           RESULT_SOAK: ${{ needs.soak.result }}
           RESULT_FIPS: ${{ needs.fips.result }}
@@ -4831,11 +5524,13 @@ jobs:
                 # v1.76; CUSTOMIZE: the template's `full` job is this repo's
                 # integration-image and integration jobs, so only they read it.
                 # LOCAL (#3080): integration-image passes a skip only when its
-                # own selection (IMAGE_SEL) is false, the integration legs on
+                # own selection (IMAGE_SEL) is false, the integration legs and
+                # integration-distribute, which serves only them, on
                 # INTEGRATION_SEL.
                 elif [ "$tier" = full ] && [ "$PULL_REQUEST" = true ] && [ "$name" = integration-image ] && [ "$IMAGE_SEL" != true ]; then
                   echo "SKIP $name (no changed file selects the integration image - passes)"
-                elif [ "$tier" = full ] && [ "$PULL_REQUEST" = true ] && [ "$INTEGRATION_SEL" != true ] && [ "$name" = integration ]; then
+                elif [ "$tier" = full ] && [ "$PULL_REQUEST" = true ] && [ "$INTEGRATION_SEL" != true ] \
+                  && { [ "$name" = integration-distribute ] || [ "$name" = integration ]; }; then
                   echo "SKIP $name (no changed file matches INTEGRATION_PATTERN - passes)"
                 # LOCAL (#2896): the Go-only jobs skip on a pull request that
                 # changes only web/ files no Go file names; never on a
@@ -4884,6 +5579,7 @@ jobs:
           check docs race "$RESULT_RACE"
           check docs coverage "$RESULT_COVERAGE"
           check full integration-image "$RESULT_INTEGRATION_IMAGE"
+          check full integration-distribute "$RESULT_INTEGRATION_DISTRIBUTE"
           check full integration "$RESULT_INTEGRATION"
           check nightly soak "$RESULT_SOAK"
           check main fips "$RESULT_FIPS"
@@ -4902,7 +5598,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, lint, vet, image, build-go, lint-gates, sdkjs, race, coverage, integration-image, integration, soak, fips, signatures, template-harness, gitleaks, ci-gate]
+    needs: [preflight, toolchain, lint, vet, image, build-go, lint-gates, sdkjs, race, coverage, integration-image, integration-distribute, integration, soak, fips, signatures, template-harness, gitleaks, ci-gate]
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
