@@ -2517,17 +2517,17 @@ jobs:
           rc=0
           for d in $dirs; do
             case "$d" in
-              *..*) echo "::error::govulncheck: module dir $d contains '..'"; exit 1 ;;
+              *..*) echo "::error::vuln scan: module dir $d contains '..'"; exit 1 ;;
             esac
             if [ ! -d "$d" ]; then
-              echo "::error::govulncheck: module dir $d does not exist"
+              echo "::error::vuln scan: module dir $d does not exist"
               exit 1
             fi
             if [ ! -f "$d/go.mod" ]; then
-              echo "::notice::govulncheck: $d has no go.mod (the PR removes the module): nothing to scan there"
+              echo "::notice::vuln scan: $d has no go.mod (the PR removes the module): nothing to scan there"
               continue
             fi
-            echo "govulncheck: scanning module dir $d"
+            echo "vuln scan: module dir $d"
             if [ "$d" = . ]; then
               scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make vuln GO_BUILD_TAGS=\"\$(make -s print-build-tags)\"" || rc=1   # CUSTOMIZE: the Makefile derives the tag set
             else
