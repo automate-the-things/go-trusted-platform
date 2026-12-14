@@ -3072,6 +3072,229 @@ jobs:
           [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null 2>&1 || true
           docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
 
+  # #3133: the integration image reaches each pool daemon before any leg
+  # starts. One distribution job per leg slot, on the legs' runner label, so
+  # the daemons the legs land on are the daemons these jobs landed on: each
+  # leases the image job's image where its daemon holds it, or pulls it from
+  # the LAN registry once per digest under the digest's pull lock
+  # (go-trusted-platform-ci-pull-<digest>). A leg then only leases; one that
+  # finds no image fails naming its daemon and the distribution that did not
+  # finish there. The job runs wherever the legs run (their if:), so the legs
+  # never skip on its account; off the registry path its steps do nothing.
+  integration-distribute:
+    name: Integration image distribution
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # v1.48
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
+    needs: [integration-image, preflight]
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4, 5, 6, 7]
+    # The pull's own bound (2400 s) and the locks' waits, with margin.
+    timeout-minutes: 60
+    env:
+      DIST_SLOT: ${{ matrix.slot }}
+      IT_IMAGE_ID: ${{ needs.integration-image.outputs.image_id }}
+      IT_IMAGE_IDENTITY: ${{ needs.integration-image.outputs.image_identity }}
+      # The package keys the integration-image job's tag hashed, so `make -s
+      # it-image` names that job's tag here (ci-standard.md §9).
+      APK_INDEX_SUM: ${{ needs.integration-image.outputs.apk_index_sum }}
+      APT_REFRESH: ${{ needs.integration-image.outputs.apt_refresh }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      # Ruling 887 (ci-template v1.53): the LAN addresses this runner's
+      # environment names, masked before any step that builds can print one.
+      - name: Mask the LAN addresses
+        env:
+          # v1.53: the internal registry is the Actions secret CI_IMAGE_REGISTRY,
+          # never a `vars` value. Actions prints a step's env in its log header
+          # before the run body, so an add-mask comes too late for a variable;
+          # the runner masks a secret from its first byte. A GitHub-hosted run
+          # receives none. ci-mask-lan.sh also masks the bare host name.
+          # CUSTOMIZE: one such line per other *_REGISTRY secret this job reads
+          # (testdata/ci-mask-lan-tests.py M1 to M5).
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      - name: Name the integration image
+        run: echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"
+
+      # #3133: a daemon that holds the image job's image by its id (the image
+      # job's own) needs no pull: a created, never-started container, the
+      # distribution lease, holds it there for the legs, so the reaper keeps
+      # it until the lease is stale.
+      - name: Lease the integration image on this runner's daemon
+        id: lease
+        run: |
+          lease="go-trusted-platform-ci-lease-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-dist$DIST_SLOT-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+          image_lock() {
+            local lock=${1:-go-trusted-platform-ci-image-lock} stale=${2:-600} base=go-trusted-platform-ci-image-lock:base held at t i
+            for ((i = 0; i < stale + 60; i++)); do
+              docker image inspect "$base" >/dev/null 2>&1 ||
+                head -c 1024 /dev/zero | docker import - "$base" >/dev/null 2>&1 || true
+              IMAGE_LOCK_ID=$(docker create --pull never --name "$lock" "$base" true 2>/dev/null) && return 0
+              IMAGE_LOCK_ID=
+              if read -r held at < <(docker container inspect -f '{{.Id}} {{.Created}}' "$lock" 2>/dev/null) &&
+                [ -n "$at" ] && t=$(date -d "$at" +%s 2>/dev/null) && [ $(($(date +%s) - t)) -ge "$stale" ]; then
+                echo "removing the stale image lock $lock (created $at)"
+                docker rm "$held" >/dev/null 2>&1 || true
+                continue
+              fi
+              sleep 1
+            done
+            echo "::error::the image lock $lock was not free within $((stale + 60)) s (stale age $stale s)"
+            return 1
+          }
+          image_unlock() {
+            [ -z "${IMAGE_LOCK_ID:-}" ] || docker rm "$IMAGE_LOCK_ID" >/dev/null 2>&1 || true
+            IMAGE_LOCK_ID=
+          }
+          take_lease() {
+            id=$(docker image inspect -f '{{.Id}}' "$IT_IMAGE" 2>/dev/null) || return 1
+            docker create --pull never --name "$lease" "$id" true >/dev/null || return 1
+            [ "$(docker image inspect -f '{{.Id}}' "$IT_IMAGE" 2>/dev/null)" = "$id" ] && return 0
+            docker rm "$lease" >/dev/null 2>&1 || true
+            return 1
+          }
+          declare -f image_lock image_unlock take_lease > "$RUNNER_TEMP/image-lock.sh"
+          trap image_unlock EXIT
+          echo "IT_LEASE=$lease" >> "$GITHUB_ENV"
+          image_lock go-trusted-platform-ci-image-lock 600 || exit 1
+          if docker create --pull never --name "$lease" "$IT_IMAGE_ID" true >/dev/null; then
+            docker tag "$IT_IMAGE_ID" "$IT_IMAGE"
+            echo "IT_LEASE_ID=$IT_IMAGE_ID" >> "$GITHUB_ENV"
+            echo "leased=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::the integration image $IT_IMAGE_ID is not on this runner's daemon; distributing it from the LAN registry"
+          fi
+          image_unlock
+
+      # Ruling 675, #3133: the image job pushed the image to the LAN registry;
+      # this job pulls it onto the daemon it landed on, once per digest under
+      # the digest's pull lock, before any leg starts, so no leg extracts the
+      # multi-GB image in its own critical path (4 legs on 2026-12-09 ran past
+      # the old 900 s cap while host disk load stalled the extraction). The
+      # pull keeps a bound, but a timeout (exit 124) is its own failure: it
+      # names the layer that was extracting and the elapsed time. As after a
+      # load, the job leases the id the pull gave the tag and checks the
+      # image job's layer identity; the lease stays for the legs (the reaper
+      # takes it once stale). It logs in through a per-step Docker config,
+      # like the push, that keeps the runner's Docker context, so the pull and
+      # the re-tag reach the same daemon. The registry tag stays on the daemon:
+      # the legs re-tag from it. A failed pull, a failed re-tag or another
+      # image ends the step with a warning naming the daemon, and a leg placed
+      # on that daemon fails naming it (rulings 862, 876: no WAN fetch, no
+      # unverified rebuild).
+      - name: Distribute the integration image to this runner's daemon
+        id: pull
+        if: steps.lease.outputs.leased != 'true' && needs.integration-image.outputs.image_tag != ''
+        env:
+          IT_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+          IT_IMAGE_TAG: ${{ needs.integration-image.outputs.image_tag }}
+          REGISTRY_USER: ${{ secrets.CI_IMAGE_REGISTRY_USER }}
+          REGISTRY_PASSWORD: ${{ secrets.CI_IMAGE_REGISTRY_PASSWORD }}
+        run: |
+          [ -n "$IT_REGISTRY" ] || { echo "::warning::this runner receives no LAN registry; this daemon's distribution did not finish; a leg placed on it fails naming it"; exit 0; }
+          IT_IMAGE_REF="$IT_REGISTRY/go-trusted-platform/it-image:$IT_IMAGE_TAG"
+          source "$RUNNER_TEMP/image-lock.sh"
+          registry_config=$(mktemp -d "$RUNNER_TEMP/docker-config.XXXXXX") || exit 1
+          trap 'image_unlock; rm -rf "$registry_config" "${pull_log:-}"' EXIT
+          pull_log=$(mktemp "$RUNNER_TEMP/pull-log.XXXXXX") || exit 1
+          daemon=$(docker info -f '{{.Name}} ({{.ID}})' 2>/dev/null) || daemon=unknown
+          # The layer a timed-out pull was extracting: the first layer the
+          # pull started (Pulling fs layer) that it never completed.
+          pull_stalled_layer() {
+            local id _
+            while read -r id _; do
+              id=${id%:}
+              grep -q "^$id: Pull complete" "$1" || { echo "$id"; return 0; }
+            done < <(grep ': Pulling fs layer' "$1")
+            echo unknown
+          }
+          if ! docker_ctx=$(docker context show); then
+            echo "::warning::the runner's Docker context could not be read; this daemon's distribution did not finish; a leg placed on it fails naming it"
+            exit 0
+          fi
+          docker_home=${DOCKER_CONFIG:-$HOME/.docker}
+          if [ -d "$docker_home/contexts" ]; then
+            ln -s "$docker_home/contexts" "$registry_config/contexts"
+          fi
+          json='' sep=''
+          if [ "$docker_ctx" != default ]; then
+            json="\"currentContext\": \"$docker_ctx\"" sep=", "
+          fi
+          if [ -n "$REGISTRY_USER" ] && [ -n "$REGISTRY_PASSWORD" ]; then
+            auth=$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_PASSWORD" | base64 | tr -d '\n') || true
+            json="$json$sep\"auths\": {\"${IT_IMAGE_REF%%/*}\": {\"auth\": \"$auth\"}}"
+          fi
+          if [ -n "$json" ]; then
+            (umask 077 && printf '{%s}\n' "$json" > "$registry_config/config.json") || true
+          fi
+          # One pull per digest per daemon: the legs sharing a daemon take the
+          # digest's pull lock in turn, and a leg after the first finds the
+          # image there. Containerd fails a pull that races another on its ref
+          # lock with errors a later attempt clears: 3 attempts for those.
+          case $IT_IMAGE_REF in
+            *@sha256:*) digest=${IT_IMAGE_REF##*@sha256:} ;;
+            *) digest=$(printf '%s' "$IT_IMAGE_REF" | sha256sum | cut -d' ' -f1) ;;
+          esac
+          # The reaper removes old, unleased registry references under the
+          # global image lock (#2386), so a cached reference is checked and
+          # re-tagged under that lock too; one the reaper took goes back to the
+          # pull path, at most twice.
+          image_lock go-trusted-platform-ci-image-lock 600 || exit 1
+          tries=0
+          while ! docker image inspect "$IT_IMAGE_REF" >/dev/null 2>&1 && [ "$tries" -lt 2 ]; do
+            image_unlock
+            tries=$((tries + 1))
+            image_lock "go-trusted-platform-ci-pull-${digest:0:12}" 3600 || exit 1
+            if docker image inspect "$IT_IMAGE_REF" >/dev/null 2>&1; then
+              echo "$IT_IMAGE_REF is already on this runner's daemon; not pulling it again"
+            else
+              for delay in 5 15 ''; do
+                started=$(date +%s)
+                rc=0
+                (set -o pipefail; DOCKER_CONFIG=$registry_config timeout 2400 docker pull "$IT_IMAGE_REF" 2>&1 | tee "$pull_log") || rc=$?
+                [ "$rc" -ne 0 ] || break
+                if [ "$rc" -eq 124 ]; then
+                  echo "::warning::pulling $IT_IMAGE_REF onto daemon $daemon timed out (exit 124) after $(($(date +%s) - started)) s while extracting layer $(pull_stalled_layer "$pull_log"); this daemon's distribution did not finish; a leg placed on it fails naming it"
+                  image_unlock
+                  exit 0
+                fi
+                if [ -z "$delay" ] || ! grep -Eq 'lease does not exist|failed to extract layer|failed to commit snapshot|failed to cleanup extract|failed commit on ref' "$pull_log"; then
+                  echo "::warning::pulling $IT_IMAGE_REF onto daemon $daemon from the LAN registry failed (exit $rc); this daemon's distribution did not finish; a leg placed on it fails naming it"
+                  image_unlock
+                  exit 0
+                fi
+                echo "pulling $IT_IMAGE_REF hit a transient containerd error; retrying in $delay s"
+                sleep "$delay"
+              done
+            fi
+            image_unlock
+            image_lock go-trusted-platform-ci-image-lock 600 || exit 1
+          done
+          if ! docker tag "$IT_IMAGE_REF" "$IT_IMAGE"; then
+            echo "::warning::re-tagging $IT_IMAGE_REF as $IT_IMAGE failed; this daemon's distribution did not finish; a leg placed on it fails naming it"
+            image_unlock
+            exit 0
+          fi
+          if pulled_id=$(docker image inspect -f '{{.Id}}' "$IT_IMAGE") &&
+            docker create --pull never --name "$IT_LEASE" "$pulled_id" true >/dev/null; then
+            pulled_identity=$(docker image inspect -f '{{json .RootFS.Layers}}' "$pulled_id" | sha256sum | cut -d' ' -f1)
+            if [ "$pulled_identity" = "$IT_IMAGE_IDENTITY" ]; then
+              echo "IT_LEASE_ID=$pulled_id" >> "$GITHUB_ENV"
+              echo "leased=true" >> "$GITHUB_OUTPUT"
+              echo "distributed $IT_IMAGE_REF to daemon $daemon; leased=true"
+            else
+              echo "::warning::the LAN registry gave $IT_IMAGE as layers $pulled_identity, not the image job's $IT_IMAGE_IDENTITY; this daemon's distribution did not finish; a leg placed on it fails naming it"
+              docker container rm "$IT_LEASE" >/dev/null
+            fi
+          else
+            echo "::warning::the image pulled from $IT_IMAGE_REF could not be leased; this daemon's distribution did not finish; a leg placed on it fails naming it"
+          fi
+          image_unlock
+
   # The suite runs in the devcontainer `integration` image built at this
   # commit, under the compose service in build/docker/devcontainer/
   # compose.yaml (ci-standard.md §2). That service is privileged, not
@@ -3094,7 +3317,7 @@ jobs:
     # through integration-image, whose image every leg runs in. v1.29.3:
     # the guard (preflight, v1.34) as the template has it; the image job
     # skips with the guard already.
-    needs: [integration-image, preflight]
+    needs: [integration-distribute, integration-image, preflight]
     # One job per leg of the suite runner's INTEGRATION_LEGS, in parallel
     # (#1119, ruling 211 (4)): no leg is to run over 20 minutes. Each leg is
     # its own compose project, so its platformd, OVS and swtpm sit in their
@@ -3225,93 +3448,54 @@ jobs:
             echo "IT_LEASE_ID=$IT_IMAGE_ID" >> "$GITHUB_ENV"
             echo "leased=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::the integration image $IT_IMAGE_ID is not on this runner's daemon; fetching it from the LAN registry or the run's artifact"
+            echo "::notice::the integration image $IT_IMAGE_ID is not on this runner's daemon by that id; leasing the distributed copy or loading the run's artifact"
           fi
           image_unlock
 
-      # Ruling 675: a leg placed on another runner's daemon (run 68296, legs
-      # 1, 2 and 4) pulls the image the image job pushed to the LAN registry,
-      # over the LAN, not the uplink. As after a load, the leg leases the id
-      # the pull gave the tag and checks the image job's layer identity. It
-      # logs in through a per-step Docker config, like the push, that keeps
-      # the runner's Docker context, so the pull and the re-tag reach the
-      # same daemon. The registry tag stays on the daemon: another leg sharing it may have
-      # pulled too and still waits on the image lock to re-tag from it. A
-      # failed pull, a failed re-tag or another image leaves the lease to
-      # the load step's fallback build, with a warning.
-      - name: Pull the integration image from the LAN registry
+      # #3133: the integration-distribute job put the image job's image on this
+      # daemon from the LAN registry (ruling 675) before any leg started; the
+      # leg only leases it and never pulls in its own path. It waits out a
+      # pull of the same digest still holding the digest's pull lock on this
+      # daemon (another run's distribution), then, under the image lock,
+      # re-tags the distributed reference, leases the id it names and checks
+      # the image job's layer identity. With no distributed image here it
+      # warns naming the daemon and what distribution left on it, and the
+      # fail-closed step below fails the leg with that on the pool (rulings
+      # 862, 876); Gitea keeps the load step's fallback build.
+      - name: Lease the distributed integration image
         id: pull
         if: steps.lease.outputs.leased != 'true' && needs.integration-image.outputs.image_tag != ''
         env:
           IT_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
           IT_IMAGE_TAG: ${{ needs.integration-image.outputs.image_tag }}
-          REGISTRY_USER: ${{ secrets.CI_IMAGE_REGISTRY_USER }}
-          REGISTRY_PASSWORD: ${{ secrets.CI_IMAGE_REGISTRY_PASSWORD }}
         run: |
           [ -n "$IT_REGISTRY" ] || { echo "::warning::this runner receives no LAN registry; building this leg's image"; exit 0; }
           IT_IMAGE_REF="$IT_REGISTRY/go-trusted-platform/it-image:$IT_IMAGE_TAG"
           source "$RUNNER_TEMP/image-lock.sh"
-          registry_config=$(mktemp -d "$RUNNER_TEMP/docker-config.XXXXXX") || exit 1
-          trap 'image_unlock; rm -rf "$registry_config" "${pull_log:-}"' EXIT
-          pull_log=$(mktemp "$RUNNER_TEMP/pull-log.XXXXXX") || exit 1
-          if ! docker_ctx=$(docker context show); then
-            echo "::warning::the runner's Docker context could not be read; building this leg's image"
-            exit 0
-          fi
-          docker_home=${DOCKER_CONFIG:-$HOME/.docker}
-          if [ -d "$docker_home/contexts" ]; then
-            ln -s "$docker_home/contexts" "$registry_config/contexts"
-          fi
-          json='' sep=''
-          if [ "$docker_ctx" != default ]; then
-            json="\"currentContext\": \"$docker_ctx\"" sep=", "
-          fi
-          if [ -n "$REGISTRY_USER" ] && [ -n "$REGISTRY_PASSWORD" ]; then
-            auth=$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_PASSWORD" | base64 | tr -d '\n') || true
-            json="$json$sep\"auths\": {\"${IT_IMAGE_REF%%/*}\": {\"auth\": \"$auth\"}}"
-          fi
-          if [ -n "$json" ]; then
-            (umask 077 && printf '{%s}\n' "$json" > "$registry_config/config.json") || true
-          fi
-          # One pull per digest per daemon: the legs sharing a daemon take the
-          # digest's pull lock in turn, and a leg after the first finds the
-          # image there. Containerd fails a pull that races another on its ref
-          # lock with errors a later attempt clears: 3 attempts for those.
+          trap image_unlock EXIT
+          daemon=$(docker info -f '{{.Name}} ({{.ID}})' 2>/dev/null) || daemon=unknown
           case $IT_IMAGE_REF in
             *@sha256:*) digest=${IT_IMAGE_REF##*@sha256:} ;;
             *) digest=$(printf '%s' "$IT_IMAGE_REF" | sha256sum | cut -d' ' -f1) ;;
           esac
-          # The reaper removes old, unleased registry references under the
-          # global image lock (#2386), so a cached reference is checked and
-          # re-tagged under that lock too; one the reaper took goes back to the
-          # pull path, at most twice.
+          image_lock "go-trusted-platform-ci-pull-${digest:0:12}" 3600 || exit 1
+          image_unlock
           image_lock go-trusted-platform-ci-image-lock 600 || exit 1
-          tries=0
-          while ! docker image inspect "$IT_IMAGE_REF" >/dev/null 2>&1 && [ "$tries" -lt 2 ]; do
-            image_unlock
-            tries=$((tries + 1))
-            image_lock "go-trusted-platform-ci-pull-${digest:0:12}" 3600 || exit 1
-            if docker image inspect "$IT_IMAGE_REF" >/dev/null 2>&1; then
-              echo "$IT_IMAGE_REF is already on this runner's daemon; not pulling it again"
+          if ! docker image inspect "$IT_IMAGE_REF" >/dev/null 2>&1; then
+            dist=$(docker ps -a --filter "name=go-trusted-platform-ci-lease-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-dist" --format '{{.Names}}' 2>/dev/null | tr '\n' ' ') || dist=
+            dist=${dist% }
+            if [ -n "$dist" ]; then
+              missing="the distribution to daemon $daemon did not finish: its leases ($dist) are there but $IT_IMAGE_REF is not"
             else
-              for delay in 5 15 ''; do
-                if (set -o pipefail; DOCKER_CONFIG=$registry_config timeout 900 docker pull "$IT_IMAGE_REF" 2>&1 | tee "$pull_log"); then
-                  break
-                fi
-                if [ -z "$delay" ] || ! grep -Eq 'lease does not exist|failed to extract layer|failed to commit snapshot|failed to cleanup extract|failed commit on ref' "$pull_log"; then
-                  echo "::warning::pulling $IT_IMAGE_REF from the LAN registry failed; building this leg's image"
-                  image_unlock
-                  exit 0
-                fi
-                echo "pulling $IT_IMAGE_REF hit a transient containerd error; retrying in $delay s"
-                sleep "$delay"
-              done
+              missing="the distribution to daemon $daemon did not finish: no integration-distribute job of run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT left the image there"
             fi
+            echo "::warning::$missing; the leg never pulls the image in its own path (#3133)"
+            echo "missing=$missing" >> "$GITHUB_OUTPUT"
             image_unlock
-            image_lock go-trusted-platform-ci-image-lock 600 || exit 1
-          done
+            exit 0
+          fi
           if ! docker tag "$IT_IMAGE_REF" "$IT_IMAGE"; then
-            echo "::warning::re-tagging $IT_IMAGE_REF as $IT_IMAGE failed; building this leg's image"
+            echo "::warning::re-tagging $IT_IMAGE_REF as $IT_IMAGE on daemon $daemon failed; building this leg's image"
             image_unlock
             exit 0
           fi
@@ -3321,12 +3505,13 @@ jobs:
             if [ "$pulled_identity" = "$IT_IMAGE_IDENTITY" ]; then
               echo "IT_LEASE_ID=$pulled_id" >> "$GITHUB_ENV"
               echo "leased=true" >> "$GITHUB_OUTPUT"
+              echo "leased the distributed $IT_IMAGE_REF on daemon $daemon; leased=true"
             else
-              echo "::warning::the LAN registry gave $IT_IMAGE as layers $pulled_identity, not the image job's $IT_IMAGE_IDENTITY; building this leg's image"
+              echo "::warning::the distributed $IT_IMAGE on daemon $daemon has layers $pulled_identity, not the image job's $IT_IMAGE_IDENTITY; building this leg's image"
               docker container rm "$IT_LEASE" >/dev/null
             fi
           else
-            echo "::warning::the image pulled from $IT_IMAGE_REF could not be leased; building this leg's image"
+            echo "::warning::the image distributed as $IT_IMAGE_REF could not be leased on daemon $daemon; building this leg's image"
           fi
           image_unlock
 
@@ -3359,8 +3544,10 @@ jobs:
       # Gitea keep their paths.
       - name: No verified integration image on this pool runner
         if: steps.lease.outputs.leased != 'true' && steps.pull.outputs.leased != 'true' && runner.environment != 'github-hosted' && github.server_url == 'https://github.com'
+        env:
+          MISSING: ${{ steps.pull.outputs.missing }}
         run: |
-          echo "::error::neither the lease nor the LAN registry pull gave this pool runner the image job's integration image ($IT_IMAGE_IDENTITY): it is never fetched over the WAN nor rebuilt unverified (rulings 862, 876)"
+          echo "::error::neither the lease nor the distributed image gave this pool runner the image job's integration image ($IT_IMAGE_IDENTITY)${MISSING:+: $MISSING}: it is never fetched over the WAN nor rebuilt unverified (rulings 862, 876)"
           exit 1
 
       # The load keeps the image, not its id (run 70938): the id is the
@@ -4055,7 +4242,7 @@ jobs:
     # of its own (`ready_for_review`). With no merge queue a draft still
     # fails CI Gate (v1.70): a skipped required check counts as passed.
     if: ${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') && !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' && startsWith(needs.preflight.outputs.hold, 'draft')) }}
-    needs: [preflight, lint, vet, image, build-go, lint-gates, sdkjs, race, coverage, web, web-e2e, integration-image, integration, soak, fips, signatures, template-harness, gitleaks]   # v1.34, v1.30 lint, v1.35 signatures, v1.42 no vuln, v1.78 template-harness, v1.80 no gosec and gitleaks
+    needs: [preflight, lint, vet, image, build-go, lint-gates, sdkjs, race, coverage, web, web-e2e, integration-image, integration-distribute, integration, soak, fips, signatures, template-harness, gitleaks]   # v1.34, v1.30 lint, v1.35 signatures, v1.42 no vuln, v1.78 template-harness, v1.80 no gosec and gitleaks
     steps:
       # v1.70 (a Codex P1 on v1.67): a held pull request run (a draft, a
       # conflict with the base, or a hold label; only a pull_request run is
@@ -4229,7 +4416,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, lint, vet, image, build-go, lint-gates, sdkjs, race, coverage, web, web-e2e, integration-image, integration, soak, fips, signatures, template-harness, gitleaks, ci-gate]
+    needs: [preflight, lint, vet, image, build-go, lint-gates, sdkjs, race, coverage, web, web-e2e, integration-image, integration-distribute, integration, soak, fips, signatures, template-harness, gitleaks, ci-gate]
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
