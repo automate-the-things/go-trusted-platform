@@ -1,6 +1,7 @@
 package arch
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -8,6 +9,7 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -213,10 +215,73 @@ func unpinnedVethArgs(exprs []ast.Expr) bool {
 	return false
 }
 
-func TestTestVethsHaveOneQueuePerEnd(t *testing.T) {
-	root := repoRoot(t)
-	scanned := 0
+// vethCandidate reports whether src can hold a veth creation: every shape
+// the guard reports names veth (any case: "type veth", Veth, NewVeth) or
+// imports netlink. The guard parses only candidates; the full parse of every
+// test file under -race ran pkg/arch past its package timeout (#3131).
+func vethCandidate(src []byte) bool {
+	return containsFold(src, "veth") || bytes.Contains(src, []byte(netlinkImport))
+}
 
+// containsFold reports whether src holds needle, an ASCII lower-case word,
+// in any letter case, without copying src.
+func containsFold(src []byte, needle string) bool {
+	n := len(needle)
+	for i := 0; i+n <= len(src); i++ {
+		match := true
+		for j := 0; j < n; j++ {
+			c := src[i+j]
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != needle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+// vethViolations returns every unpinned veth creation in the test-path file
+// rel: shell scripts line by line, Go sources through their syntax tree. A
+// file that is not a vethCandidate holds none and is not parsed.
+func vethViolations(rel string, src []byte) ([]*UnpinnedVethError, error) {
+	if !vethCandidate(src) {
+		return nil, nil
+	}
+	if strings.HasSuffix(rel, ".sh") {
+		return shellVethViolations(rel, string(src)), nil
+	}
+	return goVethViolations(rel, src)
+}
+
+// vethGuardFiles lists the repository's files as slash-separated paths
+// relative to root. In a git checkout it is the tracked files plus the
+// untracked ones git does not ignore, so build outputs, caches and trees a
+// suite left behind are not read; without git it walks the tree.
+func vethGuardFiles(t *testing.T, root string) []string {
+	t.Helper()
+	out, gitErr := exec.Command("git", "-C", root, "ls-files", "-z",
+		"--cached", "--others", "--exclude-standard").Output()
+	if gitErr == nil {
+		var files []string
+		seen := make(map[string]bool)
+		for _, rel := range strings.Split(string(out), "\x00") {
+			if rel != "" && !seen[rel] {
+				seen[rel] = true
+				files = append(files, rel)
+			}
+		}
+		if len(files) > 0 {
+			return files
+		}
+	}
+
+	var files []string
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			// A root-owned directory a devcontainer suite left behind holds
@@ -236,33 +301,37 @@ func TestTestVethsHaveOneQueuePerEnd(t *testing.T) {
 		if relErr != nil {
 			return relErr
 		}
-		rel = filepath.ToSlash(rel)
-		if !isVethTestPath(rel) {
-			return nil
-		}
+		files = append(files, filepath.ToSlash(rel))
+		return nil
+	})
+	require.NoError(t, walkErr)
+	return files
+}
 
-		src, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return readErr
+func TestTestVethsHaveOneQueuePerEnd(t *testing.T) {
+	root := repoRoot(t)
+	scanned := 0
+
+	for _, rel := range vethGuardFiles(t, root) {
+		if !isVethTestPath(rel) {
+			continue
 		}
+		src, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if errors.Is(readErr, fs.ErrNotExist) {
+			// Tracked but deleted in the working tree: nothing to check.
+			continue
+		}
+		require.NoError(t, readErr)
 		scanned++
 
-		var findings []*UnpinnedVethError
-		if strings.HasSuffix(rel, ".sh") {
-			findings = shellVethViolations(rel, string(src))
-		} else {
-			var parseErr error
-			findings, parseErr = goVethViolations(rel, src)
-			if parseErr != nil {
-				t.Errorf("parse %s: %v", rel, parseErr)
-			}
+		findings, parseErr := vethViolations(rel, src)
+		if parseErr != nil {
+			t.Errorf("parse %s: %v", rel, parseErr)
 		}
 		for _, finding := range findings {
 			t.Error(finding)
 		}
-		return nil
-	})
-	require.NoError(t, walkErr)
+	}
 	require.NotZero(t, scanned, "the guard scanned no test files")
 }
 
@@ -372,4 +441,59 @@ func TestShellVethViolations(t *testing.T) {
 	require.Equal(t, 3, findings[0].Line)
 	require.Equal(t, 5, findings[1].Line, "pinning only the local end leaves the peer at the default")
 	require.Empty(t, shellVethViolations("test/empty.sh", ""))
+}
+
+
+// TestVethViolationsPrefilterKeepsEveryShape feeds each violating shape
+// through the guard's entry point: the prefilter that skips the parse of
+// files naming no veth must keep every one of them (#3131).
+func TestVethViolationsPrefilterKeepsEveryShape(t *testing.T) {
+	for _, tc := range []struct {
+		name, rel, src string
+		want           int
+	}{
+		{"every Go shape", "test/x_test.go", fixtureVethGo, 5},
+		{"netlink literal only", "test/a_test.go",
+			"package f\nimport \"github.com/vishvananda/netlink\"\nvar _ = &netlink.Veth{PeerName: \"b\"}\n", 1},
+		{"NewVeth only", "test/b_test.go",
+			"package f\nimport nl \"github.com/vishvananda/netlink\"\nvar _ = nl.NewVeth(nl.LinkAttrs{})\n", 1},
+		{"ip(8) words", "pkg/testenv/c.go",
+			"package f\nvar _ = []string{\"link\", \"add\", \"a\", \"type\", \"veth\"}\n", 1},
+		{"upper-case string", "test/d_test.go",
+			"package f\nvar _ = \"ip link add a type veth peer name b\" // VETH\n", 1},
+		{"shell script", "test/e2e/net.sh", "ip link add a type veth peer name b\n", 1},
+		{"pinned Go", "test/p_test.go", fixtureVethGoPinned, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.True(t, vethCandidate([]byte(tc.src)) || tc.want == 0)
+			findings, err := vethViolations(tc.rel, []byte(tc.src))
+			require.NoError(t, err)
+			require.Len(t, findings, tc.want)
+		})
+	}
+}
+
+// TestVethViolationsSkipsNonCandidates proves a file that names no veth and
+// no netlink import is not parsed: an unparsable one yields no error.
+func TestVethViolationsSkipsNonCandidates(t *testing.T) {
+	require.False(t, vethCandidate([]byte("package f\nfunc {")))
+	findings, err := vethViolations("test/broken_test.go", []byte("package f\nfunc {"))
+	require.NoError(t, err)
+	require.Empty(t, findings)
+
+	_, err = vethViolations("test/broken_test.go", []byte("package f // veth\nfunc {"))
+	require.Error(t, err, "a candidate is parsed")
+
+	require.True(t, containsFold([]byte("x VeTh y"), "veth"))
+	require.True(t, containsFold([]byte("veth"), "veth"))
+	require.False(t, containsFold([]byte("vet"), "veth"))
+	require.True(t, vethCandidate([]byte(`import "github.com/vishvananda/netlink"`)))
+}
+
+// TestVethGuardFilesListsTrackedFiles proves the file list holds this guard
+// and repository-relative slash paths.
+func TestVethGuardFilesListsTrackedFiles(t *testing.T) {
+	files := vethGuardFiles(t, repoRoot(t))
+	require.Contains(t, files, "pkg/arch/vethguard_test.go")
+	require.Contains(t, files, "go.mod")
 }

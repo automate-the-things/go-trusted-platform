@@ -107,6 +107,63 @@ func TestGuard_NoForbiddenOIDArcs(t *testing.T) {
 // VLANFlowManager was replaced by ZoneFlowManager in the Z3-Z9 refactor.
 // FirewallZone and NetworkPhaseProduction never shipped but are forbidden to
 // prevent accidental re-introduction.
+// staleIdentifierRegexp compiles one regexp matching any of ids as a whole
+// word; the matched identifier is its first submatch.
+func staleIdentifierRegexp(ids []string) *regexp.Regexp {
+	quoted := make([]string, len(ids))
+	for i, id := range ids {
+		quoted[i] = regexp.QuoteMeta(id)
+	}
+	return regexp.MustCompile(`\b(` + strings.Join(quoted, "|") + `)\b`)
+}
+
+// staleIdentifiersIn returns each of ids that re finds in data as a whole
+// word, once, in the order of first appearance.
+func staleIdentifiersIn(re *regexp.Regexp, ids []string, data []byte) []string {
+	// The regexp scan is slow under -race; a file holding none of the
+	// identifiers as a substring cannot match it.
+	candidate := false
+	for _, id := range ids {
+		if bytes.Contains(data, []byte(id)) {
+			candidate = true
+			break
+		}
+	}
+	if !candidate {
+		return nil
+	}
+	var found []string
+	seen := make(map[string]bool)
+	for _, m := range re.FindAllSubmatch(data, -1) {
+		id := string(m[1])
+		if !seen[id] {
+			seen[id] = true
+			found = append(found, id)
+		}
+	}
+	return found
+}
+
+// TestStaleIdentifiersInAttributesEachIdentifier feeds violating sources
+// through the guard's single regexp: each identifier is attributed from its
+// submatch, whole words only, as the per-identifier regexps did.
+func TestStaleIdentifiersInAttributesEachIdentifier(t *testing.T) {
+	ids := []string{"ZoneTrusted", "ZoneTenant", "TenantBase", "VNIBase"}
+	re := staleIdentifierRegexp(ids)
+	for _, tc := range []struct {
+		src  string
+		want []string
+	}{
+		{"var x = ZoneTrusted", []string{"ZoneTrusted"}},
+		{"a := VNIBase + TenantBase; b := VNIBase", []string{"VNIBase", "TenantBase"}},
+		{"zone.ZoneTenant()", []string{"ZoneTenant"}},
+		{"ZoneTrustedX MyVNIBase TenantBases", nil},
+		{"", nil},
+	} {
+		assert.Equal(t, tc.want, staleIdentifiersIn(re, ids, []byte(tc.src)), tc.src)
+	}
+}
+
 func TestGuard_NoStaleNetworkIdentifiers(t *testing.T) {
 	root := repoRoot(t)
 	pkgDir := filepath.Join(root, "pkg")
@@ -125,6 +182,10 @@ func TestGuard_NoStaleNetworkIdentifiers(t *testing.T) {
 		"VNIBase",
 	}
 
+	// One alternation compiled once, before the walk: compiling a regexp per
+	// identifier per file was some 21,500 compiles a run and, under -race,
+	// ran the package past its timeout (#3131).
+	staleRe := staleIdentifierRegexp(forbidden)
 	violations := make(map[string][]string) // identifier → []file paths
 
 	err := filepath.WalkDir(pkgDir, func(path string, d fs.DirEntry, err error) error {
@@ -141,11 +202,9 @@ func TestGuard_NoStaleNetworkIdentifiers(t *testing.T) {
 		if readErr != nil {
 			return readErr
 		}
-		for _, id := range forbidden {
-			if regexp.MustCompile(`\b` + id + `\b`).Match(data) {
-				rel, _ := filepath.Rel(root, path)
-				violations[id] = append(violations[id], rel)
-			}
+		rel, _ := filepath.Rel(root, path)
+		for _, id := range staleIdentifiersIn(staleRe, forbidden, data) {
+			violations[id] = append(violations[id], rel)
 		}
 		return nil
 	})
