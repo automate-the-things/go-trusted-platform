@@ -173,9 +173,9 @@ CI's `image` job runs `make test`, and its `race` job runs `make test-race` in
 four shards (`SHARD=n SHARDS=4`), on every run but a docs-only PR (every changed file markdown or under `docs/`), which runs only
 the lint steps and the gates unless it is labelled `ci:full`
 (`.github/workflows/ci.yml:150-166`). The full tier's `integration` job runs
-the suite `make integration-test` runs, split into four parallel legs
+the suite `make integration-test` runs, split into five parallel legs
 (`make integration-test-leg`, `ci.yml:1508` and `:1715`); every runner
-target is in exactly one leg, and `sdn` is in leg 3
+target is in exactly one leg, and `sdn` is in leg 2
 (`build/docker/devcontainer/run-integration-tests.sh:218-224`). The job runs
 on every push to main, on `workflow_dispatch`, on the weekly schedule and on a
 `ci:full` PR (`ci.yml:182-204` and `:1490`). A failed leaf test fails the job

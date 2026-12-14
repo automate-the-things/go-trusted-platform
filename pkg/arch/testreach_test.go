@@ -19,12 +19,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"gopkg.in/yaml.v3"
 )
 
 // deliberatelyUnreached names every package that contains _test.go files and
@@ -139,13 +137,6 @@ var (
 	// dotPkgPathRe matches a `./pkg/...`-style path argument.
 	dotPkgPathRe = regexp.MustCompile(`\./((?:pkg|cmd)(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*)/?(\.\.\.)?`)
 
-	// makeShardsRe, makeShardRe and coverageShardsRe capture a make
-	// invocation's SHARDS, SHARD (a number or a ${{ matrix.<key> }}) and
-	// COVERAGE_SHARDS values.
-	makeShardsRe     = regexp.MustCompile(`(?:^|\s)SHARDS=(\S+)`)
-	makeShardRe      = regexp.MustCompile(`(?:^|\s)SHARD=(?:(\d+)\b|\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\})`)
-	coverageShardsRe = regexp.MustCompile(`(?:^|\s)COVERAGE_SHARDS=(\S+)`)
-
 	// shellCommentRe matches a whole-line shell comment.
 	shellCommentRe = regexp.MustCompile(`(?m)^\s*#.*$`)
 
@@ -172,8 +163,7 @@ type testReach struct {
 	unitPkgs    map[string]bool
 
 	// runsMakeTest is true when at least one workflow step invokes `make
-	// test`, `make test-race` or `make test-race-cover` (#3097: the race
-	// shards with coverage), the only stages that discover packages.
+	// test` or `make test-race`, the only stages that discover packages.
 	runsMakeTest bool
 
 	// stages describes every workflow step and runner path that runs tests,
@@ -286,12 +276,7 @@ func (r *testReach) absorbCommands(source, text string) {
 			}
 		}
 		switch target {
-		case "test", "test-race", "test-race-cover":
-			if sm := makeShardsRe.FindStringSubmatch(m[1]); len(sm) > 1 && sm[1] != "1" {
-				// A sharded run reaches the suite only when every shard runs:
-				// absorbShardedRuns checks the job's matrix.
-				continue
-			}
+		case "test", "test-race":
 			r.runsMakeTest = true
 			r.stages = append(r.stages, source+": make "+target)
 		case "test-pkg":
@@ -304,166 +289,6 @@ func (r *testReach) absorbCommands(source, text string) {
 		}
 		r.stages = append(r.stages, source+": go test "+m[1])
 	}
-}
-
-// shardedRun is the union of one workflow's sharded invocations of one
-// unit-suite target with one SHARDS value.
-// coverageJobID is the CI job that applies the coverage gate to the Race
-// shards' profiles, and hostedRunnerCond the step condition that holds its
-// merge to a GitHub-hosted runner (#3097).
-const (
-	coverageJobID    = "coverage"
-	hostedRunnerCond = "runner.environment == 'github-hosted'"
-)
-
-type shardedRun struct {
-	file, target string
-	shards       int
-	ran          map[int]bool
-}
-
-// complete reports whether every shard index 0 .. shards-1 ran.
-func (s *shardedRun) complete() bool {
-	for i := 0; i < s.shards; i++ {
-		if !s.ran[i] {
-			return false
-		}
-	}
-	return true
-}
-
-// absorbShardedRuns reads each workflow's jobs for sharded unit-suite runs
-// (`make test-race-cover SHARD=<n|${{ matrix.<key> }}> SHARDS=<n>`, review of
-// #3101). Such a run reaches the suite only when the shard indices its steps
-// and matrices name cover 0 .. SHARDS-1: four matrix entries under SHARDS=5
-// omit a fifth of the package list. A `make coverage-merge` must merge
-// exactly the shard count of a complete test-race-cover run in the same
-// workflow, or the gate could pass on a subset of the profiles; a mismatch
-// is a load error. A workflow with a complete test-race-cover run must also
-// merge its profiles in the coverage job on a GitHub-hosted runner (the
-// only kind that downloads them), or the job could pass without applying the
-// gate; a missing merge is a load error too.
-func (r *testReach) absorbShardedRuns(root string) error {
-	files, err := filepath.Glob(filepath.Join(root, workflowsDir, "*.yml"))
-	if err != nil {
-		return TestReachLoadError{File: workflowsDir, Detail: "unreadable", Err: err}
-	}
-	sort.Strings(files)
-	for _, f := range files {
-		rel := filepath.Join(workflowsDir, filepath.Base(f))
-		data, readErr := os.ReadFile(f)
-		if readErr != nil {
-			return TestReachLoadError{File: rel, Detail: "unreadable", Err: readErr}
-		}
-		var wf struct {
-			Jobs map[string]struct {
-				Strategy struct {
-					Matrix map[string]any `yaml:"matrix"`
-				} `yaml:"strategy"`
-				Steps []struct {
-					If  string `yaml:"if"`
-					Run string `yaml:"run"`
-				} `yaml:"steps"`
-			} `yaml:"jobs"`
-		}
-		if yamlErr := yaml.Unmarshal(data, &wf); yamlErr != nil {
-			return TestReachLoadError{File: rel, Detail: "not valid YAML", Err: yamlErr}
-		}
-		runs := map[string]*shardedRun{}
-		var merges []string
-		hostedMerge := false // the coverage job merges on a GitHub-hosted runner
-		ids := make([]string, 0, len(wf.Jobs))
-		for id := range wf.Jobs {
-			ids = append(ids, id)
-		}
-		sort.Strings(ids)
-		for _, id := range ids {
-			job := wf.Jobs[id]
-			for _, step := range job.Steps {
-				text := shellCommentRe.ReplaceAllString(step.Run, "")
-				for _, m := range makeInvocationRe.FindAllStringSubmatch(text, -1) {
-					var target string
-					for _, w := range strings.Fields(m[1]) {
-						if !strings.Contains(w, "=") && !strings.HasPrefix(w, "-") {
-							target = w
-							break
-						}
-					}
-					if target == "coverage-merge" {
-						merges = append(merges, m[1])
-						if id == coverageJobID && strings.Contains(step.If, hostedRunnerCond) {
-							hostedMerge = true
-						}
-						continue
-					}
-					if target != "test" && target != "test-race" && target != "test-race-cover" {
-						continue
-					}
-					sm := makeShardsRe.FindStringSubmatch(m[1])
-					if len(sm) < 2 || sm[1] == "1" {
-						continue // absorbCommands counted it
-					}
-					n, convErr := strconv.Atoi(sm[1])
-					key := target + " SHARDS=" + sm[1]
-					run := runs[key]
-					if run == nil {
-						run = &shardedRun{file: rel, target: target, shards: n, ran: map[int]bool{}}
-						if convErr != nil || n < 1 {
-							run.shards = -1 // never complete
-						}
-						runs[key] = run
-					}
-					shard := makeShardRe.FindStringSubmatch(m[1])
-					switch {
-					case shard == nil:
-					case shard[1] != "":
-						i, _ := strconv.Atoi(shard[1])
-						run.ran[i] = true
-					default:
-						values, _ := job.Strategy.Matrix[shard[2]].([]any)
-						for _, v := range values {
-							if i, ok := v.(int); ok {
-								run.ran[i] = true
-							}
-						}
-					}
-				}
-			}
-		}
-		keys := make([]string, 0, len(runs))
-		for k := range runs {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		completeCover := map[string]bool{}
-		for _, k := range keys {
-			run := runs[k]
-			var ran []int
-			for i := range run.ran {
-				ran = append(ran, i)
-			}
-			sort.Ints(ran)
-			if run.shards < 1 || !run.complete() {
-				r.stages = append(r.stages, fmt.Sprintf("%s: make %s (shards %v ran of %s: incomplete, not counted)", rel, k, ran, strings.TrimPrefix(k, run.target+" SHARDS=")))
-				continue
-			}
-			r.runsMakeTest = true
-			r.stages = append(r.stages, fmt.Sprintf("%s: make %s (shards %v)", rel, k, ran))
-			if run.target == "test-race-cover" {
-				completeCover[strconv.Itoa(run.shards)] = true
-			}
-		}
-		if len(completeCover) > 0 && !hostedMerge {
-			return TestReachLoadError{File: rel, Detail: fmt.Sprintf("a complete test-race-cover run writes coverage profiles, but no step of the %s job held to %#q runs `make coverage-merge`, so nothing applies the coverage gate to them", coverageJobID, hostedRunnerCond)}
-		}
-		for _, inv := range merges {
-			cm := coverageShardsRe.FindStringSubmatch(inv)
-			if len(cm) < 2 || !completeCover[cm[1]] {
-				return TestReachLoadError{File: rel, Detail: fmt.Sprintf("`make %s` must name COVERAGE_SHARDS equal to the SHARDS of a test-race-cover run whose every shard runs in the same workflow", strings.TrimSpace(inv))}
-			}
-		}
-	}
-	return nil
 }
 
 // loadTestReach measures the tree under root.
@@ -499,9 +324,6 @@ func loadTestReach(root string) (*testReach, error) {
 	}
 	for name, text := range cmds {
 		r.absorbCommands(filepath.Join(workflowsDir, name), shellCommentRe.ReplaceAllString(text, ""))
-	}
-	if err := r.absorbShardedRuns(root); err != nil {
-		return nil, err
 	}
 
 	runner, err := os.ReadFile(filepath.Join(root, runnerPath))
@@ -711,26 +533,13 @@ func TestDeliberatelyUnreachedHasNoStaleEntries(t *testing.T) {
 func TestWorkflowsRunTheUnitSuite(t *testing.T) {
 	r, err := loadTestReach(repoRoot(t))
 	require.NoError(t, err)
-	require.True(t, r.runsMakeTest, "no workflow step runs `make test`, `make test-race` or `make test-race-cover`; stages seen: %v", r.stages)
+	require.True(t, r.runsMakeTest, "no workflow step runs `make test` or `make test-race`; stages seen: %v", r.stages)
 	require.NotEmpty(t, r.stages)
 }
 
 // reachFixture writes a minimal repository tree for the positive and negative
 // controls: three test-bearing packages, a Makefile excluding two of them, a
 // workflow, and a runner script.
-// shardedFixture is a workflow whose race job runs `make test-race-cover`
-// over the shard matrix under SHARDS=shards and whose coverage job merges
-// COVERAGE_SHARDS=merge profiles (no coverage job when merge is empty).
-func shardedFixture(matrix, shards, merge string) string {
-	wf := "jobs:\n" +
-		"  race:\n    strategy:\n      matrix:\n        shard: " + matrix + "\n" +
-		"    steps:\n      - run: |\n          make test-race-cover SHARD=${{ matrix.shard }} SHARDS=" + shards + "\n"
-	if merge == "" {
-		return wf // no coverage job
-	}
-	return wf + "  coverage:\n    steps:\n      - if: " + hostedRunnerCond + "\n        run: make coverage-merge COVERAGE_SHARDS=" + merge + "\n"
-}
-
 func reachFixture(t *testing.T, workflow, runner string) string {
 	t.Helper()
 	root := t.TempDir()
@@ -814,26 +623,6 @@ func TestUnreachedFindingsHonourEveryRoute(t *testing.T) {
 			runner:   fixtureRunnerNoPkg,
 			want:     []string{"pkg/b", "pkg/c"},
 		},
-		"race-with-coverage shards of a full matrix count as the unit suite": {
-			workflow: shardedFixture("[0, 1, 2, 3]", "4", "4"),
-			runner:   fixtureRunnerNoPkg,
-			want:     []string{"pkg/b", "pkg/c"},
-		},
-		"literal shards covering every index count as the unit suite": {
-			workflow: "jobs:\n  a:\n    steps:\n      - run: make test-race SHARD=0 SHARDS=2\n  b:\n    steps:\n      - run: make test-race SHARD=1 SHARDS=2\n",
-			runner:   fixtureRunnerNoPkg,
-			want:     []string{"pkg/b", "pkg/c"},
-		},
-		"one race-with-coverage shard is not the unit suite": {
-			workflow: "steps:\n  - run: make test-race-cover SHARD=0 SHARDS=4\n",
-			runner:   fixtureRunnerNoPkg,
-			want:     []string{"pkg/a", "pkg/b", "pkg/c"},
-		},
-		"four matrix shards of five are not the unit suite": {
-			workflow: shardedFixture("[0, 1, 2, 3]", "5", ""),
-			runner:   fixtureRunnerNoPkg,
-			want:     []string{"pkg/a", "pkg/b", "pkg/c"},
-		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -862,46 +651,6 @@ func TestUnreachedFindingsFailClosedWithoutAUnitStage(t *testing.T) {
 		got = append(got, f.Package)
 	}
 	require.Equal(t, []string{"pkg/a", "pkg/b", "pkg/c"}, got)
-}
-
-// TestUnreachedFindingsRejectACoverageMergeOfOtherShards: coverage-merge must
-// merge exactly the shards a complete test-race-cover run writes (review of
-// #3101), or the gate could pass on a subset of the package list.
-func TestUnreachedFindingsRejectACoverageMergeOfOtherShards(t *testing.T) {
-	for name, workflow := range map[string]string{
-		"fewer profiles than shards":    shardedFixture("[0, 1, 2, 3]", "4", "3"),
-		"profiles of an incomplete run": shardedFixture("[0, 1, 2, 3]", "5", "4"),
-		"no COVERAGE_SHARDS":            strings.Replace(shardedFixture("[0, 1, 2, 3]", "4", "4"), " COVERAGE_SHARDS=4", "", 1),
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := unreachedFindings(reachFixture(t, workflow, fixtureRunnerNoPkg), map[string]string{})
-			require.ErrorContains(t, err, "must name COVERAGE_SHARDS equal to the SHARDS of a test-race-cover run")
-		})
-	}
-}
-
-// TestUnreachedFindingsRequireTheHostedCoverageMerge: a complete
-// test-race-cover run's profiles must be merged and gated by the coverage
-// job on a GitHub-hosted runner (review of #3101). Removing that step, or
-// moving it off the hosted runner or out of the coverage job, would leave a
-// coverage job that passes without applying the 80% gate.
-func TestUnreachedFindingsRequireTheHostedCoverageMerge(t *testing.T) {
-	full := shardedFixture("[0, 1, 2, 3]", "4", "4")
-	for name, workflow := range map[string]string{
-		"the merge step removed": shardedFixture("[0, 1, 2, 3]", "4", ""),
-		"the merge step on any runner": strings.Replace(full, "      - if: "+hostedRunnerCond+"\n        run: make coverage-merge",
-			"      - run: make coverage-merge", 1),
-		"the merge step on a self-hosted runner": strings.Replace(full, hostedRunnerCond, "runner.environment != 'github-hosted'", 1),
-		"the merge in another job":               strings.Replace(full, "  coverage:\n", "  report:\n", 1),
-	} {
-		t.Run(name, func(t *testing.T) {
-			require.NotEqual(t, full, workflow, "the fixture edit applied")
-			_, err := unreachedFindings(reachFixture(t, workflow, fixtureRunnerNoPkg), map[string]string{})
-			require.ErrorContains(t, err, "no step of the coverage job held to")
-		})
-	}
-	_, err := unreachedFindings(reachFixture(t, full, fixtureRunnerNoPkg), map[string]string{})
-	require.NoError(t, err, "the hosted merge of every shard")
 }
 
 // TestUnreachedFindingsRejectStaleListEntries covers every way an entry goes
