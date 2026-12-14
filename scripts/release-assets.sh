@@ -18,7 +18,10 @@
 #   go-trusted-platform-server-<version>-linux-amd64.tar.gz
 #                                          the server and what it needs to start
 #                                          with no external service (the
-#                                          console's e2e tests): bin/platformd,
+#                                          console's e2e tests): bin/platformd
+#                                          (CGO, with the in-process TPM
+#                                          simulator: make build-no-web
+#                                          WITH_TPM_SIMULATOR=1),
 #                                          bin/platformctl, config.yaml (the
 #                                          web-test configuration on the
 #                                          in-process TPM simulator) and
@@ -74,6 +77,11 @@ integrity() {
 
 # The web-test configuration with the in-process TPM simulator in place of
 # the devcontainer's swtpm socket, so the server starts with nothing beside it.
+# A field of the one package `npm pack --json` wrote to $2.
+pack_field() {
+  node -p 'const j = require(process.argv[2]); (Array.isArray(j) ? j[0] : Object.values(j)[0])[process.argv[1]]' "$1" "$2"
+}
+
 server_config() {
   local src=configs/platform/standalone/web-test.example.yaml cfg out
   cfg=$(<"$src")
@@ -85,15 +93,17 @@ server_config() {
 server_start_script() {
   cat <<'EOF'
 #!/bin/sh
-# Starts this release's platformd on a fresh platform, from this directory:
-# trusted-data/ is wiped, the platform is initialised (--init) and the
-# webservice listens on :8443 (config.yaml). Extra arguments go to `serve`.
+# Starts this release's platformd on a fresh platform, from this directory,
+# as any user: trusted-data/ is wiped, the platform is initialised (--init)
+# on the in-process TPM simulator, the daemon socket is
+# trusted-data/platformd.sock and the webservice listens on :8443 with mTLS
+# (config.yaml, as `make webservice`). Extra arguments go to `serve`.
 set -eu
 cd "$(dirname "$0")"
 rm -rf trusted-data
 mkdir -p trusted-data/etc
 cp etc/softhsm.conf trusted-data/etc/softhsm.conf
-exec bin/platformd --config config.yaml --init serve "$@"
+exec bin/platformd --config config.yaml --init serve --socket-path trusted-data/platformd.sock --enable-mtls "$@"
 EOF
 }
 
@@ -118,8 +128,13 @@ build() {
 
   # The standalone server.
   n=$(server_name "$v")
-  mkdir -p "$work/server/$n/bin" "$work/server/$n/etc"
-  install -m 0755 bin/platformd bin/platformctl "$work/server/$n/bin/"
+  mkdir -p "$work/server/$n/bin" "$work/server/$n/etc" "$work/sim"
+  # platformd with the in-process TPM simulator (CGO, build-no-web), built
+  # aside so the bare binaries above stay without it.
+  make build-no-web WITH_TPM_SIMULATOR=1 "APP_VERSION=$v" \
+    "PLATFORMD=$work/sim/platformd" "PLATFORMCTL=$work/sim/platformctl" \
+    "GATEWAYD=$work/sim/gatewayd" "DEPLOYER_PIN=$work/sim/deployer-pin" >&2
+  install -m 0755 "$work/sim/platformd" bin/platformctl "$work/server/$n/bin/"
   server_config > "$work/server/$n/config.yaml"
   server_start_script > "$work/server/$n/start.sh"
   chmod 0755 "$work/server/$n/start.sh"
@@ -137,8 +152,10 @@ build() {
     npm run build >&2
     npm pack --ignore-scripts --json --pack-destination "$work/pack" > "$work/pack.json"
   )
-  pack=$(node -p 'require(process.argv[1])[0].filename' "$work/pack.json")
-  want=$(node -p 'require(process.argv[1])[0].integrity' "$work/pack.json")
+  # npm 10 prints an array of packed packages, npm 11 and later an object
+  # keyed by package name.
+  pack=$(pack_field filename "$work/pack.json")
+  want=$(pack_field integrity "$work/pack.json")
   mv "$work/pack/$pack" "$out/$(sdk_asset "$v")"
   got=$(integrity "$out/$(sdk_asset "$v")")
   [ "$got" = "$want" ] || die "the SDK tarball's integrity $got is not npm pack's $want"
