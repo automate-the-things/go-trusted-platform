@@ -1,0 +1,153 @@
+# release: the GitHub release of a version tag (#3135, owner ruling 2015).
+# The tag-on-main check comes from the handbook's release-web.yml v1.1.
+#
+# On a pushed tag v<version> whose commit is on main, it builds the release
+# assets with scripts/release-assets.sh (the Makefile's build targets, handbook
+# software/conventions/gui-projects.md §4): platformd, platformctl and gatewayd
+# for linux-amd64 and linux-arm64, go-trusted-platform-server-<version>-linux-
+# amd64.tar.gz (the standalone server the console's e2e tests start) and
+# go-trusted-platform-sdk-<version>.tgz (npm pack of sdk/javascript), each with
+# a .sha256 in sha256sum format. It then tags main's toolchain and integration
+# images <version> on ghcr.io and publishes the GitHub release v<version>,
+# a pre-release when the version is -alpha, -beta or -rc, with the SDK
+# tarball's npm integrity in the notes. Published assets are immutable
+# (release-versioning.md §3): the job fails when the release or an image tag
+# already exists, and never overwrites one. The job's GITHUB_TOKEN (contents:
+# write, packages: write and actions: read, on this job only) is the only
+# credential.
+#
+# #3146: the integration image is the one main's CI published for the tagged
+# commit. Its tag (`make -s it-image`) hashes the package keys APK_INDEX_SUM
+# and APT_REFRESH with the tree, and APT_REFRESH follows Debian's live
+# indexes, so the release never re-reads them: it downloads ci-it-keys, the
+# keys ci.yml's integration-image job recorded on main's run of this commit,
+# checks them (release-assets.sh it-keys) and names the image with them,
+# before the build can touch the checkout. No recorded keys, keys that name
+# another tag, or no such image on ghcr.io fails the release.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write         # the GitHub release and its assets
+      packages: write         # the image tags on ghcr.io
+      actions: read           # ci-it-keys from main's CI run of the tagged commit
+    env:
+      GOFLAGS: -buildvcs=false -mod=readonly
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: The tag is a version on main
+        id: tag
+        run: |
+          tag=$GITHUB_REF_NAME
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::$tag is not v<major>.<minor>.<patch>[-<pre>]"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$tag is not on main"; exit 1; }
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: The release does not exist yet
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::the release $TAG already exists; published assets are never replaced"
+            exit 1
+          fi
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      # #3146: the package keys main's CI hashed into this commit's
+      # integration image tag, from the newest run of ci.yml on main for
+      # this commit that recorded them (a re-run records them again).
+      - name: Read the integration image keys main's CI recorded
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mapfile -t runs < <(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --commit "$GITHUB_SHA" --limit 20 --json databaseId --jq '.[].databaseId')
+          keys=
+          for id in "${runs[@]}"; do
+            if gh run download "$id" -R "$GITHUB_REPOSITORY" --name ci-it-keys --dir "$RUNNER_TEMP/ci-it-keys-$id" >/dev/null 2>&1; then
+              keys=$RUNNER_TEMP/ci-it-keys-$id/ci-it-keys.env
+              break
+            fi
+          done
+          [ -n "$keys" ] || { echo "::error::no ci.yml run on main for $GITHUB_SHA recorded its integration image (artifact ci-it-keys); main's push CI names and publishes it"; exit 1; }
+          scripts/release-assets.sh it-keys "$keys" >> "$GITHUB_ENV"
+
+      # Before the build: the tag hashes the checkout, so it is named on the
+      # tree main's CI hashed.
+      - name: Load main's toolchain and integration images
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI_CACHE_CLASS: main
+        run: |
+          scripts/ci-image-cache.sh pull toolchain || make docker-build-toolchain
+          scripts/ci-image-cache.sh pull it || { echo "::error::ghcr.io holds no integration image $(make -s it-image) for this commit; main's CI publishes it"; exit 1; }
+
+      - name: Build the release assets
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: scripts/release-assets.sh build "$VERSION" "$RUNNER_TEMP/release" > "$RUNNER_TEMP/assets"
+
+      - name: Push the images tagged with the version
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          # make -s it-image hashes the diff and every untracked file
+          # .gitignore keeps: a build that left one names another tag.
+          dirty=$(git status --porcelain)
+          [ -z "$dirty" ] || { echo "::error::the build changed the checkout, so the integration image tag moved:"; printf '%s\n' "$dirty"; exit 1; }
+          scripts/release-assets.sh push-images "$VERSION" > "$RUNNER_TEMP/images"
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          sdk="go-trusted-platform-sdk-$VERSION.tgz"
+          integrity=$(scripts/release-assets.sh integrity "$RUNNER_TEMP/release/$sdk")
+          prev=$(git describe --tags --abbrev=0 --match 'v*' "$GITHUB_SHA^" 2>/dev/null || true)
+          {
+            echo "## $TAG"
+            echo
+            echo "- SDK \`$sdk\`, npm integrity \`$integrity\`"
+            while IFS= read -r image; do echo "- image \`$image\`"; done < "$RUNNER_TEMP/images"
+            echo
+            if [ -n "$prev" ]; then
+              echo "### Changes since $prev"
+              echo
+              git log --no-merges --format='- %s' "$prev..$GITHUB_SHA"
+            fi
+          } > "$RUNNER_TEMP/notes.md"
+          pre=()
+          case $VERSION in *-alpha* | *-beta* | *-rc*) pre=(--prerelease) ;; esac
+          mapfile -t assets < <(while IFS= read -r f; do printf '%s/release/%s\n' "$RUNNER_TEMP" "$f"; done < "$RUNNER_TEMP/assets")
+          gh release create "$TAG" --verify-tag "${pre[@]}" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" "${assets[@]}"
