@@ -2243,12 +2243,18 @@ docker-build-integration:
 
 ## docker-build-toolchain: Build the toolchain image as $(TOOLCHAIN_IMAGE)
 ## trivy and govulncheck come from $(TOOLS_IMAGE), unpacked into the build
-## context `tools` (#3134); it is built first only when the daemon lacks it.
+## context `tools` (#3134); it is built first only when the daemon lacks it,
+## and never on a pool runner (RUNNER_ENVIRONMENT not github-hosted).
 # bash for this recipe alone: pipefail and the EXIT trap.
 docker-build-toolchain: SHELL := /bin/bash
 docker-build-toolchain:
 	set -euo pipefail; ctx=$$(mktemp -d); trap 'rm -rf "$$ctx"' EXIT; \
-	docker image inspect $(TOOLS_IMAGE) >/dev/null 2>&1 || $(MAKE) --no-print-directory docker-build-tools; \
+	if ! docker image inspect $(TOOLS_IMAGE) >/dev/null 2>&1; then \
+	  if [ -n "$${RUNNER_ENVIRONMENT:-}" ] && [ "$$RUNNER_ENVIRONMENT" != github-hosted ]; then \
+	    echo "docker-build-toolchain: no $(TOOLS_IMAGE) on this pool runner; it never downloads trivy or govulncheck (pull it: scripts/ci-image-cache.sh pull tools)" >&2; exit 1; \
+	  fi; \
+	  $(MAKE) --no-print-directory docker-build-tools; \
+	fi; \
 	c=$$(docker create $(TOOLS_IMAGE) /none); \
 	if ! docker cp "$$c:/out" "$$ctx/"; then docker rm -f "$$c" >/dev/null 2>&1 || true; exit 1; fi; \
 	docker rm -f "$$c" >/dev/null; \
