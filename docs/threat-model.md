@@ -1,6 +1,6 @@
 # Threat model: go-trusted-platform
 
-**Layer 5, the platform.** TP is the outermost trust boundary (handbook 04). It owns:
+**Layer 5, the platform.** TP is the outermost trust boundary. It owns:
 
 - fleet attestation: host, VM, container and registry;
 - the SDN with x509/IDevID port authentication;
@@ -8,9 +8,9 @@
 - the trusted authenticating reverse proxy and the edge gateway;
 - tenancy, platform OPA, the OCI registry, DNS/DNSSEC, the MCP server and the web UI.
 
-The binaries are `platformd` (control plane or worker), `gatewayd`, `platformctl`, `pxeboot`, `platform-initrd` and `deployer-pin` (handbook 15, 07).
+The binaries are `platformd` (control plane or worker), `gatewayd`, `platformctl`, `pxeboot`, `platform-initrd` and `deployer-pin`.
 
-**This repository is public** (IS-19).
+**This repository is public**.
 
 **Status:** design-level. Code verification is owed.
 
@@ -21,7 +21,7 @@ The binaries are `platformd` (control plane or worker), `gatewayd`, `platformctl
   - B: split DB;
   - C: clustered.
 - Local mode is incomplete. The P2P and Hosted modes are not started: their threats are in letstrust-p2p-network.md and letstrust-net.md.
-- TP validates platform tokens and does not mint them (handbook 08 §PDP).
+- TP validates platform tokens and does not mint them.
 
 ## Assets
 
@@ -71,7 +71,7 @@ The binaries are `platformd` (control plane or worker), `gatewayd`, `platformctl
 ## Entry points
 
 - The REST, gRPC (63001), QUIC and MCP APIs.
-- The bootstrap seeder routes (IS-57).
+- The bootstrap seeder routes.
 - DHCP, TFTP and iPXE HTTP.
 - Redfish and IPMI to the BMCs.
 - gatewayd listeners.
@@ -85,7 +85,7 @@ The binaries are `platformd` (control plane or worker), `gatewayd`, `platformctl
 
 | ID | STRIDE | Threat | Existing control (design) | Gap / question | Risk |
 |---|---|---|---|---|---|
-| TP-1 | E | **Unauthenticated bootstrap routes** on the full API surface: `POST /api/v1/devices/templates` and `.../templates/{id}/create-profile`. | — | **IS-57 (register).** A device profile sets the VLAN and ACLs, so an anonymous profile write steers port policy. | H |
+| TP-1 | E | **Unauthenticated bootstrap routes** on the full API surface: `POST /api/v1/devices/templates` and `.../templates/{id}/create-profile`. | — | A device profile sets the VLAN and ACLs, so an anonymous profile write steers port policy. | H |
 | TP-2 | S | **Port admission on a forged or borrowed IDevID.** | IDevID chain from xkms `enroll-01`; issuing the certificate is the admission event. | It depends on go-xkms KM-1. Also: is the IDevID's private key proven to be TPM-resident at each port authentication (fresh TLS with a TPM key), or only at enrolment? A copied certificate and key from a decommissioned device would re-admit. Check revocation on decommission. | H |
 | TP-3 | E | **Tenant and VLAN taken from X.509 fields** (`Subject.Organization`, `SerialNumber`). | Certificate issued by the platform CA. | Trusting `O` for tenancy is only as strong as the CA profile (go-xkms KM-2). A CSR-chosen `O` means a cross-tenant VLAN. | H |
 | TP-4 | S/T | **Rogue PXE, DHCP or TFTP on VLAN 998** serves a hostile installer. | Secure Boot with custom keys; UKI. | TFTP and plain HTTP are unauthenticated. Make sure the iPXE chain verifies a signature (iPXE `imgtrust`) or uses HTTPS with a pinned CA, and that the UKI is signed by T4. Check that DHCP snooping or the OpenFlow rules block responders on access ports. | H |
@@ -104,14 +104,13 @@ The binaries are `platformd` (control plane or worker), `gatewayd`, `platformctl
 | TP-17 | S | **DNS/DNSSEC zone-signing keys.** | — | Where the ZSK and KSK live (they should be xkms). DANE ownership is open (A10). | M |
 | TP-18 | R | **Port-state and admission events unaudited.** | — | Every state transition goes to the chained audit, with the evidence hash. | L |
 
-## Related register and boundary items
+## Related boundary items
 
-- **Register:** IS-57 (high, unauthenticated device template routes), IS-19, IS-16, IS-61, IS-44.
 - **Boundary violations:** V5 (go.mod drift), V34, V35, V36.
 
 ## Recommendations (InfoSec proposes; Software applies)
 
-1. **Fix IS-57 first:** mount the seeder routes behind authentication, or only in the first-boot window, bound to the admin certificate.
+1. **Mount the seeder routes behind authentication,** or only in the first-boot window, bound to the admin certificate.
 2. **Authenticate the boot chain end to end:** iPXE signature or HTTPS with a pinned CA, a signed UKI, DHCP snooping on access ports, and a written statement of what an attacker on VLAN 998 can do.
 3. **Re-prove the TPM key at each port authentication**, not only at enrolment, and revoke the IDevID on decommission (feeds TP-2).
 4. **Mark VM evidence as host-rooted** in golden-PCR policy (TP-7).
@@ -121,7 +120,7 @@ The binaries are `platformd` (control plane or worker), `gatewayd`, `platformctl
 
 ## Code verification owed
 
-- [ ] IS-57: the current state of the route mounting on `main`.
+- [ ] The current state of the route mounting on `main`.
 - [ ] The iPXE script, and whether it verifies (`imgtrust`) or uses plain HTTP (TP-4).
 - [ ] `pkg/bmc` TLS verification and credential logging (TP-5).
 - [ ] The source of the quote nonce and quote reuse across routes (TP-6).
@@ -132,20 +131,19 @@ The binaries are `platformd` (control plane or worker), `gatewayd`, `platformctl
 
 ### Basis and limits
 
-- **What the models rest on.** They were built from the handbook (`../handbook/software/docs/` 00–23, and mostly 01, 04, 05, 07, 08, 10, 12, 15, 16, 17, 18, 22, 23) and from this repository's register.md. Each statement cites its section and register item (IS-n) or boundary-violation item (V-n, from handbook 18).
 - **These models are design-level:** they were built from the design documents, not from a read of the source code. Each ends with a list of code verification still owed.
 - **No secret values appear in any model.** Paths, shapes and evidence only.
-- **Unconfirmed items stay here.** A threat in a model is a hypothesis until it is verified. Only a confirmed exposure goes into `register.md`, with a severity, an owner and a fix.
+- **Unconfirmed items stay here.** A threat in a model is a hypothesis until it is verified.
 
 ### Method
 
-- **Decomposition.** For each model: the assets, the actors, the trust boundaries (handbook 04 §nesting: TP ⊃ quicbaas ⊃ xkms ⊃ qrdb ⊃ quicraft) and the entry points.
+- **Decomposition.** For each model: the assets, the actors, the trust boundaries and the entry points.
 - **Threats.** STRIDE per boundary crossing and per entry point. Each threat names its existing control (as the design states it), its gap, and a risk rating.
 - **Risk rating.** Impact × likelihood at the project's current stage (alpha, not yet exposed to customers unless stated):
   - **H**: key or tenant-data compromise, or a cross-tenant break, reachable by a realistic actor;
   - **M**: needs an insider, a prior foothold or an unusual configuration, or a lower-impact break;
   - **L**: defence in depth, or hygiene.
-- **Recommendations** prefer go-enclave (in-memory material), go-xkms (keys and certificates), go-quicbaas (credentials resolved at use time) and go-trusted-platform (attestation decides who receives what), per `handbook/software/conventions/dogfooding.md`.
+- **Recommendations** prefer go-enclave (in-memory material), go-xkms (keys and certificates), go-quicbaas (credentials resolved at use time) and go-trusted-platform (attestation decides who receives what).
 
 ### Threats common to every model
 
@@ -153,12 +151,12 @@ These hold for all ten models and are not repeated in each one.
 
 | ID | Threat | Evidence | Risk |
 |---|---|---|---|
-| C-1 | **Release tampering.** Releases are unsigned and replaceable, and a release tag has been moved once already. A consumer pinned by tag can receive different code. | IS-14 (go-xkms), IS-43 (go-qrdb) | H |
-| C-2 | **Unsigned history on main.** The signatures rule was removed from the P1 rulesets, and one ruleset requires no signed commits. A forged or unsigned commit is not stopped at merge. | IS-44, IS-68 | M |
-| C-3 | **Review gate not enforced.** A required check that the ruleset does not require can be bypassed by merge. | IS-65 (go-enclave). Check every P1 ruleset the same way. | M |
-| C-4 | **Rewritten or hidden history still served.** Old lineages, blobs included, are still fetchable by SHA from GitHub, and fold refs sit outside the branch view. Secrets removed by a rewrite remain public. | IS-16, IS-61, IS-19 | M |
-| C-5 | **CI host trust.** Host-local caches and shared builders written by PR jobs and read by main, and build entitlements on the host. | IS-60, IS-24 | M |
-| C-6 | **Agentic SDLC injection.** Lane briefs and self-check lists can quote text from fork PRs and review titles, so a crafted title becomes an instruction to a coding agent. | N-7 and its addendum (report.md, relayed to Software) | M |
-| C-7 | **Dependency vulnerabilities and private modules.** Known-vulnerable modules, and builds that need private modules (reproducibility and exposure). | IS-56 (mcp-go SSRF), IS-26 | M |
-| C-8 | **Duplicated security primitives.** Parallel transports, storage engines, locked memory and SPKI-pin copies outside their owning project mean a fix in the owner does not reach the copy. | V23, V27, V31, V33, V41 (handbook 18) | M |
-| C-9 | **FIPS posture drift.** FIPS is activated at runtime (handbook 04 FIPS ruling 1), so a non-FIPS curve or KDF can be selected silently when activation is missing. | handbook 04 rulings 1–8 | L |
+| C-1 | **Release tampering.** Releases are unsigned and replaceable, and a release tag has been moved once already. A consumer pinned by tag can receive different code. | | H |
+| C-2 | **Unsigned history on main.** The signatures rule was removed from the P1 rulesets, and one ruleset requires no signed commits. A forged or unsigned commit is not stopped at merge. | | M |
+| C-3 | **Review gate not enforced.** A required check that the ruleset does not require can be bypassed by merge. | Check every P1 ruleset the same way. | M |
+| C-4 | **Rewritten or hidden history still served.** Old lineages, blobs included, are still fetchable by SHA from GitHub, and fold refs sit outside the branch view. Secrets removed by a rewrite remain public. | | M |
+| C-5 | **CI host trust.** Host-local caches and shared builders written by PR jobs and read by main, and build entitlements on the host. | | M |
+| C-6 | **Agentic SDLC injection.** Lane briefs and self-check lists can quote text from fork PRs and review titles, so a crafted title becomes an instruction to a coding agent. | | M |
+| C-7 | **Dependency vulnerabilities and private modules.** Known-vulnerable modules, and builds that need private modules (reproducibility and exposure). | mcp-go SSRF | M |
+| C-8 | **Duplicated security primitives.** Parallel transports, storage engines, locked memory and SPKI-pin copies outside their owning project mean a fix in the owner does not reach the copy. | V23, V27, V31, V33, V41 | M |
+| C-9 | **FIPS posture drift.** FIPS is activated at runtime, so a non-FIPS curve or KDF can be selected silently when activation is missing. | | L |
