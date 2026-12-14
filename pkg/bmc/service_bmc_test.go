@@ -354,7 +354,7 @@ func TestNewCertificateInfo(t *testing.T) {
 
 	t.Run("valid certificate with SANs", func(t *testing.T) {
 		cert := infoTestCert(t, now.Add(10*24*time.Hour+time.Hour),
-			[]string{"bmc-01.example.test"}, []net.IP{net.ParseIP("10.0.0.5")})
+			[]string{"bmc-01.example.test"}, []net.IP{net.ParseIP("198.51.100.5")})
 		info := NewCertificateInfo(cert, now)
 		sum := sha256.Sum256(cert.Raw)
 		want := &CertificateInfo{
@@ -364,7 +364,7 @@ func TestNewCertificateInfo(t *testing.T) {
 			NotBefore:               cert.NotBefore,
 			NotAfter:                cert.NotAfter,
 			DaysRemaining:           10,
-			SubjectAlternativeNames: []string{"bmc-01.example.test", "10.0.0.5"},
+			SubjectAlternativeNames: []string{"bmc-01.example.test", "198.51.100.5"},
 			Fingerprint:             hex.EncodeToString(sum[:]),
 		}
 		if !reflect.DeepEqual(info, want) {

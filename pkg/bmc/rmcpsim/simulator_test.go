@@ -22,7 +22,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
-	"github.com/jeremyhahn/go-trusted-platform/test/integration/bmc/rmcpsim"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc/rmcpsim"
 )
 
 // TestNew_EmptyAddress ensures New rejects a zero-value Addr and

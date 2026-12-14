@@ -120,7 +120,7 @@ func TestSDNEnrollmentHook_BuildPortPolicy_DenyAction(t *testing.T) {
 					{
 						Priority: 100,
 						Protocol: "tcp",
-						SrcIP:    "10.0.0.0/8",
+						SrcIP:    "198.51.100.0/24",
 						DstIP:    "any",
 						DstPort:  22,
 						Action:   "deny", // Test deny action
@@ -349,7 +349,7 @@ func TestSDNEnrollmentHook_OnEnrollmentComplete_ProfileNotFoundBySerial(t *testi
 	event := &EnrollmentEvent{
 		Context:       context.Background(),
 		Certificate:   createEnrollmentCertificate(t, "TestOrg"),
-		ClientIP:      "192.168.1.100",
+		ClientIP:      "192.0.2.100",
 		ProductSerial: "UNKNOWN-12345", // Serial that won't match
 	}
 
@@ -386,7 +386,7 @@ func TestSDNEnrollmentHook_OnEnrollmentComplete_NoProfileBySerialOrMAC(t *testin
 	event := &EnrollmentEvent{
 		Context:       context.Background(),
 		Certificate:   createEnrollmentCertificate(t, "TestOrg"),
-		ClientIP:      "192.168.1.100",
+		ClientIP:      "192.0.2.100",
 		ProductSerial: "UNKNOWN-12345",
 	}
 
@@ -416,7 +416,7 @@ func TestSDNEnrollmentHook_OnEnrollmentComplete_NilProfile(t *testing.T) {
 	event := &EnrollmentEvent{
 		Context:       context.Background(),
 		Certificate:   createEnrollmentCertificate(t, "TestOrg"),
-		ClientIP:      "192.168.1.100",
+		ClientIP:      "192.0.2.100",
 		ProductSerial: "", // No serial
 	}
 

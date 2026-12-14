@@ -34,7 +34,6 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/reporting"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/verdict"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
@@ -338,7 +337,7 @@ func TestInitACMEClientForCertManagement_Guards(t *testing.T) {
 	// a BMC that asks for ACME on a node with no ACME client warns about it.
 	const noClient = "BMC is configured for ACME issuance but no ACME client"
 	acmeBMC := func() *bmc.Config {
-		return &bmc.Config{Certificate: &common.Identity{ACME: &common.ACMEIdentityConfig{Challenge: "http-01"}}}
+		return &bmc.Config{Certificate: &bmc.Identity{ACME: &bmc.ACMEConfig{Challenge: "http-01"}}}
 	}
 	cases := []struct {
 		name     string
@@ -348,8 +347,8 @@ func TestInitACMEClientForCertManagement_Guards(t *testing.T) {
 		{name: "nil app", app: nil},
 		{name: "no bmc", app: &app.App{}},
 		{name: "bmc without a certificate", app: &app.App{BMCConfig: &bmc.Config{}}},
-		{name: "certificate without acme", app: &app.App{BMCConfig: &bmc.Config{Certificate: &common.Identity{}}}},
-		{name: "acme without a challenge", app: &app.App{BMCConfig: &bmc.Config{Certificate: &common.Identity{ACME: &common.ACMEIdentityConfig{}}}}},
+		{name: "certificate without acme", app: &app.App{BMCConfig: &bmc.Config{Certificate: &bmc.Identity{}}}},
+		{name: "acme without a challenge", app: &app.App{BMCConfig: &bmc.Config{Certificate: &bmc.Identity{ACME: &bmc.ACMEConfig{}}}}},
 		{name: "no acme client configured", app: &app.App{BMCConfig: acmeBMC()}, wantWarn: true},
 		{name: "acme config without a client", app: &app.App{BMCConfig: acmeBMC(), ACMEConfig: &trustedca.ACMEConfig{}}, wantWarn: true},
 	}

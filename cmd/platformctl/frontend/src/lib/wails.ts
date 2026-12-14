@@ -18,6 +18,16 @@ interface DaemonBindingInterface {
   GetServiceStatus(name: string): Promise<Record<string, unknown>>;
 }
 
+/** Tenant invitation operations (cmd/platformctl/bindings_invitation.go). */
+interface InvitationBindingInterface {
+  /** InvitationService.GetInvitation: resolves to { invitation: {...} }. */
+  GetInvitation(invitationId: number): Promise<Record<string, unknown>>;
+  /** InvitationService.GetInvitationByToken: resolves to { invitation: {...} }. */
+  GetInvitationByToken(token: string): Promise<Record<string, unknown>>;
+  /** InvitationService.AcceptInvitation: resolves to { invitation: {...} }. */
+  AcceptInvitation(token: string, userId: number): Promise<Record<string, unknown>>;
+}
+
 /** RegistryBinding (cmd/platformctl/bindings_registry.go): RegistryService ops. */
 interface RegistryBindingInterface {
   List(repository: string, limit: number, offset: number): Promise<Record<string, unknown>>;
@@ -32,6 +42,7 @@ declare global {
       main: {
         ConnectionBinding: ConnectionBindingInterface;
         DaemonBinding: DaemonBindingInterface;
+        InvitationBinding: InvitationBindingInterface;
         RegistryBinding: RegistryBindingInterface;
       };
     };
@@ -44,6 +55,10 @@ export function getConnectionBinding(): ConnectionBindingInterface {
 
 export function getDaemonBinding(): DaemonBindingInterface {
   return window.go.main.DaemonBinding;
+}
+
+export function getInvitationBinding(): InvitationBindingInterface {
+  return window.go.main.InvitationBinding;
 }
 
 export function getRegistryBinding(): RegistryBindingInterface {

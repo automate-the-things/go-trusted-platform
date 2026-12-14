@@ -21,8 +21,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
 // --- fakes for hook tests ---
@@ -65,7 +65,7 @@ type orderTrackingDeployer struct {
 	calls int
 }
 
-func (d *orderTrackingDeployer) ReplaceWebCertificate(_ context.Context, _ []byte, _ *memguard.MemoryEnclave) error {
+func (d *orderTrackingDeployer) ReplaceWebCertificate(_ context.Context, _ []byte, _ bmc.Secret) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.calls++
