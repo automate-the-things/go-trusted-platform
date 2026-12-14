@@ -904,8 +904,9 @@ prepare_gatewayd_supervision() {
 }
 
 # warm_build_cache compiles into the build cache everything a run compiles:
-# platformd, platformctl, gatewayd, platform-initrd, and the vet check and test
-# binary of every package of every ALL_TARGETS key and compute. It starts
+# platformd, platformctl, gatewayd, platform-initrd, and the vet check and the
+# test binary's compiles and vet of every package of every ALL_TARGETS key and
+# compute. It starts
 # nothing. The integration-legs stage of the devcontainer Dockerfile runs it
 # (#1119), so a leg links and runs against a warm /gocache instead of compiling
 # the tree from an empty one.
@@ -921,34 +922,58 @@ prepare_gatewayd_supervision() {
 # A test package that does not compile is reported and left out: its suite
 # fails with the file:line in the leg that runs it, as it would without the warm
 # cache.
-# warm_target <target> <out-dir>: compile the target's test binaries into
-# the build cache. One go command builds every package of the target, so the
-# package graph compiles in parallel (go test -c -o <dir>/ writes one
-# <pkg>.test per package). When it fails, the per-package loop names each
-# package whose test binary does not compile.
+#
+# The warm run links nothing (#3155). A leg's `go test` links its test binary
+# itself, and the go command caches no link, so a test binary the warm run
+# linked was thrown away: with a seed that already held every compile, linking
+# the suites' test binaries was most of the 6.5 minutes the seeded stage took. A
+# leg's `go test` asks the cache for three things: each package compiled, the
+# test variants compiled (`go list -test -export` compiles both, and links
+# nothing), and go test's vet of the package and of every dependency.
+#
+# WARM_VET_FLAGS is go test's vet analyzer set, exactly as the go command passes
+# it to the vet tool (`go test -c -x` prints it; `go help test` leaves out
+# slog). The vet cache key holds the flags, so `go vet` with this set caches
+# the vet actions a leg's `go test` runs, and any other set caches none of
+# them. pkg/arch TestIntegrationWarmVetFlags fails when the go command's set
+# differs from this one.
+WARM_VET_FLAGS=(-atomic -bools -buildtag -directive -errorsas -ifaceassert -nilfunc -printf -slog -stdversion -stringintconv -tests)
+
+# warm_packages <pkg>...: compile the packages and their test variants into the
+# build cache and run go test's vet on them, linking nothing. It fails when a
+# package, a test variant or its vet fails, as `go test` would.
+warm_packages() {
+    local errs
+    errs=$(go list -e -test -export -tags "${BUILD_TAGS}" \
+        -f '{{if .Error}}{{.ImportPath}}: {{.Error}}{{"\n"}}{{end}}' "$@") || return 1
+    if [ -n "${errs}" ]; then
+        printf '%s\n' "${errs}" >&2
+        return 1
+    fi
+    go vet -tags "${BUILD_TAGS}" "${WARM_VET_FLAGS[@]}" "$@"
+}
+
+# warm_target <target>: warm the build cache for the target's test binaries
+# (warm_packages). One go command takes every package of the target, so the
+# package graph compiles in parallel. When it fails, the per-package loop names
+# each package whose test binary does not compile.
 warm_target() {
-    local target="$1" out="$2" pkg pkgs=()
+    local target="$1" pkg pkgs=()
     compile_check "$target" || return 0
     read -r -a pkgs <<< "${TARGET_PACKAGES[$target]}"
     mapfile -t pkgs < <(go list -tags "${BUILD_TAGS}" "${pkgs[@]}")
     [ "${#pkgs[@]}" -gt 0 ] || return 0
-    mkdir -p "${out}"
-    if go test -c -tags "${BUILD_TAGS}" -o "${out}/" "${pkgs[@]}"; then
-        rm -rf "${out}"
-        return 0
-    fi
+    warm_packages "${pkgs[@]}" && return 0
     for pkg in "${pkgs[@]}"; do
-        if ! go test -c -tags "${BUILD_TAGS}" -o "${out}/one.test" "$pkg"; then
+        if ! warm_packages "$pkg"; then
             echo "WARNING: the test binary of $pkg ($target) does not compile"
         fi
-        rm -f "${out}/one.test"
     done
-    rm -rf "${out}"
 }
 
 # warm_test_binaries <out-root>: warm_target every target, IT_WARM_JOBS
-# (default 1) at a time, each into its own output directory; a target's log
-# prints when it finishes. One go command already uses every CPU: on a
+# (default 1) at a time, each into its own log under <out-root>, which
+# prints when the target finishes. One go command already uses every CPU: on a
 # 4-CPU hosted runner, 4 targets at once beside the daemon build took the
 # warm stage from 17.3 to 19.9 minutes, so more is for larger hosts only.
 warm_test_binaries() {
@@ -963,8 +988,7 @@ warm_test_binaries() {
             unset "log_of[$pid]"
             running=$((running - 1))
         done
-        warm_target "$target" "${out_root}/${target}" \
-            > "${out_root}/${target}.log" 2>&1 &
+        warm_target "$target" > "${out_root}/${target}.log" 2>&1 &
         log_of[$!]="${out_root}/${target}.log"
         running=$((running + 1))
     done
