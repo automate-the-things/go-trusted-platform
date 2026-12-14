@@ -361,6 +361,8 @@ var selectionRunsOn = map[string]string{
 	"web-e2e":           selectionDocker,
 	"integration-image": selectionDocker,
 	"integration":       selectionDocker,
+	// #3133: the image reaches the legs' daemons on the legs' runner label.
+	"integration-distribute": selectionDocker,
 	"soak":              selectionDocker,
 	"fips":              selectionRunner,
 	"signatures":        selectionRunner,

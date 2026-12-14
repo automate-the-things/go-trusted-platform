@@ -1478,6 +1478,7 @@ jobs:
             web=Web Console
             web-e2e=Web Console E2E
             integration-image=Integration image
+            integration-distribute=Integration distribution
         run: |
           set -uo pipefail
           tree=$(git rev-parse 'HEAD^{tree}' 2>/dev/null) || tree=
@@ -3082,9 +3083,9 @@ jobs:
   # finish there. The job runs wherever the legs run (their if:), so the legs
   # never skip on its account; off the registry path its steps do nothing.
   integration-distribute:
-    name: Integration image distribution
+    name: Integration distribution
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # v1.48
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && needs.preflight.outputs.integration_paths != 'false' && !(contains(needs.preflight.outputs.mq_skip, ',integration-distribute,') && contains(needs.preflight.outputs.mq_skip, ',integration,')) }}
     needs: [integration-image, preflight]
     strategy:
       fail-fast: false
@@ -3255,7 +3256,7 @@ jobs:
               for delay in 5 15 ''; do
                 started=$(date +%s)
                 rc=0
-                (set -o pipefail; DOCKER_CONFIG=$registry_config timeout 2400 docker pull "$IT_IMAGE_REF" 2>&1 | tee "$pull_log") || rc=$?
+                (set -o pipefail; DOCKER_CONFIG=$registry_config timeout 900 docker pull "$IT_IMAGE_REF" 2>&1 | tee "$pull_log") || rc=$?
                 [ "$rc" -ne 0 ] || break
                 if [ "$rc" -eq 124 ]; then
                   echo "::warning::pulling $IT_IMAGE_REF onto daemon $daemon timed out (exit 124) after $(($(date +%s) - started)) s while extracting layer $(pull_stalled_layer "$pull_log"); this daemon's distribution did not finish; a leg placed on it fails naming it"
@@ -3543,9 +3544,9 @@ jobs:
       # would build an image the image job never verified. Hosted runners and
       # Gitea keep their paths.
       - name: No verified integration image on this pool runner
-        if: steps.lease.outputs.leased != 'true' && steps.pull.outputs.leased != 'true' && runner.environment != 'github-hosted' && github.server_url == 'https://github.com'
         env:
           MISSING: ${{ steps.pull.outputs.missing }}
+        if: steps.lease.outputs.leased != 'true' && steps.pull.outputs.leased != 'true' && runner.environment != 'github-hosted' && github.server_url == 'https://github.com'
         run: |
           echo "::error::neither the lease nor the distributed image gave this pool runner the image job's integration image ($IT_IMAGE_IDENTITY)${MISSING:+: $MISSING}: it is never fetched over the WAN nor rebuilt unverified (rulings 862, 876)"
           exit 1
@@ -4304,6 +4305,7 @@ jobs:
           RESULT_WEB: ${{ needs.web.result }}
           RESULT_WEB_E2E: ${{ needs.web-e2e.result }}
           RESULT_INTEGRATION_IMAGE: ${{ needs.integration-image.result }}
+          RESULT_INTEGRATION_DISTRIBUTE: ${{ needs.integration-distribute.result }}
           RESULT_INTEGRATION: ${{ needs.integration.result }}
           RESULT_SOAK: ${{ needs.soak.result }}
           RESULT_FIPS: ${{ needs.fips.result }}
@@ -4359,9 +4361,10 @@ jobs:
                 elif [ "$tier" = full ] && [ "$FULL_TIER" = false ]; then
                   echo "SKIP $name (full tier not selected - passes)"
                 # v1.76; CUSTOMIZE: the template's `full` job is this repo's
-                # integration-image and integration jobs, so only they read it.
+                # integration-image, integration-distribute and integration
+                # jobs, so only they read it.
                 elif [ "$tier" = full ] && [ "$PULL_REQUEST" = true ] && [ "$INTEGRATION_SEL" != true ] \
-                  && { [ "$name" = integration-image ] || [ "$name" = integration ]; }; then
+                  && { [ "$name" = integration-image ] || [ "$name" = integration-distribute ] || [ "$name" = integration ]; }; then
                   echo "SKIP $name (no changed file matches INTEGRATION_PATTERN - passes)"
                 elif [ "$tier" = docs ] && [ "$DOCS_ONLY" = true ] && [ "$FULL_TIER" = false ]; then
                   echo "SKIP $name (docs-only PR - passes)"
@@ -4398,6 +4401,7 @@ jobs:
           check full web "$RESULT_WEB"
           check full web-e2e "$RESULT_WEB_E2E"
           check full integration-image "$RESULT_INTEGRATION_IMAGE"
+          check full integration-distribute "$RESULT_INTEGRATION_DISTRIBUTE"
           check full integration "$RESULT_INTEGRATION"
           check nightly soak "$RESULT_SOAK"
           check main fips "$RESULT_FIPS"

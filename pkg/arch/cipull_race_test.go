@@ -229,14 +229,14 @@ func runTwoLegPull(t *testing.T, step string, env ...string) (a, b pullLeg, stat
 // finds no reference falls back to its build instead of failing.
 func TestCIRegistryPullSurvivesTwoLegsOnOneDaemon(t *testing.T) {
 	wf := loadCIWorkflow(t, repoRoot(t), ciWorkflowFile)
-	_, steps := ciRawJob(t, wf, ciLegJob)
+	_, steps := ciRawJob(t, wf, ciDistJob)
 	var step string
 	for _, s := range steps {
 		if s.ID == "pull" {
 			step = s.Run
 		}
 	}
-	require.NotEmpty(t, step, "job %s has no step with id pull", ciLegJob)
+	require.NotEmpty(t, step, "job %s has no step with id pull", ciDistJob)
 
 	a, b, _ := runTwoLegPull(t, step)
 	require.Equal(t, "0", a.rc, "leg A, first to take the lock:\n%s", a.log)
@@ -467,7 +467,7 @@ func runRegistrySteps(t *testing.T, setup func(home string), env []string, steps
 // nothing from the registry and leaves the pull step to the Load step's
 // fallback build, which the leg ends holding a lease on.
 func TestCIRegistryPullFallsBackToALeasedBuild(t *testing.T) {
-	pull := ciStepRun(t, ciLegJob, "pull")
+	pull := ciStepRun(t, ciDistJob, "pull")
 	load := ciStepRun(t, ciLegJob, "Load the integration image")
 	for name, env := range map[string][]string{
 		"pull fails":   {"FAKE_PULL_FAILS=1"},
@@ -477,7 +477,7 @@ func TestCIRegistryPullFallsBackToALeasedBuild(t *testing.T) {
 			r := runRegistrySteps(t, nil, env, pull, load)
 			require.NoError(t, r.err, r.log)
 			require.NotContains(t, r.output, "leased=true", "the pull step accepted a rejected image:\n%s", r.log)
-			require.Contains(t, r.log, "building this leg's image")
+			require.Contains(t, r.log, "this daemon's distribution did not finish")
 			require.Equal(t, "go-trusted-platform-it:leg-build", r.read("built"), "the Load step's fallback build:\n%s", r.log)
 			require.NotContains(t, r.env, "IT_LEASE_ID=sha256:9999")
 			require.NotContains(t, r.env, "IT_LEASE_ID=sha256:1111")
@@ -496,7 +496,7 @@ func TestCIRegistryPullFallsBackToALeasedBuild(t *testing.T) {
 // then the leg's pull step on one daemon: the pull must ask for exactly the
 // reference the push pushed, rebuilt from the image_tag it emitted, and lease it.
 func TestCIRegistryPullTakesThePushedReference(t *testing.T) {
-	r := runRegistrySteps(t, nil, nil, ciStepRun(t, ciImageJob, "push"), ciStepRun(t, ciLegJob, "pull"))
+	r := runRegistrySteps(t, nil, nil, ciStepRun(t, ciImageJob, "push"), ciStepRun(t, ciDistJob, "pull"))
 	require.NoError(t, r.err, r.log)
 	var tag string
 	for _, line := range strings.Split(r.output, "\n") {
@@ -515,7 +515,7 @@ func TestCIRegistryPullTakesThePushedReference(t *testing.T) {
 	// from the push record, not the workflow's path) and the leg must pull
 	// exactly the pushed path-only reference.
 	forget := `docker rmi "$(cat "$FAKE_DOCKER_STATE/pushed")"`
-	r = runRegistrySteps(t, nil, nil, ciStepRun(t, ciImageJob, "push"), forget, ciStepRun(t, ciLegJob, "pull"))
+	r = runRegistrySteps(t, nil, nil, ciStepRun(t, ciImageJob, "push"), forget, ciStepRun(t, ciDistJob, "pull"))
 	require.NoError(t, r.err, r.log)
 	require.Equal(t, ciFixtureRegistry+"/go-trusted-platform/it-image:"+tag, r.read("pushed"), "the push step's reference:\n%s", r.log)
 	require.Equal(t, r.read("pushed"), r.read("pulled"), "the pull step's reference:\n%s", r.log)
@@ -551,7 +551,7 @@ func ciShellFn(t *testing.T, name string) string {
 		}
 		copies = append(copies, fn.String())
 	}
-	require.Len(t, copies, 4, "ci.yml defines %s in four steps", name)
+	require.Len(t, copies, 5, "ci.yml defines %s in five steps", name)
 	for i, c := range copies[1:] {
 		require.Equal(t, copies[0], c, "%s copy %d differs from the first", name, i+2)
 	}
@@ -644,7 +644,7 @@ func TestCIImageLockTakesANamedLock(t *testing.T) {
 // must wait for the holder instead of removing its lock; each docker pull is
 // bounded so the holder ends well before the pull lock's stale age.
 func TestCIRegistryPullKeepsItsLockPastTheImageLockAge(t *testing.T) {
-	step := ciStepRun(t, ciLegJob, "pull")
+	step := ciStepRun(t, ciDistJob, "pull")
 	const lock = "go-trusted-platform-ci-pull-0123456789ab"
 	var args []string
 	var pulls []string
@@ -685,7 +685,7 @@ func TestCIRegistryPullKeepsItsLockPastTheImageLockAge(t *testing.T) {
 // containerd failed them on its ref lock. A leg takes the digest's pull lock
 // and skips the pull when a leg before it left the image on the daemon.
 func TestCIRegistryPullPullsADigestOncePerDaemon(t *testing.T) {
-	step := ciStepRun(t, ciLegJob, "pull")
+	step := ciStepRun(t, ciDistJob, "pull")
 	// Each leg rebuilds the reference from IT_REGISTRY and the image job's
 	// image_tag (the image ID's hex), so the lock is named after the
 	// reference's hash: one lock, and one pull, per image per daemon.
@@ -755,7 +755,7 @@ esac
 // pull lock across docker pull makes the other leg wait and then reuse the
 // image, so one pull starts and both legs lease it.
 func TestCIRegistryPullHoldsItsPullLockAcrossThePull(t *testing.T) {
-	step := ciStepRun(t, ciLegJob, "pull")
+	step := ciStepRun(t, ciDistJob, "pull")
 	dir := t.TempDir()
 	bin, tmp, state := filepath.Join(dir, "bin"), filepath.Join(dir, "runner-temp"), filepath.Join(dir, "state")
 	for _, d := range []string{bin, filepath.Join(state, "tags"), filepath.Join(state, "containers"), filepath.Join(state, "names"), tmp} {
@@ -834,7 +834,7 @@ func TestCIRegistryPullHoldsItsPullLockAcrossThePull(t *testing.T) {
 // second attempt clears; the step retries those, at most 3 attempts, and
 // falls back to the leg's build on any other error at once.
 func TestCIRegistryPullRetriesTransientContainerdErrors(t *testing.T) {
-	pull := ciStepRun(t, ciLegJob, "pull")
+	pull := ciStepRun(t, ciDistJob, "pull")
 	load := ciStepRun(t, ciLegJob, "Load the integration image")
 	const lease = `failed to prepare extraction snapshot "extract-1": lease does not exist: not found`
 	const commitRef = `failed commit on ref "layer-sha256:9998": commit failed: rename /var/lib/containerd/io.containerd.content.v1.content/ingest/1/data /var/lib/containerd/io.containerd.content.v1.content/blobs/sha256/9998: no such file or directory`
@@ -847,7 +847,7 @@ func TestCIRegistryPullRetriesTransientContainerdErrors(t *testing.T) {
 		require.Contains(t, r.log, lease, "the pull's output is not in the log:\n%s", r.log)
 		require.Contains(t, r.output, "leased=true", r.log)
 		require.Contains(t, r.env, "IT_LEASE_ID=sha256:1111\n", r.log)
-		require.NotContains(t, r.log, "building this leg's image", r.log)
+		require.NotContains(t, r.log, "this daemon's distribution did not finish", r.log)
 	})
 	t.Run("commit failed on ref once", func(t *testing.T) {
 		// containerd's content store loses the ingest file to a
@@ -859,7 +859,7 @@ func TestCIRegistryPullRetriesTransientContainerdErrors(t *testing.T) {
 		require.Contains(t, r.log, commitRef, "the pull's output is not in the log:\n%s", r.log)
 		require.Contains(t, r.output, "leased=true", r.log)
 		require.Contains(t, r.env, "IT_LEASE_ID=sha256:1111\n", r.log)
-		require.NotContains(t, r.log, "building this leg's image", r.log)
+		require.NotContains(t, r.log, "this daemon's distribution did not finish", r.log)
 	})
 	for name, tc := range map[string]struct {
 		errs     string
@@ -876,7 +876,7 @@ func TestCIRegistryPullRetriesTransientContainerdErrors(t *testing.T) {
 			require.Equal(t, tc.attempts, strings.Count(r.read("pull-context")+"\n", "\n"), "pull attempts:\n%s", r.log)
 			require.Equal(t, tc.sleeps, r.read("sleeps"), r.log)
 			require.NotContains(t, r.output, "leased=true", r.log)
-			require.Contains(t, r.log, "::warning::pulling "+"registry.invalid:5000/go-trusted-platform/it-image:1111 from the LAN registry failed; building this leg's image", r.log)
+			require.Contains(t, r.log, "::warning::pulling "+"registry.invalid:5000/go-trusted-platform/it-image:1111 onto daemon unknown from the LAN registry failed (exit 1); this daemon's distribution did not finish", r.log)
 			require.Equal(t, "go-trusted-platform-it:leg-build", r.read("built"), "the Load step's fallback build:\n%s", r.log)
 		})
 	}
@@ -902,7 +902,7 @@ image_unlock() { :; }
 // no lease. The leg checks and leases a cache hit under the global image
 // lock, and pulls again when the reference is gone.
 func TestCIRegistryPullLeasesAReapedCacheHit(t *testing.T) {
-	step := ciStepRun(t, ciLegJob, "pull")
+	step := ciStepRun(t, ciDistJob, "pull")
 	r := runRegistrySteps(t, func(home string) {
 		dir := filepath.Dir(home)
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "runner-temp", "image-lock.sh"), []byte(reapedCacheLock), 0o644))
