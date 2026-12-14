@@ -2252,6 +2252,10 @@ jobs:
       packages: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          # v1.86.0: the pull request's merge commit and its base (HEAD^1),
+          # the diff ci-affected.py selects from.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
       # v1.27: mask the forge credential, and the token inside a credentialed
       # URL, before any step can echo it.
@@ -2364,11 +2368,57 @@ jobs:
           IN_IMAGE_MEMORY: 4g
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make fmt-check
 
+      # v1.86.0 (ruling 1926): the affected-package selection,
+      # scripts/ci-affected.py (template v1, ships beside ci.yml). On a pull
+      # request under the merge queue it lists the module with `go list` in
+      # the toolchain image (one call; the tag sets it needs), places every
+      # changed file, and selects the changed packages, their reverse
+      # dependencies and the packages whose tests import them; anything it
+      # cannot place, and any error, selects everything (scope `full`). It
+      # annotates `ci-scope` (the merge queue proof reads it: a scoped job is
+      # never proven) and never runs on another event, so the merge queue,
+      # main and the nightly test every package with the full tag set.
+      - name: Affected packages (v1.86.0)
+        id: affected
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name == 'pull_request' }}
+        env:
+          EVENT: ${{ github.event_name }}
+          CI_MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}
+          CI_AFFECTED_SELECTION: ${{ vars.CI_AFFECTED_SELECTION }}   # `off` turns selection off
+        run: python3 -I scripts/ci-affected.py select --event "$EVENT" --image "$TOOLCHAIN_IMAGE" --makefile-var GO_LINT_PKGS
+
       - name: make lint
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && steps.affected.outputs.scope != 'scoped' }}
         env:
           IN_IMAGE_MEMORY: 16g
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make lint
+
+      # v1.86.0: lint by package selection, not golangci-lint
+      # --new-from-rev. A diff filter hides a finding on an unchanged line
+      # that the change causes (a function a change leaves unused, a
+      # caller in another package that no longer type-checks); linting
+      # every selected package whole, its importers included, reports
+      # them. The Makefile's lint target takes GO_LINT_PKGS (default
+      # ./...) for golangci-lint (vet runs in the vet job); without the
+      # variable the selector answers `full`. An empty selection (only docs
+      # or component files beside the Go ones) lints nothing here.
+      # CUSTOMIZE: this repository sets no workflow-level GO_BUILD_TAGS
+      # (make lint passes none), so the selection's tags are empty and the
+      # step passes GO_BUILD_TAGS only when the selector names some.
+      - name: make lint (affected packages, v1.86.0)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && steps.affected.outputs.scope == 'scoped' && steps.affected.outputs.pkgs != '' }}
+        env:
+          IN_IMAGE_MEMORY: 16g
+          PKGS: ${{ steps.affected.outputs.pkgs }}
+          TAGS: ${{ steps.affected.outputs.tags }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint ${TAGS:+GO_BUILD_TAGS='$TAGS'} GO_LINT_PKGS='$PKGS'"
+
+      # v1.86.0: the component contract, on every event: a Go package that
+      # embeds a file of a CI_COMPONENTS component would let a component-only
+      # pull request skip the Go jobs that read it.
+      - name: Component contract (v1.86.0)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.CI_COMPONENTS != '' }}
+        run: python3 -I scripts/ci-affected.py contract --image "$TOOLCHAIN_IMAGE"
 
       # v1.26.1: a docs-only PR skips the test stage, so it runs the
       # releasability test alone; any other run gets it from the test stage.
@@ -3292,6 +3342,15 @@ jobs:
           CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
         run: scripts/ci-mask-lan.sh
 
+      # v1.86.0: a hosted runner short of disk deletes its unused toolsets in
+      # the background (scripts/ci-free-disk.sh); the step before the first
+      # disk-heavy step waits for it. Nothing happens on a pool runner or
+      # when CI_FREE_DISK_MIN_GB (repository variable, default 40) is free.
+      - name: Free the hosted runner's disk in the background (v1.86.0)
+        env:
+          CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
+        run: scripts/ci-free-disk.sh start
+
       # Ruling 675: IT_REGISTRY is the LAN registry (host:port) the legs pull
       # the image from, on self-hosted runners only; empty selects the
       # artifact path. The endpoint lives in the repository variable, never
@@ -3454,6 +3513,9 @@ jobs:
       # #3080: the toolchain image the PR-tier scan (below the lease) runs
       # in, taken as publish-integration-image takes it; taken here, before
       # the lease, so no toolchain work runs while the lease is held (#1146).
+      - name: Wait for the freed disk (v1.86.0)
+        run: scripts/ci-free-disk.sh wait
+
       - name: Take the toolchain image (the PR-tier scan runs in it)
         if: github.event_name == 'pull_request' && needs.preflight.outputs.it_scan == 'true' && env.IT_PUBLISHED != '1'
         env:
@@ -3841,6 +3903,15 @@ jobs:
           CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
         run: scripts/ci-mask-lan.sh
 
+      # v1.86.0: a hosted runner short of disk deletes its unused toolsets in
+      # the background (scripts/ci-free-disk.sh); the step before the first
+      # disk-heavy step waits for it. Nothing happens on a pool runner or
+      # when CI_FREE_DISK_MIN_GB (repository variable, default 40) is free.
+      - name: Free the hosted runner's disk in the background (v1.86.0)
+        env:
+          CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
+        run: scripts/ci-free-disk.sh start
+
       - name: Reap stale CI stacks
         run: scripts/reap-stale-ci-stacks.sh go-trusted-platform-ci-
 
@@ -3849,6 +3920,9 @@ jobs:
       # teardown removes a tag, and each leg's lease keeps the image.
       - name: Name the integration image
         run: echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"
+
+      - name: Wait for the freed disk (v1.86.0)
+        run: scripts/ci-free-disk.sh wait
 
       # Holds the integration-image job's image by its id for this leg: a
       # created, never-started container names it, so the reaper keeps it.
