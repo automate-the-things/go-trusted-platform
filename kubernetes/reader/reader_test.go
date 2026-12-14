@@ -103,7 +103,10 @@ func TestReadWritesStreamAndReadsSecretsAsMetadata(t *testing.T) {
 		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
 		ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "shop", Annotations: map[string]string{
 			lastApplied: `{"data":{"password":"c2VjcmV0"}}`, "team": "payments",
-		}},
+		}, ManagedFields: []metav1.ManagedFieldsEntry{{
+			Manager: "kubectl", Operation: metav1.ManagedFieldsOperationApply, FieldsType: "FieldsV1",
+			FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:data":{"f:password":{}}}`)},
+		}}},
 	})
 	var out bytes.Buffer
 	if err := Read(context.Background(), dyn, meta, []schema.GroupVersionResource{deployments, pods, secrets}, "", &out); err != nil {
@@ -115,7 +118,7 @@ func TestReadWritesStreamAndReadsSecretsAsMetadata(t *testing.T) {
 			t.Fatalf("output lacks %s:\n%s", want, s)
 		}
 	}
-	for _, leak := range []string{"c2VjcmV0", lastApplied, `"data"`} {
+	for _, leak := range []string{"c2VjcmV0", lastApplied, `"data"`, "managedFields", "f:password"} {
 		if strings.Contains(s, leak) {
 			t.Fatalf("output carries %s:\n%s", leak, s)
 		}
@@ -149,6 +152,57 @@ func TestReadFailsOnForbiddenList(t *testing.T) {
 	err = Read(context.Background(), dyn, fakeMetadata(), []schema.GroupVersionResource{pods}, "shop", &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "list /v1, Resource=pods") {
 		t.Fatalf("got %v, want the list error naming pods", err)
+	}
+}
+
+
+// TestReadPagesLists serves each list in two pages: Read follows the continue token and writes both pages, for resources
+// read whole and for Secrets read as metadata.
+func TestReadPagesLists(t *testing.T) {
+	podCalls, secretCalls := 0, 0
+	dyn := fakeClient()
+	dyn.PrependReactor("list", "pods", func(kubetesting.Action) (bool, runtime.Object, error) {
+		podCalls++
+		if podCalls > 2 {
+			return true, nil, errors.New("pods listed past the last page")
+		}
+		list := &unstructured.UnstructuredList{Object: map[string]any{"apiVersion": "v1", "kind": "PodList"}}
+		if podCalls == 1 {
+			list.SetContinue("page2")
+			list.Items = []unstructured.Unstructured{*obj("v1", "Pod", "shop", "web-0", nil)}
+		} else {
+			list.Items = []unstructured.Unstructured{*obj("v1", "Pod", "shop", "web-1", nil)}
+		}
+		return true, list, nil
+	})
+	meta := fakeMetadata()
+	meta.PrependReactor("list", "secrets", func(kubetesting.Action) (bool, runtime.Object, error) {
+		// The fake metadata client takes a metav1.List of
+		// PartialObjectMetadata from its reactors.
+		secretCalls++
+		if secretCalls > 2 {
+			return true, nil, errors.New("secrets listed past the last page")
+		}
+		item := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "db-0", Namespace: "shop"}}
+		list := &metav1.List{ListMeta: metav1.ListMeta{Continue: "page2"}}
+		if secretCalls == 2 {
+			item.Name, list.Continue = "db-1", ""
+		}
+		list.Items = []runtime.RawExtension{{Object: item}}
+		return true, list, nil
+	})
+	var out bytes.Buffer
+	if err := Read(context.Background(), dyn, meta, []schema.GroupVersionResource{pods, secrets}, "shop", &out); err != nil {
+		t.Fatal(err)
+	}
+	s := out.String()
+	for _, want := range []string{`"name":"web-0"`, `"name":"web-1"`, `"name":"db-0"`, `"name":"db-1"`} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("output lacks %s:\n%s", want, s)
+		}
+	}
+	if podCalls != 2 || secretCalls != 2 {
+		t.Fatalf("%d pod and %d secret list requests, want 2 each", podCalls, secretCalls)
 	}
 }
 
