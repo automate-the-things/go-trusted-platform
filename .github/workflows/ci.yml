@@ -887,8 +887,12 @@ env:
   # the scripts it copies, scripts/tool-pins.sh, build/tools-src, the root and
   # sdk/go go.mod and go.sum, the content tag's apt and apk index scripts, the
   # Makefile that names and builds the image, .dockerignore and this workflow.
-  # `make it-image` hashes the whole tree, but every other file reaches only
-  # the image's last COPY layer, which a source change cannot break. Push,
+  # LOCAL (go-trusted-platform, #3154): `make it-image` hashes these inputs
+  # only (the files `make -s it-base-tag` reads and the build arguments),
+  # never the tree; every other file reaches only the image's last COPY
+  # layer, which a source change cannot break, and the legs run the run's
+  # own checkout, streamed in at run time (build/docker/devcontainer/
+  # it-source.sh). Push,
   # merge_group, schedule and dispatch runs never read it: they always lease.
   IT_INPUTS_PATTERN: '^(build/docker/devcontainer/|build/tools-src/|go\.(mod|sum)$|sdk/go/go\.(mod|sum)$|scripts/(tool-pins|apt-refresh-key|apk-index-sum)\.sh$|Makefile$|\.dockerignore$|\.github/workflows/ci\.yml$)'
   # #3080: a PR whose changed files match this extended regex (preflight's
@@ -3557,6 +3561,12 @@ jobs:
       # legs alone finds the attempt's artifact that built the image they
       # lease; empty on the registry path.
       artifact: ${{ steps.save.outputs.artifact }}
+      # LOCAL (go-trusted-platform, #3154): the digest reference of main's
+      # published build of this input set (`ci-image-cache.sh resolve it`)
+      # when a GitHub-hosted run found it on ghcr.io: the job then builds,
+      # saves and uploads nothing, and each leg pulls the image by this
+      # reference. Empty otherwise (a miss, a pool runner, a scan-only PR).
+      ghcr_ref: ${{ steps.ghcr.outputs.ghcr_ref }}
       # The package keys this job's tag hashed, so each leg names the same
       # tag with `make -s it-image` (ci-standard.md §9).
       apk_index_sum: ${{ steps.index.outputs.apk_index_sum }}
@@ -3648,11 +3658,22 @@ jobs:
       # lease step below finds it and builds only on a miss. On a proven
       # push to main it only looks the hash up: a hit leaves nothing to
       # build or publish (IT_PUBLISHED), a miss builds it for the publish.
+      # LOCAL (go-trusted-platform, #3154): the tag hashes the image's
+      # inputs, not the tree, so a queue run with unchanged inputs names
+      # main's image. On a GitHub-hosted runner whose legs run (the full
+      # tier), a hit only looks the hash up, as on a proven push: the job
+      # pulls, builds, saves and uploads nothing (IT_PUBLISHED) and hands the
+      # digest reference to the legs (ghcr_ref), which pull it themselves.
+      # A pool runner still pulls it here for the LAN registry push, and a
+      # pull request that runs the image scan (it_scan) still pulls it for
+      # the scan.
       - name: Pull the integration image from ghcr.io
+        id: ghcr
         if: github.server_url == 'https://github.com'
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERDICT: ${{ needs.preflight.outputs.verdict }}
+          SCAN_PR: ${{ github.event_name == 'pull_request' && needs.preflight.outputs.it_scan == 'true' }}
         run: |
           if [ "$VERDICT" = proven ]; then
             if scripts/ci-image-cache.sh resolve it; then
@@ -3661,6 +3682,11 @@ jobs:
             else
               echo "::notice title=integration-image::ghcr.io lacks this integration image hash; building it once for publish-integration-image"
             fi
+          elif [ "$RUNNER_ENVIRONMENT" = github-hosted ] && [ "$CI_FULL_TIER" = true ] && [ "$SCAN_PR" != true ] &&
+            ref=$(scripts/ci-image-cache.sh resolve it); then
+            echo "IT_PUBLISHED=1" >> "$GITHUB_ENV"
+            echo "ghcr_ref=$ref" >> "$GITHUB_OUTPUT"
+            echo "::notice title=integration-image::ghcr.io holds this integration image hash ($ref); the legs pull it, nothing to build, save or upload"
           elif ! scripts/ci-image-cache.sh pull it; then
             echo "::notice title=integration-image::no published integration image for this hash; the lease step builds it"
           fi
@@ -3701,13 +3727,15 @@ jobs:
       # devcontainer scripts the integration stage copies and the package
       # keys. Blob ids from the index, so no file is read twice. A failure
       # leaves the key empty, which builds without the cache.
+      # LOCAL (go-trusted-platform, #3154): it-source.sh too, which the
+      # integration stage copies before `COPY . /workspace`.
       - name: Key the integration layer cache
         id: itcache
         if: env.IT_REGISTRY != ''
         run: |
           set -o pipefail
           if ! key=$({
-            git ls-files -s -- build/docker/devcontainer/Dockerfile scripts/tool-pins.sh go.mod go.sum sdk/go/go.mod sdk/go/go.sum build/tools-src build/docker/devcontainer/swtpm-provision.sh build/docker/devcontainer/wait-for.sh build/docker/devcontainer/entrypoint.sh
+            git ls-files -s -- build/docker/devcontainer/Dockerfile scripts/tool-pins.sh go.mod go.sum sdk/go/go.mod sdk/go/go.sum build/tools-src build/docker/devcontainer/swtpm-provision.sh build/docker/devcontainer/wait-for.sh build/docker/devcontainer/entrypoint.sh build/docker/devcontainer/it-source.sh
             echo "APT_REFRESH=$APT_REFRESH"
             echo "APK_INDEX_SUM=$APK_INDEX_SUM"
           } | sha256sum | cut -c1-32); then
@@ -3977,6 +4005,9 @@ jobs:
         # never beside the LAN registry (#1146): a proven main push publishes
         # from a hosted runner only. #3080: and never on a scan-only pull
         # request (it_scan without ci:full), which runs no legs to load it.
+        # LOCAL (go-trusted-platform, #3154): nor on a GitHub-hosted run that
+        # found main's build of this input set on ghcr.io (IT_PUBLISHED, set
+        # by the ghcr step): its legs pull the image by ghcr_ref.
         if: env.IT_PUBLISHED != '1' && env.IT_REGISTRY == '' && env.CI_FULL_TIER == 'true'
         run: |
           if [ "$RUNNER_ENVIRONMENT" != "github-hosted" ] && [ -z "$IT_REGISTRY" ]; then
@@ -4138,18 +4169,47 @@ jobs:
           echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish the integration image when ghcr.io lacks its hash
+        id: publish
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IMAGE_TAR: ${{ (steps.dl_it.outcome == 'success' || steps.dl_it_retry.outcome == 'success') && format('{0}/handoff-it/it.tar', runner.temp) || '' }}   # v1.86.3
           IMAGE_ID: ${{ needs.integration-image.outputs.id }}
           IN_IMAGE_NETWORK: bridge   # the scan reads the trivy database
         run: |
+          # LOCAL (#3154): whether this job's push is the one that created
+          # the tag, for the source-commit record below.
+          if scripts/ci-image-cache.sh resolve it >/dev/null 2>&1; then pushed=false; else pushed=true; fi
           scripts/ci-image-cache.sh pull it
           scripts/ci-image-cache.sh publish it
+          echo "pushed=$pushed" >> "$GITHUB_OUTPUT"
+
+      # LOCAL (go-trusted-platform, #3154): the tag names an input set, not a
+      # commit, so later main commits with the same inputs reuse this image,
+      # whose /workspace (the warm cache's tree) is this commit's. The
+      # artifact ci-it-source-<hash> records which main commit built it: its
+      # name carries the content hash, so release.yml finds the run by name
+      # (the artifacts API's workflow_run.head_sha) without a download.
+      - name: Record the main commit that built the integration image (#3154)
+        id: source
+        if: steps.publish.outputs.pushed == 'true'
+        run: |
+          hash=$(scripts/ci-image-cache.sh hash it)
+          printf 'IT_SOURCE_COMMIT=%s\nIT_IMAGE=%s\n' "$GITHUB_SHA" "$(make -s it-image)" > "$RUNNER_TEMP/ci-it-source.env"
+          echo "name=ci-it-source-$hash" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the integration image's source commit (#3154)
+        if: steps.publish.outputs.pushed == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ${{ steps.source.outputs.name }}
+          path: ${{ runner.temp }}/ci-it-source.env
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
 
       - name: Tear down
         if: always()
-        run: rm -rf "$RUNNER_TEMP/handoff-toolchain" "$RUNNER_TEMP/handoff-it"
+        run: rm -rf "$RUNNER_TEMP/handoff-toolchain" "$RUNNER_TEMP/handoff-it" "$RUNNER_TEMP/ci-it-source.env"
 
   # #3133: the integration image reaches the pool daemons before any leg
   # starts. One distribution job per leg slot, on the legs' runner label, so
@@ -4418,6 +4478,11 @@ jobs:
     # artifact: about 9.5 min at the 5.7 MB/s of #1299 (run 72198) plus the
     # load, about 13 min, rounded up to 15 above the old 60.
     timeout-minutes: 75
+    # LOCAL (go-trusted-platform, #3154): packages: read pulls main's
+    # integration image from ghcr.io when the image job found it there.
+    permissions:
+      contents: read
+      packages: read
     env:
       GOFLAGS: -buildvcs=false -mod=readonly   # ruling 869: modules are never rewritten on the pool
       IT_PROJECT: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-leg${{ matrix.leg }}
@@ -4619,8 +4684,45 @@ jobs:
           fi
           image_unlock
 
+      # LOCAL (go-trusted-platform, #3154): the image job found main's build
+      # of this input set on ghcr.io (ghcr_ref) and saved no artifact, so a
+      # GitHub-hosted leg pulls it by that digest reference, which pins its
+      # content (`ci-image-cache.sh pull it`, IMAGE_REF), tagged as `make -s
+      # it-image`, and leases the pulled id under the image lock. A failed
+      # pull fails the leg: there is no artifact, and a leg never builds the
+      # image (#2995).
+      - name: Pull the integration image from ghcr.io (#3154)
+        id: ghcr
+        if: steps.lease.outputs.leased != 'true' && needs.integration-image.outputs.ghcr_ref != '' && runner.environment == 'github-hosted'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_REF: ${{ needs.integration-image.outputs.ghcr_ref }}
+        run: |
+          source "$RUNNER_TEMP/image-lock.sh"
+          trap image_unlock EXIT
+          mkdir -p "$RUNNER_TEMP/it-image"
+          id_file="$RUNNER_TEMP/it-image/pull-id"
+          if ! PULL_ID_FILE=$id_file scripts/ci-image-cache.sh pull it; then
+            echo "::error::the pull of main's integration image $IMAGE_REF failed; the run saved no artifact, and no leg builds it (#2995)"
+            exit 1
+          fi
+          read -r pulled_id < "$id_file"
+          image_lock go-trusted-platform-ci-image-lock 600 || exit 1
+          if [ -n "$pulled_id" ] && [ "$(docker image inspect -f '{{.Id}}' "$IT_IMAGE" 2>/dev/null)" = "$pulled_id" ] &&
+            docker create --pull never --name "$IT_LEASE" "$pulled_id" true >/dev/null; then
+            echo "IT_LEASE_ID=$pulled_id" >> "$GITHUB_ENV"
+            echo "leased=true" >> "$GITHUB_OUTPUT"
+            echo "leased $IT_IMAGE ($pulled_id), pulled from $IMAGE_REF"
+          else
+            echo "::error::$IT_IMAGE is not the image pulled from $IMAGE_REF (${pulled_id:-no id}), or it could not be leased"
+            exit 1
+          fi
+          image_unlock
+
       # Without a registry (GitHub-hosted runners, or CI_IMAGE_REGISTRY
       # unset), such a leg loads the image job's `docker save` of the image.
+      # LOCAL (go-trusted-platform, #3154): only when the run built it; on a
+      # ghcr.io hit there is no artifact and the step above pulled it.
       - name: Download the integration image (Gitea)
         id: dl_it_image
         if: steps.lease.outputs.leased != 'true' && needs.integration-image.outputs.image_tag == '' && github.server_url != 'https://github.com'
@@ -4659,7 +4761,7 @@ jobs:
         # Ruling 862: hosted runners only. On the pool the image comes from the
         # LAN registry or the lease; a failed pull fails the job rather than
         # fetching the artifact over the owner's WAN.
-        if: steps.lease.outputs.leased != 'true' && needs.integration-image.outputs.image_tag == '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted'
+        if: steps.lease.outputs.leased != 'true' && needs.integration-image.outputs.image_tag == '' && github.server_url == 'https://github.com' && needs.integration-image.outputs.ghcr_ref == '' && runner.environment == 'github-hosted'
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
@@ -4668,7 +4770,7 @@ jobs:
           path: ${{ runner.temp }}/it-image
       - name: Download the integration image (GitHub), retried once (v1.86.3)
         id: dl_it_image_2_retry
-        if: ${{ (steps.lease.outputs.leased != 'true' && needs.integration-image.outputs.image_tag == '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted') && steps.dl_it_image_2.outcome != 'success' }}
+        if: ${{ (steps.lease.outputs.leased != 'true' && needs.integration-image.outputs.image_tag == '' && github.server_url == 'https://github.com' && needs.integration-image.outputs.ghcr_ref == '' && runner.environment == 'github-hosted') && steps.dl_it_image_2.outcome != 'success' }}
         # Ruling 862: hosted runners only. On the pool the image comes from the
         # LAN registry or the lease; a failed pull fails the job rather than
         # fetching the artifact over the owner's WAN.
@@ -4679,7 +4781,7 @@ jobs:
           name: ${{ needs.integration-image.outputs.artifact }}
           path: ${{ runner.temp }}/it-image
       - name: Record the download path (v1.86.3)
-        if: ${{ steps.lease.outputs.leased != 'true' && needs.integration-image.outputs.image_tag == '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
+        if: ${{ steps.lease.outputs.leased != 'true' && needs.integration-image.outputs.image_tag == '' && github.server_url == 'https://github.com' && needs.integration-image.outputs.ghcr_ref == '' && runner.environment == 'github-hosted' }}
         env:
           WHAT: "Download the integration image (GitHub)"
           FIRST: ${{ steps.dl_it_image_2.outcome }}
@@ -4720,7 +4822,7 @@ jobs:
       # no leg builds the image. On the registry path (ruling 675) there is
       # no artifact to load: a pull that left no lease fails here too.
       - name: Load the integration image
-        if: steps.lease.outputs.leased != 'true' && steps.pull.outputs.leased != 'true'
+        if: steps.lease.outputs.leased != 'true' && steps.pull.outputs.leased != 'true' && steps.ghcr.outputs.leased != 'true'   # LOCAL (#3154): or the ghcr.io pull
         env:
           IT_IMAGE_TAG: ${{ needs.integration-image.outputs.image_tag }}
         run: |
