@@ -68,6 +68,14 @@ jobs:
             for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
               if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
             done )
+          # #3134: the tools image (trivy, govulncheck; keyed by
+          # scripts/tool-pins.sh) first, so the toolchain build below takes
+          # both from it, then the Go module cache image (keyed by the go.sum
+          # files), which pool jobs fill their module cache volumes from:
+          # no pool job reaches github.com or a module proxy at run time.
+          scripts/ci-image-cache.sh publish tools MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          scripts/ci-image-cache.sh publish modcache MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          scripts/ci-image-cache.sh pull tools || true   # already published: build from it
           scripts/ci-image-cache.sh publish MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
 
       - name: Tear down
