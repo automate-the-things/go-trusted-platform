@@ -27,6 +27,24 @@ func (f *fakeRunner) run(_ context.Context, name string, args ...string) ([]byte
 	return nil, nil
 }
 
+// flush stands in for flushLoopDevice and records the device it flushed.
+func (f *fakeRunner) flush(loop string) error {
+	f.calls = append(f.calls, []string{"flush", loop})
+	if f.failOn == "flush" {
+		return errors.New("flush boom")
+	}
+	return nil
+}
+
+// sync stands in for syncFile and records the image it synced.
+func (f *fakeRunner) sync(path string) error {
+	f.calls = append(f.calls, []string{"sync", path})
+	if f.failOn == "sync" {
+		return errors.New("sync boom")
+	}
+	return nil
+}
+
 // alloc stands in for allocateLoopDevice.
 func (f *fakeRunner) alloc() (string, error) {
 	if f.failOn == "alloc" {
@@ -48,7 +66,7 @@ func TestAssembleAttachesInstallsAndDetaches(t *testing.T) {
 	rec := &fakeRunner{loop: "/dev/loop7"}
 	var seen *installer.Config
 	res, err := Assemble(context.Background(), AssembleOptions{
-		Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, Logger: logging.DefaultLogger(),
+		Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, flush: rec.flush, syncImage: rec.sync, Logger: logging.DefaultLogger(),
 		install: func(_ context.Context, _ *logging.Logger, cfg *installer.Config) error { seen = cfg; return nil },
 	})
 	if err != nil {
@@ -67,15 +85,18 @@ func TestAssembleAttachesInstallsAndDetaches(t *testing.T) {
 	if len(seen.Disk.Encryption.Password) != passphraseBytes*2 {
 		t.Errorf("passphrase not generated: %q", seen.Disk.Encryption.Password)
 	}
-	if len(rec.calls) != 2 || strings.Join(rec.calls[0], " ") != "losetup --partscan /dev/loop7 "+out || strings.Join(rec.calls[1], " ") != "losetup --detach /dev/loop7" {
-		t.Errorf("calls = %v", rec.calls)
+	// The flush runs once, on the allocated loop device, before the detach;
+	// the image file is synced after it.
+	want := []string{"losetup --partscan /dev/loop7 " + out, "flush /dev/loop7", "losetup --detach /dev/loop7", "sync " + out}
+	if got := joinCalls(rec.calls); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("calls = %q, want %q", got, want)
 	}
 
 	// A caller-supplied passphrase is kept; an explicit firmware too.
 	cfg := assembleConfig()
 	cfg.Disk.Encryption.Password = "given"
 	cfg.Boot = &installer.BootConfig{Firmware: installer.BootFirmwareUEFI}
-	if _, err := Assemble(context.Background(), AssembleOptions{Config: cfg, Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc,
+	if _, err := Assemble(context.Background(), AssembleOptions{Config: cfg, Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, flush: rec.flush, syncImage: rec.sync,
 		install: func(_ context.Context, _ *logging.Logger, c *installer.Config) error { seen = c; return nil }}); err != nil {
 		t.Fatal(err)
 	}
@@ -100,12 +121,12 @@ func TestAssembleFailures(t *testing.T) {
 	}
 
 	rec := &fakeRunner{loop: "/dev/loop1", failOn: "--partscan"}
-	if _, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, install: noop}); !errors.As(err, &aerr) || aerr.Step != "attaching the image as a loop device" {
+	if _, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, flush: rec.flush, syncImage: rec.sync, install: noop}); !errors.As(err, &aerr) || aerr.Step != "attaching the image as a loop device" {
 		t.Errorf("losetup failure error = %v", err)
 	}
 	rec = &fakeRunner{failOn: "alloc"}
 	var lerr *LoopDeviceError
-	if _, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, install: noop}); !errors.As(err, &aerr) || aerr.Step != "allocating a loop device" || !errors.As(err, &lerr) {
+	if _, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, flush: rec.flush, syncImage: rec.sync, install: noop}); !errors.As(err, &aerr) || aerr.Step != "allocating a loop device" || !errors.As(err, &lerr) {
 		t.Errorf("loop allocation failure error = %v", err)
 	}
 	if len(rec.calls) != 0 {
@@ -115,18 +136,41 @@ func TestAssembleFailures(t *testing.T) {
 	// An install failure still detaches, and reports the install error.
 	rec = &fakeRunner{loop: "/dev/loop2"}
 	installErr := errors.New("install boom")
-	_, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc,
+	_, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, flush: rec.flush, syncImage: rec.sync,
 		install: func(context.Context, *logging.Logger, *installer.Config) error { return installErr }})
 	if !errors.Is(err, installErr) || !errors.As(err, &aerr) || aerr.Step != "installing onto the image" {
 		t.Errorf("install failure error = %v", err)
 	}
-	if len(rec.calls) != 2 || rec.calls[1][1] != "--detach" {
-		t.Errorf("loop device not detached after a failed install: %v", rec.calls)
+	want := []string{"losetup --partscan /dev/loop2 " + out, "flush /dev/loop2", "losetup --detach /dev/loop2"}
+	if got := joinCalls(rec.calls); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("failed install calls = %q, want %q (flush then detach, no sync)", got, want)
+	}
+
+	// A flush failure after a successful install still detaches, and is an error.
+	rec = &fakeRunner{loop: "/dev/loop4", failOn: "flush"}
+	if _, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, flush: rec.flush, syncImage: rec.sync, install: noop}); !errors.As(err, &aerr) || aerr.Step != "flushing the loop device" {
+		t.Errorf("flush failure error = %v", err)
+	}
+	if got := joinCalls(rec.calls); len(got) != 3 || got[2] != "losetup --detach /dev/loop4" {
+		t.Errorf("loop device not detached after a failed flush: %q", got)
+	}
+
+	// A flush failure after a failed install reports the install error.
+	rec = &fakeRunner{loop: "/dev/loop5", failOn: "flush"}
+	if _, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, flush: rec.flush, syncImage: rec.sync,
+		install: func(context.Context, *logging.Logger, *installer.Config) error { return installErr }}); !errors.Is(err, installErr) {
+		t.Errorf("install+flush failure error = %v", err)
+	}
+
+	// An image sync failure is an error.
+	rec = &fakeRunner{loop: "/dev/loop6", failOn: "sync"}
+	if _, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, flush: rec.flush, syncImage: rec.sync, install: noop}); !errors.As(err, &aerr) || aerr.Step != "syncing the image file" {
+		t.Errorf("sync failure error = %v", err)
 	}
 
 	// A detach failure after a successful install is an error.
 	rec = &fakeRunner{loop: "/dev/loop3", failOn: "--detach"}
-	if _, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, install: noop}); !errors.As(err, &aerr) || aerr.Step != "detaching the loop device" {
+	if _, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, flush: rec.flush, syncImage: rec.sync, install: noop}); !errors.As(err, &aerr) || aerr.Step != "detaching the loop device" {
 		t.Errorf("detach failure error = %v", err)
 	}
 
@@ -135,8 +179,59 @@ func TestAssembleFailures(t *testing.T) {
 	if err := os.WriteFile(blocker, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: filepath.Join(blocker, "x.img"), SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, install: noop}); !errors.As(err, &aerr) || aerr.Step != "creating the image file" {
+	if _, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: filepath.Join(blocker, "x.img"), SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, flush: rec.flush, syncImage: rec.sync, install: noop}); !errors.As(err, &aerr) || aerr.Step != "creating the image file" {
 		t.Errorf("unwritable image error = %v", err)
+	}
+}
+
+// joinCalls renders each recorded call as one space-joined string.
+func joinCalls(calls [][]string) []string {
+	out := make([]string, len(calls))
+	for i, c := range calls {
+		out[i] = strings.Join(c, " ")
+	}
+	return out
+}
+
+func TestFlushLoopDeviceAndSyncFileErrors(t *testing.T) {
+	var lerr *LoopDeviceError
+	if err := flushLoopDevice(filepath.Join(t.TempDir(), "missing")); !errors.As(err, &lerr) || !strings.HasPrefix(lerr.Op, "opening ") {
+		t.Errorf("missing loop device error = %v", err)
+	}
+	// A regular file fsyncs but answers BLKFLSBUF with ENOTTY.
+	notLoop := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notLoop, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := flushLoopDevice(notLoop); !errors.As(err, &lerr) || !strings.HasPrefix(lerr.Op, "dropping the buffers of ") {
+		t.Errorf("non-device flush error = %v", err)
+	}
+	if err := syncFile(notLoop); err != nil {
+		t.Errorf("syncFile = %v", err)
+	}
+	if err := syncFile(filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Error("syncFile of a missing file succeeded")
+	}
+}
+
+// TestNoHostWideSync keeps sync(2) out of the package: it waits on every
+// filesystem of the host and stalled TestAssembleFailures for 10 minutes.
+func TestNoHostWideSync(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(src), "unix."+"Sync(") || strings.Contains(string(src), "syscall."+"Sync(") {
+			t.Errorf("%s calls the host-wide sync(2); flush the device instead", f)
+		}
 	}
 }
 

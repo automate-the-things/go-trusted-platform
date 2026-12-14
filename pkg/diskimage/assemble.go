@@ -32,6 +32,44 @@ type AssembleOptions struct {
 	// allocateLoop returns the path of a free loop device whose node exists;
 	// nil means allocateLoopDevice against /dev/loop-control.
 	allocateLoop func() (string, error)
+	// flush writes the loop device's dirty pages through to the image
+	// before the detach; nil means flushLoopDevice. It flushes that one
+	// device, never the host: sync(2) waits on every filesystem and blocked
+	// a unit test for 10 minutes on a loaded CI host.
+	flush func(loop string) error
+	// syncImage makes the image file durable after the detach; nil means
+	// syncFile.
+	syncImage func(path string) error
+}
+
+// flushLoopDevice fsyncs the loop device (the loop driver passes the flush
+// on to the backing image file) and drops its buffer cache with BLKFLSBUF.
+func flushLoopDevice(loop string) error {
+	fd, err := unix.Open(loop, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return &LoopDeviceError{Op: "opening " + loop + " to flush it", Err: err}
+	}
+	defer unix.Close(fd)
+	if err := unix.Fsync(fd); err != nil {
+		return &LoopDeviceError{Op: "flushing " + loop, Err: err}
+	}
+	if err := unix.IoctlSetInt(fd, unix.BLKFLSBUF, 0); err != nil {
+		return &LoopDeviceError{Op: "dropping the buffers of " + loop, Err: err}
+	}
+	return nil
+}
+
+// syncFile fsyncs the file at path.
+func syncFile(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // loopControlPath is the loop-control device and loopMajor the loop block
@@ -120,6 +158,14 @@ func Assemble(ctx context.Context, opts AssembleOptions) (*AssembleResult, error
 	if allocateLoop == nil {
 		allocateLoop = func() (string, error) { return allocateLoopDevice(loopControlPath) }
 	}
+	flush := opts.flush
+	if flush == nil {
+		flush = flushLoopDevice
+	}
+	syncImage := opts.syncImage
+	if syncImage == nil {
+		syncImage = syncFile
+	}
 
 	cfg := opts.Config
 	cfg.Target = installer.InstallTargetImage
@@ -156,7 +202,10 @@ func Assemble(ctx context.Context, opts AssembleOptions) (*AssembleResult, error
 	cfg.Disk.Device = loop
 
 	installErr := install(ctx, logger, cfg)
-	unix.Sync()
+	flushErr := flush(loop)
+	if flushErr != nil && installErr != nil {
+		logger.Warn("[DISKIMAGE] failed to flush the loop device after a failed install", "loop", loop, "error", flushErr)
+	}
 	if _, err := run(ctx, "losetup", "--detach", loop); err != nil {
 		if installErr == nil {
 			return nil, &AssembleError{Step: "detaching the loop device", Err: err}
@@ -165,6 +214,12 @@ func Assemble(ctx context.Context, opts AssembleOptions) (*AssembleResult, error
 	}
 	if installErr != nil {
 		return nil, &AssembleError{Step: "installing onto the image", Err: installErr}
+	}
+	if flushErr != nil {
+		return nil, &AssembleError{Step: "flushing the loop device", Err: flushErr}
+	}
+	if err := syncImage(opts.Output); err != nil {
+		return nil, &AssembleError{Step: "syncing the image file", Err: err}
 	}
 	return &AssembleResult{Image: opts.Output, SizeBytes: size, LoopDevice: loop}, nil
 }
