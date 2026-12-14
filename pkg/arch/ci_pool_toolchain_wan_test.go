@@ -38,6 +38,16 @@ var toolchainWANGuards = []string{`[ -n "$HANDED_OVER" ]`, `[ -n "$IMAGE_REF" ]`
 // lets a pool runner build over a handed-over image.
 var toolchainWANHostedOnly = regexp.MustCompile(`\[ -n "\$(HANDED_OVER|IMAGE_REF)" \]\s*&&\s*\[ "\$RUNNER_ENVIRONMENT" = "?github-hosted"? \]`)
 
+// toolchainWANPreflightRunner is a runs-on that takes its runner from a
+// preflight output (runner_docker and its kin), which names the pool.
+const toolchainWANPreflightRunner = "needs.preflight.outputs.runner_"
+
+// toolchainWANPoolJob reports whether a job can run on the pool: a pool
+// label in its runs-on, or a runner the preflight chooses.
+func toolchainWANPoolJob(n yaml.Node, labels map[string]bool) bool {
+	return poolMayRun(n, labels) || strings.Contains(n.Value, toolchainWANPreflightRunner)
+}
+
 // toolchainWANBuildProblems lists the pool-reachable steps of a workflow that
 // build the toolchain image without the handed-over guard.
 func toolchainWANBuildProblems(file string, data []byte, labels map[string]bool) []string {
@@ -47,7 +57,7 @@ func toolchainWANBuildProblems(file string, data []byte, labels map[string]bool)
 	}
 	var problems []string
 	for name, job := range wf.Jobs {
-		if !poolMayRun(job.RunsOn, labels) {
+		if !toolchainWANPoolJob(job.RunsOn, labels) {
 			continue
 		}
 		for _, s := range job.Steps {
@@ -244,6 +254,10 @@ func TestCIPoolToolchainWANProblems(t *testing.T) {
 	hosted := []byte("jobs:\n  toolchain:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make docker-build-toolchain\n")
 	if got := toolchainWANBuildProblems("w", hosted, labels); len(got) != 0 {
 		t.Errorf("hosted job: got %v", got)
+	}
+	chosen := []byte("jobs:\n  lint:\n    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}\n    steps:\n      - run: make docker-build-toolchain\n")
+	if got := toolchainWANBuildProblems("w", chosen, labels); len(got) != 1 {
+		t.Errorf("preflight-chosen runner: got %v, want 1 problem", got)
 	}
 	off := []byte("jobs:\n  lint:\n    runs-on: [self-hosted, pool]\n    steps:\n      - if: runner.environment == 'github-hosted'\n        run: make docker-build-toolchain\n")
 	if got := toolchainWANBuildProblems("w", off, labels); len(got) != 0 {
