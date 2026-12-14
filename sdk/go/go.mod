@@ -2,6 +2,8 @@ module github.com/jeremyhahn/go-trusted-platform/sdk/go
 
 go 1.27.4
 
+toolchain go1.27.5
+
 require (
 	github.com/google/go-tpm v0.9.8
 	github.com/jeremyhahn/go-codec v1.5.1-alpha // held: v1.5.0-alpha is not in the module cache and cannot be fetched offline in #933; go-quicbaas, go-xkms and go-qrdb (every cached tag) still require v1.4.0
@@ -97,7 +99,7 @@ require (
 	github.com/getsentry/sentry-go v0.43.0 // indirect
 	github.com/gin-contrib/sse v1.1.1 // indirect
 	github.com/gin-gonic/gin v1.12.0 // indirect
-	github.com/go-chi/chi/v5 v5.3.0 // indirect
+	github.com/go-chi/chi/v5 v5.5.0 // indirect
 	github.com/go-jose/go-jose/v4 v4.1.9 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
