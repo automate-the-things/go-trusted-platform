@@ -88,11 +88,11 @@ The included [Makefile](Makefile) provides automated builds on 64-bit x86 Debian
     # Initialize the build environment
     make init
 
-    # Build platform binaries and web ui
-    make build build-public-html
+    # Build platform binaries
+    make build
 
-    # Build static binaries and web ui
-    make build-static build-public-html
+    # Build static binaries
+    make build-static
 
     # Build platform binaries, docker images, and ISOs
     make release-local
