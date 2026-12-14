@@ -26,6 +26,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -509,4 +510,55 @@ func TestBuildVPNControlPlaneOn(t *testing.T) {
 		old.ListError = errors.New("old store gone")
 		assert.NotNil(t, buildVPNControlPlaneOn(ctx, old, logger))
 	})
+}
+
+// stalledVPNStorage is an old platform store whose List waits until its
+// context ends, as a partitioned store does.
+type stalledVPNStorage struct {
+	*vpnSDKStorage
+}
+
+func (s *stalledVPNStorage) List(ctx context.Context, _ string, _ uint64, _ string, _ uint64) ([]*service.Entity, string, error) {
+	<-ctx.Done()
+	return nil, "", ctx.Err()
+}
+
+func TestBuildVPNControlPlaneOn_BoundsTheReadBack(t *testing.T) {
+	saved := vpnReadBackTimeout
+	vpnReadBackTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { vpnReadBackTimeout = saved })
+	store, _ := vpntest.NewKVStore()
+	old := &stalledVPNStorage{newVPNSDKStorage(t, &vpnFakeSDK{store: store})}
+
+	done := make(chan *vpn.Service, 1)
+	go func() { done <- buildVPNControlPlaneOn(context.Background(), old, logging.DefaultLogger()) }()
+	select {
+	case controlPlane := <-done:
+		assert.Nil(t, controlPlane, "a read-back that runs out of time leaves the control plane off")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the read-back of a stalled store hung the build")
+	}
+}
+
+func TestBuildVPNControlPlaneOn_OldLeasesSharingAWireGuardKey(t *testing.T) {
+	ctx := context.Background()
+	store, _ := vpntest.NewKVStore()
+	old := newVPNSDKStorage(t, &vpnFakeSDK{store: store})
+	// Two leases of one device with one key (a reconnect under a new lease
+	// ID before the old lease expired), written before the indexed DAO.
+	key := `"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="`
+	for id, lease := range map[uint64]string{
+		71: `{"id":71,"lease_id":"l-1","gateway_id":"gw-1","tenant_id":"acme","device_id":"laptop-1","address":"100.64.0.7/32","data_plane":"wireguard","wireguard_public_key":` + key + `,"issued_at":"2026-12-01T00:00:00Z","expires_at":"2026-12-01T08:00:00Z"}`,
+		72: `{"id":72,"lease_id":"l-2","gateway_id":"gw-1","tenant_id":"acme","device_id":"laptop-1","address":"100.64.0.8/32","data_plane":"wireguard","wireguard_public_key":` + key + `,"issued_at":"2026-12-01T01:00:00Z","expires_at":"2026-12-01T09:00:00Z"}`,
+	} {
+		old.SetData("VPNLease", id, []byte(lease))
+	}
+
+	controlPlane := buildVPNControlPlaneOn(ctx, old, logging.DefaultLogger())
+	require.NotNil(t, controlPlane, "leases that share a key never turn the control plane off")
+	for _, k := range []string{"VPNLease/71", "VPNLease/72"} {
+		_, err := store.Get(ctx, k)
+		assert.NoError(t, err, "%s is read back", k)
+	}
+	assert.NotNil(t, buildVPNControlPlaneOn(ctx, old, logging.DefaultLogger()), "and the next start builds too")
 }
