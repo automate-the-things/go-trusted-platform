@@ -413,10 +413,28 @@ CMD ["bash"]
 # in the runner). IT_BUILD_TAGS is the tag set the Makefile passes the runner,
 # and GOFLAGS and GOWORK are compose.yaml's integration environment: the cache
 # entries a leg finds are the ones its own build asks for only when both match.
+#
+# A fresh builder (CI makes one per run) starts with an empty cache mount, and
+# BuildKit exports no cache mount through --cache-to. The itgocache build
+# context seeds it: docker-build-it passes IT_GOCACHE_CONTEXT, a directory of
+# Go build cache entries (CI restores one with actions/cache, keyed on go.sum
+# and the Go version), as `--build-context itgocache=<dir>`, and the RUN copies
+# it into an empty mount. Without it this empty stage is the context, so a
+# local build is unchanged. The warm run deletes the entries it did not use.
+# The stage holds one file, not none, so the bind mount never sources an empty
+# rootfs; a seed is a Go build cache only when it has the cache's README.
+FROM scratch AS itgocache
+COPY go.sum /no-seed
+
 FROM integration AS integration-legs
 ARG IT_BUILD_TAGS
 RUN --mount=type=cache,id=go-trusted-platform-it-gocache,target=/buildcache,sharing=locked \
+    --mount=type=bind,from=itgocache,target=/seedcache \
     set -eu; \
     : "${IT_BUILD_TAGS:?pass the Makefile TEST_BUILD_TAGS: make docker-build-it}"; \
+    if [ -z "$(ls -A /buildcache)" ] && [ -f /seedcache/README ]; then \
+      echo "=== Seeding the build cache from the itgocache context: $(du -sh /seedcache | cut -f1) ==="; \
+      cp -a /seedcache/. /buildcache/; \
+    fi; \
     GOFLAGS="-mod=readonly -buildvcs=false" GOWORK=off \
       bash build/docker/devcontainer/run-integration-tests.sh warm "${IT_BUILD_TAGS}" /buildcache

@@ -5,6 +5,7 @@
   import StatusBar from '../components/StatusBar.svelte';
   import InvitationDetails from './InvitationDetails.svelte';
   import Registry from './Registry.svelte';
+  import EABCredentials from './EABCredentials.svelte';
   import Unavailable from './Unavailable.svelte';
   import { nav } from '../stores/nav.svelte';
   import { onMount } from 'svelte';
@@ -19,6 +20,8 @@
   <main class="content">
     {#if nav.active === 'Registry'}
       <Registry />
+    {:else if nav.active === 'EAB Credentials'}
+      <EABCredentials />
     {:else if nav.active !== 'Dashboard'}
       <Unavailable name={nav.active} />
     {:else}

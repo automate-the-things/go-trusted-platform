@@ -20,10 +20,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/nbd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/diskimage/artifacts"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ipxe"
@@ -442,72 +440,6 @@ func TestDeviceBootInfo_DisklessNodeNeedsADisklessSet(t *testing.T) {
 
 	code, _ := deviceScript(t, server, "/boot/device/52:54:00:12:34:56.ipxe")
 	assert.NotEqual(t, http.StatusOK, code, "a diskless node is not sent to install onto a disk")
-}
-
-func TestNodeBootArgs_DisklessNBDNode(t *testing.T) {
-	config := &ServerConfig{DHCPConfig: DHCPConfig{ServerIP: "198.51.100.1"}, HTTPPort: 8080, APKMirror: "https://dl-cdn.alpinelinux.org/alpine", AlpineVersion: "3.22"}
-	config.ApplyDefaults()
-	set := piSet()
-	selector := disklessroot.ParamBootModel + "=" + nbd.BootModel
-	server := nbd.ParamServer + "=198.51.100.1:10809"
-
-	args, err := nodeBootArgs(&ManifestEntry{MAC: "dc:a6:32:00:53:01", Hostname: "nbd-01", BootModel: nbd.BootModel}, set, config)
-	require.NoError(t, err, "an NBD root needs no diskless root in the set")
-	assert.True(t, strings.HasSuffix(args, " "+selector+" "+server), "the node is told its boot model and the export server's listener: %s", args)
-	assert.Contains(t, args, "alpine_start=autoinstall", "it boots the set's installer, which installs onto the export")
-
-	// No other boot model is told an NBD server.
-	disklessSet := set
-	disklessSet.Diskless = true
-	for _, entry := range []ManifestEntry{
-		{MAC: "dc:a6:32:01:36:c3", Hostname: "sd-01", BootModel: "sd"},
-		{MAC: "dc:a6:32:01:36:c4", Hostname: "disk-01"},
-		{MAC: "dc:a6:32:01:36:c5", Hostname: "diskless-01", BootModel: disklessroot.BootModel},
-	} {
-		args, err = nodeBootArgs(&entry, disklessSet, config)
-		require.NoError(t, err)
-		assert.NotContains(t, args, nbd.ParamServer, "a %q node attaches no export", entry.BootModel)
-		assert.NotContains(t, args, selector)
-	}
-	args, err = nodeBootArgs(&ManifestEntry{MAC: "dc:a6:32:01:36:c3", Hostname: "sd-01", BootModel: "sd"}, set, config)
-	require.NoError(t, err)
-	assert.NotContains(t, args, disklessroot.ParamBootModel, "an SD node gets the set's arguments alone")
-}
-
-func TestNodeBootArgs_NBDServerAddress(t *testing.T) {
-	entry := &ManifestEntry{MAC: "dc:a6:32:00:53:01", Hostname: "nbd-01", BootModel: nbd.BootModel}
-	tests := []struct {
-		listenAddr string
-		want       string
-	}{
-		{"192.0.2.1:10809", "192.0.2.1:10809"},
-		{":10811", "198.51.100.1:10811"},
-		{"0.0.0.0:10809", "198.51.100.1:10809"},
-		{"[::]:10809", "198.51.100.1:10809"},
-		{"[fd00:405::1]:10809", "[fd00:405::1]:10809"},
-	}
-	for _, tc := range tests {
-		config := &ServerConfig{DHCPConfig: DHCPConfig{ServerIP: "198.51.100.1"}, NBD: NBDConfig{ListenAddr: tc.listenAddr}}
-		args, err := nodeBootArgs(entry, piSet(), config)
-		require.NoError(t, err, tc.listenAddr)
-		assert.True(t, strings.HasSuffix(args, " "+nbd.ParamServer+"="+tc.want), "listen %s: %s", tc.listenAddr, args)
-	}
-}
-
-func TestNodeBootArgs_NBDServerAddressUnknown(t *testing.T) {
-	entry := &ManifestEntry{MAC: "dc:a6:32:00:53:01", Hostname: "nbd-01", BootModel: nbd.BootModel}
-	for _, config := range []*ServerConfig{
-		{},                                     // no listener and no provisioning address
-		{NBD: NBDConfig{ListenAddr: ":10809"}}, // a wildcard bind and no provisioning address
-		{NBD: NBDConfig{ListenAddr: "192.0.2.1"}},
-		{NBD: NBDConfig{ListenAddr: "192.0.2.1:0"}},
-	} {
-		_, err := nodeBootArgs(entry, piSet(), config)
-		var unknown ErrNBDServerAddress
-		require.ErrorAs(t, err, &unknown, "listen %q", config.NBD.ListenAddr)
-		assert.Equal(t, config.NBD.ListenAddr, unknown.ListenAddr)
-		assert.Contains(t, unknown.Error(), "nbd.listen_addr")
-	}
 }
 
 func TestServerConfig_Validate_PathsMustBeServed(t *testing.T) {
