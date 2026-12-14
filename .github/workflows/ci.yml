@@ -3326,6 +3326,24 @@ jobs:
       - name: Name the integration image
         run: echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"
 
+      # #3146: the keys this tag hashed, recorded for release.yml on main.
+      # APT_REFRESH follows Debian's live indexes, so a tag cut later cannot
+      # re-read it; the release downloads ci-it-keys from main's run of the
+      # tagged commit and names this very image (release-assets.sh it-keys).
+      - name: Record the integration image keys for a release
+        if: github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        run: printf 'APK_INDEX_SUM=%s\nAPT_REFRESH=%s\nIT_IMAGE=%s\n' "$APK_INDEX_SUM" "$APT_REFRESH" "$IT_IMAGE" > "$RUNNER_TEMP/ci-it-keys.env"
+
+      - name: Upload the integration image keys
+        if: github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ci-it-keys
+          path: ${{ runner.temp }}/ci-it-keys.env
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
+
       # #3026 slice 1: main's build of this content hash, pulled from ghcr.io
       # (`it:<hash>-main`, which publish-integration-image pushes), so the
       # lease step below finds it and builds only on a miss. On a proven
