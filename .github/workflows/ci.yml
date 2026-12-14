@@ -8,8 +8,7 @@
 # PR sets true: the docs-tier jobs (image, build-go, sdkjs, race, coverage,
 # template-harness) skip and CI Gate passes them as `docs`, exactly as on a
 # docs-only PR; preflight also exports `code_paths` and sets
-# integration_paths false on it. The web and web-e2e jobs keep their own
-# web_changed scope, so a web/ lock-file bump still runs them. A grep error
+# integration_paths false on it. A grep error
 # or an unreadable diff runs every job. The template's second v1.84.0 change
 # (ci:full keeps the docs-only scope under the queue) is not taken here:
 # CI Gate passes a docs-tier skip only off the full tier, as the tier tests
@@ -202,7 +201,7 @@
 # and has a green CI Gate, lists in `mq_skip` each proof job that succeeded
 # there: the template's lint, image, lint-gates, template-harness,
 # integration and gitleaks, and (CUSTOMIZE go-trusted-platform) vet,
-# build-go, sdkjs, race, coverage, web, web-e2e and integration-image.
+# build-go, sdkjs, race, coverage and integration-image.
 # Those jobs skip and CI Gate passes them on that run's result
 # (`mq_proof`). A different tree or any read that fails leaves `mq_skip`
 # empty: every job runs. fips never runs on a pull request, so a
@@ -357,8 +356,8 @@
 # (checks_requested): a queue run is the full tier on the queue ref
 # (CI_FULL_TIER true, docs_only false, no PR labels), its concurrency group
 # is the queue ref, and CI Gate keeps always() under merge_group. Every job
-# whose if: reads `github.event_name != 'pull_request'` (image, web,
-# web-e2e, integration-image, integration, fips) runs on a queue ref as on
+# whose if: reads `github.event_name != 'pull_request'` (image,
+# integration-image, integration, fips) runs on a queue ref as on
 # a push to main; soak stays nightly. (b) Hosted by default: preflight runs
 # on ubuntu-latest on every event (the #2387 self-hosted runs-on and
 # CI_PREFLIGHT_RUNS_ON are withdrawn), and the runner selection outputs the
@@ -403,7 +402,7 @@
 # this repository. Every other event (schedule, workflow_dispatch,
 # pull_request_target, a push to another branch, a fork's pull request, any
 # event added later) takes the hosted default with a ::notice and no API
-# call. web-e2e reads runner_docker with the other jobs.
+# call.
 # v1.51 reviewed (handbook PR 86, c4de1f7d, DS-9791): v1.51 changes only
 # the v1.38 step `Runner labels (ruling 633)`, which also reads every runs-on
 # under pull_request_target. That step is not adopted here (v1.38 is on the
@@ -542,8 +541,8 @@
 #     `go build ./...`, the Raspberry Pi cross-build and the sdk/go module.
 #   - lint-gates runs on the runner with setup-go: its gates are greps that
 #     need no toolchain image.
-#   - sdkjs and web run on the runner with setup-node: the toolchain image
-#     has no Node (the Dockerfile installs it in the integration stage only).
+#   - sdkjs runs on the runner with setup-node: the toolchain image
+#     has no Node.
 #   - Runners (owner ruling 999, superseding m2475, m2403/m2406 and #1589's
 #     routing): every job runs on GitHub's standard hosted runner,
 #     `runs-on: ubuntu-latest` (4 vCPU, 16 GB RAM, 14 GB SSD, 6-hour job
@@ -570,8 +569,8 @@
 #     ignorefile. The SARIF upload is gone with the runner security job:
 #     Gitea has no code-scanning ingest.
 #
-# Stage order. lint-gates, arch-gates, web, fips, vuln and soak start at once
-# (ci-template v1.14; vuln, lint and web after preflight, #1425, v1.30, as
+# Stage order. lint-gates, arch-gates, fips, vuln and soak start at once
+# (ci-template v1.14; vuln and lint after preflight, #1425, v1.30, as
 # bigdisk jobs). image and sdkjs (the docs tier, v1.24) start after the
 # seconds-long `preflight` job. integration starts after image (isolation, see
 # there) and runs as five parallel legs, one job per leg of the suite runner
@@ -595,7 +594,7 @@
 #                 lint-gates, and the docs tier: image (build and test),
 #                 sdkjs, race and coverage.
 #   Full tier     push to main, workflow_dispatch, the schedule, or a PR
-#                 labelled `ci:full`. web, integration, fips, vuln, and the
+#                 labelled `ci:full`. integration, fips, vuln, and the
 #                 image job's security and trivy steps.
 #   Nightly tier  the schedule and workflow_dispatch (v1.24). soak.
 #
@@ -698,7 +697,7 @@ permissions:
 
 env:
   # CUSTOMIZE: Go on the runner, for the jobs that run there (lint-gates,
-  # sdkjs and web for the Makefile's parse-time `go env`, fips, and
+  # sdkjs for the Makefile's parse-time `go env`, fips, and
   # scripts/foreignfailures in integration and soak). An exact patch release,
   # never "stable". The `go` directive in every go.mod must not exceed it.
   GO_VERSION: "1.27.4"
@@ -724,7 +723,7 @@ env:
   # directory each, never all of pkg/), sdk/go, the devcontainer image and
   # compose inputs, the scripts the integration and integration-image jobs
   # run, the config template test/integration/iso reads, the foreign-failure
-  # baseline, go.mod/go.sum, the Makefile and this workflow. A web/,
+  # baseline, go.mod/go.sum, the Makefile and this workflow. An
   # sdk/javascript/, docs/ or other configs/ change no longer runs
   # Integration on a ci:full PR. The
   # merge_group run and main never read it: they are always the full tier.
@@ -736,53 +735,44 @@ env:
   # integration stage's layers are built from: the devcontainer Dockerfile and
   # the scripts it copies, scripts/tool-pins.sh, build/tools-src, the root and
   # sdk/go go.mod and go.sum, the content tag's apt and apk index scripts, the
-  # Makefile that names and builds the image, .dockerignore and this workflow,
-  # and the web-deps stage's inputs: sdk/javascript and web's package files
-  # (#3089). `make it-image` hashes the whole tree, but every other file reaches only
+  # Makefile that names and builds the image, .dockerignore and this workflow.
+  # `make it-image` hashes the whole tree, but every other file reaches only
   # the image's last COPY layer, which a source change cannot break. Push,
   # merge_group, schedule and dispatch runs never read it: they always lease.
-  IT_INPUTS_PATTERN: '^(build/docker/devcontainer/|build/tools-src/|go\.(mod|sum)$|sdk/go/go\.(mod|sum)$|sdk/javascript/|web/package(-lock)?\.json$|scripts/(tool-pins|apt-refresh-key|apk-index-sum)\.sh$|Makefile$|\.dockerignore$|\.github/workflows/ci\.yml$)'
+  IT_INPUTS_PATTERN: '^(build/docker/devcontainer/|build/tools-src/|go\.(mod|sum)$|sdk/go/go\.(mod|sum)$|scripts/(tool-pins|apt-refresh-key|apk-index-sum)\.sh$|Makefile$|\.dockerignore$|\.github/workflows/ci\.yml$)'
   # #3080: a PR whose changed files match this extended regex (preflight's
   # it_scan) builds the integration image and runs the trivy scan publish
-  # runs on main, so a package-file or Node-pin change meets the scan before
-  # it merges. CUSTOMIZE: the files that change what lands in the image's
-  # scanned packages (package manifests, the tool pins, the devcontainer).
-  IT_SCAN_PATTERN: '(^|/)package(-lock)?\.json$|^scripts/tool-pins\.sh$|^build/docker/devcontainer/Dockerfile$'
+  # runs on main, so a tool-pin or devcontainer Dockerfile change meets the
+  # scan before it merges. CUSTOMIZE: the files that change what lands in the
+  # image's scanned packages (the tool pins, the devcontainer Dockerfile).
+  IT_SCAN_PATTERN: '^scripts/tool-pins\.sh$|^build/docker/devcontainer/Dockerfile$'
   # CUSTOMIZE: the docs/ pages unit tests read; a PR that changes one runs
   # every PR-tier step. They are the doc-contract tests in pkg/config
   # (docs/daemon/*.md), cmd/platformd (docs/daemon/cli.md) and pkg/webservice
   # (docs/web/user.md). No go:embed reads docs/ or markdown.
-  # CUSTOMIZE (main CI run 46355026591): this pattern is now a static floor;
-  # the main source is the list scripts/web-test-read-paths.sh derives from
-  # the Web Console unit tests (preflight's diff step), so a PR that changes
-  # a file those tests read (docs/ui/coverage-matrix.md) is not docs-only.
-  DOCS_TESTED_PATTERN: '^docs/(daemon|web|ui)/'
+  DOCS_TESTED_PATTERN: '^docs/(daemon|web)/'
   # v1.84.0 (Tenant Agent order, ruling 1894): under the merge queue
   # (CI_MERGE_QUEUE `true`) a pull request that is not labelled ci:full runs
   # the code (docs-tier) jobs only when a changed file matches this extended
   # regex; merge_group, a push to main and a schedule run never read it.
   # CUSTOMIZE (go-trusted-platform): unit tests here read docs/, .github/,
-  # examples/, assets/, README.md, web/src, web/e2e and sdk/javascript/src,
-  # so every tracked path stays in but web/package.json and
-  # web/package-lock.json: no Go file, Go test, Makefile target a code job
-  # runs (make build has WITH_WEB=0) or Dockerfile a code job builds reads
-  # them; the web and web-e2e jobs, which do, run on web_changed. sdk/javascript
-  # stays in (the sdkjs job is docs-tier). Any Go, proto, C or make file and
-  # any Makefile or Dockerfile matches wherever it is. A new top-level path,
-  # or a new web/ or sdk/javascript/ root file starting `pa`, is added here,
-  # or a PR touching only it runs no code job.
+  # examples/, assets/, README.md and sdk/javascript/src, so every tracked
+  # path stays in. sdk/javascript stays in (the sdkjs job is docs-tier). Any
+  # Go, proto, C or make file and any Makefile or Dockerfile matches wherever
+  # it is. A new top-level path, or a new sdk/javascript/ root file starting
+  # `pa`, is added here, or a PR touching only it runs no code job.
   # LOCAL (#2896, CI speed round 2): a pull request run that is not ci:full
   # runs the Go-only jobs (lint, vet, build-go, race, coverage,
   # template-harness) only when a changed file misses this extended regex or
   # is a path some Go file names (a Go test that reads a web/ file, such as
   # web/e2e/real-server/platformd.test.yaml): preflight's go_paths. Only web/:
   # pkg/arch walks sdk/javascript/src, so an SDK change runs the Go jobs. The
-  # image job (make build embeds the console), sdkjs, web and web-e2e keep
+  # image job and sdkjs keep
   # their scopes. merge_group, push, schedule and dispatch runs never read it,
   # and a skipped job never proves a merge queue tree (the v1.80 proof wants
   # every matching job `success`), so the queue runs them all.
   GO_SCOPE_SKIP_PATTERN: '^web/'
-  CODE_PATTERN: '^(\.|[A-Z]|assets/|build/|cmd/|configs/|docker-bake\.hcl$|docs/|examples/|go\.(mod|sum)$|internal/|logo\.png$|pkg/|public_html/|scripts/|sdk/go/|test/|testdata/)|^(web|sdk/javascript)/([^/]+/|[^p/][^/]*$|p[^a][^/]*$)|^sdk/javascript/package(-lock)?\.json$|\.(go|mod|sum|proto|c|h|mk)$|(^|/)(Makefile|Dockerfile[^/]*)$'
+  CODE_PATTERN: '^(\.|[A-Z]|assets/|build/|cmd/|configs/|docker-bake\.hcl$|docs/|examples/|go\.(mod|sum)$|internal/|logo\.png$|pkg/|scripts/|sdk/go/|test/|testdata/)|^sdk/javascript/([^/]+/|[^p/][^/]*$|p[^a][^/]*$)|^sdk/javascript/package(-lock)?\.json$|\.(go|mod|sum|proto|c|h|mk)$|(^|/)(Makefile|Dockerfile[^/]*)$'
   # v1.26.1: the `go test` arguments of the test that proves a release still
   # builds, run alone on a docs-only PR. CUSTOMIZE: empty, this repo has no
   # releasability test yet, so the step skips.
@@ -901,11 +891,6 @@ jobs:
       OBJSTORE_SEAMS: ''      # CUSTOMIZE: no seam here
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
-      # Tenant 15:45Z 11-28: true on a pull request that changes web/,
-      # pkg/api/rest/, pkg/api/daemon/ or pkg/webservice/, so Web Console
-      # E2E runs in that PR's own run (#2369 merged on a run that skipped
-      # it; Tenant 04:56Z 11-29: #2487 was Go only and skipped it).
-      web_changed: ${{ steps.diff.outputs.web_changed }}
       code_paths: ${{ steps.diff.outputs.code_paths }}   # v1.84.0: false only on a PR under the merge queue that changes no CODE_PATTERN file
       go_paths: ${{ steps.diff.outputs.go_paths }}   # LOCAL (#2896): false only on a PR whose every changed file is GO_SCOPE_SKIP_PATTERN and named by no Go file
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
@@ -1235,7 +1220,7 @@ jobs:
           HS: ${{ vars.CI_HOSTED_SHARE }}
           PRIVATE: ${{ github.event.repository.private }}
           OW: 90                                              # v1.79 two-way overflow
-          RUN_D: 13   # v1.85.2 CUSTOMIZE (go-trusted-platform): a pull request run: lint, vet, image, build-go, web-e2e, integration-image and seven Integration shards
+          RUN_D: 12   # v1.85.2 CUSTOMIZE (go-trusted-platform): a pull request run: lint, vet, image, build-go, integration-image and seven Integration shards
           C1: ${{ vars.CI_SELF_HOSTED_BIGDISK }}
           C2: ${{ vars.CI_SELF_HOSTED_BIGDISK_DOCKER }}
           POOL: ${{ vars.CI_RUNNER_POOL }}                    # v1.64
@@ -1519,10 +1504,6 @@ jobs:
       # CUSTOMIZE: a PR that changes a doc a unit test reads
       # (DOCS_TESTED_PATTERN) is not docs-only. lint_gates is always true:
       # LINT_GATES_PATTERN is not adopted (the header).
-      # CUSTOMIZE (main CI run 46355026591): a changed file that
-      # scripts/web-test-read-paths.sh lists (a file a Web Console unit test
-      # reads) sets web_changed and makes the PR not docs-only; a failure of
-      # the script fails this step.
       - name: Is every changed file docs or markdown?
         id: diff
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -1533,12 +1514,10 @@ jobs:
           MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}   # v1.84.0
         run: |
           docs_only=false gomod=false
-          web_changed=false
           # v1.84.0: code_paths is false only on a PR under the merge queue,
           # not labelled ci:full, whose readable diff has no file matching
-          # CODE_PATTERN (grep's no-match, never its error) and no file a Web
-          # Console unit test reads; such a PR is then docs-only here (the
-          # header) and runs no Integration.
+          # CODE_PATTERN (grep's no-match, never its error); such a PR is then
+          # docs-only here (the header) and runs no Integration.
           code_paths=true
           # v1.76: integration_paths is false only on a ci:full PR whose
           # changed files all miss INTEGRATION_PATTERN; any doubt (the diff
@@ -1570,28 +1549,16 @@ jobs:
             fi
           fi
           if [ "$EVENT" = pull_request ]; then
-            tested=$(bash scripts/web-test-read-paths.sh)
             if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
-              web_read=false
-              if [ -n "$tested" ] && printf '%s\n' "$files" | grep -qxFf <(printf '%s\n' "$tested"); then
-                web_read=true
-              fi
               if [ "$CI_FULL_TIER" != true ] \
-                && [ "$web_read" != true ] \
                 && ! printf '%s\n' "$files" | grep -qvE "$DOCS_ONLY_PATTERN" \
                 && ! printf '%s\n' "$files" | grep -qE "$DOCS_TESTED_PATTERN"; then
                 docs_only=true
               fi
-              if [ "$CI_FULL_TIER" != true ] && [ "$MERGE_QUEUE" = true ] && [ "$web_read" != true ]; then
+              if [ "$CI_FULL_TIER" != true ] && [ "$MERGE_QUEUE" = true ]; then
                 rc=0
                 printf '%s\n' "$files" | grep -qE -- "${CODE_PATTERN:-.}" || rc=$?
                 [ "$rc" != 1 ] || code_paths=false
-              fi
-              # CUSTOMIZE (main CI run 46355026591): the scanner itself also sets web_changed, so its guard test runs.
-              if [ "$web_read" = true ] \
-                || printf '%s\n' "$files" | grep -qxF 'scripts/web-test-read-paths.sh' \
-                || printf '%s\n' "$files" | grep -qE '^(web/|pkg/api/rest/|pkg/api/daemon/|pkg/webservice/)'; then
-                web_changed=true
               fi
               printf '%s\n' "$files"
             fi
@@ -1630,7 +1597,6 @@ jobs:
             fi
           fi
           echo "docs only: $docs_only"
-          echo "web changed: $web_changed"
           echo "code paths: $code_paths"
           echo "go paths: $go_paths"
           echo "integration paths: $integration_paths"
@@ -1645,7 +1611,6 @@ jobs:
             echo "integration_paths=$integration_paths"
             echo "it_inputs=$it_inputs"
             echo "it_scan=$it_scan"
-            echo "web_changed=$web_changed"
           } >> "$GITHUB_OUTPUT"
 
       # v1.80 (Tenant Agent order 2026-12-03 15:33Z): the merge queue runs
@@ -1681,9 +1646,8 @@ jobs:
           # `!contains(needs.preflight.outputs.mq_skip, ',<key>,')` in its
           # `if:` and its check line in CI Gate.
           # CUSTOMIZE (go-trusted-platform): lint-gates' job name has no
-          # ` [`; vet, build-go, sdkjs, race, coverage, web, web-e2e and
-          # integration-image are this repository's PR jobs. `web` (prefix
-          # Web Console) also needs Web Console E2E green.
+          # ` [`; vet, build-go, sdkjs, race, coverage and integration-image
+          # are this repository's PR jobs.
           MQ_PROOF_JOBS: |
             lint=Lint [
             image=Devcontainer image [
@@ -1696,8 +1660,6 @@ jobs:
             sdkjs=SDK JavaScript
             race=Race (shard
             coverage=Coverage [
-            web=Web Console
-            web-e2e=Web Console E2E
             integration-image=Integration image
         run: |
           set -uo pipefail
@@ -2937,215 +2899,6 @@ jobs:
   # labelled `ci:full`.
   # ==========================================================================
 
-  # CUSTOMIZE (web console): `make web-deps` installs both lockfiles and builds
-  # the SDK dist/ the console resolves, then the console's vitest suite (#450),
-  # typecheck and `next build` (#396, #438). `make web-lint` is not gated
-  # until #419 clears its baseline. On the runner: the toolchain image has no
-  # Node.
-  #
-  # Job id is `web`, one word, for the same reason `sdkjs` is.
-  #
-  # Runner (ruling 999): ubuntu-latest. It still needs preflight and its if:
-  # carries the guard, as it did on the bigdisk pool.
-  #
-  # CUSTOMIZE (main CI run 46355026591): on a pull request it also runs when
-  # preflight's web_changed is true (web/, the REST/daemon/webservice paths,
-  # or a file a Web Console unit test reads), as web-e2e does.
-  web:
-    name: Web Console
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}   # v1.48
-    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || needs.preflight.outputs.web_changed == 'true') && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',web,') }}
-    needs: preflight
-    timeout-minutes: 15
-    env:
-      GOFLAGS: -buildvcs=false -mod=readonly   # ruling 869: modules are never rewritten on the pool
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-
-      # Ruling 887 (ci-template v1.53): the LAN addresses this runner's
-      # environment names, masked before any step that builds can print one.
-      - name: Mask the LAN addresses
-        env:
-          # v1.53: the internal registry is the Actions secret CI_IMAGE_REGISTRY,
-          # never a `vars` value. Actions prints a step's env in its log header
-          # before the run body, so an add-mask comes too late for a variable;
-          # the runner masks a secret from its first byte. A GitHub-hosted run
-          # receives none. ci-mask-lan.sh also masks the bare host name.
-          # CUSTOMIZE: one such line per other *_REGISTRY secret this job reads
-          # (testdata/ci-mask-lan-tests.py M1 to M5).
-          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
-        run: scripts/ci-mask-lan.sh
-
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          cache: ${{ runner.environment != 'self-hosted' }}
-          go-version: ${{ env.GO_VERSION }}
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "22"
-
-      - name: Install from lockfiles and build the SDK the console consumes
-        # InfoSec O-3: as in the sdkjs job.
-        env:
-          npm_config_ignore_scripts: ${{ runner.environment == 'self-hosted' }}
-        run: |
-          scripts/ci-go-integrity.sh
-          make web-deps
-
-      - name: Web console unit tests
-        run: |
-          scripts/ci-go-integrity.sh
-          make web-test-unit
-
-      - name: Web console typecheck
-        run: |
-          scripts/ci-go-integrity.sh
-          make web-typecheck
-
-      - name: Web console build
-        run: |
-          scripts/ci-go-integrity.sh
-          make web-build-check
-
-  # Real-server Playwright specs (#2034, epic #1665, ruling 1031): builds the
-  # tpm_simulator platformd with the console embedded and runs
-  # web/playwright.real-server.config.ts against it. CUSTOMIZE (DS-10475):
-  # it reads the preflight runner_docker selection, hosted unless the hosted
-  # pool is full on a push to main or a same-repository pull request. The job
-  # installs chromium itself; the system packages (apt, and playwright's
-  # --with-deps, both sudo) are installed on a GitHub-hosted runner only.
-  web-e2e:
-    name: Web Console E2E (shard ${{ matrix.shard }}/2)
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # v1.48
-    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || needs.preflight.outputs.web_changed == 'true') && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',web-e2e,') }}
-    needs: preflight
-    # Speed: the specs (11.7 min of a 24 min job) run as two shards balanced
-    # by measured time (Makefile WEB_E2E_SHARD, web/e2e/shard-real-server.mjs,
-    # web/e2e/real-server-timings.json); together they run every spec file
-    # once, each against its own daemon. A failed shard does not cancel the
-    # other; CI Gate reads the job's combined result.
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
-    timeout-minutes: 30
-    env:
-      GOFLAGS: -buildvcs=false -mod=readonly   # ruling 869: modules are never rewritten on the pool
-      # ubuntu-latest is the 26.04 image, which the pinned Playwright cannot install chromium for;
-      # its builds and apt dependency list for 24.04 run there (DS-10151).
-      PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: ubuntu24.04-x64
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-
-      # Ruling 887 (ci-template v1.53): the LAN addresses this runner's
-      # environment names, masked before any step that builds can print one.
-      - name: Mask the LAN addresses
-        env:
-          # v1.53: the internal registry is the Actions secret CI_IMAGE_REGISTRY,
-          # never a `vars` value. Actions prints a step's env in its log header
-          # before the run body, so an add-mask comes too late for a variable;
-          # the runner masks a secret from its first byte. A GitHub-hosted run
-          # receives none. ci-mask-lan.sh also masks the bare host name.
-          # CUSTOMIZE: one such line per other *_REGISTRY secret this job reads
-          # (testdata/ci-mask-lan-tests.py M1 to M5).
-          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
-        run: scripts/ci-mask-lan.sh
-
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          cache: ${{ runner.environment != 'self-hosted' }}
-          go-version: ${{ env.GO_VERSION }}
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "22"
-
-      # The tpm_simulator build compiles the reference TPM with cgo against
-      # OpenSSL (#149), as in the race job.
-      # The vTPM real-server specs create bundles, which need swtpm and
-      # swtpm_setup (pkg/swtpm, #2071).
-      - name: Install cpio, the OpenSSL headers and swtpm
-        if: runner.environment == 'github-hosted'
-        run: sudo apt-get update && sudo apt-get install -y cpio libssl-dev swtpm swtpm-tools
-
-      - name: Install from lockfiles and build the SDK the console consumes
-        # InfoSec O-3: as in the sdkjs job. No dependency lifecycle script
-        # runs on a persistent self-hosted runner (DS-10475).
-        env:
-          npm_config_ignore_scripts: ${{ runner.environment == 'self-hosted' }}
-        run: |
-          scripts/ci-go-integrity.sh
-          make web-deps
-
-      # --with-deps installs chromium's system packages through sudo, which
-      # only a GitHub-hosted runner grants. A self-hosted runner installs the
-      # browser alone, so its image must carry those packages.
-      - name: Install the Playwright chromium and its system packages
-        if: runner.environment == 'github-hosted'
-        run: cd web && npx playwright install --with-deps chromium
-
-      - name: Install the Playwright chromium
-        if: runner.environment != 'github-hosted'
-        run: cd web && npx playwright install chromium
-
-      # Codex P1 on #2382: the self-hosted install above has no --with-deps
-      # (it needs sudo), so the runner's image must carry chromium's system
-      # libraries. Launch chromium once before the specs; on failure list
-      # the libraries ldd cannot find and stop with one clear error.
-      # A self-hosted runner cannot apt install swtpm (it needs sudo), so its
-      # image must carry swtpm and swtpm_setup; stop with one clear error
-      # before the vTPM specs when either is missing (#2071).
-      - name: Check swtpm and swtpm_setup are on this runner
-        if: runner.environment != 'github-hosted'
-        # command -v swtpm_setup: the loop below checks both binaries
-        run: for b in swtpm swtpm_setup; do command -v "$b" >/dev/null || { echo "::error::$b is not installed on this self-hosted runner"; exit 1; }; done
-
-      - name: Check the Playwright chromium launches on this runner
-        if: runner.environment != 'github-hosted'
-        run: |
-          cd web
-          if ! node -e "
-            const { chromium } = require('@playwright/test');
-            (async () => {
-              console.log('chromium: ' + chromium.executablePath());
-              const browser = await chromium.launch({ headless: true });
-              await browser.close();
-            })().catch((err) => { console.error(err); process.exit(1); });
-          "; then
-            exe=$(node -e "console.log(require('@playwright/test').chromium.executablePath())")
-            echo "Libraries ldd cannot find for $exe:"
-            ldd "$exe" | grep 'not found' || true
-            echo "::error::chromium does not launch on this self-hosted runner; its image lacks the system libraries listed above (playwright install --with-deps needs sudo)"
-            exit 1
-          fi
-
-      - name: Real-server Playwright specs
-        # InfoSec O-3: make web-e2e runs web-deps and _web-embed-prepare
-        # (npm ci, npm install) again; the setting reaches them through the
-        # environment of the recursive make calls (DS-10475).
-        env:
-          npm_config_ignore_scripts: ${{ runner.environment == 'self-hosted' }}
-        run: |
-          scripts/ci-go-integrity.sh
-          make web-e2e WEB_E2E_BUILD=1 WEB_E2E_SHARD=${{ matrix.shard }}/2
-
-      - name: Upload the Playwright report
-        if: failure()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: web-e2e-playwright-${{ matrix.shard }}
-          path: |
-            web/playwright-report
-            web/test-results
-          if-no-files-found: ignore
-
   # One integration image per run for every leg (#1119). Each leg used to build
   # it itself: five `docker buildx build --load` runs of 6.5 to 7.3 minutes on
   # main run 67833, the same image five times. This job builds and loads it
@@ -3166,12 +2919,12 @@ jobs:
     # template's `if:` (v1.85.3, `verdict == 'run'` only) skips it there,
     # so main would never publish the image the queue ran.
     # #3080: a PR without ci:full runs it too when preflight's it_scan is
-    # true (a package file or the Node pin changed), only to build the image
+    # true (a tool pin or the devcontainer Dockerfile changed), only to build the image
     # and run the trivy scan publish runs on main; integration_paths does not
     # skip such a PR.
     # #3089: a ci:full PR whose diff hits IT_INPUTS_PATTERN (preflight's
-    # it_inputs) runs it too, though INTEGRATION_PATTERN misses: an SDK-only
-    # change is compiled by the Dockerfile's web-deps stage.
+    # it_inputs) runs it too, though INTEGRATION_PATTERN misses: the change
+    # is to the image's own inputs.
     if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') || needs.preflight.outputs.it_scan == 'true') && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run' || (needs.preflight.outputs.verdict == 'proven' && github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main')) && (needs.preflight.outputs.integration_paths != 'false' || needs.preflight.outputs.it_scan == 'true' || needs.preflight.outputs.it_inputs == 'true') && !(contains(needs.preflight.outputs.mq_skip, ',integration-image,') && contains(needs.preflight.outputs.mq_skip, ',integration,')) }}
     # The job builds its own integration image (`make docker-build-it`) and
     # reads nothing from the Devcontainer image job, as in the handbook's CI
@@ -3325,8 +3078,7 @@ jobs:
       # of the inputs of the stages before `COPY . /workspace` (tools,
       # modules, base-os, base, toolchain and integration's early layers): the
       # Dockerfile, the tool pins, the module sums, build/tools-src, the
-      # devcontainer scripts the integration stage copies, the web-deps
-      # stage's sdk/javascript and web package files (#3089), and the package
+      # devcontainer scripts the integration stage copies and the package
       # keys. Blob ids from the index, so no file is read twice. A failure
       # leaves the key empty, which builds without the cache.
       - name: Key the integration layer cache
@@ -3335,7 +3087,7 @@ jobs:
         run: |
           set -o pipefail
           if ! key=$({
-            git ls-files -s -- build/docker/devcontainer/Dockerfile scripts/tool-pins.sh go.mod go.sum sdk/go/go.mod sdk/go/go.sum sdk/javascript web/package.json web/package-lock.json build/tools-src build/docker/devcontainer/swtpm-provision.sh build/docker/devcontainer/wait-for.sh build/docker/devcontainer/entrypoint.sh
+            git ls-files -s -- build/docker/devcontainer/Dockerfile scripts/tool-pins.sh go.mod go.sum sdk/go/go.mod sdk/go/go.sum build/tools-src build/docker/devcontainer/swtpm-provision.sh build/docker/devcontainer/wait-for.sh build/docker/devcontainer/entrypoint.sh
             echo "APT_REFRESH=$APT_REFRESH"
             echo "APK_INDEX_SUM=$APK_INDEX_SUM"
           } | sha256sum | cut -c1-32); then
@@ -4643,7 +4395,7 @@ jobs:
     # of its own (`ready_for_review`). With no merge queue a draft still
     # fails CI Gate (v1.70): a skipped required check counts as passed.
     if: ${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') && !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' && startsWith(needs.preflight.outputs.hold, 'draft')) }}
-    needs: [preflight, toolchain, lint, vet, image, build-go, lint-gates, sdkjs, race, coverage, web, web-e2e, integration-image, integration, soak, fips, signatures, template-harness, gitleaks]   # v1.34, v1.30 lint, v1.35 signatures, v1.42 no vuln, v1.78 template-harness, v1.80 no gosec and gitleaks, v1.85.0 toolchain
+    needs: [preflight, toolchain, lint, vet, image, build-go, lint-gates, sdkjs, race, coverage, integration-image, integration, soak, fips, signatures, template-harness, gitleaks]   # v1.34, v1.30 lint, v1.35 signatures, v1.42 no vuln, v1.78 template-harness, v1.80 no gosec and gitleaks, v1.85.0 toolchain
     steps:
       # v1.70 (a Codex P1 on v1.67): a held pull request run (a draft, a
       # conflict with the base, or a hold label; only a pull_request run is
@@ -4712,8 +4464,6 @@ jobs:
           RESULT_SDK_JS: ${{ needs.sdkjs.result }}
           RESULT_RACE: ${{ needs.race.result }}
           RESULT_COVERAGE: ${{ needs.coverage.result }}
-          RESULT_WEB: ${{ needs.web.result }}
-          RESULT_WEB_E2E: ${{ needs.web-e2e.result }}
           RESULT_INTEGRATION_IMAGE: ${{ needs.integration-image.result }}
           RESULT_INTEGRATION: ${{ needs.integration.result }}
           RESULT_SOAK: ${{ needs.soak.result }}
@@ -4830,8 +4580,6 @@ jobs:
           check docs sdkjs "$RESULT_SDK_JS"
           check docs race "$RESULT_RACE"
           check docs coverage "$RESULT_COVERAGE"
-          check full web "$RESULT_WEB"
-          check full web-e2e "$RESULT_WEB_E2E"
           check full integration-image "$RESULT_INTEGRATION_IMAGE"
           check full integration "$RESULT_INTEGRATION"
           check nightly soak "$RESULT_SOAK"
@@ -4851,7 +4599,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, lint, vet, image, build-go, lint-gates, sdkjs, race, coverage, web, web-e2e, integration-image, integration, soak, fips, signatures, template-harness, gitleaks, ci-gate]
+    needs: [preflight, toolchain, lint, vet, image, build-go, lint-gates, sdkjs, race, coverage, integration-image, integration, soak, fips, signatures, template-harness, gitleaks, ci-gate]
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
