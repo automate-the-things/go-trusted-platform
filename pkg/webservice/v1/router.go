@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	bmcwebsvc "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/internal/routereport"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	restattestation "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/attestation"
@@ -1213,9 +1214,31 @@ func (v1Router *Router) kmsRoutes() {
 		dek,
 		secrets,
 		v1Router.responseWriter)
+	// The KMS clients are the daemon's, bound to the platform's own key
+	// namespace: behind the admin gate, only the system tenant reaches them
+	// (#2849 Codex P0; docs/SPEC.md tenant row). A tenant administrator holds
+	// the admin role inside their own tenant and must not operate the
+	// platform's keys. The guard sits on the subrouter the KMS routes are
+	// mounted on; when it cannot be built, that subrouter refuses every
+	// request (fail closed).
+	mount := v1Router.gated(common.ROLE_ADMIN).NewRoute().Subrouter()
+	if _, guard, err := v1Router.authorization(); err != nil {
+		// Logger.Error drops its trailing arguments: the diagnostic
+		// docs/kms/api.md names goes in the message itself.
+		v1Router.logger.Errorf(
+			"KMS routes refuse every request: the RBAC guard could not be built: %v", err)
+		mount.Use(v1Router.denyAll(err))
+	} else {
+		mount.Use(mux.MiddlewareFunc(guard.RequireTenant(v1Router.restHandlerRegistry.TenantID())))
+	}
 	// Keys, DEKs, secrets, and the crypto operations that use them —
 	// encrypt, decrypt, sign. The whole surface is credential-bearing.
-	kmsRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+	// A route whose backing SDK client is not configured answers 503: the
+	// capability listing reports it disabled under that client's name, so a
+	// partially configured server offers only what it serves.
+	routereport.Mount(mount, func(service string, route *mux.Route) {
+		v1Router.serviceRegistry.recordUnavailable("kms-"+service, route)
+	}, kmsRouter.RegisterRoutes)
 }
 
 func (v1Router *Router) sdnRoutes() {

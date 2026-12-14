@@ -18,8 +18,7 @@
 #                `make security` and `make deps-check` run here, in CI too.
 #   integration  base + the integration suite's system packages (swtpm,
 #                tpm2-tss, Open vSwitch, qemu, cryptsetup, the ISO and
-#                initramfs tools, Node and the Playwright libraries) and the
-#                source at /workspace. `make integration-test` runs it under the
+#                initramfs tools) and the source at /workspace. `make integration-test` runs it under the
 #                privileged compose service (compose.yaml beside this file).
 #   integration-legs
 #                integration + a warm build cache: everything a suite run
@@ -44,15 +43,15 @@
 # links glibc.
 
 ARG GO_IMAGE
-# Build-time module and tool downloads go through this proxy (devcontainer.md
-# §4). The caller's environment supplies another; no tracked file does.
-ARG GO_BUILD_PROXY=https://proxy.golang.org,direct
+# Build-time module and tool downloads go through https://proxy.golang.org, or
+# the caller's proxy, which reaches each fetching RUN only as the BuildKit
+# secret goproxy (devcontainer.md §4): never a build argument or ENV, which
+# BuildKit records in the image history and config.
 
 # ---------------------------------------------------------------------------
 FROM ${GO_IMAGE} AS tools
-ARG GO_BUILD_PROXY
 ARG TARGETARCH
-ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOPROXY=${GO_BUILD_PROXY} GOBIN=/out
+ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOBIN=/out
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
 # swag builds from its build/tools-src module: `go install swag@version` would
 # link the stale dependencies swag's own go.mod requires, which the image's
@@ -60,7 +59,10 @@ COPY scripts/tool-pins.sh /tmp/tool-pins.sh
 # the Makefile builds each from its build/tools-src module, whose cache the
 # modules stage downloads.
 COPY build/tools-src/swag/ /tmp/tools-src/swag/
-RUN set -eu; \
+RUN --mount=type=secret,id=goproxy \
+    set -eu; \
+    GO_BUILD_PROXY="$(cat /run/secrets/goproxy 2>/dev/null || :)"; \
+    GOPROXY="${GO_BUILD_PROXY:-https://proxy.golang.org}"; export GOPROXY; \
     . /tmp/tool-pins.sh; \
     go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"; \
     go build -C /tmp/tools-src/swag -mod=readonly -trimpath \
@@ -82,8 +84,7 @@ RUN set -eu; \
 # github.com/jeremyhahn/* modules resolve from the forge through git, which the
 # golang bookworm image carries.
 FROM ${GO_IMAGE} AS modules
-ARG GO_BUILD_PROXY
-ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOMODCACHE=/gomodcache GOPROXY=${GO_BUILD_PROXY}
+ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOMODCACHE=/gomodcache
 WORKDIR /src
 
 # Download the module caches in their own layer. Credentials for the project
@@ -100,8 +101,10 @@ WORKDIR /src
 COPY go.mod go.sum ./
 COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
 COPY build/tools-src/ ./build/tools-src/
-RUN --mount=type=secret,id=gomodauth \
+RUN --mount=type=secret,id=gomodauth --mount=type=secret,id=goproxy \
     set -eu; \
+    GO_BUILD_PROXY="$(cat /run/secrets/goproxy 2>/dev/null || :)"; \
+    GOPROXY="${GO_BUILD_PROXY:-https://proxy.golang.org}"; export GOPROXY; \
     if [ -s /run/secrets/gomodauth ]; then \
       set -a; . /run/secrets/gomodauth; set +a; \
       echo "==> go mod download: Gitea module credentials mounted"; \
@@ -313,76 +316,22 @@ RUN apt-get update && apt-get install -y \
     cryptsetup-bin \
     && rm -rf /var/lib/apt/lists/*
 
-# Node.js, for the web console and its Playwright suite (test/integration/web):
-# the official release archive pinned in scripts/tool-pins.sh, checked against
-# its digest before it is unpacked into /usr/local. npm and npx come with it;
-# nothing here uses yarn.
-COPY scripts/tool-pins.sh /tmp/tool-pins.sh
-RUN set -eu; \
-    . /tmp/tool-pins.sh; \
-    case "${TARGETARCH:-amd64}" in \
-      amd64) arch=x64; sum="${NODE_SHA256_LINUX_AMD64}" ;; \
-      arm64) arch=arm64; sum="${NODE_SHA256_LINUX_ARM64}" ;; \
-      *) echo "no node pin for ${TARGETARCH}" >&2; exit 1 ;; \
-    esac; \
-    f="node-${NODE_VERSION}-linux-${arch}.tar.xz"; \
-    curl -fsSL --retry 12 --retry-delay 20 --retry-max-time 300 -o "/tmp/${f}" "https://nodejs.org/dist/${NODE_VERSION}/${f}"; \
-    echo "${sum}  /tmp/${f}" > /tmp/node.sha256; \
-    sha256sum -c /tmp/node.sha256; \
-    tar -xJf "/tmp/${f}" -C /usr/local --strip-components=1 --no-same-owner; \
-    rm -f "/tmp/${f}" /tmp/node.sha256 /tmp/tool-pins.sh \
-      /usr/local/CHANGELOG.md /usr/local/LICENSE /usr/local/README.md; \
-    node -v; npm -v
-
-# Playwright browser runtime libraries and fonts. The suite runs headless, so
-# no X server.
-RUN apt-get update && apt-get install -y \
-    libnss3 \
-    libnspr4 \
-    libatk1.0-0 \
-    libatk-bridge2.0-0 \
-    libcups2 \
-    libdrm2 \
-    libdbus-1-3 \
-    libxkbcommon0 \
-    libxcomposite1 \
-    libxdamage1 \
-    libxfixes3 \
-    libxrandr2 \
-    libgbm1 \
-    libpango-1.0-0 \
-    libcairo2 \
-    libasound2 \
-    libatspi2.0-0 \
-    libwayland-client0 \
-    fonts-liberation \
-    fonts-noto-color-emoji \
-    libvpx7 \
-    libopus0 \
-    libharfbuzz0b \
-    && rm -rf /var/lib/apt/lists/*
-
-ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=0
-
 RUN mkdir -p \
       /var/run/swtpm \
       /var/lib/swtpm \
-      /var/log/swtpm \
-      /ms-playwright && \
-    chmod 777 /var/run/swtpm /var/lib/swtpm /var/log/swtpm /ms-playwright && \
+      /var/log/swtpm && \
+    chmod 777 /var/run/swtpm /var/lib/swtpm /var/log/swtpm && \
     echo -e "*\t-\tmemlock\tunlimited" >> /etc/security/limits.conf
 
 RUN echo "=== Installation Verification ===" && \
     echo "Go: $(go version)" && \
-    echo "Node: $(node -v)" && \
     echo "swtpm: $(swtpm --version 2>&1 | head -1)" && \
     echo "QEMU: $(qemu-system-x86_64 --version | head -1)" && \
     echo "OVS: $(ovs-vsctl --version | head -1)" && \
     echo "tpm2_startup: $(command -v tpm2_startup)" && \
     echo "cryptsetup: $(cryptsetup --version)"
 
-# `make build-public-html` runs swag by this path.
+# swag generates the Swagger/OpenAPI docs.
 COPY --from=tools /out-integration/swag /go/bin/swag
 COPY build/docker/devcontainer/swtpm-provision.sh /usr/local/lib/devcontainer/swtpm-provision.sh
 COPY build/docker/devcontainer/wait-for.sh /usr/local/lib/devcontainer/wait-for.sh
@@ -409,10 +358,28 @@ CMD ["bash"]
 # in the runner). IT_BUILD_TAGS is the tag set the Makefile passes the runner,
 # and GOFLAGS and GOWORK are compose.yaml's integration environment: the cache
 # entries a leg finds are the ones its own build asks for only when both match.
+#
+# A fresh builder (CI makes one per run) starts with an empty cache mount, and
+# BuildKit exports no cache mount through --cache-to. The itgocache build
+# context seeds it: docker-build-it passes IT_GOCACHE_CONTEXT, a directory of
+# Go build cache entries (CI restores one with actions/cache, keyed on go.sum
+# and the Go version), as `--build-context itgocache=<dir>`, and the RUN copies
+# it into an empty mount. Without it this empty stage is the context, so a
+# local build is unchanged. The warm run deletes the entries it did not use.
+# The stage holds one file, not none, so the bind mount never sources an empty
+# rootfs; a seed is a Go build cache only when it has the cache's README.
+FROM scratch AS itgocache
+COPY go.sum /no-seed
+
 FROM integration AS integration-legs
 ARG IT_BUILD_TAGS
 RUN --mount=type=cache,id=go-trusted-platform-it-gocache,target=/buildcache,sharing=locked \
+    --mount=type=bind,from=itgocache,target=/seedcache \
     set -eu; \
     : "${IT_BUILD_TAGS:?pass the Makefile TEST_BUILD_TAGS: make docker-build-it}"; \
+    if [ -z "$(ls -A /buildcache)" ] && [ -f /seedcache/README ]; then \
+      echo "=== Seeding the build cache from the itgocache context: $(du -sh /seedcache | cut -f1) ==="; \
+      cp -a /seedcache/. /buildcache/; \
+    fi; \
     GOFLAGS="-mod=readonly -buildvcs=false" GOWORK=off \
       bash build/docker/devcontainer/run-integration-tests.sh warm "${IT_BUILD_TAGS}" /buildcache

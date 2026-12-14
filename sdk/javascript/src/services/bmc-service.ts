@@ -89,6 +89,72 @@ export interface BMCWebCertificate {
   days_remaining: number;
 }
 
+/** Body of PUT /v1/bmc/{profileID}/cert: the new certificate and its key, PEM. */
+export interface BMCReplaceWebCertificateRequest {
+  cert_pem: string;
+  key_pem: string;
+}
+
+/** Metadata of the certificate a BMC presents (pkg/webservice/v1/bmc FactoryCertMetaResponse). */
+export interface BMCFactoryCertMeta {
+  subject: string;
+  issuer: string;
+  serial_number: string;
+  not_before: string;
+  not_after: string;
+  spki_sha256: string;
+  sha256: string;
+  captured_at: string;
+}
+
+/** One step of a BMC enrolment or restore ceremony. */
+export interface BMCCeremonyStep {
+  name: string;
+  ok: boolean;
+  detail?: string;
+}
+
+/** Response of POST /v1/bmc/{id}/cert/restore. */
+export interface BMCRestoreFactoryCertResponse {
+  device_id: string;
+  endpoint: string;
+  hostname: string;
+  new_cert_meta: BMCFactoryCertMeta;
+  new_cert_pem?: string;
+  steps: BMCCeremonyStep[];
+}
+
+/**
+ * Body of POST /v1/bmc/{id}/enroll (pkg/webservice/v1/bmc EnrollRequest).
+ * The flags override the profile's enrollment defaults when set.
+ */
+export interface BMCEnrollRequest {
+  /**
+   * The device the enrollment is stamped on (a decimal ID). Omitted, the
+   * device already enrolled at the profile's BMC host is re-enrolled; with
+   * none the server refuses the enrollment.
+   */
+  device_id?: string;
+  replace_certificate?: boolean;
+  rotate_password?: boolean;
+  dns_register?: boolean;
+  dane_publish?: boolean;
+}
+
+/** Response of POST /v1/bmc/{id}/enroll (pkg/webservice/v1/bmc EnrollResponse). */
+export interface BMCEnrollResponse {
+  device_id: string;
+  endpoint: string;
+  hostname: string;
+  dns_name?: string;
+  pin_spki_sha256: string;
+  factory_cert_pem?: string;
+  factory_cert_meta: BMCFactoryCertMeta;
+  new_cert_pem?: string;
+  ca_cert_pem?: string;
+  steps: BMCCeremonyStep[];
+}
+
 /**
  * The privilege names the user routes accept
  * (pkg/webservice/v1/bmc parsePrivilege).
@@ -273,6 +339,42 @@ export class BMCService extends BaseService {
     return this.client.get<BMCWebCertificate>(this.profilePath(profileID, '/cert'));
   }
 
+  /**
+   * Replace the BMC web certificate. The server moves the BMC trust (pin,
+   * enrollment) with it or refuses the replace; retries are off because the
+   * write is not idempotent.
+   */
+  async replaceWebCertificate(
+    profileID: string | number,
+    request: BMCReplaceWebCertificateRequest,
+  ): Promise<ApiResponse<BMCStatusResponse>> {
+    return this.client.put<BMCStatusResponse>(this.profilePath(profileID, '/cert'), request, NO_RETRY);
+  }
+
+  /**
+   * Restores the BMC's factory web certificate and pins it on the profile's
+   * enrolled device. Not idempotent, so retries are off.
+   */
+  async restoreFactoryCert(profileID: string | number): Promise<ApiResponse<BMCRestoreFactoryCertResponse>> {
+    return this.client.post<BMCRestoreFactoryCertResponse>(
+      this.profilePath(profileID, '/cert/restore'),
+      {},
+      NO_RETRY,
+    );
+  }
+
+  /**
+   * Runs the BMC enrollment ceremony for the profile and stamps it on the
+   * named device (or the device already enrolled at the BMC host). It
+   * changes the BMC's certificate and credentials, so retries are off.
+   */
+  async enrollBMC(
+    profileID: string | number,
+    request: BMCEnrollRequest = {},
+  ): Promise<ApiResponse<BMCEnrollResponse>> {
+    return this.client.post<BMCEnrollResponse>(this.profilePath(profileID, '/enroll'), request, NO_RETRY);
+  }
+
 
   /**
    * Start a provision: `POST /api/v1/bmc/{profileID}/provision`.
@@ -317,6 +419,31 @@ export class BMCService extends BaseService {
   async deleteUser(profileID: string | number, slot: number): Promise<ApiResponse<BMCStatusResponse>> {
     return this.client.delete<BMCStatusResponse>(
       this.profilePath(profileID, `/users/${encodeURIComponent(String(slot))}`),
+      NO_RETRY,
+    );
+  }
+
+
+  /**
+   * Turns on the BMC user in the given slot. Retries are off: the write
+   * changes who can log in to the BMC.
+   */
+  async enableUser(profileID: string | number, slot: number): Promise<ApiResponse<BMCStatusResponse>> {
+    return this.client.post<BMCStatusResponse>(
+      this.profilePath(profileID, `/users/${encodeURIComponent(String(slot))}/enable`),
+      undefined,
+      NO_RETRY,
+    );
+  }
+
+  /**
+   * Turns off the BMC user in the given slot. The server refuses the
+   * profile's own connection account. Retries are off.
+   */
+  async disableUser(profileID: string | number, slot: number): Promise<ApiResponse<BMCStatusResponse>> {
+    return this.client.post<BMCStatusResponse>(
+      this.profilePath(profileID, `/users/${encodeURIComponent(String(slot))}/disable`),
+      undefined,
       NO_RETRY,
     );
   }

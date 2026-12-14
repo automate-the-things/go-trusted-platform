@@ -18,8 +18,6 @@ import (
 	"errors"
 	"testing"
 	"time"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
 // listOnlyUserManager is a ManagedUserManager whose ListUsers returns a fixed
@@ -33,7 +31,7 @@ func (f *listOnlyUserManager) ListUsers(context.Context) ([]User, error) {
 	return f.users, nil
 }
 
-func (f *listOnlyUserManager) CreateUser(_ context.Context, u User, _ *memguard.MemoryEnclave) error {
+func (f *listOnlyUserManager) CreateUser(_ context.Context, u User, _ Secret) error {
 	f.writes = append(f.writes, "create")
 	return nil
 }
@@ -43,7 +41,7 @@ func (f *listOnlyUserManager) SetUserEnabled(context.Context, uint8, bool) error
 	return nil
 }
 
-func (f *listOnlyUserManager) SetUserPassword(context.Context, uint8, *memguard.MemoryEnclave) error {
+func (f *listOnlyUserManager) SetUserPassword(context.Context, uint8, Secret) error {
 	f.writes = append(f.writes, "password")
 	return nil
 }

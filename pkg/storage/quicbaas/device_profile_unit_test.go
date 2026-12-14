@@ -442,19 +442,19 @@ func TestDeviceProfileDAO_FullProfileRoundTrip_Mock(t *testing.T) {
 			entities.DefaultEnrollmentNetwork: {
 				VLAN:       100,
 				AuthMethod: entities.AuthMethodNone,
-				Gateway:    "192.168.1.1",
+				Gateway:    "203.0.113.1",
 				DNS:        []string{"8.8.8.8", "8.8.4.4"},
 				DHCPPool: &entities.DHCPPoolConfig{
-					Network:    "192.168.1.0/24",
-					RangeStart: "192.168.1.100",
-					RangeEnd:   "192.168.1.200",
+					Network:    "203.0.113.0/24",
+					RangeStart: "203.0.113.100",
+					RangeEnd:   "203.0.113.200",
 					LeaseTime:  3600,
 				},
 				ACLs: []entities.ACLConfig{{
 					Priority: 10,
 					Protocol: "tcp",
 					SrcIP:    "any",
-					DstIP:    "192.168.1.0/24",
+					DstIP:    "203.0.113.0/24",
 					DstPort:  443,
 					Action:   "allow",
 				}},
@@ -462,8 +462,8 @@ func TestDeviceProfileDAO_FullProfileRoundTrip_Mock(t *testing.T) {
 			entities.DefaultPostEnrollmentNetwork: {
 				VLAN:       200,
 				AuthMethod: entities.AuthMethod802_1X,
-				Gateway:    "10.0.0.1",
-				DNS:        []string{"10.0.0.53"},
+				Gateway:    "198.51.100.1",
+				DNS:        []string{"198.51.100.53"},
 			},
 			entities.DefaultFailureNetwork: {
 				VLAN:       999,
@@ -577,6 +577,7 @@ func TestDeviceProfileDAO_FindByDICEDeviceID_Mock(t *testing.T) {
 		Model:        "Model-DICE",
 		DICEDeviceID: "00aabbccdd",
 		GoldenFWHash: "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+		DeviceClass:  entities.DeviceClassAVR,
 	}
 	require.NoError(t, dao.Save(ctx, other))
 	require.NoError(t, dao.Save(ctx, profile))
@@ -586,6 +587,7 @@ func TestDeviceProfileDAO_FindByDICEDeviceID_Mock(t *testing.T) {
 		require.NoError(t, err, id)
 		assert.Equal(t, profile.ID, retrieved.ID, id)
 		assert.Equal(t, profile.GoldenFWHash, retrieved.GoldenFWHash, id)
+		assert.Equal(t, entities.DeviceClassAVR, retrieved.DeviceClass, id)
 	}
 
 	for _, id := range []string{"00aabbccee", ""} {

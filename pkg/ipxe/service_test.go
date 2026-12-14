@@ -52,18 +52,8 @@ const (
 	serviceProxyBody = `{"origin":"ipxe-service-proxy-upstream"}`
 )
 
-// serviceFirmwarePaths maps each path the TFTP server requests from its
-// firmware upstream (boot.ipxe.org's layout, tftp_server.go) to the TFTP
-// name it serves the binary under.
-var serviceFirmwarePaths = map[string]string{
-	"/x86_64-efi/ipxe.efi":   "ipxe.efi",
-	"/i386-efi/ipxe.efi":     "ipxe32.efi",
-	"/undionly.kpxe":         "undionly.kpxe",
-	"/arm64-efi/snponly.efi": FirmwareSNPOnlyAArch64,
-}
-
-// serviceFirmware returns the bytes the firmware upstream serves for the
-// TFTP name: a PE "MZ" header and a body unique to the name.
+// serviceFirmware returns the fixture bytes the firmware directory holds
+// for the TFTP name: a PE "MZ" header and a body unique to the name.
 func serviceFirmware(name string) []byte {
 	seed := sha256.Sum256([]byte(name))
 	data := make([]byte, serviceFirmwareSize)
@@ -82,20 +72,11 @@ type runningService struct {
 	proxyURL string
 }
 
-// startService starts the PXE service with the firmware upstream and the
-// HTTPS proxy origin as httptest servers, and stops all of it at cleanup.
+// startService starts the PXE service with fixture firmware, downloads
+// forbidden (#3121), and the HTTPS proxy origin as an httptest server, and
+// stops all of it at cleanup.
 func startService(t *testing.T) runningService {
 	t.Helper()
-
-	firmwareUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		name, ok := serviceFirmwarePaths[r.URL.Path]
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(serviceFirmware(name)))
-	}))
-	t.Cleanup(firmwareUpstream.Close)
 
 	proxyUpstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != serviceProxyPath {
@@ -119,8 +100,8 @@ func startService(t *testing.T) runningService {
 		HTTPPort:                      httpPort,
 		TFTPPort:                      tftpPort,
 		ExternalURL:                   baseURL,
-		FirmwareDir:                   t.TempDir(),
-		FirmwareUpstream:              firmwareUpstream.URL,
+		FirmwareDir:                   writeStartupFirmware(t, serviceFirmware),
+		FirmwareOffline:               true,
 		ProxyCACertPool:               proxyCAs,
 		proxyAllowPrivateDestinations: true,
 		BootEntries: []BootEntry{
@@ -223,7 +204,7 @@ func TestService_TFTPServesUpstreamFirmware(t *testing.T) {
 			first, size, err := tftpReceive(svc.tftpAddr, name)
 			require.NoError(t, err)
 			assert.True(t, bytes.Equal(want, first),
-				"%s should be the bytes the firmware upstream served", name)
+				"%s should be the bytes the firmware directory holds", name)
 			assert.Equal(t, int64(len(want)), size,
 				"the announced tsize should be the firmware size")
 
