@@ -2095,8 +2095,14 @@ jobs:
           # CUSTOMIZE (#1178, #1425): every toolchain container here carries a
           # memory limit; govulncheck's symbol scan reached 16.7 GB.
           IN_IMAGE_MEMORY: 20g
+        # CUSTOMIZE (#3140): `make vuln`, the two-step scan scans.yml runs on
+        # main (#940), not a symbol scan of ./..., which was killed (exit 137)
+        # on #3060 and #3100 and peaks at 11.5 GiB RSS on #3060's head. The
+        # package scan peaks at 0.05 GiB; the symbol scan runs only for an
+        # imported ID outside GOVULN_ALLOW, and the target fails if it cannot
+        # complete. GO_BUILD_TAGS: the whole derived tag set, as before.
         run: |
-          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "govulncheck -tags \"\$(make -s print-build-tags | tr -s ' ' ',')\" ./..."   # CUSTOMIZE: the Makefile derives the tag set
+          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make vuln GO_BUILD_TAGS=\"\$(make -s print-build-tags)\""   # CUSTOMIZE: the Makefile derives the tag set
 
       # v1.42 (ruling 742 (1)): `make deps-check` left this job. It reads the
       # module proxy, so its answer changes with no change to the tree;
