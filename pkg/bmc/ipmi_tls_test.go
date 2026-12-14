@@ -29,7 +29,7 @@ func TestEnsureRedfishClient_WithTLSProvider(t *testing.T) {
 		MinVersion: tls.VersionTLS13,
 	}}
 	cfg := &Config{
-		Address:  "192.168.1.1",
+		Address:  "192.0.2.1",
 		Port:     623,
 		Username: "admin",
 		Password: "secret",
@@ -37,7 +37,7 @@ func TestEnsureRedfishClient_WithTLSProvider(t *testing.T) {
 		TLS:      provider,
 	}
 	client := newIPMIClient(cfg, slog.Default())
-	// ensureRedfishClient tries to dial 192.168.1.1:443 which will fail,
+	// ensureRedfishClient tries to dial 192.0.2.1:443 which will fail,
 	// but the TLS provider is valid so TLS construction itself succeeds.
 	// The error (if any) must be a connection error, never an ErrTLSProvider.
 	err := client.ensureRedfishClient()
@@ -56,7 +56,7 @@ func TestEnsureRedfishClient_WithTLSProvider(t *testing.T) {
 // After the fix it must route through BuildTLSConfig (system roots).
 func TestEnsureRedfishClient_NoImplicitInsecure(t *testing.T) {
 	cfg := &Config{
-		Address:  "192.168.1.1",
+		Address:  "192.0.2.1",
 		Port:     623,
 		Username: "admin",
 		Password: "secret",
@@ -64,7 +64,7 @@ func TestEnsureRedfishClient_NoImplicitInsecure(t *testing.T) {
 		// No TLS provider: system roots must be used.
 	}
 	client := newIPMIClient(cfg, slog.Default())
-	// Connection will fail (no real BMC at 192.168.1.1) but
+	// Connection will fail (no real BMC at 192.0.2.1) but
 	// ensureRedfishClient must not error on TLS config construction.
 	err := client.ensureRedfishClient()
 	if err != nil {
@@ -82,7 +82,7 @@ func TestEnsureRedfishClient_Idempotent(t *testing.T) {
 	// Use a provider so the test is self-contained (no dial to real host).
 	provider := &fakeTLSProvider{cfg: &tls.Config{MinVersion: tls.VersionTLS12}}
 	cfg := &Config{
-		Address:  "192.168.1.1",
+		Address:  "192.0.2.1",
 		Port:     623,
 		Username: "admin",
 		Password: "secret",
@@ -102,7 +102,7 @@ func TestEnsureRedfishClient_Idempotent(t *testing.T) {
 func TestEnsureRedfishClient_TLSProviderPropagated(t *testing.T) {
 	provider := &fakeTLSProvider{cfg: &tls.Config{MinVersion: tls.VersionTLS12}}
 	cfg := &Config{
-		Address:  "192.168.1.1",
+		Address:  "192.0.2.1",
 		Port:     623,
 		Username: "admin",
 		Password: "secret",

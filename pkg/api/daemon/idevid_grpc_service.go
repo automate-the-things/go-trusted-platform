@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -204,6 +205,13 @@ func (s *IDevIDGRPCService) GenerateIAK(ctx context.Context, req *platformv1.Gen
 		return nil, lockErr
 	}
 	defer unlock()
+
+	// An IAK the daemon already holds (the platform provisions one at
+	// start-up) is not created twice: the caller is told it exists, the
+	// same test HasIAK answers with.
+	if _, heldErr := s.tpm2Service.IAKAttributes(); heldErr == nil {
+		return nil, status.Error(codes.AlreadyExists, "IAK already exists")
+	}
 
 	// Get EK attributes for IAK creation
 	ekAttrs, err := s.tpm2Service.EKAttributes()
@@ -822,6 +830,14 @@ func (s *IDevIDGRPCService) mapTPM2Error(err error, operation string) error {
 
 	errStr := err.Error()
 
+	// A typed TPM response code decides the status before any message text.
+	if code, ok := tpm2ResponseCodeStatus(err); ok {
+		if code == codes.Internal {
+			return status.Error(code, operation+" failed: "+errStr)
+		}
+		return status.Error(code, operation+": "+errStr)
+	}
+
 	// Check for common TPM2 error patterns
 	switch {
 	case strings.Contains(errStr, "not found") || strings.Contains(errStr, "does not exist") || strings.Contains(errStr, "no such"):
@@ -839,4 +855,43 @@ func (s *IDevIDGRPCService) mapTPM2Error(err error, operation string) error {
 	default:
 		return status.Error(codes.Internal, operation+" failed: "+errStr)
 	}
+}
+
+// tpm2ResponseCodeStatus maps a typed TPM response code carried by err (a
+// go-tpm TPMRC, wrapped or not) to the gRPC code both transports answer
+// with. ok is false when err carries no TPM response code this mapping
+// knows, and the caller falls back to its message patterns.
+func tpm2ResponseCodeStatus(err error) (codes.Code, bool) {
+	var rc tpmgo.TPMRC
+	if !errors.As(err, &rc) {
+		return codes.Unknown, false
+	}
+	is := func(targets ...tpmgo.TPMRC) bool {
+		for _, target := range targets {
+			if errors.Is(err, target) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case is(tpmgo.TPMRCNVDefined):
+		return codes.AlreadyExists, true
+	case is(tpmgo.TPMRCInitialize, tpmgo.TPMRCNVUninitialized, tpmgo.TPMRCNVLocked,
+		tpmgo.TPMRCHierarchy, tpmgo.TPMRCDisabled, tpmgo.TPMRCReboot,
+		tpmgo.TPMRCNeedsTest, tpmgo.TPMRCUpgrade):
+		return codes.FailedPrecondition, true
+	case is(tpmgo.TPMRCBadAuth, tpmgo.TPMRCAuthFail, tpmgo.TPMRCNVAuthorization):
+		return codes.PermissionDenied, true
+	case is(tpmgo.TPMRCLockout, tpmgo.TPMRCRetry, tpmgo.TPMRCYielded,
+		tpmgo.TPMRCTesting, tpmgo.TPMRCNVRate, tpmgo.TPMRCNVUnavailable,
+		tpmgo.TPMRCCanceled):
+		return codes.Unavailable, true
+	case is(tpmgo.TPMRCObjectMemory, tpmgo.TPMRCSessionMemory, tpmgo.TPMRCMemory,
+		tpmgo.TPMRCNVSpace, tpmgo.TPMRCObjectHandles, tpmgo.TPMRCSessionHandles):
+		return codes.ResourceExhausted, true
+	case is(tpmgo.TPMRCFailure):
+		return codes.Internal, true
+	}
+	return codes.Unknown, false
 }
