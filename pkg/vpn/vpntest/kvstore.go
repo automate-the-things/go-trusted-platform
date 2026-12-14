@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -117,9 +116,16 @@ func NewKVStore() (quicbaassdk.QRDBKVStore, *Faults) {
 	return newKVStore(quicbaassdk.QRDBKVStore.RegisterEntityIndexes, faults), faults
 }
 
-func newKVStore[EI any](_ func(quicbaassdk.QRDBKVStore, string, []EI) error, faults *Faults) quicbaassdk.QRDBKVStore {
-	s := &kvStore[EI]{data: map[string][]byte{}, indexes: map[string]index{}, unindexed: map[string]bool{}, faults: faults}
-	return any(s).(quicbaassdk.QRDBKVStore)
+// newKVStore builds the store with EI, the index type the SDK's
+// RegisterEntityIndexes takes, inferred from that method: the type is not
+// importable here. S is *kvStore[EI] constrained to implement
+// quicbaassdk.QRDBKVStore, so the compiler, not a runtime assertion, refuses
+// a store that drifts from the SDK interface.
+func newKVStore[EI any, S interface {
+	*kvStore[EI]
+	quicbaassdk.QRDBKVStore
+}](_ func(quicbaassdk.QRDBKVStore, string, []EI) error, faults *Faults) quicbaassdk.QRDBKVStore {
+	return S(&kvStore[EI]{data: map[string][]byte{}, indexes: map[string]index{}, unindexed: map[string]bool{}, faults: faults})
 }
 
 func (ix index) term(value []byte) (string, bool) {
@@ -328,13 +334,10 @@ func (s *kvStore[EI]) QueryIndex(ctx context.Context, indexName string, value []
 	return keys, nil
 }
 
-// less orders two terms numerically when both are integers.
+// less orders two index terms as bytes. The test store assumes no numeric
+// order, so a range scan over numbers passes here only when its keys are
+// fixed-width (expiryKey).
 func less(a, b string) bool {
-	ai, aerr := strconv.ParseInt(a, 10, 64)
-	bi, berr := strconv.ParseInt(b, 10, 64)
-	if aerr == nil && berr == nil {
-		return ai < bi
-	}
 	return a < b
 }
 
