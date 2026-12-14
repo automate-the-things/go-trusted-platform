@@ -1232,6 +1232,28 @@ platformd_socket_or_gone() {
     [ -S "${PLATFORMD_SOCK_PATH}" ] || process_gone "${PLATFORMD_PID}"
 }
 
+# PLATFORMD_STATUS_CONFIG is the platformctl config platformd_reports_ready
+# dials the daemon's Unix socket with.
+PLATFORMD_STATUS_CONFIG="/tmp/platformd-status-platformctl.yaml"
+
+# platformd_reports_ready succeeds once DaemonService.GetStatus answers
+# SYSTEM_STATUS_READY (`platformctl status` prints it as READY; a service is
+# never READY, so only the system status matches): the daemon calls MarkReady only after Daemon.Start has
+# started every service, so a suite never meets a service still starting
+# (the PXE backend once still held its lifecycle lock here, #3130).
+platformd_reports_ready() {
+    /tmp/platformctl --output json --config "${PLATFORMD_STATUS_CONFIG}" \
+        --context integration-test status 2> /dev/null |
+        grep -Eq '"status": *"READY"'
+}
+
+# platformd_ready_or_gone ends start_platformd's readiness wait: the daemon
+# reports ready, or it has exited and never will.
+# shellcheck disable=SC2329 # wait_for invokes it by name
+platformd_ready_or_gone() {
+    platformd_reports_ready || process_gone "${PLATFORMD_PID}"
+}
+
 # platformd_tls_ready reports whether platformd has written the admin client
 # bundle and the CA bundle the suites dial with.
 platformd_tls_ready() {
@@ -1303,6 +1325,25 @@ start_platformd() {
         if wait_for 10 "platformd mTLS certificates" platformd_tls_ready; then
             echo "mTLS certificates ready"
         fi
+
+        # The socket and the certificates come early in startup; Daemon.Start
+        # is still starting services after them. Wait for the daemon itself
+        # to report SYSTEM_STATUS_READY (#3130).
+        cat > "${PLATFORMD_STATUS_CONFIG}" << EOF
+current_context: integration-test
+contexts:
+  - name: integration-test
+    type: local
+    local:
+      socket_path: ${PLATFORMD_SOCK_PATH}
+EOF
+        if ! wait_for 120 "platformd SYSTEM_STATUS_READY" platformd_ready_or_gone ||
+            ! platformd_reports_ready; then
+            echo "FATAL: platformd never reported SYSTEM_STATUS_READY"
+            report_platformd_startup_failure
+            return 1
+        fi
+        echo "platformd reports SYSTEM_STATUS_READY"
 
         start_chronyd
 
