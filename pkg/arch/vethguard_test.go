@@ -443,7 +443,6 @@ func TestShellVethViolations(t *testing.T) {
 	require.Empty(t, shellVethViolations("test/empty.sh", ""))
 }
 
-
 // TestVethViolationsPrefilterKeepsEveryShape feeds each violating shape
 // through the guard's entry point: the prefilter that skips the parse of
 // files naming no veth must keep every one of them (#3131).
