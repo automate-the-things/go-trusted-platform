@@ -192,6 +192,14 @@ BUILD_TAGS := iam rest quic mcp cluster gms_pure_go opa nbd
 ifeq ($(strip $(WITH_RAFT)),1)
     BUILD_TAGS += raft
 endif
+
+# WITH_TPM_SIMULATOR=1 compiles go-xkms's in-process TPM simulator in (the
+# tpm_simulator tag; it needs CGO, so build-no-web). Development only: the
+# release's standalone server for the console's e2e tests
+# (scripts/release-assets.sh), never a released bare binary.
+ifeq ($(strip $(WITH_TPM_SIMULATOR)),1)
+    BUILD_TAGS += tpm_simulator
+endif
 ifeq ($(strip $(WITH_TIMESERIES)),1)
     BUILD_TAGS += timeseries qrdb_ts
 endif
@@ -577,8 +585,9 @@ GOLANGCI_LINT_VERSION       := $(call tools-module-version,$(GOLANGCI_LINT_SRC),
 # actionlint checks .github/workflows/ and is pinned and built the same way as
 # golangci-lint. `make lint` runs it so a broken workflow fails here, not in CI.
 # Its tools module is actionlint's released go.mod with golang.org/x/net raised
-# to the main module's v0.60.0 (CVE-2026-78669; the same move #775 made for gosec)
-# and golang.org/x/sys to the v0.48.0 that x/net version requires.
+# to the main module's v0.64.0 (CVE-2026-78669, then #3060; gosec's tools module
+# takes the same moves, #775) and golang.org/x/sys to the v0.50.0 that x/net
+# version requires.
 ACTIONLINT_SRC              := build/tools-src/actionlint
 ACTIONLINT_VERSION          := $(call tools-module-version,$(ACTIONLINT_SRC),github.com/rhysd/actionlint)
 
@@ -2117,6 +2126,23 @@ TOOLCHAIN_INPUTS := $(DEVCONTAINER_DOCKERFILE) scripts/tool-pins.sh \
 TOOLCHAIN_TAG = $(shell cat $(TOOLCHAIN_INPUTS) | sha256sum | cut -c1-16)
 TOOLCHAIN_IMAGE = go-trusted-platform-toolchain:$(TOOLCHAIN_TAG)
 
+# The tools image (#3134): trivy and govulncheck alone (the Dockerfile's
+# tools-bin stage), content-addressed by everything that builds it: the pin
+# file, the text of the Dockerfile's tools-fetch and tools-bin stages (the
+# download URL, checksum check and arch mapping) and GO_IMAGE, which compiles
+# govulncheck. CI publishes it and pulls it by digest; `make
+# docker-build-toolchain` copies its /out into the build context `tools`, so a
+# toolchain build never downloads either tool.
+TOOLS_TAG = $(shell { cat scripts/tool-pins.sh; sed -n '/^FROM .* AS tools-fetch$$/,/^COPY --from=tools-fetch /p' $(DEVCONTAINER_DOCKERFILE); printf 'GO_IMAGE=%s\n' '$(GO_IMAGE)'; } | sha256sum | cut -c1-16)
+TOOLS_IMAGE = go-trusted-platform-tools:$(TOOLS_TAG)
+
+# The module cache image (#3134): the Dockerfile's modcache stage, tagged with
+# the key of the CI module cache volume (scripts/in-toolchain-image.sh
+# --modcache-key: a sha256 over the go.sum files), which that script fills a
+# cold volume from instead of a module proxy.
+MODCACHE_KEY = $(shell scripts/in-toolchain-image.sh --modcache-key)
+MODCACHE_IMAGE = go-trusted-platform-modcache:$(MODCACHE_KEY)
+
 # The integration image and the compose project `make integration-test` uses.
 # CI passes per-run values.
 IT_IMAGE ?= go-trusted-platform-it:local
@@ -2205,7 +2231,7 @@ BUILDX_CLIENT_LOAD ?=
 DEVCONTAINER_CLIENT_LOAD = $(and $(BUILDX_BUILDER),$(BUILDX_CLIENT_LOAD))
 DEVCONTAINER_BUILD = $(if $(BUILDX_BUILDER),docker buildx build --builder $(BUILDX_BUILDER) $(if $(DEVCONTAINER_CLIENT_LOAD),--output type=docker$(comma)dest=-,--load),DOCKER_BUILDKIT=1 docker build)
 
-.PHONY: docker-build docker-build-integration docker-build-toolchain
+.PHONY: docker-build docker-build-integration docker-build-toolchain docker-build-tools docker-build-modcache
 ## docker-build: Build the integration image and the toolchain image
 docker-build: docker-build-integration docker-build-toolchain
 
@@ -2220,8 +2246,42 @@ docker-build-integration:
 		--target integration -t $(IT_IMAGE) .
 
 ## docker-build-toolchain: Build the toolchain image as $(TOOLCHAIN_IMAGE)
+## trivy and govulncheck come from $(TOOLS_IMAGE), unpacked into the build
+## context `tools` (#3134); it is built first only when the daemon lacks it,
+## and never on a pool runner (RUNNER_ENVIRONMENT set and not github-hosted).
+## With TOOLS_IMAGE_ID set (CI: the id scripts/ci-image-cache.sh pull
+## verified) the daemon's $(TOOLS_IMAGE) must carry that id.
+# bash for this recipe alone: pipefail and the EXIT trap.
+docker-build-toolchain: SHELL := /bin/bash
 docker-build-toolchain:
-	$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --target toolchain -t $(TOOLCHAIN_IMAGE) .
+	set -euo pipefail; ctx=$$(mktemp -d); trap 'rm -rf "$$ctx"' EXIT; \
+	if [ -n "$${TOOLS_IMAGE_ID:-}" ]; then \
+	  got=$$(docker image inspect -f '{{.Id}}' $(TOOLS_IMAGE) 2>/dev/null || :); \
+	  if [ "$$got" != "$$TOOLS_IMAGE_ID" ]; then \
+	    echo "docker-build-toolchain: $(TOOLS_IMAGE) is $${got:-absent}, not the verified $$TOOLS_IMAGE_ID; refusing it" >&2; exit 1; \
+	  fi; \
+	elif ! docker image inspect $(TOOLS_IMAGE) >/dev/null 2>&1; then \
+	  if [ -n "$${RUNNER_ENVIRONMENT:-}" ] && [ "$$RUNNER_ENVIRONMENT" != github-hosted ]; then \
+	    echo "docker-build-toolchain: no $(TOOLS_IMAGE) on this pool runner; it never downloads trivy or govulncheck (pull it: scripts/ci-image-cache.sh pull tools)" >&2; exit 1; \
+	  fi; \
+	  $(MAKE) --no-print-directory docker-build-tools; \
+	fi; \
+	c=$$(docker create $(TOOLS_IMAGE) /none); \
+	if ! docker cp "$$c:/out" "$$ctx/"; then docker rm -f "$$c" >/dev/null 2>&1 || true; exit 1; fi; \
+	docker rm -f "$$c" >/dev/null; \
+	echo "docker-build-toolchain: trivy and govulncheck from $(TOOLS_IMAGE)"; \
+	$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --build-context tools="$$ctx" --target toolchain -t $(TOOLCHAIN_IMAGE) .
+
+## docker-build-tools: Build the tools image (trivy, govulncheck) as $(TOOLS_IMAGE)
+## The one target that downloads trivy from github.com; CI pulls the image.
+docker-build-tools: APT_REFRESH := unused
+docker-build-tools:
+	$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --target tools-bin -t $(TOOLS_IMAGE) .
+
+## docker-build-modcache: Build the module cache image as $(MODCACHE_IMAGE)
+docker-build-modcache: APT_REFRESH := unused
+docker-build-modcache:
+	$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --target modcache -t $(MODCACHE_IMAGE) .
 
 # IT_WARM_CACHE=0 makes docker-build-it skip the warm build cache: it builds
 # the integration stage, so a suite run compiles from an empty /gocache.
@@ -2306,6 +2366,15 @@ it-base-tag:
 ## toolchain-image: Print the toolchain image tag (CI reads it with make -s)
 toolchain-image:
 	@echo $(TOOLCHAIN_IMAGE)
+
+.PHONY: tools-image modcache-image
+## tools-image: Print the tools image tag (CI reads it with make -s)
+tools-image:
+	@echo $(TOOLS_IMAGE)
+
+## modcache-image: Print the module cache image tag (CI reads it with make -s)
+modcache-image:
+	@echo $(MODCACHE_IMAGE)
 
 .PHONY: docker-run
 ## docker-run: Run CMD in the toolchain image with the checkout mounted (CMD='make lint')
@@ -3262,12 +3331,16 @@ lint-cli:
 
 .PHONY: lint
 ## lint: Run golangci-lint on all packages (GOLANGCI_LINT_TIMEOUT bounds the run; see its comment)
+# GO_LINT_PKGS: the packages golangci-lint reads (ci-template v1.86.0); CI's
+# affected-package selection (scripts/ci-affected.py) narrows it on a scoped
+# pull request, every other run lints ./...
+GO_LINT_PKGS ?= ./...
 lint: $(GOLANGCI_LINT) $(ACTIONLINT)
 	@echo "$(CYAN)$(BOLD)→ Running actionlint ($(ACTIONLINT_VERSION))...$(RESET)"
 	@$(ACTIONLINT) || { echo "$(RED)$(BOLD)✗ actionlint failed$(RESET)"; exit 1; }
 	@echo "$(CYAN)$(BOLD)→ Running linters ($(GOLANGCI_LINT_VERSION))...$(RESET)"
 	@mkdir -p $(GOLANGCI_LINT_CACHE)
-	@if $(GOLANGCI_LINT) run --allow-serial-runners --timeout=$(GOLANGCI_LINT_TIMEOUT) $(if $(GO_BUILD_TAGS_CSV),--build-tags=$(GO_BUILD_TAGS_CSV)) ./...; then \
+	@if $(GOLANGCI_LINT) run --allow-serial-runners --timeout=$(GOLANGCI_LINT_TIMEOUT) $(if $(GO_BUILD_TAGS_CSV),--build-tags=$(GO_BUILD_TAGS_CSV)) $(GO_LINT_PKGS); then \
 		echo "$(GREEN)✓ Linting complete$(RESET)"; \
 	else \
 		echo "$(RED)$(BOLD)✗ Linting failed with errors$(RESET)"; \
