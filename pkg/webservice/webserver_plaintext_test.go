@@ -178,7 +178,7 @@ func TestServedHosts_CollectsEveryConfiguredName(t *testing.T) {
 		BindHost: "198.51.100.140",
 		Certificate: v1.Identity{
 			Subject: ca.CASubject{CommonName: "cp.example.com"},
-			SANS:    &ca.CASubjectAlternativeNames{DNS: []string{"cp", "cp.example.internal"}, IPs: []string{"10.4.200.10"}},
+			SANS:    &ca.CASubjectAlternativeNames{DNS: []string{"cp", "cp.example.internal"}, IPs: []string{"198.18.200.10"}},
 		},
 		VirtualHosts: &vhosts,
 		WebAuthn:     &v1.WebAuthn{RPID: "example.com", RPOrigins: []string{"https://console.example.com:8443"}},
@@ -186,7 +186,7 @@ func TestServedHosts_CollectsEveryConfiguredName(t *testing.T) {
 	})
 	hosts := server.servedHosts()
 	for _, want := range []string{"localhost", "127.0.0.1", "::1", "198.51.100.140", "cp.example.com", "cp",
-		"cp.example.internal", "10.4.200.10", "app.example.com", "*.apps.example.com", "example.com",
+		"cp.example.internal", "198.18.200.10", "app.example.com", "*.apps.example.com", "example.com",
 		"console.example.com", "ui.example.com"} {
 		assert.Contains(t, hosts, want)
 	}

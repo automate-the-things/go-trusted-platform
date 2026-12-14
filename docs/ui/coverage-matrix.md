@@ -1,5 +1,7 @@
 # UI coverage matrix: backend operations against the web UI, platformctl and Playwright
 
+> The web console (`web/`, `public_html/`, `test/integration/web/`) and the desktop frontend (`cmd/platformctl/frontend/`) moved to the trusted-platform-console repository (#3124); paths and make targets for them in this file refer to that repository.
+
 Issue #1666, slice 1 of the UI epic #1665. One row per gRPC operation (`Service.Rpc`) declared in `pkg/api/grpc/proto/*.proto`: 532 operations in 36 services.
 
 ## How to read this file
@@ -336,19 +338,19 @@ The platformctl view gates each control on the connection only; the daemon's per
 | `PlatformIAMService.ListTenants` | `GET /tenants` | `(dashboard)/iam/tenants/page.tsx` | - | `real-server/iam-groups-members.spec.ts` | covered |
 | `PlatformIAMService.UpdateTenant` | `PUT /tenants/{tenant}` | - | - | - | missing |
 | `PlatformIAMService.DeleteTenant` | `DELETE /tenants/{tenant}` | `(dashboard)/iam/tenants/page.tsx` | - | `real-server/iam-groups-members.spec.ts` | covered |
-| `PlatformIAMService.CreatePolicy` | `POST /policies` | `(dashboard)/iam/policies/new/page.tsx` | - | - | partial |
-| `PlatformIAMService.GetPolicy` | `GET /policies/{id}` | `(dashboard)/iam/policies/[name]/page.tsx` | - | - | partial |
+| `PlatformIAMService.CreatePolicy` | `POST /policies` | `(dashboard)/iam/policies/new/page.tsx` | - | `real-server/iam-policies-apps.spec.ts` | covered |
+| `PlatformIAMService.GetPolicy` | `GET /policies/{id}` | `(dashboard)/iam/policies/[name]/page.tsx` | - | `real-server/iam-policies-apps.spec.ts` | covered |
 | `PlatformIAMService.ListPolicies` | `GET /policies` | `(dashboard)/iam/permissions/page.tsx`<br>`(dashboard)/iam/policies/page.tsx` | - | `real-server/iam-access-port.spec.ts` | covered |
-| `PlatformIAMService.UpdatePolicy` | `PUT /policies/{id}` | `(dashboard)/iam/permissions/page.tsx`<br>`(dashboard)/iam/policies/[name]/page.tsx`<br>`(dashboard)/iam/policies/new/page.tsx` (+1) (read-only) | - | - | partial |
+| `PlatformIAMService.UpdatePolicy` | `PUT /policies/{id}` | `(dashboard)/iam/policies/[name]/page.tsx` | - | `real-server/iam-policies-apps.spec.ts` | blocked: integration |
 | `PlatformIAMService.DeletePolicy` | `DELETE /policies/{id}` | `(dashboard)/iam/policies/[name]/page.tsx`<br>`(dashboard)/iam/policies/page.tsx` | - | `real-server/iam-access-port.spec.ts` | covered |
-| `PlatformIAMService.ValidatePolicy` | `POST /policies/validate` | - | - | - | missing |
-| `PlatformIAMService.TestPolicy` | `POST /policies/test` | - | - | - | missing |
+| `PlatformIAMService.ValidatePolicy` | `POST /policies/validate` | `(dashboard)/iam/policies/[name]/page.tsx` | - | `real-server/iam-policies-apps.spec.ts` | blocked: integration |
+| `PlatformIAMService.TestPolicy` | `POST /policies/test` | `(dashboard)/iam/policies/[name]/page.tsx` | - | `real-server/iam-policies-apps.spec.ts` | blocked: integration |
 | `PlatformIAMService.RegisterApp` | `POST /apps` | `(dashboard)/iam/apps/new/page.tsx`<br>`(dashboard)/iam/tokens/page.tsx` | - | `real-server/iam-apps-port.spec.ts` | covered |
-| `PlatformIAMService.GetApp` | `GET /apps/{id}` | `(dashboard)/iam/apps/[clientId]/page.tsx` | - | - | partial |
+| `PlatformIAMService.GetApp` | `GET /apps/{id}` | `(dashboard)/iam/apps/[clientId]/page.tsx` | - | `real-server/iam-policies-apps.spec.ts` | covered |
 | `PlatformIAMService.ListApps` | `GET /apps` | `(dashboard)/iam/apps/page.tsx`<br>`(dashboard)/iam/tokens/page.tsx` | - | `real-server/iam-apps-port.spec.ts` | covered |
-| `PlatformIAMService.UpdateApp` | `PUT /apps/{id}` | `(dashboard)/iam/apps/[clientId]/page.tsx`<br>`(dashboard)/iam/apps/page.tsx`<br>`(dashboard)/iam/tokens/page.tsx` (read-only) | - | - | partial |
+| `PlatformIAMService.UpdateApp` | `PUT /apps/{id}` | `(dashboard)/iam/apps/[clientId]/page.tsx` | - | `real-server/iam-policies-apps.spec.ts` | blocked: integration |
 | `PlatformIAMService.DeleteApp` | `DELETE /apps/{id}` | `(dashboard)/iam/apps/[clientId]/page.tsx`<br>`(dashboard)/iam/apps/page.tsx`<br>`(dashboard)/iam/tokens/page.tsx` | - | `real-server/iam-apps-port.spec.ts` | covered |
-| `PlatformIAMService.RotateAppSecret` | `POST /apps/{id}/rotate` | `(dashboard)/iam/tokens/page.tsx` | - | `real-server/iam-tokens-port.spec.ts` | covered |
+| `PlatformIAMService.RotateAppSecret` | `POST /apps/{id}/rotate` | `(dashboard)/iam/apps/page.tsx`<br>`(dashboard)/iam/tokens/page.tsx` | - | `real-server/iam-tokens-port.spec.ts` | blocked: integration |
 
 ## IDevIDService (`idevid.proto`)
 
@@ -407,13 +409,13 @@ The platformctl view gates each control on the connection only; the daemon's per
 | `KeyManagementService.Rewrap` | - | - | - | - | missing |
 | `KeyManagementService.Sign` | `POST /sign/{name}` | `(dashboard)/kms/[id]/page.tsx` | - | `kms.spec.ts` | covered |
 | `KeyManagementService.Verify` | `POST /verify/{name}` | `(dashboard)/kms/[id]/page.tsx` | - | `kms.spec.ts` | covered |
-| `KeyManagementService.Hash` | `POST /hash` | - | - | - | missing |
-| `KeyManagementService.HMAC` | `POST /hmac/{name}` | - | - | - | missing |
-| `KeyManagementService.VerifyHMAC` | `POST /hmac/{name}/verify` | - | - | - | missing |
-| `KeyManagementService.GenerateRandom` | `POST /random` | - | - | - | missing |
-| `KeyManagementService.GenerateDataKey` | `POST /data-keys` | - | - | - | missing |
-| `KeyManagementService.GenerateWrappedDataKey` | `POST /data-keys/wrapped` | - | - | - | missing |
-| `KeyManagementService.BackendStatus` | `GET /backend/status` | - | - | - | missing |
+| `KeyManagementService.Hash` | `POST /hash` | `(dashboard)/kms/encrypt/page.tsx` | - | `real-server/kms-crypto-tools.spec.ts` | covered |
+| `KeyManagementService.HMAC` | `POST /hmac/{name}` | `(dashboard)/kms/encrypt/page.tsx` | - | `real-server/kms-crypto-tools.spec.ts` | partial: withheld on the page until the go-quicbaas pin bump #2735 adopts go-quicbaas#1782 (the pinned v0.12.0-alpha keys each MAC with a fresh random key, so verify answers Invalid) |
+| `KeyManagementService.VerifyHMAC` | `POST /hmac/{name}/verify` | `(dashboard)/kms/encrypt/page.tsx` | - | `real-server/kms-crypto-tools.spec.ts` | partial: withheld on the page until the go-quicbaas pin bump #2735 adopts go-quicbaas#1782 (the pinned v0.12.0-alpha keys each MAC with a fresh random key, so verify answers Invalid) |
+| `KeyManagementService.GenerateRandom` | `POST /random` | `(dashboard)/kms/encrypt/page.tsx` | - | `real-server/kms-crypto-tools.spec.ts` | covered |
+| `KeyManagementService.GenerateDataKey` | `POST /data-keys` | `(dashboard)/kms/encrypt/page.tsx` | - | `real-server/kms-crypto-tools.spec.ts` | covered |
+| `KeyManagementService.GenerateWrappedDataKey` | `POST /data-keys/wrapped` | `(dashboard)/kms/encrypt/page.tsx` | - | `real-server/kms-crypto-tools.spec.ts` | covered |
+| `KeyManagementService.BackendStatus` | `GET /backend/status` | `(dashboard)/kms/encrypt/page.tsx` | - | `real-server/kms-crypto-tools.spec.ts` | covered |
 
 ## LUKSService (`luks.proto`)
 
@@ -542,21 +544,21 @@ The platformctl view gates each control on the connection only; the daemon's per
 
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
-| `PXEService.RegisterDevice` | - | `(dashboard)/networking/pxe/page.tsx` | - | `networking.spec.ts` | covered |
-| `PXEService.GetDevice` | - | - | - | - | missing |
-| `PXEService.GetDeviceByMAC` | - | - | - | - | missing |
-| `PXEService.ListDevices` | - | `(dashboard)/networking/pxe/page.tsx` | - | `networking.spec.ts` | covered |
-| `PXEService.RemoveDevice` | - | `(dashboard)/networking/pxe/page.tsx` (read-only) | - | - | partial |
-| `PXEService.UpdateState` | - | - | - | - | missing |
-| `PXEService.SetDeviceEnrolled` | - | - | - | - | missing |
-| `PXEService.Authorize` | - | - | - | - | missing |
-| `PXEService.Quarantine` | - | - | - | - | missing |
-| `PXEService.Retry` | - | - | - | - | missing |
-| `PXEService.GetEvents` | - | - | - | - | missing |
-| `PXEService.GetStatus` | - | `(dashboard)/networking/pxe/page.tsx` | - | `networking.spec.ts` | covered |
-| `PXEService.StartService` | - | - | - | - | missing |
-| `PXEService.StopService` | - | - | - | - | missing |
-| `PXEService.WebhookComplete` | `POST /webhook/complete` | - | - | - | missing |
+| `PXEService.RegisterDevice` | `POST /devices` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section (`networking.spec.ts` only displays devices) |
+| `PXEService.GetDevice` | `GET /devices/{id}` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section |
+| `PXEService.GetDeviceByMAC` | `GET /devices/mac/{mac}` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section |
+| `PXEService.ListDevices` | `GET /devices` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section (`networking.spec.ts` lists devices from a mocked server only) |
+| `PXEService.RemoveDevice` | `DELETE /devices/{id}` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section |
+| `PXEService.UpdateState` | `PUT /devices/{id}/state` | `(dashboard)/networking/pxe/page.tsx` (device dialog)<br>`(dashboard)/networking/pxe/devices/[mac]/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section (the spec moves state through the SDK, not the set-state control) |
+| `PXEService.SetDeviceEnrolled` | `POST /devices/{id}/enrolled` | `(dashboard)/networking/pxe/page.tsx` (device dialog)<br>`(dashboard)/networking/pxe/devices/[mac]/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section |
+| `PXEService.Authorize` | `POST /devices/{id}/authorize` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section |
+| `PXEService.Quarantine` | `POST /devices/{id}/quarantine` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section |
+| `PXEService.Retry` | `POST /devices/{id}/retry` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section |
+| `PXEService.GetEvents` | `GET /devices/{id}/events` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section |
+| `PXEService.GetStatus` | `GET /status` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section (`networking.spec.ts` shows status from a mocked server only) |
+| `PXEService.StartService` | `POST /start` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section |
+| `PXEService.StopService` | `POST /stop` | `(dashboard)/networking/pxe/page.tsx` | - | `real-server/pxe.spec.ts` | gated-off: no shipped daemon serves PXE (platformd has no PXE backend, gatewayd refuses `ServicePXE`), so the real-server test daemon has no PXE section |
+| `PXEService.WebhookComplete` | `POST /webhook/complete` | - | - | - | not-UI: a server-to-server callback (the installer on the booting machine reports completion), not an operator action |
 
 ## RegistryService (`registry.proto`)
 
@@ -749,10 +751,10 @@ The platformctl view gates each control on the connection only; the daemon's per
 | EABService | 11 | 0 | 11 | 0 | 0 | 0 |
 | FIDO2Service | 5 | 0 | 0 | 0 | 5 | 0 |
 | GatewayService | 29 | 7 | 6 | 16 | 0 | 0 |
-| PlatformIAMService | 41 | 23 | 8 | 7 | 0 | 3 |
+| PlatformIAMService | 41 | 25 | 3 | 5 | 0 | 8 |
 | IDevIDService | 20 | 20 | 0 | 0 | 0 | 0 |
 | InvitationService | 7 | 7 | 0 | 0 | 0 | 0 |
-| KeyManagementService | 23 | 10 | 1 | 12 | 0 | 0 |
+| KeyManagementService | 23 | 15 | 3 | 5 | 0 | 0 |
 | LUKSService | 10 | 0 | 0 | 0 | 10 | 0 |
 | MessagingService | 8 | 0 | 0 | 0 | 0 | 8 |
 | NTPService | 3 | 3 | 0 | 0 | 0 | 0 |
@@ -762,7 +764,7 @@ The platformctl view gates each control on the connection only; the daemon's per
 | DNSService | 13 | 12 | 1 | 0 | 0 | 0 |
 | ProvisioningGateway | 4 | 0 | 0 | 0 | 4 | 0 |
 | ProxyService | 14 | 14 | 0 | 0 | 0 | 0 |
-| PXEService | 15 | 3 | 1 | 11 | 0 | 0 |
+| PXEService | 15 | 0 | 14 | 0 | 1 | 0 |
 | RegistryService | 6 | 4 | 0 | 0 | 2 | 0 |
 | SchedulerService | 11 | 0 | 0 | 0 | 0 | 11 |
 | SDNService | 30 | 26 | 0 | 3 | 1 | 0 |
@@ -771,7 +773,7 @@ The platformctl view gates each control on the connection only; the daemon's per
 | TPMService | 31 | 31 | 0 | 0 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 14 | 8 | 0 | 1 | 0 |
-| **Total** | **532** | **323** | **44** | **78** | **53** | **34** |
+| **Total** | **532** | **327** | **54** | **58** | **54** | **39** |
 
 ## Proposed slices
 
@@ -793,15 +795,14 @@ Each slice builds the missing pages and the missing specs for at most 15 operati
 14. **GatewayService (1/2): GatewayMode, GatewaySnapshot, GatewayAdmittedVTEP, BGPPeer, Prefix, IPAMPool…**: 15 operations (12 missing, 3 partial): SetGatewayMode, GetGatewaySnapshot, ListGatewaySnapshots, GetGatewayAdmittedVTEP, ListGatewayAdmittedVTEPs, ListBGPPeers, AnnouncePrefix, WithdrawPrefix, CreateIPAMPool, GetIPAMPool, UpdateIPAMPool, DeleteIPAMPool, AllocateIP, ReleaseIP, ListAllocations.
 15. **GatewayService (2/2): VIP, VIPBackend, LBStatus, NAT64Status, PerfFlow, PerfDatapath…**: 10 operations (10 missing, 0 partial): AddVIP, RemoveVIP, GetVIP, ListVIPs, SetVIPBackends, GetLBStatus, GetNAT64Status, GetPerfFlows, GetPerfDatapath, GetPerfConntrack.
 16. **PlatformIAMService (1/2): Group, GroupMember, Permission, Token, Tenant**: 8 operations (5 missing, 3 partial): CreateGroup, GetGroup, UpdateGroup, CreateToken, RevokeToken, VerifyToken, GetTenant, UpdateTenant. Reclassified by #2053 (6 operations): CreateTenant, ListTenants and DeleteTenant are covered by (dashboard)/iam/tenants/page.tsx; AddGroupMember, RemoveGroupMember and CheckPermission have their controls in (dashboard)/iam/groups/[id]/group-detail-client.tsx and (dashboard)/iam/permissions/page.tsx but are blocked: integration on the embedded backend; all six are visited by real-server/iam-groups-members.spec.ts.
-17. **PlatformIAMService (2/2): Policy, App**: 7 operations (2 missing, 5 partial): CreatePolicy, GetPolicy, UpdatePolicy, ValidatePolicy, TestPolicy, GetApp, UpdateApp.
+17. **PlatformIAMService (2/2): Policy, App**: 0 operations left (0 missing, 0 partial). CreatePolicy, GetPolicy and GetApp of #2054 are covered by the policy and app pages through the SDK IAM service, visited by real-server/iam-policies-apps.spec.ts. UpdatePolicy, ValidatePolicy, TestPolicy and UpdateApp have their capability-gated controls in (dashboard)/iam/policies/[name]/page.tsx and (dashboard)/iam/apps/[clientId]/page.tsx but are blocked: integration, because the pinned embedded IAM transport does not dispatch them; the same spec checks only that their controls are disabled there. RotateAppSecret is blocked: integration for the same reason: the pinned embedded transport does not dispatch it, so the rotate answers 501 there and its live case in real-server/iam-tokens-port.spec.ts stays parked until the pin serves it.
 18. **IDevIDService: IDevID, IAK, IAKCSR, LDevID, IDevIDCertificate, IAKCertificate…**: 0 operations left: all 12 operations of #2055 are covered (GenerateIAK, HasIAK, DeleteIAK, CreateIAKCSR, InstallIAKCertificate and DeleteIAKCertificate by (dashboard)/devices/idevid/iak/page.tsx, visited by real-server/idevid-iak.spec.ts; HasIDevID, InstallIDevIDCertificate, GetDeviceAttributes, FlushTransientContexts, ActivateCredential and CreateLDevID by (dashboard)/devices/idevid/identity/page.tsx, visited by real-server/idevid-identity.spec.ts) through the SDK IDevIDService.
 19. **InvitationService: Invitation, InvitationByToken, AcceptInvitation**: 0 operations left: all 3 operations of #2056 are covered. GetInvitation is covered (#2056) by the View Details action of (dashboard)/tenant/invitations/page.tsx through the SDK InvitationService, visited by real-server/invitations.spec.ts. GetInvitationByToken is covered (#2056) by the invitee summary on auth/webauthn/page.tsx (the invite link's join page), visited by real-server/invitation-accept.spec.ts. AcceptInvitation is covered (#2056) by the accept control of the invitee summary on auth/webauthn/page.tsx through the SDK InvitationService, visited by real-server/invitation-accept.spec.ts.
-20. **KeyManagementService: Key, KeyStatus, KeyVersion, Encrypt, Decrypt, Rewrap…**: 13 operations (12 missing, 1 partial): ImportKey, UpdateKeyStatus, GetKeyVersions, BatchEncrypt, BatchDecrypt, Rewrap, Hash, HMAC, VerifyHMAC, GenerateRandom, GenerateDataKey, GenerateWrappedDataKey, BackendStatus.
+20. **KeyManagementService: Key, KeyStatus, KeyVersion, Encrypt, Decrypt, Rewrap…**: 8 operations left (5 missing, 3 partial): ImportKey, UpdateKeyStatus, GetKeyVersions, BatchEncrypt, BatchDecrypt, Rewrap (UpdateKeyStatus and GetKeyVersions belong to the key-detail slice); HMAC and VerifyHMAC are withheld on the Crypto tools page until the go-quicbaas pin bump #2735 adopts go-quicbaas#1782. (done: Hash, GenerateRandom, GenerateDataKey, GenerateWrappedDataKey and BackendStatus on the Crypto tools page)
 21. **NTPService: Status, Source, Step**: 3 operations (3 missing, 0 partial): GetStatus, ListSources, Step.
 22. **OverlayService: VTEP, VNI, Tunnel, TunnelStat, RemoteMAC, MAC…**: 8 operations (7 missing, 1 partial): ListVTEPs, GetVTEP, DeleteVNI, ListTunnels, GetTunnelStats, ListRemoteMACs, ForgetMAC, GetOverlayStatus.
 23. **DNSService: Zone, Record, DNSSECStatus, Resolve, Register**: 10 operations (5 missing, 5 partial): GetZone, UpdateZone, SignZone, AddRecord, DeleteRecord, UpdateRecord, ListRecords, GetDNSSECStatus, Resolve, Register.
 24. **ProxyService: Route, Pool, ProxyConfig, ProxyStatus, ZoneMatrix**: 0 operations left: all 14 operations of #2061 are covered (CreateRoute, GetRoute, UpdateRoute, DeleteRoute, ListRoutes, GetProxyStatus and ReloadProxyConfig by (dashboard)/networking/proxy/page.tsx, visited by real-server/proxy-routes.spec.ts; CreatePool, GetPool, UpdatePool, DeletePool, ListPools, GetProxyConfig and GetZoneMatrix by (dashboard)/networking/proxy/pools/page.tsx, visited by real-server/proxy-pools.spec.ts) through the SDK ProxyService.
-25. **PXEService: Device, DeviceByMAC, State, DeviceEnrolled, Authorize, Quarantine…**: 12 operations (11 missing, 1 partial): GetDevice, RemoveDevice, GetDeviceByMAC, UpdateState, SetDeviceEnrolled, Authorize, Quarantine, Retry, GetEvents, StartService, StopService, WebhookComplete.
 26. **RegistryService: List, Inspect, Delete, Status**: 0 operations left: all 4 operations are covered on `/compute/registry` (List through the Images card and the tags list, Inspect, Delete behind the confirm and the read-only check, Status), checked by `real-server/registry-seeded.spec.ts`, and in platformctl on the Registry view (`Registry.svelte`); Push and Pull are not-UI (streaming plumbing).
 27. **SDNService (1/2): Bridge, Port, PortState, Flow, PortAuth, PortStat…**: 3 operations left (3 missing): FlushFlows, GetFlowStats, ApplyPolicy. FlushFlows and GetFlowStats have no REST route: a bridge-wide flush and per-flow counters need a service/API row with their authorization and failure contracts first. The policies page creates through CreatePolicy, which refuses a taken ID instead of replacing that policy; the bridge, port, flow and policy reads and writes of #2043 are covered.
 28. **SDNService (2/2): NetworkZone**: 0 operations left: CreateNetworkZone, UpdateNetworkZone, DeleteNetworkZone and ListNetworkZones are performed by `(dashboard)/networking/zones/page.tsx` and visited by `real-server/networking-zones.spec.ts` (#2065).

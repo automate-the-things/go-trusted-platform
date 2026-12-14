@@ -20,6 +20,7 @@ package ipxe
 import (
 	"context"
 	"net"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -279,6 +280,13 @@ func TestTestEnv_Lifecycle(t *testing.T) {
 	cfg := DefaultTestEnvConfig()
 	cfg.BridgeName = "test-pxe-br"
 	cfg.TapName = "test-pxe-tap"
+	// Fixture firmware for every startup binary, so Start never downloads
+	// (#3121).
+	firmwareDir := writeStartupFirmware(t, nil)
+	cfg.FirmwareOverrides = make(map[string]string, len(startupFirmware))
+	for _, name := range startupFirmware {
+		cfg.FirmwareOverrides[name] = filepath.Join(firmwareDir, name)
+	}
 	cfg.BootEntries = []BootEntry{
 		{
 			Name:        "test-alpine",
