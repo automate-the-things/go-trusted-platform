@@ -748,26 +748,31 @@ select_platform_build_dir() {
     fi
 }
 
+# ldflags to inject version and name into the daemon binaries. warm_daemons
+# passes the same ones: a main package's compile is keyed on them.
+LDFLAGS="-X github.com/jeremyhahn/go-trusted-platform/pkg/app.Version=0.0.0-test -X github.com/jeremyhahn/go-trusted-platform/pkg/app.Name=trusted-platform"
+
+# download_modules pre-downloads ALL module dependencies before building or
+# testing. This prevents stalls during 'go test' when large deps (libovsdb,
+# coredhcp) are fetched on-demand with a test timeout running.
+download_modules() {
+    echo "Downloading module dependencies..."
+    if ! go mod download -x 2>&1 | tail -5; then
+        echo "WARNING: go mod download had errors (continuing anyway)"
+    fi
+    echo "Module dependencies downloaded"
+}
+
 build_binaries() {
     echo "=== Building platformd and platformctl ==="
 
     select_platform_build_dir
     cd "$PLATFORM_BUILD_DIR" || exit 1
 
-    # Pre-download ALL module dependencies before building or testing.
-    # This prevents stalls during 'go test' when large deps (libovsdb,
-    # coredhcp) are fetched on-demand with a test timeout running.
-    echo "Downloading module dependencies..."
-    if ! go mod download -x 2>&1 | tail -5; then
-        echo "WARNING: go mod download had errors (continuing anyway)"
-    fi
-    echo "Module dependencies downloaded"
+    download_modules
 
     # No whole-tree pre-compile of ./test/integration/... here: compile_check
     # vets each selected target's package on its own (CA m639).
-
-    # ldflags to inject version and name into binaries
-    LDFLAGS="-X github.com/jeremyhahn/go-trusted-platform/pkg/app.Version=0.0.0-test -X github.com/jeremyhahn/go-trusted-platform/pkg/app.Name=trusted-platform"
 
     # Build platformd. -buildvcs=false because the bind-mounted /workspace
     # has a .git directory the container's git can read but with permission
@@ -998,6 +1003,46 @@ warm_test_binaries() {
     done
 }
 
+# warm_compile compiles the given main packages and everything they import
+# into the build cache under one tag set, with the flags the run's `go build`
+# passes, and links nothing (#3155): the run links its own binaries, and a
+# link is never cached, so a warm link was paid twice. CGO_ENABLED comes from
+# the caller's environment, as it does for the build.
+warm_compile() {
+    local tags="$1" errs
+    shift
+    errs=$(go list -e -export -buildvcs=false -tags "${tags}" -ldflags "${LDFLAGS}" \
+        -f '{{if .Error}}{{.ImportPath}}: {{.Error}}{{"\n"}}{{end}}' "$@") || return 1
+    if [ -n "${errs}" ]; then
+        printf '%s\n' "${errs}" >&2
+        return 1
+    fi
+}
+
+# warm_daemons warms what build_binaries and prepare_iso_customize build:
+# platformd, platformctl and gatewayd under the run's tags, platformctl-static
+# CGO_ENABLED=0 under the static tags, and platform-initrd from its own make
+# target, which owns its tags and flags.
+warm_daemons() {
+    echo "=== Compiling the daemons ==="
+    select_platform_build_dir
+    cd "$PLATFORM_BUILD_DIR" || exit 1
+    download_modules
+    if ! warm_compile "${BUILD_TAGS}" ./cmd/platformd/ ./cmd/platformctl/ ./cmd/gatewayd/; then
+        echo "FATAL: the daemons do not compile"
+        exit 1
+    fi
+    if ! CGO_ENABLED=0 warm_compile "osusergo netgo ${BUILD_TAGS}" ./cmd/platformctl/; then
+        echo "FATAL: platformctl-static does not compile"
+        exit 1
+    fi
+    if ! GOFLAGS="${GOFLAGS:+${GOFLAGS} }-buildvcs=false" make -s -C "${PLATFORM_BUILD_DIR}" \
+        platform-initrd PLATFORM_INITRD=/tmp/platform-initrd; then
+        echo "FATAL: platform-initrd build failed"
+        exit 1
+    fi
+}
+
 warm_build_cache() {
     local image_cache="${GOCACHE:-$(go env GOCACHE)}"
     local stamp=""
@@ -1008,18 +1053,17 @@ warm_build_cache() {
         export GOCACHE="${WARM_CACHE_DIR}"
     fi
     echo "=== Warming the build cache (${GOCACHE}) ==="
-    # The daemon binaries, then the test binaries from the build directory
-    # build_binaries picked.
-    build_binaries
-    prepare_iso_customize
+    # The daemons' compiles, then the test binaries from the build directory
+    # warm_daemons picked.
+    warm_daemons
     select_platform_build_dir
     cd "$PLATFORM_BUILD_DIR" || exit 1
     local out_root
     out_root="$(mktemp -d)"
     warm_test_binaries "${out_root}"
     rm -rf "${out_root}"
-    # The binaries are rebuilt from the cache by each run, into its own /tmp.
-    rm -f /tmp/platformd /tmp/platformctl /tmp/gatewayd /tmp/platform-initrd
+    # Each run links its binaries from the cache, into its own /tmp.
+    rm -f /tmp/platform-initrd
 
     if [ -n "${stamp}" ]; then
         find "${WARM_CACHE_DIR}" -mindepth 2 -type f ! -newer "${stamp}" -delete

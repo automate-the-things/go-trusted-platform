@@ -35,29 +35,40 @@ func warmScriptParts(t *testing.T) (flagsLine, funcs string) {
 	raw, err := os.ReadFile(filepath.Join(repoRoot(t), warmScript))
 	require.NoError(t, err)
 	src := string(raw)
+	flagsLine = warmScriptLine(t, src, "WARM_VET_FLAGS=(")
+	return flagsLine, warmScriptFunc(t, src, "warm_packages") + warmScriptFunc(t, src, "warm_target")
+}
+
+// warmScriptFunc returns the runner's function name, from its `name() {` line
+// to its closing brace.
+func warmScriptFunc(t *testing.T, src, name string) string {
+	t.Helper()
+	start := strings.Index(src, "\n"+name+"() {\n")
+	require.GreaterOrEqual(t, start, 0, "%s defines no %s", warmScript, name)
+	end := strings.Index(src[start:], "\n}\n")
+	require.Greater(t, end, 0, "%s: %s has no closing brace", warmScript, name)
+	return src[start : start+end+3]
+}
+
+// warmScriptLine returns the runner's line that starts with prefix.
+func warmScriptLine(t *testing.T, src, prefix string) string {
+	t.Helper()
 	for _, line := range strings.Split(src, "\n") {
-		if strings.HasPrefix(line, "WARM_VET_FLAGS=(") {
-			flagsLine = line
-			break
+		if strings.HasPrefix(line, prefix) {
+			return line
 		}
 	}
-	require.NotEmpty(t, flagsLine, "%s has no WARM_VET_FLAGS=( line", warmScript)
-	fn := func(name string) string {
-		start := strings.Index(src, "\n"+name+"() {\n")
-		require.GreaterOrEqual(t, start, 0, "%s defines no %s", warmScript, name)
-		end := strings.Index(src[start:], "\n}\n")
-		require.Greater(t, end, 0, "%s: %s has no closing brace", warmScript, name)
-		return src[start : start+end+3]
-	}
-	return flagsLine, fn("warm_packages") + fn("warm_target")
+	require.Failf(t, "missing line", "%s has no line starting %q", warmScript, prefix)
+	return ""
 }
 
 // warmFakeGo is a go command that logs each call's arguments to $GO_LOG, one call
 // per line. `go list -tags <tags> <pkg>...` prints the packages; a `go vet`
-// naming $FAIL_PKG fails, as a vet finding or a compile error would. Every
+// naming $FAIL_PKG fails, as a vet finding or a compile error would. A call
+// made with CGO_ENABLED set logs it first, as CGO_ENABLED=<v>. Every
 // other call succeeds and prints nothing.
 const warmFakeGo = `#!/usr/bin/env bash
-printf '%s\n' "$*" >> "$GO_LOG"
+printf '%s%s\n' "${CGO_ENABLED:+CGO_ENABLED=$CGO_ENABLED }" "$*" >> "$GO_LOG"
 if [ "$1" = list ] && [ "$2" = -tags ]; then
     shift 3
     printf '%s\n' "$@"
@@ -73,31 +84,38 @@ exit 0
 // against warmFakeGo and returns the go calls it made and its output.
 func runWarmTarget(t *testing.T, failPkg string) (calls []string, out string) {
 	t.Helper()
+	flagsLine, funcs := warmScriptParts(t)
+	return runWarmHarness(t, failPkg, flagsLine, funcs, "warm_target pair")
+}
+
+// runWarmHarness runs the given runner parts and command under bash against
+// warmFakeGo (and the same fake as make), with the run's tags and a target of
+// two packages, and returns the go calls made and the output.
+func runWarmHarness(t *testing.T, failPkg string, parts ...string) (calls []string, out string) {
+	t.Helper()
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skip("bash not found; the integration runner is a bash script")
 	}
-	flagsLine, funcs := warmScriptParts(t)
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "go"), []byte(warmFakeGo), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "make"), []byte(warmFakeGo), 0o755))
 	log := filepath.Join(dir, "go.log")
-	harness := strings.Join([]string{
+	harness := strings.Join(append([]string{
 		"set -u",
 		`BUILD_TAGS="integration iam"`,
 		`declare -A TARGET_PACKAGES=([pair]="./suite/a ./suite/b")`,
 		"compile_check() { return 0; }",
-		flagsLine,
-		funcs,
-		"warm_target pair",
-	}, "\n")
+		"select_platform_build_dir() { PLATFORM_BUILD_DIR=" + dir + "; }",
+	}, parts...), "\n")
 	cmd := exec.CommandContext(t.Context(), bash, "-c", harness)
 	cmd.Env = append(os.Environ(),
 		"PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"GO_LOG="+log, "FAIL_PKG="+failPkg)
 	b, err := cmd.CombinedOutput()
-	require.NoError(t, err, "warm_target: %s", b)
+	require.NoError(t, err, "warm harness: %s", b)
 	raw, err := os.ReadFile(log)
-	require.NoError(t, err, "warm_target called no go command; output:\n%s", b)
+	require.NoError(t, err, "the warm harness called no go command; output:\n%s", b)
 	return strings.Split(strings.TrimSpace(string(raw)), "\n"), string(b)
 }
 
@@ -139,6 +157,46 @@ func TestIntegrationWarmReportsFailingPackage(t *testing.T) {
 		}
 	}
 	require.True(t, aloneA, "after the batch failed, ./suite/a was not vetted on its own; calls:\n%s", strings.Join(calls, "\n"))
+}
+
+// TestIntegrationWarmDaemonsLinkNothing: the warm stage compiles platformd,
+// platformctl and gatewayd under the run's tags, and platformctl-static
+// CGO_ENABLED=0 under the static tags, with the ldflags the run's builds pass
+// (a main package's compile is keyed on them), and links none of them: each
+// run links its own (#3155).
+func TestIntegrationWarmDaemonsLinkNothing(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), warmScript))
+	require.NoError(t, err)
+	src := string(raw)
+	ldLine := warmScriptLine(t, src, "LDFLAGS=")
+	ld := strings.Trim(strings.TrimPrefix(ldLine, "LDFLAGS="), `"`)
+	calls, out := runWarmHarness(t, "", ldLine,
+		warmScriptFunc(t, src, "download_modules"),
+		warmScriptFunc(t, src, "warm_compile"),
+		warmScriptFunc(t, src, "warm_daemons"),
+		"unset CGO_ENABLED",
+		"warm_daemons")
+	joined := strings.Join(calls, "\n")
+	for _, c := range calls {
+		verb := strings.Fields(strings.TrimPrefix(c, "CGO_ENABLED=0 "))[0]
+		require.NotContains(t, []string{"test", "build", "run", "install"}, verb,
+			"warm_daemons ran `go %s`, which links; output:\n%s", c, out)
+	}
+	require.Contains(t, calls,
+		"list -e -export -buildvcs=false -tags integration iam -ldflags "+ld+
+			` -f {{if .Error}}{{.ImportPath}}: {{.Error}}{{"\n"}}{{end}} ./cmd/platformd/ ./cmd/platformctl/ ./cmd/gatewayd/`,
+		"the daemons are not compiled under the run's tags and ldflags; calls:\n%s", joined)
+	require.Contains(t, calls,
+		"CGO_ENABLED=0 list -e -export -buildvcs=false -tags osusergo netgo integration iam -ldflags "+ld+
+			` -f {{if .Error}}{{.ImportPath}}: {{.Error}}{{"\n"}}{{end}} ./cmd/platformctl/`,
+		"platformctl-static is not compiled CGO_ENABLED=0 under the static tags; calls:\n%s", joined)
+	var initrd bool
+	for _, c := range calls {
+		if strings.Contains(c, " platform-initrd PLATFORM_INITRD=/tmp/platform-initrd") {
+			initrd = true
+		}
+	}
+	require.True(t, initrd, "platform-initrd is not built from its make target; calls:\n%s", joined)
 }
 
 // TestIntegrationWarmVetFlags: WARM_VET_FLAGS is the vet analyzer set this
