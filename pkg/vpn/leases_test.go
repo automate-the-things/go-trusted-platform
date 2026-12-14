@@ -31,7 +31,7 @@ func newTestLeaseStore(t testing.TB) (*LeaseStore, *vpntest.Faults) {
 // testLease is a complete lease gw-1 issued to device d of tenant, alive at
 // testNow.
 func testLease(tenant, id string) Lease {
-	// Each lease carries its own WireGuard key: the key is unique across leases.
+	// Each lease carries its own WireGuard key.
 	wgKey := sha256.Sum256([]byte("wg/" + tenant + "/" + id))
 	return Lease{
 		LeaseID:                 id,
@@ -121,7 +121,7 @@ func TestLeaseStore_IsolatesTenants(t *testing.T) {
 	tenantB, err := store.List(ctx, "b")
 	require.NoError(t, err)
 	assert.Len(t, tenantB, 2)
-	all, err := listAll(ctx, store.leases, sortLeasesBy)
+	all, err := listAll(ctx, store.leases, leaseOrder)
 	require.NoError(t, err)
 	assert.Len(t, all, 3)
 
@@ -242,7 +242,7 @@ func TestLeaseStore_RefusesAnIncompleteLease(t *testing.T) {
 			assert.Equal(t, field, invalid.Field)
 		})
 	}
-	all, err := listAll(context.Background(), store.leases, sortLeasesBy)
+	all, err := listAll(context.Background(), store.leases, leaseOrder)
 	require.NoError(t, err)
 	assert.Empty(t, all, "a refused lease is never stored")
 
@@ -258,30 +258,33 @@ func TestLeaseStore_AcceptsALeaseWithoutClientKeys(t *testing.T) {
 		l := testLease("t", id)
 		l.WireGuardPublicKey, l.ClientCertificateSHA256, l.Zones = nil, nil, nil
 		_, err := store.Put(context.Background(), l)
-		require.NoError(t, err, "keyless MASQUE leases never collide on the unique key index")
+		require.NoError(t, err, "keyless MASQUE leases are stored")
 	}
 }
 
-func TestLeaseStore_RefusesADuplicateWireGuardKey(t *testing.T) {
+func TestLeaseStore_StoresLeasesThatShareAWireGuardKey(t *testing.T) {
 	store, _ := newTestLeaseStore(t)
 	ctx := context.Background()
 	first := testLease("t", "a1")
 	_, err := store.Put(ctx, first)
 	require.NoError(t, err)
 
-	_, err = store.Put(ctx, first)
-	require.NoError(t, err, "a renewal of the same lease keeps its key")
-
-	second := testLease("u", "a2")
-	second.WireGuardPublicKey = first.WireGuardPublicKey
-	_, err = store.Put(ctx, second)
-	var dup *ErrDuplicatePublicKey
-	require.True(t, errors.As(err, &dup), "got %T %v", err, err)
-	assert.Equal(t, "u", dup.TenantID)
-	assert.Equal(t, "a2", dup.LeaseID)
-	_, err = store.Get(ctx, "u", "a2")
-	var missing *vpncore.ErrLeaseNotFound
-	assert.True(t, errors.As(err, &missing), "the refused lease is not stored: got %v", err)
+	// A second lease of the same tenant (a device that reconnected under a
+	// new lease ID before the old one expired) and a lease of another tenant
+	// presenting the same public key are both stored: the store refuses no
+	// key, so no tenant can block another's admission with its public key.
+	sameTenant, otherTenant := testLease("t", "a2"), testLease("u", "b1")
+	sameTenant.WireGuardPublicKey = first.WireGuardPublicKey
+	otherTenant.WireGuardPublicKey = first.WireGuardPublicKey
+	for _, l := range []Lease{sameTenant, otherTenant} {
+		_, err := store.Put(ctx, l)
+		require.NoError(t, err)
+	}
+	for _, l := range []Lease{first, sameTenant, otherTenant} {
+		got, err := store.Get(ctx, l.TenantID, l.LeaseID)
+		require.NoError(t, err)
+		assert.Equal(t, first.WireGuardPublicKey, got.WireGuardPublicKey)
+	}
 }
 
 // scanSpy records the index scans and refuses a whole-type read.
@@ -320,7 +323,47 @@ func TestLeaseStore_SweepReadsTheExpiryIndex(t *testing.T) {
 	removed, err := store.Sweep(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, 1, removed)
-	assert.Equal(t, []string{entityTypeLease + ".ExpiresAtUnix"}, spy.scanned)
+	assert.Equal(t, []string{entityTypeLease + "." + indexExpiresAtKey}, spy.scanned)
+}
+
+
+func TestExpiryKey_OrdersAsBytesAsItDoesAsNumbers(t *testing.T) {
+	times := []time.Time{
+		time.Time{},       // before 1970: key zero
+		time.Unix(0, 0),   // key zero
+		time.Unix(9, 0),   // one digit
+		time.Unix(999_999_999, 0),
+		time.Unix(1_000_000_000, 0), // one more digit unpadded
+		testNow,
+		time.Unix(1<<62, 0),
+	}
+	for i := 1; i < len(times); i++ {
+		prev, next := expiryKey(times[i-1]), expiryKey(times[i])
+		assert.Len(t, next, expiryKeyWidth)
+		assert.LessOrEqual(t, prev, next, "%v then %v", times[i-1], times[i])
+	}
+	assert.Equal(t, expiryKey(time.Time{}), expiryKey(time.Unix(0, 0)))
+}
+
+func TestLeaseStore_SweepRemovesLeasesAcrossADigitBoundary(t *testing.T) {
+	// The test store's index compares terms as bytes: a lease that expired
+	// at a 9-digit Unix second is swept at a 10-digit now only because the
+	// keys are zero-padded.
+	store, _ := newTestLeaseStore(t)
+	ctx := context.Background()
+	old := testLease("t", "old")
+	old.IssuedAt, old.ExpiresAt = time.Unix(999_999_000, 0), time.Unix(999_999_999, 0)
+	live := testLease("t", "live")
+	for _, l := range []Lease{old, live} {
+		_, err := store.Put(ctx, l)
+		require.NoError(t, err)
+	}
+
+	removed, err := store.Sweep(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, removed)
+	_, err = store.Get(ctx, "t", "live")
+	require.NoError(t, err)
 }
 
 func TestLeaseStore_ReportsAnUnavailableStore(t *testing.T) {

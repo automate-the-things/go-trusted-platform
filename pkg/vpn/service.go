@@ -46,14 +46,11 @@ const (
 	maxPolicyNameLength = 64
 	// maxModuleBytes bounds a posture policy module.
 	maxModuleBytes = 64 << 10
-	// listPageSize is the page size the store is read with.
-	listPageSize = 1000
-	// sortPeersBy, sortPosturePoliciesBy and sortLeasesBy are the fields
-	// the DAO orders each page of a listing by.
-	sortPeersBy           = "DeviceID"
-	sortPosturePoliciesBy = "Name"
-	sortLeasesBy          = "IssuedAt"
 )
+
+// listPageSize is the page size the store is read with; a variable so a test
+// can read a listing over several pages.
+var listPageSize = 1000
 
 // GatewayStatus is one gateway's last reported VPN session state.
 type GatewayStatus struct {
@@ -158,13 +155,13 @@ func (s *Service) EnrolPeer(ctx context.Context, peer Peer) (*Peer, error) {
 // is required: an empty tenant is refused with ErrInvalidArgument, never read
 // as every tenant.
 func (s *Service) ListPeers(ctx context.Context, tenantID string) ([]*Peer, error) {
-	return listTenant(ctx, s.peers, tenantID, sortPeersBy)
+	return listTenant(ctx, s.peers, tenantID, peerOrder)
 }
 
 // allPeers reads every tenant's peers, ordered by the DAO. Only DesiredVPN,
 // which programs every enrolment on every gateway, calls it.
 func (s *Service) allPeers(ctx context.Context) ([]*Peer, error) {
-	return listAll(ctx, s.peers, sortPeersBy)
+	return listAll(ctx, s.peers, peerOrder)
 }
 
 // RevokePeer removes a device's enrolment. On their next pull the gateways
@@ -265,37 +262,36 @@ func (s *Service) DeletePosturePolicy(ctx context.Context, tenantID, name string
 // The tenant is required: an empty tenant is refused with
 // ErrInvalidArgument, never read as every tenant.
 func (s *Service) ListPosturePolicies(ctx context.Context, tenantID string) ([]*PosturePolicy, error) {
-	return listTenant(ctx, s.policies, tenantID, sortPosturePoliciesBy)
+	return listTenant(ctx, s.policies, tenantID, posturePolicyOrder)
 }
 
 // allPosturePolicies reads every tenant's posture policies, ordered by the
 // DAO. Only DesiredVPN calls it.
 func (s *Service) allPosturePolicies(ctx context.Context) ([]*PosturePolicy, error) {
-	return listAll(ctx, s.policies, sortPosturePoliciesBy)
+	return listAll(ctx, s.policies, posturePolicyOrder)
 }
 
 // reindex saves every stored peer, posture policy and lease again through its
-// DAO, so the indexes the types declare (TenantID, and a lease's GatewayID,
-// ExpiresAtUnix and WireGuard key) cover records written before the types
+// DAO, so the indexes the types declare (TenantID, and a lease's GatewayID
+// and ExpiresAtKey) cover records written before the types
 // declared them: the server indexes a record when it is put, and a tenant
 // list reads the TenantID index only. It reads each type by a full scan, as
 // DesiredVPN does, and stops at the first error so the caller never serves a
 // list that misses records. ReadBack runs it once, before its marker.
 func (s *Service) reindex(ctx context.Context) error {
-	if err := reindexType(ctx, s.peers, entityTypePeer, sortPeersBy, nil); err != nil {
+	if err := reindexType(ctx, s.peers, entityTypePeer, peerOrder, nil); err != nil {
 		return err
 	}
-	if err := reindexType(ctx, s.policies, entityTypePosturePolicy, sortPosturePoliciesBy, nil); err != nil {
+	if err := reindexType(ctx, s.policies, entityTypePosturePolicy, posturePolicyOrder, nil); err != nil {
 		return err
 	}
-	setExpiry := func(l *Lease) { l.ExpiresAtUnix = l.ExpiresAt.Unix() }
-	return reindexType(ctx, s.leases.leases, entityTypeLease, sortLeasesBy, setExpiry)
+	return reindexType(ctx, s.leases.leases, entityTypeLease, leaseOrder, (*Lease).setExpiryKey)
 }
 
 // reindexType saves every record of dao's type again. fix, when set, fills
 // the fields an index reads that an older record lacks.
-func reindexType[E entities.KeyValueEntity](ctx context.Context, dao quicbaassdk.QRDBGenericDAO[E], entityType, sortField string, fix func(E)) error {
-	records, err := listAll(ctx, dao, sortField)
+func reindexType[E entities.KeyValueEntity](ctx context.Context, dao quicbaassdk.QRDBGenericDAO[E], entityType string, order recordOrder[E], fix func(E)) error {
+	records, err := listAll(ctx, dao, order)
 	if err != nil {
 		return &ErrStoreUnavailable{Op: "reindex " + entityType, Cause: err}
 	}

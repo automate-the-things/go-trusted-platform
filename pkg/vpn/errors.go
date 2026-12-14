@@ -146,20 +146,3 @@ type ErrLeaseOwnedByOtherGateway struct {
 func (e *ErrLeaseOwnedByOtherGateway) Error() string {
 	return "vpn: lease " + e.LeaseID + " of tenant " + e.TenantID + " was not issued by gateway " + e.GatewayID
 }
-
-// ErrDuplicatePublicKey reports that a lease carries a WireGuard public key
-// another stored lease already holds: the unique index on the key refused
-// the write.
-type ErrDuplicatePublicKey struct {
-	TenantID string
-	LeaseID  string
-	Cause    error
-}
-
-// Error implements the error interface.
-func (e *ErrDuplicatePublicKey) Error() string {
-	return "vpn: lease " + e.LeaseID + " of tenant " + e.TenantID + " carries a WireGuard public key another lease holds"
-}
-
-// Unwrap returns the store's unique-index error.
-func (e *ErrDuplicatePublicKey) Unwrap() error { return e.Cause }
