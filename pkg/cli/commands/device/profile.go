@@ -64,6 +64,8 @@ type profileFlags struct {
 	diceDeviceID string
 	// goldenFWHash is the hex expected firmware hash, 32 bytes (#1699).
 	goldenFWHash string
+	// deviceClass is the MCU device class (#1095).
+	deviceClass string
 	// match is the rule set FindMatchingProfile selects the profile by.
 	match matchRuleFlags
 }
@@ -81,6 +83,7 @@ func registerProfileFlags(cmd *cobra.Command, pf *profileFlags) {
 	cmd.Flags().StringVar(&pf.tlsServerName, "tls-server-name", "", "certificate name the attestation collector verifies nodes of this profile against (e.g. compute.example.internal); empty means the device's own FQDN")
 	cmd.Flags().StringVar(&pf.diceDeviceID, "dice-device-id", "", "hex DICE device identifier (1-64 bytes) the registry resolves this profile by")
 	cmd.Flags().StringVar(&pf.goldenFWHash, "golden-fw-hash", "", "hex golden firmware hash (FWHash, 32 bytes) expected of the device")
+	cmd.Flags().StringVar(&pf.deviceClass, "device-class", "", "MCU device class: avr, rp2350, esp32-c6, nrf54l15 or stm32h5 (empty = not an MCU device)")
 	registerMatchRuleFlags(cmd, &pf.match)
 }
 
@@ -227,6 +230,7 @@ func newProfileCreateMessage(pf *profileFlags, role platformv1.DeviceRole, ekCer
 		TlsServerName: pf.tlsServerName,
 		DiceDeviceId:  pf.diceDeviceID,
 		GoldenFwHash:  pf.goldenFWHash,
+		DeviceClass:   pf.deviceClass,
 		MatchRules:    applyMatchRuleFlags(nil, &pf.match),
 	}
 }
@@ -356,6 +360,9 @@ func applyProfileUpdateFlags(profile *platformv1.DeviceProfile, pf *profileFlags
 	if pf.goldenFWHash != "" {
 		profile.GoldenFwHash = pf.goldenFWHash
 	}
+	if pf.deviceClass != "" {
+		profile.DeviceClass = pf.deviceClass
+	}
 	profile.MatchRules = applyMatchRuleFlags(profile.MatchRules, &pf.match)
 	return nil
 }
@@ -468,6 +475,9 @@ func buildProfileOutput(profile *platformv1.DeviceProfile) map[string]interface{
 	}
 	if profile.GetDiceDeviceId() != "" {
 		output["dice_device_id"] = profile.GetDiceDeviceId()
+	}
+	if profile.GetDeviceClass() != "" {
+		output["device_class"] = profile.GetDeviceClass()
 	}
 	if profile.GetGoldenFwHash() != "" {
 		output["golden_fw_hash"] = profile.GetGoldenFwHash()

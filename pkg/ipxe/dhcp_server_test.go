@@ -181,7 +181,11 @@ func TestDefaultPacketConnFactory(t *testing.T) {
 	// which needs root. Since #362 the port is configurable, so the
 	// binding path is exercised directly on an unprivileged port.
 	t.Run("binds the configured port", func(t *testing.T) {
-		factory := &DefaultPacketConnFactory{Port: freeUDPPortForTest(t)}
+		// The port is held for the whole test by a socket with the DHCP
+		// server's own options (SO_REUSEADDR), which CreateConn's socket
+		// shares and nothing without them can take (#3129).
+		reserver := holdDHCPPort(t)
+		factory := &DefaultPacketConnFactory{Port: reserver.LocalAddr().(*net.UDPAddr).Port}
 		conn, err := factory.CreateConn("", net.IPv4(127, 0, 0, 1), false)
 		if err != nil {
 			t.Fatalf("CreateConn: %v", err)
@@ -192,7 +196,7 @@ func TestDefaultPacketConnFactory(t *testing.T) {
 	})
 
 	t.Run("CreateConn surfaces a bind failure", func(t *testing.T) {
-		squatter, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: freeUDPPortForTest(t)})
+		squatter, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero})
 		if err != nil {
 			t.Fatalf("squat: %v", err)
 		}
@@ -258,16 +262,19 @@ func TestNewDHCPServer_ThreadsPortToFactory(t *testing.T) {
 	})
 }
 
-// freeUDPPortForTest returns a UDP port with nothing bound to it.
-func freeUDPPortForTest(t *testing.T) int {
+// holdDHCPPort binds 0.0.0.0:0 for UDP with the options a DHCP server
+// socket carries and holds it until the test ends, so a factory configured
+// with its port binds there without racing anyone for a picked-then-freed
+// port.
+func holdDHCPPort(t *testing.T) net.PacketConn {
 	t.Helper()
-	c, err := net.ListenPacket("udp", "127.0.0.1:0")
+	lc := net.ListenConfig{Control: dhcpServerSocketControl("")}
+	c, err := lc.ListenPacket(context.Background(), "udp4", "0.0.0.0:0")
 	if err != nil {
-		t.Fatalf("listen udp: %v", err)
+		t.Fatalf("hold a DHCP port: %v", err)
 	}
-	port := c.LocalAddr().(*net.UDPAddr).Port
-	_ = c.Close()
-	return port
+	t.Cleanup(func() { _ = c.Close() })
+	return c
 }
 
 // TestNewDHCPServer_Success tests successful creation of DHCP server.
@@ -1002,17 +1009,17 @@ func TestDHCPServer_FindAvailableIP_WrapAroundLoop(t *testing.T) {
 
 		// Manually create leases for .102, .103, .104 (active)
 		server.mu.Lock()
-		server.leases["mac1"] = &lease{
+		server.leases["mac1"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x01},
 			IP:        net.ParseIP("192.168.1.102").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
-		server.leases["mac2"] = &lease{
+		server.leases["mac2"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x02},
 			IP:        net.ParseIP("192.168.1.103").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
-		server.leases["mac3"] = &lease{
+		server.leases["mac3"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x03},
 			IP:        net.ParseIP("192.168.1.104").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
@@ -1048,19 +1055,19 @@ func TestDHCPServer_FindAvailableIP_WrapAroundLoop(t *testing.T) {
 
 		server.mu.Lock()
 		// .100 is taken
-		server.leases["mac1"] = &lease{
+		server.leases["mac1"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x01},
 			IP:        net.ParseIP("192.168.1.100").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
 		// .103 is taken
-		server.leases["mac2"] = &lease{
+		server.leases["mac2"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x02},
 			IP:        net.ParseIP("192.168.1.103").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
 		// .104 is taken
-		server.leases["mac3"] = &lease{
+		server.leases["mac3"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x03},
 			IP:        net.ParseIP("192.168.1.104").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
@@ -1091,17 +1098,17 @@ func TestDHCPServer_FindAvailableIP_WrapAroundLoop(t *testing.T) {
 		require.NoError(t, err)
 
 		server.mu.Lock()
-		server.leases["mac1"] = &lease{
+		server.leases["mac1"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x01},
 			IP:        net.ParseIP("192.168.1.100").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
-		server.leases["mac2"] = &lease{
+		server.leases["mac2"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x02},
 			IP:        net.ParseIP("192.168.1.101").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
-		server.leases["mac3"] = &lease{
+		server.leases["mac3"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x03},
 			IP:        net.ParseIP("192.168.1.102").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
@@ -1131,25 +1138,25 @@ func TestDHCPServer_FindAvailableIP_WrapAroundLoop(t *testing.T) {
 
 		server.mu.Lock()
 		// .100 is expired
-		server.leases["mac1"] = &lease{
+		server.leases["mac1"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x01},
 			IP:        net.ParseIP("192.168.1.100").To4(),
 			ExpiresAt: time.Now().Add(-time.Hour), // Expired
 		}
 		// .101 is active
-		server.leases["mac2"] = &lease{
+		server.leases["mac2"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x02},
 			IP:        net.ParseIP("192.168.1.101").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
 		// .102 is active
-		server.leases["mac3"] = &lease{
+		server.leases["mac3"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x03},
 			IP:        net.ParseIP("192.168.1.102").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
 		// .103 is active
-		server.leases["mac4"] = &lease{
+		server.leases["mac4"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x04},
 			IP:        net.ParseIP("192.168.1.103").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
@@ -1180,12 +1187,12 @@ func TestDHCPServer_FindAvailableIP_WrapAroundLoop(t *testing.T) {
 		require.NoError(t, err)
 
 		server.mu.Lock()
-		server.leases["mac1"] = &lease{
+		server.leases["mac1"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x01},
 			IP:        net.ParseIP("192.168.1.103").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
-		server.leases["mac2"] = &lease{
+		server.leases["mac2"] = &Lease{
 			MAC:       net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x02},
 			IP:        net.ParseIP("192.168.1.104").To4(),
 			ExpiresAt: time.Now().Add(time.Hour),

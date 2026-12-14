@@ -219,7 +219,7 @@ func TestDiscoverNodes_EmptySlice(t *testing.T) {
 
 func TestBuildBMCConfig_Redfish(t *testing.T) {
 	node := &NodeConfig{
-		BMCAddress:       "10.200.0.10",
+		BMCAddress:       "203.0.113.10",
 		BMCUser:          "admin",
 		BMCPassword:      "secret",
 		BMCProtocol:      "redfish",
@@ -228,8 +228,8 @@ func TestBuildBMCConfig_Redfish(t *testing.T) {
 
 	config := buildBMCConfig(node, nil)
 
-	if config.Address != "10.200.0.10" {
-		t.Errorf("expected address 10.200.0.10, got %s", config.Address)
+	if config.Address != "203.0.113.10" {
+		t.Errorf("expected address 203.0.113.10, got %s", config.Address)
 	}
 	if config.Port != 443 {
 		t.Errorf("expected port 443, got %d", config.Port)
@@ -245,7 +245,7 @@ func TestBuildBMCConfig_Redfish(t *testing.T) {
 
 func TestBuildBMCConfig_IPMI(t *testing.T) {
 	node := &NodeConfig{
-		BMCAddress:  "10.200.0.10",
+		BMCAddress:  "203.0.113.10",
 		BMCUser:     "admin",
 		BMCPassword: "secret",
 		BMCProtocol: "ipmi",
@@ -263,7 +263,7 @@ func TestBuildBMCConfig_IPMI(t *testing.T) {
 
 func TestBuildBMCConfig_Auto(t *testing.T) {
 	node := &NodeConfig{
-		BMCAddress:  "10.200.0.10",
+		BMCAddress:  "203.0.113.10",
 		BMCUser:     "admin",
 		BMCPassword: "secret",
 		BMCProtocol: "auto",
@@ -280,7 +280,7 @@ func TestBuildBMCConfig_Auto(t *testing.T) {
 // wired into the returned config's TLS field.
 func TestBuildBMCConfig_WithTLSProvider(t *testing.T) {
 	node := &NodeConfig{
-		BMCAddress:  "10.200.0.10",
+		BMCAddress:  "203.0.113.10",
 		BMCUser:     "admin",
 		BMCPassword: "secret",
 		BMCProtocol: "redfish",

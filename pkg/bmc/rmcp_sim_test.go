@@ -12,7 +12,7 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // rmcp_sim_test.go contains end-to-end tests exercising the pkg/bmc
-// IPMI client against the test/integration/bmc/rmcpsim reusable
+// IPMI client against the pkg/bmc/rmcpsim reusable
 // simulator over real UDP. It lives in the external `bmc_test` package
 // (rather than `package bmc`) to break the import cycle between
 // pkg/bmc and the simulator -- the simulator imports pkg/bmc for the
@@ -31,7 +31,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
-	"github.com/jeremyhahn/go-trusted-platform/test/integration/bmc/rmcpsim"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc/rmcpsim"
 )
 
 // startSim constructs + starts an rmcpsim.Simulator bound to an

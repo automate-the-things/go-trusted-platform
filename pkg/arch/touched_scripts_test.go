@@ -63,7 +63,7 @@ var touchedBase = map[string]string{
 	"pkg/a/testdata/in.txt":                     "in\n",
 	"pkg/c/c.go":                                "package c\n\nimport _ \"embed\"\n\n//go:embed policies/p.rego\nvar P string\n",
 	"pkg/c/policies/p.rego":                     "package p\n",
-	"web/src/app.ts":                            "export {}\n",
+	"ui/src/app.ts":                             "export {}\n",
 }
 
 type touchedCase struct {
@@ -251,7 +251,7 @@ func TestTouchedPackages(t *testing.T) {
 		{name: "an embedded policy", files: map[string]string{"pkg/c/policies/p.rego": "package p2\n"}, want: []string{"./pkg/c"}},
 		{name: "testdata of pkg/a", files: map[string]string{"pkg/a/testdata/in.txt": "in 2\n"}, want: []string{"./pkg/a", "./pkg/b"}},
 		{name: "a Makefile change", files: map[string]string{"Makefile": "print-build-tags:\n\t@echo\n\n# changed\n"}, want: []string{"./..."}},
-		{name: "a file in no package", files: map[string]string{"web/src/app.ts": "export const x = 1\n"}, want: []string{"./..."}},
+		{name: "a file in no package", files: map[string]string{"ui/src/app.ts": "export const x = 1\n"}, want: []string{"./..."}},
 		{name: "a docs change against an unknown base", files: map[string]string{"README.md": "# m3\n"}, base: "no-such-rev", want: []string{"./..."}},
 		{name: "a go.mod change", files: map[string]string{"go.mod": "module example.com/m\n\ngo 1.21\n\n// changed\n"}, want: []string{"./..."}},
 		{name: "a file moved across packages", files: map[string]string{"pkg/d/extra.go": "package d\n\nfunc X() int { return 1 }\n"}, remove: []string{"pkg/a/extra.go"}, want: []string{"./pkg/a", "./pkg/b", "./pkg/d"}},

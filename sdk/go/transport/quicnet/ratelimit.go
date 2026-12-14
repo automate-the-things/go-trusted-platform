@@ -1,0 +1,191 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package quicnet
+
+import (
+	"container/list"
+	"net"
+	"net/netip"
+	"sync"
+	"time"
+)
+
+// defaultMaxSources bounds the per-source limiter's table. Source addresses
+// are unverified before the handshake, so a spoofed flood must not grow it
+// without limit.
+const defaultMaxSources = 8192
+
+// tokenBucket is a plain token bucket: rate tokens per second, at most burst.
+type tokenBucket struct {
+	tokens float64
+	last   time.Time
+}
+
+func (b *tokenBucket) refill(now time.Time, rate, burst float64) {
+	if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
+		b.tokens += elapsed * rate
+		if b.tokens > burst {
+			b.tokens = burst
+		}
+	}
+	b.last = now
+}
+
+func (b *tokenBucket) take(now time.Time, rate, burst float64) bool {
+	b.refill(now, rate, burst)
+	if b.tokens >= 1 {
+		b.tokens--
+		return true
+	}
+	return false
+}
+
+// rateLimiter is a single listener-wide token bucket.
+type rateLimiter struct {
+	mu    sync.Mutex
+	rate  float64
+	burst float64
+	now   func() time.Time
+	b     tokenBucket
+}
+
+func newRateLimiter(rate float64, burst int, now func() time.Time) *rateLimiter {
+	if burst < 1 {
+		burst = 1
+	}
+	if now == nil {
+		now = time.Now
+	}
+	return &rateLimiter{
+		rate:  rate,
+		burst: float64(burst),
+		now:   now,
+		b:     tokenBucket{tokens: float64(burst), last: now()},
+	}
+}
+
+func (l *rateLimiter) allow() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.take(l.now(), l.rate, l.burst)
+}
+
+// ipv6SourcePrefixBits is the prefix an IPv6 source is keyed by: a host
+// usually holds a whole /64 and could rotate addresses within it.
+const ipv6SourcePrefixBits = 64
+
+// sourceLimiter keeps one token bucket per source key in an LRU table
+// bounded to maxSources entries. Every operation is O(1): allow runs on
+// quic-go's single server loop, so it must never scan the table.
+//
+// When the table is full, a new source evicts only the least recently seen
+// entry. An attempt, allowed or refused, marks its source most recently
+// seen, so a source that is actively flooding stays resident and drained.
+// The trade-off: a source evicted after being idle longest gets a fresh
+// burst when it returns.
+type sourceLimiter struct {
+	mu         sync.Mutex
+	rate       float64
+	burst      float64
+	maxSources int
+	now        func() time.Time
+	order      *list.List // front = most recently seen; Value is *sourceEntry
+	sources    map[string]*list.Element
+}
+
+type sourceEntry struct {
+	key string
+	b   tokenBucket
+}
+
+func newSourceLimiter(rate float64, burst, maxSources int, now func() time.Time) *sourceLimiter {
+	if burst < 1 {
+		burst = 1
+	}
+	if maxSources < 1 {
+		maxSources = defaultMaxSources
+	}
+	if now == nil {
+		now = time.Now
+	}
+	return &sourceLimiter{
+		rate:       rate,
+		burst:      float64(burst),
+		maxSources: maxSources,
+		now:        now,
+		order:      list.New(),
+		sources:    make(map[string]*list.Element),
+	}
+}
+
+// allow takes one token from key's bucket and reports whether it had one.
+func (l *sourceLimiter) allow(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	if el, ok := l.sources[key]; ok {
+		l.order.MoveToFront(el)
+		return el.Value.(*sourceEntry).b.take(now, l.rate, l.burst)
+	}
+	if l.order.Len() >= l.maxSources {
+		if lru := l.order.Back(); lru != nil {
+			l.order.Remove(lru)
+			delete(l.sources, lru.Value.(*sourceEntry).key)
+		}
+	}
+	e := &sourceEntry{key: key, b: tokenBucket{tokens: l.burst, last: now}}
+	l.sources[key] = l.order.PushFront(e)
+	return e.b.take(now, l.rate, l.burst)
+}
+
+func (l *sourceLimiter) size() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.order.Len()
+}
+
+// sourceKey keys a remote address by IP only, so one host cannot escape its
+// budget by changing source ports. An IPv4 address (IPv4-mapped included)
+// keys as itself; an IPv6 address keys as its /64, so a host cannot escape
+// by rotating addresses within its prefix. Zones are dropped.
+func sourceKey(addr net.Addr) string {
+	if addr == nil {
+		return ""
+	}
+	var ip netip.Addr
+	ok := false
+	switch a := addr.(type) {
+	case *net.UDPAddr:
+		if a == nil {
+			return ""
+		}
+		ip, ok = netip.AddrFromSlice(a.IP)
+	default:
+		host := addr.String()
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		var err error
+		ip, err = netip.ParseAddr(host)
+		ok = err == nil
+	}
+	if !ok {
+		return addr.String()
+	}
+	ip = ip.Unmap().WithZone("")
+	if ip.Is4() {
+		return ip.String()
+	}
+	return netip.PrefixFrom(ip, ipv6SourcePrefixBits).Masked().String()
+}

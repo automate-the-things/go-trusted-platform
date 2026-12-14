@@ -174,7 +174,9 @@ func runTwoLegPull(t *testing.T, step string, env ...string) (a, b pullLeg, stat
 		require.NoError(t, os.WriteFile(file(name), nil, 0o644))
 	}
 
+	linkDockerConfigHelper(t, dir)
 	cmd := exec.Command("bash", "-e", stepFile)
+	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"FAKE_DOCKER_STATE="+state,
@@ -293,7 +295,9 @@ func TestCIRegistryPushSurvivesTwoProducersOnOneDaemon(t *testing.T) {
 		require.NoError(t, os.WriteFile(file(name), nil, 0o644))
 	}
 
+	linkDockerConfigHelper(t, dir)
 	cmd := exec.Command("bash", "-e", file("push.sh"))
+	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"FAKE_DOCKER_STATE="+state,
@@ -385,6 +389,18 @@ func ciStepRun(t *testing.T, job, key string) string {
 // runRegistrySteps runs steps in order, as one job alone on a fake daemon,
 // until one fails. home is the runner's HOME, which setup may fill; env
 // overrides the defaults.
+// linkDockerConfigHelper makes dir stand in for the checkout root the CI
+// steps run from: the registry steps call the repository's
+// scripts/ci-docker-config.sh (#2896) by its relative path, so a step run
+// with cmd.Dir = dir reaches it.
+func linkDockerConfigHelper(t *testing.T, dir string) {
+	t.Helper()
+	helper, err := filepath.Abs(registryConfigHelper)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "scripts"), 0o755))
+	require.NoError(t, os.Symlink(helper, filepath.Join(dir, "scripts", "ci-docker-config.sh")))
+}
+
 func runRegistrySteps(t *testing.T, setup func(home string), env []string, steps ...string) registryRun {
 	t.Helper()
 	dir := t.TempDir()
@@ -401,6 +417,7 @@ func runRegistrySteps(t *testing.T, setup func(home string), env []string, steps
 		require.NoError(t, os.WriteFile(filepath.Join(bin, h), []byte(helper), 0o755))
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(tmp, "image-lock.sh"), []byte(singleLegLock), 0o644))
+	linkDockerConfigHelper(t, dir)
 	if setup != nil {
 		setup(home)
 	}
@@ -424,6 +441,7 @@ func runRegistrySteps(t *testing.T, setup func(home string), env []string, steps
 		"IT_LEASE_ID=sha256:1111",
 		"IT_IMAGE_TAG=1111",
 		"IT_IMAGE=go-trusted-platform-it:content",
+		"IT_IMAGE_ID=sha256:1111",
 		"IT_IMAGE_IDENTITY="+hex.EncodeToString(sum[:]),
 		"REGISTRY_USER=ci", "REGISTRY_PASSWORD=secret",
 		"IT_LEASE=lease-leg",
@@ -438,6 +456,7 @@ func runRegistrySteps(t *testing.T, setup func(home string), env []string, steps
 		f := filepath.Join(dir, fmt.Sprintf("step%d.sh", i))
 		require.NoError(t, os.WriteFile(f, []byte(step), 0o644))
 		cmd := exec.Command("bash", "-e", f)
+		cmd.Dir = dir
 		cmd.Env = base
 		out, err := cmd.CombinedOutput()
 		log.Write(out)
@@ -462,34 +481,54 @@ func runRegistrySteps(t *testing.T, setup func(home string), env []string, steps
 	return r
 }
 
-// TestCIRegistryPullFallsBackToALeasedBuild holds Codex P1 (b) on #1919:
-// a leg whose pull fails, or gives other layers than the image job's, leases
-// nothing from the registry and leaves the pull step to the Load step's
-// fallback build, which the leg ends holding a lease on.
-func TestCIRegistryPullFallsBackToALeasedBuild(t *testing.T) {
+// TestCIRegistryPullFailsClosedWithoutTheImage holds Codex P1 (b) on #1919:
+// a distribution whose pull fails, or gives other layers than the image
+// job's, leases nothing, and the leg on that daemon leases nothing either:
+// its Load step fails it (#2995, #3133).
+func TestCIRegistryPullFailsClosedWithoutTheImage(t *testing.T) {
 	pull := ciStepRun(t, ciDistJob, "pull")
+	lease := ciStepRun(t, ciLegJob, "pull")
 	load := ciStepRun(t, ciLegJob, "Load the integration image")
 	for name, env := range map[string][]string{
 		"pull fails":   {"FAKE_PULL_FAILS=1"},
 		"other layers": {"FAKE_PULLED_ID=sha256:9999", `FAKE_PULLED_LAYERS=["sha256:cccc"]`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := runRegistrySteps(t, nil, env, pull, load)
-			require.NoError(t, r.err, r.log)
-			require.NotContains(t, r.output, "leased=true", "the pull step accepted a rejected image:\n%s", r.log)
-			require.Contains(t, r.log, "this daemon's distribution did not finish")
-			require.Equal(t, "go-trusted-platform-it:leg-build", r.read("built"), "the Load step's fallback build:\n%s", r.log)
+			r := runRegistrySteps(t, nil, env, pull, lease, load)
+			requireLegFailsClosed(t, r)
+			require.Contains(t, r.log, "this daemon's distribution did not finish", r.log)
+			if name == "other layers" {
+				// The leg's lease step finds the distributed tag with
+				// other layers and leases nothing.
+				require.Contains(t, r.log, ciPullLeftNoImage, r.log)
+			}
 			require.NotContains(t, r.env, "IT_LEASE_ID=sha256:9999")
 			require.NotContains(t, r.env, "IT_LEASE_ID=sha256:1111")
-			require.Contains(t, r.env, "IT_IMAGE=go-trusted-platform-it:leg-build\n")
-			require.Contains(t, r.env, "IT_LEASE_ID=sha256:2222\n")
-			leases, err := os.ReadDir(filepath.Join(r.state, "containers"))
-			require.NoError(t, err)
-			require.Len(t, leases, 1, "the leg holds one lease")
-			require.Equal(t, "lease-leg", leases[0].Name())
-			require.Equal(t, "sha256:2222", r.read(filepath.Join("containers", "lease-leg")), "the lease is on the rebuilt image")
 		})
 	}
+}
+
+// ciPullLeftNoImage ends the pull step's warning when it leases no image:
+// the leg goes on to the artifact load, which fails it without one.
+const ciPullLeftNoImage = "; the leg takes the run's artifact or fails"
+
+// requireLegFailsClosed checks that the Load step failed the leg with the
+// error naming the missing image's tag, id and layer identity, and that no
+// leg built an image or leased one (#2995).
+func requireLegFailsClosed(t *testing.T, r registryRun) {
+	t.Helper()
+	require.Error(t, r.err, "a leg with no image passed:\n%s", r.log)
+	const layers = `["sha256:aaaa","sha256:bbbb"]`
+	sum := sha256.Sum256([]byte(layers + "\n"))
+	require.Contains(t, r.log, "::error::the integration image go-trusted-platform-it:content (id sha256:1111, layers "+hex.EncodeToString(sum[:])+") is not on this runner's daemon", r.log)
+	require.Contains(t, r.log, "a leg never builds the image (#2995)", r.log)
+	require.Empty(t, r.read("built"), "a leg built the image:\n%s", r.log)
+	require.NotContains(t, r.log, "fake make:", r.log)
+	require.NotContains(t, r.output, "leased=true", "the pull step accepted a rejected image:\n%s", r.log)
+	require.NotContains(t, r.env, "IT_IMAGE=", "a leg renamed its image:\n%s", r.log)
+	leases, err := os.ReadDir(filepath.Join(r.state, "containers"))
+	require.NoError(t, err)
+	require.Empty(t, leases, "a leg with no image holds a lease")
 }
 
 // TestCIRegistryPullTakesThePushedReference runs the image job's push step and
@@ -551,7 +590,9 @@ func ciShellFn(t *testing.T, name string) string {
 		}
 		copies = append(copies, fn.String())
 	}
-	require.Len(t, copies, 5, "ci.yml defines %s in five steps", name)
+	// ci-template v1.85 (#3026): the image job's dead integration build,
+	// the fourth copy, is gone; #3133 adds the distribution job's.
+	require.Len(t, copies, 4, "ci.yml defines %s in four steps", name)
 	for i, c := range copies[1:] {
 		require.Equal(t, copies[0], c, "%s copy %d differs from the first", name, i+2)
 	}
@@ -785,11 +826,13 @@ func TestCIRegistryPullHoldsItsPullLockAcrossThePull(t *testing.T) {
 		out  strings.Builder
 	}
 	legs := []*leg{{name: "a"}, {name: "b"}}
+	linkDockerConfigHelper(t, dir)
 	for _, l := range legs {
 		for _, f := range []string{l.name + ".env", l.name + ".out"} {
 			require.NoError(t, os.WriteFile(file(f), nil, 0o644))
 		}
 		l.cmd = exec.CommandContext(ctx, "bash", "-e", stepFile)
+		l.cmd.Dir = dir
 		l.cmd.Env = append(os.Environ(),
 			"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 			"FAKE_DOCKER_STATE="+state,
@@ -835,6 +878,7 @@ func TestCIRegistryPullHoldsItsPullLockAcrossThePull(t *testing.T) {
 // falls back to the leg's build on any other error at once.
 func TestCIRegistryPullRetriesTransientContainerdErrors(t *testing.T) {
 	pull := ciStepRun(t, ciDistJob, "pull")
+	legLease := ciStepRun(t, ciLegJob, "pull")
 	load := ciStepRun(t, ciLegJob, "Load the integration image")
 	const lease = `failed to prepare extraction snapshot "extract-1": lease does not exist: not found`
 	const commitRef = `failed commit on ref "layer-sha256:9998": commit failed: rename /var/lib/containerd/io.containerd.content.v1.content/ingest/1/data /var/lib/containerd/io.containerd.content.v1.content/blobs/sha256/9998: no such file or directory`
@@ -871,13 +915,12 @@ func TestCIRegistryPullRetriesTransientContainerdErrors(t *testing.T) {
 		"commit failed on ref every attempt": {errs: commitRef + ";" + commitRef + ";" + commitRef, attempts: 3, sleeps: "5\n15"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := runRegistrySteps(t, nil, []string{"FAKE_PULL_ERRS=" + tc.errs}, pull, load)
-			require.NoError(t, r.err, r.log)
+			r := runRegistrySteps(t, nil, []string{"FAKE_PULL_ERRS=" + tc.errs}, pull, legLease, load)
+			requireLegFailsClosed(t, r)
 			require.Equal(t, tc.attempts, strings.Count(r.read("pull-context")+"\n", "\n"), "pull attempts:\n%s", r.log)
 			require.Equal(t, tc.sleeps, r.read("sleeps"), r.log)
 			require.NotContains(t, r.output, "leased=true", r.log)
 			require.Contains(t, r.log, "::warning::pulling "+"registry.invalid:5000/go-trusted-platform/it-image:1111 onto daemon unknown from the LAN registry failed (exit 1); this daemon's distribution did not finish", r.log)
-			require.Equal(t, "go-trusted-platform-it:leg-build", r.read("built"), "the Load step's fallback build:\n%s", r.log)
 		})
 	}
 }
