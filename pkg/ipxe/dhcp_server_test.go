@@ -181,7 +181,11 @@ func TestDefaultPacketConnFactory(t *testing.T) {
 	// which needs root. Since #362 the port is configurable, so the
 	// binding path is exercised directly on an unprivileged port.
 	t.Run("binds the configured port", func(t *testing.T) {
-		factory := &DefaultPacketConnFactory{Port: freeUDPPortForTest(t)}
+		// The port is held for the whole test by a socket with the DHCP
+		// server's own options (SO_REUSEADDR), which CreateConn's socket
+		// shares and nothing without them can take (#3129).
+		reserver := holdDHCPPort(t)
+		factory := &DefaultPacketConnFactory{Port: reserver.LocalAddr().(*net.UDPAddr).Port}
 		conn, err := factory.CreateConn("", net.IPv4(127, 0, 0, 1), false)
 		if err != nil {
 			t.Fatalf("CreateConn: %v", err)
@@ -192,7 +196,7 @@ func TestDefaultPacketConnFactory(t *testing.T) {
 	})
 
 	t.Run("CreateConn surfaces a bind failure", func(t *testing.T) {
-		squatter, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: freeUDPPortForTest(t)})
+		squatter, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero})
 		if err != nil {
 			t.Fatalf("squat: %v", err)
 		}
@@ -258,16 +262,19 @@ func TestNewDHCPServer_ThreadsPortToFactory(t *testing.T) {
 	})
 }
 
-// freeUDPPortForTest returns a UDP port with nothing bound to it.
-func freeUDPPortForTest(t *testing.T) int {
+// holdDHCPPort binds 0.0.0.0:0 for UDP with the options a DHCP server
+// socket carries and holds it until the test ends, so a factory configured
+// with its port binds there without racing anyone for a picked-then-freed
+// port.
+func holdDHCPPort(t *testing.T) net.PacketConn {
 	t.Helper()
-	c, err := net.ListenPacket("udp", "127.0.0.1:0")
+	lc := net.ListenConfig{Control: dhcpServerSocketControl("")}
+	c, err := lc.ListenPacket(context.Background(), "udp4", "0.0.0.0:0")
 	if err != nil {
-		t.Fatalf("listen udp: %v", err)
+		t.Fatalf("hold a DHCP port: %v", err)
 	}
-	port := c.LocalAddr().(*net.UDPAddr).Port
-	_ = c.Close()
-	return port
+	t.Cleanup(func() { _ = c.Close() })
+	return c
 }
 
 // TestNewDHCPServer_Success tests successful creation of DHCP server.
