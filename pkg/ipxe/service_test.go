@@ -91,15 +91,7 @@ func startService(t *testing.T) runningService {
 	proxyCAs := x509.NewCertPool()
 	proxyCAs.AddCert(proxyUpstream.Certificate())
 
-	httpPort := freeTCPPort(t)
-	tftpPort := freeUDPPort(t)
-	baseURL := fmt.Sprintf("http://127.0.0.1:%d", httpPort)
-
-	server, err := NewServer(&ServerConfig{
-		BindHost:                      "127.0.0.1",
-		HTTPPort:                      httpPort,
-		TFTPPort:                      tftpPort,
-		ExternalURL:                   baseURL,
+	config := &ServerConfig{
 		FirmwareDir:                   writeStartupFirmware(t, serviceFirmware),
 		FirmwareOffline:               true,
 		ProxyCACertPool:               proxyCAs,
@@ -118,12 +110,17 @@ func startService(t *testing.T) runningService {
 				Args:        "console=ttyS0",
 			},
 		},
-	}, logging.DefaultLogger())
+	}
+	held := holdLoopback(t, config)
+	baseURL := "http://" + held.httpAddr()
+	config.ExternalURL = baseURL
+
+	server, err := NewServer(config, logging.DefaultLogger())
 	require.NoError(t, err)
+	held.into(server)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- server.Start(ctx) }()
+	done := startServer(ctx, server)
 	t.Cleanup(func() {
 		cancel()
 		require.NoError(t, server.Stop())
@@ -145,7 +142,7 @@ func startService(t *testing.T) runningService {
 
 	return runningService{
 		baseURL:  baseURL,
-		tftpAddr: fmt.Sprintf("127.0.0.1:%d", tftpPort),
+		tftpAddr: held.tftpAddr(),
 		proxyURL: fmt.Sprintf("%s/proxy/https/%s%s", baseURL, proxyUpstream.Listener.Addr(), serviceProxyPath),
 	}
 }

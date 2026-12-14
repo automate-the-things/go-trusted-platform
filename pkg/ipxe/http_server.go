@@ -53,6 +53,11 @@ type HTTPServer struct {
 	// mediaWatcher is the sampler behind /media/status, started by Start
 	// when DataDir is set; nil until then.
 	mediaWatcher atomic.Pointer[mediaWatcher]
+
+	// listen binds the HTTP listener; nil means net.Listen. Tests hand
+	// in a socket they already hold, so no test ever races another
+	// process for a port between picking it and binding it.
+	listen func(network, address string) (net.Listener, error)
 }
 
 // NewHTTPServer creates a new HTTP server instance.
@@ -152,7 +157,11 @@ func (s *HTTPServer) Start(ctx context.Context, bound chan<- struct{}) error {
 	// inside one blocking call, which is why a port conflict here used
 	// to surface only as an async error while callers had already moved
 	// on.
-	ln, err := net.Listen("tcp", addr)
+	listen := s.listen
+	if listen == nil {
+		listen = net.Listen
+	}
+	ln, err := listen("tcp", addr)
 	if err != nil {
 		return &WrappedError{Msg: "HTTP server failed to bind " + addr, Err: err}
 	}
