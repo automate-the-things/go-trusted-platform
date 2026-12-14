@@ -203,7 +203,7 @@ func TestInvitationDAO_GetByEmail_Mock(t *testing.T) {
 	invitation := createTestInvitation(t, 12345, "tenant-123", email, "test-token", entities.InvitationStatusPending)
 	require.NoError(t, dao.Save(ctx, invitation))
 
-	retrieved, err := dao.GetByEmail(ctx, email)
+	retrieved, err := dao.GetByEmail(ctx, "tenant-123", email)
 
 	require.NoError(t, err)
 	assert.Equal(t, uint64(12345), retrieved.ID)
@@ -222,7 +222,7 @@ func TestInvitationDAO_GetByEmail_NotFound_Mock(t *testing.T) {
 	// Force fallback to scan path so it validates the actual email value
 	mock.QueryError = errors.New("secondary index not available")
 
-	_, err := dao.GetByEmail(ctx, "nonexistent@example.com")
+	_, err := dao.GetByEmail(ctx, "tenant-123", "nonexistent@example.com")
 
 	require.Error(t, err)
 	var notFoundErr ErrNotFoundByIndex
@@ -238,7 +238,7 @@ func TestInvitationDAO_GetByEmail_NotFound_EmptyStorage_Mock(t *testing.T) {
 	// Force fallback to scan path - no data exists
 	mock.QueryError = errors.New("secondary index not available")
 
-	_, err := dao.GetByEmail(ctx, "nonexistent@example.com")
+	_, err := dao.GetByEmail(ctx, "tenant-123", "nonexistent@example.com")
 
 	require.Error(t, err)
 	var notFoundErr ErrNotFoundByIndex
@@ -258,7 +258,7 @@ func TestInvitationDAO_GetByEmail_QueryFallback_Mock(t *testing.T) {
 	// Force query to fail so it falls back to scan
 	mock.QueryError = errors.New("secondary index not available")
 
-	retrieved, err := dao.GetByEmail(ctx, email)
+	retrieved, err := dao.GetByEmail(ctx, "tenant-123", email)
 
 	require.NoError(t, err)
 	assert.Equal(t, email, retrieved.Email)
@@ -663,7 +663,7 @@ func TestInvitationDAO_GetByEmail_EmptyQueryResult_Mock(t *testing.T) {
 	invitation := createTestInvitation(t, 12345, "tenant-123", email, "test-token", entities.InvitationStatusPending)
 	require.NoError(t, dao.Save(ctx, invitation))
 
-	retrieved, err := dao.GetByEmail(ctx, email)
+	retrieved, err := dao.GetByEmail(ctx, "tenant-123", email)
 
 	require.NoError(t, err)
 	assert.Equal(t, email, retrieved.Email)
@@ -742,7 +742,7 @@ func TestInvitationDAO_GetByEmail_StorageListError_Mock(t *testing.T) {
 	// Then make the scan fail too
 	mock.ListError = errors.New("storage unavailable")
 
-	_, err := dao.GetByEmail(ctx, "user@example.com")
+	_, err := dao.GetByEmail(ctx, "tenant-123", "user@example.com")
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "storage unavailable")

@@ -163,7 +163,9 @@ type InvitationDAO interface {
 	// GetByToken retrieves an invitation by its secure token.
 	GetByToken(ctx context.Context, token string) (*entities.Invitation, error)
 	// GetByEmail retrieves an invitation by email address.
-	GetByEmail(ctx context.Context, email string) (*entities.Invitation, error)
+	// GetByEmail returns tenantID's pending, unexpired invitation for email,
+	// or a not-found error. It never returns another tenant's invitation.
+	GetByEmail(ctx context.Context, tenantID, email string) (*entities.Invitation, error)
 	// GetByTenant retrieves all invitations for a tenant.
 	GetByTenant(ctx context.Context, tenantID string) ([]*entities.Invitation, error)
 	// GetPendingByTenant retrieves pending invitations for a tenant.

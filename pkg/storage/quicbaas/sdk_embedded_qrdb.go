@@ -130,3 +130,21 @@ func embeddedQRDBOption(es *EmbeddedServer) (quicbaas.Option, error) {
 	}
 	return quicbaas.WithEmbeddedQRDB(servicers), nil
 }
+
+// embeddedNodeKVStore returns the KV store of the embedded server's qrdb node
+// client, which serves secondary indexes, or nil when there is no started
+// embedded server or node client.
+func embeddedNodeKVStore(es *EmbeddedServer) quicbaas.QRDBKVStore {
+	if es == nil {
+		return nil
+	}
+	srv := es.Server()
+	if srv == nil {
+		return nil
+	}
+	nc := srv.GetQRDBNodeClient()
+	if nc == nil {
+		return nil
+	}
+	return nc.KVStore()
+}
