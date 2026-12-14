@@ -3265,11 +3265,22 @@ jobs:
             echo "::notice title=integration-image::no published integration image for this hash; the lease step builds it"
           fi
 
+      # #2896: the LAN registry speaks plain HTTP. Without a buildkitd
+      # registry config marking it http, the registry layer cache import
+      # and export fail on the HTTPS handshake (behind ignore-error) and
+      # every self-hosted build runs cold. The config is written here at run
+      # time from IT_REGISTRY, never committed; with no LAN registry the
+      # builder is created as the other jobs'.
       - name: Prepare the project's BuildKit builder
         if: env.IT_PUBLISHED != '1'
         run: |
+          buildkitd_config=()
+          if [ -n "${IT_REGISTRY:-}" ]; then
+            printf '[registry."%s"]\n  http = true\n' "$IT_REGISTRY" > "$RUNNER_TEMP/buildkitd.toml"
+            buildkitd_config=(--buildkitd-config "$RUNNER_TEMP/buildkitd.toml")
+          fi
           docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1 ||
-            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
+            docker buildx create --name "$BUILDX_BUILDER" "${buildkitd_config[@]}" --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
             docker buildx inspect "$BUILDX_BUILDER" >/dev/null
           docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
             docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
@@ -3282,6 +3293,28 @@ jobs:
           for v in GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
             if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
           done
+
+      # #2896: the tag of the BuildKit layer cache on the LAN registry, a hash
+      # of the inputs of the stages before `COPY . /workspace` (tools,
+      # modules, base-os, base, toolchain and integration's early layers): the
+      # Dockerfile, the tool pins, the module sums, build/tools-src, the
+      # devcontainer scripts the integration stage copies, and the package
+      # keys. Blob ids from the index, so no file is read twice. A failure
+      # leaves the key empty, which builds without the cache.
+      - name: Key the integration layer cache
+        id: itcache
+        if: env.IT_REGISTRY != ''
+        run: |
+          set -o pipefail
+          if ! key=$({
+            git ls-files -s -- build/docker/devcontainer/Dockerfile scripts/tool-pins.sh go.mod go.sum sdk/go/go.mod sdk/go/go.sum build/tools-src build/docker/devcontainer/swtpm-provision.sh build/docker/devcontainer/wait-for.sh build/docker/devcontainer/entrypoint.sh
+            echo "APT_REFRESH=$APT_REFRESH"
+            echo "APK_INDEX_SUM=$APK_INDEX_SUM"
+          } | sha256sum | cut -c1-32); then
+            echo "::warning::could not key the integration layer cache; building without it"
+            key=
+          fi
+          echo "key=$key" >> "$GITHUB_OUTPUT"
 
       # #2896: the integration-legs stage's Go build cache, which its BuildKit
       # cache mount loses with this run's own builder. Keyed on the Go version
@@ -3348,6 +3381,13 @@ jobs:
           # self-hosted runners) and the job token that reads it.
           IT_BASE_REF: ${{ steps.itgocache.outputs.base_ref }}
           GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && runner.environment == 'github-hosted' && secrets.GITHUB_TOKEN || '' }}
+          # #2896: the LAN registry layer cache tag (empty: no registry
+          # cache), and whether this run may write it: merge_group and a push
+          # to main only, never a pull request.
+          IT_LAYER_CACHE_KEY: ${{ steps.itcache.outputs.key }}
+          IT_LAYER_CACHE_WRITE: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && '1' || '' }}
+          REGISTRY_USER: ${{ secrets.CI_IMAGE_REGISTRY_USER }}
+          REGISTRY_PASSWORD: ${{ secrets.CI_IMAGE_REGISTRY_PASSWORD }}
         run: |
           lease="go-trusted-platform-ci-lease-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
           image_lock() {
@@ -3394,7 +3434,7 @@ jobs:
             fi
             # #2896 round 2: import the tree-independent layers from ghcr.io
             # through a private Docker config; a miss builds them.
-            cache_from='' base_cfg=''
+            cache_from='' cache_to='' base_cfg=''
             if [ -n "$IT_BASE_REF" ] && [ -n "$GHCR_TOKEN" ]; then
               base_cfg="$RUNNER_TEMP/it-base-docker"
               rm -rf "$base_cfg"
@@ -3405,9 +3445,33 @@ jobs:
                 rm -rf "$base_cfg"; base_cfg=
               fi
             fi
-            DOCKER_CONFIG=${base_cfg:-${DOCKER_CONFIG:-$HOME/.docker}} \
-              make docker-build-it ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" BUILDX_CLIENT_LOAD=1 IT_GOCACHE_CONTEXT="$IT_GOCACHE_CONTEXT" IT_CACHE_FROM="$cache_from"
+            # #2896: a self-hosted runner's builder is new each run and reads
+            # no ghcr.io cache (ruling 862), so there the stages before
+            # `COPY . /workspace` come from a registry layer cache on the LAN
+            # registry. The build's registry credential goes, as the push
+            # step's, into a Docker config scripts/ci-docker-config.sh makes
+            # for this build under RUNNER_TEMP (no registry login command),
+            # which links the runner's contexts/ and buildx/ so the build
+            # reaches this run's builder and daemon. The builder is configured
+            # for the plain-HTTP registry (Prepare the project's BuildKit
+            # builder). A missing cache tag, an unreachable registry or a
+            # rejected credential costs a cold build, never the job: BuildKit
+            # warns on a failed import, and ignore-error=true makes a failed
+            # export a warning.
+            registry_config=
+            if [ -z "$cache_from" ] && [ -n "${IT_REGISTRY:-}" ] && [ -n "$IT_LAYER_CACHE_KEY" ]; then
+              cache_ref="$IT_REGISTRY/go-trusted-platform/it-cache:$IT_LAYER_CACHE_KEY"
+              cache_from="type=registry,ref=$cache_ref"
+              if [ "$IT_LAYER_CACHE_WRITE" = 1 ]; then
+                cache_to="type=registry,ref=$cache_ref,mode=max,ignore-error=true"
+              fi
+              registry_config=$(scripts/ci-docker-config.sh "$IT_REGISTRY") || exit 1
+              trap 'image_unlock; rm -rf "$registry_config"' EXIT
+            fi
+            DOCKER_CONFIG=${base_cfg:-${registry_config:-${DOCKER_CONFIG:-$HOME/.docker}}} \
+              make docker-build-it ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" BUILDX_CLIENT_LOAD=1 IT_GOCACHE_CONTEXT="$IT_GOCACHE_CONTEXT" IT_CACHE_FROM="$cache_from" IT_CACHE_TO="$cache_to"
             [ -z "$base_cfg" ] || rm -rf "$base_cfg"
+            [ -z "$registry_config" ] || rm -rf "$registry_config"
             # The seed is in the builder now; its runner copy frees the disk
             # the image's save and upload use.
             [ -z "$IT_GOCACHE_CONTEXT" ] || rm -rf "$IT_GOCACHE_CONTEXT"
@@ -3448,24 +3512,8 @@ jobs:
         run: |
           ref="$IT_REGISTRY/go-trusted-platform/it-image:${IT_LEASE_ID#sha256:}"
           source "$RUNNER_TEMP/image-lock.sh"
-          registry_config=$(mktemp -d "$RUNNER_TEMP/docker-config.XXXXXX") || exit 1
+          registry_config=$(scripts/ci-docker-config.sh "$IT_REGISTRY") || exit 1
           trap 'image_unlock; rm -rf "$registry_config"' EXIT
-          docker_ctx=$(docker context show) || exit 1
-          docker_home=${DOCKER_CONFIG:-$HOME/.docker}
-          if [ -d "$docker_home/contexts" ]; then
-            ln -s "$docker_home/contexts" "$registry_config/contexts"
-          fi
-          json='' sep=''
-          if [ "$docker_ctx" != default ]; then
-            json="\"currentContext\": \"$docker_ctx\"" sep=", "
-          fi
-          if [ -n "$REGISTRY_USER" ] && [ -n "$REGISTRY_PASSWORD" ]; then
-            auth=$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_PASSWORD" | base64 | tr -d '\n') || exit 1
-            json="$json$sep\"auths\": {\"$IT_REGISTRY\": {\"auth\": \"$auth\"}}"
-          fi
-          if [ -n "$json" ]; then
-            (umask 077 && printf '{%s}\n' "$json" > "$registry_config/config.json") || exit 1
-          fi
           image_lock go-trusted-platform-ci-image-lock 600 || exit 1
           docker tag "$IT_LEASE_ID" "$ref"
           image_unlock
@@ -3758,28 +3806,12 @@ jobs:
           [ -n "$IT_REGISTRY" ] || { echo "::warning::this runner receives no LAN registry; the leg takes the run's artifact or fails"; exit 0; }
           IT_IMAGE_REF="$IT_REGISTRY/go-trusted-platform/it-image:$IT_IMAGE_TAG"
           source "$RUNNER_TEMP/image-lock.sh"
-          registry_config=$(mktemp -d "$RUNNER_TEMP/docker-config.XXXXXX") || exit 1
-          trap 'image_unlock; rm -rf "$registry_config" "${pull_log:-}"' EXIT
-          pull_log=$(mktemp "$RUNNER_TEMP/pull-log.XXXXXX") || exit 1
-          if ! docker_ctx=$(docker context show); then
+          if ! registry_config=$(scripts/ci-docker-config.sh "${IT_IMAGE_REF%%/*}"); then
             echo "::warning::the runner's Docker context could not be read; the leg takes the run's artifact or fails"
             exit 0
           fi
-          docker_home=${DOCKER_CONFIG:-$HOME/.docker}
-          if [ -d "$docker_home/contexts" ]; then
-            ln -s "$docker_home/contexts" "$registry_config/contexts"
-          fi
-          json='' sep=''
-          if [ "$docker_ctx" != default ]; then
-            json="\"currentContext\": \"$docker_ctx\"" sep=", "
-          fi
-          if [ -n "$REGISTRY_USER" ] && [ -n "$REGISTRY_PASSWORD" ]; then
-            auth=$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_PASSWORD" | base64 | tr -d '\n') || true
-            json="$json$sep\"auths\": {\"${IT_IMAGE_REF%%/*}\": {\"auth\": \"$auth\"}}"
-          fi
-          if [ -n "$json" ]; then
-            (umask 077 && printf '{%s}\n' "$json" > "$registry_config/config.json") || true
-          fi
+          trap 'image_unlock; rm -rf "$registry_config" "${pull_log:-}"' EXIT
+          pull_log=$(mktemp "$RUNNER_TEMP/pull-log.XXXXXX") || exit 1
           # One pull per digest per daemon: the legs sharing a daemon take the
           # digest's pull lock in turn, and a leg after the first finds the
           # image there. Containerd fails a pull that races another on its ref
