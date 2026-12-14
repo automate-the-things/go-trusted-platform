@@ -1354,21 +1354,30 @@ test-sdk-go:
 sdk-consumer-check:
 	@scripts/sdk-consumer-check.sh
 
+# The JavaScript SDK targets run npm on the host: the devcontainer image
+# carries no Node.js or npm since the web console left this repository, so
+# inside `make devcontainer-shell` they stop here with the reason, not with
+# `npm: command not found` (#3108).
+SDK_JS_REQUIRE_NPM = @command -v npm > /dev/null 2>&1 || { echo "ERROR: $@ needs Node.js and npm, which the devcontainer image does not carry: run make $@ on the host" >&2; exit 2; }
+
 .PHONY: test-sdk-js
 ## test-sdk-js: Run JavaScript SDK unit tests (sdk/javascript vitest suite)
 test-sdk-js:
+	$(SDK_JS_REQUIRE_NPM)
 	@echo "Running JavaScript SDK unit tests..."
 	cd sdk/javascript && npm ci && npm test
 
 .PHONY: lint-sdk-js
 ## lint-sdk-js: Lint the JavaScript SDK (sdk/javascript eslint)
 lint-sdk-js:
+	$(SDK_JS_REQUIRE_NPM)
 	@echo "Linting JavaScript SDK..."
 	cd sdk/javascript && npm ci && npm run lint
 
 .PHONY: typecheck-sdk-js
 ## typecheck-sdk-js: Typecheck the JavaScript SDK (sdk/javascript tsc --noEmit)
 typecheck-sdk-js:
+	$(SDK_JS_REQUIRE_NPM)
 	@echo "Typechecking JavaScript SDK..."
 	cd sdk/javascript && npm ci && npm run typecheck
 
@@ -2351,7 +2360,7 @@ it-image:
 # hit.
 IT_BASE_INPUTS = $(TOOLCHAIN_INPUTS) $(sort $(shell git ls-files build/tools-src)) \
 	build/docker/devcontainer/swtpm-provision.sh build/docker/devcontainer/wait-for.sh \
-	build/docker/devcontainer/entrypoint.sh
+	build/docker/devcontainer/swtpm-instance.sh build/docker/devcontainer/entrypoint.sh
 
 .PHONY: it-base-tag
 ## it-base-tag: Print the content key of the integration image's layers before the source copy
