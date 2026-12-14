@@ -262,6 +262,13 @@ const (
 	selectionRunner    = "${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}"
 	selectionDocker    = "${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}"
 	selectionGate      = "${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '\"ubuntu-latest\"') || 'ubuntu-latest' }}"
+	// selectionDaemon (#3133) is integration-distribute's runner: one pool
+	// daemon's runner label per matrix entry. The entry is non-empty only
+	// when the selection picked a self-hosted list (runner_docker starts
+	// with `[`), which it does only for a push to main, a same-repository
+	// pull request or a merge queue run, so no fork reaches the label; the
+	// empty entry runs on the selection itself.
+	selectionDaemon = `${{ github.server_url == 'https://github.com' && (matrix.daemon != '' && fromJSON(format('["self-hosted","linux","x64","{0}"]', matrix.daemon)) || fromJSON(needs.preflight.outputs.runner_docker)) || 'ubuntu-latest' }}`
 	selectionForkGuard = `if [ "$HEAD_REPO" != "$REPO" ]; then`
 	// DS-10475: the event case is an allow-list; a push counts only on
 	// refs/heads/main and every other event takes the hosted default.
@@ -360,6 +367,8 @@ var selectionRunsOn = map[string]string{
 	// run on a GitHub-hosted runner only.
 	"web-e2e":           selectionDocker,
 	"integration-image": selectionDocker,
+	// #3133: one entry per pool daemon, on that daemon's runner label.
+	"integration-distribute": selectionDaemon,
 	"integration":       selectionDocker,
 	"soak":              selectionDocker,
 	"fips":              selectionRunner,
@@ -371,7 +380,7 @@ var selectionRunsOn = map[string]string{
 
 // isSelectionRunsOn reports whether runsOn is one of the v1.48 forms.
 func isSelectionRunsOn(runsOn string) bool {
-	return runsOn == selectionRunner || runsOn == selectionDocker || runsOn == selectionGate
+	return runsOn == selectionRunner || runsOn == selectionDocker || runsOn == selectionGate || runsOn == selectionDaemon
 }
 
 // selectionProblems lists every way ci.yml departs from the v1.48 runner

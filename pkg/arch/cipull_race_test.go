@@ -81,6 +81,10 @@ case "$1" in
   pull)
     echo "$ctx" >> "$s/pull-context"
     echo "$2" >> "$s/pulled"
+    # FAKE_PULL_OUTPUT and FAKE_PULL_RC: a pull's progress lines and its
+    # exit status, 124 for one timeout(1) killed.
+    [ -z "${FAKE_PULL_OUTPUT:-}" ] || printf '%b\n' "$FAKE_PULL_OUTPUT"
+    [ -z "${FAKE_PULL_RC:-}" ] || exit "$FAKE_PULL_RC"
     [ -z "${FAKE_PULL_FAILS:-}" ] || { echo "Error response from daemon: pull failed" >&2; exit 1; }
     # FAKE_PULL_ERRS: the ;-separated errors of the daemon's successive pulls.
     n=$(wc -l < "$s/pull-context")
@@ -113,6 +117,8 @@ case "$1" in
       *) rm -f "$s/containers/$3" ;;
     esac ;;
   rm) rm -f "$s/containers/$2" ;;
+  # The daemon's name, which #3133's distribute and pull steps print.
+  info) [ "$2 $3" = "--format {{.Name}}" ] || { echo "fake docker: $*" >&2; exit 2; }; echo "${FAKE_DAEMON_NAME:-daemon-a}" ;;
   *) echo "fake docker: $*" >&2; exit 2 ;;
 esac
 `
@@ -551,7 +557,7 @@ func ciShellFn(t *testing.T, name string) string {
 		}
 		copies = append(copies, fn.String())
 	}
-	require.Len(t, copies, 4, "ci.yml defines %s in four steps", name)
+	require.Len(t, copies, 5, "ci.yml defines %s in five steps", name)
 	for i, c := range copies[1:] {
 		require.Equal(t, copies[0], c, "%s copy %d differs from the first", name, i+2)
 	}
