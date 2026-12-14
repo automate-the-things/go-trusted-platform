@@ -247,8 +247,9 @@ ifeq ($(strip $(WITH_L2_REDIS)),1)
 endif
 
 # kubernetes: the shared Kubernetes build tag (docs/kubernetes/architecture.md
-# §10, SPEC row kubernetes-commands). On in the server build; device and
-# appliance profiles build with WITH_KUBERNETES=0, and gatewayd leaves it out.
+# §10, SPEC row kubernetes-commands). On by default (the server build); a
+# device or appliance build passes WITH_KUBERNETES=0 on the make command line
+# (no make target sets it for them yet), and gatewayd leaves it out.
 # Without it `platformctl kube` is a stub returning kube.ErrNotBuilt. Neither
 # state links a k8s.io module (pkg/cli/commands/kube linkage_test.go).
 WITH_KUBERNETES ?= 1
@@ -3493,6 +3494,10 @@ vuln:
 		exit 1; \
 	fi; \
 	scan() { \
+		if [ ! -f "$$1/go.mod" ]; then \
+			echo "$(RED)✗ GOVULN_MODULES entry $$1 is not a module dir (no $$1/go.mod): nothing of it would be scanned$(RESET)"; \
+			exit 1; \
+		fi; \
 		OUT=$$(cd $$1 && $$GOVULNCHECK_BIN -scan $$2 $(if $(GO_BUILD_TAGS_CSV),-tags=$(GO_BUILD_TAGS_CSV)) ./... 2>&1); STATUS=$$?; \
 		echo "$$OUT"; \
 		if [ $$STATUS -ne 0 ] && [ $$STATUS -ne 3 ]; then \
