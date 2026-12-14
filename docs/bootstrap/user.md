@@ -76,6 +76,13 @@ deployer:
   known_hosts_path: <install-dir>/known_hosts
   container_runtime: docker
   container_image: registry.example.com/platform/bootstrap-pxe:1.0.0
+  # Or, with no SSH on the deploy host, through the QUIC deploy agent
+  # (docs/bootstrap/remote-deploy.md; the default in a FIPS build), in
+  # place of user, ssh_key and known_hosts_path:
+  # transport: quic
+  # agent_cert: <install-dir>/deployer.crt
+  # agent_key: <install-dir>/deployer.key
+  # agent_ca: <install-dir>/agent-ca.pem
 
 environment:                # required — the reference-network environment
   id: 4                     # E: VLANs 400-499, 10.4.0.0/16, VNIs 4xxxxx

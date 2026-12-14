@@ -854,7 +854,7 @@ Every error in this feature is a typed struct or a package sentinel;
 | `ErrConfigFileNotFound{Path}` | `bootstrap.yaml` or a referenced overrides file is absent |
 | `ErrParseYAML{Path, Err}` | YAML parse failure, or home-directory expansion failure |
 | `ErrInvalidBootstrapConfig{Reason}` | No nodes; duplicate `bmc_address` |
-| `ErrMissingRequiredField{Field}` | `deployer.host`, `platform.domain`, `environment` (from `NetworkPlan`), `nodes[].hostname`, `switch.port_assignments[].port`, `iso_path` when virtual media is used, `config path`; `deployer.user`, `deployer.ssh_key` and `deployer.container_image` when the deployer adapter is built |
+| `ErrMissingRequiredField{Field}` | `deployer.host`, `platform.domain`, `environment` (from `NetworkPlan`), `nodes[].hostname`, `switch.port_assignments[].port`, `iso_path` when virtual media is used, `config path`; `deployer.user`, `deployer.ssh_key` and `deployer.container_image` when the deployer adapter is built; `deployer.agent_cert`, `deployer.agent_key` and `deployer.agent_ca` with `deployer.transport: quic` |
 | `ErrInvalidPort{Field, Port, Reason}` | A deployer or control-plane port outside 1-65535, the two container ports equal, or a derived device-script port past 65535; `dns.internal.port` at node-config resolution |
 | `ErrInvalidNodePlatform{Hostname, Field, Value, Reason}` | An unknown `platform`, `architecture`, `model` or `boot_model`, Pi-only fields on a generic node, a `bmc_address` on a Pi, a malformed Pi `serial` |
 | `ErrNetbootMediaRequired{Hostname, Reason, Err}` | `deployer.netboot_media_dir` unset or unusable, or the build lacks what a PXE-installed node boots (`validateNetbootMedia`) |
@@ -1012,7 +1012,11 @@ rather than silently ignored.
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `deployer.host` | string | **required** | Validation fails without it |
-| `deployer.user`, `deployer.ssh_key` | string | — | Required by the deployer adapter |
+| `deployer.user`, `deployer.ssh_key` | string | — | Required by the deployer adapter with the `ssh` transport |
+| `deployer.transport` | string | `ssh`; `quic` in a FIPS process | `ssh` or `quic` (the QUIC deploy agent, [remote-deploy.md](remote-deploy.md)); a FIPS process refuses `ssh` |
+| `deployer.agent_port` | int | 7443 | The deploy agent's UDP port |
+| `deployer.agent_cert`, `deployer.agent_key`, `deployer.agent_ca` | string | — | Required with `quic`: the deployer's client certificate and key, and the CA bundle the agent's certificate chains to |
+| `deployer.agent_server_name` | string | `deployer.host` | The name the agent's certificate must carry |
 | `deployer.known_hosts_path` | string | — | **Required in practice**: SSH fails closed without it |
 | `deployer.container_runtime` | string | `docker` | Applied by `DeployConfig.ApplyDefaults` |
 | `deployer.container_image` | string | — | Empty means Phase 2 is skipped entirely |

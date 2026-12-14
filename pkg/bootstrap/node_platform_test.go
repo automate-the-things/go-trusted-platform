@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/fipsmode"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/container"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/container/containertest"
 )
@@ -82,6 +83,10 @@ func markMediaSetDiskless(t *testing.T, root, set string) {
 var fleetMedia string
 
 func TestMain(m *testing.M) {
+	// The fixtures here (and the example configs) deploy over SSH, which a
+	// FIPS process refuses; under `make test-fips` they keep the non-FIPS
+	// transport rule. TestValidateTransportForMode tests both modes.
+	fipsmode.SetForTesting(func() bool { return false })
 	os.Exit(runWithFleetMedia(m))
 }
 

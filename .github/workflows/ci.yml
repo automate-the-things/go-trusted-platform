@@ -3050,8 +3050,8 @@ jobs:
       # content tag is reused; a missing one is built once. The image stays
       # on the daemon for the legs; no teardown removes it, and the reaper
       # does once it is unused and older than its image min-age. The build
-      # streams the image to this step's `docker load` (BUILDX_CLIENT_LOAD), as
-      # a leg's fallback build does: --load imports into the daemon of the
+      # streams the image to this step's `docker load` (BUILDX_CLIENT_LOAD), the
+      # run's only image build (#2995): --load imports into the daemon of the
       # builder's node, which need not be the one this job's `docker save`
       # asks, so a build that left no image here fails this step.
       - name: Lease the integration image
@@ -3260,8 +3260,6 @@ jobs:
       # The integration container's memory limit, swap included (Makefile
       # IT_MEMORY; compose.yaml mem_limit). The legs peaked at 12.9 GB (#1178).
       IT_MEMORY: 16g
-      # Its own builder, as the image job's (see there).
-      BUILDX_BUILDER: go-trusted-platform-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -3296,25 +3294,6 @@ jobs:
       # teardown removes a tag, and each leg's lease keeps the image.
       - name: Name the integration image
         run: echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"
-
-      - name: Prepare the project's BuildKit builder
-        run: |
-          docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1 ||
-            docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c --driver-opt cgroup-parent=ci.slice --driver-opt default-load=true --driver-opt network=host >/dev/null ||
-            docker buildx inspect "$BUILDX_BUILDER" >/dev/null
-          docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null ||
-            docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
-
-      # The forge credentials the runner injects (dependency-resolution.md §6)
-      # reach the image build only as the gomodauth BuildKit secret, from a
-      # file outside the build context.
-      - name: Write the module credential file
-        run: |
-          umask 077
-          : > "$RUNNER_TEMP/gomodauth.env"
-          for v in GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
-            if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
-          done
 
       # Holds the integration-image job's image by its id for this leg: a
       # created, never-started container names it, so the reaper keeps it.
@@ -3375,7 +3354,7 @@ jobs:
       # same daemon. The registry tag stays on the daemon: another leg sharing it may have
       # pulled too and still waits on the image lock to re-tag from it. A
       # failed pull, a failed re-tag or another image leaves the lease to
-      # the load step's fallback build, with a warning.
+      # the artifact load step, which fails the leg when it gets no image.
       - name: Pull the integration image from the LAN registry
         id: pull
         if: steps.lease.outputs.leased != 'true' && needs.integration-image.outputs.image_tag != ''
@@ -3385,14 +3364,14 @@ jobs:
           REGISTRY_USER: ${{ secrets.CI_IMAGE_REGISTRY_USER }}
           REGISTRY_PASSWORD: ${{ secrets.CI_IMAGE_REGISTRY_PASSWORD }}
         run: |
-          [ -n "$IT_REGISTRY" ] || { echo "::warning::this runner receives no LAN registry; building this leg's image"; exit 0; }
+          [ -n "$IT_REGISTRY" ] || { echo "::warning::this runner receives no LAN registry; the leg takes the run's artifact or fails"; exit 0; }
           IT_IMAGE_REF="$IT_REGISTRY/go-trusted-platform/it-image:$IT_IMAGE_TAG"
           source "$RUNNER_TEMP/image-lock.sh"
           registry_config=$(mktemp -d "$RUNNER_TEMP/docker-config.XXXXXX") || exit 1
           trap 'image_unlock; rm -rf "$registry_config" "${pull_log:-}"' EXIT
           pull_log=$(mktemp "$RUNNER_TEMP/pull-log.XXXXXX") || exit 1
           if ! docker_ctx=$(docker context show); then
-            echo "::warning::the runner's Docker context could not be read; building this leg's image"
+            echo "::warning::the runner's Docker context could not be read; the leg takes the run's artifact or fails"
             exit 0
           fi
           docker_home=${DOCKER_CONFIG:-$HOME/.docker}
@@ -3436,7 +3415,7 @@ jobs:
                   break
                 fi
                 if [ -z "$delay" ] || ! grep -Eq 'lease does not exist|failed to extract layer|failed to commit snapshot|failed to cleanup extract|failed commit on ref' "$pull_log"; then
-                  echo "::warning::pulling $IT_IMAGE_REF from the LAN registry failed; building this leg's image"
+                  echo "::warning::pulling $IT_IMAGE_REF from the LAN registry failed; the leg takes the run's artifact or fails"
                   image_unlock
                   exit 0
                 fi
@@ -3448,7 +3427,7 @@ jobs:
             image_lock go-trusted-platform-ci-image-lock 600 || exit 1
           done
           if ! docker tag "$IT_IMAGE_REF" "$IT_IMAGE"; then
-            echo "::warning::re-tagging $IT_IMAGE_REF as $IT_IMAGE failed; building this leg's image"
+            echo "::warning::re-tagging $IT_IMAGE_REF as $IT_IMAGE failed; the leg takes the run's artifact or fails"
             image_unlock
             exit 0
           fi
@@ -3459,11 +3438,11 @@ jobs:
               echo "IT_LEASE_ID=$pulled_id" >> "$GITHUB_ENV"
               echo "leased=true" >> "$GITHUB_OUTPUT"
             else
-              echo "::warning::the LAN registry gave $IT_IMAGE as layers $pulled_identity, not the image job's $IT_IMAGE_IDENTITY; building this leg's image"
+              echo "::warning::the LAN registry gave $IT_IMAGE as layers $pulled_identity, not the image job's $IT_IMAGE_IDENTITY; the leg takes the run's artifact or fails"
               docker container rm "$IT_LEASE" >/dev/null
             fi
           else
-            echo "::warning::the image pulled from $IT_IMAGE_REF could not be leased; building this leg's image"
+            echo "::warning::the image pulled from $IT_IMAGE_REF could not be leased; the leg takes the run's artifact or fails"
           fi
           image_unlock
 
@@ -3491,8 +3470,8 @@ jobs:
       # the LAN registry pull, which sets leased=true only once the pulled
       # layers match IT_IMAGE_IDENTITY. With neither (a failed pull, a failed
       # re-tag, an identity mismatch, or no registry reference), fail here:
-      # the artifact would cross the owner's WAN, and the fallback below
-      # would build an image the image job never verified. Hosted runners and
+      # the artifact would cross the owner's WAN, and a leg never builds the
+      # image (#2995). Hosted runners and
       # Gitea keep their paths.
       - name: No verified integration image on this pool runner
         if: steps.lease.outputs.leased != 'true' && steps.pull.outputs.leased != 'true' && runner.environment != 'github-hosted' && github.server_url == 'https://github.com'
@@ -3506,17 +3485,10 @@ jobs:
       # whose store differs. The leg leases, under the image lock, the id of
       # the tag the load restored, IT_IMAGE, and checks it against the image
       # job's identity, a hash of the layers' diff ids, which every store
-      # keeps. Only a load that fails or restores another image makes the leg
-      # build, with a warning: the same commit and build arguments, another
-      # image. That build skips the warm build cache (IT_WARM_CACHE=0): the
-      # warm took a leg past its timeout (run 70938), and a leg compiles
-      # from an empty cache in less. It is the integration stage, so it is
-      # named for that stage's content tag, and a daemon that holds that tag
-      # already reuses it. It streams the image to this step's `docker load`
-      # (BUILDX_CLIENT_LOAD): --load imports into the daemon of the builder's
-      # node, which on run 68044 was not the daemon `docker create` asked.
-      # On the registry path (ruling 675) there is no artifact to load: a
-      # pull that left no lease goes straight to that fallback build.
+      # keeps. A load that fails or restores another image fails the leg
+      # (#2995): the integration-image job is the run's only image build, and
+      # no leg builds the image. On the registry path (ruling 675) there is
+      # no artifact to load: a pull that left no lease fails here too.
       - name: Load the integration image
         if: steps.lease.outputs.leased != 'true' && steps.pull.outputs.leased != 'true'
         env:
@@ -3543,29 +3515,8 @@ jobs:
             image_unlock
           fi
           if [ "$leased" != true ]; then
-            IT_IMAGE=$(make -s it-image IT_WARM_CACHE=0)
-            echo "::warning::the LAN registry pull or the run's artifact left no image with the image job's layers on this runner's daemon; running this leg in $IT_IMAGE"
-            image_lock go-trusted-platform-ci-image-lock 600 || exit 1
-            if ! take_lease; then
-              image_unlock
-              # v1.29.4 and v1.29.5: Athens first when the runner sets DEVCACHE_GOPROXY
-              # and the cache answers, `|` so any error falls through to the public
-              # proxy; "$bp" is one quoted make argument and the Makefile quotes it.
-              bp=
-              if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
-                bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
-              fi
-              make docker-build-it ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" BUILDX_CLIENT_LOAD=1 IT_WARM_CACHE=0
-              image_lock go-trusted-platform-ci-image-lock 600 || exit 1
-              if ! take_lease; then
-                echo "::error::the fallback build finished but $IT_IMAGE is not on the daemon this leg uses (context $(docker context show), DOCKER_HOST=${DOCKER_HOST:-unset}); builder $BUILDX_BUILDER:"
-                docker buildx inspect "$BUILDX_BUILDER" || true
-                exit 1
-              fi
-            fi
-            image_unlock
-            echo "IT_IMAGE=$IT_IMAGE" >> "$GITHUB_ENV"
-            echo "IT_LEASE_ID=$id" >> "$GITHUB_ENV"
+            echo "::error::the integration image $IT_IMAGE (id $IT_IMAGE_ID, layers $IT_IMAGE_IDENTITY) is not on this runner's daemon: the lease, the LAN registry pull and the run's artifact all left none with the integration-image job's layers, and a leg never builds the image (#2995)"
+            exit 1
           fi
           rm -rf "$RUNNER_TEMP/it-image"
 
@@ -3591,11 +3542,10 @@ jobs:
       - name: Tear down
         if: always()
         run: |
-          rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/it-image"
+          rm -rf "$RUNNER_TEMP/it-image"
           GO_TRUSTED_PLATFORM_IT_IMAGE="$IT_IMAGE" docker compose -f build/docker/devcontainer/compose.yaml -p "$IT_PROJECT" down --volumes --remove-orphans ||
             echo "::warning::teardown of $IT_PROJECT failed; the next job's reaper removes what is left"
           [ -z "${IT_LEASE:-}" ] || docker rm "$IT_LEASE" >/dev/null 2>&1 || true
-          docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true
 
   # ==========================================================================
   # The nightly tier
