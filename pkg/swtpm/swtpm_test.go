@@ -212,6 +212,39 @@ func TestInitialize(t *testing.T) {
 	}
 }
 
+// TestInitialize_RelativeStateDirIsAbsolute verifies that a relative state
+// directory (the e2e suite's "test-integration-e2e/server/tpm") reaches
+// swtpm_setup and swtpm as an absolute path, as the system temp directory
+// path did before the setup directory moved beside the state directory.
+func TestInitialize_RelativeStateDirIsAbsolute(t *testing.T) {
+	t.Chdir(t.TempDir())
+	fake := &fakeTools{}
+	swtpm := newFakeSWTPM(t, &Config{StateDir: filepath.Join("work", "server", "tpm")}, fake)
+
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	wantState := filepath.Join(wd, "work", "server", "tpm")
+	assert.Equal(t, wantState, swtpm.StateDir())
+	assert.Equal(t, filepath.Join(wantState, "swtpm.sock"), swtpm.SocketPath())
+
+	require.NoError(t, swtpm.Initialize(context.Background()))
+	tpmState := fake.setupArgs[slices.Index(fake.setupArgs, "--tpmstate")+1]
+	assert.True(t, filepath.IsAbs(tpmState), "swtpm_setup got a relative --tpmstate %q", tpmState)
+	assert.Equal(t, filepath.Dir(wantState), filepath.Dir(tpmState))
+	assert.FileExists(t, filepath.Join(wantState, "tpm2-00.permall"))
+}
+
+// TestNewSWTPM_RelativeSocketPathIsAbsolute verifies that a relative socket
+// path is made absolute too.
+func TestNewSWTPM_RelativeSocketPathIsAbsolute(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	swtpm := newFakeSWTPM(t, &Config{StateDir: filepath.Join(dir, "tpm"), SocketPath: "s.sock"}, &fakeTools{})
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(wd, "s.sock"), swtpm.SocketPath())
+}
+
 // TestInitializeSetupFails verifies that a failed swtpm_setup is reported
 // with its stderr and leaves no state behind.
 func TestInitializeSetupFails(t *testing.T) {

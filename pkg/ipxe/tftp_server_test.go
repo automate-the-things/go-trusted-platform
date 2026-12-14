@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -386,6 +387,9 @@ func TestTFTPServer_Start(t *testing.T) {
 	// to avoid permission issues
 	config := &ServerConfig{
 		TFTPPort: 16969, // Use high port to avoid requiring root
+		// Optional firmware from fixtures, never the network (#3121).
+		FirmwareDir:     writeStartupFirmware(t, nil),
+		FirmwareOffline: true,
 	}
 
 	logger := logging.DefaultLogger()
@@ -673,6 +677,59 @@ func TestTFTPServer_FirmwareDirAndOffline(t *testing.T) {
 	defer server.firmwareMu.RUnlock()
 	assert.Len(t, server.firmware, 3)
 	assert.Equal(t, []byte("undionly.kpxe"), server.firmware["undionly.kpxe"])
+}
+
+// startupFirmware names every binary the TFTP server loads at start: the
+// required 64-bit EFI build and the optional ones (loadFirmware).
+var startupFirmware = []string{"ipxe.efi", "ipxe32.efi", "undionly.kpxe", FirmwareSNPOnlyAArch64}
+
+// writeStartupFirmware writes content(name) for every startupFirmware
+// binary into a fresh directory and returns the directory. A nil content
+// writes a small PE-looking fixture unique to the name.
+func writeStartupFirmware(t *testing.T, content func(name string) []byte) string {
+	t.Helper()
+	if content == nil {
+		content = func(name string) []byte { return []byte("MZ fixture " + name) }
+	}
+	dir := t.TempDir()
+	for _, name := range startupFirmware {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), content(name), 0o644))
+	}
+	return dir
+}
+
+// TestHermeticFirmware_ServerStartsWithoutDownloads pins #3121: a server
+// started from the shared test config loads its firmware from fixtures
+// and never asks the upstream for a binary.
+func TestHermeticFirmware_ServerStartsWithoutDownloads(t *testing.T) {
+	var requests atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(upstream.Close)
+
+	config := createMinimalConfig(t)
+	config.HTTPPort = freeTCPPort(t)
+	config.TFTPPort = freeUDPPort(t)
+	config.FirmwareUpstream = upstream.URL + "/"
+
+	server, err := NewServer(config, logging.DefaultLogger())
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	returned := make(chan error, 1)
+	go func() { returned <- server.Start(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		<-returned
+	})
+
+	awaitReady(t, server)
+	assert.Zero(t, requests.Load(), "a test server downloaded firmware")
+	for _, name := range startupFirmware {
+		assert.True(t, server.tftpServer.hasFirmware(name), "%s not loaded from the fixture directory", name)
+	}
 }
 
 func TestTFTPServer_FirmwareURL(t *testing.T) {

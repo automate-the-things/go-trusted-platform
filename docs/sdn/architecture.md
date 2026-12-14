@@ -63,9 +63,7 @@ authentication, VXLAN/EVPN overlay, IPAM, physical switch management"*, Tier 1,
 reached through `services/sdn`, `services/overlay` and `services/switch` in the
 platform SDK.
 
-**Port authentication is a distinct engine from platform OPA.** `pkg/sdn/policy`
-is the port state machine; `pkg/policy/opa` decides container admission. They
-answer different questions and neither is a token-authorization decision point.
+**Port admission is decided on the platform OPA engine; the port state machine stays in Go.** `pkg/sdn/policy` is the port state machine and enforces the decision; the decision itself (an undeclared zone goes to quarantine, a profile's admission zone must be admissible) is the `sdn_port` Rego policy, asked of `policy.PortDecider` and evaluated by `OPAPortDecider` (#2612). In `platformd` the policy store is the decider's source, so a stored `sdn_port` module replaces the embedded one. Neither is a token-authorization decision point.
 
 **The API does not reach the engine yet, so it refuses port authentication.**
 The daemon builds the engine for quarantine and enrollment only (`initSDNPolicy`,
