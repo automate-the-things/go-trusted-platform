@@ -3305,15 +3305,6 @@ TEST_UNIT_PKGS := ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap
 # never-matching ^$$ keeps the filter a no-op.
 RACE_EXCLUDE := ^$$
 
-# RACE_TAGS: the tags test-race builds and discovers under; test-race-cover
-# sets COVERAGE_TAGS, the superset the coverage gate measures under (#3097).
-RACE_TAGS ?= $(BUILD_TAGS)
-
-# COVERAGE_TAGS: the tags of the coverage gate's run, BUILD_TAGS and the
-# pkcs11 and objstore backends. No file is built only without one of them, so
-# a run under COVERAGE_TAGS also runs every test a BUILD_TAGS run does.
-COVERAGE_TAGS = $(BUILD_TAGS) pkcs11 objstore
-
 .PHONY: test-race
 ## test-race: Run unit tests under the race detector (CI gate job)
 # Discovery is FAIL-CLOSED: `go list` runs in its own checked assignment — its
@@ -3323,7 +3314,7 @@ COVERAGE_TAGS = $(BUILD_TAGS) pkcs11 objstore
 # gate would pass having raced only TEST_UNIT_PKGS. `-tags` matches the test
 # invocation so tag-specific package-loading failures surface here, not there.
 RACE_PKGS_DISCOVER = \
-	pkgs=$$(go list -tags "$(RACE_TAGS)" ./pkg/... ./cmd/...); \
+	pkgs=$$(go list -tags "$(BUILD_TAGS)" ./pkg/... ./cmd/...); \
 	pkgs=$$(printf '%s\n' "$$pkgs" | grep -v -E "$(TEST_EXCLUDE)" | grep -v -E "$(RACE_EXCLUDE)"); \
 	[ -n "$$pkgs" ] || { echo "$@: package discovery produced no packages" >&2; exit 1; }; \
 	pkgs=$$(printf '%s\n' $$pkgs $(TEST_UNIT_PKGS) | $(SHARD_PICK)); \
@@ -3333,71 +3324,7 @@ test-race:
 	@echo "Running unit tests under the race detector..."
 	@set -e; \
 	$(RACE_PKGS_DISCOVER); \
-	go test -race -tags "$(RACE_TAGS)" -skip "$(TEST_SKIP)" -timeout 20m $$pkgs
-
-.PHONY: test-race-cover
-## test-race-cover: test-race under COVERAGE_TAGS, writing this shard's coverage profile (CI Race shards)
-# #3097: the coverage gate's profile comes from the Race shards, not from a
-# run of its own. Each shard runs its share of test-race's packages under
-# -race -covermode=atomic and COVERAGE_TAGS and writes
-# $(COVERAGE_DIR)/race-$(SHARD).out, cut by coverage-filter to the packages
-# `make coverage` measures, so TEST_UNIT_PKGS stay out of the figure as they
-# do there. coverage-merge merges the shards' profiles and applies the gate.
-# No -skip: `make coverage` ran every test, TEST_SKIP's quarantined ones too,
-# so the shards run the same tests it did (TestCoverageRunsTheTestsCoverageRan).
-# The package set is the coverage gate's, not test-race's: a package in
-# RACE_EXCLUDE (a tracked race) still counts toward the gate, so the shard
-# runs its share of those without -race (same tags, -covermode=atomic) and
-# appends their blocks, and a quarantine never shrinks the gate's denominator
-# (TestRaceCoverMeasuresRaceExcludedPackages). Discovery is fail-closed as in
-# RACE_PKGS_DISCOVER. TEST_UNIT_PKGS are resolved to import paths by a go
-# list of their own (fail-closed the same way) and the whole list is
-# deduplicated before the shards split it and RACE_EXCLUDE is applied, so an
-# exclusion matches an explicit package as it does a discovered one and no
-# package runs in two shards (TestRaceCoverResolvesTestUnitPkgs).
-test-race-cover: RACE_TAGS = $(COVERAGE_TAGS)
-test-race-cover:
-	@echo "Running unit tests under the race detector with coverage..."
-	@mkdir -p $(COVERAGE_DIR)
-	@set -e; \
-	pkgs=$$(go list -tags "$(RACE_TAGS)" ./pkg/... ./cmd/...); \
-	pkgs=$$(printf '%s\n' "$$pkgs" | grep -v -E "$(TEST_EXCLUDE)" || true); \
-	[ -n "$$pkgs" ] || { echo "$@: package discovery produced no packages" >&2; exit 1; }; \
-	unit=$(if $(strip $(TEST_UNIT_PKGS)),$$(go list -tags "$(RACE_TAGS)" $(TEST_UNIT_PKGS))); \
-	pkgs=$$(printf '%s\n' $$pkgs $$unit | sort -u | $(SHARD_PICK)); \
-	[ -n "$$pkgs" ] || { echo "$@: shard $(SHARD) of $(SHARDS) has no packages" >&2; exit 1; }; \
-	racepkgs=$$(printf '%s\n' $$pkgs | grep -v -E "$(RACE_EXCLUDE)" || true); \
-	plainpkgs=$$(printf '%s\n' $$pkgs | grep -E "$(RACE_EXCLUDE)" || true); \
-	raw=$(COVERAGE_DIR)/race-$(SHARD).raw; \
-	rm -f $$raw $$raw.plain; \
-	if [ -n "$$racepkgs" ]; then \
-		go test -race -covermode=atomic -coverprofile=$$raw -tags "$(RACE_TAGS)" -timeout 20m $$racepkgs; \
-	fi; \
-	if [ -n "$$plainpkgs" ]; then \
-		echo "$@: RACE_EXCLUDE packages, measured without -race:" $$plainpkgs; \
-		go test -covermode=atomic -coverprofile=$$raw.plain -tags "$(RACE_TAGS)" -timeout 20m $$plainpkgs; \
-		if [ -f $$raw ]; then tail -n +2 $$raw.plain >> $$raw; else mv $$raw.plain $$raw; fi; \
-	fi; \
-	$(MAKE) --no-print-directory coverage-filter COVERAGE_RAW=$$raw COVERAGE_OUT=$(COVERAGE_DIR)/race-$(SHARD).out; \
-	rm -f $$raw $$raw.plain
-
-.PHONY: coverage-filter
-## coverage-filter: Keep only the lines of COVERAGE_RAW for the packages `make coverage` measures, into COVERAGE_OUT
-# The package set is `make coverage`'s: ./pkg/... and ./cmd/... less
-# TEST_EXCLUDE. A profile line names its file by import path, so the line is
-# kept when the file's directory is one of those packages. Fail-closed: a
-# go list that fails (even after printing some packages), an empty package set
-# or a profile with no mode line is an error. go list runs in an assignment of
-# its own, as in RACE_PKGS_DISCOVER, so its exit status is the one `set -e`
-# sees, not grep's.
-coverage-filter:
-	@set -e; \
-	[ -n "$(COVERAGE_RAW)" ] && [ -n "$(COVERAGE_OUT)" ] || { echo "$@: set COVERAGE_RAW and COVERAGE_OUT" >&2; exit 1; }; \
-	covpkgs=$$(go list ./pkg/... ./cmd/...) || { echo "$@: go list of the coverage packages failed" >&2; exit 1; }; \
-	covpkgs=$$(printf '%s\n' "$$covpkgs" | grep -v -E "$(TEST_EXCLUDE)" || true); \
-	[ -n "$$covpkgs" ] || { echo "$@: coverage package discovery produced no packages" >&2; exit 1; }; \
-	head -n 1 "$(COVERAGE_RAW)" | grep -q '^mode: ' || { echo "$@: $(COVERAGE_RAW) has no mode line" >&2; exit 1; }; \
-	printf '%s\n' $$covpkgs | awk 'NR == FNR { keep[$$0] = 1; next } FNR == 1 { print; next } { f = $$1; sub(/:.*$$/, "", f); sub(/\/[^\/]*$$/, "", f); if (f in keep) print }' - "$(COVERAGE_RAW)" > "$(COVERAGE_OUT)"
+	go test -race -tags "$(BUILD_TAGS)" -skip "$(TEST_SKIP)" -timeout 20m $$pkgs
 
 ## print-race-pkgs: Print test-race's package set on one line (batch.yml race-full and bench read it)
 #
@@ -3419,7 +3346,7 @@ print-test-skip:
 coverage:
 	@echo "$(CYAN)$(BOLD)→ Running tests with coverage...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
-	@{ $(GOTEST) -p 4 -tags "$(COVERAGE_TAGS)" -coverprofile=$(COVERAGE_FILE) -covermode=atomic \
+	@{ $(GOTEST) -p 4 -tags "$(BUILD_TAGS) pkcs11 objstore" -coverprofile=$(COVERAGE_FILE) -covermode=atomic \
 		$$(go list ./pkg/... ./cmd/... | grep -v -E "$(TEST_EXCLUDE)"); \
 		echo $$? > $(COVERAGE_DIR)/test.status; } 2>&1 | tee $(COVERAGE_DIR)/test.log
 	@TEST_EXIT=$$(cat $(COVERAGE_DIR)/test.status); rm -f $(COVERAGE_DIR)/test.status; \
@@ -3436,35 +3363,6 @@ coverage:
 .PHONY: coverage-report
 ## coverage-report: Generate HTML coverage report
 coverage-report: coverage
-	@$(MAKE) --no-print-directory coverage-gate
-
-# COVERAGE_SHARDS: the Race shards whose profiles coverage-merge merges.
-COVERAGE_SHARDS ?= 4
-
-.PHONY: coverage-merge
-## coverage-merge: Merge the Race shards' profiles into COVERAGE_FILE and apply the coverage gate (CI)
-# #3097: race-0.out to race-<COVERAGE_SHARDS - 1>.out under COVERAGE_DIR, each
-# written by `make test-race-cover SHARD=<n>`. Fail-closed: a missing or empty
-# shard profile, one with a mode line and no coverage block, or two shards
-# with different modes, is an error, never a
-# figure measured over fewer packages. The shards share no package, so the
-# merge keeps the first mode line and every block line.
-coverage-merge:
-	@set -e; \
-	profiles=; i=0; \
-	while [ $$i -lt $(COVERAGE_SHARDS) ]; do \
-		p=$(COVERAGE_DIR)/race-$$i.out; \
-		[ -s "$$p" ] || { echo "$@: $$p is missing or empty: Race shard $$i of $(COVERAGE_SHARDS) wrote no profile" >&2; exit 1; }; \
-		tail -n +2 "$$p" | grep -q . || { echo "$@: $$p has no coverage block: Race shard $$i of $(COVERAGE_SHARDS) measured nothing" >&2; exit 1; }; \
-		profiles="$$profiles $$p"; i=$$((i + 1)); \
-	done; \
-	awk 'FNR == 1 { if (NR == 1) { mode = $$0; print } else if ($$0 != mode) { print FILENAME ": " $$0 ", not " mode > "/dev/stderr"; bad = 1 }; next } { print } END { exit bad }' $$profiles > $(COVERAGE_FILE).tmp; \
-	mv $(COVERAGE_FILE).tmp $(COVERAGE_FILE)
-	@$(MAKE) --no-print-directory coverage-gate
-
-.PHONY: coverage-gate
-## coverage-gate: Write the HTML report of COVERAGE_FILE and fail below COVERAGE_THRESHOLD
-coverage-gate:
 	@echo "$(CYAN)→ Generating HTML coverage report...$(RESET)"
 	@$(GO) tool cover -html=$(COVERAGE_FILE) -o $(COVERAGE_HTML)
 	@COVERAGE=$$($(GO) tool cover -func=$(COVERAGE_FILE) | grep total | awk '{print $$3}'); \
