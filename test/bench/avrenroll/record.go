@@ -11,11 +11,13 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build integration
-
-// Package avrenroll holds the AVR physical-board enrollment suite of row
-// #1095: the ACME device-attest-01 run against a board on a bench host, and
-// the run record trusted-firmware#7 receives from it.
+// Package avrenroll holds the pieces of row #1095's AVR physical-board
+// bench run that need no board and no platformd: the run record
+// trusted-firmware#7 receives (RunRecord, Write) and the bench helpers
+// (LoadBenchConfig, VerifyChainToCA). Its tests are unit tests (make test,
+// through TEST_UNIT_PKGS). It is not an integration suite and proves no
+// enrollment: the daemon-backed device-attest-01 order test and the bench
+// target come with the go-quicbaas DICE verifier (docs/plans/1095.md).
 package avrenroll
 
 import (
@@ -29,6 +31,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -51,6 +54,19 @@ var (
 	// ErrLeafMismatch is returned when the serial, subject or validity in the
 	// record are not those of the chain's first certificate.
 	ErrLeafMismatch = errors.New("avrenroll: record does not describe the chain's leaf certificate")
+	// ErrInvalidFWHash is returned when fw_hash is not the hex SHA-256 (32
+	// bytes) of the board's application flash.
+	ErrInvalidFWHash = errors.New("avrenroll: fw_hash must be the hex SHA-256 (32 bytes) of the application flash")
+)
+
+// FWHashSize is the decoded length of RunRecord.FWHash: a SHA-256.
+const FWHashSize = sha256.Size
+
+// runDirPrefix starts the name of every published run directory; Write
+// stages a run under stagingPrefix+runDirPrefix and renames it into place.
+const (
+	runDirPrefix  = "run-"
+	stagingPrefix = ".staging-"
 )
 
 // ErrMissingField is returned by Write for a required field left empty.
@@ -99,32 +115,69 @@ type RunRecord struct {
 	Chain []byte `json:"-"`
 }
 
-// Write checks the record and writes run.json and chain.pem into dir,
-// creating dir when absent. A record with an empty required field, a chain
-// holding anything but certificates, or serial, subject and validity that
-// are not the leaf's is refused, and nothing is written.
-func (r *RunRecord) Write(dir string) error {
+// Write checks the record and publishes run.json and chain.pem as one run
+// directory under dir, creating dir when absent, and returns the run
+// directory's path. A record with an empty required field, a malformed
+// fw_hash, a chain holding anything but certificates, or serial, subject and
+// validity that are not the leaf's is refused, and nothing is written.
+//
+// chain.pem is canonical PEM rebuilt from the parsed certificates, so no
+// byte of the input outside a certificate reaches the record, and
+// chain_sha256 is its hash. Both files are written into a fresh staging
+// directory that is renamed to a new run-* directory only after both writes
+// succeed: a failed write leaves no partial run, an earlier run is never
+// overwritten, and concurrent runs each publish their own directory.
+func (r *RunRecord) Write(dir string) (string, error) {
 	if err := r.check(); err != nil {
-		return err
+		return "", err
 	}
-	sum := sha256.Sum256(r.Chain)
+	certs, err := parseChain(r.Chain)
+	if err != nil {
+		return "", err
+	}
+	chain := canonicalChain(certs)
+	sum := sha256.Sum256(chain)
 	out := *r
 	out.ChainSHA256 = hex.EncodeToString(sum[:])
 	run, err := json.MarshalIndent(&out, "", "  ")
 	if err != nil {
-		return fmt.Errorf("avrenroll: encode %s: %w", RunFile, err)
+		return "", fmt.Errorf("avrenroll: encode %s: %w", RunFile, err)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("avrenroll: create %s: %w", dir, err)
+		return "", fmt.Errorf("avrenroll: create %s: %w", dir, err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, ChainFile), r.Chain, 0o644); err != nil {
-		return fmt.Errorf("avrenroll: write %s: %w", ChainFile, err)
+	stamp := time.Now().UTC().Format("20060102T150405Z")
+	staging, err := os.MkdirTemp(dir, stagingPrefix+runDirPrefix+stamp+"-")
+	if err != nil {
+		return "", fmt.Errorf("avrenroll: stage run in %s: %w", dir, err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, RunFile), append(run, '\n'), 0o644); err != nil {
-		return fmt.Errorf("avrenroll: write %s: %w", RunFile, err)
+	published := false
+	defer func() {
+		if !published {
+			_ = os.RemoveAll(staging)
+		}
+	}()
+	if err := os.Chmod(staging, 0o755); err != nil {
+		return "", fmt.Errorf("avrenroll: stage run in %s: %w", dir, err)
 	}
+	if err := writeFile(filepath.Join(staging, ChainFile), chain); err != nil {
+		return "", fmt.Errorf("avrenroll: write %s: %w", ChainFile, err)
+	}
+	if err := writeFile(filepath.Join(staging, RunFile), append(run, '\n')); err != nil {
+		return "", fmt.Errorf("avrenroll: write %s: %w", RunFile, err)
+	}
+	final := filepath.Join(dir, strings.TrimPrefix(filepath.Base(staging), stagingPrefix))
+	if err := os.Rename(staging, final); err != nil {
+		return "", fmt.Errorf("avrenroll: publish run %s: %w", final, err)
+	}
+	published = true
 	r.ChainSHA256 = out.ChainSHA256
-	return nil
+	return final, nil
+}
+
+// writeFile writes one file of a staged run. Tests swap it to fail a write.
+var writeFile = func(path string, data []byte) error {
+	return os.WriteFile(path, data, 0o644)
 }
 
 // SetIssued puts the issued chain (leaf first, PEM) in the record and takes
@@ -172,6 +225,9 @@ func (r *RunRecord) check() error {
 			return ErrMissingField{Field: f.field}
 		}
 	}
+	if fw, err := hex.DecodeString(r.FWHash); err != nil || len(fw) != FWHashSize {
+		return fmt.Errorf("%w: got %q", ErrInvalidFWHash, r.FWHash)
+	}
 
 	leaf, err := parseChainLeaf(r.Chain)
 	if err != nil {
@@ -200,30 +256,52 @@ func parseChainLeaf(chain []byte) (*x509.Certificate, error) {
 }
 
 // parseChain decodes a PEM chain that holds only CERTIFICATE blocks, leaf
-// first, and refuses an empty chain or any other block.
+// first, and refuses an empty chain, any other block, a block carrying PEM
+// headers, and any byte outside the blocks but whitespace (pem.Decode alone
+// skips text before a block).
 func parseChain(chain []byte) ([]*x509.Certificate, error) {
 	var certs []*x509.Certificate
-	rest := chain
-	for {
+	rest := bytes.TrimLeft(chain, " \t\r\n")
+	for len(rest) != 0 {
+		if !bytes.HasPrefix(rest, []byte("-----BEGIN ")) {
+			return nil, fmt.Errorf("%w: non-PEM data outside the certificates", ErrChainNotCertificates)
+		}
 		block, next := pem.Decode(rest)
-		if block == nil {
-			if len(bytes.TrimSpace(rest)) != 0 {
-				return nil, fmt.Errorf("%w: trailing non-PEM data", ErrChainNotCertificates)
-			}
-			break
+		if block == nil || !sameIgnoringSpace(rest[:len(rest)-len(next)], pem.EncodeToMemory(block)) {
+			return nil, fmt.Errorf("%w: malformed PEM block", ErrChainNotCertificates)
 		}
 		if block.Type != "CERTIFICATE" {
 			return nil, fmt.Errorf("%w: found a %q block", ErrChainNotCertificates, block.Type)
+		}
+		if len(block.Headers) != 0 {
+			return nil, fmt.Errorf("%w: a CERTIFICATE block carries PEM headers", ErrChainNotCertificates)
 		}
 		cert, err := x509.ParseCertificate(block.Bytes)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrChainNotCertificates, err)
 		}
 		certs = append(certs, cert)
-		rest = next
+		rest = bytes.TrimLeft(next, " \t\r\n")
 	}
 	if len(certs) == 0 {
 		return nil, fmt.Errorf("%w: no certificate", ErrChainNotCertificates)
 	}
 	return certs, nil
+}
+
+// sameIgnoringSpace reports whether a and b differ only in whitespace: the
+// bytes pem.Decode consumed against the block it returned, so a skipped
+// malformed block or text inside the armour is refused.
+func sameIgnoringSpace(a, b []byte) bool {
+	return bytes.Equal(bytes.Join(bytes.Fields(a), nil), bytes.Join(bytes.Fields(b), nil))
+}
+
+// canonicalChain re-encodes parsed certificates as PEM, leaf first: the
+// bytes Write publishes and hashes.
+func canonicalChain(certs []*x509.Certificate) []byte {
+	var buf bytes.Buffer
+	for _, c := range certs {
+		_ = pem.Encode(&buf, &pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})
+	}
+	return buf.Bytes()
 }

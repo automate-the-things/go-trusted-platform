@@ -11,28 +11,28 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build integration
-
 package avrenroll
 
 import (
+	"bytes"
+	"crypto"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
-
-	"github.com/jeremyhahn/go-trusted-platform/test/integration/acme"
 )
 
 // The bench host's parameters. The board's serial path and the record's
 // output directory are the TP_HW_AVR_* variables of the hardware tier; the
-// ACME directory and the platform CA are the ones the ACME suite reads.
+// ACME directory and the platform CA use the variable names the ACME
+// integration suite reads (test/integration/acme).
 const (
 	EnvAVRPort          = "TP_HW_AVR_PORT"
 	EnvAVROut           = "TP_HW_AVR_OUT"
-	EnvACMEDirectoryURL = acme.EnvACMEDirectoryURL
-	EnvACMECACert       = acme.EnvACMECACert
+	EnvACMEDirectoryURL = "ACME_DIRECTORY_URL"
+	EnvACMECACert       = "ACME_CA_CERT"
 )
 
 var (
@@ -44,7 +44,22 @@ var (
 	// ErrChainUntrusted is returned when the issued chain does not verify
 	// to the platform CA.
 	ErrChainUntrusted = errors.New("avrenroll: issued chain does not verify to the platform CA")
+
+	// ErrLeafNotDeviceIdentity is returned when the chain's first
+	// certificate cannot be the board's mTLS identity: it is a CA (the
+	// platform CA itself included) or is not valid for client
+	// authentication.
+	ErrLeafNotDeviceIdentity = errors.New("avrenroll: issued leaf is not a client-auth device certificate")
+
+	// ErrLeafKeyMismatch is returned when the leaf's public key is not the
+	// one in the board-built CSR, or no CSR is given.
+	ErrLeafKeyMismatch = errors.New("avrenroll: issued leaf does not certify the board-built CSR's key")
 )
+
+// publicKeyEqual is the Equal method every crypto/x509 public key type has.
+type publicKeyEqual interface {
+	Equal(crypto.PublicKey) bool
+}
 
 // ErrMissingVariable names the unset bench variable. It wraps
 // ErrBenchNotConfigured.
@@ -95,8 +110,11 @@ func LoadBenchConfig(getenv func(string) string) (BenchConfig, error) {
 
 // VerifyChainToCA verifies a PEM chain (leaf first, then intermediates) to
 // the platform CA in caPath and returns the leaf. The chain may hold only
-// CERTIFICATE blocks, as the run record requires.
-func VerifyChainToCA(chain []byte, caPath string) (*x509.Certificate, error) {
+// CERTIFICATE blocks, as the run record requires. The leaf must be able to
+// serve as the board's mTLS identity: not a CA, not one of the platform CA
+// certificates, carrying the client-auth extended key usage, and certifying
+// the public key of csr, the CSR the board built.
+func VerifyChainToCA(chain []byte, caPath string, csr *x509.CertificateRequest) (*x509.Certificate, error) {
 	caPEM, err := os.ReadFile(caPath)
 	if err != nil {
 		return nil, fmt.Errorf("%w: read platform CA: %v", ErrBenchNotConfigured, err)
@@ -111,6 +129,9 @@ func VerifyChainToCA(chain []byte, caPath string) (*x509.Certificate, error) {
 		return nil, err
 	}
 	leaf := certs[0]
+	if err := checkDeviceLeaf(leaf, caPEM); err != nil {
+		return nil, err
+	}
 	inter := x509.NewCertPool()
 	for _, c := range certs[1:] {
 		inter.AddCert(c)
@@ -118,9 +139,42 @@ func VerifyChainToCA(chain []byte, caPath string) (*x509.Certificate, error) {
 	if _, err := leaf.Verify(x509.VerifyOptions{
 		Roots:         roots,
 		Intermediates: inter,
-		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrChainUntrusted, err)
 	}
+	if csr == nil {
+		return nil, fmt.Errorf("%w: no CSR to compare", ErrLeafKeyMismatch)
+	}
+	pub, ok := leaf.PublicKey.(publicKeyEqual)
+	if !ok || !pub.Equal(csr.PublicKey) {
+		return nil, ErrLeafKeyMismatch
+	}
 	return leaf, nil
+}
+
+// checkDeviceLeaf refuses a leaf that is a CA, is one of the platform CA
+// certificates in caPEM, or does not name client authentication among its
+// extended key usages (a leaf with no extended key usage is refused too:
+// crypto/x509 would treat it as valid for any).
+func checkDeviceLeaf(leaf *x509.Certificate, caPEM []byte) error {
+	if leaf.IsCA {
+		return fmt.Errorf("%w: the leaf is a CA certificate", ErrLeafNotDeviceIdentity)
+	}
+	for rest := caPEM; ; {
+		block, next := pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if bytes.Equal(block.Bytes, leaf.Raw) {
+			return fmt.Errorf("%w: the leaf is a platform CA certificate", ErrLeafNotDeviceIdentity)
+		}
+		rest = next
+	}
+	for _, eku := range leaf.ExtKeyUsage {
+		if eku == x509.ExtKeyUsageClientAuth {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: no client-auth extended key usage", ErrLeafNotDeviceIdentity)
 }
