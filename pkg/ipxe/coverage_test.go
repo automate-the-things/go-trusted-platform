@@ -120,8 +120,6 @@ func TestServer_StartWithDHCPEnabled(t *testing.T) {
 	isRoot := os.Getuid() == 0
 
 	config := &ServerConfig{
-		HTTPPort:        28880,
-		TFTPPort:        20169,
 		LocalFilesDir:   t.TempDir(),
 		FirmwareDir:     writeStartupFirmware(t, nil),
 		FirmwareOffline: true,
@@ -136,12 +134,14 @@ func TestServer_StartWithDHCPEnabled(t *testing.T) {
 			{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"},
 		},
 	}
+	held := holdLoopback(t, config)
 
 	logger := logging.DefaultLogger()
 
 	server, err := NewServer(config, logger)
 	require.NoError(t, err)
 	require.NotNil(t, server.dhcpServer, "DHCP server should be created when enabled")
+	held.into(server)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
@@ -434,8 +434,6 @@ func TestHTTPServer_proxyArgsURLs_NoHTTPS(t *testing.T) {
 // TestServer_Stop_ShutdownTimeout tests that Stop handles timeout gracefully.
 func TestServer_Stop_ShutdownTimeout(t *testing.T) {
 	config := &ServerConfig{
-		HTTPPort:        29880,
-		TFTPPort:        21069,
 		LocalFilesDir:   t.TempDir(),
 		FirmwareDir:     writeStartupFirmware(t, nil),
 		FirmwareOffline: true,
@@ -444,22 +442,23 @@ func TestServer_Stop_ShutdownTimeout(t *testing.T) {
 			{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"},
 		},
 	}
+	held := holdLoopback(t, config)
 
 	logger := logging.DefaultLogger()
 	server, err := NewServer(config, logger)
 	require.NoError(t, err)
 
+	held.into(server)
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	// Start server
-	go func() {
-		server.Start(ctx)
-	}()
+	returned := startServer(ctx, server)
 
 	// DHCP is disabled in this config, so Ready() closes once HTTP and TFTP
 	// have bound.
-	awaitReady(t, server)
+	awaitReady(t, server, returned)
 
 	// Stop should complete even if services are slow to stop
 	err = server.Stop()
@@ -532,7 +531,9 @@ func TestServer_WaitForHTTPReady_NotReady(t *testing.T) {
 	// The deadline runs on synctest time (#284).
 	synctest.Test(t, func(t *testing.T) {
 		config := createMinimalConfig(t)
-		config.HTTPPort = 39880 // Unused port
+		// Bound but never listening: every dial is refused, whatever else
+		// runs on the host.
+		config.HTTPPort = refusingTCPPort(t)
 
 		logger := logging.DefaultLogger()
 		server, err := NewServer(config, logger)
