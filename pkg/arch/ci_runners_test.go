@@ -363,12 +363,12 @@ var selectionRunsOn = map[string]string{
 	"integration":       selectionDocker,
 	// #3133: the image reaches the legs' daemons on the legs' runner label.
 	"integration-distribute": selectionDocker,
-	"soak":              selectionDocker,
-	"fips":              selectionRunner,
-	"signatures":        selectionRunner,
-	"template-harness":  hostedRunner,   // v1.78: hosted on every event, as preflight
-	"gitleaks":          gitleaksRunsOn, // v1.80: hosted on github.com, PR diff only
-	"ci-gate":           selectionGate,
+	"soak":                   selectionDocker,
+	"fips":                   selectionRunner,
+	"signatures":             selectionRunner,
+	"template-harness":       hostedRunner,   // v1.78: hosted on every event, as preflight
+	"gitleaks":               gitleaksRunsOn, // v1.80: hosted on github.com, PR diff only
+	"ci-gate":                selectionGate,
 }
 
 // isSelectionRunsOn reports whether runsOn is one of the v1.48 forms.
