@@ -365,6 +365,7 @@ var selectionRunsOn = map[string]string{
 	"fips":              selectionRunner,
 	"signatures":        selectionRunner,
 	"template-harness":  hostedRunner,   // v1.78: hosted on every event, as preflight
+	"toolchain":         hostedRunner,   // #3134: the hand-over, hosted on every event
 	"gitleaks":          gitleaksRunsOn, // v1.80: hosted on github.com, PR diff only
 	"ci-gate":           selectionGate,
 }
