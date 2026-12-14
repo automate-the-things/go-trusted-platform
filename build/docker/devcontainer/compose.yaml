@@ -2,7 +2,8 @@
 # Dockerfile beside this file (handbook devcontainer.md §3, §6).
 #
 #   integration  `make integration-test`: the integration suites in the
-#                integration image, which carries the source at /workspace. The
+#                integration image, on the checkout the Makefile streams into
+#                /workspace at run time (it-source.sh, #3154). The
 #                Makefile builds that image (with the forge credentials as a
 #                BuildKit secret), names it in GO_TRUSTED_PLATFORM_IT_IMAGE and
 #                runs this file under its own project name, so two runs on one
@@ -88,11 +89,14 @@ services:
     pull_policy: never
     # The service runs the suite runner and nothing else: `docker compose run
     # integration <target> <build-tags>` passes the runner its arguments
-    # (ALL_TARGETS in the runner for `all`).
+    # (ALL_TARGETS in the runner for `all`). it-source.sh first replaces
+    # /workspace with the checkout the Makefile streams on stdin
+    # (GO_TRUSTED_PLATFORM_IT_SOURCE=stdin) and runs that tree's runner, so a
+    # run never tests the tree the image was built from (#3154).
     entrypoint:
       - /usr/local/bin/entrypoint.sh
       - bash
-      - /workspace/build/docker/devcontainer/run-integration-tests.sh
+      - /usr/local/lib/devcontainer/it-source.sh
     init: true
     privileged: true
     # The Makefile's IT_MEMORY, swap included (so no swap): unbounded, the
