@@ -10,6 +10,9 @@
 #   release-assets.sh push-images <version>    tags main's toolchain and
 #                                              integration images <version> on
 #                                              ghcr.io and pushes them
+#   release-assets.sh it-keys <file>           checks the integration image
+#                                              keys main's CI recorded for
+#                                              this commit and prints them
 #
 # <version> is the tag without its v: 0.2.0-alpha. The assets:
 #   <binary>-<version>-linux-<arch>        platformd, platformctl, gatewayd for
@@ -38,6 +41,16 @@
 # toolchain-image` and `make -s it-image` (scripts/ci-image-cache.sh pull).
 # A tag ghcr.io already holds is never overwritten: published assets are
 # immutable (release-versioning.md §3).
+#
+# it-keys (#3146) reads the file ci-it-keys.env that ci.yml's
+# integration-image job records on a push to main (artifact ci-it-keys):
+# APK_INDEX_SUM, APT_REFRESH and IT_IMAGE, the package keys that job hashed
+# and the `make -s it-image` tag they gave. `make -s it-image` hashes those
+# keys with the tree, and APT_REFRESH is read from Debian's live indexes, so a
+# release that re-reads them names another tag and misses main's image. it-keys
+# accepts only those three keys, as plain tokens, checks that this checkout
+# names IT_IMAGE with them, and prints the two keys as KEY=value lines for
+# $GITHUB_ENV; anything else fails, so a release never guesses a tag.
 set -euo pipefail
 
 die() { echo "release-assets: $*" >&2; exit 1; }
@@ -206,6 +219,34 @@ push_images() {
   done
 }
 
+it_keys() {
+  local f=$1 line key val got
+  local -A seen=()
+  [ -n "$f" ] || die "usage: release-assets.sh it-keys <file>"
+  [ -s "$f" ] || die "$f is missing or empty: main's CI recorded no integration image keys for this commit"
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ $line == *=* ]] || die "$f: a line is not KEY=value"
+    key=${line%%=*}
+    val=${line#*=}
+    case $key in
+      APK_INDEX_SUM | APT_REFRESH | IT_IMAGE) ;;
+      *) die "$f: unknown key '$key'" ;;
+    esac
+    [ -z "${seen[$key]+x}" ] || die "$f: $key is set twice"
+    [[ $val =~ ^[A-Za-z0-9_.:+-]*$ ]] || die "$f: the value of $key is not a plain token"
+    seen[$key]=$val
+  done < "$f"
+  for key in APK_INDEX_SUM APT_REFRESH IT_IMAGE; do
+    [ -n "${seen[$key]+x}" ] || die "$f does not set $key"
+  done
+  [ -n "${seen[APT_REFRESH]}" ] || die "$f: APT_REFRESH is empty"
+  [[ ${seen[IT_IMAGE]} == *:?* ]] || die "$f: IT_IMAGE '${seen[IT_IMAGE]}' is not <name>:<tag>"
+  got=$(APK_INDEX_SUM=${seen[APK_INDEX_SUM]} APT_REFRESH=${seen[APT_REFRESH]} make -s it-image) || die "make -s it-image failed"
+  [ "$got" = "${seen[IT_IMAGE]}" ] \
+    || die "with main's keys this checkout names $got, not ${seen[IT_IMAGE]}, the integration image main's CI named for this commit"
+  printf 'APK_INDEX_SUM=%s\nAPT_REFRESH=%s\n' "${seen[APK_INDEX_SUM]}" "${seen[APT_REFRESH]}"
+}
+
 cmd=${1:-}
 [ $# -gt 0 ] && shift
 case $cmd in
@@ -217,5 +258,6 @@ case $cmd in
     ;;
   integrity) integrity "${1:-}" ;;
   push-images) check_version "${1:-}"; push_images "$1" ;;
-  *) die "usage: release-assets.sh names|build|push-images <version> [<dir>] | integrity <file>" ;;
+  it-keys) it_keys "${1:-}" ;;
+  *) die "usage: release-assets.sh names|build|push-images <version> [<dir>] | integrity <file> | it-keys <file>" ;;
 esac
