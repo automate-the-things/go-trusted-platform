@@ -193,7 +193,7 @@ func TestReleaseWorkflowNamesTheIntegrationImageMainsCIRecorded(t *testing.T) {
 // #3146: ci.yml's integration-image job records the keys its tag hashed on
 // main, where the release reads them.
 func TestCIRecordsTheIntegrationImageKeysOnMain(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github/workflows/ci.yml"))
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "ci.yml"))
 	require.NoError(t, err)
 	var wf struct {
 		Jobs map[string]struct {
