@@ -249,7 +249,7 @@ func TestValidateProvisioningSurface_RefusesAPlanWithNoProvisioningZone(t *testi
 	plan, err := netplan.New(netplan.Environment{ID: 4}, zones)
 	require.NoError(t, err)
 
-	cfg := &v1.Config{Name: "provisioning", TLSPort: 8081, Surface: v1.SurfaceProvisioning, BindHost: "10.4.0.1"}
+	cfg := &v1.Config{Name: "provisioning", TLSPort: 8081, Surface: v1.SurfaceProvisioning, BindHost: "198.18.0.1"}
 	err = ValidateProvisioningSurface(cfg, plan)
 	var missing *ErrProvisioningZoneMissing
 	require.True(t, errors.As(err, &missing), "got %v", err)
