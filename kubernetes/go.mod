@@ -2,6 +2,8 @@ module github.com/jeremyhahn/go-trusted-platform/kubernetes
 
 go 1.27.4
 
+toolchain go1.27.5
+
 require (
 	k8s.io/apimachinery v0.37.1
 	k8s.io/client-go v0.37.1
