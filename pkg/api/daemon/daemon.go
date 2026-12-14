@@ -1511,7 +1511,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			// tenant server's initial-admin path stays on the system tenant.
 			var inviters, callerInviters inviterResolver
 			if iamService != nil {
-				iamClient := restiam.NewQuicBaaSIAMAdapter(iamService.Client())
+				iamClient := NewIAMRESTAdapter(iamService)
 				inviters = newIAMInviterResolver(iamClient, config.PlatformTenantID)
 				callerInviters = newCallerTenantInviterResolver(iamClient, config.PlatformTenantID)
 			}
@@ -1688,7 +1688,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 				iamRESTPEP = restiam.NewQuicBaaSPEPAdapter(sdkPEP)
 			}
 			daemon.concreteRestServer.SetIAMTokenService(iamTokenService)
-			iamErr := daemon.concreteRestServer.SetIAMHandlers(logger, restiam.NewQuicBaaSIAMAdapter(iamService.Client()), iamRESTPEP, restGuard, config.PlatformTenantID)
+			iamErr := daemon.concreteRestServer.SetIAMHandlers(logger, NewIAMRESTAdapter(iamService), iamRESTPEP, restGuard, config.PlatformTenantID)
 			if iamErr != nil {
 				constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: iamErr}
 				logger.Error(constructErr, "component", "rest_server")
@@ -1840,6 +1840,8 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			port, _ = strconv.Atoi(portStr)
 		}
 		cdParams.BaseURL = configdelivery.ProvisionBaseURL(config.App.FQDN(), port)
+		// provisioning.require-ek: unset keeps EK matching enforced.
+		config.App.Provisioning.Apply(&cdParams)
 
 		// Wire the control-plane Secure Boot DB signer so resign-mode
 		// "remote" nodes can have their UKI digest signed without the DB

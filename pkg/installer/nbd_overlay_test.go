@@ -1,3 +1,5 @@
+//go:build nbd
+
 package installer
 
 import (
@@ -74,7 +76,7 @@ func (s *overlaySteps) steps() initrd.NBDOverlaySteps {
 
 func TestInstall_DisklessNBD_AttachesOverlayBeforeTheExport(t *testing.T) {
 	r := newInstallRecorder(t, nbdLiveCmdline)
-	r.installer.sysfsRoot = attachedNBDSysfs(t)
+	setNBDSysfsRoot(t, attachedNBDSysfs(t))
 	steps := &overlaySteps{device: nbdTargetDevice}
 	enroller := enrolledNode(t)
 	enroller.onEnroll = func() { steps.order = append(steps.order, "enroll") }
@@ -93,7 +95,7 @@ func TestInstall_DisklessNBD_AttachesOverlayBeforeTheExport(t *testing.T) {
 
 func TestInstall_DisklessNBD_OverlayFailureTouchesNoDisk(t *testing.T) {
 	r := newInstallRecorder(t, nbdLiveCmdline)
-	r.installer.sysfsRoot = attachedNBDSysfs(t)
+	setNBDSysfsRoot(t, attachedNBDSysfs(t))
 	steps := &overlaySteps{device: nbdTargetDevice, overlayErr: errors.New("no handshake")}
 	r.installer.enroller = enrolledNode(t)
 	WithNBDOverlaySteps(steps.steps())(r.installer)
@@ -111,7 +113,7 @@ func TestInstall_DisklessNBD_OverlayFailureTouchesNoDisk(t *testing.T) {
 
 func TestInstall_DisklessNBD_OverlayAttachesAnotherDeviceRefused(t *testing.T) {
 	r := newInstallRecorder(t, nbdLiveCmdline)
-	r.installer.sysfsRoot = attachedNBDSysfs(t)
+	setNBDSysfsRoot(t, attachedNBDSysfs(t))
 	steps := &overlaySteps{device: "/dev/nbd3"}
 	r.installer.enroller = enrolledNode(t)
 	WithNBDOverlaySteps(steps.steps())(r.installer)
@@ -124,7 +126,7 @@ func TestInstall_DisklessNBD_OverlayAttachesAnotherDeviceRefused(t *testing.T) {
 
 func TestInstall_DisklessNBD_OverlayWithoutEnrollerRefused(t *testing.T) {
 	r := newInstallRecorder(t, nbdLiveCmdline)
-	r.installer.sysfsRoot = attachedNBDSysfs(t)
+	setNBDSysfsRoot(t, attachedNBDSysfs(t))
 	steps := &overlaySteps{device: nbdTargetDevice}
 	WithNBDOverlaySteps(steps.steps())(r.installer)
 

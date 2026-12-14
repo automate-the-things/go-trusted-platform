@@ -122,6 +122,8 @@ func runnerProblems(body []byte) []string {
 		case isFailureIssueRunner(j):
 			// ci-template v1.81: the failure-issue caller runs no runner of
 			// its own; failure-issue.yml's job is hosted.
+		case j.name == forgejoPublishJob:
+			// ci-template v1.85: Forgejo only, never on a GitHub runner.
 		case j.runsOn == nil:
 			problems = append(problems, where+" has no runs-on")
 		case j.runsOn.Kind != yaml.ScalarNode:
@@ -149,7 +151,10 @@ func runnerProblems(body []byte) []string {
 		// A self-hosted runner is persistent: fork pull requests must
 		// never reach it, so the job's if: carries the same-repository guard.
 		if j.runsOn != nil && (j.runsOn.Kind != yaml.ScalarNode || (j.runsOn.Value != hostedRunner && !isSelectionRunsOn(j.runsOn.Value) && !isPoolPreflight(j) && !isHostedGitleaks(j))) &&
-			!strings.Contains(j.cond, sameRepoExpr) {
+			!strings.Contains(j.cond, sameRepoExpr) &&
+			// ci-template v1.85: the Forgejo publish job runs on a main push
+			// only, which no fork pull request reaches.
+			(j.name != forgejoPublishJob || !strings.Contains(j.cond, forgejoPublishMainPush)) {
 			problems = append(problems, where+": self-hosted runner without the fork guard")
 		}
 	}
@@ -353,16 +358,12 @@ var selectionRunsOn = map[string]string{
 	"lint":      selectionDocker,
 	"vet":       selectionDocker,
 	// v1.80: gosec left ci.yml for nightly.yml's scans (gosecRunsNightly).
-	"image":      selectionDocker,
-	"build-go":   selectionDocker,
-	"lint-gates": selectionRunner,
-	"sdkjs":      selectionRunner,
-	"race":       selectionRunner,
-	"coverage":   selectionRunner,
-	"web":        selectionRunner,
-	// DS-10475: its `playwright install --with-deps` (sudo) and apt steps
-	// run on a GitHub-hosted runner only.
-	"web-e2e":           selectionDocker,
+	"image":             selectionDocker,
+	"build-go":          selectionDocker,
+	"lint-gates":        selectionRunner,
+	"sdkjs":             selectionRunner,
+	"race":              selectionRunner,
+	"coverage":          selectionRunner,
 	"integration-image": selectionDocker,
 	"integration":       selectionDocker,
 	"soak":              selectionDocker,
@@ -371,7 +372,21 @@ var selectionRunsOn = map[string]string{
 	"template-harness":  hostedRunner,   // v1.78: hosted on every event, as preflight
 	"gitleaks":          gitleaksRunsOn, // v1.80: hosted on github.com, PR diff only
 	"ci-gate":           selectionGate,
+	// ci-template v1.85 (#3026): the toolchain image is built once, and the
+	// integration image published, on a hosted runner on github.com.
+	"toolchain":                 hostedRunner,
+	"publish-integration-image": hostedRunner,
 }
+
+// forgejoPublishJob is ci-template v1.85's Forgejo publish job (#3026). Its
+// `if:` holds it off github.com, so it runs on the Forgejo release runner's
+// label list and never on a GitHub runner: the hosted-first rule and the
+// v1.48 selection do not apply to it.
+const forgejoPublishJob = "publish-images"
+
+// forgejoPublishMainPush is the part of forgejoPublishJob's `if:` that holds
+// it to a main push, its fork guard.
+const forgejoPublishMainPush = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 
 // isSelectionRunsOn reports whether runsOn is one of the v1.48 forms.
 func isSelectionRunsOn(runsOn string) bool {
@@ -404,6 +419,9 @@ func selectionProblems(body []byte) []string {
 		// ci-template v1.81: the failure-issue caller reads no selection; it
 		// has no runs-on, and failure-issue.yml's job is hosted.
 		if uses := mapValue(job, "uses"); uses != nil && isFailureIssueRunner(runnerJob{name: name, uses: uses.Value, runsOn: mapValue(job, "runs-on"), steps: mapValue(job, "steps") != nil}) {
+			continue
+		}
+		if name == forgejoPublishJob {
 			continue
 		}
 		want, known := selectionRunsOn[name]
@@ -574,76 +592,6 @@ func TestGosecRunsNightly(t *testing.T) {
 	}
 }
 
-// Codex P1 on #2382: a self-hosted web-e2e runner installs chromium without
-// --with-deps (no sudo), so its image must carry chromium's system
-// libraries. The job proves it with a launch check before the specs run.
-const (
-	webE2EJob            = "web-e2e"
-	selfHostedIf         = "runner.environment != 'github-hosted'"
-	selfHostedInstall    = "Install the Playwright chromium"
-	chromiumLaunchCheck  = "Check the Playwright chromium launches on this runner"
-	realServerSpecs      = "Real-server Playwright specs"
-	chromiumLaunchErrMsg = "::error::chromium does not launch on this self-hosted runner"
-)
-
-// webE2EChromiumProblems reports what keeps the web-e2e job from checking,
-// on a self-hosted runner, that chromium launches before the specs run.
-func webE2EChromiumProblems(body []byte) []string {
-	var doc struct {
-		Jobs map[string]struct {
-			Steps []struct {
-				Name string `yaml:"name"`
-				If   string `yaml:"if"`
-				Run  string `yaml:"run"`
-			} `yaml:"steps"`
-		} `yaml:"jobs"`
-	}
-	if err := yaml.Unmarshal(body, &doc); err != nil {
-		return []string{"ci.yml does not parse: " + err.Error()}
-	}
-	job, ok := doc.Jobs[webE2EJob]
-	if !ok {
-		return []string{"ci.yml has no " + webE2EJob + " job"}
-	}
-	install, check, specs := -1, -1, -1
-	for i, s := range job.Steps {
-		switch s.Name {
-		case selfHostedInstall:
-			install = i
-		case chromiumLaunchCheck:
-			check = i
-		case realServerSpecs:
-			specs = i
-		}
-	}
-	var out []string
-	if install < 0 || specs < 0 {
-		return append(out, fmt.Sprintf("%s: steps %q and %q must both exist", webE2EJob, selfHostedInstall, realServerSpecs))
-	}
-	if check < 0 {
-		return append(out, fmt.Sprintf("%s: no step %q checks chromium launches on a self-hosted runner", webE2EJob, chromiumLaunchCheck))
-	}
-	if install >= check || check >= specs {
-		out = append(out, fmt.Sprintf("%s: step %q must run after %q and before %q", webE2EJob, chromiumLaunchCheck, selfHostedInstall, realServerSpecs))
-	}
-	s := job.Steps[check]
-	if strings.TrimSpace(s.If) != selfHostedIf {
-		out = append(out, fmt.Sprintf("%s: step %q needs if: %s, has %q", webE2EJob, chromiumLaunchCheck, selfHostedIf, s.If))
-	}
-	for _, want := range []string{"chromium", "launch(", "executablePath()", "ldd", "not found", chromiumLaunchErrMsg, "exit 1"} {
-		if !strings.Contains(s.Run, want) {
-			out = append(out, fmt.Sprintf("%s: step %q run does not contain %q", webE2EJob, chromiumLaunchCheck, want))
-		}
-	}
-	return out
-}
-
-func TestWebE2EChecksChromiumLaunchesSelfHosted(t *testing.T) {
-	for _, p := range webE2EChromiumProblems(readCI(t)) {
-		t.Error(p)
-	}
-}
-
 func TestSelectionProblems_Mutations(t *testing.T) {
 	body := string(readCI(t))
 	if p := selectionProblems([]byte(body)); len(p) != 0 {
@@ -793,8 +741,8 @@ func TestRunnerProblems_Mutations(t *testing.T) {
 			return replaceJobRunner(t, b, "preflight", withdrawnPreflightRunsOn)
 		}, "job preflight runs on an expression"},
 		{"the Gitea release arm put back", func(b string) string {
-			return replaceJobRunner(t, b, "web", `${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'release' }}`)
-		}, "job web runs on an expression"},
+			return replaceJobRunner(t, b, "sdkjs", `${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'release' }}`)
+		}, "job sdkjs runs on an expression"},
 		{"a bare waiver", lint("bigdisk  " + selfHostedWaiver + "needs a big disk"), "names no category"},
 		{"a credential waiver", lint("bigdisk  " + selfHostedWaiver + "credential: the token is here"), "credential: waiver"},
 		{"a waiver with an empty reason", lint("bigdisk  " + selfHostedWaiver + "hardware: "), "hardware: waiver with an empty reason"},

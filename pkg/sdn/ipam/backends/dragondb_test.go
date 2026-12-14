@@ -1332,7 +1332,7 @@ func TestQuicBaaSBackend_ExpireInactive(t *testing.T) {
 		pool := &ipam.Pool{
 			ID:                "expire-pool-2",
 			Name:              "expire-pool-2",
-			CIDR:              netip.MustParsePrefix("10.4.6.0/24"),
+			CIDR:              netip.MustParsePrefix("198.18.6.0/24"),
 			InactivityTimeout: 24 * time.Hour, // Long timeout
 		}
 		if err := backend.CreatePool(ctx, pool); err != nil {

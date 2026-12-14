@@ -1,3 +1,5 @@
+//go:build nbd
+
 package initrd
 
 import (

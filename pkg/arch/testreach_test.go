@@ -47,7 +47,6 @@ var deliberatelyUnreached = map[string]string{
 	"pkg/compute/podman":              "needs an OCI runtime",
 	"pkg/dns/dao":                     "datastore harness; unrouted, see #34",
 	"pkg/initrd":                      "static initramfs build; needs a TPM, LUKS and block devices",
-	"pkg/installer":                   "needs root and real block devices",
 	"pkg/installer/alpine":            "needs root and real block devices",
 	"pkg/ipxe":                        "needs a bound TFTP/HTTP listener",
 	"pkg/iso":                         "needs cpio/zstd/grub",
