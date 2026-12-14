@@ -139,7 +139,7 @@ func minimalCore(t *testing.T) *enrollCore {
 
 // runDefault calls runEnrollCore with all-disabled flags and a minimal core.
 func runDefault(ctx context.Context, core *enrollCore) (*BMCEnrollResult, error) {
-	return runEnrollCore(ctx, 1, "10.4.6.102", "10.4.6.102:443", "internal.", enrollmentFlags{}, core)
+	return runEnrollCore(ctx, 1, "198.18.6.102", "198.18.6.102:443", "internal.", enrollmentFlags{}, core)
 }
 
 // ---------------------------------------------------------------------------
