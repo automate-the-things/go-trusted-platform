@@ -2300,7 +2300,7 @@ it-image:
 # hit.
 IT_BASE_INPUTS = $(TOOLCHAIN_INPUTS) $(sort $(shell git ls-files build/tools-src)) \
 	build/docker/devcontainer/swtpm-provision.sh build/docker/devcontainer/wait-for.sh \
-	build/docker/devcontainer/entrypoint.sh
+	build/docker/devcontainer/swtpm-instance.sh build/docker/devcontainer/entrypoint.sh
 
 .PHONY: it-base-tag
 ## it-base-tag: Print the content key of the integration image's layers before the source copy
