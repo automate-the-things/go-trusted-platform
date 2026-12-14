@@ -2411,7 +2411,7 @@ jobs:
           IN_IMAGE_MEMORY: 16g
           PKGS: ${{ steps.affected.outputs.pkgs }}
           TAGS: ${{ steps.affected.outputs.tags }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint ${TAGS:+GO_BUILD_TAGS='$TAGS'} GO_LINT_PKGS='$PKGS'"
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint ${TAGS:+GO_BUILD_TAGS=\"$TAGS\"} GO_LINT_PKGS=\"$PKGS\""
 
       # v1.86.0: the component contract, on every event: a Go package that
       # embeds a file of a CI_COMPONENTS component would let a component-only
