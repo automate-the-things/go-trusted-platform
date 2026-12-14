@@ -74,7 +74,7 @@ code, and change it in the same PR as the behavior.
 | [trust/](trust/) | Platform trust anchor (the platform CA) and the `trust.bootstrap` / `trust.bmc` resolver |
 | [vpn/](vpn/) | **DESIGN** — attested remote-access VPN (identity, attestation, posture, MFA gate; WireGuard / MASQUE), not implemented |
 | [vtpm/](vtpm/) | Virtual TPM bundles and templates |
-| [web/](web/) | The web server, embedded assets and the control panel |
+| [web/](web/) | The web server and embedded assets; the control panel's sources live in trusted-platform-console |
 
 **[daemon/api.md](daemon/api.md) is the cross-cutting reference**: the six
 transports, the QUIC category-opcode table, and the platform-wide authorization
@@ -202,7 +202,7 @@ platformctl compute get test-vm
 | [API Reference](api/) | Multi-protocol API docs: REST, gRPC, QUIC, MCP, Unix Socket |
 | [CLI Reference](daemon/cli.md) | `platformctl` global flags and command tree; the six binaries; each command group's `cli.md` |
 | [Operations](operations/) | Monitoring, troubleshooting, and maintenance |
-| [Web UI](web/) | Platform management dashboard and admin interface |
+| [Web UI](web/) | The web server that serves the dashboard; its sources live in trusted-platform-console |
 
 ### Deployment
 
