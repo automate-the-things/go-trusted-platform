@@ -844,17 +844,17 @@ func (e *ImageArchiveError) Error() string {
 }
 
 const (
-	ciArchive       = "it-image.tar"
-	ciArchiveSave   = `docker save -o "$RUNNER_TEMP/it-image.tar"`
-	ciArchiveRemove = `"$RUNNER_TEMP/it-image.tar"`
-	ciArchiveCopy   = `IN_IMAGE_COPY="$RUNNER_TEMP/it-image.tar:`
+	ciArchive       = "it.tar"
+	ciArchiveSave   = `docker save -o "$RUNNER_TEMP/it.tar"`
+	ciArchiveRemove = `"$RUNNER_TEMP/it.tar"`
+	ciArchiveCopy   = `IN_IMAGE_COPY="$RUNNER_TEMP/it.tar:`
 	ciArchiveTrivy  = "trivy image (integration image)"
 )
 
 // ciArchiveTemp is a path to the archive under the runner's temp directory.
-var ciArchiveTemp = regexp.MustCompile(`(\$\{\{ *runner\.temp *\}\}|\$\{?RUNNER_TEMP\}?)/([\w.-]+/)*it-image\.tar`)
+var ciArchiveTemp = regexp.MustCompile(`(\$\{\{ *runner\.temp *\}\}|\$\{?RUNNER_TEMP\}?)/([\w.-]+/)*it\.tar`)
 
-// imageArchiveFindings lists the steps that name it-image.tar outside
+// imageArchiveFindings lists the steps that name it.tar outside
 // $RUNNER_TEMP, give it to a toolchain step other than the trivy image step,
 // or save it with no `if: always()` step removing it.
 func imageArchiveFindings(wf ciWorkflow) []error {
@@ -882,15 +882,15 @@ func imageArchiveFindings(wf ciWorkflow) []error {
 			}
 			for _, text := range []string{run, path} {
 				if strings.Count(text, ciArchive) > len(ciArchiveTemp.FindAllString(text, -1)) {
-					finding(step.Line, "names it-image.tar outside $RUNNER_TEMP, where the checkout copy and the build context pick it up")
+					finding(step.Line, "names it.tar outside $RUNNER_TEMP, where the checkout copy and the build context pick it up")
 				}
 			}
 			toolchain := strings.Contains(run, ciToolchainRun)
 			if toolchain && strings.Contains(run, ciArchive) && name != ciArchiveTrivy {
-				finding(step.Line, "gives it-image.tar to a toolchain step other than "+ciArchiveTrivy)
+				finding(step.Line, "gives it.tar to a toolchain step other than "+ciArchiveTrivy)
 			}
 			if name == ciArchiveTrivy && (!toolchain || !strings.Contains(run, ciArchiveCopy)) {
-				finding(step.Line, "runs trivy without IN_IMAGE_COPY of $RUNNER_TEMP/it-image.tar")
+				finding(step.Line, "runs trivy without IN_IMAGE_COPY of $RUNNER_TEMP/it.tar")
 			}
 			saved = saved || strings.Contains(run, ciArchiveSave)
 			cond := mappingValue(step, "if")
@@ -899,7 +899,7 @@ func imageArchiveFindings(wf ciWorkflow) []error {
 			}
 		}
 		if saved && !removed {
-			finding(job.Line, "saves it-image.tar and no `if: always()` step removes it")
+			finding(job.Line, "saves it.tar and no `if: always()` step removes it")
 		}
 	}
 	return findings
@@ -910,16 +910,28 @@ func imageArchiveFindings(wf ciWorkflow) []error {
 // ci.yml's hermetic gate.
 const scansWorkflowFile = ".github/workflows/scans.yml"
 
+// scansArchive is scans.yml's name for the archive. ci-template v1.85
+// (#3026) renamed ci.yml's to it.tar, the name publish-integration-image
+// loads; scans.yml keeps its own, under the same rules.
+const scansArchive = "it-image.tar"
+
 func TestCIKeepsTheImageArchiveOutOfTheCheckout(t *testing.T) {
 	root := repoRoot(t)
 	for _, file := range []string{ciWorkflowFile, scansWorkflowFile} {
-		for _, finding := range imageArchiveFindings(loadCIWorkflow(t, root, file)) {
+		data, err := os.ReadFile(filepath.Join(root, file))
+		require.NoError(t, err)
+		if file == scansWorkflowFile {
+			data = []byte(strings.ReplaceAll(string(data), scansArchive, ciArchive))
+		}
+		wf, err := parseCIWorkflow(file, data)
+		require.NoError(t, err)
+		for _, finding := range imageArchiveFindings(wf) {
 			t.Error(finding)
 		}
 	}
 	data, err := os.ReadFile(filepath.Join(root, scansWorkflowFile))
 	require.NoError(t, err)
-	require.Contains(t, string(data), ciArchiveSave, "the trivy save step writes the archive under $RUNNER_TEMP")
+	require.Contains(t, strings.ReplaceAll(string(data), scansArchive, ciArchive), ciArchiveSave, "the trivy save step writes the archive under $RUNNER_TEMP")
 	require.Contains(t, string(data), "name: "+ciArchiveTrivy)
 }
 
@@ -1151,37 +1163,37 @@ jobs:
     runs-on: bigdisk
     steps:
       - name: Save the integration image for trivy
-        run: docker save -o it-image.tar "$IT_IMAGE"
+        run: docker save -o it.tar "$IT_IMAGE"
       - name: trivy image (integration image)
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" trivy image --input it-image.tar
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" trivy image --input it.tar
       - name: Tear down
         if: always()
-        run: rm -f it-image.tar
+        run: rm -f it.tar
   leaky:
     runs-on: bigdisk
     steps:
       - name: Save the integration image for trivy
-        run: docker save -o "$RUNNER_TEMP/it-image.tar" "$IT_IMAGE"
+        run: docker save -o "$RUNNER_TEMP/it.tar" "$IT_IMAGE"
       - name: Lint
-        run: IN_IMAGE_COPY="$RUNNER_TEMP/it-image.tar:/src/x.tar" scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make lint
+        run: IN_IMAGE_COPY="$RUNNER_TEMP/it.tar:/src/x.tar" scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make lint
       - name: Upload
         with:
-          path: it-image.tar
+          path: it.tar
   sound:
     runs-on: bigdisk
     steps:
       - name: Save the integration image for trivy
-        run: docker save -o "$RUNNER_TEMP/it-image.tar" "$IT_IMAGE"
+        run: docker save -o "$RUNNER_TEMP/it.tar" "$IT_IMAGE"
       - name: trivy image (integration image)
         run: |
-          IN_IMAGE_COPY="$RUNNER_TEMP/it-image.tar:/src/integration-image.tar" \
+          IN_IMAGE_COPY="$RUNNER_TEMP/it.tar:/src/integration-image.tar" \
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" trivy image --input /src/integration-image.tar
       - name: Upload
         with:
-          path: ${{ runner.temp }}/it-image.tar
+          path: ${{ runner.temp }}/it.tar
       - name: Tear down
         if: always()
-        run: rm -f "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/it-image.tar"
+        run: rm -f "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/it.tar"
 `
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, ".github", "workflows"), 0o755))
@@ -1198,10 +1210,10 @@ jobs:
 		"relative:8", "relative:10", "relative:10", "relative:12",
 		"leaky:20", "leaky:22", "leaky:15",
 	}, got)
-	require.Contains(t, findings[0].Error(), "ci.yml:8: job relative: names it-image.tar outside $RUNNER_TEMP")
+	require.Contains(t, findings[0].Error(), "ci.yml:8: job relative: names it.tar outside $RUNNER_TEMP")
 	require.Contains(t, findings[2].Error(), "ci.yml:10: job relative: runs trivy without IN_IMAGE_COPY")
-	require.Contains(t, findings[3].Error(), "ci.yml:12: job relative: names it-image.tar outside $RUNNER_TEMP")
-	require.Contains(t, findings[4].Error(), "ci.yml:20: job leaky: gives it-image.tar to a toolchain step other than trivy image (integration image)")
-	require.Contains(t, findings[5].Error(), "ci.yml:22: job leaky: names it-image.tar outside $RUNNER_TEMP")
-	require.Contains(t, findings[6].Error(), "ci.yml:15: job leaky: saves it-image.tar and no `if: always()` step removes it")
+	require.Contains(t, findings[3].Error(), "ci.yml:12: job relative: names it.tar outside $RUNNER_TEMP")
+	require.Contains(t, findings[4].Error(), "ci.yml:20: job leaky: gives it.tar to a toolchain step other than trivy image (integration image)")
+	require.Contains(t, findings[5].Error(), "ci.yml:22: job leaky: names it.tar outside $RUNNER_TEMP")
+	require.Contains(t, findings[6].Error(), "ci.yml:15: job leaky: saves it.tar and no `if: always()` step removes it")
 }
