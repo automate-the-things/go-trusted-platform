@@ -155,7 +155,6 @@ func TestReadFailsOnForbiddenList(t *testing.T) {
 	}
 }
 
-
 // TestReadPagesLists serves each list in two pages: Read follows the continue token and writes both pages, for resources
 // read whole and for Secrets read as metadata.
 func TestReadPagesLists(t *testing.T) {
