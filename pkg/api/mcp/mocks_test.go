@@ -2446,7 +2446,7 @@ func (m *mockServiceProvider) NTPSources(ctx context.Context) (interface{}, erro
 		return nil, m.ntpErr
 	}
 	return map[string]interface{}{"sources": []interface{}{
-		map[string]interface{}{"address": "10.4.200.1", "reachable": true},
+		map[string]interface{}{"address": "198.18.200.1", "reachable": true},
 	}}, nil
 }
 

@@ -189,7 +189,7 @@ type masqueHarness struct {
 func newMASQUEHarness(t *testing.T, routes ...netip.Prefix) *masqueHarness {
 	t.Helper()
 	if len(routes) == 0 {
-		routes = []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")}
+		routes = []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")}
 	}
 	pki := newTestPKI(t)
 	sock, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
@@ -246,8 +246,8 @@ func ipv4Packet(src, dst string, payload ...byte) []byte {
 }
 
 func TestMASQUEPlane_RoundTrip(t *testing.T) {
-	h := newMASQUEHarness(t, netip.MustParsePrefix("192.168.1.0/24"))
-	lease := masqueLease("l1", "10.9.0.23/32", h.pki.clientCert)
+	h := newMASQUEHarness(t, netip.MustParsePrefix("198.51.100.0/24"))
+	lease := masqueLease("l1", "192.0.2.23/32", h.pki.clientCert)
 	require.NoError(t, h.plane.InstallPeer(context.Background(), lease))
 
 	client, err := h.dial(t, h.pki.clientCert)
@@ -260,36 +260,36 @@ func TestMASQUEPlane_RoundTrip(t *testing.T) {
 	// configured routes as RFC 9484 address ranges.
 	prefixes, err := client.LocalPrefixes(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.9.0.23/32")}, prefixes)
+	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("192.0.2.23/32")}, prefixes)
 	routes, err := client.Routes(ctx)
 	require.NoError(t, err)
 	require.Len(t, routes, 1)
-	assert.Equal(t, "192.168.1.0", routes[0].StartIP.String())
-	assert.Equal(t, "192.168.1.255", routes[0].EndIP.String())
+	assert.Equal(t, "198.51.100.0", routes[0].StartIP.String())
+	assert.Equal(t, "198.51.100.255", routes[0].EndIP.String())
 
 	// Client → device.
-	_, err = client.WritePacket(ipv4Packet("10.9.0.23", "192.168.1.5", 0xAA))
+	_, err = client.WritePacket(ipv4Packet("192.0.2.23", "198.51.100.5", 0xAA))
 	require.NoError(t, err)
 	select {
 	case got := <-h.dev.toDevice:
 		src, dst, ok := packetAddresses(got)
 		require.True(t, ok)
-		assert.Equal(t, "10.9.0.23", src.String())
-		assert.Equal(t, "192.168.1.5", dst.String())
+		assert.Equal(t, "192.0.2.23", src.String())
+		assert.Equal(t, "198.51.100.5", dst.String())
 		assert.Equal(t, byte(0xAA), got[len(got)-1])
 	case <-ctx.Done():
 		t.Fatal("packet never reached the device")
 	}
 
 	// Device → client, routed by destination address.
-	h.dev.fromDevice <- ipv4Packet("192.168.1.5", "10.9.0.23", 0xBB)
+	h.dev.fromDevice <- ipv4Packet("198.51.100.5", "192.0.2.23", 0xBB)
 	buf := make([]byte, 1500)
 	n, err := client.ReadPacket(buf)
 	require.NoError(t, err)
 	src, dst, ok := packetAddresses(buf[:n])
 	require.True(t, ok)
-	assert.Equal(t, "192.168.1.5", src.String())
-	assert.Equal(t, "10.9.0.23", dst.String())
+	assert.Equal(t, "198.51.100.5", src.String())
+	assert.Equal(t, "192.0.2.23", dst.String())
 	assert.Equal(t, byte(0xBB), buf[n-1])
 }
 
@@ -303,7 +303,7 @@ func TestMASQUEPlane_RefusesSessionWithoutALease(t *testing.T) {
 
 	// A lease for a different certificate does not admit this one.
 	other := newTestPKI(t)
-	require.NoError(t, h.plane.InstallPeer(context.Background(), masqueLease("l1", "10.9.0.23/32", other.clientCert)))
+	require.NoError(t, h.plane.InstallPeer(context.Background(), masqueLease("l1", "192.0.2.23/32", other.clientCert)))
 	_, err = h.dial(t, h.pki.clientCert)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "403")
@@ -311,7 +311,7 @@ func TestMASQUEPlane_RefusesSessionWithoutALease(t *testing.T) {
 
 func TestMASQUEPlane_DropsSpoofedSourceAddress(t *testing.T) {
 	h := newMASQUEHarness(t)
-	require.NoError(t, h.plane.InstallPeer(context.Background(), masqueLease("l1", "10.9.0.23/32", h.pki.clientCert)))
+	require.NoError(t, h.plane.InstallPeer(context.Background(), masqueLease("l1", "192.0.2.23/32", h.pki.clientCert)))
 	client, err := h.dial(t, h.pki.clientCert)
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -322,9 +322,9 @@ func TestMASQUEPlane_DropsSpoofedSourceAddress(t *testing.T) {
 	// Sourced from an address this lease does not hold: dropped before it
 	// reaches the host, and the session survives to carry the next
 	// legitimate packet.
-	_, err = client.WritePacket(ipv4Packet("10.9.0.99", "192.168.1.5", 0xAA))
+	_, err = client.WritePacket(ipv4Packet("192.0.2.99", "198.51.100.5", 0xAA))
 	require.NoError(t, err)
-	_, err = client.WritePacket(ipv4Packet("10.9.0.23", "192.168.1.5", 0xBB))
+	_, err = client.WritePacket(ipv4Packet("192.0.2.23", "198.51.100.5", 0xBB))
 	require.NoError(t, err)
 	select {
 	case got := <-h.dev.toDevice:
@@ -336,7 +336,7 @@ func TestMASQUEPlane_DropsSpoofedSourceAddress(t *testing.T) {
 
 func TestMASQUEPlane_RemovePeerClosesTheSession(t *testing.T) {
 	h := newMASQUEHarness(t)
-	require.NoError(t, h.plane.InstallPeer(context.Background(), masqueLease("l1", "10.9.0.23/32", h.pki.clientCert)))
+	require.NoError(t, h.plane.InstallPeer(context.Background(), masqueLease("l1", "192.0.2.23/32", h.pki.clientCert)))
 	client, err := h.dial(t, h.pki.clientCert)
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -351,13 +351,13 @@ func TestMASQUEPlane_RemovePeerClosesTheSession(t *testing.T) {
 
 	// A packet for the revoked address now goes nowhere, and the plane
 	// keeps running.
-	h.dev.fromDevice <- ipv4Packet("192.168.1.5", "10.9.0.23", 0xBB)
+	h.dev.fromDevice <- ipv4Packet("198.51.100.5", "192.0.2.23", 0xBB)
 	require.NoError(t, h.plane.RemovePeer(context.Background(), "l1"))
 }
 
 func TestMASQUEPlane_ReconnectReplacesTheSession(t *testing.T) {
 	h := newMASQUEHarness(t)
-	require.NoError(t, h.plane.InstallPeer(context.Background(), masqueLease("l1", "10.9.0.23/32", h.pki.clientCert)))
+	require.NoError(t, h.plane.InstallPeer(context.Background(), masqueLease("l1", "192.0.2.23/32", h.pki.clientCert)))
 	first, err := h.dial(t, h.pki.clientCert)
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -374,7 +374,7 @@ func TestMASQUEPlane_ReconnectReplacesTheSession(t *testing.T) {
 	_, err = first.ReadPacket(buf)
 	require.Error(t, err, "the first session must be closed when the client reconnects")
 
-	h.dev.fromDevice <- ipv4Packet("192.168.1.5", "10.9.0.23", 0xCC)
+	h.dev.fromDevice <- ipv4Packet("198.51.100.5", "192.0.2.23", 0xCC)
 	n, err := second.ReadPacket(buf)
 	require.NoError(t, err)
 	assert.Equal(t, byte(0xCC), buf[n-1])
@@ -388,20 +388,20 @@ func TestMASQUEPlane_InstallRefusals(t *testing.T) {
 	var conflict *ErrPeerConflict
 
 	assert.True(t, errors.As(h.plane.InstallPeer(ctx, nil), &reqErr))
-	assert.True(t, errors.As(h.plane.InstallPeer(ctx, &Lease{ID: "l1", Address: netip.MustParsePrefix("10.9.0.23/32")}), &keyErr),
+	assert.True(t, errors.As(h.plane.InstallPeer(ctx, &Lease{ID: "l1", Address: netip.MustParsePrefix("192.0.2.23/32")}), &keyErr),
 		"a lease with no client fingerprint cannot be bound")
-	bad := masqueLease("l1", "10.9.0.0/24", h.pki.clientCert)
+	bad := masqueLease("l1", "192.0.2.0/24", h.pki.clientCert)
 	assert.True(t, errors.As(h.plane.InstallPeer(ctx, bad), &keyErr), "a lease must be a single host address")
 
-	require.NoError(t, h.plane.InstallPeer(ctx, masqueLease("l1", "10.9.0.23/32", h.pki.clientCert)))
+	require.NoError(t, h.plane.InstallPeer(ctx, masqueLease("l1", "192.0.2.23/32", h.pki.clientCert)))
 	// Same certificate, different lease id.
-	assert.True(t, errors.As(h.plane.InstallPeer(ctx, masqueLease("l2", "10.9.0.24/32", h.pki.clientCert)), &conflict))
+	assert.True(t, errors.As(h.plane.InstallPeer(ctx, masqueLease("l2", "192.0.2.24/32", h.pki.clientCert)), &conflict))
 	// Same address, different certificate.
 	other := newTestPKI(t)
-	assert.True(t, errors.As(h.plane.InstallPeer(ctx, masqueLease("l3", "10.9.0.23/32", other.clientCert)), &conflict))
+	assert.True(t, errors.As(h.plane.InstallPeer(ctx, masqueLease("l3", "192.0.2.23/32", other.clientCert)), &conflict))
 	// Re-installing the same lease id is a replacement, not a conflict.
-	require.NoError(t, h.plane.InstallPeer(ctx, masqueLease("l1", "10.9.0.25/32", h.pki.clientCert)))
-	require.NoError(t, h.plane.InstallPeer(ctx, masqueLease("l3", "10.9.0.23/32", other.clientCert)),
+	require.NoError(t, h.plane.InstallPeer(ctx, masqueLease("l1", "192.0.2.25/32", h.pki.clientCert)))
+	require.NoError(t, h.plane.InstallPeer(ctx, masqueLease("l3", "192.0.2.23/32", other.clientCert)),
 		"the replaced lease must release its address")
 }
 
@@ -412,7 +412,7 @@ func TestMASQUEPlane_Lifecycle(t *testing.T) {
 		BindHost: "127.0.0.1",
 		Template: "https://localhost:14433/.well-known/masque/ip/",
 		TLS:      pki.serverTLS(),
-		Routes:   []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")},
+		Routes:   []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")},
 	}, dev, nil, nil)
 	require.NoError(t, err)
 	ctx := context.Background()
@@ -420,13 +420,13 @@ func TestMASQUEPlane_Lifecycle(t *testing.T) {
 	assert.Equal(t, DataPlaneMASQUE, plane.Kind())
 
 	var notStarted *ErrDataPlaneNotStarted
-	assert.True(t, errors.As(plane.InstallPeer(ctx, masqueLease("l1", "10.9.0.23/32", pki.clientCert)), &notStarted))
+	assert.True(t, errors.As(plane.InstallPeer(ctx, masqueLease("l1", "192.0.2.23/32", pki.clientCert)), &notStarted))
 	assert.Nil(t, plane.LocalAddr())
 
 	require.NoError(t, plane.Start(ctx))
 	require.NoError(t, plane.Start(ctx), "Start is idempotent")
 	require.NotNil(t, plane.LocalAddr())
-	require.NoError(t, plane.InstallPeer(ctx, masqueLease("l1", "10.9.0.23/32", pki.clientCert)))
+	require.NoError(t, plane.InstallPeer(ctx, masqueLease("l1", "192.0.2.23/32", pki.clientCert)))
 
 	require.NoError(t, plane.Stop(ctx))
 	require.NoError(t, plane.Stop(ctx), "Stop is idempotent")
@@ -438,7 +438,7 @@ func TestMASQUEConfig_Validate(t *testing.T) {
 	valid := MASQUEConfig{
 		Template: "https://localhost:4433/.well-known/masque/ip/",
 		TLS:      pki.serverTLS(),
-		Routes:   []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")},
+		Routes:   []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")},
 	}
 	dev := newFakeDevice()
 
@@ -513,7 +513,7 @@ func TestMASQUEPlane_RefusesARequestThatIsNotConnectIP(t *testing.T) {
 
 func TestMASQUEPlane_DeviceWriteFailureEndsTheSession(t *testing.T) {
 	h := newMASQUEHarness(t)
-	require.NoError(t, h.plane.InstallPeer(context.Background(), masqueLease("l1", "10.9.0.23/32", h.pki.clientCert)))
+	require.NoError(t, h.plane.InstallPeer(context.Background(), masqueLease("l1", "192.0.2.23/32", h.pki.clientCert)))
 	client, err := h.dial(t, h.pki.clientCert)
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -522,7 +522,7 @@ func TestMASQUEPlane_DeviceWriteFailureEndsTheSession(t *testing.T) {
 	require.NoError(t, err)
 
 	h.dev.failWrites(errors.New("device gone"))
-	_, err = client.WritePacket(ipv4Packet("10.9.0.23", "192.168.1.5", 0xAA))
+	_, err = client.WritePacket(ipv4Packet("192.0.2.23", "198.51.100.5", 0xAA))
 	require.NoError(t, err)
 
 	buf := make([]byte, 1500)
@@ -532,7 +532,7 @@ func TestMASQUEPlane_DeviceWriteFailureEndsTheSession(t *testing.T) {
 
 func TestMASQUEPlane_DropsDeviceTrafficWithNoSession(t *testing.T) {
 	h := newMASQUEHarness(t)
-	require.NoError(t, h.plane.InstallPeer(context.Background(), masqueLease("l1", "10.9.0.23/32", h.pki.clientCert)))
+	require.NoError(t, h.plane.InstallPeer(context.Background(), masqueLease("l1", "192.0.2.23/32", h.pki.clientCert)))
 	client, err := h.dial(t, h.pki.clientCert)
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -543,8 +543,8 @@ func TestMASQUEPlane_DropsDeviceTrafficWithNoSession(t *testing.T) {
 	// Neither of these can be delivered: one does not parse, the other is
 	// addressed to no lease. Both are dropped and the plane keeps running.
 	h.dev.fromDevice <- []byte{0x00, 0x01}
-	h.dev.fromDevice <- ipv4Packet("192.168.1.5", "10.9.0.99", 0xAA)
-	h.dev.fromDevice <- ipv4Packet("192.168.1.5", "10.9.0.23", 0xBB)
+	h.dev.fromDevice <- ipv4Packet("198.51.100.5", "192.0.2.99", 0xAA)
+	h.dev.fromDevice <- ipv4Packet("198.51.100.5", "192.0.2.23", 0xBB)
 
 	buf := make([]byte, 1500)
 	n, err := client.ReadPacket(buf)

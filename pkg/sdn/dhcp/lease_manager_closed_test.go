@@ -28,7 +28,7 @@ func TestLeaseStore_ClosedOperations(t *testing.T) {
 	t.Run("GetByIP returns false when closed", func(t *testing.T) {
 		ls := NewLeaseStore()
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 
 		lease := &Lease{
 			IP:    ip,
@@ -48,7 +48,7 @@ func TestLeaseStore_ClosedOperations(t *testing.T) {
 	t.Run("GetByMAC returns false when closed", func(t *testing.T) {
 		ls := NewLeaseStore()
 		mac, _ := net.ParseMAC("00:11:22:33:44:55")
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 
 		lease := &Lease{
 			IP:    ip,
@@ -67,7 +67,7 @@ func TestLeaseStore_ClosedOperations(t *testing.T) {
 
 	t.Run("Remove returns error when closed", func(t *testing.T) {
 		ls := NewLeaseStore()
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 
 		err := ls.Close()
 		require.NoError(t, err)
@@ -89,7 +89,7 @@ func TestLeaseStore_ClosedOperations(t *testing.T) {
 
 	t.Run("Renew returns error when closed", func(t *testing.T) {
 		ls := NewLeaseStore()
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 
 		err := ls.Close()
 		require.NoError(t, err)
@@ -100,7 +100,7 @@ func TestLeaseStore_ClosedOperations(t *testing.T) {
 
 	t.Run("SetState returns error when closed", func(t *testing.T) {
 		ls := NewLeaseStore()
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 
 		err := ls.Close()
 		require.NoError(t, err)
@@ -188,7 +188,7 @@ func TestLeaseStore_EmptyMACOperations(t *testing.T) {
 
 	t.Run("Add returns error for empty MAC", func(t *testing.T) {
 		ls := NewLeaseStore()
-		ip := netip.MustParseAddr("192.168.1.100")
+		ip := netip.MustParseAddr("192.0.2.100")
 
 		lease := &Lease{
 			IP:    ip,

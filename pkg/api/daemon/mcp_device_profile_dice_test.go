@@ -29,6 +29,7 @@ func TestMCPDeviceProfile_InvalidDICEFields_AreInvalidArgument(t *testing.T) {
 	for _, field := range []struct{ key, value string }{
 		{"dice_device_id", "zz"},
 		{"golden_fw_hash", "aa"},
+		{"device_class", "esp32"},
 	} {
 		t.Run(field.key, func(t *testing.T) {
 			_, err := registry.ExecuteTool(ctx, "profile_create", map[string]interface{}{

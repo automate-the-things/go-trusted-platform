@@ -863,8 +863,11 @@ export interface DeviceTemplate {
   description: string;
   /** Device role */
   role: DeviceRole;
-  /** Full platform config (app.App as JSON) */
-  config?: Record<string, unknown>;
+  /**
+   * Full platform config (app.App as JSON), as the server's `[]byte`
+   * field puts it on the wire: a base64 string of the config bytes.
+   */
+  config?: string;
   /** Profile match rules */
   match_rules?: ProfileMatchRules;
   /** Creation timestamp */
@@ -883,8 +886,11 @@ export interface CreateDeviceTemplateRequest {
   description?: string;
   /** Device role */
   role: DeviceRole;
-  /** Full platform config (app.App as JSON) */
-  config?: Record<string, unknown>;
+  /**
+   * Full platform config (app.App as JSON), as the server's `[]byte`
+   * field puts it on the wire: a base64 string of the config bytes.
+   */
+  config?: string;
   /** Profile match rules */
   match_rules?: ProfileMatchRules;
 }
@@ -901,8 +907,11 @@ export interface UpdateDeviceTemplateRequest {
   description?: string;
   /** Device role */
   role?: DeviceRole;
-  /** Full platform config (app.App as JSON) */
-  config?: Record<string, unknown>;
+  /**
+   * Full platform config (app.App as JSON), as the server's `[]byte`
+   * field puts it on the wire: a base64 string of the config bytes.
+   */
+  config?: string;
   /** Profile match rules */
   matchRules?: ProfileMatchRules;
 }
@@ -956,12 +965,17 @@ export interface FindConfigForDeviceRequest {
  * Assign profile to device request
  */
 export interface AssignProfileToDeviceRequest {
-  /** Profile ID */
-  profileId: number;
-  /** Endorsement key serial number */
+  /**
+   * Profile ID (path parameter, not a body field). A string, like every id
+   * the platform emits: ids are minted above 2^53.
+   */
+  profileId: string;
+  /** Endorsement key serial number (wire: ek_serial) */
   ekSerial?: string;
-  /** MAC address */
+  /** MAC address (wire: mac_address) */
   macAddress?: string;
+  /** Device record ID (wire: device_id) */
+  deviceId?: string;
 }
 
 // =============================================================================

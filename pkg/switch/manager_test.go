@@ -53,7 +53,7 @@ func TestNewManager_UnsupportedVendor(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	config := &Config{
 		Vendor:   SwitchVendor("arista"),
-		Host:     "10.0.0.1",
+		Host:     "192.0.2.1",
 		User:     "admin",
 		Password: "secret",
 	}
@@ -218,14 +218,14 @@ func TestNewService_ManagerNotFound(t *testing.T) {
 func TestNewService_FallbackToHostAsName(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	configs := []Config{
-		{Vendor: VendorNoop, Host: "192.168.1.1"},
+		{Vendor: VendorNoop, Host: "198.51.100.1"},
 	}
 	svc, err := NewService(configs, logger)
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
 
-	mgr, mgrErr := svc.Manager("192.168.1.1")
+	mgr, mgrErr := svc.Manager("198.51.100.1")
 	if mgrErr != nil {
 		t.Fatalf("expected manager by host fallback, got: %v", mgrErr)
 	}

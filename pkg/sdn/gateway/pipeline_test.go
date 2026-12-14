@@ -656,7 +656,7 @@ func gotoTargets(actions string) []int {
 func TestGotoTargets(t *testing.T) {
 	assert.Equal(t, []int{10}, gotoTargets("goto_table:10"))
 	assert.Equal(t, []int{21}, gotoTargets("ct(table=21,zone=5)"))
-	assert.Equal(t, []int{30}, gotoTargets("ct(commit,zone=7,nat(dst=10.0.0.1:80)),goto_table:30"))
+	assert.Equal(t, []int{30}, gotoTargets("ct(commit,zone=7,nat(dst=192.0.2.1:80)),goto_table:30"))
 	assert.Empty(t, gotoTargets("normal"))
 	assert.Empty(t, gotoTargets("drop"))
 }

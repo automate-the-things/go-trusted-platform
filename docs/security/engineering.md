@@ -8,12 +8,13 @@
 
 ## 1. Package layout
 
-`pkg/policy/` has exactly one subpackage. `pkg/security/` has exactly two.
+`pkg/policy/` has exactly two subpackages. `pkg/security/` has exactly two.
 There is **no `pkg/security/audit`** — see [architecture.md](architecture.md) §8.
 
 | Path | Files | Importers in this repo |
 |---|---|---|
-| `pkg/policy/opa/` | `engine.go`, `types.go`, `errors.go`, `embed.go`, `watcher.go`, `policies/*.rego` | `pkg/sdn/gateway/proxysvc`, `pkg/sdn/gateway/services/vpn` |
+| `pkg/policy/opa/` | `engine.go`, `engine_noopa.go`, `types.go`, `errors.go`, `names.go`, `embed.go`, `watcher.go`, `policies/*.rego` | `pkg/sdn/gateway/proxysvc`, `pkg/sdn/gateway/services/vpn`, `pkg/sdn/policy`, `pkg/compute/container`, `pkg/policy/store` |
+| `pkg/policy/store/` | `entities.go`, `service.go`, `errors.go` | `pkg/daemon/commands` (`quarantine_init.go`) |
 | `pkg/security/ratelimit/` | `types.go`, `token_bucket.go`, `sliding_window.go`, `clock.go`, `errors.go` | `pkg/webservice` (`webserver_v1.go`, `edge.go`), `pkg/api/daemon` (`initonly.go`), `pkg/api/rest` (`init_handlers.go`) — `TokenBucketLimiter` only |
 | `pkg/security/validation/` | `types.go`, `validators.go`, `sanitize.go`, `errors.go` | **none** |
 
@@ -121,17 +122,42 @@ Plus the ten `PolicyEngine` methods. `NewOPAEngine` takes no arguments and
 initialises `policies` and an `inmem.New()` store; everything else comes from
 `Initialize`.
 
+```go
+type ModuleSource interface { // types.go
+    Modules(ctx context.Context) (map[string][]byte, error)
+}
+func (e *OPAEngine) SetModuleSource(src ModuleSource) error // before Initialize
+func (e *OPAEngine) Refresh(ctx context.Context) error      // Reload is Refresh
+func ValidatePolicyName(name string) error                  // names.go, untagged
+```
+
+`SetModuleSource` (#2612) gives the engine a source whose modules load over
+the policy directory and the embedded set; `pkg/policy/store.Service`, Rego
+held in the datastore, is the one implementation. After `Initialize` it
+returns `ErrEngineAlreadyInitialized`. `Refresh` reads the source, the
+directory and the embedded set again, compiles the new set aside and swaps it
+in only when it compiles; modules loaded with `LoadPolicy` are dropped.
+
 ### Build tag `opa` (#1691)
 
 The OPA runtime links only under the `opa` build tag, which the `Makefile`
-puts in `BUILD_TAGS`, so default builds keep OPA. `engine.go` (here) and
-`pkg/compute/container/opa_engine.go` carry `//go:build opa`. A build without
-the tag compiles `engine_noopa.go` / `opa_engine_noopa.go` instead: the same
-exported API, refusing every operation with `ErrOPANotBuilt` (a typed
-`ErrOPANotBuilt{}` here, the `container.ErrOPANotBuilt` sentinel there).
-`Close` returns nil, `IsInitialized` false, `Stats` zero, and
-`container.NewOPAEngine` returns `nil, ErrOPANotBuilt`. Both builds fail
-closed: `proxysvc.NewOPAEvaluator` propagates the `Initialize` error.
+puts in `BUILD_TAGS`, so default builds keep OPA. `engine.go` carries
+`//go:build opa`, and it is the one engine: only this package imports the
+OPA runtime, and only in `opa`-tagged files (`pkg/arch`
+`TestOPARuntime_ImportedOnlyByPolicyOPA` holds the line). A build without
+the tag compiles `engine_noopa.go` instead: the same exported API, refusing
+every operation with a typed `ErrOPANotBuilt{}`. `Close` returns nil,
+`IsInitialized` false, `Stats` zero. Every consumer fails closed:
+`proxysvc.NewOPAEvaluator` propagates the `Initialize` error, and
+`container.NewContainerPolicyEvaluator` refuses an engine that is not
+initialized with `ErrPolicyEngineNotInitialized`.
+
+The container policies (`container_image_signature`, `container_privileged`,
+`container_resource_limits`) are embedded here with the other built-ins and
+expose `allow` and `violations`; each `deny` message is an error violation
+and each `warn` message a warning. The container evaluator loads custom
+modules into the shared engine as `container_<name>` and unloads them on
+`Close`; it never closes the engine.
 
 Unexported behaviour worth knowing:
 
@@ -144,7 +170,8 @@ Unexported behaviour worth knowing:
 | `policyNameRegex` | `^[a-zA-Z][a-zA-Z0-9_-]*$` |
 | `embeddedPolicies` | `//go:embed policies/*.rego` |
 
-**`validatePolicyName` is enforced only by `LoadPolicy`.** Policies loaded from a
+**`ValidatePolicyName` is enforced by `LoadPolicy`, by the module source
+read and by `pkg/policy/store` `Set`.** Policies loaded from a
 directory or from the embedded FS take their name from the filename with no
 validation, so a file named `1-bad name.rego` loads even though the same name
 would be rejected through the API.
@@ -210,12 +237,17 @@ with `"opa_error"`.
 2. **A configured `PolicyDir` must exist and be a directory**, or `Initialize`
    returns `ErrPolicyDirNotFound`. An empty `PolicyDir` skips directory loading
    entirely — the embedded policies still load.
-3. **Directory policies win over embedded ones of the same name.**
-   `loadPoliciesFromDir` runs first; `loadEmbeddedPolicies` skips existing names.
+3. **Source modules win over directory ones, and directory ones over embedded
+   ones of the same name.** `buildPolicySet` reads the module source, then the
+   directory, then the embedded set, each skipping a name already present; the
+   embedded set is the floor.
 4. **A bad embedded policy is silently skipped**; a bad directory policy is a
    hard `ErrInvalidPolicy` / `ErrPolicyLoadFailed`. Deliberate asymmetry: the
    operator's input is validated strictly, the shipped defaults must never brick
-   startup.
+   startup. A source module with a bad name, empty, unparsable or breaking the
+   compile is logged and skipped, so the module of that name below it stays; a
+   source that returns an error fails `Initialize` and `Refresh` with
+   `ErrModuleSourceFailed`.
 5. **`LoadPolicy` and `UnloadPolicy` require an initialised engine**
    (`ErrEngineNotInitialized`) and recompile the whole module set afterwards.
 6. **Compilation is all-or-nothing.** `recompile` parses every bundle and
@@ -242,7 +274,7 @@ with `"opa_error"`.
 
 ## 4. `pkg/policy/opa` — error semantics
 
-Seventeen typed structs in `errors.go`, all value receivers; match with
+Nineteen typed structs in `errors.go`, all value receivers; match with
 `errors.As`.
 
 | Error | Fields | Returned when |
@@ -264,6 +296,8 @@ Seventeen typed structs in `errors.go`, all value receivers; match with
 | `ErrWatcherNotStarted` | — | Watcher operation before `Start` |
 | `ErrWatcherAlreadyStarted` | — | Second `Start` |
 | `ErrWatcherFailed` | `Reason` | fsnotify error |
+| `ErrModuleSourceFailed` | `Reason` | The module source returned an error in `Initialize` or `Refresh` |
+| `ErrOPANotBuilt` | — | Every operation of a build without the `opa` tag |
 
 ### Fail-closed paths
 
@@ -478,15 +512,23 @@ defaults; the method uses the receiver's options.
 
 ## 8. Persistence
 
-Nothing in this section persists state.
+One thing in this section persists state: the Rego store (#2612).
 
-- OPA policies: in the binary (`embed.FS`) and on disk (read-only from the
-  engine's point of view). The engine's store is `inmem.New()`.
+- OPA policies: in the binary (`embed.FS`), on disk (read-only from the
+  engine's point of view) and in the datastore: `pkg/policy/store.Module`
+  (`ID`, `Name`, `Rego`, `UpdatedAt`) on `quicbaas.GenericDAO[*Module]`, the
+  platform store `platformd` already holds. `Service.Set` validates the name
+  and compiles the module in an isolated engine (the embedded set plus the
+  other stored modules) before it saves; a build without `opa` saves nothing
+  (`ErrPolicyEngineUnavailable`). Deleting a stored module restores the
+  directory or embedded module of that name at the next `Refresh`. The
+  engine's Rego data store is still `inmem.New()`.
 - Rate-limiter state: in-process maps, evicted on idle, lost on restart.
 - Validation: stateless.
 
-There is therefore no schema, no migration, and no compatibility rule beyond
-Rego's own.
+The stored module is the only schema; it needs no migration, and no
+compatibility rule applies beyond Rego's own. No REST, gRPC, QUIC, MCP or CLI
+surface writes the store yet: it is written only in process.
 
 ---
 
@@ -495,6 +537,11 @@ Rego's own.
 | Layer | Location | Covers | Coverage |
 |---|---|---|---|
 | OPA engine | `pkg/policy/opa/engine_test.go`, `types_test.go`, `errors_test.go` | Initialize guards, directory/embedded precedence, load/unload/recompile, evaluation and default action, stats | 92.1% |
+| OPA module source | `pkg/policy/opa/engine_source_test.go`, `engine_noopa_test.go` | Source over directory over embedded, a bad source module keeps the floor, a source error fails `Initialize`, `Refresh` swaps only on compile, the `!opa` stubs |  |
+| Rego store | `pkg/policy/store/service_test.go`, `service_opa_test.go`, `service_noopa_test.go` | Set refuses a bad name or module, Modules returns what was saved, Delete restores the floor, a `!opa` build saves nothing |  |
+| OPA container policies | `pkg/policy/opa/container_policies_test.go` | Image signature, privileged and resource limits: allow, each violation, empty input |  |
+| OPA SDN port policy | `pkg/policy/opa/sdn_port_test.go`, `pkg/sdn/policy/opa_decider_test.go` | `sdn_port` case for case with the former Go rules; the port decider over it |  |
+| One OPA importer | `pkg/arch/opa_import_test.go` | Only `pkg/policy/opa` imports the OPA runtime, only in `opa`-tagged files |  |
 | OPA proxy policy | `pkg/policy/opa/proxy_authz_test.go` | The `proxy.authz` policy's allow/deny behaviour |  |
 | OPA VPN posture policy | `pkg/policy/opa/vpn_posture_test.go` | `vpn.posture` loads, a compliant client is allowed, each drift is a named violation, empty input is denied |  |
 | OPA watcher | `pkg/policy/opa/watcher_test.go` | Start/stop, debounce hold-off and coalescing, non-rego filtering, change callbacks, auto-reload and auto-unload |  |
@@ -550,4 +597,4 @@ carry identities, certificate details and quote material.
 - [architecture.md](architecture.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md)
 - [`docs/proxy/`](../proxy/) — the consumer, and the `opa_denied` / `opa_error` contract
 - [`docs/attestation/`](../attestation/) — the evidence the attestation policies evaluate
-- [`docs/sdn/`](../sdn/) — port authentication, a separate engine
+- [`docs/sdn/`](../sdn/) — port authentication; the port decision is the `sdn_port` policy on this engine

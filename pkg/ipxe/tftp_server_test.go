@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -157,7 +158,7 @@ func TestTFTPServer_downloadFile(t *testing.T) {
 			}))
 			defer mockServer.Close()
 
-			data, err := server.downloadFile(mockServer.URL)
+			data, err := server.downloadFile(context.Background(), mockServer.URL)
 
 			if tt.expectError {
 				assert.Error(t, err)
@@ -182,7 +183,7 @@ func TestTFTPServer_downloadFile_InvalidURL(t *testing.T) {
 	closed := httptest.NewServer(http.NotFoundHandler())
 	url := closed.URL
 	closed.Close()
-	_, err := server.downloadFile(url + "/file")
+	_, err := server.downloadFile(context.Background(), url+"/file")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "HTTP GET failed")
 }
@@ -248,7 +249,7 @@ func TestTFTPServer_loadFirmwareFile(t *testing.T) {
 				mockURL = mockServer.URL
 			}
 
-			err := server.loadFirmwareFile(tt.filename, mockURL, tmpDir)
+			err := server.loadFirmwareFile(context.Background(), tt.filename, mockURL, tmpDir)
 
 			if tt.expectError {
 				assert.Error(t, err)
@@ -362,10 +363,10 @@ func TestTFTPServer_loadFirmware_WithCache(t *testing.T) {
 	require.NoError(t, err)
 
 	// Manually call loadFirmwareFile with our temp directory
-	err = server.loadFirmwareFile("ipxe.efi", server.firmwareURL(ipxeEFI64Path), tmpDir)
+	err = server.loadFirmwareFile(context.Background(), "ipxe.efi", server.firmwareURL(ipxeEFI64Path), tmpDir)
 	assert.NoError(t, err)
 
-	err = server.loadFirmwareFile("ipxe32.efi", server.firmwareURL(ipxeEFI32Path), tmpDir)
+	err = server.loadFirmwareFile(context.Background(), "ipxe32.efi", server.firmwareURL(ipxeEFI32Path), tmpDir)
 	assert.NoError(t, err)
 
 	// Verify firmware was loaded
@@ -386,6 +387,9 @@ func TestTFTPServer_Start(t *testing.T) {
 	// to avoid permission issues
 	config := &ServerConfig{
 		TFTPPort: 16969, // Use high port to avoid requiring root
+		// Optional firmware from fixtures, never the network (#3121).
+		FirmwareDir:     writeStartupFirmware(t, nil),
+		FirmwareOffline: true,
 	}
 
 	logger := logging.DefaultLogger()
@@ -642,7 +646,7 @@ func TestTFTPServer_downloadFile_Timeout(t *testing.T) {
 	defer slowServer.Close()
 
 	// Call with a very short timeout to fail quickly
-	_, err := server.downloadFile(slowServer.URL)
+	_, err := server.downloadFile(context.Background(), slowServer.URL)
 	assert.Error(t, err)
 }
 
@@ -659,7 +663,7 @@ func TestTFTPServer_FirmwareDirAndOffline(t *testing.T) {
 	assert.Equal(t, dir, server.getCacheDir())
 
 	// Required firmware absent offline: typed error, no network.
-	err := server.loadFirmware()
+	err := server.loadFirmware(context.Background())
 	var unavailable *ErrFirmwareUnavailable
 	require.True(t, errors.As(err, &unavailable), "got %v", err)
 	assert.Equal(t, "ipxe.efi", unavailable.Filename)
@@ -668,11 +672,64 @@ func TestTFTPServer_FirmwareDirAndOffline(t *testing.T) {
 	for _, name := range []string{"ipxe.efi", "ipxe32.efi", "undionly.kpxe"} {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(name), 0o644))
 	}
-	require.NoError(t, server.loadFirmware())
+	require.NoError(t, server.loadFirmware(context.Background()))
 	server.firmwareMu.RLock()
 	defer server.firmwareMu.RUnlock()
 	assert.Len(t, server.firmware, 3)
 	assert.Equal(t, []byte("undionly.kpxe"), server.firmware["undionly.kpxe"])
+}
+
+// startupFirmware names every binary the TFTP server loads at start: the
+// required 64-bit EFI build and the optional ones (loadFirmware).
+var startupFirmware = []string{"ipxe.efi", "ipxe32.efi", "undionly.kpxe", FirmwareSNPOnlyAArch64}
+
+// writeStartupFirmware writes content(name) for every startupFirmware
+// binary into a fresh directory and returns the directory. A nil content
+// writes a small PE-looking fixture unique to the name.
+func writeStartupFirmware(t *testing.T, content func(name string) []byte) string {
+	t.Helper()
+	if content == nil {
+		content = func(name string) []byte { return []byte("MZ fixture " + name) }
+	}
+	dir := t.TempDir()
+	for _, name := range startupFirmware {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), content(name), 0o644))
+	}
+	return dir
+}
+
+// TestHermeticFirmware_ServerStartsWithoutDownloads pins #3121: a server
+// started from the shared test config loads its firmware from fixtures
+// and never asks the upstream for a binary.
+func TestHermeticFirmware_ServerStartsWithoutDownloads(t *testing.T) {
+	var requests atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(upstream.Close)
+
+	config := createMinimalConfig(t)
+	config.HTTPPort = freeTCPPort(t)
+	config.TFTPPort = freeUDPPort(t)
+	config.FirmwareUpstream = upstream.URL + "/"
+
+	server, err := NewServer(config, logging.DefaultLogger())
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	returned := make(chan error, 1)
+	go func() { returned <- server.Start(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		<-returned
+	})
+
+	awaitReady(t, server)
+	assert.Zero(t, requests.Load(), "a test server downloaded firmware")
+	for _, name := range startupFirmware {
+		assert.True(t, server.tftpServer.hasFirmware(name), "%s not loaded from the fixture directory", name)
+	}
 }
 
 func TestTFTPServer_FirmwareURL(t *testing.T) {
@@ -682,4 +739,38 @@ func TestTFTPServer_FirmwareURL(t *testing.T) {
 
 	cfg.FirmwareUpstream = "https://mirror.example.internal/ipxe/"
 	assert.Equal(t, "https://mirror.example.internal/ipxe/undionly.kpxe", server.firmwareURL(ipxeBIOSPath))
+}
+
+func TestTFTPServer_StartReturnsWhenContextIsDone(t *testing.T) {
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A firmware mirror that never answers until the test ends.
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer upstream.Close()
+	defer close(release)
+
+	cfg := DefaultServerConfig()
+	cfg.FirmwareDir = t.TempDir()
+	cfg.FirmwareUpstream = upstream.URL + "/"
+	cfg.TFTPPort = 0
+	server := NewTFTPServer(cfg, net.ParseIP("127.0.0.1"), logging.DefaultLogger())
+	server.downloadTimeout = 30 * time.Second
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	time.AfterFunc(100*time.Millisecond, cancel)
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- server.Start(ctx, nil) }()
+	select {
+	case err := <-errCh:
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, context.Canceled), "Start must return the start context's error, got %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Start must not wait out a firmware download once its context is done")
+	}
 }
