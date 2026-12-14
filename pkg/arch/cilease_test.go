@@ -494,6 +494,7 @@ const (
 	ciLegNotLeased    = "steps.lease.outputs.leased != 'true'"
 	ciUploadArtifact  = "actions/upload-artifact"
 	ciDownloadArtfct  = "actions/download-artifact"
+	ciKeysArtifact    = "ci-it-keys"
 
 	reasonRegistryUnguarded  = "sets IT_REGISTRY to something other than the CI_IMAGE_REGISTRY secret on a self-hosted runner only"
 	reasonUploadWithRegistry = "uploads the image artifact even when the LAN registry carries the image"
@@ -533,6 +534,7 @@ type ciRawStep struct {
 	Uses string            `yaml:"uses"`
 	Run  string            `yaml:"run"`
 	Env  map[string]string `yaml:"env"`
+	With map[string]string `yaml:"with"`
 	Line int               `yaml:"-"`
 }
 
@@ -662,7 +664,9 @@ func registryPathFindings(t *testing.T, wf ciWorkflow) []error {
 		finding(ciImageJob, imageJob.Line, reasonRegistryUnguarded)
 	}
 	for _, step := range imageSteps {
-		if strings.Contains(step.Uses, ciUploadArtifact) && !strings.Contains(step.If, ciImageNoRegistry) {
+		// #3146: ci-it-keys is the image's package keys for release.yml, a
+		// few bytes, not the image: it is uploaded on main on every runner.
+		if strings.Contains(step.Uses, ciUploadArtifact) && step.With["name"] != ciKeysArtifact && !strings.Contains(step.If, ciImageNoRegistry) {
 			finding(ciImageJob, step.Line, reasonUploadWithRegistry)
 		}
 		if strings.Contains(step.Run, "docker push") && strings.Contains(step.If, ciImageRegistry) && step.ID != "" &&

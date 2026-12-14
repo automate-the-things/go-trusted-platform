@@ -585,8 +585,9 @@ GOLANGCI_LINT_VERSION       := $(call tools-module-version,$(GOLANGCI_LINT_SRC),
 # actionlint checks .github/workflows/ and is pinned and built the same way as
 # golangci-lint. `make lint` runs it so a broken workflow fails here, not in CI.
 # Its tools module is actionlint's released go.mod with golang.org/x/net raised
-# to the main module's v0.60.0 (CVE-2026-78669; the same move #775 made for gosec)
-# and golang.org/x/sys to the v0.48.0 that x/net version requires.
+# to the main module's v0.64.0 (CVE-2026-78669, then #3060; gosec's tools module
+# takes the same moves, #775) and golang.org/x/sys to the v0.50.0 that x/net
+# version requires.
 ACTIONLINT_SRC              := build/tools-src/actionlint
 ACTIONLINT_VERSION          := $(call tools-module-version,$(ACTIONLINT_SRC),github.com/rhysd/actionlint)
 

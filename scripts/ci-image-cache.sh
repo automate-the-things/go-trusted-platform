@@ -161,12 +161,16 @@ ghcr_digest() {
 # daemon's $2 (family $1) to a file, scans it in the toolchain image with the
 # caller's IN_IMAGE_NETWORK (bridge, for the database) and removes the file.
 # Returns trivy's status: non-zero on a fixed CRITICAL or HIGH finding.
+# #3060: it reads the images' ignore file, as scans.yml's trivy image does;
+# without --ignorefile trivy read only the root .trivyignore, which is the
+# source scan's, so an entry there with its reason and expiry never applied.
 trivy_scan() {
   local fam=$1 local_tag=$2 tar rc=0
   tar=$fam-image.tar
   docker save -o "$tar" "$local_tag" || { rm -f "$tar"; die "docker save of $local_tag failed"; }
   scripts/in-toolchain-image.sh "$(make -s toolchain-image)" \
-    trivy image --input "$tar" --ignore-unfixed --skip-dirs /opt/go/mod --severity CRITICAL,HIGH --exit-code 1 || rc=$?
+    trivy image --input "$tar" --ignore-unfixed --skip-dirs /opt/go/mod --severity CRITICAL,HIGH --exit-code 1 \
+      --ignorefile build/docker/devcontainer/trivyignore-image.yaml || rc=$?
   rm -f "$tar"
   return "$rc"
 }
