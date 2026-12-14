@@ -300,15 +300,9 @@ func TestService_ReplaceWebCertificate(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &fakeCertManager{backend: CertBackendRedfish, replaceErr: tc.replaceErr}
-			withTempRegistry(t, map[CertBackend]CertManagerFactory{
-				CertBackendRedfish: func(*Config, *slog.Logger) (ManagedCertificateManager, error) { return fake, nil },
-			})
-			cfg := baseCfg("bmc.example.test", 443, nil)
-			cfg.Certificate, cfg.Key = certBlockWithChallenge("dns-01")
-			cfg.Backend = CertBackendRedfish
-			svc := newServiceWith(t, &MockClientFactory{}, &mockProfileStore{configs: map[uint64]*Config{4: cfg}})
+			svc := newTrustService(t, fake, &fakeCertTrust{mgr: fake})
 
-			err := svc.ReplaceWebCertificate(context.Background(), 4, []byte("cert"), []byte("key"))
+			err := svc.ReplaceWebCertificate(context.Background(), 4, replaceTestCertPEM(t), []byte("key"))
 			if !errors.Is(err, tc.replaceErr) {
 				t.Fatalf("err = %v, want %v", err, tc.replaceErr)
 			}

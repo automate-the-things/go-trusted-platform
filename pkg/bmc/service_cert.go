@@ -15,6 +15,8 @@ package bmc
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"time"
 )
 
@@ -65,8 +67,50 @@ func (s *Service) ReplaceWebCertificate(ctx context.Context, profileID uint64, c
 	}
 	defer mgr.Close()
 
+	// Without a trust transition the BMC would serve a certificate its
+	// pin, TLSA records and enrollment do not name, so refuse up front.
+	if s.certTrust == nil {
+		return ErrCertTrustTransitionUnavailable{ProfileID: profileID}
+	}
+	leaf, err := parseLeafCertificatePEM(certPEM)
+	if err != nil {
+		return err
+	}
+	cfg, err := s.profileConfig(ctx, profileID)
+	if err != nil {
+		return err
+	}
+
+	if err := s.certTrust.BeforeReplace(ctx, profileID, cfg, leaf); err != nil {
+		return ErrCertTrustTransition{ProfileID: profileID, Stage: CertTrustStageBefore, Cause: err}
+	}
+
 	keySecret := NewSecret(append([]byte(nil), keyPEM...))
 	defer keySecret.Destroy()
 
-	return mgr.ReplaceWebCertificate(ctx, certPEM, keySecret)
+	if err := mgr.ReplaceWebCertificate(ctx, certPEM, keySecret); err != nil {
+		return err
+	}
+
+	if err := s.certTrust.AfterReplace(ctx, profileID, cfg, leaf); err != nil {
+		return ErrCertTrustTransition{ProfileID: profileID, Stage: CertTrustStageAfter, Cause: err}
+	}
+	return nil
+}
+
+// parseLeafCertificatePEM returns the first certificate of a PEM bundle
+// (the leaf; intermediates may follow it).
+func parseLeafCertificatePEM(certPEM []byte) (*x509.Certificate, error) {
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		return nil, ErrInvalidCertificatePEM{Reason: "no PEM block"}
+	}
+	if block.Type != "CERTIFICATE" {
+		return nil, ErrInvalidCertificatePEM{Reason: "first PEM block is " + block.Type + ", not CERTIFICATE"}
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, ErrInvalidCertificatePEM{Reason: err.Error()}
+	}
+	return leaf, nil
 }
