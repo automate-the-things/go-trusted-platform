@@ -92,7 +92,7 @@ WITH_OBJSTORE_AZURE     ?= 0    # Azure Blob Storage
 # go-trusted-platform Build Variables
 # Platform-specific features
 # -----------------------------------------------------------------------------
-WITH_WEB                ?= 0    # Embed web frontend into binary (off by default for dev speed; fallback copies public_html.tar.gz into ISO)
+WITH_WEB                ?= 0    # Embed a web console built in trusted-platform-console (copied into pkg/webserver/embed/dist)
 WITH_DESKTOP            ?= 0    # Build desktop GUI (requires Wails v2)
 WITH_P2P                ?= 0    # P2P/libp2p networking support
 WITH_FIPS               ?= 0    # FIPS 140-3 build tag (selects the FIPS crypto implementations at compile time; pair with GODEBUG=fips140=only)
@@ -397,7 +397,6 @@ TEST_BUILD_TAGS_ARG     := -tags '$(strip $(TEST_BUILD_TAGS))'
 WEB_EMBED_DIR           := pkg/webserver/embed/dist
 
 # Desktop frontend directories
-DESKTOP_FRONTEND_SRC    := cmd/platformctl/frontend
 DESKTOP_FRONTEND_DIST   := cmd/platformctl/frontend/dist
 
 # The go command on PATH, or empty. A host without Go (CI's integration legs
@@ -494,8 +493,6 @@ SOFTHSM_TOKEN_DIR           ?= /var/lib/softhsm/tokens
 SOFTHSM_CONFIG              ?= configs/softhsm2.conf
 
 WEB_PUBLIC_HTML             ?= public_html
-WEB_PACKAGE                 ?= trusted-platform-web
-WEB_SRC                     ?= web
 
 SWAGGER_HOST                ?= $(DOMAIN)
 
@@ -788,101 +785,30 @@ run:
 		--enable-mtls
 
 
-# WEB_DEPS_FROM_IMAGE=1 (the integration image sets it, #3089): the image has
-# no npm and carries $(WEB_SRC)'s and the SDK's node_modules, installed from the
-# lockfiles at image build. web-deps and the web embed build then check those
-# trees and run the packages' own entry points with node, as the package.json
-# scripts would. Unset (a host run), they install from the lockfiles with npm.
-WEB_DEPS_FROM_IMAGE ?=
-# The image records the sha256 of the manifests and lockfiles it installed
-# from, outside the bind-mounted checkout (Dockerfile web-deps). A checkout
-# whose files differ (a branch switch, a lockfile edit) fails here instead of
-# running against the previous revision's trees.
-WEB_IMAGE_DEPS_DIGESTS ?= /usr/local/share/web-deps/inputs.sha256
-WEB_IMAGE_DEPS_CHECK = { test -f sdk/javascript/node_modules/typescript/bin/tsc && \
-	test -f $(WEB_SRC)/node_modules/next/dist/bin/next || \
-	{ echo "ERROR: the image's $(WEB_SRC) or SDK node_modules is missing: mount them as volumes or rebuild the image" >&2; exit 1; }; } && \
-	{ sha256sum --quiet --strict -c $(WEB_IMAGE_DEPS_DIGESTS) >/dev/null 2>&1 || \
-	{ echo "ERROR: package.json or package-lock.json of sdk/javascript or $(WEB_SRC) differs from what the image installed ($(WEB_IMAGE_DEPS_DIGESTS)): rebuild the image (make build-devcontainer WEB_SRC=$(WEB_SRC))" >&2; exit 1; }; }
-WEB_SDK_NODE_BUILD = cd sdk/javascript && for c in esm cjs types; do \
-	node node_modules/typescript/bin/tsc -p tsconfig.$$c.json || exit 1; done
-
-# The package.json scripts of the web targets below. In the image they run the
-# packages' own entry points with node, after WEB_IMAGE_DEPS_CHECK; on a host,
-# npm run.
-ifeq ($(strip $(WEB_DEPS_FROM_IMAGE)),1)
-WEB_RUN_PRE   = $(WEB_IMAGE_DEPS_CHECK) && cd $(WEB_SRC) &&
-WEB_RUN_BUILD = node node_modules/next/dist/bin/next build --webpack
-WEB_RUN_LINT  = node node_modules/eslint/bin/eslint.js src
-WEB_RUN_TYPECHECK = node node_modules/typescript/bin/tsc --noEmit
-WEB_RUN_TEST_UNIT = node node_modules/vitest/vitest.mjs run
-WEB_RUN_TEST_E2E  = node node_modules/@playwright/test/cli.js test
-WEB_RUN_TEST_E2E_UI = node node_modules/@playwright/test/cli.js test --ui
-WEB_RUN_SDK_BUILD = $(WEB_IMAGE_DEPS_CHECK) && $(WEB_SDK_NODE_BUILD)
-else
-WEB_RUN_PRE   = cd $(WEB_SRC) &&
-WEB_RUN_BUILD = npm run build
-WEB_RUN_LINT  = npm run lint
-WEB_RUN_TYPECHECK = npm run typecheck
-WEB_RUN_TEST_UNIT = npm run test:unit
-WEB_RUN_TEST_E2E  = npm run test:e2e
-WEB_RUN_TEST_E2E_UI = npm run test:e2e:ui
-WEB_RUN_SDK_BUILD = cd sdk/javascript && npm install --silent && npm run build
-endif
-
-# Prepare web embed directory when WITH_WEB is set
+# WITH_WEB=1 embeds a web console under the platform_web tag. The console is
+# built in the trusted-platform-console repository: copy its build output into
+# $(WEB_EMBED_DIR) first. An empty directory (only the tracked .gitkeep, which
+# keeps `//go:embed all:dist` matching) stops the build with one error.
 .PHONY: _web-embed-prepare
 _web-embed-prepare:
 ifeq ($(strip $(WITH_WEB)),1)
-	@echo "$(CYAN)→ Building web frontend for embedding...$(RESET)"
-ifeq ($(strip $(WEB_DEPS_FROM_IMAGE)),1)
-	@$(WEB_IMAGE_DEPS_CHECK)
-	@$(WEB_SDK_NODE_BUILD)
-	@cd $(WEB_SRC) && node node_modules/next/dist/bin/next build --webpack
-else
-	@cd sdk/javascript && npm install --silent && npm run build
-	@cd $(WEB_SRC) && npm install --silent && npm run build
-endif
-	@mkdir -p $(WEB_EMBED_DIR)
-# `$(WEB_EMBED_DIR)/*` DELIBERATELY does not match dotfiles, and that is
-# now load-bearing rather than incidental. Since #256 the directory's only
-# tracked entry is .gitkeep, and `//go:embed all:dist` needs a file present
-# or a clean checkout will not compile under `platform_web`. The default
-# glob leaves .gitkeep alone; `find -delete`, an added `.[!.]*`, or running
-# this under `shopt -s dotglob` would delete a TRACKED file, so every
-# working tree shows a deletion after a build and a fresh clone fails to
-# build. Verified: `sh -c 'rm -rf d/*'` keeps .gitkeep; the same command
-# under `bash -O dotglob` removes it. Do not "tidy" this.
-	@rm -rf $(WEB_EMBED_DIR)/*
-# Same dotfile semantics, facing the other way: a dotfile emitted by the
-# web build would silently not be copied, and so not be embedded. Nothing
-# in web/out is a dotfile today; if that changes, this glob is why the
-# asset went missing.
-	@cp -r $(WEB_SRC)/out/* $(WEB_EMBED_DIR)/
-	@echo "$(GREEN)✓ Web frontend prepared for embedding$(RESET)"
+	@ls -A $(WEB_EMBED_DIR) 2>/dev/null | grep -qvxF .gitkeep || \
+		{ echo "ERROR: web console assets not present in $(WEB_EMBED_DIR): build them from the trusted-platform-console repository" >&2; exit 1; }
 endif
 
-# Build desktop frontend (Svelte 5 for Wails)
-.PHONY: build-desktop-frontend
-build-desktop-frontend:
-	@echo "$(CYAN)→ Building desktop frontend...$(RESET)"
-	@cd $(DESKTOP_FRONTEND_SRC) && npm install --silent && npm run build
-	@echo "$(GREEN)✓ Desktop frontend built$(RESET)"
-
-# Build platformctl with desktop GUI (requires Wails v2)
+# Build platformctl with desktop GUI (requires Wails v2). The desktop front end
+# is built in the trusted-platform-console repository: copy its build output
+# into $(DESKTOP_FRONTEND_DIST) first.
 .PHONY: build-desktop
-build-desktop: build-desktop-frontend
+build-desktop:
+	@ls -A $(DESKTOP_FRONTEND_DIST) 2>/dev/null | grep -qvxF .gitkeep || \
+		{ echo "ERROR: desktop GUI front end not present in $(DESKTOP_FRONTEND_DIST): build it from the trusted-platform-console repository" >&2; exit 1; }
 	@mkdir -p bin
 	@echo "$(CYAN)→ Building platformctl with desktop GUI...$(RESET)"
 	CGO_ENABLED=1 $(GOBIN)/go build -tags "desktop $(BUILD_TAGS)" -v -o $(PLATFORMCTL) -ldflags="-w -s ${LDFLAGS}" ./cmd/platformctl
 	@echo "$(GREEN)✓ Desktop build complete$(RESET)"
 
-# Wails dev mode with hot reload (requires Wails CLI)
-.PHONY: dev-desktop
-dev-desktop:
-	cd cmd/platformctl && wails dev -tags "desktop $(BUILD_TAGS)"
-
-# Build without web frontend (for CI)
+# Build without the web console tag (for CI)
 .PHONY: build-no-web
 build-no-web:
 	@mkdir -p bin
@@ -930,11 +856,11 @@ build-check:
 	@echo "$(GREEN)✓ both modules compile, tagged and untagged$(RESET)"
 
 # Native local build (builds both platformd and platformctl)
-# Produces static binaries with embedded web frontend. platformctl-static is
+# Produces static binaries. platformctl-static is
 # the name a netboot set or disk image takes the media's static installer
 # from (pkg/iso ISOBuildConfig.UseBinariesDir); with CGO disabled it is
 # byte-identical to platformctl, so it is a copy, as in build-arm64.
-# Set WITH_WEB=0 to skip web frontend embedding (default is enabled)
+# Set WITH_WEB=1 to embed a web console from trusted-platform-console (default off)
 # Set WITH_P2P=1 to include P2P/libp2p support in gatewayd
 .PHONY: build
 # Alpine/musl targets require CGO=0 (glibc-linked static still imports
@@ -1153,101 +1079,8 @@ install-deploy-agent: build-deploy-agent
 	install -D -m 0644 docs/bootstrap/remote-deploy.md $(DESTDIR)/usr/share/doc/trusted-platform/remote-deploy.md
 # ==============================================================================
 
-# Build the public_html directory using devcontainer
-# This target uses docker to ensure consistent builds regardless of host environment
-.PHONY: build-public-html
-# build-devcontainer runs first, every time: Docker checks the current
-# lockfiles and SDK sources (#3089), so the anonymous node_modules volumes are
-# never filled from an image built from another checkout.
-build-public-html: build-devcontainer
-	@echo "Building WebUI using devcontainer (monorepo web/ directory)..."
-	@# Run the build inside devcontainer (web/ is now part of the monorepo).
-	@# The image has no npm (#3089): its $(WEB_SRC) and SDK node_modules,
-	@# installed from the lockfiles at image build, reach the bind-mounted
-	@# checkout through anonymous volumes Docker fills from the image.
-	docker run --rm \
-		-v $(CURDIR):/workspace \
-		$(DEVCONTAINER_NODE_MOUNTS) \
-		-w /workspace \
-		-e HOME=/root \
-		$(DEVCONTAINER_IMAGE) \
-		/bin/bash -c '\
-			set -e; \
-			echo "[WebUI] Starting build (monorepo web/ directory)..."; \
-			\
-			# Clean up previous builds \
-			rm -rf $(WEB_PUBLIC_HTML)/ pkg/$(WEB_PUBLIC_HTML)/; \
-			mkdir -p $(WEB_PUBLIC_HTML)/ pkg/$(WEB_PUBLIC_HTML)/; \
-			\
-			# Build swagger docs \
-			echo "[WebUI] Generating Swagger/OpenAPI documentation..."; \
-			/go/bin/swag init \
-				--dir pkg/webservice,pkg/webservice/v1/jwt,pkg/webservice/v1/router,pkg/webservice/v1/response,pkg/store/datastore/entities,pkg/app,pkg/config,pkg/crypto/argon2 \
-				--generalInfo webserver_v1.go \
-				--parseDependency \
-				--parseInternal \
-				--parseDepth 1 \
-				--output $(WEB_PUBLIC_HTML)/swagger || true; \
-			\
-			# Download swagger-ui \
-			echo "[WebUI] Setting up Swagger UI..."; \
-			mkdir -p $(WEB_PUBLIC_HTML)/swagger; \
-			git clone --depth=1 https://github.com/swagger-api/swagger-ui.git /tmp/swagger-ui && \
-				mv /tmp/swagger-ui/dist/* $(WEB_PUBLIC_HTML)/swagger/ && \
-				rm -rf /tmp/swagger-ui; \
-			\
-			# Build the Next.js web project from monorepo web/ directory \
-			echo "[WebUI] Building trusted-platform-sdk..."; \
-			cd /workspace/sdk/javascript; \
-			for c in esm cjs types; do node node_modules/typescript/bin/tsc -p tsconfig.$$c.json; done; \
-			echo "[WebUI] Building Next.js application..."; \
-			cd /workspace/$(WEB_SRC) && node node_modules/next/dist/bin/next build --webpack; \
-			\
-			# Copy build output to public_html \
-			echo "[WebUI] Copying build artifacts..."; \
-			cp -R /workspace/$(WEB_SRC)/out/* /workspace/$(WEB_PUBLIC_HTML)/; \
-			\
-			# Create tarball for ISO building \
-			echo "[WebUI] Creating public_html.tar.gz..."; \
-			cd /workspace && tar czf public_html.tar.gz $(WEB_PUBLIC_HTML)/; \
-			\
-			echo "[WebUI] Build complete!"; \
-			echo "[WebUI] Output: $(WEB_PUBLIC_HTML)/ and public_html.tar.gz"; \
-		'
-	@echo "WebUI build complete: public_html.tar.gz"
-
-
-# Build public_html on host (legacy - use build-public-html instead for consistent builds)
-.PHONY: build-public-html-host
-build-public-html-host:
-	# Start with a clean directory
-	rm -rf $(WEB_PUBLIC_HTML)/ pkg/$(WEB_PUBLIC_HTML)/
-	mkdir -p $(WEB_PUBLIC_HTML)/ pkg/$(WEB_PUBLIC_HTML)/
-
-	# Build the swagger / OpenAPI docs
-	make swagger
-	make swagger-ui
-
-	# Configure SwaggerInfo
-	sed -i '/var SwaggerInfo = &swag.Spec{/,/}}/c\var SwaggerInfo = \&swag.Spec{\n\tVersion:          "$(APP_VERSION)",\n\tHost:             "$(SWAGGER_HOST)",\n\tBasePath:         "/api/v1",\n\tSchemes:          []string{},\n\tTitle:            "Trusted Platform",\n\tDescription:      "The Trusted Platform RESTful Web Services API",\n\tInfoInstanceName: "swagger",\n\tSwaggerTemplate:  docTemplate,\n\tLeftDelim:        "{{",\n\tRightDelim:       "}}",' $(WEB_PUBLIC_HTML)/swagger/docs.go
-
-	# Set the version annotation
-	sed -i 's|@version .*|@version $(APP_VERSION)|g' pkg/webservice/webserver_v1.go
-
-	# Copy into the pkg directory for debugging
-	-cp -R $(WEB_PUBLIC_HTML)/swagger pkg/$(WEB_PUBLIC_HTML)/
-
-	# Build the Next.js web project from monorepo web/ directory
-	cd $(WEB_SRC) && \
-		npm install && \
-		npm run build && \
-		cp -R out/* ../$(WEB_PUBLIC_HTML)/
-
-	# Copy into the pkg directory for debugging
-	cp -R $(WEB_SRC)/out/* pkg/$(WEB_PUBLIC_HTML)/
-
-	# Create tarball for ISO building
-	tar czf public_html.tar.gz $(WEB_PUBLIC_HTML)/
+# The web console (and its public_html build) lives in the trusted-platform-console
+# repository; copy its build output into $(WEB_PUBLIC_HTML)/ to serve or ship it.
 
 .PHONY: swagger
 swagger:
@@ -1267,184 +1100,6 @@ swagger-ui:
 		rm -rf swagger-ui
 	sed -i '/var SwaggerInfo = &swag.Spec{/,/}}/c\var SwaggerInfo = \&swag.Spec{\n\tVersion:          "$(APP_VERSION)",\n\tHost:             "$(SWAGGER_HOST)",\n\tBasePath:         "/api/v1",\n\tSchemes:          []string{},\n\tTitle:            "Trusted Platform",\n\tDescription:      "The Trusted Platform RESTful Web Services API",\n\tInfoInstanceName: "swagger",\n\tSwaggerTemplate:  docTemplate,\n\tLeftDelim:        "{{",\n\tRightDelim:       "}}",' $(WEB_PUBLIC_HTML)/swagger/docs.go
 	sed -i 's|@version .*|@version $(APP_VERSION)|g' pkg/webservice/webserver_v1.go
-
-
-# =============================================================================
-# Frontend (Next.js) - monorepo web/ directory
-# =============================================================================
-
-.PHONY: web-install
-web-install:
-	@echo "[Web] Installing npm dependencies..."
-	cd $(WEB_SRC) && npm install
-
-# web depends on trusted-platform-sdk via `file:../sdk/javascript`, whose
-# package.json entry points all resolve into sdk/javascript/dist. That directory
-# is build output and gitignored, so on a fresh checkout it does not exist and
-# the Next.js build fails to resolve the module. Build the SDK first, exactly as
-# _web-embed-prepare does — otherwise the target only works on a machine whose
-# stale dist happens to be lying around.
-.PHONY: web-sdk-build
-web-sdk-build:
-	@echo "[Web] Building trusted-platform-sdk..."
-	$(WEB_RUN_SDK_BUILD)
-
-.PHONY: web-build
-web-build: web-sdk-build
-	@echo "[Web] Building Next.js frontend..."
-	$(WEB_RUN_PRE) $(WEB_RUN_BUILD)
-	@echo "[Web] Copying build output to $(WEB_PUBLIC_HTML)/"
-	mkdir -p $(WEB_PUBLIC_HTML)
-	cp -R $(WEB_SRC)/out/* $(WEB_PUBLIC_HTML)/
-	tar czf public_html.tar.gz $(WEB_PUBLIC_HTML)/
-
-.PHONY: web-test
-web-test:
-	@echo "[Web] Running Playwright E2E tests..."
-	$(WEB_RUN_PRE) $(WEB_RUN_TEST_E2E)
-
-# Playwright against a real platformd (#2034, epic #1665): builds platformd
-# with the console embedded (web-e2e-platformd: cgo, tpm_simulator), then
-# web/playwright.real-server.config.ts starts
-# it on the TPM simulator in a temporary directory (global-setup.ts), runs
-# web/e2e/real-server/ in Chromium with real WebAuthn ceremonies and stops it.
-# No mocks. web-deps runs first (npm ci from the lockfiles, so
-# @playwright/test is installed; in the integration image, WEB_DEPS_FROM_IMAGE=1,
-# the image's trees and no npm). Run `cd web && node
-# node_modules/@playwright/test/cli.js install chromium` once on a fresh checkout; the target downloads no browser.
-#   make web-e2e                 # build, then the suite
-#   make web-e2e E2E_PORT=19443  # another TLS port
-#   make web-e2e WEB_E2E_BUILD=0 # reuse bin/platformd
-#   make web-e2e WEB_E2E_SHARD=1/2 # one of 2 shards, balanced by measured time
-# WEB_E2E_SHARD=<i>/<n> runs only the spec files web/e2e/shard-real-server.mjs
-# places on shard i of n (weights: web/e2e/real-server-timings.json); the n
-# shards together run every file once. Empty runs the whole suite.
-WEB_E2E_BUILD ?= 1
-WEB_E2E_SHARD ?=
-.PHONY: web-e2e
-web-e2e: web-deps
-ifeq ($(strip $(WEB_E2E_BUILD)),1)
-	$(MAKE) web-e2e-platformd WITH_WEB=1
-endif
-	@echo "[Web] Running Playwright against a real platformd..."
-	cd $(WEB_SRC) && specs="$(if $(strip $(WEB_E2E_SHARD)),$$(node e2e/shard-real-server.mjs $(subst /, ,$(WEB_E2E_SHARD))))" && \
-		E2E_PORT=$(E2E_PORT) PLATFORMD_BIN=$(abspath $(PLATFORMD)) \
-		node node_modules/@playwright/test/cli.js test --config playwright.real-server.config.ts $$specs
-
-# The web-e2e daemon: bin/platformd with the console embedded (run with
-# WITH_WEB=1), linked with cgo and the tpm_simulator tag so tpm.simulator: true
-# in platformd.test.yaml has an in-process simulator. The default `make build`
-# stays CGO_ENABLED=0 without the simulator; this binary is for the e2e suite.
-.PHONY: web-e2e-platformd
-web-e2e-platformd: _web-embed-prepare
-	@mkdir -p bin
-	CGO_ENABLED=1 $(GOBIN)/go build -tags "tpm_simulator e2e_seed $(BUILD_TAGS)" -o $(PLATFORMD) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformd
-
-# vitest over web/src/**/*.test.ts(x): hooks, stores, contexts in jsdom, no
-# server. Playwright (web-test) owns the browser flows.
-.PHONY: web-test-unit
-web-test-unit:
-	@echo "[Web] Running unit tests (vitest)..."
-	$(WEB_RUN_PRE) $(WEB_RUN_TEST_UNIT)
-
-.PHONY: web-test-ui
-web-test-ui:
-	@echo "[Web] Running Playwright E2E tests with UI..."
-	$(WEB_RUN_PRE) $(WEB_RUN_TEST_E2E_UI)
-
-# The devcontainer Playwright suite (test/integration/web, docs/test/
-# integration.md): its config, fixtures and specs import @playwright/test,
-# which only $(WEB_SRC)/node_modules carries. web-deps checks (in the image) or
-# installs (on a host) that tree; the suite directory's node_modules, which
-# .gitignore keeps out, is linked to it unless it is a real directory, and the
-# CLI runs from the suite directory. The config starts Next.js in $(WEB_SRC).
-# The image's /ms-playwright starts empty: the CLI first installs the Chromium
-# revision it expects (a no-op once it is there).
-WEB_IT_DIR := test/integration/web
-.PHONY: web-integration-suite
-web-integration-suite: web-deps
-	@if [ -L $(WEB_IT_DIR)/node_modules ] || [ ! -e $(WEB_IT_DIR)/node_modules ]; then \
-		ln -sfn ../../../$(WEB_SRC)/node_modules $(WEB_IT_DIR)/node_modules; fi
-	cd $(WEB_IT_DIR) && node node_modules/@playwright/test/cli.js install chromium
-	cd $(WEB_IT_DIR) && WEB_SRC=$(WEB_SRC) node node_modules/@playwright/test/cli.js test --config playwright.config.ts
-
-# WebAuthn E2E tests — pass FRONTEND_URL and HEADED via env vars
-# Examples:
-#   make web-test-webauthn
-#   make web-test-webauthn FRONTEND_URL=https://server.example.com:8443
-#   make web-test-webauthn FRONTEND_URL=https://server.example.com:8443 HEADED=1
-.PHONY: web-test-webauthn
-# In the image (no npx, #3089) the recipe runs Playwright's own entry point
-# with the same spec filter, FRONTEND_URL default and HEADED switch as
-# $(WEB_SRC)/Makefile's test-webauthn.
-WEB_WEBAUTHN_URL = $(or $(FRONTEND_URL),https://server.example.com:8443)
-web-test-webauthn:
-ifeq ($(strip $(WEB_DEPS_FROM_IMAGE)),1)
-	$(WEB_RUN_PRE) FRONTEND_URL=$(WEB_WEBAUTHN_URL) BACKEND_URL=$(WEB_WEBAUTHN_URL) \
-		node node_modules/@playwright/test/cli.js test --config playwright.integration.config.ts webauthn-e2e.spec.ts $(if $(HEADED),--headed)
-else
-	cd $(WEB_SRC) && $(MAKE) test-webauthn
-endif
-
-# CI-shaped web targets (#396). web-install/web-sdk-build above use
-# `npm install` for a developer's incremental loop; these use `npm ci` so the
-# run is reproducible from the lockfile — the same reasoning as test-sdk-js.
-#
-# web-deps is the prerequisite the checks share, and the order matters: web/
-# typechecks against sdk/javascript's BUILT dist/ (every package.json entry
-# point of trusted-platform-sdk resolves into it), and dist/ is gitignored. On
-# a fresh checkout `tsc` without the SDK build reports hundreds of
-# missing-module errors that say nothing about the console — a clean runner
-# measured 335 that way against a controlled 8.
-.PHONY: web-deps
-web-deps:
-ifeq ($(strip $(WEB_DEPS_FROM_IMAGE)),1)
-	@echo "[Web] Using the image's node_modules (no npm, #3089), building trusted-platform-sdk..."
-	$(WEB_IMAGE_DEPS_CHECK)
-	$(WEB_SDK_NODE_BUILD)
-else
-	@echo "[Web] Installing from lockfiles and building trusted-platform-sdk..."
-	cd sdk/javascript && npm ci && npm run build
-	cd $(WEB_SRC) && npm ci
-endif
-
-# eslint only. Typecheck was folded into this target before #396; it is now
-# web-typecheck so CI can gate the two independently.
-.PHONY: web-lint
-web-lint:
-	@echo "[Web] Running ESLint..."
-	$(WEB_RUN_PRE) $(WEB_RUN_LINT)
-
-.PHONY: web-typecheck
-web-typecheck:
-	@echo "[Web] Running TypeScript checks..."
-	$(WEB_RUN_PRE) $(WEB_RUN_TYPECHECK)
-
-# `next build` only — web-build above also copies the output into the tracked
-# public_html/ and tars it, which is a release step, not a check.
-.PHONY: web-build-check
-web-build-check:
-	@echo "[Web] Building Next.js frontend (check only)..."
-	$(WEB_RUN_PRE) $(WEB_RUN_BUILD)
-
-.PHONY: web-clean
-# In the image $(WEB_SRC)/node_modules is the image's tree on a volume, and
-# nothing can restore it (no npm, #3089): only the build output goes.
-web-clean:
-	@echo "[Web] Cleaning frontend build artifacts..."
-ifeq ($(strip $(WEB_DEPS_FROM_IMAGE)),1)
-	rm -rf $(WEB_SRC)/.next $(WEB_SRC)/out $(WEB_EMBED_DIR)/*
-else
-	rm -rf $(WEB_SRC)/.next $(WEB_SRC)/out $(WEB_SRC)/node_modules $(WEB_EMBED_DIR)/*
-endif
-
-# The check web-deps runs in the image, as a target: the devcontainer
-# entrypoint's web-setup and web-start run it before they use the trees.
-.PHONY: web-image-deps-check
-web-image-deps-check:
-	@$(WEB_IMAGE_DEPS_CHECK)
-
-# =============================================================================
 
 
 # gRPC proto generation
@@ -2533,19 +2188,9 @@ APK_INDEX_SUM ?=
 export GO_BUILD_PROXY
 DEVCONTAINER_BUILD_ARGS = --build-arg GO_IMAGE=$(GO_IMAGE) \
 	--build-arg APT_REFRESH=$(APT_REFRESH) \
-	--build-arg WEB_SRC=$(WEB_SRC) \
 	$(if $(GO_BUILD_PROXY),--secret id=goproxy$(comma)env=GO_BUILD_PROXY) \
 	$(if $(wildcard $(MODULE_ENV_FILE)),--secret id=gomodauth$(comma)src=$(MODULE_ENV_FILE)) \
 	-f $(DEVCONTAINER_DOCKERFILE)
-
-# The image has no npm (#3089): the web-deps stage installs the web console's
-# and the SDK's node_modules from their lockfiles. A checkout bind-mounted over
-# /workspace hides them, so every `docker run` that mounts it also mounts these
-# anonymous volumes, which Docker fills from the image (docker-compose.yml's
-# devcontainer service mounts the same two paths). WEB_SRC reaches the build as
-# an argument, so the image holds the selected frontend's tree at its path.
-DEVCONTAINER_NODE_MOUNTS = -v /workspace/$(WEB_SRC)/node_modules \
-	-v /workspace/sdk/javascript/node_modules
 
 # The BuildKit builder the devcontainer images build on. Empty builds on the
 # daemon's own builder. CI names this project's docker-container builder, so
@@ -2616,8 +2261,7 @@ docker-build-it:
 
 # The integration image's content tag (ci-standard.md §9): a hash of the build
 # arguments that change the image (the stage, the warm cache's build tags, the
-# base and its package refresh, and WEB_SRC, the frontend whose dependencies
-# the web-deps stage installs) and of the whole build context, which is the
+# base and its package refresh) and of the whole build context, which is the
 # commit's tree, the diff of a dirty checkout and every untracked file
 # .gitignore keeps. An unchanged tree names the image it already built, so a
 # CI job reuses it; any change names a new one. IT_WARM_CACHE=0 names the
@@ -2630,7 +2274,7 @@ it-image: SHELL := /bin/bash
 it-image:
 	@set -euo pipefail; \
 	{ printf '%s\n' 'GO_IMAGE=$(GO_IMAGE)' 'APT_REFRESH=$(APT_REFRESH)' 'APK_INDEX_SUM=$(APK_INDEX_SUM)' \
-		'WEB_SRC=$(WEB_SRC)' 'TARGET=$(IT_BUILD_TARGET)' 'IT_BUILD_TAGS=$(if $(filter integration-legs,$(IT_BUILD_TARGET)),$(strip $(TEST_BUILD_TAGS)))'; \
+		'TARGET=$(IT_BUILD_TARGET)' 'IT_BUILD_TAGS=$(if $(filter integration-legs,$(IT_BUILD_TARGET)),$(strip $(TEST_BUILD_TAGS)))'; \
 	  git rev-parse 'HEAD^{tree}'; \
 	  git diff --binary HEAD; \
 	  git ls-files -z --others --exclude-standard | xargs -0r sha256sum --; \
@@ -2640,14 +2284,12 @@ it-image:
 # stage and layer before the integration stage's `COPY . /workspace` (tools,
 # modules, base-os, base and the integration packages). It hashes what those
 # layers are built from: the Dockerfile, the pin file, the module files, every
-# build/tools-src file, the devcontainer scripts the stage copies, the web-deps
-# stage's inputs (the sdk/javascript sources and web's package files, #3089),
-# and the package keys. CI keys the BuildKit registry cache of those layers on it, so a
+# build/tools-src file, the devcontainer scripts the stage copies and the
+# package keys. CI keys the BuildKit registry cache of those layers on it, so a
 # new tree rebuilds only the COPY and warm stages (#2896). BuildKit still checks
 # every layer's own inputs, so the key only picks the cache; it never decides a
 # hit.
 IT_BASE_INPUTS = $(TOOLCHAIN_INPUTS) $(sort $(shell git ls-files build/tools-src)) \
-	$(sort $(shell git ls-files sdk/javascript)) $(WEB_SRC)/package.json $(WEB_SRC)/package-lock.json \
 	build/docker/devcontainer/swtpm-provision.sh build/docker/devcontainer/wait-for.sh \
 	build/docker/devcontainer/entrypoint.sh
 
@@ -2656,7 +2298,7 @@ IT_BASE_INPUTS = $(TOOLCHAIN_INPUTS) $(sort $(shell git ls-files build/tools-src
 it-base-tag: SHELL := /bin/bash
 it-base-tag:
 	@set -euo pipefail; \
-	{ printf '%s\n' 'GO_IMAGE=$(GO_IMAGE)' 'APT_REFRESH=$(APT_REFRESH)' 'APK_INDEX_SUM=$(APK_INDEX_SUM)' 'WEB_SRC=$(WEB_SRC)'; \
+	{ printf '%s\n' 'GO_IMAGE=$(GO_IMAGE)' 'APT_REFRESH=$(APT_REFRESH)' 'APK_INDEX_SUM=$(APK_INDEX_SUM)'; \
 	  cat $(IT_BASE_INPUTS); \
 	} | sha256sum | cut -c1-16
 
@@ -2686,7 +2328,6 @@ devcontainer-shell: build-devcontainer
 	@docker run --rm -it --privileged \
 		--name trusted-platform-shell \
 		-v $(PWD):/workspace \
-		$(DEVCONTAINER_NODE_MOUNTS) \
 		$(DOCKER_MODULE_MOUNTS) \
 		-w /workspace \
 		$(DEVCONTAINER_IMAGE) \
@@ -2903,19 +2544,19 @@ DEVCONTAINER_DEV_COMPOSE := build/docker/devcontainer/docker-compose.yml
 devcontainer-compose-up: build-devcontainer
 	@echo "Starting integration test environment with docker-compose..."
 	@echo "Waiting for services to be running (healthy, where a healthcheck is defined)..."
-	@WEB_SRC=$(WEB_SRC) docker compose -f $(DEVCONTAINER_DEV_COMPOSE) up -d --renew-anon-volumes --wait --wait-timeout 120
-	@WEB_SRC=$(WEB_SRC) docker compose -f $(DEVCONTAINER_DEV_COMPOSE) ps
+	@docker compose -f $(DEVCONTAINER_DEV_COMPOSE) up -d --renew-anon-volumes --wait --wait-timeout 120
+	@docker compose -f $(DEVCONTAINER_DEV_COMPOSE) ps
 
 .PHONY: devcontainer-compose-down
 ## devcontainer-compose-down: Stop all integration test services
 devcontainer-compose-down:
 	@echo "Stopping integration test environment..."
-	@WEB_SRC=$(WEB_SRC) docker compose -f $(DEVCONTAINER_DEV_COMPOSE) down -v
+	@docker compose -f $(DEVCONTAINER_DEV_COMPOSE) down -v
 
 .PHONY: devcontainer-compose-logs
 ## devcontainer-compose-logs: View logs from integration test services
 devcontainer-compose-logs:
-	@WEB_SRC=$(WEB_SRC) docker compose -f $(DEVCONTAINER_DEV_COMPOSE) logs -f
+	@docker compose -f $(DEVCONTAINER_DEV_COMPOSE) logs -f
 
 .PHONY: devcontainer-compose-shell
 ## devcontainer-compose-shell: Connect to main devcontainer in compose environment
@@ -2932,51 +2573,6 @@ integration-test-compose-full: devcontainer-compose-up
 		./test/integration/sdn/... \
 		./test/integration/vtpm/...
 	@$(MAKE) devcontainer-compose-down
-
-# The debug daemon integration-test-web-shell builds and then starts: one
-# path for both, so the shell never runs a binary another build left behind.
-WEB_SHELL_PLATFORMD := bin/platformd-debug
-
-.PHONY: integration-test-web-shell
-## integration-test-web-shell: Start shell with backend running for manual web testing
-integration-test-web-shell: devcontainer-compose-up
-	@echo "$(CYAN)Starting web testing environment...$(RESET)"
-	@echo ""
-	@echo "$(YELLOW)→ Building backend...$(RESET)"
-	@docker exec $(DEVCONTAINER_NAME) bash -c "cd /workspace && rm -f $(WEB_SHELL_PLATFORMD) && make build-debug config PLATFORMD=$(WEB_SHELL_PLATFORMD)"
-	@echo ""
-	@echo "$(YELLOW)→ Starting the swtpm the config names (/tmp/swtpm/swtpm.sock)...$(RESET)"
-	@docker exec -e AUTO_START_OVS= -e AUTO_START_PLATFORMD= -e AUTO_START_WEB= \
-		$(DEVCONTAINER_NAME) /usr/local/bin/entrypoint.sh swtpm-start || \
-		(docker exec $(DEVCONTAINER_NAME) tail -50 /tmp/swtpm/swtpm.log; exit 1)
-	@echo ""
-	@echo "$(YELLOW)→ Starting backend webservice in background...$(RESET)"
-	@docker exec -d $(DEVCONTAINER_NAME) bash -c "\
-		cd /workspace/pkg && \
-		/workspace/$(WEB_SHELL_PLATFORMD) --config config.yaml --raw-so-pin 123456 --raw-pin 123456 --init serve > /tmp/platformd.log 2>&1"
-	@docker exec $(DEVCONTAINER_NAME) bash -c "$(DEVCONTAINER_WAIT_FOR) && \
-		wait_for 120 'platformd REST on https://localhost:8443' curl -sk -o /dev/null https://localhost:8443/" || \
-		(docker exec $(DEVCONTAINER_NAME) tail -50 /tmp/platformd.log; exit 1)
-	@echo ""
-	@echo "$(YELLOW)→ Building the SDK (dependencies come from the image, no npm: #3089)...$(RESET)"
-	@docker exec -e AUTO_START_OVS= -e AUTO_START_PLATFORMD= -e AUTO_START_WEB= \
-		$(DEVCONTAINER_NAME) /usr/local/bin/entrypoint.sh web-setup
-	@echo ""
-	@echo "$(GREEN)═══════════════════════════════════════════════════════════════$(RESET)"
-	@echo "$(GREEN)  Environment Ready!$(RESET)"
-	@echo "$(GREEN)═══════════════════════════════════════════════════════════════$(RESET)"
-	@echo ""
-	@echo "  Backend running on: https://localhost:8443"
-	@echo ""
-	@echo "  To start frontend dev server:"
-	@echo "    cd /workspace/$(WEB_SRC) && node node_modules/next/dist/bin/next dev --webpack"
-	@echo ""
-	@echo "  Then open: http://localhost:3000/auth/webauthn"
-	@echo ""
-	@echo "  To run E2E tests:"
-	@echo "    cd /workspace/$(WEB_SRC) && node node_modules/@playwright/test/cli.js test"
-	@echo ""
-	@docker exec -it $(DEVCONTAINER_NAME) bash
 
 # =============================================================================
 # Development Container with Full Capabilities
@@ -2998,7 +2594,6 @@ devcontainer-shell-full: build-devcontainer
 		--shm-size=2g \
 		-e AUTO_START_OVS=true \
 		-v $(PWD):/workspace \
-		$(DEVCONTAINER_NODE_MOUNTS) \
 		$(DOCKER_MODULE_MOUNTS) \
 		-w /workspace \
 		$(DEVCONTAINER_IMAGE) \
@@ -3810,10 +3405,9 @@ vuln:
 
 # Directories excluded from the filesystem scan. CI runs this same target
 # through `make security` in the toolchain image (devops.md §4). test/ and vbmc/ are harnesses and examples/ is a sample tree —
-# none ship in a release. web/node_modules is a build artifact; web/ itself is
-# NOT skipped, because the Next.js frontend is shipped and its lockfiles are in
-# scope. Suppressions belong in .trivyignore with a reason and a date, not here.
-TRIVY_SKIP_DIRS := --skip-dirs test --skip-dirs examples --skip-dirs vbmc --skip-dirs web/node_modules
+# none ship in a release. Suppressions belong in .trivyignore with a reason and
+# a date, not here.
+TRIVY_SKIP_DIRS := --skip-dirs test --skip-dirs examples --skip-dirs vbmc
 
 .PHONY: trivy
 ## trivy: Run Trivy vulnerability scan on filesystem
@@ -4036,7 +3630,6 @@ release: clean \
 	docker-platform-push \
 	docker-pxe-server-push \
 	docker-nfs-server-push \
-	release-public-html \
 	release-binaries \
 	isos \
 	release-github
@@ -4047,7 +3640,6 @@ release-local: clean \
 	docker-platform-load \
 	docker-pxe-server-load \
 	docker-nfs-server-load \
-	release-public-html \
 	release-binaries \
 	isos
 
@@ -4075,12 +3667,6 @@ release-binaries:
 		docker cp $$CONTAINER:/builder/go-trusted-platform/$(PLATFORMD) $(PLATFORMD)-musl-aarch64; \
 		docker cp $$CONTAINER:/builder/go-trusted-platform/$(PLATFORMD) $(PLATFORMD)-static-musl-aarch64; \
 		docker cp $$CONTAINER:/builder/go-trusted-platform/$(PLATFORMD) $(PLATFORMD)-debug-static-musl-aarch64
-
-.PHONY:
-release-public-html:
-	CONTAINER=$$(docker create $(APPNAME)-builder-debian:amd64); \
-		docker cp $$CONTAINER:/builder/go-trusted-platform/public_html/ .; \
-		tar czf public_html.tar.gz public_html
 
 .PHONY: release-version-bump
 release-version-bump:
@@ -4135,8 +3721,7 @@ release-github:
 		$(PLATFORMD)-musl-x86_64 \
 		$(PLATFORMD)-static-musl-aarch64 \
 		$(PLATFORMD)-static-musl-x86_64 \
-		trusted-platform.iso \
-		$(WEB_PUBLIC_HTML).tar.gz
+		trusted-platform.iso
 
 .PHONY: release-github-delete
 release-github-delete:
