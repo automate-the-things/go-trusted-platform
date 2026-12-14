@@ -16,6 +16,7 @@ package arch
 import (
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -60,9 +61,11 @@ var releaseAssetNames = []string{
 }
 
 type releaseStep struct {
-	Name string `yaml:"name"`
-	Uses string `yaml:"uses"`
-	Run  string `yaml:"run"`
+	Name string            `yaml:"name"`
+	If   string            `yaml:"if"`
+	Uses string            `yaml:"uses"`
+	With map[string]string `yaml:"with"`
+	Run  string            `yaml:"run"`
 }
 
 type releaseJob struct {
@@ -121,7 +124,7 @@ func TestReleaseWorkflowPublishesOnlyATagOnMain(t *testing.T) {
 func TestReleaseWorkflowPermissionsAreLeast(t *testing.T) {
 	wf, job := loadReleaseWorkflow(t)
 	require.Equal(t, map[string]string{"contents": "read"}, wf.Permissions)
-	require.Equal(t, map[string]string{"contents": "write", "packages": "write"}, job.Permissions)
+	require.Equal(t, map[string]string{"contents": "write", "packages": "write", "actions": "read"}, job.Permissions)
 }
 
 func TestReleaseWorkflowPinsEveryActionBySHA(t *testing.T) {
@@ -162,4 +165,112 @@ func TestReleaseAssetNamesArePinned(t *testing.T) {
 	bad := exec.Command("bash", filepath.Join(root, releaseAssetsScript), "names", "v1.2.3")
 	bad.Dir = root
 	require.Error(t, bad.Run(), "a version with its v prefix is refused")
+}
+
+// #3146: the integration image's tag hashes APT_REFRESH, which follows
+// Debian's live indexes, so the release names main's image with the keys
+// main's CI recorded for the tagged commit (artifact ci-it-keys), checked by
+// `release-assets.sh it-keys`, before the build and before the pull.
+func TestReleaseWorkflowNamesTheIntegrationImageMainsCIRecorded(t *testing.T) {
+	_, job := loadReleaseWorkflow(t)
+	download := stepIndex(job, "--name ci-it-keys")
+	keys := stepIndex(job, releaseAssetsScript+" it-keys")
+	pull := stepIndex(job, "scripts/ci-image-cache.sh pull it")
+	build := stepIndex(job, releaseAssetsScript+" build")
+	push := stepIndex(job, releaseAssetsScript+" push-images")
+	require.GreaterOrEqual(t, download, 0, "%s downloads ci-it-keys from main's CI run", releaseWorkflowFile)
+	require.Contains(t, job.Steps[download].Run, `--commit "$GITHUB_SHA"`, "the keys are those of the tagged commit")
+	require.Contains(t, job.Steps[download].Run, "--branch main", "the keys come from a run on main")
+	require.Equal(t, download, keys, "the downloaded keys are checked by it-keys in the same step")
+	require.Contains(t, job.Steps[keys].Run, `>> "$GITHUB_ENV"`, "the checked keys reach every later step")
+	require.Greater(t, pull, keys, "the integration image is pulled with the recorded keys")
+	require.Greater(t, build, pull, "the image is named before the build can change the checkout")
+	require.Greater(t, push, build)
+	require.Contains(t, job.Steps[push].Run, "git status --porcelain", "the push fails when the build moved the tag")
+	require.Equal(t, -1, stepIndex(job, "apt-refresh-key.sh"), "the release never re-reads Debian's indexes")
+}
+
+// #3146: ci.yml's integration-image job records the keys its tag hashed on
+// main, where the release reads them.
+func TestCIRecordsTheIntegrationImageKeysOnMain(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github/workflows/ci.yml"))
+	require.NoError(t, err)
+	var wf struct {
+		Jobs map[string]struct {
+			Steps []releaseStep `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	require.NoError(t, yaml.Unmarshal(data, &wf))
+	steps := wf.Jobs["integration-image"].Steps
+	job := releaseJob{Steps: steps}
+	name := stepIndex(job, "make -s it-image")
+	record := stepIndex(job, "ci-it-keys.env")
+	require.GreaterOrEqual(t, name, 0)
+	require.Greater(t, record, name, "the keys are recorded after the job names the image")
+	for _, k := range []string{"APK_INDEX_SUM=", "APT_REFRESH=", "IT_IMAGE="} {
+		require.Contains(t, steps[record].Run, k)
+	}
+	upload := -1
+	for i, st := range steps {
+		if st.With["name"] == "ci-it-keys" {
+			upload = i
+		}
+	}
+	require.Greater(t, upload, record, "integration-image uploads ci-it-keys")
+	require.True(t, strings.HasPrefix(steps[upload].Uses, "actions/upload-artifact@"))
+	require.Equal(t, "ci-it-keys.env", path.Base(steps[upload].With["path"]))
+	for _, i := range []int{record, upload} {
+		require.Contains(t, steps[i].If, "github.ref == 'refs/heads/main'", "only main records the keys")
+	}
+}
+
+func TestReleaseAssetsItKeys(t *testing.T) {
+	root := repoRoot(t)
+	run := func(t *testing.T, env []string, args ...string) (string, error) {
+		t.Helper()
+		cmd := exec.Command("bash", append([]string{filepath.Join(root, releaseAssetsScript)}, args...)...)
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), env...)
+		out, err := cmd.Output()
+		return string(out), err
+	}
+	mk := exec.Command("make", "-s", "it-image")
+	mk.Dir = root
+	mk.Env = append(os.Environ(), "APK_INDEX_SUM=none", "APT_REFRESH=0123abcd")
+	out, err := mk.Output()
+	require.NoError(t, err)
+	image := strings.TrimSpace(string(out))
+	require.Contains(t, image, ":")
+
+	write := func(t *testing.T, body string) string {
+		t.Helper()
+		f := filepath.Join(t.TempDir(), "ci-it-keys.env")
+		require.NoError(t, os.WriteFile(f, []byte(body), 0o600))
+		return f
+	}
+
+	t.Run("main's keys name main's image", func(t *testing.T) {
+		f := write(t, "APK_INDEX_SUM=none\nAPT_REFRESH=0123abcd\nIT_IMAGE="+image+"\n")
+		// The runner's own key must not leak in: it-keys uses the recorded one.
+		got, err := run(t, []string{"APT_REFRESH=ffff"}, "it-keys", f)
+		require.NoError(t, err)
+		require.Equal(t, "APK_INDEX_SUM=none\nAPT_REFRESH=0123abcd\n", got)
+	})
+	for name, body := range map[string]string{
+		"a moved key":      "APK_INDEX_SUM=none\nAPT_REFRESH=99999999\nIT_IMAGE=" + image + "\n",
+		"another image":    "APK_INDEX_SUM=none\nAPT_REFRESH=0123abcd\nIT_IMAGE=go-trusted-platform-ci-it:0000000000000000\n",
+		"an unknown key":   "APK_INDEX_SUM=none\nAPT_REFRESH=0123abcd\nIT_IMAGE=" + image + "\nPATH=/tmp\n",
+		"a key set twice":  "APK_INDEX_SUM=none\nAPT_REFRESH=0123abcd\nAPT_REFRESH=0123abcd\nIT_IMAGE=" + image + "\n",
+		"a missing key":    "APT_REFRESH=0123abcd\nIT_IMAGE=" + image + "\n",
+		"a shell value":    "APK_INDEX_SUM=$(id)\nAPT_REFRESH=0123abcd\nIT_IMAGE=" + image + "\n",
+		"a line not a key": "APK_INDEX_SUM=none\nAPT_REFRESH=0123abcd\nIT_IMAGE=" + image + "\njunk\n",
+		"an empty file":    "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := run(t, nil, "it-keys", write(t, body))
+			require.Error(t, err, "it-keys refuses %s", name)
+		})
+	}
+	_, err = run(t, nil, "it-keys", filepath.Join(t.TempDir(), "absent.env"))
+	require.Error(t, err, "it-keys fails closed when main's CI recorded nothing")
 }
