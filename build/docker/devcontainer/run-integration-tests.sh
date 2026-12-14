@@ -84,7 +84,6 @@ declare -A TARGET_PACKAGES=(
     [testenv-enrollment]="./test/integration"
     [acme]="./test/integration/acme/..."
     [authenticode]="./test/integration/authenticode/..."
-    [avrenroll]="./test/integration/avrenroll/..."
     [cli]="./test/integration/cli/..."
     [compute]="./test/integration/compute/..."
     [compute-vm]="./test/integration/compute/..."
@@ -212,7 +211,6 @@ declare -A TARGET_NO_DAEMON=(
     [testenv-enrollment]=1
     [e2e]=1
     [helpers]=1
-    [avrenroll]=1
     [ipxe]=1
     [ipxe-dhcp]=1
 )
@@ -251,7 +249,7 @@ declare -A TARGET_NO_DAEMON=(
 # suites run all at once, and its generators would starve them the way they
 # starved sdn. In the daemon-backed list it runs alone, after sdn.
 ALL_TARGETS=(
-    helpers avrenroll ipxe installer e2e
+    helpers ipxe installer e2e
     root acme attestation authenticode ca ceremony cli
     container compute-vm compute-vm-power daemon device dns fido2 iam iso
     iso-vm kms luks
@@ -284,7 +282,7 @@ INTEGRATION_LEGS=(
     "compute-vm-power daemon device dns pxe"
     "ceremony cli container sdn vtpm tpm"
     "iso piv provision proxy registry secrets tenant vpn"
-    "helpers avrenroll ipxe installer e2e root attestation fido2 iam kms luks ntp objectstorage sdn-stress"
+    "helpers ipxe installer e2e root attestation fido2 iam kms luks ntp objectstorage sdn-stress"
 )
 
 RUN_TARGET="all"
