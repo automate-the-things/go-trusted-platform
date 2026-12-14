@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# ci-image-cache.sh v6 (#3134): pool jobs reach no internet at run time. Two
+# commands: `handover [make args]`, in ci.yml's hosted toolchain job, makes
+# sure ghcr.io holds the run's tools, toolchain and Go module cache copies and
+# writes their refs by digest to GITHUB_OUTPUT; `pull-ref <ref> <local tag>`
+# pulls one handed-over copy in another job, or fails naming it. See handover().
 # ci-image-cache.sh v5 (ci-template v1.77, 2026-12-02, owner order 21:45Z via
 # the Tenant Agent): on github.com the cache is ghcr.io, under the repository:
 # ghcr.io/<owner>/<repo>/toolchain:<hash>-main (lower case). publish runs only
@@ -61,6 +66,142 @@
 set -euo pipefail
 
 die() { echo "ci-image-cache: $*" >&2; exit 1; }
+
+# v6 (#3134): ghcr_digest <path> <tag> prints the digest ghcr.io serves for
+# ghcr.io/<path>:<tag>, or nothing on a miss or a failed lookup, through the
+# registry API with GHCR_TOKEN on stdin.
+ghcr_digest() {
+  local path=$1 tag=$2 tok digest
+  tok=$(printf 'user = "x-access-token:%s"\n' "$GHCR_TOKEN" \
+    | curl -fsS --max-time 20 -K - "https://ghcr.io/token?scope=repository:$path:pull" 2>/dev/null \
+    | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p') || tok=''
+  [ -n "$tok" ] || return 0
+  digest=$(printf 'header = "Authorization: Bearer %s"\n' "$tok" \
+    | curl -fsSI --max-time 20 -K - \
+        -H 'Accept: application/vnd.oci.image.index.v1+json' \
+        -H 'Accept: application/vnd.docker.distribution.manifest.list.v2+json' \
+        -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+        -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' \
+        "https://ghcr.io/v2/$path/manifests/$tag" 2>/dev/null \
+    | tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest:[[:space:]]*//p') || digest=''
+  case $digest in
+    sha256:[0-9a-f]*) [ ${#digest} = 71 ] && printf '%s\n' "$digest" ;;
+  esac
+  return 0
+}
+
+# v6 (#3134): pull_ref <ref by digest> <local tag> pulls a copy the run's
+# hosted toolchain job handed over and tags it as the local tag, or fails
+# naming the ref. A pool job never builds in its place.
+pull_ref() {
+  local ref=$1 local_tag=$2 cfg
+  case $ref in
+    *@sha256:*) ;;
+    *) die "pull-ref takes a handed-over ref by digest, not '$ref'" ;;
+  esac
+  [ -n "$local_tag" ] || die "pull-ref needs the local tag for $ref"
+  if docker image inspect "$local_tag" >/dev/null 2>&1; then
+    echo "ci-image-cache: the daemon holds $local_tag; no pull"
+    return 0
+  fi
+  cfg=$(mktemp -d)
+  case $ref in
+    ghcr.io/*)
+      if [ -n "${GHCR_TOKEN:-}" ]; then
+        printf '%s' "$GHCR_TOKEN" | DOCKER_CONFIG=$cfg docker login ghcr.io -u x-access-token --password-stdin >/dev/null 2>&1 \
+          || { rm -rf "$cfg"; die "the ghcr.io login for the handed-over $ref failed"; }
+      fi
+      ;;
+  esac
+  if ! DOCKER_CONFIG=$cfg docker pull -q "$ref" >/dev/null; then
+    rm -rf "$cfg"
+    die "the handed-over $ref did not pull; this job builds nothing in its place"
+  fi
+  rm -rf "$cfg"
+  docker tag "$ref" "$local_tag"
+  docker image rm "$ref" >/dev/null 2>&1 || true   # untags only
+  echo "ci-image-cache: pulled the handed-over $ref as $local_tag"
+}
+
+# v6 (#3134): handover, in ci.yml's hosted `toolchain` job only (github.com,
+# a GitHub-hosted runner, packages: write). It makes sure ghcr.io holds, by
+# content key, the three copies every other job of the run takes instead of
+# reaching the internet:
+#   tools     ghcr.io/<repo>/toolchain-tools:<`make -s tools-image` hash>,
+#             govulncheck and trivy (Dockerfile.tools), built when missing
+#   toolchain ghcr.io/<repo>/toolchain:<hash>-main when main published it,
+#             else ghcr.io/<repo>/toolchain:<hash>, built here (with the tools
+#             copy above) when missing
+#   modcache  ghcr.io/<repo>/modcache:<go.sum key>, the Go module cache of the
+#             go.sum set (scripts/in-toolchain-image.sh --modcache-build, the
+#             key of the go-trusted-platform-ci-mod-<key> volume), built when
+#             missing
+# and writes each one's ref by digest to GITHUB_OUTPUT as tools_ref,
+# toolchain_ref and modcache_ref. A copy it cannot hand over fails the job
+# naming it.
+handover() {
+  local repo base cfg tools_local tools_ref tc_local tc_path tc_tag mc_local mc_ref d go_image
+  [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || die "handover runs on a GitHub-hosted runner only"
+  [ -n "${GHCR_TOKEN:-}" ] || die "GHCR_TOKEN is not set (the toolchain job passes its GITHUB_TOKEN, packages: write)"
+  [ -n "${GITHUB_OUTPUT:-}" ] || die "GITHUB_OUTPUT is not set"
+  repo=$(printf '%s' "${GITHUB_REPOSITORY:?}" | tr '[:upper:]' '[:lower:]')
+  base="ghcr.io/$repo"
+  cfg=$(mktemp -d)
+  # shellcheck disable=SC2064 # expands now
+  trap "rm -rf '$cfg'" EXIT
+  printf '%s' "$GHCR_TOKEN" | DOCKER_CONFIG=$cfg docker login ghcr.io -u x-access-token --password-stdin >/dev/null \
+    || die "the ghcr.io login failed"
+  # push_copy <local tag> <remote ref>: push and print the ref by digest.
+  push_copy() {
+    docker tag "$1" "$2"
+    DOCKER_CONFIG=$cfg docker push -q "$2" >/dev/null || die "the registry refused the push of $2"
+    docker image inspect --format '{{index .RepoDigests 0}}' "$2"
+  }
+
+  tools_local=$(make -s tools-image) || die "make -s tools-image failed"
+  tools_ref="$base/toolchain-tools:${tools_local##*:}"
+  d=$(ghcr_digest "$repo/toolchain-tools" "${tools_local##*:}")
+  if [ -n "$d" ]; then
+    tools_ref="$base/toolchain-tools@$d"
+    pull_ref "$tools_ref" "$tools_local" >&2
+  else
+    make docker-build-tools >&2
+    tools_ref=$(push_copy "$tools_local" "$tools_ref")
+  fi
+  echo "ci-image-cache: tools copy $tools_ref"
+  echo "tools_ref=$tools_ref" >> "$GITHUB_OUTPUT"
+
+  tc_local=$(make -s toolchain-image) || die "make -s toolchain-image failed"
+  tc_path="$repo/toolchain"
+  tc_tag="${tc_local##*:}"
+  d=$(ghcr_digest "$tc_path" "$tc_tag-main")
+  [ -n "$d" ] || d=$(ghcr_digest "$tc_path" "$tc_tag")
+  if [ -z "$d" ]; then
+    make docker-build-toolchain "$@" >&2
+    echo "toolchain_ref=$(push_copy "$tc_local" "$base/toolchain:$tc_tag")" >> "$GITHUB_OUTPUT"
+  else
+    echo "toolchain_ref=$base/toolchain@$d" >> "$GITHUB_OUTPUT"
+  fi
+
+  mc_local=$(scripts/in-toolchain-image.sh --modcache-image) || die "the module cache key failed"
+  mc_ref="$base/modcache:${mc_local##*:}"
+  d=$(ghcr_digest "$repo/modcache" "${mc_local##*:}")
+  if [ -n "$d" ]; then
+    mc_ref="$base/modcache@$d"
+  else
+    go_image=$(sed -n 's/^GO_IMAGE=//p' scripts/tool-pins.sh)
+    [ -n "$go_image" ] || die "scripts/tool-pins.sh names no GO_IMAGE"
+    scripts/in-toolchain-image.sh --modcache-build "$go_image" >&2
+    mc_ref=$(push_copy "$mc_local" "$mc_ref")
+  fi
+  echo "ci-image-cache: module cache copy $mc_ref (key ${mc_local##*:})"
+  echo "modcache_ref=$mc_ref" >> "$GITHUB_OUTPUT"
+}
+
+case ${1:-} in
+  pull-ref) shift; pull_ref "${1:-}" "${2:-}"; exit 0 ;;
+  handover) shift; handover "$@"; exit 0 ;;
+esac
 
 # v5: the github.com path, ghcr.io under the repository. It exits; the forge
 # path below never runs on github.com.

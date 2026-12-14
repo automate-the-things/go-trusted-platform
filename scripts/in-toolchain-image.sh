@@ -88,13 +88,20 @@
 set -euo pipefail
 
 modcache_only=
-if [ "${1:-}" = --modcache-volume ]; then
-  modcache_only=1
-  shift
+case ${1:-} in
+  --modcache-volume) modcache_only=volume; shift ;;
+  --modcache-build) modcache_only=build; shift ;;
+  --modcache-image) modcache_only=image; shift ;;
+esac
+if [ "$modcache_only" = image ]; then
+  [ "$#" -eq 0 ] || { echo "usage: $0 --modcache-image" >&2; exit 2; }
+  set -- -
 fi
 if [ "$#" -lt 1 ] || { [ -z "$modcache_only" ] && [ "$#" -lt 2 ]; }; then
   echo "usage: $0 <image> <command...>" >&2
   echo "       $0 --modcache-volume <image>" >&2
+  echo "       $0 --modcache-build <image>" >&2
+  echo "       $0 --modcache-image" >&2
   exit 2
 fi
 image=$1
@@ -189,14 +196,18 @@ if [ "$network" = bridge ]; then
 fi
 
 modname="${name}-mod"
-cleanup() { docker rm -f -v "$name" "$modname" >/dev/null 2>&1 || true; }
+srcname="${name}-src"
+buildvol="${name}-build"
+cleanup() {
+  docker rm -f -v "$name" "$modname" "$srcname" >/dev/null 2>&1 || true
+  docker volume rm "$buildvol" >/dev/null 2>&1 || true
+}
 trap cleanup EXIT
 
-# modcache_volume: the module cache volume's name for this checkout (v6):
-# go-trusted-platform-ci-mod-<the first 16 hex of a sha256 over the contents
-# of go.sum, sdk/go/go.sum and every build/tools-src/*/go.sum, in sorted path
-# order>. A file that is missing is left out.
-modcache_volume() {
+# modcache_key: the first 16 hex of a sha256 over the contents of go.sum,
+# sdk/go/go.sum and every build/tools-src/*/go.sum, in sorted path order (v6).
+# A file that is missing is left out.
+modcache_key() {
   local f files=() sorted=() sum
   for f in go.sum sdk/go/go.sum build/tools-src/*/go.sum; do
     if [ -f "$f" ]; then files+=("$f"); fi
@@ -207,24 +218,28 @@ modcache_volume() {
   else
     sum=$(printf '' | sha256sum)
   fi
-  printf 'go-trusted-platform-ci-mod-%s\n' "${sum:0:16}"
+  printf '%s\n' "${sum:0:16}"
 }
 
-# modcache_populate <volume>: make sure the volume holds the module cache.
-# A volume with /gomodcache/.complete is used as it is. Otherwise one bridge
-# container of the same image, as root, downloads the modules of go.mod,
-# sdk/go and each build/tools-src module into it (only those files are copied
-# in), verifies them, opens the cache for reading by any uid and writes
-# .complete last. Concurrent populates of one volume are safe: the go command
-# locks the cache. A populate that fails leaves no .complete and exits here.
-modcache_populate() {
-  local vol=$1 margs v fill
-  if docker volume inspect "$vol" >/dev/null 2>&1 &&
-    docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
-      -v "$vol:/gomodcache:ro" --entrypoint test "$image" -f /gomodcache/.complete; then
-    return 0
-  fi
-  echo "in-toolchain-image: populating module cache volume $vol" >&2
+# modcache_volume: the module cache volume's name for this checkout (v6).
+modcache_volume() { printf 'go-trusted-platform-ci-mod-%s\n' "$(modcache_key)"; }
+
+# modcache_image: the module cache image's tag for this checkout (v7), keyed
+# as the volume.
+modcache_image() { printf 'go-trusted-platform-modcache:%s\n' "$(modcache_key)"; }
+
+# modcache_build <image tag>: build this checkout's module cache image (v7),
+# FROM-scratch-like, with the cache at /gomodcache. One bridge container of
+# the toolchain image, as root, downloads the modules of go.mod, sdk/go and
+# each build/tools-src module into a scratch volume (only those files are
+# copied in) with the GOPROXY chain below and the forge credentials; the
+# volume's /gomodcache is then imported as the image. CI runs it once per
+# go.sum set, in the hosted toolchain job (scripts/ci-image-cache.sh
+# handover), which publishes the image; a workstation runs it on its first
+# cold volume. A pool job never does: it reaches no module proxy.
+modcache_build() {
+  local img=$1 margs v fill c
+  echo "in-toolchain-image: building module cache image $img from the module proxy" >&2
   margs=(
     --name "$modname"
     --init
@@ -242,27 +257,110 @@ modcache_populate() {
     --env GOMAXPROCS="$gomaxprocs"
     --env GOMODCACHE=/gomodcache
     --env GOFLAGS=-mod=readonly
-    --env "GOPROXY=${DEVCACHE_GOPROXY:+$DEVCACHE_GOPROXY|}https://proxy.golang.org"
-    -v "$vol:/gomodcache"
+    --env "GOPROXY=${DEVCACHE_GOPROXY:+$DEVCACHE_GOPROXY|}${GOPROXY:-https://proxy.golang.org}"
+    -v "$buildvol:/gomodcache"
   )
   if [ -n "$cgroup_parent" ]; then margs+=(--cgroup-parent "$cgroup_parent"); fi
   for v in GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
     if [ -n "${!v:-}" ]; then margs+=(--env "$v"); fi
   done
   # shellcheck disable=SC2016 # expands in the container, not here
-  fill='set -eu; go mod download; go mod verify; (cd sdk/go && go mod download && go mod verify); for d in build/tools-src/*/; do (cd "$d" && go mod download); done; chmod -R a+rX /gomodcache; touch /gomodcache/.complete'
-  if ! { docker volume create "$vol" >/dev/null &&
+  fill='set -eu; go mod download; go mod verify; (cd sdk/go && go mod download && go mod verify); for d in build/tools-src/*/; do (cd "$d" && go mod download); done; chmod -R a+rX /gomodcache'
+  if ! { docker volume create "$buildvol" >/dev/null &&
     docker create "${margs[@]}" "$image" sh -c "$fill" >/dev/null &&
     tar -C "$PWD" --owner=0 --group=0 --numeric-owner -cf - \
       go.mod go.sum sdk/go/go.mod sdk/go/go.sum build/tools-src |
     docker cp -a - "$modname:/src" &&
       docker start -a "$modname" >&2; }; then
-    echo "in-toolchain-image: module cache volume $vol: populate failed" >&2
+    echo "in-toolchain-image: module cache image $img: download failed" >&2
     exit 1
   fi
-  docker rm -f -v "$modname" >/dev/null 2>&1 || true
+  if ! { c=$(docker create -v "$buildvol:/gomodcache" "$image" true) &&
+    docker cp "$c:/gomodcache" - | docker import - "$img" >/dev/null; }; then
+    echo "in-toolchain-image: module cache image $img: import failed" >&2
+    exit 1
+  fi
+  docker rm -f -v "$c" "$modname" >/dev/null 2>&1 || true
+  docker volume rm "$buildvol" >/dev/null 2>&1 || true
 }
 
+# modcache_populate <volume>: make sure the volume holds the module cache.
+# A volume with /gomodcache/.complete is used as it is. Otherwise it is filled
+# from this host's module cache image, `modcache_image` (v7, #3134): in CI the
+# run's handed-over copy, which a job pulls with scripts/ci-image-cache.sh
+# pull-ref before its first stage; with no network, as root, the image's
+# /gomodcache is unpacked into the volume, `go mod verify` checks it against
+# go.sum and sdk/go/go.sum with the module proxy off, the cache is opened for
+# reading by any uid and .complete is written last. In CI (CI set) a missing
+# image fails here naming the key: no populate reaches a module proxy. Outside
+# CI a missing image is built first (modcache_build). A populate that fails
+# leaves no .complete and exits here.
+modcache_populate() {
+  local vol=$1 img vargs verify
+  if docker volume inspect "$vol" >/dev/null 2>&1 &&
+    docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
+      -v "$vol:/gomodcache:ro" --entrypoint test "$image" -f /gomodcache/.complete; then
+    return 0
+  fi
+  img=$(modcache_image)
+  if ! docker image inspect "$img" >/dev/null 2>&1; then
+    if [ -n "${CI:-}" ]; then
+      echo "in-toolchain-image: module cache key $(modcache_key): $img is not on this host; CI fills $vol only from the run's handed-over copy (scripts/ci-image-cache.sh pull-ref), never from a module proxy" >&2
+      exit 1
+    fi
+    modcache_build "$img"
+  fi
+  echo "in-toolchain-image: populating module cache volume $vol from $img (this host's copy, no network)" >&2
+  vargs=(
+    --init
+    --cap-drop ALL
+    --security-opt no-new-privileges:true
+    --pids-limit 16384
+    --memory "$memory"
+    --memory-swap "$memory"
+    --ulimit nofile=65536:65536
+    --tmpfs "/tmp:rw,exec,nosuid,nodev,size=3g,mode=1777"
+    --network none
+    --user 0:0
+    --env HOME=/tmp
+    --env GOMAXPROCS="$gomaxprocs"
+    --env GOMODCACHE=/gomodcache
+    --env GOFLAGS=-mod=readonly
+    --env GOPROXY=off
+    -v "$vol:/gomodcache"
+  )
+  if [ -n "$cgroup_parent" ]; then vargs+=(--cgroup-parent "$cgroup_parent"); fi
+  # shellcheck disable=SC2016 # expands in the container, not here
+  verify='set -eu; go mod verify; (cd sdk/go && go mod verify); chmod -R a+rX /gomodcache; touch /gomodcache/.complete'
+  if ! { docker volume create "$vol" >/dev/null &&
+    docker create --name "$srcname" "$img" /none >/dev/null &&
+    docker cp "$srcname:/gomodcache" - |
+    docker run -i --rm "${vargs[@]}" --entrypoint tar "$image" \
+      -xf - -C / --no-same-owner --delay-directory-restore &&
+    docker create --name "$modname" --workdir /src "${vargs[@]}" "$image" sh -c "$verify" >/dev/null &&
+    tar -C "$PWD" --owner=0 --group=0 --numeric-owner -cf - \
+      go.mod go.sum sdk/go/go.mod sdk/go/go.sum |
+    docker cp -a - "$modname:/src" &&
+      docker start -a "$modname" >&2; }; then
+    echo "in-toolchain-image: module cache volume $vol: populate from $img failed" >&2
+    exit 1
+  fi
+  docker rm -f -v "$srcname" "$modname" >/dev/null 2>&1 || true
+}
+
+if [ "$modcache_only" = image ]; then
+  # The module cache image's tag on stdout, for scripts/ci-image-cache.sh.
+  modcache_image
+  exit 0
+fi
+if [ "$modcache_only" = build ]; then
+  # The hosted toolchain job (scripts/ci-image-cache.sh handover): build the
+  # module cache image unless the daemon holds it; its tag on stdout.
+  modimg=$(modcache_image)
+  if ! docker image inspect "$modimg" >/dev/null 2>&1; then modcache_build "$modimg"; fi
+  printf '%s\n' "$modimg"
+  exit 0
+fi
 if [ -n "$modcache_only" ]; then
   # The volume's name on stdout, for compose.yaml's toolchain service.
   modvol=$(modcache_volume)

@@ -1,0 +1,41 @@
+# go-trusted-platform toolchain tools image (#3134): govulncheck and trivy,
+# at the versions scripts/tool-pins.sh pins, in /out of a FROM scratch image.
+#
+# The only build that reaches the internet for a tool binary: `go install`
+# of govulncheck through GO_BUILD_PROXY and the trivy release tarball from
+# github.com, checked against its pinned sha256. The image is content
+# addressed: `make -s tools-image` is go-trusted-platform-tools:<the first 16
+# hex of a sha256 over this file and scripts/tool-pins.sh>. CI builds and
+# publishes it once, in the hosted `toolchain` job (scripts/ci-image-cache.sh
+# handover), and every other job pulls that copy. The devcontainer
+# Dockerfile's toolchain stage takes the binaries from it through
+# `COPY --from=tools-bin`, a named build context `make docker-build-toolchain`
+# extracts from this image (`make tools-out`), so no stage the toolchain
+# target builds fetches anything from github.com.
+
+ARG GO_IMAGE
+ARG GO_BUILD_PROXY=https://proxy.golang.org,direct
+
+FROM ${GO_IMAGE} AS fetch
+ARG GO_BUILD_PROXY
+ARG TARGETARCH
+ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOPROXY=${GO_BUILD_PROXY} GOBIN=/out
+COPY scripts/tool-pins.sh /tmp/tool-pins.sh
+RUN set -eu; \
+    . /tmp/tool-pins.sh; \
+    go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) arch=64bit; sum="${TRIVY_SHA256_LINUX_AMD64}" ;; \
+      arm64) arch=ARM64; sum="${TRIVY_SHA256_LINUX_ARM64}" ;; \
+      *) echo "no trivy pin for ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    v="${TRIVY_VERSION#v}"; \
+    f="trivy_${v}_Linux-${arch}.tar.gz"; \
+    curl -fsSL --retry 12 --retry-delay 20 --retry-max-time 300 -o "/tmp/${f}" "https://github.com/aquasecurity/trivy/releases/download/${TRIVY_VERSION}/${f}"; \
+    echo "${sum}  /tmp/${f}" > /tmp/trivy.sha256; \
+    sha256sum -c /tmp/trivy.sha256; \
+    tar -xzf "/tmp/${f}" -C /out trivy; \
+    rm -f "/tmp/${f}"
+
+FROM scratch
+COPY --from=fetch /out/ /out/

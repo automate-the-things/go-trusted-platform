@@ -2312,11 +2312,23 @@ DEVCONTAINER_WAIT_FOR := source /workspace/build/docker/devcontainer/wait-for.sh
 # change to the Dockerfile, a pin or a module list builds a new tag and an
 # unchanged tree reuses the old one. Recursive (=) so the hash runs only when a
 # target needs it.
-TOOLCHAIN_INPUTS := $(DEVCONTAINER_DOCKERFILE) scripts/tool-pins.sh \
+TOOLCHAIN_INPUTS := $(DEVCONTAINER_DOCKERFILE) $(TOOLS_DOCKERFILE) scripts/tool-pins.sh \
 	go.mod go.sum sdk/go/go.mod sdk/go/go.sum \
 	$(wildcard build/tools-src/*/go.mod build/tools-src/*/go.sum)
 TOOLCHAIN_TAG = $(shell cat $(TOOLCHAIN_INPUTS) | sha256sum | cut -c1-16)
 TOOLCHAIN_IMAGE = go-trusted-platform-toolchain:$(TOOLCHAIN_TAG)
+
+# The tools image (#3134): govulncheck and trivy at the scripts/tool-pins.sh
+# pins, in /out of a FROM scratch image, content addressed by its Dockerfile
+# and the pin file. The toolchain stage copies them from TOOLS_OUT, the image's
+# /out extracted to a directory, passed as the named build context tools-bin.
+# CI's hosted toolchain job builds and publishes it once; every other job
+# pulls that copy (scripts/ci-image-cache.sh), so docker-build-tools finds it
+# in the daemon and builds nothing.
+TOOLS_DOCKERFILE := build/docker/devcontainer/Dockerfile.tools
+TOOLS_TAG = $(shell cat $(TOOLS_DOCKERFILE) scripts/tool-pins.sh | sha256sum | cut -c1-16)
+TOOLS_IMAGE = go-trusted-platform-tools:$(TOOLS_TAG)
+TOOLS_OUT = $(or $(TMPDIR),/tmp)/go-trusted-platform-tools-$(TOOLS_TAG)
 
 # The integration image and the compose project `make integration-test` uses.
 # CI passes per-run values.
@@ -2413,8 +2425,35 @@ docker-build-integration:
 		--target integration -t $(IT_IMAGE) .
 
 ## docker-build-toolchain: Build the toolchain image as $(TOOLCHAIN_IMAGE)
-docker-build-toolchain:
-	$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --target toolchain -t $(TOOLCHAIN_IMAGE) .
+## It copies govulncheck and trivy from $(TOOLS_IMAGE) (docker-build-tools).
+docker-build-toolchain: tools-out
+	$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --build-context tools-bin=$(TOOLS_OUT) \
+		--target toolchain -t $(TOOLCHAIN_IMAGE) .
+
+.PHONY: docker-build-tools tools-out tools-image
+## docker-build-tools: Build the tools image as $(TOOLS_IMAGE), unless the daemon holds it
+docker-build-tools:
+	@if docker image inspect $(TOOLS_IMAGE) >/dev/null 2>&1; then \
+		echo "docker-build-tools: the daemon holds $(TOOLS_IMAGE); no build"; \
+	else \
+		DOCKER_BUILDKIT=1 docker build --build-arg GO_IMAGE=$(GO_IMAGE) \
+			$(if $(GO_BUILD_PROXY),--build-arg "GO_BUILD_PROXY=$(GO_BUILD_PROXY)") \
+			-f $(TOOLS_DOCKERFILE) -t $(TOOLS_IMAGE) . ; \
+	fi
+
+# tools-out: $(TOOLS_IMAGE)'s /out in $(TOOLS_OUT), the toolchain build's
+# tools-bin context. A directory works with every BuildKit driver; an image in
+# the daemon is invisible to a docker-container builder.
+tools-out: docker-build-tools
+	@set -e; rm -rf $(TOOLS_OUT) $(TOOLS_OUT).tmp; mkdir -p $(TOOLS_OUT).tmp; \
+	c=$$(docker create $(TOOLS_IMAGE) /out/trivy); \
+	trap 'docker rm -f $$c >/dev/null 2>&1 || true' EXIT; \
+	docker cp $$c:/out/. $(TOOLS_OUT).tmp; \
+	mv $(TOOLS_OUT).tmp $(TOOLS_OUT)
+
+## tools-image: Print the tools image tag (CI reads it with make -s)
+tools-image:
+	@echo $(TOOLS_IMAGE)
 
 # IT_WARM_CACHE=0 makes docker-build-it skip the warm build cache: it builds
 # the integration stage, so a suite run compiles from an empty /gocache.

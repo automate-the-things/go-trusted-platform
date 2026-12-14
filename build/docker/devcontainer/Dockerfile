@@ -1,8 +1,12 @@
 # go-trusted-platform devcontainer: one Dockerfile, the shipped stages built
 # FROM base-os (handbook devcontainer.md §1).
 #
-#   tools        build-only: govulncheck and trivy, built or downloaded into /out;
-#                swag (integration only) into /out-integration
+#   tools        build-only: swag (integration only) into /out-integration.
+#                govulncheck and trivy are not built here: the toolchain stage
+#                copies them from the named build context tools-bin, the /out
+#                of the content-addressed tools image Dockerfile.tools builds
+#                (#3134), so no stage the toolchain target builds fetches
+#                anything from github.com
 #   modules      build-only: the module caches of the root module, sdk/go and
 #                the build/tools-src tool modules, fetched with the forge
 #                credentials
@@ -53,7 +57,6 @@ FROM ${GO_IMAGE} AS tools
 ARG GO_BUILD_PROXY
 ARG TARGETARCH
 ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOPROXY=${GO_BUILD_PROXY} GOBIN=/out
-COPY scripts/tool-pins.sh /tmp/tool-pins.sh
 # swag builds from its build/tools-src module: `go install swag@version` would
 # link the stale dependencies swag's own go.mod requires, which the image's
 # trivy gate reports (#933). golangci-lint, actionlint and gosec are not here:
@@ -61,22 +64,8 @@ COPY scripts/tool-pins.sh /tmp/tool-pins.sh
 # modules stage downloads.
 COPY build/tools-src/swag/ /tmp/tools-src/swag/
 RUN set -eu; \
-    . /tmp/tool-pins.sh; \
-    go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"; \
     go build -C /tmp/tools-src/swag -mod=readonly -trimpath \
-      -o /out-integration/swag github.com/swaggo/swag/cmd/swag; \
-    case "${TARGETARCH:-amd64}" in \
-      amd64) arch=64bit; sum="${TRIVY_SHA256_LINUX_AMD64}" ;; \
-      arm64) arch=ARM64; sum="${TRIVY_SHA256_LINUX_ARM64}" ;; \
-      *) echo "no trivy pin for ${TARGETARCH}" >&2; exit 1 ;; \
-    esac; \
-    v="${TRIVY_VERSION#v}"; \
-    f="trivy_${v}_Linux-${arch}.tar.gz"; \
-    curl -fsSL --retry 12 --retry-delay 20 --retry-max-time 300 -o "/tmp/${f}" "https://github.com/aquasecurity/trivy/releases/download/${TRIVY_VERSION}/${f}"; \
-    echo "${sum}  /tmp/${f}" > /tmp/trivy.sha256; \
-    sha256sum -c /tmp/trivy.sha256; \
-    tar -xzf "/tmp/${f}" -C /out trivy; \
-    rm -f "/tmp/${f}"
+      -o /out-integration/swag github.com/swaggo/swag/cmd/swag
 
 # ---------------------------------------------------------------------------
 # github.com/jeremyhahn/* modules resolve from the forge through git, which the
@@ -205,7 +194,10 @@ RUN set -eu; \
     apt-get install -y --no-install-recommends bash curl jq shellcheck; \
     rm -rf /var/lib/apt/lists/*; \
     git config --system --add safe.directory '*'
-COPY --from=tools /out/ /usr/local/bin/
+# govulncheck and trivy from the tools image (Dockerfile.tools, #3134): the
+# named build context tools-bin is its /out, which `make docker-build-toolchain`
+# passes (--build-context tools-bin=<dir>). A build without it fails here.
+COPY --from=tools-bin / /usr/local/bin/
 WORKDIR /src
 USER dev:dev
 
