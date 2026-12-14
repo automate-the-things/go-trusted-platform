@@ -326,12 +326,11 @@ func TestLeaseStore_SweepReadsTheExpiryIndex(t *testing.T) {
 	assert.Equal(t, []string{entityTypeLease + "." + indexExpiresAtKey}, spy.scanned)
 }
 
-
 func TestExpiryKey_OrdersAsBytesAsItDoesAsNumbers(t *testing.T) {
 	times := []time.Time{
-		time.Time{},       // before 1970: key zero
-		time.Unix(0, 0),   // key zero
-		time.Unix(9, 0),   // one digit
+		time.Time{},     // before 1970: key zero
+		time.Unix(0, 0), // key zero
+		time.Unix(9, 0), // one digit
 		time.Unix(999_999_999, 0),
 		time.Unix(1_000_000_000, 0), // one more digit unpadded
 		testNow,

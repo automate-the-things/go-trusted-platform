@@ -106,7 +106,6 @@ func TestListTenant_SortsByTheSortField(t *testing.T) {
 	assert.Equal(t, []string{"d-a", "d-b", "d-c"}, devices)
 }
 
-
 func TestListTenant_OrdersTheWholeListAcrossPages(t *testing.T) {
 	saved := listPageSize
 	listPageSize = 2
