@@ -16,6 +16,20 @@ package container.builtin.image_signature
 
 import rego.v1
 
+# The shared engine reads allow and violations: allow holds when no deny
+# fires, and each deny and warn message is a violation.
+default allow := false
+
+allow if count(deny) == 0
+
+violations contains {"rule": "deny", "message": msg, "severity": "error"} if {
+    some msg in deny
+}
+
+violations contains {"rule": "warn", "message": msg, "severity": "warning"} if {
+    some msg in warn
+}
+
 # deny if image signature is required by device profile but not verified
 deny contains msg if {
     input.device_profile.require_signed_images == true

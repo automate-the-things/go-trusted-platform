@@ -184,9 +184,13 @@ var (
 	// ErrOrchestratorClosed is returned when operations are attempted on a closed orchestrator.
 	ErrOrchestratorClosed = errors.New("orchestrator closed")
 
-	// ErrOPANotBuilt is returned by the OPA engine of a build without the
-	// opa build tag.
+	// ErrOPANotBuilt is what the evaluator returns when the OPA engine
+	// reports opa.ErrOPANotBuilt: the binary is built without the opa tag.
 	ErrOPANotBuilt = errors.New("OPA policy engine not built: rebuild with the opa build tag")
+
+	// ErrPolicyEngineNotInitialized is returned by NewContainerPolicyEvaluator
+	// given no OPA engine or one that is not initialized.
+	ErrPolicyEngineNotInitialized = errors.New("policy engine not initialized")
 
 	// ErrPodmanNotAvailable is returned when podman is not available on the system.
 	ErrPodmanNotAvailable = errors.New("podman not available")

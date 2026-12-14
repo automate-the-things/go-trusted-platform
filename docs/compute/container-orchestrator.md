@@ -831,10 +831,8 @@ pkg/compute/container/
 ├── exec.go                 # Container exec
 ├── attestation.go          # Event-log attestation (PCR 14 aggregate)
 ├── measurement_log.go      # Per-container measurement tracking
-├── policy.go               # OPA policy evaluation
-├── opa_engine.go           # OPA engine
-├── policy_loader.go        # Multi-source policy loading
-├── policies/               # Built-in .rego policies
+├── policy.go               # Policy evaluation on the shared pkg/policy/opa engine
+├── policy_loader.go        # Custom policy loading (directory, remote)
 ├── image.go                # Image signing/verification
 ├── network.go              # SDN/OVS/OpenFlow/VLAN integration
 ├── service.go              # Service file generation

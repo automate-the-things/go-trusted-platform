@@ -16,6 +16,20 @@ package container.builtin.resource_limits
 
 import rego.v1
 
+# The shared engine reads allow and violations: allow holds when no deny
+# fires, and each deny and warn message is a violation.
+default allow := false
+
+allow if count(deny) == 0
+
+violations contains {"rule": "deny", "message": msg, "severity": "error"} if {
+    some msg in deny
+}
+
+violations contains {"rule": "warn", "message": msg, "severity": "warning"} if {
+    some msg in warn
+}
+
 # Default resource limits (in bytes for memory, cores for CPU)
 default_max_memory_bytes := 8589934592  # 8GB
 default_max_cpu_cores := 4.0
@@ -50,7 +64,7 @@ deny contains msg if {
     input.device_profile != null
     input.device_profile.max_cpu_limit > 0
     input.container.resources.cpu_limit > input.device_profile.max_cpu_limit
-    msg := sprintf("CPU limit %.2f cores exceeds maximum %.2f cores", [
+    msg := sprintf("CPU limit %v cores exceeds maximum %v cores", [
         input.container.resources.cpu_limit,
         input.device_profile.max_cpu_limit
     ])
@@ -72,7 +86,7 @@ deny contains msg if {
     input.container.resources.has_cpu_limit
     input.device_profile == null
     input.container.resources.cpu_limit > default_max_cpu_cores
-    msg := sprintf("CPU limit %.2f cores exceeds default maximum %.2f cores", [
+    msg := sprintf("CPU limit %v cores exceeds default maximum %v cores", [
         input.container.resources.cpu_limit,
         default_max_cpu_cores
     ])

@@ -212,9 +212,17 @@ other model, `diskless`, is unchanged.
   A command that fails is answered with an NBD error code. Only a malformed
   request (a bad magic or a truncated payload) closes the connection.
 
-The node's negotiation (`nbd.Attach`), its `platform_nbd_server` reader
-(`nbd.ServerFromCmdline`) and its client configuration (`nbd.NewClientConfig`)
-are built in the same package. So is the installer's `nbd` target, which
+The node's `platform_nbd_server` reader (`nbd.ServerFromCmdline`) is built in
+the same package, beside a TLS client (`nbd.Attach`, `nbd.NewClientConfig`)
+that the node no longer uses. The installer row (#1695) changed the node's
+attach to plain kernel NBD inside the SDN overlay: `platform-initrd` brings up
+the provisioning network, enrols with enroll-01, fetches its device
+configuration, brings up the kernel WireGuard tunnel from it and only then
+attaches the export from the server's overlay address
+(`initrd.AttachNBDOverlay`,
+[installer engineering](../installer/engineering.md#the-overlay-attach)).
+Serving plain NBD on the overlay address, in place of the TLS handshake and
+IDevID client authentication above, is this row's open half. Built too is the installer's `nbd` target, which
 installs the node onto its attached export, with the sealed key and PCR banks
 in the export's metadata partition
 ([installer engineering](../installer/engineering.md#the-nbd-metadata-area)).
@@ -222,7 +230,9 @@ Once that partition holds the UKI, the node's device script boots it
 instead of the installer: the container reads it straight from the volume file
 and serves it at `/boot/uki/{mac}.efi`
 ([engineering](engineering.md#the-diskless-nbd-runtime-path)).
-The attach itself, in `platform-initrd`, is **Planned**; see
+The attach in `platform-initrd` is built but stops at its enroll-01 step, before
+the overlay, until the enrollment client and the device configuration source
+are wired at boot; see
 [installer architecture](../installer/architecture.md#2-the-shape-chosen).
 The container's listen address, volume directory, volume size, platform CA
 bundle and server certificate come from its configuration (pxeboot flags,

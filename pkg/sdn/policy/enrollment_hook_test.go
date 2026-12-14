@@ -1387,7 +1387,7 @@ func TestSDNEnrollmentHook_ReinstateActivation_RetryWithoutReenrollment(t *testi
 func TestPrecheckActivation_MalformedZoneExtension_FailsClosed(t *testing.T) {
 	zones, err := zone.Resolve(nil)
 	require.NoError(t, err)
-	extractor := NewX509PolicyExtractor(WithPolicyExtractorZones(zones))
+	extractor := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()), WithPolicyExtractorZones(zones))
 
 	mockEngine := &MockPolicyEngine{}
 	hook, err := NewSDNEnrollmentHook(SDNEnrollmentHookConfig{
@@ -1999,7 +1999,7 @@ func TestSDNEnrollmentHook_ActivateDevice_PortBinderError(t *testing.T) {
 func TestActivateDevice_ZoneMismatch_RealEngineNoZoneFlowManager(t *testing.T) {
 	zones, err := zone.Resolve(nil)
 	require.NoError(t, err)
-	extractor := NewX509PolicyExtractor(WithPolicyExtractorZones(zones))
+	extractor := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()), WithPolicyExtractorZones(zones))
 
 	certWithZone := func(t *testing.T, zoneName string) *x509.Certificate {
 		t.Helper()
@@ -2024,6 +2024,7 @@ func TestActivateDevice_ZoneMismatch_RealEngineNoZoneFlowManager(t *testing.T) {
 	newRealEngineHook := func(t *testing.T) (*SDNEnrollmentHook, *Engine) {
 		t.Helper()
 		engine, err := NewEngine(Config{
+			Decider:        testPortDecider(),
 			BridgeName:     "br0",
 			FlowController: newMockFlowController(),
 			// No ZoneFlowManager: the VLAN-direct fallback is in force.
@@ -2171,7 +2172,7 @@ func TestActivateDevice_ZoneMismatch_RealEngineNoZoneFlowManager(t *testing.T) {
 func TestActivateDevice_QuarantineStateFailure_IsIndeterminate(t *testing.T) {
 	zones, err := zone.Resolve(nil)
 	require.NoError(t, err)
-	extractor := NewX509PolicyExtractor(WithPolicyExtractorZones(zones))
+	extractor := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()), WithPolicyExtractorZones(zones))
 
 	ext, err := quicbaasca.CreateNetworkZoneExtension("trusted")
 	require.NoError(t, err)
@@ -2242,7 +2243,7 @@ func TestBuildPortPolicy_ZoneCrossCheck(t *testing.T) {
 	zones, err := zone.Resolve(nil)
 	require.NoError(t, err)
 
-	extractor := NewX509PolicyExtractor(WithPolicyExtractorZones(zones))
+	extractor := NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()), WithPolicyExtractorZones(zones))
 
 	buildHook := func(t *testing.T) *SDNEnrollmentHook {
 		t.Helper()
