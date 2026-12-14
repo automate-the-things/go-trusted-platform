@@ -472,6 +472,7 @@ failed to find config: <reason>`.
 | `--clear-tls-server-name` | bool | `false` | **`update` only.** Clears the stored TLS server name, so the collector verifies nodes against their own FQDN again (§3.3). Mutually exclusive with `--tls-server-name` |
 | `--dice-device-id` | string | | Hex DICE device identifier (1 to 64 bytes) the registry resolves this profile by (`docs/firmware/avr-attestation.md`); lookups match it case-insensitively. An update that omits it keeps the stored value |
 | `--golden-fw-hash` | string | | Hex golden firmware hash (`FWHash`, exactly 32 bytes) the device is expected to measure. An update that omits it keeps the stored value |
+| `--device-class` | string | | MCU device class the profile enrolls as: `avr`, `rp2350`, `esp32-c6`, `nrf54l15` or `stm32h5` (exact, lower case); empty means the profile is not an MCU device. Any other value is refused (`InvalidArgument`). An update that omits it keeps the stored value, and unassigning the DICE device id keeps the class |
 | `--match-mac-prefix` | string | | Match rule: MAC address prefix (e.g. `52:54:00`) |
 | `--match-serial-prefix` | string | | Match rule: serial number prefix |
 | `--match-model` | string | | Match rule: exact device model |

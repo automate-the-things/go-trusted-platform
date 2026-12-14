@@ -21,8 +21,8 @@ import (
 func TestPacketAddresses(t *testing.T) {
 	v4 := make([]byte, 20)
 	v4[0] = 0x45
-	copy(v4[12:16], []byte{10, 9, 0, 23})
-	copy(v4[16:20], []byte{192, 168, 1, 5})
+	copy(v4[12:16], []byte{192, 0, 2, 23})
+	copy(v4[16:20], []byte{198, 51, 100, 5})
 	v6 := make([]byte, 40)
 	v6[0] = 0x60
 	copy(v6[8:24], netip.MustParseAddr("fd00:9::17").AsSlice())
@@ -33,7 +33,7 @@ func TestPacketAddresses(t *testing.T) {
 		ok       bool
 		src, dst string
 	}{
-		"ipv4":            {v4, true, "10.9.0.23", "192.168.1.5"},
+		"ipv4":            {v4, true, "192.0.2.23", "198.51.100.5"},
 		"ipv6":            {v6, true, "fd00:9::17", "fd00:1::5"},
 		"empty":           {nil, false, "", ""},
 		"short ipv4":      {v4[:19], false, "", ""},
@@ -58,10 +58,10 @@ func TestPacketAddresses(t *testing.T) {
 
 func TestPrefixRange(t *testing.T) {
 	cases := map[string]struct{ prefix, start, end string }{
-		"ipv4 host":    {"10.9.0.23/32", "10.9.0.23", "10.9.0.23"},
-		"ipv4 /24":     {"10.9.0.0/24", "10.9.0.0", "10.9.0.255"},
+		"ipv4 host":    {"192.0.2.23/32", "192.0.2.23", "192.0.2.23"},
+		"ipv4 /24":     {"192.0.2.0/24", "192.0.2.0", "192.0.2.255"},
 		"ipv4 /23":     {"10.9.0.0/23", "10.9.0.0", "10.9.1.255"},
-		"ipv4 unmaskd": {"10.9.0.23/24", "10.9.0.0", "10.9.0.255"},
+		"ipv4 unmaskd": {"192.0.2.23/24", "192.0.2.0", "192.0.2.255"},
 		"ipv4 /0":      {"0.0.0.0/0", "0.0.0.0", "255.255.255.255"},
 		"ipv6 host":    {"fd00:9::17/128", "fd00:9::17", "fd00:9::17"},
 		"ipv6 /64":     {"fd00:9::/64", "fd00:9::", "fd00:9::ffff:ffff:ffff:ffff"},
@@ -77,7 +77,7 @@ func TestPrefixRange(t *testing.T) {
 }
 
 func TestAllowedSource(t *testing.T) {
-	leased := netip.MustParseAddr("10.9.0.23")
+	leased := netip.MustParseAddr("192.0.2.23")
 	v4 := func(src string) []byte {
 		pkt := make([]byte, 20)
 		pkt[0] = 0x45
@@ -88,9 +88,9 @@ func TestAllowedSource(t *testing.T) {
 		pkt  []byte
 		want bool
 	}{
-		"leased address": {v4("10.9.0.23"), true},
-		"another lease":  {v4("10.9.0.24"), false},
-		"off pool":       {v4("192.168.1.5"), false},
+		"leased address": {v4("192.0.2.23"), true},
+		"another lease":  {v4("192.0.2.24"), false},
+		"off pool":       {v4("198.51.100.5"), false},
 		"unparsable":     {[]byte{0x45, 0x00}, false},
 		"empty":          {nil, false},
 	}

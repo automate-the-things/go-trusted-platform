@@ -61,9 +61,13 @@ var codeReviewGateJobs = []string{"review", "gate", "norunner"}
 // no-code (REVIEWED_PATHS, CONFIG_ONLY_EXCLUDE), without which the gate fails;
 // since v5.19.0 the sensitive-path tests and the head approval
 // (SENSITIVE_REPO_SH, HEAD_APPROVAL_JQ, SENSITIVE_PATHS, SENSITIVE_WORDS,
-// SENSITIVE_PARTS, TENANT_APPROVER_ID).
+// SENSITIVE_PARTS, TENANT_APPROVER_ID); since v5.20.0 the status comment
+// (CR_NOTICE_SH, which norunner evals), since v5.20.1 the skip causes both
+// gates eval (CR_SKIP_SH) and the fallback-marker reader norunner evals
+// (CR_FALLBACK_SH).
 var codeReviewGateWorkflowEnv = []string{"NON_CODE_PATHS", "ROW_BRANCH", "FIX_BRANCH", "TRUSTED_AUTHORS", "TRUSTED_PR", "REVIEWED_PATHS", "CONFIG_ONLY_EXCLUDE",
-	"SENSITIVE_REPO_SH", "HEAD_APPROVAL_JQ", "SENSITIVE_PATHS", "SENSITIVE_WORDS", "SENSITIVE_PARTS", "TENANT_APPROVER_ID"}
+	"SENSITIVE_REPO_SH", "HEAD_APPROVAL_JQ", "SENSITIVE_PATHS", "SENSITIVE_WORDS", "SENSITIVE_PARTS", "TENANT_APPROVER_ID",
+	"CR_NOTICE_SH", "CR_SKIP_SH", "CR_FALLBACK_SH"}
 
 // codeReviewGateStepEnv is the env each gate job gives its step: the codex
 // and hosted gates read this run's scope and review results and the head
@@ -71,7 +75,7 @@ var codeReviewGateWorkflowEnv = []string{"NON_CODE_PATHS", "ROW_BRANCH", "FIX_BR
 var codeReviewGateStepEnv = map[string][]string{
 	"review":   {"HEAD_REF", "SCOPE_RESULT", "REVIEW_RESULT", "GH_API_TOKEN"},
 	"gate":     {"HEAD_REF", "SCOPE_RESULT", "REVIEW_RESULT", "GH_API_TOKEN"},
-	"norunner": {"GH_API_TOKEN", "EVENT_ACTION", "EVENT_LABEL", "DEFAULT_BRANCH"},
+	"norunner": {"GH_API_TOKEN", "EVENT_ACTION", "EVENT_LABEL", "DEFAULT_BRANCH", "ROUTE_REVIEWER", "SCOPE_RESULT", "SCOPE"},
 }
 
 // codeReviewGateMarkers is each gate job's live label read and verdict case.
@@ -412,6 +416,16 @@ func TestCodeReviewNorunnerRefusesAnApprovalOnOwnerHold(t *testing.T) {
 				"EVENT_ACTION=synchronize",
 				"EVENT_LABEL=",
 				"DEFAULT_BRANCH=main",
+				// v5.20.0: the review route (the runner job's outputs) and the
+				// scope job's result and outputs: a SPEC row code change, on
+				// the Codex route.
+				"ROUTE_REVIEWER=codex",
+				"ROUTE_CLAUDE_MODEL=claude-opus-5-5",
+				"ROUTE_CLAUDE_EFFORT=",
+				"ROUTE_ACCOUNT=",
+				"SCOPE_RESULT=success",
+				`SCOPE={"skip":"false","code":"true","row":"true","trusted":"true","deps":"false","config":"false"}`,
+				"GITHUB_REPOSITORY=o/r",
 				"FAKE_REVIEWS=",
 				"FAKE_LABELS=" + tc.labels,
 				"FAKE_FILES=" + tc.files,

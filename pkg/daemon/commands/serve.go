@@ -246,7 +246,11 @@ func daemonServerSANs(a *app.App) daemonSANs {
 // challenge types. Each challenge type (e.g., "http-01", "dns-01",
 // "enroll-01") is mapped to its corresponding verifier function that
 // performs the ACME challenge validation.
-func buildChallengeMap(challenges []string, ca tcgEnrollmentCA) map[string]quicbaassdk.ACMEChallengeVerifierFunc {
+//
+// device-attest-01 is registered only when it is listed and
+// newDeviceAttestVerifier is set; the verifier is built with deviceAttest,
+// the admission policy (allow-not-secure) of row #1095.
+func buildChallengeMap(challenges []string, ca tcgEnrollmentCA, deviceAttest v1.ACMEDeviceAttestConfig) map[string]quicbaassdk.ACMEChallengeVerifierFunc {
 	challengeMap := make(map[string]quicbaassdk.ACMEChallengeVerifierFunc)
 
 	for _, challengeType := range challenges {
@@ -269,11 +273,24 @@ func buildChallengeMap(challenges []string, ca tcgEnrollmentCA) map[string]quicb
 			challengeMap["endorse-01"] = func(resolver *net.Resolver, caInterface quicbaassdk.ACMECertificateAuthority, authzValue, challengePort, challengeToken, expectedKeyAuth string) error {
 				return quicbaassdk.ACMEVerifyEndorse01(resolver, authzValue, challengePort, challengeToken, expectedKeyAuth)
 			}
+		case "device-attest-01":
+			if newDeviceAttestVerifier != nil {
+				if _, done := challengeMap["device-attest-01"]; !done {
+					challengeMap["device-attest-01"] = newDeviceAttestVerifier(deviceAttest)
+				}
+			}
 		}
 	}
 
 	return challengeMap
 }
+
+// newDeviceAttestVerifier builds the ACME device-attest-01 verifier with the
+// admission policy of the web service. It stays nil until main adopts the
+// go-quicbaas SDK tag that carries the DICE evidence verifier (row #1095,
+// docs/plans/1095.md open question 1); while nil, device-attest-01 is not
+// registered. Tests swap it to observe the policy handed over.
+var newDeviceAttestVerifier func(policy v1.ACMEDeviceAttestConfig) quicbaassdk.ACMEChallengeVerifierFunc
 
 // =============================================================================
 // applyDaemonTLSIdentity
@@ -288,7 +305,10 @@ func buildChallengeMap(challenges []string, ca tcgEnrollmentCA) map[string]quicb
 // runs without attestation (Attest returns a typed error). OVS networking is
 // enabled only when the OVS socket was detected (ovsSocketPath non-empty),
 // mirroring the SDN service gating.
-func newComputeOrchestrator(logger *logging.Logger, a *app.App, ovsSocketPath string, vtpmSvc vtpm.VTPMService) (compute.Orchestrator, error) {
+// computeOrchestratorConfig builds the orchestrator configuration from the
+// app's `compute:` section. It starts no runtime, so tests can check what a
+// configuration yields.
+func computeOrchestratorConfig(a *app.App, ovsSocketPath string) *compute.OrchestratorConfig {
 	computeConfig := &compute.OrchestratorConfig{
 		Type:            compute.ComputeTypeContainer,
 		MaxInstances:    100,
@@ -311,7 +331,17 @@ func newComputeOrchestrator(logger *logging.Logger, a *app.App, ovsSocketPath st
 		computeConfig.AWS = a.ComputeConfig.AWS
 		computeConfig.GCP = a.ComputeConfig.GCP
 		computeConfig.Azure = a.ComputeConfig.Azure
+		// A configured work_dir replaces the system default, so a daemon
+		// that runs unprivileged keeps its compute state where it can write.
+		if a.ComputeConfig.WorkDir != "" {
+			computeConfig.WorkDir = a.ComputeConfig.WorkDir
+		}
 	}
+	return computeConfig
+}
+
+func newComputeOrchestrator(logger *logging.Logger, a *app.App, ovsSocketPath string, vtpmSvc vtpm.VTPMService) (compute.Orchestrator, error) {
+	computeConfig := computeOrchestratorConfig(a, ovsSocketPath)
 
 	// When the operator selects the local QEMU/VM provider, switch the
 	// orchestrator configuration to VM and fill the QEMU/OVMF fields the QEMU
@@ -1090,7 +1120,15 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 			baseRESTURI := strings.TrimSuffix(wsConfig.ACME.DirectoryURL, "/acme/directory")
 			logger.Info("ACME server enabled for webservice", "name", wsName, "directory", wsConfig.ACME.DirectoryURL, "baseURI", baseRESTURI)
 
-			challengeMap := buildChallengeMap(wsConfig.ACME.Challenges, App.CA)
+			if err := wsConfig.ACME.ValidateDeviceAttest(); err != nil {
+				return fmt.Errorf("webservice %s: %w", wsName, err)
+			}
+			if wsConfig.ACME.DeviceAttest.AllowNotSecure {
+				logger.Warn("ACME device-attest-01 admits notSecure (soft-rooted) DICE devices; use only on a dedicated bench instance",
+					"name", wsName)
+			}
+
+			challengeMap := buildChallengeMap(wsConfig.ACME.Challenges, App.CA, wsConfig.ACME.DeviceAttest)
 			logger.Info("ACME challenges configured", "count", len(challengeMap), "challenges", wsConfig.ACME.Challenges)
 
 			var internalDomain string
@@ -1187,8 +1225,10 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 		var pepClient restiam.PEPClient
 		if platformDaemon != nil {
 			if iamSvc := platformDaemon.IAMService(); iamSvc != nil {
-				if c := iamSvc.Client(); c != nil {
-					iamClient = restiam.NewQuicBaaSIAMAdapter(c)
+				if iamSvc.Client() != nil {
+					// The adapter states the configured backend
+					// (embedded or remote) for the capabilities report.
+					iamClient = daemon.NewIAMRESTAdapter(iamSvc)
 				}
 				if p := iamSvc.PEP(); p != nil {
 					pepClient = restiam.NewQuicBaaSPEPAdapter(p)
@@ -1276,6 +1316,7 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 			ServiceRegistry:           svcRegistry,
 			TPM:                       App.TPM,
 			WebServiceConfig:          wsConfig,
+			Provisioning:              App.Provisioning,
 			WebAuthnConfig:            webauthnConfig,
 			FIDO2SDKClient:            fido2SDK,
 			TenantID:                  App.TenantID,

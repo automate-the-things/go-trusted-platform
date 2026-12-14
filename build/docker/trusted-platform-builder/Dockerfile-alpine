@@ -8,7 +8,6 @@ ARG SRC_DIR=.
 ARG BUILD_DIR=/builder
 ARG ENTRY_POINT=build/docker/trusted-platform-builder/entrypoint.sh
 ARG OPENSSL_VERSION=openssl-3.4.1
-ARG WITH_WEB=false
 
 # Fixes hanging ARM64 builds using aarch64-binfmt-P
 ENV GOMAXPROCS=1
@@ -34,11 +33,7 @@ RUN apk update && \
         opensc \
         yubikey-manager \
         ipmitool \
-        nodejs \
-        npm \
         openssl-libs-static
-
-RUN npm install --global yarn
 
 RUN go version
 
@@ -56,27 +51,6 @@ RUN go version
 # ENV CGO_LDFLAGS="-static -L/usr/local/openssl/lib -L/usr/local/openssl/lib64 -L/usr/local/lib"
 
 COPY $SRC_DIR go-trusted-platform
-
-# Build the web frontend
-# Copy SDK first so web's package.json can resolve "file:../sdk/javascript"
-COPY sdk /builder/sdk
-RUN cd /builder/sdk/javascript && \
-    npm install && \
-    npm run build
-COPY web /builder/web
-RUN cd /builder/web && \
-    npm ci && \
-    npm run build
-
-# If WITH_WEB=true, copy to embed location and build with platform_web tag
-# If WITH_WEB=false, copy built output to /var/www/html for nginx/file serving
-RUN if [ "$WITH_WEB" = "true" ]; then \
-        mkdir -p /builder/go-trusted-platform/pkg/webserver/embed/dist && \
-        cp -r /builder/web/out/* /builder/go-trusted-platform/pkg/webserver/embed/dist/; \
-    else \
-        mkdir -p /var/www/html && \
-        cp -r /builder/web/out/* /var/www/html/; \
-    fi
 
 # Note: We don't build go-trusted-platform here because:
 # 1. The go.mod has replace directives pointing to host paths not available in Docker build
