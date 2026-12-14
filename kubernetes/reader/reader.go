@@ -27,24 +27,26 @@ import (
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/metadata"
 )
 
-// Redacted replaces every value of a Secret: assess needs a Secret's shape,
-// never its contents.
-const Redacted = "REDACTED"
+// lastApplied is the annotation kubectl apply writes: on a Secret it holds the
+// applied data, so the reader never writes it.
+const lastApplied = "kubectl.kubernetes.io/last-applied-configuration"
 
 // skipped are resources that are not workload state.
 var skipped = map[string]bool{"events": true, "componentstatuses": true}
 
 // Discover returns the server's preferred resource lists. A group that fails
-// discovery while others succeed is skipped, as kubectl does.
+// discovery fails the read, even when others succeed: a cluster read without
+// that group's resources would assess as whole.
 func Discover(disc discovery.DiscoveryInterface) ([]*metav1.APIResourceList, error) {
 	lists, err := disc.ServerPreferredResources()
-	if err != nil && len(lists) == 0 {
+	if err != nil {
 		return nil, fmt.Errorf("discover resources: %w", err)
 	}
 	return lists, nil
@@ -83,10 +85,19 @@ func hasVerb(r metav1.APIResource, verb string) bool {
 }
 
 // Read writes every object of the given resources as a JSON document stream
-// separated by "---" lines. Secret values are redacted. A resource the
-// kubeconfig may not list is an error: a partial read would assess as whole.
-func Read(ctx context.Context, dyn dynamic.Interface, gvrs []schema.GroupVersionResource, namespace string, w io.Writer) error {
+// separated by "---" lines. Secrets are listed through meta as metadata only
+// (PartialObjectMetadata), so their values never reach the reader and the
+// kubeconfig needs no Secret data access; the last-applied annotation, which
+// holds the applied data, is dropped. A resource the kubeconfig may not list
+// is an error: a partial read would assess as whole.
+func Read(ctx context.Context, dyn dynamic.Interface, meta metadata.Interface, gvrs []schema.GroupVersionResource, namespace string, w io.Writer) error {
 	for _, gvr := range gvrs {
+		if gvr.Group == "" && gvr.Resource == "secrets" {
+			if err := readSecretMetadata(ctx, meta, gvr, namespace, w); err != nil {
+				return err
+			}
+			continue
+		}
 		list, err := dyn.Resource(gvr).Namespace(namespace).List(ctx, metav1.ListOptions{})
 		if err != nil {
 			return fmt.Errorf("list %s: %w", gvr, err)
@@ -97,14 +108,7 @@ func Read(ctx context.Context, dyn dynamic.Interface, gvrs []schema.GroupVersion
 				obj.SetAPIVersion(list.GetAPIVersion())
 				obj.SetKind(strings.TrimSuffix(list.GetKind(), "List"))
 			}
-			if gvr.Group == "" && gvr.Resource == "secrets" {
-				redact(obj)
-			}
-			data, err := json.Marshal(obj.Object)
-			if err != nil {
-				return fmt.Errorf("encode %s %s: %w", gvr, obj.GetName(), err)
-			}
-			if _, err := fmt.Fprintf(w, "%s\n---\n", data); err != nil {
+			if err := writeDoc(w, gvr, obj.GetName(), obj.Object); err != nil {
 				return err
 			}
 		}
@@ -112,18 +116,31 @@ func Read(ctx context.Context, dyn dynamic.Interface, gvrs []schema.GroupVersion
 	return nil
 }
 
-func redact(obj *unstructured.Unstructured) {
-	for _, field := range []string{"data", "stringData"} {
-		values, ok := obj.Object[field].(map[string]any)
-		if !ok {
-			continue
+func readSecretMetadata(ctx context.Context, meta metadata.Interface, gvr schema.GroupVersionResource, namespace string, w io.Writer) error {
+	list, err := meta.Resource(gvr).Namespace(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return fmt.Errorf("list %s: %w", gvr, err)
+	}
+	for i := range list.Items {
+		m := list.Items[i].ObjectMeta.DeepCopy()
+		delete(m.Annotations, lastApplied)
+		fields, err := runtime.DefaultUnstructuredConverter.ToUnstructured(m)
+		if err != nil {
+			return fmt.Errorf("encode %s %s: %w", gvr, m.Name, err)
 		}
-		for k := range values {
-			values[k] = Redacted
+		obj := map[string]any{"apiVersion": "v1", "kind": "Secret", "metadata": fields}
+		if err := writeDoc(w, gvr, m.Name, obj); err != nil {
+			return err
 		}
 	}
-	if ann := obj.GetAnnotations(); ann != nil {
-		delete(ann, "kubectl.kubernetes.io/last-applied-configuration")
-		obj.SetAnnotations(ann)
+	return nil
+}
+
+func writeDoc(w io.Writer, gvr schema.GroupVersionResource, name string, obj map[string]any) error {
+	data, err := json.Marshal(obj)
+	if err != nil {
+		return fmt.Errorf("encode %s %s: %w", gvr, name, err)
 	}
+	_, err = fmt.Fprintf(w, "%s\n---\n", data)
+	return err
 }

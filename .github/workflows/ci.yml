@@ -1760,7 +1760,15 @@ jobs:
             else
               # LOCAL (#2978): the module dir of each changed go.mod/go.sum
               # (`.` for the root), so govulncheck scans each changed module.
-              gomod_dirs=$(printf '%s\n' "$names" | { grep -E '(^|/)go\.(mod|sum)$' || true; } | while IFS= read -r f; do dirname "$f"; done | sort -u | tr '\n' ' ')
+              # A dir name outside [A-Za-z0-9._/-] fails the run: the list is
+              # space-separated and the vuln step splices each name into a
+              # command line.
+              gomod_dirs=$(printf '%s\n' "$names" | { grep -E '(^|/)go\.(mod|sum)$' || true; } | while IFS= read -r f; do dirname "$f"; done | sort -u)
+              if [ -n "$gomod_dirs" ] && printf '%s\n' "$gomod_dirs" | grep -qvxE '[A-Za-z0-9._/-]+'; then
+                echo "::error::a changed go.mod or go.sum lies in a dir whose name has a character outside [A-Za-z0-9._/-]"
+                exit 1
+              fi
+              gomod_dirs=$(printf '%s\n' "$gomod_dirs" | tr '\n' ' ')
               gomod_dirs=${gomod_dirs% }
             fi
           fi
@@ -2513,11 +2521,20 @@ jobs:
         # alone, untagged.
           GOMOD_DIRS: ${{ needs.preflight.outputs.gomod_dirs }}
         run: |
+          # A module dir comes from the PR's file paths: only
+          # [A-Za-z0-9._/-] names pass, so a dir spliced into the stage's
+          # command line carries no quote, space or shell character; the
+          # list is read one name per line, never word-split or globbed.
           dirs=${GOMOD_DIRS:-.}
           rc=0
-          for d in $dirs; do
+          while IFS= read -r d; do
+            [ -n "$d" ] || continue
+            if ! printf '%s\n' "$d" | grep -qxE '[A-Za-z0-9._/-]+'; then
+              echo "::error::vuln scan: module dir name refused (only [A-Za-z0-9._/-] pass)"
+              exit 1
+            fi
             case "$d" in
-              *..*) echo "::error::vuln scan: module dir $d contains '..'"; exit 1 ;;
+              -*|/*|*..*) echo "::error::vuln scan: module dir $d starts with - or /, or contains '..'"; exit 1 ;;
             esac
             if [ ! -d "$d" ]; then
               echo "::error::vuln scan: module dir $d does not exist"
@@ -2533,7 +2550,7 @@ jobs:
             else
               scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make vuln GOVULN_MODULES='$d' GO_BUILD_TAGS=" || rc=1
             fi
-          done
+          done < <(printf '%s\n' "$dirs" | tr ' ' '\n')
           exit "$rc"
 
       # v1.42 (ruling 742 (1)): `make deps-check` left this job. It reads the
