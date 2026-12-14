@@ -88,6 +88,10 @@ type TFTPServer struct {
 	server     *tftp.Server
 	// downloadTimeout bounds one firmware download; tests shorten it.
 	downloadTimeout time.Duration
+	// listenPacket binds the TFTP socket; nil means net.ListenPacket.
+	// Tests hand in a socket they already hold, so no test ever races
+	// another process for a port between picking it and binding it.
+	listenPacket func(network, address string) (net.PacketConn, error)
 }
 
 // NewTFTPServer creates a new TFTP server instance.
@@ -130,7 +134,11 @@ func (s *TFTPServer) Start(ctx context.Context, bound chan<- struct{}) error {
 	// Bind BEFORE serving. ListenAndServe binds inside its own blocking
 	// call, so a port conflict surfaced only after the caller had
 	// already treated the server as started.
-	conn, err := net.ListenPacket("udp", addr)
+	listenPacket := s.listenPacket
+	if listenPacket == nil {
+		listenPacket = net.ListenPacket
+	}
+	conn, err := listenPacket("udp", addr)
 	if err != nil {
 		return &WrappedError{Msg: "TFTP server failed to bind " + addr, Err: err}
 	}
