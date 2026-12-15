@@ -533,6 +533,42 @@ func TestGateway_DisabledConfig(t *testing.T) {
 	}
 }
 
+// A disabled gateway skips validation of its sections, so Start refuses it
+// before any side effect: no FHRP sweep, no handler start, and it stays
+// stopped (#3232). BuildGateway refuses it too; this covers direct callers
+// of NewGateway.
+func TestGateway_DisabledGatewayNeverStarts(t *testing.T) {
+	recorded := netip.MustParsePrefix("198.51.100.1/24")
+	path := filepath.Join(t.TempDir(), FHRPStateDir, FHRPInventoryFile)
+	require.NoError(t, fhrp.NewInventory(path).Record("trusted1", 20, recorded))
+	programmer := &fakeFHRPProgrammer{present: map[netip.Prefix]bool{recorded: true}}
+
+	cfg := baseGatewayConfig("disabled-gateway")
+	cfg.Enabled = false
+	cfg.FHRP = ownerFHRPConfig()
+	cfg.Overlay = validOverlayServiceConfig()
+	cfg.Host = &HostRuntime{FHRPProgrammer: programmer, FHRPInventory: path}
+
+	gw, err := NewGateway(cfg)
+	require.NoError(t, err)
+
+	err = gw.Start(context.Background())
+	require.ErrorIs(t, err, ErrGatewayNotEnabled)
+	var startup *ErrStartupFailed
+	require.ErrorAs(t, err, &startup)
+	assert.Equal(t, "enabled-check", startup.Phase)
+
+	assert.Equal(t, GatewayStateStopped, gw.GetState())
+	assert.False(t, gw.IsRunning())
+	assert.Empty(t, gw.ActiveServices(), "no handler starts on a disabled gateway")
+	assert.Empty(t, programmer.Deleted(), "a disabled gateway never sweeps FHRP addresses")
+	assert.Zero(t, gw.Uptime())
+
+	// A second attempt is refused the same way: the gateway never left
+	// the stopped state.
+	require.ErrorIs(t, gw.Start(context.Background()), ErrGatewayNotEnabled)
+}
+
 // TestServiceHandler_RefusedSections replaces the three stub-handler tests
 // (#568): overlay, edge, dhcp and pxe are enabled sections the gateway
 // cannot run, and their handlers say so with a typed error instead of

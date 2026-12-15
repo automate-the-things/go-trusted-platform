@@ -35,6 +35,11 @@ var (
 	// ErrConfigNil is returned when a nil configuration is provided.
 	ErrConfigNil = &errConfigNil{}
 
+	// ErrGatewayNotEnabled is returned when Start is called on a gateway
+	// whose configuration has Enabled false: Validate skips the sections of
+	// a disabled gateway, so it never starts.
+	ErrGatewayNotEnabled = &errGatewayNotEnabled{}
+
 	// ErrConfigurationInvalid is returned when configuration is invalid.
 	ErrConfigurationInvalid = &errConfigurationInvalid{}
 
@@ -75,6 +80,10 @@ func (e *errGatewayNotRunning) Error() string { return "gateway not running" }
 type errGatewayAlreadyRunning struct{}
 
 func (e *errGatewayAlreadyRunning) Error() string { return "gateway already running" }
+
+type errGatewayNotEnabled struct{}
+
+func (e *errGatewayNotEnabled) Error() string { return "gateway is not enabled" }
 
 type errConfigNil struct{}
 
