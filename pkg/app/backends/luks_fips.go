@@ -8,6 +8,9 @@ package backends
 
 import (
 	"crypto/fips140"
+	"errors"
+	"fmt"
+	"strconv"
 
 	luks2 "github.com/jeremyhahn/go-luks2/pkg/luks2"
 
@@ -67,4 +70,35 @@ func resolveLUKSKeyslotPolicy(kdfType, hash *string) error {
 		*kdfType = fips.KDFPBKDF2
 	}
 	return fips.ResolveKeyslotPolicy(kdfType, hash)
+}
+
+// ErrLUKSRotationKDFNotApproved indicates ChangePassphrase refused, under the
+// FIPS keyslot policy, to rotate a keyslot whose KDF or PBKDF2 hash the policy
+// does not approve (argon2id, argon2i, PBKDF2 with SHA-1), or whose KDF it
+// cannot read. go-luks2 ChangeKey keeps the slot's KDF, so the rotation would
+// write another such keyslot (#28). The wrapped error names the cause.
+var ErrLUKSRotationKDFNotApproved = errors.New("luks backend: passphrase rotation refused: the keyslot KDF is not FIPS-approved")
+
+// checkLUKSRotationKDF refuses the rotation of keyslot slot on device when the
+// FIPS keyslot policy would not approve the KDF go-luks2 ChangeKey carries
+// forward into the rotated slot. It fails closed: an unreadable header, a slot
+// that is not on the volume, a slot with no KDF and a PBKDF2 slot that names no
+// hash are refused, as are the KDFs and hashes fips.ValidateKeyslotForMode
+// refuses or does not know.
+func checkLUKSRotationKDF(device string, slot int32) error {
+	_, meta, err := luks2.ReadHeader(device)
+	if err != nil {
+		return fmt.Errorf("%w: keyslot %d: read the LUKS2 header of %s: %w", ErrLUKSRotationKDFNotApproved, slot, device, err)
+	}
+	ks := meta.Keyslots[strconv.Itoa(int(slot))]
+	if ks == nil || ks.KDF == nil {
+		return fmt.Errorf("%w: keyslot %d: no KDF on %s", ErrLUKSRotationKDFNotApproved, slot, device)
+	}
+	if ks.KDF.Type == fips.KDFPBKDF2 && ks.KDF.Hash == "" {
+		return fmt.Errorf("%w: keyslot %d: PBKDF2 names no hash", ErrLUKSRotationKDFNotApproved, slot)
+	}
+	if err := fips.ValidateKeyslotForMode(ks.KDF.Type, ks.KDF.Hash, true); err != nil {
+		return fmt.Errorf("%w: keyslot %d: %w", ErrLUKSRotationKDFNotApproved, slot, err)
+	}
+	return nil
 }
