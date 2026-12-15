@@ -236,7 +236,6 @@ func TestIntegrationLegFindingsRejectEachInconsistency(t *testing.T) {
 	}
 }
 
-
 // runOutsideLegs runs `outside-legs` on a copy of the runner whose text edit
 // turns into, beside the two scripts it sources, so a test can drive the
 // listing's refusals without touching the real runner.
