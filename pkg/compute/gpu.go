@@ -295,7 +295,7 @@ func hasExtendedCapability(config []byte, id uint16) (bool, error) {
 		if header == 0 || header == 0xffffffff {
 			return false, nil
 		}
-		if uint16(header&0xffff) == id {
+		if header&0xffff == uint32(id) {
 			return true, nil
 		}
 		next := int(header >> 20)
