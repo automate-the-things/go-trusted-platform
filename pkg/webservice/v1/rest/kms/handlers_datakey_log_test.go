@@ -114,7 +114,6 @@ func TestGenerateRandom_DebugLogCarriesNoRandomBytes(t *testing.T) {
 	}
 }
 
-
 // unwrapDataKeyCrypto mints a data key and unwraps its wrapped copy back to
 // the same plaintext, as a real key-encryption key does.
 type unwrapDataKeyCrypto struct {
