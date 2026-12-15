@@ -49,8 +49,11 @@ every transport; the per-transport tables are pinned against
 How each transport authenticates is the platform-wide picture in
 [docs/daemon/api.md](../daemon/api.md); the VPN adds no transport of its own.
 
-An empty `tenant_id` on the list routes lists every tenant; the item routes
-require it. `GetStatus` with an empty `gateway_id` returns every gateway that
+Every route that names a tenant requires `tenant_id`: an empty one on
+`ListPeers` or `ListPosturePolicies` is `InvalidArgument` on every transport,
+for every caller, the unbound local operator included; no route lists every
+tenant's peers or posture policies (#2421). REST alone fills an omitted
+`tenant_id` with the caller's tenant. `GetStatus` with an empty `gateway_id` returns every gateway that
 reports telemetry.
 
 ## 2. Schemas

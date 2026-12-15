@@ -26,10 +26,10 @@ Each verb is one `VPNService` RPC ([api.md](api.md) §1) and needs its scope.
 | Verb | RPC | Flags | Scope |
 |---|---|---|---|
 | `peer enrol <device-id>` | `EnrolPeer` | `--tenant` (required), `--zone <name>` (repeatable; default every allowed zone) | `vpn:write` |
-| `peer list` | `ListPeers` | `--tenant` (default every tenant) | `vpn:read` |
+| `peer list` | `ListPeers` | `--tenant` (REST: default the caller's tenant; other transports: required, never every tenant) | `vpn:read` |
 | `peer revoke <device-id>` | `RevokePeer` | `--tenant` (required) | `vpn:write` |
 | `status` | `GetStatus` | `--gateway <id>` (default every gateway) | `vpn:read` |
-| `posture-policy list` | `ListPosturePolicies` | `--tenant` (default every tenant) | `vpn:admin` |
+| `posture-policy list` | `ListPosturePolicies` | `--tenant` (REST: default the caller's tenant; other transports: required, never every tenant) | `vpn:admin` |
 | `posture-policy get <name>` | `GetPosturePolicy` | `--tenant` (required) | `vpn:admin` |
 | `posture-policy set <name>` | `SetPosturePolicy` | `--tenant` (required), `--file <rego>` (required; package `vpn.posture`) | `vpn:admin` |
 | `posture-policy delete <name>` | `DeletePosturePolicy` | `--tenant` (required) | `vpn:admin` |

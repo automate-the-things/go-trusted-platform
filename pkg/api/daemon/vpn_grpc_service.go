@@ -17,9 +17,13 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"time"
+
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vpn"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"google.golang.org/grpc/codes"
@@ -37,8 +41,6 @@ type VPNBackend interface {
 	SetPosturePolicy(ctx context.Context, policy vpn.PosturePolicy) (*vpn.PosturePolicy, error)
 	DeletePosturePolicy(ctx context.Context, tenantID, name string) error
 	ListPosturePolicies(ctx context.Context, tenantID string) ([]*vpn.PosturePolicy, error)
-	ListAllPeers(ctx context.Context) ([]*vpn.Peer, error)
-	ListAllPosturePolicies(ctx context.Context) ([]*vpn.PosturePolicy, error)
 }
 
 // Ensure the control-plane VPN service satisfies the backend contract.
@@ -75,13 +77,50 @@ func buildVPNControlPlane(config *Config, logger *logging.Logger) *vpn.Service {
 	if storage == nil {
 		return nil
 	}
-	service, err := vpn.NewService(storage, logger)
+	return buildVPNControlPlaneOn(context.Background(), storage, logger)
+}
+
+// vpnSDKSource is the platform store that hands out its quicbaas SDK client;
+// *quicbaas.Client is one.
+type vpnSDKSource interface {
+	SDK() quicbaassdk.Client
+}
+
+// buildVPNControlPlaneOn builds the VPN control plane over the qrdb KV store
+// of storage's SDK client, then reads back the VPN records storage holds from
+// before the indexed DAO, within vpnReadBackTimeout. A store with no SDK
+// client, a DataStore error or a failed or timed-out read-back leaves the control plane nil with the logged error: there
+// is no fallback to the platform Storage path.
+func buildVPNControlPlaneOn(ctx context.Context, storage quicbaas.Storage, logger *logging.Logger) *vpn.Service {
+	source, ok := storage.(vpnSDKSource)
+	if !ok || source.SDK() == nil {
+		logger.Error(&vpn.ErrMissingDependency{Name: "the platform quicbaas SDK client"}, "vpn control plane unavailable")
+		return nil
+	}
+	store, err := source.SDK().DataStore()
 	if err != nil {
+		logger.Error(&vpn.ErrStoreUnavailable{Op: "open the qrdb data store", Cause: err}, "vpn control plane unavailable")
+		return nil
+	}
+	service, err := vpn.NewService(store, logger)
+	if err != nil {
+		logger.Error(err, "vpn control plane unavailable")
+		return nil
+	}
+	readBackCtx, cancel := context.WithTimeout(ctx, vpnReadBackTimeout)
+	defer cancel()
+	if err := service.ReadBack(readBackCtx, storage); err != nil {
 		logger.Error(err, "vpn control plane unavailable")
 		return nil
 	}
 	return service
 }
+
+// vpnReadBackTimeout bounds the VPN read-back at daemon start, so a slow or
+// partitioned store leaves the control plane off instead of hanging the
+// start; the next start runs the read-back again. A variable so a test can
+// shorten it.
+var vpnReadBackTimeout = 2 * time.Minute
 
 // Backend returns the configured backend.
 func (s *VPNGRPCService) Backend() VPNBackend { return s.backend }
@@ -120,8 +159,8 @@ func (s *VPNGRPCService) EnrolPeer(ctx context.Context, req *platformv1.EnrolVPN
 	return &platformv1.EnrolVPNPeerResponse{Peer: vpnPeerToPb(peer)}, nil
 }
 
-// ListPeers lists the enrolled peers of one tenant; an empty tenant lists
-// every tenant's, for the unbound local operator only.
+// ListPeers lists the enrolled peers of one tenant. An empty tenant is
+// InvalidArgument for every caller, the unbound local operator included.
 //
 // Permission: vpn:read.
 func (s *VPNGRPCService) ListPeers(ctx context.Context, req *platformv1.ListVPNPeersRequest) (*platformv1.ListVPNPeersResponse, error) {
@@ -131,15 +170,10 @@ func (s *VPNGRPCService) ListPeers(ctx context.Context, req *platformv1.ListVPNP
 	if err := authorizeVPNTenant(ctx, req.GetTenantId()); err != nil {
 		return nil, err
 	}
-	// authorizeVPNTenant has refused every tenant-bound caller of an empty
-	// tenant, so only the unbound local operator reaches the system scope.
-	var peers []*vpn.Peer
-	var err error
-	if req.GetTenantId() == "" {
-		peers, err = s.backend.ListAllPeers(ctx)
-	} else {
-		peers, err = s.backend.ListPeers(ctx, req.GetTenantId())
-	}
+	// An empty tenant is refused by the backend (InvalidArgument), even for
+	// the unbound local operator: no tenant-scoped API lists every tenant
+	// (#2421).
+	peers, err := s.backend.ListPeers(ctx, req.GetTenantId())
 	if err != nil {
 		s.logger.Error(err, "vpn peer list failed")
 		return nil, vpnErrToGRPC(err)
@@ -247,8 +281,9 @@ func (s *VPNGRPCService) DeletePosturePolicy(ctx context.Context, req *platformv
 	return &platformv1.DeleteVPNPosturePolicyResponse{}, nil
 }
 
-// ListPosturePolicies lists the posture policies of one tenant; an empty
-// tenant lists every tenant's, for the unbound local operator only.
+// ListPosturePolicies lists the posture policies of one tenant. An empty
+// tenant is InvalidArgument for every caller, the unbound local operator
+// included.
 //
 // Permission: vpn:admin.
 func (s *VPNGRPCService) ListPosturePolicies(ctx context.Context, req *platformv1.ListVPNPosturePoliciesRequest) (*platformv1.ListVPNPosturePoliciesResponse, error) {
@@ -258,15 +293,9 @@ func (s *VPNGRPCService) ListPosturePolicies(ctx context.Context, req *platformv
 	if err := authorizeVPNTenant(ctx, req.GetTenantId()); err != nil {
 		return nil, err
 	}
-	// authorizeVPNTenant has refused every tenant-bound caller of an empty
-	// tenant, so only the unbound local operator reaches the system scope.
-	var policies []*vpn.PosturePolicy
-	var err error
-	if req.GetTenantId() == "" {
-		policies, err = s.backend.ListAllPosturePolicies(ctx)
-	} else {
-		policies, err = s.backend.ListPosturePolicies(ctx, req.GetTenantId())
-	}
+	// An empty tenant is refused by the backend (InvalidArgument), even for
+	// the unbound local operator (#2421).
+	policies, err := s.backend.ListPosturePolicies(ctx, req.GetTenantId())
 	if err != nil {
 		s.logger.Error(err, "vpn posture policy list failed")
 		return nil, vpnErrToGRPC(err)
@@ -314,8 +343,8 @@ func vpnErrToGRPC(err error) error {
 }
 
 // authorizeVPNTenant checks the request tenant against the caller's tenant.
-// A bound caller with no tenant is refused outright: the VPN backend reads an
-// empty tenant as every tenant, so letting "" match "" would list them all.
+// A bound caller with no tenant is refused outright, so "" never matches ""
+// and an unbound tenant never reaches the backend.
 // Every other case defers to authorizeIAMTenant.
 func authorizeVPNTenant(ctx context.Context, requested string) error {
 	if caller, bound := callerTenant(ctx); bound && caller == "" {

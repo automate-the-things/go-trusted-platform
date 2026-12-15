@@ -30,11 +30,11 @@ import (
 	"time"
 	"unicode"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	vpncore "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/vpn"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 )
 
@@ -46,9 +46,11 @@ const (
 	maxPolicyNameLength = 64
 	// maxModuleBytes bounds a posture policy module.
 	maxModuleBytes = 64 << 10
-	// listPageSize is the page size the store is read with.
-	listPageSize = 1000
 )
+
+// listPageSize is the page size the store is read with; a variable so a test
+// can read a listing over several pages.
+var listPageSize = 1000
 
 // GatewayStatus is one gateway's last reported VPN session state.
 type GatewayStatus struct {
@@ -67,8 +69,9 @@ type snapshotSource struct {
 // tenant-scoped records in the platform store; session status is read from
 // the gateway telemetry store.
 type Service struct {
-	peers     *quicbaas.GenericDAO[*Peer]
-	policies  *quicbaas.GenericDAO[*PosturePolicy]
+	peers     quicbaassdk.QRDBGenericDAO[*Peer]
+	policies  quicbaassdk.QRDBGenericDAO[*PosturePolicy]
+	markers   quicbaassdk.QRDBGenericDAO[*storeMarker]
 	leases    *LeaseStore
 	snapshots atomic.Pointer[snapshotSource]
 	now       func() time.Time
@@ -76,24 +79,32 @@ type Service struct {
 
 // NewService builds the service over the platform store. The gateway
 // telemetry store is set separately: without one, Status is unavailable.
-func NewService(storage quicbaas.Storage, logger *logging.Logger) (*Service, error) {
-	if storage == nil {
-		return nil, &ErrMissingDependency{Name: "a platform store"}
+func NewService(store quicbaassdk.QRDBKVStore, logger *logging.Logger) (*Service, error) {
+	if store == nil {
+		return nil, &ErrMissingDependency{Name: "a qrdb store"}
 	}
-	if logger == nil {
-		logger = logging.DefaultLogger()
-	}
-	leases, err := NewLeaseStore(storage, logger)
+	leases, err := NewLeaseStore(store, logger)
 	if err != nil {
 		return nil, err
 	}
+	peers, err := quicbaassdk.NewDAO(store, entityTypePeer, func() *Peer { return &Peer{} })
+	if err != nil {
+		return nil, &ErrStoreUnavailable{Op: "register " + entityTypePeer, Cause: err}
+	}
+	policies, err := quicbaassdk.NewDAO(store, entityTypePosturePolicy, func() *PosturePolicy { return &PosturePolicy{} })
+	if err != nil {
+		return nil, &ErrStoreUnavailable{Op: "register " + entityTypePosturePolicy, Cause: err}
+	}
+	markers, err := quicbaassdk.NewDAO(store, entityTypeStoreMarker, func() *storeMarker { return &storeMarker{} })
+	if err != nil {
+		return nil, &ErrStoreUnavailable{Op: "register " + entityTypeStoreMarker, Cause: err}
+	}
 	return &Service{
-		peers: quicbaas.NewGenericDAO[*Peer](storage, entityTypePeer,
-			func() *Peer { return &Peer{} }, logger),
-		policies: quicbaas.NewGenericDAO[*PosturePolicy](storage, entityTypePosturePolicy,
-			func() *PosturePolicy { return &PosturePolicy{} }, logger),
-		leases: leases,
-		now:    time.Now,
+		peers:    peers,
+		policies: policies,
+		markers:  markers,
+		leases:   leases,
+		now:      time.Now,
 	}, nil
 }
 
@@ -144,32 +155,13 @@ func (s *Service) EnrolPeer(ctx context.Context, peer Peer) (*Peer, error) {
 // is required: an empty tenant is refused with ErrInvalidArgument, never read
 // as every tenant.
 func (s *Service) ListPeers(ctx context.Context, tenantID string) ([]*Peer, error) {
-	peers, err := listTenant(ctx, s.peers, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	return sortPeers(peers), nil
+	return listTenant(ctx, s.peers, tenantID, peerOrder)
 }
 
-// ListAllPeers returns every tenant's enrolled peers sorted by tenant and
-// device. It is the system scope for the gateway desired configuration and
-// the unbound local operator, never for a tenant-scoped API.
-func (s *Service) ListAllPeers(ctx context.Context) ([]*Peer, error) {
-	return s.listPeers(ctx, func(*Peer) bool { return true })
-}
-
-func (s *Service) listPeers(ctx context.Context, keep func(*Peer) bool) ([]*Peer, error) {
-	peers, err := listAll(ctx, s.peers, keep)
-	if err != nil {
-		return nil, err
-	}
-	return sortPeers(peers), nil
-}
-
-// sortPeers orders peers by tenant, then device.
-func sortPeers(peers []*Peer) []*Peer {
-	slices.SortFunc(peers, func(a, b *Peer) int { return strings.Compare(a.key(), b.key()) })
-	return peers
+// allPeers reads every tenant's peers, ordered by the DAO. Only DesiredVPN,
+// which programs every enrolment on every gateway, calls it.
+func (s *Service) allPeers(ctx context.Context) ([]*Peer, error) {
+	return listAll(ctx, s.peers, peerOrder)
 }
 
 // RevokePeer removes a device's enrolment. On their next pull the gateways
@@ -270,33 +262,48 @@ func (s *Service) DeletePosturePolicy(ctx context.Context, tenantID, name string
 // The tenant is required: an empty tenant is refused with
 // ErrInvalidArgument, never read as every tenant.
 func (s *Service) ListPosturePolicies(ctx context.Context, tenantID string) ([]*PosturePolicy, error) {
-	policies, err := listTenant(ctx, s.policies, tenantID)
-	if err != nil {
-		return nil, err
+	return listTenant(ctx, s.policies, tenantID, posturePolicyOrder)
+}
+
+// allPosturePolicies reads every tenant's posture policies, ordered by the
+// DAO. Only DesiredVPN calls it.
+func (s *Service) allPosturePolicies(ctx context.Context) ([]*PosturePolicy, error) {
+	return listAll(ctx, s.policies, posturePolicyOrder)
+}
+
+// reindex saves every stored peer, posture policy and lease again through its
+// DAO, so the indexes the types declare (TenantID, and a lease's GatewayID
+// and ExpiresAtKey) cover records written before the types
+// declared them: the server indexes a record when it is put, and a tenant
+// list reads the TenantID index only. It reads each type by a full scan, as
+// DesiredVPN does, and stops at the first error so the caller never serves a
+// list that misses records. ReadBack runs it once, before its marker.
+func (s *Service) reindex(ctx context.Context) error {
+	if err := reindexType(ctx, s.peers, entityTypePeer, peerOrder, nil); err != nil {
+		return err
 	}
-	return sortPosturePolicies(policies), nil
-}
-
-// ListAllPosturePolicies returns every tenant's posture policies sorted by
-// tenant and name. It is the system scope for the gateway desired
-// configuration and the unbound local operator, never for a tenant-scoped
-// API.
-func (s *Service) ListAllPosturePolicies(ctx context.Context) ([]*PosturePolicy, error) {
-	return s.listPosturePolicies(ctx, func(*PosturePolicy) bool { return true })
-}
-
-func (s *Service) listPosturePolicies(ctx context.Context, keep func(*PosturePolicy) bool) ([]*PosturePolicy, error) {
-	policies, err := listAll(ctx, s.policies, keep)
-	if err != nil {
-		return nil, err
+	if err := reindexType(ctx, s.policies, entityTypePosturePolicy, posturePolicyOrder, nil); err != nil {
+		return err
 	}
-	return sortPosturePolicies(policies), nil
+	return reindexType(ctx, s.leases.leases, entityTypeLease, leaseOrder, (*Lease).setExpiryKey)
 }
 
-// sortPosturePolicies orders policies by tenant, then name.
-func sortPosturePolicies(policies []*PosturePolicy) []*PosturePolicy {
-	slices.SortFunc(policies, func(a, b *PosturePolicy) int { return strings.Compare(a.key(), b.key()) })
-	return policies
+// reindexType saves every record of dao's type again. fix, when set, fills
+// the fields an index reads that an older record lacks.
+func reindexType[E entities.KeyValueEntity](ctx context.Context, dao quicbaassdk.QRDBGenericDAO[E], entityType string, order recordOrder[E], fix func(E)) error {
+	records, err := listAll(ctx, dao, order)
+	if err != nil {
+		return &ErrStoreUnavailable{Op: "reindex " + entityType, Cause: err}
+	}
+	for _, record := range records {
+		if fix != nil {
+			fix(record)
+		}
+		if err := dao.Save(ctx, record); err != nil {
+			return &ErrStoreUnavailable{Op: "reindex " + entityType, Cause: err}
+		}
+	}
+	return nil
 }
 
 // Status returns the VPN session state each gateway last reported, sorted by
@@ -345,11 +352,11 @@ func (s *Service) DesiredVPN(ctx context.Context, gatewayID string) (*gwstate.De
 	if err != nil {
 		return nil, err
 	}
-	peers, err := s.ListAllPeers(ctx)
+	peers, err := s.allPeers(ctx)
 	if err != nil {
 		return nil, err
 	}
-	policies, err := s.ListAllPosturePolicies(ctx)
+	policies, err := s.allPosturePolicies(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -467,37 +474,6 @@ func (s *Service) policy(ctx context.Context, probe *PosturePolicy) (*PosturePol
 		return nil, &ErrKeyCollision{Kind: "posture policy", Key: probe.key(), Stored: stored.key()}
 	}
 	return stored, nil
-}
-
-// getRecord reads one record; a missing record is (nil, nil).
-func getRecord[E entities.KeyValueEntity](ctx context.Context, dao *quicbaas.GenericDAO[E], id uint64) (E, error) {
-	var zero E
-	stored, err := dao.Get(ctx, id)
-	if err != nil {
-		var nf quicbaas.ErrNotFound
-		if errors.As(err, &nf) {
-			return zero, nil
-		}
-		return zero, &ErrStoreUnavailable{Op: "get", Cause: err}
-	}
-	return stored, nil
-}
-
-// listAll reads every record keep accepts.
-func listAll[E entities.KeyValueEntity](ctx context.Context, dao *quicbaas.GenericDAO[E], keep func(E) bool) ([]E, error) {
-	var out []E
-	err := dao.ForEachPage(ctx, datastore.PageQuery{Page: 1, PageSize: listPageSize}, func(page datastore.PageResult[E]) error {
-		for _, e := range page.Entities {
-			if keep(e) {
-				out = append(out, e)
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, &ErrStoreUnavailable{Op: "list", Cause: err}
-	}
-	return out, nil
 }
 
 // gatewayStatus is a snapshot's VPN view.

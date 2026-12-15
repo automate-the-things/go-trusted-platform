@@ -4,15 +4,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	vpncore "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/vpn"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 )
 
 // entityTypeLease is the platform-store entity type of a VPN lease.
@@ -31,19 +32,26 @@ type Lease struct {
 	// LeaseID is the gateway-issued lease identifier.
 	LeaseID string `json:"lease_id"`
 	// GatewayID is the gateway that admitted the lease and alone writes it.
-	GatewayID string                `json:"gateway_id"`
-	TenantID  string                `json:"tenant_id"`
+	GatewayID string                `json:"gateway_id" index:"true"`
+	TenantID  string                `json:"tenant_id" index:"true"`
 	DeviceID  string                `json:"device_id"`
 	Address   netip.Prefix          `json:"address"`
 	Zones     []string              `json:"zones,omitempty"`
 	DataPlane vpncore.DataPlaneKind `json:"data_plane"`
-	// WireGuardPublicKey is the peer key the WireGuard plane programs.
+	// WireGuardPublicKey is the peer key the WireGuard plane programs. It is
+	// not indexed and the store does not refuse a key another lease holds: a
+	// unique index across tenants would let one tenant block another's
+	// admission by presenting its public key first, and would refuse leases
+	// stored before the index existed (docs/vpn/engineering.md §6).
 	WireGuardPublicKey []byte `json:"wireguard_public_key,omitempty"`
 	// ClientCertificateSHA256 is the fingerprint the MASQUE plane binds a
 	// session by.
 	ClientCertificateSHA256 []byte    `json:"client_certificate_sha256,omitempty"`
 	IssuedAt                time.Time `json:"issued_at"`
 	ExpiresAt               time.Time `json:"expires_at"`
+	// ExpiresAtKey is expiryKey(ExpiresAt), set on every save: the store
+	// indexes text, not time values, and Sweep scans this index.
+	ExpiresAtKey string `json:"expires_at_key" index:"true"`
 	// ClientExpiresAt is the deadline the client last received while the
 	// gateway host still owes an extension to ExpiresAt; the gateway's
 	// Restore rebuilds the renew bypass from it. Zero when nothing is owed.
@@ -71,7 +79,7 @@ func (l *Lease) Expired(now time.Time) bool { return !now.Before(l.ExpiresAt) }
 // store cannot complete is ErrLeaseStoreUnavailable, the refusal the gateway's
 // admission pipeline already raises for its own lease store.
 type LeaseStore struct {
-	leases *quicbaas.GenericDAO[*Lease]
+	leases quicbaassdk.QRDBGenericDAO[*Lease]
 	now    func() time.Time
 	// mu serializes each read-check-write of a record. The platform store
 	// deletes by entity ID alone, with no conditional delete, so Sweep
@@ -81,18 +89,15 @@ type LeaseStore struct {
 }
 
 // NewLeaseStore returns a lease store over storage.
-func NewLeaseStore(storage quicbaas.Storage, logger *logging.Logger) (*LeaseStore, error) {
-	if storage == nil {
-		return nil, &ErrMissingDependency{Name: "a platform store"}
+func NewLeaseStore(store quicbaassdk.QRDBKVStore, _ *logging.Logger) (*LeaseStore, error) {
+	if store == nil {
+		return nil, &ErrMissingDependency{Name: "a qrdb store"}
 	}
-	if logger == nil {
-		logger = logging.DefaultLogger()
+	leases, err := quicbaassdk.NewDAO(store, entityTypeLease, func() *Lease { return &Lease{} })
+	if err != nil {
+		return nil, &ErrStoreUnavailable{Op: "register " + entityTypeLease, Cause: err}
 	}
-	return &LeaseStore{
-		leases: quicbaas.NewGenericDAO[*Lease](storage, entityTypeLease,
-			func() *Lease { return &Lease{} }, logger),
-		now: time.Now,
-	}, nil
+	return &LeaseStore{leases: leases, now: time.Now}, nil
 }
 
 // Put stores lease, replacing the stored copy. A lease another gateway issued
@@ -106,6 +111,7 @@ func (s *LeaseStore) Put(ctx context.Context, lease Lease) (*Lease, error) {
 	record.Zones = slices.Clone(lease.Zones)
 	record.WireGuardPublicKey = slices.Clone(lease.WireGuardPublicKey)
 	record.ClientCertificateSHA256 = slices.Clone(lease.ClientCertificateSHA256)
+	record.setExpiryKey()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	stored, err := s.lease(ctx, &record)
@@ -165,7 +171,7 @@ func (s *LeaseStore) Delete(ctx context.Context, gatewayID, tenantID, leaseID st
 // required: an empty tenant is refused with ErrInvalidArgument, never read as
 // every tenant.
 func (s *LeaseStore) List(ctx context.Context, tenantID string) ([]*Lease, error) {
-	leases, err := listTenant(ctx, s.leases, tenantID)
+	leases, err := listTenant(ctx, s.leases, tenantID, leaseOrder)
 	if err != nil {
 		var unavailable *ErrStoreUnavailable
 		if errors.As(err, &unavailable) {
@@ -173,7 +179,7 @@ func (s *LeaseStore) List(ctx context.Context, tenantID string) ([]*Lease, error
 		}
 		return nil, err
 	}
-	return sortLeases(leases), nil
+	return leases, nil
 }
 
 // ListByGateway returns the leases gatewayID issued, ordered by issue time:
@@ -182,7 +188,11 @@ func (s *LeaseStore) ListByGateway(ctx context.Context, gatewayID string) ([]*Le
 	if err := validateID("gateway_id", gatewayID); err != nil {
 		return nil, err
 	}
-	return s.list(ctx, func(l *Lease) bool { return l.GatewayID == gatewayID })
+	leases, err := pageIndex(ctx, s.leases, "GatewayID", gatewayID, leaseOrder, func(l *Lease) bool { return l.GatewayID == gatewayID })
+	if err != nil {
+		return nil, &vpncore.ErrLeaseStoreUnavailable{Cause: err}
+	}
+	return leases, nil
 }
 
 // Sweep removes every lease that has expired and returns how many it removed.
@@ -191,7 +201,7 @@ func (s *LeaseStore) ListByGateway(ctx context.Context, gatewayID string) ([]*Le
 // after the sweep listed it is not removed.
 func (s *LeaseStore) Sweep(ctx context.Context) (int, error) {
 	now := s.now()
-	expired, err := s.list(ctx, func(l *Lease) bool { return l.Expired(now) })
+	expired, err := s.expired(ctx, now)
 	if err != nil {
 		return 0, err
 	}
@@ -242,23 +252,39 @@ func (s *LeaseStore) lease(ctx context.Context, probe *Lease) (*Lease, error) {
 	return stored, nil
 }
 
-func (s *LeaseStore) list(ctx context.Context, keep func(*Lease) bool) ([]*Lease, error) {
-	leases, err := listAll(ctx, s.leases, keep)
+// expired reads the leases whose ExpiresAt is not after now through the
+// ExpiresAtKey index. The index holds whole seconds, so the scan runs to the
+// next second and Expired decides each record.
+// indexExpiresAtKey is the lease field Sweep scans.
+const indexExpiresAtKey = "ExpiresAtKey"
+
+// expiryKeyWidth is the digit count of an expiry key: every non-negative
+// int64 has at most 19 digits.
+const expiryKeyWidth = 19
+
+// expiryKey is the index key of a lease that expires at t: its Unix seconds,
+// zero-padded to expiryKeyWidth digits, so the store's index orders the keys
+// the same whether it compares them as bytes or as numbers. A time before
+// 1970 is key zero, which every scan from zero includes.
+func expiryKey(t time.Time) string {
+	return fmt.Sprintf("%0*d", expiryKeyWidth, max(t.Unix(), 0))
+}
+
+// setExpiryKey sets ExpiresAtKey from ExpiresAt.
+func (l *Lease) setExpiryKey() { l.ExpiresAtKey = expiryKey(l.ExpiresAt) }
+
+func (s *LeaseStore) expired(ctx context.Context, now time.Time) ([]*Lease, error) {
+	found, err := s.leases.ScanByIndex(ctx, indexExpiresAtKey, expiryKey(time.Unix(0, 0)), expiryKey(now.Add(time.Second)))
 	if err != nil {
 		return nil, &vpncore.ErrLeaseStoreUnavailable{Cause: err}
 	}
-	return sortLeases(leases), nil
-}
-
-// sortLeases orders leases by issue time, then lease ID.
-func sortLeases(leases []*Lease) []*Lease {
-	slices.SortFunc(leases, func(a, b *Lease) int {
-		if c := a.IssuedAt.Compare(b.IssuedAt); c != 0 {
-			return c
+	expired := make([]*Lease, 0, len(found))
+	for _, l := range found {
+		if l.Expired(now) {
+			expired = append(expired, l)
 		}
-		return strings.Compare(a.LeaseID, b.LeaseID)
-	})
-	return leases
+	}
+	return expired, nil
 }
 
 // validateLease refuses a lease the control plane would store incomplete.
