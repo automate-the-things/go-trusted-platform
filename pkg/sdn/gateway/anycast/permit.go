@@ -32,8 +32,11 @@ type SignedPermit struct {
 }
 
 // SigningBytes is the canonical encoding an authority signs: the domain,
-// the masked prefix, the holder and the window in Unix nanoseconds, one per
-// line.
+// the masked prefix, the holder and the window bounds, one per line. Each
+// bound is written as Unix seconds and nine digits of nanoseconds
+// ("<sec>.<nsec>"), which is one to one over every time.Time, so a signature
+// binds the window exactly; verifyPermit also refuses a bound outside the
+// years 1970 to 9999.
 func (p Permit) SigningBytes() []byte {
 	var b strings.Builder
 	b.WriteString(permitDomain)
@@ -42,10 +45,26 @@ func (p Permit) SigningBytes() []byte {
 	b.WriteByte('\n')
 	b.WriteString(p.Holder)
 	b.WriteByte('\n')
-	b.WriteString(strconv.FormatInt(p.NotBefore.UnixNano(), 10))
+	writeBound(&b, p.NotBefore)
 	b.WriteByte('\n')
-	b.WriteString(strconv.FormatInt(p.NotAfter.UnixNano(), 10))
+	writeBound(&b, p.NotAfter)
 	return []byte(b.String())
+}
+
+// writeBound writes t as "<Unix seconds>.<nine-digit nanoseconds>".
+func writeBound(b *strings.Builder, t time.Time) {
+	b.WriteString(strconv.FormatInt(t.Unix(), 10))
+	b.WriteByte('.')
+	ns := strconv.Itoa(t.Nanosecond())
+	b.WriteString(strings.Repeat("0", 9-len(ns)))
+	b.WriteString(ns)
+}
+
+// boundInRange reports whether t is a window bound verifyPermit accepts: a
+// time in the years 1970 to 9999.
+func boundInRange(t time.Time) bool {
+	y := t.UTC().Year()
+	return y >= 1970 && y <= 9999
 }
 
 // SignPermit signs p with an authority key.
@@ -78,6 +97,8 @@ func verifyPermit(sp *SignedPermit, authorities []ed25519.PublicKey, prefix neti
 		return "announce permit names another holder"
 	case p.NotBefore.IsZero() || p.NotAfter.IsZero() || !p.NotAfter.After(p.NotBefore):
 		return "announce permit has no validity window"
+	case !boundInRange(p.NotBefore) || !boundInRange(p.NotAfter):
+		return "announce permit has a validity window outside the years 1970 to 9999"
 	case now.Before(p.NotBefore):
 		return "announce permit is not yet valid"
 	case !now.Before(p.NotAfter):

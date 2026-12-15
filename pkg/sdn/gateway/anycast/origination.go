@@ -28,7 +28,9 @@ const (
 )
 
 // ErrVerdictNotFound is returned by a VerdictReader that holds no verdict for
-// the device. Any other error is a Verifier outage.
+// the device. Any other error is a Verifier outage, which carries the last
+// verdict through VerifierGrace, so a VerdictReader over a verdict store
+// must translate that store's not-found error into ErrVerdictNotFound.
 var ErrVerdictNotFound = errors.New("anycast: no verdict recorded")
 
 // Router is the routing plane the Originator drives. Both calls are
@@ -48,6 +50,7 @@ type HealthCheck interface {
 }
 
 // VerdictReader reads the latest recorded attestation verdict of a device.
+// It returns ErrVerdictNotFound (or a nil verdict) when none is recorded.
 type VerdictReader interface {
 	LatestDeviceVerdict(ctx context.Context, deviceID uint64) (*deviceverdict.RecordedDeviceVerdict, error)
 }
@@ -153,7 +156,10 @@ type Originator struct {
 	log  *slog.Logger
 	now  func() time.Time
 
-	mu          sync.Mutex
+	// stepMu serializes rounds and guards the round state below; it is
+	// held across the round's Verifier, permit, RPKI, health check and
+	// router calls.
+	stepMu      sync.Mutex
 	announced   bool
 	passes      int
 	fails       int
@@ -164,6 +170,11 @@ type Originator struct {
 	// when; they carry a Verifier outage through VerifierGrace.
 	lastVerdict *deviceverdict.RecordedDeviceVerdict
 	readAt      time.Time
+
+	// snapMu guards snap, the Status published at the end of each round,
+	// so Status never waits on a round's I/O.
+	snapMu sync.Mutex
+	snap   Status
 }
 
 // NewOriginator validates cfg and deps and returns an Originator holding the
@@ -208,7 +219,7 @@ func NewOriginator(cfg Config, deps Deps) (*Originator, error) {
 	defaultDur(&cfg.VerdictMaxAge, DefaultVerdictMaxAge)
 	defaultDur(&cfg.VerdictClockSkew, DefaultVerdictClockSkew)
 	defaultDur(&cfg.VerifierGrace, DefaultVerifierGrace)
-	o := &Originator{cfg: cfg, deps: deps, log: deps.Logger, now: deps.Now}
+	o := &Originator{cfg: cfg, deps: deps, log: deps.Logger, now: deps.Now, snap: Status{Prefix: cfg.Prefix}}
 	if o.log == nil {
 		o.log = slog.Default()
 	}
@@ -245,14 +256,24 @@ func (o *Originator) Run(ctx context.Context) error {
 	}
 }
 
-// Status returns a snapshot.
+// Status returns the snapshot the last finished round published. It never
+// waits on a round in progress.
 func (o *Originator) Status() Status {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return Status{
+	o.snapMu.Lock()
+	defer o.snapMu.Unlock()
+	return o.snap
+}
+
+// publish stores the round state as the Status snapshot. The caller holds
+// stepMu.
+func (o *Originator) publish() {
+	st := Status{
 		Prefix: o.cfg.Prefix, Announced: o.announced, Passes: o.passes, Fails: o.fails,
 		LastReason: o.lastReason, FloorHeld: o.floorHeld, WithdrawnAt: o.withdrawnAt,
 	}
+	o.snapMu.Lock()
+	o.snap = st
+	o.snapMu.Unlock()
 }
 
 // verdict outcomes of one round.
@@ -272,8 +293,9 @@ const (
 // Step judges one round and applies it. It is safe to call concurrently
 // with Run; rounds are serialized.
 func (o *Originator) Step(ctx context.Context) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	o.stepMu.Lock()
+	defer o.stepMu.Unlock()
+	defer o.publish()
 	now := o.now()
 	g, reason := o.judge(ctx, now)
 	o.lastReason = reason
