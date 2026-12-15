@@ -20,11 +20,14 @@ import (
 	"crypto/ed25519"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/netip"
+	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -506,22 +509,50 @@ func acStartRoutingChild(t *testing.T, g *acGateway) {
 // only relays from the other over the mesh is not its announcement.
 func (l *acLab) announcers(t *testing.T) map[string]bool {
 	t.Helper()
-	got := map[string]bool{}
+	return acAnnouncers(l.paths(t))
+}
+
+// paths returns every path the upstream holds to the prefix, relayed ones
+// included.
+func (l *acLab) paths(t acTB) []*api.Path {
+	t.Helper()
+	var got []*api.Path
 	err := l.upstream.ListPath(context.Background(), &api.ListPathRequest{
 		TableType: api.TableType_TABLE_TYPE_GLOBAL,
 		Family:    &api.Family{Afi: api.Family_AFI_IP, Safi: api.Family_SAFI_UNICAST},
 	}, func(dest *api.Destination) {
-		if dest.GetPrefix() != acPrefix.String() {
-			return
-		}
-		for _, p := range dest.GetPaths() {
-			if acOriginatedByNeighbor(p) {
-				got[p.GetNeighborIp()] = true
-			}
+		if dest.GetPrefix() == acPrefix.String() {
+			got = append(got, dest.GetPaths()...)
 		}
 	})
 	require.NoError(t, err)
 	return got
+}
+
+// acAnnouncers returns the neighbors that originated one of the paths.
+func acAnnouncers(paths []*api.Path) map[string]bool {
+	got := map[string]bool{}
+	for _, p := range paths {
+		if acOriginatedByNeighbor(p) {
+			got[p.GetNeighborIp()] = true
+		}
+	}
+	return got
+}
+
+// acDescribePaths names each path by its neighbor and AS path.
+func acDescribePaths(paths []*api.Path) string {
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		var asns []uint32
+		for _, attr := range p.GetPattrs() {
+			for _, seg := range attr.GetAsPath().GetSegments() {
+				asns = append(asns, seg.GetNumbers()...)
+			}
+		}
+		out = append(out, fmt.Sprintf("%s via %v", p.GetNeighborIp(), asns))
+	}
+	return "[" + strings.Join(out, ", ") + "]"
 }
 
 // acOriginatedByNeighbor reports whether the path's AS path is one ASN: the
@@ -576,21 +607,46 @@ func (l *acLab) awaitAnnouncersWhile(t *testing.T, bound time.Duration, each fun
 	for _, g := range want {
 		wantSet[g.spec.address] = true
 	}
+	l.awaitUpstream(t, bound, each, fmt.Sprintf("%s from exactly %v", acPrefix, wantSet), func(paths []*api.Path) bool {
+		return acSameSet(acAnnouncers(paths), wantSet)
+	})
+}
+
+// awaitUpstream waits up to bound until the upstream's paths to the prefix
+// match, running each on every poll. A snapshot counts only if it was
+// observed by the deadline: the time taken once the RIB read returns is
+// compared with it, so a match that a late poll or a slow read sees past
+// the deadline fails the bound.
+func (l *acLab) awaitUpstream(t acTB, bound time.Duration, each func(), want string, match func([]*api.Path) bool) {
+	t.Helper()
 	deadline := time.Now().Add(bound)
 	for {
 		if each != nil {
 			each()
 		}
-		got := l.announcers(t)
-		if acSameSet(got, wantSet) {
-			return
+		paths := l.paths(t)
+		observedAt := time.Now()
+		if observedAt.After(deadline) {
+			require.FailNow(t, "the upstream did not converge", "want %s within %s, got %s %s past the deadline (%s)",
+				want, bound, acDescribePaths(paths), observedAt.Sub(deadline), l.ownerStatuses())
 		}
-		if time.Now().After(deadline) {
-			require.FailNow(t, "the upstream did not converge", "want %s from exactly %v within %s, got %v (owner a: %+v, owner b: %+v)",
-				acPrefix, wantSet, bound, got, l.a.owner.Status(), l.b.owner.Status())
+		if match(paths) {
+			return
 		}
 		time.Sleep(acPoll)
 	}
+}
+
+// ownerStatuses describes both gateways' owners for a failure message; a
+// gateway whose routing child runs in its own process has none here.
+func (l *acLab) ownerStatuses() string {
+	describe := func(g *acGateway) string {
+		if g.owner == nil {
+			return "in a child process"
+		}
+		return fmt.Sprintf("%+v", g.owner.Status())
+	}
+	return fmt.Sprintf("owner a: %s, owner b: %s", describe(l.a), describe(l.b))
 }
 
 func acSameSet(a, b map[string]bool) bool {
@@ -603,6 +659,69 @@ func acSameSet(a, b map[string]bool) bool {
 		}
 	}
 	return true
+}
+
+// acTB is the part of testing.T the upstream helpers use, so a test can
+// watch them fail.
+type acTB interface {
+	require.TestingT
+	Helper()
+}
+
+// acRecordingTB records a failure; FailNow ends the calling goroutine as
+// testing.T's does.
+type acRecordingTB struct {
+	mu     sync.Mutex
+	failed bool
+	msg    string
+}
+
+func (r *acRecordingTB) Helper() {}
+func (r *acRecordingTB) Errorf(format string, args ...any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.failed = true
+	r.msg = fmt.Sprintf(format, args...)
+}
+func (r *acRecordingTB) FailNow() {
+	r.mu.Lock()
+	r.failed = true
+	r.mu.Unlock()
+	runtime.Goexit()
+}
+
+// acSlowUpstream answers every RIB read with one path to the prefix, after
+// delay.
+type acSlowUpstream struct {
+	bgp.BGPServerInterface
+	delay time.Duration
+}
+
+func (u acSlowUpstream) ListPath(_ context.Context, _ *api.ListPathRequest, fn func(*api.Destination)) error {
+	time.Sleep(u.delay)
+	fn(&api.Destination{Prefix: acPrefix.String(), Paths: []*api.Path{{NeighborIp: acGatewayA.address}}})
+	return nil
+}
+
+// TestAnycastOrigination_AwaitUpstreamDeadline: the convergence helper
+// accepts a matching snapshot only if it was observed by the deadline.
+func TestAnycastOrigination_AwaitUpstreamDeadline(t *testing.T) {
+	run := func(delay, bound time.Duration) *acRecordingTB {
+		lab := &acLab{upstream: acSlowUpstream{delay: delay}, a: &acGateway{}, b: &acGateway{}}
+		rec := &acRecordingTB{}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			lab.awaitUpstream(rec, bound, nil, "one path", func(paths []*api.Path) bool { return len(paths) == 1 })
+		}()
+		<-done
+		return rec
+	}
+	rec := run(0, time.Second)
+	require.False(t, rec.failed, "a match observed in time failed: %s", rec.msg)
+	rec = run(200*time.Millisecond, 50*time.Millisecond)
+	require.True(t, rec.failed, "a match observed past the deadline was accepted")
+	require.Contains(t, rec.msg, "past the deadline")
 }
 
 // holdAnnouncers asserts the upstream keeps holding the prefix from g for
