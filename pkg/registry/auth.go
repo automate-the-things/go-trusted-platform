@@ -44,6 +44,10 @@ type AttestationEvidence struct {
 	// Signature is the quote signature.
 	Signature []byte `json:"signature"`
 
+	// SignatureAlgorithm names the scheme the AIK signed the quote with, as
+	// x509.SignatureAlgorithm names it ("SHA256-RSA", "ECDSA-SHA256", ...).
+	SignatureAlgorithm string `json:"signature_algorithm"`
+
 	// AIK is the Attestation Identity Key public key (PEM or DER encoded).
 	AIK []byte `json:"aik"`
 

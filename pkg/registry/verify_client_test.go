@@ -1,0 +1,280 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package registry
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"errors"
+	"sort"
+	"testing"
+	"time"
+
+	"github.com/google/go-tpm/tpm2"
+)
+
+// testQuoter plays a TPM: it signs TPMS_ATTEST quotes with an ECDSA P-256 AIK.
+type testQuoter struct {
+	key *ecdsa.PrivateKey
+	aik []byte
+}
+
+func newTestQuoter(t *testing.T) *testQuoter {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate AIK: %v", err)
+	}
+	aik, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatalf("marshal AIK: %v", err)
+	}
+	return &testQuoter{key: key, aik: aik}
+}
+
+// testQuote marshals a TPMS_ATTEST quote over nonce and the SHA-256 PCR values.
+func testQuote(nonce []byte, pcrValues map[int][]byte) []byte {
+	indices := make([]int, 0, len(pcrValues))
+	for idx := range pcrValues {
+		indices = append(indices, idx)
+	}
+	sort.Ints(indices)
+	hasher := sha256.New()
+	pcrs := make([]uint, 0, len(indices))
+	for _, idx := range indices {
+		hasher.Write(pcrValues[idx])
+		pcrs = append(pcrs, uint(idx))
+	}
+	attest := tpm2.TPMSAttest{
+		Magic:           tpm2.TPMGeneratedValue,
+		Type:            tpm2.TPMSTAttestQuote,
+		QualifiedSigner: tpm2.TPM2BName{Buffer: []byte("test-ak")},
+		ExtraData:       tpm2.TPM2BData{Buffer: nonce},
+		Attested: tpm2.NewTPMUAttest(tpm2.TPMSTAttestQuote, &tpm2.TPMSQuoteInfo{
+			PCRSelect: tpm2.TPMLPCRSelection{
+				PCRSelections: []tpm2.TPMSPCRSelection{{
+					Hash:      tpm2.TPMAlgSHA256,
+					PCRSelect: tpm2.PCClientCompatible.PCRs(pcrs...),
+				}},
+			},
+			PCRDigest: tpm2.TPM2BDigest{Buffer: hasher.Sum(nil)},
+		}),
+	}
+	return tpm2.Marshal(attest)
+}
+
+func (q *testQuoter) sign(t *testing.T, quote []byte) []byte {
+	t.Helper()
+	digest := sha256.Sum256(quote)
+	sig, err := ecdsa.SignASN1(rand.Reader, q.key, digest[:])
+	if err != nil {
+		t.Fatalf("sign quote: %v", err)
+	}
+	return sig
+}
+
+// evidence answers a nonce reg issued with a signed quote over pcrs.
+func (q *testQuoter) evidence(t *testing.T, reg *Registry, clientID string, pcrs map[int][]byte) *AttestationEvidence {
+	t.Helper()
+	nonce, err := reg.IssueNonce(context.Background())
+	if err != nil {
+		t.Fatalf("IssueNonce: %v", err)
+	}
+	quote := testQuote(nonce, pcrs)
+	return &AttestationEvidence{
+		Quote:              quote,
+		Signature:          q.sign(t, quote),
+		SignatureAlgorithm: x509.ECDSAWithSHA256.String(),
+		AIK:                q.aik,
+		ClientID:           clientID,
+		PCRs:               pcrs,
+		Nonce:              nonce,
+		Timestamp:          reg.now(),
+	}
+}
+
+var (
+	testPCR7  = sha256.Sum256([]byte("secure-boot"))
+	otherPCR7 = sha256.Sum256([]byte("tampered"))
+)
+
+func attestingRegistry(t *testing.T, requiredPCRs map[int][]byte) *Registry {
+	t.Helper()
+	cfg := validTestConfig()
+	cfg.Attestation.RequireAttestation = true
+	cfg.Attestation.RequiredPCRs = requiredPCRs
+	cfg.Attestation.QuoteMaxAge = 10 * time.Minute
+	cfg.Attestation.NonceValidityDuration = time.Minute
+	cfg.Attestation.CacheSessionDuration = time.Hour
+	reg, err := NewRegistry(cfg, testLogger())
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	return reg
+}
+
+func TestVerifyClientAcceptsASignedFreshQuote(t *testing.T) {
+	reg := attestingRegistry(t, map[int][]byte{7: testPCR7[:]})
+	q := newTestQuoter(t)
+	if err := reg.VerifyClient(context.Background(), q.evidence(t, reg, "client-1", map[int][]byte{7: testPCR7[:]})); err != nil {
+		t.Fatalf("VerifyClient: %v", err)
+	}
+	if _, ok := reg.GetSession("client-1"); !ok {
+		t.Fatal("verified client has no session")
+	}
+}
+
+func TestVerifyClientAttestationNotRequired(t *testing.T) {
+	cfg := validTestConfig()
+	cfg.Attestation.RequireAttestation = false
+	reg, err := NewRegistry(cfg, testLogger())
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	defer func() { _ = reg.Close() }()
+	if err := reg.VerifyClient(context.Background(), nil); err != nil {
+		t.Fatalf("VerifyClient with attestation off: %v", err)
+	}
+}
+
+func TestVerifyClientRefusesNilEvidence(t *testing.T) {
+	reg := attestingRegistry(t, nil)
+	var target ErrAttestationRequired
+	if err := reg.VerifyClient(context.Background(), nil); !errors.As(err, &target) {
+		t.Fatalf("VerifyClient(nil) = %v, want ErrAttestationRequired", err)
+	}
+}
+
+// TestVerifyClientRefusals drives every check VerifyClient makes: each case
+// spoils one property of otherwise valid evidence and must be refused with no
+// session created.
+func TestVerifyClientRefusals(t *testing.T) {
+	pcrs := map[int][]byte{7: testPCR7[:]}
+	tests := []struct {
+		name     string
+		required map[int][]byte
+		spoil    func(t *testing.T, reg *Registry, q *testQuoter, ev *AttestationEvidence)
+		wantPCR  bool
+	}{
+		{name: "no client id", spoil: func(_ *testing.T, _ *Registry, _ *testQuoter, ev *AttestationEvidence) {
+			ev.ClientID = ""
+		}},
+		{name: "signature tampered", spoil: func(_ *testing.T, _ *Registry, _ *testQuoter, ev *AttestationEvidence) {
+			ev.Signature[len(ev.Signature)-1] ^= 0xff
+		}},
+		{name: "no signature", spoil: func(_ *testing.T, _ *Registry, _ *testQuoter, ev *AttestationEvidence) {
+			ev.Signature = nil
+		}},
+		{name: "no signature algorithm", spoil: func(_ *testing.T, _ *Registry, _ *testQuoter, ev *AttestationEvidence) {
+			ev.SignatureAlgorithm = ""
+		}},
+		{name: "signed by another AIK", spoil: func(t *testing.T, _ *Registry, _ *testQuoter, ev *AttestationEvidence) {
+			ev.AIK = newTestQuoter(t).aik
+		}},
+		{name: "nonce not issued", spoil: func(t *testing.T, _ *Registry, q *testQuoter, ev *AttestationEvidence) {
+			ev.Nonce = []byte("not-issued-by-this-registry-0000")
+			ev.Quote = testQuote(ev.Nonce, ev.PCRs)
+			ev.Signature = q.sign(t, ev.Quote)
+		}},
+		{name: "no nonce", spoil: func(_ *testing.T, _ *Registry, _ *testQuoter, ev *AttestationEvidence) {
+			ev.Nonce = nil
+		}},
+		{name: "nonce expired", spoil: func(_ *testing.T, reg *Registry, _ *testQuoter, _ *AttestationEvidence) {
+			later := reg.now().Add(2 * time.Minute)
+			reg.now = func() time.Time { return later }
+		}},
+		{name: "quote over another nonce", spoil: func(t *testing.T, reg *Registry, q *testQuoter, ev *AttestationEvidence) {
+			other, err := reg.IssueNonce(context.Background())
+			if err != nil {
+				t.Fatalf("IssueNonce: %v", err)
+			}
+			ev.Quote = testQuote(other, ev.PCRs)
+			ev.Signature = q.sign(t, ev.Quote)
+		}},
+		{name: "quote too old", spoil: func(_ *testing.T, reg *Registry, _ *testQuoter, ev *AttestationEvidence) {
+			ev.Timestamp = reg.now().Add(-time.Hour)
+		}},
+		{name: "reported PCRs differ from the quoted ones", spoil: func(_ *testing.T, _ *Registry, _ *testQuoter, ev *AttestationEvidence) {
+			ev.PCRs = map[int][]byte{7: otherPCR7[:]}
+		}},
+		{name: "no PCRs", spoil: func(_ *testing.T, _ *Registry, _ *testQuoter, ev *AttestationEvidence) {
+			ev.PCRs = nil
+		}},
+		{name: "required PCR differs", required: map[int][]byte{7: otherPCR7[:]}, wantPCR: true},
+		{name: "required PCR not quoted", required: map[int][]byte{0: testPCR7[:]}, wantPCR: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reg := attestingRegistry(t, tt.required)
+			q := newTestQuoter(t)
+			ev := q.evidence(t, reg, "client-1", pcrs)
+			if tt.spoil != nil {
+				tt.spoil(t, reg, q, ev)
+			}
+			err := reg.VerifyClient(context.Background(), ev)
+			if tt.wantPCR {
+				var target ErrPCRMismatch
+				if !errors.As(err, &target) {
+					t.Fatalf("VerifyClient = %v, want ErrPCRMismatch", err)
+				}
+			} else {
+				var target ErrInvalidQuote
+				if !errors.As(err, &target) {
+					t.Fatalf("VerifyClient = %v, want ErrInvalidQuote", err)
+				}
+			}
+			if _, ok := reg.GetSession("client-1"); ok {
+				t.Fatal("refused client got a session")
+			}
+		})
+	}
+}
+
+func TestVerifyClientRefusesAReplayedQuote(t *testing.T) {
+	reg := attestingRegistry(t, nil)
+	q := newTestQuoter(t)
+	ev := q.evidence(t, reg, "client-1", map[int][]byte{7: testPCR7[:]})
+	if err := reg.VerifyClient(context.Background(), ev); err != nil {
+		t.Fatalf("first VerifyClient: %v", err)
+	}
+	reg.InvalidateSession("client-1")
+	var target ErrInvalidQuote
+	if err := reg.VerifyClient(context.Background(), ev); !errors.As(err, &target) {
+		t.Fatalf("replayed VerifyClient = %v, want ErrInvalidQuote", err)
+	}
+}
+
+func TestIssueNonceIsRandomAndRefusedAfterClose(t *testing.T) {
+	reg := attestingRegistry(t, nil)
+	a, err := reg.IssueNonce(context.Background())
+	if err != nil {
+		t.Fatalf("IssueNonce: %v", err)
+	}
+	b, err := reg.IssueNonce(context.Background())
+	if err != nil {
+		t.Fatalf("IssueNonce: %v", err)
+	}
+	if len(a) != nonceLength || string(a) == string(b) {
+		t.Fatalf("nonces not fresh: %x %x", a, b)
+	}
+	_ = reg.Close()
+	if _, err := reg.IssueNonce(context.Background()); err == nil {
+		t.Fatal("IssueNonce after Close succeeded")
+	}
+}
