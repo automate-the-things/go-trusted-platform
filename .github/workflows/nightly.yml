@@ -1,4 +1,4 @@
-# nightly-template: v1.0 — the known-red and long-horizon jobs, off the push path.
+# nightly-template: v1.14 (customized) — the known-red and long-horizon jobs, off the push path.
 # nightly-template v1.14 changes taken (2026-12-04, Tenant Agent order 12:40Z,
 # ci-template v1.81): a failed job is never silent. The new `failure-issue`
 # job needs every other job and, on every schedule or dispatch run on main on
