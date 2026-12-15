@@ -16,9 +16,8 @@ coverage/
 # copies the whole context, and the trivy image gate would scan them (#933).
 **/node_modules/
 
-# The SDK's compiled output, which a local build leaves in the checkout: the
-# web-deps stage compiles it from the sources, and `COPY . /workspace` must not
-# overwrite that with a build from another branch (#3089).
+# The SDK's compiled output, which a local build leaves in the checkout: an
+# image build must not take a build from another branch (#3089).
 sdk/javascript/dist/
 
 # Forge credentials for the devcontainer module download (MODULE_ENV_FILE in

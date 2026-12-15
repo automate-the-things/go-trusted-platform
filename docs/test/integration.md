@@ -578,7 +578,7 @@ minutes of suites for a job of about 7.
 | 4 | `compute-vm-power`, `daemon`, `device`, `dns`, `pxe` | about 170 s (`compute-vm-power` 121 s; `pxe` on its own daemon) |
 | 5 | `ceremony`, `cli`, `container`, `sdn`, `vtpm`, `tpm` | about 175 s (`sdn` 101 s, `vtpm` 56 s; `tpm` last) |
 | 6 | `iso`, `piv`, `provision`, `proxy`, `registry`, `secrets`, `tenant`, `vpn` | about 135 s (`iso` 84 s) |
-| 7 | `helpers`, `avrenroll`, `ipxe`, `installer`, `e2e`, `root`, `attestation`, `fido2`, `iam`, `kms`, `luks`, `ntp`, `objectstorage`, `sdn-stress` | about 170 s (`sdn-stress` 63 s, `root` 38 s) |
+| 7 | `helpers`, `ipxe`, `installer`, `e2e`, `root`, `attestation`, `fido2`, `iam`, `kms`, `luks`, `ntp`, `objectstorage`, `sdn-stress` | about 170 s (`sdn-stress` 63 s, `root` 38 s) |
 
 Before this split the old leg 6 (`vtpm`, `tpm`, `compute`) took 13 to 15.5
 minutes against 4 to 9 for the others: `compute` alone was 467 s, 276 of them
@@ -613,7 +613,6 @@ Kept out of the runner, or out of its default set:
 | `sdn/topology` | The multi-node topology tests start their nodes with docker-compose (`test/integration/sdn/topology/docker-compose.tmpl`), and the devcontainer has neither docker-compose nor a Docker daemon. The `topology` build tag keeps them out of the `sdn` and `sdn-stress` keys' packages; run anywhere else, they fail with `ErrDockerComposeMissing` | `make integration-test-sdn-topology` on a host with docker-compose |
 | `compute-aws` | A Floci emulator compose file, not a suite; the tests are in `pkg/compute/aws` | `make integration-test-compute-aws` on the host |
 | `diskimage/userspace` | An arm64 userspace container | `make integration-test-diskimage-userspace` |
-| `web` | Playwright (TypeScript), not Go | `make web-integration-suite` (links `test/integration/web/node_modules` to the frontend's tree, installs the Chromium revision its Playwright CLI expects into `PLAYWRIGHT_BROWSERS_PATH` (the image's `/ms-playwright` starts empty; a no-op once present), then runs `node node_modules/@playwright/test/cli.js test --config playwright.config.ts` from `test/integration/web/`: Playwright's own entry point, the image has no package manager, #3089) |
 
 These targets automatically include the required build tags and environment variables.
 
@@ -820,7 +819,6 @@ devcontainer image so a developer and CI run the same thing:
 | `lint-gates` | PR | `make lint-gates`, the repo's grep gates (today `check-insecure-tls`), on the runner (`ci.yml:459`) |
 | `arch-gates` | PR | No direct go-objstore import outside a storage seam (this repo has none) (`ci.yml:466`) |
 | `sdkjs` | docs | The JS SDK's unit tests and lint, on the runner (`ci.yml:495`) |
-| `web` | full | The web console's tests, typecheck and build (`ci.yml:535-566`) |
 | `integration-image` | full | `make docker-build-it` once per run, or the daemon's image of the same content tag; outputs the image id a leg on its daemon leases and the layer identity a leg that loads the image compares, and, on a self-hosted runner with `CI_IMAGE_REGISTRY` set, pushes the image to that LAN registry for a leg on another daemon to pull (ruling 675), else uploads it as the artifact such a leg loads (see "Legs"); needs `image` (`ci.yml:568-678`) |
 | `integration` | full | A matrix job per leg: `make integration-test-leg LEG=<n> IT_PREBUILT=1` in the run's leased integration image, under a per-leg `IT_PROJECT` and the run's content tag `IT_IMAGE` and the `IT_MEMORY` limit, torn down on every exit (see "Legs" and "Memory limits"); needs `integration-image` (`ci.yml:680-853`) |
 | `soak` | nightly | `make integration-test` looped for `SOAK_MINUTES` (below), under the same `IT_MEMORY` limit (`ci.yml:867-974`) |
@@ -832,7 +830,7 @@ of `ci.yml:63-72`). The PR tier is the `changes`, `image`, `lint-gates` and
 `arch-gates` jobs; from v1.28 it includes the `image` job's `make deps-check`,
 a lint-class gate that runs on every event, as `make lint` does. The docs tier
 is `sdkjs` and the `image` job's build and test steps. The full tier adds
-`web`, `integration`, `fips` and the `image` job's security and trivy steps;
+`integration`, `fips` and the `image` job's security and trivy steps;
 it runs on every push to `main`, on `workflow_dispatch`, on the schedule, and
 on a PR labelled `ci:full`. The workflow env `CI_FULL_TIER` (`ci.yml:143`)
 holds that selection for steps and `CI Gate`. The nightly tier is the `soak`
@@ -860,7 +858,7 @@ integration image is built when `image` ends, and `integration` starts after
 it as seven parallel legs (see "Legs"). Every other job but `CI Gate` needs at
 most `changes`.
 
-`CI Gate` needs `changes`, `image`, `lint-gates`, `arch-gates`, `sdkjs`, `web`,
+`CI Gate` needs `changes`, `image`, `lint-gates`, `arch-gates`, `sdkjs`,
 `integration-image`, `integration` and `soak` (`ci.yml:936`) and checks each
 with its tier (`ci.yml:995-1003`). It passes when every PR-tier job passed, every docs-tier
 job passed or skipped on a docs-only PR (`docs_only` reading exactly `true`),
@@ -941,12 +939,20 @@ nothing called them, and the `trivy image` step scans every package left. The to
 (`make -s toolchain-image`). Forge credentials reach the build only as the
 `gomodauth` BuildKit secret, from `MODULE_ENV_FILE`.
 
-The integration image is named by its content (ci-standard.md §9, #1272): `make
--s it-image` prints `go-trusted-platform-ci-it:<hash>`, the first 16 hex digits
-of a SHA-256 over the build arguments that change the image (`GO_IMAGE`,
-`APT_REFRESH`, `APK_INDEX_SUM`, the build target and, for `integration-legs`,
-its build tags), the commit's tree, the uncommitted diff and the untracked
-files git does not ignore. `APK_INDEX_SUM` is `scripts/apk-index-sum.sh` (the
+The integration image is named by its inputs (ci-standard.md §9, #1272, #3154):
+`make -s it-image` prints `go-trusted-platform-ci-it:<hash>`, the first 16 hex
+digits of a SHA-256 over the build arguments that change the image
+(`GO_IMAGE`, `APT_REFRESH`, `APK_INDEX_SUM`, the build target and, for
+`integration-legs`, its build tags) and the files `make -s it-base-tag` hashes
+(`IT_BASE_INPUTS`: the Dockerfile, the tool pins, the root and `sdk/go`
+`go.mod` and `go.sum`, `build/tools-src` and the devcontainer scripts the image
+copies), never over the tree. The image still carries the tree it was built
+from at `/workspace`, which its warm build cache compiled, but no suite runs
+it: `make integration-test` streams the checkout (`make -s it-source-tar`:
+the tracked files on disk and the untracked files git does not ignore) into
+the `integration` service, whose `it-source.sh` empties `/workspace`, unpacks
+the stream there and runs that tree's suite runner. So a commit that changes
+none of the inputs names the image main already published. `APK_INDEX_SUM` is `scripts/apk-index-sum.sh` (the
 ci-template's, verbatim) over the base image; that base is Debian (`GO_IMAGE`
 in `scripts/tool-pins.sh`), so it is `none`, and `APT_REFRESH`
 (`scripts/apt-refresh-key.sh`) is what changes the tag when a Debian package is
@@ -954,7 +960,7 @@ fixed. Each job reads both once and passes the same values to the tag and to
 the build. The `image` job names the `integration` stage (`IT_WARM_CACHE=0`);
 `integration-image`, the legs and `soak` name `integration-legs`. A job that
 finds its tag on the daemon reuses it and builds nothing, and every job and run
-of one tree on a runner shares the tag, so no job removes it. The three jobs
+of one input set on a runner shares the tag, so no job removes it. The three jobs
 build on a `docker-container` BuildKit builder of their own
 (`BUILDX_BUILDER`, which `make docker-build` honours; empty uses the daemon's
 builder). Each job names its builder

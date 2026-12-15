@@ -5,7 +5,6 @@
 # on `expired_at`, after which the finding fails the gate again until someone
 # re-checks it (handbook devops.md §8: a written reason and a date).
 #
-# Empty since Node v24.24.0 (#3080): the npm it bundles, 11.21.3, carries
-# undici 6.29.1 and brace-expansion 5.0.12, which fix every undici and
-# brace-expansion finding the entries here suppressed (#933, #1025, #1140).
+# Empty: the image carries no Node.js or npm since the web console moved to
+# the trusted-platform-console repository (#3124).
 vulnerabilities: []
