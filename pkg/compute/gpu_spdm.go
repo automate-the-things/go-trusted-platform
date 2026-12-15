@@ -198,7 +198,7 @@ func (m *doeMailbox) exchange(ctx context.Context, vendor uint16, typ uint8, pay
 	if lengthDW%doeMaxLengthDW == 0 {
 		n = doeMaxLengthDW
 	}
-	if uint16(header) != vendor || uint8(header>>16) != typ || n < doeHeaderDW {
+	if header&0xffff != uint32(vendor) || (header>>16)&0xff != uint32(typ) || n < doeHeaderDW {
 		_ = m.write32(doeControl, doeControlAbrt)
 		return nil, &MessageError{Msg: "DOE response does not answer the request (header " + strconv.FormatUint(uint64(header), 16) + ")"}
 	}
@@ -226,7 +226,7 @@ func (m *doeMailbox) supportsSPDM(ctx context.Context) (bool, error) {
 			return false, &MessageError{Msg: "DOE discovery response too short"}
 		}
 		dw := binary.LittleEndian.Uint32(resp)
-		if uint16(dw) == doeVendorPCISIG && uint8(dw>>16) == doeTypeCMASPDM {
+		if dw&0xffff == uint32(doeVendorPCISIG) && (dw>>16)&0xff == uint32(doeTypeCMASPDM) {
 			return true, nil
 		}
 		index = uint8(dw >> 24)
