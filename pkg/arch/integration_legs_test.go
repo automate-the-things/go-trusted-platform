@@ -383,6 +383,20 @@ func TestIntegrationRunnerOutsideLegsRefusesAnUnrecordedOrStaleTarget(t *testing
 		{"recorded key that is no target", func(s string) string {
 			return strings.Replace(s, "declare -A OUTSIDE_LEGS=(\n", "declare -A OUTSIDE_LEGS=(\n    [nosuch]=\"x\"\n", 1)
 		}, "OUTSIDE_LEGS names nosuch, which is no TARGET_PACKAGES key"},
+		{"slice whose full run needs caller inputs, unrecorded", func(s string) string {
+			_, entry, _ := strings.Cut(s, "\n    [testenv-enrollment]=\"its full run")
+			entry, _, _ = strings.Cut(entry, "\n")
+			return strings.Replace(s, "\n    [testenv-enrollment]=\"its full run"+entry, "", 1)
+		}, "testenv-enrollment is in no leg and not in OUTSIDE_LEGS"},
+		{"slice whose parent runs without its environment", func(s string) string {
+			return strings.Replace(s, "    [ipxe]='IPXE_DHCP_ENABLED=1'\n", "", 1)
+		}, "ipxe-dhcp is in no leg and not in OUTSIDE_LEGS"},
+		{"slice whose parent is in no leg", func(s string) string {
+			return strings.Replace(s, "    [lb]=sdn\n", "    [lb]=bmc\n", 1)
+		}, "lb is in no leg and not in OUTSIDE_LEGS"},
+		{"slice outside its parent's packages", func(s string) string {
+			return strings.Replace(s, "    [ipxe-dhcp]=ipxe\n", "    [ipxe-dhcp]=root\n", 1)
+		}, "ipxe-dhcp is in no leg and not in OUTSIDE_LEGS"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			out, rc := runOutsideLegs(t, c.edit)
