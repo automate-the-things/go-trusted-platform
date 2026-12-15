@@ -375,17 +375,6 @@ func BuildGateway(ctx context.Context, cfg *ServeConfig, logger *slog.Logger) (*
 		return nil, err
 	}
 
-	// The reputation/age/uptime requirement gates are DHT-mesh admission
-	// criteria whose live values are fed by the control-plane telemetry
-	// loop. A locally provisioned gatewayd admits itself at its configured
-	// minimums so a fresh daemon can start; mesh admission still re-checks
-	// against control-plane-reported metrics.
-	gw.SetNodeMetrics(
-		gwCfg.MinReputation,
-		time.Duration(gwCfg.MinAgeDays)*24*time.Hour,
-		gwCfg.MinUptimePct,
-	)
-
 	switch {
 	case proxyEnabled && proxySupervised:
 		// The proxy parses untrusted TLS from the internet; it runs in its
