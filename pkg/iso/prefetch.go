@@ -412,12 +412,14 @@ func (b *PreFetchBuilder) BuildLocalRepository(ctx context.Context) error {
 	// this repository, so one the mirror does not carry fails the build
 	// (#353): warning past it marked an incomplete repository as the node's
 	// only package source. Missing transitive dependencies are still only
-	// warned on, as they may be virtual names no index entry provides.
+	// warned on, as they may be virtual names no index entry provides. A
+	// name is a package's own or one an index entry provides (cmd:<x>,
+	// so:<x>, pc:<x>), as apk add accepts; the providing package is carried.
 	for _, name := range b.config.ExtraPackages {
 		if b.findPackage(name) == nil {
 			return &ErrPreFetchFailed{
 				Operation: "resolve_packages",
-				Reason:    "extra_packages names a package the mirror does not carry",
+				Reason:    "extra_packages names a package the mirror does not carry (no index entry has that name or provides it)",
 				Err:       &ErrPackageNotFound{Package: name},
 			}
 		}
