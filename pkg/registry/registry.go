@@ -834,8 +834,15 @@ func (r *Registry) VerifyClient(ctx context.Context, attestation *AttestationEvi
 		}
 	}
 
-	// PCRs: the reported values are the ones the signed quote digests,
+	// PCRs: every reported value has the SHA-256 bank's fixed width, so
+	// the concatenation the quote digests has exactly one split into
+	// values; the reported values are the ones the signed quote digests;
 	// then each required PCR matches its golden value.
+	for pcrIndex, value := range attestation.PCRs {
+		if len(value) != sha256.Size {
+			return ErrInvalidQuote{Reason: "quote PCR digest", Cause: fmt.Errorf("client %s: PCR %d is %d bytes, the SHA-256 bank's values are %d", attestation.ClientID, pcrIndex, len(value), sha256.Size)}
+		}
+	}
 	if err := vm.VerifyQuotePCRDigest(attestation.Quote, attestation.PCRs); err != nil {
 		return ErrInvalidQuote{Reason: "quote PCR digest", Cause: fmt.Errorf("client %s: quote PCR digest: %w", attestation.ClientID, err)}
 	}
