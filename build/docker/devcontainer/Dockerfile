@@ -384,10 +384,17 @@ COPY build/docker/devcontainer/swtpm-provision.sh /usr/local/lib/devcontainer/sw
 COPY build/docker/devcontainer/wait-for.sh /usr/local/lib/devcontainer/wait-for.sh
 COPY build/docker/devcontainer/swtpm-instance.sh /usr/local/lib/devcontainer/swtpm-instance.sh
 COPY build/docker/devcontainer/entrypoint.sh /usr/local/bin/entrypoint.sh
+# compose.yaml's integration service runs it: it replaces /workspace with the
+# checkout `make integration-test` streams in, then runs that tree's suite
+# runner (#3154).
+COPY build/docker/devcontainer/it-source.sh /usr/local/lib/devcontainer/it-source.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
 # The source, last, so a code change rebuilds only this layer.
-# build/docker/devcontainer/run-integration-tests.sh builds from /workspace.
+# build/docker/devcontainer/run-integration-tests.sh builds from /workspace:
+# the integration-legs stage warms its build cache from this copy, and a suite
+# run replaces it with the run's own checkout (it-source.sh), so the image's
+# tag (`make -s it-image`) hashes the image's inputs and not this tree.
 COPY . /workspace
 RUN git config --system --add safe.directory '*'
 WORKDIR /workspace
