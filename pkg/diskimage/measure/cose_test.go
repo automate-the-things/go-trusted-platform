@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"io"
 	"math/big"
 	"reflect"
 	"strings"
@@ -159,10 +160,39 @@ func encodeSign1(t *testing.T, msg coseSign1) []byte {
 	return out
 }
 
+// smallRSAModulus is the modulus of a fixed 1024-bit RSA test key, its
+// public half only. GODEBUG=fips140=only refuses to generate (or use) an RSA
+// key under 2048 bits, and SignManifest must refuse such a key with its own
+// size check before it signs, so the case needs no private key.
+const smallRSAModulus = "" +
+	"D29A9673930CE6C71E35CD1A0343EA0DE4E838CEFC1669977C50841535EC732E" +
+	"C23C0EF6764430A4172B729252566329047A5613CFAC5EDE35458689F5B5440A" +
+	"0B324B39655CAFDC89920A6D940C28C2F2CB46B4AD8963CEF5B5ABBE063740D6" +
+	"69F4D6F673F4F41CD7D82A5D7870A5C24C5CC6CF1E850FFDD00AEDD511708B73"
+
+// publicOnlySigner is a crypto.Signer holding only a public key: a test of a
+// refusal that comes before signing, its Sign always fails.
+type publicOnlySigner struct{ pub crypto.PublicKey }
+
+func (s publicOnlySigner) Public() crypto.PublicKey { return s.pub }
+
+func (publicOnlySigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	return nil, errors.New("publicOnlySigner: no private key")
+}
+
+// rsa1024 returns a signer whose public key is the 1024-bit smallRSAModulus.
+func rsa1024() (crypto.Signer, error) {
+	n, ok := new(big.Int).SetString(smallRSAModulus, 16)
+	if !ok || n.BitLen() != 1024 {
+		return nil, errors.New("smallRSAModulus: not a 1024-bit hex modulus")
+	}
+	return publicOnlySigner{pub: &rsa.PublicKey{N: n, E: 65537}}, nil
+}
+
 func TestSignManifestRefuses(t *testing.T) {
 	pki := newPKI(t, p384)
 	other := newPKI(t, p384)
-	small := newPKI(t, func() (crypto.Signer, error) { return rsa.GenerateKey(rand.Reader, 1024) })
+	small := newPKI(t, rsa1024)
 	p224 := newPKI(t, func() (crypto.Signer, error) { return ecdsa.GenerateKey(elliptic.P224(), rand.Reader) })
 	for _, tc := range []struct {
 		name   string
