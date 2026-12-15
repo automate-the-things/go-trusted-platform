@@ -67,10 +67,8 @@ const (
 	// expired permit, stale verdict) has to withdraw: the next round, plus
 	// the UPDATE's trip to the upstream.
 	acWithdrawBound = 2*acInterval + acPropagateBound
-	// acRoundSlack is how late the runner may start a round.
-	acRoundSlack   = acInterval / 2
-	acSessionBound = 30 * time.Second
-	acPoll         = 25 * time.Millisecond
+	acSessionBound  = 30 * time.Second
+	acPoll          = 25 * time.Millisecond
 )
 
 var acPrefix = netip.MustParsePrefix("203.0.113.0/24")
@@ -98,6 +96,8 @@ type acVerdicts struct {
 	down   bool
 	// last is the attestation time of the last verdict served.
 	last time.Time
+	// now is the clock verdicts are recorded by; nil is the wall clock.
+	now func() time.Time
 }
 
 func (v *acVerdicts) LatestDeviceVerdict(_ context.Context, deviceID uint64) (*deviceverdict.RecordedDeviceVerdict, error) {
@@ -106,7 +106,11 @@ func (v *acVerdicts) LatestDeviceVerdict(_ context.Context, deviceID uint64) (*d
 	if v.down {
 		return nil, errors.New("dial verifier: connection refused")
 	}
-	v.last = time.Now()
+	if v.now != nil {
+		v.last = v.now()
+	} else {
+		v.last = time.Now()
+	}
 	return &deviceverdict.RecordedDeviceVerdict{
 		Verdict:    deviceverdict.DeviceVerdict{DeviceID: deviceID, Passed: v.passed, BaselineSource: "signed"},
 		RecordedAt: v.last,
@@ -126,6 +130,25 @@ func (v *acVerdicts) outage() time.Time {
 	defer v.mu.Unlock()
 	v.down = true
 	return v.last
+}
+
+// acClock is a clock the test sets: the owner judges a round, and the
+// Verifier records a verdict, at the time it holds.
+type acClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *acClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *acClock) set(t time.Time) {
+	c.mu.Lock()
+	c.t = t
+	c.mu.Unlock()
 }
 
 // acCheck is a health check the test fails at will.
@@ -810,33 +833,50 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 	})
 
 	t.Run("a Verifier outage that leaves the verdict stale withdraws inside the grace window", func(t *testing.T) {
-		lab := newAnycastLab(t, acLabOptions{})
+		// Gateway a's owner and its Verifier run on a clock the test sets,
+		// so the rounds around the verdict going stale are driven, not
+		// raced against a ticker.
+		clock := &acClock{t: time.Now()}
+		lab := newAnycastLab(t, acLabOptions{modA: func(_ *anycast.Config, d *anycast.Deps) {
+			d.Now = clock.now
+			d.Verdicts.(*acVerdicts).now = clock.now
+		}})
 		// a is the last announcer, so only the stale verdict can withdraw it.
 		lab.b.verdicts.set(false)
 		lab.awaitAnnouncers(t, acWithdrawBound, lab.a)
+		// From here on the test runs a's rounds itself.
+		lab.a.stopOwner()
 
-		outageAt := time.Now()
-		staleAt := lab.a.verdicts.outage().Add(acVerdictMaxAge)
-		// The last verdict read is still fresh: the outage alone withdraws nothing.
-		lab.holdAnnouncers(t, time.Until(staleAt)-2*acInterval, lab.a)
+		outageAt := lab.a.verdicts.outage()
+		staleAt := outageAt.Add(acVerdictMaxAge)
 
-		// The owner withdraws by the first round after the verdict it
-		// carries goes stale, not rounds later.
-		deadline := staleAt.Add(acInterval + acRoundSlack)
-		require.Eventually(t, func() bool { return !lab.a.owner.Status().Announced }, time.Until(deadline)+time.Second, acPoll,
-			"the owner kept the prefix on a stale verdict: %+v", lab.a.owner.Status())
+		// The last round before the verdict goes stale: the verdict the owner
+		// carries through the outage is still fresh, and it keeps the prefix.
+		clock.set(staleAt.Add(-acInterval / 2))
+		lab.a.owner.Step(context.Background())
 		st := lab.a.owner.Status()
+		require.True(t, st.Announced, "the owner withdrew on a fresh verdict: %+v", st)
+		require.Zero(t, lab.a.router.withdraws.Load(), "gateway a withdrew on a fresh verdict")
+		require.True(t, lab.announcers(t)[acGatewayA.address], "the upstream lost the prefix on a fresh verdict")
+
+		// The first round after the verdict goes stale withdraws, and by the
+		// time that round ends the speaker has taken the withdrawal.
+		roundAt := staleAt.Add(acInterval / 2)
+		clock.set(roundAt)
+		lab.a.owner.Step(context.Background())
+		withdrawnBy := time.Now()
+		st = lab.a.owner.Status()
+		require.False(t, st.Announced, "the owner kept the prefix on a stale verdict: %+v", st)
 		require.Equal(t, "the verdict is stale", st.LastReason)
-		require.False(t, st.WithdrawnAt.Before(staleAt), "withdrawn while the verdict was fresh")
-		require.False(t, st.WithdrawnAt.After(deadline), "withdrawn %s after the verdict went stale, past the first round",
-			st.WithdrawnAt.Sub(staleAt))
-		require.Less(t, st.WithdrawnAt.Sub(outageAt), acVerifierGrace, "withdrawn only once the grace window ran out")
+		require.Equal(t, roundAt, st.WithdrawnAt, "the withdrawal is not the first stale round's")
+		require.Equal(t, int32(1), lab.a.router.withdraws.Load(), "gateway a did not withdraw exactly once")
 		require.Zero(t, lab.a.router.failedWithdraws.Load(), "gateway a's withdrawal failed")
+		require.Less(t, st.WithdrawnAt.Sub(outageAt), acVerifierGrace, "withdrawn only once the grace window ran out")
 
 		// The withdrawal then has its own budget to reach the upstream, which
 		// must be left with no route at all: a path a still holds relayed
 		// through b would keep the stale route usable.
-		lab.awaitNoRoute(t, time.Until(st.WithdrawnAt.Add(acPropagateBound)))
+		lab.awaitNoRoute(t, time.Until(withdrawnBy.Add(acPropagateBound)))
 	})
 
 	t.Run("a crashed routing child withdraws nothing by itself", func(t *testing.T) {
