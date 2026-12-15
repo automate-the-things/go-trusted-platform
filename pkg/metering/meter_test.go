@@ -107,13 +107,6 @@ func onlyCounters(t *testing.T, m *Meter, tenant string) sdkmetering.TrafficCoun
 	return sets[0]
 }
 
-func within(got, want uint64) bool {
-	if got > want {
-		return got-want <= sdkmetering.ByteTolerance
-	}
-	return want-got <= sdkmetering.ByteTolerance
-}
-
 // TestRecordedSessionEqualsCountersAndTenantsStayApart drives two tenants'
 // sessions at the same time through two metering points and checks each
 // tenant's counters equal its own recorded session, with none of the
@@ -142,7 +135,9 @@ func TestRecordedSessionEqualsCountersAndTenantsStayApart(t *testing.T) {
 		if got.TenantID != tc.tenant || got.Point != tc.point {
 			t.Fatalf("%s counters carry %q at %+v, want its own point %+v", tc.tenant, got.TenantID, got.Point, tc.point)
 		}
-		if !within(got.BytesIn, tc.rec.sent) || !within(got.BytesOut, tc.rec.received) {
+		// Plaintext sessions match exactly; Within is the stated tolerance.
+		if got.BytesIn != tc.rec.sent || got.BytesOut != tc.rec.received ||
+			!sdkmetering.Within(got.BytesIn, tc.rec.sent, tc.rec.conns) {
 			t.Fatalf("%s: counters in=%d out=%d, recorded session sent=%d received=%d",
 				tc.tenant, got.BytesIn, got.BytesOut, tc.rec.sent, tc.rec.received)
 		}

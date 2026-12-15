@@ -15,6 +15,24 @@ package metering
 
 import "testing"
 
+func TestWithinAppliesThePerConnectionTolerance(t *testing.T) {
+	for _, tc := range []struct {
+		counted, recorded, conns uint64
+		want                     bool
+	}{
+		{100, 100, 0, true},
+		{101, 100, 0, false},
+		{100 + ByteTolerancePerConnection, 100, 1, true},
+		{100, 100 + ByteTolerancePerConnection, 1, true},
+		{101 + ByteTolerancePerConnection, 100, 1, false},
+		{100, 101 + 2*ByteTolerancePerConnection, 2, false},
+	} {
+		if got := Within(tc.counted, tc.recorded, tc.conns); got != tc.want {
+			t.Errorf("Within(%d, %d, %d) = %v, want %v", tc.counted, tc.recorded, tc.conns, got, tc.want)
+		}
+	}
+}
+
 func TestTotalSumsOneTenantOnly(t *testing.T) {
 	sets := []TrafficCounters{
 		{TenantID: "a", Point: Point{Kind: PointGateway, ID: "l1"}, BytesIn: 10, BytesOut: 20, ConnectionsOpened: 1, ConnectionsActive: 1},

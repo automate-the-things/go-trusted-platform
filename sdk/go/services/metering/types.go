@@ -18,19 +18,33 @@
 // A counter set belongs to one tenant at one metering point. Its byte
 // counters are the bytes the metering point read from and wrote to the
 // tenant's connections, TLS records included, so the traffic of a recorded
-// tenant session equals the counters within ByteTolerance once the session's
-// connections are closed. Traffic of one tenant is never counted in
-// another tenant's counters: a connection is charged to the one tenant its
-// metering point names, or it is not accepted.
+// tenant session equals the counters within ByteTolerancePerConnection per
+// connection and direction once the session's connections are closed.
+// Traffic of one tenant is never counted in another tenant's counters: a
+// connection is charged to the one tenant its metering point names, or it
+// is not accepted.
 package metering
 
-// ByteTolerance is the stated tolerance, in bytes per direction, between
-// the traffic of a closed tenant session and its counters. The counters
-// count every byte the metering point reads and writes, so the tolerance
-// is zero. Bytes of a connection that is still open count once the
-// metering point has read or written them; bytes still in the kernel's
-// socket buffers do not count yet.
-const ByteTolerance uint64 = 0
+// ByteTolerancePerConnection is the stated tolerance, in bytes per
+// connection and direction, between the traffic a peer recorded of a
+// closed tenant session and its counters. The counters count every byte
+// the metering point reads and writes; the one difference is the closing
+// TLS alert (close_notify, 24 to 31 bytes) one side writes after the other
+// has already closed, which the metering point counts and the closed peer
+// never reads. Plaintext connections match exactly. Bytes of a connection
+// that is still open count once the metering point has read or written
+// them; bytes still in the kernel's socket buffers do not count yet.
+const ByteTolerancePerConnection uint64 = 64
+
+// Within reports whether counted bytes equal recorded bytes of a session
+// of conns connections within ByteTolerancePerConnection.
+func Within(counted, recorded, conns uint64) bool {
+	diff := counted - recorded
+	if recorded > counted {
+		diff = recorded - counted
+	}
+	return diff <= conns*ByteTolerancePerConnection
+}
 
 // PointKind names the kind of metering point.
 type PointKind string
