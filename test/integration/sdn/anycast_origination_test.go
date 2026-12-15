@@ -124,10 +124,31 @@ func (c *acCheck) Check(context.Context) error {
 	return nil
 }
 
-// acPermits serves one signed announce permit.
-type acPermits struct{ sp *anycast.SignedPermit }
+// acPermits serves the signed announce permit the test last set.
+type acPermits struct {
+	mu sync.Mutex
+	sp *anycast.SignedPermit
+}
 
-func (p acPermits) Permit(context.Context) (*anycast.SignedPermit, error) { return p.sp, nil }
+func (p *acPermits) Permit(context.Context) (*anycast.SignedPermit, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.sp, nil
+}
+
+func (p *acPermits) set(sp anycast.SignedPermit) {
+	p.mu.Lock()
+	p.sp = &sp
+	p.mu.Unlock()
+}
+
+// acSignPermit signs a permit for gateway a's prefix valid until notAfter.
+func acSignPermit(priv ed25519.PrivateKey, notAfter time.Time) anycast.SignedPermit {
+	return anycast.SignPermit(anycast.Permit{
+		Prefix: acPrefix, Holder: acGatewayA.name,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: notAfter,
+	}, priv)
+}
 
 // acSpeakerSlot holds the gateway's current speaker; a restarted routing
 // child puts its new speaker in the slot, as gatewayd's supervisor does.
@@ -430,16 +451,18 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 	t.Run("expired permit withdraws within the configured time", func(t *testing.T) {
 		pub, priv, err := ed25519.GenerateKey(nil)
 		require.NoError(t, err)
-		notAfter := time.Now().Add(3 * time.Second)
-		sp := anycast.SignPermit(anycast.Permit{
-			Prefix: acPrefix, Holder: acGatewayA.name,
-			NotBefore: time.Now().Add(-time.Hour), NotAfter: notAfter,
-		}, priv)
+		// The lab converges on a permit that outlives any setup; only once
+		// both routes are up does gateway a get the short-lived permit it must
+		// withdraw on.
+		permits := &acPermits{}
+		permits.set(acSignPermit(priv, time.Now().Add(time.Hour)))
 		lab := newAnycastLab(t, func(c *anycast.Config, d *anycast.Deps) {
 			c.PermitAuthorities = []ed25519.PublicKey{pub}
-			d.Permits = acPermits{sp: &sp}
+			d.Permits = permits
 		})
-		require.True(t, time.Now().Before(notAfter), "the lab took past the permit's expiry to converge")
+		notAfter := time.Now().Add(time.Second)
+		permits.set(acSignPermit(priv, notAfter))
+		lab.holdAnnouncers(t, time.Until(notAfter)-2*acInterval, lab.a)
 		lab.awaitAnnouncers(t, time.Until(notAfter)+acWithdrawBound, lab.b)
 		require.False(t, time.Now().Before(notAfter), "withdrawn before the permit expired")
 		require.Equal(t, "announce permit has expired", lab.a.owner.Status().LastReason)
