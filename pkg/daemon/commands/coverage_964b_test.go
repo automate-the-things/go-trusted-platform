@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/registry"
 )
 
 // reportingConfigWithProfiles is the daemon config an enabled collector
@@ -130,22 +131,31 @@ func TestInitReportingCollector_UnreadableStoreStartsEmpty(t *testing.T) {
 	assert.Contains(t, logs.String(), "persisted_reports=0")
 }
 
-func TestInitRegistryServiceOnConfig_KMSRootUnusableLeavesSurfaceDark(t *testing.T) {
+func TestInitRegistryServiceOnConfig_HoldsNoRegistryKeyOnDisk(t *testing.T) {
+	// SPEC row registry: the daemon holds no registry key on disk. It wires
+	// no encryptor, so it creates no key directory, and a push or pull that
+	// asks the registry to encrypt or decrypt is refused, storing nothing.
 	platformDir := t.TempDir()
-	registryRoot := filepath.Join(platformDir, "registry")
-	require.NoError(t, os.MkdirAll(registryRoot, 0o700))
-	// The key directory is a regular file, so the local KMS cannot use it.
-	require.NoError(t, os.WriteFile(filepath.Join(registryRoot, "keys"), []byte("x"), 0o600))
-
-	logger, logs := bufferLogger()
 	cfg := &daemon.Config{}
-	initRegistryServiceOnConfig(logger, &app.App{PlatformDir: platformDir}, cfg)
+	initRegistryServiceOnConfig(newTestLogger(), &app.App{PlatformDir: platformDir}, cfg)
 	t.Cleanup(func() { delete(registryBackends, cfg) })
 
-	assert.Nil(t, cfg.RegistryService)
-	assert.Nil(t, registryDistBackend(cfg))
-	assert.Contains(t, logs.String(), "registry: local KMS unavailable")
-	assert.NotContains(t, logs.String(), "registry service wired")
+	reg, ok := registryBackends[cfg].(*registry.Registry)
+	require.True(t, ok, "registry not wired: backend %T", registryBackends[cfg])
+
+	_, err := os.Stat(filepath.Join(platformDir, "registry", "keys"))
+	assert.True(t, os.IsNotExist(err), "the daemon must create no registry key directory, stat = %v", err)
+
+	ctx := context.Background()
+	err = reg.Push(ctx, "apps/web:enc", registryTestImage(), registry.PushOptions{Encrypt: true, KeyID: "k1"})
+	var notConfigured registry.ErrEncryptionNotConfigured
+	require.ErrorAs(t, err, &notConfigured, "an encrypted push must be refused")
+	_, err = reg.Pull(ctx, "apps/web:enc", registry.PullOptions{})
+	require.Error(t, err, "a refused encrypted push must store nothing")
+
+	require.NoError(t, reg.Push(ctx, "apps/web:v1", registryTestImage(), registry.PushOptions{}))
+	_, err = reg.Pull(ctx, "apps/web:v1", registry.PullOptions{DecryptIfEncrypted: true})
+	require.NoError(t, err, "a pull of a plain image needs no layer key")
 }
 
 func TestInitRegistryServiceOnConfig_WithoutSDKWiresUnsigned(t *testing.T) {
@@ -158,7 +168,4 @@ func TestInitRegistryServiceOnConfig_WithoutSDKWiresUnsigned(t *testing.T) {
 	require.NotNil(t, cfg.RegistryService)
 	assert.NotNil(t, registryDistBackend(cfg))
 	assert.Contains(t, logs.String(), "no QuicBaaS SDK client, signed pushes are refused")
-	info, err := os.Stat(filepath.Join(platformDir, "registry", "keys"))
-	require.NoError(t, err, "the local KMS keeps its keys under <PlatformDir>/registry/keys")
-	assert.True(t, info.IsDir())
 }
