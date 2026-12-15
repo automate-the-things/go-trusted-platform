@@ -100,8 +100,9 @@ a live backend. They are the fault-injection points:
    unsigned and plays no part.
 
    `VerifyClient` checks, in order, and refuses on the first failure
-   (`ErrInvalidQuote` or `ErrPCRMismatch`, no session created): the quote's
-   signature under the evidence's AIK with the scheme its
+   (`ErrAIKNotAllowed`, `ErrInvalidQuote` or `ErrPCRMismatch`, no session
+   created): the evidence's AIK is enrolled in `allowed_aiks`, by the SHA-256
+   fingerprint of its canonical public key; the quote's signature under that AIK with the scheme its
    `signature_algorithm` names (an empty or unknown scheme is refused); the
    quote's `extraData` equals the evidence nonce; every reported PCR is 32
    bytes, the SHA-256 bank's width, and the reported PCRs hash to the digest
@@ -210,7 +211,7 @@ they are the contract, not the Go field names.
 | `tls.min_version`, `tls.cipher_suites` | uint16 / []uint16 | Constrained by FIPS mode when enabled |
 | `attestation.require_attestation` | bool | **The gate.** False disables the feature's whole premise; only ever set it false in a development sandbox |
 | `attestation.required_pcrs` | map[int][]byte | Golden PCR policy a client must match |
-| `attestation.allowed_aiks` | []string | AIK fingerprint allowlist; empty accepts any valid AIK |
+| `attestation.allowed_aiks` | []string | Enrolled AIKs, each the hex SHA-256 of its canonical PKIX public key (`AIKFingerprint`); a quote verifies only under an enrolled AIK, so empty refuses every client |
 | `attestation.attestation_policy` | path | OPA policy evaluated for the attestation decision |
 | `attestation.nonce_validity_duration` | duration | Replay window for the challenge nonce; capped at `quote_max_age` |
 | `attestation.quote_max_age` | duration | Freshness bound on the TPM quote: no nonce is accepted longer than this after it was issued |
