@@ -835,7 +835,7 @@ type NetworkConfig struct {
 
 // DNSConfig defines DNS resolver configuration
 type DNSConfig struct {
-	// DNS nameservers (e.g., ["8.8.8.8", "8.8.4.4"])
+	// DNS nameservers (e.g., ["192.0.2.53", "192.0.2.54"])
 	Nameservers []string `yaml:"nameservers" json:"nameservers" mapstructure:"nameservers"`
 
 	// DNS search domains (e.g., ["example.com", "internal.example.com"])

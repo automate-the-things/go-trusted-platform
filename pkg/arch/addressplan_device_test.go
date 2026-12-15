@@ -2,6 +2,7 @@ package arch
 
 import (
 	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,7 +26,9 @@ var installerExampleAddressFiles = []string{
 
 // TestDeviceProfileAndInstallerExamplesCarryNoPrivateAddresses requires the
 // device profile service (source and tests) and the installer's example
-// addresses to come from the RFC 5737 or RFC 2544 ranges, never RFC 1918.
+// addresses to come from the RFC 5737 or RFC 2544 ranges: an RFC 1918 or a
+// globally routable address is a finding; loopback, link-local, unspecified,
+// broadcast and dotted netmasks are the narrow exceptions (#3231).
 func TestDeviceProfileAndInstallerExamplesCarryNoPrivateAddresses(t *testing.T) {
 	root := repoRoot(t)
 	files := append([]string(nil), installerExampleAddressFiles...)
@@ -50,7 +53,25 @@ func TestDeviceProfileAndInstallerExamplesCarryNoPrivateAddresses(t *testing.T) 
 	for _, name := range files {
 		data, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
 		require.NoError(t, readErr)
-		findings = append(findings, privateAddressFindings(name, string(data))...)
+		findings = append(findings, addressPlanFindings(name, string(data))...)
 	}
-	require.Empty(t, findings, "device profile and installer example addresses must use RFC 5737 or RFC 2544 addresses, not RFC 1918")
+	require.Empty(t, findings, "device profile and installer example addresses must use RFC 5737 or RFC 2544 addresses")
+}
+
+// TestDeviceExampleGuardRefusesRoutableAddresses pins the guard the device
+// test uses: a globally routable address and a non-contiguous mask are
+// findings; documentation addresses, loopback and netmasks are not (#3231).
+func TestDeviceExampleGuardRefusesRoutableAddresses(t *testing.T) {
+	routable := netip.AddrFrom4([4]byte{8, 8, 8, 8})
+	broken := netip.AddrFrom4([4]byte{255, 0, 255, 0})
+	data := strings.Join([]string{
+		"dst " + routable.String(),
+		"mask " + broken.String(),
+		"dns 192.0.2.53 198.51.100.2 203.0.113.2 198.18.0.1",
+		"lo 127.0.0.1 mask 255.255.255.0 255.255.255.255 255.0.0.0",
+	}, "\n")
+	require.Equal(t, []string{
+		"fixture.go:1: " + routable.String() + " is outside the documentation ranges",
+		"fixture.go:2: " + broken.String() + " is outside the documentation ranges",
+	}, addressPlanFindings("fixture.go", data))
 }

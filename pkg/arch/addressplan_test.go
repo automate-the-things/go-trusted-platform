@@ -76,7 +76,16 @@ func allowedExampleAddress(addr netip.Addr) bool {
 			}
 		}
 	}
-	return false
+	return isNetmask(addr)
+}
+
+// isNetmask reports whether addr is a contiguous IPv4 netmask of at least
+// eight bits (255.0.0.0 through 255.255.255.255): a mask names no host, so an
+// example may write one in dotted form.
+func isNetmask(addr netip.Addr) bool {
+	b := addr.As4()
+	mask := uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
+	return b[0] == 0xff && mask|(mask-1) == ^uint32(0) || mask == ^uint32(0)
 }
 
 // TestExampleAddressesUseDocumentationRanges requires every IPv4 literal in

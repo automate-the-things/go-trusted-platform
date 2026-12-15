@@ -435,7 +435,7 @@ func TestProfileServiceAdapter_GetBySerial_WithStaticIP(t *testing.T) {
 				DHCP:     false,
 				StaticIP: "203.0.113.100",
 				Gateway:  "203.0.113.1",
-				DNS:      []string{"203.0.113.2", "8.8.8.8"},
+				DNS:      []string{"203.0.113.2", "192.0.2.53"},
 			},
 		},
 	}
@@ -464,7 +464,7 @@ func TestProfileServiceAdapter_GetBySerial_WithStaticIP(t *testing.T) {
 	assert.False(t, result.AdmittedNetwork.UseDHCP)
 	assert.Equal(t, "203.0.113.100", result.AdmittedNetwork.StaticIP)
 	assert.Equal(t, "203.0.113.1", result.AdmittedNetwork.Gateway)
-	assert.Equal(t, []string{"203.0.113.2", "8.8.8.8"}, result.AdmittedNetwork.DNS)
+	assert.Equal(t, []string{"203.0.113.2", "192.0.2.53"}, result.AdmittedNetwork.DNS)
 
 	mockDeviceService.AssertExpectations(t)
 	mockProfileService.AssertExpectations(t)
