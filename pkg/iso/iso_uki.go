@@ -13,21 +13,15 @@
 package iso
 
 import (
-	"archive/tar"
-	"bufio"
-	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/diskimage/artifacts"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/uki"
 )
 
@@ -44,12 +38,13 @@ import (
 // loader; the BIOS path is untouched.
 
 // isoUKIStubPackage is the Alpine package that carries the systemd stub, the
-// PE base of the unified kernel image.
+// PE base of the unified kernel image, named in the error a build host
+// without it gets.
 const isoUKIStubPackage = "systemd-efistub"
 
 // isoBootEntry is what the ISO's GRUB configuration boots: the kernel and
-// initrds of its first `linux`/`initrd` pair, the entry a zero-timeout,
-// default-0 menu runs, with the command line ConfigureBootloader wrote.
+// initrds of the menu's default entry, with the command line
+// ConfigureBootloader wrote.
 type isoBootEntry struct {
 	// Kernel and Initrds are paths relative to the media root.
 	Kernel  string
@@ -68,9 +63,8 @@ func (e *ISOBootEntryError) Error() string {
 	return "iso: the GRUB configuration's boot entry cannot be built into a signed UKI: " + e.Reason
 }
 
-// UKIStubMissingError reports a media-signing build with no systemd stub:
-// neither the media's prefetched systemd-efistub package nor the build host
-// carries it.
+// UKIStubMissingError reports a media-signing build whose build host has no
+// systemd stub at HostPath. The stub is taken from the build host only.
 type UKIStubMissingError struct {
 	Package  string
 	HostPath string
@@ -78,62 +72,199 @@ type UKIStubMissingError struct {
 
 // Error implements error.
 func (e *UKIStubMissingError) Error() string {
-	return "iso: the signed installer UKI needs the systemd stub: no " + e.Package +
-		" package on the media and no " + e.HostPath + " on the build host (install " + e.Package + ")"
+	return "iso: the signed installer UKI needs the build host's systemd stub: " + e.HostPath +
+		" is missing (install the host package that provides it, " + e.Package + " on Alpine)"
 }
 
-// parseISOBootEntry returns the first `linux` line of grubCfg and the first
-// `initrd` line after it. A path that leaves the media root, or a command
-// line with a GRUB variable in it (nothing expands it once the line is a UKI
-// section), is refused.
+// parseISOBootEntry returns the entry grubCfg's menu boots: the one the last
+// top-level `set default=N` or bare `default=N` names, anywhere in the file,
+// else the first. An entry's kernel and command line are its first `linux`
+// line, its initrds the first `initrd` line after that; a file with no
+// menuentry is one entry. Lines are read the way GRUB reads them
+// (grubWords). A default that is not an entry number of this menu, a
+// submenu, a path that leaves the media root, a GRUB variable (nothing
+// expands it once the line is a UKI section) and a command-line argument
+// GRUB would re-quote are refused.
 func parseISOBootEntry(grubCfg string) (isoBootEntry, error) {
-	var entry isoBootEntry
+	refuse := func(reason string) (isoBootEntry, error) {
+		return isoBootEntry{}, &ISOBootEntryError{Reason: reason}
+	}
+	var (
+		top        isoBootEntry // linux and initrd lines outside any menuentry
+		entries    []*isoBootEntry
+		inEntry    bool
+		defaultArg string
+	)
 	for _, line := range strings.Split(grubCfg, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 0 {
+		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
 			continue
 		}
 		switch {
-		case fields[0] == "set" && len(fields) > 1 && strings.HasPrefix(fields[1], "default="):
-			// The UKI is built from the first entry; a menu that boots
-			// another one by default would change what the media boots.
-			if v := strings.Trim(strings.TrimPrefix(fields[1], "default="), `"'`); v != "0" {
-				return isoBootEntry{}, &ISOBootEntryError{Reason: "the menu's default entry is " + v + ", not the first entry the UKI is built from"}
+		case fields[0] == "submenu":
+			return refuse("a submenu, which the UKI cannot be built from")
+		case fields[0] == "menuentry":
+			if inEntry {
+				return refuse("a menuentry inside another")
 			}
-		case entry.Kernel == "" && (fields[0] == "linux" || fields[0] == "linuxefi"):
-			if len(fields) < 2 {
-				return isoBootEntry{}, &ISOBootEntryError{Reason: "a linux line names no kernel"}
+			entries = append(entries, &isoBootEntry{})
+			inEntry = true
+			continue
+		case fields[0] == "}":
+			inEntry = false
+			continue
+		}
+		isDefault := strings.HasPrefix(fields[0], "default=") ||
+			(fields[0] == "set" && len(fields) > 1 && strings.HasPrefix(fields[1], "default="))
+		isLinux := fields[0] == "linux" || fields[0] == "linuxefi"
+		isInitrd := fields[0] == "initrd" || fields[0] == "initrdefi"
+		if !isDefault && !isLinux && !isInitrd {
+			continue
+		}
+		words, err := grubWords(line)
+		if err != nil {
+			return isoBootEntry{}, err
+		}
+		if isDefault {
+			// A default set inside an entry runs only when that entry
+			// boots; the menu takes the last one set at the top level.
+			if !inEntry {
+				defaultArg = strings.TrimPrefix(words[len(words)-1], "default=")
 			}
-			kernel, err := mediaRelativePath(fields[1])
+			continue
+		}
+		current := &top
+		if inEntry {
+			current = entries[len(entries)-1]
+		}
+		switch {
+		case isLinux && current.Kernel == "":
+			if len(words) < 2 {
+				return refuse("a linux line names no kernel")
+			}
+			kernel, err := mediaRelativePath(words[1])
 			if err != nil {
 				return isoBootEntry{}, err
 			}
-			entry.Kernel = kernel
-			entry.Cmdline = strings.Join(fields[2:], " ")
-		case entry.Kernel != "" && (fields[0] == "initrd" || fields[0] == "initrdefi"):
-			for _, f := range fields[1:] {
-				initrd, err := mediaRelativePath(f)
+			for _, arg := range words[2:] {
+				if strings.ContainsAny(arg, " \t\"'\\") {
+					return refuse(fmt.Sprintf("the linux line's argument %q holds whitespace, a quote or a backslash, which GRUB re-quotes and the UKI's command line cannot carry as GRUB passes it", arg))
+				}
+			}
+			current.Kernel = kernel
+			current.Cmdline = strings.Join(words[2:], " ")
+		case isInitrd && current.Kernel != "" && len(current.Initrds) == 0:
+			for _, w := range words[1:] {
+				initrd, err := mediaRelativePath(w)
 				if err != nil {
 					return isoBootEntry{}, err
 				}
-				entry.Initrds = append(entry.Initrds, initrd)
+				current.Initrds = append(current.Initrds, initrd)
 			}
 		}
-		if len(entry.Initrds) > 0 {
-			break
+	}
+	if inEntry {
+		return refuse("a menuentry is not closed")
+	}
+
+	entry := top
+	if len(entries) > 0 || defaultArg != "" {
+		index := 0
+		if defaultArg != "" {
+			n, err := strconv.Atoi(defaultArg)
+			if err != nil || n < 0 {
+				return refuse(fmt.Sprintf("the menu's default entry %q is not an entry number", defaultArg))
+			}
+			if n >= max(len(entries), 1) {
+				return refuse(fmt.Sprintf("the menu's default entry is %d, and the menu has %d entries", n, len(entries)))
+			}
+			index = n
+		}
+		if len(entries) > 0 {
+			entry = *entries[index]
 		}
 	}
 	switch {
 	case entry.Kernel == "":
-		return isoBootEntry{}, &ISOBootEntryError{Reason: "no linux line"}
+		return refuse("no linux line")
 	case len(entry.Initrds) == 0:
-		return isoBootEntry{}, &ISOBootEntryError{Reason: "no initrd line after the linux line"}
+		return refuse("no initrd line after the linux line")
 	case entry.Cmdline == "":
-		return isoBootEntry{}, &ISOBootEntryError{Reason: "the linux line carries no command line"}
-	case strings.Contains(entry.Cmdline, "$"):
-		return isoBootEntry{}, &ISOBootEntryError{Reason: "the command line uses a GRUB variable: " + entry.Cmdline}
+		return refuse("the linux line carries no command line")
 	}
 	return entry, nil
+}
+
+// grubWords splits one line of a GRUB script into the words GRUB's parser
+// makes of it: unquoted blanks separate words; single quotes keep every
+// character literally; double quotes keep every character but a backslash
+// before $, " or another backslash, which escapes it; and an unquoted
+// backslash escapes the next character. An unquoted # that starts a word
+// starts a comment. A $ outside single quotes is a GRUB variable, which
+// nothing expands in a UKI, and a quote or backslash left open ends the
+// line wrongly; both are refused.
+func grubWords(line string) ([]string, error) {
+	var (
+		words   []string
+		word    strings.Builder
+		inWord  bool
+		quote   rune
+		escaped bool
+	)
+	variable := &ISOBootEntryError{Reason: "the line uses a GRUB variable: " + strings.TrimSpace(line)}
+scan:
+	for _, r := range line {
+		switch {
+		case escaped && quote == '"':
+			if !strings.ContainsRune("$\"\\", r) {
+				word.WriteRune('\\')
+			}
+			word.WriteRune(r)
+			escaped = false
+		case escaped:
+			word.WriteRune(r)
+			escaped = false
+		case quote == '\'':
+			if r == '\'' {
+				quote = 0
+			} else {
+				word.WriteRune(r)
+			}
+		case r == '\\':
+			escaped, inWord = true, true
+		case r == '$':
+			return nil, variable
+		case quote == '"':
+			if r == '"' {
+				quote = 0
+			} else {
+				word.WriteRune(r)
+			}
+		case r == '\'' || r == '"':
+			quote, inWord = r, true
+		case r == ' ' || r == '\t' || r == '\r':
+			if inWord {
+				words = append(words, word.String())
+				word.Reset()
+				inWord = false
+			}
+		case r == '#' && !inWord:
+			break scan
+		default:
+			word.WriteRune(r)
+			inWord = true
+		}
+	}
+	switch {
+	case quote != 0:
+		return nil, &ISOBootEntryError{Reason: "a quote is not closed: " + strings.TrimSpace(line)}
+	case escaped:
+		return nil, &ISOBootEntryError{Reason: "the line ends in a backslash: " + strings.TrimSpace(line)}
+	}
+	if inWord {
+		words = append(words, word.String())
+	}
+	return words, nil
 }
 
 // mediaRelativePath turns a GRUB path such as /boot/vmlinuz-lts into a path
@@ -150,192 +281,27 @@ func mediaRelativePath(p string) (string, error) {
 	return filepath.FromSlash(rel), nil
 }
 
-// isoUKIStub returns the systemd stub the media's UKI is built on: the one in
-// the media's own prefetched systemd-efistub package (the target's, whatever
-// the build host is), extracted into workDir once the package has been
-// checked against the media's APKINDEX (verifyStubPackage), else the build
-// host's, installed by its own package manager. A package that fails the
-// check, more than one package, or neither source fails the build: a
-// media-signing ISO is never emitted with an unsigned kernel or a stub
-// nothing vouches for.
-func (c *Customizer) isoUKIStub(workDir string) (string, error) {
-	arch := c.config.architecture()
-	hostPath, err := uki.StubPath(arch)
+// isoUKIStub returns the systemd stub the media's UKI is built on: the build
+// host's, at the path uki.StubPath gives for the media's architecture, which
+// the host's own package manager installed and checked. The stub is signed
+// with the organization's DB key, so it is never taken from the media's
+// prefetched packages, whose only check is an APKINDEX from the same mirror.
+// A host without it fails the build, naming the missing file: a
+// media-signing ISO is never emitted with an unsigned kernel.
+func (c *Customizer) isoUKIStub() (string, error) {
+	stubPath := c.hostStub
+	if stubPath == nil {
+		stubPath = uki.StubPath
+	}
+	hostPath, err := stubPath(c.config.architecture())
 	if err != nil {
 		return "", err
 	}
-	prefetchDir := filepath.Join(c.config.Directories.ISO, "apks-prefetch", string(arch))
-	apk, err := findPackageFile(prefetchDir, isoUKIStubPackage)
-	if err != nil {
-		return "", err
+	if info, err := os.Stat(hostPath); err != nil || !info.Mode().IsRegular() {
+		return "", &UKIStubMissingError{Package: isoUKIStubPackage, HostPath: hostPath}
 	}
-	if apk != "" {
-		if err := c.verifyStubPackage(prefetchDir, apk); err != nil {
-			return "", err
-		}
-		inArchive := strings.TrimPrefix(filepath.ToSlash(hostPath), "/")
-		prefix, base := path.Split(inArchive)
-		written, err := artifacts.ExtractTarGz(apk, prefix, workDir, func(rel string) bool { return rel == base })
-		if err != nil {
-			return "", &WrappedError{Msg: "failed to extract the systemd stub from " + apk, Err: err}
-		}
-		if len(written) == 0 {
-			return "", &MissingInputError{Input: "systemd stub", Path: apk + ":" + inArchive, Err: os.ErrNotExist}
-		}
-		c.logger.Info("Using the media's systemd stub for the installer UKI", "package", filepath.Base(apk))
-		return filepath.Join(workDir, base), nil
-	}
-	if _, err := os.Stat(hostPath); err == nil {
-		c.logger.Info("Using the build host's systemd stub for the installer UKI", "path", hostPath)
-		return hostPath, nil
-	}
-	return "", &UKIStubMissingError{Package: isoUKIStubPackage, HostPath: hostPath}
-}
-
-// findPackageFile returns <name>-<version>.apk in dir, or "" when there is
-// none. The version must start with a digit, so a sibling package such as
-// <name>-doc never matches.
-// findPackageFile returns the one <name>-<version>.apk in dir, or "" when there
-// is none. The version must start with a digit, so a sibling package such as
-// <name>-doc never matches. More than one version of the package is refused:
-// which of them the build took would depend on directory order.
-func findPackageFile(dir, name string) (string, error) {
-	matches, err := filepath.Glob(filepath.Join(dir, name+"-*.apk"))
-	if err != nil {
-		return "", &WrappedError{Msg: "failed to search " + dir + " for " + name, Err: err}
-	}
-	var found []string
-	for _, m := range matches {
-		rest := strings.TrimPrefix(filepath.Base(m), name+"-")
-		if rest != "" && rest[0] >= '0' && rest[0] <= '9' {
-			found = append(found, filepath.Base(m))
-		}
-	}
-	switch len(found) {
-	case 0:
-		return "", nil
-	case 1:
-		return filepath.Join(dir, found[0]), nil
-	}
-	return "", &stubPackageError{Path: dir, Reason: "holds more than one " + name + " package (" + strings.Join(found, ", ") + ")"}
-}
-
-// stubPackageError reports a systemd stub package the signed UKI cannot be
-// built from: ambiguous, not in the media's APKINDEX, or not matching it.
-type stubPackageError struct {
-	Path   string
-	Reason string
-	Err    error
-}
-
-func (e *stubPackageError) Error() string {
-	msg := "iso: the systemd stub package " + e.Path + " " + e.Reason
-	if e.Err != nil {
-		return msg + ": " + e.Err.Error()
-	}
-	return msg
-}
-
-func (e *stubPackageError) Unwrap() error { return e.Err }
-
-// verifyStubPackage checks the stub's package before anything is taken from
-// it, the chain apk itself checks at install. The media's APKINDEX
-// (GenerateAPKINDEX re-emits the mirror's entry verbatim) must list
-// systemd-efistub at the file's exact version; the file must have that
-// entry's size (S:) and control-segment checksum (C:); and its data segment,
-// which holds the stub, must hash to the datahash its control segment
-// records. Any mismatch fails the build. The APKINDEX's own signature is not
-// checked here: the index is the one fetched from the configured mirror.
-func (c *Customizer) verifyStubPackage(dir, apk string) error {
-	fail := func(reason string, err error) error {
-		return &stubPackageError{Path: apk, Reason: reason, Err: err}
-	}
-	idx, err := os.Open(filepath.Join(dir, "APKINDEX.tar.gz"))
-	if err != nil {
-		return fail("has no APKINDEX.tar.gz beside it to be checked against", err)
-	}
-	defer idx.Close()
-	index := &PreFetchBuilder{logger: c.logger, packageIndex: make(map[string]*apkPackageEntry)}
-	if err := index.parseIndexArchive(idx); err != nil {
-		return fail("cannot be checked: the APKINDEX beside it does not parse", err)
-	}
-	entry, ok := index.packageIndex[isoUKIStubPackage]
-	if !ok || entry.Name != isoUKIStubPackage {
-		return fail("is not in the media's APKINDEX", nil)
-	}
-	if want := fmt.Sprintf("%s-%s.apk", entry.Name, entry.Version); filepath.Base(apk) != want {
-		return fail("is not the version the media's APKINDEX lists ("+want+")", nil)
-	}
-
-	hasher, err := newAPKChecksumHasher()
-	if err != nil {
-		return fail("cannot be checked", err)
-	}
-	f, err := os.Open(apk)
-	if err != nil {
-		return fail("cannot be read", err)
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return fail("cannot be read", err)
-	}
-	if info.Size() != entry.Size {
-		return fail(fmt.Sprintf("is %d bytes, its APKINDEX entry %d", info.Size(), entry.Size), nil)
-	}
-	control, err := apkControlSegment(f)
-	if err != nil {
-		return fail("is not a well-formed apk", err)
-	}
-	if _, err := io.Copy(hasher, control); err != nil {
-		return fail("cannot be read", err)
-	}
-	if sum := "Q1" + base64.StdEncoding.EncodeToString(hasher.Sum(nil)); sum != entry.Checksum {
-		return fail(fmt.Sprintf("has control checksum %s, its APKINDEX entry %s", sum, entry.Checksum), nil)
-	}
-	want, err := pkginfoDataHash(io.NewSectionReader(control, 0, control.Size()))
-	if err != nil {
-		return fail("records no data hash", err)
-	}
-	_, off, n := control.Outer()
-	data := sha256.New()
-	if _, err := io.Copy(data, io.NewSectionReader(f, off+n, info.Size()-off-n)); err != nil {
-		return fail("cannot be read", err)
-	}
-	if got := hex.EncodeToString(data.Sum(nil)); got != want {
-		return fail("has data hash "+got+", its control segment "+want, nil)
-	}
-	return nil
-}
-
-// pkginfoDataHash returns the datahash (the hex SHA-256 of the data segment)
-// the .PKGINFO in an apk's control segment records.
-func pkginfoDataHash(control io.Reader) (string, error) {
-	zr, err := gzip.NewReader(control)
-	if err != nil {
-		return "", err
-	}
-	tr := tar.NewReader(zr)
-	for {
-		hdr, err := tr.Next()
-		if err != nil {
-			return "", err
-		}
-		if hdr.Name != ".PKGINFO" {
-			continue
-		}
-		scanner := bufio.NewScanner(tr)
-		for scanner.Scan() {
-			key, value, ok := strings.Cut(scanner.Text(), "=")
-			if ok && strings.TrimSpace(key) == "datahash" && strings.TrimSpace(value) != "" {
-				return strings.TrimSpace(value), nil
-			}
-		}
-		if err := scanner.Err(); err != nil {
-			return "", err
-		}
-		return "", os.ErrNotExist
-	}
+	c.logger.Info("Using the build host's systemd stub for the installer UKI", "path", hostPath)
+	return hostPath, nil
 }
 
 // buildISOUKI writes the unsigned unified kernel image of the ISO's boot
@@ -353,7 +319,7 @@ func (c *Customizer) buildISOUKI(outPath, workDir string) error {
 	if err != nil {
 		return err
 	}
-	stubPath, err := c.isoUKIStub(workDir)
+	stubPath, err := c.isoUKIStub()
 	if err != nil {
 		return err
 	}
@@ -439,9 +405,6 @@ func (c *Customizer) installSignedISOUKI(ctx context.Context, bootx64Path string
 	return nil
 }
 
-// efiImageFATType is the FAT width mkfs.vfat formats an efi.img of sizeMB
-// with: FAT12 for the small GRUB image, FAT16 once the image carries a
-// kernel and initramfs, past what FAT12's cluster count addresses.
 // efiImageLayout is the FAT geometry of an efi.img sized from its contents:
 // the width of its FAT, its cluster size and its total 512-byte sectors.
 type efiImageLayout struct {
