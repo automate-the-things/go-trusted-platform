@@ -22,7 +22,12 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,4 +163,41 @@ func TestQualifyingDataMatchesXKMS(t *testing.T) {
 	nonce, binding := []byte("nonce"), []byte("binding")
 	require.Equal(t, xkms.PeerQualifyingData(nonce, binding), appraisal.QualifyingData(nonce, binding))
 	require.NotEqual(t, appraisal.QualifyingData(nonce, nil), appraisal.QualifyingData(nonce, binding))
+}
+
+// TestNoWritableExportedVars: the SDK exports no package-level variable, so
+// no importing package can replace the verifier factory, the clock option or
+// the binding helpers for every caller in the process (#3181).
+func TestNoWritableExportedVars(t *testing.T) {
+	fset := token.NewFileSet()
+	pkgs, err := parser.ParseDir(fset, ".", func(fi fs.FileInfo) bool {
+		return !strings.HasSuffix(fi.Name(), "_test.go")
+	}, 0)
+	require.NoError(t, err)
+	require.Contains(t, pkgs, "appraisal")
+	for name, file := range pkgs["appraisal"].Files {
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				for _, id := range spec.(*ast.ValueSpec).Names {
+					require.False(t, id.IsExported(), "%s exports writable variable %s", name, id.Name)
+				}
+			}
+		}
+	}
+}
+
+// TestChannelBindingMatchesXKMS: the forwarding ChannelBinding refuses a
+// connection without a usable exporter exactly as go-xkms does.
+func TestChannelBindingMatchesXKMS(t *testing.T) {
+	got, gotErr := appraisal.ChannelBinding(nil)
+	want, wantErr := xkms.PeerChannelBinding(nil)
+	require.Equal(t, want, got)
+	require.Equal(t, wantErr, gotErr)
+	require.Error(t, gotErr)
+	var cbe *appraisal.ChannelBindingError
+	require.True(t, errors.As(gotErr, &cbe), "want *appraisal.ChannelBindingError, got %T", gotErr)
 }

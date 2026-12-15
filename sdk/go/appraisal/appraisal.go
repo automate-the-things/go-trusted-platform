@@ -14,8 +14,8 @@
 // Package appraisal re-exports the go-xkms attestation Verifier appraisal
 // through the go-trusted-platform SDK (SPEC row sdk-attestation-appraisal).
 //
-// Every name here is a type alias or a variable bound to the go-xkms SDK
-// symbol it names, so evidence appraised through this package returns the
+// Every name here is a type alias of, or a function forwarding to, the go-xkms
+// SDK symbol it names, so evidence appraised through this package returns the
 // same Verdict, per-check results and failure class as go-xkms directly: there
 // is no second implementation to drift.
 //
@@ -29,6 +29,9 @@
 package appraisal
 
 import (
+	"crypto/tls"
+	"time"
+
 	xkms "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 )
 
@@ -86,14 +89,27 @@ type (
 	ChannelBindingError = xkms.PeerChannelBindingError
 )
 
-var (
-	// NewVerifier returns the go-xkms peer attestation Verifier.
-	NewVerifier = xkms.NewPeerAttestationVerifier
-	// WithClock sets the clock the Verifier judges validity and freshness by.
-	WithClock = xkms.WithPeerVerifierClock
-	// ChannelBinding derives the TLS exporter value a quote is bound to.
-	ChannelBinding = xkms.PeerChannelBinding
-	// QualifyingData returns the qualifying data a quote must carry for a
-	// nonce and channel binding.
-	QualifyingData = xkms.PeerQualifyingData
-)
+// NewVerifier returns the go-xkms peer attestation Verifier.
+//
+// It and the helpers below are functions that forward to go-xkms, not
+// variables bound to it, so no importing package can replace them for every
+// SDK caller in the process.
+func NewVerifier(opts ...VerifierOption) Verifier {
+	return xkms.NewPeerAttestationVerifier(opts...)
+}
+
+// WithClock sets the clock the Verifier judges validity and freshness by.
+func WithClock(now func() time.Time) VerifierOption {
+	return xkms.WithPeerVerifierClock(now)
+}
+
+// ChannelBinding derives the TLS exporter value a quote is bound to.
+func ChannelBinding(state *tls.ConnectionState) ([]byte, error) {
+	return xkms.PeerChannelBinding(state)
+}
+
+// QualifyingData returns the qualifying data a quote must carry for a nonce
+// and channel binding.
+func QualifyingData(nonce, channelBinding []byte) []byte {
+	return xkms.PeerQualifyingData(nonce, channelBinding)
+}
