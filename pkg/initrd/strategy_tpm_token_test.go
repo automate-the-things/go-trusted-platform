@@ -172,6 +172,53 @@ func TestTPMTokenStrategy_UnsealFailureFallsThrough(t *testing.T) {
 	}
 }
 
+// perTokenUnsealer unseals each token by its blob: a blob in fail answers
+// its error, any other blob its passphrase.
+type perTokenUnsealer struct {
+	pass  map[string][]byte
+	fail  map[string]error
+	blobs []string
+}
+
+func (u *perTokenUnsealer) Unseal(_ context.Context, token *luks.Token) ([]byte, error) {
+	u.blobs = append(u.blobs, token.TPM2Blob)
+	if err, ok := u.fail[token.TPM2Blob]; ok {
+		return nil, err
+	}
+	return append([]byte(nil), u.pass[token.TPM2Blob]...), nil
+}
+
+// Review #3213: a token for a keyslot whose unseal fails (stale PCR policy)
+// does not suppress a later token for the same keyslot.
+func TestTPMTokenStrategy_SecondTokenForTheSameSlotIsTried(t *testing.T) {
+	platform, m := tpmTokenPlatform(map[int]*luks.Token{
+		1: {Type: "systemd-tpm2", Keyslots: []string{"4"}, TPM2Blob: "c3RhbGU="},
+		3: {Type: "systemd-tpm2", Keyslots: []string{"4", "4"}, TPM2Blob: "Y3VycmVudA=="},
+	})
+	m.On("Open", mock.Anything, "/dev/sda2", "cryptroot", []byte("current-pass"),
+		mock.MatchedBy(func(o *luks.OpenOptions) bool { return o != nil && o.KeySlot != nil && *o.KeySlot == 4 })).Return(nil)
+
+	s := NewTPMTokenStrategy(platform, logging.DefaultLogger())
+	u := &perTokenUnsealer{
+		pass: map[string][]byte{"Y3VycmVudA==": []byte("current-pass")},
+		fail: map[string]error{"c3RhbGU=": errors.New("TPM_RC_POLICY_FAIL")},
+	}
+	s.unsealer = u
+	s.sealPending = func() bool { return false }
+	s.upgradeSealsPending = func() bool { return false }
+
+	if got := s.tokenSlots(context.Background(), tpmTokenVolume()); len(got) != 2 {
+		t.Fatalf("tokenSlots = %d candidates, want 2 (one per token for slot 4)", len(got))
+	}
+	if err := s.Unlock(context.Background(), tpmTokenVolume()); err != nil {
+		t.Fatalf("Unlock: %v", err)
+	}
+	if len(u.blobs) != 2 || u.blobs[0] != "c3RhbGU=" || u.blobs[1] != "Y3VycmVudA==" {
+		t.Fatalf("unsealed blobs %v, want the stale token then the current one", u.blobs)
+	}
+	m.AssertExpectations(t)
+}
+
 // fallbackStrategy always unlocks, after every other strategy.
 type fallbackStrategy struct{ unlocked bool }
 
