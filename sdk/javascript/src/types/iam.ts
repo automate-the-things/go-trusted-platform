@@ -396,19 +396,12 @@ export interface CheckIAMPermissionRequest {
 /**
  * Check permission response
  */
-export interface CheckIAMPermissionResponse {
-  /** Whether allowed */
-  allowed: boolean;
-  /** Matched policy name */
-  matchedPolicy?: string;
-  /** Matched rule name */
-  matchedRule?: string;
-  /** Reason */
-  reason?: string;
-  /** Evaluation time in nanoseconds */
-  evaluationTimeNs?: number;
-  /** Response timestamp */
-  timestamp: string;
+\1  /**
+   * Response timestamp (RFC 3339), set only when the server answers one.
+   * The REST permission check carries none, so it is absent there, never
+   * an empty string.
+   */
+  timestamp?: string;
 }
 
 /**
