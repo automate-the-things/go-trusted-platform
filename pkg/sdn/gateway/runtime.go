@@ -189,6 +189,9 @@ type HostRuntime struct {
 	// attestation client). Nil fails a transit service with an anycast:
 	// section with ErrRuntimeMissing: no prefix is originated unattested.
 	AnycastVerdicts anycast.VerdictReader
+	// AnycastPlatform is the platformd connection behind AnycastVerdicts;
+	// Close releases it.
+	AnycastPlatform interface{ Close() error }
 	// DHCPAllocator is the control plane's IPAM, reached through the SDK
 	// (the daemon supplies the SDK-backed allocator of the process hosting
 	// the dhcp: section). The dhcp section hands out only what it
@@ -213,6 +216,16 @@ type HostRuntime struct {
 	InterfaceAddress func(name string) (netip.Prefix, error)
 	// Logger receives service lifecycle logs.
 	Logger *slog.Logger
+}
+
+// Close releases the connections the daemon opened for the host runtime.
+func (h *HostRuntime) Close() error {
+	if h == nil || h.AnycastPlatform == nil {
+		return nil
+	}
+	err := h.AnycastPlatform.Close()
+	h.AnycastPlatform = nil
+	return err
 }
 
 // FHRPStateDir is the datapath process's state directory under gatewayd's
