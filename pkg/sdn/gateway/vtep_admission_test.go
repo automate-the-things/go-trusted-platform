@@ -23,8 +23,8 @@ import (
 
 var (
 	admissionNow    = time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
-	admissionVTEP   = netip.MustParseAddr("10.4.100.20")
-	admissionVTEP2  = netip.MustParseAddr("10.4.100.21")
+	admissionVTEP   = netip.MustParseAddr("198.18.100.20")
+	admissionVTEP2  = netip.MustParseAddr("198.18.100.21")
 	errPlatformDown = errors.New("platformd unreachable")
 )
 
@@ -165,7 +165,7 @@ func newAdmissionAllocator(t *testing.T, deviceID string, vteps ...netip.Addr) i
 	pool := &ipam.Pool{
 		ID:   "fabric-pool",
 		Name: "fabric",
-		CIDR: netip.MustParsePrefix("10.4.100.0/24"),
+		CIDR: netip.MustParsePrefix("198.18.100.0/24"),
 		Zone: string(zone.ZoneFabric),
 	}
 	require.NoError(t, allocator.CreatePool(context.Background(), pool))
@@ -312,7 +312,7 @@ func TestVTEPAdmitter_RejectsMissingRegistryFacts(t *testing.T) {
 	t.Run("unknown VTEP", func(t *testing.T) {
 		f := newAdmissionFixture(t)
 
-		err := f.admitter.AdmitVTEP(context.Background(), 10100, netip.MustParseAddr("10.4.100.99"))
+		err := f.admitter.AdmitVTEP(context.Background(), 10100, netip.MustParseAddr("198.18.100.99"))
 
 		var registryErr ErrOverlayVTEPRegistry
 		require.True(t, errors.As(err, &registryErr), "got %v", err)
@@ -637,7 +637,7 @@ func TestVTEPAdmitter_Admitted(t *testing.T) {
 	})
 
 	t.Run("an installed VTEP without an admission is reported by address", func(t *testing.T) {
-		other := netip.MustParseAddr("10.4.100.30")
+		other := netip.MustParseAddr("198.18.100.30")
 
 		got := f.admitter.Admitted(installed(other))
 
@@ -1127,7 +1127,7 @@ func (r signalRevoker) drain() []netip.Addr {
 }
 
 func TestVTEPAdmitter_FailedVerdictDoesNotWaitOnIPAM(t *testing.T) {
-	device8VTEP := netip.MustParseAddr("10.4.100.30")
+	device8VTEP := netip.MustParseAddr("198.18.100.30")
 	// gate admits admissionVTEP for device 7 and device8VTEP for device 8,
 	// leaves admissionVTEP2 allocated to device 7 but never admitted, and
 	// puts the admitter behind an IPAM that holds every listing.
@@ -1397,7 +1397,7 @@ func TestVTEPAdmitter_OnDeviceVerdict(t *testing.T) {
 
 	t.Run("a passed verdict replays only the device's refused VTEPs", func(t *testing.T) {
 		f := newAdmissionFixture(t, admissionVTEP, admissionVTEP2)
-		other := netip.MustParseAddr("10.4.100.30")
+		other := netip.MustParseAddr("198.18.100.30")
 		f.overlay.refused = []netip.Addr{admissionVTEP, other}
 
 		deliverVerdict(ctx, f.admitter, passed)
