@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	sdkmetering "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/metering"
 )
 
 // defaultReadHeaderTimeout bounds slow-header (slowloris) clients on every
@@ -73,6 +75,20 @@ func (e *Engine) Start() error {
 			closeListeners(runtimes, e.deps.Logger)
 			e.started.Store(false)
 			return &ListenerError{ID: lc.ID, Err: err}
+		}
+		if lc.Tenant != "" {
+			var metered net.Listener
+			merr := ErrMeterRequired
+			if e.deps.Meter != nil {
+				metered, merr = e.deps.Meter.Listener(ln, lc.Tenant, sdkmetering.Point{Kind: sdkmetering.PointGateway, ID: lc.ID})
+			}
+			if merr != nil {
+				_ = ln.Close()
+				closeListeners(runtimes, e.deps.Logger)
+				e.started.Store(false)
+				return &ListenerError{ID: lc.ID, Err: merr}
+			}
+			ln = metered
 		}
 		srv := &http.Server{
 			Handler:           e,
