@@ -1565,11 +1565,6 @@ integration-test-luks: build-devcontainer
 integration-test-fido2: build-devcontainer
 	$(call run-integration-suite,fido2)
 
-## integration-test-avrenroll: Run the AVR enrollment bench harness tests (no platformd) in devcontainer
-.PHONY: integration-test-avrenroll
-integration-test-avrenroll: build-devcontainer
-	$(call run-integration-suite,avrenroll)
-
 ## integration-test-proxy: Run reverse-proxy multi-protocol + gatewayd traffic integration tests in devcontainer
 .PHONY: integration-test-proxy
 integration-test-proxy: build-devcontainer
@@ -2992,7 +2987,7 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # pkg/installer added 2026-12-07 (#2858): its own tests need no root or disk;
 # while excluded, TestNetworkConfig_Validate_RoleErrors sat red on main unseen.
 # pkg/webservice added 2026-12-08 (#2880): its tests need no host TLS or CA.
-TEST_UNIT_PKGS := ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
+TEST_UNIT_PKGS := ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
 
 # RACE_EXCLUDE: packages with data races that are KNOWN and TRACKED. The race
 # gate must be green to be a gate, so a package lands here only with an issue
