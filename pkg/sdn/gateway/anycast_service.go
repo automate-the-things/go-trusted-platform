@@ -20,10 +20,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/netip"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
@@ -32,8 +34,8 @@ import (
 
 // AnycastConfig is the `gateway.anycast:` section: the prefix the transit
 // service's BGP speaker originates only while this gateway's health checks
-// pass, its own attestation verdict affirms and, when permit authorities are
-// configured, a valid announce permit is held (pkg/sdn/gateway/anycast). It
+// pass, its own attestation verdict affirms and a valid announce permit is
+// held, unless NoPermit opts out of permits (pkg/sdn/gateway/anycast). It
 // needs the `bgp:` section; the transit speaker is its routing plane and the
 // anycast owner is the only caller that originates or withdraws the prefix.
 type AnycastConfig struct {
@@ -51,8 +53,12 @@ type AnycastConfig struct {
 	// Holder names this gateway in announce permits.
 	Holder string `yaml:"holder,omitempty" json:"holder,omitempty" mapstructure:"holder"`
 	// PermitAuthorities are the base64 ed25519 public keys an announce
-	// permit must be signed by; empty requires no permit.
+	// permit must be signed by. They are required unless NoPermit is set.
 	PermitAuthorities []string `yaml:"permit-authorities,omitempty" json:"permit_authorities,omitempty" mapstructure:"permit-authorities"`
+	// NoPermit originates the prefix without an announce permit. It is the
+	// only way to run without permit authorities, so a missing or misspelt
+	// permit-authorities key is refused rather than read as "no permit".
+	NoPermit bool `yaml:"no-permit,omitempty" json:"no_permit,omitempty" mapstructure:"no-permit"`
 	// PermitFile holds the JSON signed announce permit; it is read every
 	// round, so a renewed permit is picked up without a restart.
 	PermitFile string `yaml:"permit-file,omitempty" json:"permit_file,omitempty" mapstructure:"permit-file"`
@@ -97,6 +103,14 @@ type AnycastROAConfig struct {
 // DefaultAnycastCheckTimeout bounds a TCP health check with no timeout.
 const DefaultAnycastCheckTimeout = 2 * time.Second
 
+// MaxAnycastPermitFileSize is the largest permit file read; a larger one is
+// refused, so the round fails its permit gate.
+const MaxAnycastPermitFileSize = 64 << 10
+
+// anycastWithdrawTimeout bounds one withdraw of the prefix after the owner
+// ended unexpectedly; a failed withdraw is retried every interval.
+const anycastWithdrawTimeout = 10 * time.Second
+
 // ErrAnycastConfigInvalid reports an unusable `gateway.anycast:` section.
 type ErrAnycastConfigInvalid struct{ Reason string }
 
@@ -137,7 +151,12 @@ func (c *AnycastConfig) originatorConfig(localASN uint32) (anycast.Config, error
 		}
 		keys = append(keys, ed25519.PublicKey(raw))
 	}
-	if len(keys) > 0 && (c.PermitFile == "" || c.Holder == "") {
+	switch {
+	case len(keys) == 0 && !c.NoPermit:
+		return bad("permit-authorities are required; set no-permit: true to originate without an announce permit")
+	case len(keys) > 0 && c.NoPermit:
+		return bad("no-permit and permit-authorities are mutually exclusive")
+	case len(keys) > 0 && (c.PermitFile == "" || c.Holder == ""):
 		return bad("permit-authorities need a permit-file and a holder")
 	}
 	for i, hc := range c.HealthChecks {
@@ -155,25 +174,29 @@ func (c *AnycastConfig) originatorConfig(localASN uint32) (anycast.Config, error
 		if len(c.RPKI.Validators) == 0 {
 			return bad("rpki needs at least one validator")
 		}
+		covered := false
 		for i, roa := range c.RPKI.ROAs {
 			p, err := netip.ParsePrefix(roa.Prefix)
 			if err != nil || roa.ASN == 0 || roa.MaxLength < 0 || (roa.MaxLength != 0 && roa.MaxLength < p.Bits()) {
 				return bad("rpki.roas[%d] needs a prefix, an asn and a max-length not below the prefix length", i)
 			}
+			if roa.MaxLength > p.Addr().BitLen() {
+				return bad("rpki.roas[%d] max-length %d exceeds the %d bits of its address family", i, roa.MaxLength, p.Addr().BitLen())
+			}
+			covered = covered || roaAuthorizes(p, roa, prefix, c.originASN(localASN))
+		}
+		if len(c.RPKI.ROAs) > 0 && !covered {
+			return bad("no rpki.roas entry authorises prefix %s from origin AS %d", prefix, c.originASN(localASN))
 		}
 	}
 	if c.FailThreshold < 0 || c.PassThreshold < 0 || c.Interval < 0 || c.HoldDown < 0 ||
 		c.VerdictMaxAge < 0 || c.VerdictClockSkew < 0 || c.VerifierGrace < 0 {
 		return bad("thresholds and durations must not be negative")
 	}
-	origin := c.OriginASN
-	if origin == 0 {
-		origin = localASN
-	}
 	return anycast.Config{
 		Prefix:            prefix,
 		NextHop:           nextHop,
-		OriginASN:         origin,
+		OriginASN:         c.originASN(localASN),
 		DeviceID:          c.DeviceID,
 		Holder:            c.Holder,
 		PermitAuthorities: keys,
@@ -188,6 +211,29 @@ func (c *AnycastConfig) originatorConfig(localASN uint32) (anycast.Config, error
 }
 
 // tcpHealthCheck passes when a TCP connection to addr opens in time.
+// originASN is the origin AS the prefix is originated from: OriginASN, or
+// localASN when it is zero. It is zero only when neither is known.
+func (c *AnycastConfig) originASN(localASN uint32) uint32 {
+	if c.OriginASN != 0 {
+		return c.OriginASN
+	}
+	return localASN
+}
+
+// roaAuthorizes reports whether the ROA roa over roaPrefix makes prefix
+// RPKI-valid from origin: it covers prefix, its max-length reaches prefix's
+// length and it names origin. A zero origin (no ASN known yet) matches any.
+func roaAuthorizes(roaPrefix netip.Prefix, roa AnycastROAConfig, prefix netip.Prefix, origin uint32) bool {
+	if roaPrefix.Addr().Is4() != prefix.Addr().Is4() || roaPrefix.Bits() > prefix.Bits() || !roaPrefix.Contains(prefix.Addr()) {
+		return false
+	}
+	maxLen := roa.MaxLength
+	if maxLen == 0 {
+		maxLen = roaPrefix.Bits()
+	}
+	return maxLen >= prefix.Bits() && (origin == 0 || roa.ASN == origin)
+}
+
 type tcpHealthCheck struct {
 	name    string
 	addr    string
@@ -209,9 +255,19 @@ func (t tcpHealthCheck) Check(ctx context.Context) error {
 type filePermitSource struct{ path string }
 
 func (f filePermitSource) Permit(context.Context) (*anycast.SignedPermit, error) {
-	raw, err := os.ReadFile(f.path)
+	file, err := os.Open(f.path)
 	if err != nil {
 		return nil, fmt.Errorf("anycast: read permit %s: %w", f.path, err)
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, MaxAnycastPermitFileSize+1))
+	if cerr := file.Close(); err == nil && cerr != nil {
+		err = cerr
+	}
+	if err != nil {
+		return nil, fmt.Errorf("anycast: read permit %s: %w", f.path, err)
+	}
+	if len(raw) > MaxAnycastPermitFileSize {
+		return nil, fmt.Errorf("anycast: read permit %s: larger than %d bytes", f.path, MaxAnycastPermitFileSize)
 	}
 	var p anycast.SignedPermit
 	if err := json.Unmarshal(raw, &p); err != nil {
@@ -232,10 +288,16 @@ type anycastRun struct {
 	rpki       *bgp.RPKIValidator
 	cancel     context.CancelFunc
 	done       chan struct{}
+
+	// mu guards failure, the reason the owner ended on its own; nil while
+	// it runs or after stop ended it.
+	mu      sync.Mutex
+	failure error
 }
 
 // startAnycast builds the anycast owner over a started speaker and runs it
-// until stop. Ending it withdraws nothing.
+// until stop. Stopping it withdraws nothing; an owner that ends on its own
+// withdraws the prefix (supervise).
 func startAnycast(ctx context.Context, cfg *AnycastConfig, speaker *bgp.Speaker, verdicts anycast.VerdictReader, logger *slog.Logger) (*anycastRun, error) {
 	if verdicts == nil {
 		return nil, &ErrRuntimeMissing{Service: ServiceTransit}
@@ -261,10 +323,18 @@ func startAnycast(ctx context.Context, cfg *AnycastConfig, speaker *bgp.Speaker,
 		}
 		deps.Checks = append(deps.Checks, tcpHealthCheck{name: hc.Name, addr: hc.Address, timeout: timeout})
 	}
-	run := &anycastRun{done: make(chan struct{})}
+	if cfg.NoPermit {
+		logger.Warn("anycast: originating without an announce permit (no-permit is set)",
+			slog.String("prefix", ocfg.Prefix.String()))
+	}
+	// The validator and the owner live until stop, not until the caller's
+	// Start context ends.
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	run := &anycastRun{done: make(chan struct{}), cancel: cancel}
 	if cfg.RPKI != nil {
 		rv, err := bgp.NewRPKIValidator(rpkiSpeaker{s: speaker}, cfg.RPKI.Validators, logger)
 		if err != nil {
+			cancel()
 			return nil, fmt.Errorf("anycast: rpki validator: %w", err)
 		}
 		for _, roa := range cfg.RPKI.ROAs {
@@ -274,10 +344,12 @@ func startAnycast(ctx context.Context, cfg *AnycastConfig, speaker *bgp.Speaker,
 				maxLen = p.Bits()
 			}
 			if err := rv.AddROA(&bgp.ROAEntry{Prefix: p, MaxLength: maxLen, ASN: roa.ASN, Source: "config"}); err != nil {
+				cancel()
 				return nil, fmt.Errorf("anycast: rpki roa %s: %w", roa.Prefix, err)
 			}
 		}
-		if err := rv.Start(ctx); err != nil {
+		if err := rv.Start(runCtx); err != nil {
+			cancel()
 			return nil, fmt.Errorf("anycast: rpki validator start: %w", err)
 		}
 		run.rpki = rv
@@ -285,19 +357,77 @@ func startAnycast(ctx context.Context, cfg *AnycastConfig, speaker *bgp.Speaker,
 	}
 	o, err := anycast.NewOriginator(ocfg, deps)
 	if err != nil {
+		cancel()
 		run.stopRPKI(logger)
 		return nil, fmt.Errorf("anycast: %w", err)
 	}
 	run.originator = o
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	run.cancel = cancel
-	go func() {
-		defer close(run.done)
-		if err := o.Run(runCtx); err != nil && !errors.Is(err, context.Canceled) {
-			logger.Warn("anycast: owner ended", slog.Any("error", err))
+	go run.supervise(runCtx, o, deps.Router, ocfg.Prefix, ocfg.Interval, logger)
+	return run, nil
+}
+
+// anycastOwner is the part of the Originator supervise runs.
+type anycastOwner interface {
+	Run(ctx context.Context) error
+}
+
+// supervise runs the owner until ctx ends. An owner that ends on its own
+// (an error, a panic or a return while ctx is live) leaves nothing checking
+// the prefix, so the gate fails closed: the run records the failure, which
+// makes the transit service unhealthy, and withdraws the prefix, retrying
+// every interval until a withdraw succeeds or stop ends the run.
+func (r *anycastRun) supervise(ctx context.Context, owner anycastOwner, router anycast.Router, prefix netip.Prefix, interval time.Duration, logger *slog.Logger) {
+	defer close(r.done)
+	err := runOwner(ctx, owner)
+	if ctx.Err() != nil {
+		return
+	}
+	if err == nil {
+		err = errors.New("the owner returned while running")
+	}
+	r.mu.Lock()
+	r.failure = fmt.Errorf("anycast: owner of %s ended: %w", prefix, err)
+	r.mu.Unlock()
+	logger.Error("anycast: owner ended; withdrawing the prefix", slog.String("prefix", prefix.String()), slog.Any("error", err))
+	if interval <= 0 {
+		interval = anycast.DefaultInterval
+	}
+	for {
+		wctx, cancel := context.WithTimeout(ctx, anycastWithdrawTimeout)
+		werr := router.Withdraw(wctx, prefix)
+		cancel()
+		if werr == nil {
+			logger.Warn("anycast: withdrew the prefix after the owner ended", slog.String("prefix", prefix.String()))
+			return
+		}
+		logger.Error("anycast: withdrawing the prefix after the owner ended failed; retrying",
+			slog.String("prefix", prefix.String()), slog.Any("error", werr))
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(interval):
+		}
+	}
+}
+
+// runOwner runs the owner, turning a panic into its error.
+func runOwner(ctx context.Context, owner anycastOwner) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("panic: %v", p)
 		}
 	}()
-	return run, nil
+	return owner.Run(ctx)
+}
+
+// failed returns why the owner ended on its own, or nil.
+func (r *anycastRun) failed() error {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.failure
 }
 
 func (r *anycastRun) stopRPKI(logger *slog.Logger) {

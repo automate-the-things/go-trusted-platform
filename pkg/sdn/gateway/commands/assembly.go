@@ -356,6 +356,11 @@ func BuildGateway(ctx context.Context, cfg *ServeConfig, logger *slog.Logger) (*
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if !assembled {
+			closeHostRuntime(host, logger)
+		}
+	}()
 	if err := wireProvisioningRuntime(ctx, cfg, anchor, host); err != nil {
 		return nil, err
 	}

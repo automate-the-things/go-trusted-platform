@@ -1508,7 +1508,13 @@ func (b *transitBackend) Active() bool {
 	return b.speaker != nil && b.speaker.IsStarted()
 }
 
-func (b *transitBackend) Healthy() bool { return b.Active() }
+// Healthy is false once the anycast owner has ended on its own: the prefix
+// is then withdrawn and no longer gated, so the service needs a restart.
+func (b *transitBackend) Healthy() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.speaker != nil && b.speaker.IsStarted() && b.advert.failed() == nil
+}
 
 // Speaker returns the running speaker, or nil.
 func (b *transitBackend) Speaker() *bgp.Speaker {

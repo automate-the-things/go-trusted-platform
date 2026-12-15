@@ -40,5 +40,6 @@ func wireAnycastRuntime(ctx context.Context, cfg *ServeConfig, anchor *trust.Anc
 		return fmt.Errorf("anycast: dial platformd for verdicts: %w", err)
 	}
 	host.AnycastVerdicts = &overlayRuntimeVerdicts{client: sdkattestation.NewClientFromGRPC(client.Attestation())}
+	host.AnycastPlatform = client
 	return nil
 }
