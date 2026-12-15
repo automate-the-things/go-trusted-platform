@@ -56,10 +56,15 @@ const (
 	acVerdictMaxAge = 2 * time.Second
 	acVerifierGrace = 30 * time.Second
 
+	// acPropagateBound is the time a withdrawal's UPDATE has to leave the
+	// upstream's table once the owner has withdrawn.
+	acPropagateBound = 2 * time.Second
 	// acWithdrawBound is the configured time a hard gate (failed verdict,
 	// expired permit, stale verdict) has to withdraw: the next round, plus
 	// the UPDATE's trip to the upstream.
-	acWithdrawBound = 2*acInterval + 2*time.Second
+	acWithdrawBound = 2*acInterval + acPropagateBound
+	// acRoundSlack is how late the runner may start a round.
+	acRoundSlack = acInterval / 2
 	acSessionBound  = 30 * time.Second
 	acPoll          = 25 * time.Millisecond
 )
@@ -87,6 +92,8 @@ type acVerdicts struct {
 	mu     sync.Mutex
 	passed bool
 	down   bool
+	// last is the attestation time of the last verdict served.
+	last time.Time
 }
 
 func (v *acVerdicts) LatestDeviceVerdict(_ context.Context, deviceID uint64) (*deviceverdict.RecordedDeviceVerdict, error) {
@@ -95,9 +102,10 @@ func (v *acVerdicts) LatestDeviceVerdict(_ context.Context, deviceID uint64) (*d
 	if v.down {
 		return nil, errors.New("dial verifier: connection refused")
 	}
+	v.last = time.Now()
 	return &deviceverdict.RecordedDeviceVerdict{
 		Verdict:    deviceverdict.DeviceVerdict{DeviceID: deviceID, Passed: v.passed, BaselineSource: "signed"},
-		RecordedAt: time.Now(),
+		RecordedAt: v.last,
 	}, nil
 }
 
@@ -107,10 +115,13 @@ func (v *acVerdicts) set(passed bool) {
 	v.mu.Unlock()
 }
 
-func (v *acVerdicts) outage() {
+// outage takes the Verifier down and returns the attestation time of the
+// last verdict it served: the verdict the owner carries through the outage.
+func (v *acVerdicts) outage() time.Time {
 	v.mu.Lock()
+	defer v.mu.Unlock()
 	v.down = true
-	v.mu.Unlock()
+	return v.last
 }
 
 // acCheck is a health check the test fails at will.
@@ -542,12 +553,25 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 		lab.awaitAnnouncers(t, acWithdrawBound, lab.a)
 
 		outageAt := time.Now()
-		lab.a.verdicts.outage()
+		staleAt := lab.a.verdicts.outage().Add(acVerdictMaxAge)
 		// The last verdict read is still fresh: the outage alone withdraws nothing.
-		lab.holdAnnouncers(t, acVerdictMaxAge/2, lab.a)
-		lab.awaitAnnouncers(t, acVerdictMaxAge+acWithdrawBound)
-		require.Less(t, time.Since(outageAt), acVerifierGrace, "withdrawn only once the grace window ran out")
-		require.False(t, lab.a.owner.Status().Announced)
+		lab.holdAnnouncers(t, time.Until(staleAt)-2*acInterval, lab.a)
+
+		// The owner withdraws by the first round after the verdict it
+		// carries goes stale, not rounds later.
+		deadline := staleAt.Add(acInterval + acRoundSlack)
+		require.Eventually(t, func() bool { return !lab.a.owner.Status().Announced }, time.Until(deadline)+time.Second, acPoll,
+			"the owner kept the prefix on a stale verdict: %+v", lab.a.owner.Status())
+		st := lab.a.owner.Status()
+		require.Equal(t, "the verdict is stale", st.LastReason)
+		require.False(t, st.WithdrawnAt.Before(staleAt), "withdrawn while the verdict was fresh")
+		require.False(t, st.WithdrawnAt.After(deadline), "withdrawn %s after the verdict went stale, past the first round",
+			st.WithdrawnAt.Sub(staleAt))
+		require.Less(t, st.WithdrawnAt.Sub(outageAt), acVerifierGrace, "withdrawn only once the grace window ran out")
+		require.Zero(t, lab.a.router.failedWithdraws.Load(), "gateway a's withdrawal failed")
+
+		// The withdrawal then has its own budget to reach the upstream.
+		lab.awaitAnnouncers(t, time.Until(st.WithdrawnAt.Add(acPropagateBound)))
 	})
 
 	t.Run("a crashed speaker withdraws nothing by itself", func(t *testing.T) {
