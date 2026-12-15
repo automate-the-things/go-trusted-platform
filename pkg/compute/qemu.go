@@ -382,6 +382,16 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 		return nil, ErrInstanceAlreadyExists
 	}
 
+	// Assign the GPUs the spec asks for: inventory each, refuse one another
+	// unit holds, and collect its report for the manifest. Only these GPUs
+	// are passed through; no other host GPU is visible to the unit. This
+	// runs before the unit has a lifecycle entry or a work directory, so a
+	// refused assignment leaves nothing behind.
+	gpus, err := o.assignGPUs(ctx, spec.GPUs)
+	if err != nil {
+		return nil, err
+	}
+
 	// Set initial state
 	if err := o.lifecycle.SetState(instanceID, StateCreating); err != nil {
 		return nil, err
@@ -393,16 +403,6 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 	if err := os.MkdirAll(instanceConfig.WorkDir, 0755); err != nil {
 		o.lifecycle.SetState(instanceID, StateError)
 		return nil, &WrappedError{Msg: "failed to create instance work directory", Err: err}
-	}
-
-	// Assign the GPUs the spec asks for: inventory each, refuse one another
-	// unit holds, and collect its report for the manifest. Only these GPUs
-	// are passed through; no other host GPU is visible to the unit.
-	gpus, err := o.assignGPUs(ctx, instanceConfig.GPUs)
-	if err != nil {
-		_ = os.RemoveAll(instanceConfig.WorkDir)
-		o.lifecycle.SetState(instanceID, StateError)
-		return nil, err
 	}
 
 	// Source the swtpm through the vTPM Generator facade so the VM boots
@@ -495,7 +495,10 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 
 	o.logger.Infof("Created VM instance: %s (profile: %s)", instanceID, profile.Name)
 
-	return instance, nil
+	// The caller gets a copy: the stored instance is what GPU ownership
+	// (assignGPUs), Get and AttestVM read, and an edit to the result must
+	// not reach it.
+	return cloneInstance(instance), nil
 }
 
 // Start starts a stopped VM instance

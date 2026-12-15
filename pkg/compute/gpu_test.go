@@ -144,6 +144,30 @@ func TestCreateWithSpec_GPUHeldByAnotherUnitRefused(t *testing.T) {
 	assert.Len(t, third.GPUs, 1)
 }
 
+func TestCreateWithSpec_ResultEditsLeaveReservation(t *testing.T) {
+	orch := newGPUOrchestrator(t, gpuDevice("0000:01:00.0"))
+	profile := &entities.DeviceProfile{Name: "vm"}
+	first, err := orch.CreateWithSpec(context.Background(), profile, VMSpec{GPUs: []string{"0000:01:00.0"}})
+	require.NoError(t, err)
+	require.Len(t, first.GPUs, 1)
+
+	first.GPUs[0].Inventory.Address = ""
+	first.GPUs[0].Inventory.ROMSHA256 = "edited"
+	first.Config.GPUs[0] = "0000:02:00.0"
+	first.GPUs = nil
+
+	stored, err := orch.Get(context.Background(), first.ID)
+	require.NoError(t, err)
+	require.Len(t, stored.GPUs, 1, "the stored manifest keeps its GPU")
+	assert.Equal(t, "0000:01:00.0", stored.GPUs[0].Inventory.Address)
+	assert.NotEqual(t, "edited", stored.GPUs[0].Inventory.ROMSHA256)
+	assert.Equal(t, []string{"0000:01:00.0"}, stored.Config.GPUs)
+
+	second, err := orch.CreateWithSpec(context.Background(), profile, VMSpec{GPUs: []string{"01:00.0"}})
+	assert.Nil(t, second)
+	assert.ErrorIs(t, err, ErrGPUAssigned, "an edit to the result frees no GPU")
+}
+
 func TestCreateWithSpec_GPUReportCollected(t *testing.T) {
 	orch := newGPUOrchestrator(t, gpuDevice("0000:01:00.0"))
 	attestor := &fakeGPUAttestor{}
@@ -210,6 +234,10 @@ func TestCreateWithSpec_GPURefusals(t *testing.T) {
 			require.NoError(t, readErr)
 			assert.Empty(t, entries, "a refused unit leaves no work directory")
 			assert.Empty(t, orch.instances)
+			orch.lifecycle.mu.RLock()
+			defer orch.lifecycle.mu.RUnlock()
+			assert.Empty(t, orch.lifecycle.states, "a refused unit leaves no lifecycle state")
+			assert.Empty(t, orch.lifecycle.timestamps, "a refused unit leaves no lifecycle timestamp")
 		})
 	}
 }
