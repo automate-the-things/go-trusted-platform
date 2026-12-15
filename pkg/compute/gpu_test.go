@@ -230,6 +230,13 @@ func TestCreateWithSpec_DefaultAttestorChecksReportSupport(t *testing.T) {
 	plain.config = pciConfig(0x0001, 0x000b)
 	orch := newGPUOrchestrator(t, doe, plain)
 	orch.gpuAttestor = nil
+	// The DOE device's SPDM responder signs its measurements and speaks no
+	// SPDM version this host does: it has a report the host cannot collect.
+	responder := newFakeSPDMResponder()
+	responder.versions = []uint16{0x1000}
+	device := spdmDevice(responder)
+	device.offset = pciExtCapOffset + 0x80
+	orch.openGPUConfig = func(string) (pciConfigSpace, error) { return device, nil }
 	profile := &entities.DeviceProfile{Name: "vm"}
 
 	inst, err := orch.CreateWithSpec(context.Background(), profile, VMSpec{GPUs: []string{"02:00.0"}})
@@ -278,11 +285,13 @@ func TestPCIGPUAttestor_Report(t *testing.T) {
 func TestNewQEMUOrchestrator_DefaultGPUAttestorIsPCI(t *testing.T) {
 	orch := newSWTPMTestOrchestrator(t, &fakeHost{})
 	assert.Nil(t, orch.gpuAttestor, "the default attestor is resolved at collection time")
-	doe := gpuDevice("0000:01:00.0")
-	doe.config = pciConfig(pciExtCapIDDOE)
+	device := &fakeDOEDevice{errStatus: true}
+	doe, open := doeGPU("0000:01:00.0", device)
 	orch.gpuSysfsRoot, orch.readGPUROM = fakeSysfs(t, doe)
+	orch.openGPUConfig = open
 	_, err := orch.CreateWithSpec(context.Background(), &entities.DeviceProfile{Name: "vm"}, VMSpec{GPUs: []string{"01:00.0"}})
-	assert.ErrorIs(t, err, ErrGPUReportUnavailable, "production init checks the device, it does not record unsupported")
+	require.Error(t, err, "production init asks the device, it does not record unsupported")
+	assert.NotErrorIs(t, err, ErrGPUReportUnsupported)
 }
 
 func TestCreateWithSpec_GPURefusals(t *testing.T) {
