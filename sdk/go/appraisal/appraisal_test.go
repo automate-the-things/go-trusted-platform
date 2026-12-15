@@ -26,7 +26,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/peer"
+	xkms "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/appraisal"
@@ -63,7 +63,7 @@ func appraiseBoth(t *testing.T, ev appraisal.Evidence, pol appraisal.Policy) app
 	t.Helper()
 	ctx := context.Background()
 	got, gotErr := appraisal.NewVerifier(appraisal.WithClock(clock)).Verify(ctx, ev, pol)
-	want, wantErr := peer.NewVerifier(peer.WithClock(clock)).Verify(ctx, ev, pol)
+	want, wantErr := xkms.NewPeerAttestationVerifier(xkms.WithPeerVerifierClock(clock)).Verify(ctx, ev, pol)
 	require.Equal(t, wantErr, gotErr)
 	require.Equal(t, want, got, "SDK verdict differs from go-xkms")
 	return got
@@ -120,7 +120,7 @@ func TestAppraisePolicyErrorThroughSDK(t *testing.T) {
 	require.True(t, errors.As(err, &pe), "want *appraisal.PolicyError, got %T", err)
 	require.False(t, v.Passed)
 
-	_, direct := peer.NewVerifier(peer.WithClock(clock)).Verify(context.Background(), appraisal.Evidence{}, pol)
+	_, direct := xkms.NewPeerAttestationVerifier(xkms.WithPeerVerifierClock(clock)).Verify(context.Background(), appraisal.Evidence{}, pol)
 	require.Equal(t, direct, err)
 }
 
@@ -146,23 +146,16 @@ func TestFailureClassTextThroughSDK(t *testing.T) {
 		var back appraisal.FailureClass
 		require.NoError(t, back.UnmarshalText(text))
 		require.Equal(t, c, back)
-		require.Equal(t, peer.FailureClass(c).String(), c.String())
+		require.Equal(t, xkms.PeerFailureClass(c).String(), c.String())
 	}
 	var c appraisal.FailureClass
-	err := c.UnmarshalText([]byte("no-such-class"))
-	var fe *appraisal.FailureClassError
-	require.True(t, errors.As(err, &fe), "want *appraisal.FailureClassError, got %T", err)
+	require.Error(t, c.UnmarshalText([]byte("no-such-class")))
 }
 
 // TestQualifyingDataMatchesXKMS: the SDK derives the same qualifying data a
 // bound quote must carry as go-xkms does.
 func TestQualifyingDataMatchesXKMS(t *testing.T) {
 	nonce, binding := []byte("nonce"), []byte("binding")
-	require.Equal(t, peer.QualifyingData(nonce, binding), appraisal.QualifyingData(nonce, binding))
+	require.Equal(t, xkms.PeerQualifyingData(nonce, binding), appraisal.QualifyingData(nonce, binding))
 	require.NotEqual(t, appraisal.QualifyingData(nonce, nil), appraisal.QualifyingData(nonce, binding))
-}
-
-// TestChallengeTypeDeviceAttest01 names the ACME challenge as the draft does.
-func TestChallengeTypeDeviceAttest01(t *testing.T) {
-	require.Equal(t, "device-attest-01", string(appraisal.ChallengeTypeDeviceAttest01))
 }

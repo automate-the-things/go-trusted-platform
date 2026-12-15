@@ -29,8 +29,7 @@
 package appraisal
 
 import (
-	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
-	xkmsacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
+	xkms "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 )
 
 // Verifier renders a Verdict on a peer's attestation evidence under a policy.
@@ -76,9 +75,6 @@ const (
 	FailureCryptographic = xkms.PeerFailureCryptographic
 )
 
-// TLSEvidence is Evidence bound to the TLS connection it arrived on.
-type TLSEvidence = xkms.PeerTLSEvidence
-
 // Errors returned by Verify and the helpers below.
 type (
 	// PolicyError reports an unusable Policy.
@@ -88,8 +84,6 @@ type (
 	// ChannelBindingError reports that a TLS channel binding could not be
 	// derived.
 	ChannelBindingError = xkms.PeerChannelBindingError
-	// FailureClassError reports an unknown failure class name.
-	FailureClassError = xkms.PeerFailureClassError
 )
 
 var (
@@ -102,13 +96,4 @@ var (
 	// QualifyingData returns the qualifying data a quote must carry for a
 	// nonce and channel binding.
 	QualifyingData = xkms.PeerQualifyingData
-	// QualifyingDataFromTLS returns QualifyingData for a TLS connection.
-	QualifyingDataFromTLS = xkms.PeerQualifyingDataFromTLS
-	// EvidenceFromTLS binds reported Evidence to the TLS connection it
-	// arrived on.
-	EvidenceFromTLS = xkms.PeerEvidenceFromTLS
 )
-
-// ChallengeTypeDeviceAttest01 is the ACME device-attest-01 challenge type
-// (draft-acme-device-attest) as go-xkms names it.
-const ChallengeTypeDeviceAttest01 = xkmsacme.ACMEChallengeTypeDeviceAttest01
