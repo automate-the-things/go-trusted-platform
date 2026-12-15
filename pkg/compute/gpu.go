@@ -267,7 +267,7 @@ func readGPUInventory(sysfsRoot string, readROM func(string) ([]byte, error), ad
 }
 
 // readSysfsROM reads a PCI device's option ROM through sysfs, which takes
-// enabling the ROM first ("1" written to the file) and disabling it after.
+// enabling the ROM first and disabling it after (readROMAttr).
 // It returns nil when the host exposes no ROM for the device.
 func readSysfsROM(path string) ([]byte, error) {
 	if _, err := os.Stat(path); err != nil {
@@ -276,11 +276,36 @@ func readSysfsROM(path string) ([]byte, error) {
 		}
 		return nil, err
 	}
-	if err := os.WriteFile(path, []byte("1"), 0); err != nil {
+	return readROMAttr(path, writeSysfsAttr, os.ReadFile)
+}
+
+// romEnable and romDisable are the values the kernel's PCI ROM sysfs
+// attribute takes: it disables the ROM only on the two-byte write "0\n",
+// and enables it on any other write.
+var (
+	romEnable  = []byte("1\n")
+	romDisable = []byte("0\n")
+)
+
+// writeSysfsAttr writes a sysfs attribute in one write.
+func writeSysfsAttr(path string, value []byte) error {
+	return os.WriteFile(path, value, 0)
+}
+
+// readROMAttr enables a PCI device's ROM attribute, reads it and disables
+// it again, whether or not the read succeeded. A failed disable is
+// returned: the ROM is left readable otherwise unnoticed.
+func readROMAttr(path string, write func(string, []byte) error, read func(string) ([]byte, error)) (rom []byte, err error) {
+	if err := write(path, romEnable); err != nil {
 		return nil, err
 	}
-	defer func() { _ = os.WriteFile(path, []byte("0"), 0) }()
-	return os.ReadFile(path)
+	defer func() {
+		if derr := write(path, romDisable); derr != nil {
+			rom = nil
+			err = errors.Join(err, &WrappedError{Msg: "failed to disable the option ROM " + path, Err: derr})
+		}
+	}()
+	return read(path)
 }
 
 // romDigest returns the hex SHA-256 of a device's option ROM, or "" when

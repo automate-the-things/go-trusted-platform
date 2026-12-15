@@ -251,3 +251,76 @@ func TestReadSysfsROM_AbsentROM(t *testing.T) {
 	assert.Nil(t, b)
 	assert.Equal(t, "", romDigest(readSysfsROM, filepath.Join(t.TempDir(), "rom")))
 }
+
+// romAttr records the writes to a fake PCI ROM sysfs attribute and keeps
+// its enabled state the way the kernel does: only "0\n" disables it.
+type romAttr struct {
+	writes   []string
+	enabled  bool
+	writeErr map[string]error
+}
+
+func (a *romAttr) write(_ string, value []byte) error {
+	a.writes = append(a.writes, string(value))
+	if err := a.writeErr[string(value)]; err != nil {
+		return err
+	}
+	a.enabled = string(value) != "0\n"
+	return nil
+}
+
+func TestReadROMAttr_EnableReadDisable(t *testing.T) {
+	readFails := errors.New("read failed")
+	disableFails := errors.New("disable failed")
+	enableFails := errors.New("enable failed")
+	for name, tc := range map[string]struct {
+		readErr  error
+		writeErr map[string]error
+		wantErr  []error
+		wantROM  []byte
+		writes   []string
+	}{
+		"read":          {wantROM: []byte("rom"), writes: []string{"1\n", "0\n"}},
+		"read fails":    {readErr: readFails, wantErr: []error{readFails}, writes: []string{"1\n", "0\n"}},
+		"enable fails":  {writeErr: map[string]error{"1\n": enableFails}, wantErr: []error{enableFails}, writes: []string{"1\n"}},
+		"disable fails": {writeErr: map[string]error{"0\n": disableFails}, wantErr: []error{disableFails}, writes: []string{"1\n", "0\n"}},
+		"both fail":     {readErr: readFails, writeErr: map[string]error{"0\n": disableFails}, wantErr: []error{readFails, disableFails}, writes: []string{"1\n", "0\n"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			attr := &romAttr{writeErr: tc.writeErr}
+			read := func(string) ([]byte, error) {
+				assert.True(t, attr.enabled, "the ROM is read while enabled")
+				if tc.readErr != nil {
+					return nil, tc.readErr
+				}
+				return []byte("rom"), nil
+			}
+
+			rom, err := readROMAttr("rom", attr.write, read)
+
+			assert.Equal(t, tc.writes, attr.writes)
+			assert.Equal(t, tc.wantROM, rom)
+			for _, want := range tc.wantErr {
+				assert.ErrorIs(t, err, want)
+			}
+			if len(tc.wantErr) == 0 {
+				require.NoError(t, err)
+			}
+			if tc.writeErr["0\n"] == nil && tc.writeErr["1\n"] == nil {
+				assert.False(t, attr.enabled, "the ROM attribute is left disabled")
+			}
+		})
+	}
+}
+
+func TestReadSysfsROM_DisablesAfterRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rom")
+	require.NoError(t, os.WriteFile(path, []byte("x"), 0o600))
+
+	_, err := readSysfsROM(path)
+	require.NoError(t, err)
+
+	b, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "0\n", string(b), "the last write is the kernel's disable value")
+}
