@@ -499,12 +499,78 @@ func TestResolveServedTags_RefusesWithoutTags(t *testing.T) {
 
 // The Makefile composes the served set from this module root.
 func TestMakefileBuildTags_ReadsServedSet(t *testing.T) {
-	out, err := makefileBuildTags(moduleRoot(t))
+	if err := servedSetCarries(moduleRoot(t), "quic"); err != nil {
+		t.Error(err)
+	}
+}
+
+// servedSetCarries checks that the served tag set composed in root's Makefile
+// carries tag. With make on PATH it asks make (print-build-tags); without it
+// it reads the Makefile's base BUILD_TAGS assignment, so the check runs on a
+// host with no make and still fails when the set lacks the tag.
+func servedSetCarries(root, tag string) error {
+	var tags []string
+	source := "make print-build-tags"
+	if _, err := exec.LookPath("make"); err == nil {
+		out, err := makefileBuildTags(root)
+		if err != nil {
+			return err
+		}
+		tags = strings.Fields(out)
+	} else {
+		source = "the Makefile's base BUILD_TAGS"
+		if tags, err = makefileBaseTags(root); err != nil {
+			return err
+		}
+	}
+	for _, t := range tags {
+		if t == tag {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s = %q; want it to carry %s", source, tags, tag)
+}
+
+// makefileBaseTags reads the unconditional `BUILD_TAGS :=` assignment in
+// root's Makefile: the tags every build serves, whatever the WITH_* switches.
+func makefileBaseTags(root string) ([]string, error) {
+	data, err := os.ReadFile(filepath.Join(root, "Makefile"))
 	if err != nil {
+		return nil, err
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		name, value, ok := strings.Cut(line, ":=")
+		if ok && strings.TrimRight(name, " \t") == "BUILD_TAGS" {
+			return strings.Fields(value), nil
+		}
+	}
+	return nil, errors.New("the Makefile has no top-level BUILD_TAGS := assignment")
+}
+
+// TestMakefileBuildTags_WithoutMake: with PATH holding no make, the served-set
+// check still reads the Makefile and still fails on a set without the tag,
+// and the untagged dispatch gate refuses rather than guessing a tag set.
+func TestMakefileBuildTags_WithoutMake(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	if _, err := exec.LookPath("make"); err == nil {
+		t.Fatal("make still found with PATH emptied")
+	}
+	root := moduleRoot(t)
+	if err := servedSetCarries(root, "quic"); err != nil {
+		t.Errorf("served set without make: %v", err)
+	}
+	if err := servedSetCarries(root, "no_such_tag_3229"); err == nil {
+		t.Error("served set without make: err = nil for a tag the Makefile lacks; want a failure")
+	}
+	fixture := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fixture, "Makefile"), []byte("WITH_X ?= 0\nBUILD_TAGS := rest mcp\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(" "+out+" ", " quic ") {
-		t.Errorf("make print-build-tags = %q; want it to carry quic", out)
+	if err := servedSetCarries(fixture, "quic"); err == nil {
+		t.Error("fixture Makefile without quic: err = nil; want a failure")
+	}
+	if _, err := resolveServedTags(nil, func() (string, error) { return makefileBuildTags(root) }); err == nil {
+		t.Error("untagged gate without make: err = nil; want a refusal")
 	}
 }
 
