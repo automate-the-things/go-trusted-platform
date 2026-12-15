@@ -1,5 +1,7 @@
 # UI route audit: every call the web UI makes, checked against the server
 
+> The web console (`web/`, `public_html/`, `test/integration/web/`) and the desktop frontend (`cmd/platformctl/frontend/`) moved to the trusted-platform-console repository (#3124); paths and make targets for them in this file refer to that repository.
+
 Issue #2032, epic #1665 (ruling 972 wave 1). `docs/ui/coverage-matrix.md` maps backend operations to pages; this file goes the other way: every REST path or SDK method that `web/src` calls, and whether the daemon serves it.
 
 Every area below is registered only when its backend server is non-nil (for example `gatewayRoutes`, `pkg/webservice/v1/router.go:723`). Each such area was checked against `configs/platform/templates/single-node/default.yaml`; rows whose backend is off under that config are marked `not-configured`.
@@ -17,7 +19,7 @@ Counted with Serena `search_for_pattern` over `web/src`, excluding `__tests__/`,
 
 - `\bfetch\(`: 38 matches. One is a comment (`(d)/tpm/nvram/page.tsx:112`), so there are **37 fetch call sites**, all listed in table B. Two of them are wrappers that send several paths (`app/auth/webauthn/page.tsx:98`, `utils/auth-factors-api.ts:75`). B lists each of those paths on its own row.
 - `apiClient\.`: **0 matches**.
-- SDK service calls: the web code takes a service from `useAttestation/useCA/useCompute/useDevice/useDNS/useGateway/useIAM/useIDevID/useKMS/useOverlay/usePlatform/usePXE/useSDN/useTenant/useTPM/useVPN/useVTPM` (`sdk/javascript/src/react/hooks/use-services.ts`) or from `usePlatformClient()`, and calls `<var>.<method>(`. That gives **178 distinct SDK methods** (table A, plus 3 NTP paths: 181 rows). Each appears once, and the caller column lists every call site. `hooks/use-ntp.ts` calls the NTP paths through `client.getApiClient()`.
+- SDK service calls: the web code takes a service from `useAttestation/useCA/useCompute/useDevice/useDNS/useGateway/useIAM/useIDevID/useKMS/useOverlay/usePlatform/usePXE/useSDN/useTenant/useTPM/useVPN/useVTPM` (`sdk/javascript/src/react/hooks/use-services.ts`) or from `usePlatformClient()`, and calls `<var>.<method>(`. That gives **182 distinct SDK methods** (table A, plus 3 NTP paths: 185 rows). Each appears once, and the caller column lists every call site. `hooks/use-ntp.ts` calls the NTP paths through `client.getApiClient()`.
 
 ## A. SDK service methods
 
@@ -63,6 +65,10 @@ Counted with Serena `search_for_pattern` over `web/src`, excluding `__tests__/`,
 | device.createProfile | profiles/page.tsx:278, (d)/provisioning/sessions/[sessionId]/session-detail-client.tsx:195 | device:322 | POST /device/profiles | g:399 | implemented |
 | device.deleteProfile | profiles/page.tsx:254 | device:355 | DELETE /device/profiles/{id} | g:9 | implemented |
 | device.getTemplate | (d)/devices/templates/[id]/template-detail-client.tsx:79, create-profile-client.tsx:60 | device:442 | GET /device/templates/{id} | g:134 | implemented |
+| device.updateTemplate | (d)/devices/templates/[id]/edit/edit-template-client.tsx:103 | device:529 | PUT /device/templates/{id} | g:620 | implemented |
+| device.findConfigForDevice | components/features/devices/device-config-lookup.tsx:68 | device:596 | GET /device/profiles/find-config | g:143 | implemented |
+| device.assignProfileToDevice | components/features/devices/device-profile-assign-dialog.tsx:63 | device:635 | POST /device/profiles/{id}/assign | g:439 | implemented |
+| device.unassignProfileFromDevice | (d)/devices/profiles/page.tsx:290 | device:649 | POST /device/profiles/{id}/unassign | g:440 | implemented |
 | device.deleteTemplate | template-detail-client.tsx:94 | device:465 | DELETE /device/templates/{id} | g:10 | implemented |
 | device.createProfileFromTemplate | create-profile-client.tsx:75, session-detail-client.tsx:161 | device:490 | POST /device/templates/{id}/create-profile | g:404 | implemented |
 | device.getProvisioningSession | session-detail-client.tsx:134 | device:591 | GET /provisioning/sessions/{id} | g:256 | implemented |

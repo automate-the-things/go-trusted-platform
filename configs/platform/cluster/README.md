@@ -12,48 +12,48 @@ High-availability deployment configuration for go-trusted-platform.
               │  (Stateless, HA via VIP)  │
               ├─────────────┬─────────────┤
               │  gateway1   │  gateway2   │
-              │  10.0.0.10  │  10.0.0.11  │
-              │  (VIP: 10.0.0.1)          │
+              │  192.0.2.10 │  192.0.2.11 │
+              │  (VIP: 192.0.2.1)         │
               └─────────────┴─────────────┘
                             │ Port 443
                             ▼
-              ┌─────────────────────────────────┐
-              │    Server/Controller Cluster    │
-              │       (Raft for State HA)       │
-              ├───────────┬───────────┬─────────┤
-              │  server1  │  server2  │ server3 │
-              │ 10.0.1.1  │ 10.0.1.2  │ 10.0.1.3│
-              │  NodeID:1 │  NodeID:2 │ NodeID:3│
-              │ (Leader)  │(Follower) │(Follower)│
-              └───────────┴───────────┴─────────┘
+              ┌────────────────────────────────────────────┐
+              │         Server/Controller Cluster          │
+              │            (Raft for State HA)             │
+              ├──────────────┬──────────────┬──────────────┤
+              │   server1    │   server2    │   server3    │
+              │ 198.51.100.1 │ 198.51.100.2 │ 198.51.100.3 │
+              │  NodeID:1    │  NodeID:2    │  NodeID:3    │
+              │  (Leader)    │  (Follower)  │  (Follower)  │
+              └──────────────┴──────────────┴──────────────┘
                             │
                             ▼
-              ┌─────────────────────────────────┐
-              │        Client Cluster           │
-              │   (Run custom.example.com)      │
-              ├───────────┬───────────┬─────────┤
-              │  client1  │  client2  │ client3 │
-              │ 10.0.2.1  │ 10.0.2.2  │ 10.0.2.3│
-              └───────────┴───────────┴─────────┘
+              ┌────────────────────────────────────────────┐
+              │               Client Cluster               │
+              │          (Run custom.example.com)          │
+              ├──────────────┬──────────────┬──────────────┤
+              │   client1    │   client2    │   client3    │
+              │ 203.0.113.1  │ 203.0.113.2  │ 203.0.113.3  │
+              └──────────────┴──────────────┴──────────────┘
 ```
 
 ## Network Configuration
 
 | Node | IP Address | Role | Raft Port |
 |------|-----------|------|-----------|
-| gateway1 | 10.0.0.10 | Load Balancer | - |
-| gateway2 | 10.0.0.11 | Load Balancer | - |
-| VIP | 10.0.0.1 | Anycast Gateway | - |
-| server1 | 10.0.1.1 | Controller (Leader) | 63000 |
-| server2 | 10.0.1.2 | Controller (Follower) | 63000 |
-| server3 | 10.0.1.3 | Controller (Follower) | 63000 |
-| client1 | 10.0.2.1 | Application | - |
-| client2 | 10.0.2.2 | Application | - |
-| client3 | 10.0.2.3 | Application | - |
+| gateway1 | 192.0.2.10 | Load Balancer | - |
+| gateway2 | 192.0.2.11 | Load Balancer | - |
+| VIP | 192.0.2.1 | Anycast Gateway | - |
+| server1 | 198.51.100.1 | Controller (Leader) | 63000 |
+| server2 | 198.51.100.2 | Controller (Follower) | 63000 |
+| server3 | 198.51.100.3 | Controller (Follower) | 63000 |
+| client1 | 203.0.113.1 | Application | - |
+| client2 | 203.0.113.2 | Application | - |
+| client3 | 203.0.113.3 | Application | - |
 
 Every node resolves names through dnsmasq on 127.0.0.1:53
 (`network.dnsmasq`). The servers forward to their own internal DNS on port
-9053; the clients and gateways forward to server1's (`10.0.1.1:9053`).
+9053; the clients and gateways forward to server1's (`198.51.100.1:9053`).
 
 ## Secrets
 
@@ -109,7 +109,7 @@ Deploy nodes in this order to ensure proper cluster formation:
    gatewayd --config /etc/trusted-platform/gateway2.example.com.yaml
    ```
 
-Both gateways share the anycast VIP (10.0.0.1). Configure your network to route traffic to both using:
+Both gateways share the anycast VIP (192.0.2.1). Configure your network to route traffic to both using:
 - BGP anycast
 - DNS round-robin
 - Hardware load balancer
@@ -132,7 +132,7 @@ The three servers bootstrap the cluster together from one static member list.
 Each server's `quicbaas:` section carries:
 
 - the same `join-addresses`, every member as `id=host:port`, itself included:
-  `["1=10.0.1.1:63000", "2=10.0.1.2:63000", "3=10.0.1.3:63000"]`;
+  `["1=198.51.100.1:63000", "2=198.51.100.2:63000", "3=198.51.100.3:63000"]`;
 - the same `deployment-id` and `raft-tls-ca-file`;
 - its own `node-id`, `raft-address`, `raft-tls-cert-file` and `raft-tls-key-file`.
 
@@ -168,7 +168,7 @@ go-quicbaas's join mode.
 
 Traffic flow:
 1. Client requests `https://custom.example.com`
-2. DNS resolves to VIP (10.0.0.1)
+2. DNS resolves to VIP (192.0.2.1)
 3. Gateway receives request on port 443
 4. Gateway proxies to client cluster:
    - `https://client1.example.internal:9443`
@@ -179,7 +179,7 @@ Traffic flow:
 
 Traffic flow:
 1. Client requests `https://server.example.com`
-2. DNS resolves to VIP (10.0.0.1)
+2. DNS resolves to VIP (192.0.2.1)
 3. Gateway receives request on port 443
 4. Gateway proxies to server cluster:
    - `https://server1.example.internal:8443`

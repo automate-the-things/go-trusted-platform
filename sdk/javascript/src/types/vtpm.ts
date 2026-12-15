@@ -162,6 +162,12 @@ export interface VTPMBundle {
   id: string;
   /** Bundle mode */
   mode: BundleMode;
+  /**
+   * Host name. The daemon REST listener's BundleResponse
+   * (pkg/api/rest/vtpm_handlers.go) sends it at the top level, json
+   * "hostname", omitted when empty.
+   */
+  hostname?: string;
   /** Manifest */
   manifest: VTPMManifest;
   /** TPM state */
@@ -464,6 +470,15 @@ export interface CreateBundleResponse {
   secure_boot_keys?: WireSecureBootKeyPaths;
   created_at?: string;
   cloned_from?: string;
+}
+
+/**
+ * Import bundle response: POST /bundles/import answers with the imported
+ * bundle in the same shape GET /bundles/{id} uses.
+ */
+export interface ImportBundleResponse {
+  /** The imported bundle */
+  bundle: VTPMBundle;
 }
 
 /**

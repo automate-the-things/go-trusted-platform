@@ -29,6 +29,10 @@ var ErrLUKSNotConfigured = errors.New("luks: backend not configured")
 // ErrLUKSDeviceRequired indicates the caller omitted the device path.
 var ErrLUKSDeviceRequired = errors.New("luks: device path is required")
 
+// ErrLUKSConfirmRequired is returned when remove-key is asked for
+// without an explicit confirm; the backend is never called.
+var ErrLUKSConfirmRequired = errors.New("luks: remove-key requires confirm")
+
 // ErrLUKSPassphraseRequired indicates a required passphrase was missing.
 var ErrLUKSPassphraseRequired = errors.New("luks: passphrase is required")
 
@@ -167,6 +171,9 @@ type LUKSEnrollRecoveryResult struct {
 type LUKSRemoveKeyRequest struct {
 	Device string `json:"device"`
 	Slot   int32  `json:"slot"`
+	// Confirm must be true; RemoveKey refuses with ErrLUKSConfirmRequired
+	// otherwise, because removing a keyslot can lock the volume.
+	Confirm bool `json:"confirm"`
 }
 
 // LUKSTestUnlockRequest tests a keyslot.
@@ -376,6 +383,9 @@ func (s *LUKSService) RemoveKey(ctx context.Context, req *LUKSRemoveKeyRequest) 
 	}
 	if req == nil || req.Device == "" {
 		return ErrLUKSDeviceRequired
+	}
+	if !req.Confirm {
+		return ErrLUKSConfirmRequired
 	}
 	b := s.Backend()
 	if b == nil {

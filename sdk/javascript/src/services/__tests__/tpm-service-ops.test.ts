@@ -92,6 +92,15 @@ describe('TPMService operations', () => {
     expect(url).toMatch(/\/v1\/tpm\/random$/);
     expect(body).toEqual({ numBytes: 32 });
   });
+
+  // #2068: Certify asks the TPM to certify a loaded key under the IAK.
+  it('certify posts the key handle, password and nonce to /certify', async () => {
+    await service.certify({ keyHandle: 0x81000001, keyPassword: 'pw', nonce: 'bm9uY2U=' });
+
+    const [url, body] = posted();
+    expect(url).toMatch(/\/v1\/tpm\/certify$/);
+    expect(body).toEqual({ keyHandle: 0x81000001, keyPassword: 'pw', nonce: 'bm9uY2U=' });
+  });
 });
 
 describe('TPMService admin reads', () => {

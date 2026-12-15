@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -809,6 +810,53 @@ func TestCRUDHandler_ListProfiles(t *testing.T) {
 	handler.ListProfiles(w, req)
 
 	assert.Equal(t, http.StatusOK, w.Code)
+}
+
+// pageCappingProfileService honours the query's page size the way the
+// datastore does, so a handler that drops page_size caps at the default.
+type pageCappingProfileService struct {
+	*mockProfileService
+}
+
+func (m pageCappingProfileService) Page(ctx context.Context, query datastore.PageQuery) (datastore.PageResult[*entities.DeviceProfile], error) {
+	result, err := m.mockProfileService.Page(ctx, query)
+	if err != nil {
+		return result, err
+	}
+	if len(result.Entities) > query.PageSize {
+		result.Entities = result.Entities[:query.PageSize]
+		result.HasMore = true
+	}
+	return result, nil
+}
+
+// TestCRUDHandler_ListProfiles_PageSize asks for page_size=30 over 30 stored
+// profiles and gets all 30, not the default page of 25 (the SDK's wire name).
+func TestCRUDHandler_ListProfiles_PageSize(t *testing.T) {
+	handler, _, profileSvc := newTestHandler()
+	for i := uint64(1); i <= 30; i++ {
+		profileSvc.profiles[i] = &entities.DeviceProfile{ID: i, Name: fmt.Sprintf("P%d", i)}
+	}
+	handler.profileService = pageCappingProfileService{profileSvc}
+
+	for _, tc := range []struct {
+		target string
+		want   int
+	}{
+		{"/device/profiles?page=1&page_size=30", 30},
+		{"/device/profiles?page=1", datastore.NewPageQuery().PageSize},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.target, nil)
+		w := httptest.NewRecorder()
+
+		handler.ListProfiles(w, req)
+
+		require.Equal(t, http.StatusOK, w.Code, tc.target)
+		var resp ProfileListResponse
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp), tc.target)
+		assert.Len(t, resp.Profiles, tc.want, tc.target)
+		assert.Equal(t, tc.want, resp.Pagination.PageSize, tc.target)
+	}
 }
 
 func TestCRUDHandler_FindProfileByMAC(t *testing.T) {

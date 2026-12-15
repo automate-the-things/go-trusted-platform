@@ -26,6 +26,7 @@ import type {
   UnsealRequest,
   QuoteRequest,
   VerifyQuoteRequest,
+  CertifyRequest,
   GetEventLogRequest,
   GetPCRsRequest,
   DefineNVRAMRequest,
@@ -53,6 +54,7 @@ import type {
   UnsealResponse,
   QuoteResponse,
   VerifyQuoteResponse,
+  CertifyResponse,
   GetEventLogResponse,
   GetPCRsResponse,
   DefineNVRAMResponse,
@@ -406,6 +408,14 @@ export class TPMService extends BaseService {
    */
   async verifyQuote(request: VerifyQuoteRequest): Promise<ApiResponse<VerifyQuoteResponse>> {
     return this.client.post<VerifyQuoteResponse>(this.buildUrl('/quote/verify'), request);
+  }
+
+  /**
+   * Certify: the IAK certifies that the key at a persistent handle is
+   * resident in this TPM, over the caller's nonce (TPM2_Certify).
+   */
+  async certify(request: CertifyRequest): Promise<ApiResponse<CertifyResponse>> {
+    return this.client.post<CertifyResponse>(this.buildUrl('/certify'), request);
   }
 
   // =========================================================================

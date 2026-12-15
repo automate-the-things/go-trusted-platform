@@ -15,6 +15,8 @@ package backends
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -34,7 +36,7 @@ import (
 func TestLUKSBackend_ConcurrentEnrollmentGetsDistinctSlots(t *testing.T) {
 	const n = 4
 	device := newLUKSImage(t)
-	b := newTestLUKSBackend()
+	b := newTestLUKSBackend(t)
 
 	passphrases := make([]string, n)
 	slots := make([]int32, n)
@@ -97,7 +99,7 @@ func TestLUKSVolumeKey_AliasesShareOneKey(t *testing.T) {
 
 func TestLUKSBackend_LockDeviceCancelWhileHeld(t *testing.T) {
 	device := newLUKSImage(t)
-	b := newTestLUKSBackend()
+	b := newTestLUKSBackend(t)
 
 	unlock, err := b.lockDevice(context.Background(), device)
 	if err != nil {
@@ -123,14 +125,124 @@ func TestLUKSBackend_LockDeviceCancelWhileHeld(t *testing.T) {
 	again()
 }
 
+// lockEntries returns how many per-volume lock entries the backend holds.
+func lockEntries(b *LUKSBackend) int {
+	b.locksMu.Lock()
+	defer b.locksMu.Unlock()
+	return len(b.locks)
+}
+
+// TestLUKSBackend_LockDevicePrunesEntries verifies a volume's lock entry
+// lives only while a caller holds or waits on it: a release, and a waiter
+// whose context ends, leave no entry behind once the last caller is gone.
+func TestLUKSBackend_LockDevicePrunesEntries(t *testing.T) {
+	device := newLUKSImage(t)
+	b := newTestLUKSBackend(t)
+
+	unlock, err := b.lockDevice(context.Background(), device)
+	if err != nil {
+		t.Fatalf("lockDevice: %v", err)
+	}
+	if n := lockEntries(b); n != 1 {
+		t.Fatalf("entries while held = %d, want 1", n)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	timer := time.AfterFunc(50*time.Millisecond, cancel)
+	defer timer.Stop()
+	if _, err := b.lockDevice(ctx, device); !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiting lockDevice error = %v, want context.Canceled", err)
+	}
+	if n := lockEntries(b); n != 1 {
+		t.Fatalf("entries after a cancelled waiter, still held = %d, want 1", n)
+	}
+
+	unlock()
+	if n := lockEntries(b); n != 0 {
+		t.Fatalf("entries after release = %d, want 0", n)
+	}
+
+	for i := 0; i < 3; i++ {
+		again, err := b.lockDevice(context.Background(), device)
+		if err != nil {
+			t.Fatalf("lockDevice round %d: %v", i, err)
+		}
+		again()
+	}
+	if n := lockEntries(b); n != 0 {
+		t.Errorf("entries after repeated lock/release = %d, want 0", n)
+	}
+
+	done, cancelDone := context.WithCancel(context.Background())
+	cancelDone()
+	if _, err := b.lockDevice(done, device); !errors.Is(err, context.Canceled) {
+		t.Fatalf("lockDevice on an ended context = %v, want context.Canceled", err)
+	}
+	if n := lockEntries(b); n != 0 {
+		t.Errorf("entries after an ended context = %d, want 0", n)
+	}
+}
+
+// TestLUKSBackend_LockDeviceEntryKeptForWaiter verifies the entry outlives
+// its holder's release while another caller waits, so the waiter and the
+// next caller serialize on one lock.
+func TestLUKSBackend_LockDeviceEntryKeptForWaiter(t *testing.T) {
+	device := newLUKSImage(t)
+	b := newTestLUKSBackend(t)
+
+	unlock, err := b.lockDevice(context.Background(), device)
+	if err != nil {
+		t.Fatalf("lockDevice: %v", err)
+	}
+	got := make(chan func(), 1)
+	go func() {
+		w, werr := b.lockDevice(context.Background(), device)
+		if werr != nil {
+			t.Errorf("waiter lockDevice: %v", werr)
+			got <- nil
+			return
+		}
+		got <- w
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		b.locksMu.Lock()
+		refs := 0
+		for _, l := range b.locks {
+			refs = l.refs
+		}
+		b.locksMu.Unlock()
+		if refs == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("waiter never queued (refs = %d)", refs)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	unlock()
+	w := <-got
+	if w == nil {
+		t.FailNow()
+	}
+	if n := lockEntries(b); n != 1 {
+		t.Fatalf("entries while the waiter holds = %d, want 1", n)
+	}
+	w()
+	if n := lockEntries(b); n != 0 {
+		t.Errorf("entries after the waiter's release = %d, want 0", n)
+	}
+}
+
 // TestLUKSBackend_LockDeviceAcrossBackends stands two backends sharing one
 // lock directory in for two processes: the second backend must wait for the
 // first one's per-volume lock file, not only for its own in-process lock.
 func TestLUKSBackend_LockDeviceAcrossBackends(t *testing.T) {
 	device := newLUKSImage(t)
 	dir := t.TempDir()
-	a := newTestLUKSBackend(WithLUKSLockDir(dir))
-	b := newTestLUKSBackend(WithLUKSLockDir(dir))
+	a := newTestLUKSBackend(t, WithLUKSLockDir(dir))
+	b := newTestLUKSBackend(t, WithLUKSLockDir(dir))
 
 	unlock, err := a.lockDevice(context.Background(), device)
 	if err != nil {
@@ -165,7 +277,7 @@ func TestLUKSBackend_LockDeviceAcrossBackends(t *testing.T) {
 // so holding our lock must leave luks2 calls on the device working.
 func TestLUKSBackend_LockFileIsNotTheDevice(t *testing.T) {
 	device := newLUKSImage(t)
-	a := newTestLUKSBackend(WithLUKSLockDir(t.TempDir()))
+	a := newTestLUKSBackend(t, WithLUKSLockDir(t.TempDir()))
 
 	unlock, err := a.lockDevice(context.Background(), device)
 	if err != nil {
@@ -176,4 +288,65 @@ func TestLUKSBackend_LockFileIsNotTheDevice(t *testing.T) {
 	if _, err := luks2.ListKeyslots(device); err != nil {
 		t.Fatalf("luks2.ListKeyslots with the volume lock held: %v", err)
 	}
+}
+
+func TestLUKSBackend_LockRefusesUnsafeLockPaths(t *testing.T) {
+	const key = "/dev/unsafe-lock-test"
+
+	t.Run("group-writable directory", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Chmod(dir, 0o770); err != nil {
+			t.Fatal(err)
+		}
+		b := newTestLUKSBackend(t, WithLUKSLockDir(dir))
+		if f, err := b.lockVolumeFile(context.Background(), key); err == nil {
+			_ = f.Close()
+			t.Fatal("lockVolumeFile accepted a group-writable lock directory")
+		}
+	})
+
+	t.Run("symlinked directory", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "locks")
+		if err := os.Symlink(t.TempDir(), link); err != nil {
+			t.Fatal(err)
+		}
+		b := newTestLUKSBackend(t, WithLUKSLockDir(link))
+		if f, err := b.lockVolumeFile(context.Background(), key); err == nil {
+			_ = f.Close()
+			t.Fatal("lockVolumeFile accepted a symlinked lock directory")
+		}
+	})
+
+	t.Run("symlinked lock file", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(t.TempDir(), "target")
+		sum := sha256.Sum256([]byte(key))
+		if err := os.Symlink(target, filepath.Join(dir, hex.EncodeToString(sum[:])+".lock")); err != nil {
+			t.Fatal(err)
+		}
+		b := newTestLUKSBackend(t, WithLUKSLockDir(dir))
+		if f, err := b.lockVolumeFile(context.Background(), key); err == nil {
+			_ = f.Close()
+			t.Fatal("lockVolumeFile followed a symlinked lock file")
+		}
+		if _, err := os.Lstat(target); !os.IsNotExist(err) {
+			t.Fatalf("symlink target was created: %v", err)
+		}
+	})
+
+	t.Run("private directory", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		b := newTestLUKSBackend(t, WithLUKSLockDir(dir))
+		f, err := b.lockVolumeFile(context.Background(), key)
+		if err != nil {
+			t.Fatalf("lockVolumeFile: %v", err)
+		}
+		_ = f.Close()
+	})
 }

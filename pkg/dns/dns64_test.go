@@ -171,11 +171,11 @@ func TestDNS64Config_CorefileStanza(t *testing.T) {
 func TestNewCorefileForServer(t *testing.T) {
 	cfg := &DNS64Config{Enabled: true, Servers: []string{DNS64ServerInternal}}
 
-	internal := NewCorefileForServer(DNS64ServerInternal, 9053, []string{"192.168.1.1"}, cfg)
+	internal := NewCorefileForServer(DNS64ServerInternal, 9053, []string{"192.0.2.1"}, cfg)
 	assert.Contains(t, internal, ".:9053")
 	assert.Contains(t, internal, "dns64 {")
 	assert.Contains(t, internal, "prefix "+DefaultDNS64Prefix)
-	assert.Contains(t, internal, "forward . 192.168.1.1")
+	assert.Contains(t, internal, "forward . 192.0.2.1")
 	assert.Less(t, strings.Index(internal, "dns64 {"), strings.Index(internal, "forward ."),
 		"dns64 must be rendered ahead of forward so it can intercept the answer")
 

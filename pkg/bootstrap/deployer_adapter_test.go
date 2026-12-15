@@ -68,7 +68,7 @@ func testManifest() *container.Manifest {
 
 func TestLinuxDeployerAdapter_Deploy_RedeployModes(t *testing.T) {
 	errStale := errors.New("image mismatch")
-	notRunning := deployer.ErrContainerNotRunning{ContainerID: "bootstrap", Host: "10.0.0.1"}
+	notRunning := deployer.ErrContainerNotRunning{ContainerID: "bootstrap", Host: "192.0.2.1"}
 
 	tests := []struct {
 		name        string
@@ -91,7 +91,7 @@ func TestLinuxDeployerAdapter_Deploy_RedeployModes(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			backend := &recordingDeployer{verifyErr: tt.verifyErr}
-			cfg := &DeployerConfig{Host: "10.0.0.1", RedeployMode: tt.mode}
+			cfg := &DeployerConfig{Host: "192.0.2.1", RedeployMode: tt.mode}
 			adapter := newLinuxDeployerAdapter(cfg, backend, nil)
 
 			err := adapter.Deploy(context.Background(), testManifest())
@@ -101,7 +101,7 @@ func TestLinuxDeployerAdapter_Deploy_RedeployModes(t *testing.T) {
 			if tt.wantErrCaus != nil {
 				var deployErr ErrContainerDeployFailed
 				require.ErrorAs(t, err, &deployErr)
-				assert.Equal(t, "10.0.0.1", deployErr.Host)
+				assert.Equal(t, "192.0.2.1", deployErr.Host)
 				assert.ErrorIs(t, err, tt.wantErrCaus)
 				return
 			}
@@ -112,7 +112,7 @@ func TestLinuxDeployerAdapter_Deploy_RedeployModes(t *testing.T) {
 
 func TestLinuxDeployerAdapter_Deploy_StagesManifestAndRemovesIt(t *testing.T) {
 	backend := &recordingDeployer{}
-	adapter := newLinuxDeployerAdapter(&DeployerConfig{Host: "10.0.0.1", RedeployMode: "always"}, backend, nil)
+	adapter := newLinuxDeployerAdapter(&DeployerConfig{Host: "192.0.2.1", RedeployMode: "always"}, backend, nil)
 
 	require.NoError(t, adapter.Deploy(context.Background(), testManifest()))
 
@@ -134,7 +134,7 @@ func TestLinuxDeployerAdapter_Deploy_Errors(t *testing.T) {
 
 	t.Run("nil manifest", func(t *testing.T) {
 		backend := &recordingDeployer{}
-		err := newLinuxDeployerAdapter(&DeployerConfig{Host: "10.0.0.1"}, backend, nil).Deploy(context.Background(), nil)
+		err := newLinuxDeployerAdapter(&DeployerConfig{Host: "192.0.2.1"}, backend, nil).Deploy(context.Background(), nil)
 
 		var deployErr ErrContainerDeployFailed
 		require.ErrorAs(t, err, &deployErr)
@@ -148,12 +148,12 @@ func TestLinuxDeployerAdapter_Deploy_Errors(t *testing.T) {
 	t.Run("backend deploy failure", func(t *testing.T) {
 		cause := errors.New("ssh: connection refused")
 		backend := &recordingDeployer{deployErr: cause}
-		err := newLinuxDeployerAdapter(&DeployerConfig{Host: "10.0.0.1", RedeployMode: "always"}, backend, nil).
+		err := newLinuxDeployerAdapter(&DeployerConfig{Host: "192.0.2.1", RedeployMode: "always"}, backend, nil).
 			Deploy(context.Background(), testManifest())
 
 		var deployErr ErrContainerDeployFailed
 		require.ErrorAs(t, err, &deployErr)
-		assert.Equal(t, "10.0.0.1", deployErr.Host)
+		assert.Equal(t, "192.0.2.1", deployErr.Host)
 		assert.ErrorIs(t, err, cause)
 	})
 }
@@ -161,7 +161,7 @@ func TestLinuxDeployerAdapter_Deploy_Errors(t *testing.T) {
 func TestLinuxDeployerAdapter_Teardown(t *testing.T) {
 	t.Run("success passes no manifest", func(t *testing.T) {
 		backend := &recordingDeployer{}
-		cfg := &DeployerConfig{Host: "10.0.0.1", DataDir: "/srv/bootstrap"}
+		cfg := &DeployerConfig{Host: "192.0.2.1", DataDir: "/srv/bootstrap"}
 
 		require.NoError(t, newLinuxDeployerAdapter(cfg, backend, nil).Teardown(context.Background()))
 
@@ -183,11 +183,11 @@ func TestLinuxDeployerAdapter_Teardown(t *testing.T) {
 	t.Run("backend failure", func(t *testing.T) {
 		cause := errors.New("docker rm failed")
 		backend := &recordingDeployer{teardownErr: cause}
-		err := newLinuxDeployerAdapter(&DeployerConfig{Host: "10.0.0.1"}, backend, nil).Teardown(context.Background())
+		err := newLinuxDeployerAdapter(&DeployerConfig{Host: "192.0.2.1"}, backend, nil).Teardown(context.Background())
 
 		var tdErr ErrContainerTeardownFailed
 		require.ErrorAs(t, err, &tdErr)
-		assert.Equal(t, "10.0.0.1", tdErr.Host)
+		assert.Equal(t, "192.0.2.1", tdErr.Host)
 		assert.ErrorIs(t, err, cause)
 	})
 }
@@ -195,7 +195,7 @@ func TestLinuxDeployerAdapter_Teardown(t *testing.T) {
 func TestNewLinuxDeployerAdapter(t *testing.T) {
 	valid := func() *DeployerConfig {
 		return &DeployerConfig{
-			Host:           "10.0.0.1",
+			Host:           "192.0.2.1",
 			User:           "ops",
 			SSHKey:         "/keys/id_ed25519",
 			ContainerImage: "registry/bootstrap:1",

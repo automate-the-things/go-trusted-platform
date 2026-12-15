@@ -112,6 +112,20 @@ type FirstbootSealStrategy struct {
 }
 
 // NewFirstbootSealStrategy creates a new first boot sealing strategy
+// sealConsole is where the seal workflow reports a step that stops it: the
+// console on the device (platformctl firstboot runs under OpenRC with its
+// output on /dev/console). A test swaps it to read the report.
+var sealConsole io.Writer = os.Stderr
+
+// sealStepFailed reports err on the console before Unlock returns it. A
+// return before STEP 4 otherwise left the serial log ending at the last
+// step banner, with the reason only in a caller's error chain (#2720).
+func sealStepFailed(err error) error {
+	_, _ = fmt.Fprintf(sealConsole, "[FIRSTBOOT-SEAL] ERROR: %v\n", err)
+	_, _ = fmt.Fprintf(sealConsole, "[FIRSTBOOT-SEAL] Firstboot stopped before sealing; the installer container is kept\n")
+	return err
+}
+
 func NewFirstbootSealStrategy(executor *Executor, luksHandler luks.Handler, logger *logging.Logger) *FirstbootSealStrategy {
 	return &FirstbootSealStrategy{
 		executor: executor,
@@ -188,7 +202,7 @@ func (s *FirstbootSealStrategy) Unlock(ctx context.Context, volume *luks.VolumeC
 	efiPath := s.getEFIPath()
 	wasMounted, err := s.ensureEFIMountedRW()
 	if err != nil {
-		return &WrappedError{Msg: "failed to mount EFI partition", Err: err}
+		return sealStepFailed(&WrappedError{Msg: "failed to mount EFI partition", Err: err})
 	}
 	defer func() {
 		if !wasMounted {
@@ -205,7 +219,7 @@ func (s *FirstbootSealStrategy) Unlock(ctx context.Context, volume *luks.VolumeC
 
 	loopDev, err := s.openInstaller(installerPath)
 	if err != nil {
-		return &WrappedError{Msg: "failed to open installer", Err: err}
+		return sealStepFailed(&WrappedError{Msg: "failed to open installer", Err: err})
 	}
 	// Forensic dump: every entry into Unlock() leaves a snapshot of the
 	// kernel ring buffer, block-device topology, and LUKS state inside the
@@ -240,12 +254,12 @@ func (s *FirstbootSealStrategy) Unlock(ctx context.Context, volume *luks.VolumeC
 
 	luksKey, err := os.ReadFile(luksKeyPath)
 	if err != nil {
-		return &WrappedError{Msg: "failed to read LUKS key", Err: err}
+		return sealStepFailed(&WrappedError{Msg: "failed to read LUKS key", Err: err})
 	}
 	defer clearBytes(luksKey)
 
 	if len(luksKey) != 32 {
-		return &MessageError{Msg: fmt.Sprintf("invalid LUKS key size: expected 32, got %d", len(luksKey))}
+		return sealStepFailed(&MessageError{Msg: fmt.Sprintf("invalid LUKS key size: expected 32, got %d", len(luksKey))})
 	}
 	fmt.Fprintf(os.Stderr, "[FIRSTBOOT-SEAL] LUKS key read (32 bytes)\n")
 
@@ -422,7 +436,7 @@ func (s *FirstbootSealStrategy) Unlock(ctx context.Context, volume *luks.VolumeC
 			Timeout:       volume.Timeout,
 		}
 		if err := s.luks.Open(ctx, volume.DevicePath, volume.MappingName, luksKey, openOpts); err != nil {
-			return &WrappedError{Msg: "luks unlock failed", Err: err}
+			return sealStepFailed(&WrappedError{Msg: "luks unlock failed", Err: err})
 		}
 		fmt.Fprintf(os.Stderr, "[FIRSTBOOT-SEAL] LUKS root partition unlocked\n")
 	}

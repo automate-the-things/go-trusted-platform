@@ -481,6 +481,19 @@ export interface UndefineNVRAMRequest {
 }
 
 /**
+ * Certify request: the IAK certifies that the key at a persistent handle
+ * is resident in this TPM (TPM2_Certify).
+ */
+export interface CertifyRequest {
+  /** Persistent handle of the key to certify */
+  keyHandle: number;
+  /** The certified key's authValue; omit when it has none */
+  keyPassword?: string;
+  /** Caller's qualifying data (base64), echoed in certifyInfo; at most 64 bytes */
+  nonce?: string;
+}
+
+/**
  * Get random request
  */
 export interface GetRandomRequest {
@@ -747,6 +760,32 @@ export interface UnsealResponse {
   status: TPMStatus;
   /** Unsealed data (base64) */
   data?: string;
+}
+
+/**
+ * Certify response: the IAK-signed TPMS_ATTEST over the certified key
+ */
+export interface CertifyResponse {
+  /** Operation status */
+  status?: TPMStatus;
+  /** Marshalled TPMS_ATTEST the IAK signed (base64) */
+  certifyInfo?: string;
+  /** Bare signature over certifyInfo (base64): RSA bytes or DER ECDSA */
+  signature?: string;
+  /** x509.SignatureAlgorithm name the IAK signed under, e.g. "SHA256-RSAPSS" */
+  signatureAlgorithm?: string;
+  /** Marshalled TPMT_SIGNATURE (base64) */
+  certifyInfoSignature?: string;
+  /** IAK public key, PKIX DER (base64) */
+  attestingKeyPublic?: string;
+  /** Certified key's public key, PKIX DER (base64) */
+  attestedKeyPublic?: string;
+  /** IAK's marshalled TPMT_PUBLIC (base64) */
+  attestingKeyPublicArea?: string;
+  /** Certified key's marshalled TPMT_PUBLIC (base64) */
+  attestedKeyPublicArea?: string;
+  /** Qualifying data the TPM certified under (base64) */
+  nonce?: string;
 }
 
 /**

@@ -142,8 +142,10 @@ type LUKSBackend struct {
 	// lockDevice). go-luks2 holds its header lock for one call only, so a
 	// snapshot, AddKey, detect-new-slot, token-write and rollback sequence
 	// is not atomic without it.
+	// An entry lives while a caller holds or waits on it and is removed by
+	// the last one to leave, so the map does not grow with every device.
 	locksMu sync.Mutex
-	locks   map[string]chan struct{}
+	locks   map[string]*luksVolumeLock
 
 	// lockDir holds one lock file per volume; lockDevice flocks it so
 	// backends in other processes serialize with this one.
@@ -190,21 +192,26 @@ func (b *LUKSBackend) lockDevice(ctx context.Context, device string) (func(), er
 	key := luksVolumeKey(device)
 	b.locksMu.Lock()
 	if b.locks == nil {
-		b.locks = make(map[string]chan struct{})
+		b.locks = make(map[string]*luksVolumeLock)
 	}
-	ch, ok := b.locks[key]
+	l, ok := b.locks[key]
 	if !ok {
-		ch = make(chan struct{}, 1)
-		b.locks[key] = ch
+		l = &luksVolumeLock{ch: make(chan struct{}, 1)}
+		b.locks[key] = l
 	}
+	l.refs++
 	b.locksMu.Unlock()
 
 	select {
-	case ch <- struct{}{}:
+	case l.ch <- struct{}{}:
 	case <-ctx.Done():
+		b.dropVolumeLock(key, l)
 		return nil, ctx.Err()
 	}
-	freeChannel := func() { <-ch }
+	freeChannel := func() {
+		<-l.ch
+		b.dropVolumeLock(key, l)
+	}
 	if err := ctx.Err(); err != nil {
 		freeChannel()
 		return nil, err
@@ -223,6 +230,24 @@ func (b *LUKSBackend) lockDevice(ctx context.Context, device string) (func(), er
 	return release, nil
 }
 
+// luksVolumeLock is one volume's in-process lock: ch holds a token while a
+// caller owns the volume, and refs counts the callers holding or waiting on it.
+type luksVolumeLock struct {
+	ch   chan struct{}
+	refs int
+}
+
+// dropVolumeLock records that a caller has left l and removes the volume's
+// entry when it was the last one.
+func (b *LUKSBackend) dropVolumeLock(key string, l *luksVolumeLock) {
+	b.locksMu.Lock()
+	defer b.locksMu.Unlock()
+	l.refs--
+	if l.refs == 0 && b.locks[key] == l {
+		delete(b.locks, key)
+	}
+}
+
 // lockVolumeFile takes an exclusive flock on the per-volume lock file in
 // b.lockDir, so backends in other processes serialize with this one. The
 // file is named by the SHA-256 of the volume key, never the device itself:
@@ -233,9 +258,13 @@ func (b *LUKSBackend) lockVolumeFile(ctx context.Context, key string) (*os.File,
 	if err := os.MkdirAll(b.lockDir, 0o700); err != nil {
 		return nil, fmt.Errorf("luks: create lock directory: %w", err)
 	}
+	if err := checkLUKSLockDir(b.lockDir); err != nil {
+		return nil, err
+	}
 	sum := sha256.Sum256([]byte(key))
 	path := filepath.Join(b.lockDir, hex.EncodeToString(sum[:])+".lock")
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	// O_NOFOLLOW: a symlink planted at the lock path is refused, not followed.
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("luks: open volume lock file: %w", err)
 	}
@@ -259,6 +288,27 @@ func (b *LUKSBackend) lockVolumeFile(ctx context.Context, key string) (*os.File,
 	}
 }
 
+// checkLUKSLockDir refuses a lock directory that is a symlink, is not a
+// directory, is not owned by the effective user, or is writable by group or
+// others: anyone who can write there could swap the lock files and break the
+// cross-process keyslot serialisation.
+func checkLUKSLockDir(dir string) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("luks: stat lock directory: %w", err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return fmt.Errorf("luks: lock directory %s is not a directory", dir)
+	}
+	if perm := fi.Mode().Perm(); perm&0o022 != 0 {
+		return fmt.Errorf("luks: lock directory %s is writable by group or others (mode %#o)", dir, perm)
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Geteuid() {
+		return fmt.Errorf("luks: lock directory %s is not owned by uid %d", dir, os.Geteuid())
+	}
+	return nil
+}
+
 // luksKDFCost is a fixed keyslot KDF cost (see LUKSBackend.kdfCost): the
 // KDF, hash and PBKDF2 iteration time of an added keyslot, and the Argon2
 // cost of a recovery keyslot, whose options carry no PBKDF2 iteration time.
@@ -271,15 +321,24 @@ type luksKDFCost struct {
 	argon2Parallel int
 }
 
-// applyAddKey fixes the KDF of a new keyslot's options. A nil cost leaves
-// the options as the FIPS policy resolved them.
-func (c *luksKDFCost) applyAddKey(opts *luks2.AddKeyOptions) {
+// applyAddKey fixes the KDF cost of a new keyslot's options. A nil cost
+// leaves the options as the FIPS policy resolved them. A cost without a KDF
+// type keeps the policy's KDF and hash; a cost with one replaces them and is
+// checked against the FIPS keyslot policy again, so under FIPS it can never
+// select a non-approved KDF or leave the KDF to the library default.
+func (c *luksKDFCost) applyAddKey(opts *luks2.AddKeyOptions) error {
 	if c == nil {
-		return
+		return nil
 	}
-	opts.KDFType = c.kdfType
-	opts.Hash = c.hash
+	if c.kdfType != "" {
+		opts.KDFType = c.kdfType
+		opts.Hash = c.hash
+	}
 	opts.PBKDFIterTime = c.pbkdfIterTime
+	opts.Argon2Time = c.argon2Time
+	opts.Argon2Memory = c.argon2Memory
+	opts.Argon2Parallel = c.argon2Parallel
+	return resolveLUKSKeyslotPolicy(&opts.KDFType, &opts.Hash)
 }
 
 // applyRecovery fixes the Argon2 cost of a recovery keyslot's options. A
@@ -314,6 +373,11 @@ func WithLUKSTPMHandler(h LUKSTPMHandler) LUKSBackendOption {
 // WithLUKSLockDir sets the directory of per-volume keyslot lock files
 // (default /run/platform/luks-locks). Every backend that mutates the same
 // volumes must use the same directory.
+//
+// Only the directory itself is checked (not a symlink, a directory, owned by
+// the effective uid, not writable by group or others). Its ancestors are not:
+// a caller that sets a directory must choose one whose ancestors only root or
+// the effective uid can write, as the default's are.
 func WithLUKSLockDir(dir string) LUKSBackendOption {
 	return func(b *LUKSBackend) { b.lockDir = dir }
 }
@@ -523,7 +587,9 @@ func (b *LUKSBackend) EnrollPassphrase(ctx context.Context, req *daemon.LUKSEnro
 	if err != nil {
 		return nil, err
 	}
-	b.kdfCost.applyAddKey(addOpts)
+	if err := b.kdfCost.applyAddKey(addOpts); err != nil {
+		return nil, err
+	}
 	if err := luks2.AddKey(
 		req.Device,
 		[]byte(req.ExistingPassphrase),
@@ -591,7 +657,9 @@ func (b *LUKSBackend) EnrollFIDO2(ctx context.Context, req *daemon.LUKSEnrollFID
 	if err != nil {
 		return nil, err
 	}
-	b.kdfCost.applyAddKey(addOpts)
+	if err := b.kdfCost.applyAddKey(addOpts); err != nil {
+		return nil, err
+	}
 	if err := luks2.AddKey(
 		req.Device,
 		[]byte(req.ExistingPassphrase),
@@ -650,7 +718,9 @@ func (b *LUKSBackend) EnrollTPM(ctx context.Context, req *daemon.LUKSEnrollTPMRe
 	if err != nil {
 		return nil, err
 	}
-	b.kdfCost.applyAddKey(addOpts)
+	if err := b.kdfCost.applyAddKey(addOpts); err != nil {
+		return nil, err
+	}
 	if err := luks2.AddKey(
 		req.Device,
 		[]byte(req.ExistingPassphrase),

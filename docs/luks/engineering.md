@@ -28,6 +28,18 @@
 | `SetFIDO2Handler`, `SetTPMHandler` | Late handler injection. |
 | `LUKSFIDO2Handler`, `LUKSFIDO2EnrollingHandler`, `LUKSTPMHandler` | Handler seams. The enrolling variant writes its salt into the LUKS2 token. |
 | `DefaultRootChecker()` | `os.Geteuid() == 0`. |
+| `WithLUKSLockDir(dir)` | Directory of the per-volume lock files (§5); default `/run/platform/luks-locks`. |
+
+### Staged kernel/UKI upgrade — `pkg/app/backends/luks_upgrade.go`, `pkg/config/luks.go`
+
+| Symbol | Purpose |
+|---|---|
+| `StagedUpgrade`, `NewStagedUpgrade(releaseSigner, logger, opts...)` | Verifies a staged kernel/UKI image against the release signer and swaps it in (§11). A nil signer is `ErrStagedUpgradeNoSigner`. |
+| `NewStagedUpgradeFromConfig(cfg, logger, opts...)` | Builds it from the `luks` config section; no `release-signer-cert` returns `nil, nil` (staged upgrade off). |
+| `WithStagedImageVerifier(v)` | Replaces the default Authenticode verifier (`uefi.UKIVerifier`). |
+| `(*StagedUpgrade).VerifyStagedImage(path)`, `SwapStagedImage(staged, boot)` | Verify; copy, verify the copy, rename over the boot image. Refusals wrap `ErrStagedImageRejected`. |
+| `WithLUKSStagedUpgrade(u)`, `(*LUKSBackend).StagedUpgrade()` | Hand the backend its staged upgrade; nil when off. |
+| `config.LUKS{ReleaseSignerCert}`, `(*LUKS).LoadReleaseSigner()` | The `luks.release-signer-cert` setting (a PEM certificate path, `App.LUKSConfig`). An unreadable or non-PEM file is `*config.ErrReleaseSignerCert`. |
 
 ### SDK — `sdk/go/services/luks`
 
@@ -195,9 +207,17 @@ The consequences on every server transport:
   the backend is consulted;
 - FIDO2 keyslot enrolment reaches the host's FIDO2 key through the default
   handler;
-- TPM keyslot enrolment still answers "not wired" unless `LUKSOptions` sets a
-  TPM handler: `WireSDKBackends` does not use `WithDefaultLUKSHandlers`, whose
-  TPM handler opens its own TPM connection.
+- TPM keyslot enrolment reaches the platform's TPM: `platformd serve` passes
+  `WithPlatformLUKSTPMHandler(TPMConfig.Device)` in `LUKSOptions`, a go-xkms
+  `TPMSealer` whose opener opens the device `OpenTPM` resolved (a raw
+  `/dev/tpmN` maps to `/dev/tpmrmN` when present) for each seal and closes it
+  again, so it never shares or holds platformd's own TPM transport. The sealed
+  token is the one the initrd TPM strategies unseal at boot, which makes the
+  volume unlock unattended. A platform TPM that is not a device under `/dev`
+  (a swtpm socket, the simulator) leaves the handler unset, and enrolment
+  answers "not wired" as it does on any host whose `LUKSOptions` set no TPM
+  handler. `WireSDKBackends` does not use `WithDefaultLUKSHandlers`, whose TPM
+  handler always opens `/dev/tpmrm0`.
 
 On the client side, every `platformctl luks` verb reaches the server through
 `platform.Client.LUKS()`, so after its local checks it returns the server's
@@ -214,6 +234,8 @@ adapters against a stub backend, and the wiring by
 | Test | Covers |
 |---|---|
 | `pkg/api/daemon/luks_service_test.go` | validation order, root gate, not-configured paths |
+| `pkg/app/backends/luks_fido2_boot_roundtrip_test.go` | a FIDO2 keyslot enrolled through platformd, off the slot the boot configuration numbers, is found from its header token and opened by the initrd `FIDO2Strategy` (#1365) |
+| `pkg/api/daemon/luks_wired_test.go` | the daemon's `SetLUKSBackend` and `SetLUKSRootChecker` reach the service the transports hold: not configured before, the backend's answer after, the injected checker gates mutations, nil leaves the service as it was |
 | `pkg/api/daemon/luks_grpc_service_test.go` | gRPC adapter and error mapping |
 | `pkg/api/daemon/mcp_luks_parity_test.go` | the MCP provider and the gRPC service over one service and an in-memory backend: same answers, and the same code for invalid input, a backend error, non-root and not configured, test-unlock included |
 | `pkg/api/mcp/luks_authz_test.go` | each LUKS tool's scope, `tools/call` running the handler only for a caller holding it, test-unlock included |
@@ -341,7 +363,14 @@ TPM-Upgrade, `seal-upgrade.*` and the on-device rebuild stay until a later
 owner change to the SPEC retires them.
 
 Other open items of the row: the go-luks2 v1.0.0-rc.2 move (#748) needs a
-go.mod/go.sum change, which is a module-bump lane's job. The FIPS keyslot
-restrictions (#28) are in `luks_fips.go` (`fipsAddKeyOptions`). FIDO2 Install
+go.mod/go.sum change, which is a module-bump lane's job. It is not in this
+row's PRs: go-luks2 v1.0.0-rc.2 requires go-enclave v0.8.0-alpha, which
+removes `MemoryEnclave.Open` that go-quicraft v0.13.1-alpha (pinned here)
+calls, so the move waits for go-quicraft and the modules above it to tag on
+that go-enclave. The FIPS keyslot
+restrictions (#28) are in `luks_fips.go` (`fipsAddKeyOptions`); every
+enrolment and a passphrase change are proven to leave an approved PBKDF2
+keyslot on a real header, and an argon2id request to be refused, in
+`luks_fips_header_test.go` (run under `GODEBUG=fips140=on`). FIDO2 Install
 asks for two touches (enrol, then derive the key from the persisted token);
 see [installer architecture, Steady state](../installer/architecture.md#steady-state).
