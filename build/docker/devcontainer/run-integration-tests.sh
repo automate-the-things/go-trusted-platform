@@ -303,7 +303,6 @@ declare -A OUTSIDE_LEGS=(
     [netboot]="needs inputs only its make target builds on the host"
     [nat64]="needs inputs only its make target builds on the host"
     [ipsec]="needs inputs only its make target builds on the host"
-    [pxe]="platformd builds its PXE service with no backend"
     [sdn-topology]="runs through its own make target"
 )
 

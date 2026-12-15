@@ -375,8 +375,8 @@ func TestIntegrationRunnerOutsideLegsRefusesAnUnrecordedOrStaleTarget(t *testing
 		want string
 	}{
 		{"target in no leg and not recorded", func(s string) string {
-			return strings.Replace(s, "    [pxe]=\"platformd builds its PXE service with no backend\"\n", "", 1)
-		}, "pxe is in no leg and not in OUTSIDE_LEGS"},
+			return strings.Replace(s, "    [bmc]=\"needs platformd started against the vBMC config\"\n", "", 1)
+		}, "bmc is in no leg and not in OUTSIDE_LEGS"},
 		{"recorded target a leg runs", func(s string) string {
 			return strings.Replace(s, "declare -A OUTSIDE_LEGS=(\n", "declare -A OUTSIDE_LEGS=(\n    [acme]=\"x\"\n", 1)
 		}, "OUTSIDE_LEGS names acme, which a leg runs"},
