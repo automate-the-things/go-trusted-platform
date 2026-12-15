@@ -69,10 +69,12 @@ func (o *QEMUOrchestrator) LaunchRecord(ctx context.Context, instanceID string) 
 	if instanceID == "" {
 		return nil, ErrInvalidInstanceID
 	}
+	// The read lock is held through the backend read: Delete releases the
+	// record under the write lock, so the caller gets either the unit's
+	// measured record or ErrInstanceNotFound, never a released one.
 	o.mu.RLock()
-	_, exists := o.instances[instanceID]
-	o.mu.RUnlock()
-	if !exists {
+	defer o.mu.RUnlock()
+	if _, exists := o.instances[instanceID]; !exists {
 		return nil, ErrInstanceNotFound
 	}
 	return o.launchRegister.Record(ctx, instanceID)
