@@ -177,6 +177,9 @@ func resolveServedTags(settings []debug.BuildSetting, makefileTags func() (strin
 // makefileBuildTags runs `make print-build-tags` in the module root: the one
 // place the served tag set is composed (BUILD_TAGS, GO_BUILD_TAGS included).
 func makefileBuildTags(root string) (string, error) {
+	if _, err := makeInputs(root, func(name string) { os.LookupEnv(name) }); err != nil {
+		return "", err
+	}
 	cmd := exec.Command("make", "-s", "--no-print-directory", "print-build-tags")
 	cmd.Dir = root
 	var stderr bytes.Buffer
@@ -186,6 +189,80 @@ func makefileBuildTags(root string) (string, error) {
 		return "", fmt.Errorf("make print-build-tags in %s: %w: %s", root, err, strings.TrimSpace(stderr.String()))
 	}
 	return string(out), nil
+}
+
+// makeControlEnv names the variables GNU make takes its options, command-line
+// overrides and extra makefiles from. Any of them can change BUILD_TAGS
+// without a word of the Makefile changing (MAKEFLAGS='BUILD_TAGS=' empties it).
+var makeControlEnv = []string{"MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEFILES", "MAKELEVEL", "MAKEOVERRIDES"}
+
+// makeWord matches every word a makefile could name a variable with.
+var makeWord = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
+
+// makeInputs reads, in this process, everything `make print-build-tags`
+// reads in its child: the Makefile and the makefiles it includes, and every
+// environment variable make could take a value from (#3229). Go's test-result
+// cache keys a run on the files the test opens and the variables it looks up,
+// never on a child process's, so without this an untagged run would reuse a
+// pass recorded under a different tag set. The variables looked up are the
+// ones set now (a changed or removed value), make's own control variables,
+// and every word of the makefiles (a variable set later that the Makefile
+// reads). lookup is os.LookupEnv but for tests. It returns the makefiles read.
+func makeInputs(root string, lookup func(name string)) ([]string, error) {
+	for _, kv := range os.Environ() {
+		if name, _, ok := strings.Cut(kv, "="); ok && name != "" {
+			lookup(name)
+		}
+	}
+	for _, name := range makeControlEnv {
+		lookup(name)
+	}
+	var read []string
+	seen := map[string]bool{}
+	type makefile struct {
+		rel      string
+		optional bool // -include and sinclude: make reads it only if it exists
+	}
+	queue := []makefile{{rel: "Makefile"}}
+	for len(queue) > 0 {
+		mf := queue[0]
+		queue = queue[1:]
+		if seen[mf.rel] {
+			continue
+		}
+		seen[mf.rel] = true
+		path := mf.rel
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(root, path)
+		}
+		data, err := os.ReadFile(path)
+		if mf.optional && errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return read, fmt.Errorf("read the makefiles make print-build-tags reads: %w", err)
+		}
+		rel := mf.rel
+		read = append(read, rel)
+		for _, word := range makeWord.FindAllString(string(data), -1) {
+			lookup(word)
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) < 2 {
+				continue
+			}
+			switch fields[0] {
+			case "include", "-include", "sinclude":
+				for _, f := range fields[1:] {
+					if !strings.ContainsAny(f, "$*?[") {
+						queue = append(queue, makefile{rel: filepath.Clean(f), optional: fields[0] != "include"})
+					}
+				}
+			}
+		}
+	}
+	return read, nil
 }
 
 // modulePath reads the module path from go.mod.
@@ -428,5 +505,68 @@ func TestMakefileBuildTags_ReadsServedSet(t *testing.T) {
 	}
 	if !strings.Contains(" "+out+" ", " quic ") {
 		t.Errorf("make print-build-tags = %q; want it to carry quic", out)
+	}
+}
+
+// recordLookups returns a lookup for makeInputs and the set of names it saw.
+func recordLookups() (func(string), map[string]bool) {
+	seen := map[string]bool{}
+	return func(name string) { seen[name] = true }, seen
+}
+
+// TestMakeInputs_KeysTheCacheOnMakesInputs: the untagged gate looks up, in the
+// test process, every variable make could take BUILD_TAGS from and reads every
+// makefile, so Go's test cache re-runs it when any of them changes (#3229).
+func TestMakeInputs_KeysTheCacheOnMakesInputs(t *testing.T) {
+	root := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("Makefile", "include mk/tags.mk\n-include mk/absent.mk\nTAGS := base $(FIXTURE_TAGS)\nprint:\n\t@echo $(TAGS)\n")
+	write("mk/tags.mk", "ifeq ($(WITH_FIXTURE),1)\n    FIXTURE_TAGS += fixture\nendif\n")
+	t.Setenv("DISPATCH_PROBE_3229", "set")
+
+	lookup, seen := recordLookups()
+	read, err := makeInputs(root, lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(read, " ") != "Makefile mk/tags.mk" {
+		t.Errorf("makefiles read = %q; want [Makefile mk/tags.mk]", read)
+	}
+	for _, name := range []string{"MAKEFLAGS", "MAKEFILES", "GNUMAKEFLAGS", "FIXTURE_TAGS", "TAGS", "WITH_FIXTURE", "DISPATCH_PROBE_3229"} {
+		if !seen[name] {
+			t.Errorf("%s was not looked up: a change to it would replay a cached result", name)
+		}
+	}
+
+	write("Makefile", "include mk/gone.mk\n")
+	if _, err := makeInputs(root, lookup); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing include: err = %v; want it wrapping os.ErrNotExist", err)
+	}
+}
+
+// TestMakeInputs_CoversTheServedMakefile: on the repository's Makefile the
+// inputs include its included makefiles and the variables BUILD_TAGS is
+// composed from.
+func TestMakeInputs_CoversTheServedMakefile(t *testing.T) {
+	lookup, seen := recordLookups()
+	read, err := makeInputs(moduleRoot(t), lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(read) < 2 || read[0] != "Makefile" {
+		t.Errorf("makefiles read = %q; want the Makefile and the makefiles it includes", read)
+	}
+	for _, name := range []string{"MAKEFLAGS", "BUILD_TAGS", "GO_BUILD_TAGS", "WITH_FIPS"} {
+		if !seen[name] {
+			t.Errorf("%s was not looked up", name)
+		}
 	}
 }
