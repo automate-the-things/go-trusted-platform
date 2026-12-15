@@ -94,7 +94,6 @@ WITH_OBJSTORE_AZURE     ?= 0    # Azure Blob Storage
 # -----------------------------------------------------------------------------
 WITH_WEB                ?= 0    # Embed a web console built in trusted-platform-console (copied into pkg/webserver/embed/dist)
 WITH_DESKTOP            ?= 0    # Build desktop GUI (requires Wails v2)
-WITH_P2P                ?= 0    # P2P/libp2p networking support
 WITH_FIPS               ?= 0    # FIPS 140-3 build tag (selects the FIPS crypto implementations at compile time; pair with GODEBUG=fips140=only)
 
 # -----------------------------------------------------------------------------
@@ -324,9 +323,6 @@ ifeq ($(strip $(WITH_WEB)),1)
 endif
 ifeq ($(strip $(WITH_DESKTOP)),1)
     BUILD_TAGS += desktop
-endif
-ifeq ($(strip $(WITH_P2P)),1)
-    BUILD_TAGS += platform_p2p
 endif
 
 # FIPS. Additive on purpose: the FIPS suite must compile and test the SAME
@@ -845,8 +841,8 @@ build-no-web:
 # build is the shipped one, and it alone reaches the tagged-only code. But this
 # tree also carries files selected by the ABSENCE of a tag — pkg/api/daemon's
 # iam_service_stub.go and cluster_service_stub.go are `//go:build !iam` and
-# `!cluster`, and !awscompute, !azurecompute, !fips, !gcpcompute, !key_safety,
-# !platform_p2p and !platform_web exist too. Every one of those files is
+# `!cluster`, and !awscompute, !azurecompute, !fips, !gcpcompute, !key_safety
+# and !platform_web exist too. Every one of those files is
 # invisible to the tagged build and compiled only by the untagged one. Dropping
 # either pass leaves a live surface unchecked.
 #
@@ -881,7 +877,6 @@ build-check:
 # from (pkg/iso ISOBuildConfig.UseBinariesDir); with CGO disabled it is
 # byte-identical to platformctl, so it is a copy, as in build-arm64.
 # Set WITH_WEB=1 to embed a web console from trusted-platform-console (default off)
-# Set WITH_P2P=1 to include P2P/libp2p support in gatewayd
 .PHONY: build
 # Alpine/musl targets require CGO=0 (glibc-linked static still imports
 # __vfprintf_chk and other symbols that fail on musl). osusergo+netgo
@@ -999,11 +994,10 @@ platform-initrd-arm64-static: platform-initrd-arm64
 # ==============================================================================
 # gatewayd is a standalone gateway daemon supporting three operational modes:
 #   - Overlay: VXLAN tunneling for east-west VM/container traffic (EVPN Type-2/3/5)
-#   - Edge: IoT device onboarding, DHT bootstrap, NAT traversal
+#   - Edge: IoT device onboarding, NAT traversal
 #   - Transit: Announce platform IPv4/IPv6 blocks to ISPs/fabric
 #
-# Build without P2P: make build-gatewayd
-# Build with P2P:    make build-gatewayd WITH_P2P=1
+# Build: make build-gatewayd
 
 # Gateway daemon build tags - core SDN functionality
 GATEWAYD_BUILD_TAGS     := $(filter-out kubernetes,$(BUILD_TAGS))

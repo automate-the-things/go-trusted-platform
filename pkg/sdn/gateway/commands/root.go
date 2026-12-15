@@ -41,14 +41,11 @@ var rootCmd = &cobra.Command{
 	Long: `A standalone gateway daemon that supports three operational modes:
 
   - Overlay: VXLAN tunneling for east-west VM/container traffic (EVPN Type-2/3/5)
-  - Edge: IoT device onboarding, DHT bootstrap, NAT traversal
+  - Edge: IoT device onboarding, NAT traversal
   - Transit: Announce platform IPv4/IPv6 blocks to ISPs/fabric
 
 The gateway daemon provides SDN capabilities for the Trusted Computing Platform,
-enabling secure network overlays, BGP peering, and distributed routing.
-
-Build without P2P support: make build-gatewayd
-Build with P2P support: make build-gatewayd WITH_P2P=1`,
+enabling secure network overlays, BGP peering, and distributed routing.`,
 	PersistentPreRun: func(cmd *cobra.Command, args []string) {
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
