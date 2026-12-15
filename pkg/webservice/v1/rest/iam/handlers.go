@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -750,14 +751,38 @@ func (h *IAMHandlers) ListGroups(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// Fixed members_unavailable reasons, one per class of member-lookup
+// failure. The client sees only these; the backend's own error text, which
+// can name internal services, hosts or records, is logged server-side.
+const (
+	MembersLookupTimedOutReason     = "the member lookup timed out"
+	MembersLookupRefusedReason      = "the IAM backend refused the member lookup"
+	MembersLookupNotFoundReason     = "the IAM backend has no member list for the group"
+	MembersBackendUnavailableReason = "the IAM backend is unavailable"
+	MembersLookupFailedReason       = "the member lookup failed"
+)
+
 // membersUnavailableReason answers why a group's members could not be
-// listed: the gRPC status message when the error carries one, else the
-// error text.
+// listed: a fixed reason per class of err (its gRPC code, or a context
+// deadline or cancellation), never err's own text.
 func membersUnavailableReason(err error) string {
-	if st, ok := status.FromError(err); ok && st.Message() != "" {
-		return st.Message()
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return MembersLookupTimedOutReason
 	}
-	return err.Error()
+	switch status.Code(err) {
+	case codes.DeadlineExceeded, codes.Canceled:
+		return MembersLookupTimedOutReason
+	case codes.Unimplemented:
+		return MembersNotListedReason
+	case codes.NotFound:
+		return MembersLookupNotFoundReason
+	case codes.PermissionDenied, codes.Unauthenticated:
+		return MembersLookupRefusedReason
+	case codes.Unavailable:
+		return MembersBackendUnavailableReason
+	default:
+		return MembersLookupFailedReason
+	}
 }
 
 // GroupMemberLister lists a group's members: the IAM SDK's
@@ -784,24 +809,28 @@ func (h *IAMHandlers) groupMembers(ctx context.Context, tenantID, groupID string
 	if !ok {
 		return nil, MembersNotListedReason
 	}
-	return GroupMemberIDs(ctx, lister.ListGroupMembers, tenantID, groupID)
+	ids, unavailable, cause := GroupMemberIDs(ctx, lister.ListGroupMembers, tenantID, groupID)
+	if cause != nil && h.logger != nil {
+		h.logger.Warn("group members unavailable", "reason", unavailable, "error", cause.Error(), "tenant_id", tenantID, "group_id", groupID)
+	}
+	return ids, unavailable
 }
 
 // GroupMemberIDs answers the user IDs of a group's members, or, when they
-// cannot be listed, why. REST and gRPC GetGroup both answer membership
-// through it, so the two transports agree on the same group.
-func GroupMemberIDs(ctx context.Context, list GroupMemberLister, tenantID, groupID string) (ids []string, unavailable string) {
+// cannot be listed, why: a fixed reason for the client, and the lookup's
+// error as cause for the caller to log (it never goes to the client). \1
+func GroupMemberIDs(ctx context.Context, list GroupMemberLister, tenantID, groupID string) (ids []string, unavailable string, cause error) {
 	members, err := list(ctx, tenantID, groupID)
 	if err != nil {
-		return nil, membersUnavailableReason(err)
+		return nil, membersUnavailableReason(err), fmt.Errorf("list members of group %q in tenant %q: %w", groupID, tenantID, err)
 	}
 	if members == nil {
-		return nil, ""
+		return nil, "", nil
 	}
 	for _, m := range members.Members {
 		ids = append(ids, m.UserID)
 	}
-	return ids, ""
+	return ids, "", nil
 }
 
 // GetGroup handles GET /api/v1/iam/tenants/{tenant}/groups/{id}
