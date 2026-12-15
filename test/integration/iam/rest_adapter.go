@@ -836,9 +836,11 @@ type checkPermissionRequest struct {
 	Attributes map[string]string `json:"attributes,omitempty"`
 }
 
-// checkPermissionResponse represents the response for checking a permission
+// checkPermissionResponse represents the response for checking a permission.
+// Allowed is a pointer so a reply without a decision (no "allowed", or
+// "allowed": null) is told apart from an explicit false.
 type checkPermissionResponse struct {
-	Allowed          bool   `json:"allowed"`
+	Allowed          *bool  `json:"allowed"`
 	MatchedPolicy    string `json:"matched_policy,omitempty"`
 	MatchedRule      string `json:"matched_rule,omitempty"`
 	EvaluationTimeNs int64  `json:"evaluation_time_ns,omitempty"`
@@ -871,9 +873,18 @@ func (a *RESTAdapter) CheckPermission(ctx context.Context, opts CheckPermissionO
 	if err := decodeEnvelope("CheckPermission", body, &resp); err != nil {
 		return nil, err
 	}
+	// A successful reply without a decision is no denial: the server made
+	// none.
+	if resp.Allowed == nil {
+		return nil, &RESTAdapterError{
+			Operation: "CheckPermission",
+			Message:   "response carries no permission decision (allowed missing or null)",
+			Body:      string(body),
+		}
+	}
 
 	return &CheckPermissionResult{
-		Allowed:          resp.Allowed,
+		Allowed:          *resp.Allowed,
 		MatchedPolicy:    resp.MatchedPolicy,
 		MatchedRule:      resp.MatchedRule,
 		EvaluationTimeNs: resp.EvaluationTimeNs,
