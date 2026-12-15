@@ -76,6 +76,10 @@ type QEMUOrchestrator struct {
 	// a PCIGPUAttestor over gpuSysfsRoot.
 	gpuAttestor GPUAttestor
 
+	// launchRegister records units' launch measurements (the GPU
+	// inventory). Defaults to the orchestrator's in-memory register.
+	launchRegister LaunchRegister
+
 	// gpuSysfsRoot is where GPU inventories are read from. Empty means
 	// /sys. Overridable seam for tests.
 	gpuSysfsRoot string
@@ -160,6 +164,7 @@ func NewQEMUOrchestrator(config *OrchestratorConfig, logger *logging.Logger) (*Q
 		instances:      make(map[string]*qemuInstance),
 		instanceToPort: make(map[string]string),
 		tpmProvider:    vtpm.NewTPMProvider(logger),
+		launchRegister: newMemoryLaunchRegister(),
 	}
 	o.snapshotOpsFor = o.defaultSnapshotOps
 	o.vtpmDeviceFor = o.defaultVTPMDevice
@@ -455,6 +460,20 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 		return nil, &WrappedError{Msg: "failed to create VM disk", Err: err}
 	}
 
+	// Measure the GPU inventory into the unit's launch register before the
+	// unit exists: a unit whose GPUs are not measured is not created.
+	if len(gpus) > 0 {
+		event, err := gpuInventoryEvent(gpus)
+		if err == nil {
+			err = o.launchRegister.Extend(ctx, instanceID, event)
+		}
+		if err != nil {
+			_ = o.launchRegister.Release(ctx, instanceID)
+			o.lifecycle.SetState(instanceID, StateError)
+			return nil, &WrappedError{Msg: "failed to record the GPU inventory in the launch register", Err: err}
+		}
+	}
+
 	// Create instance metadata
 	instance := &Instance{
 		ID:                 instanceID,
@@ -488,6 +507,7 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 	// Update state to stopped
 	if err := o.lifecycle.SetState(instanceID, StateStopped); err != nil {
 		delete(o.instances, instanceID)
+		_ = o.launchRegister.Release(ctx, instanceID)
 		return nil, err
 	}
 	instance.State = StateStopped
@@ -918,6 +938,9 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 	// Remove from lifecycle manager
 	if err := o.lifecycle.DeleteInstance(instanceID); err != nil {
 		o.logger.Warnf("Failed to remove instance from lifecycle manager: %v", err)
+	}
+	if err := o.launchRegister.Release(ctx, instanceID); err != nil {
+		o.logger.Warnf("Failed to release the launch record of instance %s: %v", instanceID, err)
 	}
 
 	// Remove from instance-to-port mapping
