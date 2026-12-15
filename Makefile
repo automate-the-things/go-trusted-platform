@@ -1565,11 +1565,6 @@ integration-test-luks: build-devcontainer
 integration-test-fido2: build-devcontainer
 	$(call run-integration-suite,fido2)
 
-## integration-test-avrenroll: Run the AVR enrollment bench harness tests (no platformd) in devcontainer
-.PHONY: integration-test-avrenroll
-integration-test-avrenroll: build-devcontainer
-	$(call run-integration-suite,avrenroll)
-
 ## integration-test-proxy: Run reverse-proxy multi-protocol + gatewayd traffic integration tests in devcontainer
 .PHONY: integration-test-proxy
 integration-test-proxy: build-devcontainer
@@ -2992,7 +2987,7 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # pkg/installer added 2026-12-07 (#2858): its own tests need no root or disk;
 # while excluded, TestNetworkConfig_Validate_RoleErrors sat red on main unseen.
 # pkg/webservice added 2026-12-08 (#2880): its tests need no host TLS or CA.
-TEST_UNIT_PKGS := ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
+TEST_UNIT_PKGS := ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
 
 # RACE_EXCLUDE: packages with data races that are KNOWN and TRACKED. The race
 # gate must be green to be a gate, so a package lands here only with an issue
@@ -4311,6 +4306,12 @@ DISKIMAGE_HOST_ARCH   ?= $(ARCH)
 DISKIMAGE_FLAGS       ?=
 RPI_SDCARD            ?=
 RPI_SDCARD_CONFIRM    ?=
+# The kms:// key that signs each image's measurement manifest
+# (<image>.corim). Signing is opt-in: empty builds a measured image with no
+# manifest and needs no platform; set, the build reaches the platform KMS
+# before it assembles anything (e.g. DISKIMAGE_MANIFEST_KEY=kms://release-signer).
+DISKIMAGE_MANIFEST_KEY ?=
+DISKIMAGE_MANIFEST_FLAGS = $(if $(strip $(DISKIMAGE_MANIFEST_KEY)),--manifest-key $(DISKIMAGE_MANIFEST_KEY))
 
 .PHONY: docker-diskimage-builder-load
 ## docker-diskimage-builder-load: Build the host-platform assemble container image (tag :<hostarch>) for platformctl diskimage
@@ -4322,7 +4323,7 @@ docker-diskimage-builder-load:
 image-rpi: build rpi-binaries
 	$(PLATFORMCTL) diskimage create --target rpi --model $(DISKIMAGE_MODEL) --size $(DISKIMAGE_SIZE_MB) \
 		--binaries-dir $(ARM64_BIN_DIR) --uboot-output-dir $(UBOOT_OUTPUT_DIR) --keys-dir $(UBOOT_KEYS_DIR) \
-		--builder-image $(DISKIMAGE_BUILDER_IMG) --output $(DISKIMAGE_OUTPUT) $(DISKIMAGE_FLAGS)
+		--builder-image $(DISKIMAGE_BUILDER_IMG) --output $(DISKIMAGE_OUTPUT) $(DISKIMAGE_MANIFEST_FLAGS) $(DISKIMAGE_FLAGS)
 
 .PHONY: image-rpi-qemu
 ## image-rpi-qemu: Build the QEMU virt stand-in image the diskimage integration suite boots
@@ -4330,7 +4331,7 @@ image-rpi-qemu: build rpi-binaries
 	$(PLATFORMCTL) diskimage create --target qemu-virt --size $(DISKIMAGE_SIZE_MB) \
 		--binaries-dir $(ARM64_BIN_DIR) --uboot-output-dir $(UBOOT_OUTPUT_DIR) --keys-dir $(UBOOT_KEYS_DIR) \
 		--virt-kernel-output-dir $(VIRT_KERNEL_OUTPUT_DIR) \
-		--builder-image $(DISKIMAGE_BUILDER_IMG) --output bin/trusted-platform-qemu-virt.img $(DISKIMAGE_FLAGS)
+		--builder-image $(DISKIMAGE_BUILDER_IMG) --output bin/trusted-platform-qemu-virt.img $(DISKIMAGE_MANIFEST_FLAGS) $(DISKIMAGE_FLAGS)
 
 .PHONY: netboot-media
 ## netboot-media: Build the netboot media the bootstrap container serves (x86_64, Raspberry Pi and arm64 sets, Pi TFTP tree, signed arm64 iPXE) into NETBOOT_MEDIA_DIR; point bootstrap.yaml's deployer.netboot_media_dir at it
@@ -4408,6 +4409,28 @@ integration-test-diskimage: build-devcontainer image-rpi image-rpi-qemu
 ## integration-test-diskimage-only: The diskimage suite against images already in bin/ (no rebuild)
 integration-test-diskimage-only: build-devcontainer
 	$(call run-integration-suite,diskimage,$(DISKIMAGE_SUITE_ENV))
+
+# The live event log checks' inputs: each -e passes the caller's variable
+# through to the devcontainer; paths are as the devcontainer sees them
+# (under /workspace).
+DISKIMAGE_EVENTLOG_ENV := $(DISKIMAGE_SUITE_ENV) -e DISKIMAGE_MANIFEST_ROOTS \
+	-e DISKIMAGE_CONSOLE_LOGIN -e DISKIMAGE_CONSOLE_PASSWORD \
+	-e DISKIMAGE_X86_ISO -e DISKIMAGE_X86_MANIFEST -e DISKIMAGE_X86_OVMF_CODE \
+	-e DISKIMAGE_X86_OVMF_VARS -e DISKIMAGE_X86_READY
+
+# The live check reads the signed manifest beside the qemu-virt image, and
+# signing is opt-in: refuse before anything is built when no key is named.
+ifneq ($(filter integration-test-diskimage-eventlog,$(MAKECMDGOALS)),)
+ifeq ($(strip $(DISKIMAGE_MANIFEST_KEY)),)
+$(error integration-test-diskimage-eventlog needs DISKIMAGE_MANIFEST_KEY=kms://<key>: the live check reads the image's signed measurement manifest)
+endif
+endif
+
+.PHONY: integration-test-diskimage-eventlog
+## integration-test-diskimage-eventlog: The diskimage suite plus the eventlog_live checks of both architectures (aarch64 image, x86 ISO); needs DISKIMAGE_MANIFEST_KEY; missing inputs fail
+integration-test-diskimage-eventlog: TEST_BUILD_TAGS += eventlog_live
+integration-test-diskimage-eventlog: build-devcontainer image-rpi image-rpi-qemu
+	$(call run-integration-suite,diskimage,$(DISKIMAGE_EVENTLOG_ENV))
 
 # The aarch64 network-boot suite: QEMU virt booted from the qemu_arm64
 # U-Boot on the PXE test bridge — the Raspberry Pi stand-in from U-Boot
