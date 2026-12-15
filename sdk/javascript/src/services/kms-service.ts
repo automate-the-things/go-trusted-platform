@@ -192,6 +192,19 @@ function throwsOnError(client: unknown): boolean {
  */
 const HMAC_KNOWN_BROKEN = true;
 
+/**
+ * A data-key size the caller names must be a whole number of bits: NaN and
+ * Infinity serialize as null, which the server reads as 0 (its default), so
+ * a bad size would mint a default key instead of failing. 0 and an omitted
+ * size both ask for the server's default.
+ */
+function invalidKeySize(keySize: unknown): boolean {
+  return keySize !== undefined && !(typeof keySize === 'number' && Number.isSafeInteger(keySize) && keySize >= 0);
+}
+
+const INVALID_KEY_SIZE = 'INVALID_KEY_SIZE';
+const KEY_SIZE_REFUSAL = 'keySize must be a non-negative integer number of bits; leave it unset or 0 for the server default';
+
 /** refusal is a failed answer the SDK gives without a request. */
 function refusal<T>(code: string, message: string): ApiResponse<T> {
   return { success: false, error: { code, message } };
@@ -707,6 +720,9 @@ export class KMSService extends BaseService {
     if (hasContext(request.context)) {
       return this.refuse(UNSUPPORTED_CONTEXT, CONTEXT_REFUSAL);
     }
+    if (invalidKeySize(request.keySize)) {
+      return this.refuse(INVALID_KEY_SIZE, KEY_SIZE_REFUSAL);
+    }
     const body: Record<string, unknown> = { key_id: request.keyId };
     if (request.algorithm !== undefined) {
       body.algorithm = request.algorithm;
@@ -765,6 +781,9 @@ export class KMSService extends BaseService {
     }
     if (hasContext(request.context)) {
       return this.refuse(UNSUPPORTED_CONTEXT, CONTEXT_REFUSAL);
+    }
+    if (invalidKeySize(request.keySize)) {
+      return this.refuse(INVALID_KEY_SIZE, KEY_SIZE_REFUSAL);
     }
     const body: Record<string, unknown> = { wrapping_key_id: request.wrappingKeyId };
     if (request.keyAlgorithm !== undefined) {
