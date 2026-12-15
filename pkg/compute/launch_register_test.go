@@ -19,11 +19,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
+	"os"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -99,6 +102,30 @@ func TestCreateWithSpec_LaunchRegisterRefusalRefusesUnit(t *testing.T) {
 	assert.ErrorIs(t, err, errRegisterDown)
 	assert.Empty(t, orch.instances, "a unit whose GPUs are not measured is not created")
 	assert.Len(t, register.released, 1)
+	assert.Empty(t, orch.lifecycle.ListInstances(), "a refused measurement leaves no lifecycle entry")
+	entries, err := os.ReadDir(orch.config.WorkDir)
+	if !errors.Is(err, fs.ErrNotExist) {
+		require.NoError(t, err)
+	}
+	assert.Empty(t, entries, "a refused measurement provisions no work directory, vTPM state or disk")
+}
+
+// TestCreateWithSpec_ProvisioningFailureReleasesLaunchRecord proves a unit
+// whose provisioning fails after its GPU inventory was measured leaves no
+// launch record behind.
+func TestCreateWithSpec_ProvisioningFailureReleasesLaunchRecord(t *testing.T) {
+	orch := newGPUOrchestrator(t, gpuDevice("0000:01:00.0"))
+	register := newMemoryLaunchRegister()
+	orch.launchRegister = register
+	errDisk := errors.New("disk refused")
+	orch.createDisk = func(*qemu.VM) error { return errDisk }
+
+	inst, err := orch.CreateWithSpec(context.Background(), &entities.DeviceProfile{Name: "vm"}, VMSpec{GPUs: []string{"01:00.0"}})
+
+	assert.Nil(t, inst)
+	assert.ErrorIs(t, err, errDisk)
+	assert.Empty(t, orch.instances)
+	assert.Empty(t, register.records, "the launch record of a unit that was not created is released")
 }
 
 // TestLaunchRegister_NoPublicSetter proves the launch-register backend is
