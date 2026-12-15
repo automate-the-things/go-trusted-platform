@@ -612,6 +612,16 @@ func (l *acLab) awaitAnnouncersWhile(t *testing.T, bound time.Duration, each fun
 	})
 }
 
+// awaitNoRoute waits up to bound until the upstream holds no path to the
+// prefix at all: neither one a gateway originated nor one it relays from
+// the other over the mesh.
+func (l *acLab) awaitNoRoute(t *testing.T, bound time.Duration) {
+	t.Helper()
+	l.awaitUpstream(t, bound, nil, fmt.Sprintf("no path to %s", acPrefix), func(paths []*api.Path) bool {
+		return len(paths) == 0
+	})
+}
+
 // awaitUpstream waits up to bound until the upstream's paths to the prefix
 // match, running each on every poll. A snapshot counts only if it was
 // observed by the deadline: the time taken once the RIB read returns is
@@ -823,8 +833,10 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 		require.Less(t, st.WithdrawnAt.Sub(outageAt), acVerifierGrace, "withdrawn only once the grace window ran out")
 		require.Zero(t, lab.a.router.failedWithdraws.Load(), "gateway a's withdrawal failed")
 
-		// The withdrawal then has its own budget to reach the upstream.
-		lab.awaitAnnouncers(t, time.Until(st.WithdrawnAt.Add(acPropagateBound)))
+		// The withdrawal then has its own budget to reach the upstream, which
+		// must be left with no route at all: a path a still holds relayed
+		// through b would keep the stale route usable.
+		lab.awaitNoRoute(t, time.Until(st.WithdrawnAt.Add(acPropagateBound)))
 	})
 
 	t.Run("a crashed routing child withdraws nothing by itself", func(t *testing.T) {
