@@ -21,6 +21,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/stretchr/testify/assert"
@@ -105,6 +106,58 @@ func TestCreateWithSpec_LaunchRegisterRefusalRefusesUnit(t *testing.T) {
 func TestLaunchRegister_NoPublicSetter(t *testing.T) {
 	_, ok := reflect.TypeOf(&QEMUOrchestrator{}).MethodByName("SetLaunchRegister")
 	assert.False(t, ok, "the launch-register backend is not replaceable through the compute API")
+}
+
+// blockingRecordRegister holds each Record until proceed is closed, so a
+// test can run Delete while a launch-record read is in its backend.
+type blockingRecordRegister struct {
+	*memoryLaunchRegister
+	entered chan struct{}
+	proceed chan struct{}
+}
+
+func (r *blockingRecordRegister) Record(ctx context.Context, unitID string) (*LaunchRecord, error) {
+	close(r.entered)
+	<-r.proceed
+	return r.memoryLaunchRegister.Record(ctx, unitID)
+}
+
+// TestLaunchRecord_DeleteDuringReadKeepsMeasurement proves a launch-record
+// read racing Delete returns the measured record: Delete cannot release the
+// record while the backend read is in progress.
+func TestLaunchRecord_DeleteDuringReadKeepsMeasurement(t *testing.T) {
+	orch := newGPUOrchestrator(t, gpuDevice("0000:01:00.0"))
+	register := &blockingRecordRegister{memoryLaunchRegister: newMemoryLaunchRegister(), entered: make(chan struct{}), proceed: make(chan struct{})}
+	orch.launchRegister = register
+	inst, err := orch.CreateWithSpec(context.Background(), &entities.DeviceProfile{Name: "vm"}, VMSpec{GPUs: []string{"01:00.0"}})
+	require.NoError(t, err)
+
+	type result struct {
+		rec *LaunchRecord
+		err error
+	}
+	read := make(chan result, 1)
+	go func() {
+		rec, err := orch.LaunchRecord(context.Background(), inst.ID)
+		read <- result{rec, err}
+	}()
+	<-register.entered
+
+	deleted := make(chan error, 1)
+	go func() { deleted <- orch.Delete(context.Background(), inst.ID) }()
+	select {
+	case err := <-deleted:
+		t.Fatalf("Delete finished while a launch-record read held the unit (err %v)", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(register.proceed)
+
+	got := <-read
+	require.NoError(t, got.err)
+	require.Len(t, got.rec.Events, 1, "the read returns the unit's measured record")
+	assert.Equal(t, LaunchEventGPUInventory, got.rec.Events[0].Type)
+	require.NoError(t, <-deleted)
+	assert.Empty(t, register.records, "Delete releases the record after the read")
 }
 
 func TestLaunchRecord_ReleasedOnDelete(t *testing.T) {
