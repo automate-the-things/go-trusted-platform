@@ -343,8 +343,8 @@ listed below.
 `make integration-test` runs the runner's `ALL_TARGETS` list in order:
 every key except `cold-start` and `barrier-gate` (each needs the shared
 `platformd` not running), `bmc` (needs the vBMC config), `diskimage`,
-`netboot`, `nat64` and `ipsec` (each needs inputs built on the host first),
-`pxe` (platformd has no PXE backend) and `secureboot` (needs prebuilt FIPS-kernel
+`netboot`, `nat64` and `ipsec` (each needs inputs built on the host first)
+and `secureboot` (needs prebuilt FIPS-kernel
 artifacts), all three in the table below, and the keys that
 only run part of a suite already in the list (`lb`, `ipxe-dhcp`,
 `testenv-enrollment`). `tpm` is the last suite on the shared
@@ -355,7 +355,11 @@ list: one orchestrator serves both VMs and containers, and the shared daemon
 runs the container orchestrator the `container` suite needs, which refuses
 every VM spec. The run ends by stopping the shared daemon, restarting swtpm
 fresh and running `compute` on a `platformd` started on the `local-qemu`
-provider, as `make integration-test-compute` does.
+provider, as `make integration-test-compute` does. `compute` skips the
+package's `TestQEMUOrchestrator` tests, which drive the orchestrator directly
+and need no daemon: `compute-vm` runs them, less the three power-cycle tests
+(`Start`, `Stop`, `SuspendResumeReboot`) that `compute-vm-power` runs, so each
+of the three can take a leg of its own (below).
 
 The keys in the runner's `TARGET_NO_DAEMON` map skip the shared `platformd`:
 their suites start their own daemon or cluster, or test something that needs
@@ -391,7 +395,7 @@ on d416ba86d `TestInstall` timed out the same way. `iso` keeps 35 minutes;
 `iso-vm` gets its own 55, from the VM tests' own bounds: the 20-minute
 install (`vmInstallTimeout`), the 30-minute boot context and the 2-minute
 cleanup margin, 52, plus the Alpine ISO seed, rounded up (main-fix). It runs
-in leg 4, apart from `iso` (leg 1) and `sdn` (leg 2), and gets the same
+in leg 1, apart from `iso` (leg 6) and `sdn` (leg 5), and gets the same
 `prepare_iso_customize` staging as `iso`.
 The suite fails, rather than fall back to the CGO build, when
 `PLATFORMCTL_STATIC_PATH` is unset or names no file. The `device`
@@ -560,26 +564,29 @@ image build and the bring-up) plus a bring-up of about 1.5 minutes. With a warm
 cache the bring-up only links the binaries and starts OVS, swtpm and
 `platformd`. The first run with the warm image measures it.
 
-| Leg | Keys | Suites in run 67833 | Expected wall |
-|-----|------|---------------------|---------------|
-| 1 | `acme`, `authenticode`, `ca`, `iso` | 8.9 min (`iso` 7.9) | about 10.5 min |
-| 2 | `ceremony`, `cli`, `container`, `sdn` | 3.7 min | about 5 min |
-| 3 | `daemon`, `device`, `dns`, `sdn-stress` | 5.5 min (`sdn-stress` 4.5) | about 7 min |
-| 4 | `helpers`, `ipxe`, `installer`, `e2e`, `root`, `attestation`, `fido2`, `iam`, `iso-vm`, `kms`, `luks`, `ntp`, `objectstorage` | 3.8 min (with `sdk`, since moved to `pkg/storage/quicbaas`'s unit suite; before `iso-vm`) | about 5.5 min, plus `iso-vm` (go test timeout 55 min) |
-| 5 | `piv`, `provision`, `proxy`, `registry`, `secrets`, `tenant`, `vpn`, `vtpm`, `tpm`, `compute` | about 12 min (24 less a 6.5-minute build and a 5.5-minute bring-up, as on the other legs) | about 13.5 min |
+The legs are balanced by the suite times of merge-queue run 48806780145
+(from the job logs, each key's `--- Testing` line to the next). A leg job
+spends about 3.5 minutes outside its suites (the image download and `docker
+load`, then the binary links and the bring-up), so each leg holds 2.5 to 3.5
+minutes of suites for a job of about 7.
 
-Run 67833 timed `iso` with its VM tests inside it (`iso` 7.9 min); they have
-since moved to `iso-vm` in leg 4 (main-fix for main ac83c0e95, see the `iso`
-paragraph above), so leg 1 sheds them and leg 4 takes them on. `iso`, `iso-vm`
-and `sdn`, the three longest, are in three different legs.
+| Leg | Keys | Suites in run 48806780145 |
+|-----|------|---------------------------|
+| 1 | `iso-vm` | 209 s |
+| 2 | `compute` | 196 s (`TestComputeMultiProtocol` 190 s, with the restart on `local-qemu`) |
+| 3 | `acme`, `authenticode`, `ca`, `compute-vm` | about 170 s (`compute-vm` 155 s) |
+| 4 | `compute-vm-power`, `daemon`, `device`, `dns`, `pxe` | about 170 s (`compute-vm-power` 121 s; `pxe` on its own daemon) |
+| 5 | `ceremony`, `cli`, `container`, `sdn`, `vtpm`, `tpm` | about 175 s (`sdn` 101 s, `vtpm` 56 s; `tpm` last) |
+| 6 | `iso`, `piv`, `provision`, `proxy`, `registry`, `secrets`, `tenant`, `vpn` | about 135 s (`iso` 84 s) |
+| 7 | `helpers`, `avrenroll`, `ipxe`, `installer`, `e2e`, `root`, `attestation`, `fido2`, `iam`, `kms`, `luks`, `ntp`, `objectstorage`, `sdn-stress` | about 170 s (`sdn-stress` 63 s, `root` 38 s) |
 
-No other suite moved. Taking out the build and the cold compile brings every leg
-under 20 minutes, and the longest, leg 5, has about 6.5 minutes of room. Leg 5
-is the one to split if a run measures it over. Its job log gave no per-package
-times, so moving one of its suites now would rest on a guess, not a
-measurement. The `integration-image` job's build and warm compile run before
-the legs. They are on the run's critical path, though not inside any leg's
-wall.
+Before this split the old leg 6 (`vtpm`, `tpm`, `compute`) took 13 to 15.5
+minutes against 4 to 9 for the others: `compute` alone was 467 s, 276 of them
+the `TestQEMUOrchestrator` tests that now run as `compute-vm` and
+`compute-vm-power`. `iso` and `sdn` are in different legs, `iso-vm` and
+`compute` have a leg each, and `pxe` is never in `tpm`'s leg. The
+`integration-image` job's build and warm compile run before the legs. They are
+on the run's critical path, though not inside any leg's wall.
 
 `bash build/docker/devcontainer/run-integration-tests.sh legs` prints
 `ALL_TARGETS` and every leg and starts nothing. `pkg/arch/integration_legs_test.go`
@@ -601,13 +608,11 @@ Kept out of the runner, or out of its default set:
 
 | Directory | Why | How it runs |
 |-----------|-----|-------------|
-| `pxe` | platformd constructs its PXE service with a nil backend (`NewPXEGRPCService(logger, nil)` in `pkg/api/daemon/daemon.go`), and nothing outside tests calls `SetPXEService` or `pkg/compute/pxe.NewService`, so every transport answers `SERVICE_NOT_CONFIGURED` and the suite fails at adapter setup. Its six adapters are real; it rejoins `ALL_TARGETS` when platformd has a PXE backend | `make integration-test-pxe` |
 | `secureboot` | `TestFIPSKernelModuleSignatureEnforcement` fails without a prebuilt FIPS kernel, its modules tarball and the module-signing key it was built with (`test/integration/secureboot/fipskernel_test.go:210-212`, `helpers.go:84-94`), which only the caller supplies through `FIPS_KERNEL_IMAGE`, `FIPS_MODULES_TAR` and `FIPS_MODULE_SIGNING_KEY`; the runner sets none of them. `docs/firmware/secure-boot.md:539-540` already keeps the target out of the `all` sweep | `make integration-test-secureboot` with the three variables set |
 | `secureboot/hardware` | Real TPM and efivarfs on the node; disabled unless `TP_HW_TPM`/`TP_HW_EFIVARS` is `1` | `make integration-test-secureboot-hw` on the node |
 | `sdn/topology` | The multi-node topology tests start their nodes with docker-compose (`test/integration/sdn/topology/docker-compose.tmpl`), and the devcontainer has neither docker-compose nor a Docker daemon. The `topology` build tag keeps them out of the `sdn` and `sdn-stress` keys' packages; run anywhere else, they fail with `ErrDockerComposeMissing` | `make integration-test-sdn-topology` on a host with docker-compose |
 | `compute-aws` | A Floci emulator compose file, not a suite; the tests are in `pkg/compute/aws` | `make integration-test-compute-aws` on the host |
 | `diskimage/userspace` | An arm64 userspace container | `make integration-test-diskimage-userspace` |
-| `web` | Playwright (TypeScript), not Go | `npx playwright test --config ../test/integration/web/playwright.config.ts` from `web/` |
 
 These targets automatically include the required build tags and environment variables.
 
@@ -684,8 +689,8 @@ when a suite runs outside the runner.
 | `PLATFORM_MCP_ENDPOINT` | `https://localhost:9445` | MCP protocol endpoint (TLS 1.3 only, #844) |
 | `PLATFORM_SOCKET_PATH` | `/run/platformd.sock` | Unix socket path for local IPC |
 | `PLATFORMCTL_PATH` | `platformctl` (on `PATH`) | CLI binary path |
-| `PLATFORM_CLIENT_CERT`, `PLATFORM_CLIENT_KEY` | `client-bundle.pem` | Harness admin credential, subject `O=system` (`helpers.HarnessTenantID`) |
-| `PLATFORM_TENANT_CLIENT_CERT`, `PLATFORM_TENANT_CLIENT_KEY` | `tenant-client-bundle.pem` | Harness credential bound to the non-system tenant `harness-tenant` (`helpers.ForeignTenantID`) |
+| `PLATFORM_CLIENT_CERT`, `PLATFORM_CLIENT_KEY` | `client-bundle.pem` | Harness admin credential, subject `O=system, OU=system` (`helpers.HarnessTenantID`) |
+| `PLATFORM_TENANT_CLIENT_CERT`, `PLATFORM_TENANT_CLIENT_KEY` | `tenant-client-bundle.pem` | Harness credential bound to the non-system tenant `harness-tenant`, subject `O=harness-tenant, OU=harness-tenant` (`helpers.ForeignTenantID`) |
 | `PLATFORM_CA_CERT` | `ca-bundle.crt` | CA both client credentials chain to |
 
 The two client bundles live in `/tmp/platformd-integration/tls/`. platformd
@@ -743,9 +748,12 @@ The Makefile automatically handles:
   suite reaches real zone storage. DNSSEC and DANE stay off.
   `TestIntegrationConfig_LoadsWithDNSServer` (`pkg/app`) loads the file the way
   platformd does and checks the `dns:` keys strictly. The file has no `pxe:`
-  section: platformd has no reader for one, because PXE is a gateway-role
-  service. Its `PXEGRPCService` therefore has no backend, so the `pxe` suite is
-  kept out of `ALL_TARGETS` (see the kept-out table above).
+  section, so the shared platformd has no PXE backend. The `pxe` suite runs
+  in leg 4 on its own daemon: after the shared-daemon suites, the runner
+  restarts platformd with `test/integration/pxe/platformd-pxe.yaml` appended
+  (`prepare_pxe_config`, `TARGET_OWN_DAEMON`, `RUN_PXE`), and that overlay's
+  `http-port: 18089` gives its iPXE HTTP server its own port, apart from the
+  `ipxe` suite's 8080 on the shared host network (#1896).
 - Script: `build/docker/devcontainer/run-integration-tests.sh`
 - Test cleanup: `/tmp/platformd-integration` directory removed before each run to avoid key/cert mismatches
 
@@ -811,7 +819,6 @@ devcontainer image so a developer and CI run the same thing:
 | `lint-gates` | PR | `make lint-gates`, the repo's grep gates (today `check-insecure-tls`), on the runner (`ci.yml:459`) |
 | `arch-gates` | PR | No direct go-objstore import outside a storage seam (this repo has none) (`ci.yml:466`) |
 | `sdkjs` | docs | The JS SDK's unit tests and lint, on the runner (`ci.yml:495`) |
-| `web` | full | The web console's tests, typecheck and build (`ci.yml:535-566`) |
 | `integration-image` | full | `make docker-build-it` once per run, or the daemon's image of the same content tag; outputs the image id a leg on its daemon leases and the layer identity a leg that loads the image compares, and, on a self-hosted runner with `CI_IMAGE_REGISTRY` set, pushes the image to that LAN registry for a leg on another daemon to pull (ruling 675), else uploads it as the artifact such a leg loads (see "Legs"); needs `image` (`ci.yml:568-678`) |
 | `integration` | full | A matrix job per leg: `make integration-test-leg LEG=<n> IT_PREBUILT=1` in the run's leased integration image, under a per-leg `IT_PROJECT` and the run's content tag `IT_IMAGE` and the `IT_MEMORY` limit, torn down on every exit (see "Legs" and "Memory limits"); needs `integration-image` (`ci.yml:680-853`) |
 | `soak` | nightly | `make integration-test` looped for `SOAK_MINUTES` (below), under the same `IT_MEMORY` limit (`ci.yml:867-974`) |
@@ -823,7 +830,7 @@ of `ci.yml:63-72`). The PR tier is the `changes`, `image`, `lint-gates` and
 `arch-gates` jobs; from v1.28 it includes the `image` job's `make deps-check`,
 a lint-class gate that runs on every event, as `make lint` does. The docs tier
 is `sdkjs` and the `image` job's build and test steps. The full tier adds
-`web`, `integration`, `fips` and the `image` job's security and trivy steps;
+`integration`, `fips` and the `image` job's security and trivy steps;
 it runs on every push to `main`, on `workflow_dispatch`, on the schedule, and
 on a PR labelled `ci:full`. The workflow env `CI_FULL_TIER` (`ci.yml:143`)
 holds that selection for steps and `CI Gate`. The nightly tier is the `soak`
@@ -848,10 +855,10 @@ them a page a unit test reads (`DOCS_TESTED_PATTERN`, `ci.yml:151`, today
 the privileged integration suite and the `image` job's unit suite
 starve a shared runner when they overlap (`ci.yml:629-632`), so the run's one
 integration image is built when `image` ends, and `integration` starts after
-it as five parallel legs (see "Legs"). Every other job but `CI Gate` needs at
+it as seven parallel legs (see "Legs"). Every other job but `CI Gate` needs at
 most `changes`.
 
-`CI Gate` needs `changes`, `image`, `lint-gates`, `arch-gates`, `sdkjs`, `web`,
+`CI Gate` needs `changes`, `image`, `lint-gates`, `arch-gates`, `sdkjs`,
 `integration-image`, `integration` and `soak` (`ci.yml:936`) and checks each
 with its tier (`ci.yml:995-1003`). It passes when every PR-tier job passed, every docs-tier
 job passed or skipped on a docs-only PR (`docs_only` reading exactly `true`),
@@ -932,12 +939,20 @@ nothing called them, and the `trivy image` step scans every package left. The to
 (`make -s toolchain-image`). Forge credentials reach the build only as the
 `gomodauth` BuildKit secret, from `MODULE_ENV_FILE`.
 
-The integration image is named by its content (ci-standard.md §9, #1272): `make
--s it-image` prints `go-trusted-platform-ci-it:<hash>`, the first 16 hex digits
-of a SHA-256 over the build arguments that change the image (`GO_IMAGE`,
-`APT_REFRESH`, `APK_INDEX_SUM`, the build target and, for `integration-legs`,
-its build tags), the commit's tree, the uncommitted diff and the untracked
-files git does not ignore. `APK_INDEX_SUM` is `scripts/apk-index-sum.sh` (the
+The integration image is named by its inputs (ci-standard.md §9, #1272, #3154):
+`make -s it-image` prints `go-trusted-platform-ci-it:<hash>`, the first 16 hex
+digits of a SHA-256 over the build arguments that change the image
+(`GO_IMAGE`, `APT_REFRESH`, `APK_INDEX_SUM`, the build target and, for
+`integration-legs`, its build tags) and the files `make -s it-base-tag` hashes
+(`IT_BASE_INPUTS`: the Dockerfile, the tool pins, the root and `sdk/go`
+`go.mod` and `go.sum`, `build/tools-src` and the devcontainer scripts the image
+copies), never over the tree. The image still carries the tree it was built
+from at `/workspace`, which its warm build cache compiled, but no suite runs
+it: `make integration-test` streams the checkout (`make -s it-source-tar`:
+the tracked files on disk and the untracked files git does not ignore) into
+the `integration` service, whose `it-source.sh` empties `/workspace`, unpacks
+the stream there and runs that tree's suite runner. So a commit that changes
+none of the inputs names the image main already published. `APK_INDEX_SUM` is `scripts/apk-index-sum.sh` (the
 ci-template's, verbatim) over the base image; that base is Debian (`GO_IMAGE`
 in `scripts/tool-pins.sh`), so it is `none`, and `APT_REFRESH`
 (`scripts/apt-refresh-key.sh`) is what changes the tag when a Debian package is
@@ -945,14 +960,24 @@ fixed. Each job reads both once and passes the same values to the tag and to
 the build. The `image` job names the `integration` stage (`IT_WARM_CACHE=0`);
 `integration-image`, the legs and `soak` name `integration-legs`. A job that
 finds its tag on the daemon reuses it and builds nothing, and every job and run
-of one tree on a runner shares the tag, so no job removes it. The three jobs
-build on the project's own `docker-container` BuildKit builder,
-`go-trusted-platform-ci` (`BUILDX_BUILDER`, which `make docker-build` honours;
-empty uses the daemon's builder), so the build cache is this project's alone:
-each job prunes it to `BUILDKIT_KEEP_STORAGE` (40 GB) before its build and at
-teardown, never with a global `docker builder prune` (ruling 108). A cancelled
-run whose teardown did not run leaves its lease; its cache is trimmed by the
-next job.
+of one input set on a runner shares the tag, so no job removes it. The three jobs
+build on a `docker-container` BuildKit builder of their own
+(`BUILDX_BUILDER`, which `make docker-build` honours; empty uses the daemon's
+builder). Each job names its builder
+`go-trusted-platform-ci-<run>-<attempt>-<job>-<leg>`, so no two jobs, runs or
+matrix legs share one, and its build cache is that job's alone. The builder is
+created with its BuildKit image pinned by digest
+(`image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c`), with
+`cgroup-parent=ci.slice`, so its BuildKit container runs under the runner
+host's `ci.slice` cgroup, and with `default-load=true` and `network=host`. A
+docker-container builder cannot see the daemon's local images, so only builds
+whose `FROM` images are in a registry use it (the devcontainer stages:
+`GO_IMAGE` and the file's own stages). The job's `if: always()` teardown runs
+`docker buildx rm` on it, which removes the builder and its cache even when a
+step failed; nothing runs a global `docker builder prune` (ruling 108). A
+cancelled run whose teardown did not run leaves its lease and its builder.
+`pkg/arch/cibuildkit_test.go` checks the pin, the per-job name and the
+teardown in `ci.yml` and `scans.yml` (DS-11377).
 
 Every job that starts containers first runs `scripts/reap-stale-ci-stacks.sh
 go-trusted-platform-ci-`, the ci-template's reaper v5 plus one repo-specific
@@ -1034,8 +1059,8 @@ unpacked) is not written to `$HOME/.cache/trivy`. With both in `/tmp`,
 
 Every container CI starts has a memory limit, with swap set to the same size,
 so a container that outgrows it is OOM-killed and its step fails instead of
-swapping the shared runner host (#1178). Unbounded, on the 80-thread
-ci-node-2, `make test test-sdk-go` passed 24.2 GB, `make security` reached
+swapping the shared runner host (#1178). Unbounded, on an 80-thread
+runner host, `make test test-sdk-go` passed 24.2 GB, `make security` reached
 17.0 GB and the integration legs 4.5 to 12.9 GB, and the host swapped.
 
 `scripts/in-toolchain-image.sh` takes the limit from `IN_IMAGE_MEMORY`
@@ -1239,7 +1264,7 @@ go-trusted-platform#937, removed by the go-quicbaas v0.16.0-alpha adoption):
 
 Every veth pair a test creates gives both ends one tx and one rx queue (#1178).
 The kernel's default is one queue per possible CPU, and each queue raises its
-own uevents when the link is added or removed. On ci-node-1 (80 cores, 112
+own uevents when the link is added or removed. On an 80-core host (112
 queues) that was about 450 uevents per pair, and the SDN, IPsec and netboot
 suites' veth churn drove the host to load 660 in a udev storm.
 

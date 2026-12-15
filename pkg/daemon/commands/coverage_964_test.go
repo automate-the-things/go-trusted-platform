@@ -31,10 +31,9 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/manifest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/reporting"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/verdict"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
@@ -195,7 +194,7 @@ func TestBuildChallengeMap_FollowsTheConfiguredChallenges(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := buildChallengeMap(tc.in, nil)
+			got := buildChallengeMap(tc.in, nil, v1.ACMEDeviceAttestConfig{})
 			keys := make([]string, 0, len(got))
 			for k, verify := range got {
 				assert.NotNil(t, verify, k)
@@ -338,7 +337,7 @@ func TestInitACMEClientForCertManagement_Guards(t *testing.T) {
 	// a BMC that asks for ACME on a node with no ACME client warns about it.
 	const noClient = "BMC is configured for ACME issuance but no ACME client"
 	acmeBMC := func() *bmc.Config {
-		return &bmc.Config{Certificate: &common.Identity{ACME: &common.ACMEIdentityConfig{Challenge: "http-01"}}}
+		return &bmc.Config{Certificate: &bmc.Identity{ACME: &bmc.ACMEConfig{Challenge: "http-01"}}}
 	}
 	cases := []struct {
 		name     string
@@ -348,8 +347,8 @@ func TestInitACMEClientForCertManagement_Guards(t *testing.T) {
 		{name: "nil app", app: nil},
 		{name: "no bmc", app: &app.App{}},
 		{name: "bmc without a certificate", app: &app.App{BMCConfig: &bmc.Config{}}},
-		{name: "certificate without acme", app: &app.App{BMCConfig: &bmc.Config{Certificate: &common.Identity{}}}},
-		{name: "acme without a challenge", app: &app.App{BMCConfig: &bmc.Config{Certificate: &common.Identity{ACME: &common.ACMEIdentityConfig{}}}}},
+		{name: "certificate without acme", app: &app.App{BMCConfig: &bmc.Config{Certificate: &bmc.Identity{}}}},
+		{name: "acme without a challenge", app: &app.App{BMCConfig: &bmc.Config{Certificate: &bmc.Identity{ACME: &bmc.ACMEConfig{}}}}},
 		{name: "no acme client configured", app: &app.App{BMCConfig: acmeBMC()}, wantWarn: true},
 		{name: "acme config without a client", app: &app.App{BMCConfig: acmeBMC(), ACMEConfig: &trustedca.ACMEConfig{}}, wantWarn: true},
 	}
@@ -406,6 +405,7 @@ func TestWireQuarantineObserver_FailedAttestationQuarantinesThePort(t *testing.T
 	})
 	require.NoError(t, err)
 	eng, err := policy.NewEngine(policy.Config{
+		Decider:        testPortDecider(t),
 		BridgeName:     "br-fabric",
 		FlowController: nullOVSPort{},
 		PortController: nullOVSPort{},
@@ -429,16 +429,14 @@ func TestWireQuarantineObserver_FailedAttestationQuarantinesThePort(t *testing.T
 	require.NotNil(t, wireQuarantineObserver(svcs, sdn, devices, newTestLogger()))
 
 	ctx := context.Background()
-	failed, err := svcs.Service.VerifyManifest(ctx,
-		&manifest.HostManifest{ID: "m-07", HostID: "node-07", Nonce: []byte("replayed")},
-		nil, []byte("fresh"), nil, nil)
-	require.NoError(t, err)
-	require.Equal(t, manifest.VerificationStatusFailed, failed.Status)
-
-	passed, err := svcs.Service.VerifyManifest(ctx,
-		&manifest.HostManifest{ID: "m-08", HostID: "node-08"}, nil, nil, nil, nil)
-	require.NoError(t, err)
-	require.Equal(t, manifest.VerificationStatusVerified, passed.Status)
+	// Quarantine follows a device verdict; a manifest inspection reaches no
+	// observer (#2038).
+	require.NoError(t, svcs.Service.RecordDeviceVerdict(ctx, verdict.DeviceVerdict{
+		DeviceID: 7, HostID: "node-07", Passed: false, Cryptographic: true, Reason: "signature invalid",
+	}))
+	require.NoError(t, svcs.Service.RecordDeviceVerdict(ctx, verdict.DeviceVerdict{
+		DeviceID: 8, HostID: "node-08", Passed: true,
+	}))
 
 	state, err := eng.GetPortState("tap07")
 	require.NoError(t, err, "the failed host's port is known to the policy engine")
@@ -473,6 +471,7 @@ func TestInitSDNPolicy_Guards(t *testing.T) {
 
 func TestInitSDNEnrollmentHook_NeedsEveryCollaborator(t *testing.T) {
 	eng, err := policy.NewEngine(policy.Config{
+		Decider:        testPortDecider(t),
 		BridgeName:     "br-fabric",
 		FlowController: nullOVSPort{},
 		PortController: nullOVSPort{},

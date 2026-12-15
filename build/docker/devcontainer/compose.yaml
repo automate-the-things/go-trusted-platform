@@ -2,7 +2,8 @@
 # Dockerfile beside this file (handbook devcontainer.md §3, §6).
 #
 #   integration  `make integration-test`: the integration suites in the
-#                integration image, which carries the source at /workspace. The
+#                integration image, on the checkout the Makefile streams into
+#                /workspace at run time (it-source.sh, #3154). The
 #                Makefile builds that image (with the forge credentials as a
 #                BuildKit secret), names it in GO_TRUSTED_PLATFORM_IT_IMAGE and
 #                runs this file under its own project name, so two runs on one
@@ -31,7 +32,14 @@
 #     does not either; and /var/tmp, a volume, which is TMPDIR in the image:
 #     the linker's go-link-* objects, one set per test binary linked at once,
 #     ignore GOTMPDIR and would fill /tmp too.
-#   network_mode none: the modules are baked into the image with GOPROXY=off.
+#   network_mode none, GOPROXY=off: the module cache is the read-only volume
+#     GO_TRUSTED_PLATFORM_MODCACHE_VOLUME names (the image carries none, so
+#     `trivy image` never scans third-party fixtures). Populate it and name it
+#     once per go.sum set, before `make docker-run`:
+#       export GO_TRUSTED_PLATFORM_MODCACHE_VOLUME=$(scripts/in-toolchain-image.sh \
+#         --modcache-volume go-trusted-platform-toolchain:<tag>)
+#     Unset, an empty go-trusted-platform-toolchain-mod volume is mounted and a
+#     build fails on the first module it needs.
 #   init: a real PID 1 reaps children and forwards signals.
 #   pids_limit / mem_limit: bounds, so a runaway test cannot starve a shared
 #     runner host.
@@ -81,11 +89,14 @@ services:
     pull_policy: never
     # The service runs the suite runner and nothing else: `docker compose run
     # integration <target> <build-tags>` passes the runner its arguments
-    # (ALL_TARGETS in the runner for `all`).
+    # (ALL_TARGETS in the runner for `all`). it-source.sh first replaces
+    # /workspace with the checkout the Makefile streams on stdin
+    # (GO_TRUSTED_PLATFORM_IT_SOURCE=stdin) and runs that tree's runner, so a
+    # run never tests the tree the image was built from (#3154).
     entrypoint:
       - /usr/local/bin/entrypoint.sh
       - bash
-      - /workspace/build/docker/devcontainer/run-integration-tests.sh
+      - /usr/local/lib/devcontainer/it-source.sh
     init: true
     privileged: true
     # The Makefile's IT_MEMORY, swap included (so no swap): unbounded, the
@@ -139,6 +150,7 @@ services:
       - ../../..:/src
       - toolchain-gocache:/gocache
       - toolchain-tmp:/var/tmp
+      - toolchain-gomodcache:/gomodcache:ro
     environment:
       GOTOOLCHAIN: local
       GOFLAGS: -mod=readonly
@@ -149,6 +161,10 @@ services:
 volumes:
   toolchain-gocache:
   toolchain-tmp:
+  # The module cache scripts/in-toolchain-image.sh --modcache-volume populates
+  # (header above).
+  toolchain-gomodcache:
+    name: ${GO_TRUSTED_PLATFORM_MODCACHE_VOLUME:-go-trusted-platform-toolchain-mod}
   # External: created by `make integration-test`, kept across legs and runs.
   iso-apk-cache:
     external: true

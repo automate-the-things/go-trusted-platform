@@ -20,12 +20,15 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"time"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmlock"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
+	"google.golang.org/grpc/codes"
 )
 
 // =============================================================================
@@ -289,6 +292,19 @@ func (h *QUICServiceHandler) handleIDevIDOperation(ctx context.Context, req *qui
 	if h.tpm2Service == nil {
 		return h.errorResponse(quicwire.StatusUnavailable, ErrQUICServiceUnavailable{Service: "tpm2"})
 	}
+
+	// Every handler below talks to the TPM directly: hold the device's
+	// command lock, shared with the gRPC, MCP and QUIC TPM callers, for the
+	// whole operation. None of them calls another locked entry point.
+	release, err := tpmlock.For(h.tpm2Service).Acquire(ctx)
+	if err != nil {
+		lockStatus := quicwire.StatusUnavailable
+		if errors.Is(err, context.DeadlineExceeded) {
+			lockStatus = quicwire.StatusTimeout
+		}
+		return h.errorResponse(lockStatus, err)
+	}
+	defer release()
 
 	switch req.Opcode {
 	case quicwire.OpIDevIDGenerate:
@@ -698,6 +714,12 @@ func (h *QUICServiceHandler) handleIAKGenerate(ctx context.Context, req *quicwir
 		}
 	}
 
+	// A held IAK is refused before the TPM is asked to create another, as
+	// the gRPC path does (idevid_grpc_service.go GenerateIAK).
+	if _, heldErr := h.tpm2Service.IAKAttributes(); heldErr == nil {
+		return h.errorResponse(quicwire.StatusAlreadyExists, errors.New("IAK already exists"))
+	}
+
 	// Get EK attributes
 	ekAttrs, err := h.tpm2Service.EKAttributes()
 	if err != nil {
@@ -1029,6 +1051,12 @@ func (h *QUICServiceHandler) mapTPM2Error(err error) *quicwire.Response {
 
 	errMsg := err.Error()
 
+	// A typed TPM response code decides the status before any message
+	// text, the same mapping the gRPC service uses.
+	if code, ok := tpm2ResponseCodeStatus(err); ok {
+		return h.errorResponse(quicStatusForTPM2Code(code), ErrQUICOperationFailed{Op: "tpm2", Cause: err})
+	}
+
 	// Check for not found errors
 	if containsIDevIDErrorPattern(errMsg, "not found", "does not exist") {
 		return h.errorResponse(quicwire.StatusNotFound, ErrQUICOperationFailed{Op: "tpm2", Cause: err})
@@ -1051,6 +1079,25 @@ func (h *QUICServiceHandler) mapTPM2Error(err error) *quicwire.Response {
 
 	// Default to internal error
 	return h.errorResponse(quicwire.StatusInternalError, ErrQUICOperationFailed{Op: "tpm2", Cause: err})
+}
+
+// quicStatusForTPM2Code turns a code from tpm2ResponseCodeStatus into the
+// QUIC wire status carrying the same meaning.
+func quicStatusForTPM2Code(code codes.Code) byte {
+	switch code {
+	case codes.AlreadyExists:
+		return quicwire.StatusAlreadyExists
+	case codes.FailedPrecondition:
+		return quicwire.StatusFailedPrecondition
+	case codes.PermissionDenied:
+		return quicwire.StatusPermissionDenied
+	case codes.Unavailable:
+		return quicwire.StatusUnavailable
+	case codes.ResourceExhausted:
+		return quicwire.StatusResourceExhausted
+	default:
+		return quicwire.StatusInternalError
+	}
 }
 
 // containsIDevIDErrorPattern checks if the error message contains any of the patterns.

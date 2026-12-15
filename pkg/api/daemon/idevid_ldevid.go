@@ -67,6 +67,28 @@ func (s *IDevIDGRPCService) SetCAService(ca quicbaasca.CACertificateAuthority) {
 	s.ca = ca
 }
 
+// SetCASource makes CreateLDevID read its CA from src on every call (the
+// shared CAHolder's Get), in preference to the CA SetCAService set.
+func (s *IDevIDGRPCService) SetCASource(src func() quicbaasca.CACertificateAuthority) {
+	s.caSource = src
+}
+
+// currentCA answers the CA LDevID issuance uses now: the source's when one
+// is set, else the CA SetCAService set. It returns an untyped nil when there
+// is none, so the caller's nil check holds.
+func (s *IDevIDGRPCService) currentCA() quicbaasca.CACertificateAuthority {
+	if s.caSource != nil {
+		if ca := s.caSource(); ca != nil {
+			return ca
+		}
+		return nil
+	}
+	if s.ca == nil {
+		return nil
+	}
+	return s.ca
+}
+
 // ldevidSigner adapts a TPM-resident LDevID key to the crypto.Signer interface
 // so the standard library can build a PKCS#10 CSR from it. It mirrors the
 // platform.TPMSigner reuse pattern but carries the public key returned by the
@@ -104,9 +126,19 @@ func (s *IDevIDGRPCService) CreateLDevID(ctx context.Context, req *platformv1.Cr
 	if s.tpm2Service == nil {
 		return nil, status.Error(codes.FailedPrecondition, "TPM2 service not initialized")
 	}
-	if s.ca == nil {
+	ca := s.currentCA()
+	if ca == nil {
 		return nil, status.Error(codes.FailedPrecondition, ErrLDevIDCANotConfigured{}.Error())
 	}
+
+	// The IDevID read, key creation and CSR signature run under the shared
+	// TPM command lock. MCP and QUIC LDevID requests delegate here without a
+	// lock of their own; the CA signs the CSR without touching this TPM.
+	unlock, lockErr := s.lockTPM(ctx)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
 	// ---- Gate: refuse LDevID without a proven, currently-valid IDevID. ----
 	idevidCert, err := s.tpm2Service.IDevIDCertificate()
@@ -160,9 +192,11 @@ func (s *IDevIDGRPCService) CreateLDevID(ctx context.Context, req *platformv1.Cr
 
 	// The LDevID key is created as a child of the platform key store SRK,
 	// reusing the same backend the platform uses for all TPM-resident keys.
+	// A TPM with no platform key store wired is a configuration
+	// precondition, not a transient outage a retry could get past.
 	pks := s.tpm2Service.PlatformKeyStore()
 	if pks == nil {
-		return nil, status.Error(codes.Unavailable, "platform key store not available for LDevID key creation")
+		return nil, status.Error(codes.FailedPrecondition, "platform key store not available for LDevID key creation")
 	}
 	attrs.Parent = pks.SRKAttributes()
 	backend := pks.Backend()
@@ -200,7 +234,7 @@ func (s *IDevIDGRPCService) CreateLDevID(ctx context.Context, req *platformv1.Cr
 	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})
 
 	// ---- Issue the LDevID certificate from the platform CA. ----
-	cert, err := s.ca.SignCSR(ctx, csrPEM, &quicbaasca.SignOptions{
+	cert, err := ca.SignCSR(ctx, csrPEM, &quicbaasca.SignOptions{
 		Profile:      req.GetProfile(),
 		ValidityDays: int(req.GetValidityDays()),
 	})

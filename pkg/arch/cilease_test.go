@@ -50,7 +50,7 @@ const (
 	// ciTakeLease, ciImageLock and ciImageUnlock are the calls of the
 	// template's lease functions, which each step defines or sources.
 	ciTakeLease   = "take_lease"
-	ciImageLock   = "image_lock ||"
+	ciImageLock   = "image_lock go-trusted-platform-ci-image-lock 600 ||"
 	ciImageUnlock = "image_unlock"
 	ciDeclareFns  = "declare -f"
 )
@@ -166,11 +166,31 @@ func imageLeaseFindings(wf ciWorkflow) []error {
 				finding(step.RunLine, "builds an image it does not lease after the build in the same step")
 			}
 		}
-		if leased && !leaseRemovedAlways(def) {
+		if leased && !leaseRemovedAlways(def) && !distributionLease(job) {
 			finding(job.Line, "leases an image and no `if: always()` step removes the lease")
 		}
 	}
 	return findings
+}
+
+// ciDistLeaseName is the name the integration-distribute job's lease carries
+// (#3133): the lease holds the distributed image on its daemon for the legs
+// after the job ends, so no step of the job removes it; the reaper does once
+// it is stale.
+const ciDistLeaseName = `go-trusted-platform-ci-lease-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-dist$DIST_SLOT-`
+
+// distributionLease reports whether the job is the distribution job, whose
+// lease outlives it for the legs.
+func distributionLease(job ciJob) bool {
+	if job.ID != ciDistJob {
+		return false
+	}
+	for _, step := range job.Steps {
+		if strings.Contains(step.Run, ciDistLeaseName) {
+			return true
+		}
+	}
+	return false
 }
 
 // leaseRemovedAlways reports whether a step of the job definition removes
@@ -239,11 +259,11 @@ jobs:
           take_lease() {
             docker create --pull never --name "$lease" "$id" true || return 1
           }
-          image_lock || exit 1
+          image_lock go-trusted-platform-ci-image-lock 600 || exit 1
           if ! take_lease; then
             image_unlock
             make docker-build-it IT_IMAGE="$IT_IMAGE" BUILDX_CLIENT_LOAD=1
-            image_lock || exit 1
+            image_lock go-trusted-platform-ci-image-lock 600 || exit 1
             take_lease || exit 1
           fi
           docker tag "$IT_LEASE_ID" "$IT_IMAGE"
@@ -259,7 +279,7 @@ jobs:
       - name: Build
         run: |
           make docker-build IT_IMAGE="$IT_IMAGE"
-          image_lock || exit 1
+          image_lock go-trusted-platform-ci-image-lock 600 || exit 1
           take_lease
       - name: Tear down
         if: always()
@@ -273,7 +293,7 @@ jobs:
         run: |
           make docker-build-integration IT_IMAGE="$IT_IMAGE"
           make docker-build-toolchain
-          image_lock || exit 1
+          image_lock go-trusted-platform-ci-image-lock 600 || exit 1
           take_lease
       - name: Tear down
         if: always()
@@ -286,7 +306,7 @@ jobs:
       - name: Build
         run: |
           make docker-build-integration IT_IMAGE="$IT_IMAGE"
-          image_lock || exit 1
+          image_lock go-trusted-platform-ci-image-lock 600 || exit 1
           take_lease
           image_unlock
       - name: Build the toolchain image
@@ -304,7 +324,7 @@ jobs:
       - name: Build
         run: |
           make docker-build-integration IT_IMAGE="$IT_IMAGE"
-          image_lock || exit 1
+          image_lock go-trusted-platform-ci-image-lock 600 || exit 1
           take_lease
           image_unlock
       - name: Release the lease
@@ -365,12 +385,14 @@ const (
 	ciLayerIdentity   = `docker image inspect -f '{{json .RootFS.Layers}}'`
 	ciIdentityCompare = `= "$IT_IMAGE_IDENTITY" ]`
 	ciIdentityOutput  = "image_identity=$("
-	ciColdBuild       = "IT_WARM_CACHE=0"
 
 	reasonImageIDLease      = "leases the image job's daemon-local IT_IMAGE_ID after the load; another image store gives the loaded image another id"
 	reasonNoLayerCompare    = "does not compare the loaded image's layer identity with IT_IMAGE_IDENTITY"
 	reasonIdentityNotLayers = "computes image_identity from something other than the layers' diff ids, which only those keep across image stores"
-	reasonWarmFallback      = "builds the fallback image with the warm build cache, which took a leg past its timeout"
+	reasonLegBuild          = "builds the integration image in a leg; the integration-image job is the run's only image build and a leg without its image fails closed (#2995)"
+	// ciLegFailClosed ends the Load step's error for a leg left with no
+	// image: the leg exits 1 after it and builds nothing (#2995).
+	ciLegFailClosed = `and a leg never builds the image (#2995)"`
 )
 
 // legLoadFindings reports each way a workflow's artifact load or the
@@ -389,8 +411,11 @@ func legLoadFindings(wf ciWorkflow) []error {
 					finding(step.RunLine+i, reasonIdentityNotLayers)
 				case loads && strings.Contains(line, ciImageIDLease):
 					finding(step.RunLine+i, reasonImageIDLease)
-				case loads && strings.Contains(line, dockerBuildIt) && !strings.Contains(line, ciColdBuild):
-					finding(step.RunLine+i, reasonWarmFallback)
+				case job.ID == ciLegJob && strings.Contains(line, dockerBuildIt):
+					// #2995: no step of a leg builds the image, whether
+					// or not it loads one; the integration-image job is
+					// the run's one image build.
+					finding(step.RunLine+i, reasonLegBuild)
 				}
 			}
 			if loads && (!strings.Contains(step.Run, ciLayerIdentity) || !strings.Contains(step.Run, ciIdentityCompare)) {
@@ -441,10 +466,19 @@ func TestLegLoadFindingsRejectStoreDependentLoads(t *testing.T) {
 			reason: reasonIdentityNotLayers,
 		},
 		{
-			name:   "fallback build warms the cache",
-			old:    "BUILDX_CLIENT_LOAD=1 " + ciColdBuild,
-			new:    "BUILDX_CLIENT_LOAD=1",
-			reason: reasonWarmFallback,
+			// #2995: a leg whose load left no image fails closed; a
+			// per-leg build in its place, cold cache or not, is a finding.
+			name:   "a leg builds the image",
+			old:    ciLegFailClosed,
+			new:    ciLegFailClosed + "\n            make docker-build-it IT_IMAGE=\"$IT_IMAGE\" BUILDX_CLIENT_LOAD=1 IT_WARM_CACHE=0",
+			reason: reasonLegBuild,
+		},
+		{
+			// A build in a leg step that loads nothing is a finding too.
+			name:   "another leg step builds the image",
+			old:    `rebuilt unverified (rulings 862, 876)"`,
+			new:    `rebuilt unverified (rulings 862, 876)"` + "\n          make docker-build-it IT_IMAGE=\"$IT_IMAGE\" IT_WARM_CACHE=0",
+			reason: reasonLegBuild,
 		},
 	}
 	for _, tc := range cases {
@@ -464,40 +498,56 @@ func TestLegLoadFindingsRejectStoreDependentLoads(t *testing.T) {
 }
 
 // Ruling 675: on a self-hosted runner the integration image goes through the
-// LAN registry the repository variable CI_IMAGE_REGISTRY names, not a 3.4 GB
+// LAN registry the Actions secret CI_IMAGE_REGISTRY names, not a 3.4 GB
 // GitHub artifact each leg downloads over the uplink. The artifact path stays
-// for GitHub-hosted runners and for a runner with the variable unset.
+// for GitHub-hosted runners, which receive no secret value (the read is
+// guarded), and for a runner with the secret unset.
 const (
-	ciImageJob        = "integration-image"
-	ciLegJob          = "integration"
+	ciImageJob = "integration-image"
+	ciLegJob   = "integration"
+	// ciDistJob pulls the image onto the legs' daemons before the legs
+	// start (#3133); a leg pulls only where no distribution slot reached.
+	ciDistJob         = "integration-distribute"
 	ciRegistryEnv     = "IT_REGISTRY"
-	ciRegistryValue   = "${{ runner.environment != 'github-hosted' && vars.CI_IMAGE_REGISTRY || '' }}"
+	ciRegistryValue   = "${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}"
 	ciImageNoRegistry = "env.IT_REGISTRY == ''"
 	ciImageRegistry   = "env.IT_REGISTRY != ''"
-	ciLegNoRegistry   = "needs.integration-image.outputs.image_ref == ''"
-	ciLegRegistry     = "needs.integration-image.outputs.image_ref != ''"
+	ciLegNoRegistry   = "needs.integration-image.outputs.image_tag == ''"
+	ciLegRegistry     = "needs.integration-image.outputs.image_tag != ''"
 	ciLegNotLeased    = "steps.lease.outputs.leased != 'true'"
 	ciUploadArtifact  = "actions/upload-artifact"
 	ciDownloadArtfct  = "actions/download-artifact"
+	ciKeysArtifact    = "ci-it-keys"
 
-	reasonRegistryUnguarded  = "sets IT_REGISTRY to something other than CI_IMAGE_REGISTRY on a self-hosted runner only"
+	reasonRegistryUnguarded  = "sets IT_REGISTRY to something other than the CI_IMAGE_REGISTRY secret on a self-hosted runner only"
 	reasonUploadWithRegistry = "uploads the image artifact even when the LAN registry carries the image"
 	reasonDownloadWithRef    = "downloads the image artifact even when the image job pushed it to the LAN registry"
-	reasonNoRegistryPush     = "has no push step to the LAN registry guarded by IT_REGISTRY, or no image_ref output from it"
-	reasonPullNotGuarded     = "pulls from the LAN registry without the lease step first and an image_ref to pull"
+	reasonNoRegistryPush     = "has no push step to the LAN registry guarded by IT_REGISTRY, or no image_tag output from it"
+	reasonPullNotGuarded     = "pulls from the LAN registry without the lease step first and an image_tag to pull"
 	reasonPullNoLayerCompare = "does not compare the pulled image's layer identity with IT_IMAGE_IDENTITY"
-	reasonNoRegistryPull     = "has no step that pulls the image job's image_ref from the LAN registry"
+	reasonNoRegistryPull     = "has no step that pulls the image job's image_tag from the LAN registry"
+	reasonLegPulls           = "pulls the image in a leg before finding the distributed reference missing; the integration-distribute job pulls it before the legs start (#3133)"
 	reasonPullRemovesRef     = "removes the registry reference another leg on the same daemon may still re-tag from"
 	reasonPullRetagExits     = "re-tags the registry reference without a fallback, so a failed tag fails the leg"
 	reasonPullExitHoldsLock  = "exits after image_lock without image_unlock, so the other legs on the daemon wait on a held lock"
+	reasonTagCarriesRegistry = "puts the registry host in the image_tag job output, which GitHub Actions drops as masked"
+	reasonLegNoRegistry      = "pulls without prefixing the image path with the guarded CI_IMAGE_REGISTRY secret"
+	reasonLegNoImageTag      = "pulls without IT_IMAGE_TAG bound to the image job's image_tag output"
+
+	// The push outputs the bare tag, and the leg rebuilds the reference from
+	// the guarded secret.
+	ciImageTagOutput   = "echo \"image_tag=${IT_LEASE_ID#sha256:}\""
+	ciLegRegistryRef   = "IT_IMAGE_REF=\"$IT_REGISTRY/go-trusted-platform/it-image:$IT_IMAGE_TAG\""
+	ciLegRegistryValue = "${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}"
+	ciLegImageTagValue = "${{ needs.integration-image.outputs.image_tag }}"
 
 	// ciPullRemoveRef is the removal of the shared registry reference; a
 	// leg that already pulled it and waits on the image lock re-tags from it.
 	ciPullRemoveRef = `docker rmi "$IT_IMAGE_REF"`
-	// ciPullRetagGuard re-tags under a guard whose else warns and leaves the
-	// lease to the load step's fallback build.
+	// ciPullRetagGuard re-tags under a guard whose else warns and leases
+	// nothing: the distribution did not finish on that daemon (#3133).
 	ciPullRetagGuard = `if ! docker tag "$IT_IMAGE_REF" "$IT_IMAGE"; then`
-	ciPullRetagWarn  = "::warning::re-tagging $IT_IMAGE_REF as $IT_IMAGE failed; building this leg's image"
+	ciPullRetagWarn  = "::warning::re-tagging $IT_IMAGE_REF as $IT_IMAGE failed;"
 )
 
 // ciRawStep is a workflow step as the registry check reads it.
@@ -508,6 +558,7 @@ type ciRawStep struct {
 	Uses string            `yaml:"uses"`
 	Run  string            `yaml:"run"`
 	Env  map[string]string `yaml:"env"`
+	With map[string]string `yaml:"with"`
 	Line int               `yaml:"-"`
 }
 
@@ -537,6 +588,94 @@ func ciScalar(node *yaml.Node, keys ...string) string {
 	return node.Value
 }
 
+// TestCIImageJobOutputsHoldNoRegistry holds Codex P1 on #2311: GitHub Actions
+// drops a job output that holds a masked value, and the LAN registry address
+// is masked, so the image job exports only the image tag and each leg
+// rebuilds the registry reference from the guarded Actions secret
+// CI_IMAGE_REGISTRY after its own mask step.
+func TestCIImageJobOutputsHoldNoRegistry(t *testing.T) {
+	wf := loadCIWorkflow(t, repoRoot(t), ciWorkflowFile)
+
+	imageJob, imageSteps := ciRawJob(t, wf, ciImageJob)
+	require.Nil(t, mappingValue(mappingValue(imageJob, "outputs"), "image_ref"),
+		"job %s exports image_ref, a value holding the masked registry that GitHub Actions drops", ciImageJob)
+	pushed := false
+	for _, step := range imageSteps {
+		if step.ID != "push" {
+			continue
+		}
+		pushed = true
+		for _, line := range strings.Split(step.Run, "\n") {
+			if !strings.Contains(line, "GITHUB_OUTPUT") {
+				continue
+			}
+			require.NotContains(t, line, "image_ref=", "the push step writes image_ref to GITHUB_OUTPUT")
+			require.NotContains(t, line, "$IT_REGISTRY", "the push step writes the registry to GITHUB_OUTPUT")
+			require.NotContains(t, line, "${IT_REGISTRY", "the push step writes the registry to GITHUB_OUTPUT")
+			require.NotContains(t, line, "$ref", "the push step writes the registry reference to GITHUB_OUTPUT")
+			require.NotContains(t, line, "${ref", "the push step writes the registry reference to GITHUB_OUTPUT")
+		}
+	}
+	require.True(t, pushed, "job %s has no step with id push", ciImageJob)
+
+	// #3133: the distribution job pulls, and the legs lease what it
+	// distributed; both read the registry.
+	for _, j := range []struct{ id, step string }{
+		{ciDistJob, "Distribute the integration image to this runner's daemon"},
+		{ciLegJob, "Lease the distributed integration image"},
+	} {
+		_, legSteps := ciRawJob(t, wf, j.id)
+		ciLegJob := j.id
+		mask, pull := -1, -1
+		for i, step := range legSteps {
+			switch step.Name {
+			case "Mask the LAN addresses":
+				mask = i
+				require.Equal(t, "scripts/ci-mask-lan.sh", strings.TrimSpace(step.Run),
+					"the mask step of job %s does not run scripts/ci-mask-lan.sh", ciLegJob)
+				require.Equal(t, ciRegistryValue, step.Env["CI_IMAGE_REGISTRY"],
+					"the mask step of job %s does not read the guarded secret CI_IMAGE_REGISTRY", ciLegJob)
+				require.Empty(t, step.Env["VARS_CI_IMAGE_REGISTRY"],
+					"the mask step of job %s still reads the registry from vars", ciLegJob)
+			case j.step:
+				pull = i
+				require.Equal(t, ciRegistryValue, step.Env["IT_REGISTRY"],
+					"the pull step does not take IT_REGISTRY from the guarded secret CI_IMAGE_REGISTRY")
+				require.Equal(t, "${{ needs.integration-image.outputs.image_tag }}", step.Env["IT_IMAGE_TAG"],
+					"the pull step does not take IT_IMAGE_TAG from the image job's image_tag")
+			}
+		}
+		require.NotEqual(t, -1, mask, "job %s has no step \"Mask the LAN addresses\"", ciLegJob)
+		require.NotEqual(t, -1, pull, "job %s has no step %q", ciLegJob, j.step)
+		require.Less(t, mask, pull, "job %s masks the LAN registry after its pull step", ciLegJob)
+	}
+}
+
+// #2311 Codex P1 (ci-template v1.53): Actions prints a step's env in its log
+// header before the run body, so a registry a step reads from `vars` is in
+// the log in plaintext before any add-mask runs. ci.yml reads the LAN
+// registry only from the guarded Actions secret CI_IMAGE_REGISTRY, which the
+// runner masks itself, and no step masks a `vars` value in a VARS_* loop.
+func TestCIWorkflowReadsNoRegistryVariable(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), ciWorkflowFile))
+	require.NoError(t, err)
+	varsRegistry := regexp.MustCompile(`vars\.[A-Za-z0-9_]*REGISTRY\b`)
+	for i, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		require.False(t, varsRegistry.MatchString(line),
+			"%s:%d reads a registry from vars, which Actions prints in the step's log header: %s",
+			ciWorkflowFile, i+1, strings.TrimSpace(line))
+		// The forge credential masks loop over GIT_CONFIG_* with
+		// "::add-mask::$val" too and stay; the loop this rejects is the one
+		// over VARS_* copies of repository variables.
+		require.NotContains(t, line, "VARS_",
+			"%s:%d masks a vars value in a loop; read the registry from the guarded secret instead",
+			ciWorkflowFile, i+1)
+	}
+}
+
 func registryPathFindings(t *testing.T, wf ciWorkflow) []error {
 	var findings []error
 	finding := func(job string, line int, reason string) {
@@ -557,59 +696,81 @@ func registryPathFindings(t *testing.T, wf ciWorkflow) []error {
 		finding(ciImageJob, imageJob.Line, reasonRegistryUnguarded)
 	}
 	for _, step := range imageSteps {
-		if strings.Contains(step.Uses, ciUploadArtifact) && !strings.Contains(step.If, ciImageNoRegistry) {
+		// #3146: ci-it-keys is the image's package keys for release.yml, a
+		// few bytes, not the image: it is uploaded on main on every runner.
+		if strings.Contains(step.Uses, ciUploadArtifact) && step.With["name"] != ciKeysArtifact && !strings.Contains(step.If, ciImageNoRegistry) {
 			finding(ciImageJob, step.Line, reasonUploadWithRegistry)
 		}
 		if strings.Contains(step.Run, "docker push") && strings.Contains(step.If, ciImageRegistry) && step.ID != "" &&
-			ciScalar(imageJob, "outputs", "image_ref") == "${{ steps."+step.ID+".outputs.image_ref }}" {
+			ciScalar(imageJob, "outputs", "image_tag") == "${{ steps."+step.ID+".outputs.image_tag }}" {
 			pushed = true
+			if !strings.Contains(step.Run, ciImageTagOutput) {
+				finding(ciImageJob, step.Line, reasonTagCarriesRegistry)
+			}
 		}
 	}
 	if !pushed {
 		finding(ciImageJob, imageJob.Line, reasonNoRegistryPush)
 	}
 
-	legJob, legSteps := ciRawJob(t, wf, ciLegJob)
-	leaseAt, pulled := -1, false
-	for i, step := range legSteps {
-		if step.ID == "lease" {
-			leaseAt = i
-		}
+	_, legSteps := ciRawJob(t, wf, ciLegJob)
+	for _, step := range legSteps {
 		if strings.Contains(step.Uses, ciDownloadArtfct) && !strings.Contains(step.If, ciLegNoRegistry) {
 			finding(ciLegJob, step.Line, reasonDownloadWithRef)
+		}
+		if pull := strings.Index(step.Run, "docker pull"); pull >= 0 {
+			if miss := strings.Index(step.Run, ciLegRefMissing); miss < 0 || miss > pull {
+				finding(ciLegJob, step.Line, reasonLegPulls)
+			}
+		}
+	}
+
+	// #3133: the distribution job pulls the image onto each legs' daemon.
+	distJob, distSteps := ciRawJob(t, wf, ciDistJob)
+	leaseAt, pulled := -1, false
+	for i, step := range distSteps {
+		if step.ID == "lease" {
+			leaseAt = i
 		}
 		if !strings.Contains(step.Run, "docker pull") {
 			continue
 		}
 		pulled = true
 		if leaseAt < 0 || !strings.Contains(step.If, ciLegNotLeased) || !strings.Contains(step.If, ciLegRegistry) {
-			finding(ciLegJob, step.Line, reasonPullNotGuarded)
+			finding(ciDistJob, step.Line, reasonPullNotGuarded)
 		}
 		if !strings.Contains(step.Run, ciLayerIdentity) || !strings.Contains(step.Run, ciIdentityCompare) {
-			finding(ciLegJob, step.Line, reasonPullNoLayerCompare)
+			finding(ciDistJob, step.Line, reasonPullNoLayerCompare)
+		}
+		if step.Env[ciRegistryEnv] != ciLegRegistryValue || !strings.Contains(step.Run, ciLegRegistryRef) {
+			finding(ciDistJob, step.Line, reasonLegNoRegistry)
+		}
+		if step.Env["IT_IMAGE_TAG"] != ciLegImageTagValue {
+			finding(ciDistJob, step.Line, reasonLegNoImageTag)
 		}
 		if strings.Contains(step.Run, ciPullRemoveRef) {
-			finding(ciLegJob, step.Line, reasonPullRemovesRef)
+			finding(ciDistJob, step.Line, reasonPullRemovesRef)
 		}
 		if !strings.Contains(step.Run, ciPullRetagGuard) || !strings.Contains(step.Run, ciPullRetagWarn) {
-			finding(ciLegJob, step.Line, reasonPullRetagExits)
+			finding(ciDistJob, step.Line, reasonPullRetagExits)
 		}
 		// Every early exit once the lock is held releases it in the same branch.
 		locked, prev := false, ""
 		for _, line := range strings.Split(step.Run, "\n") {
 			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, ciImageLock) {
+			// image_lock "<name>" takes a named lock, such as the pull lock.
+			if strings.HasPrefix(line, ciImageLock) || strings.HasPrefix(line, `image_lock "`) {
 				locked = true
 			}
 			if locked && line == "exit 0" && prev != ciImageUnlock {
-				finding(ciLegJob, step.Line, reasonPullExitHoldsLock)
+				finding(ciDistJob, step.Line, reasonPullExitHoldsLock)
 				break
 			}
 			prev = line
 		}
 	}
 	if !pulled {
-		finding(ciLegJob, legJob.Line, reasonNoRegistryPull)
+		finding(ciDistJob, distJob.Line, reasonNoRegistryPull)
 	}
 	return findings
 }
@@ -621,13 +782,38 @@ func TestCIIntegrationImageUsesTheLANRegistryOnSelfHostedRunners(t *testing.T) {
 	}
 }
 
+// ciDistUnfinished ends the distribution job's warnings.
+const ciDistUnfinished = " this daemon's distribution did not finish; a leg placed on it pulls the image itself"
+
+// ciJobSpan is the byte span of the job id's text in the workflow: from its
+// key line to the next top-level line of the jobs map.
+func ciJobSpan(t *testing.T, workflow, id string) (int, int) {
+	t.Helper()
+	start := strings.Index(workflow, "\n  "+id+":\n")
+	require.GreaterOrEqual(t, start, 0, "the workflow has no job %s", id)
+	start++
+	end := start
+	for {
+		next := strings.Index(workflow[end:], "\n  ")
+		if next < 0 || end+next+3 >= len(workflow) {
+			return start, len(workflow)
+		}
+		end += next + 1
+		if c := workflow[end+2]; c != ' ' && c != '\n' {
+			return start, end
+		}
+	}
+}
+
 func TestRegistryPathFindingsRejectArtifactsBesideTheRegistry(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ciWorkflowFile))
 	require.NoError(t, err)
 	workflow := string(data)
 
+	// job scopes a mutation to one job's text: the distribution job and the
+	// legs share step text (#3133).
 	cases := []struct {
-		name, old, new, reason string
+		name, old, new, reason, job string
 	}{
 		{
 			name:   "GitHub upload without the registry guard",
@@ -636,10 +822,32 @@ func TestRegistryPathFindingsRejectArtifactsBesideTheRegistry(t *testing.T) {
 			reason: reasonUploadWithRegistry,
 		},
 		{
-			name:   "registry on GitHub-hosted runners too",
-			old:    ciRegistryEnv + ": " + ciRegistryValue,
-			new:    ciRegistryEnv + ": ${{ vars.CI_IMAGE_REGISTRY }}",
+			name: "registry on GitHub-hosted runners too",
+			// The image job's select step; the pull step reads the same
+			// guarded value and is not this mutation's target.
+			old:    ciRegistryEnv + ": " + ciRegistryValue + "\n        run: echo \"" + ciRegistryEnv + "=$" + ciRegistryEnv,
+			new:    ciRegistryEnv + ": ${{ secrets.CI_IMAGE_REGISTRY }}\n        run: echo \"" + ciRegistryEnv + "=$" + ciRegistryEnv,
 			reason: reasonRegistryUnguarded,
+		},
+		{
+			name:   "image_tag carries the registry",
+			old:    ciImageTagOutput,
+			new:    `echo "image_tag=$ref"`,
+			reason: reasonTagCarriesRegistry,
+		},
+		{
+			name:   "leg pulls the bare path",
+			job:    ciDistJob,
+			old:    ciLegRegistryRef,
+			new:    `IT_IMAGE_REF="go-trusted-platform/it-image:$IT_IMAGE_TAG"`,
+			reason: reasonLegNoRegistry,
+		},
+		{
+			name:   "leg pull without the image tag binding",
+			job:    ciDistJob,
+			old:    "IT_REGISTRY: " + ciLegRegistryValue + "\n          IT_IMAGE_TAG: " + ciLegImageTagValue,
+			new:    "IT_REGISTRY: " + ciLegRegistryValue,
+			reason: reasonLegNoImageTag,
 		},
 		{
 			name:   "GitHub download beside the registry",
@@ -649,39 +857,56 @@ func TestRegistryPathFindingsRejectArtifactsBesideTheRegistry(t *testing.T) {
 		},
 		{
 			name:   "pull on a leased leg",
-			old:    "if: " + ciLegNotLeased + " && " + ciLegRegistry + "\n",
-			new:    "if: " + ciLegRegistry + "\n",
+			job:    ciDistJob,
+			old:    ciLegNotLeased + " && " + ciLegRegistry + "\n",
+			new:    ciLegRegistry + "\n",
 			reason: reasonPullNotGuarded,
 		},
 		{
 			name:   "pull compares the daemon-local id",
+			job:    ciDistJob,
 			old:    `[ "$pulled_identity" = "$IT_IMAGE_IDENTITY" ]`,
 			new:    `[ "$pulled_id" = "$IT_IMAGE_ID" ]`,
 			reason: reasonPullNoLayerCompare,
 		},
 		{
 			name:   "pull removes the registry reference after re-tagging",
+			job:    ciDistJob,
 			old:    "          if pulled_id=$(docker image inspect -f '{{.Id}}' \"$IT_IMAGE\") &&\n",
 			new:    "          " + ciPullRemoveRef + " >/dev/null 2>&1 || true\n          if pulled_id=$(docker image inspect -f '{{.Id}}' \"$IT_IMAGE\") &&\n",
 			reason: reasonPullRemovesRef,
 		},
 		{
 			name:   "pull re-tags without a fallback",
+			job:    ciDistJob,
 			old:    ciPullRetagGuard,
 			new:    "docker tag \"$IT_IMAGE_REF\" \"$IT_IMAGE\"\n          if false; then",
 			reason: reasonPullRetagExits,
 		},
 		{
 			name:   "pull exits on a failed re-tag with the lock held",
-			old:    ciPullRetagWarn + "\"\n            " + ciImageUnlock + "\n            exit 0\n",
-			new:    ciPullRetagWarn + "\"\n            exit 0\n",
+			job:    ciDistJob,
+			old:    ciPullRetagWarn + ciDistUnfinished + "\"\n            " + ciImageUnlock + "\n            exit 0\n",
+			new:    ciPullRetagWarn + ciDistUnfinished + "\"\n            exit 0\n",
 			reason: reasonPullExitHoldsLock,
+		},
+		{
+			name:   "a leg pulls before finding the distributed image missing",
+			job:    ciLegJob,
+			old:    "          " + ciLegRefMissing + "\n",
+			new:    "          docker pull \"$IT_IMAGE_REF\" || true\n          " + ciLegRefMissing + "\n",
+			reason: reasonLegPulls,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, 1, strings.Count(workflow, tc.old), "the workflow no longer carries %q", tc.old)
-			mutated := strings.Replace(workflow, tc.old, tc.new, 1)
+			start, end := 0, len(workflow)
+			if tc.job != "" {
+				start, end = ciJobSpan(t, workflow, tc.job)
+			}
+			scope := workflow[start:end]
+			require.Equal(t, 1, strings.Count(scope, tc.old), "the workflow no longer carries %q", tc.old)
+			mutated := workflow[:start] + strings.Replace(scope, tc.old, tc.new, 1) + workflow[end:]
 			wf, err := parseCIWorkflow(ciWorkflowFile, []byte(mutated))
 			require.NoError(t, err)
 
@@ -709,17 +934,17 @@ func (e *ImageArchiveError) Error() string {
 }
 
 const (
-	ciArchive       = "it-image.tar"
-	ciArchiveSave   = `docker save -o "$RUNNER_TEMP/it-image.tar"`
-	ciArchiveRemove = `"$RUNNER_TEMP/it-image.tar"`
-	ciArchiveCopy   = `IN_IMAGE_COPY="$RUNNER_TEMP/it-image.tar:`
+	ciArchive       = "it.tar"
+	ciArchiveSave   = `docker save -o "$RUNNER_TEMP/it.tar"`
+	ciArchiveRemove = `"$RUNNER_TEMP/it.tar"`
+	ciArchiveCopy   = `IN_IMAGE_COPY="$RUNNER_TEMP/it.tar:`
 	ciArchiveTrivy  = "trivy image (integration image)"
 )
 
 // ciArchiveTemp is a path to the archive under the runner's temp directory.
-var ciArchiveTemp = regexp.MustCompile(`(\$\{\{ *runner\.temp *\}\}|\$\{?RUNNER_TEMP\}?)/([\w.-]+/)*it-image\.tar`)
+var ciArchiveTemp = regexp.MustCompile(`(\$\{\{ *runner\.temp *\}\}|\$\{?RUNNER_TEMP\}?)/([\w.-]+/)*it\.tar`)
 
-// imageArchiveFindings lists the steps that name it-image.tar outside
+// imageArchiveFindings lists the steps that name it.tar outside
 // $RUNNER_TEMP, give it to a toolchain step other than the trivy image step,
 // or save it with no `if: always()` step removing it.
 func imageArchiveFindings(wf ciWorkflow) []error {
@@ -747,15 +972,15 @@ func imageArchiveFindings(wf ciWorkflow) []error {
 			}
 			for _, text := range []string{run, path} {
 				if strings.Count(text, ciArchive) > len(ciArchiveTemp.FindAllString(text, -1)) {
-					finding(step.Line, "names it-image.tar outside $RUNNER_TEMP, where the checkout copy and the build context pick it up")
+					finding(step.Line, "names it.tar outside $RUNNER_TEMP, where the checkout copy and the build context pick it up")
 				}
 			}
 			toolchain := strings.Contains(run, ciToolchainRun)
 			if toolchain && strings.Contains(run, ciArchive) && name != ciArchiveTrivy {
-				finding(step.Line, "gives it-image.tar to a toolchain step other than "+ciArchiveTrivy)
+				finding(step.Line, "gives it.tar to a toolchain step other than "+ciArchiveTrivy)
 			}
 			if name == ciArchiveTrivy && (!toolchain || !strings.Contains(run, ciArchiveCopy)) {
-				finding(step.Line, "runs trivy without IN_IMAGE_COPY of $RUNNER_TEMP/it-image.tar")
+				finding(step.Line, "runs trivy without IN_IMAGE_COPY of $RUNNER_TEMP/it.tar")
 			}
 			saved = saved || strings.Contains(run, ciArchiveSave)
 			cond := mappingValue(step, "if")
@@ -764,7 +989,7 @@ func imageArchiveFindings(wf ciWorkflow) []error {
 			}
 		}
 		if saved && !removed {
-			finding(job.Line, "saves it-image.tar and no `if: always()` step removes it")
+			finding(job.Line, "saves it.tar and no `if: always()` step removes it")
 		}
 	}
 	return findings
@@ -775,16 +1000,28 @@ func imageArchiveFindings(wf ciWorkflow) []error {
 // ci.yml's hermetic gate.
 const scansWorkflowFile = ".github/workflows/scans.yml"
 
+// scansArchive is scans.yml's name for the archive. ci-template v1.85
+// (#3026) renamed ci.yml's to it.tar, the name publish-integration-image
+// loads; scans.yml keeps its own, under the same rules.
+const scansArchive = "it-image.tar"
+
 func TestCIKeepsTheImageArchiveOutOfTheCheckout(t *testing.T) {
 	root := repoRoot(t)
 	for _, file := range []string{ciWorkflowFile, scansWorkflowFile} {
-		for _, finding := range imageArchiveFindings(loadCIWorkflow(t, root, file)) {
+		data, err := os.ReadFile(filepath.Join(root, file))
+		require.NoError(t, err)
+		if file == scansWorkflowFile {
+			data = []byte(strings.ReplaceAll(string(data), scansArchive, ciArchive))
+		}
+		wf, err := parseCIWorkflow(file, data)
+		require.NoError(t, err)
+		for _, finding := range imageArchiveFindings(wf) {
 			t.Error(finding)
 		}
 	}
 	data, err := os.ReadFile(filepath.Join(root, scansWorkflowFile))
 	require.NoError(t, err)
-	require.Contains(t, string(data), ciArchiveSave, "the trivy save step writes the archive under $RUNNER_TEMP")
+	require.Contains(t, strings.ReplaceAll(string(data), scansArchive, ciArchive), ciArchiveSave, "the trivy save step writes the archive under $RUNNER_TEMP")
 	require.Contains(t, string(data), "name: "+ciArchiveTrivy)
 }
 
@@ -797,9 +1034,13 @@ type ciShellJob struct {
 }
 
 const (
-	registryConfigMake = `registry_config=$(mktemp -d "$RUNNER_TEMP/docker-config.XXXXXX") || exit 1`
-	registryConfigUse  = `DOCKER_CONFIG=$registry_config docker `
-	registryConfigRm   = `rm -rf "$registry_config"`
+	// registryConfigMake starts the line that makes a registry step's own
+	// Docker config: scripts/ci-docker-config.sh (#2896) writes the auths
+	// entry, under umask 077, into a fresh RUNNER_TEMP directory.
+	registryConfigMake   = `registry_config=$(scripts/ci-docker-config.sh `
+	registryConfigHelper = "../../scripts/ci-docker-config.sh"
+	registryConfigUse    = `DOCKER_CONFIG=$registry_config docker `
+	registryConfigRm     = `rm -rf "$registry_config"`
 )
 
 var registryRefRemoval = regexp.MustCompile(`docker (rmi|image rm)\b[^\n]*"\$(ref|IT_IMAGE_REF)"`)
@@ -818,18 +1059,18 @@ func registryCredentialFindings(jobs map[string]ciShellJob) []error {
 			if strings.Contains(step.Run, "docker login") {
 				errs = append(errs, fmt.Errorf("%s / %q runs docker login, which can store the registry password in the runner's native credential helper; write the auths entry into the step's own config.json", id, step.Name))
 			}
-			if !strings.Contains(step.Run, "docker login") && !strings.Contains(step.Run, registryConfigUse) {
+			// A bounded command (`timeout 900 docker pull`, #2386) is still a
+			// registry step: normalize it before picking the steps to check.
+			normalized := regexp.MustCompile(`\btimeout \d+ docker `).ReplaceAllString(step.Run, "docker ")
+			if !strings.Contains(step.Run, "docker login") && !strings.Contains(normalized, registryConfigUse) {
 				continue
-			}
-			if !strings.Contains(step.Run, `"auths`) || !strings.Contains(step.Run, "umask 077") || !strings.Contains(step.Run, "base64") {
-				errs = append(errs, fmt.Errorf("%s / %q does not write its registry auths (umask 077, base64 user:password) into its own config.json", id, step.Name))
 			}
 			lines := strings.Split(step.Run, "\n")
 			made, trapped := -1, -1
 			for i, line := range lines {
 				line = strings.TrimSpace(line)
 				switch {
-				case line == registryConfigMake && made < 0:
+				case strings.Contains(line, registryConfigMake) && made < 0:
 					made = i
 				case strings.HasPrefix(line, "trap "):
 					if made >= 0 && strings.Contains(line, registryConfigRm) && strings.HasSuffix(line, " EXIT") {
@@ -839,7 +1080,10 @@ func registryCredentialFindings(jobs map[string]ciShellJob) []error {
 					}
 				}
 				for _, cmd := range []string{"docker login", "docker push", "docker pull"} {
-					if strings.Contains(line, cmd) && !strings.Contains(line, registryConfigUse+strings.TrimPrefix(cmd, "docker ")) {
+					// A bounded command (`DOCKER_CONFIG=... timeout 900 docker pull`, #2386)
+					// still runs under the per-job Docker config.
+					bounded := regexp.MustCompile(`\btimeout \d+ docker `).ReplaceAllString(line, "docker ")
+					if strings.Contains(line, cmd) && !strings.Contains(bounded, registryConfigUse+strings.TrimPrefix(cmd, "docker ")) {
 						errs = append(errs, fmt.Errorf("%s / %q runs %s outside the per-job Docker config: %s", id, step.Name, cmd, line))
 					}
 					if strings.Contains(line, cmd) && (made < 0 || trapped < 0) {
@@ -848,7 +1092,7 @@ func registryCredentialFindings(jobs map[string]ciShellJob) []error {
 				}
 			}
 			if made < 0 {
-				errs = append(errs, fmt.Errorf("%s / %q logs in without %s", id, step.Name, registryConfigMake))
+				errs = append(errs, fmt.Errorf("%s / %q does not write its registry auths into its own config.json with %s", id, step.Name, registryConfigMake))
 			}
 			if trapped < 0 {
 				errs = append(errs, fmt.Errorf("%s / %q does not remove the Docker config in its EXIT trap", id, step.Name))
@@ -877,7 +1121,7 @@ func TestCIRegistryLoginsUseAPerJobDockerConfigAndLeaveRegistryRefsToTheReaper(t
 	for _, job := range jobs {
 		for _, step := range job.Steps {
 			require.NotContains(t, step.Run, "docker login", "%q: registry credentials go into the step's own config.json, never through docker login", step.Name)
-			if strings.Contains(step.Run, registryConfigUse) {
+			if strings.Contains(regexp.MustCompile(`\btimeout \d+ docker `).ReplaceAllString(step.Run, "docker "), registryConfigUse) {
 				steps++
 			}
 		}
@@ -895,30 +1139,60 @@ func TestRegistryCredentialFindingsRejectTheRunnersDockerConfig(t *testing.T) {
 		}{Name: "push", Run: run})
 		return map[string]ciShellJob{"integration-image": j}
 	}
+	makeLine := registryConfigMake + `"$IT_REGISTRY") || exit 1`
+	// A step writing its own config beside the helper, as before #2896.
+	ownConfig := "registry_config=$(mktemp -d \"$RUNNER_TEMP/docker-config.XXXXXX\") || exit 1"
 	writer := "umask 077\nauth=$(printf '%s:%s' \"$REGISTRY_USER\" \"$REGISTRY_PASSWORD\" | base64 | tr -d '\\n')\nprintf '{\"auths\": {\"r\": {\"auth\": \"%s\"}}}' \"$auth\" > \"$registry_config/config.json\"\n"
-	good := registryConfigMake + "\ntrap 'image_unlock; " + registryConfigRm + "' EXIT\n" + writer +
+	good := makeLine + "\ntrap 'image_unlock; " + registryConfigRm + "' EXIT\n" +
 		"DOCKER_CONFIG=$registry_config docker push \"$ref\"\n"
 	require.Empty(t, registryCredentialFindings(job(good)))
+	guarded := "if ! " + registryConfigMake + `"${IT_IMAGE_REF%%/*}"); then` + "\n  exit 0\nfi\ntrap '" + registryConfigRm + "' EXIT\n" +
+		"DOCKER_CONFIG=$registry_config timeout 900 docker pull \"$ref\"\n"
+	require.Empty(t, registryCredentialFindings(job(guarded)))
 	for name, run := range map[string]string{
 		"docker login":   good + "printf x | DOCKER_CONFIG=$registry_config docker login --password-stdin r\n",
 		"default config": "printf x | docker login --password-stdin r\ndocker push \"$ref\"\n",
-		"no auths":       registryConfigMake + "\ntrap '" + registryConfigRm + "' EXIT\nDOCKER_CONFIG=$registry_config docker push \"$ref\"\n",
-		"no trap":        registryConfigMake + "\n" + writer + "DOCKER_CONFIG=$registry_config docker push \"$ref\"\n",
-		"trap replaced":  registryConfigMake + "\ntrap '" + registryConfigRm + "' EXIT\ntrap image_unlock EXIT\n" + writer + "DOCKER_CONFIG=$registry_config docker push \"$ref\"\n",
+		"own config":     ownConfig + "\ntrap '" + registryConfigRm + "' EXIT\n" + writer + "DOCKER_CONFIG=$registry_config docker push \"$ref\"\n",
+		"no trap":        makeLine + "\nDOCKER_CONFIG=$registry_config docker push \"$ref\"\n",
+		"trap replaced":  makeLine + "\ntrap '" + registryConfigRm + "' EXIT\ntrap image_unlock EXIT\nDOCKER_CONFIG=$registry_config docker push \"$ref\"\n",
 		"push outside":   good + "docker push \"$ref\"\n",
 		"producer rmi":   good + "trap 'docker rmi \"$ref\"' EXIT\n",
+		// Codex round 3 on #2386: a bounded pull is still a registry step.
+		"bounded pull no trap":    makeLine + "\n(set -o pipefail; DOCKER_CONFIG=$registry_config timeout 900 docker pull \"$ref\" 2>&1 | tee \"$log\")\n",
+		"bounded pull own config": ownConfig + "\ntrap '" + registryConfigRm + "' EXIT\nDOCKER_CONFIG=$registry_config timeout 900 docker pull \"$ref\"\n",
 	} {
 		require.NotEmpty(t, registryCredentialFindings(job(run)), name)
 	}
+}
+
+// TestCIDockerConfigHelperWritesItsOwnAuths: the one Docker-config helper
+// the registry steps call (#2896) writes the base64 user:password auths
+// entry under umask 077 into its own directory, never by docker login.
+func TestCIDockerConfigHelperWritesItsOwnAuths(t *testing.T) {
+	data, err := os.ReadFile(registryConfigHelper)
+	require.NoError(t, err)
+	script := string(data)
+	for _, want := range []string{"set -euo pipefail", `mktemp -d "${RUNNER_TEMP`, "umask 077", "base64", `"auths`, "config.json"} {
+		require.Contains(t, script, want)
+	}
+	require.NotContains(t, script, "docker login")
+	info, err := os.Stat(registryConfigHelper)
+	require.NoError(t, err)
+	require.NotZero(t, info.Mode()&0o111, "the helper is executable")
 }
 
 // TestCIRegistryStepsKeepTheRunnersDockerContext holds Codex P1 (a) on #1919:
 // DOCKER_CONFIG also selects the Docker context, so the per-step config that
 // isolates the registry credential must keep the runner's context. Push,
 // pull and the tags around them all reach the same daemon.
+// ciPullOtherDaemon runs between the push and the pull on the one fake
+// daemon: the pull step runs on a leg whose daemon lacks the image, so the
+// registry tag the push left is not there, and the step pulls it.
+const ciPullOtherDaemon = `docker rmi "$IT_REGISTRY/go-trusted-platform/it-image:$IT_IMAGE_TAG"` + "\n"
+
 func TestCIRegistryStepsKeepTheRunnersDockerContext(t *testing.T) {
 	push := ciStepRun(t, ciImageJob, "push")
-	pull := ciStepRun(t, ciLegJob, "pull")
+	pull := ciStepRun(t, ciDistJob, "pull")
 	for name, tc := range map[string]struct {
 		env  []string
 		want string
@@ -933,7 +1207,7 @@ func TestCIRegistryStepsKeepTheRunnersDockerContext(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(contexts, "ci-ctx"), nil, 0o644))
 				require.NoError(t, os.WriteFile(filepath.Join(home, ".docker", "config.json"), []byte(`{"currentContext": "ci-ctx"}`), 0o644))
 			}
-			r := runRegistrySteps(t, setup, tc.env, push, pull)
+			r := runRegistrySteps(t, setup, tc.env, push, ciPullOtherDaemon, pull)
 			require.NoError(t, r.err, r.log)
 			require.Contains(t, r.output, "leased=true", r.log)
 			for _, log := range []string{"push-context", "pull-context", "tag-context"} {
@@ -958,7 +1232,7 @@ func TestCIRegistryStepsKeepTheRunnersDockerContext(t *testing.T) {
 // CLI keeps the file store: the fake helpers on PATH are never called.
 func TestCIRegistryStepsWriteTheirOwnAuths(t *testing.T) {
 	push := ciStepRun(t, ciImageJob, "push")
-	pull := ciStepRun(t, ciLegJob, "pull")
+	pull := ciStepRun(t, ciDistJob, "pull")
 	auth := base64.StdEncoding.EncodeToString([]byte("ci:secret"))
 	for name, tc := range map[string]struct {
 		setup func(home string)
@@ -973,7 +1247,7 @@ func TestCIRegistryStepsWriteTheirOwnAuths(t *testing.T) {
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := runRegistrySteps(t, tc.setup, nil, push, pull)
+			r := runRegistrySteps(t, tc.setup, nil, push, ciPullOtherDaemon, pull)
 			require.NoError(t, r.err, r.log)
 			require.Contains(t, r.output, "leased=true", r.log)
 			require.Empty(t, r.read("login"), "no registry step runs docker login:\n%s", r.log)
@@ -1002,37 +1276,37 @@ jobs:
     runs-on: bigdisk
     steps:
       - name: Save the integration image for trivy
-        run: docker save -o it-image.tar "$IT_IMAGE"
+        run: docker save -o it.tar "$IT_IMAGE"
       - name: trivy image (integration image)
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" trivy image --input it-image.tar
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" trivy image --input it.tar
       - name: Tear down
         if: always()
-        run: rm -f it-image.tar
+        run: rm -f it.tar
   leaky:
     runs-on: bigdisk
     steps:
       - name: Save the integration image for trivy
-        run: docker save -o "$RUNNER_TEMP/it-image.tar" "$IT_IMAGE"
+        run: docker save -o "$RUNNER_TEMP/it.tar" "$IT_IMAGE"
       - name: Lint
-        run: IN_IMAGE_COPY="$RUNNER_TEMP/it-image.tar:/src/x.tar" scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make lint
+        run: IN_IMAGE_COPY="$RUNNER_TEMP/it.tar:/src/x.tar" scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make lint
       - name: Upload
         with:
-          path: it-image.tar
+          path: it.tar
   sound:
     runs-on: bigdisk
     steps:
       - name: Save the integration image for trivy
-        run: docker save -o "$RUNNER_TEMP/it-image.tar" "$IT_IMAGE"
+        run: docker save -o "$RUNNER_TEMP/it.tar" "$IT_IMAGE"
       - name: trivy image (integration image)
         run: |
-          IN_IMAGE_COPY="$RUNNER_TEMP/it-image.tar:/src/integration-image.tar" \
+          IN_IMAGE_COPY="$RUNNER_TEMP/it.tar:/src/integration-image.tar" \
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" trivy image --input /src/integration-image.tar
       - name: Upload
         with:
-          path: ${{ runner.temp }}/it-image.tar
+          path: ${{ runner.temp }}/it.tar
       - name: Tear down
         if: always()
-        run: rm -f "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/it-image.tar"
+        run: rm -f "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/it.tar"
 `
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, ".github", "workflows"), 0o755))
@@ -1049,10 +1323,10 @@ jobs:
 		"relative:8", "relative:10", "relative:10", "relative:12",
 		"leaky:20", "leaky:22", "leaky:15",
 	}, got)
-	require.Contains(t, findings[0].Error(), "ci.yml:8: job relative: names it-image.tar outside $RUNNER_TEMP")
+	require.Contains(t, findings[0].Error(), "ci.yml:8: job relative: names it.tar outside $RUNNER_TEMP")
 	require.Contains(t, findings[2].Error(), "ci.yml:10: job relative: runs trivy without IN_IMAGE_COPY")
-	require.Contains(t, findings[3].Error(), "ci.yml:12: job relative: names it-image.tar outside $RUNNER_TEMP")
-	require.Contains(t, findings[4].Error(), "ci.yml:20: job leaky: gives it-image.tar to a toolchain step other than trivy image (integration image)")
-	require.Contains(t, findings[5].Error(), "ci.yml:22: job leaky: names it-image.tar outside $RUNNER_TEMP")
-	require.Contains(t, findings[6].Error(), "ci.yml:15: job leaky: saves it-image.tar and no `if: always()` step removes it")
+	require.Contains(t, findings[3].Error(), "ci.yml:12: job relative: names it.tar outside $RUNNER_TEMP")
+	require.Contains(t, findings[4].Error(), "ci.yml:20: job leaky: gives it.tar to a toolchain step other than trivy image (integration image)")
+	require.Contains(t, findings[5].Error(), "ci.yml:22: job leaky: names it.tar outside $RUNNER_TEMP")
+	require.Contains(t, findings[6].Error(), "ci.yml:15: job leaky: saves it.tar and no `if: always()` step removes it")
 }

@@ -28,6 +28,12 @@ service ProcessControlService {
   rpc Status(StatusRequest) returns (StatusResponse);
   // Snapshot returns the child's gwstate.Snapshot.
   rpc Snapshot(SnapshotRequest) returns (SnapshotResponse);
+  // SetPeers replaces the services this process admits by registered
+  // identity (docs/gateway/supervisor.md (f), "Caller identity"): each
+  // connection binds at accept to the peer whose pidfs inode matches the
+  // connecting process's pidfd. Supervisor-only; the supervisor sends it
+  // before it asks the child's status and again on every launch and reap.
+  rpc SetPeers(SetPeersRequest) returns (SetPeersResponse);
 }
 
 // DatapathService is the narrow surface the kernel-programming process exposes to
@@ -128,6 +134,24 @@ message SnapshotResponse {
   bytes snapshot_json = 1;
 }
 
+// Peer is one registered service: the process the supervisor launched for
+// it, named by the pidfs inode of the pidfd the supervisor took at fork.
+message Peer {
+  // name is the service's process name (process.Definition.Name).
+  string name = 1;
+  // dev and ino are the pidfd's st_dev and st_ino.
+  uint64 dev = 2;
+  uint64 ino = 3;
+}
+
+message SetPeersRequest {
+  // peers is the whole registration; it replaces the previous one. Names
+  // and identities are each unique and an identity is never zero.
+  repeated Peer peers = 1;
+}
+
+message SetPeersResponse {}
+
 message ApplyDesiredRequest {
   // desired_json is a gwstate.DesiredConfig.
   bytes desired_json = 1;
@@ -156,6 +180,8 @@ message VPNPeer {
   // expires_at_unix_nano is the lease's deadline (Unix nanoseconds): the
   // plane removes the peer once it passes. 0 means no deadline was sent.
   int64 expires_at_unix_nano = 6;
+  // zones are the lease's destination zones (vpn.Lease.Zones): the hub's forward filter opens only these.
+  repeated string zones = 7;
 }
 
 message InstallVPNPeerRequest {
@@ -193,6 +219,10 @@ message RenewVPNPeerRequest {
   bytes public_key = 1;
   // expires_at_unix_nano is the new deadline (Unix nanoseconds).
   int64 expires_at_unix_nano = 2;
+  // data_plane is the plane of the lease being renewed.
+  string data_plane = 3;
+  // lease_id is the lease being renewed: the host extends only the peer it holds for this lease (Codex #2336 round 17).
+  string lease_id = 4;
 }
 
 message RenewVPNPeerResponse {

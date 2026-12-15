@@ -31,6 +31,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -54,6 +55,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/pxe"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/crypto/aesgcm"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/crypto/argon2"
@@ -77,6 +79,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/platform"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/platform/prompt"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/proxy"
 	localcertstore "github.com/jeremyhahn/go-trusted-platform/pkg/store/certstore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
@@ -355,27 +358,41 @@ type App struct {
 	// Hostmaster (a zone contact, not an account) and not derivable from
 	// AdminUsername; unset leaves the admin-claim routes unregistered
 	// rather than binding the credential to a guessed identity.
-	AdminEmail       string                        `yaml:"admin-email" json:"admin_email" mapstructure:"admin-email"`
-	LogDir           string                        `yaml:"log-dir" json:"log_dir" mapstructure:"log-dir"`
-	LogFormat        string                        `yaml:"log-format" json:"log_format" mapstructure:"log-format"`
-	Logger           *logging.Logger               `yaml:"-" json:"-" mapstructure:"-"`
-	PlatformDir      string                        `yaml:"platform-dir" json:"platform_dir" mapstructure:"platform-dir"`
-	PlatformKS       xkmssdk.PlatformKeyStorer     `yaml:"-" json:"-" mapstructure:"-"`
-	ManagedCertStore xkmssdk.CertStore             `yaml:"-" json:"-" mapstructure:"-"`
-	PlatformConfig   *PlatformInitConfig           `yaml:"platform,omitempty" json:"platform,omitempty" mapstructure:"platform"`
-	SecretsConfig    *SecretsConfig                `yaml:"secrets,omitempty" json:"secrets,omitempty" mapstructure:"secrets"`
-	BMCConfig        *bmc.Config                   `yaml:"bmc,omitempty" json:"bmc,omitempty" mapstructure:"bmc"`
-	SDNConfig        *sdn.Config                   `yaml:"sdn,omitempty" json:"sdn,omitempty" mapstructure:"sdn"`
-	ComputeConfig    *compute.OrchestratorConfig   `yaml:"compute,omitempty" json:"compute,omitempty" mapstructure:"compute"`
-	SwitchConfigs    []switchmgmt.Config           `yaml:"switches,omitempty" json:"switches,omitempty" mapstructure:"switches"`
-	PublicIPv4       net.IP                        `yaml:"-" json:"-" mapstructure:"-"`
-	PublicIPv6       net.IP                        `yaml:"-" json:"-" mapstructure:"-"`
-	PrivateIPv4      net.IP                        `yaml:"-" json:"-" mapstructure:"-"`
-	PrivateIPv6      net.IP                        `yaml:"-" json:"-" mapstructure:"-"`
-	Random           io.Reader                     `yaml:"-" json:"-" mapstructure:"-"`
-	TenantID         string                        `yaml:"tenant-id" json:"tenant_id" mapstructure:"tenant-id"`
-	ShutdownChan     chan bool                     `yaml:"-" json:"-" mapstructure:"-"`
-	TPM              xkmssdk.TrustedPlatformModule `yaml:"-" json:"-" mapstructure:"-"`
+	AdminEmail       string                    `yaml:"admin-email" json:"admin_email" mapstructure:"admin-email"`
+	LogDir           string                    `yaml:"log-dir" json:"log_dir" mapstructure:"log-dir"`
+	LogFormat        string                    `yaml:"log-format" json:"log_format" mapstructure:"log-format"`
+	Logger           *logging.Logger           `yaml:"-" json:"-" mapstructure:"-"`
+	PlatformDir      string                    `yaml:"platform-dir" json:"platform_dir" mapstructure:"platform-dir"`
+	PlatformKS       xkmssdk.PlatformKeyStorer `yaml:"-" json:"-" mapstructure:"-"`
+	ManagedCertStore xkmssdk.CertStore         `yaml:"-" json:"-" mapstructure:"-"`
+	PlatformConfig   *PlatformInitConfig       `yaml:"platform,omitempty" json:"platform,omitempty" mapstructure:"platform"`
+	SecretsConfig    *SecretsConfig            `yaml:"secrets,omitempty" json:"secrets,omitempty" mapstructure:"secrets"`
+	BMCConfig        *bmc.Config               `yaml:"bmc,omitempty" json:"bmc,omitempty" mapstructure:"bmc"`
+	SDNConfig        *sdn.Config               `yaml:"sdn,omitempty" json:"sdn,omitempty" mapstructure:"sdn"`
+	// PXEConfig is the optional `pxe:` section (#1694), off by default;
+	// serve hands it to the daemon, which builds the PXE backend only when
+	// it is enabled.
+	PXEConfig     *pxe.DaemonConfig           `yaml:"pxe,omitempty" json:"pxe,omitempty" mapstructure:"pxe"`
+	ComputeConfig *compute.OrchestratorConfig `yaml:"compute,omitempty" json:"compute,omitempty" mapstructure:"compute"`
+	SwitchConfigs []switchmgmt.Config         `yaml:"switches,omitempty" json:"switches,omitempty" mapstructure:"switches"`
+	// ConfiguredPublicIPv4 is the node's public IPv4 address from the
+	// public-ipv4 key; it wins over the opt-in lookup (#2572).
+	ConfiguredPublicIPv4 string `yaml:"public-ipv4,omitempty" json:"public_ipv4,omitempty" mapstructure:"public-ipv4"`
+	// ConfiguredPublicIPv6 is the node's public IPv6 address from the
+	// public-ipv6 key; it wins over the opt-in lookup (#2572).
+	ConfiguredPublicIPv6 string `yaml:"public-ipv6,omitempty" json:"public_ipv6,omitempty" mapstructure:"public-ipv6"`
+	// PublicIPLookup opts in to asking an outside service for the public
+	// address of each family left unconfigured. Off by default: a default
+	// start sends no such request (ruling 378 (a), #2572).
+	PublicIPLookup bool                          `yaml:"public-ip-lookup" json:"public_ip_lookup" mapstructure:"public-ip-lookup"`
+	PublicIPv4     net.IP                        `yaml:"-" json:"-" mapstructure:"-"`
+	PublicIPv6     net.IP                        `yaml:"-" json:"-" mapstructure:"-"`
+	PrivateIPv4    net.IP                        `yaml:"-" json:"-" mapstructure:"-"`
+	PrivateIPv6    net.IP                        `yaml:"-" json:"-" mapstructure:"-"`
+	Random         io.Reader                     `yaml:"-" json:"-" mapstructure:"-"`
+	TenantID       string                        `yaml:"tenant-id" json:"tenant_id" mapstructure:"tenant-id"`
+	ShutdownChan   chan bool                     `yaml:"-" json:"-" mapstructure:"-"`
+	TPM            xkmssdk.TrustedPlatformModule `yaml:"-" json:"-" mapstructure:"-"`
 	// enrollDevice replaces ACMEClient.EnrollDevice in EnrollIdentity; nil
 	// in production.
 	enrollDevice deviceEnrollFunc
@@ -402,6 +419,10 @@ type App struct {
 	// ruling R4). Listeners are gatewayd-local and are not here.
 	Proxy                   *proxy.ControlPlaneConfig         `yaml:"proxy,omitempty" json:"proxy,omitempty" mapstructure:"proxy"`
 	WebServiceKeyAttributes map[string]*xkmssdk.KeyAttributes `yaml:"-" json:"-" mapstructure:"-"`
+	// Provisioning is the `provisioning:` section: the admin settings of
+	// pre-enrolment config delivery, such as `require-ek` (#2608). Nil keeps
+	// every default.
+	Provisioning *configdelivery.Settings `yaml:"provisioning,omitempty" json:"provisioning,omitempty" mapstructure:"provisioning"`
 
 	// CertTargets tracks platform-wide managed certificates
 	// (webservice TLS, BMC TLS, etc.) so the cert-renewal
@@ -470,6 +491,10 @@ type App struct {
 
 	// Enable FIDO2 enrollment for LUKS
 	EnableFIDO2Enrollment bool `yaml:"enable-fido2-enrollment" json:"enable_fido2_enrollment" mapstructure:"enable-fido2-enrollment"`
+
+	// LUKSConfig is the `luks` section: the release signer certificate a
+	// staged kernel/UKI upgrade is verified against (SPEC luks row).
+	LUKSConfig *config.LUKS `yaml:"luks" json:"luks" mapstructure:"luks"`
 
 	// FIDO2 configuration for LUKS enrollment
 	FIDO2Config *installer.FIDO2Config `yaml:"fido2,omitempty" json:"fido2,omitempty" mapstructure:"fido2"`
@@ -797,15 +822,46 @@ func (app *App) parsePrivateAndPublicIPs() error {
 	app.PrivateIPv4 = util.PreferredIPv4()
 	app.PrivateIPv6 = util.PreferredIPv6()
 
-	publicIPv4, publicPv6, err := parsePublicIPs(app.Environment)
-	if err != nil {
-		// Public IP lookup failure is non-fatal - platform can work without it
-		// This commonly happens in air-gapped, NAT, or firewalled environments
-		app.Logger.Warn("Failed to detect public IP addresses (non-fatal)", "error", err)
-		// Leave public IPs as nil - zone generation will omit records that require public IP
-	} else {
-		app.PublicIPv4 = publicIPv4
-		app.PublicIPv6 = publicPv6
+	// Public addresses come from configuration first (ruling 378 (a), #2572).
+	if v := app.ConfiguredPublicIPv4; v != "" {
+		ip := net.ParseIP(v)
+		if ip == nil || ip.To4() == nil {
+			return &MessageError{Msg: fmt.Sprintf("public-ipv4: %q is not an IPv4 address", v)}
+		}
+		app.PublicIPv4 = ip.To4()
+	}
+	if v := app.ConfiguredPublicIPv6; v != "" {
+		ip := net.ParseIP(v)
+		if ip == nil || ip.To4() != nil {
+			return &MessageError{Msg: fmt.Sprintf("public-ipv6: %q is not an IPv6 address", v)}
+		}
+		app.PublicIPv6 = ip
+	}
+
+	wantV4, wantV6 := app.PublicIPv4 == nil, app.PublicIPv6 == nil
+	switch {
+	case !wantV4 && !wantV6:
+		// Both configured: nothing to look up.
+	case !app.PublicIPLookup:
+		app.Logger.Debug("public address lookup off",
+			slog.Bool("public-ip-lookup", false))
+	default:
+		publicIPv4, publicIPv6, err := parsePublicIPs(wantV4, wantV6)
+		// A failed family is non-fatal (air-gapped, NAT, firewalled or
+		// single-stack nodes): it stays unset, zone generation omits the
+		// records that need it, and one warning per family says why.
+		if wantV4 && publicIPv4 != nil {
+			app.PublicIPv4 = publicIPv4
+		}
+		if wantV6 && publicIPv6 != nil {
+			app.PublicIPv6 = publicIPv6
+		}
+		for _, family := range []string{"ipv4", "ipv6"} {
+			if cause := publicIPLookupCause(err, family); cause != nil {
+				app.Logger.Warn("public address lookup failed; address left unset (non-fatal)",
+					slog.String("family", family), slog.String("error", cause.Error()))
+			}
+		}
 	}
 
 	publicIPv4Str := "<none>"
@@ -1167,10 +1223,10 @@ func (app *App) newDNSService() (*dns.Service, error) {
 	if app.DNSConfig.PrivateIPv6 == "" {
 		app.DNSConfig.PrivateIPv6 = app.PrivateIPv6.String()
 	}
-	if app.DNSConfig.PublicIPv4 == "" {
+	if app.DNSConfig.PublicIPv4 == "" && app.PublicIPv4 != nil {
 		app.DNSConfig.PublicIPv4 = app.PublicIPv4.String()
 	}
-	if app.DNSConfig.PublicIPv6 == "" {
+	if app.DNSConfig.PublicIPv6 == "" && app.PublicIPv6 != nil {
 		app.DNSConfig.PublicIPv6 = app.PublicIPv6.String()
 	}
 
@@ -1242,10 +1298,10 @@ func (app *App) StartDNS() error {
 	if app.DNSConfig.PrivateIPv6 == "" {
 		app.DNSConfig.PrivateIPv6 = app.PrivateIPv6.String()
 	}
-	if app.DNSConfig.PublicIPv4 == "" {
+	if app.DNSConfig.PublicIPv4 == "" && app.PublicIPv4 != nil {
 		app.DNSConfig.PublicIPv4 = app.PublicIPv4.String()
 	}
-	if app.DNSConfig.PublicIPv6 == "" {
+	if app.DNSConfig.PublicIPv6 == "" && app.PublicIPv6 != nil {
 		app.DNSConfig.PublicIPv6 = app.PublicIPv6.String()
 	}
 	// Inject the shared QuicBaaS factory to avoid creating a duplicate
@@ -3170,11 +3226,27 @@ func (app *App) ImportEndorsementKeyCertificate(ctx context.Context) (*x509.Cert
 // An already loaded CA is kept. platformd serve and the embedded host
 // both bring up the CA through this one path.
 func (app *App) LoadOrInitCA(ctx context.Context, initParams *AppInitParams) error {
-	if app.CA != nil {
+	if app.CurrentCA() != nil {
 		return nil
 	}
+	ca, err := app.buildCA(ctx, initParams)
+	if err != nil {
+		return err
+	}
+	app.publishCA(ca)
+	return nil
+}
+
+// buildCA returns the published CA when there is one, and otherwise loads
+// the stored CA or initializes a new one WITHOUT publishing it in App.CA:
+// ActivateCA publishes the candidate only after the embedded QuicBaaS took
+// it, so no consumer acquires a CA whose activation can still fail.
+func (app *App) buildCA(ctx context.Context, initParams *AppInitParams) (quicbaasca.CACertificateAuthority, error) {
+	if ca := app.CurrentCA(); ca != nil {
+		return ca, nil
+	}
 	if app.CAConfig == nil {
-		return ErrCANotConfigured{}
+		return nil, ErrCANotConfigured{}
 	}
 	if initParams == nil {
 		initParams = &AppInitParams{}
@@ -3182,25 +3254,57 @@ func (app *App) LoadOrInitCA(ctx context.Context, initParams *AppInitParams) err
 
 	soPIN, userPIN, err := app.ParsePINs(initParams.SOPin, initParams.Pin)
 	if err != nil {
-		return ErrCAPINs{Cause: err}
+		return nil, ErrCAPINs{Cause: err}
 	}
-	loadErr := app.LoadCA(ctx, soPIN, userPIN)
+	ca, loadErr := app.loadCAInstance(ctx, soPIN, userPIN)
 	if loadErr == nil {
 		app.Logger.Info("CA loaded successfully")
-		return nil
+		return ca, nil
 	}
 	app.Logger.Warn("CA not found, attempting to initialize", "error", loadErr)
-	if _, initErr := app.InitCA(ctx, soPIN, userPIN, initParams); initErr != nil {
-		return ErrCALoadOrInit{LoadErr: loadErr, InitErr: initErr}
+	ca, initErr := app.initCAInstance(ctx, soPIN, userPIN, initParams)
+	if initErr != nil {
+		return nil, ErrCALoadOrInit{LoadErr: loadErr, InitErr: initErr}
 	}
 	app.Logger.Info("CA initialized successfully")
-	return nil
+	return ca, nil
+}
+
+// appCAMu guards App.CA between the CA initializer, which publishes it while
+// the daemon serves requests, and the request paths that read it. App is
+// copied by value elsewhere, so the lock is package-level, as certInstallerInit
+// is, not a field.
+var appCAMu sync.RWMutex
+
+// CurrentCA returns the published CA, or nil before LoadCA or InitCA set it.
+// Paths that may run while the CA initializer runs read App.CA through it.
+func (app *App) CurrentCA() quicbaasca.CACertificateAuthority {
+	appCAMu.RLock()
+	defer appCAMu.RUnlock()
+	return app.CA
+}
+
+// publishCA sets App.CA under appCAMu; LoadCA and InitCA publish through it.
+func (app *App) publishCA(ca quicbaasca.CACertificateAuthority) {
+	appCAMu.Lock()
+	defer appCAMu.Unlock()
+	app.CA = ca
 }
 
 func (app *App) LoadCA(ctx context.Context, soPIN, userPIN xkmssdk.Password) error {
+	ca, err := app.loadCAInstance(ctx, soPIN, userPIN)
+	if err != nil {
+		return err
+	}
+	app.publishCA(ca)
+	return nil
+}
+
+// loadCAInstance loads the stored CA without publishing it in App.CA.
+func (app *App) loadCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Password) (quicbaasca.CACertificateAuthority, error) {
 
 	if len(app.CAConfig.Identity) == 0 {
-		return trustedca.CAErrInvalidConfig
+		return nil, trustedca.CAErrInvalidConfig
 	}
 
 	// Ensure SelectedCA (platform-ca) is properly set when an intermediate CA is configured
@@ -3221,14 +3325,14 @@ func (app *App) LoadCA(ctx context.Context, soPIN, userPIN xkmssdk.Password) err
 	// This ensures TPM password sealing is available for keys with PlatformPolicy=true
 	if app.TPM != nil && app.PlatformKS == nil {
 		if err := app.InitPlatformKeyStore(soPIN, userPIN); err != nil {
-			return &WrappedError{Msg: "failed to initialize platform key store", Err: err}
+			return nil, &WrappedError{Msg: "failed to initialize platform key store", Err: err}
 		}
 	}
 
 	// Initialize XKMS service before creating CA
 	_, err := app.initXKMSService(caRoot, soPIN, userPIN)
 	if err != nil {
-		return &WrappedError{Msg: "failed to initialize XKMS service", Err: err}
+		return nil, &WrappedError{Msg: "failed to initialize XKMS service", Err: err}
 	}
 
 	// Native pkg/ca has no LazyInitialization / ParseKeyAlgorithms surface:
@@ -3251,19 +3355,19 @@ func (app *App) LoadCA(ctx context.Context, soPIN, userPIN xkmssdk.Password) err
 	// this function.
 	root, intermediate, err := quicbaasca.NewCA(ctx, app.caParams(storeFactory))
 	if err != nil {
-		return &WrappedError{Msg: "failed to create CA", Err: err}
+		return nil, &WrappedError{Msg: "failed to create CA", Err: err}
 	}
 
 	caInstance := selectIssuingCA(app.CAConfig, root, intermediate)
 	if caInstance == nil {
-		return &MessageError{Msg: "failed to select issuing CA from multi-identity config"}
+		return nil, &MessageError{Msg: "failed to select issuing CA from multi-identity config"}
 	}
 
 	// Load existing CA from storage to honor the "load existing" contract
 	// previously expressed via LazyInitialization=true. Errors here are
 	// surfaced to the caller so misconfigured deployments fail fast.
 	if err := caInstance.Load(ctx); err != nil {
-		return &WrappedError{Msg: "failed to load CA", Err: err}
+		return nil, &WrappedError{Msg: "failed to load CA", Err: err}
 	}
 
 	// Set TPM for enrollment operations
@@ -3271,14 +3375,24 @@ func (app *App) LoadCA(ctx context.Context, soPIN, userPIN xkmssdk.Password) err
 		tcg.SetTPM(app.TPM)
 	}
 
-	app.CA = mustTCGCA(caInstance)
-	return nil
+	return mustTCGCA(caInstance), nil
 }
 
 // Initializes all Certificate Authorities provided in the
 // platform configuration file and returns the selected
 // "Platform CA" as the default CA used for Platform operations.
 func (app *App) InitCA(ctx context.Context, soPIN, userPIN xkmssdk.Password, initParams *AppInitParams) (quicbaasca.CACertificateAuthority, error) {
+	ca, err := app.initCAInstance(ctx, soPIN, userPIN, initParams)
+	if err != nil {
+		return nil, err
+	}
+	app.publishCA(ca)
+	return ca, nil
+}
+
+// initCAInstance initializes (or reuses) the CA without publishing it in
+// App.CA.
+func (app *App) initCAInstance(ctx context.Context, soPIN, userPIN xkmssdk.Password, initParams *AppInitParams) (quicbaasca.CACertificateAuthority, error) {
 
 	if app.TPM == nil {
 		if err := app.OpenTPM(initParams.Initialize); err != nil {
@@ -3347,10 +3461,7 @@ func (app *App) InitCA(ctx context.Context, soPIN, userPIN xkmssdk.Password, ini
 		tcg.SetTPM(app.TPM)
 	}
 
-	tcgCA := mustTCGCA(caInstance)
-	app.CA = tcgCA
-
-	return tcgCA, nil
+	return mustTCGCA(caInstance), nil
 }
 
 // Performs a local TPM 2.0 attestation
@@ -4518,7 +4629,12 @@ func TestConfigWithStorage(storage objectstorage.Client) (*App, error) {
 	return app, nil
 }
 
-func parsePublicIPs(_ Environment) (net.IP, net.IP, error) {
+func parsePublicIPs(wantV4, wantV6 bool) (net.IP, net.IP, error) {
+	// One deadline bounds both requests, so startup never waits on the
+	// network longer than publicIPLookupTimeout (main CI run 46351504105).
+	ctx, cancel := context.WithTimeout(context.Background(), publicIPLookupTimeout)
+	defer cancel()
+
 	// Configure HTTP client with transport settings optimized for NAT environments
 	transport := &http.Transport{
 		// Disable HTTP keep-alive to avoid connection reuse issues through NAT
@@ -4527,41 +4643,99 @@ func parsePublicIPs(_ Environment) (net.IP, net.IP, error) {
 		MaxIdleConns:        0,
 		MaxIdleConnsPerHost: 0,
 	}
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   30 * time.Second,
-	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
 
-	ipv4Resp, err := client.Get("https://api.ipify.org?format=json")
-	if err != nil {
-		return nil, nil, err
+	// Each family is asked and checked on its own: one family's failure
+	// does not discard the other (#2572).
+	var ipv4, ipv6 net.IP
+	var err4, err6 error
+	if wantV4 {
+		ipv4, err4 = lookupPublicIP(ctx, client, publicIPv4URL, "ipv4")
 	}
-	defer ipv4Resp.Body.Close()
-
-	var ipv4Data struct {
-		IP string `json:"ip"`
+	if wantV6 {
+		ipv6, err6 = lookupPublicIP(ctx, client, publicIPv6URL, "ipv6")
 	}
-	if err := json.NewDecoder(ipv4Resp.Body).Decode(&ipv4Data); err != nil {
-		return nil, nil, err
-	}
-	ipv4 := net.ParseIP(ipv4Data.IP)
-
-	ipv6Resp, err := client.Get("https://api64.ipify.org?format=json")
-	if err != nil {
-		return nil, nil, err
-	}
-	defer ipv6Resp.Body.Close()
-
-	var ipv6Data struct {
-		IP string `json:"ip"`
-	}
-	if err := json.NewDecoder(ipv6Resp.Body).Decode(&ipv6Data); err != nil {
-		return nil, nil, err
-	}
-	ipv6 := net.ParseIP(ipv6Data.IP)
-
-	return ipv4, ipv6, nil
+	return ipv4, ipv6, errors.Join(err4, err6)
 }
+
+// publicIPLookupCause returns the *PublicIPLookupError for family within
+// err, the errors.Join result of parsePublicIPs, or nil.
+func publicIPLookupCause(err error, family string) error {
+	if err == nil {
+		return nil
+	}
+	errs := []error{err}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		errs = joined.Unwrap()
+	}
+	for _, e := range errs {
+		var lookupErr *PublicIPLookupError
+		if errors.As(e, &lookupErr) && lookupErr.Family == family {
+			return lookupErr
+		}
+	}
+	return nil
+}
+
+// publicIPv4URL and publicIPv6URL are the public IP lookup endpoints;
+// variables so tests can point them at a local server.
+var (
+	publicIPv4URL = "https://api.ipify.org?format=json"
+	publicIPv6URL = "https://api64.ipify.org?format=json"
+)
+
+// publicIPLookupTimeout bounds the whole public IP lookup (both requests).
+var publicIPLookupTimeout = 5 * time.Second
+
+// lookupPublicIP fetches one {"ip": "..."} answer from url under ctx.
+func lookupPublicIP(ctx context.Context, client *http.Client, url, family string) (net.IP, error) {
+	fail := func(err error) (net.IP, error) {
+		return nil, &PublicIPLookupError{Family: family, Err: err}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return fail(err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fail(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fail(fmt.Errorf("status %d", resp.StatusCode))
+	}
+
+	// The answer is a small JSON object; anything past 4 KiB is refused.
+	var data struct {
+		IP string `json:"ip"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, publicIPLookupMaxBody)).Decode(&data); err != nil {
+		return fail(fmt.Errorf("answer is not a JSON {\"ip\": ...} object within %d bytes: %w", publicIPLookupMaxBody, err))
+	}
+	ip := net.ParseIP(data.IP)
+	if ip == nil {
+		return fail(fmt.Errorf("answer %q is not an IP address", data.IP))
+	}
+	// The same family rule as the public-ipv4 / public-ipv6 keys.
+	isV4 := ip.To4() != nil
+	if family == "ipv4" && !isV4 {
+		return fail(fmt.Errorf("answer %s is not an IPv4 address", ip))
+	}
+	if family == "ipv6" && isV4 {
+		return fail(fmt.Errorf("answer %s is not an IPv6 address", ip))
+	}
+	if ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() {
+		return fail(fmt.Errorf("answer %s is not a usable public address", ip))
+	}
+	if isV4 {
+		ip = ip.To4()
+	}
+	return ip, nil
+}
+
+// publicIPLookupMaxBody bounds how much of a lookup answer is read.
+const publicIPLookupMaxBody = 4 << 10
 
 // DNSResolverForService returns a net.Resolver using the service-level override
 // if set, falling back to the platform-wide dns.resolver config, then to the

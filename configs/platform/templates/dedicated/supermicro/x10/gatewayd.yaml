@@ -174,7 +174,7 @@ gateway:
   # the overlay owns the pipeline those services program.
   overlay:
     enabled: false
-    local-vtep: 10.4.100.20
+    local-vtep: 10.4.1.2
     underlay-interface: vtep0
     underlay-mtu: 9216
     access-port: patch-workloads
@@ -203,7 +203,7 @@ gateway:
     admission-sweep-interval: 30s
     rr-peers:
       - name: cp-01-rr
-        address: 10.4.100.10
+        address: 10.4.1.10
         asn: 65000
         families: [evpn]
 

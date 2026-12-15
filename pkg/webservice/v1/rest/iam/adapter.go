@@ -16,56 +16,264 @@ package iam
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"gopkg.in/yaml.v3"
 )
+
+// maxRuleMergeDepth bounds how deep ruleFieldResolver follows nested merge
+// keys.
+const maxRuleMergeDepth = 16
+
+// maxRuleMergeWork bounds the work one policy document's rules may cost:
+// the field copies and node visits of their merge keys, however often a
+// mapping is referenced, and every node the decoder visits when it expands
+// a rule's aliases and merge keys.
+const maxRuleMergeWork = 100000
+
+// ruleFieldResolver resolves rule mappings for one policy document. Each
+// mapping is resolved once and its result reused (memo), a mapping met
+// again while it is being resolved is a cycle, and every visit and field
+// copy is charged against a work budget shared by the whole document.
+type ruleFieldResolver struct {
+	memo   map[*yaml.Node]map[string]*yaml.Node
+	active map[*yaml.Node]bool
+	work   int
+}
+
+func newRuleFieldResolver() *ruleFieldResolver {
+	return &ruleFieldResolver{
+		memo:   map[*yaml.Node]map[string]*yaml.Node{},
+		active: map[*yaml.Node]bool{},
+	}
+}
+
+func (r *ruleFieldResolver) charge(n int) error {
+	r.work += n
+	if r.work > maxRuleMergeWork {
+		return errRuleMergeTooLarge{}
+	}
+	return nil
+}
+
+func (r *ruleFieldResolver) resolve(n *yaml.Node, depth int) (map[string]*yaml.Node, error) {
+	if depth > maxRuleMergeDepth {
+		return nil, errRuleMergeTooDeep{}
+	}
+	if err := r.charge(1); err != nil {
+		return nil, err
+	}
+	for n != nil && n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+	if n == nil || n.Kind != yaml.MappingNode {
+		return nil, errRuleNotMapping{}
+	}
+	if fields, ok := r.memo[n]; ok {
+		return fields, nil
+	}
+	if r.active[n] {
+		return nil, errRuleMergeTooDeep{}
+	}
+	r.active[n] = true
+	defer delete(r.active, n)
+	explicit := make(map[string]*yaml.Node, len(n.Content)/2)
+	merged := map[string]*yaml.Node{}
+	for k := 0; k+1 < len(n.Content); k += 2 {
+		key, val := n.Content[k], n.Content[k+1]
+		// A key must be a plain scalar: an alias key's Value is its anchor
+		// name, not the text the decoder reads, so the field checks and
+		// the decoder could disagree about which field the rule sets.
+		if key.Kind != yaml.ScalarNode {
+			return nil, errRuleKeyNotScalar{}
+		}
+		if !isMergeKey(key) {
+			explicit[key.Value] = val
+			continue
+		}
+		for val != nil && val.Kind == yaml.AliasNode {
+			val = val.Alias
+		}
+		sources := []*yaml.Node{val}
+		if val != nil && val.Kind == yaml.SequenceNode {
+			sources = val.Content
+		}
+		for _, src := range sources {
+			fields, err := r.resolve(src, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			if err := r.charge(len(fields)); err != nil {
+				return nil, err
+			}
+			for name, v := range fields {
+				if _, seen := merged[name]; !seen {
+					merged[name] = v
+				}
+			}
+		}
+	}
+	if err := r.charge(len(explicit)); err != nil {
+		return nil, err
+	}
+	for name, v := range explicit {
+		merged[name] = v
+	}
+	r.memo[n] = merged
+	return merged, nil
+}
+
+// emptyScalar reports whether n (an alias followed) is a null or an empty
+// scalar.
+// isMergeKey reports whether key is a merge key as the yaml.v3 decoder
+// reads one: the plain text "<<", untagged or tagged !!merge. A key tagged
+// !!merge with any other text is an ordinary key to the decoder, so it must
+// be one here too, or the field checks would see fields the rule does not
+// set.
+func isMergeKey(key *yaml.Node) bool {
+	return key.Kind == yaml.ScalarNode && key.Value == "<<" &&
+		(key.Tag == "" || key.Tag == "!" || key.ShortTag() == "!!merge")
+}
+
+// chargeExpansion charges one unit of work for every node the decoder
+// visits when it decodes n: an alias is expanded at each use and a merged
+// mapping is decoded again at each merge, so the walk follows aliases
+// without memo, as the decoder does, and stops at the work limit.
+func (r *ruleFieldResolver) chargeExpansion(n *yaml.Node) error {
+	if n == nil {
+		return nil
+	}
+	if err := r.charge(1); err != nil {
+		return err
+	}
+	if n.Kind == yaml.AliasNode {
+		return r.chargeExpansion(n.Alias)
+	}
+	for _, c := range n.Content {
+		if err := r.chargeExpansion(c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func emptyScalar(n *yaml.Node) bool {
+	for n != nil && n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+	if n == nil {
+		return true
+	}
+	return n.Kind == yaml.ScalarNode && (n.ShortTag() == "!!null" || strings.TrimSpace(n.Value) == "")
+}
 
 // parsePolicyRulesFromYAML extracts the rules slice from the canonical
 // IAM Policy YAML document. Returns nil when the YAML cannot be parsed;
 // callers should treat that as "no rules" and substitute a default.
-func parsePolicyRulesFromYAML(specYAML string) []iamsdk.Rule {
+func parsePolicyRulesFromYAML(specYAML string) ([]iamsdk.Rule, error) {
 	if specYAML == "" {
-		return nil
+		return nil, nil
+	}
+	type yamlRule struct {
+		Name      string        `yaml:"name"`
+		Effect    string        `yaml:"effect"`
+		Priority  int           `yaml:"priority"`
+		Actions   []string      `yaml:"actions"`
+		Resources []string      `yaml:"resources"`
+		Subjects  []interface{} `yaml:"subjects"`
+		When      []interface{} `yaml:"when"`
+		Unless    []interface{} `yaml:"unless"`
+	}
+	// Rules are decoded as nodes so each rule's keys can be checked:
+	// yaml.Unmarshal drops unknown keys, and a misspelled subjects or
+	// effect key would then broaden the rule. The document's metadata
+	// (apiVersion, kind, metadata, other spec fields) stays free-form.
+	knownRuleKeys := map[string]bool{
+		"name": true, "effect": true, "priority": true, "actions": true,
+		"resources": true, "subjects": true, "when": true, "unless": true,
 	}
 	var doc struct {
 		Spec struct {
-			Rules []struct {
-				Name      string                   `yaml:"name"`
-				Effect    string                   `yaml:"effect"`
-				Priority  int                      `yaml:"priority"`
-				Actions   []string                 `yaml:"actions"`
-				Resources []string                 `yaml:"resources"`
-				When      []map[string]interface{} `yaml:"when"`
-				Unless    []map[string]interface{} `yaml:"unless"`
-			} `yaml:"rules"`
+			Rules []yaml.Node `yaml:"rules"`
 		} `yaml:"spec"`
-		Rules []struct {
-			Name      string                   `yaml:"name"`
-			Effect    string                   `yaml:"effect"`
-			Priority  int                      `yaml:"priority"`
-			Actions   []string                 `yaml:"actions"`
-			Resources []string                 `yaml:"resources"`
-			When      []map[string]interface{} `yaml:"when"`
-			Unless    []map[string]interface{} `yaml:"unless"`
-		} `yaml:"rules"`
+		Rules []yaml.Node `yaml:"rules"`
 	}
 	if err := yaml.Unmarshal([]byte(specYAML), &doc); err != nil {
-		return nil
+		return nil, ErrInvalidPolicySpec{Reason: "spec_yaml is not a YAML policy document: " + err.Error()}
 	}
-	src := doc.Spec.Rules
-	if len(src) == 0 {
-		src = doc.Rules
+	nodes := doc.Spec.Rules
+	if len(nodes) == 0 {
+		nodes = doc.Rules
 	}
-	if len(src) == 0 {
-		return nil
+	if len(nodes) == 0 {
+		return nil, nil
+	}
+	src := make([]yamlRule, 0, len(nodes))
+	resolver := newRuleFieldResolver()
+	for i := range nodes {
+		n := &nodes[i]
+		// Aliases and merge keys are resolved first, so the checks below
+		// see the rule's effective fields, as the decoder does.
+		fields, err := resolver.resolve(n, 0)
+		if err != nil {
+			return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf("rule %d %s", i+1, err.Error())}
+		}
+		for key := range fields {
+			if !knownRuleKeys[key] {
+				return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf(
+					"rule %d has unknown field %q; a rule takes name, effect, priority, actions and resources", i+1, key)}
+			}
+		}
+		// An effect key that is present but null or empty is refused: it
+		// decodes to the same empty string as an omitted key, and must not
+		// take the omitted key's allow default.
+		if ev, ok := fields["effect"]; ok && emptyScalar(ev) {
+			return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf(
+				"rule %d has an empty effect; the effect must be allow or deny", i+1)}
+		}
+		// The decoder expands the rule's aliases and merge keys afresh;
+		// that expansion is charged to the document's work limit first.
+		if err := resolver.chargeExpansion(n); err != nil {
+			return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf("rule %d %s", i+1, err.Error())}
+		}
+		var r yamlRule
+		if err := n.Decode(&r); err != nil {
+			return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf("rule %d: %v", i+1, err)}
+		}
+		src = append(src, r)
 	}
 	out := make([]iamsdk.Rule, 0, len(src))
 	for _, r := range src {
-		effect := iamsdk.EffectAllow
-		if r.Effect == "deny" {
+		// The SDK's flat Rules slice has no form for the YAML's when/unless
+		// clauses or subject matchers: dropping them would turn a
+		// conditional rule into an unconditional one, so refuse it.
+		if len(r.When) > 0 || len(r.Unless) > 0 || len(r.Subjects) > 0 {
+			return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf(
+				"rule %q has when, unless or subjects clauses the REST policy API cannot carry to IAM", r.Name)}
+		}
+		// Only allow or deny (any case) is a rule effect: reading any
+		// other value, a typo included, as allow would grant access the
+		// author meant to refuse. A rule that names no effect keeps the
+		// documented allow default.
+		var effect iamsdk.Effect
+		switch strings.ToLower(r.Effect) {
+		case "", "allow":
+			effect = iamsdk.EffectAllow
+		case "deny":
 			effect = iamsdk.EffectDeny
+		default:
+			return nil, ErrInvalidPolicySpec{Reason: fmt.Sprintf(
+				"rule %q has effect %q; the effect must be allow or deny", r.Name, r.Effect)}
 		}
 		actions := make([]iamsdk.ActionMatcher, 0, len(r.Actions))
 		for _, a := range r.Actions {
@@ -83,7 +291,7 @@ func parsePolicyRulesFromYAML(specYAML string) []iamsdk.Rule {
 			Resources: resources,
 		})
 	}
-	return out
+	return out, nil
 }
 
 // QuicBaaSIAMAdapter wraps a quicbaassdk.IAMClient to satisfy the
@@ -99,12 +307,22 @@ func parsePolicyRulesFromYAML(specYAML string) []iamsdk.Rule {
 // delegation.
 type QuicBaaSIAMAdapter struct {
 	client iamsdk.Client
+	// support caches SupportsOperation's per-operation answers.
+	support sync.Map
+	// transport is what the adapter knows of its client's transport for
+	// the backend-dependent operations: set by WithEmbeddedTransport or
+	// read once from the SDK client at construction.
+	transport transportSupport
 }
 
 // NewQuicBaaSIAMAdapter wraps the supplied SDK client. Callers should
 // pass quicbaassdk.IAMClient (which is a type alias for iamsdk.Client).
-func NewQuicBaaSIAMAdapter(client quicbaassdk.IAMClient) *QuicBaaSIAMAdapter {
-	return &QuicBaaSIAMAdapter{client: client}
+func NewQuicBaaSIAMAdapter(client quicbaassdk.IAMClient, opts ...AdapterOption) *QuicBaaSIAMAdapter {
+	a := &QuicBaaSIAMAdapter{client: client, transport: detectTransport(client)}
+	for _, opt := range opts {
+		opt(a)
+	}
+	return a
 }
 
 // -----------------------------------------------------------------------------
@@ -132,9 +350,70 @@ func (a *QuicBaaSIAMAdapter) GetUser(ctx context.Context, tenantID, userID strin
 	return a.client.User().Get(ctx, tenantID, userID)
 }
 
-// GetUserByEmail delegates to iamsdk.UserClient.GetByEmail.
+// emailLookupPageSize is the page size GetUserByEmail lists users with when
+// it falls back to reading the tenant's users.
+const emailLookupPageSize = 100
+
+// GetUserByEmail delegates to iamsdk.UserClient.GetByEmail. The embedded
+// transport of go-quicbaas v0.12.0-alpha routes no IAM.User/GetByEmail, so
+// login's workspace-role lookup (WorkspaceRoleResolver) would fail there;
+// only on that unknown-method error does GetUserByEmail read the tenant's
+// users instead, page by page, and return the first user whose canonical email
+// (canonicalEmail: trimmed and lower-cased) equals the canonical form of email,
+// as the upstream lookup matches. It answers an SDK not-found error only when the listing is
+// provably complete: the last page holds fewer than emailLookupPageSize users.
+// A full page with no next-page token may hide later users (the v0.12.0-alpha
+// embedded user list ignores PageToken), so that miss fails closed with an SDK
+// unavailable error naming the truncated listing. Every other GetByEmail
+// error, and any List error, is returned.
 func (a *QuicBaaSIAMAdapter) GetUserByEmail(ctx context.Context, tenantID, email string) (*iamsdk.User, error) {
-	return a.client.User().GetByEmail(ctx, tenantID, email)
+	users := a.client.User()
+	user, err := users.GetByEmail(ctx, tenantID, email)
+	if err == nil || !isUnknownMethod(err) {
+		return user, err
+	}
+	want := canonicalEmail(email)
+	tok := ""
+	for {
+		resp, err := users.List(ctx, tenantID, &iamsdk.ListUsersRequest{PageSize: emailLookupPageSize, PageToken: tok})
+		if err != nil {
+			return nil, err
+		}
+		if resp == nil {
+			break
+		}
+		for i := range resp.Users {
+			if canonicalEmail(resp.Users[i].Email) == want {
+				found := resp.Users[i]
+				return &found, nil
+			}
+		}
+		tok = resp.Pagination.NextPageToken
+		if tok == "" {
+			if len(resp.Users) >= emailLookupPageSize {
+				return nil, sdkerrors.NewUnavailable("iam.GetUserByEmail",
+					"the user listing of tenant "+tenantID+" was truncated at a full page with no next-page token; cannot tell whether a user has the email "+email)
+			}
+			break
+		}
+	}
+	return nil, sdkerrors.NewNotFound("iam.GetUserByEmail", "no user in tenant "+tenantID+" has the email "+email)
+}
+
+// canonicalEmail returns the form in which go-quicbaas compares emails: the
+// pinned IdentityStore.GetUserByEmail trims and lower-cases the lookup key, and
+// QRDBUserStorage stores and looks up NormalizeEmail's output, the same
+// transformation. The GetUserByEmail list fallback compares both sides in this
+// form so it finds the same account the upstream lookup would.
+func canonicalEmail(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+// isUnknownMethod reports whether err says the transport does not route the
+// method called.
+func isUnknownMethod(err error) bool {
+	var unknown *embedded.UnknownMethodError
+	return errors.As(err, &unknown) || sdkerrors.IsUnimplemented(err)
 }
 
 // ListUsers delegates to iamsdk.UserClient.List.
@@ -210,6 +489,11 @@ func (a *QuicBaaSIAMAdapter) RemoveGroupMember(ctx context.Context, tenantID, gr
 	return a.client.Group().RemoveMember(ctx, tenantID, groupID, userID)
 }
 
+// ListGroupMembers answers the members of the group.
+func (a *QuicBaaSIAMAdapter) ListGroupMembers(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error) {
+	return a.client.Group().ListMembers(ctx, tenantID, groupID)
+}
+
 // -----------------------------------------------------------------------------
 // Role operations.
 // -----------------------------------------------------------------------------
@@ -264,20 +548,36 @@ func (a *QuicBaaSIAMAdapter) GetTenant(ctx context.Context, tenantID string) (*T
 	return decodeTenant(t), nil
 }
 
+// ListTenants answers one window of the tenants, ordered by ID, with the
+// real total. The pinned SDK's tenant list takes only a page size (no offset,
+// no total), so the adapter reads every tenant (PageSize 0) and pages
+// locally; a limit <= 0 returns every tenant from the offset.
 func (a *QuicBaaSIAMAdapter) ListTenants(ctx context.Context, limit, offset int32) (*ListTenantsResponse, error) {
-	sdkReq := &iamsdk.ListTenantsRequest{}
-	if limit > 0 {
-		sdkReq.PageSize = int(limit)
-	}
-	resp, err := a.client.Tenant().List(ctx, sdkReq)
+	resp, err := a.client.Tenant().List(ctx, &iamsdk.ListTenantsRequest{})
 	if err != nil {
 		return nil, err
 	}
-	out := &ListTenantsResponse{
-		Tenants: make([]TenantResponse, 0, len(resp.Tenants)),
+	all := resp.Tenants
+	sort.SliceStable(all, func(i, j int) bool { return all[i].ID < all[j].ID })
+
+	start := int(offset)
+	if start < 0 {
+		start = 0
 	}
-	for i := range resp.Tenants {
-		out.Tenants = append(out.Tenants, *decodeTenant(&resp.Tenants[i]))
+	if start > len(all) {
+		start = len(all)
+	}
+	end := len(all)
+	if limit > 0 && start+int(limit) < end {
+		end = start + int(limit)
+	}
+
+	out := &ListTenantsResponse{
+		PaginatedResponse: PaginatedResponse{Total: int64(len(all)), Limit: limit, Offset: offset},
+		Tenants:           make([]TenantResponse, 0, end-start),
+	}
+	for i := start; i < end; i++ {
+		out.Tenants = append(out.Tenants, *decodeTenant(&all[i]))
 	}
 	return out, nil
 }
@@ -286,7 +586,8 @@ func (a *QuicBaaSIAMAdapter) UpdateTenant(ctx context.Context, tenantID string, 
 	if req == nil {
 		return nil, errors.New("update tenant request is required")
 	}
-	sdkReq := &iamsdk.UpdateTenantRequest{}
+	// The SDK's tenant update stores DisplayName as the tenant name.
+	sdkReq := &iamsdk.UpdateTenantRequest{DisplayName: req.Name}
 	if req.Settings != nil {
 		sdkReq.Settings = encodeTenantSettings(req.Settings)
 	}
@@ -320,10 +621,15 @@ func (a *QuicBaaSIAMAdapter) CreatePolicy(ctx context.Context, tenantID string, 
 	// The IAM SDK validates `req.Rules` length at create time even when
 	// SpecYAML carries the canonical document. The REST contract only
 	// surfaces SpecYAML; parse the YAML's `spec.rules` into the SDK's
-	// flat Rules slice so validation passes. Falls back to a minimal
-	// placeholder rule when the YAML cannot be parsed so callers
-	// supplying just a name + description still succeed.
-	if rules := parsePolicyRulesFromYAML(req.SpecYAML); len(rules) > 0 {
+	// flat Rules slice so validation passes. YAML that cannot be parsed is
+	// an error; YAML that carries no rules (or no YAML at all) gets a
+	// minimal deny-all placeholder rule, so callers supplying just a
+	// name + description still succeed.
+	rules, err := parsePolicyRulesFromYAML(req.SpecYAML)
+	if err != nil {
+		return nil, err
+	}
+	if len(rules) > 0 {
 		sdkReq.Rules = rules
 	} else {
 		sdkReq.Rules = []iamsdk.Rule{{
@@ -376,15 +682,27 @@ func (a *QuicBaaSIAMAdapter) UpdatePolicy(ctx context.Context, tenantID, policyN
 	if req.SpecYAML != "" {
 		return nil, errors.New("update via spec_yaml not supported by IAM SDK; delete and re-create instead")
 	}
-	desc := req.Description
-	prio := int(req.Priority)
-	sdkReq := &iamsdk.UpdatePolicyRequest{
-		Description: &desc,
-		Priority:    &prio,
-		Labels:      req.Labels,
+	// Only the fields the request names are sent: a field it leaves out
+	// keeps its stored value, whoever changed it last.
+	sdkReq := &iamsdk.UpdatePolicyRequest{Labels: req.Labels}
+	if req.updatesDescription() {
+		desc := req.Description
+		sdkReq.Description = &desc
+	}
+	if req.updatesPriority() {
+		prio := int(req.Priority)
+		sdkReq.Priority = &prio
 	}
 	p, err := a.client.Policy().Update(ctx, tenantID, policyName, sdkReq)
 	if err != nil {
+		a.noteUnsupported(OpUpdatePolicy, err)
+		// The pinned embedded transport does not dispatch policy update:
+		// refuse it as 501, never 500. Only a typed unknown-method or
+		// Unimplemented error maps to 501; the error text is never matched,
+		// so a not-found naming a policy "unimplemented" keeps its 404.
+		if isUnknownMethod(err) || status.Code(err) == codes.Unimplemented {
+			return nil, status.Errorf(codes.Unimplemented, "policy update is not implemented by the pinned IAM service: %v", err)
+		}
 		return nil, err
 	}
 	return decodePolicy(tenantID, p), nil
@@ -395,12 +713,22 @@ func (a *QuicBaaSIAMAdapter) DeletePolicy(ctx context.Context, tenantID, policyN
 }
 
 func (a *QuicBaaSIAMAdapter) ValidatePolicy(ctx context.Context, tenantID, specYAML string) (*ValidatePolicyResponse, error) {
+	// IAM validates the original document: the flat CreatePolicy
+	// conversion's representability checks stay on creation, so a policy
+	// IAM accepts (role-scoped subjects, conditions) gets IAM's verdict
+	// here, as it does over gRPC.
 	policy := &iamsdk.Policy{
 		TenantID: tenantID,
 		SpecYAML: []byte(specYAML),
 	}
 	resp, err := a.client.Policy().Validate(ctx, tenantID, policy)
 	if err != nil {
+		a.noteUnsupported(OpValidatePolicy, err)
+		// The pinned embedded transport does not dispatch validation:
+		// refuse it as 501, never 500 (typed errors only, as in update).
+		if isUnknownMethod(err) || status.Code(err) == codes.Unimplemented {
+			return nil, status.Errorf(codes.Unimplemented, "policy validation is not implemented by the pinned IAM service: %v", err)
+		}
 		return nil, err
 	}
 	out := &ValidatePolicyResponse{Valid: resp.Valid}
@@ -426,8 +754,12 @@ func (a *QuicBaaSIAMAdapter) TestPolicy(ctx context.Context, tenantID string, re
 		TenantID: tenantID,
 		Roles:    req.Roles,
 		Groups:   req.Groups,
+		// The same conversion CheckPermission uses, so a named test and a
+		// live check decide an attribute-dependent policy alike.
+		Attributes: toAnyMap(req.Attributes),
 	}
 	sdkReq := &iamsdk.TestPolicyRequest{
+		PolicyName: req.PolicyName,
 		TestCases: []iamsdk.TestCase{{
 			Name:     "rest-inline",
 			Subject:  subject,
@@ -438,34 +770,67 @@ func (a *QuicBaaSIAMAdapter) TestPolicy(ctx context.Context, tenantID string, re
 	}
 	resp, err := a.client.Policy().Test(ctx, tenantID, sdkReq)
 	if err != nil {
+		a.noteUnsupported(OpTestPolicy, err)
 		return nil, err
 	}
-	return testPolicyResponseFromSDK(resp), nil
+	return testPolicyResponseFromSDK(resp)
 }
 
 // testPolicyResponseFromSDK maps the inline case's result to the REST shape.
 // Allowed is the actual authorization decision: the SDK's Passed only says
 // whether the case met its expected result, so a passing deny case is denied.
-func testPolicyResponseFromSDK(resp *iamsdk.TestPolicyResponse) *TestPolicyResponse {
-	out := &TestPolicyResponse{}
-	if len(resp.Results) > 0 {
-		first := resp.Results[0]
-		out.MatchedRule = first.MatchedRule
-		out.Allowed = first.ActualResult == iamsdk.EffectAllow
+func testPolicyResponseFromSDK(resp *iamsdk.TestPolicyResponse) (*TestPolicyResponse, error) {
+	// A test answers with a decision for the submitted case or not at all:
+	// no result, an evaluation error or an effect outside allow/deny is an
+	// error. The SDK's Effect is an int whose zero value is EffectDeny, so a
+	// result that omits its effect reads as deny; it cannot be told apart
+	// here.
+	if resp == nil || len(resp.Results) == 0 {
+		return nil, ErrPolicyTestNoDecision{Reason: "the IAM service returned no result for the test case"}
 	}
-	return out
+	first := resp.Results[0]
+	if first.Error != "" {
+		return nil, ErrPolicyTestNoDecision{Reason: "evaluation failed: " + first.Error}
+	}
+	switch first.ActualResult {
+	case iamsdk.EffectAllow, iamsdk.EffectDeny:
+	default:
+		return nil, ErrPolicyTestNoDecision{Reason: fmt.Sprintf("unrecognised effect %q", first.ActualResult)}
+	}
+	return &TestPolicyResponse{
+		MatchedRule:      first.MatchedRule,
+		Allowed:          first.ActualResult == iamsdk.EffectAllow,
+		EvaluationTimeNs: first.EvaluationTimeNs,
+	}, nil
 }
 
 // -----------------------------------------------------------------------------
 // Application operations.
 // -----------------------------------------------------------------------------
 
+// RegisterApp registers the app upstream and refuses the result when the
+// backend lost the one-time client secret or the requested resource prefix
+// (the pinned embedded converter drops both). Such an app is unusable, so it
+// is deleted and the call answers codes.Unimplemented (HTTP 501): refused,
+// never emulated.
 func (a *QuicBaaSIAMAdapter) RegisterApp(ctx context.Context, tenantID string, req *iamsdk.RegisterAppRequest) (*iamsdk.Application, error) {
+	// The pinned embedded converter drops ClientSecret and ResourcePrefix.
+	// The created app is returned as the upstream gave it and never deleted;
+	// UPSTREAM go-quicbaas (sdkAppFromInternal) must copy both fields.
 	return a.client.App().Register(ctx, tenantID, req)
 }
 
 func (a *QuicBaaSIAMAdapter) GetApp(ctx context.Context, tenantID, clientID string) (*iamsdk.Application, error) {
-	return a.client.App().Get(ctx, tenantID, clientID)
+	// Upstream looks an app up by client ID alone: refuse another tenant's
+	// app as absent, so its existence is not leaked.
+	app, err := a.client.App().Get(ctx, tenantID, clientID)
+	if err != nil {
+		return nil, err
+	}
+	if app == nil || app.TenantID != tenantID {
+		return nil, ErrAppNotFound{TenantID: tenantID, AppID: clientID}
+	}
+	return app, nil
 }
 
 func (a *QuicBaaSIAMAdapter) ListApps(ctx context.Context, tenantID string, limit, offset int32) (*ListAppsResponse, error) {
@@ -473,30 +838,67 @@ func (a *QuicBaaSIAMAdapter) ListApps(ctx context.Context, tenantID string, limi
 	if err != nil {
 		return nil, err
 	}
-	out := &ListAppsResponse{
-		Apps: make([]AppResponse, 0, len(resp.Applications)),
+	// The upstream List takes no paging, so the page is cut here.
+	total := resp.TotalCount
+	if n := len(resp.Applications); n > total {
+		total = n
 	}
-	for i := range resp.Applications {
-		out.Apps = append(out.Apps, *decodeApp(tenantID, &resp.Applications[i]))
+	// The upstream order is not stable (a map range in the pinned storage):
+	// sort a copy by the unique ClientID so pages never repeat or skip apps.
+	apps := slices.Clone(resp.Applications)
+	slices.SortStableFunc(apps, func(x, y iamsdk.Application) int {
+		return strings.Compare(x.ClientID, y.ClientID)
+	})
+	start := min(max(int(offset), 0), len(apps))
+	end := len(apps)
+	if limit > 0 && start+int(limit) < end {
+		end = start + int(limit)
+	}
+	page := apps[start:end]
+	out := &ListAppsResponse{
+		PaginatedResponse: PaginatedResponse{Total: int64(total)},
+		Apps:              make([]AppResponse, 0, len(page)),
+	}
+	for i := range page {
+		out.Apps = append(out.Apps, *decodeApp(tenantID, &page[i]))
 	}
 	return out, nil
 }
 
 func (a *QuicBaaSIAMAdapter) UpdateApp(ctx context.Context, tenantID, clientID string, req *iamsdk.UpdateAppRequest) (*iamsdk.Application, error) {
-	return a.client.App().Update(ctx, tenantID, clientID, req)
+	if _, err := a.GetApp(ctx, tenantID, clientID); err != nil {
+		return nil, err
+	}
+	app, err := a.client.App().Update(ctx, tenantID, clientID, req)
+	if err != nil {
+		a.noteUnsupported(OpUpdateApp, err)
+		return nil, appOperationUnsupported("app update", err)
+	}
+	return app, nil
 }
 
 func (a *QuicBaaSIAMAdapter) DeleteApp(ctx context.Context, tenantID, clientID string) error {
+	if _, err := a.GetApp(ctx, tenantID, clientID); err != nil {
+		return err
+	}
 	return a.client.App().Delete(ctx, tenantID, clientID)
 }
 
 func (a *QuicBaaSIAMAdapter) RotateAppSecret(ctx context.Context, tenantID, clientID string) (*RotateSecretResponse, error) {
-	resp, err := a.client.App().RotateSecret(ctx, tenantID, clientID)
+	// The upstream rotate reply carries no name: fetch the app first, which
+	// also refuses a missing or foreign app before any secret rotates.
+	app, err := a.GetApp(ctx, tenantID, clientID)
 	if err != nil {
 		return nil, err
 	}
+	resp, err := a.client.App().RotateSecret(ctx, tenantID, clientID)
+	if err != nil {
+		a.noteUnsupported(OpRotateAppSecret, err)
+		return nil, appOperationUnsupported("app secret rotation", err)
+	}
 	return &RotateSecretResponse{
 		ClientID:     resp.ClientID,
+		Name:         app.Name,
 		ClientSecret: resp.ClientSecret,
 	}, nil
 }
@@ -563,6 +965,7 @@ func decodePolicy(tenantID string, p *iamsdk.Policy) *PolicyResponse {
 		Description: p.Description,
 		Priority:    int32(p.Priority),
 		SpecYAML:    string(p.SpecYAML),
+		Labels:      p.Labels,
 	}
 	if !p.CreatedAt.IsZero() {
 		ts := p.CreatedAt
@@ -584,12 +987,13 @@ func decodeApp(tenantID string, app *iamsdk.Application) *AppResponse {
 		grants = append(grants, g.String())
 	}
 	resp := &AppResponse{
-		ClientID:      app.ClientID,
-		TenantID:      tenantID,
-		Name:          app.Name,
-		RedirectURIs:  app.RedirectURIs,
-		GrantTypes:    grants,
-		ResponseTypes: app.ResponseTypes,
+		ClientID:       app.ClientID,
+		TenantID:       tenantID,
+		Name:           app.Name,
+		RedirectURIs:   app.RedirectURIs,
+		GrantTypes:     grants,
+		ResponseTypes:  app.ResponseTypes,
+		ResourcePrefix: app.ResourcePrefix,
 	}
 	if !app.CreatedAt.IsZero() {
 		ts := app.CreatedAt

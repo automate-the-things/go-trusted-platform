@@ -28,8 +28,11 @@ For EAB specifically:
 
 **One implementation backs all six.** `EABGRPCService`
 (`pkg/api/daemon/eab_grpc_service.go`) wraps the canonical `eab.Service`; the
-REST router, the QUIC dispatcher and the MCP provider all delegate to it, so
-semantics and error mapping are identical everywhere.
+REST router and the QUIC dispatcher delegate to it, so semantics and error
+mapping are identical everywhere. The MCP provider (`pkg/api/daemon/mcp_eab.go`)
+does not call `EABGRPCService`: it calls the same `eab.Service` and the same
+tenant decision, `scopeEABTenant` (`pkg/api/daemon/eab_tenant_authz.go`), and
+answers with the same gRPC class (§4).
 
 Sub-opcode allocation under `0xCF`:
 
@@ -101,7 +104,11 @@ protobuf JSON projections of the same messages.
 ### Create
 
 `CreateEABCredentialRequest`: `profile_id` (required, non-zero), `tenant_id`
-(required, non-empty), `expires_in_seconds` (`int64`, 0 = no expiry),
+(depends on the transport: the MCP `platform_eab_create_credential` schema
+requires it non-empty and its handler refuses a call without one before the
+tenant decision; gRPC, QUIC and REST forward an omitted `tenant_id` to the
+tenant decision, whose answer to a request naming no tenant is an open
+question — see section 5, Authorization), `expires_in_seconds` (`int64`, 0 = no expiry),
 `hmac_key_length` (`int32`, 0 = 32, minimum 32).
 `CreateEABCredentialResponse`: `credential` (with `hmac_key`), `timestamp`.
 REST returns **201 Created**.
@@ -160,8 +167,9 @@ The URL is built from the configured base
 
 ### Cleanup
 
-`CleanupExpiredEABCredentialsRequest`: `tenant_id` (optional; empty = all
-tenants). `CleanupExpiredEABCredentialsResponse`: `deleted_count` (`int32`),
+`CleanupExpiredEABCredentialsRequest`: `tenant_id` (optional; which
+callers may name a tenant, or none, is set by §5).
+`CleanupExpiredEABCredentialsResponse`: `deleted_count` (`int32`),
 `status`, `timestamp`. A named tenant deletes only that tenant's expired
 credentials (`cleanupExpiredEABCredentials`) on gRPC and MCP alike; before #304
 the MCP tool ignored `tenant_id` and swept every tenant.
@@ -177,7 +185,7 @@ the MCP tool ignored `tenant_id` and swept every tenant.
 | `0x02` | `StatusNotFound` | `NotFound` | 404 | `ErrCredentialNotFound` |
 | `0x03` | `StatusUnauthorized` | `Unauthenticated` | 401 | Token invalid |
 | `0x04` | `StatusInternalError` | `Internal` | 500 | `ErrKeyGenerationFailed`, `ErrQRCodeGenerationFailed`, `ErrFileExportFailed`, any unmatched error |
-| `0x07` | `StatusPermissionDenied` | `PermissionDenied` | 403 | Missing `eab:*` scope (§5) |
+| `0x07` | `StatusPermissionDenied` | `PermissionDenied` | 403 | Missing `eab:*` scope; a caller restricted to its own tenant naming another tenant's `tenant_id` on create, list or cleanup (§5) |
 | `0x09` | `StatusInvalidArgument` | `InvalidArgument` | 400 | `ErrInvalidCredential`, `ErrInvalidProfileID`, `ErrInvalidTenantID`, `ErrInvalidExpiresAt` |
 | `0x0A` | `StatusUnavailable` | `Unavailable` | 503 | `ErrEABNotConfigured`, `ErrEABDeliveryNotConfigured` |
 
@@ -230,9 +238,21 @@ MCP errors carry the gRPC class of §4 (`ErrEABToolFailure`,
 `pkg/api/daemon/mcp_eab.go`), so a missing credential is `NotFound` and a bad
 argument is `InvalidArgument` on both transports, not `Internal`.
 
-**No transport binds EAB to the caller's tenant.** gRPC, QUIC and MCP serve the
-`tenant_id` the request names, or the whole store when it names none; `eab:*`
-is a store-wide grant.
+**Create, list and cleanup are bound to the caller's tenant.** gRPC (TCP, Unix
+socket and embedded), the QUIC EAB sub-opcodes, REST `/api/v1/eab/**` and the
+MCP `platform_eab_create_credential`, `platform_eab_list_credentials` and
+`platform_eab_cleanup_expired_credentials` tools pass the requested `tenant_id` through one decision, `scopeEABTenant`
+(`pkg/api/daemon/eab_tenant_authz.go`). A caller restricted to its own tenant that
+names another tenant's `tenant_id` is refused with `PermissionDenied`, and one
+that names no tenant never receives or removes another tenant's credentials.
+These two are the only guarantees this section makes. Whether any caller may
+act across tenants, and whether a request that reaches the tenant decision
+naming no tenant is answered or refused, are open questions of #2008 (Q1 and
+Q2 in `docs/plans/2008.md`); clients must not rely on either until the owner
+decides them. The second question does not cover MCP
+`platform_eab_create_credential`: its schema requires `tenant_id`, and its
+handler refuses a call without one (`ErrEABTenantIDRequired`) before the
+tenant decision runs. That requirement stands until the planned schema change.
 
 **`eab:read` does reach the HMAC secret.** `get_credential`, `get_by_key_id`
 and `list` omit `hmac_key` (`eabCredentialToPb(..., false)` and the MCP
@@ -256,10 +276,17 @@ positions described above are unchanged. See
 ## 6. Pagination
 
 `ListCredentials` is the only unbounded result set. It takes
-`PaginationRequest` and returns `PaginationResponse` plus `total`. A request
-with no pagination walks the whole store in pages of 100
-(`eabPageCollectSize`) and returns everything — acceptable for fleet-sized
-credential counts, not for unbounded ones.
+`PaginationRequest` and returns `PaginationResponse` plus `total`. The tenant
+decision of §5 runs first: `ListCredentials` resolves the caller's tenant and
+filters the credentials, then pages the filtered set. A request with no
+pagination returns the full authorized, filtered result — every credential
+the caller may see, never another tenant's credentials for a caller
+restricted to its own tenant. How the server gathers that set depends on the
+resolved filters: a tenant- or profile-filtered list reads one full slice from
+`ListByTenant` or `ListByProfile`, whatever the client's pagination; only
+when both the resolved tenant and the profile are empty does the server read
+the whole store in pages of 100 (`eabPageCollectSize`). That is acceptable for
+fleet-sized credential counts, not for unbounded ones.
 
 `ListByProfile` and `ListByTenant` on the Go `Service` interface are
 **unpaginated** and return a full slice. They are backed by full store scans

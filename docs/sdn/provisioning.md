@@ -17,7 +17,7 @@ examples use environment 4.
 
 | Phase | VLAN | Access | Purpose |
 |-------|------|--------|---------|
-| Provisioning | provisioning zone (405) | Limited | DHCP, DNS, TFTP, ACME enrollment |
+| Provisioning | provisioning zone (405) | Limited | DHCP, DNS, TFTP, network boot (TCP 8080, 8081, 10809, to the boot server), ACME enrollment |
 | Admitted | the profile's admitted network | The zones of its role | Normal operation |
 | Quarantine | quarantine zone (404) | Isolated | Zone mismatch, remediation |
 | Blocked | N/A | None | Certificate expired or revoked |
@@ -154,7 +154,7 @@ Device                             Platform Server
    │       "admittedNetwork": {          │
    │         "vlan": 100,                │
    │         "useDHCP": true,            │
-   │         "gateway": "10.0.1.1"       │
+   │         "gateway": "198.18.1.1"     │
    │       },                            │
    │       "acls": [...]                 │
    │     }                               │
@@ -228,8 +228,8 @@ Retrieves device profile using mTLS with IDevID.
   "admittedNetwork": {
     "vlan": 100,
     "useDHCP": true,
-    "gateway": "10.0.1.1",
-    "dns": ["10.0.1.53"]
+    "gateway": "198.18.1.1",
+    "dns": ["198.18.1.53"]
   },
   "provisioningNetwork": {
     "vlan": 405,
@@ -239,7 +239,7 @@ Retrieves device profile using mTLS with IDevID.
     {
       "name": "allow-internal",
       "priority": 100,
-      "match": {"dst_network": "10.0.0.0/8"},
+      "match": {"dst_network": "198.18.0.0/15"},
       "action": "permit"
     }
   ],
@@ -391,8 +391,9 @@ Blocked. Any state can move to Blocked.
 
 ## Provisioning Network Flows
 
-The provisioning zone's OpenFlow rules (ARP, DHCP, DNS, TFTP, ACME, package
-repositories, optional ICMP, default drop) are listed with their priorities
+The provisioning zone's OpenFlow rules (ARP, DHCP, DNS, TFTP, network boot on TCP
+8080, 8081 and 10809 to the boot server, ACME, package repositories, optional
+ICMP, default drop) are listed with their priorities
 in [configuration.md](configuration.md#per-zone-openflow-templates).
 
 ## Client Implementation
@@ -433,7 +434,7 @@ on their own.
 
 ## Security Considerations
 
-1. **Provisioning Network Isolation** - the provisioning zone reaches only DHCP, DNS, TFTP, ACME and package repositories
+1. **Provisioning Network Isolation** - the provisioning zone reaches only DHCP, DNS, TFTP, network boot (TCP 8080, 8081 and 10809, to the boot server only), ACME and package repositories
 2. **mTLS Required** - Profile endpoint requires valid IDevID
 3. **No Unauthenticated Access** - All device data requires certificate auth
 4. **Server-Side Transition** - Client cannot force VLAN change

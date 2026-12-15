@@ -140,17 +140,36 @@ func (s *Service) EnrolPeer(ctx context.Context, peer Peer) (*Peer, error) {
 	return record, nil
 }
 
-// ListPeers returns the enrolled peers sorted by tenant and device; every
-// tenant's when tenantID is empty.
+// ListPeers returns the tenant's enrolled peers sorted by device. The tenant
+// is required: an empty tenant is refused with ErrInvalidArgument, never read
+// as every tenant.
 func (s *Service) ListPeers(ctx context.Context, tenantID string) ([]*Peer, error) {
-	peers, err := listAll(ctx, s.peers, func(p *Peer) bool {
-		return tenantID == "" || p.TenantID == tenantID
-	})
+	peers, err := listTenant(ctx, s.peers, tenantID)
 	if err != nil {
 		return nil, err
 	}
+	return sortPeers(peers), nil
+}
+
+// ListAllPeers returns every tenant's enrolled peers sorted by tenant and
+// device. It is the system scope for the gateway desired configuration and
+// the unbound local operator, never for a tenant-scoped API.
+func (s *Service) ListAllPeers(ctx context.Context) ([]*Peer, error) {
+	return s.listPeers(ctx, func(*Peer) bool { return true })
+}
+
+func (s *Service) listPeers(ctx context.Context, keep func(*Peer) bool) ([]*Peer, error) {
+	peers, err := listAll(ctx, s.peers, keep)
+	if err != nil {
+		return nil, err
+	}
+	return sortPeers(peers), nil
+}
+
+// sortPeers orders peers by tenant, then device.
+func sortPeers(peers []*Peer) []*Peer {
 	slices.SortFunc(peers, func(a, b *Peer) int { return strings.Compare(a.key(), b.key()) })
-	return peers, nil
+	return peers
 }
 
 // RevokePeer removes a device's enrolment. On their next pull the gateways
@@ -247,17 +266,37 @@ func (s *Service) DeletePosturePolicy(ctx context.Context, tenantID, name string
 	return nil
 }
 
-// ListPosturePolicies returns the posture policies sorted by tenant and
-// name; every tenant's when tenantID is empty.
+// ListPosturePolicies returns the tenant's posture policies sorted by name.
+// The tenant is required: an empty tenant is refused with
+// ErrInvalidArgument, never read as every tenant.
 func (s *Service) ListPosturePolicies(ctx context.Context, tenantID string) ([]*PosturePolicy, error) {
-	policies, err := listAll(ctx, s.policies, func(p *PosturePolicy) bool {
-		return tenantID == "" || p.TenantID == tenantID
-	})
+	policies, err := listTenant(ctx, s.policies, tenantID)
 	if err != nil {
 		return nil, err
 	}
+	return sortPosturePolicies(policies), nil
+}
+
+// ListAllPosturePolicies returns every tenant's posture policies sorted by
+// tenant and name. It is the system scope for the gateway desired
+// configuration and the unbound local operator, never for a tenant-scoped
+// API.
+func (s *Service) ListAllPosturePolicies(ctx context.Context) ([]*PosturePolicy, error) {
+	return s.listPosturePolicies(ctx, func(*PosturePolicy) bool { return true })
+}
+
+func (s *Service) listPosturePolicies(ctx context.Context, keep func(*PosturePolicy) bool) ([]*PosturePolicy, error) {
+	policies, err := listAll(ctx, s.policies, keep)
+	if err != nil {
+		return nil, err
+	}
+	return sortPosturePolicies(policies), nil
+}
+
+// sortPosturePolicies orders policies by tenant, then name.
+func sortPosturePolicies(policies []*PosturePolicy) []*PosturePolicy {
 	slices.SortFunc(policies, func(a, b *PosturePolicy) int { return strings.Compare(a.key(), b.key()) })
-	return policies, nil
+	return policies
 }
 
 // Status returns the VPN session state each gateway last reported, sorted by
@@ -306,11 +345,11 @@ func (s *Service) DesiredVPN(ctx context.Context, gatewayID string) (*gwstate.De
 	if err != nil {
 		return nil, err
 	}
-	peers, err := s.ListPeers(ctx, "")
+	peers, err := s.ListAllPeers(ctx)
 	if err != nil {
 		return nil, err
 	}
-	policies, err := s.ListPosturePolicies(ctx, "")
+	policies, err := s.ListAllPosturePolicies(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -357,6 +396,7 @@ func (s *Service) RecordGatewayLease(ctx context.Context, gatewayID string, leas
 		ClientCertificateSHA256: lease.ClientCertificateSHA256,
 		IssuedAt:                lease.IssuedAt,
 		ExpiresAt:               lease.ExpiresAt,
+		ClientExpiresAt:         lease.ClientExpiresAt,
 		Renewals:                lease.Renewals,
 		Verdict: vpncore.VerdictSummary{
 			Passed:        lease.Verdict.Passed,
@@ -393,6 +433,7 @@ func desiredLease(l *Lease) gwstate.DesiredVPNLease {
 		ClientCertificateSHA256: slices.Clone(l.ClientCertificateSHA256),
 		IssuedAt:                l.IssuedAt,
 		ExpiresAt:               l.ExpiresAt,
+		ClientExpiresAt:         l.ClientExpiresAt,
 		Renewals:                l.Renewals,
 		Verdict: gwstate.DesiredVPNVerdict{
 			Passed:        l.Verdict.Passed,

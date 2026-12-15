@@ -18,8 +18,11 @@ Type=simple
 User=root
 Group=root
 
-# Optional overrides, e.g. DEPLOY_AGENT_LISTEN=10.0.0.5:7443
+# Optional overrides, e.g. DEPLOY_AGENT_LISTEN=192.0.2.5:7443
 Environment=DEPLOY_AGENT_LISTEN=:7443
+# Required, in the env file: the deployer names (DNS SANs of the deployer
+# client certificates) the agent serves, comma-separated, e.g.
+# DEPLOY_AGENT_DEPLOYER=deployer.example.com. Unset, the agent refuses to start.
 EnvironmentFile=-/etc/trusted-platform/deploy-agent.env
 
 # Root: the deployer runs the container runtime and writes the staging
@@ -28,7 +31,8 @@ ExecStart=/usr/local/bin/deploy-agent \
 	-listen=${DEPLOY_AGENT_LISTEN} \
 	-cert=/etc/trusted-platform/deploy-agent/agent.crt \
 	-key=/etc/trusted-platform/deploy-agent/agent.key \
-	-client-ca=/etc/trusted-platform/deploy-agent/deployer-ca.pem
+	-client-ca=/etc/trusted-platform/deploy-agent/deployer-ca.pem \
+	-deployer=${DEPLOY_AGENT_DEPLOYER}
 
 Restart=on-failure
 RestartSec=5s

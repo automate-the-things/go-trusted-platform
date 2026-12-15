@@ -8,10 +8,9 @@
 
 ## 1. `pkg/ipxe` has no CLI of its own
 
-**There is no `platformctl pxe` and no `platformctl ipxe` command group.**
-Neither appears in the `rootCmd.AddCommand` list in
-`pkg/cli/commands/root.go` (read 2026-08-18); `pkg/ipxe` exports a library and
-nothing else.
+**There is no `platformctl ipxe` command group**; `pkg/ipxe` exports a library
+and nothing else. The `platformctl pxe` group belongs to provisioning, not to
+this package (below).
 
 Two command-line surfaces reach it, and they are for different audiences:
 
@@ -20,11 +19,12 @@ Two command-line surfaces reach it, and they are for different audiences:
 | `pxeboot` | An operator or an orchestrator running the bootstrap container | A container entrypoint with flags. Not a subcommand of anything. |
 | `platformctl iso test pxe` | An engineer | A test harness that stands up an isolated network, runs a PXE server on it, and boots a QEMU client. |
 
-Everything an operator would want to *do* to a PXE device — register, list,
-authorize, quarantine, retry, start or stop the service — is **API-only** and
-belongs to provisioning. There is no CLI for it at all; see
-[`docs/provisioning/cli.md`](../provisioning/cli.md) §5, which records the same
-absence.
+What an operator does to a PXE device belongs to provisioning:
+`platformctl pxe` registers, lists, inspects, authorizes, quarantines, retries
+and removes devices, sets their state and enrolment, reads their events, and
+reports, starts and stops the PXE service
+([`docs/provisioning/cli.md`](../provisioning/cli.md) §5). Only the
+install-complete webhook stays **API-only**.
 
 ---
 
@@ -94,11 +94,11 @@ pxeboot \
   --manifest /data/manifest.yaml \
   --media-dir /data/media \
   --interface eth0 \
-  --dhcp-server-ip 10.10.0.1 \
-  --dhcp-range-start 10.10.0.100 \
-  --dhcp-range-end 10.10.0.200 \
-  --dhcp-gateway 10.10.0.1 \
-  --dhcp-dns 10.10.0.1 \
+  --dhcp-server-ip 192.0.2.1 \
+  --dhcp-range-start 192.0.2.100 \
+  --dhcp-range-end 192.0.2.200 \
+  --dhcp-gateway 192.0.2.1 \
+  --dhcp-dns 192.0.2.1 \
   --apk-mirror http://mirror.example.com:8080 \
   --alpine-version 3.22.2
 ```
@@ -169,7 +169,7 @@ sudo platformctl iso test pxe \
 # → per-architecture script → signed kernel + initrd, unattended.
 sudo platformctl iso test pxe --architecture aarch64 \
     --kernel ./vmlinuz-lts --initrd ./initramfs-lts \
-    --args "console=ttyAMA0,115200 ip=dhcp modloop=http://10.99.99.1:8080/files/modloop-lts" \
+    --args "console=ttyAMA0,115200 ip=dhcp modloop=http://198.51.100.1:8080/files/modloop-lts" \
     --serial-log work-pxe/serial.log --expect "Welcome to Alpine"
 ```
 
@@ -187,8 +187,8 @@ way.
 sudo"*. Bridge and TAP creation cannot be done unprivileged.
 
 The isolated network it builds is `DefaultTestEnvConfig()`: bridge `pxe-br`,
-TAP `tap-pxe-client`, subnet `10.99.99.0/24`, server `10.99.99.1`, DHCP range
-`10.99.99.100`–`10.99.99.200`. Those are constants in `pkg/ipxe/testenv.go`, not
+TAP `tap-pxe-client`, subnet `198.51.100.0/24`, server `198.51.100.1`, DHCP range
+`198.51.100.100`–`198.51.100.200`. Those are constants in `pkg/ipxe/testenv.go`, not
 flags — if they collide with something on your host, change the constants.
 
 **A PXE server failure and a QEMU failure are reported together.**
@@ -202,15 +202,10 @@ is usually the consequence, not the cause.
 
 | Capability | Reach it with |
 |---|---|
-| Register / list / get / remove a PXE device | REST `/api/v1/pxe/devices`, gRPC `PXEService`, QUIC, MCP |
-| **Authorize / quarantine / retry** a device | REST, gRPC, QUIC, MCP |
-| PXE device events, service status, start / stop the service | REST, gRPC, QUIC, MCP |
+| Install-complete webhook | `POST` on the boot server ([api.md](api.md)) |
 | Stage a per-MAC hostname or `installer.yaml` | `PUT /config/mac/{mac}/{key}` on the boot server ([api.md](api.md) §3) |
 | Read an uploaded install log | `GET /installs/` in a browser, or the file under `<InstallsDir>` |
 | Run a boot server outside the container | Embed `ipxe.NewServer` — [api.md](api.md) §2 |
-
-All of the first three rows are documented in
-[`docs/provisioning/api.md`](../provisioning/api.md) §2.
 
 ---
 

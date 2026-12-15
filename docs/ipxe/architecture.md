@@ -238,7 +238,11 @@ Six boundaries.
    identified by a MAC address it asserts. Any machine on the segment can claim
    any MAC and receive that MAC's boot script, hostname and `installer.yaml`.
    **The security control is the network segment, not the protocol.** Run the
-   boot server on an isolated provisioning VLAN.
+   boot server on an isolated provisioning VLAN. The SDN provisioning zone's
+   flows admit TCP 8080, 8081 and 10809 to the boot server only
+   ([template listing](../sdn/configuration.md#per-zone-openflow-templates)),
+   so that segment is what "anything that can reach TCP 8080" in boundaries 5
+   and 6 means.
 2. **The boot server is the machine's first root of trust.** It chooses the
    iPXE binary, the kernel, the initrd and the kernel command line. Whoever
    controls it controls every node that boots from it — including the
@@ -258,13 +262,19 @@ Six boundaries.
 4. **`DHCPRespondToAll` makes the process a general-purpose DHCP server.**
    Enabling it on a shared network hands addresses to machines that were not
    asking for anything to do with the platform. Bootstrap mode only.
-5. **`/proxy/https/…` is an unrestricted outbound HTTPS relay.** It validates
-   only that the scheme is `https`, then fetches. There is **no host
-   allowlist**, so anything that can reach TCP 8080 can make the boot server
-   fetch an arbitrary HTTPS URL and stream the result back. TLS verification is
-   mandatory (TLS 1.3 floor, `ProxyCACertPool` or the system pool), so the
-   *fetch* is authenticated — the *relay* is not authorised.
-6. **`/config/mac/*` and `/installs/*` carry no authentication at all.**
+5. **`/proxy/https/…` is an unrestricted outbound HTTPS relay on the
+   bootstrap container.** It validates only that the scheme is `https`, then
+   fetches; anything that can reach TCP 8080 can make it fetch an arbitrary
+   HTTPS URL. TLS verification is mandatory (TLS 1.3 floor, `ProxyCACertPool`
+   or the system pool), so the *fetch* is authenticated. platformd's listener
+   sets `DeviceFacing`: its relay fetches only the boot-entry asset URLs and
+   `ProxyAllowedHosts`, checked again on every redirect hop (403 otherwise),
+   so the provisioning zone's egress policy is not bypassed through it.
+   Logged proxy URLs carry no query or user information.
+6. **`/config/mac/*` and `/installs/*` carry no authentication on the bootstrap
+   container.** platformd's `DeviceFacing` listener serves neither
+   `/config/mac/*` (read or write, 403) nor the `GET /installs/` index; only the
+   bootstrap container sets `UnauthenticatedConfigWrites`.
    `PUT /config/mac/{mac}/{key}` is how the orchestrator stages a node's
    hostname and its whole merged `installer.yaml`; `GET` is how the autoinstall
    script reads it back. Anyone who can reach the port can read another node's

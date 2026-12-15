@@ -74,7 +74,7 @@ func loadBMCConfig(ctx context.Context, profileSvc device.DeviceProfileService, 
 	}
 	profile, err := profileSvc.Get(ctx, profileID)
 	if err != nil {
-		return nil, bmc.ErrProfileNotFound{ProfileID: profileID}
+		return nil, bmcProfileLookupError(profileID, err)
 	}
 	if profile.BMC == nil {
 		return nil, bmc.ErrProfileNotFound{ProfileID: profileID}
@@ -91,7 +91,7 @@ func loadBMCConfig(ctx context.Context, profileSvc device.DeviceProfileService, 
 // fields are passed through so profile defaults remain in effect when
 // the caller omits a flag.
 func protoEnrollOptsToApp(req *platformv1.BMCEnrollRequest) *app.BMCEnrollOptions {
-	opts := &app.BMCEnrollOptions{}
+	opts := &app.BMCEnrollOptions{DeviceID: req.GetDeviceId()}
 	if req.ReplaceCertificate != nil {
 		v := req.GetReplaceCertificate()
 		opts.ReplaceCertificate = &v

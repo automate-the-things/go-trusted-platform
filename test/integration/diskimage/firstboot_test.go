@@ -4,7 +4,10 @@ package diskimage
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -98,7 +101,7 @@ func TestFirstBoot(t *testing.T) {
 			Logger:       logger,
 		})
 		if err != nil {
-			t.Fatalf("first boot: %v\n%s", err, harness.MissingMilestone(firstLog, firstBootMilestones))
+			t.Fatalf("first boot: %v\n%s\n%s", err, harness.MissingMilestone(firstLog, firstBootMilestones), bootLogReport(firstLog))
 		}
 		require.True(t, result.Expected)
 		assert.Equal(t, harness.TPMStateInitialized, result.TPMState, "the first boot starts from fresh TPM state")
@@ -106,6 +109,9 @@ func TestFirstBoot(t *testing.T) {
 			found, err := harness.SerialContains(firstLog, m)
 			require.NoError(t, err)
 			assert.True(t, found, "milestone %q missing from the first boot", m)
+		}
+		if t.Failed() {
+			t.Logf("first boot serial log (%s):\n%s", firstLog, bootLogReport(firstLog))
 		}
 		for _, bad := range []string{"Image not authenticated", "Security violation", "Synchronous Abort", "Kernel panic", "falling back to manual entry"} {
 			found, err := harness.SerialContains(firstLog, bad)
@@ -131,7 +137,7 @@ func TestFirstBoot(t *testing.T) {
 			Logger:    logger,
 		})
 		if err != nil {
-			t.Fatalf("second boot: %v\n%s", err, harness.MissingMilestone(secondLog, secondBootMilestones))
+			t.Fatalf("second boot: %v\n%s\n%s", err, harness.MissingMilestone(secondLog, secondBootMilestones), bootLogReport(secondLog))
 		}
 		require.True(t, result.Expected)
 		assert.Equal(t, harness.TPMStatePreserved, result.TPMState, "the second boot must reuse the first boot's TPM state")
@@ -139,6 +145,9 @@ func TestFirstBoot(t *testing.T) {
 			found, err := harness.SerialContains(secondLog, m)
 			require.NoError(t, err)
 			assert.True(t, found, "milestone %q missing from the second boot", m)
+		}
+		if t.Failed() {
+			t.Logf("second boot serial log (%s):\n%s", secondLog, bootLogReport(secondLog))
 		}
 		found, err := harness.SerialContains(secondLog, "Successfully unlocked with strategy: Keyfile")
 		require.NoError(t, err)
@@ -162,7 +171,7 @@ func TestFirstBoot(t *testing.T) {
 			Logger:    logger,
 		})
 		if err != nil {
-			t.Fatalf("third boot: %v\n%s", err, harness.MissingMilestone(thirdLog, thirdBootMilestones))
+			t.Fatalf("third boot: %v\n%s\n%s", err, harness.MissingMilestone(thirdLog, thirdBootMilestones), bootLogReport(thirdLog))
 		}
 		require.True(t, result.Expected)
 		for _, m := range thirdBootMilestones {
@@ -170,8 +179,53 @@ func TestFirstBoot(t *testing.T) {
 			require.NoError(t, err)
 			assert.True(t, found, "milestone %q missing from the third boot", m)
 		}
+		if t.Failed() {
+			t.Logf("third boot serial log (%s):\n%s", thirdLog, bootLogReport(thirdLog))
+		}
 		found, err := harness.SerialContains(thirdLog, "Detected FIRSTBOOT mode")
 		require.NoError(t, err)
 		assert.False(t, found, "installer.luks must be gone after the confirmed seal")
 	})
+}
+
+// bootLogReportTailLines is how much of a boot's serial log a failed
+// milestone check prints: enough to show the last service that ran.
+const bootLogReportTailLines = 80
+
+// bootLogReport is what a failed boot prints from its serial log: every
+// firstboot and error line (the seal workflow's own account of where it
+// stopped, wherever it falls in the log), then the log's tail. The CI job
+// keeps no guest serial log, so without this a missing milestone names
+// what did not happen but never why (#2720).
+func bootLogReport(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "serial log unreadable: " + err.Error()
+	}
+	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+	var b strings.Builder
+	b.WriteString("--- firstboot and error lines ---\n")
+	for _, line := range lines {
+		if isBootReportLine(line) {
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
+	}
+	start := len(lines) - bootLogReportTailLines
+	if start < 0 {
+		start = 0
+	}
+	fmt.Fprintf(&b, "--- last %d lines ---\n", len(lines)-start)
+	b.WriteString(strings.Join(lines[start:], "\n"))
+	return b.String()
+}
+
+// isBootReportLine selects the serial lines that explain a seal failure.
+func isBootReportLine(line string) bool {
+	for _, marker := range []string{"[FIRSTBOOT-SEAL]", "FIRSTBOOT INCOMPLETE", "firstboot", "ERROR", "Error:", "error", "Platform sealing failed", "keyring"} {
+		if strings.Contains(line, marker) {
+			return true
+		}
+	}
+	return false
 }

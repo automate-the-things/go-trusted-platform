@@ -187,6 +187,18 @@ func (e ErrUEFIBootClearUnsupported) Unwrap() error {
 	return e.Cause
 }
 
+// ErrEKNotExposed indicates the BMC offers no way to read the host TPM's
+// Endorsement Key certificate. Redfish has no standard property for it and
+// IPMI has no command, so a caller falls back to an operator-supplied EK
+// or to first use. Protocol names the client that answered.
+type ErrEKNotExposed struct {
+	Protocol string
+}
+
+func (e ErrEKNotExposed) Error() string {
+	return fmt.Sprintf("bmc: %s BMC does not expose the host TPM EK certificate", e.Protocol)
+}
+
 // ErrInventory indicates a failure retrieving BMC inventory data.
 type ErrInventory struct {
 	Cause error
@@ -211,6 +223,133 @@ type ErrProfileNotFound struct {
 
 func (e ErrProfileNotFound) Error() string {
 	return fmt.Sprintf("bmc: profile not found: %d", e.ProfileID)
+}
+
+// ErrProfileLookup is returned when the profile store fails to read a
+// profile for a reason other than its absence (a storage fault). It is not
+// ErrProfileNotFound: the caller must see an operational failure, not a
+// missing profile.
+type ErrProfileLookup struct {
+	ProfileID uint64
+	Cause     error
+}
+
+func (e ErrProfileLookup) Error() string {
+	return fmt.Sprintf("bmc: profile %d lookup failed: %v", e.ProfileID, e.Cause)
+}
+
+func (e ErrProfileLookup) Unwrap() error { return e.Cause }
+
+// ErrConnectionAccount indicates a write that would change or remove the
+// account a BMC profile itself connects with: the stored profile credential
+// would no longer authenticate, locking the profile out of its BMC.
+type ErrConnectionAccount struct {
+	ProfileID uint64
+	Slot      uint8
+}
+
+func (e ErrConnectionAccount) Error() string {
+	return fmt.Sprintf("bmc: user slot %d is the connection account of profile %d; change it in the profile instead", e.Slot, e.ProfileID)
+}
+
+// As lets errors.As also match a connection-account refusal as
+// ErrInvalidConfig on the slot field, so callers that treat it as the
+// caller's input error keep working.
+func (e ErrConnectionAccount) As(target any) bool {
+	if t, ok := target.(*ErrInvalidConfig); ok {
+		*t = ErrInvalidConfig{Field: "slot", Reason: e.Error()}
+		return true
+	}
+	return false
+}
+
+// ErrEnrollDeviceHostMismatch is returned when an enrollment names a device
+// whose BMC enrollment records a different BMC host than the profile's:
+// enrolling would silently move that device's enrollment off the other
+// host. Clear the device's enrollment (restore) or name the right device.
+type ErrEnrollDeviceHostMismatch struct {
+	DeviceID     uint64
+	EnrolledHost string
+	Host         string
+}
+
+func (e ErrEnrollDeviceHostMismatch) Error() string {
+	return fmt.Sprintf("bmc enroll: device %d is enrolled at BMC host %q, not %q; restore that BMC or name the device enrolled at %q",
+		e.DeviceID, e.EnrolledHost, e.Host, e.Host)
+}
+
+// ErrSlotOccupied indicates a create on a BMC user slot that already holds
+// a user: creating there would overwrite the existing account.
+type ErrSlotOccupied struct {
+	ProfileID uint64
+	Slot      uint8
+}
+
+func (e ErrSlotOccupied) Error() string {
+	return fmt.Sprintf("bmc: user slot %d of profile %d is already in use", e.Slot, e.ProfileID)
+}
+
+// ErrRedfishInvalidSlot is returned when a Redfish account operation names
+// slot 0, which no Redfish account uses.
+type ErrRedfishInvalidSlot struct {
+	Slot uint8
+}
+
+func (e ErrRedfishInvalidSlot) Error() string {
+	return fmt.Sprintf("bmc: invalid Redfish account slot %d", e.Slot)
+}
+
+// ErrRedfishPending is returned when a Redfish service answers an account
+// write with 202 Accepted: the change runs as a task and has not taken
+// effect yet. TaskMonitor is the Location the service gave, if any.
+type ErrRedfishPending struct {
+	Method      string
+	Path        string
+	TaskMonitor string
+}
+
+func (e ErrRedfishPending) Error() string {
+	if e.TaskMonitor == "" {
+		return fmt.Sprintf("bmc: Redfish %s %s was accepted as a task and has not completed", e.Method, e.Path)
+	}
+	return fmt.Sprintf("bmc: Redfish %s %s was accepted as a task (monitor %s) and has not completed", e.Method, e.Path, e.TaskMonitor)
+}
+
+// ErrRedfishTaskFailed is returned when the task a Redfish service ran for
+// an accepted account write ended without completing (Exception, Killed,
+// Cancelled, or Completed with a Critical status).
+type ErrRedfishTaskFailed struct {
+	Path        string
+	TaskMonitor string
+	State       string
+	Status      string
+}
+
+func (e ErrRedfishTaskFailed) Error() string {
+	return fmt.Sprintf("bmc: Redfish task %s for %s ended %s (status %q); the change did not complete", e.TaskMonitor, e.Path, e.State, e.Status)
+}
+
+// ErrRedfishUnconditional is returned when a Redfish account read gives no
+// ETag before a disable: the PATCH could not be made conditional on the
+// account that was checked, so it is not sent.
+type ErrRedfishUnconditional struct {
+	Path string
+}
+
+func (e ErrRedfishUnconditional) Error() string {
+	return fmt.Sprintf("bmc: Redfish account %s has no ETag; a disable is written only on the version that was checked", e.Path)
+}
+
+// ErrRedfishAccountChanged is returned when a Redfish account no longer is
+// what an earlier read showed (a conditional write failed with 412, or the
+// service answered for another account), so the write was not made.
+type ErrRedfishAccountChanged struct {
+	Path   string
+	Reason string
+}
+
+func (e ErrRedfishAccountChanged) Error() string {
+	return fmt.Sprintf("bmc: Redfish account %s changed: %s", e.Path, e.Reason)
 }
 
 // ErrInvalidBootDevice indicates an unrecognized boot device value.

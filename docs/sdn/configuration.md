@@ -265,7 +265,7 @@ fm.Match.AddVLANVid(100)
 
 // Layer 3 and 4 matches
 fm.Match.AddIPProto(6)              // TCP
-fm.Match.AddIPv4DstMasked(net.ParseIP("10.0.0.0"), net.CIDRMask(8, 32))
+fm.Match.AddIPv4DstMasked(net.ParseIP("198.18.0.0"), net.CIDRMask(15, 32))
 fm.Match.AddTCPDst(443)
 
 fm.Instructions = []openflow.Instruction{
@@ -423,21 +423,29 @@ With environment 4, on a hypervisor trunk (provisioning is the native zone):
 IP rules are shown for IPv4; each has an IPv6 twin (`dl_type=0x86dd`,
 `ipv6_dst`, DHCPv6 ports 546/547), and ARP has neighbour-discovery twins.
 
-**provisioning** (VLAN 405, native, untagged) — DHCP, DNS, TFTP, ACME and
-package repositories only, default drop. With no server addresses configured
-the DNS, ACME and package rules accept any destination; with addresses, one
-rule per address (`nw_dst=<ip>`):
+**provisioning** (VLAN 405, native, untagged) — DHCP, DNS, TFTP, network boot,
+ACME and package repositories only, default drop. Each server rule opens only
+to its configured addresses, one rule per address (`nw_dst=<ip>`), and an
+empty list opens nothing; TFTP and the network-boot ports go only to the boot
+server. The network-boot ports follow the iPXE `HTTPPort` (`HTTPPort` and
+`HTTPPort+1`, 8080 and 8081 by default) and NBD is fixed at 10809, so an NBD
+listener moved with `--nbd-listen` is dropped in the provisioning zone:
 
 ```
 priority=1900 in_port=<port>,vlan_tci=0x0000/0x1fff,dl_type=0x0806                                  actions=normal  # ARP
 priority=1850 in_port=<port>,vlan_tci=0x0000/0x1fff,dl_type=0x0800,nw_proto=17,tp_src=68,tp_dst=67  actions=normal  # DHCP
-priority=1800 in_port=<port>,vlan_tci=0x0000/0x1fff,dl_type=0x0800,nw_proto=17,tp_dst=53            actions=normal  # DNS; also 8053, 9053
-priority=1750 in_port=<port>,vlan_tci=0x0000/0x1fff,dl_type=0x0800,nw_proto=17,tp_dst=69            actions=normal  # TFTP
-priority=1700 in_port=<port>,vlan_tci=0x0000/0x1fff,dl_type=0x0800,nw_proto=6,tp_dst=443            actions=normal  # ACME; also 8443, 9443
-priority=1650 in_port=<port>,vlan_tci=0x0000/0x1fff,dl_type=0x0800,nw_proto=6,tp_dst=80             actions=normal  # package repos; also 443
+priority=1800 in_port=<port>,vlan_tci=0x0000/0x1fff,dl_type=0x0800,nw_proto=17,nw_dst=<DNS server>,tp_dst=53     actions=normal  # DNS; also 8053, 9053
+priority=1750 in_port=<port>,vlan_tci=0x0000/0x1fff,dl_type=0x0800,nw_proto=17,nw_dst=<boot server>,tp_dst=69    actions=normal  # TFTP
+priority=1750 in_port=<port>,vlan_tci=0x0000/0x1fff,dl_type=0x0800,nw_proto=6,nw_dst=<boot server>,tp_dst=8080   actions=normal  # network boot; also 8081, 10809
+priority=1700 in_port=<port>,vlan_tci=0x0000/0x1fff,dl_type=0x0800,nw_proto=6,nw_dst=<ACME server>,tp_dst=443    actions=normal  # ACME; also 8443, 9443
+priority=1650 in_port=<port>,vlan_tci=0x0000/0x1fff,dl_type=0x0800,nw_proto=6,nw_dst=<package repo>,tp_dst=80    actions=normal  # package repos; also 443
 priority=1600 in_port=<port>,vlan_tci=0x0000/0x1fff,dl_type=0x0800,nw_proto=1                       actions=normal  # ICMP, only when AllowICMP
 priority=900  in_port=<port>,vlan_tci=0x0000/0x1fff                                                 actions=drop
 ```
+
+With a return conntrack zone set, each server permit above is
+`actions=ct(commit,zone=<zone>),normal` and the port gets the conntrack
+return-path rules; without one it is `actions=normal` as shown.
 
 **quarantine** (VLAN 404, tagged on the trunk) — DHCP, DNS, scanning,
 remediation and the notification portal only, default drop:

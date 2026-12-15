@@ -4,7 +4,7 @@
  * Provides operations for TPM key management, sealing/unsealing, quotes, and NVRAM.
  */
 
-import type { ApiClient } from '../client/api-client.js';
+import type { ApiClient, RequestOptions } from '../client/api-client.js';
 import type { Transport } from '../transport/transport.js';
 import type { ApiResponse } from '../types/api.js';
 import { BaseService } from './base-service.js';
@@ -26,6 +26,7 @@ import type {
   UnsealRequest,
   QuoteRequest,
   VerifyQuoteRequest,
+  CertifyRequest,
   GetEventLogRequest,
   GetPCRsRequest,
   DefineNVRAMRequest,
@@ -34,6 +35,8 @@ import type {
   UndefineNVRAMRequest,
   GetRandomRequest,
   TPMInfoResponse,
+  TPMCapabilitiesResponse,
+  TPMPlatformAttributesResponse,
   TPMProvisionResponse,
   TPMClearResponse,
   CreateEKResponse,
@@ -51,6 +54,7 @@ import type {
   UnsealResponse,
   QuoteResponse,
   VerifyQuoteResponse,
+  CertifyResponse,
   GetEventLogResponse,
   GetPCRsResponse,
   DefineNVRAMResponse,
@@ -163,29 +167,57 @@ export class TPMService extends BaseService {
   }
 
   /**
+   * Get the TPM's algorithm, command and ECC-curve names (TPM2_GetCapability).
+   *
+   * @returns The capability lists
+   */
+  async getCapabilities(options?: RequestOptions): Promise<ApiResponse<TPMCapabilitiesResponse>> {
+    return this.client.get<TPMCapabilitiesResponse>(this.buildUrl('/capabilities'), options);
+  }
+
+  /**
+   * Get the TPM's platform attributes and the provisioned EK, SRK and IAK.
+   *
+   * @returns The platform attributes
+   */
+  async getPlatformAttributes(): Promise<ApiResponse<TPMPlatformAttributesResponse>> {
+    return this.client.get<TPMPlatformAttributesResponse>(this.buildUrl('/platform'));
+  }
+
+  /**
    * Provision the TPM
+   *
+   * The request is never retried: a replay after a lost response can fail on
+   * a handle the first attempt already filled.
    *
    * @param request - Provisioning request
    * @returns Provisioning result
    */
   async provision(request: TPMProvisionRequest): Promise<ApiResponse<TPMProvisionResponse>> {
     const { ekAttributes, srkAttributes, akAttributes, ...rest } = request;
-    return this.client.post<TPMProvisionResponse>(this.buildUrl('/provision'), {
-      ...rest,
-      ...(ekAttributes !== undefined && { ekAttributes: toWireKeyAttributes(ekAttributes) }),
-      ...(srkAttributes !== undefined && { srkAttributes: toWireKeyAttributes(srkAttributes) }),
-      ...(akAttributes !== undefined && { akAttributes: toWireKeyAttributes(akAttributes) }),
-    });
+    return this.client.post<TPMProvisionResponse>(
+      this.buildUrl('/provision'),
+      {
+        ...rest,
+        ...(ekAttributes !== undefined && { ekAttributes: toWireKeyAttributes(ekAttributes) }),
+        ...(srkAttributes !== undefined && { srkAttributes: toWireKeyAttributes(srkAttributes) }),
+        ...(akAttributes !== undefined && { akAttributes: toWireKeyAttributes(akAttributes) }),
+      },
+      { retry: { enabled: false } }
+    );
   }
 
   /**
    * Clear the TPM (WARNING: destroys all keys)
    *
+   * The request is never retried: a replay after a lost response would run
+   * Clear again and erase keys created during the retry delay.
+   *
    * @param request - Clear request with confirmation
    * @returns Clear result
    */
   async clear(request: TPMClearRequest): Promise<ApiResponse<TPMClearResponse>> {
-    return this.client.post<TPMClearResponse>(this.buildUrl('/clear'), request);
+    return this.client.post<TPMClearResponse>(this.buildUrl('/clear'), request, { retry: { enabled: false } });
   }
 
   // =========================================================================
@@ -289,11 +321,16 @@ export class TPMService extends BaseService {
   /**
    * Create Attestation Key
    *
+   * The request is never retried: a replay after a lost response can fail on
+   * a handle the first attempt already filled.
+   *
    * @param request - AK creation request
    * @returns Created AK
    */
   async createAK(request?: CreateAKRequest): Promise<ApiResponse<CreateAKResponse>> {
-    return this.client.post<CreateAKResponse>(this.buildUrl('/ak'), withWireAttributes(request ?? {}));
+    return this.client.post<CreateAKResponse>(this.buildUrl('/ak'), withWireAttributes(request ?? {}), {
+      retry: { enabled: false },
+    });
   }
 
   /**
@@ -311,11 +348,18 @@ export class TPMService extends BaseService {
   /**
    * Delete AK
    *
+   * Never retried, because a replayed delete after a lost response could
+   * evict whatever key was persisted at the handle since the first delete.
+   *
    * @param request - Delete request
    * @returns Delete result
    */
   async deleteAK(request: DeleteAKRequest): Promise<ApiResponse<DeleteAKResponse>> {
-    return this.client.delete<DeleteAKResponse>(this.buildUrl('/ak'), undefined, toWireDeleteKey(request));
+    return this.client.delete<DeleteAKResponse>(
+      this.buildUrl('/ak'),
+      { retry: { enabled: false } },
+      toWireDeleteKey(request)
+    );
   }
 
   // =========================================================================
@@ -364,6 +408,14 @@ export class TPMService extends BaseService {
    */
   async verifyQuote(request: VerifyQuoteRequest): Promise<ApiResponse<VerifyQuoteResponse>> {
     return this.client.post<VerifyQuoteResponse>(this.buildUrl('/quote/verify'), request);
+  }
+
+  /**
+   * Certify: the IAK certifies that the key at a persistent handle is
+   * resident in this TPM, over the caller's nonce (TPM2_Certify).
+   */
+  async certify(request: CertifyRequest): Promise<ApiResponse<CertifyResponse>> {
+    return this.client.post<CertifyResponse>(this.buildUrl('/certify'), request);
   }
 
   // =========================================================================

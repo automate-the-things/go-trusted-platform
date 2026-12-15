@@ -16,6 +16,7 @@ package cluster
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -36,6 +37,15 @@ type BridgeDAO struct {
 	logger         *logging.Logger
 	requestTimeout time.Duration
 	shardID        uint64
+
+	// writeMu serialises the read-compare-write of Create, Update and
+	// Delete, so two writers from the same version cannot both succeed
+	// (lost update). It covers this DAO instance only, which is enough
+	// in-process because NewQuicBaaSStateManager builds the only production
+	// instance and every SDN cluster write goes through it; the atomic
+	// cluster-wide form is qrdb CompareAndSwap/SaveIfAbsent after the
+	// go-quicbaas bump (#906/#937), row #2417.
+	writeMu sync.Mutex
 }
 
 // BridgeDAOOption is a functional option for configuring BridgeDAO.
@@ -96,12 +106,22 @@ func (d *BridgeDAO) Create(ctx context.Context, bridge *BridgeState) error {
 
 	entityID := bridge.EntityID()
 
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
 	// Check if bridge already exists
-	_, found, err := d.storage.Get(ctx, entityTypeBridge, entityID, d.shardID)
+	existing, found, err := d.storage.Get(ctx, entityTypeBridge, entityID, d.shardID)
 	if err != nil {
 		return ErrOperationFailed{Operation: "create_bridge_check", Cause: err}
 	}
 	if found {
+		var stored BridgeState
+		if err := json.Unmarshal(existing, &stored); err != nil {
+			return ErrDeserializationFailed{EntityType: entityTypeBridge, Cause: err}
+		}
+		if err := checkNaturalKey(entityTypeBridge, bridge.ID, stored.ID); err != nil {
+			return err
+		}
 		return ErrBridgeAlreadyExists{BridgeID: bridge.ID}
 	}
 
@@ -148,6 +168,9 @@ func (d *BridgeDAO) Get(ctx context.Context, bridgeID string) (*BridgeState, err
 	if err := json.Unmarshal(data, &bridge); err != nil {
 		return nil, ErrDeserializationFailed{EntityType: entityTypeBridge, Cause: err}
 	}
+	if err := checkNaturalKey(entityTypeBridge, bridgeID, bridge.ID); err != nil {
+		return nil, err
+	}
 
 	return &bridge, nil
 }
@@ -173,6 +196,9 @@ func (d *BridgeDAO) Update(
 
 	entityID := hashString(bridgeID)
 
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
 	// Get current state for version check
 	data, found, err := d.storage.Get(ctx, entityTypeBridge, entityID, d.shardID)
 	if err != nil {
@@ -185,6 +211,9 @@ func (d *BridgeDAO) Update(
 	var current BridgeState
 	if err := json.Unmarshal(data, &current); err != nil {
 		return ErrDeserializationFailed{EntityType: entityTypeBridge, Cause: err}
+	}
+	if err := checkNaturalKey(entityTypeBridge, bridgeID, current.ID); err != nil {
+		return err
 	}
 
 	// Check version for optimistic locking
@@ -229,6 +258,9 @@ func (d *BridgeDAO) Delete(ctx context.Context, bridgeID string, expectedVersion
 
 	entityID := hashString(bridgeID)
 
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
 	// Get current state for version check
 	data, found, err := d.storage.Get(ctx, entityTypeBridge, entityID, d.shardID)
 	if err != nil {
@@ -241,6 +273,9 @@ func (d *BridgeDAO) Delete(ctx context.Context, bridgeID string, expectedVersion
 	var current BridgeState
 	if err := json.Unmarshal(data, &current); err != nil {
 		return ErrDeserializationFailed{EntityType: entityTypeBridge, Cause: err}
+	}
+	if err := checkNaturalKey(entityTypeBridge, bridgeID, current.ID); err != nil {
+		return err
 	}
 
 	// Check version for optimistic locking
@@ -363,10 +398,21 @@ func (d *BridgeDAO) Exists(ctx context.Context, bridgeID string) (bool, error) {
 
 	entityID := hashString(bridgeID)
 
-	_, found, err := d.storage.Get(ctx, entityTypeBridge, entityID, d.shardID)
+	data, found, err := d.storage.Get(ctx, entityTypeBridge, entityID, d.shardID)
 	if err != nil {
 		return false, ErrOperationFailed{Operation: "exists_bridge", Cause: err}
 	}
+	if !found {
+		return false, nil
+	}
 
-	return found, nil
+	var bridge BridgeState
+	if err := json.Unmarshal(data, &bridge); err != nil {
+		return false, ErrDeserializationFailed{EntityType: entityTypeBridge, Cause: err}
+	}
+	if err := checkNaturalKey(entityTypeBridge, bridgeID, bridge.ID); err != nil {
+		return false, err
+	}
+
+	return true, nil
 }

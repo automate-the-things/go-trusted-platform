@@ -794,10 +794,37 @@ func (s *IAMGRPCService) GetGroup(ctx context.Context, req *platformv1.GetIAMGro
 		return nil, s.wrapError(err)
 	}
 
+	// The group record carries no members: groupWithMembers answers them,
+	// or why they could not be listed.
+	group := s.groupWithMembers(ctx, resp, req.GetTenantId(), req.GetGroupId())
+
 	return &platformv1.IAMGroupResponse{
-		Group:     restiam.GroupToProto(resp),
+		Group:     group,
 		Timestamp: timestamppb.Now(),
 	}, nil
+}
+
+// IAMGroupListMembersNotListed is members_unavailable on every group a
+// ListGroups reply carries: a listing looks up no members, so an empty
+// member list there never reads as a group with no members. GetGroup and
+// UpdateGroup answer the members.
+const IAMGroupListMembersNotListed = "members are not listed by ListGroups; GetGroup answers them"
+
+// groupWithMembers converts g and answers its members from the same lookup
+// REST GetGroup uses, so both transports agree. A backend that cannot list
+// them keeps the group readable and says why in members_unavailable.
+func (s *IAMGRPCService) groupWithMembers(ctx context.Context, g *sdkiam.Group, tenantID, groupID string) *platformv1.IAMGroup {
+	group := restiam.GroupToProto(g)
+	if group == nil {
+		return nil
+	}
+	members, unavailable := restiam.GroupMemberIDs(ctx, s.iamClient.Group().ListMembers, tenantID, groupID)
+	if unavailable != "" {
+		s.logger.Warn("group members unavailable", "reason", unavailable, "tenant_id", tenantID, "group_id", groupID)
+	}
+	group.Members = members
+	group.MembersUnavailable = unavailable
+	return group
 }
 
 // ListGroups returns a paginated list of groups.
@@ -833,7 +860,11 @@ func (s *IAMGRPCService) ListGroups(ctx context.Context, req *platformv1.ListIAM
 
 	groups := make([]*platformv1.IAMGroup, 0, len(resp.Groups))
 	for i := range resp.Groups {
-		groups = append(groups, restiam.GroupToProto(&resp.Groups[i]))
+		g := restiam.GroupToProto(&resp.Groups[i])
+		// A listing looks up no members: say so, so an empty member list
+		// is never read as a group with no members.
+		g.MembersUnavailable = IAMGroupListMembersNotListed
+		groups = append(groups, g)
 	}
 
 	totalCount := int64(resp.Pagination.TotalCount)
@@ -880,7 +911,7 @@ func (s *IAMGRPCService) UpdateGroup(ctx context.Context, req *platformv1.Update
 	}
 
 	return &platformv1.IAMGroupResponse{
-		Group:     restiam.GroupToProto(resp),
+		Group:     s.groupWithMembers(ctx, resp, req.GetTenantId(), req.GetGroupId()),
 		Timestamp: timestamppb.Now(),
 	}, nil
 }
@@ -1700,20 +1731,28 @@ func (s *IAMGRPCService) TestPolicy(ctx context.Context, req *platformv1.TestIAM
 		return nil, s.wrapError(err)
 	}
 
-	// Extract result from the first test case
-	var allowed bool
-	var matchedRule string
-	var evalTimeNs int64
-	if len(resp.Results) > 0 {
-		allowed = resp.Results[0].Passed
-		matchedRule = resp.Results[0].MatchedRule
-		evalTimeNs = resp.Results[0].EvaluationTimeNs
+	// The decision is the first case's actual effect: Passed only says the
+	// effect met the case's expected result (which this request never
+	// sets), not that access is allowed. A reply with no result, a case
+	// that failed to evaluate or an effect outside allow/deny carries no
+	// decision and is an error, as in the REST mapper, never a deny.
+	if resp == nil || len(resp.Results) == 0 {
+		return nil, status.Error(codes.Internal, "IAM policy test returned no result for the test case")
+	}
+	first := resp.Results[0]
+	if first.Error != "" {
+		return nil, status.Errorf(codes.Internal, "IAM policy test evaluation failed: %s", first.Error)
+	}
+	switch first.ActualResult {
+	case sdkiam.EffectAllow, sdkiam.EffectDeny:
+	default:
+		return nil, status.Errorf(codes.Internal, "IAM policy test returned an unrecognised effect %q", first.ActualResult)
 	}
 
 	return &platformv1.TestIAMPolicyResponse{
-		Allowed:          allowed,
-		MatchedRule:      matchedRule,
-		EvaluationTimeNs: evalTimeNs,
+		Allowed:          first.ActualResult == sdkiam.EffectAllow,
+		MatchedRule:      first.MatchedRule,
+		EvaluationTimeNs: first.EvaluationTimeNs,
 		Timestamp:        timestamppb.Now(),
 	}, nil
 }

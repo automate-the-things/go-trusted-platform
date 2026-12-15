@@ -79,6 +79,8 @@ func (fakeOVS) InstallFlow(string, int, string, string) error    { return nil }
 func (fakeOVS) InstallFlows(string, []zoneflows.FlowRule) error  { return nil }
 func (fakeOVS) DeleteFlow(string, string) error                  { return nil }
 func (fakeOVS) DeleteFlowsByPort(string, string) error           { return nil }
+func (fakeOVS) DeleteFlowsByPortKeepHold(string, string) error   { return nil }
+func (fakeOVS) DeleteHoldFlow(string, string) error              { return nil }
 func (fakeOVS) ListFlows(string) ([]string, error)               { return nil, nil }
 func (fakeOVS) SetPortVLAN(context.Context, string, int64) error { return nil }
 func (fakeOVS) SetPortTrunk(context.Context, string, []uint16, uint16) error {
@@ -117,7 +119,7 @@ func newActivationServer(t *testing.T, platformCA, serverIssuer *testIssuer) *ac
 	t.Helper()
 	logger := logging.DefaultLogger()
 
-	engine, err := policy.NewEngine(policy.Config{BridgeName: "br0", FlowController: fakeOVS{}})
+	engine, err := policy.NewEngine(policy.Config{Decider: embeddedPortDecider(t), BridgeName: "br0", FlowController: fakeOVS{}})
 	require.NoError(t, err)
 	profile := &entities.DeviceProfile{
 		ID:         1,

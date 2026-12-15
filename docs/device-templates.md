@@ -35,7 +35,15 @@ configs/platform/templates/
   single-node/        # All-in-one (CP + GW + compute on one box)
     README.md
     default.yaml
-  high-availability/  # HA cluster (planned)
+  high-availability/  # HA cluster: 3 CP Raft members + compute pair (x10)
+    README.md
+    supermicro/
+      x10/
+        cp1/control-plane.yaml   # Raft members 1..3: one clustered datastore
+        cp2/control-plane.yaml
+        cp3/control-plane.yaml
+        compute1/compute.yaml
+        compute2/compute.yaml
 ```
 
 Each profile directory has its own `README.md` describing the topology,
@@ -52,13 +60,14 @@ for the current production reference.
 |---------|--------|--------|
 | `dedicated` | 3 dedicated nodes: 1 CP, 1 GW, 1 compute | **Active** |
 | `single-node` | CP + GW + compute colocated on one node | Active (default ISO; Raspberry Pi factory image) |
-| `high-availability` | 3 CP, 2 GW, 2 compute with Raft consensus | Planned |
+| `high-availability` | 3 CP, 2 GW, 2 compute with Raft consensus | Control plane (three Raft members) and compute pair shipped for the Supermicro X10; gateway pair not provided yet (#710) |
 
 ### Available Templates
 
 | Vendor | Model Family | Profile | Roles | Status |
 |--------|--------------|---------|-------|--------|
 | Supermicro | X10 (X10SDV-TP8F, etc.) | dedicated | control-plane, gateway, compute | Production |
+| Supermicro | X10 (X10SDV-TP8F, etc.) | high-availability | control-plane (`cp1`..`cp3`), compute (`compute1`, `compute2`) | Templates build and validate as one three-member Raft cluster on `pebble`; no gateway pair yet (#710) — [its README](../configs/platform/templates/high-availability/README.md) |
 | Dell | PowerEdge R640 | dedicated | control-plane, gateway, compute | Phase 2 (UNTESTED) |
 | Raspberry Pi | 4 Model B (`single-node/raspberrypi/rpi4`) | single-node | control-plane, gateway, compute | Factory SD-card image (`make image-rpi`, [factory-image/](factory-image/)); boots on the QEMU virt stand-in, hardware validation per its `user.md` |
 | Raspberry Pi | 4 Model B (`dedicated/raspberrypi/rpi4`) | dedicated | control-plane, compute | Factory SD-card image (`platformctl diskimage create --target rpi --model rpi4 --role compute`, or `--role control-plane`); the compute node joins the x86 control plane and gateway, the control plane is standalone (QuicBaaS `file`, no Raft). A one-port Pi cannot be the gateway — [its README](../configs/platform/templates/dedicated/raspberrypi/README.md) |
@@ -232,7 +241,8 @@ the EK and recovery").
 
 The rpi4 compute template is a rack node: `eth0` is a trunk carrying the
 zone VLANs, with a platform VRF and a local dnsmasq forwarding to the
-control plane at `10.4.6.10`. On a flat network — an access port with a
+control plane's DNS endpoint set in the template's
+`network.dnsmasq.upstream-servers`. On a flat network — an access port with a
 DHCP server, such as an office VLAN — the same template builds a DHCP node
 with this override:
 
@@ -458,7 +468,7 @@ ntp:
   mode: both                 # serve | consume | both
   consume:
     upstream:
-      - address: 10.4.6.1
+      - address: 198.18.6.1
         prefer: true
         iburst: true
         nts: false
@@ -473,7 +483,7 @@ ntp:
     orphan-fallback: true
   serve:
     listen-networks:
-      - 10.4.6.0/24
+      - 198.18.6.0/24
       - 192.0.2.0/24
     local-stratum: 10
     nts:
@@ -602,7 +612,7 @@ real values in your private override file:
 
 ```yaml
 bmc:
-  address: 10.0.1.100
+  address: 198.51.100.100
   username: admin
   password: "your-bmc-password"
 ```
@@ -734,8 +744,8 @@ nodes:
     interfaces:
       - name: eno1
         type: static
-        ipv4-address: 10.0.1.10/24
-        ipv4-gateway: 10.0.1.1
+        ipv4-address: 198.18.1.10/24
+        ipv4-gateway: 198.18.1.1
         auto-start: true
     overrides:
       tpm:

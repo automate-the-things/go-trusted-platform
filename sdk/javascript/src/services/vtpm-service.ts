@@ -13,6 +13,7 @@ import type { ApiClient } from '../client/api-client.js';
 import type { Transport } from '../transport/transport.js';
 import type { ApiResponse } from '../types/api.js';
 import { BaseService } from './base-service.js';
+import { ApiError } from '../errors/api-error.js';
 import type {
   CreateBundleRequest,
   ListBundlesRequest,
@@ -20,6 +21,7 @@ import type {
   CloneTemplateRequest,
   CreateBundleResponse,
   GetBundleResponse,
+  ImportBundleResponse,
   DeleteBundleResponse,
   ListBundlesResponse,
   CreateTemplateResponse,
@@ -42,6 +44,7 @@ import type {
   ExtendBundlePCRRequest,
   ExtendBundlePCRResponse,
   ReadBundlePCRResponse,
+  GetBundleStateResponse,
   VTPMRuntimeStatus,
   CreateBundleOptions,
   CreateTemplateOptions,
@@ -216,6 +219,29 @@ export class VTPMService extends BaseService {
   }
 
   /**
+   * Import a bundle from an exported tar.gz archive (POST /bundles/import).
+   *
+   * The handler reads the raw request body, so the archive is sent as the
+   * whole body with Content-Type application/gzip (the client keeps its
+   * default content type for a Blob, which would be JSON). An import is not
+   * idempotent, so it is never retried. A refusal rejects with an ApiError
+   * carrying the server's message, code and HTTP status.
+   */
+  async importBundle(archive: Blob): Promise<ImportBundleResponse> {
+    const r = await this.client.post<ImportBundleResponse>(this.buildUrl('/bundles/import'), archive, {
+      headers: { 'Content-Type': 'application/gzip' },
+      retry: { enabled: false },
+    });
+    if (r.success !== true || r.data === undefined) {
+      const err = r.error as { code?: string; message?: string; status?: number } | undefined;
+      throw new ApiError(err?.message ?? 'vTPM bundle import failed', err?.code, {
+        status: err?.status,
+      });
+    }
+    return r.data;
+  }
+
+  /**
    * Delete a vTPM bundle
    *
    * @param id - Bundle identifier
@@ -309,8 +335,8 @@ export class VTPMService extends BaseService {
   // =========================================================================
   // Bundle Runtime Operations
   //
-  // IsVTPMRunning has no REST route: callers track the running state from
-  // the start and stop results.
+  // IsVTPMRunning is GET /bundles/{id}/state (getBundleState); start and
+  // stop results also carry the running state.
   // =========================================================================
 
   /**
@@ -370,6 +396,30 @@ export class VTPMService extends BaseService {
       return this.withStatus({ ...r, data: { ...data, stopped: data.success === true } as StopBundleResponse });
     }
     return this.withStatus(r);
+  }
+
+  /**
+   * Reads whether a bundle's vTPM is running (IsVTPMRunning), GET
+   * /bundles/{id}/state, which both listeners serve. The webservice answers
+   * StateResponse { bundle_id, running, socket_path }
+   * (pkg/webservice/v1/rest/vtpm/types.go); the daemon REST listener answers
+   * BundleStateResponse { id, running, socket_path, timestamp }
+   * (pkg/api/rest/vtpm_handlers.go), whose id is given here as bundle_id.
+   * A webservice reply and a failed read pass unchanged. A plain read: retry
+   * is allowed.
+   */
+  async getBundleState(id: string): Promise<ApiResponse<GetBundleStateResponse>> {
+    const r = await this.client.get<GetBundleStateResponse>(
+      this.buildUrl(`/bundles/${this.encodePathSegment(id)}/state`)
+    );
+    if (r.success !== true || typeof r.data !== 'object' || r.data === null) {
+      return r;
+    }
+    const data = r.data as unknown as Record<string, unknown>;
+    if (typeof data.bundle_id === 'string' || typeof data.id !== 'string') {
+      return r;
+    }
+    return { ...r, data: { ...data, bundle_id: data.id } as unknown as GetBundleStateResponse };
   }
 
   /** Quote PCRs of a running bundle (POST /bundles/{id}/quote) */
@@ -550,13 +600,18 @@ export class VTPMService extends BaseService {
   /**
    * Clone a template to create a new bundle
    *
+   * A clone is never replayed after a lost response: each request creates a
+   * new bundle and a new CA-issued identity, so a replay would leave extra
+   * bundles behind that the caller never sees.
+   *
    * @param request - Clone request
    * @returns Cloned bundle
    */
   async cloneTemplate(request: CloneTemplateRequest): Promise<ApiResponse<CloneTemplateResponse>> {
     return this.client.post<CloneTemplateResponse>(
       this.buildUrl(`/templates/${this.encodePathSegment(request.options.templateId)}/clone`),
-      { hostname: request.options.hostname, labels: request.options.labels }
+      { hostname: request.options.hostname, labels: request.options.labels },
+      { retry: { enabled: false } }
     );
   }
 }

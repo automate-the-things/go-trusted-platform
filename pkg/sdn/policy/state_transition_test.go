@@ -83,6 +83,11 @@ func (m *recordingFlowController) DeleteFlow(bridgeName string, match string) er
 	return nil
 }
 
+func (m *recordingFlowController) DeleteFlowsByPortKeepHold(bridgeName, portID string) error {
+	return m.DeleteFlowsByPort(bridgeName, portID)
+}
+func (m *recordingFlowController) DeleteHoldFlow(string, string) error { return nil }
+
 func (m *recordingFlowController) DeleteFlowsByPort(bridgeName string, portID string) error {
 	m.deletedFlows = append(m.deletedFlows, portID)
 	return nil
@@ -127,6 +132,7 @@ func TestProvisioningToEnrolledTransition(t *testing.T) {
 	mockFC := newRecordingFlowController()
 
 	engine, err := policy.NewEngine(policy.Config{
+		Decider:        policy.PortDeciderForTest(),
 		BridgeName:     "br0",
 		FlowController: mockFC,
 	})
@@ -167,6 +173,7 @@ func TestEnrolledToAuthorizedTransition(t *testing.T) {
 	mockFC := newRecordingFlowController()
 
 	engine, err := policy.NewEngine(policy.Config{
+		Decider:        policy.PortDeciderForTest(),
 		BridgeName:     "br0",
 		FlowController: mockFC,
 	})
@@ -186,7 +193,7 @@ func TestEnrolledToAuthorizedTransition(t *testing.T) {
 				{
 					Priority: 100,
 					Match: policy.FlowMatch{
-						IPv4Src: "10.0.200.0/24",
+						IPv4Src: "198.51.100.0/24",
 					},
 					Action: policy.FlowAction{
 						Type: policy.FlowActionAllow,
@@ -225,6 +232,7 @@ func TestProvisioningVLANToProductionVLANTransition(t *testing.T) {
 	mockFC := newRecordingFlowController()
 
 	engine, err := policy.NewEngine(policy.Config{
+		Decider:        policy.PortDeciderForTest(),
 		BridgeName:     "br0",
 		FlowController: mockFC,
 	})
@@ -290,6 +298,7 @@ func TestACLRulesTransition(t *testing.T) {
 	mockFC := newRecordingFlowController()
 
 	engine, err := policy.NewEngine(policy.Config{
+		Decider:        policy.PortDeciderForTest(),
 		BridgeName:     "br0",
 		FlowController: mockFC,
 	})
@@ -349,7 +358,7 @@ func TestACLRulesTransition(t *testing.T) {
 				{
 					Priority: 100,
 					Match: policy.FlowMatch{
-						IPv4Src: "10.0.200.0/24",
+						IPv4Src: "198.51.100.0/24",
 					},
 					Action: policy.FlowAction{
 						Type: policy.FlowActionAllow,
@@ -384,6 +393,7 @@ func TestQuarantineNetworkTransition(t *testing.T) {
 	mockFC := newRecordingFlowController()
 
 	engine, err := policy.NewEngine(policy.Config{
+		Decider:        policy.PortDeciderForTest(),
 		BridgeName:     "br0",
 		FlowController: mockFC,
 	})
@@ -418,7 +428,7 @@ func TestQuarantineNetworkTransition(t *testing.T) {
 				{
 					Priority: 100,
 					Match: policy.FlowMatch{
-						IPv4Dst: "10.0.300.1/32", // Only allow quarantine server
+						IPv4Dst: "203.0.113.1/32", // Only allow quarantine server
 					},
 					Action: policy.FlowAction{
 						Type: policy.FlowActionAllow,
@@ -469,6 +479,7 @@ func TestDeviceProfileToSDNPolicyIntegration(t *testing.T) {
 	mockFC := newRecordingFlowController()
 
 	engine, err := policy.NewEngine(policy.Config{
+		Decider:        policy.PortDeciderForTest(),
 		BridgeName:     "br0",
 		FlowController: mockFC,
 	})
@@ -483,14 +494,14 @@ func TestDeviceProfileToSDNPolicyIntegration(t *testing.T) {
 		Networks: map[string]*entities.NetworkPhaseConfig{
 			entities.DefaultEnrollmentNetwork: {
 				VLAN:    100,
-				Gateway: "10.0.100.1",
-				DNS:     []string{"10.0.100.2"},
+				Gateway: "192.0.2.1",
+				DNS:     []string{"192.0.2.2"},
 				ACLs: []entities.ACLConfig{
 					{
 						Priority: 100,
 						Protocol: "tcp",
 						SrcIP:    "0.0.0.0/0",
-						DstIP:    "10.0.100.2/32",
+						DstIP:    "192.0.2.2/32",
 						DstPort:  443,
 						Action:   "allow",
 					},
@@ -498,7 +509,7 @@ func TestDeviceProfileToSDNPolicyIntegration(t *testing.T) {
 						Priority: 90,
 						Protocol: "udp",
 						SrcIP:    "0.0.0.0/0",
-						DstIP:    "10.0.100.2/32",
+						DstIP:    "192.0.2.2/32",
 						DstPort:  53,
 						Action:   "allow",
 					},
@@ -506,13 +517,13 @@ func TestDeviceProfileToSDNPolicyIntegration(t *testing.T) {
 			},
 			entities.DefaultPostEnrollmentNetwork: {
 				VLAN:    200,
-				Gateway: "10.0.200.1",
-				DNS:     []string{"10.0.200.2"},
+				Gateway: "198.51.100.1",
+				DNS:     []string{"198.51.100.2"},
 				ACLs: []entities.ACLConfig{
 					{
 						Priority: 100,
 						Protocol: "any",
-						SrcIP:    "10.0.200.0/24",
+						SrcIP:    "198.51.100.0/24",
 						DstIP:    "0.0.0.0/0",
 						Action:   "allow",
 					},
@@ -520,8 +531,8 @@ func TestDeviceProfileToSDNPolicyIntegration(t *testing.T) {
 			},
 			entities.DefaultFailureNetwork: {
 				VLAN:    300,
-				Gateway: "10.0.300.1",
-				DNS:     []string{"10.0.300.2"},
+				Gateway: "203.0.113.1",
+				DNS:     []string{"203.0.113.2"},
 			},
 		},
 	}
@@ -697,6 +708,7 @@ func TestStateTransitionValidation(t *testing.T) {
 	mockFC := newRecordingFlowController()
 
 	engine, err := policy.NewEngine(policy.Config{
+		Decider:        policy.PortDeciderForTest(),
 		BridgeName:     "br0",
 		FlowController: mockFC,
 	})
@@ -740,4 +752,49 @@ func TestStateTransitionValidation(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, policy.PortStateAuthorized, state)
 	})
+}
+
+// TestE2EPhaseSequence_ProvisioningHoldsUntilEnrolled walks the port states of
+// the E2E provisioning test (test/integration/e2e): phase 3 holds the port in
+// provisioning until the enrollment marker, moves it to enrolled, and phase 4
+// authorizes it with the production policy. Applying a policy in phase 3
+// authorizes the port, after which enrolled is refused.
+func TestE2EPhaseSequence_ProvisioningHoldsUntilEnrolled(t *testing.T) {
+	newEngine := func() *policy.Engine {
+		engine, err := policy.NewEngine(policy.Config{
+			Decider:        policy.PortDeciderForTest(),
+			BridgeName:     "br0",
+			FlowController: newRecordingFlowController(),
+		})
+		require.NoError(t, err)
+		return engine
+	}
+	prodPolicy := &policy.PortPolicy{
+		TenantID:  "test-tenant",
+		VLAN:      200,
+		IssuedAt:  time.Now(),
+		ExpiresAt: time.Now().Add(time.Hour),
+	}
+
+	engine := newEngine()
+	require.NoError(t, engine.SetPortState("tap-client", policy.PortStateProvisioning))
+	state, err := engine.GetPortState("tap-client")
+	require.NoError(t, err)
+	require.Equal(t, policy.PortStateProvisioning, state, "phase 3 holds the port in provisioning")
+	require.NoError(t, engine.SetPortState("tap-client", policy.PortStateEnrolled),
+		"the enrollment marker moves the port to enrolled")
+	require.NoError(t, engine.ApplyPolicy("tap-client", prodPolicy))
+	state, err = engine.GetPortState("tap-client")
+	require.NoError(t, err)
+	require.Equal(t, policy.PortStateAuthorized, state)
+
+	// The old phase 3 applied a policy first: the port is then authorized and
+	// enrolled is no longer reachable.
+	engine = newEngine()
+	require.NoError(t, engine.SetPortState("tap-client", policy.PortStateProvisioning))
+	require.NoError(t, engine.ApplyPolicy("tap-client", &policy.PortPolicy{
+		TenantID: "test-tenant", VLAN: 100,
+		IssuedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour),
+	}))
+	require.Error(t, engine.SetPortState("tap-client", policy.PortStateEnrolled))
 }

@@ -19,6 +19,7 @@ import (
 
 // BridgeState represents a bridge configuration in the cluster-replicated state.
 // This type is stored in QuicBaaS at path: /sdn/bridges/{id}
+// System-tenant record: SDN cluster state is infrastructure, stored and read only through the platform's own storage client; it carries no tenant field and no caller's tenant selects it.
 type BridgeState struct {
 	// ID is the unique identifier for this bridge (UUID from OVS)
 	ID string `json:"id"`
@@ -88,6 +89,7 @@ func (b *BridgeState) SetEntityID(id uint64) {
 
 // PortState represents a port configuration in the cluster-replicated state.
 // This type is stored in QuicBaaS at path: /sdn/ports/{id}
+// System-tenant record: SDN cluster state is infrastructure, stored and read only through the platform's own storage client; it carries no tenant field and no caller's tenant selects it.
 type PortState struct {
 	// ID is the unique identifier for this port (UUID from OVS)
 	ID string `json:"id"`
@@ -172,6 +174,7 @@ func (p *PortState) SetEntityID(id uint64) {
 
 // FlowState represents an OpenFlow rule in the cluster-replicated state.
 // This type is stored in QuicBaaS at path: /sdn/flows/{bridge}/{id}
+// System-tenant record: SDN cluster state is infrastructure, stored and read only through the platform's own storage client; it carries no tenant field and no caller's tenant selects it.
 type FlowState struct {
 	// ID is the unique identifier for this flow
 	ID string `json:"id"`
@@ -399,6 +402,7 @@ const (
 
 // VLANState represents a VLAN configuration in the cluster-replicated state.
 // This type is stored in QuicBaaS at path: /sdn/vlans/{id}
+// System-tenant record: SDN cluster state is infrastructure, stored and read only through the platform's own storage client; it carries no tenant field and no caller's tenant selects it.
 type VLANState struct {
 	// ID is the VLAN ID (1-4094)
 	ID uint16 `json:"id"`

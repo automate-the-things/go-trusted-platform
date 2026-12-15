@@ -1,5 +1,7 @@
 # UI route audit: every call the web UI makes, checked against the server
 
+> The web console (`web/`, `public_html/`, `test/integration/web/`) and the desktop frontend (`cmd/platformctl/frontend/`) moved to the trusted-platform-console repository (#3124); paths and make targets for them in this file refer to that repository.
+
 Issue #2032, epic #1665 (ruling 972 wave 1). `docs/ui/coverage-matrix.md` maps backend operations to pages; this file goes the other way: every REST path or SDK method that `web/src` calls, and whether the daemon serves it.
 
 Every area below is registered only when its backend server is non-nil (for example `gatewayRoutes`, `pkg/webservice/v1/router.go:723`). Each such area was checked against `configs/platform/templates/single-node/default.yaml`; rows whose backend is off under that config are marked `not-configured`.
@@ -17,7 +19,7 @@ Counted with Serena `search_for_pattern` over `web/src`, excluding `__tests__/`,
 
 - `\bfetch\(`: 38 matches. One is a comment (`(d)/tpm/nvram/page.tsx:112`), so there are **37 fetch call sites**, all listed in table B. Two of them are wrappers that send several paths (`app/auth/webauthn/page.tsx:98`, `utils/auth-factors-api.ts:75`). B lists each of those paths on its own row.
 - `apiClient\.`: **0 matches**.
-- SDK service calls: the web code takes a service from `useAttestation/useCA/useCompute/useDevice/useDNS/useGateway/useIAM/useIDevID/useKMS/useOverlay/usePlatform/usePXE/useSDN/useTenant/useTPM/useVPN/useVTPM` (`sdk/javascript/src/react/hooks/use-services.ts`) or from `usePlatformClient()`, and calls `<var>.<method>(`. That gives **178 distinct SDK methods** (table A, plus 3 NTP paths: 181 rows). Each appears once, and the caller column lists every call site. `hooks/use-ntp.ts` calls the NTP paths through `client.getApiClient()`.
+- SDK service calls: the web code takes a service from `useAttestation/useCA/useCompute/useDevice/useDNS/useGateway/useIAM/useIDevID/useKMS/useOverlay/usePlatform/usePXE/useSDN/useTenant/useTPM/useVPN/useVTPM` (`sdk/javascript/src/react/hooks/use-services.ts`) or from `usePlatformClient()`, and calls `<var>.<method>(`. That gives **182 distinct SDK methods** (table A, plus 3 NTP paths: 185 rows). Each appears once, and the caller column lists every call site. `hooks/use-ntp.ts` calls the NTP paths through `client.getApiClient()`.
 
 ## A. SDK service methods
 
@@ -63,6 +65,10 @@ Counted with Serena `search_for_pattern` over `web/src`, excluding `__tests__/`,
 | device.createProfile | profiles/page.tsx:278, (d)/provisioning/sessions/[sessionId]/session-detail-client.tsx:195 | device:322 | POST /device/profiles | g:399 | implemented |
 | device.deleteProfile | profiles/page.tsx:254 | device:355 | DELETE /device/profiles/{id} | g:9 | implemented |
 | device.getTemplate | (d)/devices/templates/[id]/template-detail-client.tsx:79, create-profile-client.tsx:60 | device:442 | GET /device/templates/{id} | g:134 | implemented |
+| device.updateTemplate | (d)/devices/templates/[id]/edit/edit-template-client.tsx:103 | device:529 | PUT /device/templates/{id} | g:620 | implemented |
+| device.findConfigForDevice | components/features/devices/device-config-lookup.tsx:68 | device:596 | GET /device/profiles/find-config | g:143 | implemented |
+| device.assignProfileToDevice | components/features/devices/device-profile-assign-dialog.tsx:63 | device:635 | POST /device/profiles/{id}/assign | g:439 | implemented |
+| device.unassignProfileFromDevice | (d)/devices/profiles/page.tsx:290 | device:649 | POST /device/profiles/{id}/unassign | g:440 | implemented |
 | device.deleteTemplate | template-detail-client.tsx:94 | device:465 | DELETE /device/templates/{id} | g:10 | implemented |
 | device.createProfileFromTemplate | create-profile-client.tsx:75, session-detail-client.tsx:161 | device:490 | POST /device/templates/{id}/create-profile | g:404 | implemented |
 | device.getProvisioningSession | session-detail-client.tsx:134 | device:591 | GET /provisioning/sessions/{id} | g:256 | implemented |
@@ -102,7 +108,7 @@ Counted with Serena `search_for_pattern` over `web/src`, excluding `__tests__/`,
 | iam.getApp | (d)/iam/apps/[clientId]/app-detail-client.tsx:41 | iam:503 | GET /iam/tenants/{t}/apps/{id} | g:175 | implemented |
 | iam.registerApp | (d)/iam/apps/new/page.tsx:37, tokens/page.tsx:96 | iam:493 | POST /iam/tenants/{t}/apps | g:435 | implemented |
 | iam.deleteApp | apps/page.tsx:89, 141, app-detail-client.tsx:49, tokens/page.tsx:140, 227 | iam:534 | DELETE /iam/tenants/{t}/apps/{id} | g:25 | implemented |
-| iam.rotateAppSecret | tokens/page.tsx:167 | iam:543 | POST /iam/tenants/{t}/apps/{id}/rotate-secret | - (server: `/rotate`, g:436) | **unimplemented** |
+| iam.rotateAppSecret | tokens/page.tsx:167 | iam:543 | POST /iam/tenants/{t}/apps/{id}/rotate | g:436 | implemented |
 | idevid.getIDevIDInfo | (d)/devices/idevid/[id]/idevid-detail-client.tsx:58, (d)/tpm/keys/page.tsx:224, (d)/tpm/status/page.tsx:139 | idevid:126 | GET /idevid/info | g:194 | implemented |
 | idevid.generateIDevID | idevid-detail-client.tsx:92, features/devices/idevid-form.tsx:92, idevid-table.tsx:57 | idevid:117 | POST /idevid/generate | g:452 | implemented |
 | idevid.deleteIDevID | idevid-detail-client.tsx:88, idevid-table.tsx:53 | idevid:144 | DELETE /idevid | g:34 | implemented |
@@ -257,10 +263,10 @@ Counted with Serena `search_for_pattern` over `web/src`, excluding `__tests__/`,
 
 ## Counts per status
 
-- Table A (181 rows: 178 SDK methods, 3 NTP paths): implemented 145, unimplemented 17, stubbed 7, not-configured 12 (9 overlay, 3 PXE).
+- Table A (181 rows: 178 SDK methods, 3 NTP paths): implemented 146, unimplemented 16, stubbed 7, not-configured 12 (9 overlay, 3 PXE).
 - Default-config basis: gateway (default.yaml:631), sdn (:571) and ntp (:420) are enabled; VPN registers always and has a store through the embedded quicBaaS (pkg/api/daemon/vpn_grpc_service.go:70); compute and vTPM depend on the host runtime, not a config key (pkg/daemon/commands/serve.go:857-863).
 - Table B (45 rows covering 37 fetch sites): implemented 35, unimplemented 9, stubbed 1, not-configured 0.
-- The stub pass changed no status, so these are the final totals: 181 + 45 = 226 rows, implemented 180, unimplemented 26, stubbed 8, not-configured 12.
+- The stub pass changed no status, so these are the final totals: 181 + 45 = 226 rows, implemented 181, unimplemented 25, stubbed 8, not-configured 12.
 
 ## Stub pass over the `implemented` rows
 
@@ -274,38 +280,37 @@ Each `implemented` row was checked for a handler that answers fixed data, `codes
 
 1. `ca.downloadCertificatePEM`: GET /ca/certificates/{serial}/download has no route.
 2. `iam.assignRole`: the SDK posts the role in the body; the server serves only `.../users/{id}/roles/{role}`.
-3. `iam.rotateAppSecret`: the SDK calls `/rotate-secret`; the server serves `/rotate`.
-4. `kms.exportKey`: /kms/keys/{id}/export has no route.
-5. `kms.encrypt`: the server needs `/kms/encrypt/{name}`.
-6. `kms.decrypt`: the server needs `/kms/decrypt/{name}`.
-7. `kms.sign`: the server needs `/kms/sign/{name}`.
-8. `kms.verify`: the server needs `/kms/verify/{name}`.
-9. `sdn.deleteFlow`: the SDK calls a per-bridge flow path; the server serves only DELETE /sdn/flows.
-10. `sdn.deleteVLAN`: no DELETE route for VLANs.
-11. `quicBaaSBackup.list`: stubbed.
-12. `quicBaaSBackup.create`: stubbed.
-13. `quicBaaSBackup.delete`: unimplemented.
-14. `quicBaaSBackup.restore`: unimplemented.
-15. `quicBaaSObjectStorageAdmin.listBuckets`: stubbed.
-16. `quicBaaSObjectStorageAdmin.createBucket`: stubbed.
-17. `quicBaaSObjectStorageAdmin.deleteBucket`: stubbed.
-18. `quicBaaSObjectStorage.listObjects`: stubbed.
-19. `quicBaaSObjectStorage.putObject`: unimplemented.
-20. `quicBaaSObjectStorage.getObject`: unimplemented.
-21. `quicBaaSObjectStorage.deleteObject`: stubbed.
-22. `quicBaaSTimeSeries.query`: unimplemented.
-23. `quicBaaSTimeSeries.aggregate`: unimplemented.
-24. `quicBaaSTimeSeries.deleteRange`: unimplemented.
-25. `app/admin/tenant/page.tsx:45` GET /api/v1/tenant: unimplemented.
-26. `add-factor-wizard.tsx:255` mTLS issue-cert: unimplemented.
-27. `add-factor-wizard.tsx:394` /webauthn/register/begin: wrong path, unimplemented.
-28. `auth-factors-api` GET /users/{id}/factors: stubbed.
-29. `auth-factors-api` POST /users/{id}/factors: unimplemented.
-30. `auth-factors-api` DELETE /users/{id}/factors/{fid}: unimplemented.
-31. `auth-factors-api` PUT /users/{id}/factors/{fid}/rotate: unimplemented.
-32. `auth-factors-api` PATCH /users/{id}/factors/{fid}/label: unimplemented.
-33. `auth-factors-api` PUT /tenants/{t}/security/mfa-policy: unimplemented.
-34. `auth-factors-api` HEAD /auth/mtls/probe: unimplemented.
+3. `kms.exportKey`: /kms/keys/{id}/export has no route.
+4. `kms.encrypt`: the server needs `/kms/encrypt/{name}`.
+5. `kms.decrypt`: the server needs `/kms/decrypt/{name}`.
+6. `kms.sign`: the server needs `/kms/sign/{name}`.
+7. `kms.verify`: the server needs `/kms/verify/{name}`.
+8. `sdn.deleteFlow`: the SDK calls a per-bridge flow path; the server serves only DELETE /sdn/flows.
+9. `sdn.deleteVLAN`: no DELETE route for VLANs.
+10. `quicBaaSBackup.list`: stubbed.
+11. `quicBaaSBackup.create`: stubbed.
+12. `quicBaaSBackup.delete`: unimplemented.
+13. `quicBaaSBackup.restore`: unimplemented.
+14. `quicBaaSObjectStorageAdmin.listBuckets`: stubbed.
+15. `quicBaaSObjectStorageAdmin.createBucket`: stubbed.
+16. `quicBaaSObjectStorageAdmin.deleteBucket`: stubbed.
+17. `quicBaaSObjectStorage.listObjects`: stubbed.
+18. `quicBaaSObjectStorage.putObject`: unimplemented.
+19. `quicBaaSObjectStorage.getObject`: unimplemented.
+20. `quicBaaSObjectStorage.deleteObject`: stubbed.
+21. `quicBaaSTimeSeries.query`: unimplemented.
+22. `quicBaaSTimeSeries.aggregate`: unimplemented.
+23. `quicBaaSTimeSeries.deleteRange`: unimplemented.
+24. `app/admin/tenant/page.tsx:45` GET /api/v1/tenant: unimplemented.
+25. `add-factor-wizard.tsx:255` mTLS issue-cert: unimplemented.
+26. `add-factor-wizard.tsx:394` /webauthn/register/begin: wrong path, unimplemented.
+27. `auth-factors-api` GET /users/{id}/factors: stubbed.
+28. `auth-factors-api` POST /users/{id}/factors: unimplemented.
+29. `auth-factors-api` DELETE /users/{id}/factors/{fid}: unimplemented.
+30. `auth-factors-api` PUT /users/{id}/factors/{fid}/rotate: unimplemented.
+31. `auth-factors-api` PATCH /users/{id}/factors/{fid}/label: unimplemented.
+32. `auth-factors-api` PUT /tenants/{t}/security/mfa-policy: unimplemented.
+33. `auth-factors-api` HEAD /auth/mtls/probe: unimplemented.
 
 ## Remaining
 

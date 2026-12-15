@@ -15,8 +15,6 @@ package bmc
 
 import (
 	"context"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
 // Privilege represents a BMC user privilege level.
@@ -98,7 +96,7 @@ type User struct {
 
 // UserManager exposes BMC account lifecycle operations.
 //
-// Implementations must accept a *memguard.MemoryEnclave for any password material;
+// Implementations must accept a Secret for any password material;
 // raw strings or []byte passwords are not part of the public API to keep
 // credentials inside locked memory across the call boundary.
 type UserManager interface {
@@ -110,14 +108,21 @@ type UserManager interface {
 	// responsible for choosing an unused slot (typically by inspecting
 	// ListUsers first). password may be nil for a name-only entry, but
 	// most BMCs reject empty-password users.
-	CreateUser(ctx context.Context, u User, password *memguard.MemoryEnclave) error
+	CreateUser(ctx context.Context, u User, password Secret) error
 
-	// SetUserPassword changes the password of an existing user slot.
-	SetUserPassword(ctx context.Context, slot uint8, password *memguard.MemoryEnclave) error
+	// SetUserPassword changes the password of an existing user slot; it
+	// does not change whether the account is enabled.
+	SetUserPassword(ctx context.Context, slot uint8, password Secret) error
 
 	// SetUserPrivilege updates the channel privilege and enabled state of
 	// an existing user slot.
 	SetUserPrivilege(ctx context.Context, slot, channel uint8, priv Privilege) error
+
+	// SetUserEnabled enables or disables an existing user slot. It changes
+	// only the enabled state: the password, privilege and channel access
+	// stay as they were. On IPMI this is Set User Password op 01b/00b with
+	// no password bytes; on Redfish it PATCHes the account's Enabled field.
+	SetUserEnabled(ctx context.Context, slot uint8, enabled bool) error
 
 	// DeleteUser removes a user slot. On IPMI this clears the username
 	// and disables the slot; on Redfish this DELETEs the account resource.
