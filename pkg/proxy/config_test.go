@@ -18,8 +18,8 @@ func validConfig() Config {
 			{ID: "web", Hosts: []string{"*"}, PathPrefix: "/", PoolID: "pool-b", Auth: AuthRequirements{Mode: AuthModePublic}},
 		},
 		Pools: []BackendPoolConfig{
-			{ID: "pool-a", Backends: []BackendConfig{{URL: "https://10.0.0.1:8443", Weight: 1}}},
-			{ID: "pool-b", Backends: []BackendConfig{{URL: "http://10.0.0.2:8080"}}, Balancer: BalancerRoundRobin},
+			{ID: "pool-a", Backends: []BackendConfig{{URL: "https://192.0.2.1:8443", Weight: 1}}},
+			{ID: "pool-b", Backends: []BackendConfig{{URL: "http://192.0.2.2:8080"}}, Balancer: BalancerRoundRobin},
 		},
 	}
 }
@@ -51,7 +51,7 @@ func TestConfigValidate(t *testing.T) {
 		{"no backends", func(c *Config) { c.Pools[0].Backends = nil }, ErrNoBackends},
 		{"backend url unparsable", func(c *Config) { c.Pools[0].Backends[0].URL = "://bad" }, ErrInvalidBackendURL},
 		{"backend url no host", func(c *Config) { c.Pools[0].Backends[0].URL = "http://" }, ErrInvalidBackendURL},
-		{"backend scheme ftp", func(c *Config) { c.Pools[0].Backends[0].URL = "ftp://10.0.0.1" }, ErrInvalidBackendScheme},
+		{"backend scheme ftp", func(c *Config) { c.Pools[0].Backends[0].URL = "ftp://192.0.2.1" }, ErrInvalidBackendScheme},
 		{"backend scheme unix", func(c *Config) { c.Pools[0].Backends[0].URL = "unix:///run/x.sock" }, ErrInvalidBackendURL},
 		{"negative backend weight", func(c *Config) { c.Pools[0].Backends[0].Weight = -1 }, ErrInvalidBackendWeight},
 		{"unknown balancer", func(c *Config) { c.Pools[0].Balancer = "least-conn" }, ErrUnknownBalancer},

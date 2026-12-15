@@ -1719,7 +1719,11 @@ type BMCEnrollRequest struct {
 	// DnsRegister overrides the profile's enrollment.dns_register flag.
 	DnsRegister *bool `protobuf:"varint,4,opt,name=dns_register,json=dnsRegister,proto3,oneof" json:"dns_register,omitempty"`
 	// DanePublish overrides the profile's enrollment.dane_publish flag.
-	DanePublish   *bool `protobuf:"varint,5,opt,name=dane_publish,json=danePublish,proto3,oneof" json:"dane_publish,omitempty"`
+	DanePublish *bool `protobuf:"varint,5,opt,name=dane_publish,json=danePublish,proto3,oneof" json:"dane_publish,omitempty"`
+	// DeviceId names the device the enrollment is stamped on (profile_id
+	// names the BMC profile). Zero or absent, the device already enrolled at
+	// the profile's BMC host is re-enrolled; with none the enroll is refused.
+	DeviceId      uint64 `protobuf:"varint,6,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1787,6 +1791,13 @@ func (x *BMCEnrollRequest) GetDanePublish() bool {
 		return *x.DanePublish
 	}
 	return false
+}
+
+func (x *BMCEnrollRequest) GetDeviceId() uint64 {
+	if x != nil {
+		return x.DeviceId
+	}
+	return 0
 }
 
 // BMCFactoryCertMeta carries auditable metadata from the factory TLS certificate
@@ -3103,14 +3114,15 @@ const file_bmc_proto_rawDesc = "" +
 	"\bcert_pem\x18\x02 \x01(\fR\acertPem\x12\x17\n" +
 	"\akey_pem\x18\x03 \x01(\fR\x06keyPem\"<\n" +
 	" BMCReplaceWebCertificateResponse\x12\x18\n" +
-	"\amessage\x18\x01 \x01(\tR\amessage\"\xb3\x02\n" +
+	"\amessage\x18\x01 \x01(\tR\amessage\"\xd0\x02\n" +
 	"\x10BMCEnrollRequest\x12\x1d\n" +
 	"\n" +
 	"profile_id\x18\x01 \x01(\x04R\tprofileId\x124\n" +
 	"\x13replace_certificate\x18\x02 \x01(\bH\x00R\x12replaceCertificate\x88\x01\x01\x12,\n" +
 	"\x0frotate_password\x18\x03 \x01(\bH\x01R\x0erotatePassword\x88\x01\x01\x12&\n" +
 	"\fdns_register\x18\x04 \x01(\bH\x02R\vdnsRegister\x88\x01\x01\x12&\n" +
-	"\fdane_publish\x18\x05 \x01(\bH\x03R\vdanePublish\x88\x01\x01B\x16\n" +
+	"\fdane_publish\x18\x05 \x01(\bH\x03R\vdanePublish\x88\x01\x01\x12\x1b\n" +
+	"\tdevice_id\x18\x06 \x01(\x04R\bdeviceIdB\x16\n" +
 	"\x14_replace_certificateB\x12\n" +
 	"\x10_rotate_passwordB\x0f\n" +
 	"\r_dns_registerB\x0f\n" +

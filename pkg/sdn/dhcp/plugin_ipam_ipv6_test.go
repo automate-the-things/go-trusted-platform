@@ -38,7 +38,7 @@ func TestIPAMPlugin_GetRequestedIP_FallbackToIPv6(t *testing.T) {
 
 	opts := DHCPOptions{
 		SubnetMask: net.CIDRMask(24, 32),
-		Router:     netip.MustParseAddr("192.168.1.1"),
+		Router:     netip.MustParseAddr("192.0.2.1"),
 		LeaseTime:  time.Hour,
 	}
 
@@ -57,7 +57,7 @@ func TestIPAMPlugin_GetRequestedIP_FallbackToIPv6(t *testing.T) {
 			dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
 		)
 		discoverResp, _ := dhcpv4.NewReplyFromRequest(discoverReq)
-		discoverResp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		discoverResp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		offerResult, _ := handler(discoverReq, discoverResp)
 		require.NotNil(t, offerResult)
@@ -69,12 +69,12 @@ func TestIPAMPlugin_GetRequestedIP_FallbackToIPv6(t *testing.T) {
 			dhcpv4.WithHwAddr(mac),
 			dhcpv4.WithMessageType(dhcpv4.MessageTypeRequest),
 		)
-		// Set ciaddr to IPv4-mapped IPv6 form: ::ffff:192.168.1.x
+		// Set ciaddr to IPv4-mapped IPv6 form: ::ffff:192.0.2.x
 		ipv4Mapped := offeredIP.To16()
 		requestReq.ClientIPAddr = ipv4Mapped
 
 		requestResp, _ := dhcpv4.NewReplyFromRequest(requestReq)
-		requestResp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		requestResp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		result, stop := handler(requestReq, requestResp)
 		require.NotNil(t, result)
@@ -94,7 +94,7 @@ func TestIPAMPlugin_GetRequestedIP_InvalidOption50(t *testing.T) {
 
 	opts := DHCPOptions{
 		SubnetMask: net.CIDRMask(24, 32),
-		Router:     netip.MustParseAddr("192.168.1.1"),
+		Router:     netip.MustParseAddr("192.0.2.1"),
 		LeaseTime:  time.Hour,
 	}
 
@@ -115,7 +115,7 @@ func TestIPAMPlugin_GetRequestedIP_InvalidOption50(t *testing.T) {
 		req.UpdateOption(dhcpv4.OptGeneric(dhcpv4.OptionRequestedIPAddress, []byte{0, 0, 0, 0}))
 
 		resp, _ := dhcpv4.NewReplyFromRequest(req)
-		resp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		resp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		result, stop := handler(req, resp)
 		require.NotNil(t, result)
@@ -133,7 +133,7 @@ func TestIPAMPlugin_GetRequestedIP_InvalidOption50(t *testing.T) {
 			dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
 		)
 		discoverResp, _ := dhcpv4.NewReplyFromRequest(discoverReq)
-		discoverResp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		discoverResp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		offerResult, _ := handler(discoverReq, discoverResp)
 		require.NotNil(t, offerResult)
@@ -150,7 +150,7 @@ func TestIPAMPlugin_GetRequestedIP_InvalidOption50(t *testing.T) {
 		requestReq.ClientIPAddr = offeredIP
 
 		requestResp, _ := dhcpv4.NewReplyFromRequest(requestReq)
-		requestResp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		requestResp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		result, stop := handler(requestReq, requestResp)
 		require.NotNil(t, result)
@@ -169,7 +169,7 @@ func TestIPAMPlugin_HandleRelease_ReleaseError(t *testing.T) {
 	poolID := "test-pool"
 	opts := DHCPOptions{
 		SubnetMask: net.CIDRMask(24, 32),
-		Router:     netip.MustParseAddr("192.168.1.1"),
+		Router:     netip.MustParseAddr("192.0.2.1"),
 		LeaseTime:  time.Hour,
 	}
 
@@ -188,7 +188,7 @@ func TestIPAMPlugin_HandleRelease_ReleaseError(t *testing.T) {
 			dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
 		)
 		discoverResp, _ := dhcpv4.NewReplyFromRequest(discoverReq)
-		discoverResp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		discoverResp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		offerResult, _ := handler(discoverReq, discoverResp)
 		require.NotNil(t, offerResult)
