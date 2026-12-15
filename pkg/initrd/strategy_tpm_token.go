@@ -54,6 +54,14 @@ type TPMTokenStrategy struct {
 	// (deleteInsecureUpgradeSeals, strategy_tpm_pcr.go), so the token
 	// strategy stands aside while they exist (#1692).
 	upgradeSealsPending func() bool
+	// espRoot is the ESP mount point the two guards above read. mountESP
+	// mounts the ESP read-only when boot has not (reporting whether it
+	// already was) and unmountESP undoes a mount the guard made, so the
+	// guards read the seal files on the ESP itself, never on a bare mount
+	// point (#3213).
+	espRoot    string
+	mountESP   func() (alreadyMounted bool, err error)
+	unmountESP func()
 	// extendPCR restores the runtime platform-PCR state that enrolment
 	// sealed against, before any token is unsealed.
 	extendPCR func(ctx context.Context) error
@@ -77,34 +85,68 @@ func NewTPMTokenStrategy(platform *Platform, logger *logging.Logger) *TPMTokenSt
 		// 0: ahead of TPM-PCR (1). The token is what SDK enrolment wrote
 		// under the PCR policy, so it is the current enrolment when present;
 		// without a token CanUnlock is false and TPM-PCR (ESP) runs next.
-		priority:            0,
-		sealPending:         firstbootSealPending,
-		upgradeSealsPending: upgradeSealsOnESP,
+		priority: 0,
+		espRoot:  pcrEfiMountPoint,
 	}
+	// The ESP is mounted the way TPM-PCR mounts it (TPMPCRStrategy.CanUnlock).
+	esp := &TPMPCRStrategy{platform: platform, logger: logger}
+	s.mountESP = func() (bool, error) {
+		if platform == nil || platform.Config == nil {
+			return false, &MessageError{Msg: "no platform configuration to find the ESP"}
+		}
+		return esp.ensureEFIMounted()
+	}
+	s.unmountESP = esp.unmountEFI
+	s.sealPending = s.firstbootSealPending
+	s.upgradeSealsPending = s.upgradeSealsOnESP
 	s.extendPCR = func(ctx context.Context) error {
 		return extendPlatformPCRWith(ctx, s.platform, s.logger)
 	}
 	return s
 }
 
+// installerKeyPath is the installer container's key while it is mounted.
+const installerKeyPath = "/mnt/installer/luks-key.bin"
+
 // firstbootSealPending is true while the installer container is still on
 // the ESP or mounted: the firstboot seal has not been proven by a TPM-PCR
 // unlock yet.
-func firstbootSealPending() bool {
-	for _, p := range []string{
-		filepath.Join(pcrEfiMountPoint, "tpm2", "installer.luks"),
-		"/mnt/installer/luks-key.bin",
-	} {
-		if _, err := os.Stat(p); err == nil {
-			return true
-		}
+func (s *TPMTokenStrategy) firstbootSealPending() bool {
+	if _, err := os.Stat(installerKeyPath); err == nil {
+		return true
 	}
-	return false
+	return s.onESP(firstbootSealUnder)
+}
+
+// firstbootSealUnder reports whether the installer container is on the ESP
+// mounted at root.
+func firstbootSealUnder(root string) bool {
+	_, err := os.Stat(filepath.Join(root, "tpm2", "installer.luks"))
+	return err == nil
 }
 
 // upgradeSealsOnESP reports whether the insecure upgrade seals are still on
-// the mounted ESP.
-func upgradeSealsOnESP() bool { return upgradeSealsUnder(pcrEfiMountPoint) }
+// the ESP.
+func (s *TPMTokenStrategy) upgradeSealsOnESP() bool { return s.onESP(upgradeSealsUnder) }
+
+// onESP runs check on the ESP: it mounts the ESP read-only first when boot
+// has not, and unmounts what it mounted. When the ESP cannot be mounted,
+// check reads espRoot as it is and its answer stands: TPM-PCR, the only
+// strategy that removes the ESP seals, needs the same mount
+// (TPMPCRStrategy.CanUnlock), so standing aside would not let it run and
+// would only drop the boot to a passphrase prompt.
+func (s *TPMTokenStrategy) onESP(check func(root string) bool) bool {
+	if s.mountESP != nil {
+		already, err := s.mountESP()
+		switch {
+		case err != nil:
+			s.logger.Warnf("TPM token: cannot mount the ESP to check its seals: %v", err)
+		case !already && s.unmountESP != nil:
+			defer s.unmountESP()
+		}
+	}
+	return check(s.espRoot)
+}
 
 // upgradeSealsUnder reports whether either upgrade seal file exists under root.
 func upgradeSealsUnder(root string) bool {

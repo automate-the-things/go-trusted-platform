@@ -332,6 +332,143 @@ func TestTPMTokenStrategy_StandsAsideWhileUpgradeSealsPresent(t *testing.T) {
 	}
 }
 
+// fakeESP is an ESP that holds files only while mounted: mount writes
+// them under root, unmount removes them, as a real vfat mount over an
+// empty mount point does.
+type fakeESP struct {
+	t        *testing.T
+	root     string
+	files    []string
+	mounted  bool
+	mounts   int
+	unmounts int
+	err      error
+}
+
+func (e *fakeESP) mount() (bool, error) {
+	if e.err != nil {
+		return false, e.err
+	}
+	if e.mounted {
+		return true, nil
+	}
+	for _, name := range e.files {
+		p := filepath.Join(e.root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			e.t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.WriteFile(p, []byte("seal"), 0o600); err != nil {
+			e.t.Fatalf("WriteFile: %v", err)
+		}
+	}
+	e.mounted = true
+	e.mounts++
+	return false, nil
+}
+
+func (e *fakeESP) unmount() {
+	for _, name := range e.files {
+		_ = os.Remove(filepath.Join(e.root, name))
+	}
+	e.mounted = false
+	e.unmounts++
+}
+
+// tokenStrategyOnESP is the default strategy over a token header, with its
+// ESP guards reading esp.
+func tokenStrategyOnESP(t *testing.T, esp *fakeESP) (*TPMTokenStrategy, *fakeTokenUnsealer) {
+	t.Helper()
+	platform, _ := tpmTokenPlatform(map[int]*luks.Token{
+		2: {Type: "systemd-tpm2", Keyslots: []string{"4"}, TPM2Blob: "c2VhbGVk"},
+	})
+	s := NewTPMTokenStrategy(platform, logging.DefaultLogger())
+	fake := &fakeTokenUnsealer{passphrase: []byte("sealed-pass")}
+	s.unsealer = fake
+	s.espRoot = esp.root
+	s.mountESP = esp.mount
+	s.unmountESP = esp.unmount
+	return s, fake
+}
+
+// Review #3213: with the ESP not yet mounted, the guards mount it and find
+// the upgrade seals there, so TPM-PCR wins and runs their cleanup.
+func TestTPMTokenStrategy_MountsTheESPToFindUpgradeSeals(t *testing.T) {
+	for _, name := range []string{pcrUpgradePublicFile, pcrUpgradePrivateFile} {
+		t.Run(filepath.Base(name), func(t *testing.T) {
+			esp := &fakeESP{t: t, root: t.TempDir(), files: []string{name}}
+			s, fake := tokenStrategyOnESP(t, esp)
+
+			if upgradeSealsUnder(esp.root) {
+				t.Fatal("the unmounted ESP mount point already holds the seal")
+			}
+			pcr := &tpmPCRStandIn{}
+			marker := t.TempDir() + "/unlock-strategy"
+			chain := NewStrategyChain(logging.DefaultLogger())
+			chain.SetMarkerPath(marker)
+			chain.Add(s)
+			chain.Add(pcr)
+			if err := chain.Execute(context.Background(), tpmTokenVolume()); err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			if !pcr.unlocked || fake.calls != 0 {
+				t.Fatalf("TPM-PCR unlocked = %v, token unseals = %d; want TPM-PCR to win", pcr.unlocked, fake.calls)
+			}
+			if esp.mounts == 0 || esp.mounts != esp.unmounts || esp.mounted {
+				t.Fatalf("ESP mounts = %d, unmounts = %d, mounted = %v; want each guard mount undone", esp.mounts, esp.unmounts, esp.mounted)
+			}
+		})
+	}
+}
+
+// The firstboot installer container on the unmounted ESP is found the same
+// way.
+func TestTPMTokenStrategy_MountsTheESPToFindTheFirstbootSeal(t *testing.T) {
+	esp := &fakeESP{t: t, root: t.TempDir(), files: []string{filepath.Join("tpm2", "installer.luks")}}
+	s, _ := tokenStrategyOnESP(t, esp)
+	if s.CanUnlock(context.Background(), tpmTokenVolume()) {
+		t.Fatal("CanUnlock = true with installer.luks on the unmounted ESP")
+	}
+	if esp.mounts == 0 || esp.mounted {
+		t.Fatalf("ESP mounts = %d, mounted = %v; want the guard to mount and unmount it", esp.mounts, esp.mounted)
+	}
+}
+
+// An ESP boot already mounted is read in place and left mounted; an ESP
+// without seals lets the token win.
+func TestTPMTokenStrategy_ESPGuards(t *testing.T) {
+	t.Run("already mounted", func(t *testing.T) {
+		esp := &fakeESP{t: t, root: t.TempDir(), files: []string{pcrUpgradePublicFile}}
+		if _, err := esp.mount(); err != nil {
+			t.Fatal(err)
+		}
+		s, _ := tokenStrategyOnESP(t, esp)
+		if s.CanUnlock(context.Background(), tpmTokenVolume()) {
+			t.Fatal("CanUnlock = true with upgrade seals on the mounted ESP")
+		}
+		if !esp.mounted || esp.unmounts != 0 {
+			t.Fatalf("mounted = %v, unmounts = %d; want boot's mount left in place", esp.mounted, esp.unmounts)
+		}
+	})
+	t.Run("no seals", func(t *testing.T) {
+		esp := &fakeESP{t: t, root: t.TempDir()}
+		s, _ := tokenStrategyOnESP(t, esp)
+		if !s.CanUnlock(context.Background(), tpmTokenVolume()) {
+			t.Fatal("CanUnlock = false on an ESP without seals")
+		}
+		if esp.mounts == 0 || esp.mounted {
+			t.Fatalf("ESP mounts = %d, mounted = %v; want the ESP checked and unmounted", esp.mounts, esp.mounted)
+		}
+	})
+	t.Run("mount fails", func(t *testing.T) {
+		// TPM-PCR cannot mount it either, so no cleanup is pre-empted.
+		esp := &fakeESP{t: t, root: t.TempDir(), err: errors.New("no EFI partition found")}
+		s, _ := tokenStrategyOnESP(t, esp)
+		if !s.CanUnlock(context.Background(), tpmTokenVolume()) {
+			t.Fatal("CanUnlock = false when the ESP cannot be mounted")
+		}
+	})
+}
+
 func TestUpgradeSealsUnder(t *testing.T) {
 	writeSeal := func(t *testing.T, root, name string) {
 		t.Helper()
