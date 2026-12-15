@@ -139,7 +139,12 @@ ENV GOTOOLCHAIN=local \
 # default applies only to a build that passes nothing. A new key rebuilds this
 # layer and, through FROM base-os, every apt layer of toolchain and integration.
 ARG APT_REFRESH=2026-10-22
-RUN set -eu; \
+# APT_PROXY: the apt cache (an apt-cacher-ng URL) the apt-get RUNs below go
+# through when it is set: each RUN writes it to an apt.conf.d file and removes
+# it again, so the image keeps no proxy (#2859).
+ARG APT_PROXY
+RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    set -eu; \
     echo "apt refresh: ${APT_REFRESH}"; \
     apt-get update; \
     apt-get upgrade -y; \
@@ -149,7 +154,8 @@ RUN set -eu; \
     rm -rf /var/lib/apt/lists/*; \
     groupadd -g 10001 dev; \
     useradd -m -u 10001 -g dev -d /home/dev dev; \
-    install -d -m 0755 -o 10001 -g 10001 /src
+    install -d -m 0755 -o 10001 -g 10001 /src \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 # Open the (empty) build cache for writing to any uid. /gomodcache is only an
 # empty mount point here: base copies the verified module cache into it, and a
 # toolchain container gets it as a read-only volume (scripts/in-toolchain-image.sh
@@ -200,11 +206,17 @@ ENV HOME=/tmp \
     GOTMPDIR=/gocache \
     TMPDIR=/var/tmp \
     TRIVY_CACHE_DIR=/gocache/trivy
-RUN set -eu; \
+# APT_PROXY: the apt cache (an apt-cacher-ng URL) the apt-get RUNs below go
+# through when it is set: each RUN writes it to an apt.conf.d file and removes
+# it again, so the image keeps no proxy (#2859).
+ARG APT_PROXY
+RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends bash curl jq shellcheck; \
     rm -rf /var/lib/apt/lists/*; \
-    git config --system --add safe.directory '*'
+    git config --system --add safe.directory '*' \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 COPY --from=tools /out/ /usr/local/bin/
 WORKDIR /src
 USER dev:dev
@@ -222,24 +234,33 @@ ARG TARGETARCH
 ARG APK_INDEX_SUM
 SHELL ["/bin/bash", "-c"]
 
+# APT_PROXY: the apt cache (an apt-cacher-ng URL) the apt-get RUNs below go
+# through when it is set: each RUN writes it to an apt.conf.d file and removes
+# it again, so the image keeps no proxy (#2859).
+ARG APT_PROXY
 # Networking and process tools the suites and the entrypoint call. Every
 # package in this stage is one a suite, the runner or a Makefile target run
 # here calls: each one more is attack surface the trivy image gate scans (#933).
-RUN apt-get update && apt-get install -y \
+RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    apt-get update && apt-get install -y \
     curl jq \
     iproute2 iputils-ping dnsutils netcat-openbsd \
     procps psmisc \
     sudo \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
 # chrony for the ntp suite: platformd renders chrony.conf from the
 # integration config's ntp: section and drives chronyc against the chronyd
 # the runner starts on it (run-integration-tests.sh start_chronyd).
-RUN apt-get update && apt-get install -y chrony \
-    && rm -rf /var/lib/apt/lists/*
+RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    apt-get update && apt-get install -y chrony \
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
 # TPM 2.0 software stack and swtpm (software TPM).
-RUN apt-get update && apt-get install -y \
+RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    apt-get update && apt-get install -y \
     tpm2-tools \
     libtss2-dev \
     libtss2-esys-3.0.2-0 \
@@ -256,10 +277,12 @@ RUN apt-get update && apt-get install -y \
     swtpm-tools \
     libtpms0 \
     libtpm2-pkcs11-1 \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
 # PKCS#11, HSM and smart card tooling; FIDO2 tooling.
-RUN apt-get update && apt-get install -y \
+RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    apt-get update && apt-get install -y \
     opensc \
     opensc-pkcs11 \
     libsofthsm2 \
@@ -269,22 +292,26 @@ RUN apt-get update && apt-get install -y \
     libu2f-udev \
     libfido2-dev \
     fido2-tools \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
 # QEMU and OVMF for the VM-based suites. busybox-static populates the minimal
 # initramfs the Secure Boot FIPS-kernel insmod-rejection test uses
 # (test/integration/secureboot).
-RUN apt-get update && apt-get install -y \
+RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    apt-get update && apt-get install -y \
     qemu-system-x86 \
     qemu-utils \
     qemu-efi-aarch64 \
     qemu-system-arm \
     ovmf \
     busybox-static \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
 # Network virtualization and SDN tooling (Open vSwitch).
-RUN apt-get update && apt-get install -y \
+RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    apt-get update && apt-get install -y \
     openvswitch-switch \
     openvswitch-common \
     iptables \
@@ -296,11 +323,13 @@ RUN apt-get update && apt-get install -y \
       /var/log/openvswitch \
       /etc/openvswitch \
       /usr/local/var/run/openvswitch \
-      /usr/local/var/log/openvswitch
+      /usr/local/var/log/openvswitch \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
 # ISO building, initramfs and archive tools; LUKS2 for the suites that create
 # loopback-backed LUKS2 containers.
-RUN apt-get update && apt-get install -y \
+RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    apt-get update && apt-get install -y \
     xorriso \
     grub-efi-amd64-bin \
     grub-common \
@@ -311,7 +340,8 @@ RUN apt-get update && apt-get install -y \
     p7zip-full \
     cryptsetup \
     cryptsetup-bin \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
 # Node.js, for the web console and its Playwright suite (test/integration/web):
 # the official release archive pinned in scripts/tool-pins.sh, checked against
@@ -336,7 +366,8 @@ RUN set -eu; \
 
 # Playwright browser runtime libraries and fonts. The suite runs headless, so
 # no X server.
-RUN apt-get update && apt-get install -y \
+RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    apt-get update && apt-get install -y \
     libnss3 \
     libnspr4 \
     libatk1.0-0 \
@@ -360,7 +391,8 @@ RUN apt-get update && apt-get install -y \
     libvpx7 \
     libopus0 \
     libharfbuzz0b \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=0

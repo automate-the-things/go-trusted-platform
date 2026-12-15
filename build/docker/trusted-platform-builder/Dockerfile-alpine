@@ -38,6 +38,10 @@ RUN apk update && \
         npm \
         openssl-libs-static
 
+# NPM_CONFIG_REGISTRY: the registry npm ci and npm install use (npm reads it
+# from the environment); the Makefile passes the caller's registry cache when
+# it is set (#2859).
+ARG NPM_CONFIG_REGISTRY=https://registry.npmjs.org/
 RUN npm install --global yarn
 
 RUN go version
