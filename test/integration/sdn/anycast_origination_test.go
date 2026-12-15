@@ -18,6 +18,7 @@ package sdn
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/binary"
 	"errors"
 	"io"
 	"log/slog"
@@ -64,9 +65,9 @@ const (
 	// the UPDATE's trip to the upstream.
 	acWithdrawBound = 2*acInterval + acPropagateBound
 	// acRoundSlack is how late the runner may start a round.
-	acRoundSlack = acInterval / 2
-	acSessionBound  = 30 * time.Second
-	acPoll          = 25 * time.Millisecond
+	acRoundSlack   = acInterval / 2
+	acSessionBound = 30 * time.Second
+	acPoll         = 25 * time.Millisecond
 )
 
 var acPrefix = netip.MustParsePrefix("203.0.113.0/24")
@@ -161,37 +162,6 @@ func acSignPermit(priv ed25519.PrivateKey, notAfter time.Time) anycast.SignedPer
 	}, priv)
 }
 
-// acSpeakerSlot holds the gateway's current speaker; a restarted routing
-// child puts its new speaker in the slot, as gatewayd's supervisor does.
-type acSpeakerSlot struct {
-	mu      sync.Mutex
-	speaker *bgp.Speaker
-}
-
-func (s *acSpeakerSlot) current() *bgp.Speaker {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.speaker
-}
-
-func (s *acSpeakerSlot) set(sp *bgp.Speaker) {
-	s.mu.Lock()
-	s.speaker = sp
-	s.mu.Unlock()
-}
-
-func (s *acSpeakerSlot) AddPath(ctx context.Context, p *bgp.Path) error {
-	return s.current().AddPath(ctx, p)
-}
-
-func (s *acSpeakerSlot) DeletePath(ctx context.Context, p *bgp.Path) error {
-	return s.current().DeletePath(ctx, p)
-}
-
-func (s *acSpeakerSlot) GetRIB(ctx context.Context, family bgp.AddressFamily, rib bgp.RIBType) ([]*bgp.Path, error) {
-	return s.current().GetRIB(ctx, family, rib)
-}
-
 // acCountingRouter counts the owner's withdraws, and those the speaker
 // refused: the owner is the only author of a withdraw, so a withdraw it did
 // not issue shows here as zero.
@@ -213,17 +183,24 @@ func (r *acCountingRouter) Withdraw(ctx context.Context, prefix netip.Prefix) er
 // acGateway is one running gateway of the lab.
 type acGateway struct {
 	spec acGatewaySpec
-	port uint16
+	// port is the speaker's listener; peers dial dialPort, which is port
+	// unless a wire proxy stands in front of the gateway.
+	port     uint16
+	dialPort uint16
+	proxy    *acWireProxy
 	// mesh is the other gateway; dialsMesh makes this side open the
 	// session between them.
 	mesh      *acGateway
 	dialsMesh bool
-	slot      *acSpeakerSlot
+	// The routing child: its speaker and its anycast owner, both replaced
+	// when the child restarts.
 	server    bgp.BGPServerInterface
 	router    *acCountingRouter
+	owner     *anycast.Originator
+	stopOwner func()
+	mod       func(*anycast.Config, *anycast.Deps)
 	verdicts  *acVerdicts
 	check     *acCheck
-	owner     *anycast.Originator
 }
 
 type acLab struct {
@@ -231,18 +208,161 @@ type acLab struct {
 	a, b     *acGateway
 }
 
+// acLabOptions shapes the lab: modA adjusts gateway a's owner, and
+// wireProxyA puts a wire proxy between gateway a and both its peers.
+type acLabOptions struct {
+	modA       func(*anycast.Config, *anycast.Deps)
+	wireProxyA bool
+}
+
 // newAnycastLab starts the upstream and both gateways and waits until the
-// upstream holds the prefix from both. modA adjusts gateway a's owner.
-func newAnycastLab(t *testing.T, modA func(*anycast.Config, *anycast.Deps)) *acLab {
+// upstream holds the prefix from both.
+func newAnycastLab(t *testing.T, opts acLabOptions) *acLab {
 	t.Helper()
 	a := &acGateway{spec: acGatewayA, port: acFreePort(t, acGatewayA.address)}
 	b := &acGateway{spec: acGatewayB, port: acFreePort(t, acGatewayB.address)}
+	a.dialPort, b.dialPort = a.port, b.port
+	if opts.wireProxyA {
+		a.proxy = acStartWireProxy(t, a)
+		a.dialPort = a.proxy.port
+	}
 	a.mesh, b.mesh, b.dialsMesh = b, a, true
 	lab := &acLab{upstream: acStartUpstream(t, a, b), a: a, b: b}
-	acStartGateway(t, a, modA)
+	acStartGateway(t, a, opts.modA)
 	acStartGateway(t, b, nil)
 	lab.awaitAnnouncers(t, acSessionBound, a, b)
 	return lab
+}
+
+// acWireProxy stands between a gateway and its peers on the wire. It dials
+// the gateway from the address each peer dialed from, so the gateway sees
+// its configured neighbors; it counts the BGP messages the gateway sends,
+// NOTIFICATIONs apart; and sever closes every session's TCP connection the
+// way the kernel closes a killed process's sockets: with no BGP message.
+type acWireProxy struct {
+	port          uint16
+	target        string
+	mu            sync.Mutex
+	conns         map[net.Conn]struct{}
+	down          bool
+	messages      atomic.Int32
+	notifications atomic.Int32
+}
+
+// acBGPNotification is the BGP message type of a NOTIFICATION (RFC 4271).
+const acBGPNotification = 3
+
+func acStartWireProxy(t *testing.T, g *acGateway) *acWireProxy {
+	t.Helper()
+	listener, err := net.Listen("tcp", net.JoinHostPort(g.spec.address, "0"))
+	require.NoError(t, err)
+	p := &acWireProxy{
+		port:   uint16(listener.Addr().(*net.TCPAddr).Port),
+		target: net.JoinHostPort(g.spec.address, strconv.Itoa(int(g.port))),
+		conns:  map[net.Conn]struct{}{},
+	}
+	go func() {
+		for {
+			peer, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go p.relay(peer)
+		}
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		p.sever()
+	})
+	return p
+}
+
+func (p *acWireProxy) relay(peer net.Conn) {
+	from := peer.RemoteAddr().(*net.TCPAddr).IP
+	dialer := net.Dialer{LocalAddr: &net.TCPAddr{IP: from}, Timeout: time.Second}
+	gateway, err := dialer.Dial("tcp", p.target)
+	if err != nil {
+		_ = peer.Close()
+		return
+	}
+	if !p.track(peer, gateway) {
+		_ = peer.Close()
+		_ = gateway.Close()
+		return
+	}
+	go func() {
+		_, _ = io.Copy(gateway, peer)
+		p.drop(peer, gateway)
+	}()
+	go func() {
+		p.relayFromGateway(peer, gateway)
+		p.drop(peer, gateway)
+	}()
+}
+
+// relayFromGateway forwards the gateway's messages one at a time,
+// counting them.
+func (p *acWireProxy) relayFromGateway(peer, gateway net.Conn) {
+	header := make([]byte, 19)
+	for {
+		if _, err := io.ReadFull(gateway, header); err != nil {
+			return
+		}
+		length := int(binary.BigEndian.Uint16(header[16:18]))
+		if length < len(header) {
+			return
+		}
+		msg := make([]byte, length)
+		copy(msg, header)
+		if _, err := io.ReadFull(gateway, msg[len(header):]); err != nil {
+			return
+		}
+		p.messages.Add(1)
+		if header[18] == acBGPNotification {
+			p.notifications.Add(1)
+		}
+		if _, err := peer.Write(msg); err != nil {
+			return
+		}
+	}
+}
+
+func (p *acWireProxy) track(conns ...net.Conn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.down {
+		return false
+	}
+	for _, c := range conns {
+		p.conns[c] = struct{}{}
+	}
+	return true
+}
+
+func (p *acWireProxy) drop(conns ...net.Conn) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+		delete(p.conns, c)
+	}
+}
+
+// sever closes every relayed connection and refuses new ones until revive.
+func (p *acWireProxy) sever() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.down = true
+	for c := range p.conns {
+		_ = c.Close()
+		delete(p.conns, c)
+	}
+}
+
+func (p *acWireProxy) revive() {
+	p.mu.Lock()
+	p.down = false
+	p.mu.Unlock()
 }
 
 func acStartUpstream(t *testing.T, gateways ...*acGateway) bgp.BGPServerInterface {
@@ -258,7 +378,7 @@ func acStartUpstream(t *testing.T, gateways ...*acGateway) bgp.BGPServerInterfac
 	for _, g := range gateways {
 		require.NoError(t, srv.AddPeer(ctx, &api.AddPeerRequest{Peer: &api.Peer{
 			Conf:      &api.PeerConf{NeighborAddress: g.spec.address, PeerAsn: g.spec.asn},
-			Transport: &api.Transport{LocalAddress: acUpstreamAddress, RemotePort: uint32(g.port)},
+			Transport: &api.Transport{LocalAddress: acUpstreamAddress, RemotePort: uint32(g.dialPort)},
 			Timers:    &api.Timers{Config: &api.TimersConfig{ConnectRetry: 1}},
 			AfiSafis:  []*api.AfiSafi{{Config: &api.AfiSafiConfig{Family: ipv4, Enabled: true}}},
 		}}))
@@ -276,7 +396,7 @@ func acStartSpeaker(t *testing.T, g *acGateway) (*bgp.Speaker, bgp.BGPServerInte
 		BGPServerInterface: bgp.NewGoBGPServerAdapter(server.NewBgpServer()),
 		local:              g.spec.address,
 		remote:             g.mesh.spec.address,
-		remotePort:         uint32(g.mesh.port),
+		remotePort:         uint32(g.mesh.dialPort),
 	}
 	off := false
 	cfg := &bgp.BGPConfig{
@@ -326,16 +446,25 @@ func (m acMeshServer) AddPeer(ctx context.Context, req *api.AddPeerRequest) erro
 	return m.BGPServerInterface.AddPeer(ctx, req)
 }
 
-// acStartGateway starts the gateway's speaker and its anycast owner. The
-// owner runs until the test ends; ending it withdraws nothing.
+// acStartGateway starts the gateway's routing child. The verifier and the
+// health check stand outside the child and outlive its restarts.
 func acStartGateway(t *testing.T, g *acGateway, mod func(*anycast.Config, *anycast.Deps)) {
 	t.Helper()
-	sp, srv := acStartSpeaker(t, g)
-	g.slot = &acSpeakerSlot{speaker: sp}
-	g.server = srv
-	g.router = &acCountingRouter{Router: anycast.SpeakerRouter{Speaker: g.slot}}
 	g.verdicts = &acVerdicts{passed: true}
 	g.check = &acCheck{}
+	g.mod = mod
+	acStartRoutingChild(t, g)
+}
+
+// acStartRoutingChild starts the gateway's routing child as gatewayd does:
+// a fresh speaker and a fresh anycast owner on it, which counts its
+// withdraws on a fresh router. The owner runs until stopOwner or the end of
+// the test; ending it withdraws nothing.
+func acStartRoutingChild(t *testing.T, g *acGateway) {
+	t.Helper()
+	sp, srv := acStartSpeaker(t, g)
+	g.server = srv
+	g.router = &acCountingRouter{Router: anycast.SpeakerRouter{Speaker: sp}}
 	cfg := anycast.Config{
 		Prefix: acPrefix, OriginASN: g.spec.asn, DeviceID: g.spec.deviceID, Holder: g.spec.name,
 		Interval: acInterval, FailThreshold: acFailThreshold, PassThreshold: acPassThreshold,
@@ -345,12 +474,12 @@ func acStartGateway(t *testing.T, g *acGateway, mod func(*anycast.Config, *anyca
 	deps := anycast.Deps{
 		Router:     g.router,
 		Verdicts:   g.verdicts,
-		Announcers: anycast.SpeakerView{Speaker: g.slot, LocalASN: g.spec.asn},
+		Announcers: anycast.SpeakerView{Speaker: sp, LocalASN: g.spec.asn},
 		Checks:     []anycast.HealthCheck{g.check},
 		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
-	if mod != nil {
-		mod(&cfg, &deps)
+	if g.mod != nil {
+		g.mod(&cfg, &deps)
 	}
 	owner, err := anycast.NewOriginator(cfg, deps)
 	require.NoError(t, err)
@@ -361,10 +490,15 @@ func acStartGateway(t *testing.T, g *acGateway, mod func(*anycast.Config, *anyca
 		defer close(done)
 		_ = owner.Run(ctx)
 	}()
-	t.Cleanup(func() {
-		cancel()
-		<-done
-	})
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			cancel()
+			<-done
+		})
+	}
+	g.stopOwner = stop
+	t.Cleanup(stop)
 }
 
 // announcers returns the gateway addresses the upstream holds a path to
@@ -488,10 +622,10 @@ func (l *acLab) holdAnnouncers(t *testing.T, window time.Duration, g *acGateway)
 // withdraws within the configured time, the last announcer keeps
 // announcing, a Verifier outage that leaves the verdict stale withdraws the
 // prefix inside the grace window (last announcer included), and a crashed
-// speaker withdraws nothing by itself.
+// routing child withdraws nothing by itself.
 func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 	t.Run("failed verdict withdraws within the configured time", func(t *testing.T) {
-		lab := newAnycastLab(t, nil)
+		lab := newAnycastLab(t, acLabOptions{})
 		lab.a.verdicts.set(false)
 		lab.awaitAnnouncers(t, acWithdrawBound, lab.b)
 		require.False(t, lab.a.owner.Status().Announced)
@@ -506,10 +640,10 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 		// withdraw on.
 		permits := &acPermits{}
 		permits.set(acSignPermit(priv, time.Now().Add(time.Hour)))
-		lab := newAnycastLab(t, func(c *anycast.Config, d *anycast.Deps) {
+		lab := newAnycastLab(t, acLabOptions{modA: func(c *anycast.Config, d *anycast.Deps) {
 			c.PermitAuthorities = []ed25519.PublicKey{pub}
 			d.Permits = permits
-		})
+		}})
 		notAfter := time.Now().Add(time.Second)
 		permits.set(acSignPermit(priv, notAfter))
 		lab.holdAnnouncers(t, time.Until(notAfter)-2*acInterval, lab.a)
@@ -534,7 +668,7 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 	})
 
 	t.Run("the last announcer keeps announcing", func(t *testing.T) {
-		lab := newAnycastLab(t, nil)
+		lab := newAnycastLab(t, acLabOptions{})
 		lab.b.verdicts.set(false)
 		lab.awaitAnnouncers(t, acWithdrawBound, lab.a)
 
@@ -547,7 +681,7 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 	})
 
 	t.Run("a Verifier outage that leaves the verdict stale withdraws inside the grace window", func(t *testing.T) {
-		lab := newAnycastLab(t, nil)
+		lab := newAnycastLab(t, acLabOptions{})
 		// a is the last announcer, so only the stale verdict can withdraw it.
 		lab.b.verdicts.set(false)
 		lab.awaitAnnouncers(t, acWithdrawBound, lab.a)
@@ -574,22 +708,35 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 		lab.awaitAnnouncers(t, time.Until(st.WithdrawnAt.Add(acPropagateBound)))
 	})
 
-	t.Run("a crashed speaker withdraws nothing by itself", func(t *testing.T) {
-		lab := newAnycastLab(t, nil)
-		// Kill a's speaker the way a SIGKILL of the routing child does: the
-		// sessions close with no NOTIFICATION.
+	t.Run("a crashed routing child withdraws nothing by itself", func(t *testing.T) {
+		lab := newAnycastLab(t, acLabOptions{wireProxyA: true})
+		require.NotZero(t, lab.a.proxy.messages.Load(), "the wire proxy relayed nothing from gateway a")
+
+		// Kill a's routing child the way SIGKILL does: its owner and its
+		// speaker stop where they are and the kernel closes the child's TCP
+		// connections, so the peers see the transport drop with no
+		// NOTIFICATION and no withdrawal.
+		crashedOwner, crashedRouter := lab.a.owner, lab.a.router
+		lab.a.stopOwner()
+		lab.a.proxy.sever()
 		require.NoError(t, lab.a.server.StopBgp(context.Background(), &api.StopBgpRequest{}))
 		lab.awaitAnnouncers(t, acSessionBound, lab.b)
 		lab.holdAnnouncers(t, 5*acInterval, lab.b)
-		require.True(t, lab.a.owner.Status().Announced, "the owner gave up the prefix when its speaker crashed")
+		require.NotEqual(t, api.PeerState_SESSION_STATE_ESTABLISHED, lab.upstreamSession(t, lab.a).state,
+			"the upstream still holds a session with the crashed gateway")
+		require.True(t, crashedOwner.Status().Announced, "the owner gave up the prefix before its routing child crashed")
+		require.Zero(t, crashedRouter.withdraws.Load(), "the crashed gateway's owner withdrew")
+		require.Zero(t, lab.a.proxy.notifications.Load(), "the crashed gateway sent a NOTIFICATION")
 
-		// The routing child restarts: a fresh speaker on the same listener.
-		sp, srv := acStartSpeaker(t, lab.a)
-		lab.a.server = srv
-		lab.a.slot.set(sp)
+		// The routing child restarts as gatewayd restarts it: a fresh
+		// speaker on the same listener and a fresh owner on that speaker.
+		lab.a.proxy.revive()
+		acStartRoutingChild(t, lab.a)
 		lab.awaitAnnouncers(t, acSessionBound, lab.a, lab.b)
-		require.Equal(t, int32(0), lab.a.router.withdraws.Load(), "the crashed gateway's owner withdrew")
-		require.Equal(t, int32(0), lab.b.router.withdraws.Load(), "the other gateway withdrew")
+		require.NotSame(t, crashedOwner, lab.a.owner)
+		require.Zero(t, lab.a.router.withdraws.Load(), "the restarted gateway's owner withdrew")
+		require.Zero(t, lab.b.router.withdraws.Load(), "the other gateway withdrew")
+		require.Zero(t, lab.a.proxy.notifications.Load(), "gateway a sent a NOTIFICATION")
 	})
 }
 
