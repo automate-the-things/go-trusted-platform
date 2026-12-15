@@ -51,6 +51,16 @@ const (
 // not persisted inside the TPM itself.
 const DefaultLUKSTPMHandle = uint32(0x81000001)
 
+// DefaultSealPCRs is the PCR selection a TPM seal uses when the config sets
+// none (docs/SPEC.md installer row: the board config's seal-pcrs, default 7
+// and 11). Callers take a copy with SealPCRsDefault so nobody can change it.
+var DefaultSealPCRs = []uint{7, 11}
+
+// SealPCRsDefault returns a fresh copy of DefaultSealPCRs.
+func SealPCRsDefault() []uint {
+	return append([]uint(nil), DefaultSealPCRs...)
+}
+
 // DiskConfig defines disk partitioning and filesystem configuration
 type DiskConfig struct {
 	// Target disk device (e.g., /dev/sda, /dev/vda)
@@ -630,7 +640,8 @@ type Config struct {
 	Boot *BootConfig `yaml:"boot,omitempty" json:"boot,omitempty"`
 
 	// Environment specifies the platform environment (dev, preprod, prod, test)
-	// When set to "test", platformd skips external service checks like public IP detection
+	// It does not gate the public address lookup: platformd asks an outside
+	// service only when the platform public-ip-lookup key is true.
 	Environment string `yaml:"environment,omitempty" json:"environment,omitempty"`
 
 	// HardwareManufacturer is the Redfish System.Manufacturer string for the

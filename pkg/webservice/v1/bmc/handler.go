@@ -114,7 +114,8 @@ func (h *handler) parseSlot(r *http.Request) (uint8, error) {
 		return 0, ErrInvalidUserSlot{}
 	}
 	slot, err := strconv.ParseUint(slotStr, 10, 8)
-	if err != nil {
+	if err != nil || slot == 0 {
+		// No Redfish or IPMI account has ID 0.
 		return 0, ErrInvalidUserSlot{Slot: slotStr}
 	}
 	return uint8(slot), nil
@@ -143,7 +144,7 @@ func (h *handler) PowerAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req PowerActionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeSingleJSON(r.Body, &req); err != nil {
 		h.logger.Debug("bmc: failed to decode request body", slog.String("error", err.Error()))
 		h.responseWriter.Error400(w, r, ErrInvalidRequestBody{Reason: err.Error()})
 		return
@@ -295,6 +296,12 @@ func (h *handler) MountISO(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	spec := bmcpkg.MediaSpec{URL: req.ISOURL}
+	if err := spec.Validate(); err != nil {
+		h.responseWriter.Error400(w, r, ErrInvalidISOURL{URL: req.ISOURL, Reason: err.Error()})
+		return
+	}
+
 	if err := h.bmcService.MountISO(r.Context(), profileID, req.ISOURL); err != nil {
 		h.writeBMCError(w, r, profileID, "mount ISO", err)
 		return
@@ -428,6 +435,17 @@ func (h *handler) Provision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The workflow mounts the ISO asynchronously, after this handler has
+	// answered 201, so a URL the BMC cannot fetch must be refused here.
+	// An omitted iso_url stays optional (the workflow skips the mount).
+	if req.ISOURL != "" {
+		spec := bmcpkg.MediaSpec{URL: req.ISOURL}
+		if err := spec.Validate(); err != nil {
+			h.responseWriter.Error400(w, r, ErrInvalidRequestBody{Reason: "iso_url: " + err.Error()})
+			return
+		}
+	}
+
 	provReq := baremetal.ProvisionRequest{
 		ProfileID: profileID,
 		ISOURL:    req.ISOURL,
@@ -448,6 +466,11 @@ func (h *handler) Provision(w http.ResponseWriter, r *http.Request) {
 
 // ProvisionStatus returns the status of a provisioning workflow.
 // GET /api/v1/bmc/{profileID}/provision
+// ProvisioningConfigured reports whether a bare metal service is wired.
+func (h *handler) ProvisioningConfigured() bool {
+	return h.baremetalService != nil
+}
+
 func (h *handler) ProvisionStatus(w http.ResponseWriter, r *http.Request) {
 	h.logger.Debug("bmc: provision status request received")
 
@@ -695,6 +718,59 @@ func (h *handler) SetUserPassword(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// EnableUser turns on the BMC user in the given slot.
+// POST /api/v1/bmc/{profileID}/users/{slot}/enable
+func (h *handler) EnableUser(w http.ResponseWriter, r *http.Request) {
+	h.setUserEnabled(w, r, true)
+}
+
+// DisableUser turns off the BMC user in the given slot. The profile's own
+// connection account is refused.
+// POST /api/v1/bmc/{profileID}/users/{slot}/disable
+func (h *handler) DisableUser(w http.ResponseWriter, r *http.Request) {
+	h.setUserEnabled(w, r, false)
+}
+
+func (h *handler) setUserEnabled(w http.ResponseWriter, r *http.Request, enabled bool) {
+	op := "disable user"
+	if enabled {
+		op = "enable user"
+	}
+	h.logger.Debug("bmc: " + op + " request received")
+
+	profileID, err := h.parseProfileID(r)
+	if err != nil {
+		h.responseWriter.Error400(w, r, err)
+		return
+	}
+	// Profile IDs start at 1: zero is the caller's error, as gRPC answers
+	// InvalidArgument before the service runs.
+	if profileID == 0 {
+		h.responseWriter.Error400(w, r, errors.New("invalid profile ID: 0"))
+		return
+	}
+
+	slot, err := h.parseSlot(r)
+	if err != nil {
+		h.responseWriter.Error400(w, r, err)
+		return
+	}
+
+	if err := h.bmcService.SetUserEnabled(r.Context(), profileID, slot, enabled); err != nil {
+		h.writeBMCError(w, r, profileID, op, err)
+		return
+	}
+
+	h.logger.Info("bmc: user enabled state updated",
+		slog.Uint64("profile_id", profileID),
+		slog.Uint64("slot", uint64(slot)),
+		slog.Bool("enabled", enabled))
+
+	h.responseWriter.Success200(w, r, map[string]string{
+		"status": "ok",
+	})
+}
+
 // SetUserPrivilege updates the channel privilege level for an existing
 // BMC user slot.
 // PUT /api/v1/bmc/{profileID}/users/{slot}/privilege
@@ -750,6 +826,78 @@ func (h *handler) writeBMCError(w http.ResponseWriter, r *http.Request, profileI
 	var profileNotFound bmcpkg.ErrProfileNotFound
 	if errors.As(err, &profileNotFound) {
 		h.responseWriter.Error404(w, r, profileNotFound)
+		return
+	}
+	var slotOccupied bmcpkg.ErrSlotOccupied
+	if errors.As(err, &slotOccupied) {
+		h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{Code: http.StatusConflict, Error: err.Error(), Success: false})
+		return
+	}
+	var connAccount bmcpkg.ErrConnectionAccount
+	if errors.As(err, &connAccount) {
+		h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{Code: http.StatusConflict, Error: connAccount.Error(), Success: false})
+		return
+	}
+	// An enrollment naming a device enrolled at another BMC host.
+	var hostMismatch bmcpkg.ErrEnrollDeviceHostMismatch
+	if errors.As(err, &hostMismatch) {
+		h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{Code: http.StatusConflict, Error: hostMismatch.Error(), Success: false})
+		return
+	}
+	// An enroll or restore for a BMC host no device is enrolled at is the
+	// caller's precondition, and an ID that names no device is not found:
+	// neither is a server fault. The app errors are matched by their
+	// marker methods: this package cannot import pkg/app (cycle).
+	var precondition interface {
+		error
+		BMCCallerPrecondition() bool
+	}
+	if errors.As(err, &precondition) && precondition.BMCCallerPrecondition() {
+		h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{Code: http.StatusConflict, Error: precondition.Error(), Success: false})
+		return
+	}
+	var notFound interface {
+		error
+		BMCDeviceNotFound() bool
+	}
+	if errors.As(err, &notFound) && notFound.BMCDeviceNotFound() {
+		h.responseWriter.Error404(w, r, notFound)
+		return
+	}
+	// A Redfish toggle accepted as a task that had not ended by the
+	// request's deadline: the outcome is unknown, as gRPC's
+	// DeadlineExceeded says.
+	var pending bmcpkg.ErrRedfishPending
+	if errors.As(err, &pending) {
+		h.responseWriter.Write(w, r, http.StatusGatewayTimeout, restwire.WebServiceResponse{Code: http.StatusGatewayTimeout, Error: pending.Error(), Success: false})
+		return
+	}
+	// A config refusal (oversized password, bad slot, an Enabled user with
+	// no password) is the caller's input, not a server fault.
+	var invalidConfig bmcpkg.ErrInvalidConfig
+	if errors.As(err, &invalidConfig) {
+		h.responseWriter.Error400(w, r, invalidConfig)
+		return
+	}
+	// Web certificate replace: a leaf that does not parse is the caller's
+	// input; a profile with no trust transition wired is refused until the
+	// operator configures one (retrying cannot help); a failed pin, TLSA or
+	// enrollment stage is an upstream failure whose message names the
+	// stage, so the caller learns whether the BMC already serves the leaf.
+	var invalidPEM bmcpkg.ErrInvalidCertificatePEM
+	if errors.As(err, &invalidPEM) {
+		h.responseWriter.Error400(w, r, invalidPEM)
+		return
+	}
+	var noTransition bmcpkg.ErrCertTrustTransitionUnavailable
+	if errors.As(err, &noTransition) {
+		h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{Code: http.StatusConflict, Error: noTransition.Error(), Success: false})
+		return
+	}
+	var transition bmcpkg.ErrCertTrustTransition
+	if errors.As(err, &transition) {
+		h.logger.Errorf("bmc: %s failed for profile_id=%d: %v", operation, profileID, err)
+		h.responseWriter.Write(w, r, http.StatusBadGateway, restwire.WebServiceResponse{Code: http.StatusBadGateway, Error: transition.Error(), Success: false})
 		return
 	}
 

@@ -21,7 +21,7 @@ import (
 // TestRMCPSession is a test-only wrapper exposing a minimal view over
 // the unexported rmcpSession so external test packages (e.g.
 // pkg/bmc_test, which has to live outside package bmc to break the
-// import cycle with test/integration/bmc/rmcpsim) can exercise
+// import cycle with pkg/bmc/rmcpsim) can exercise
 // handshake internals.
 type TestRMCPSession struct {
 	inner *rmcpSession
@@ -55,3 +55,25 @@ func (t *TestRMCPSession) K2() []byte { return t.inner.k2 }
 // BMCSessionID returns the negotiated BMC session identifier, or 0
 // pre-handshake.
 func (t *TestRMCPSession) BMCSessionID() uint32 { return t.inner.bmcSessionID }
+
+// HoldUserLock takes the profile's CreateUser lock for an external test and
+// returns its release.
+func HoldUserLock(s *Service, profileID uint64) (release func()) {
+	release, _ = s.lockUsers(context.Background(), profileID)
+	return release
+}
+
+// UserLockCount returns the number of user lock stripes currently held.
+func UserLockCount(s *Service) int {
+	n := 0
+	for _, ch := range s.userLockStripes() {
+		n += len(ch)
+	}
+	return n
+}
+
+// UserLockCount reports how many user-slot lock stripes the service holds.
+func (s *Service) UserLockCount() int { return len(s.userLockStripes()) }
+
+// UserLockFor returns the lock stripe serializing user-slot writes on a profile.
+func (s *Service) UserLockFor(profileID uint64) chan struct{} { return s.userLock(profileID) }

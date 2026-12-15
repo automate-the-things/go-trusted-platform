@@ -106,10 +106,26 @@ attestation is what actually establishes trust afterwards
 
 ---
 
-## Managing devices — API only
+## Managing devices
 
-**There is no `platformctl pxe` command group.** Every device-lifecycle
-operation is an API call:
+`platformctl pxe` covers the device lifecycle:
+
+```bash
+platformctl pxe register --mac 00:11:22:33:44:55 --port <port-id>
+platformctl pxe list
+platformctl pxe get <device-id>
+platformctl pxe get-by-mac 00:11:22:33:44:55
+platformctl pxe events <device-id>
+
+platformctl pxe authorize <device-id> --target-vlan <vlan-id>
+platformctl pxe quarantine <device-id> --reason <reason>
+platformctl pxe retry <device-id>
+platformctl pxe set-state <device-id> --state <state> --reason <reason>
+platformctl pxe set-enrolled <device-id> --certificate-serial <serial>
+platformctl pxe remove <device-id>
+```
+
+The same operations are API calls:
 
 ```bash
 curl -s        https://platform.example.com/api/v1/pxe/devices
@@ -128,7 +144,8 @@ the device's provisioning history.
 to an isolated state rather than being left ambiguous, and `retry` is how it
 comes back once you know why.
 
-You can also start and stop the PXE service itself:
+You can also start and stop the PXE service itself, with
+`platformctl pxe status|start|stop` or over the API:
 
 ```bash
 curl -s        https://platform.example.com/api/v1/pxe/status
@@ -215,10 +232,14 @@ pre-auth on gRPC: the machine proves itself inside the request (single-use
 nonce, EAB HMAC, EK-certificate binding), not with a platform token. On MCP the
 BMC, `pxe_*` and `provision_*` tools take the scopes of their gRPC twins, and
 the four device-facing `provision_*` tools are open as their gRPC methods are.
-**One open path remains:** the
-install-completion webhook `POST /api/v1/pxe/webhook/complete` presents no
-credential (#238). See [api.md](api.md) §6 and
-[`docs/ipxe/api.md`](../ipxe/api.md) §5.
+The install-completion webhook `POST /api/v1/pxe/webhook/complete` takes no
+token: it admits a report signed with `pxe.ServiceConfig.WebhookSecret`, an
+HMAC-SHA256 of the body in `X-PXE-Webhook-Signature` (#240), and only over a
+verified mTLS device client certificate whose SHA-256 is the IDevID fingerprint
+recorded for the reported MAC's device (ruling 673). The secret is shared by
+every installing node, so treat it as a fleet credential; the certificate is
+what ties a report to one device. See
+[api.md](api.md) §6 and [`docs/ipxe/api.md`](../ipxe/api.md) §4–§5.
 
 **Test coverage.** Two provisioning integration suites do not exercise what they
 appear to: the PXE suite reaches a platformd with no PXE backend, so every call

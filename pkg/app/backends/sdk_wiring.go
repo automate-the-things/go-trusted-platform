@@ -36,6 +36,9 @@ func (ErrCeremonyBackendRequiresSDK) Error() string {
 // SDKBackendTarget is the daemon surface the SDK backend wiring writes to.
 type SDKBackendTarget interface {
 	SetCeremonyBackend(b daemon.CeremonyBackend)
+	SetClusterService(svc daemon.ClusterServicer)
+	SetLUKSBackend(b daemon.LUKSBackend)
+	SetLUKSRootChecker(rc daemon.RootChecker)
 }
 
 // SDKBackendSources is what the ceremony backend is built from.
@@ -44,6 +47,14 @@ type SDKBackendSources struct {
 	SDK quicbaassdk.Client
 	// Admin mints the admin bundle CeremonyService.Init returns.
 	Admin AdminBundleIssuer
+	// Cluster is the cluster servicer over the embedded go-quicbaas service
+	// (PlatformClusterBackend). Nil leaves the daemon's cluster service
+	// unset, so every cluster transport answers "not configured".
+	Cluster daemon.ClusterServicer
+	// LUKSOptions configure the LUKS backend (handlers, lock directory).
+	// They apply before the default FIDO2 handler, so a FIDO2 handler set
+	// here is kept. The TPM handler is set only through these options.
+	LUKSOptions []LUKSBackendOption
 }
 
 // PlatformSDKBackendSources returns the sources for a running platform: its
@@ -72,12 +83,30 @@ func PlatformAdminIdentity(a *app.App) AdminIdentity {
 // WireSDKBackends gives a daemon's ceremony service its production backend on
 // every transport. Runtime FIDO2 is intentionally left unwired until the SDK
 // exposes the daemon backend shape; callers receive daemon.ErrFIDO2NotConfigured
-// instead of a local CTAP2/KV implementation.
+// instead of a local CTAP2/KV implementation. When the sources carry a cluster
+// servicer (the embedded go-quicbaas cluster), it becomes the daemon's
+// cluster service on every transport; without one the cluster service stays
+// unset.
+//
+// The LUKS service gets the go-luks2 backend and the effective-UID root
+// checker, so passphrase, recovery, remove and change operations reach the
+// volume header when platformd runs as root. FIDO2 keyslot enrolment gets the
+// default FIDO2 handler unless LUKSOptions set one. The TPM handler is set only
+// through LUKSOptions: platformd passes WithPlatformLUKSTPMHandler on its
+// resolved TPM device; without it TPM enrolment answers "not wired".
 func WireSDKBackends(target SDKBackendTarget, src SDKBackendSources, logger *logging.Logger) error {
 	if src.SDK == nil {
 		return ErrCeremonyBackendRequiresSDK{}
 	}
 	target.SetCeremonyBackend(NewCeremonyBackend(logger, src.SDK, src.Admin))
+	luksOpts := make([]LUKSBackendOption, 0, len(src.LUKSOptions)+1)
+	luksOpts = append(luksOpts, src.LUKSOptions...)
+	luksOpts = append(luksOpts, WithDefaultLUKSFIDO2Handler())
+	target.SetLUKSBackend(NewLUKSBackend(logger, luksOpts...))
+	target.SetLUKSRootChecker(DefaultRootChecker())
+	if src.Cluster != nil {
+		target.SetClusterService(src.Cluster)
+	}
 	return nil
 }
 
@@ -86,5 +115,7 @@ func WireSDKBackends(target SDKBackendTarget, src SDKBackendSources, logger *log
 // from the platform the host initialized. Without an SDK client it fails,
 // and the host does not start, as platformd does not.
 func WireEmbeddedHost(d *daemon.Daemon, a *app.App) error {
-	return WireSDKBackends(d, PlatformSDKBackendSources(a.QuicBaaSSDKClient(), a.CA, PlatformAdminIdentity(a)), a.Logger)
+	src := PlatformSDKBackendSources(a.QuicBaaSSDKClient(), a.CA, PlatformAdminIdentity(a))
+	src.Cluster = PlatformClusterBackend(a)
+	return WireSDKBackends(d, src, a.Logger)
 }

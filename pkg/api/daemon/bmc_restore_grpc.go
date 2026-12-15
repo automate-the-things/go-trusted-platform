@@ -40,7 +40,7 @@ func loadBMCConfigForRestorer(ctx context.Context, profileSvc device.DeviceProfi
 	}
 	profile, err := profileSvc.Get(ctx, profileID)
 	if err != nil {
-		return nil, bmc.ErrProfileNotFound{ProfileID: profileID}
+		return nil, bmcProfileLookupError(profileID, err)
 	}
 	if profile.BMC == nil {
 		return nil, bmc.ErrProfileNotFound{ProfileID: profileID}
@@ -155,7 +155,9 @@ func toRestoreGRPCError(err error) error {
 		return status.Error(codes.Internal, restoreCert.Error())
 	}
 	var devLoad app.ErrBMCEnrollDeviceLoad
-	if errors.As(err, &devLoad) {
+	// Only a load that named no device is not found; a datastore fault is
+	// Internal.
+	if errors.As(err, &devLoad) && devLoad.BMCDeviceNotFound() {
 		return status.Error(codes.NotFound, devLoad.Error())
 	}
 	var devSave app.ErrBMCEnrollDeviceSave

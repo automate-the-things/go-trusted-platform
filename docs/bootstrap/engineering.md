@@ -299,14 +299,19 @@ type VolumeProvider interface {
 func NewLocalVolumes(dir string) (*LocalVolumes, error)
 ```
 
-`Attach` is the node's side of the negotiation below. It is specified with the
-node contract in [installer engineering](../installer/engineering.md), and its
-refusals are `ErrServerRefused`, `ErrTLSHandshake` and `ErrProtocol`.
+`Attach` is a TLS client for the negotiation below (STARTTLS, TLS 1.3 with the
+IDevID, then `NBD_OPT_GO`); its refusals are `ErrServerRefused`,
+`ErrTLSHandshake` and `ErrProtocol`. The node does not use it: since row #1695
+a `diskless-nbd` node attaches plain kernel NBD inside the WireGuard overlay
+(`initrd.AttachNBDOverlay` and `initrd.KernelNBDAttacher`,
+[installer engineering](../installer/engineering.md#the-overlay-attach)), and
+this server serving plain NBD on its overlay address is this row's open
+half.
 `ServerFromCmdline` reads `platform_nbd_server`
 ([kernel-cmdline §4](../reference/kernel-cmdline.md#nbd-root-parameter)) and
 refuses with `ErrCmdline`; the installer's `nbd` target calls it.
 `NewClientConfig` builds `Attach`'s configuration from it; nothing calls
-`NewClientConfig` or `Attach` yet.
+`NewClientConfig` or `Attach`.
 
 `Config` holds the following fields:
 
@@ -397,10 +402,18 @@ and a size that is not a positive multiple of 512 is `ErrVolume` (`size`).
 Creation is serialised so that two first attaches cannot race. An identity is
 accepted only as a DNS hostname (letters, digits, `-` and `.`), so it can
 never name a path outside `dir`. `Attach` on a missing volume is `ErrVolume`
-(`attach`) wrapping `fs.ErrNotExist`. The container builds the one
-`LocalVolumes` over `NBDConfig.VolumeDir` in `nbdVolumes`
-(`pkg/bootstrap/container/nbd.go`), for the export server and the
-installed-UKI route alike.
+(`attach`) wrapping `fs.ErrNotExist`. The container chooses the store by
+storage class in `nbdVolumes` (`pkg/bootstrap/container/nbd.go`), for the
+export server and the installed-UKI route alike: it resolves
+`NBDConfig.StorageClass` through a `pkg/storage/volume` resolver over
+`ServerConfig.Volume` (`volume.DefaultConfig()` when unset; an empty class is
+its default class). The default `general` class (provider `local`) is
+`LocalVolumes` over `NBDConfig.VolumeDir`. The `replicated` class (provider
+`drbd`) and any other non-local provider refuse start-up with an error wrapping
+`volume.ErrNoProviderFactory` until the go-quicbaas SDK supplies a volumes
+factory; the `object` class is `volume.ErrObjectClassNotBlock` and an unknown
+class `volume.ErrUnknownClass`. A set `ServerConfig.Volume` is checked by
+`Validate` (field `volume`).
 
 **Container wiring.** `container.NewServer` builds the export server only when
 the manifest has a `diskless-nbd` entry; the identities are those entries'
@@ -412,6 +425,7 @@ from `BOOTSTRAP_NBD_*`:
 |---|---|---|---|---|
 | `ListenAddr` | `--nbd-listen` | `BOOTSTRAP_NBD_LISTEN` | `<dhcp-server-ip>:10809` | — |
 | `VolumeDir` | `--nbd-volume-dir` | `BOOTSTRAP_NBD_VOLUME_DIR` | `<data-dir>/nbd` | — |
+| `StorageClass` | `--nbd-storage-class` | `BOOTSTRAP_NBD_STORAGE_CLASS` | the default class, `general` | — |
 | `VolumeSize` | `--nbd-volume-size` | `BOOTSTRAP_NBD_VOLUME_SIZE` | none | yes, bytes, a multiple of 512 |
 | `CAFile` | `--nbd-ca-file` | `BOOTSTRAP_NBD_CA_FILE` | none | yes, the platform CA bundle |
 | `CertFile` | `--nbd-cert` | `BOOTSTRAP_NBD_CERT` | none | yes |
@@ -420,7 +434,8 @@ from `BOOTSTRAP_NBD_*`:
 A manifest with no `diskless-nbd` entry needs none of them, and no NBD port
 opens. With one, a missing or malformed field fails `NewServer` with
 `ErrInvalidServerConfig` (`nbd.listen_addr`, `nbd.volume_size`, `nbd.ca_file`,
-`nbd.cert_file`, `nbd.key_file`), an unreadable or mismatched certificate and
+`nbd.cert_file`, `nbd.key_file`, `nbd.storage_class` for a class with no
+block provider the platform can build), an unreadable or mismatched certificate and
 key with `ErrNBDCredentials`, and a value the export server refuses with
 `nbd.ErrInvalidConfig`. `Start` binds the NBD listener after the iPXE
 listeners and before the device-script port, so the port the deploy gate
@@ -448,7 +463,7 @@ no `bootstrap.yaml` source. Until they do, a deploy whose manifest names a
 `ErrInvalidServerConfig`. The installer's `nbd` target installs a
 `diskless-nbd` node onto `/dev/nbd0` once the export is attached, and refuses
 (`ErrorTypeNBDTarget`) before it formats anything when it is not; it never
-clears this model's TPM, which holds the IDevID the export attaches with ([installer engineering](../installer/engineering.md#the-installer-target-nbd)).
+clears this model's TPM, which holds the IDevID the node enrols with before the attach ([installer engineering](../installer/engineering.md#the-installer-target-nbd)).
 
 ### The diskless-nbd runtime path
 
@@ -844,7 +859,7 @@ Every error in this feature is a typed struct or a package sentinel;
 | `ErrConfigFileNotFound{Path}` | `bootstrap.yaml` or a referenced overrides file is absent |
 | `ErrParseYAML{Path, Err}` | YAML parse failure, or home-directory expansion failure |
 | `ErrInvalidBootstrapConfig{Reason}` | No nodes; duplicate `bmc_address` |
-| `ErrMissingRequiredField{Field}` | `deployer.host`, `platform.domain`, `environment` (from `NetworkPlan`), `nodes[].hostname`, `switch.port_assignments[].port`, `iso_path` when virtual media is used, `config path`; `deployer.user`, `deployer.ssh_key` and `deployer.container_image` when the deployer adapter is built |
+| `ErrMissingRequiredField{Field}` | `deployer.host`, `platform.domain`, `environment` (from `NetworkPlan`), `nodes[].hostname`, `switch.port_assignments[].port`, `iso_path` when virtual media is used, `config path`; `deployer.user`, `deployer.ssh_key` and `deployer.container_image` when the deployer adapter is built; `deployer.agent_cert`, `deployer.agent_key` and `deployer.agent_ca` with `deployer.transport: quic` |
 | `ErrInvalidPort{Field, Port, Reason}` | A deployer or control-plane port outside 1-65535, the two container ports equal, or a derived device-script port past 65535; `dns.internal.port` at node-config resolution |
 | `ErrInvalidNodePlatform{Hostname, Field, Value, Reason}` | An unknown `platform`, `architecture`, `model` or `boot_model`, Pi-only fields on a generic node, a `bmc_address` on a Pi, a malformed Pi `serial` |
 | `ErrNetbootMediaRequired{Hostname, Reason, Err}` | `deployer.netboot_media_dir` unset or unusable, or the build lacks what a PXE-installed node boots (`validateNetbootMedia`) |
@@ -1002,7 +1017,11 @@ rather than silently ignored.
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `deployer.host` | string | **required** | Validation fails without it |
-| `deployer.user`, `deployer.ssh_key` | string | — | Required by the deployer adapter |
+| `deployer.user`, `deployer.ssh_key` | string | — | Required by the deployer adapter with the `ssh` transport |
+| `deployer.transport` | string | `ssh`; `quic` in a FIPS process | `ssh` or `quic` (the QUIC deploy agent, [remote-deploy.md](remote-deploy.md)); a FIPS process refuses `ssh` |
+| `deployer.agent_port` | int | 7443 | The deploy agent's UDP port |
+| `deployer.agent_cert`, `deployer.agent_key`, `deployer.agent_ca` | string | — | Required with `quic`: the deployer's client certificate and key, and the CA bundle the agent's certificate chains to |
+| `deployer.agent_server_name` | string | `deployer.host` | The name the agent's certificate must carry |
 | `deployer.known_hosts_path` | string | — | **Required in practice**: SSH fails closed without it |
 | `deployer.container_runtime` | string | `docker` | Applied by `DeployConfig.ApplyDefaults` |
 | `deployer.container_image` | string | — | Empty means Phase 2 is skipped entirely |
@@ -1260,6 +1279,25 @@ Recorded because a reader will otherwise assume they are covered.
    half is dropped past that) and is only as trustworthy as the BMC's SOL
    routing: a quirk entry with the wrong `SOLPayloadInstance` yields a silent
    transcript that looks exactly like a halted host.
+9. **The seed needs the admin route's scope** (#2608). The seeder creates
+   each profile through the admin-gated
+   `POST /api/v1/device/templates/{id}/create-profile`, sending the EK
+   discovery read (`DiscoveredNode.DiscoveredEK`, from `ek_cert`/
+   `ek_cert_file` or the BMC) as `ek_cert`, or `ek_first_use` when there is
+   none (`TestSeeder_SetsEKFirstUse`, `TestSeeder_NodeWithEK_NoFirstUse`).
+   The ungated `/api/v1/devices/templates/{id}/create-profile` still refuses
+   `ek_cert` (`TestSeederContract_CreateProfile_EKCertRefused`). The seed
+   therefore needs the admin client certificate
+   (`SeederParams.ClientCertificate`) to carry the `device:write` scope.
+10. **No BMC returns the host TPM's EK.** The Redfish and IPMI clients answer
+    `bmc.ErrEKNotExposed` without a request (Redfish `TrustedModules` has no
+    certificate); only `ek_cert` / `ek_cert_file` supply one.
+11. **NBD is behind the `nbd` build tag.** Without it `pkg/bootstrap/nbd`
+    holds only `doc.go`, the container and installer refuse `diskless-nbd`
+    with `disklessroot.ErrNBDNotBuilt`, and `TestNoNBDImportWithoutTag`
+    (`go list -deps` of `platformctl`, `pxeboot`, `platformd`,
+    `deploy-agent`) holds that no command reaches the package. `make
+    test-nonbd` runs the `!nbd` tests and builds.
 
 ## 8. Observability
 

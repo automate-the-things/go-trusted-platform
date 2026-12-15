@@ -246,7 +246,11 @@ func daemonServerSANs(a *app.App) daemonSANs {
 // challenge types. Each challenge type (e.g., "http-01", "dns-01",
 // "enroll-01") is mapped to its corresponding verifier function that
 // performs the ACME challenge validation.
-func buildChallengeMap(challenges []string, ca tcgEnrollmentCA) map[string]quicbaassdk.ACMEChallengeVerifierFunc {
+//
+// device-attest-01 is registered only when it is listed and
+// newDeviceAttestVerifier is set; the verifier is built with deviceAttest,
+// the admission policy (allow-not-secure) of row #1095.
+func buildChallengeMap(challenges []string, ca tcgEnrollmentCA, deviceAttest v1.ACMEDeviceAttestConfig) map[string]quicbaassdk.ACMEChallengeVerifierFunc {
 	challengeMap := make(map[string]quicbaassdk.ACMEChallengeVerifierFunc)
 
 	for _, challengeType := range challenges {
@@ -269,11 +273,24 @@ func buildChallengeMap(challenges []string, ca tcgEnrollmentCA) map[string]quicb
 			challengeMap["endorse-01"] = func(resolver *net.Resolver, caInterface quicbaassdk.ACMECertificateAuthority, authzValue, challengePort, challengeToken, expectedKeyAuth string) error {
 				return quicbaassdk.ACMEVerifyEndorse01(resolver, authzValue, challengePort, challengeToken, expectedKeyAuth)
 			}
+		case "device-attest-01":
+			if newDeviceAttestVerifier != nil {
+				if _, done := challengeMap["device-attest-01"]; !done {
+					challengeMap["device-attest-01"] = newDeviceAttestVerifier(deviceAttest)
+				}
+			}
 		}
 	}
 
 	return challengeMap
 }
+
+// newDeviceAttestVerifier builds the ACME device-attest-01 verifier with the
+// admission policy of the web service. It stays nil until main adopts the
+// go-quicbaas SDK tag that carries the DICE evidence verifier (row #1095,
+// docs/plans/1095.md open question 1); while nil, device-attest-01 is not
+// registered. Tests swap it to observe the policy handed over.
+var newDeviceAttestVerifier func(policy v1.ACMEDeviceAttestConfig) quicbaassdk.ACMEChallengeVerifierFunc
 
 // =============================================================================
 // applyDaemonTLSIdentity
@@ -288,7 +305,10 @@ func buildChallengeMap(challenges []string, ca tcgEnrollmentCA) map[string]quicb
 // runs without attestation (Attest returns a typed error). OVS networking is
 // enabled only when the OVS socket was detected (ovsSocketPath non-empty),
 // mirroring the SDN service gating.
-func newComputeOrchestrator(logger *logging.Logger, a *app.App, ovsSocketPath string, vtpmSvc vtpm.VTPMService) (compute.Orchestrator, error) {
+// computeOrchestratorConfig builds the orchestrator configuration from the
+// app's `compute:` section. It starts no runtime, so tests can check what a
+// configuration yields.
+func computeOrchestratorConfig(a *app.App, ovsSocketPath string) *compute.OrchestratorConfig {
 	computeConfig := &compute.OrchestratorConfig{
 		Type:            compute.ComputeTypeContainer,
 		MaxInstances:    100,
@@ -311,7 +331,17 @@ func newComputeOrchestrator(logger *logging.Logger, a *app.App, ovsSocketPath st
 		computeConfig.AWS = a.ComputeConfig.AWS
 		computeConfig.GCP = a.ComputeConfig.GCP
 		computeConfig.Azure = a.ComputeConfig.Azure
+		// A configured work_dir replaces the system default, so a daemon
+		// that runs unprivileged keeps its compute state where it can write.
+		if a.ComputeConfig.WorkDir != "" {
+			computeConfig.WorkDir = a.ComputeConfig.WorkDir
+		}
 	}
+	return computeConfig
+}
+
+func newComputeOrchestrator(logger *logging.Logger, a *app.App, ovsSocketPath string, vtpmSvc vtpm.VTPMService) (compute.Orchestrator, error) {
+	computeConfig := computeOrchestratorConfig(a, ovsSocketPath)
 
 	// When the operator selects the local QEMU/VM provider, switch the
 	// orchestrator configuration to VM and fill the QEMU/OVMF fields the QEMU
@@ -963,6 +993,9 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 	defer attestation.Stop()
 	attestationSvcs := attestation.Services
 	sdnPolicy := attestation.SDNPolicy
+	// The PXE backend moves devices between zones on the SDN policy's flow
+	// manager; an enabled pxe: section without one fails daemon start.
+	wirePXEOnConfig(App, daemonConfig, sdnPolicy)
 	reportingRest := attestation.ReportingRest
 
 	// Construct the SDN enrollment hook on the same engine. The webservice
@@ -1028,6 +1061,14 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 
 	wireGatewayControlPlane(logger, platformDaemon, gwControl)
 
+	switchSvc, err := newSwitchService(logger, App)
+	if err != nil {
+		logger.Error(err, "Failed to build the switch service")
+		cmd.PrintErrln(fmt.Sprintf("Failed to build the switch service: %v", err))
+		return ErrServeStartup{Phase: "switch service", Cause: err}
+	}
+	wireSwitchService(platformDaemon.SwitchService(), switchSvc)
+
 	// Plug snapshot store into the daemon Service so reload captures
 	// a pre-reload snapshot automatically and rollback is reachable
 	// from REST + gRPC.
@@ -1079,7 +1120,15 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 			baseRESTURI := strings.TrimSuffix(wsConfig.ACME.DirectoryURL, "/acme/directory")
 			logger.Info("ACME server enabled for webservice", "name", wsName, "directory", wsConfig.ACME.DirectoryURL, "baseURI", baseRESTURI)
 
-			challengeMap := buildChallengeMap(wsConfig.ACME.Challenges, App.CA)
+			if err := wsConfig.ACME.ValidateDeviceAttest(); err != nil {
+				return fmt.Errorf("webservice %s: %w", wsName, err)
+			}
+			if wsConfig.ACME.DeviceAttest.AllowNotSecure {
+				logger.Warn("ACME device-attest-01 admits notSecure (soft-rooted) DICE devices; use only on a dedicated bench instance",
+					"name", wsName)
+			}
+
+			challengeMap := buildChallengeMap(wsConfig.ACME.Challenges, App.CA, wsConfig.ACME.DeviceAttest)
 			logger.Info("ACME challenges configured", "count", len(challengeMap), "challenges", wsConfig.ACME.Challenges)
 
 			var internalDomain string
@@ -1176,8 +1225,10 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 		var pepClient restiam.PEPClient
 		if platformDaemon != nil {
 			if iamSvc := platformDaemon.IAMService(); iamSvc != nil {
-				if c := iamSvc.Client(); c != nil {
-					iamClient = restiam.NewQuicBaaSIAMAdapter(c)
+				if iamSvc.Client() != nil {
+					// The adapter states the configured backend
+					// (embedded or remote) for the capabilities report.
+					iamClient = daemon.NewIAMRESTAdapter(iamSvc)
 				}
 				if p := iamSvc.PEP(); p != nil {
 					pepClient = restiam.NewQuicBaaSPEPAdapter(p)
@@ -1237,6 +1288,11 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 		if err != nil {
 			return err
 		}
+		// First boot has run (admin.crt exists) once the registry is up.
+		if App.QuicBaaSConfig != nil && App.CA != nil {
+			ensureAdminTrustAnchor(App.QuicBaaSConfig.IsEmbedded(), App.CA,
+				App.QuicBaaSConfig.DataDir, adminTrustAnchorPath, logger.Warn)
+		}
 
 		params := v1.RegistryParams{
 			ACMEServerConfig:          acmeServerConfig,
@@ -1260,6 +1316,7 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 			ServiceRegistry:           svcRegistry,
 			TPM:                       App.TPM,
 			WebServiceConfig:          wsConfig,
+			Provisioning:              App.Provisioning,
 			WebAuthnConfig:            webauthnConfig,
 			FIDO2SDKClient:            fido2SDK,
 			TenantID:                  App.TenantID,
@@ -1295,6 +1352,11 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 			if svc := platformDaemon.ComputeGRPCService(); svc != nil {
 				params.ComputeServiceServer = svc
 			}
+			// The console's IAM router answers POST /api/v1/iam/tokens/verify
+			// through the daemon's token verifier, as every transport does.
+			if v := platformDaemon.IAMRESTTokenVerifier(); v != nil {
+				params.IAMTokenVerifier = v
+			}
 			if svc := platformDaemon.DNSGRPCServiceServer(); svc != nil {
 				params.DNSServiceServer = svc
 			}
@@ -1322,12 +1384,16 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 			if svc := platformDaemon.PXEGRPCServiceServer(); svc != nil {
 				params.PXEServiceServer = svc
 			}
-			if svc := platformDaemon.NTPGRPCServiceServer(); svc != nil {
+			// The install-completion webhook follows the pxe: section's
+			// webhook-enabled and webhook-secret (#1694).
+			params.SetPXEWebhook(App.PXEConfig)
+			if svc := platformDaemon.NTPGRPCServiceServer(); svc != nil && svc.Configured() {
 				params.NTPServiceServer = svc
 			}
 			if svc := platformDaemon.VPNGRPCServiceServer(); svc != nil {
 				params.VPNServiceServer = svc
 			}
+			params.BMCRestHandler = platformDaemon.BMCRestHandler()
 			if svc := platformDaemon.ProxyGRPCServiceServer(); svc != nil {
 				params.ProxyServiceServer = svc
 			}
@@ -1342,6 +1408,9 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 			// registry — surface their daemon-side server impls so REST
 			// /api/v1/{sdn,vtpm,switches} stop returning the
 			// "endpoint does not exist" envelope.
+			if h := platformDaemon.BMCRestHandler(); h != nil {
+				params.BMCRestHandler = h
+			}
 			if svc := platformDaemon.SDNService(); svc != nil {
 				params.SDNService = svc
 				// Reconcile configured VLANs into the in-memory SDN
@@ -1359,10 +1428,8 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 		if daemonConfig.VTPMService != nil {
 			params.VTPMService = daemonConfig.VTPMService
 		}
-		// Physical switch service: not yet wired through *app.App in the
-		// production startup path; nothing to plumb here today. Adding the
-		// switch backend requires a separate App field and config block —
-		// tracked separately. The REST router already nil-guards.
+		// Physical switch service built from the switches config block; nil (dark) when none.
+		params.SwitchService = switchServiceProvider(switchSvc)
 		params.ServicesManager = servicesManager
 		// Surface bound listener addresses so /api/v1/platform/protocols
 		// returns 200 instead of "daemon config not configured".
@@ -1396,9 +1463,14 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 		// installed earlier.
 		if platformDaemon != nil {
 			if svc := platformDaemon.Service(); svc != nil {
+				params.ConfigUpdater = svc
 				params.ConfigReloader = svc
+				params.EntityTypeLister = svc
 			}
 		}
+		// The serve loop owns the coordinated stop (HTTP, Noise, daemon):
+		// a shutdown request signals it, as a SIGTERM would.
+		params.Shutdowner = platformShutdowner(sigChan)
 		if jsonlQuerier != nil {
 			params.LogQuerier = jsonlQuerier
 		}
@@ -1529,10 +1601,20 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 		}
 	}
 
+	var closeSwitches func() error
+	if switchSvc != nil {
+		closeSwitches = switchSvc.Close
+	}
+	var stopDaemon func(context.Context) error
 	if platformDaemon != nil {
-		if err := platformDaemon.Stop(ctx); err != nil {
-			logger.Warn("Error stopping platform daemon", "error", err)
-		}
+		stopDaemon = platformDaemon.Stop
+	}
+	closeErr, stopErr := stopWithSwitchesFirst(ctx, closeSwitches, stopDaemon)
+	if closeErr != nil {
+		logger.Warn("Error closing the switch service", "error", closeErr)
+	}
+	if stopErr != nil {
+		logger.Warn("Error stopping platform daemon", "error", stopErr)
 	}
 
 	logger.Info("Graceful shutdown complete")
@@ -1547,6 +1629,20 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 
 // runDaemonOnly starts the platform daemon without webservices.
 // This mode can run with limited functionality even if the CA is not available.
+// wirePXEOnConfig carries the pxe: section and the SDN zone flow manager
+// onto cfg. Both run paths call it (#1694), so daemon start validates an
+// enabled section, and refuses one with no flow manager, whether or not
+// webservices run.
+func wirePXEOnConfig(a *app.App, cfg *daemon.Config, sdnPolicy *sdnPolicyComponents) {
+	if a == nil || cfg == nil {
+		return
+	}
+	cfg.PXE = a.PXEConfig
+	if sdnPolicy != nil {
+		cfg.PXEFlowManager = sdnPolicy.ZoneFlowManager
+	}
+}
+
 func runDaemonOnly(cmd *cobra.Command, ctx context.Context, sigChan chan os.Signal, logger *logging.Logger, appErr error) error {
 	config := daemon.DefaultConfig()
 	if App != nil {
@@ -1695,6 +1791,11 @@ func runDaemonOnly(cmd *cobra.Command, ctx context.Context, sigChan chan os.Sign
 	initRegistryServiceOnConfig(logger, App, config)
 	attestation := wireAttestationOnConfig(ctx, logger, App, config)
 	defer attestation.Stop()
+	// The pxe: section and its SDN flow manager, as runWithWebservices
+	// wires them: without them every PXE RPC on a daemon-only node answers
+	// SERVICE_NOT_CONFIGURED and an invalid enabled section is never
+	// validated (#1694).
+	wirePXEOnConfig(App, config, attestation.SDNPolicy)
 
 	// M6 barrier-unseal gate: bind only the Unix socket + a loopback
 	// /healthz + /init + /unseal HTTP listener and block until the
@@ -1721,6 +1822,21 @@ func runDaemonOnly(cmd *cobra.Command, ctx context.Context, sigChan chan os.Sign
 	// Without a webservice listener the daemon REST server is the only
 	// place gatewayd can send its telemetry and lease reports.
 	wireGatewayControlPlane(logger, d, initGatewayControlPlane(logger, App))
+
+	switchSvc, err := newSwitchService(logger, App)
+	if err != nil {
+		logger.Error(err, "Failed to build the switch service")
+		cmd.PrintErrln(fmt.Sprintf("Failed to build the switch service: %v", err))
+		return ErrServeStartup{Phase: "switch service", Cause: err}
+	}
+	if err := wireDaemonOnlySwitchService(d, switchSvc); err != nil {
+		logger.Error(err, "Failed to wire the switch service")
+		cmd.PrintErrln(fmt.Sprintf("Failed to wire the switch service: %v", err))
+		if closeErr := switchSvc.Close(); closeErr != nil {
+			logger.Warn("Error closing the switch service", "error", closeErr)
+		}
+		return ErrServeStartup{Phase: "switch service", Cause: err}
+	}
 
 	if App != nil && App.TPM != nil {
 		logger.Info("TPM available for IDevID/IAK operations")
@@ -1758,8 +1874,16 @@ func runDaemonOnly(cmd *cobra.Command, ctx context.Context, sigChan chan os.Sign
 	logger.Info("Shutdown signal received")
 	cmd.Println("\nShutting down...")
 
-	if err := d.Stop(ctx); err != nil {
-		logger.Error(err, "Error during shutdown")
+	var closeSwitches func() error
+	if switchSvc != nil {
+		closeSwitches = switchSvc.Close
+	}
+	closeErr, stopErr := stopWithSwitchesFirst(ctx, closeSwitches, d.Stop)
+	if closeErr != nil {
+		logger.Warn("Error closing the switch service", "error", closeErr)
+	}
+	if stopErr != nil {
+		logger.Error(stopErr, "Error during shutdown")
 	}
 
 	logger.Info("Platform daemon stopped")

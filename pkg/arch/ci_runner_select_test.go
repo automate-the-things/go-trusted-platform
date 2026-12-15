@@ -1,7 +1,7 @@
 package arch
 
-// Behavioural tests of ci.yml's runner selection (ci-template v1.48, Tenant
-// Agent rulings 1024 and 1031, #2128; Codex P1 on #2129). The run: script of
+// Behavioural tests of ci.yml's runner selection (ci-template v1.60 to
+// v1.86.1, the step `Balanced runner pool (ruling 1137)`). The run: script of
 // the preflight step `id: runner` is taken from ci.yml as is and run with
 // bash against fixture Actions API replies. A stub curl first on PATH serves
 // the replies from files and logs every URL it is asked for, so the test
@@ -79,6 +79,7 @@ type selReply struct {
 var (
 	selUbuntu     = []string{"ubuntu-latest"}
 	selSelfHosted = []string{"self-hosted", "linux", "x64", "bigdisk"}
+	selDocker     = []string{"self-hosted", "linux", "x64", "bigdisk-docker"}
 )
 
 // selJobs returns n jobs of run with the given status and labels, created
@@ -202,8 +203,20 @@ type selResult struct {
 }
 
 // selEnv is the step env of a case; the keys match the step's env: block.
+// vars overrides the repository variables HS, C1 and C2 (12, 4 and 4),
+// RUN_D (1, this run's bigdisk-docker jobs), POOL (`balanced`, so the
+// counted selection runs; v1.86.1: `hosted` and `self-hosted` make no count
+// and any other value fails the step), ML and MLD (empty: no v1.63 main-only labels) and QL
+// (empty: no v1.67 queue runner label).
+// unset leaves those keys out of the env altogether, as an unset repository
+// variable would on a runner that drops empty values.
 type selEnv struct {
-	server, event, headRepo string
+	server, event, headRepo, ref string
+	vars                         map[string]string
+	unset                        []string
+	// private: the repository is private (PRIVATE=true); the default is a
+	// public repository, PRIVATE=false (v1.62 overflow applies).
+	private bool
 }
 
 // runSel runs script with the fixture replies and env and returns its result.
@@ -258,11 +271,21 @@ func runSel(t *testing.T, script string, replies map[string]selReply, e selEnv) 
 		"API=" + selAPI,
 		"RUN_ID=" + fmt.Sprint(selRunID),
 		"JOB_TOKEN=fixture-token",
-		"LIMIT=" + selEnvValue(t, "HOSTED_JOBS_PER_REPO"),
-		"GRACE=" + selEnvValue(t, "HOSTED_QUEUE_GRACE_SECONDS"),
 		"REPO=" + selRepo,
 		"HEAD_REPO=" + e.headRepo,
 		"EVENT=" + e.event,
+		"REF=" + e.ref,
+		"PRIVATE=" + fmt.Sprint(e.private),
+		"OW=90",
+	}
+	for k, v := range map[string]string{"HS": "12", "C1": "4", "C2": "4", "RUN_D": "1", "POOL": "balanced", "ML": "", "MLD": "", "QL": ""} {
+		if slices.Contains(e.unset, k) {
+			continue
+		}
+		if o, ok := e.vars[k]; ok {
+			v = o
+		}
+		cmd.Env = append(cmd.Env, k+"="+v)
 	}
 	out, err := cmd.CombinedOutput()
 	res := selResult{stdout: string(out)}
@@ -295,56 +318,92 @@ func runSel(t *testing.T, script string, replies map[string]selReply, e selEnv) 
 	return res
 }
 
-// selEnvValue is the workflow-level env value of key in ci.yml.
-func selEnvValue(t *testing.T, key string) string {
-	t.Helper()
-	var doc yaml.Node
-	if err := yaml.Unmarshal(readCI(t), &doc); err != nil || len(doc.Content) == 0 {
-		t.Fatalf("ci.yml does not parse: %s", errString(err))
-	}
-	v := mapValue(mapValue(doc.Content[0], "env"), key)
-	if v == nil {
-		t.Fatalf("ci.yml has no env %s", key)
-	}
-	return v.Value
-}
-
 // TestRunnerSelectionStepEnv pins the env the step reads to the env this
-// test sets, so a new input of the script is not left at its zero value.
+// test sets, so a new input of the script is not left at its zero value, and
+// the limits to the repository variables the Infra Department sets.
 func TestRunnerSelectionStepEnv(t *testing.T) {
 	got := readSelStep(t, readCI(t)).env
 	sort.Strings(got)
-	want := []string{"API", "EVENT", "GRACE", "HEAD_REPO", "JOB_TOKEN", "LIMIT", "REPO", "RUN_ID", "SERVER"}
+	want := []string{"API", "C1", "C2", "EVENT", "HEAD_REPO", "HS", "JOB_TOKEN", "ML", "MLD", "OW", "POOL", "PRIVATE", "QL", "REF", "REPO", "RUN_D", "RUN_ID", "SERVER"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the selection step's env keys are %v; this test sets %v", got, want)
 	}
-	if l, g := selEnvValue(t, "HOSTED_JOBS_PER_REPO"), selEnvValue(t, "HOSTED_QUEUE_GRACE_SECONDS"); l != "12" || g != "60" {
-		t.Fatalf("HOSTED_JOBS_PER_REPO=%s HOSTED_QUEUE_GRACE_SECONDS=%s; the cases below assume 12 and 60", l, g)
+	body := string(readCI(t))
+	for _, v := range []string{"HS: ${{ vars.CI_HOSTED_SHARE }}", "C1: ${{ vars.CI_SELF_HOSTED_BIGDISK }}", "C2: ${{ vars.CI_SELF_HOSTED_BIGDISK_DOCKER }}", "PRIVATE: ${{ github.event.repository.private }}", "OW: 90",
+		// ci-template v1.85.2 (this run's bigdisk-docker jobs, measured).
+		"RUN_D: 12   # v1.85.2 CUSTOMIZE (go-trusted-platform)",
+		// ci-template v1.64 (the hosted default) and v1.63 (main-only labels).
+		"POOL: ${{ vars.CI_RUNNER_POOL }}", "ML: ${{ vars.CI_MAIN_RUNNER_LABEL }}", "MLD: ${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}",
+		// ci-template v1.67 (the queue runner label).
+		"QL: ${{ vars.CI_QUEUE_RUNNER_LABEL }}"} {
+		if !strings.Contains(body, v) {
+			t.Errorf("the selection step does not read %q", v)
+		}
 	}
 }
 
 // TestRunnerSelectionScript runs the real selection script against each
-// fixture and checks the runner it picks.
+// fixture and checks the pool it picks. v1.86.1 (owner order 12-11, ruling
+// 1959): CI_RUNNER_POOL `hosted` is hosted with no call, `self-hosted` the
+// pools with no call (a fork and a refused event stay hosted), any other
+// value fails the step with an ::error:: and no output. Under `balanced`: a
+// push to main with both main-only labels set, those labels with no call
+// (v1.63); else, with HS=12, C1=C2=4 and RUN_D=1 (each required: unset or 0
+// fails the step), hosted first; one pool full, the other; both full, fewer
+// queued, a tie to the self-hosted pool; a self-hosted backlog sends the run
+// hosted, a hosted backlog at the share with the pools under their caps
+// self-hosted.
 func TestRunnerSelectionScript(t *testing.T) {
 	script := readSelStep(t, readCI(t)).run
 	const (
 		hosted   = "hosted"
-		overflow = "overflow"
+		selfPool = "self-hosted"
+		main     = "refs/heads/main"
+		prRef    = "refs/pull/1/merge"
+		forkNote = "head repository is not this repository (a fork)"
+		refused  = "only a push to refs/heads/main, a pull request from this repository or a merge queue run may reach a self-hosted runner"
+		poolErr  = "is not hosted, self-hosted or balanced"
+		hostNote = "CI_RUNNER_POOL=hosted; every job of this run takes the GitHub-hosted default"
+		selfNote = "CI_RUNNER_POOL=self-hosted; this run's jobs run on the self-hosted pools"
+		hfNote   = "hosted first (ruling 1914)"
+		v163Note = "this run's jobs run on the main-only runners"
+		mainPool = `["self-hosted","linux","x64","main-pool"]`
+		mainDock = `["self-hosted","linux","x64","main-pool-docker"]`
+		queueRef = "refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567"
+		qNote    = "runs only on a runner with its pool label and the queue runner label merge-queue from CI_QUEUE_RUNNER_LABEL (ci-template v1.82)"
+		qPool    = `["self-hosted","linux","x64","bigdisk","merge-queue"]`
+		qDock    = `["self-hosted","linux","x64","bigdisk-docker","merge-queue"]`
 	)
-	self := selJobs(1, selRunID, "in_progress", selUbuntu, 5*time.Second) // this preflight job
-	gh := selEnv{server: "https://github.com", event: "push"}
-	sameRepoPR := selEnv{server: "https://github.com", event: "pull_request", headRepo: selRepo}
-	forkPR := selEnv{server: "https://github.com", event: "pull_request", headRepo: "someone/repo"}
-	// v1.52: a deleted fork leaves the head repository empty; it is still
-	// not this repository.
-	deletedForkPR := selEnv{server: "https://github.com", event: "pull_request"}
-	forkPRT := selEnv{server: "https://github.com", event: "pull_request_target", headRepo: "someone/repo"}
-	// A push has no pull request head: the fork check does not apply.
-	pushForeignHead := selEnv{server: "https://github.com", event: "push", headRepo: "someone/repo"}
-	saturated := slices.Concat(self, selJobs(30, 7, "in_progress", selUbuntu, time.Minute), selJobs(5, 8, "queued", selUbuntu, 10*time.Minute))
-	// 150 jobs of one run: the first page all done, the 12 in progress on
-	// the second page, so only a complete read overflows.
-	paged := slices.Concat(selJobs(100, 9, "completed", selUbuntu, time.Hour), selJobs(38, 9, "completed", selUbuntu, time.Hour), selJobs(12, 9, "in_progress", selUbuntu, time.Minute))
+	gh := func(event, ref, headRepo string) selEnv {
+		return selEnv{server: "https://github.com", event: event, ref: ref, headRepo: headRepo}
+	}
+	push := gh("push", main, "")
+	private := push
+	private.private = true
+	vars := func(k, v string) selEnv { e := push; e.vars = map[string]string{k: v}; return e }
+	// with returns e with the repository variables kv (key, value, ...) set.
+	with := func(e selEnv, kv ...string) selEnv {
+		m := map[string]string{}
+		for k, v := range e.vars {
+			m[k] = v
+		}
+		for i := 0; i+1 < len(kv); i += 2 {
+			m[kv[i]] = kv[i+1]
+		}
+		e.vars = m
+		return e
+	}
+	poolUnset := push
+	poolUnset.unset = []string{"POOL"}
+	mainLabels := with(push, "ML", "main-pool", "MLD", "main-pool-docker")
+	h := func(n int, st string) []selJob { return selJobs(n, 7, st, selUbuntu, time.Minute) }
+	s1 := func(n int, st string) []selJob { return selJobs(n, 8, st, selSelfHosted, time.Minute) }
+	s2 := func(n int, st string) []selJob { return selJobs(n, 8, st, selDocker, time.Minute) }
+	self := selJobs(1, selRunID, "in_progress", selSelfHosted, 5*time.Second) // this preflight job
+	hostedFull := slices.Concat(self, h(12, "in_progress"))
+	// 150 jobs of one run: the 12 in progress on the second page, so only a
+	// complete read sees the hosted pool full.
+	paged := slices.Concat(self, s1(1, "in_progress"), selJobs(138, 9, "completed", selUbuntu, time.Hour), selJobs(12, 9, "in_progress", selUbuntu, time.Minute))
 	jobsURL := func(run, page int) string {
 		return selPage(fmt.Sprintf("%s/runs/%d/jobs?filter=latest", selAPI, run), page)
 	}
@@ -356,77 +415,147 @@ func TestRunnerSelectionScript(t *testing.T) {
 		jobs    []selJob
 		break_  func(map[string]selReply)
 		want    string
-		warning bool // a ::warning names why there is no count
-		noCalls bool // the step must not call the API
+		labels  [2]string // runner, runner_docker when want is neither pool (v1.63)
+		warning bool      // a ::warning names why there is no count
+		notice  string    // a ::notice line contains it
+		noCalls bool      // the step must not call the API
+		notCall string    // no called URL contains it
+		fail    string    // v1.86.1: the step exits 1 with no output and an ::error:: containing it
 	}{
-		{name: "no other jobs", env: gh, jobs: self, want: hosted},
-		{name: "11 hosted jobs in progress, under the limit", env: gh,
-			jobs: slices.Concat(self, selJobs(10, 7, "in_progress", selUbuntu, time.Minute)), want: hosted},
-		{name: "12 hosted jobs in progress, at the limit", env: gh,
-			jobs: slices.Concat(self, selJobs(11, 7, "in_progress", selUbuntu, time.Minute)), want: overflow},
-		{name: "12 hosted jobs in progress across runs", env: gh,
-			jobs: slices.Concat(self, selJobs(4, 7, "in_progress", selUbuntu, time.Minute), selJobs(7, 8, "in_progress", selUbuntu, time.Minute)), want: overflow},
-		{name: "self-hosted jobs in progress do not count", env: gh,
-			jobs: slices.Concat(self, selJobs(10, 7, "in_progress", selUbuntu, time.Minute), selJobs(20, 7, "in_progress", selSelfHosted, time.Minute)), want: hosted},
-		{name: "completed jobs do not count", env: gh,
-			jobs: slices.Concat(self, selJobs(10, 7, "in_progress", selUbuntu, time.Minute), selJobs(20, 7, "completed", selUbuntu, time.Minute)), want: hosted},
-		{name: "12 hosted jobs of another run queued under 60s", env: gh,
-			jobs: slices.Concat(self, selJobs(12, 7, "queued", selUbuntu, 45*time.Second)), want: hosted},
-		{name: "12 hosted jobs of another run queued 60s", env: gh,
-			jobs: slices.Concat(self, selJobs(12, 7, "queued", selUbuntu, 60*time.Second)), want: overflow},
-		{name: "one hosted job of another run queued 90s", env: gh,
-			jobs: slices.Concat(self, selJobs(1, 7, "queued", selUbuntu, 90*time.Second)), want: overflow},
-		{name: "this run's own jobs queued 90s do not count", env: gh,
-			jobs: slices.Concat(self, selJobs(12, selRunID, "queued", selUbuntu, 90*time.Second)), want: hosted},
-		{name: "a self-hosted job queued 90s does not count", env: gh,
-			jobs: slices.Concat(self, selJobs(3, 7, "queued", selSelfHosted, 90*time.Second)), want: hosted},
-		{name: "a same-repository pull request at saturation", env: sameRepoPR, jobs: saturated, want: overflow},
-		{name: "a fork pull request at saturation", env: forkPR, jobs: saturated, want: hosted, noCalls: true},
-		{name: "a deleted-fork pull request at saturation", env: deletedForkPR, jobs: saturated, want: hosted, noCalls: true},
-		{name: "a fork pull_request_target at saturation", env: forkPRT, jobs: saturated, want: hosted, noCalls: true},
-		{name: "a push at saturation takes no fork check", env: pushForeignHead, jobs: saturated, want: overflow},
-		{name: "off github.com at saturation", env: selEnv{server: "https://gitea.example", event: "push"}, jobs: saturated, want: hosted, noCalls: true},
-		{name: "a second jobs page read in full", env: gh, jobs: slices.Concat(self, paged), want: overflow},
-		{name: "a failed second jobs page at saturation", env: gh, jobs: slices.Concat(saturated, paged),
+		// v1.86.1 (owner order 12-11, ruling 1959): CI_RUNNER_POOL is
+		// hosted, self-hosted or balanced; any other value, unset or empty
+		// included, fails the step with no output and no call (v1.64 made it
+		// hosted), on every event.
+		{name: "CI_RUNNER_POOL unset: the step fails, no call", env: poolUnset, jobs: hostedFull, fail: "CI_RUNNER_POOL='' " + poolErr, noCalls: true},
+		{name: "CI_RUNNER_POOL empty: the step fails, no call", env: vars("POOL", ""), jobs: hostedFull, fail: poolErr, noCalls: true},
+		{name: "CI_RUNNER_POOL Balanced: the step fails, no call", env: vars("POOL", "Balanced"), jobs: hostedFull, fail: "CI_RUNNER_POOL='Balanced' " + poolErr, noCalls: true},
+		{name: "CI_RUNNER_POOL selfhosted: the step fails, no call", env: vars("POOL", "selfhosted"), jobs: hostedFull, fail: poolErr, noCalls: true},
+		{name: "CI_RUNNER_POOL with a trailing space: the step fails, no call", env: vars("POOL", "hosted "), jobs: hostedFull, fail: "CI_RUNNER_POOL='hosted?' " + poolErr, noCalls: true},
+		{name: "CI_RUNNER_POOL empty, both main labels set: the step fails, no call", env: with(mainLabels, "POOL", ""), jobs: hostedFull, fail: poolErr, noCalls: true},
+		{name: "CI_RUNNER_POOL unset, a same-repository pull request: the step fails, no call", env: func() selEnv { e := gh("pull_request", prRef, selRepo); e.unset = []string{"POOL"}; return e }(), jobs: hostedFull, fail: poolErr, noCalls: true},
+		{name: "CI_RUNNER_POOL invalid, a fork's pull request: the step fails too", env: with(gh("pull_request", prRef, "someone/repo"), "POOL", "x"), jobs: hostedFull, fail: poolErr, noCalls: true},
+		// hosted: every job hosted, no call, whatever the use, the caps unread.
+		{name: "hosted, a push to main where balanced picks self-hosted: hosted, no call", env: vars("POOL", "hosted"), jobs: hostedFull, want: hosted, notice: hostNote, noCalls: true},
+		{name: "hosted, a same-repository pull request: hosted, no call", env: with(gh("pull_request", prRef, selRepo), "POOL", "hosted"), jobs: hostedFull, want: hosted, notice: hostNote, noCalls: true},
+		{name: "hosted, a merge_group run with the queue label: hosted, no label, no call", env: with(gh("merge_group", queueRef, ""), "POOL", "hosted", "QL", "merge-queue"), jobs: hostedFull, want: hosted, notice: hostNote, noCalls: true},
+		{name: "hosted, the caps and share unset: hosted, no warning", env: with(push, "POOL", "hosted", "HS", "", "C1", "", "C2", ""), jobs: hostedFull, want: hosted, notice: hostNote, noCalls: true},
+		{name: "hosted, a push to main with both main labels: hosted, the labels unread", env: with(mainLabels, "POOL", "hosted"), jobs: hostedFull, want: hosted, notice: hostNote, noCalls: true},
+		// self-hosted: every job on the pools, no call, the caps unread; a
+		// fork and a refused event stay hosted; the queue and main labels apply.
+		{name: "self-hosted, a push to main where balanced picks hosted: the pools, no call", env: vars("POOL", "self-hosted"), jobs: slices.Concat(self, s1(4, "in_progress"), s2(4, "in_progress")), want: selfPool, notice: selfNote, noCalls: true},
+		{name: "self-hosted, a same-repository pull request: the pools, no call", env: with(gh("pull_request", prRef, selRepo), "POOL", "self-hosted"), jobs: self, want: selfPool, notice: selfNote, noCalls: true},
+		{name: "self-hosted, the caps and share unset: the pools, no warning", env: with(push, "POOL", "self-hosted", "HS", "", "C1", "", "C2", ""), jobs: self, want: selfPool, notice: selfNote, noCalls: true},
+		{name: "self-hosted, a merge_group run with the queue label: the queue lists", env: with(gh("merge_group", queueRef, ""), "POOL", "self-hosted", "QL", "merge-queue"), jobs: self, labels: [2]string{qPool, qDock}, notice: qNote, noCalls: true},
+		{name: "self-hosted, a push to main with both main labels: the main-only lists", env: with(mainLabels, "POOL", "self-hosted"), jobs: self, labels: [2]string{mainPool, mainDock}, notice: v163Note, noCalls: true},
+		{name: "self-hosted, a fork's pull request: hosted, no call", env: with(gh("pull_request", prRef, "someone/repo"), "POOL", "self-hosted"), jobs: self, want: hosted, notice: forkNote, noCalls: true},
+		{name: "self-hosted, a schedule run: hosted, no call", env: with(gh("schedule", main, ""), "POOL", "self-hosted"), jobs: self, want: hosted, notice: refused, noCalls: true},
+		{name: "self-hosted off github.com: no selection, no call", env: selEnv{server: "https://gitea.example", event: "push", ref: main, vars: map[string]string{"POOL": "self-hosted"}}, jobs: self, want: hosted, noCalls: true},
+		// v1.66 (owner item 393 a): a merge_group run on its queue ref is
+		// balanced like a same-repository pull request and never takes the
+		// main-only labels; off a queue ref it stays hosted with no call.
+		{name: "CI_RUNNER_POOL=balanced, a merge_group run on its queue ref: balanced", env: gh("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567", ""), jobs: hostedFull, want: selfPool},
+		{name: "a merge_group run ignores the main labels", env: with(gh("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567", ""), "ML", "main-pool", "MLD", "main-pool-docker"), jobs: hostedFull, want: selfPool},
+		{name: "a merge_group run off a queue ref: hosted by the event allow-list", env: gh("merge_group", main, ""), jobs: hostedFull, want: hosted, notice: "not a merge queue ref", noCalls: true},
+		// v1.63: a push to main with both main-only labels valid takes them,
+		// with no count; one unset balances silently, one invalid with a
+		// ::warning; no other event reads them.
+		{name: "a push to main with both main labels", env: mainLabels, jobs: hostedFull, labels: [2]string{mainPool, mainDock}, notice: v163Note, noCalls: true},
+		{name: "a push to main with one main label unset", env: with(push, "ML", "main-pool"), jobs: hostedFull, want: selfPool, notice: "the hosted pool is full (12 of 12)"},
+		{name: "a push to main with an invalid main label", env: with(mainLabels, "MLD", "Main_Pool"), jobs: hostedFull, want: selfPool, warning: true, notice: "the hosted pool is full (12 of 12)"},
+		{name: "a same-repository pull request ignores the main labels", env: with(gh("pull_request", prRef, selRepo), "ML", "main-pool", "MLD", "main-pool-docker"), jobs: hostedFull, want: selfPool},
+		{name: "a push to another branch ignores the main labels", env: with(gh("push", "refs/heads/topic", ""), "ML", "main-pool", "MLD", "main-pool-docker"), jobs: hostedFull, want: hosted, notice: refused, noCalls: true},
+		// v1.82 (part Q): on a merge_group run CI_QUEUE_RUNNER_LABEL is
+		// appended to every self-hosted list, beside the pool label (v1.68
+		// replaced the pool label); a push to main, a pull request, a hosted
+		// pick, an unset or an invalid value change nothing.
+		{name: "Q a merge_group run with the queue label", env: with(gh("merge_group", queueRef, ""), "QL", "merge-queue"), jobs: hostedFull, labels: [2]string{qPool, qDock}, notice: qNote},
+		{name: "Q a push to main ignores the queue label", env: with(push, "QL", "merge-queue"), jobs: hostedFull, want: selfPool, notice: "the hosted pool is full (12 of 12)"},
+		{name: "Q a push to main on the main-only labels ignores the queue label", env: with(mainLabels, "QL", "merge-queue"), jobs: hostedFull, labels: [2]string{mainPool, mainDock}, notice: v163Note, noCalls: true},
+		{name: "Q a same-repository pull request ignores the queue label", env: with(gh("pull_request", prRef, selRepo), "QL", "merge-queue"), jobs: hostedFull, want: selfPool},
+		{name: "Q a hosted pick ignores the queue label", env: with(push, "QL", "merge-queue"), jobs: slices.Concat(self, h(1, "in_progress"), s1(1, "in_progress")), want: hosted},
+		{name: "Q CI_RUNNER_POOL unset with the queue label: the step fails, no label", env: with(poolUnset, "QL", "merge-queue"), jobs: hostedFull, fail: poolErr, noCalls: true},
+		{name: "Q an invalid queue label adds nothing, with a warning", env: with(gh("merge_group", queueRef, ""), "QL", "Merge_Queue"), jobs: hostedFull, want: selfPool, warning: true},
+		// Both pools below their limit: hosted first (v1.85.2, ruling 1914;
+		// the v1.54 use ratio picked the less-used pool, a tie self-hosted).
+		{name: "an idle repository: hosted first", env: push, jobs: self, want: hosted, notice: hfNote + ": hosted 0/12, bigdisk 0/4, bigdisk-docker 0/4"},
+		{name: "hosted busier, below its share: hosted first", env: push, jobs: slices.Concat(self, h(3, "in_progress")), want: hosted, notice: hfNote + ": hosted 3/12"},
+		{name: "equal use: hosted first", env: push, jobs: slices.Concat(self, h(3, "in_progress"), s1(1, "in_progress")), want: hosted, notice: hfNote + ": hosted 3/12, bigdisk 1/4"},
+		{name: "the self-hosted pool busier", env: push, jobs: slices.Concat(self, h(1, "in_progress"), s1(1, "in_progress")), want: hosted},
+		{name: "bigdisk-docker above hosted use", env: push, jobs: slices.Concat(self, h(6, "in_progress"), s2(3, "in_progress")), want: hosted},
+		{name: "a queued self-hosted job marks the pools full", env: push, jobs: slices.Concat(self, h(1, "in_progress"), s1(1, "queued")), want: hosted, notice: "the self-hosted pool is full"},
+		{name: "RUN_D counts against C2: 1 + 4 of 4 fills the pools", env: with(push, "RUN_D", "4"), jobs: slices.Concat(hostedFull, s2(1, "in_progress")), want: selfPool, notice: "both pools full: hosted 0 queued, self-hosted 0 queued"},
+		{name: "RUN_D counts against C2: 0 + 4 of 4 fits", env: with(push, "RUN_D", "4"), jobs: hostedFull, want: selfPool, notice: "the hosted pool is full (12 of 12)"},
+		{name: "completed jobs are not counted", env: push, jobs: slices.Concat(hostedFull, s1(4, "completed")), want: selfPool, notice: "the hosted pool is full (12 of 12)"},
+		{name: "this run's own jobs are not counted", env: push, jobs: slices.Concat(self, selJobs(4, selRunID, "queued", selSelfHosted, time.Hour), h(1, "in_progress")), want: hosted, notice: hfNote + ": hosted 1/12, bigdisk 0/4", notCall: fmt.Sprintf("/runs/%d/jobs", selRunID)},
+		// One pool full: the other.
+		{name: "the hosted pool full", env: push, jobs: hostedFull, want: selfPool, notice: "the hosted pool is full (12 of 12)"},
+		{name: "bigdisk full", env: push, jobs: slices.Concat(self, h(11, "in_progress"), s1(4, "in_progress")), want: hosted, notice: "the self-hosted pool is full"},
+		// Both full: fewer queued wins, a tie self-hosted.
+		{name: "both full, hosted more queued", env: push, jobs: slices.Concat(hostedFull, h(2, "queued"), s1(4, "in_progress"), s2(1, "queued")), want: selfPool},
+		{name: "both full, self-hosted more queued", env: push, jobs: slices.Concat(hostedFull, h(1, "queued"), s1(5, "queued"), s2(2, "queued")), want: hosted},
+		{name: "both full, a tie", env: push, jobs: slices.Concat(hostedFull, s1(4, "in_progress")), want: selfPool, notice: "both pools full: hosted 0 queued, self-hosted 0 queued"},
+		// The limits.
+		// v1.86.1: under balanced each limit is required; unset or 0 fails
+		// the step before any call (v1.54: HS=12 with a warning, and C1 or C2
+		// unset sent the run hosted).
+		{name: "CI_HOSTED_SHARE unset: the step fails", env: vars("HS", ""), jobs: hostedFull, fail: "needs CI_HOSTED_SHARE, a whole number above 0", noCalls: true},
+		{name: "CI_HOSTED_SHARE 3", env: vars("HS", "3"), jobs: slices.Concat(self, h(3, "in_progress")), want: selfPool, notice: "the hosted pool is full (3 of 3)"},
+		{name: "CI_SELF_HOSTED_BIGDISK unset: the step fails", env: vars("C1", ""), jobs: hostedFull, fail: "needs CI_SELF_HOSTED_BIGDISK, a whole number above 0", noCalls: true},
+		{name: "CI_SELF_HOSTED_BIGDISK_DOCKER 0: the step fails", env: vars("C2", "0"), jobs: hostedFull, fail: "needs CI_SELF_HOSTED_BIGDISK_DOCKER, a whole number above 0", noCalls: true},
+		// Forks, other events and other forges: hosted with no call.
+		{name: "a same-repository pull request, hosted full", env: gh("pull_request", prRef, selRepo), jobs: hostedFull, want: selfPool},
+		{name: "a fork pull request, hosted full", env: gh("pull_request", prRef, "someone/repo"), jobs: hostedFull, want: hosted, notice: forkNote, noCalls: true},
+		{name: "a deleted fork's pull request, hosted full", env: gh("pull_request", prRef, ""), jobs: hostedFull, want: hosted, notice: forkNote, noCalls: true},
+		{name: "a fork pull_request_target, hosted full", env: gh("pull_request_target", main, "someone/repo"), jobs: hostedFull, want: hosted, notice: refused, noCalls: true},
+		{name: "a same-repository pull_request_target, hosted full", env: gh("pull_request_target", main, selRepo), jobs: hostedFull, want: hosted, notice: refused, noCalls: true},
+		{name: "a schedule run, hosted full", env: gh("schedule", main, ""), jobs: hostedFull, want: hosted, notice: refused, noCalls: true},
+		{name: "a workflow_dispatch run, hosted full", env: gh("workflow_dispatch", main, ""), jobs: hostedFull, want: hosted, notice: refused, noCalls: true},
+		{name: "a push to another branch, hosted full", env: gh("push", "refs/heads/topic", ""), jobs: hostedFull, want: hosted, notice: refused, noCalls: true},
+		{name: "a push takes no fork check", env: gh("push", main, "someone/repo"), jobs: hostedFull, want: selfPool},
+		{name: "off github.com, hosted full", env: selEnv{server: "https://gitea.example", event: "push", ref: main}, jobs: hostedFull, want: hosted, noCalls: true},
+		// v1.79 two-way overflow: in a public repository a self-hosted job
+		// queued past OW (90s) with no hosted job queued past it sends the run
+		// hosted whatever the share says; v1.86.1: a hosted job queued past
+		// OW at the hosted share, with no self-hosted one and the pools under
+		// their caps, sends it self-hosted; a private repository keeps the
+		// pool-full rules.
+		{name: "a bigdisk job queued 700s, hosted free", env: push, jobs: slices.Concat(self, h(3, "in_progress"), selJobs(1, 8, "queued", selSelfHosted, 700*time.Second)), want: hosted, notice: "two-way overflow (v1.79), self-hosted backlogged"},
+		{name: "a bigdisk-docker job queued 700s, hosted free", env: push, jobs: slices.Concat(self, h(3, "in_progress"), selJobs(1, 8, "queued", selDocker, 700*time.Second)), want: hosted, notice: "two-way overflow (v1.79), self-hosted backlogged"},
+		{name: "a private repository does not overflow: both full, the shorter hosted queue", env: private, jobs: slices.Concat(hostedFull, selJobs(1, 8, "queued", selSelfHosted, 700*time.Second)), want: hosted, notice: "both pools full: hosted 0 queued, self-hosted 1 queued"},
+		{name: "a bigdisk job queued 60s does not overflow", env: push, jobs: slices.Concat(self, h(3, "in_progress"), selJobs(1, 8, "queued", selSelfHosted, 60*time.Second)), want: hosted, notice: "the self-hosted pool is full"},
+		{name: "a queued job of this run does not overflow", env: push, jobs: slices.Concat(self, h(1, "in_progress"), selJobs(2, selRunID, "queued", selDocker, time.Hour)), want: hosted, notice: hfNote + ": hosted 1/12, bigdisk 0/4, bigdisk-docker 0/4"},
+		{name: "a self-hosted backlog overflows past a full hosted share", env: push, jobs: slices.Concat(hostedFull, selJobs(1, 8, "queued", selSelfHosted, 120*time.Second)), want: hosted, notice: "self-hosted backlogged"},
+		{name: "a hosted job queued 120s at the share goes self-hosted (v1.86.1)", env: push, jobs: slices.Concat(hostedFull, selJobs(1, 7, "queued", selUbuntu, 120*time.Second)), want: selfPool, notice: "hosted backlogged (v1.86.1)"},
+		{name: "a hosted job queued 120s below the share is no backlog: hosted first", env: push, jobs: slices.Concat(self, h(1, "in_progress"), selJobs(1, 7, "queued", selUbuntu, 120*time.Second)), want: hosted, notice: hfNote},
+		{name: "a hosted backlog with bigdisk at C1: both full, the shorter self-hosted queue", env: push, jobs: slices.Concat(hostedFull, s1(4, "in_progress"), selJobs(1, 7, "queued", selUbuntu, 120*time.Second)), want: selfPool, notice: "both pools full: hosted 1 queued, self-hosted 0 queued"},
+		// Both backlogged: both pools full, the shorter queue, a tie self-hosted.
+		{name: "both backlogged: both full, a tie", env: push, jobs: slices.Concat(hostedFull, selJobs(1, 7, "queued", selUbuntu, 120*time.Second), selJobs(1, 8, "queued", selSelfHosted, 120*time.Second)), want: selfPool, notice: "both pools full: hosted 1 queued, self-hosted 1 queued"},
+		// Private: no hosted-backlog overflow; the full hosted pool decides.
+		{name: "a private repository: no hosted-backlog overflow", env: private, jobs: slices.Concat(hostedFull, selJobs(1, 7, "queued", selUbuntu, 120*time.Second)), want: selfPool, notice: "the hosted pool is full (13 of 12)"},
+		// The listing.
+		{name: "a second jobs page read in full", env: push, jobs: paged, want: selfPool, notice: "the hosted pool is full (12 of 12)"},
+		{name: "a failed second jobs page", env: push, jobs: paged,
 			break_: func(r map[string]selReply) { r[jobsURL(9, 2)] = selReply{code: 502, body: `{"message":"Bad Gateway"}`} },
 			want:   hosted, warning: true},
-		// v1.50: a list short of its total_count is a lower bound, so it
-		// still overflows at saturation.
-		{name: "a jobs list short of its total_count at saturation", env: gh, jobs: saturated,
+		// v1.59: a list short of its total_count is a lower bound, named in a
+		// ::notice, and the choice still uses it.
+		{name: "a jobs list short of its total_count, hosted full", env: push, jobs: hostedFull,
 			break_: func(r map[string]selReply) {
-				r[jobsURL(7, 1)] = selReply{code: 200, body: strings.Replace(r[jobsURL(7, 1)].body, `"total_count":30`, `"total_count":31`, 1)}
-				r[jobsURL(7, 2)] = selReply{code: 200, body: `{"total_count":31,"jobs":[]}`}
+				r[jobsURL(7, 1)] = selReply{code: 200, body: strings.Replace(r[jobsURL(7, 1)].body, `"total_count":12`, `"total_count":13`, 1)}
+				r[jobsURL(7, 2)] = selReply{code: 200, body: `{"total_count":13,"jobs":[]}`}
 			},
-			want: overflow},
-		// v1.50: a short list that reaches no trigger stays hosted with a
-		// ::warning naming the shortfall.
-		{name: "a jobs list short of its total_count under the limit", env: gh,
-			jobs: slices.Concat(self, selJobs(10, 7, "in_progress", selUbuntu, time.Minute)),
-			break_: func(r map[string]selReply) {
-				r[jobsURL(7, 1)] = selReply{code: 200, body: strings.Replace(r[jobsURL(7, 1)].body, `"total_count":10`, `"total_count":11`, 1)}
-				r[jobsURL(7, 2)] = selReply{code: 200, body: `{"total_count":11,"jobs":[]}`}
-			},
-			want: hosted, warning: true},
-		// v1.50: the Actions API lists at most 1000 entries, so a total_count
-		// over 1000 is no lower bound the short-list path may trust: it keeps
-		// the hosted default, as before v1.50, even with an early empty page.
-		{name: "a jobs list with a total_count over 1000 and an early empty page at saturation", env: gh, jobs: saturated,
-			break_: func(r map[string]selReply) {
-				r[jobsURL(7, 1)] = selReply{code: 200, body: strings.Replace(r[jobsURL(7, 1)].body, `"total_count":30`, `"total_count":1001`, 1)}
-				r[jobsURL(7, 2)] = selReply{code: 200, body: `{"total_count":1001,"jobs":[]}`}
-			},
-			want: hosted, warning: true},
-		{name: "a run list reply that is not 200 at saturation", env: gh, jobs: saturated,
+			want: selfPool, notice: "12 of 13 entries"},
+		{name: "a run list reply that is not 200", env: push, jobs: hostedFull,
 			break_: func(r map[string]selReply) {
 				r[runsURL("in_progress", 1)] = selReply{code: 403, body: `{"message":"Forbidden"}`}
 			},
 			want: hosted, warning: true},
-		{name: "a run list with no total_count at saturation", env: gh, jobs: saturated,
+		{name: "a run list with no total_count", env: push, jobs: hostedFull,
 			break_: func(r map[string]selReply) {
 				r[runsURL("queued", 1)] = selReply{code: 200, body: `{"workflow_runs":[]}`}
 			},
 			want: hosted, warning: true},
-		{name: "curl fails at saturation", env: gh, jobs: saturated,
+		{name: "curl fails", env: push, jobs: hostedFull,
 			break_: func(r map[string]selReply) { r[jobsURL(7, 1)] = selReply{exit: 28} },
 			want:   hosted, warning: true},
 	} {
@@ -436,11 +565,31 @@ func TestRunnerSelectionScript(t *testing.T) {
 				c.break_(replies)
 			}
 			res := runSel(t, script, replies, c.env)
+			if c.fail != "" {
+				if res.rc != 1 || res.outputEntries != 0 {
+					t.Fatalf("the step exited %d with %d output entries; want exit 1 and none\n%s", res.rc, res.outputEntries, res.stdout)
+				}
+				if !slices.ContainsFunc(strings.Split(res.stdout, "\n"), func(l string) bool {
+					return strings.HasPrefix(l, "::error::") && strings.Contains(l, c.fail)
+				}) {
+					t.Errorf("want an ::error:: containing %q\n%s", c.fail, res.stdout)
+				}
+				if strings.Contains(res.stdout, "::warning::") {
+					t.Errorf("a ::warning printed\n%s", res.stdout)
+				}
+				if c.noCalls && len(res.calls) != 0 {
+					t.Errorf("the step called the API: %v", res.calls)
+				}
+				return
+			}
 			if res.rc != 0 {
 				t.Fatalf("the step exited %d:\n%s", res.rc, res.stdout)
 			}
 			wantRunner, wantDocker := selHosted, selHosted
-			if c.want == overflow {
+			switch {
+			case c.labels != [2]string{}:
+				wantRunner, wantDocker = c.labels[0], c.labels[1]
+			case c.want == selfPool:
 				wantRunner, wantDocker = selOverflow, selOverDock
 			}
 			if res.runner != wantRunner || res.runnerDocker != wantDocker || res.outputEntries != 2 {
@@ -450,15 +599,10 @@ func TestRunnerSelectionScript(t *testing.T) {
 			if has := strings.Contains(res.stdout, "::warning::"); has != c.warning {
 				t.Errorf("a ::warning printed: %v, want %v\n%s", has, c.warning, res.stdout)
 			}
-			// v1.52 prints a ::notice for a fork pull request (an empty head
-			// repository is one too); any other ::notice is the overflow's.
-			const forkNotice = "::notice::runner selection: this pull request's head repository is not this repository (a fork)"
-			wantFork := (c.env.event == "pull_request" || c.env.event == "pull_request_target") && c.env.headRepo != selRepo
-			if has := strings.Contains(res.stdout, forkNotice); has != wantFork {
-				t.Errorf("the fork ::notice printed: %v, want %v\n%s", has, wantFork, res.stdout)
-			}
-			if has := strings.Contains(strings.ReplaceAll(res.stdout, forkNotice, ""), "::notice::"); has != (c.want == overflow) {
-				t.Errorf("the overflow ::notice printed: %v, want %v\n%s", has, c.want == overflow, res.stdout)
+			if c.notice != "" && !slices.ContainsFunc(strings.Split(res.stdout, "\n"), func(l string) bool {
+				return strings.HasPrefix(l, "::notice::") && strings.Contains(l, c.notice)
+			}) {
+				t.Errorf("want a ::notice containing %q\n%s", c.notice, res.stdout)
 			}
 			if c.noCalls && len(res.calls) != 0 {
 				t.Errorf("the step called the API: %v", res.calls)
@@ -469,6 +613,9 @@ func TestRunnerSelectionScript(t *testing.T) {
 			for _, u := range res.calls {
 				if !strings.HasPrefix(u, selAPI+"/") {
 					t.Errorf("the step called %q, outside %s", u, selAPI)
+				}
+				if c.notCall != "" && strings.Contains(u, c.notCall) {
+					t.Errorf("the step called %q", u)
 				}
 			}
 		})

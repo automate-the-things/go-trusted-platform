@@ -48,6 +48,9 @@ const (
 	TenantBarrierSubUnseal byte = 0x02
 	TenantBarrierSubSeal   byte = 0x03
 	TenantBarrierSubStatus byte = 0x04
+	// TenantBarrierSubInitialAdminInvitation invites a tenant's first owner
+	// (TenantService.CreateInitialAdminInvitation; system tenant only).
+	TenantBarrierSubInitialAdminInvitation byte = 0x05
 )
 
 // Ceremony sub-opcodes.
@@ -146,4 +149,8 @@ const (
 	BMCSubSetUserPassword byte = 0x16
 	// BMCSubSetUserPrivilege sets a BMC user's privilege level.
 	BMCSubSetUserPrivilege byte = 0x17
+	// BMCSubEnableUser enables a BMC user account.
+	BMCSubEnableUser byte = 0x18
+	// BMCSubDisableUser disables a BMC user account.
+	BMCSubDisableUser byte = 0x19
 )

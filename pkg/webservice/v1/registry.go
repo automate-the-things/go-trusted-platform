@@ -14,16 +14,22 @@
 package v1
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 	"time"
+
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	cryptoclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
@@ -33,6 +39,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/pxe"
 	devicepkg "github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	deviceentities "github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns"
@@ -46,6 +53,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/adminclaim"
+	bmcwebsvc "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/jwt"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/login"
@@ -280,6 +288,292 @@ func NewDeviceRegistrationHook(deviceService DeviceRegistrar, logger *slog.Logge
 			slog.Bool("created", result.Created))
 		return nil
 	}
+}
+
+// PXEIdentityRecorder records the IDevID issued at enrolment on the PXE
+// record of the enrolling device. pkg/api/daemon.PXEGRPCService implements
+// it. The device is found by the MAC bound to its verified EK in its profile,
+// never by the client IP (#1694). It answers codes.NotFound when the MAC
+// resolves to no PXE device and codes.FailedPrecondition when the device is
+// past Installing.
+type PXEIdentityRecorder interface {
+	RecordEnrolledIDevIDFingerprintForMAC(ctx context.Context, mac string, leaf *x509.Certificate) error
+	// Configured reports whether a PXE backend is present. With none, the
+	// hook imposes no PXE profile requirement on an enrolment.
+	Configured() bool
+	// PXEInstallInProgressForMAC reports whether the MAC names a PXE device
+	// whose install is still in progress (Discovered, Booting or
+	// Installing). Only such an enrolment must present the EK bound to its
+	// profile; any other enrolment is outside the PXE workflow.
+	PXEInstallInProgressForMAC(ctx context.Context, mac string) (bool, error)
+}
+
+// NewPXEIdentityHook returns NewPXEIdentityHookWithProfiles with no profile
+// resolver: with no source of an EK-bound MAC it records nothing.
+func NewPXEIdentityHook(recorder PXEIdentityRecorder, logger *slog.Logger) trustedca.ACMEOrderFinalizeHook {
+	return NewPXEIdentityHookWithProfiles(recorder, nil, logger)
+}
+
+// NewPXEIdentityHookWithProfiles returns an ACME finalize hook that records
+// the issued IDevID's fingerprint on the PXE record of the enrolling device,
+// which the install-complete webhook requires over mTLS (#1694). The device is
+// resolved through its verified enrolment identity only: the MAC of the
+// device profile bound to the CA-verified EK certificate's serial, which works
+// across a router and over IPv6. The client IP proves no MAC, so it is never
+// used. With no resolver, no EK, no profile bound to the EK
+// (devicepkg.ErrNoMatchingConfig) or a profile with no MAC, nothing is
+// recorded and the enrolment proceeds; any other profile lookup error fails
+// the enrolment. Non-TCG enrolments and a missing
+// certificate are skipped. An enrolment that is not a PXE install in progress
+// (no MAC, no PXE device, or a device past Installing) is logged and does not
+// fail the enrolment. A node with no PXE backend answers with the typed
+// SERVICE_NOT_CONFIGURED discriminator (an ErrorInfo detail, see
+// isServiceNotConfigured); that is not an error either, so a TCG enrolment on
+// such a node succeeds. Any other error fails the enrolment, a bare
+// Unavailable included.
+func NewPXEIdentityHookWithProfiles(recorder PXEIdentityRecorder, profiles devicepkg.ConfigForDeviceFinder, logger *slog.Logger) trustedca.ACMEOrderFinalizeHook {
+	return func(ctx *trustedca.ACMEOrderFinalizeHookContext) error {
+		// The binding hook, registered ahead of every hook with side
+		// effects, already verified the EK and left the profile MAC on the
+		// request: use that one answer. Without it (the hook used alone)
+		// run the same check here.
+		mac, ok := VerifiedPXEMAC(ctx.Context)
+		if !ok {
+			binding, err := checkPXEBinding(ctx, recorder, profiles, logger)
+			if err != nil {
+				return err
+			}
+			mac = binding.mac
+		}
+		if mac == "" {
+			return nil
+		}
+		reqCtx := ctx.Context
+		if reqCtx == nil {
+			reqCtx = context.Background()
+		}
+		err := recorder.RecordEnrolledIDevIDFingerprintForMAC(reqCtx, mac, ctx.Certificate)
+		if isServiceNotConfigured(err) {
+			logger.Debug("PXE identity: PXE is not configured on this node - IDevID not recorded",
+				slog.String("client_ip", ctx.ClientIP))
+			return nil
+		}
+		switch status.Code(err) {
+		case codes.OK:
+			logger.Info("PXE identity: enrolled IDevID recorded on the PXE record",
+				slog.String("client_ip", ctx.ClientIP))
+			return nil
+		case codes.NotFound, codes.FailedPrecondition:
+			logger.Warn("PXE identity: enrolment is not a PXE install in progress - IDevID not recorded",
+				slog.String("client_ip", ctx.ClientIP),
+				slog.String("reason", err.Error()))
+			return nil
+		default:
+			return fmt.Errorf("record the enrolled IDevID on the PXE record: %w", err)
+		}
+	}
+}
+
+// pxeBindingKey carries, on the finalize request context, the profile MAC
+// and profile ID the PXE binding hook verified against the enrolling EK.
+type pxeBindingKey struct{}
+
+// pxeBinding is the PXE binding hook's answer: the profile MAC ("" when the
+// enrolment names no PXE device) and the ID of the profile whose bound EK
+// the submitted EK matched (0 when no profile was verified).
+type pxeBinding struct {
+	mac       string
+	profileID uint64
+}
+
+// VerifiedPXEMAC answers the profile MAC the PXE binding hook verified for
+// this finalize request ("" when the enrolment names no PXE device); ok is
+// false when no binding hook ran.
+func VerifiedPXEMAC(ctx context.Context) (mac string, ok bool) {
+	if ctx == nil {
+		return "", false
+	}
+	b, ok := ctx.Value(pxeBindingKey{}).(pxeBinding)
+	return b.mac, ok
+}
+
+// VerifiedPXEProfileID answers the ID of the device profile whose bound EK
+// the PXE binding hook verified for this finalize request (0 when no
+// profile was verified); ok is false when no binding hook ran.
+func VerifiedPXEProfileID(ctx context.Context) (id uint64, ok bool) {
+	if ctx == nil {
+		return 0, false
+	}
+	b, ok := ctx.Value(pxeBindingKey{}).(pxeBinding)
+	return b.profileID, ok
+}
+
+// NewPXEBindingHook returns an ACME finalize hook that runs the PXE EK and
+// profile binding check once, before any hook with side effects (DNS, SDN,
+// TLSA, the PXE record): a refused binding stops the finalize before any of
+// them acts. On success it leaves the verified profile MAC on the request
+// context for the SDN hook and the PXE recorder (#2590 Codex items 3, 4).
+func NewPXEBindingHook(recorder PXEIdentityRecorder, profiles devicepkg.ConfigForDeviceFinder, logger *slog.Logger) trustedca.ACMEOrderFinalizeHook {
+	return func(ctx *trustedca.ACMEOrderFinalizeHookContext) error {
+		binding, err := checkPXEBinding(ctx, recorder, profiles, logger)
+		if err != nil {
+			return err
+		}
+		reqCtx := ctx.Context
+		if reqCtx == nil {
+			reqCtx = context.Background()
+		}
+		ctx.Context = context.WithValue(reqCtx, pxeBindingKey{}, binding)
+		return nil
+	}
+}
+
+// checkPXEBinding answers the MAC whose PXE record the enrolment may update:
+// the profile MAC bound to the verified EK, or "" when the enrolment is
+// outside the PXE workflow. An unbound EK is refused only while its MAC
+// names a PXE install in progress.
+func checkPXEBinding(ctx *trustedca.ACMEOrderFinalizeHookContext, recorder PXEIdentityRecorder, profiles devicepkg.ConfigForDeviceFinder, logger *slog.Logger) (pxeBinding, error) {
+	if !ctx.IsTCGCSR || ctx.Certificate == nil {
+		return pxeBinding{}, nil
+	}
+	// PXE disabled: no PXE record to bind, so no PXE-specific profile
+	// requirement may abort an ordinary TCG enrolment.
+	if recorder == nil || !recorder.Configured() {
+		return pxeBinding{}, nil
+	}
+	reqCtx := ctx.Context
+	if reqCtx == nil {
+		reqCtx = context.Background()
+	}
+	mac, profileID, err := boundProfileMAC(reqCtx, profiles, ctx.TCGData)
+	var notBound ErrPXEIdentityEKNotBound
+	if errors.As(err, &notBound) {
+		// A serial-only or otherwise unbound profile is refused only
+		// when its MAC names a PXE install in progress: an ordinary
+		// enrolment or renewal is outside the PXE workflow, and its
+		// IDevID is never recorded on a PXE record.
+		active, activeErr := recorder.PXEInstallInProgressForMAC(reqCtx, mac)
+		if isServiceNotConfigured(activeErr) {
+			return pxeBinding{}, nil
+		}
+		if activeErr != nil {
+			return pxeBinding{}, fmt.Errorf("check for a PXE install in progress: %w", activeErr)
+		}
+		if active {
+			return pxeBinding{}, err
+		}
+		logger.Debug("PXE identity: profile EK not bound and no PXE install in progress - IDevID not recorded",
+			slog.String("client_ip", ctx.ClientIP),
+			slog.String("reason", notBound.Reason))
+		return pxeBinding{}, nil
+	}
+	if err != nil {
+		return pxeBinding{}, err
+	}
+	if mac == "" {
+		logger.Debug("PXE identity: no MAC bound to the verified EK - IDevID not recorded",
+			slog.String("client_ip", ctx.ClientIP))
+	}
+	return pxeBinding{mac: mac, profileID: profileID}, nil
+}
+
+// boundProfileMAC returns the MAC of the device profile bound to the
+// CA-verified EK certificate's serial (an exact EK-serial match), or "" when
+// there is no resolver, no EK, no bound profile (devicepkg.ErrNoMatchingConfig)
+// or the profile has no MAC. Any other lookup error is returned as
+// ErrPXEIdentityProfileLookup. A profile with a MAC whose EK certificate
+// is missing or is not the submitted EK returns its MAC with
+// ErrPXEIdentityEKNotBound.
+func boundProfileMAC(ctx context.Context, profiles devicepkg.ConfigForDeviceFinder, tcg *trustedca.ACMETCGEnrollmentData) (string, uint64, error) {
+	if profiles == nil || tcg == nil || tcg.EKCertificate == nil || tcg.EKCertificate.SerialNumber == nil {
+		return "", 0, nil
+	}
+	ekSerial := tcg.EKCertificate.SerialNumber.String()
+	profile, err := profiles.FindConfigForDevice(ctx, ekSerial, "")
+	if err != nil {
+		var noMatch devicepkg.ErrNoMatchingConfig
+		var noMatchPtr *devicepkg.ErrNoMatchingConfig
+		if errors.As(err, &noMatch) || errors.As(err, &noMatchPtr) {
+			return "", 0, nil
+		}
+		return "", 0, ErrPXEIdentityProfileLookup{EKSerial: ekSerial, Err: err}
+	}
+	// A profile with no MAC names no PXE device: it is outside the PXE
+	// workflow, so no EK binding is required of it.
+	if profile == nil || profile.MACAddress == "" {
+		return "", 0, nil
+	}
+	// The serial alone proves nothing: another machine can present an
+	// EK certificate with the victim's serial. The submitted EK must
+	// carry the public key of the EK certificate the operator bound to
+	// the profile. The refusal carries the profile's MAC, so the caller
+	// enforces it only for a PXE install in progress.
+	mac := profile.MACAddress
+	if profile.EKCert == "" {
+		return mac, 0, ErrPXEIdentityEKNotBound{EKSerial: ekSerial, Reason: "the matched profile has no registered EK certificate"}
+	}
+	bound, err := deviceentities.ParseEKCertPEM(profile.EKCert)
+	if err != nil {
+		return mac, 0, ErrPXEIdentityEKNotBound{EKSerial: ekSerial, Reason: "the profile's EK certificate does not parse: " + err.Error()}
+	}
+	if !bytes.Equal(bound.RawSubjectPublicKeyInfo, tcg.EKCertificate.RawSubjectPublicKeyInfo) {
+		return mac, 0, ErrPXEIdentityEKNotBound{EKSerial: ekSerial, Reason: "the submitted EK public key is not the one bound to the profile"}
+	}
+	// Only here is the profile verified: its ID names the device's
+	// network policy for every later enrolment hook.
+	return profile.MACAddress, profile.ID, nil
+}
+
+// ErrPXEIdentityEKNotBound refuses an enrolment whose EK certificate
+// matches a device profile by serial but is not the EK bound to it. It
+// carries PermissionDenied (HTTP 403).
+type ErrPXEIdentityEKNotBound struct {
+	EKSerial string
+	Reason   string
+}
+
+func (e ErrPXEIdentityEKNotBound) Error() string {
+	return fmt.Sprintf("PXE identity: EK serial %s: %s", e.EKSerial, e.Reason)
+}
+
+// GRPCStatus makes status.Code report PermissionDenied for the refusal.
+func (e ErrPXEIdentityEKNotBound) GRPCStatus() *status.Status {
+	return status.New(codes.PermissionDenied, e.Error())
+}
+
+// ErrPXEIdentityProfileLookup is returned by the PXE identity hook when the
+// lookup of the profile bound to the verified EK fails for a reason other
+// than devicepkg.ErrNoMatchingConfig; the enrolment fails with it.
+type ErrPXEIdentityProfileLookup struct {
+	EKSerial string
+	Err      error
+}
+
+func (e ErrPXEIdentityProfileLookup) Error() string {
+	return fmt.Sprintf("PXE identity: look up the profile bound to ek_serial=%q: %v", e.EKSerial, e.Err)
+}
+
+func (e ErrPXEIdentityProfileLookup) Unwrap() error { return e.Err }
+
+// isServiceNotConfigured reports whether err is a gRPC status carrying the
+// typed SERVICE_NOT_CONFIGURED discriminator: a google.rpc.ErrorInfo detail
+// whose Reason and Domain are response.ReasonServiceNotConfigured and
+// response.ErrorInfoDomain. The status code and message are not consulted.
+func isServiceNotConfigured(err error) bool {
+	if err == nil {
+		return false
+	}
+	st, ok := status.FromError(err)
+	if !ok {
+		return false
+	}
+	for _, detail := range st.Details() {
+		info, ok := detail.(*errdetails.ErrorInfo)
+		if ok && info.GetReason() == response.ReasonServiceNotConfigured && info.GetDomain() == response.ErrorInfoDomain {
+			return true
+		}
+	}
+	return false
 }
 
 // issuedCommonName returns the issued certificate's Common Name, or "" when
@@ -626,6 +920,17 @@ func NewSDNEnrollmentHookAdapter(hook *policy.SDNEnrollmentHook, logger *slog.Lo
 			IsTCGCSR:       ctx.IsTCGCSR,
 		}
 
+		// The profile MAC the PXE binding hook verified against the EK
+		// names the device, so this move and the PXE record agree.
+		if mac, ok := VerifiedPXEMAC(ctx.Context); ok {
+			event.VerifiedMAC = mac
+		}
+		// The EK-verified profile, not a serial-rule match, sets the
+		// policy for the port the verified MAC names.
+		if id, ok := VerifiedPXEProfileID(ctx.Context); ok {
+			event.VerifiedProfileID = id
+		}
+
 		// Populate TCG-specific fields if available
 		if ctx.TCGData != nil {
 			event.ProductModel = ctx.TCGData.ProductModel
@@ -800,6 +1105,9 @@ type RestHandlerRegistry interface {
 	EmbeddedAdapter() sdktransport.Adapter
 	GatewayServiceServer() platformv1.GatewayServiceServer
 	IAMClients() (restiam.IAMClient, restiam.PEPClient)
+	// IAMTokenVerifier is the daemon's token verifier for the console's
+	// POST /api/v1/iam/tokens/verify; nil leaves that route answering 503.
+	IAMTokenVerifier() restiam.TokenVerifier
 	IDevIDServiceServer() platformv1.IDevIDServiceServer
 	InvitationServiceServer() platformv1.InvitationServiceServer
 	JSONWebTokenHandler() jwt.TokenHandler
@@ -810,8 +1118,12 @@ type RestHandlerRegistry interface {
 	PlatformRestRouter() *platform.PlatformRouter
 	PXEServiceServer() platformv1.PXEServiceServer
 	PXEWebhookEnabled() bool
+	PXEWebhookSecret() string
 	NTPServiceServer() platformv1.NTPServiceServer
 	VPNServiceServer() platformv1.VPNServiceServer
+	// BMCRestHandler is the daemon's BMC REST handler behind /api/v1/bmc,
+	// or nil when the daemon has no BMC service.
+	BMCRestHandler() bmcwebsvc.RestHandler
 	ProxyServiceServer() platformv1.ProxyServiceServer
 	AppServiceServers() restapi.AppServiceServers
 	RegistryService() grpcapi.RegistryService
@@ -1003,24 +1315,27 @@ func NewZoneExtensionPreSignHook(
 var _ service.TokenIssuer = (*jwt.UserTokenIssuer)(nil)
 
 type RegistryParams struct {
-	ACMEServerConfig         *ACMEServerConfig
-	ACMEStorageFactory       trustedca.ACMEStorageFactory
-	CA                       trustedca.CACertificateAuthority
-	CAConfig                 *trustedca.CAConfig
-	Debug                    bool
-	DNSConfig                *dns.Config
-	HTTPWriter               response.HttpWriter
-	IAMClient                restiam.IAMClient
-	XKMS                     XKMSSigner
-	KMSClient                kmsclient.Client
-	CryptoClient             cryptoclient.Client
-	DEKClient                dekclient.Client
-	SecretsClient            secretsclient.Client
-	JWTAudience              string
-	JWTClaimsIssuer          string
-	JWTExpiration            int
-	Logger                   *logging.Logger
-	PEPClient                restiam.PEPClient
+	ACMEServerConfig   *ACMEServerConfig
+	ACMEStorageFactory trustedca.ACMEStorageFactory
+	CA                 trustedca.CACertificateAuthority
+	CAConfig           *trustedca.CAConfig
+	Debug              bool
+	DNSConfig          *dns.Config
+	HTTPWriter         response.HttpWriter
+	IAMClient          restiam.IAMClient
+	XKMS               XKMSSigner
+	KMSClient          kmsclient.Client
+	CryptoClient       cryptoclient.Client
+	DEKClient          dekclient.Client
+	SecretsClient      secretsclient.Client
+	JWTAudience        string
+	JWTClaimsIssuer    string
+	JWTExpiration      int
+	Logger             *logging.Logger
+	PEPClient          restiam.PEPClient
+	// IAMTokenVerifier is the daemon's IAM token verifier, the one every
+	// other transport answers token verification through.
+	IAMTokenVerifier         restiam.TokenVerifier
 	AttestationServiceServer platformv1.AttestationServiceServer
 	CAServiceServer          platformv1.CAServiceServer
 	ComputeServiceServer     platformv1.ComputeServiceServer
@@ -1036,12 +1351,19 @@ type RegistryParams struct {
 	// ProxyServiceServer is the in-process ProxyService behind
 	// /api/v1/proxy (#2061); nil leaves the proxy routes unmounted.
 	ProxyServiceServer platformv1.ProxyServiceServer
-	// PXEWebhookEnabled is pxe.ServiceConfig.WebhookEnabled: it mounts the
-	// unauthenticated POST /pxe/webhook/complete (#238). Nothing in the
-	// daemon sets it today, so the route is not served.
+	// PXEWebhookEnabled is pxe.ServiceConfig.WebhookEnabled: it mounts
+	// POST /pxe/webhook/complete. The daemon sets it from its pxe: section
+	// through SetPXEWebhook (serve.go).
 	PXEWebhookEnabled bool
-	NTPServiceServer  platformv1.NTPServiceServer
-	VPNServiceServer  platformv1.VPNServiceServer
+	// PXEWebhookSecret is pxe.ServiceConfig.WebhookSecret: the HMAC key the
+	// webhook verifies every report with (#240). Empty, an enabled webhook
+	// refuses every report.
+	PXEWebhookSecret string
+	NTPServiceServer platformv1.NTPServiceServer
+	VPNServiceServer platformv1.VPNServiceServer
+	// BMCRestHandler is the daemon's BMC REST handler, the one the daemon
+	// REST listener mounts; the console serves /api/v1/bmc through it.
+	BMCRestHandler bmcwebsvc.RestHandler
 	// AppServiceServers are the daemon's Cache, Scheduler, Messaging and
 	// ObjectStorage servers, the instances behind every other transport.
 	AppServiceServers restapi.AppServiceServers
@@ -1067,7 +1389,11 @@ type RegistryParams struct {
 	// DBKeySigner backs the config delivery /provisioning/sign endpoint with
 	// control-plane Secure Boot DB digest signing. Supplied by the platform
 	// daemon (api/daemon.RemoteDBKeySigner); nil disables the sign endpoint.
-	DBKeySigner     configdelivery.DBKeySigner
+	DBKeySigner configdelivery.DBKeySigner
+	// Provisioning carries the platform config's `provisioning:` settings
+	// (such as require-ek) into the config delivery handler; nil keeps
+	// every default.
+	Provisioning    *configdelivery.Settings
 	ServicesManager platform.ServicesManager
 	// ProtocolConfig is the bound protocol address/enabled snapshot used by
 	// GET /api/v1/platform/protocols. When nil the handler returns 500.
@@ -1077,6 +1403,9 @@ type RegistryParams struct {
 	VersionInfo *platform.VersionInfo
 	// HealthRegistry powers the platform health and metrics endpoints.
 	HealthRegistry health.Registry
+	// ConfigUpdater wires PUT /api/v1/platform/config/sections/{section}.
+	// When nil the endpoint returns 503.
+	ConfigUpdater platform.ConfigUpdater
 	// ConfigReloader wires /api/v1/platform/config/reload. When nil
 	// the endpoint returns 503 with a structured "not configured"
 	// envelope so callers can tell it apart from an actual reload
@@ -1085,6 +1414,12 @@ type RegistryParams struct {
 	// LogQuerier wires /api/v1/platform/logs. When nil the endpoint
 	// returns 503 with the same structured-honesty pattern.
 	LogQuerier platform.LogQuerier
+	// EntityTypeLister wires GET /api/v1/platform/entity-types. When
+	// nil the endpoint answers 503.
+	EntityTypeLister platform.EntityTypeLister
+	// Shutdowner wires POST /api/v1/platform/shutdown. When nil the
+	// endpoint returns 503.
+	Shutdowner platform.Shutdowner
 	// RegistryService wires /api/v1/compute/images. When nil the
 	// /compute/images surface returns 503 via the service registry.
 	RegistryService grpcapi.RegistryService
@@ -1409,6 +1744,11 @@ func (registry *HandlerRegistry) IAMClients() (restiam.IAMClient, restiam.PEPCli
 	return registry.params.IAMClient, registry.params.PEPClient
 }
 
+// IAMTokenVerifier returns the daemon's IAM token verifier, or nil.
+func (registry *HandlerRegistry) IAMTokenVerifier() restiam.TokenVerifier {
+	return registry.params.IAMTokenVerifier
+}
+
 func (registry *HandlerRegistry) SystemRestService() system.RestHandler {
 	return system.NewHandler(
 		registry.params.CA,
@@ -1666,10 +2006,14 @@ func (registry *HandlerRegistry) DeviceBootHandler() device.BootHandler {
 	if devices == nil || profiles == nil {
 		return nil
 	}
+	service := device.NewBootService(devices, profiles, registry.params.DeviceServiceServer, registry.params.CA)
+	if service != nil && registry.params.WebServiceConfig != nil {
+		service.SetDeliverWindow(registry.params.WebServiceConfig.BootDeliverWindow)
+	}
 	return device.NewBootHandler(
 		registry.params.Logger,
 		registry.params.HTTPWriter,
-		device.NewBootService(devices, profiles, registry.params.DeviceServiceServer, registry.params.CA),
+		service,
 	)
 }
 
@@ -1679,6 +2023,18 @@ func (registry *HandlerRegistry) DeviceBootHandler() device.BootHandler {
 // ProfileService and EABService are wired in when available -- nonce and session
 // endpoints work even without them for the interactive QR provisioning flow.
 func (registry *HandlerRegistry) ConfigDeliveryHandler() configdelivery.RestHandler {
+	svc, err := configdelivery.NewService(registry.configDeliveryParams())
+	if err != nil {
+		registry.params.Logger.Warn("config delivery handler unavailable", "error", err)
+		return nil
+	}
+	return registry.configDeliveryRestHandler(svc)
+}
+
+// configDeliveryParams builds the config delivery service parameters from the
+// registry: the profile and EAB services, the provisioning base URL, the DB
+// signer and the platform config's `provisioning:` settings.
+func (registry *HandlerRegistry) configDeliveryParams() configdelivery.ServiceParams {
 	cdParams := configdelivery.ServiceParams{
 		Logger: registry.params.Logger,
 	}
@@ -1700,11 +2056,14 @@ func (registry *HandlerRegistry) ConfigDeliveryHandler() configdelivery.RestHand
 	// Wire the daemon-supplied control-plane DB signer so the webservice's
 	// config delivery handler can serve POST /api/v1/provisioning/sign.
 	cdParams.DBKeySigner = registry.params.DBKeySigner
-	svc, err := configdelivery.NewService(cdParams)
-	if err != nil {
-		registry.params.Logger.Warn("config delivery handler unavailable", "error", err)
-		return nil
-	}
+	// provisioning.require-ek: unset keeps EK matching enforced.
+	registry.params.Provisioning.Apply(&cdParams)
+	return cdParams
+}
+
+// configDeliveryRestHandler wraps svc in the REST handler; nil when it cannot
+// be built.
+func (registry *HandlerRegistry) configDeliveryRestHandler(svc *configdelivery.Service) configdelivery.RestHandler {
 	handler, err := configdelivery.NewHandler(configdelivery.HandlerParams{
 		Service:        svc,
 		ResponseWriter: registry.params.HTTPWriter,
@@ -1769,6 +2128,22 @@ func (registry *HandlerRegistry) ACMERestService() trustedca.ACMERestServicer {
 
 	// Create order finalize hook registry for enrollment hooks
 	hookRegistry := trustedca.NewACMEOrderFinalizeHookRegistry()
+
+	// The PXE EK/profile binding check is registered first: Execute stops
+	// at the first error, so a refused binding leaves no attestation
+	// import, device record, DNS name, SDN move or TLSA record behind, and
+	// the profile MAC it verifies is the one the SDN hook and the PXE
+	// recorder use (#2590 Codex items 3, 4).
+	pxeRecorder, pxeIsRecorder := registry.params.PXEServiceServer.(PXEIdentityRecorder)
+	var pxeProfiles devicepkg.ConfigForDeviceFinder
+	if pxeIsRecorder {
+		if registry.params.ServiceRegistry != nil {
+			if ps := registry.params.ServiceRegistry.ProfileService(); ps != nil {
+				pxeProfiles = ps
+			}
+		}
+		hookRegistry.Register(NewPXEBindingHook(pxeRecorder, pxeProfiles, registry.params.Logger.Slog()))
+	}
 
 	// Register attestation import hook - this must run before DNS registration
 	// to capture device attestation data during enrollment
@@ -1878,6 +2253,15 @@ func (registry *HandlerRegistry) ACMERestService() trustedca.ACMERestServicer {
 		registry.params.Logger.Debug("TLSA generation hook not registered - DNS service or DANE config unavailable")
 	}
 
+	// The PXE identity hook is registered last. Execute stops at the first
+	// error, so a DNS, SDN or TLSA failure leaves no fingerprint and the
+	// retry's new IDevID is recorded: the fingerprint is the last step that
+	// can fail before the CA returns the certificate (#1694).
+	if pxeIsRecorder {
+		hookRegistry.Register(NewPXEIdentityHookWithProfiles(pxeRecorder, pxeProfiles, registry.params.Logger.Slog()))
+		registry.params.Logger.Info("Registered PXE identity hook for ACME device enrollment")
+	}
+
 	// Build the pre-sign extension hook registry and register the zone extension
 	// hook when SDN identity zone encoding is configured.
 	preSignRegistry := trustedca.NewACMEOrderPreSignHookRegistry()
@@ -1934,11 +2318,20 @@ func (registry *HandlerRegistry) PlatformRestRouter() *platform.PlatformRouter {
 	if registry.params.HealthRegistry != nil {
 		router.SetHealthRegistry(registry.params.HealthRegistry)
 	}
+	if registry.params.ConfigUpdater != nil {
+		router.SetConfigUpdater(registry.params.ConfigUpdater)
+	}
 	if registry.params.ConfigReloader != nil {
 		router.SetConfigReloader(registry.params.ConfigReloader)
 	}
 	if registry.params.LogQuerier != nil {
 		router.SetLogQuerier(registry.params.LogQuerier)
+	}
+	if registry.params.EntityTypeLister != nil {
+		router.SetEntityTypeLister(registry.params.EntityTypeLister)
+	}
+	if registry.params.Shutdowner != nil {
+		router.SetShutdowner(registry.params.Shutdowner)
 	}
 	return router
 }
@@ -2108,6 +2501,19 @@ func (registry *HandlerRegistry) PXEWebhookEnabled() bool {
 	return registry.params.PXEWebhookEnabled
 }
 
+// PXEWebhookSecret is the HMAC key of the PXE install-completion webhook
+// (pxe.ServiceConfig.WebhookSecret).
+func (registry *HandlerRegistry) PXEWebhookSecret() string {
+	return registry.params.PXEWebhookSecret
+}
+
+// SetPXEWebhook sets PXEWebhookEnabled and PXEWebhookSecret from the daemon
+// pxe: section, so the install-completion route follows the configuration
+// (#1694).
+func (p *RegistryParams) SetPXEWebhook(section *pxe.DaemonConfig) {
+	p.PXEWebhookEnabled, p.PXEWebhookSecret = section.Webhook()
+}
+
 // NTPServiceServer returns the in-process NTPService gRPC implementation, or nil.
 func (registry *HandlerRegistry) NTPServiceServer() platformv1.NTPServiceServer {
 	return registry.params.NTPServiceServer
@@ -2116,6 +2522,11 @@ func (registry *HandlerRegistry) NTPServiceServer() platformv1.NTPServiceServer 
 // VPNServiceServer returns the in-process VPNService gRPC implementation, or nil.
 func (registry *HandlerRegistry) VPNServiceServer() platformv1.VPNServiceServer {
 	return registry.params.VPNServiceServer
+}
+
+// BMCRestHandler returns the daemon's BMC REST handler, or nil.
+func (registry *HandlerRegistry) BMCRestHandler() bmcwebsvc.RestHandler {
+	return registry.params.BMCRestHandler
 }
 
 // ProxyServiceServer returns the in-process ProxyService gRPC implementation, or nil.

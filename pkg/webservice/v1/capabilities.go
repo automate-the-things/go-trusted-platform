@@ -4,9 +4,11 @@
 package v1
 
 import (
+	"context"
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/gorilla/mux"
 
@@ -72,13 +74,16 @@ func recordNewRoutes(router *mux.Router, register func()) map[*mux.Route]struct{
 // registerCapabilitiesEndpoint mounts GET /capabilities on router. The
 // listing is built per request from the route table router has by then,
 // the services the registry recorded, and the stub routes. middlewares,
-// when given, guard the endpoint.
+// when given, guard the endpoint. rootRoutes returns the routes mounted on
+// the root router that the listing also reports; nil means the table has
+// no root routes.
 func registerCapabilitiesEndpoint(
 	router *mux.Router,
 	services *ServiceRegistry,
 	stubs map[*mux.Route]struct{},
 	writer response.HttpWriter,
 	middlewares []mux.MiddlewareFunc,
+	rootRoutes func() map[*mux.Route]struct{},
 ) {
 	host := router
 	if len(middlewares) > 0 {
@@ -96,19 +101,31 @@ func registerCapabilitiesEndpoint(
 				http.StatusInternalServerError)
 			return
 		}
-		writer.Success200(w, req, buildCapabilities(router, base, services, stubs,
-			services.unavailableRoutes()))
+		var root map[*mux.Route]struct{}
+		if rootRoutes != nil {
+			root = rootRoutes()
+		}
+		// One deadline for the whole request: every gated route waits on
+		// its backend check under it, so the listing answers in bounded
+		// time however many routes are gated.
+		ctx, cancel := context.WithTimeout(req.Context(), capabilitiesCheckDeadline)
+		defer cancel()
+		writer.Success200(w, req, buildCapabilities(ctx, router, base, services, stubs,
+			services.unavailableRoutes(), root))
 	})
 }
 
 // buildCapabilities lists every service the registry recorded and every
-// method + path template in router's table.
+// method + path template in router's table, and the root routes the caller
+// recorded (the OCI Distribution surface, #2063).
 func buildCapabilities(
+	ctx context.Context,
 	router *mux.Router,
 	base string,
 	services *ServiceRegistry,
 	stubs map[*mux.Route]struct{},
 	unavailable map[*mux.Route]string,
+	root map[*mux.Route]struct{},
 ) CapabilitiesResponse {
 	var entries []*ServiceEntry
 	if services != nil {
@@ -122,13 +139,13 @@ func buildCapabilities(
 
 	seen := map[string]bool{}
 	var routes []Capability
-	_ = router.Walk(func(route *mux.Route, _ *mux.Router, _ []*mux.Route) error {
+	add := func(route *mux.Route) {
 		if route.GetHandler() == nil {
-			return nil
+			return
 		}
 		template, err := route.GetPathTemplate()
 		if err != nil {
-			return nil
+			return
 		}
 		methods, err := route.GetMethods()
 		if err != nil || len(methods) == 0 {
@@ -158,11 +175,20 @@ func buildCapabilities(
 			case notConfigured:
 				c.Service = missing
 				c.Enabled, c.Reason = false, CapabilityReasonNotConfigured+missing
+			case backendUnimplemented(ctx, route):
+				c.Enabled, c.Reason = false, CapabilityReasonUnimplemented
 			}
 			routes = append(routes, c)
 		}
+	}
+	_ = router.Walk(func(route *mux.Route, _ *mux.Router, _ []*mux.Route) error {
+		add(route)
 		return nil
 	})
+	// A root route under /v2 matches no service prefix, so it gets no owner.
+	for route := range root {
+		add(route)
+	}
 	sort.Slice(routes, func(i, j int) bool { return routes[i].Op < routes[j].Op })
 	caps = append(caps, routes...)
 
@@ -174,6 +200,21 @@ func buildCapabilities(
 	}
 	return CapabilitiesResponse{Capabilities: caps, Total: len(caps), Enabled: enabled}
 }
+
+// backendUnimplemented reports whether a route's handler says its backend
+// does not serve the operation (e.g. an IAM verb the pinned embedded
+// transport does not dispatch), so the route is advertised as disabled.
+// ctx carries the capabilities request's deadline.
+func backendUnimplemented(ctx context.Context, route *mux.Route) bool {
+	gate, ok := route.GetHandler().(interface {
+		CapabilityUnimplemented(context.Context) bool
+	})
+	return ok && gate.CapabilityUnimplemented(ctx)
+}
+
+// capabilitiesCheckDeadline bounds the backend checks of one capabilities
+// request as a whole (the IAM router's per-check timeout is the same 5 s).
+var capabilitiesCheckDeadline = 5 * time.Second
 
 func serviceCapability(e *ServiceEntry) Capability {
 	c := Capability{Op: e.Name, Kind: CapabilityKindService, Service: e.Name, Enabled: e.Configured}

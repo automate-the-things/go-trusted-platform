@@ -28,7 +28,7 @@ sdn:
     enabled: true
     vxlan-port: 4789
     underlay-interface: "eth0"
-    vtep-address: "10.20.0.11"   # optional; defaults to the node's public IPv4
+    vtep-address: "198.18.20.11" # optional; defaults to the platform public-ipv4 key
 ```
 
 ### Overlay Parameters
@@ -38,7 +38,7 @@ sdn:
 | enabled | bool | false | Enable overlay networking |
 | vxlan-port | uint16 | 4789 | UDP port for VXLAN encapsulation |
 | underlay-interface | string | none | Interface VXLAN underlay traffic leaves by (`eth0`, `bond0`; `lo` for a loopback VTEP). Required without IPsec: an enabled overlay without it refuses to start with `*daemon.OverlayVTEPSettingError` naming `sdn.overlay.underlay-interface`. With IPsec it may be unset or name `ipsec.fabric-interface` |
-| vtep-address | string | node public IPv4 | Without IPsec, the unicast address this node registers as its VTEP and sources VXLAN from. Unset falls back to the node's detected public IPv4. With neither, or with a value that is not a unicast IP, platformd refuses to start with `*daemon.OverlayVTEPSettingError` naming `sdn.overlay.vtep-address`. A single-node or test overlay sets `127.0.0.1` with `underlay-interface: lo`. Ignored with IPsec, whose VTEP is `ipsec.local-address` |
+| vtep-address | string | platform `public-ipv4` | Without IPsec, the unicast address this node registers as its VTEP and sources VXLAN from. Unset falls back to the platform `public-ipv4` key ([public addresses](../../daemon/configuration.md#public-addresses)). With neither, or with a value that is not a unicast IP, platformd refuses to start with `*daemon.OverlayVTEPSettingError` naming `sdn.overlay.vtep-address`. A single-node or test overlay sets `127.0.0.1` with `underlay-interface: lo`. Ignored with IPsec, whose VTEP is `ipsec.local-address` |
 
 The overlay keys are set in the configuration file. Like the rest of the `sdn:` section, they have no environment or flag binding.
 
@@ -56,8 +56,8 @@ sdn:
     ipsec:
       enabled: true
       fabric-interface: bond0
-      local-address: 10.20.0.11
-      static-peers: [10.20.0.1, 10.20.0.2]   # route reflectors, gateways
+      local-address: 198.18.20.11
+      static-peers: [198.18.20.1, 198.18.20.2] # route reflectors, gateways
       certificate-file: /etc/platform/ipsec/tunnel.pem   # leaf, then its CA chain
       crl-files:                                         # one per issuer of the chain
         - /etc/platform/ipsec/root.crl
@@ -126,7 +126,7 @@ floor drops.
 
 | Setting | Source | Default |
 |---------|--------|---------|
-| VTEP IP | With overlay IPsec: `overlay.ipsec.local-address`. Without: `overlay.vtep-address`, else node public IPv4 | none: without IPsec and with neither, platformd refuses to start |
+| VTEP IP | With overlay IPsec: `overlay.ipsec.local-address`. Without: `overlay.vtep-address`, else the platform `public-ipv4` key ([public addresses](../../daemon/configuration.md#public-addresses)) | none: without IPsec and with neither, platformd refuses to start |
 | Underlay interface | With overlay IPsec: `overlay.ipsec.fabric-interface`. Without: `overlay.underlay-interface` | none: without IPsec it is required |
 | Bridge name | Applied default | `br-int`, the workload integration bridge. Never `sdn.ovs.bridge` (`br-fabric`, which carries the physical trunk) |
 | Underlay MTU | Applied default | 9216, the platform switch-port MTU (`netplan.MTU`) |
@@ -202,7 +202,7 @@ import "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/overlay"
 // Create overlay configuration
 config := &overlay.Config{
     NodeID:            "node-001",
-    VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+    VTEPIP:            netip.MustParseAddr("192.0.2.1"),
     UnderlayInterface: "eth0",
     UnderlayMTU:       9216,       // at least vxlan.MinimumUnderlayMTU (9050)
     VXLANPort:         4789,
@@ -272,7 +272,8 @@ A failed join is logged; the VNI is still added, with `IMETAdvertised` false.
 ## Multi-Host Deployment
 
 Each host sets its own underlay interface; the VTEP IP is
-`overlay.vtep-address`, else the node's public IPv4 address. With overlay
+`overlay.vtep-address`, else the platform `public-ipv4` key
+([public addresses](../../daemon/configuration.md#public-addresses)). With overlay
 IPsec, each host instead sets
 
 its own `overlay.ipsec.fabric-interface` and `overlay.ipsec.local-address`,
@@ -307,7 +308,7 @@ switch ports run 9216.
 ip link show eth0 | grep mtu
 
 # Test the underlay carries an encapsulated 9000-byte frame
-ping -M do -s 9022 10.0.0.2  # 9022 + 28 = 9050
+ping -M do -s 9022 192.0.2.2  # 9022 + 28 = 9050
 
 # Test the VXLAN path at the overlay MTU
 ping -M do -s 8972 <vm-on-remote-host>  # 8972 + 28 = 9000

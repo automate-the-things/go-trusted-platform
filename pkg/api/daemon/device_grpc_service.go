@@ -511,7 +511,7 @@ func (s *DeviceGRPCService) CountProfiles(
 	}, nil
 }
 
-// ActivateDevice activates a device and transitions it to production network.
+// ActivateDevice checks the profile and VLAN a device would be admitted to; it changes no state.
 func (s *DeviceGRPCService) ActivateDevice(
 	ctx context.Context,
 	req *platformv1.ActivateDeviceRequest,
@@ -524,6 +524,11 @@ func (s *DeviceGRPCService) ActivateDevice(
 	device, err := s.deviceService.FindBySerial(ctx, req.GetSerial())
 	if err != nil {
 		return nil, s.toGRPCError(err)
+	}
+	// Revoked and suspended devices are refused, as the boot route refuses
+	// them: never report a VLAN the device would not be admitted to.
+	if device.State == entities.DeviceStateRevoked || device.State == entities.DeviceStateSuspended {
+		return nil, status.Errorf(codes.FailedPrecondition, "device cannot be admitted: serial=%s state=%s", device.Serial, device.State)
 	}
 
 	// Find matching profile
@@ -543,7 +548,7 @@ func (s *DeviceGRPCService) ActivateDevice(
 		vlan = uint32(prodNet.VLAN)
 	}
 
-	s.logger.Info("device activated",
+	s.logger.Info("device activation check",
 		"serial", req.GetSerial(),
 		"vlan", vlan,
 	)
@@ -744,6 +749,7 @@ func (s *DeviceGRPCService) pbToProfile(pb *platformv1.DeviceProfile) (*entities
 		MACAddress:            pb.GetMacAddress(),
 		TLSServerName:         pb.GetTlsServerName(),
 		DICEDeviceID:          pb.GetDiceDeviceId(),
+		DeviceClass:           entities.DeviceClass(pb.GetDeviceClass()),
 		GoldenFWHash:          pb.GetGoldenFwHash(),
 		Assigned:              pb.GetAssigned(),
 		// PCRBaseline is deliberately NOT mapped: the baseline is read-only
@@ -853,6 +859,7 @@ func (s *DeviceGRPCService) profileToPb(p *entities.DeviceProfile) *platformv1.D
 		MacAddress:            p.MACAddress,
 		TlsServerName:         p.TLSServerName,
 		DiceDeviceId:          p.DICEDeviceID,
+		DeviceClass:           string(p.DeviceClass),
 		GoldenFwHash:          p.GoldenFWHash,
 		Assigned:              p.Assigned,
 		PcrBaseline:           grpcapi.EntityPCRBaselineToProto(p.PCRBaseline),
@@ -1103,12 +1110,13 @@ func deviceStatusError(err error) error {
 		badEvidence      ErrInvalidAttestationEvidence
 		diceDeviceID     entities.ErrInvalidDICEDeviceID
 		goldenFWHash     entities.ErrInvalidGoldenFWHash
+		deviceClass      entities.ErrInvalidDeviceClass
 	)
 	if errors.As(err, &vlans) || errors.As(err, &tlsClear) ||
 		errors.As(err, &identityRequired) || errors.As(err, &templateID) ||
 		errors.As(err, &templateName) || errors.As(err, &templateAbsent) ||
 		errors.As(err, &badEvidence) || errors.As(err, &diceDeviceID) ||
-		errors.As(err, &goldenFWHash) {
+		errors.As(err, &goldenFWHash) || errors.As(err, &deviceClass) {
 		return status.Error(codes.InvalidArgument, errStr)
 	}
 	var noConfig device.ErrNoMatchingConfig

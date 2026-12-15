@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -811,6 +812,53 @@ func TestCRUDHandler_ListProfiles(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code)
 }
 
+// pageCappingProfileService honours the query's page size the way the
+// datastore does, so a handler that drops page_size caps at the default.
+type pageCappingProfileService struct {
+	*mockProfileService
+}
+
+func (m pageCappingProfileService) Page(ctx context.Context, query datastore.PageQuery) (datastore.PageResult[*entities.DeviceProfile], error) {
+	result, err := m.mockProfileService.Page(ctx, query)
+	if err != nil {
+		return result, err
+	}
+	if len(result.Entities) > query.PageSize {
+		result.Entities = result.Entities[:query.PageSize]
+		result.HasMore = true
+	}
+	return result, nil
+}
+
+// TestCRUDHandler_ListProfiles_PageSize asks for page_size=30 over 30 stored
+// profiles and gets all 30, not the default page of 25 (the SDK's wire name).
+func TestCRUDHandler_ListProfiles_PageSize(t *testing.T) {
+	handler, _, profileSvc := newTestHandler()
+	for i := uint64(1); i <= 30; i++ {
+		profileSvc.profiles[i] = &entities.DeviceProfile{ID: i, Name: fmt.Sprintf("P%d", i)}
+	}
+	handler.profileService = pageCappingProfileService{profileSvc}
+
+	for _, tc := range []struct {
+		target string
+		want   int
+	}{
+		{"/device/profiles?page=1&page_size=30", 30},
+		{"/device/profiles?page=1", datastore.NewPageQuery().PageSize},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.target, nil)
+		w := httptest.NewRecorder()
+
+		handler.ListProfiles(w, req)
+
+		require.Equal(t, http.StatusOK, w.Code, tc.target)
+		var resp ProfileListResponse
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp), tc.target)
+		assert.Len(t, resp.Profiles, tc.want, tc.target)
+		assert.Equal(t, tc.want, resp.Pagination.PageSize, tc.target)
+	}
+}
+
 func TestCRUDHandler_FindProfileByMAC(t *testing.T) {
 	handler, _, profileSvc := newTestHandler()
 	profileSvc.profiles[1] = &entities.DeviceProfile{
@@ -934,6 +982,62 @@ func TestCRUDHandler_ActivateDevice(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "activated", resp.Status)
 	assert.Equal(t, uint16(100), resp.VLAN)
+}
+
+// TestCRUDHandler_ActivateDevice_RefusesRevokedAndSuspended: the activation
+// check refuses the two states the boot route refuses, instead of reporting a
+// VLAN the device would never be admitted to.
+func TestCRUDHandler_ActivateDevice_RefusesRevokedAndSuspended(t *testing.T) {
+	tests := []struct {
+		name     string
+		state    entities.DeviceState
+		wantCode int
+	}{
+		{name: "revoked", state: entities.DeviceStateRevoked, wantCode: http.StatusConflict},
+		{name: "suspended", state: entities.DeviceStateSuspended, wantCode: http.StatusConflict},
+		{name: "registered", state: entities.DeviceStateRegistered, wantCode: http.StatusOK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, deviceSvc, profileSvc := newTestHandler()
+			deviceSvc.devices[1] = &entities.Device{
+				ID:     1,
+				Model:  "TestModel",
+				Serial: "SN001",
+				State:  tt.state,
+			}
+			profileSvc.profiles[1] = &entities.DeviceProfile{
+				ID:   1,
+				Name: "TestProfile",
+				MatchRules: &entities.ProfileMatchRules{
+					Model: "TestModel",
+				},
+				Networks: map[string]*entities.NetworkPhaseConfig{
+					entities.DefaultPostEnrollmentNetwork: {
+						VLAN: 100,
+					},
+				},
+			}
+
+			body := `{"serial": "SN001"}`
+			req := httptest.NewRequest(http.MethodPost, "/device/activate-json", bytes.NewBufferString(body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+
+			handler.ActivateDevice(w, req)
+
+			require.Equal(t, tt.wantCode, w.Code, w.Body.String())
+			if tt.wantCode == http.StatusOK {
+				var resp ActivationResponse
+				require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+				assert.Equal(t, uint16(100), resp.VLAN)
+				return
+			}
+			got := w.Body.String()
+			assert.Contains(t, got, "state="+string(tt.state))
+			assert.NotContains(t, got, `"vlan":100`)
+		})
+	}
 }
 
 func TestCRUDHandler_ActivateDevice_MissingSerial(t *testing.T) {

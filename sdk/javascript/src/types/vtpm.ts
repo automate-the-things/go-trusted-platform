@@ -162,6 +162,12 @@ export interface VTPMBundle {
   id: string;
   /** Bundle mode */
   mode: BundleMode;
+  /**
+   * Host name. The daemon REST listener's BundleResponse
+   * (pkg/api/rest/vtpm_handlers.go) sends it at the top level, json
+   * "hostname", omitted when empty.
+   */
+  hostname?: string;
   /** Manifest */
   manifest: VTPMManifest;
   /** TPM state */
@@ -467,6 +473,15 @@ export interface CreateBundleResponse {
 }
 
 /**
+ * Import bundle response: POST /bundles/import answers with the imported
+ * bundle in the same shape GET /bundles/{id} uses.
+ */
+export interface ImportBundleResponse {
+  /** The imported bundle */
+  bundle: VTPMBundle;
+}
+
+/**
  * Get bundle response
  */
 export interface GetBundleResponse {
@@ -658,6 +673,19 @@ export interface ReadBundlePCRResponse {
   pcr_index: number;
   /** PCR value, base64 */
   value: string;
+}
+
+/**
+ * IsVTPMRunning: the reply of GET /bundles/{id}/state: the webservice's
+ * StateResponse (pkg/webservice/v1/rest/vtpm/types.go), or the daemon REST
+ * listener's BundleStateResponse (pkg/api/rest/vtpm_handlers.go), whose id
+ * VTPMService.getBundleState gives as bundle_id.
+ */
+export interface GetBundleStateResponse {
+  bundle_id: string;
+  running: boolean;
+  /** The bundle's TPM socket path */
+  socket_path: string;
 }
 
 /**

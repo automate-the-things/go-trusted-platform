@@ -89,6 +89,11 @@ func (m *MockOVSFlowController) DeleteFlow(bridgeName string, match string) erro
 	return nil
 }
 
+func (m *MockOVSFlowController) DeleteFlowsByPortKeepHold(bridgeName, portID string) error {
+	return m.DeleteFlowsByPort(bridgeName, portID)
+}
+func (m *MockOVSFlowController) DeleteHoldFlow(string, string) error { return nil }
+
 func (m *MockOVSFlowController) DeleteFlowsByPort(bridgeName string, portID string) error {
 	if m.deleteError != nil {
 		return m.deleteError
@@ -154,6 +159,7 @@ func TestEngine_SetPortVLAN(t *testing.T) {
 	mockController := NewMockOVSFlowController()
 
 	engine, err := NewEngine(Config{
+		Decider:        testPortDecider(),
 		BridgeName:     "br0",
 		FlowController: mockController,
 		Logger:         slog.Default(),
@@ -226,6 +232,7 @@ func TestEngine_GetPortVLAN(t *testing.T) {
 	mockController := NewMockOVSFlowController()
 
 	engine, err := NewEngine(Config{
+		Decider:        testPortDecider(),
 		BridgeName:     "br0",
 		FlowController: mockController,
 		Logger:         slog.Default(),
@@ -293,6 +300,7 @@ func TestEngine_BlockPort(t *testing.T) {
 	mockController := NewMockOVSFlowController()
 
 	engine, err := NewEngine(Config{
+		Decider:        testPortDecider(),
 		BridgeName:     "br0",
 		FlowController: mockController,
 		Logger:         slog.Default(),
@@ -358,6 +366,7 @@ func TestEngine_UnblockPort(t *testing.T) {
 	mockController := NewMockOVSFlowController()
 
 	engine, err := NewEngine(Config{
+		Decider:        testPortDecider(),
 		BridgeName:     "br0",
 		FlowController: mockController,
 		Logger:         slog.Default(),
@@ -425,6 +434,7 @@ func TestEngine_GetOFPort(t *testing.T) {
 	mockController.ofPorts["eth0"] = 5
 
 	engine, err := NewEngine(Config{
+		Decider:        testPortDecider(),
 		BridgeName:     "br0",
 		FlowController: mockController,
 		Logger:         slog.Default(),
@@ -479,6 +489,7 @@ func TestEngine_BlockPort_WithFlowInstallError(t *testing.T) {
 	mockController.installError = assert.AnError
 
 	engine, err := NewEngine(Config{
+		Decider:        testPortDecider(),
 		BridgeName:     "br0",
 		FlowController: mockController,
 		Logger:         slog.Default(),
@@ -497,6 +508,7 @@ func TestEngine_UnblockPort_WithFlowDeleteError(t *testing.T) {
 	mockController := NewMockOVSFlowController()
 
 	engine, err := NewEngine(Config{
+		Decider:        testPortDecider(),
 		BridgeName:     "br0",
 		FlowController: mockController,
 		Logger:         slog.Default(),

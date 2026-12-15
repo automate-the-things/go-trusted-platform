@@ -16,7 +16,6 @@ package main
 import (
 	"log/slog"
 
-	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -31,13 +30,19 @@ func NewRegistryBinding(logger *slog.Logger, conn *ConnectionBinding) *RegistryB
 	return &RegistryBinding{logger: logger, conn: conn}
 }
 
-// getClient returns the current platform client or an error.
-func (b *RegistryBinding) getClient() (platform.Client, error) {
+// getClient returns the registry client of the current connection, or an
+// error when there is no connection or it does not serve the registry (a
+// closed client serves no services).
+func (b *RegistryBinding) getClient() (platformv1.RegistryServiceClient, error) {
 	cl, err := b.conn.loadClient()
 	if err != nil {
 		return nil, err
 	}
-	return *cl, nil
+	registry := (*cl).Registry()
+	if registry == nil {
+		return nil, &ServiceUnavailableError{Service: "Registry"}
+	}
+	return registry, nil
 }
 
 // List returns a paginated list of artifacts in the registry.
@@ -47,7 +52,7 @@ func (b *RegistryBinding) List(repository string, limit int32, offset int32) (ma
 		return nil, err
 	}
 
-	resp, err := cl.Registry().List(b.conn.ctx, &platformv1.ListArtifactsRequest{
+	resp, err := cl.List(b.conn.ctx, &platformv1.ListArtifactsRequest{
 		Repository: repository,
 		Limit:      limit,
 		Offset:     offset,
@@ -66,7 +71,7 @@ func (b *RegistryBinding) Inspect(repository string, reference string, digest st
 		return nil, err
 	}
 
-	resp, err := cl.Registry().Inspect(b.conn.ctx, &platformv1.InspectArtifactRequest{
+	resp, err := cl.Inspect(b.conn.ctx, &platformv1.InspectArtifactRequest{
 		Repository: repository,
 		Reference:  reference,
 		Digest:     digest,
@@ -85,7 +90,7 @@ func (b *RegistryBinding) Delete(repository string, reference string, digest str
 		return nil, err
 	}
 
-	resp, err := cl.Registry().Delete(b.conn.ctx, &platformv1.DeleteArtifactRequest{
+	resp, err := cl.Delete(b.conn.ctx, &platformv1.DeleteArtifactRequest{
 		Repository: repository,
 		Reference:  reference,
 		Digest:     digest,
@@ -104,7 +109,7 @@ func (b *RegistryBinding) Status() (map[string]interface{}, error) {
 		return nil, err
 	}
 
-	resp, err := cl.Registry().Status(b.conn.ctx, &platformv1.RegistryStatusRequest{})
+	resp, err := cl.Status(b.conn.ctx, &platformv1.RegistryStatusRequest{})
 	if err != nil {
 		return nil, err
 	}

@@ -2,13 +2,14 @@ package arch
 
 // Guards that every container CI starts has a memory limit (#1178).
 //
-// Unbounded, two toolchain containers on ci-node-2 held 36.5 GB and 32.4 GB
+// Unbounded, two toolchain containers on one runner held 36.5 GB and 32.4 GB
 // and the shared runner host swapped. CI starts containers in three places,
 // and each must carry a limit with swap set to the same size (so no swap):
 //
 //   - scripts/in-toolchain-image.sh, which every toolchain step of ci.yml's
 //     image job calls: --memory and --memory-swap from IN_IMAGE_MEMORY, which
-//     each such step sets, at 16g or less (20g for the vuln job, #1425);
+//     each such step sets, at 16g or less (20g for the vuln job and for
+//     ci-template v1.81's lint-job govulncheck step, #1425);
 //   - compose.yaml's integration service, which the integration legs and the
 //     soak job run through `make integration-test`: mem_limit and
 //     memswap_limit from the Makefile's IT_MEMORY, which those jobs set;
@@ -54,12 +55,30 @@ var ciJobMemoryCeilingMiB = map[string]int{
 	"vuln": 20 * 1024,
 }
 
+// ciStepMemoryCeilingMiB raises the ceiling for one named step of one
+// ci.yml job, and for no other step of that job. ci-template v1.81 puts
+// govulncheck back in the lint job, on a pull request that changes a go.mod
+// or go.sum; its symbol scan reached 16.7 GB (#1425), so that step alone
+// takes the vuln job's 20g.
+var ciStepMemoryCeilingMiB = map[[2]string]int{
+	{"lint", "govulncheck (go.mod or go.sum changed, v1.81)"}: 20 * 1024,
+}
+
 // jobMemoryCeilingMiB is the ceiling for a ci.yml job's containers.
 func jobMemoryCeilingMiB(jobID string) int {
 	if ceiling, ok := ciJobMemoryCeilingMiB[jobID]; ok {
 		return ceiling
 	}
 	return ciMemoryCeilingMiB
+}
+
+// stepMemoryCeilingMiB is the ceiling for one step's container: its own
+// ceiling when the job and step name match exactly, else its job's.
+func stepMemoryCeilingMiB(jobID, stepName string) int {
+	if ceiling, ok := ciStepMemoryCeilingMiB[[2]string{jobID, stepName}]; ok {
+		return ceiling
+	}
+	return jobMemoryCeilingMiB(jobID)
 }
 
 // memorySizePattern is a docker or compose memory size in MiB or GiB.
@@ -144,7 +163,7 @@ func ciMemoryFindings(wf ciMemoryWorkflow) []error {
 			launchesIntegration := strings.Contains(step.Run, "make integration-test") || strings.Contains(step.Run, "$SOAK_TARGET")
 			if launchesToolchain {
 				toolchainSteps++
-				if err := memoryLimitFinding(where, "IN_IMAGE_MEMORY", step.Env["IN_IMAGE_MEMORY"], jobMemoryCeilingMiB(id)); err != nil {
+				if err := memoryLimitFinding(where, "IN_IMAGE_MEMORY", step.Env["IN_IMAGE_MEMORY"], stepMemoryCeilingMiB(id, step.Name)); err != nil {
 					findings = append(findings, err)
 				}
 			}
@@ -335,6 +354,30 @@ func TestCIMemoryFindingsRejectEachGap(t *testing.T) {
 			}}}},
 			reason: "above the 20g ceiling",
 		},
+		"v1.81 govulncheck step above its step ceiling": {
+			wf: ciMemoryWorkflow{Jobs: map[string]ciMemoryJob{"lint": {Steps: []ciMemoryStep{
+				{Name: "govulncheck (go.mod or go.sum changed, v1.81)", Run: toolchainRun, Env: map[string]string{"IN_IMAGE_MEMORY": "21g"}},
+			}}}},
+			reason: "above the 20g ceiling",
+		},
+		"v1.81 govulncheck step without IN_IMAGE_MEMORY": {
+			wf: ciMemoryWorkflow{Jobs: map[string]ciMemoryJob{"lint": {Steps: []ciMemoryStep{
+				{Name: "govulncheck (go.mod or go.sum changed, v1.81)", Run: toolchainRun, Env: map[string]string{"IN_IMAGE_NETWORK": "bridge"}},
+			}}}},
+			reason: "sets no IN_IMAGE_MEMORY",
+		},
+		"another lint step at the govulncheck ceiling": {
+			wf: ciMemoryWorkflow{Jobs: map[string]ciMemoryJob{"lint": {Steps: []ciMemoryStep{
+				{Name: "make lint", Run: toolchainRun, Env: map[string]string{"IN_IMAGE_MEMORY": "20g"}},
+			}}}},
+			reason: "above the 16g ceiling",
+		},
+		"the govulncheck step name in another job": {
+			wf: ciMemoryWorkflow{Jobs: map[string]ciMemoryJob{"vet": {Steps: []ciMemoryStep{
+				{Name: "govulncheck (go.mod or go.sum changed, v1.81)", Run: toolchainRun, Env: map[string]string{"IN_IMAGE_MEMORY": "20g"}},
+			}}}},
+			reason: "above the 16g ceiling",
+		},
 		"toolchain step with a malformed size": {
 			wf: ciMemoryWorkflow{Jobs: map[string]ciMemoryJob{"image": {Steps: []ciMemoryStep{
 				{Name: "make test", Run: toolchainRun, Env: map[string]string{"IN_IMAGE_MEMORY": "16GB"}},
@@ -394,6 +437,7 @@ func TestCIMemoryFindingsAcceptBoundedSteps(t *testing.T) {
 		"soak": {Env: map[string]string{"IT_MEMORY": "16g", "CI_CGROUP_PARENT": "ci-soak.slice"}, Steps: []ciMemoryStep{{Name: "soak", Run: `make "$SOAK_TARGET"`}}},
 		"web":  {Steps: []ciMemoryStep{{Name: "web", Run: "make web-test-unit CI_CGROUP_PARENT="}}},
 		"vuln": {Env: map[string]string{"CI_CGROUP_PARENT": "ci.slice"}, Steps: []ciMemoryStep{{Name: "make vuln", Run: toolchainScript + " img make vuln", Env: map[string]string{"IN_IMAGE_MEMORY": "20g"}}}},
+		"lint": {Env: map[string]string{"CI_CGROUP_PARENT": "ci.slice"}, Steps: []ciMemoryStep{{Name: "govulncheck (go.mod or go.sum changed, v1.81)", Run: toolchainScript + " img govulncheck", Env: map[string]string{"IN_IMAGE_NETWORK": "bridge", "IN_IMAGE_MEMORY": "20g"}}}},
 	}}
 	require.Empty(t, ciMemoryFindings(wf))
 }
@@ -455,6 +499,24 @@ func TestToolchainScriptTakesTheStepsGOMEMLIMIT(t *testing.T) {
 	require.Contains(t, create, "--env GOMEMLIMIT=18GiB")
 }
 
+// TestToolchainScriptMountsTheModuleCacheVolume pins v6 of the script: the
+// toolchain image carries no module cache (trivy's secret scan refused one), so
+// a network=none stage mounts it read-only from a volume keyed by go.sum, and a
+// bridge stage keeps its writable cache under /gocache instead.
+func TestToolchainScriptMountsTheModuleCacheVolume(t *testing.T) {
+	out, calls, err := runToolchainScript(t)
+	require.NoError(t, err, out)
+	create := dockerCreateCall(t, calls)
+	require.Regexp(t, `-v go-trusted-platform-ci-mod-[0-9a-f]{16}:/gomodcache:ro `, create)
+	require.Contains(t, create, "--network none")
+
+	out, calls, err = runToolchainScript(t, "IN_IMAGE_NETWORK=bridge")
+	require.NoError(t, err, out)
+	create = dockerCreateCall(t, calls)
+	require.NotContains(t, create, ":/gomodcache")
+	require.Contains(t, create, "GOMODCACHE=/gocache/mod")
+}
+
 func TestToolchainScriptRejectsABadLimit(t *testing.T) {
 	cases := map[string]struct {
 		env    string
@@ -481,4 +543,112 @@ func TestToolchainScriptRejectsABadLimit(t *testing.T) {
 			require.Empty(t, calls, "no container may start with a bad limit")
 		})
 	}
+}
+
+// ciVulnScanStep is the ci.yml lint-job step that runs govulncheck on a pull
+// request that changes a go.mod or go.sum (ci-template v1.81).
+const ciVulnScanStep = "govulncheck (go.mod or go.sum changed, v1.81)"
+
+// ciVulnScanRun is that step's command inside the toolchain image: `make vuln`
+// with the whole derived tag set, which the vuln recipe takes only through
+// GO_BUILD_TAGS (unset, it scans untagged code alone).
+const ciVulnScanRun = `make vuln GO_BUILD_TAGS=\"\$(make -s print-build-tags)\"`
+
+// ciVulnScanFindings reports each ci.yml step that runs govulncheck other than
+// through `make vuln`, and a lint job with no ciVulnScanStep (#3140).
+//
+// A bare `govulncheck ./...` is a symbol scan of the whole import closure: on
+// #3060 and #3100 it was killed at the step's 20g limit (exit 137), and
+// measured 11.6 GiB in its largest process alone on #3060's head. `make vuln`
+// scans the imported packages first (0.05 GiB measured on the same head) and
+// runs the symbol scan only for an imported ID outside GOVULN_ALLOW (#940).
+func ciVulnScanFindings(wf ciMemoryWorkflow) []string {
+	var findings []string
+	ids := make([]string, 0, len(wf.Jobs))
+	for id := range wf.Jobs {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	lintStep := false
+	for _, id := range ids {
+		for _, step := range wf.Jobs[id].Steps {
+			if id == "lint" && step.Name == ciVulnScanStep {
+				lintStep = true
+			}
+			run := strings.TrimSpace(step.Run)
+			// A toolchain step's command, not a script that names the tool.
+			runsScan := strings.Contains(run, toolchainScript) && strings.Contains(run, "govulncheck")
+			if runsScan || (id == "lint" && step.Name == ciVulnScanStep) {
+				if !strings.Contains(run, ciVulnScanRun) || strings.Contains(run, "govulncheck") {
+					findings = append(findings, "job "+id+" step "+strconv.Quote(step.Name)+" runs govulncheck other than through `make vuln` (#3140): "+run)
+				}
+			}
+		}
+	}
+	if _, ok := wf.Jobs["lint"]; ok && !lintStep {
+		findings = append(findings, "job lint has no step "+strconv.Quote(ciVulnScanStep))
+	}
+	return findings
+}
+
+// TestCIVulnScanIsBounded pins #3140: the lint job's govulncheck step runs
+// `make vuln`, whose recipe scans imported packages before any symbol scan.
+func TestCIVulnScanIsBounded(t *testing.T) {
+	for _, finding := range ciVulnScanFindings(readCIMemoryWorkflow(t)) {
+		t.Error(finding)
+	}
+
+	makefile, err := os.ReadFile(filepath.Join(repoRoot(t), makefilePath))
+	require.NoError(t, err)
+	text := string(makefile)
+	start := strings.Index(text, "\nvuln:\n")
+	require.GreaterOrEqual(t, start, 0, "the Makefile has no vuln target")
+	recipe := text[start:]
+	if end := strings.Index(recipe[1:], "\n\n"); end >= 0 {
+		recipe = recipe[:end+1]
+	}
+	pkg := strings.Index(recipe, "scan $$mod package;")
+	sym := strings.Index(recipe, "scan $$mod symbol;")
+	require.GreaterOrEqual(t, pkg, 0, "make vuln must scan the imported packages")
+	require.Greater(t, sym, pkg, "make vuln must run the symbol scan only after the package scan")
+	require.Contains(t, recipe[pkg:sym], `if [ -n "$$FOUND" ]`,
+		"make vuln must run the symbol scan only for an imported ID outside GOVULN_ALLOW")
+}
+
+func TestCIVulnScanFindingsRejectEachGap(t *testing.T) {
+	const run = toolchainScript + ` "$TOOLCHAIN_IMAGE" `
+	cases := map[string]struct {
+		jobs   map[string]ciMemoryJob
+		reason string
+	}{
+		"lint step runs a bare symbol scan": {
+			jobs:   map[string]ciMemoryJob{"lint": {Steps: []ciMemoryStep{{Name: ciVulnScanStep, Run: run + `"govulncheck -tags \"$(make -s print-build-tags)\" ./..."`}}}},
+			reason: "other than through `make vuln`",
+		},
+		"another job runs govulncheck": {
+			jobs: map[string]ciMemoryJob{
+				"lint":  {Steps: []ciMemoryStep{{Name: ciVulnScanStep, Run: run + `"` + ciVulnScanRun + `"`}}},
+				"image": {Steps: []ciMemoryStep{{Name: "scan", Run: run + "govulncheck ./..."}}},
+			},
+			reason: "job image step",
+		},
+		"lint step runs something else": {
+			jobs:   map[string]ciMemoryJob{"lint": {Steps: []ciMemoryStep{{Name: ciVulnScanStep, Run: run + "make lint"}}}},
+			reason: "other than through `make vuln`",
+		},
+		"lint job lost the step": {
+			jobs:   map[string]ciMemoryJob{"lint": {Steps: []ciMemoryStep{{Name: "make lint", Run: run + "make lint"}}}},
+			reason: "has no step",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			findings := ciVulnScanFindings(ciMemoryWorkflow{Jobs: tc.jobs})
+			require.Len(t, findings, 1)
+			require.Contains(t, findings[0], tc.reason)
+		})
+	}
+	require.Empty(t, ciVulnScanFindings(ciMemoryWorkflow{Jobs: map[string]ciMemoryJob{
+		"lint": {Steps: []ciMemoryStep{{Name: ciVulnScanStep, Run: run + `"` + ciVulnScanRun + `"`}}},
+	}}))
 }

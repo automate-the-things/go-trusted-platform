@@ -22,8 +22,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/nbd"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/volume"
 )
+
+// defaultNBDPort is nbd.DefaultPort, the IANA NBD port, named here so the
+// config builds without the nbd tag; a tagged test holds the two equal.
+const defaultNBDPort = 10809
 
 const (
 	// DefaultHTTPPort is the default HTTP server port.
@@ -147,6 +151,11 @@ type ServerConfig struct {
 	// NBD configures the NBD-over-TLS export server, which runs only when
 	// the manifest holds a diskless-nbd node (#689).
 	NBD NBDConfig
+
+	// Volume holds the storage classes the NBD store is chosen from by
+	// NBDConfig.StorageClass. Nil means volume.DefaultConfig(): replicated
+	// (drbd), general (local, the default) and object.
+	Volume *volume.Config `yaml:"volume,omitempty" json:"volume,omitempty"`
 }
 
 // NBDConfig configures the export server for diskless-nbd nodes. Its
@@ -160,6 +169,11 @@ type NBDConfig struct {
 	// VolumeDir holds one volume file per device. Empty derives
 	// <DataDir>/nbd, so volumes persist on the container's bind mount.
 	VolumeDir string `yaml:"volume_dir" json:"volume_dir"`
+
+	// StorageClass is the storage class whose provider holds the volumes.
+	// Empty means the volume config's default class, general: local files
+	// under VolumeDir.
+	StorageClass string `yaml:"storage_class" json:"storage_class"`
 
 	// VolumeSize is the size in bytes a device's volume is created at on
 	// its first attach: positive and a multiple of 512. Required.
@@ -177,27 +191,6 @@ type NBDConfig struct {
 
 // nbdVolumeSubdir is where volumes live under DataDir by default.
 const nbdVolumeSubdir = "nbd"
-
-// validate checks the settings the export server cannot start without.
-// The volume size and identities are checked again by nbd.Config.
-func (c NBDConfig) validate() error {
-	if _, _, err := net.SplitHostPort(c.ListenAddr); err != nil {
-		return ErrInvalidServerConfig{Field: "nbd.listen_addr", Reason: "must be host:port"}
-	}
-	if c.VolumeSize <= 0 {
-		return ErrInvalidServerConfig{Field: "nbd.volume_size", Reason: "must be set when the manifest has a diskless-nbd node"}
-	}
-	if c.CAFile == "" {
-		return ErrInvalidServerConfig{Field: "nbd.ca_file", Reason: "must name the platform CA bundle"}
-	}
-	if c.CertFile == "" {
-		return ErrInvalidServerConfig{Field: "nbd.cert_file", Reason: "must not be empty"}
-	}
-	if c.KeyFile == "" {
-		return ErrInvalidServerConfig{Field: "nbd.key_file", Reason: "must not be empty"}
-	}
-	return nil
-}
 
 // DHCPConfig holds DHCP server settings for the bootstrap container.
 type DHCPConfig struct {
@@ -268,6 +261,11 @@ func (c *ServerConfig) Validate() error {
 			Reason: "must differ from http_port; the device-script server is a second listener",
 		}
 	}
+	if c.Volume != nil {
+		if err := c.Volume.Validate(); err != nil {
+			return ErrInvalidServerConfig{Field: "volume", Reason: err.Error(), Err: err}
+		}
+	}
 	return nil
 }
 
@@ -301,10 +299,13 @@ func (c *ServerConfig) ApplyDefaults() {
 		c.APKMirror = DefaultAPKMirror
 	}
 	if c.NBD.ListenAddr == "" && c.DHCPConfig.ServerIP != "" {
-		c.NBD.ListenAddr = net.JoinHostPort(c.DHCPConfig.ServerIP, strconv.Itoa(nbd.DefaultPort))
+		c.NBD.ListenAddr = net.JoinHostPort(c.DHCPConfig.ServerIP, strconv.Itoa(defaultNBDPort))
 	}
 	if c.NBD.VolumeDir == "" {
 		c.NBD.VolumeDir = filepath.Join(c.DataDir, nbdVolumeSubdir)
+	}
+	if c.Volume == nil {
+		c.Volume = volume.DefaultConfig()
 	}
 }
 

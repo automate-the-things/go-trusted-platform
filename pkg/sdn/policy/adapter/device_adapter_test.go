@@ -73,6 +73,11 @@ func (m *mockOVSPortController) DeleteFlow(bridgeName string, match string) erro
 	return nil
 }
 
+func (m *mockOVSPortController) DeleteFlowsByPortKeepHold(bridgeName, portID string) error {
+	return m.DeleteFlowsByPort(bridgeName, portID)
+}
+func (m *mockOVSPortController) DeleteHoldFlow(string, string) error { return nil }
+
 func (m *mockOVSPortController) DeleteFlowsByPort(bridgeName string, portID string) error {
 	return nil
 }
@@ -117,6 +122,11 @@ func newTestZoneFlowManager(ovsCtrl *mockOVSPortController) *policy.ZoneFlowMana
 	if err != nil {
 		panic(err)
 	}
+	decider, err := policy.NewEmbeddedPortDecider(context.Background())
+	if err != nil {
+		panic(err)
+	}
+	mgr.SetPortDecider(decider)
 	return mgr
 }
 

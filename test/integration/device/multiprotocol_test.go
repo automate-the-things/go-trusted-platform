@@ -3,6 +3,7 @@
 package device
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -746,6 +747,50 @@ func requireQUICProfileLookupGap(t *testing.T, adapter DeviceCommands, op string
 	return true
 }
 
+// requireQUICChallengeIssueGap asserts the declared QUIC gap for issuing an
+// attestation challenge (owner ruling 1234: challenges are issued over MCP,
+// gRPC, REST and the Unix socket; the QUIC attest opcode 0x3A only carries
+// challenge_id). Over QUIC the issue must fail with
+// ErrAttestationTransportUnavailable and the helper returns true; on any other
+// adapter it returns false, so a refusal there fails the caller's err check.
+func requireQUICChallengeIssueGap(t *testing.T, adapter DeviceCommands, err error) bool {
+	t.Helper()
+	if adapter.Name() != "QUIC" {
+		return false
+	}
+	var unavailable ErrAttestationTransportUnavailable
+	if !errors.As(err, &unavailable) {
+		t.Fatalf("IssueAttestationChallenge over QUIC: got %v, want ErrAttestationTransportUnavailable (owner ruling 1234)", err)
+	}
+	return true
+}
+
+// issueChallengeForAttest issues an attestation challenge the adapter can
+// then attest with. QUIC issues none (owner ruling 1234): over QUIC it
+// asserts that declared gap, then issues the challenge over gRPC, which
+// authenticates with the same client certificate, so the QUIC attest is
+// checked against the daemon's one challenge store (#2136).
+func issueChallengeForAttest(t *testing.T, ctx context.Context, adapter DeviceCommands, opts IssueAttestationChallengeOptions) *IssueAttestationChallengeResult {
+	t.Helper()
+	challenge, err := adapter.IssueAttestationChallenge(ctx, opts)
+	if requireQUICChallengeIssueGap(t, adapter, err) {
+		issuer := NewGRPCAdapter()
+		if err := issuer.Setup(ctx); err != nil {
+			t.Fatalf("gRPC issuer Setup: %v", err)
+		}
+		t.Cleanup(func() { _ = issuer.Teardown(context.Background()) })
+		challenge, err = issuer.IssueAttestationChallenge(ctx, opts)
+		if err != nil {
+			t.Fatalf("gRPC IssueAttestationChallenge for a QUIC attest: %v", err)
+		}
+		return challenge
+	}
+	if err != nil {
+		t.Fatalf("%s IssueAttestationChallenge: %v", adapter.Name(), err)
+	}
+	return challenge
+}
+
 // ============================================================================
 // Attestation Tests
 //
@@ -766,6 +811,23 @@ func forgedQuoteEvidence(t *testing.T, testID string) []byte {
 		"quote":     []byte("not-a-tpms-attest-structure-" + testID),
 		"signature": []byte("not-a-signature-" + testID),
 		"nonce":     []byte("nonce-" + testID),
+	}
+	raw, err := json.Marshal(evidence)
+	if err != nil {
+		t.Fatalf("marshal forged evidence: %v", err)
+	}
+	return raw
+}
+
+// forgedQuoteEvidenceWithNonce is forgedQuoteEvidence carrying the given
+// nonce, so the evidence binds to a server-issued challenge (#2136) while
+// the quote itself stays forged.
+func forgedQuoteEvidenceWithNonce(t *testing.T, testID string, nonce []byte) []byte {
+	t.Helper()
+	evidence := map[string][]byte{
+		"quote":     []byte("not-a-tpms-attest-structure-" + testID),
+		"signature": []byte("not-a-signature-" + testID),
+		"nonce":     nonce,
 	}
 	raw, err := json.Marshal(evidence)
 	if err != nil {
@@ -912,6 +974,133 @@ func testAttestation(t *testing.T, ctx context.Context, adapter DeviceCommands) 
 		if err == nil && attestResult != nil && attestResult.Verified {
 			t.Fatalf("%s reported verified=true for a device that does not exist: %+v",
 				adapter.Name(), attestResult)
+		}
+	})
+
+	// registerChallengeDevice registers a fresh device for one challenge
+	// subtest and returns its ID.
+	registerChallengeDevice := func(t *testing.T, suffix string) string {
+		t.Helper()
+		registerResult, err := adapter.RegisterDevice(ctx, RegisterDeviceOptions{
+			TenantID: tenantID,
+			Serial:   GenerateTestSerial(testID + "-" + suffix),
+			Model:    "test-model-attest",
+		})
+		if err != nil {
+			t.Fatalf("RegisterDevice failed: %v", err)
+		}
+		return fmt.Sprintf("%d", registerResult.Device.ID)
+	}
+
+	t.Run("ChallengeIsIssuedForTheDevice", func(t *testing.T) {
+		deviceID := registerChallengeDevice(t, "chal-issue")
+		opts := IssueAttestationChallengeOptions{TenantID: tenantID, DeviceID: deviceID}
+
+		first, err := adapter.IssueAttestationChallenge(ctx, opts)
+		if requireQUICChallengeIssueGap(t, adapter, err) {
+			return
+		}
+		if err != nil {
+			t.Fatalf("%s IssueAttestationChallenge: %v", adapter.Name(), err)
+		}
+		if first.ChallengeID == "" {
+			t.Fatalf("%s issued a challenge with no ID: %+v", adapter.Name(), first)
+		}
+		if len(first.Nonce) < 16 {
+			t.Fatalf("%s issued a nonce of %d bytes, want at least 16", adapter.Name(), len(first.Nonce))
+		}
+		if !first.ExpiresAt.After(time.Now()) {
+			t.Fatalf("%s issued a challenge that is already expired: %v", adapter.Name(), first.ExpiresAt)
+		}
+
+		second, err := adapter.IssueAttestationChallenge(ctx, opts)
+		if err != nil {
+			t.Fatalf("%s second IssueAttestationChallenge: %v", adapter.Name(), err)
+		}
+		if second.ChallengeID == first.ChallengeID {
+			t.Fatalf("%s issued the same challenge ID twice: %q", adapter.Name(), first.ChallengeID)
+		}
+		if bytes.Equal(second.Nonce, first.Nonce) {
+			t.Fatalf("%s issued the same nonce twice", adapter.Name())
+		}
+	})
+
+	// The service looks the device up before it issues, so an id no device
+	// has is refused as not found (as GetDevice_NotFound), never answered
+	// with a nonce nothing can use (#2136).
+	t.Run("UnknownDeviceIsNotFound", func(t *testing.T) {
+		got, err := adapter.IssueAttestationChallenge(ctx, IssueAttestationChallengeOptions{
+			TenantID: tenantID,
+			DeviceID: "999999999",
+		})
+		if requireQUICChallengeIssueGap(t, adapter, err) {
+			return
+		}
+		if err == nil {
+			t.Fatalf("%s issued a challenge for a device that does not exist: %+v", adapter.Name(), got)
+		}
+		if got != nil && got.ChallengeID != "" {
+			t.Fatalf("%s refused the unknown device but still returned challenge %q", adapter.Name(), got.ChallengeID)
+		}
+	})
+
+	t.Run("ChallengeIsSingleUse", func(t *testing.T) {
+		deviceID := registerChallengeDevice(t, "chal-once")
+		challenge := issueChallengeForAttest(t, ctx, adapter, IssueAttestationChallengeOptions{
+			TenantID: tenantID,
+			DeviceID: deviceID,
+		})
+
+		attestOpts := AttestDeviceOptions{
+			TenantID:    tenantID,
+			DeviceID:    deviceID,
+			Evidence:    forgedQuoteEvidenceWithNonce(t, testID, challenge.Nonce),
+			ChallengeID: challenge.ChallengeID,
+		}
+		attestResult, err := adapter.AttestDevice(ctx, attestOpts)
+		var unavailable ErrAttestationTransportUnavailable
+		if errors.As(err, &unavailable) {
+			t.Logf("%s: %v", adapter.Name(), unavailable)
+			return
+		}
+		if err == nil && attestResult != nil && attestResult.Verified {
+			t.Fatalf("%s reported verified=true for a forged quote on a challenge: %+v",
+				adapter.Name(), attestResult)
+		}
+
+		_, err = adapter.AttestDevice(ctx, attestOpts)
+		if err == nil {
+			t.Fatalf("%s accepted a challenge a second time", adapter.Name())
+		}
+		msg := strings.ToLower(err.Error())
+		if !strings.Contains(msg, "already used") && !strings.Contains(msg, "unknown") {
+			t.Fatalf("%s: a reused challenge must be refused as used or unknown, got: %v", adapter.Name(), err)
+		}
+	})
+
+	t.Run("ChallengeNonceMustMatch", func(t *testing.T) {
+		deviceID := registerChallengeDevice(t, "chal-nonce")
+		challenge := issueChallengeForAttest(t, ctx, adapter, IssueAttestationChallengeOptions{
+			TenantID: tenantID,
+			DeviceID: deviceID,
+		})
+
+		_, err := adapter.AttestDevice(ctx, AttestDeviceOptions{
+			TenantID:    tenantID,
+			DeviceID:    deviceID,
+			Evidence:    forgedQuoteEvidence(t, testID),
+			ChallengeID: challenge.ChallengeID,
+		})
+		var unavailable ErrAttestationTransportUnavailable
+		if errors.As(err, &unavailable) {
+			t.Logf("%s: %v", adapter.Name(), unavailable)
+			return
+		}
+		if err == nil {
+			t.Fatalf("%s accepted evidence whose nonce is not the challenge's", adapter.Name())
+		}
+		if !strings.Contains(strings.ToLower(err.Error()), "nonce") {
+			t.Fatalf("%s: a nonce mismatch must name the nonce, got: %v", adapter.Name(), err)
 		}
 	})
 }
@@ -1456,6 +1645,90 @@ func testProfileAssignment(t *testing.T, ctx context.Context, adapter DeviceComm
 			TenantID:   tenantID,
 			TemplateID: templateID,
 		})
+	})
+
+	t.Run("UnassignProfileFromDevice", func(t *testing.T) {
+		unassigner, ok := adapter.(ProfileUnassigner)
+		if !ok {
+			if adapter.Name() == "CLI" {
+				t.Fatal("CLI adapter must implement ProfileUnassigner")
+			}
+			t.Skipf("%s adapter does not implement ProfileUnassigner", adapter.Name())
+		}
+
+		templateResult, err := adapter.CreateTemplate(ctx, CreateTemplateOptions{
+			TenantID:    tenantID,
+			Name:        GenerateTestTemplateName(testID + "-unassign"),
+			Description: "Template for unassignment test",
+			Role:        entities.DeviceRoleServer,
+			Config:      []byte(`{"unassign_test": true}`),
+		})
+		surface.RequireImplemented(t, err)
+		if err != nil {
+			t.Fatalf("CreateTemplate failed: %v", err)
+		}
+		templateID := fmt.Sprintf("%d", templateResult.Template.ID)
+		defer func() {
+			_, _ = adapter.DeleteTemplate(ctx, DeleteTemplateOptions{
+				TenantID:   tenantID,
+				TemplateID: templateID,
+			})
+		}()
+
+		profileResult, err := adapter.CreateProfileFromTemplate(ctx, CreateProfileFromTemplateOptions{
+			TenantID:   tenantID,
+			TemplateID: templateID,
+			Name:       GenerateTestProfileName(testID + "-unassign"),
+		})
+		if err != nil {
+			surface.RequireImplemented(t, err)
+			t.Fatalf("CreateProfileFromTemplate failed: %v", err)
+		}
+		profileID := fmt.Sprintf("%d", profileResult.Profile.ID)
+		defer func() {
+			_, _ = adapter.DeleteProfile(ctx, DeleteProfileOptions{
+				TenantID:  tenantID,
+				ProfileID: profileID,
+			})
+		}()
+
+		ekSerial := "UNASSIGN-EK-" + testID
+		if _, err := adapter.AssignProfileToDevice(ctx, AssignProfileToDeviceOptions{
+			TenantID:  tenantID,
+			ProfileID: profileID,
+			EKSerial:  ekSerial,
+		}); err != nil {
+			surface.RequireImplemented(t, err)
+			t.Fatalf("AssignProfileToDevice failed: %v", err)
+		}
+
+		if err := unassigner.UnassignProfileFromDevice(ctx, profileID); err != nil {
+			surface.RequireImplemented(t, err)
+			t.Fatalf("UnassignProfileFromDevice failed: %v", err)
+		}
+
+		getResult, err := adapter.GetProfile(ctx, GetProfileOptions{
+			TenantID:  tenantID,
+			ProfileID: profileID,
+		})
+		if err != nil {
+			surface.RequireImplemented(t, err)
+			t.Fatalf("GetProfile after unassignment failed: %v", err)
+		}
+		if getResult.Profile.Assigned {
+			t.Error("Profile should not be assigned after UnassignProfileFromDevice")
+		}
+		if getResult.Profile.EKSerial != "" {
+			t.Errorf("Profile EK serial should be cleared after unassignment, got %s",
+				getResult.Profile.EKSerial)
+		}
+
+		if _, err := adapter.FindConfigForDevice(ctx, FindConfigForDeviceOptions{
+			TenantID: tenantID,
+			EKSerial: ekSerial,
+		}); err == nil {
+			t.Error("FindConfigForDevice should miss for an unassigned EK serial")
+		}
 	})
 }
 

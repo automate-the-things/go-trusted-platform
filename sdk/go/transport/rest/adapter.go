@@ -19,7 +19,10 @@ package rest
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,6 +61,43 @@ type Adapter struct {
 	tlsConfig  *tls.Config
 	token      atomic.Value // stores auth token as string
 	timeout    time.Duration
+	// webhookKey signs PXE install-completion reports (WithPXEWebhookKey).
+	webhookKey []byte
+}
+
+// pxeWebhookCompletePath is the machine-facing route whose body the
+// daemon verifies against X-PXE-Webhook-Signature.
+const (
+	pxeWebhookCompletePath    = "/api/v1/pxe/webhook/complete"
+	pxeWebhookSignatureHeader = "X-PXE-Webhook-Signature"
+)
+
+// signPXEWebhookBody is the signature the PXE router verifies: "sha256="
+// followed by the hex HMAC-SHA256 of the request body under the key.
+func signPXEWebhookBody(key, body []byte) string {
+	if len(key) < MinPXEWebhookKeyLen {
+		return ""
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write(body)
+	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+// MinPXEWebhookKeyLen is the shortest PXE webhook key Connect accepts: 14
+// bytes, 112 bits, the HMAC key floor of FIPS 140-3 (NIST SP 800-131A).
+// crypto/hmac panics on a shorter key in FIPS 140-only mode.
+const MinPXEWebhookKeyLen = 14
+
+// ErrPXEWebhookKeyShort is Connect's answer to a PXE webhook key of 1 to
+// MinPXEWebhookKeyLen-1 bytes. No key at all still means no webhook signing.
+type ErrPXEWebhookKeyShort struct {
+	// Len is the key's length in bytes.
+	Len int
+}
+
+func (e ErrPXEWebhookKeyShort) Error() string {
+	return fmt.Sprintf("rest: the PXE webhook key is %d bytes, under the %d-byte (112 bits) HMAC key floor",
+		e.Len, MinPXEWebhookKeyLen)
 }
 
 // Connect establishes a REST connection to the platform daemon.
@@ -68,6 +108,10 @@ func Connect(ctx context.Context, opts *platform.Options) (transport.Adapter, er
 
 	if opts.RESTAddr == "" {
 		return nil, platform.ErrEmptyAddress
+	}
+
+	if n := len(opts.PXEWebhookKey); n > 0 && n < MinPXEWebhookKeyLen {
+		return nil, ErrPXEWebhookKeyShort{Len: n}
 	}
 
 	// The daemon's REST server only listens on TLS (#32), so a plaintext
@@ -103,6 +147,7 @@ func Connect(ctx context.Context, opts *platform.Options) (transport.Adapter, er
 		baseURL:    baseURL,
 		tlsConfig:  tlsConfig,
 		timeout:    timeout,
+		webhookKey: append([]byte(nil), opts.PXEWebhookKey...),
 	}
 	a.connected.Store(true)
 	if opts.BearerToken != "" {
@@ -245,8 +290,10 @@ func (a *Adapter) do(ctx context.Context, client *http.Client, method, path stri
 	url := a.baseURL + path
 
 	var bodyReader io.Reader
+	var bodyBytes []byte
 	if body != nil {
-		bodyBytes, err := json.Marshal(body)
+		var err error
+		bodyBytes, err = json.Marshal(body)
 		if err != nil {
 			return ErrMarshalFailed{Err: err}
 		}
@@ -263,6 +310,11 @@ func (a *Adapter) do(ctx context.Context, client *http.Client, method, path stri
 
 	if token := a.GetToken(); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	// The install-completion webhook admits only HMAC-signed reports; the
+	// signature covers exactly the bytes sent.
+	if method == http.MethodPost && path == pxeWebhookCompletePath && len(a.webhookKey) > 0 {
+		req.Header.Set(pxeWebhookSignatureHeader, signPXEWebhookBody(a.webhookKey, bodyBytes))
 	}
 
 	resp, err := client.Do(req)
@@ -926,6 +978,8 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.BMCService/GetWebCertificate":  bmcRoute("/api/v1/bmc/{profileID}/cert", http.MethodGet),
 	"/platform.v1.BMCService/DeleteUser":         bmcSlotRoute("/api/v1/bmc/{profileID}/users/{slot}", http.MethodDelete),
 	"/platform.v1.BMCService/SetUserPassword":    bmcSlotRoute("/api/v1/bmc/{profileID}/users/{slot}/password", http.MethodPut),
+	"/platform.v1.BMCService/EnableUser":         bmcSlotRoute("/api/v1/bmc/{profileID}/users/{slot}/enable", http.MethodPost),
+	"/platform.v1.BMCService/DisableUser":        bmcSlotRoute("/api/v1/bmc/{profileID}/users/{slot}/disable", http.MethodPost),
 
 	// Per-tenant barrier RPCs on PlatformTenantService — proto:
 	// pkg/api/grpc/proto/tenant.proto. Server registrations live in
@@ -1197,12 +1251,21 @@ var templatedRouteTable = map[string]templatedRoute{
 
 	// The KMS key and crypto operations name the key the same way; their
 	// bodies are reshaped to the server's wire names in kms.go.
-	"/platform.v1.KeyManagementService/DeleteKey": itemRoute("/api/v1/kms/keys/{name}", http.MethodDelete, "{name}", "key_id"),
-	"/platform.v1.KeyManagementService/RotateKey": itemRoute("/api/v1/kms/keys/{name}/rotate", http.MethodPost, "{name}", "key_id"),
-	"/platform.v1.KeyManagementService/Encrypt":   itemRoute("/api/v1/kms/encrypt/{name}", http.MethodPost, "{name}", "key_id"),
-	"/platform.v1.KeyManagementService/Decrypt":   itemRoute("/api/v1/kms/decrypt/{name}", http.MethodPost, "{name}", "key_id"),
-	"/platform.v1.KeyManagementService/Sign":      itemRoute("/api/v1/kms/sign/{name}", http.MethodPost, "{name}", "key_id"),
-	"/platform.v1.KeyManagementService/Verify":    itemRoute("/api/v1/kms/verify/{name}", http.MethodPost, "{name}", "key_id"),
+	"/platform.v1.KeyManagementService/DeleteKey":       itemRoute("/api/v1/kms/keys/{name}", http.MethodDelete, "{name}", "key_id"),
+	"/platform.v1.KeyManagementService/RotateKey":       itemRoute("/api/v1/kms/keys/{name}/rotate", http.MethodPost, "{name}", "key_id"),
+	"/platform.v1.KeyManagementService/UpdateKeyStatus": itemRoute("/api/v1/kms/keys/{name}/status", http.MethodPut, "{name}", "key_id"),
+	// The webservice versions route returns every version and takes no
+	// paging; a request with limit or cursor is refused before the wire.
+	"/platform.v1.KeyManagementService/GetKeyVersions": {
+		path:       "/api/v1/kms/keys/{name}/versions",
+		method:     http.MethodGet,
+		pathParams: []pathParam{{placeholder: "{name}", field: "key_id"}},
+		encodeBody: refuseKMSKeyVersionsPaging,
+	},
+	"/platform.v1.KeyManagementService/Encrypt": itemRoute("/api/v1/kms/encrypt/{name}", http.MethodPost, "{name}", "key_id"),
+	"/platform.v1.KeyManagementService/Decrypt": itemRoute("/api/v1/kms/decrypt/{name}", http.MethodPost, "{name}", "key_id"),
+	"/platform.v1.KeyManagementService/Sign":    itemRoute("/api/v1/kms/sign/{name}", http.MethodPost, "{name}", "key_id"),
+	"/platform.v1.KeyManagementService/Verify":  itemRoute("/api/v1/kms/verify/{name}", http.MethodPost, "{name}", "key_id"),
 
 	// GET /api/v1/kms/keys/{id}/export -- the daemon REST server's route
 	// (pkg/api/rest/kms_handlers.go). It reads the wrapping algorithm and the
@@ -1286,9 +1349,10 @@ var templatedRouteTable = map[string]templatedRoute{
 	// The quota check and the DEK routes. CheckQuota keeps the prospective
 	// allocation (resource, amount) in the POST body, and RotateTenantDEK
 	// keeps background there.
-	"/platform.v1.TenantService/CheckQuota":         itemRoute("/api/v1/tenants/{id}/quota-check", http.MethodPost, "{id}", "tenant_id"),
-	"/platform.v1.TenantService/RotateTenantDEK":    itemRoute("/api/v1/tenants/{id}/dek/rotate", http.MethodPost, "{id}", "tenant_id"),
-	"/platform.v1.TenantService/GetTenantDEKStatus": itemRoute("/api/v1/tenants/{id}/dek", http.MethodGet, "{id}", "tenant_id"),
+	"/platform.v1.TenantService/CheckQuota":                   itemRoute("/api/v1/tenants/{id}/quota-check", http.MethodPost, "{id}", "tenant_id"),
+	"/platform.v1.TenantService/RotateTenantDEK":              itemRoute("/api/v1/tenants/{id}/dek/rotate", http.MethodPost, "{id}", "tenant_id"),
+	"/platform.v1.TenantService/GetTenantDEKStatus":           itemRoute("/api/v1/tenants/{id}/dek", http.MethodGet, "{id}", "tenant_id"),
+	"/platform.v1.TenantService/CreateInitialAdminInvitation": itemRoute("/api/v1/tenants/{id}/initial-admin-invitation", http.MethodPost, "{id}", "tenant_id"),
 
 	// GET /api/v1/iam/tenants/{tenant}/users/{id} --
 	// pkg/webservice/v1/rest/iam/router.go registerUserRoutes.
@@ -1525,6 +1589,11 @@ var grpcMethodToRESTMap = map[string]struct {
 	"/platform.v1.CAService/VerifyCertificate": {"/api/v1/ca/certificates/verify", http.MethodPost},
 	"/platform.v1.CAService/GetCRL":            {"/api/v1/ca/crl", http.MethodGet},
 	"/platform.v1.CAService/GetCABundle":       {"/api/v1/ca/bundle", http.MethodGet},
+	// CA lifecycle: the daemon serves these on fixed routes (SetCALifecycle),
+	// not on the lower-cased method names the generic fallback would build.
+	"/platform.v1.CAService/InitCA":                  {"/api/v1/ca/init", http.MethodPost},
+	"/platform.v1.CAService/InstallCACertificates":   {"/api/v1/ca/trust/install", http.MethodPost},
+	"/platform.v1.CAService/UninstallCACertificates": {"/api/v1/ca/trust/uninstall", http.MethodPost},
 
 	// IAM Service. The tenant-scoped collections (users, roles, groups)
 	// and CheckPermission are templated routes above: the daemon's tenant
@@ -1539,6 +1608,8 @@ var grpcMethodToRESTMap = map[string]struct {
 
 	// KMS Service
 	"/platform.v1.KeyManagementService/GenerateKey":            {"/api/v1/kms/keys", http.MethodPost},
+	"/platform.v1.KeyManagementService/ImportKey":              {"/api/v1/kms/keys/import", http.MethodPost},
+	"/platform.v1.KeyManagementService/BackendStatus":          {"/api/v1/kms/backend/status", http.MethodGet},
 	"/platform.v1.KeyManagementService/ListKeys":               {"/api/v1/kms/keys", http.MethodGet},
 	"/platform.v1.KeyManagementService/GenerateRandom":         {"/api/v1/kms/random", http.MethodPost},
 	"/platform.v1.KeyManagementService/GenerateDataKey":        {"/api/v1/kms/data-keys", http.MethodPost},
@@ -1609,6 +1680,7 @@ var grpcMethodToRESTMap = map[string]struct {
 	"/platform.v1.SDNService/DeleteFlow":   {"/api/v1/sdn/flows", http.MethodDelete},
 	"/platform.v1.SDNService/ListFlows":    {"/api/v1/sdn/flows", http.MethodGet},
 	"/platform.v1.SDNService/ApplyPolicy":  {"/api/v1/sdn/policies", http.MethodPost},
+	"/platform.v1.SDNService/CreatePolicy": {"/api/v1/sdn/policies/create", http.MethodPost},
 	"/platform.v1.SDNService/ListPolicies": {"/api/v1/sdn/policies", http.MethodGet},
 	"/platform.v1.SDNService/CreateVLAN":   {"/api/v1/sdn/vlans", http.MethodPost},
 

@@ -370,10 +370,10 @@ The response payload is `{"gateway_id": …, "config": <DesiredConfig>}`, where
 {
   "gateway_id": "edge-01-gateway",
   "version": "rev-4",
-  "load_balancer": {"vips": [{"address": "10.0.200.10", "port": 443, "protocol": "tcp",
-                             "backends": [{"address": "10.0.100.11", "port": 8443, "weight": 2}]}]},
-  "nat": {"snat_internal_cidr": "10.0.100.0/24",
-          "dnat": [{"protocol": "tcp", "external": "203.0.113.10:2022", "internal": "10.0.100.5:22"}]}
+  "load_balancer": {"vips": [{"address": "198.18.200.10", "port": 443, "protocol": "tcp",
+                             "backends": [{"address": "198.18.100.11", "port": 8443, "weight": 2}]}]},
+  "nat": {"snat_internal_cidr": "198.18.100.0/24",
+          "dnat": [{"protocol": "tcp", "external": "203.0.113.10:2022", "internal": "198.18.100.5:22"}]}
 }
 ```
 
@@ -500,6 +500,48 @@ API (#159, #165).
 This changes the REST position only. The gRPC, Unix, MCP and embedded
 positions described above are unchanged. See
 [`docs/auth/architecture.md`](../auth/architecture.md) §6c.
+
+---
+
+## 10a. Edge onboarding exchange
+
+The `edge` section's onboarding listener is not one of the six transports: a
+device that is not yet trusted has no platform credential to call them with.
+It is a plain TCP listener on the section's `listen` address
+(`pkg/sdn/gateway/services/edge`), opened in the process that runs `edge` and
+admitted through the host filter on that port only.
+
+The exchange is newline-delimited JSON, one message per line, on one
+connection. `[]byte` fields are base64 (Go's `encoding/json`).
+
+| Step | Sender | Message |
+|---|---|---|
+| 1 | device | `{"device_id": <uint64, not 0>}` |
+| 2 | gateway | `{"challenge_id": "<id>", "nonce": "<base64>"}` — issued by platformd (`IssueAttestationChallenge`) |
+| 3 | device | `{"evidence": "<base64>"}` — the EK, quote and IDevID as one blob platformd appraises |
+| 4 | gateway | `{"admitted": true}` or `{"admitted": false, "reason": "<text>"}` |
+
+After step 4 with `admitted: true` the gateway holds the session open; the
+admission lasts as long as the connection, and anything more the device sends
+is discarded. A refusal closes the connection.
+
+**Admission fails closed.** The gateway passes the challenge and the evidence
+to platformd's device service (`AttestDeviceWithChallenge`) and admits the
+device only when the verdict is `verified`. Every other outcome is a refusal
+with `admitted: false`:
+
+| Cause | `reason` |
+|---|---|
+| `max-devices` sessions already open (refused before any read) | `max-devices sessions are open` |
+| Step 1 not JSON, longer than 64 KiB, or `device_id` 0 | `malformed hello` |
+| platformd unreachable, or no challenge id or nonce | `no attestation challenge` |
+| Step 3 not JSON, longer than 64 KiB, or empty evidence | `malformed or empty evidence` |
+| platformd error or no verdict | `attestation could not be verified` |
+| Verdict not verified | `attestation not verified: <platformd's message>` |
+| The device is already admitted on another session | `device already admitted on another session` |
+
+Steps 1 to 4 share one deadline (30 s); a device that is slower is dropped.
+`reason` is operator-facing text, not a contract; a device reads `admitted`.
 
 ---
 

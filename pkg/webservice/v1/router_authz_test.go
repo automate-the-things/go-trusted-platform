@@ -311,10 +311,14 @@ func newGatedTestRouter(t *testing.T, registry *testHandlerRegistry) *mux.Router
 	}
 	registry.idevidService = &stubIDevIDServer{}
 	registry.vtpmService = &stubVTPMService{}
-	registry.kmsKeyMgmt = &stubKMSClient{}
-	registry.kmsCrypto = &stubCryptoClient{}
-	registry.kmsDEK = &stubDEKClient{}
-	registry.kmsSecrets = &stubSecretsClient{}
+	// A fixture that sets a KMS client itself configures the KMS clients
+	// it means to (a partially configured server); otherwise all four.
+	if registry.kmsKeyMgmt == nil && registry.kmsCrypto == nil && registry.kmsDEK == nil && registry.kmsSecrets == nil {
+		registry.kmsKeyMgmt = &stubKMSClient{}
+		registry.kmsCrypto = &stubCryptoClient{}
+		registry.kmsDEK = &stubDEKClient{}
+		registry.kmsSecrets = &stubSecretsClient{}
+	}
 	registry.platformRouter = restplatform.NewPlatformRouter(logger, respWriter)
 	registry.computeService = &stubComputeServer{}
 	registry.registryService = &stubRegistryService{}
@@ -323,6 +327,9 @@ func newGatedTestRouter(t *testing.T, registry *testHandlerRegistry) *mux.Router
 	registry.ntpService = &stubNTPServer{}
 	registry.vpnService = &stubVPNServer{}
 	registry.proxyService = &stubProxyServer{}
+	if registry.bmcHandler == nil && !registry.withoutBMC {
+		registry.bmcHandler = &countingBMCHandler{}
+	}
 	if registry.appServices == (restapi.AppServiceServers{}) {
 		registry.appServices = restapi.AppServiceServers{
 			Cache:     &countingCacheServer{},
@@ -338,12 +345,16 @@ func newGatedTestRouter(t *testing.T, registry *testHandlerRegistry) *mux.Router
 	registry.configDelivery = &stubConfigDelivery{}
 	registry.pxeService = &stubPXEServer{}
 	// The audit covers every route the platform can serve, so it mounts
-	// the install-completion webhook too; operators turn it on (#238).
+	// the install-completion webhook too; operators turn it on. With a
+	// secret set it still refuses a report that carries no HMAC (#240).
 	registry.pxeWebhookEnabled = true
+	registry.pxeWebhookSecret = "audit-webhook-secret"
 	registry.attestationService = &stubAttestationServer{}
 	registry.deviceGRPCService = &stubDeviceGRPCServer{}
 	registry.deviceTemplateService = &stubDeviceTemplateService{}
-	registry.deviceProfileService = &stubDeviceProfileService{}
+	if registry.deviceProfileService == nil {
+		registry.deviceProfileService = &stubDeviceProfileService{}
+	}
 	registry.invitationService = &stubInvitationServer{}
 	registry.iamClient = &probeIAM{}
 	registry.pepClient = &probePEP{}
@@ -567,16 +578,6 @@ var pendingRoutes = map[string]string{
 	"POST /api/v1/devices/templates":                            "#121/#176 — bootstrap seeder; ruled to present admin@system over mTLS.",
 	"POST /api/v1/devices/templates/{id:[0-9]+}/create-profile": "#121/#176 — bootstrap seeder; ruled to present admin@system over mTLS. Hidden from the audit until #420 made the probe pattern-aware.",
 
-	// NOT justified — an open defect, listed here rather than in
-	// publicRoutes precisely because it is not defensible. Its caller is a
-	// booting node, but unlike every other machine-facing route this
-	// campaign left open it presents NO credential and the server checks
-	// none: the device is identified by a MAC address taken from the request
-	// body. Choosing what a booting node should present is an architecture
-	// decision, so #165 could not close it. See #238. Until then it is
-	// mounted only when the operator sets pxe.ServiceConfig.WebhookEnabled.
-	"POST /api/v1/pxe/webhook/complete": "#238 — authenticates nobody; identifies the device by an attacker-supplied MAC.",
-
 	// /provisioning was split by principal in slice 3: the session views and
 	// fulfilment took the admin gate, and these stay open because a machine at
 	// boot has no client certificate — the router says so in terms — and the
@@ -682,10 +683,7 @@ var pendingRoutes = map[string]string{
 // fixture did not build the services. That is the sharpest form of the rule
 // below: a nil in a fixture can hide a route that production always serves.
 //
-// Slice 1 also named /bmc here. That was wrong: the webservice serves no
-// /bmc route. The live BMC surface belongs to the daemon REST server
-// (#232), so it is not this audit's blind spot. The unreferenced webservice
-// BMC router (pkg/webservice/v1/router/bmc.go) was deleted (#239).
+// /bmc is now mounted admin-gated by bmcRoutes, and is covered by this walk.
 func TestRegisterRoutes_EveryRouteDeniesWithoutCredential(t *testing.T) {
 	router := newGatedTestRouter(t, &testHandlerRegistry{tokenHandler: &anonymousAuth{}})
 
@@ -924,6 +922,7 @@ var gatedProbes = []struct {
 	{"vtpm pcr extend", http.MethodPost, "/api/v1/vtpm/bundles/b1/pcrs/extend"},
 	{"dns record get", http.MethodGet, "/api/v1/dns/zones/example.com./records/A/www"},
 	{"dns resolve", http.MethodGet, "/api/v1/dns/resolve?fqdn=www.example.com.&type=A"},
+	{"tenant initial-admin invitation", http.MethodPost, "/api/v1/tenants/t1/initial-admin-invitation"},
 }
 
 // TestGatedRoutes_RejectAnonymousCallers is the authentication half of the
@@ -1509,6 +1508,9 @@ var networkProbes = []struct {
 	{"sdn add port", http.MethodPost, "/api/v1/sdn/bridges/br0/ports"},
 	{"sdn authenticate port", http.MethodPost, "/api/v1/sdn/bridges/br0/ports/p1/auth"},
 	{"sdn revoke port auth", http.MethodDelete, "/api/v1/sdn/bridges/br0/ports/p1/auth"},
+	{"sdn delete policy", http.MethodDelete, "/api/v1/sdn/policies/p1"},
+	{"sdn create policy", http.MethodPost, "/api/v1/sdn/policies/create"},
+	{"sdn delete vlan", http.MethodDelete, "/api/v1/sdn/vlans/100"},
 	{"switch list ports", http.MethodGet, "/api/v1/switches/sw1/ports"},
 	{"switch get port status", http.MethodGet, "/api/v1/switches/sw1/ports/1"},
 	{"switch set port vlan", http.MethodPost, "/api/v1/switches/sw1/ports/1/vlan"},
@@ -1538,6 +1540,9 @@ func TestNetworkRoutes_AreRegisteredAndGated(t *testing.T) {
 	}
 	for _, want := range []string{
 		"DELETE /api/v1/sdn/bridges/{name}",
+		"DELETE /api/v1/sdn/policies/{id}",
+		"POST /api/v1/sdn/policies/create",
+		"DELETE /api/v1/sdn/vlans/{vlan_id}",
 		"POST /api/v1/sdn/bridges/{name}/ports/{port}/auth",
 		"DELETE /api/v1/sdn/bridges/{name}/ports/{port}/auth",
 		"POST /api/v1/switches/{switch}/ports/{port}/vlan",
@@ -1801,6 +1806,58 @@ func TestTenantRoutes_AdmitTheSystemTenant(t *testing.T) {
 	}
 }
 
+// kmsProbes are KMS routes that use or change a key through the daemon's
+// KMS clients, which are bound to the platform's own key namespace (#2849
+// Codex P0): the data-key form names its KEK, the crypto routes a key.
+var kmsProbes = []struct {
+	name   string
+	method string
+	path   string
+}{
+	{"kms generate data key", http.MethodPost, "/api/v1/kms/data-keys"},
+	{"kms generate wrapped data key", http.MethodPost, "/api/v1/kms/data-keys/wrapped"},
+	{"kms key status", http.MethodPut, "/api/v1/kms/keys/k1/status"},
+	{"kms key read", http.MethodGet, "/api/v1/kms/keys/k1"},
+	{"kms encrypt", http.MethodPost, "/api/v1/kms/encrypt/k1"},
+	{"kms hash", http.MethodPost, "/api/v1/kms/hash"},
+	{"kms secret read", http.MethodGet, "/api/v1/kms/secrets/s1"},
+}
+
+// TestKMSRoutes_DenyAnAdminOfAnotherTenant: a tenant administrator holds
+// the admin role inside their own tenant, and must not use or change the
+// keys the daemon's KMS client holds for the platform (docs/SPEC.md tenant
+// row: no client is shared across tenants).
+func TestKMSRoutes_DenyAnAdminOfAnotherTenant(t *testing.T) {
+	router := newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler: &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "tenant-a"},
+	})
+
+	for _, tc := range kmsProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, http.StatusForbidden, probe(router, tc.method, tc.path),
+				"an admin of tenant-a reached the platform's KMS keys")
+		})
+	}
+}
+
+// TestKMSRoutes_AdmitTheSystemTenant: the system tenant's administrator
+// still reaches the platform's keys.
+func TestKMSRoutes_AdmitTheSystemTenant(t *testing.T) {
+	router := newGatedTestRouter(t, &testHandlerRegistry{
+		tokenHandler: &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
+	})
+
+	for _, tc := range kmsProbes {
+		t.Run(tc.name, func(t *testing.T) {
+			code := probe(router, tc.method, tc.path)
+			assert.NotEqual(t, http.StatusForbidden, code,
+				"the system tenant was denied the platform's KMS keys")
+			assert.NotEqual(t, http.StatusUnauthorized, code)
+			assert.NotEqual(t, http.StatusNotFound, code, "the KMS route is not registered")
+		})
+	}
+}
+
 // TestTenantRoutes_AdmitATenantReadingItself is the other half of the
 // disjunction, and the sentence in docs/auth/architecture.md §6c that says
 // what this surface is for: "A tenant admin reads their own tenant through
@@ -1981,13 +2038,13 @@ func TestPXEOperatorRoutes_ScopeAloneDoesNotPassTheRoleGate(t *testing.T) {
 // matching only it answers 404).
 //
 // It requires the count rather than merely the presence: rest/iam/router.go
-// registers each capability twice (docs/iam/api.md §2) — 33 flat routes and
+// registers each capability twice (docs/iam/api.md §2) — 34 flat routes and
 // 38 tenant-scoped ones — and a fixture that silently lost one tree would
 // otherwise pass the per-route assertions over the other.
 func iamRoutesUnderAudit(t *testing.T, router *mux.Router) []string {
 	t.Helper()
 
-	const wantIAMRoutes = 71
+	const wantIAMRoutes = 72
 	var routes []string
 	for _, route := range testutil.WalkRoutes(t, router) {
 		_, template := splitRoute(route)
@@ -2095,7 +2152,7 @@ func TestIAMRoutes_TenantGuardsAreWiredToThePlatformSession(t *testing.T) {
 		assert.NotEqualf(t, http.StatusForbidden, code, "%s refused the admin authorization", route)
 	}
 	require.Equal(t, 38, tenantGuarded, "tenant-record plus tenant-scoped routes")
-	require.Equal(t, 33, flat, "flat routes")
+	require.Equal(t, 34, flat, "flat routes")
 }
 
 // TestIAMRoutes_SystemTenantAdminReachesTenantLifecycle is the other half of

@@ -15,14 +15,15 @@
 // events so the WebUI's /attestation/manifests, /attestation/verify,
 // and /attestation/eventlogs pages have real data to render.
 //
-// Phase 3 first-ship uses a single-node file-backed store under
-// <PlatformDir>/attestation/{manifests,events}/<id>.json. A
-// QuicBaaS-replicated implementation can land later by satisfying
-// the Store interface; the AttestationService consumes the
-// interface directly.
+// FileStore is the single-node file-backed store under
+// <PlatformDir>/attestation/{manifests,events}/<id>.json. DAOStore is
+// the replicated implementation on the platform's QuicBaaS GenericDAO
+// seam, so every HA node reads the same manifests and events; no
+// node-local files are imported into it. The AttestationService consumes the Store interface directly.
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -297,13 +298,7 @@ func (s *FileStore) ListManifests(filter ListFilter) ([]*manifest.HostManifest, 
 		}
 		out = append(out, &m)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].Timestamp.After(out[j].Timestamp)
-	})
-	if filter.Limit > 0 && len(out) > filter.Limit {
-		out = out[:filter.Limit]
-	}
-	return out, nil
+	return sortLimitManifests(out, filter.Limit), nil
 }
 
 // DeleteManifest removes a manifest.
@@ -325,6 +320,13 @@ func (s *FileStore) DeleteManifest(id string) error {
 
 // PutEvent persists an event. If e.ID is empty a new ID is assigned.
 func (s *FileStore) PutEvent(e *Event) error {
+	return s.PutEventContext(context.Background(), e)
+}
+
+// PutEventContext writes e like PutEvent, but writes nothing when ctx is done
+// by the time the store lock is held: a caller whose deadline passed while it
+// waited for the lock (a boot delivery past its window) leaves no event.
+func (s *FileStore) PutEventContext(ctx context.Context, e *Event) error {
 	if e == nil {
 		return errInvalidStoreConfig{Field: "event", Reason: "nil"}
 	}
@@ -346,6 +348,9 @@ func (s *FileStore) PutEvent(e *Event) error {
 	tmp := path + ".tmp"
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := os.WriteFile(tmp, body, 0o600); err != nil {
 		return err
 	}
@@ -382,13 +387,32 @@ func (s *FileStore) ListEvents(filter EventFilter) ([]*Event, error) {
 		}
 		out = append(out, &ev)
 	}
+	return sortLimitEvents(out, filter.Limit), nil
+}
+
+// sortLimitManifests orders manifests newest first and, when limit > 0,
+// keeps the first limit of them. Every Store implementation shares it so
+// the orderings agree.
+func sortLimitManifests(out []*manifest.HostManifest, limit int) []*manifest.HostManifest {
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].Timestamp.After(out[j].Timestamp)
 	})
-	if filter.Limit > 0 && len(out) > filter.Limit {
-		out = out[:filter.Limit]
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
 	}
-	return out, nil
+	return out
+}
+
+// sortLimitEvents orders events newest first and, when limit > 0, keeps
+// the first limit of them.
+func sortLimitEvents(out []*Event, limit int) []*Event {
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Timestamp.After(out[j].Timestamp)
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
 }
 
 func matchesManifest(f ListFilter, m *manifest.HostManifest) bool {

@@ -33,6 +33,21 @@ func testPlan(t *testing.T) *netplan.Plan {
 	return p
 }
 
+// zoneHostAddress returns host number n of the plan's IPv4 subnet for z,
+// formatted as addr/bits, so tests use the plan's numbering rather than a
+// written-out address.
+func zoneHostAddress(t *testing.T, plan *netplan.Plan, z zone.Zone, n int) string {
+	t.Helper()
+	zn, ok := plan.Zone(z)
+	require.True(t, ok, "zone %s not in plan", z)
+	a := zn.Subnet4.Masked().Addr()
+	for i := 0; i < n; i++ {
+		a = a.Next()
+	}
+	require.True(t, zn.Subnet4.Contains(a), "host %d outside %s", n, zn.Subnet4)
+	return netip.PrefixFrom(a, zn.Subnet4.Bits()).String()
+}
+
 // ovsBond returns an OVS bond carrying the given zone addresses.
 func ovsBond(vlans ...BondVLANConfig) BondConfig {
 	return BondConfig{Name: "bond0", Type: BondTypeOVS, Mode: "balance-tcp", Interfaces: []string{"eth6", "eth7"}, VLANs: vlans}
@@ -122,7 +137,7 @@ func TestNetworkConfig_Validate_RoleErrors(t *testing.T) {
 
 	t.Run("provisioning address on a control-plane node", func(t *testing.T) {
 		nc := referenceHost(HostRoleControlPlane)
-		nc.Bonds[0].VLANs = append(nc.Bonds[0].VLANs, BondVLANConfig{Zone: "provisioning", IPv4Address: "192.0.2.10/24"})
+		nc.Bonds[0].VLANs = append(nc.Bonds[0].VLANs, BondVLANConfig{Zone: "provisioning", IPv4Address: zoneHostAddress(t, plan, zone.ZoneProvisioning, 10)})
 		var target *ErrAddressNotPermitted
 		require.True(t, errors.As(nc.Validate(plan), &target))
 		assert.Equal(t, zone.ZoneProvisioning, target.Zone)

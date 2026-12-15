@@ -3,6 +3,7 @@ package vpn
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"net/netip"
 	"slices"
 	"strings"
@@ -40,11 +41,15 @@ type Lease struct {
 	WireGuardPublicKey []byte `json:"wireguard_public_key,omitempty"`
 	// ClientCertificateSHA256 is the fingerprint the MASQUE plane binds a
 	// session by.
-	ClientCertificateSHA256 []byte                 `json:"client_certificate_sha256,omitempty"`
-	IssuedAt                time.Time              `json:"issued_at"`
-	ExpiresAt               time.Time              `json:"expires_at"`
-	Renewals                int                    `json:"renewals,omitempty"`
-	Verdict                 vpncore.VerdictSummary `json:"verdict"`
+	ClientCertificateSHA256 []byte    `json:"client_certificate_sha256,omitempty"`
+	IssuedAt                time.Time `json:"issued_at"`
+	ExpiresAt               time.Time `json:"expires_at"`
+	// ClientExpiresAt is the deadline the client last received while the
+	// gateway host still owes an extension to ExpiresAt; the gateway's
+	// Restore rebuilds the renew bypass from it. Zero when nothing is owed.
+	ClientExpiresAt time.Time              `json:"client_expires_at,omitzero"`
+	Renewals        int                    `json:"renewals,omitempty"`
+	Verdict         vpncore.VerdictSummary `json:"verdict"`
 }
 
 // EntityID implements entities.KeyValueEntity.
@@ -55,6 +60,8 @@ func (l *Lease) SetEntityID(id uint64) { l.ID = id }
 
 // key is the lease's place in the tenant's namespace.
 func (l *Lease) key() string { return "tenant/" + l.TenantID + "/vpn/lease/" + l.LeaseID }
+
+func (l *Lease) tenantID() string { return l.TenantID }
 
 // Expired reports whether the lease has run out at now, by the same rule the
 // gateway's sweep applies.
@@ -154,10 +161,19 @@ func (s *LeaseStore) Delete(ctx context.Context, gatewayID, tenantID, leaseID st
 	return nil
 }
 
-// List returns the tenant's leases, or every tenant's when tenantID is empty,
-// ordered by issue time.
+// List returns the tenant's leases ordered by issue time. The tenant is
+// required: an empty tenant is refused with ErrInvalidArgument, never read as
+// every tenant.
 func (s *LeaseStore) List(ctx context.Context, tenantID string) ([]*Lease, error) {
-	return s.list(ctx, func(l *Lease) bool { return tenantID == "" || l.TenantID == tenantID })
+	leases, err := listTenant(ctx, s.leases, tenantID)
+	if err != nil {
+		var unavailable *ErrStoreUnavailable
+		if errors.As(err, &unavailable) {
+			return nil, &vpncore.ErrLeaseStoreUnavailable{Cause: err}
+		}
+		return nil, err
+	}
+	return sortLeases(leases), nil
 }
 
 // ListByGateway returns the leases gatewayID issued, ordered by issue time:
@@ -231,13 +247,18 @@ func (s *LeaseStore) list(ctx context.Context, keep func(*Lease) bool) ([]*Lease
 	if err != nil {
 		return nil, &vpncore.ErrLeaseStoreUnavailable{Cause: err}
 	}
+	return sortLeases(leases), nil
+}
+
+// sortLeases orders leases by issue time, then lease ID.
+func sortLeases(leases []*Lease) []*Lease {
 	slices.SortFunc(leases, func(a, b *Lease) int {
 		if c := a.IssuedAt.Compare(b.IssuedAt); c != 0 {
 			return c
 		}
 		return strings.Compare(a.LeaseID, b.LeaseID)
 	})
-	return leases, nil
+	return leases
 }
 
 // validateLease refuses a lease the control plane would store incomplete.

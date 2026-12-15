@@ -84,6 +84,11 @@ export {
   DeviceService,
   DNSService,
   NTPService,
+  BMCService,
+  CapabilitiesService,
+  CAPABILITY_REASON_NOT_CONFIGURED,
+  CAPABILITY_REASON_UNIMPLEMENTED,
+  CAPABILITY_REASON_BLOCKED_INTEGRATION,
   GatewayService,
   IAMService,
   IDevIDService,
@@ -96,7 +101,15 @@ export {
   type RegistryStatus,
   type RegistryTagList,
   type RegistryComponentHealth,
+  type RegistryImageSummary,
+  type RegistryImageList,
+  type ListImagesOptions,
+  type RegistryArtifact,
+  type RegistryArtifactSignature,
+  type RegistryScanResult,
+  type RegistryArtifactDetail,
   SDNService,
+  SwitchService,
   TenantService,
   TPMService,
   VTPMService,
@@ -104,10 +117,9 @@ export {
   ProxyService,
   InvitationService,
   EABService,
-  // QuicBaaS Services (28 services)
-  // Core Data Services (6)
+  // QuicBaaS Services (27 services)
+  // Core Data Services (5)
   KVService,
-  BatchService,
   TransactionService,
   QueryService,
   TimeSeriesService,
@@ -148,6 +160,38 @@ export type {
   ListNTPSourcesResponse,
   StepNTPClockResponse,
 } from './services/ntp-service.js';
+export type {
+  BMCPowerAction,
+  BMCPowerActionResponse,
+  BMCPowerStatusResponse,
+  BMCSetBootDeviceRequest,
+  BMCSetBootDeviceResponse,
+  BMCBootDeviceResponse,
+  BMCVirtualMediaStatus,
+  BMCMountISOResponse,
+  BMCStatusResponse,
+  BMCSensorReading,
+  BMCSystemInfo,
+  BMCWebCertificate,
+  BMCReplaceWebCertificateRequest,
+  BMCFactoryCertMeta,
+  BMCCeremonyStep,
+  BMCRestoreFactoryCertResponse,
+  BMCEnrollRequest,
+  BMCEnrollResponse,
+  BMCUser,
+  BMCCreateUserRequest,
+  BMCPrivilegeName,
+  BMCProvisionRequest,
+  BMCProvisionResult,
+} from './services/bmc-service.js';
+
+export type {
+  SwitchPortMode,
+  SwitchPortStatus,
+  SwitchPortActionResponse,
+  SetSwitchPortVLANResponse,
+} from './services/switch-service.js';
 
 export type { Capability, CapabilitiesResponse } from './services/capabilities-service.js';
 
@@ -298,10 +342,15 @@ export type {
   ListDeviceReportsResponse,
   RefreshDeviceReportResponse,
   CallerPolicyDescription,
+  PollDeviceVerdictsRequest,
+  PollDeviceVerdictsResponse,
+  DeviceVerdictEvent,
 } from './types/attestation.js';
 
 // Attestation values: the response-shape gate for a device report route
 export { classifyDeviceReport } from './types/attestation.js';
+// Attestation values: the server's cap on a device verdicts poll wait
+export { POLL_DEVICE_VERDICTS_MAX_WAIT_MS } from './types/attestation.js';
 
 // CA types
 export type {
@@ -366,6 +415,7 @@ export type {
   GetDeviceAttributesRequest,
   FlushTransientContextsRequest,
   ActivateCredentialRequest,
+  CreateLDevIDRequest,
   IDevIDStatus,
   GenerateIDevIDResponse,
   GetIDevIDInfoResponse,
@@ -386,6 +436,7 @@ export type {
   GetDeviceAttributesResponse,
   FlushTransientContextsResponse,
   ActivateCredentialResponse,
+  CreateLDevIDResponse,
 } from './types/idevid.js';
 
 // TPM types
@@ -424,8 +475,13 @@ export type {
   ReadNVRAMRequest,
   UndefineNVRAMRequest,
   GetRandomRequest,
+  CertifyRequest,
+  CertifyResponse,
   TPMStatus,
   TPMInfoResponse,
+  TPMCapabilitiesResponse,
+  TPMKeyRef,
+  TPMPlatformAttributesResponse,
   TPMProvisionResponse,
   TPMClearResponse,
   CreateEKResponse,
@@ -498,6 +554,7 @@ export type {
   FindMatchingProfileRequest,
   ActivateDeviceRequest,
   DeviceAttestRequest,
+  DeviceAttestChallengeResponse,
   DeviceAttestResponse,
   DisableDeviceRequest,
   DeviceLifecycleResponse,
@@ -640,6 +697,7 @@ export type {
   CreateSnapshotRequest,
   RestoreSnapshotRequest,
   DeleteSnapshotRequest,
+  GetSnapshotRequest,
   ListSnapshotsRequest,
   MigrateVMRequest,
   CreateContainerRequest,
@@ -656,6 +714,8 @@ export type {
   StartVMResponse,
   StopVMResponse,
   RebootVMResponse,
+  SuspendVMResponse,
+  ResumeVMResponse,
   DeleteVMResponse,
   GetVMResponse,
   ListVMsResponse,
@@ -667,6 +727,7 @@ export type {
   RestoreSnapshotResponse,
   DeleteSnapshotResponse,
   ListSnapshotsResponse,
+  GetSnapshotResponse,
   MigrateVMResponse,
   CreateContainerResponse,
   StartContainerResponse,
@@ -678,6 +739,8 @@ export type {
   ExecContainerResponse,
   AttestVMResponse,
   VerifyVMAttestationResponse,
+  AttestContainerRequest,
+  AttestContainerResponse,
 } from './types/compute.js';
 
 // IAM types
@@ -889,6 +952,16 @@ export type {
   RevokePortAuthResponse,
   GetPortStatsResponse,
   GetFlowStatsResponse,
+  NetworkZonePath,
+  NetworkZonePrivilegedAccess,
+  NetworkZoneSpec,
+  NetworkZoneNumbering,
+  NetworkZone,
+  CreateNetworkZoneRequest,
+  UpdateNetworkZoneRequest,
+  ListNetworkZonesRequest,
+  ListNetworkZonesResponse,
+  DeleteNetworkZoneResponse,
 } from './types/sdn.js';
 
 // PXE types
@@ -1048,6 +1121,8 @@ export type {
   ExtendBundlePCRRequest,
   ExtendBundlePCRResponse,
   ReadBundlePCRResponse,
+  GetBundleStateResponse,
+  ImportBundleResponse,
 } from './types/vtpm.js';
 
 // VPN types
@@ -1072,7 +1147,7 @@ export type {
 } from './types/vpn.js';
 
 // =============================================================================
-// QuicBaaS Type Exports (28 services)
+// QuicBaaS Type Exports (27 services)
 // =============================================================================
 
 // QuicBaaS types are exported from the quicbaas types index
@@ -1141,4 +1216,5 @@ export type {
   UseEABListOptions,
   UseDeviceTemplateResult,
   UseProvisioningSessionResult,
+  UseProvisioningSessionsOptions,
 } from './react/index.js';

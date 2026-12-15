@@ -74,7 +74,7 @@ func syncedNTPStatus() *ntp.Status {
 		LastSync:         time.Unix(1755000000, 0).UTC(),
 		Mode:             "both",
 		ReferenceID:      "CB00710F",
-		ReferenceName:    "10.4.200.1",
+		ReferenceName:    "198.18.200.1",
 		SourcesReachable: 1,
 		SourcesTotal:     2,
 	}
@@ -84,7 +84,7 @@ func syncedNTPStatus() *ntp.Status {
 func ntpTestSources() []ntp.Source {
 	return []ntp.Source{
 		{
-			Address:       "10.4.200.1",
+			Address:       "198.18.200.1",
 			Mode:          ntp.SourceModeServer,
 			State:         ntp.SourceStateSelected,
 			Stratum:       2,
@@ -121,8 +121,8 @@ func TestNTPGRPCServiceReportsSynchronizationState(t *testing.T) {
 	if !got.GetSynced() || got.GetStratum() != 3 {
 		t.Fatalf("status = %+v, want synced stratum 3", got)
 	}
-	if got.GetReferenceId() != "CB00710F" || got.GetReferenceName() != "10.4.200.1" {
-		t.Fatalf("reference = %q/%q, want CB00710F/10.4.200.1", got.GetReferenceId(), got.GetReferenceName())
+	if got.GetReferenceId() != "CB00710F" || got.GetReferenceName() != "198.18.200.1" {
+		t.Fatalf("reference = %q/%q, want CB00710F/198.18.200.1", got.GetReferenceId(), got.GetReferenceName())
 	}
 	if got.GetLastSyncUnix() != 1755000000 {
 		t.Fatalf("LastSyncUnix = %d, want 1755000000", got.GetLastSyncUnix())
@@ -179,10 +179,37 @@ func TestNTPGRPCServiceReturnsUnavailableWithoutABackend(t *testing.T) {
 	if service.Backend() != nil {
 		t.Fatal("Backend() should be nil before wiring")
 	}
+	// The REST router takes the NTP routes dark on Configured() == false.
+	if service.Configured() {
+		t.Fatal("Configured() = true without a backend")
+	}
 
 	service.SetBackend(&fakeNTPBackend{status: syncedNTPStatus()})
 	if service.Backend() == nil {
 		t.Fatal("SetBackend() did not wire the backend")
+	}
+	if !service.Configured() {
+		t.Fatal("Configured() = false with a backend")
+	}
+	var nilService *NTPGRPCService
+	if nilService.Configured() {
+		t.Fatal("a nil service reports Configured")
+	}
+}
+
+// TestNTPGRPCService_Configured pins the wiring check the REST registry
+// uses: a service with no backend (a node with no ntp: section) reports
+// itself unconfigured, so the daemon offers no NTP REST ops for it.
+func TestNTPGRPCService_Configured(t *testing.T) {
+	if NewNTPGRPCService(nil, nil).Configured() {
+		t.Fatal("Configured() = true for a service with no backend, want false")
+	}
+	if !NewNTPGRPCService(nil, &fakeNTPBackend{status: syncedNTPStatus()}).Configured() {
+		t.Fatal("Configured() = false for a service with a backend, want true")
+	}
+	var nilService *NTPGRPCService
+	if nilService.Configured() {
+		t.Fatal("Configured() = true for a nil service, want false")
 	}
 }
 
