@@ -1586,6 +1586,11 @@ integration-test-ceremony: build-devcontainer
 integration-test-piv: build-devcontainer
 	$(call run-integration-suite,piv)
 
+## integration-test-p2p-legacy-removal: Prove the libp2p stack, the dht IPAM backend and the gateway reputation gate are gone (p2p-legacy-removal)
+.PHONY: integration-test-p2p-legacy-removal
+integration-test-p2p-legacy-removal: build-devcontainer
+	$(call run-integration-suite,p2p-legacy-removal)
+
 ## integration-test-luks: Run LUKS multi-protocol integration tests in devcontainer
 .PHONY: integration-test-luks
 integration-test-luks: build-devcontainer

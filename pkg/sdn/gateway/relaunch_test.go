@@ -101,8 +101,6 @@ func (l *gatewayLauncher) Launch(_ context.Context, spec process.Spec) (process.
 	if err != nil {
 		return nil, err
 	}
-	cfg := gw.GetConfig()
-	gw.SetNodeMetrics(cfg.MinReputation, time.Duration(cfg.MinAgeDays)*24*time.Hour, cfg.MinUptimePct)
 	if err := gw.Start(context.Background()); err != nil {
 		return nil, err
 	}
@@ -136,12 +134,9 @@ func (l *gatewayLauncher) child(n int) *gatewayChild {
 // balancer with one VIP and NAT, the desired document adding the rest.
 func relaunchGatewayConfig() *gateway.GatewayConfig {
 	return &gateway.GatewayConfig{
-		Enabled:       true,
-		ID:            "relaunch-gw",
-		MinReputation: gateway.MinReputation,
-		MinAgeDays:    gateway.MinAgeDays,
-		MinUptimePct:  gateway.MinUptimePct,
-		Uplinks:       []gateway.UplinkConfig{{Name: "eth0", MTU: 1500}},
+		Enabled: true,
+		ID:      "relaunch-gw",
+		Uplinks: []gateway.UplinkConfig{{Name: "eth0", MTU: 1500}},
 		LoadBalancer: &gateway.LoadBalancerConfig{
 			Enabled:             true,
 			Algorithm:           "hash",

@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -66,7 +67,6 @@ func newFakeGatewayStatusController() *fakeGatewayStatusController {
 		NodeId:        "node-1",
 		Modes:         quicwire.GatewayModeOverlay,
 		Tier:          "edge",
-		Reputation:    0.75,
 		UptimeSeconds: 42,
 		Healthy:       true,
 		StartedAt:     timestamppb.New(gatewayStatusStartedAt),
@@ -87,7 +87,6 @@ func TestGatewayStatusQUICAdapter_Status(t *testing.T) {
 			NodeID:        "node-1",
 			Modes:         quicwire.GatewayModeOverlay,
 			Tier:          "edge",
-			Reputation:    0.75,
 			UptimeSeconds: 42,
 			Healthy:       true,
 			StartedAt:     gatewayStatusStartedAt.Unix(),
@@ -275,11 +274,23 @@ func TestGatewayRESTService_GetGatewayStatus(t *testing.T) {
 		assert.Equal(t, "node-1", resp.NodeID)
 		assert.Equal(t, quicwire.GatewayModeOverlay, resp.Modes)
 		assert.Equal(t, "edge", resp.Tier)
-		assert.Equal(t, 0.75, resp.Reputation)
 		assert.Equal(t, uint64(42), resp.UptimeSeconds)
 		assert.True(t, resp.Healthy)
 		assert.True(t, gatewayStatusStartedAt.Equal(resp.StartedAt))
 		assert.False(t, resp.Timestamp.IsZero())
+	})
+
+	// p2p-legacy-removal: the status no longer carries a self-reported
+	// reputation score on REST.
+	t.Run("the REST status has no reputation", func(t *testing.T) {
+		resp, err := newGatewayStatusRESTService(newFakeGatewayStatusController()).GetGatewayStatus(ctx)
+		require.NoError(t, err)
+		body, err := json.Marshal(resp)
+		require.NoError(t, err)
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal(body, &fields))
+		assert.Contains(t, fields, "uptime_seconds")
+		assert.NotContains(t, fields, "reputation")
 	})
 
 	t.Run("no controller is not configured", func(t *testing.T) {

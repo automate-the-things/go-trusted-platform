@@ -125,7 +125,6 @@ func startDHCPGateway(t *testing.T, cfg *GatewayConfig) (*Gateway, error) {
 	t.Helper()
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	err = gw.Start(context.Background())
 	if err == nil {
 		t.Cleanup(func() { _ = gw.Stop(context.Background()) })

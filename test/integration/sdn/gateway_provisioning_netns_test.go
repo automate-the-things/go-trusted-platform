@@ -206,12 +206,9 @@ func TestGatewayProvisioning_NetNS_DHCPPXEAndEdge(t *testing.T) {
 	edgeAddr := net.JoinHostPort(gwProvServerAddr.String(), strconv.Itoa(gwProvFreePort(t, "tcp")))
 
 	cfg := &gateway.GatewayConfig{
-		Enabled:       true,
-		ID:            "gw-provisioning-netns",
-		MinReputation: gateway.MinReputation,
-		MinAgeDays:    gateway.MinAgeDays,
-		MinUptimePct:  gateway.MinUptimePct,
-		DHCP:          &gateway.DHCPServiceConfig{Enabled: true, Interface: gwProvHostLink, Zone: gwProvZone},
+		Enabled: true,
+		ID:      "gw-provisioning-netns",
+		DHCP:    &gateway.DHCPServiceConfig{Enabled: true, Interface: gwProvHostLink, Zone: gwProvZone},
 		PXE: &gateway.PXEServiceConfig{
 			Enabled:           true,
 			Interface:         gwProvHostLink,
@@ -231,7 +228,6 @@ func TestGatewayProvisioning_NetNS_DHCPPXEAndEdge(t *testing.T) {
 	}
 	gw, err := gateway.NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(0.90, time.Duration(gateway.MinAgeDays+10)*24*time.Hour, 99.0)
 	require.NoError(t, gw.Start(ctx))
 	t.Cleanup(func() { _ = gw.Stop(context.Background()) })
 	assert.ElementsMatch(t, []string{gateway.ServiceDHCP, gateway.ServicePXE, gateway.ServiceEdge}, gw.ActiveServices())

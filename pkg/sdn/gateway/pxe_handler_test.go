@@ -118,7 +118,6 @@ func startPXEGateway(t *testing.T, cfg *GatewayConfig) (*Gateway, error) {
 	t.Helper()
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	startErr := gw.Start(context.Background())
 	return gw, startErr
 }

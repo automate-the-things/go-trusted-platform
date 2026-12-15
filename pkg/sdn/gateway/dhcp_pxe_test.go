@@ -22,11 +22,8 @@ import (
 // refusal, never a service that reports running (#568).
 func TestDHCPServiceHandler_NotRegisteredWhenDisabled(t *testing.T) {
 	cfg := &GatewayConfig{
-		Enabled:       true,
-		ID:            "gw-dhcp-disabled",
-		MinReputation: MinReputation,
-		MinAgeDays:    MinAgeDays,
-		MinUptimePct:  MinUptimePct,
+		Enabled: true,
+		ID:      "gw-dhcp-disabled",
 		DHCP: &DHCPServiceConfig{
 			Enabled:   false,
 			Interface: "bond0.201",
@@ -118,11 +115,8 @@ func TestDHCPServiceConfig_ValidateWithSegment(t *testing.T) {
 // registers no handler, so no boot server starts.
 func TestPXEServiceHandler_NotRegisteredWhenDisabled(t *testing.T) {
 	cfg := &GatewayConfig{
-		Enabled:       true,
-		ID:            "gw-pxe-disabled",
-		MinReputation: MinReputation,
-		MinAgeDays:    MinAgeDays,
-		MinUptimePct:  MinUptimePct,
+		Enabled: true,
+		ID:      "gw-pxe-disabled",
 		PXE: &PXEServiceConfig{
 			Enabled: false,
 		},
@@ -190,11 +184,8 @@ func TestPXEServiceConfig_Validate(t *testing.T) {
 
 func TestGatewayConfig_HasEnabledServices_PXE(t *testing.T) {
 	cfg := &GatewayConfig{
-		Enabled:       true,
-		ID:            "gw-pxe-services",
-		MinReputation: MinReputation,
-		MinAgeDays:    MinAgeDays,
-		MinUptimePct:  MinUptimePct,
+		Enabled: true,
+		ID:      "gw-pxe-services",
 		PXE: &PXEServiceConfig{
 			Enabled:  true,
 			HTTPPort: 8069,
