@@ -471,7 +471,7 @@ and is validated by `Config.Validate`.
 5. Build the audit sink (never fatal), the zone-matrix provider (only when sync
    is enabled), and the enabled collaborators.
 6. `proxy.New(staticCfg, deps)` — the fail-closed gate. `deps.Meter` is a
-   `pkg/metering` meter shared with the handler, so a listener that names a
+   `pkg/proxy/metering` meter shared with the handler, so a listener that names a
    `tenant` is metered.
 7. `proxysvc.NewLazyControlPlaneClient` + `NewConfigSyncer` when sync is
    enabled.

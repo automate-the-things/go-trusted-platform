@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/metering"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/proxy/metering"
 	sdkmetering "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/metering"
 )
 
