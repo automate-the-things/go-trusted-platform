@@ -518,6 +518,33 @@ describe('KMSService crypto wire shapes', () => {
     expect(posted(mockClient).body).toEqual({ key_id: 'kek', algorithm: 'AES_256', key_size: 256 });
   });
 
+  // NaN and Infinity serialize as null, which the server reads as 0, its
+  // default size: a bad size must fail, not mint a default key (#3107).
+  it.each([
+    ['NaN', Number.NaN],
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['-Infinity', Number.NEGATIVE_INFINITY],
+    ['a fraction', 128.5],
+    ['a negative size', -256],
+    ['a string', '256'],
+  ])('both data-key calls refuse %s as keySize and send nothing', async (_name, keySize) => {
+    const plain = await service.generateDataKey({ keyId: 'kek', keySize: keySize as never });
+    const wrapped = await service.generateWrappedDataKey({ wrappingKeyId: 'wk', keySize: keySize as never });
+    for (const resp of [plain, wrapped]) {
+      expect(resp.success).toBe(false);
+      expect(resp.error?.code).toBe('INVALID_KEY_SIZE');
+    }
+    expect(mockClient.post).not.toHaveBeenCalled();
+  });
+
+  it('both data-key calls send keySize 0 as the documented default', async () => {
+    await service.generateDataKey({ keyId: 'kek', keySize: 0 });
+    await service.generateWrappedDataKey({ wrappingKeyId: 'wk', keySize: 0 });
+    const calls = vi.mocked(mockClient.post).mock.calls;
+    expect(calls[0]?.[1]).toEqual({ key_id: 'kek', key_size: 0 });
+    expect(calls[1]?.[1]).toEqual({ wrapping_key_id: 'wk', key_size: 0 });
+  });
+
   it('generateDataKey refuses a nonempty context and sends no request', async () => {
     const resp = await service.generateDataKey({ keyId: 'kek', context: 'Y3R4' });
     expect(resp.success).toBe(false);
