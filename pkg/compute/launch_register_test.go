@@ -187,6 +187,23 @@ func TestLaunchRecord_DeleteDuringReadKeepsMeasurement(t *testing.T) {
 	assert.Empty(t, register.records, "Delete releases the record after the read")
 }
 
+// TestVMAttestationReport_CarriesNoGPUEvidence proves the quote response
+// carries no GPU evidence: the quote's signature and nonce cover the TPM
+// evidence only, so the GPU manifest stays on the unit (Instance.GPUs).
+func TestVMAttestationReport_CarriesNoGPUEvidence(t *testing.T) {
+	report := reflect.TypeOf(VMAttestationReport{})
+	gpuManifest := reflect.TypeOf([]AssignedGPU{})
+	for i := range report.NumField() {
+		assert.NotEqual(t, gpuManifest, report.Field(i).Type, "VMAttestationReport.%s carries GPU evidence outside the quote", report.Field(i).Name)
+	}
+	encoded, err := json.Marshal(VMAttestationReport{VMID: "vm"})
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), `"gpus"`)
+
+	_, ok := reflect.TypeOf(Instance{}).FieldByName("GPUs")
+	assert.True(t, ok, "the GPU manifest stays on the unit")
+}
+
 func TestLaunchRecord_ReleasedOnDelete(t *testing.T) {
 	orch := newGPUOrchestrator(t, gpuDevice("0000:01:00.0"))
 	register := newMemoryLaunchRegister()
