@@ -470,6 +470,73 @@ func TestPermitRefusals(t *testing.T) {
 	}
 }
 
+// shift2to64 moves t by 2^64 ns (about 584 years), the period a UnixNano
+// encoding wraps at.
+func shift2to64(t time.Time, sign time.Duration) time.Time {
+	for i := 0; i < 4; i++ {
+		t = t.Add(sign * (1 << 62))
+	}
+	return t
+}
+
+func TestPermitWindowShiftedBy2To64NanosecondsIsRefused(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	signedAt := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	expired := Permit{Prefix: anycastPrefix, Holder: "a", NotBefore: signedAt, NotAfter: signedAt.Add(24 * time.Hour)}
+	now := signedAt.Add(48 * time.Hour)
+	sp := SignPermit(expired, priv)
+	if got := verifyPermit(&sp, []ed25519.PublicKey{pub}, anycastPrefix, "a", now); got != "announce permit has expired" {
+		t.Fatalf("expired permit: %q", got)
+	}
+
+	later := sp
+	later.Permit.NotAfter = shift2to64(expired.NotAfter, 1)
+	if string(later.Permit.SigningBytes()) == string(expired.SigningBytes()) {
+		t.Fatal("a NotAfter 2^64 ns later encodes to the same signed bytes")
+	}
+	if got := verifyPermit(&later, []ed25519.PublicKey{pub}, anycastPrefix, "a", now); got != "announce permit is not signed by a configured authority" {
+		t.Fatalf("an expired permit with NotAfter moved 2^64 ns later verified: %q", got)
+	}
+
+	future := Permit{Prefix: anycastPrefix, Holder: "a", NotBefore: now.Add(time.Hour), NotAfter: now.Add(2 * time.Hour)}
+	early := SignPermit(future, priv)
+	early.Permit.NotBefore = shift2to64(future.NotBefore, -1)
+	if got := verifyPermit(&early, []ed25519.PublicKey{pub}, anycastPrefix, "a", now); got != "announce permit is not signed by a configured authority" {
+		t.Fatalf("a future permit with NotBefore moved 2^64 ns earlier verified: %q", got)
+	}
+}
+
+func TestPermitSigningBytesBindEveryNanosecond(t *testing.T) {
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	p := Permit{Prefix: anycastPrefix, Holder: "a", NotBefore: base, NotAfter: base.Add(time.Hour)}
+	q := p
+	q.NotAfter = q.NotAfter.Add(time.Nanosecond)
+	if string(p.SigningBytes()) == string(q.SigningBytes()) {
+		t.Fatal("NotAfter one nanosecond apart encodes to the same signed bytes")
+	}
+	r := p
+	r.NotAfter = r.NotAfter.Add(time.Second - time.Nanosecond)
+	s := p
+	s.NotAfter = s.NotAfter.Add(time.Second)
+	if string(r.SigningBytes()) == string(s.SigningBytes()) {
+		t.Fatal("NotAfter across a second boundary encodes to the same signed bytes")
+	}
+}
+
+func TestPermitWindowOutsideSupportedYearsIsRefused(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	for name, p := range map[string]Permit{
+		"NotAfter past 9999":    {Prefix: anycastPrefix, Holder: "a", NotBefore: now.Add(-time.Hour), NotAfter: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)},
+		"NotBefore before 1970": {Prefix: anycastPrefix, Holder: "a", NotBefore: time.Date(1969, 12, 31, 0, 0, 0, 0, time.UTC), NotAfter: now.Add(time.Hour)},
+	} {
+		sp := SignPermit(p, priv)
+		if got := verifyPermit(&sp, []ed25519.PublicKey{pub}, anycastPrefix, "a", now); got != "announce permit has a validity window outside the years 1970 to 9999" {
+			t.Errorf("%s: verifyPermit = %q", name, got)
+		}
+	}
+}
+
 func TestPermitReadErrorNeverOriginates(t *testing.T) {
 	l := newLab()
 	pub, _, _ := ed25519.GenerateKey(nil)
@@ -477,6 +544,50 @@ func TestPermitReadErrorNeverOriginates(t *testing.T) {
 	rounds(l, 4, a)
 	if l.isAnnounced("a") {
 		t.Fatal("originated while the permit could not be read")
+	}
+}
+
+// blockingCheck holds a round inside its health check until released.
+type blockingCheck struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (c *blockingCheck) Name() string { return "slow" }
+func (c *blockingCheck) Check(ctx context.Context) error {
+	c.entered <- struct{}{}
+	select {
+	case <-c.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestStatusDoesNotWaitOnARoundInProgress(t *testing.T) {
+	l := newLab()
+	slow := &blockingCheck{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	a := newGateway(t, l, "a", 1, func(_ *Config, d *Deps) { d.Checks = []HealthCheck{slow} })
+	if st := a.o.Status(); st.Prefix != anycastPrefix || st.Announced || st.Passes != 0 {
+		t.Fatalf("Status before any round = %+v", st)
+	}
+	done := make(chan struct{})
+	go func() { a.o.Step(context.Background()); close(done) }()
+	<-slow.entered
+	got := make(chan Status, 1)
+	go func() { got <- a.o.Status() }()
+	select {
+	case st := <-got:
+		if st.Passes != 0 {
+			t.Errorf("Status during the first round = %+v, want the pre-round snapshot", st)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Status blocked while a round waited on its health check")
+	}
+	close(slow.release)
+	<-done
+	if st := a.o.Status(); st.Passes != 1 {
+		t.Fatalf("Status after the round = %+v, want Passes 1", st)
 	}
 }
 
