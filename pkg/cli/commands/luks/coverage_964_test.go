@@ -179,9 +179,9 @@ func luksVerbs(recoveryPath string) []verbCase {
 		{
 			name: "remove-key",
 			run: func(cf *cli.CommonFlags) error {
-				return runRemoveKey(cf, &removeKeyFlags{device: "/dev/vda2", slot: 3})
+				return runRemoveKey(cf, &removeKeyFlags{device: "/dev/vda2", slot: 3, confirm: true})
 			},
-			want: &platformv1.LUKSRemoveKeyRequest{Device: "/dev/vda2", Slot: 3},
+			want: &platformv1.LUKSRemoveKeyRequest{Device: "/dev/vda2", Slot: 3, Confirm: true},
 		},
 		{
 			name: "test-unlock",
@@ -289,6 +289,9 @@ func TestRunVerbs_FlagValidation(t *testing.T) {
 		{"remove-key slot out of range", func(cf *cli.CommonFlags) error {
 			return runRemoveKey(cf, &removeKeyFlags{slot: 32})
 		}, ErrInvalidSlot{Slot: 32}},
+		{"remove-key without confirm", func(cf *cli.CommonFlags) error {
+			return runRemoveKey(cf, &removeKeyFlags{device: "/dev/vda2", slot: 3})
+		}, ErrConfirmRequired{}},
 		{"test-unlock without slot", func(cf *cli.CommonFlags) error {
 			return runTestUnlock(cf, &testUnlockFlags{slot: -1})
 		}, ErrSlotRequired{}},
@@ -379,8 +382,8 @@ func TestNewCommand_SubcommandsBindTheirFlags(t *testing.T) {
 		"enroll-passphrase": {"enroll-passphrase", "--device", "/dev/vda2", "--existing-passphrase", "old", "--new-passphrase", "new"},
 		"enroll-fido2":      {"enroll-fido2", "--device", "/dev/vda2", "--existing-passphrase", "old", "--credential-id", "cred-1", "--require-pin", "--require-uv"},
 		"enroll-tpm":        {"enroll-tpm", "--device", "/dev/vda2", "--existing-passphrase", "old", "--pcrs", "7,11", "--handle", "0x81000010"},
-		"enroll-recovery":   {"enroll-recovery", "--device", "/dev/vda2", "--existing-passphrase", "old", "--output", recoveryPath},
-		"remove-key":        {"remove-key", "--device", "/dev/vda2", "--slot", "3"},
+		"enroll-recovery":   {"enroll-recovery", "--device", "/dev/vda2", "--existing-passphrase", "old", "--key-file", recoveryPath},
+		"remove-key":        {"remove-key", "--device", "/dev/vda2", "--slot", "3", "--confirm"},
 		"test-unlock":       {"test-unlock", "--device", "/dev/vda2", "--slot", "4"},
 		"change-passphrase": {"change-passphrase", "--device", "/dev/vda2", "--slot", "5", "--old-passphrase", "old", "--new-passphrase", "new"},
 	}

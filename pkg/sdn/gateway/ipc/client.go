@@ -16,6 +16,8 @@ package ipc
 import (
 	"context"
 	"encoding/json"
+	"maps"
+	"slices"
 	"time"
 
 	"google.golang.org/grpc"
@@ -88,6 +90,18 @@ func Dial(path string) (*Client, error) {
 // Status returns the child's state and per-service reports.
 func (c *Client) Status(ctx context.Context) (*ipcv1.StatusResponse, error) {
 	return c.control.Status(ctx, &ipcv1.StatusRequest{})
+}
+
+// SetPeers replaces the services the child admits by registered identity,
+// sent in name order.
+func (c *Client) SetPeers(ctx context.Context, peers map[string]peercred.PidfdIdentity) error {
+	req := &ipcv1.SetPeersRequest{Peers: make([]*ipcv1.Peer, 0, len(peers))}
+	for _, name := range slices.Sorted(maps.Keys(peers)) {
+		id := peers[name]
+		req.Peers = append(req.Peers, &ipcv1.Peer{Name: name, Dev: id.Dev, Ino: id.Ino})
+	}
+	_, err := c.control.SetPeers(ctx, req)
+	return err
 }
 
 // Snapshot returns the child's telemetry snapshot.

@@ -28,6 +28,7 @@ import (
 	bmccredentials "github.com/jeremyhahn/go-trusted-platform/pkg/bmc/credentials"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
 )
 
@@ -47,6 +48,64 @@ type BMCEnrollOptions struct {
 
 	// DANEPublish overrides bmc.EnrollmentConfig.DANEPublish.
 	DANEPublish *bool
+
+	// DeviceID names the device the enrollment is stamped on. Zero means
+	// the device already enrolled at the profile's BMC host (a
+	// re-enrollment); with none the enrollment is refused.
+	DeviceID uint64
+}
+
+// ErrBMCEnrollNoDevice is returned when an enrollment names no device and
+// no device is enrolled at the profile's BMC host.
+type ErrBMCEnrollNoDevice struct {
+	Host string
+}
+
+func (e ErrBMCEnrollNoDevice) Error() string {
+	return fmt.Sprintf("bmc enroll: no device named and none enrolled at BMC host %q; name the device to enroll", e.Host)
+}
+
+// BMCCallerPrecondition marks the error as the caller's precondition (no
+// device is enrolled at the BMC host), not a server fault, so a transport
+// that cannot import this package answers it as a conflict.
+func (e ErrBMCEnrollNoDevice) BMCCallerPrecondition() bool { return true }
+
+// resolveEnrollDevice returns the device a BMC enrollment is stamped on:
+// the one deviceID names, or with zero the device whose BMC enrollment
+// names host. The enroll routes carry a BMC profile ID, which never
+// selects a device.
+func resolveEnrollDevice(
+	ctx context.Context,
+	load func(ctx context.Context, id uint64) (*entities.Device, error),
+	list func(ctx context.Context) ([]*entities.Device, error),
+	deviceID uint64,
+	host string,
+) (*entities.Device, error) {
+	if deviceID != 0 {
+		dev, err := load(ctx, deviceID)
+		if err != nil {
+			return nil, ErrBMCEnrollDeviceLoad{DeviceID: deviceID, Cause: err}
+		}
+		if dev == nil {
+			return nil, ErrBMCEnrollDeviceLoad{DeviceID: deviceID, Cause: fmt.Errorf("device not found: %w", datastore.ErrRecordNotFound)}
+		}
+		// A device already enrolled at another BMC host is refused: the
+		// stamp would silently move its enrollment to this host.
+		if dev.BMCEnrollment != nil && dev.BMCEnrollment.Host != "" && dev.BMCEnrollment.Host != host {
+			return nil, bmc.ErrEnrollDeviceHostMismatch{DeviceID: deviceID, EnrolledHost: dev.BMCEnrollment.Host, Host: host}
+		}
+		return dev, nil
+	}
+	devs, err := list(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, dev := range devs {
+		if dev != nil && dev.BMCEnrollment != nil && host != "" && dev.BMCEnrollment.Host == host {
+			return dev, nil
+		}
+	}
+	return nil, ErrBMCEnrollNoDevice{Host: host}
 }
 
 // BMCEnrollStep records the outcome of a single ceremony step.
@@ -239,6 +298,19 @@ func (app *App) EnrollBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Conf
 		return nil, ErrBMCEnrollNoTrustResolver{}
 	}
 
+	// deviceID is the BMC profile ID the REST and gRPC routes carry. The
+	// device to stamp is resolved before the BMC is touched, so an
+	// enrollment with no device to record it is refused up front.
+	var optDeviceID uint64
+	if opts != nil {
+		optDeviceID = opts.DeviceID
+	}
+	dev, err := resolveEnrollDevice(ctx, app.loadDeviceForEnroll, app.listDevicesForBMCTrust, optDeviceID, bmcCfg.Address)
+	if err != nil {
+		return nil, err
+	}
+	deviceID = dev.ID
+
 	// Wire the resolver-backed TLS provider onto the config so all
 	// BMC connections during enrollment use the class-BMC trust chain.
 	bmcCfg.TLS = &resolverTLSProvider{resolver: resolver, class: trust.ClassBMC}
@@ -277,9 +349,13 @@ func (app *App) EnrollBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Conf
 		pinUpdater: func(ctx context.Context, host string, port int, spkiPin string, certFP string) error {
 			return app.updateTOFUPin(ctx, host, port, spkiPin, certFP)
 		},
-		credStore:    credStore,
-		deviceLoader: app.loadDeviceForEnroll,
-		deviceSaver:  app.saveDeviceForEnroll,
+		credStore: credStore,
+		// Re-read the resolved device at stamp time so the stamp lands on
+		// its current record.
+		deviceLoader: func(ctx context.Context, _ uint64) (*entities.Device, error) {
+			return app.loadDeviceForEnroll(ctx, dev.ID)
+		},
+		deviceSaver: app.saveDeviceForEnroll,
 	}
 
 	// Wire AutoCertManager as the factory-cert fetcher when Certificate config

@@ -12,7 +12,10 @@ The three control-plane templates are under `supermicro/x10/cp1..cp3`
 (`cp1/control-plane.yaml`, `cp2/control-plane.yaml`, `cp3/control-plane.yaml`):
 the x10 dedicated control plane with node-id 1, 2 and 3, one shared
 `deployment-id`, all three members in `join-addresses`, `pebble` storage and
-Raft mutual TLS. The compute pair is under `supermicro/x10/compute1` and
+Raft mutual TLS. Each member names one datastore, the clustered one: there
+is no `dns.quicbaas` block, because platformd hands DNS the clustered
+QuicBaaS datastore, so DNS zones replicate with the rest of the control
+plane's state. The compute pair is under `supermicro/x10/compute1` and
 `supermicro/x10/compute2` (`compute1/compute.yaml`, `compute2/compute.yaml`):
 the x10 dedicated compute node twice, differing only in node identity
 (hostname, host and BMC addresses, TPM serial).

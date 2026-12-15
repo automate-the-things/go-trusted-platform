@@ -586,6 +586,15 @@ func (c *redfishClient) HardwareIdentity(ctx context.Context) (quirks.Identity, 
 	return c.cachedIdentity(), nil
 }
 
+// EKCertificate returns ErrEKNotExposed. Redfish has no standard property
+// for the host TPM's Endorsement Key certificate (ComputerSystem
+// TrustedModules carries the TPM's type and firmware, not its EK), and no
+// vendor this package supports adds one; a vendor that does gets its OEM
+// read here.
+func (c *redfishClient) EKCertificate(_ context.Context) ([]byte, error) {
+	return nil, ErrEKNotExposed{Protocol: "redfish"}
+}
+
 // systemIdentity extracts the quirk-matching identity from a fetched
 // system resource.
 func systemIdentity(sys redfishSystem) quirks.Identity {

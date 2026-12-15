@@ -123,7 +123,8 @@ func Code(err error) codes.Code {
 	// transport (MCP falls back to this classifier).
 	var diceID entities.ErrInvalidDICEDeviceID
 	var fwHash entities.ErrInvalidGoldenFWHash
-	if errors.As(err, &diceID) || errors.As(err, &fwHash) {
+	var class entities.ErrInvalidDeviceClass
+	if errors.As(err, &diceID) || errors.As(err, &fwHash) || errors.As(err, &class) {
 		return codes.InvalidArgument
 	}
 	for _, classify := range classifiers {

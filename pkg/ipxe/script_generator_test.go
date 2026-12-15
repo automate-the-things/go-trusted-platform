@@ -215,7 +215,7 @@ func TestGenerateDefaultMenu_Empty(t *testing.T) {
 func TestGenerateScript_RetriesAndGuardsItsArchitecture(t *testing.T) {
 	gen := NewScriptGenerator("http://198.51.100.1:8080", logging.DefaultLogger().Slog())
 	script := gen.GenerateScript(&DeviceBootInfo{
-		MAC: "dc:a6:32:01:36:c2", Hostname: "pi-01", Architecture: ArchitectureARM64,
+		MAC: "dc:a6:32:00:53:01", Hostname: "pi-01", Architecture: ArchitectureARM64,
 		KernelURL: "http://198.51.100.1:8080/data/media/aarch64-rpi/vmlinuz", InitrdURL: "http://198.51.100.1:8080/data/media/aarch64-rpi/initramfs",
 	})
 	assert.Contains(t, script, "iseq ${buildarch} arm64 || chain /menu.ipxe?arch=${buildarch}\n", "an x86 client never fetches the arm64 kernel")
@@ -231,13 +231,13 @@ func TestGenerateScript_RetriesAndGuardsItsArchitecture(t *testing.T) {
 func TestGenerateScript_BootsAnInstalledUKI(t *testing.T) {
 	gen := NewScriptGenerator("http://198.51.100.1:8080", logging.DefaultLogger().Slog())
 	script := gen.GenerateScript(&DeviceBootInfo{
-		MAC: "dc:a6:32:01:36:c2", Hostname: "pi-01", Role: "worker", Architecture: ArchitectureARM64,
+		MAC: "dc:a6:32:00:53:01", Hostname: "pi-01", Role: "worker", Architecture: ArchitectureARM64,
 		KernelURL:       "http://198.51.100.1:8080/data/media/aarch64-rpi/vmlinuz",
 		InitrdURL:       "http://198.51.100.1:8080/data/media/aarch64-rpi/initramfs",
 		ExtraKernelArgs: []string{"alpine_start=autoinstall platform_boot_model=diskless-nbd"},
-		BootImageURL:    "http://198.51.100.1:8080/boot/uki/dc:a6:32:01:36:c2.efi",
+		BootImageURL:    "http://198.51.100.1:8080/boot/uki/dc:a6:32:00:53:01.efi",
 	})
-	assert.Contains(t, script, "kernel http://198.51.100.1:8080/boot/uki/dc:a6:32:01:36:c2.efi || goto boot_failed\nboot || goto boot_failed\n")
+	assert.Contains(t, script, "kernel http://198.51.100.1:8080/boot/uki/dc:a6:32:00:53:01.efi || goto boot_failed\nboot || goto boot_failed\n")
 	assert.NotContains(t, script, "initrd ")
 	assert.NotContains(t, script, "vmlinuz")
 	assert.NotContains(t, script, "platform_", "no argument reaches the UKI")
@@ -250,7 +250,7 @@ func TestGenerateScript_BootsAnInstalledUKI(t *testing.T) {
 func TestGenerateScript_WithoutABootImageFetchesTheInitrd(t *testing.T) {
 	gen := NewScriptGenerator("http://198.51.100.1:8080", logging.DefaultLogger().Slog())
 	script := gen.GenerateScript(&DeviceBootInfo{
-		MAC: "dc:a6:32:01:36:c2", Hostname: "pi-01",
+		MAC: "dc:a6:32:00:53:01", Hostname: "pi-01",
 		KernelURL: "http://198.51.100.1:8080/vmlinuz", InitrdURL: "http://198.51.100.1:8080/initramfs",
 	})
 	assert.Contains(t, script, "kernel http://198.51.100.1:8080/vmlinuz platform_hostname=pi-01 || goto boot_failed\n"+

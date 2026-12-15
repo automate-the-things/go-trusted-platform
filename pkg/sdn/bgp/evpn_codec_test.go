@@ -59,7 +59,7 @@ func testIRBRoute() *EVPNRouteData {
 		},
 		MACIP: &MACIPEntry{
 			MAC:      codecHostMAC,
-			IP:       netip.MustParseAddr("10.1.0.10"),
+			IP:       netip.MustParseAddr("198.51.100.10"),
 			VNI:      codecL2VNI,
 			L3VNI:    codecL3VNI,
 			VTEPIP:   codecVTEP,
@@ -241,7 +241,7 @@ func TestEVPNCodec_IMET(t *testing.T) {
 }
 
 func TestEVPNCodec_Prefix(t *testing.T) {
-	for _, prefix := range []string{"10.1.0.0/24", "2001:db8:1::/64"} {
+	for _, prefix := range []string{"198.51.100.0/24", "2001:db8:1::/64"} {
 		t.Run(prefix, func(t *testing.T) {
 			route := testPrefixRoute(t, prefix)
 			got := roundTrip(t, route)
@@ -255,9 +255,9 @@ func TestEVPNCodec_Prefix(t *testing.T) {
 	}
 
 	t.Run("gateway model needs no Router's MAC", func(t *testing.T) {
-		route := testPrefixRoute(t, "10.2.0.0/16")
+		route := testPrefixRoute(t, "203.0.113.0/24")
 		route.RouterMAC = nil
-		route.PrefixData.GatewayIP = netip.MustParseAddr("10.2.0.1")
+		route.PrefixData.GatewayIP = netip.MustParseAddr("203.0.113.1")
 		got := roundTrip(t, route)
 		assert.Equal(t, route.PrefixData.GatewayIP, got.PrefixData.GatewayIP)
 		assert.Nil(t, got.RouterMAC)
@@ -317,7 +317,7 @@ func TestEncodeEVPNPath_Errors(t *testing.T) {
 			"gateway of another family": func(r *EVPNRouteData) { r.PrefixData.GatewayIP = netip.MustParseAddr("2001:db8::1") },
 		} {
 			t.Run(name, func(t *testing.T) {
-				route := testPrefixRoute(t, "10.1.0.0/24")
+				route := testPrefixRoute(t, "198.51.100.0/24")
 				mutate(route)
 				_, err := encodeEVPNPath(route)
 				require.Error(t, err)
@@ -348,7 +348,7 @@ func TestDecodeEVPNPath_Dropped(t *testing.T) {
 	t.Run("not EVPN", func(t *testing.T) {
 		path := &api.Path{
 			Family: &api.Family{Afi: api.Family_AFI_IP, Safi: api.Family_SAFI_UNICAST},
-			Nlri:   &api.NLRI{Nlri: &api.NLRI_Prefix{Prefix: &api.IPAddressPrefix{Prefix: "10.0.0.0", PrefixLen: 8}}},
+			Nlri:   &api.NLRI{Nlri: &api.NLRI_Prefix{Prefix: &api.IPAddressPrefix{Prefix: "203.0.113.0", PrefixLen: 24}}},
 		}
 		_, err := decodeEVPNPath(path)
 		var failed ErrRouteDecodingFailed
@@ -387,7 +387,7 @@ func TestDecodeEVPNPath_TreatAsWithdraw(t *testing.T) {
 	}
 	imet, err := gobgp.NewEVPNMulticastEthernetTagRoute(rd, 0, codecVTEP)
 	require.NoError(t, err)
-	prefix, err := gobgp.NewEVPNIPPrefixRoute(rd, gobgp.EthernetSegmentIdentifier{}, 0, 24, netip.MustParseAddr("10.1.0.0"), netip.IPv4Unspecified(), codecL3VNI)
+	prefix, err := gobgp.NewEVPNIPPrefixRoute(rd, gobgp.EthernetSegmentIdentifier{}, 0, 24, netip.MustParseAddr("198.51.100.0"), netip.IPv4Unspecified(), codecL3VNI)
 	require.NoError(t, err)
 	tunnel, err := gobgp.NewIngressReplTunnelID(codecVTEP)
 	require.NoError(t, err)
@@ -464,7 +464,7 @@ func TestEVPNRouteData_KeyAndClone(t *testing.T) {
 // decoder. It must never panic, and a route it accepts must be one the
 // encoder can send again under the same NLRI.
 func FuzzDecodeEVPNPath(f *testing.F) {
-	for _, route := range []*EVPNRouteData{testIRBRoute(), testIMETRoute(f), testPrefixRoute(f, "10.1.0.0/24"), testPrefixRoute(f, "2001:db8::/32")} {
+	for _, route := range []*EVPNRouteData{testIRBRoute(), testIMETRoute(f), testPrefixRoute(f, "198.51.100.0/24"), testPrefixRoute(f, "2001:db8::/32")} {
 		path, err := encodeEVPNPath(route)
 		require.NoError(f, err)
 		nlri, err := apiutil.GetNativeNlri(path)
