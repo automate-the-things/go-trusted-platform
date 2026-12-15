@@ -289,7 +289,6 @@ func TestErrorStrings_Config(t *testing.T) {
 		{sdn.ErrPoolZoneUndeclared{Pool: "x", Zone: "z"}, `"z"`},
 		{sdn.ErrIPAMBackendUnconfigured{Backend: "quicbaas"}, "quicbaas"},
 		{sdn.ErrIPAMBackendUnknown{Backend: "x"}, `"x"`},
-		{sdn.ErrIPAMBackendP2PRequired{}, "platform_p2p"},
 		{sdn.ErrManagementVPNUnknownZone{Zone: "z"}, `"z"`},
 	}
 	for _, tc := range cases {
