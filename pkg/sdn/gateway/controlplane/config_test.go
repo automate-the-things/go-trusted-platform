@@ -104,7 +104,7 @@ func TestConfigValidateRequiresHTTPSBaseURL(t *testing.T) {
 		// A bare trailing slash is the same base written differently,
 		// so it is normalized rather than refused.
 		"https://cp.example.com:8443/",
-		"https://10.0.0.1:8443",
+		"https://192.0.2.1:8443",
 	}
 	for _, rawURL := range accepted {
 		t.Run("accepts "+rawURL, func(t *testing.T) {
