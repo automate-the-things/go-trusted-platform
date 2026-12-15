@@ -2002,6 +2002,9 @@ endef
 ## IT_PREBUILT=1 runs the suites in an $(IT_IMAGE) already on the daemon and
 ## builds nothing: CI's integration legs use the one image the integration-image
 ## job built for the run (#1119).
+## The suites run the checkout, never the tree the image was built from: the
+## recipe streams IT_SOURCE_TAR into the service, whose it-source.sh replaces
+## /workspace with it (#3154).
 integration-test: SHELL := /bin/bash
 integration-test: $(if $(IT_PREBUILT),,docker-build-it)
 	@echo "Build tags: $(TEST_BUILD_TAGS)"
@@ -2013,9 +2016,9 @@ integration-test: $(if $(IT_PREBUILT),,docker-build-it)
 	}; \
 	trap teardown EXIT; trap 'exit 130' INT; trap 'exit 143' TERM; \
 	docker volume create go-trusted-platform-iso-apk-cache >/dev/null; \
-	HOST_UID=$$(id -u) HOST_GID=$$(id -g) \
+	{ $(IT_SOURCE_TAR); } | HOST_UID=$$(id -u) HOST_GID=$$(id -g) \
 		docker compose -f $(DEVCONTAINER_COMPOSE) -p $(IT_PROJECT) \
-		run --rm integration $(IT_SELECT) "$(strip $(TEST_BUILD_TAGS))" $(if $(IT_FOREIGN_BASELINE),2>&1 | tee "$(IT_LOG)") || status=$$?; \
+		run -T --rm -e GO_TRUSTED_PLATFORM_IT_SOURCE=stdin integration $(IT_SELECT) "$(strip $(TEST_BUILD_TAGS))" $(if $(IT_FOREIGN_BASELINE),2>&1 | tee "$(IT_LOG)") || status=$$?; \
 	if [ $$status -ne 0 ] && [ -n "$(IT_FOREIGN_BASELINE)" ]; then \
 		echo "Integration suites failed (status $$status); checking the failures against $(FOREIGN_BASELINE) (ruling 125)"; \
 		status=0; \
@@ -2328,13 +2331,19 @@ docker-build-it:
 		$(if $(IT_CACHE_FROM),--cache-from $(IT_CACHE_FROM)) $(if $(IT_CACHE_TO),--cache-to $(IT_CACHE_TO))$(if $(IT_GOCACHE_CONTEXT), --build-context itgocache="$(IT_GOCACHE_CONTEXT)") \
 		-t $(IT_IMAGE) . $(if $(DEVCONTAINER_CLIENT_LOAD),| docker load)
 
-# The integration image's content tag (ci-standard.md §9): a hash of the build
-# arguments that change the image (the stage, the warm cache's build tags, the
-# base and its package refresh) and of the whole build context, which is the
-# commit's tree, the diff of a dirty checkout and every untracked file
-# .gitignore keeps. An unchanged tree names the image it already built, so a
-# CI job reuses it; any change names a new one. IT_WARM_CACHE=0 names the
-# integration stage, as docker-build-integration builds it.
+# The integration image's content tag (ci-standard.md §9): a hash of the
+# image's own inputs, never of the tree (#3154). They are the build arguments
+# that change the image (the stage, the warm cache's build tags, the base and
+# its package refresh) and the files `make -s it-base-tag` hashes
+# (IT_BASE_INPUTS: the Dockerfile, the tool pins, go.mod and go.sum, the
+# build/tools-src files and the devcontainer scripts the image copies). The
+# image still holds the tree it was built from at /workspace (the warm build
+# cache compiles it), but no suite runs that copy: integration-test streams
+# the run's own checkout over it (IT_SOURCE_TAR, it-source.sh). So a commit
+# that changes none of the inputs names the image main already published,
+# which a merge-queue run pulls from ghcr.io instead of building, and any
+# input change names a new one. IT_WARM_CACHE=0 names the integration stage,
+# as docker-build-integration builds it.
 IT_IMAGE_REPO := go-trusted-platform-ci-it
 
 .PHONY: it-image
@@ -2344,10 +2353,26 @@ it-image:
 	@set -euo pipefail; \
 	{ printf '%s\n' 'GO_IMAGE=$(GO_IMAGE)' 'APT_REFRESH=$(APT_REFRESH)' 'APK_INDEX_SUM=$(APK_INDEX_SUM)' \
 		'TARGET=$(IT_BUILD_TARGET)' 'IT_BUILD_TAGS=$(if $(filter integration-legs,$(IT_BUILD_TARGET)),$(strip $(TEST_BUILD_TAGS)))'; \
-	  git rev-parse 'HEAD^{tree}'; \
-	  git diff --binary HEAD; \
-	  git ls-files -z --others --exclude-standard | xargs -0r sha256sum --; \
+	  cat $(IT_BASE_INPUTS); \
 	} | sha256sum | cut -c1-16 | sed 's|^|$(IT_IMAGE_REPO):|'
+
+# IT_SOURCE_TAR writes the checkout the integration suites run, as a tar, to
+# stdout (#3154): every tracked file still on disk, with its working-tree
+# content, and every untracked file .gitignore keeps, which is what the
+# image's `COPY . /workspace` took from a CI checkout. The forge credential
+# file (.devcontainer/.env) never goes in. integration-test pipes it into the
+# integration service, whose it-source.sh replaces /workspace with it, so a
+# leg runs this tree whatever tree built the image it runs in. A copy, not a
+# bind mount: on a CI runner a bind mount resolves on the daemon's host.
+IT_SOURCE_TAR = git ls-files -z --cached --others --exclude-standard -- ':!:.devcontainer/.env' | \
+	while IFS= read -r -d '' f; do if [ -e "$$f" ] || [ -L "$$f" ]; then printf '%s\0' "$$f"; fi; done | \
+	tar --null --no-recursion -T - -cf -
+
+.PHONY: it-source-tar
+## it-source-tar: Write the checkout integration-test streams into the suite container, as a tar, to stdout
+it-source-tar: SHELL := /bin/bash
+it-source-tar:
+	@set -euo pipefail; $(IT_SOURCE_TAR)
 
 # The content key of the integration image's tree-independent layers: every
 # stage and layer before the integration stage's `COPY . /workspace` (tools,
@@ -2360,7 +2385,8 @@ it-image:
 # hit.
 IT_BASE_INPUTS = $(TOOLCHAIN_INPUTS) $(sort $(shell git ls-files build/tools-src)) \
 	build/docker/devcontainer/swtpm-provision.sh build/docker/devcontainer/wait-for.sh \
-	build/docker/devcontainer/swtpm-instance.sh build/docker/devcontainer/entrypoint.sh
+	build/docker/devcontainer/swtpm-instance.sh build/docker/devcontainer/entrypoint.sh \
+	build/docker/devcontainer/it-source.sh
 
 .PHONY: it-base-tag
 ## it-base-tag: Print the content key of the integration image's layers before the source copy
