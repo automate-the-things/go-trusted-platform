@@ -352,7 +352,11 @@ func readGPUInventory(sysfsRoot string, readROM func(string) ([]byte, error), ad
 	if inv.Driver != pciDriverVFIO {
 		return GPUInventory{}, invalidVMSpec("GPU " + address + " is not bound to " + pciDriverVFIO + " (driver " + inv.Driver + ")")
 	}
-	inv.ROMSHA256 = romDigest(readROM, filepath.Join(dir, "rom"))
+	rom, err := romDigest(readROM, filepath.Join(dir, "rom"))
+	if err != nil {
+		return GPUInventory{}, &WrappedError{Msg: "failed to read the option ROM of GPU " + address, Err: err}
+	}
+	inv.ROMSHA256 = rom
 	return inv, nil
 }
 
@@ -382,9 +386,15 @@ func writeSysfsAttr(path string, value []byte) error {
 	return os.WriteFile(path, value, 0)
 }
 
+// errROMLeftEnabled marks a failure to disable a PCI device's option ROM
+// after reading it: the ROM attribute is left enabled, which refuses the
+// assignment instead of passing for a device without a ROM.
+var errROMLeftEnabled = errors.New("option ROM left enabled")
+
 // readROMAttr enables a PCI device's ROM attribute, reads it and disables
 // it again, whether or not the read succeeded. A failed disable is
-// returned: the ROM is left readable otherwise unnoticed.
+// returned, marked errROMLeftEnabled: the ROM is left readable otherwise
+// unnoticed.
 func readROMAttr(path string, write func(string, []byte) error, read func(string) ([]byte, error)) (rom []byte, err error) {
 	if err := write(path, romEnable); err != nil {
 		return nil, err
@@ -392,21 +402,25 @@ func readROMAttr(path string, write func(string, []byte) error, read func(string
 	defer func() {
 		if derr := write(path, romDisable); derr != nil {
 			rom = nil
-			err = errors.Join(err, &WrappedError{Msg: "failed to disable the option ROM " + path, Err: derr})
+			err = errors.Join(err, &SentinelCauseError{Sentinel: errROMLeftEnabled, Cause: &WrappedError{Msg: "failed to disable the option ROM " + path, Err: derr}})
 		}
 	}()
 	return read(path)
 }
 
 // romDigest returns the hex SHA-256 of a device's option ROM, or "" when
-// the host exposes none or it cannot be read.
-func romDigest(read func(string) ([]byte, error), path string) string {
+// the host exposes none or it cannot be read. A ROM whose attribute could
+// not be disabled after the read is an error, not an absent ROM.
+func romDigest(read func(string) ([]byte, error), path string) (string, error) {
 	b, err := read(path)
+	if errors.Is(err, errROMLeftEnabled) {
+		return "", err
+	}
 	if err != nil || len(b) == 0 {
-		return ""
+		return "", nil
 	}
 	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // vfioDevices returns the qemu passthrough devices of a unit's GPUs.
