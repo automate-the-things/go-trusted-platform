@@ -1389,7 +1389,6 @@ func TestHTTPServer_handleProxy_FollowsHTTPSRedirect(t *testing.T) {
 	assert.Equal(t, "kernel-bytes", body)
 }
 
-
 // The proxy follows at most five HTTPS redirect hops: a chain of five
 // reaches the asset, and a sixth hop is refused before it is fetched.
 func TestHTTPServer_handleProxy_RedirectLimitFive(t *testing.T) {
