@@ -336,3 +336,87 @@ func TestIntegrationLegFindingsRejectEachInconsistency(t *testing.T) {
 		})
 	}
 }
+
+// runOutsideLegs runs `outside-legs` on a copy of the runner whose text edit
+// turns into, beside the two scripts it sources, so a test can drive the
+// listing's refusals without touching the real runner.
+func runOutsideLegs(t *testing.T, edit func(string) string) (string, int) {
+	t.Helper()
+	src := filepath.Join(repoRoot(t), filepath.Dir(integrationRunnerPath))
+	dir := t.TempDir()
+	for _, name := range []string{"swtpm-provision.sh", "wait-for.sh"} {
+		data, err := os.ReadFile(filepath.Join(src, name))
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), data, 0o600))
+	}
+	data, err := os.ReadFile(filepath.Join(src, integrationRunner))
+	require.NoError(t, err)
+	edited := edit(string(data))
+	require.NotEqual(t, string(data), edited, "the edit must change the runner")
+	runner := filepath.Join(dir, integrationRunner)
+	require.NoError(t, os.WriteFile(runner, []byte(edited), 0o600))
+	bash, err := exec.LookPath("bash")
+	require.NoError(t, err)
+	out, err := exec.CommandContext(t.Context(), bash, runner, "outside-legs").CombinedOutput()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return string(out), exitErr.ExitCode()
+	}
+	require.NoError(t, err, string(out))
+	return string(out), 0
+}
+
+// TestIntegrationRunnerListsTheTargetsOutsideEveryLeg pins #3098: the targets
+// no CI leg runs are listed, each with its reason, and none of them is in a
+// leg.
+func TestIntegrationRunnerListsTheTargetsOutsideEveryLeg(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), integrationRunnerPath))
+	require.NoError(t, err)
+	require.NotEmpty(t, runnerMapEntry(string(data), "OUTSIDE_LEGS", "bmc"), "the runner records why bmc is in no leg")
+
+	listing, err := runIntegrationRunner(t, "legs")
+	require.NoError(t, err, listing)
+	inLeg := map[string]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(listing), "\n")[1:] {
+		for _, target := range strings.Fields(line)[1:] {
+			inLeg[target] = true
+		}
+	}
+
+	out, err := runIntegrationRunner(t, "outside-legs")
+	require.NoError(t, err, out)
+	var targets []string
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		target, reason, _ := strings.Cut(line, " ")
+		require.NotEmpty(t, reason, "%s carries no reason", target)
+		require.False(t, inLeg[target], "%s is listed outside every leg but a leg runs it", target)
+		targets = append(targets, target)
+	}
+	for _, want := range []string{"bmc", "secureboot", "netboot", "ipsec", "cold-start", "barrier-gate", "nat64"} {
+		require.Contains(t, targets, want)
+	}
+}
+
+func TestIntegrationRunnerOutsideLegsRefusesAnUnrecordedOrStaleTarget(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		edit func(string) string
+		want string
+	}{
+		{"target in no leg and not recorded", func(s string) string {
+			return strings.Replace(s, "    [bmc]=\"needs platformd started against the vBMC config\"\n", "", 1)
+		}, "bmc is in no leg and not in OUTSIDE_LEGS"},
+		{"recorded target a leg runs", func(s string) string {
+			return strings.Replace(s, "declare -A OUTSIDE_LEGS=(\n", "declare -A OUTSIDE_LEGS=(\n    [acme]=\"x\"\n", 1)
+		}, "OUTSIDE_LEGS names acme, which a leg runs"},
+		{"recorded key that is no target", func(s string) string {
+			return strings.Replace(s, "declare -A OUTSIDE_LEGS=(\n", "declare -A OUTSIDE_LEGS=(\n    [nosuch]=\"x\"\n", 1)
+		}, "OUTSIDE_LEGS names nosuch, which is no TARGET_PACKAGES key"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out, rc := runOutsideLegs(t, c.edit)
+			require.Equal(t, 1, rc, out)
+			require.Contains(t, out, c.want)
+		})
+	}
+}
