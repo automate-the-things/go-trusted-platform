@@ -397,6 +397,28 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 		return nil, err
 	}
 
+	// Measure the GPU inventory into the unit's launch register before
+	// anything is provisioned for the unit: a unit whose GPUs are not
+	// measured is not created, and a refused measurement leaves no
+	// lifecycle entry, work directory, vTPM state or disk behind. A
+	// provisioning step that fails after it releases the record again.
+	created := false
+	if len(gpus) > 0 {
+		event, err := gpuInventoryEvent(gpus)
+		if err == nil {
+			err = o.launchRegister.Extend(ctx, instanceID, event)
+		}
+		if err != nil {
+			_ = o.launchRegister.Release(ctx, instanceID)
+			return nil, &WrappedError{Msg: "failed to record the GPU inventory in the launch register", Err: err}
+		}
+		defer func() {
+			if !created {
+				_ = o.launchRegister.Release(ctx, instanceID)
+			}
+		}()
+	}
+
 	// Set initial state
 	if err := o.lifecycle.SetState(instanceID, StateCreating); err != nil {
 		return nil, err
@@ -460,20 +482,6 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 		return nil, &WrappedError{Msg: "failed to create VM disk", Err: err}
 	}
 
-	// Measure the GPU inventory into the unit's launch register before the
-	// unit exists: a unit whose GPUs are not measured is not created.
-	if len(gpus) > 0 {
-		event, err := gpuInventoryEvent(gpus)
-		if err == nil {
-			err = o.launchRegister.Extend(ctx, instanceID, event)
-		}
-		if err != nil {
-			_ = o.launchRegister.Release(ctx, instanceID)
-			o.lifecycle.SetState(instanceID, StateError)
-			return nil, &WrappedError{Msg: "failed to record the GPU inventory in the launch register", Err: err}
-		}
-	}
-
 	// Create instance metadata
 	instance := &Instance{
 		ID:                 instanceID,
@@ -507,9 +515,9 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 	// Update state to stopped
 	if err := o.lifecycle.SetState(instanceID, StateStopped); err != nil {
 		delete(o.instances, instanceID)
-		_ = o.launchRegister.Release(ctx, instanceID)
 		return nil, err
 	}
+	created = true
 	instance.State = StateStopped
 	instance.UpdatedAt = time.Now()
 
