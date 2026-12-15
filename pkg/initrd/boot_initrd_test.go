@@ -525,7 +525,6 @@ func TestRegisterDefaultStrategiesAllMethods(t *testing.T) {
 	}
 }
 
-
 // registeredStrategyNames lists the names of the strategies a manager built
 // with the given fallback methods registers.
 func registeredStrategyNames(t *testing.T, methods []luks.UnlockMethod) map[string]bool {
