@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"io/fs"
@@ -64,9 +65,14 @@ var (
 	// unit: a GPU is visible to one unit only.
 	ErrGPUAssigned = errors.New("GPU already assigned to another unit")
 
-	// ErrGPUReportUnsupported is returned by a GPUAttestor that cannot
-	// produce a report for a device.
+	// ErrGPUReportUnsupported is returned by a GPUAttestor for a device
+	// that has no report support.
 	ErrGPUReportUnsupported = errors.New("GPU attestation report not supported")
+
+	// ErrGPUReportUnavailable is returned by PCIGPUAttestor for a device
+	// that supports a report the host cannot collect: the device does not
+	// join a trusted unit without it.
+	ErrGPUReportUnavailable = errors.New("GPU attestation report not collectable on this host")
 )
 
 // GPUInventory is the firmware inventory of a GPU, read from the host's
@@ -138,9 +144,10 @@ type GPUAttestor interface {
 	Report(ctx context.Context, inventory GPUInventory, nonce []byte) (*GPUAttestationReport, error)
 }
 
-// SetGPUAttestor sets the attestor that collects assigned GPUs' reports.
-// With none set, every GPU's report is recorded as unsupported. Set it
-// once before the orchestrator handles requests.
+// SetGPUAttestor sets the attestor that collects assigned GPUs' reports,
+// in place of the default PCIGPUAttestor (an attestor for a device class
+// whose reports the host can collect). Set it once before the
+// orchestrator handles requests.
 func (o *QEMUOrchestrator) SetGPUAttestor(attestor GPUAttestor) {
 	o.gpuAttestor = attestor
 }
@@ -199,14 +206,15 @@ func (o *QEMUOrchestrator) assignGPUs(ctx context.Context, addresses []string) (
 
 func (o *QEMUOrchestrator) collectGPUReport(ctx context.Context, inv GPUInventory) (AssignedGPU, error) {
 	entry := AssignedGPU{Inventory: inv, ReportStatus: GPUReportUnsupported}
-	if o.gpuAttestor == nil {
-		return entry, nil
+	attestor := o.gpuAttestor
+	if attestor == nil {
+		attestor = &PCIGPUAttestor{SysfsRoot: o.sysfsRoot()}
 	}
 	nonce := make([]byte, gpuNonceSize)
 	if _, err := rand.Read(nonce); err != nil {
 		return AssignedGPU{}, &WrappedError{Msg: "failed to generate GPU report nonce", Err: err}
 	}
-	report, err := o.gpuAttestor.Report(ctx, inv, nonce)
+	report, err := attestor.Report(ctx, inv, nonce)
 	switch {
 	case errors.Is(err, ErrGPUReportUnsupported):
 		return entry, nil
@@ -218,6 +226,88 @@ func (o *QEMUOrchestrator) collectGPUReport(ctx context.Context, inv GPUInventor
 	entry.ReportStatus = GPUReportCollected
 	entry.Report = report
 	return entry, nil
+}
+
+// PCI configuration space layout used to find a device's report support.
+const (
+	// pciExtCapOffset is where the PCIe extended capability list starts.
+	pciExtCapOffset = 0x100
+
+	// pciConfigSpaceSize is the size of a PCIe device's configuration
+	// space.
+	pciConfigSpaceSize = 0x1000
+
+	// pciExtCapIDDOE is the Data Object Exchange extended capability: the
+	// mailbox a device answers SPDM over (PCIe 6.0 sec. 6.30), and so the
+	// capability a device that produces a signed measurement report has.
+	pciExtCapIDDOE = 0x002e
+
+	// pciExtCapMax bounds the capability walk (a list is at most this long
+	// in a 4 KiB space).
+	pciExtCapMax = (pciConfigSpaceSize - pciExtCapOffset) / 4
+)
+
+// PCIGPUAttestor is the production GPUAttestor of the local QEMU
+// orchestrator. It reads a GPU's capabilities from its PCI configuration
+// space: a device without a Data Object Exchange mailbox has no report
+// support and its report is recorded unsupported. A device with one
+// supports an SPDM measurement report, which this host has no requester
+// for: the attestor returns ErrGPUReportUnavailable, which refuses the
+// assignment rather than recording a device that has a report as one
+// without.
+type PCIGPUAttestor struct {
+	// SysfsRoot is where the PCI device tree is read from; empty means
+	// /sys.
+	SysfsRoot string
+}
+
+// Report implements GPUAttestor.
+func (a *PCIGPUAttestor) Report(_ context.Context, inventory GPUInventory, _ []byte) (*GPUAttestationReport, error) {
+	root := a.SysfsRoot
+	if root == "" {
+		root = defaultSysfsRoot
+	}
+	config, err := os.ReadFile(filepath.Join(root, "bus", "pci", "devices", inventory.Address, "config"))
+	if err != nil {
+		return nil, &WrappedError{Msg: "failed to read the PCI configuration space of GPU " + inventory.Address, Err: err}
+	}
+	doe, err := hasExtendedCapability(config, pciExtCapIDDOE)
+	if err != nil {
+		return nil, &WrappedError{Msg: "failed to read the capabilities of GPU " + inventory.Address, Err: err}
+	}
+	if !doe {
+		return nil, ErrGPUReportUnsupported
+	}
+	return nil, &SentinelCauseError{Sentinel: ErrGPUReportUnavailable, Cause: &MessageError{Msg: "GPU " + inventory.Address + " has an SPDM mailbox (DOE) and no SPDM requester collects its report"}}
+}
+
+// hasExtendedCapability walks the PCIe extended capability list of a
+// configuration space for id. A configuration space shorter than the
+// extended space (read without the privilege to see it) is an error: the
+// absence of a capability cannot be told from it.
+func hasExtendedCapability(config []byte, id uint16) (bool, error) {
+	if len(config) < pciConfigSpaceSize {
+		return false, &MessageError{Msg: "the PCI extended configuration space is not readable (" + strconv.Itoa(len(config)) + " bytes)"}
+	}
+	offset := pciExtCapOffset
+	for range pciExtCapMax {
+		header := binary.LittleEndian.Uint32(config[offset : offset+4])
+		if header == 0 || header == 0xffffffff {
+			return false, nil
+		}
+		if uint16(header&0xffff) == id {
+			return true, nil
+		}
+		next := int(header >> 20)
+		if next == 0 {
+			return false, nil
+		}
+		if next < pciExtCapOffset || next > pciConfigSpaceSize-4 || next&3 != 0 {
+			return false, &MessageError{Msg: "malformed PCI extended capability list (next " + strconv.Itoa(next) + ")"}
+		}
+		offset = next
+	}
+	return false, &MessageError{Msg: "PCI extended capability list does not end"}
 }
 
 // readGPUInventory reads a GPU's inventory from the PCI device tree under

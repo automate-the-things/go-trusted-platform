@@ -16,6 +16,7 @@ package compute
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"os"
@@ -35,6 +36,9 @@ type fakePCIDevice struct {
 	class   string
 	driver  string
 	rom     []byte
+	// config is the device's configuration space; nil means a full space
+	// with no report capability (pciConfig()).
+	config []byte
 }
 
 // fakeSysfs writes a PCI device tree under a temp root and returns the
@@ -59,8 +63,32 @@ func fakeSysfs(t *testing.T, devices ...fakePCIDevice) (string, func(string) ([]
 		if d.rom != nil {
 			roms[filepath.Join(dir, "rom")] = d.rom
 		}
+		config := d.config
+		if config == nil {
+			config = pciConfig()
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "config"), config, 0o644))
 	}
 	return root, func(path string) ([]byte, error) { return roms[path], nil }
+}
+
+// pciConfig returns a 4 KiB PCI configuration space whose extended
+// capability list holds caps in order (an AER capability when none).
+func pciConfig(caps ...uint16) []byte {
+	config := make([]byte, pciConfigSpaceSize)
+	if len(caps) == 0 {
+		caps = []uint16{0x0001}
+	}
+	offset := pciExtCapOffset
+	for i, id := range caps {
+		next := 0
+		if i < len(caps)-1 {
+			next = offset + 0x40
+		}
+		binary.LittleEndian.PutUint32(config[offset:], uint32(id)|1<<16|uint32(next)<<20)
+		offset = next
+	}
+	return config
 }
 
 func gpuDevice(address string) fakePCIDevice {
@@ -193,6 +221,68 @@ func TestCreateWithSpec_GPUReportUnsupportedByAttestor(t *testing.T) {
 
 	assert.Equal(t, GPUReportUnsupported, inst.GPUs[0].ReportStatus)
 	assert.Nil(t, inst.GPUs[0].Report)
+}
+
+func TestCreateWithSpec_DefaultAttestorChecksReportSupport(t *testing.T) {
+	doe := gpuDevice("0000:01:00.0")
+	doe.config = pciConfig(0x0001, 0x000b, pciExtCapIDDOE)
+	plain := gpuDevice("0000:02:00.0")
+	plain.config = pciConfig(0x0001, 0x000b)
+	orch := newGPUOrchestrator(t, doe, plain)
+	orch.gpuAttestor = nil
+	profile := &entities.DeviceProfile{Name: "vm"}
+
+	inst, err := orch.CreateWithSpec(context.Background(), profile, VMSpec{GPUs: []string{"02:00.0"}})
+	require.NoError(t, err)
+	assert.Equal(t, GPUReportUnsupported, inst.GPUs[0].ReportStatus, "no DOE mailbox: no report support")
+
+	inst, err = orch.CreateWithSpec(context.Background(), profile, VMSpec{GPUs: []string{"01:00.0"}})
+	assert.Nil(t, inst)
+	assert.ErrorIs(t, err, ErrGPUReportUnavailable, "a device with report support is never recorded unsupported")
+}
+
+func TestPCIGPUAttestor_Report(t *testing.T) {
+	short := gpuDevice("0000:01:00.0")
+	short.config = make([]byte, 64)
+	loop := gpuDevice("0000:02:00.0")
+	loop.config = pciConfig()
+	binary.LittleEndian.PutUint32(loop.config[pciExtCapOffset:], 0x0001|1<<16|uint32(pciExtCapOffset)<<20)
+	bad := gpuDevice("0000:03:00.0")
+	bad.config = pciConfig()
+	binary.LittleEndian.PutUint32(bad.config[pciExtCapOffset:], 0x0001|1<<16|0x42<<20)
+	empty := gpuDevice("0000:04:00.0")
+	empty.config = make([]byte, pciConfigSpaceSize)
+	root, _ := fakeSysfs(t, short, loop, bad, empty)
+	attestor := &PCIGPUAttestor{SysfsRoot: root}
+
+	for address, want := range map[string]error{
+		"0000:01:00.0": nil, // short: an error, not unsupported
+		"0000:02:00.0": nil, // loop
+		"0000:03:00.0": nil, // malformed next pointer
+		"0000:09:00.0": nil, // absent
+		"0000:04:00.0": ErrGPUReportUnsupported,
+	} {
+		t.Run(address, func(t *testing.T) {
+			report, err := attestor.Report(context.Background(), GPUInventory{Address: address}, nil)
+			assert.Nil(t, report)
+			require.Error(t, err)
+			if want != nil {
+				assert.ErrorIs(t, err, want)
+				return
+			}
+			assert.NotErrorIs(t, err, ErrGPUReportUnsupported, "an unreadable capability list is never taken as no report support")
+		})
+	}
+}
+
+func TestNewQEMUOrchestrator_DefaultGPUAttestorIsPCI(t *testing.T) {
+	orch := newSWTPMTestOrchestrator(t, &fakeHost{})
+	assert.Nil(t, orch.gpuAttestor, "the default attestor is resolved at collection time")
+	doe := gpuDevice("0000:01:00.0")
+	doe.config = pciConfig(pciExtCapIDDOE)
+	orch.gpuSysfsRoot, orch.readGPUROM = fakeSysfs(t, doe)
+	_, err := orch.CreateWithSpec(context.Background(), &entities.DeviceProfile{Name: "vm"}, VMSpec{GPUs: []string{"01:00.0"}})
+	assert.ErrorIs(t, err, ErrGPUReportUnavailable, "production init checks the device, it does not record unsupported")
 }
 
 func TestCreateWithSpec_GPURefusals(t *testing.T) {

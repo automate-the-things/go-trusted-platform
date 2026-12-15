@@ -72,8 +72,8 @@ type QEMUOrchestrator struct {
 	// Overridable seam for tests; defaults to (*qemu.VM).CreateDisk.
 	createDisk func(vm *qemu.VM) error
 
-	// gpuAttestor collects assigned GPUs' attestation reports; nil records
-	// every report as unsupported.
+	// gpuAttestor collects assigned GPUs' attestation reports; nil means
+	// a PCIGPUAttestor over gpuSysfsRoot.
 	gpuAttestor GPUAttestor
 
 	// gpuSysfsRoot is where GPU inventories are read from. Empty means
