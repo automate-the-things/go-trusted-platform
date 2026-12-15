@@ -71,6 +71,18 @@ type QEMUOrchestrator struct {
 	// createDisk creates a VM's disk image.
 	// Overridable seam for tests; defaults to (*qemu.VM).CreateDisk.
 	createDisk func(vm *qemu.VM) error
+
+	// gpuAttestor collects assigned GPUs' attestation reports; nil records
+	// every report as unsupported.
+	gpuAttestor GPUAttestor
+
+	// gpuSysfsRoot is where GPU inventories are read from. Empty means
+	// /sys. Overridable seam for tests.
+	gpuSysfsRoot string
+
+	// readGPUROM reads a GPU's option ROM. Nil means through sysfs.
+	// Overridable seam for tests.
+	readGPUROM func(path string) ([]byte, error)
 }
 
 // tpmEmulator is the software TPM a VM boots against; *swtpm.SWTPM
@@ -383,6 +395,16 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 		return nil, &WrappedError{Msg: "failed to create instance work directory", Err: err}
 	}
 
+	// Assign the GPUs the spec asks for: inventory each, refuse one another
+	// unit holds, and collect its report for the manifest. Only these GPUs
+	// are passed through; no other host GPU is visible to the unit.
+	gpus, err := o.assignGPUs(ctx, instanceConfig.GPUs)
+	if err != nil {
+		_ = os.RemoveAll(instanceConfig.WorkDir)
+		o.lifecycle.SetState(instanceID, StateError)
+		return nil, err
+	}
+
 	// Source the swtpm through the vTPM Generator facade so the VM boots
 	// against a profile-bound, CA-issued-EK bundle rather than an anonymous
 	// swtpm. Only WHERE the swtpm comes from changes here; the socket/NVRAM
@@ -412,6 +434,7 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 	qemuConfig.NetworkMode = instanceConfig.NetworkMode
 	qemuConfig.MACAddress = instanceConfig.MACAddress
 	qemuConfig.TPMSocket = tpmSocket
+	qemuConfig.VFIODevices = vfioDevices(gpus)
 
 	// Enable the serial transcript (GetVMLogs) and the interactive console
 	// socket (AttachVMConsole multi-viewer broker). Paths match
@@ -441,6 +464,7 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 		Profile:            profile,
 		Config:             instanceConfig,
 		NetworkAttachments: []NetworkAttachment{},
+		GPUs:               gpus,
 		CreatedAt:          time.Now(),
 		UpdatedAt:          time.Now(),
 		Metadata:           make(map[string]string),
@@ -961,6 +985,7 @@ func cloneInstance(in *Instance) *Instance {
 	}
 	out := *in
 	out.Disks = slices.Clone(in.Disks)
+	out.GPUs = cloneGPUs(in.GPUs)
 	out.NetworkAttachments = slices.Clone(in.NetworkAttachments)
 	out.Metadata = maps.Clone(in.Metadata)
 	if in.Profile != nil {
@@ -970,6 +995,7 @@ func cloneInstance(in *Instance) *Instance {
 	if in.Config != nil {
 		cfg := *in.Config
 		cfg.AdditionalDisks = slices.Clone(in.Config.AdditionalDisks)
+		cfg.GPUs = slices.Clone(in.Config.GPUs)
 		cfg.Environment = maps.Clone(in.Config.Environment)
 		cfg.Labels = maps.Clone(in.Config.Labels)
 		cfg.Metadata = maps.Clone(in.Config.Metadata)
