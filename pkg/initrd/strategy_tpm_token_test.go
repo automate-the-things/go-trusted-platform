@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -126,6 +127,19 @@ func TestNewTPMTokenStrategy_NoPlatformTransportIsNoTransport(t *testing.T) {
 	if !errors.Is(err, xkmsluks.ErrTPMNoTransport) {
 		t.Fatalf("Open error = %v, want ErrTPMNoTransport", err)
 	}
+}
+
+// Review #3213: the TPM unsealer cannot be replaced from outside the
+// package; the exported surface is the UnlockStrategy interface and nothing else.
+func TestTPMTokenStrategy_ExportsOnlyTheStrategyMethods(t *testing.T) {
+	want := map[string]bool{"Name": true, "Priority": true, "CanUnlock": true, "Unlock": true, "Install": true}
+	typ := reflect.TypeOf(&TPMTokenStrategy{})
+	for i := 0; i < typ.NumMethod(); i++ {
+		if name := typ.Method(i).Name; !want[name] {
+			t.Errorf("TPMTokenStrategy exports %s, outside the UnlockStrategy interface", name)
+		}
+	}
+	var _ UnlockStrategy = (*TPMTokenStrategy)(nil)
 }
 
 func TestTPMTokenStrategy_CannotUnlockWithoutAToken(t *testing.T) {

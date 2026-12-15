@@ -203,7 +203,7 @@ func enrolRoundTrip(t *testing.T, ctx context.Context) *roundTripEnrolment {
 	}
 
 	header := &roundTripLUKS{device: device, tokens: map[int]*luks.Token{tokenID: &token}}
-	// No SetUnsealer: the strategy unseals over the platform's own TPM.
+	// The strategy unseals over the platform's own TPM with the SDK sealer.
 	return &roundTripEnrolment{
 		module:   module,
 		device:   device,
