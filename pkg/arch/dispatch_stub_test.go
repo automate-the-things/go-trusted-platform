@@ -499,12 +499,29 @@ func TestResolveServedTags_RefusesWithoutTags(t *testing.T) {
 
 // The Makefile composes the served set from this module root.
 func TestMakefileBuildTags_ReadsServedSet(t *testing.T) {
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip("make is not on PATH")
+	}
 	out, err := makefileBuildTags(moduleRoot(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(" "+out+" ", " quic ") {
 		t.Errorf("make print-build-tags = %q; want it to carry quic", out)
+	}
+}
+
+// TestMakefileBuildTags_SkipsWithoutMake: a tagged run with no make on PATH
+// skips the Makefile reader's own test rather than failing it (#3229).
+func TestMakefileBuildTags_SkipsWithoutMake(t *testing.T) {
+	var inner *testing.T
+	t.Run("no make", func(t *testing.T) {
+		inner = t
+		t.Setenv("PATH", t.TempDir())
+		TestMakefileBuildTags_ReadsServedSet(t)
+	})
+	if !inner.Skipped() {
+		t.Error("with no make on PATH the test ran instead of skipping")
 	}
 }
 
