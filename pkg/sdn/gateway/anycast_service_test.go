@@ -138,7 +138,6 @@ func TestGatewayConfig_AnycastNeedsBGP(t *testing.T) {
 	assert.Contains(t, invalid.Reason, "origin AS 64500")
 }
 
-
 func TestGatewayConfig_AnycastRefusesOverlappingStaticAnnounce(t *testing.T) {
 	cfg := &GatewayConfig{Enabled: true, ID: "gw", Anycast: validAnycast()}
 	prefix := netip.MustParsePrefix(cfg.Anycast.Prefix)
