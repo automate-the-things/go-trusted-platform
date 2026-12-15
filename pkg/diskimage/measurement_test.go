@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/authenticode/authenticodetest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/diskimage/diskimagetest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/diskimage/measure"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/diskimage/measure/measuretest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/diskimage/uboot"
@@ -199,3 +200,48 @@ func TestMeasureImageFailsOnAMissingInput(t *testing.T) {
 
 // Create measures the image it built: a Secure Boot off build says it is
 // unmeasured, and a Secure Boot build whose image cannot be measured fails.
+func TestCreateMeasuresTheImage(t *testing.T) {
+	t.Parallel()
+	off := buildConfigForTest(t, "qemu-virt", &diskimagetest.Runner{})
+	// An earlier build's manifest at the image's manifest path is removed:
+	// the rebuilt image's bytes never sit beside another image's PCRs.
+	if err := os.MkdirAll(filepath.Dir(off.Output), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ManifestPath(off.Output), []byte("an earlier build's manifest"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Create(context.Background(), off)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Measurements != nil || res.Unmeasured != UnmeasuredSecureBootOff || res.Manifest != "" {
+		t.Errorf("Secure Boot off: measurements %v, unmeasured %q, manifest %q", res.Measurements, res.Unmeasured, res.Manifest)
+	}
+	if _, err := os.Stat(ManifestPath(off.Output)); !os.IsNotExist(err) {
+		t.Errorf("a rebuild left the earlier build's manifest: %v", err)
+	}
+
+	cfg := buildConfigForTest(t, "qemu-virt", &diskimagetest.Runner{})
+	cfg.ISO.SecureBoot = true
+	cfg.ISO.GenerateKeys = false
+	cfg.KMSClients = newManifestPKI(t).clients()
+	cfg.ReferenceValues = &fakeRegistrar{}
+	authenticodetest.WriteKeyPair(t, cfg.ISO.KeysDir)
+	for _, role := range []string{"PK", "KEK"} {
+		_, certPath := authenticodetest.WriteKeyPair(t, t.TempDir())
+		data, err := os.ReadFile(certPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cfg.ISO.KeysDir, role+".crt"), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The stand-in container writes an image with no partition table, so
+	// there is no EFI partition to copy the UKI from.
+	var me *MeasureError
+	if res, err := Create(context.Background(), cfg); !errors.As(err, &me) || res != nil {
+		t.Fatalf("an image that cannot be measured: result %+v, err %v", res, err)
+	}
+}
