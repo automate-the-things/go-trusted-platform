@@ -98,48 +98,101 @@ func TestP2PLegacyFindingsFlagsEachReturn(t *testing.T) {
 // TestNoP2PLegacyStack walks the repository's Go modules, Go sources and the
 // Makefile and fails on any libp2p module or import, any platform_p2p build
 // tag and any WITH_P2P make switch.
+// p2pLegacySelf is this file: its patterns name the removed stack.
+var p2pLegacySelf = filepath.Join("pkg", "arch", "p2plegacy_test.go")
+
+// p2pLegacySources walks the whole tree from root, so every Go module the
+// repository holds is checked, nested ones outside pkg and sdk included
+// (#3232), and returns the root Makefile and every go.mod and Go source by
+// slash-separated path. Skipped: fixture directories (testdata), vendored
+// and installed dependencies (vendor, node_modules), hidden directories
+// (.git and tool caches) and this file.
+func p2pLegacySources(t *testing.T, root string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if path == root {
+				return nil
+			}
+			switch name := d.Name(); {
+			case name == "node_modules", name == "vendor", name == "testdata", strings.HasPrefix(name, "."):
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == filepath.ToSlash(p2pLegacySelf) {
+			return nil
+		}
+		if rel != "Makefile" && !strings.HasSuffix(rel, ".go") && d.Name() != "go.mod" {
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		files[rel] = string(data)
+		return nil
+	})
+	require.NoError(t, err)
+	return files
+}
+
+// TestP2PLegacySourcesWalksEveryModule: the walk reaches a nested module
+// outside pkg and sdk, and skips fixtures, vendored and installed
+// dependencies and hidden directories.
+func TestP2PLegacySourcesWalksEveryModule(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, content string) {
+		t.Helper()
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+	}
+	const libp2pMod = "module z\n\nrequire github.com/libp2p/go-libp2p v0.36.0\n"
+	const libp2pImport = "package z\n\nimport \"github.com/libp2p/go-libp2p\"\n"
+	write("go.mod", "module x\n")
+	write("Makefile", "all:\n")
+	write("kubernetes/go.mod", libp2pMod)
+	write("kubernetes/reader/reader.go", "//go:build platform_p2p\n\n"+libp2pImport)
+	write("pkg/a/a.go", "package a\n")
+	write("pkg/a/testdata/fixture.go", libp2pImport)
+	write("tools/vendor/github.com/libp2p/go-libp2p/go.mod", libp2pMod)
+	write("sdk/javascript/node_modules/x/x.go", libp2pImport)
+	write(".cache/mod/x.go", libp2pImport)
+	write("kubernetes/README.md", "github.com/libp2p/go-libp2p\n")
+
+	files := p2pLegacySources(t, root)
+	paths := make([]string, 0, len(files))
+	for p := range files {
+		paths = append(paths, p)
+	}
+	require.ElementsMatch(t, []string{
+		"Makefile", "go.mod", "kubernetes/go.mod", "kubernetes/reader/reader.go", "pkg/a/a.go",
+	}, paths)
+	require.Equal(t, []string{
+		"kubernetes/go.mod:3: libp2p module require github.com/libp2p/go-libp2p v0.36.0",
+		"kubernetes/reader/reader.go:1: platform_p2p build tag",
+		`kubernetes/reader/reader.go:5: libp2p import import "github.com/libp2p/go-libp2p"`,
+	}, p2pLegacyFindings(files))
+}
+
 func TestNoP2PLegacyStack(t *testing.T) {
 	root := repoRoot(t)
-	self := filepath.Join("pkg", "arch", "p2plegacy_test.go")
-	files := map[string]string{}
-	for _, name := range []string{"go.mod", "Makefile"} {
-		data, err := os.ReadFile(filepath.Join(root, name))
-		require.NoError(t, err)
-		files[name] = string(data)
-	}
-	for _, top := range []string{"cmd", "internal", "pkg", "sdk", "test", "tools"} {
-		dir := filepath.Join(root, top)
-		if _, err := os.Stat(dir); err != nil {
-			continue
-		}
-		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() {
-				switch d.Name() {
-				case "node_modules", "vendor", "testdata", ".git":
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if !strings.HasSuffix(path, ".go") && d.Name() != "go.mod" {
-				return nil
-			}
-			rel, err := filepath.Rel(root, path)
-			if err != nil || rel == self {
-				return err
-			}
-			data, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			files[filepath.ToSlash(rel)] = string(data)
-			return nil
-		})
-		require.NoError(t, err)
-	}
+	files := p2pLegacySources(t, root)
 	require.Greater(t, len(files), 100, "the walk must reach the repository's Go sources")
+	require.Contains(t, files, "kubernetes/go.mod", "the walk must reach the nested modules outside pkg and sdk")
 	require.Empty(t, p2pLegacyFindings(files),
 		"the libp2p stack was removed by p2p-legacy-removal (docs/p2p/ownership.md "+
 			"section 6); peer-to-peer networking is go-quicbaas's. Remove these:")
