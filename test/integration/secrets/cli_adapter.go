@@ -397,7 +397,7 @@ func (c *CLIAdapter) Status(ctx context.Context, name string, enabled bool) (*St
 	if err != nil {
 		return nil, err
 	}
-	return &StatusResult{SecretID: status.Name, Status: status.Status}, nil
+	return &StatusResult{SecretID: status.Name, Status: strings.ToUpper(status.Status)}, nil
 }
 
 // Policy retrieves a secret's rotation policy via CLI.

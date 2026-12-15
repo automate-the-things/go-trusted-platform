@@ -34,6 +34,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	quicbaasauth "github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
@@ -149,23 +151,27 @@ func signChallenge(t *testing.T, signer crypto.Signer, challenge string) []byte 
 // ---- SDK fakes -------------------------------------------------------
 
 type fakeCeremony struct {
-	beginResp   *quicbaassdk.FIDO2BeginRegistrationResponse
-	beginErr    error
-	finishResp  *quicbaassdk.FIDO2FinishRegistrationResponse
-	finishErr   error
-	beginCalls  int
-	finishCalls atomic.Int64
+	beginResp  *quicbaassdk.FIDO2BeginRegistrationResponse
+	beginErr   error
+	finishResp *quicbaassdk.FIDO2FinishRegistrationResponse
+	finishErr  error
+	beginCalls int
+	// beginSubject is the authenticated subject BeginAddCredential found
+	// on its context.
+	beginSubject interfaces.Subject
+	beginBound   bool
+	finishCalls  atomic.Int64
 	// onFinish, when set, runs inside FinishRegistration. Concurrency
 	// tests use it to make the enrolment observable to the fake factor
 	// lister, the way a real enrolment becomes visible to Factors().List.
 	onFinish func()
 }
 
-func (f *fakeCeremony) BeginRegistration(
-	ctx context.Context, req *quicbaassdk.FIDO2BeginRegistrationRequest) (
+func (f *fakeCeremony) BeginAddCredential(ctx context.Context) (
 	*quicbaassdk.FIDO2BeginRegistrationResponse, error) {
 
 	f.beginCalls++
+	f.beginSubject, f.beginBound = quicbaasauth.SubjectFromContext(ctx)
 	return f.beginResp, f.beginErr
 }
 

@@ -263,7 +263,7 @@ func TestDeviceRouterREST_DPoPProofPassesTheRealValidatorOnce(t *testing.T) {
 	require.NoError(t, err)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/7/disable", strings.NewReader("{}"))
-	proof, err := quicbaas.NewDPoPProof(holder, req.Method, "http://"+req.Host+req.URL.Path)
+	proof, err := quicbaas.NewDPoPProofForAccessToken(holder, req.Method, "http://"+req.Host+req.URL.Path, accessToken)
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+accessToken)

@@ -71,7 +71,11 @@ func isEntityMiss(err error, entityType string, id uint64) bool {
 		switch t := e.(type) {
 		case *baaserrors.QBError:
 			// Remote transport: a kv.Get not-found naming only the type.
-			return t.Code == baaserrors.CodeNotFound && t.Message == entityType+" not found"
+			// Embedded transport since go-quicbaas v0.16.2: a service.Get
+			// not-found naming the type and the ID.
+			return t.Code == baaserrors.CodeNotFound &&
+				(t.Message == entityType+" not found" ||
+					t.Message == fmt.Sprintf("%s not found: %d", entityType, id))
 		case *quicbaassdk.DatabaseError:
 			// Embedded transport: a not-found naming the type and the ID.
 			return t.Code == quicbaassdk.ErrNotFound && t.Err != nil &&

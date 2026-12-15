@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
@@ -440,6 +441,14 @@ func TestBeginPasskey(t *testing.T) {
 	_, err = h.svc.BeginPasskey(context.Background(), token)
 	require.NoError(t, err)
 	assert.Equal(t, 2, h.ceremony.beginCalls)
+
+	// The admin account exists, so the passkey is added to it as the
+	// authenticated admin subject in the system tenant.
+	require.True(t, h.ceremony.beginBound, "BeginAddCredential needs an authenticated subject")
+	assert.Equal(t, h.svc.adminUsername, h.ceremony.beginSubject.ID)
+	assert.Equal(t, interfaces.SubjectIDUsername, h.ceremony.beginSubject.IDKind)
+	assert.Equal(t, h.svc.tenantID, h.ceremony.beginSubject.TenantID)
+	assert.True(t, h.ceremony.beginSubject.Authenticated)
 }
 
 func TestBeginPasskey_RejectsBadToken(t *testing.T) {

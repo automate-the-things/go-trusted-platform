@@ -42,6 +42,7 @@ func newTestClient(t *testing.T) *testClientSetup {
 	logger := logging.DefaultLogger()
 
 	// Create embedded server
+	releaseSharedServer()
 	server, err := NewEmbeddedServer(cfg, logger)
 	require.NoError(t, err, "failed to create embedded server")
 
@@ -147,6 +148,7 @@ func TestClient_StartWithService_AfterClose(t *testing.T) {
 	logger := logging.DefaultLogger()
 
 	// Create embedded server
+	releaseSharedServer()
 	server, err := NewEmbeddedServer(cfg, logger)
 	require.NoError(t, err)
 
@@ -356,6 +358,7 @@ func TestClient_ConsistencyLevels(t *testing.T) {
 			logger := logging.DefaultLogger()
 
 			// Create embedded server
+			releaseSharedServer()
 			server, err := NewEmbeddedServer(cfg, logger)
 			require.NoError(t, err)
 
@@ -418,6 +421,7 @@ func TestEmbeddedServer_StartStop(t *testing.T) {
 	cfg := TestConfig(t)
 	logger := logging.DefaultLogger()
 
+	releaseSharedServer()
 	server, err := NewEmbeddedServer(cfg, logger)
 	require.NoError(t, err)
 	assert.False(t, server.IsStarted())
@@ -442,6 +446,7 @@ func TestEmbeddedServer_DoubleStart(t *testing.T) {
 	cfg := TestConfig(t)
 	logger := logging.DefaultLogger()
 
+	releaseSharedServer()
 	server, err := NewEmbeddedServer(cfg, logger)
 	require.NoError(t, err)
 
@@ -459,6 +464,7 @@ func TestEmbeddedServer_DoubleStop(t *testing.T) {
 	cfg := TestConfig(t)
 	logger := logging.DefaultLogger()
 
+	releaseSharedServer()
 	server, err := NewEmbeddedServer(cfg, logger)
 	require.NoError(t, err)
 

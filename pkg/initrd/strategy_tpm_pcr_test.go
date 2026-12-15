@@ -106,17 +106,19 @@ func TestTPMPCRStrategyGetPlatformPolicyDefault(t *testing.T) {
 func TestSealedObjectAttrs_TwoAxes(t *testing.T) {
 	for _, parentMode := range []bool{true, false} {
 		parent := &xkmssdk.KeyAttributes{
-			CN:             "platform-keystore-srk",
-			PlatformPolicy: parentMode,
+			CN: "platform-keystore-srk",
+		}
+		if parentMode {
+			parent.TPMPolicy = xkmssdk.TPMPolicyPlatform
 		}
 		attrs := sealedObjectAttrs("luks-root", parent)
 
-		if !attrs.PlatformPolicy {
+		if attrs.TPMPolicy != xkmssdk.TPMPolicyPlatform {
 			t.Errorf("parent mode %v: sealed object must ALWAYS be PCR-bound (PlatformPolicy=true)", parentMode)
 		}
-		if attrs.Parent.PlatformPolicy != parentMode {
+		if (attrs.Parent.TPMPolicy == xkmssdk.TPMPolicyPlatform) != parentMode {
 			t.Errorf("parent mode %v: parent authorization mode must be preserved, got %v",
-				parentMode, attrs.Parent.PlatformPolicy)
+				parentMode, (attrs.Parent.TPMPolicy == xkmssdk.TPMPolicyPlatform))
 		}
 		if attrs.CN != "luks-root" {
 			t.Errorf("CN = %q, want luks-root", attrs.CN)

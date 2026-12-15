@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"testing"
 	"time"
@@ -330,7 +331,7 @@ func TestSecretsServerAdapter_VersionsDelegateToSecretsClient(t *testing.T) {
 
 	rotated, err := adapter.RotateSecret(ctx, &pb.RotateSecretRequest{SecretId: "db/pw", NewData: []byte("v3"), Metadata: map[string]string{"by": "ops"}})
 	require.NoError(t, err)
-	assert.Equal(t, []byte("v3"), client.lastRotate.NewData)
+	assert.JSONEq(t, `{"_raw":"djM="}`, string(client.lastRotate.NewData), "rotate wraps the new bytes the way StoreSecret does")
 	assert.Equal(t, "ops", client.lastRotate.Metadata["by"])
 	assert.Equal(t, uint64(3), rotated.GetNewVersion())
 
@@ -343,6 +344,113 @@ func TestSecretsServerAdapter_VersionsDelegateToSecretsClient(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, secretsclient.SecretStatusDisabled, client.lastStatus.Status)
 	assert.Equal(t, pb.SecretStatus_SECRET_STATUS_DISABLED, updated.GetStatus())
+}
+
+// payloadSecretsClient keeps each version's stored payload the way the secrets
+// service does: Store writes the request's encoded data map, Rotate writes
+// NewData as given, Get decodes the latest payload into the data map and
+// GetVersion returns a version's payload still encoded.
+type payloadSecretsClient struct {
+	extSecretsClientMock
+	versions [][]byte
+}
+
+func (c *payloadSecretsClient) Store(ctx context.Context, req *secretsclient.StoreSecretRequest) (*secretsclient.StoreSecretResponse, error) {
+	payload, err := req.Payload()
+	if err != nil {
+		return nil, err
+	}
+	c.versions = append(c.versions, payload)
+	return &secretsclient.StoreSecretResponse{Version: len(c.versions)}, nil
+}
+
+func (c *payloadSecretsClient) Rotate(ctx context.Context, req *secretsclient.RotateSecretRequest) (*secretsclient.RotateSecretResponse, error) {
+	c.versions = append(c.versions, req.NewData)
+	return &secretsclient.RotateSecretResponse{SecretID: req.SecretID, OldVersion: len(c.versions) - 1, NewVersion: len(c.versions)}, nil
+}
+
+func (c *payloadSecretsClient) Get(ctx context.Context, path string, opts ...secretsclient.GetOption) (*secretsclient.Secret, error) {
+	var data map[string]interface{}
+	if err := json.Unmarshal(c.versions[len(c.versions)-1], &data); err != nil {
+		return nil, err
+	}
+	return &secretsclient.Secret{Path: path, Data: data, Version: len(c.versions)}, nil
+}
+
+func (c *payloadSecretsClient) GetVersion(ctx context.Context, req *secretsclient.GetSecretVersionRequest) (*secretsclient.SecretVersionInfo, error) {
+	return &secretsclient.SecretVersionInfo{SecretID: req.SecretID, Version: req.Version, Data: c.versions[req.Version-1]}, nil
+}
+
+// TestSecretsServerAdapter_RotatedVersionsReadBack stores a secret, rotates it
+// and reads version 1's exact bytes through GetSecretVersion and the rotated
+// bytes through GetSecret and GetSecretVersion.
+func TestSecretsServerAdapter_RotatedVersionsReadBack(t *testing.T) {
+	ctx := context.Background()
+	adapter := NewSecretsServerAdapter(&payloadSecretsClient{}, slog.Default())
+	original := []byte{0x00, 0xff, 'v', '1'}
+	rotated := []byte("rotated-data")
+
+	_, err := adapter.StoreSecret(ctx, &pb.StoreSecretRequest{SecretId: "db/pw", Data: original})
+	require.NoError(t, err)
+	_, err = adapter.RotateSecret(ctx, &pb.RotateSecretRequest{SecretId: "db/pw", NewData: rotated})
+	require.NoError(t, err)
+
+	v1, err := adapter.GetSecretVersion(ctx, &pb.GetSecretVersionRequest{SecretId: "db/pw", Version: 1})
+	require.NoError(t, err)
+	assert.Equal(t, original, v1.GetData())
+
+	v2, err := adapter.GetSecretVersion(ctx, &pb.GetSecretVersionRequest{SecretId: "db/pw", Version: 2})
+	require.NoError(t, err)
+	assert.Equal(t, rotated, v2.GetData())
+
+	latest, err := adapter.GetSecret(ctx, &pb.GetSecretRequest{SecretId: "db/pw"})
+	require.NoError(t, err)
+	assert.Equal(t, rotated, latest.GetData())
+	assert.Equal(t, uint64(2), latest.GetVersion())
+}
+
+func TestSecretVersionData(t *testing.T) {
+	got, err := secretVersionData("p", []byte("opaque"))
+	require.NoError(t, err)
+	assert.Equal(t, []byte("opaque"), got, "a payload that is not a data map is returned as stored")
+
+	got, err = secretVersionData("p", []byte(`{"other":"x"}`))
+	require.NoError(t, err)
+	assert.Equal(t, []byte(`{"other":"x"}`), got, "a data map without the raw or data key is returned as stored")
+
+	got, err = secretVersionData("p", []byte(`{"data":"text"}`))
+	require.NoError(t, err)
+	assert.Equal(t, []byte("text"), got)
+
+	_, err = secretVersionData("p", []byte(`{"_raw":"%%"}`))
+	assert.Error(t, err)
+}
+
+// v0162RollbackClient answers a rollback the way go-quicbaas v0.16.2 does:
+// NewVersion is TargetVersion+1 although the rollback appended the
+// secret's newest version.
+type v0162RollbackClient struct {
+	versionSecretsClient
+}
+
+func (c *v0162RollbackClient) Rollback(ctx context.Context, req *secretsclient.RollbackSecretRequest) (*secretsclient.RollbackSecretResponse, error) {
+	return &secretsclient.RollbackSecretResponse{SecretID: req.SecretID, NewVersion: req.TargetVersion + 1}, nil
+}
+
+func (c *v0162RollbackClient) ListVersions(ctx context.Context, secretID string) (*secretsclient.ListSecretVersionsResponse, error) {
+	return &secretsclient.ListSecretVersionsResponse{Versions: []secretsclient.SecretVersionInfo{
+		{SecretID: secretID, Version: 3}, {SecretID: secretID, Version: 1}, {SecretID: secretID, Version: 2},
+	}}, nil
+}
+
+// TestSecretsServerAdapter_RollbackReportsNewestVersion stores, rotates and
+// rolls a secret back to version 1: the rollback wrote version 3, so the
+// adapter reports 3, not the SDK's TargetVersion+1.
+func TestSecretsServerAdapter_RollbackReportsNewestVersion(t *testing.T) {
+	adapter := NewSecretsServerAdapter(&v0162RollbackClient{}, slog.Default())
+	rolled, err := adapter.RollbackSecret(context.Background(), &pb.RollbackSecretRequest{SecretId: "db/pw", TargetVersion: 1})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(3), rolled.GetNewVersion())
 }
 
 func TestSecretsServerAdapter_VersionsErrors(t *testing.T) {

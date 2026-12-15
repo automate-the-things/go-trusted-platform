@@ -398,8 +398,7 @@ func (h *CAHandler) handleIssue(ctx context.Context, req *quicwire.Request) *qui
 		return h.errorResponse(quicwire.StatusInvalidArgument, ErrCAMissingCommonName)
 	}
 
-	keyAlg, err := h.parseKeyAlgorithm(issueReq.KeyAlgorithm)
-	if err != nil {
+	if _, err := h.parseKeyAlgorithm(issueReq.KeyAlgorithm); err != nil {
 		return h.errorResponse(quicwire.StatusInvalidArgument, err)
 	}
 
@@ -435,12 +434,7 @@ func (h *CAHandler) handleIssue(ctx context.Context, req *quicwire.Request) *qui
 		return h.errorResponse(quicwire.StatusInvalidArgument, err)
 	}
 
-	caReq.KeyAttributes = &xkmssdk.KeyAttributes{
-		CN:           issueReq.Subject.CommonName,
-		KeyAlgorithm: keyAlg,
-		StoreType:    storeType,
-		KeyType:      xkmssdk.KeyTypeTLS,
-	}
+	caReq.KeyAttributes = issuance.KeyAttributesForName(issueReq.Subject.CommonName, issueReq.KeyAlgorithm, storeType)
 
 	issued, err := h.ca.IssueCertificate(ctx, caReq)
 	if err != nil {

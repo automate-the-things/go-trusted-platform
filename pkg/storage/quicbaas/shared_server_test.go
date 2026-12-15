@@ -48,11 +48,10 @@ var sharedServerEntityTypes = []string{
 // It boots on first use, not in TestMain, so a -run that selects none of
 // those tests pays nothing; TestMain stops it once every test has run.
 var sharedServer struct {
-	once   sync.Once
+	mu     sync.Mutex
 	dir    string
 	config *Config
 	server *EmbeddedServer
-	err    error
 }
 
 // tempDirT satisfies TestingT for a directory that outlives any one test, so
@@ -117,6 +116,25 @@ func stopSharedServer() {
 			fmt.Fprintf(os.Stderr, "shared embedded server cleanup: %v\n", err)
 		}
 	}
+	sharedServer.server = nil
+	sharedServer.config = nil
+	sharedServer.dir = ""
+}
+
+// releaseRaftSharedServer stops the shared embedded server, if one is running,
+// before a test starts an embedded server of its own: go-quicbaas v0.16.2
+// runs one embedded go-qrdb node per process and refuses a second. The next
+// newSharedTestClient boots a fresh shared server.
+func releaseRaftSharedServer() {
+	sharedServer.mu.Lock()
+	defer sharedServer.mu.Unlock()
+	stopSharedServer()
+}
+
+// The untagged tests call releaseSharedServer (shared_server_hook_test.go);
+// in a raft build it stops this file's shared server.
+func init() {
+	releaseSharedServerHook = releaseRaftSharedServer
 }
 
 // newSharedTestClient returns a started client on the shared embedded server,
@@ -126,8 +144,15 @@ func stopSharedServer() {
 func newSharedTestClient(t *testing.T) *Client {
 	t.Helper()
 
-	sharedServer.once.Do(func() { sharedServer.err = bootSharedServer() })
-	require.NoError(t, sharedServer.err, "failed to start the shared embedded server")
+	sharedServer.mu.Lock()
+	if sharedServer.server == nil {
+		if err := bootSharedServer(); err != nil {
+			stopSharedServer()
+			sharedServer.mu.Unlock()
+			require.NoError(t, err, "failed to start the shared embedded server")
+		}
+	}
+	sharedServer.mu.Unlock()
 
 	logger := logging.DefaultLogger()
 	client, err := NewClient(sharedServer.config, logger)

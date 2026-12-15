@@ -19,6 +19,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-tpm/tpm2/transport"
+	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	appbackends "github.com/jeremyhahn/go-trusted-platform/pkg/app/backends"
@@ -52,18 +55,61 @@ func TestPlatformLUKSOptions_WiresThePlatformTPMHandler(t *testing.T) {
 	if opts := platformLUKSOptions(nil); opts != nil {
 		t.Errorf("platformLUKSOptions(nil) = %d options, want none", len(opts))
 	}
-	// An absent device: the handler is wired, and sealing fails at open
-	// without reaching a TPM the test host may have.
-	cases := map[string]bool{"/dev/tpmrm-absent-for-test": true, "/run/swtpm/sock": false, "": false}
-	for dev, wired := range cases {
-		t.Run(dev, func(t *testing.T) {
-			a := &app.App{}
-			a.TPMConfig.Device = dev
-			b := appbackends.NewLUKSBackend(nil, platformLUKSOptions(a)...)
-			_, err := b.EnrollTPM(context.Background(), &daemon.LUKSEnrollTPMRequest{Device: "/dev/null"})
-			if got := !errors.Is(err, appbackends.ErrLUKSTPMNotWired); got != wired {
-				t.Errorf("device %q: EnrollTPM error = %v, want wired=%v", dev, err, wired)
-			}
-		})
-	}
+	t.Run("platform TPM present", func(t *testing.T) {
+		// The handler is wired on the platform TPM: EnrollTPM reaches it,
+		// and the TPM's own refusal surfaces, not a missing transport.
+		tpm := &refusingSealTPM{}
+		a := &app.App{TPM: tpm}
+		b := appbackends.NewLUKSBackend(nil, platformLUKSOptions(a)...)
+		_, err := b.EnrollTPM(context.Background(), &daemon.LUKSEnrollTPMRequest{Device: "/dev/null"})
+		if !errors.Is(err, errSealRefused) {
+			t.Errorf("EnrollTPM error = %v, want the platform TPM's errSealRefused", err)
+		}
+		if errors.Is(err, appbackends.ErrLUKSTPMNoTransport) || errors.Is(err, appbackends.ErrLUKSTPMNotWired) {
+			t.Errorf("EnrollTPM error = %v, want the TPM's refusal, not an unwired handler", err)
+		}
+		if tpm.reached == 0 {
+			t.Error("EnrollTPM never reached the platform TPM")
+		}
+	})
+	t.Run("platform TPM absent", func(t *testing.T) {
+		b := appbackends.NewLUKSBackend(nil, platformLUKSOptions(&app.App{})...)
+		_, err := b.EnrollTPM(context.Background(), &daemon.LUKSEnrollTPMRequest{Device: "/dev/null"})
+		if !errors.Is(err, appbackends.ErrLUKSTPMNotWired) {
+			t.Errorf("EnrollTPM error = %v, want ErrLUKSTPMNotWired", err)
+		}
+	})
 }
+
+var errSealRefused = errors.New("platform tpm refused to seal")
+
+// refusingSealTPM is a platform TPM whose sealing operations all answer
+// errSealRefused. The embedded interface is nil: any other call panics, so
+// the test also proves the LUKS sealer uses only the sealing surface.
+type refusingSealTPM struct {
+	xkmssdk.TrustedPlatformModule
+	reached int
+}
+
+func (f *refusingSealTPM) refuse() error {
+	f.reached++
+	return errSealRefused
+}
+
+func (f *refusingSealTPM) Seal(context.Context, []byte, *xkmssdk.SealOptions) (*xkmssdk.SealedData, error) {
+	return nil, f.refuse()
+}
+
+func (f *refusingSealTPM) Unseal(context.Context, *xkmssdk.SealedData, *xkmssdk.UnsealOptions) ([]byte, error) {
+	return nil, f.refuse()
+}
+
+func (f *refusingSealTPM) PlatformSRKAttributes() (*xkmssdk.KeyAttributes, error) {
+	return nil, f.refuse()
+}
+
+func (f *refusingSealTPM) SSRKAttributes() (*xkmssdk.KeyAttributes, error) {
+	return nil, f.refuse()
+}
+
+func (f *refusingSealTPM) Transport() transport.TPM { return nil }

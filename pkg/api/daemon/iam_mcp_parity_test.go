@@ -198,36 +198,32 @@ func iamRolesScript(ctx context.Context, t *testing.T, c *platformiam.Client) []
 }
 
 func iamGroupsScript(ctx context.Context, t *testing.T, c *platformiam.Client) []proto.Message {
-	ops, err := c.CreateGroup(ctx, &platformv1.CreateIAMGroupRequest{TenantId: "acme", Id: "ops", Name: "Ops", Description: "on call"})
-	require.NoError(t, err)
-	renamed, err := c.UpdateGroup(ctx, &platformv1.UpdateIAMGroupRequest{TenantId: "acme", GroupId: "ops", Description: "on call, nights"})
-	require.NoError(t, err)
-	require.Equal(t, "on call, nights", renamed.GetDescription(), "the update reached the IAM client")
+	// The go-quicbaas v0.16.2 IAM SDK has no groups: the adapter refuses
+	// every group operation as unimplemented, and both transports answer
+	// the same refusal.
+	refusal := func(op string, err error) proto.Message {
+		require.Error(t, err, op)
+		require.Equal(t, codes.Unimplemented, status.Code(err), "%s: %v", op, err)
+		return wrapperspb.String(op + ": " + status.Code(err).String())
+	}
+	_, err := c.CreateGroup(ctx, &platformv1.CreateIAMGroupRequest{TenantId: "acme", Id: "ops", Name: "Ops", Description: "on call"})
+	created := refusal("CreateGroup", err)
+	_, err = c.UpdateGroup(ctx, &platformv1.UpdateIAMGroupRequest{TenantId: "acme", GroupId: "ops", Description: "on call, nights"})
+	updated := refusal("UpdateGroup", err)
+	_, err = c.GetGroup(ctx, "acme", "ops")
+	got := refusal("GetGroup", err)
 	alice, err := c.CreateUser(ctx, &platformv1.CreateIAMUserRequest{TenantId: "acme", Email: "alice@acme.test"})
 	require.NoError(t, err)
-	require.NoError(t, c.AddGroupMember(ctx, "acme", "ops", alice.GetId()))
+	added := refusal("AddGroupMember", c.AddGroupMember(ctx, "acme", "ops", alice.GetId()))
+	removed := refusal("RemoveGroupMember", c.RemoveGroupMember(ctx, "acme", "ops", alice.GetId()))
+	_, _, err = c.ListGroups(ctx, &platformv1.ListIAMGroupsRequest{TenantId: "acme"})
+	listed := refusal("ListGroups", err)
+	deleted := refusal("DeleteGroup", c.DeleteGroup(ctx, "acme", "ops"))
 	member, err := c.GetUser(ctx, "acme", alice.GetId())
 	require.NoError(t, err)
-	require.Equal(t, []string{"ops"}, member.GetGroups(), "the membership reached the IAM client")
-	withMember, err := c.GetGroup(ctx, "acme", "ops")
-	require.NoError(t, err)
-	require.Equal(t, []string{alice.GetId()}, withMember.GetMembers(),
-		"GetGroup answers the group's members, as REST GetGroup does")
-	require.NoError(t, c.RemoveGroupMember(ctx, "acme", "ops", alice.GetId()))
-	removed, err := c.GetUser(ctx, "acme", alice.GetId())
-	require.NoError(t, err)
-	listReq := &platformv1.ListIAMGroupsRequest{TenantId: "acme"}
-	listed, total, err := c.ListGroups(ctx, listReq)
-	require.NoError(t, err)
-	require.NoError(t, c.DeleteGroup(ctx, "acme", "ops"))
-	_, remainingTotal, err := c.ListGroups(ctx, listReq)
-	require.NoError(t, err)
+	require.Empty(t, member.GetGroups(), "no membership reached the IAM client")
 
-	answers := []proto.Message{ops, renamed, member, withMember, removed, wrapperspb.Int64(total), wrapperspb.Int64(remainingTotal)}
-	for _, group := range listed {
-		answers = append(answers, group)
-	}
-	return answers
+	return []proto.Message{created, updated, got, added, removed, listed, deleted, member}
 }
 
 func iamTenantsScript(ctx context.Context, t *testing.T, c *platformiam.Client) []proto.Message {
@@ -370,7 +366,7 @@ func iamErrorCases() map[string]iamErrorCase {
 				return err
 			},
 			tool: "iam_update_group", args: map[string]interface{}{"tenant_id": "acme", "group_id": "nobody", "name": "N"},
-			want: codes.NotFound,
+			want: codes.Unimplemented, // no groups in the v0.16.2 IAM SDK
 		},
 		"users/no tenant": {
 			grpc: func(ctx context.Context, svc *IAMGRPCService) error {
@@ -410,7 +406,7 @@ func iamErrorCases() map[string]iamErrorCase {
 				return err
 			},
 			tool: "iam_get_group", args: map[string]interface{}{"tenant_id": "acme", "group_id": "nobody"},
-			want: codes.NotFound,
+			want: codes.Unimplemented, // no groups in the v0.16.2 IAM SDK
 		},
 		"groups/add to a missing group": {
 			grpc: func(ctx context.Context, svc *IAMGRPCService) error {
@@ -418,7 +414,7 @@ func iamErrorCases() map[string]iamErrorCase {
 				return err
 			},
 			tool: "iam_add_group_member", args: map[string]interface{}{"tenant_id": "acme", "group_id": "nobody", "user_id": "alice"},
-			want: codes.NotFound,
+			want: codes.Unimplemented, // no groups in the v0.16.2 IAM SDK
 		},
 		"groups/no user id": {
 			grpc: func(ctx context.Context, svc *IAMGRPCService) error {

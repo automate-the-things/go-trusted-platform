@@ -73,6 +73,7 @@ func TestStartupTimeout_ExplicitValueSurvivesDefaults(t *testing.T) {
 func TestWaitForReady_ContextEndedIsNotABudgetFailure(t *testing.T) {
 	cfg := TestConfig(t)
 	cfg.SetDefaults()
+	releaseSharedServer()
 	srv, err := NewEmbeddedServer(cfg, logging.DefaultLogger())
 	require.NoError(t, err)
 
@@ -97,6 +98,7 @@ func TestWaitForReady_ContextEndedIsNotABudgetFailure(t *testing.T) {
 func TestWaitForReady_BudgetExpiryNamesTheBudget(t *testing.T) {
 	cfg := TestConfig(t)
 	cfg.StartupTimeout = 20 * time.Millisecond
+	releaseSharedServer()
 	srv, err := NewEmbeddedServer(cfg, logging.DefaultLogger())
 	require.NoError(t, err)
 
@@ -124,6 +126,7 @@ func TestWaitForReady_BudgetExpiryNamesTheBudget(t *testing.T) {
 func TestWaitForReady_AlreadyStartedReturnsWithoutTicking(t *testing.T) {
 	cfg := TestConfig(t)
 	cfg.SetDefaults()
+	releaseSharedServer()
 	srv, err := NewEmbeddedServer(cfg, logging.DefaultLogger())
 	require.NoError(t, err)
 

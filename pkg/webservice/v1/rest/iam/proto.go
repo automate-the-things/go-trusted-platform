@@ -41,7 +41,6 @@ func UserToProto(u *iamsdk.User) *platformv1.IAMUser {
 		Email:       u.Email,
 		Name:        u.DisplayName,
 		Roles:       u.Roles,
-		Groups:      u.Groups,
 		Attributes:  u.Metadata,
 		MfaVerified: len(u.AuthMethods) > 0,
 		CreatedAt:   timestamppb.New(u.CreatedAt),
@@ -74,7 +73,7 @@ func RoleToProto(r *iamsdk.Role) *platformv1.IAMRole {
 // GroupToProto converts a QuicBaaS SDK group to a platform group.
 //
 // Returns nil if the input is nil, enabling safe chaining.
-func GroupToProto(g *iamsdk.Group) *platformv1.IAMGroup {
+func GroupToProto(g *Group) *platformv1.IAMGroup {
 	if g == nil {
 		return nil
 	}

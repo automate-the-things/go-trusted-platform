@@ -18,52 +18,41 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/google/go-tpm/tpm2/transport"
+	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	luks "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/luks"
 )
 
 // These tests cover the thin platform wiring around the canonical go-xkms
 // TPM LUKS sealer (reached through the QuicBaaS SDK). The sealer's own
-// behaviour — handle resolution, token encoding, PCR selection, and the
-// simulator-backed seal/unseal round-trips — is tested upstream in
-// go-xkms/pkg/luks.
+// behaviour — token encoding, PCR selection, and the simulator-backed
+// seal/unseal round-trips — is tested upstream in go-xkms/pkg/luks.
 
-func TestNewLUKSTPMHandler_NilOpener(t *testing.T) {
-	_, err := NewLUKSTPMHandler(nil, nil)
-	if !errors.Is(err, ErrLUKSTPMNoTransport) {
+func TestNewLUKSTPMHandler_NilTPM(t *testing.T) {
+	if _, err := NewLUKSTPMHandler(nil, xkmsLUKSConfig()); !errors.Is(err, ErrLUKSTPMNoTransport) {
 		t.Fatalf("expected ErrLUKSTPMNoTransport, got %v", err)
 	}
 }
 
 func TestNewLUKSTPMHandler_SatisfiesLUKSTPMHandler(t *testing.T) {
-	h, err := NewLUKSTPMHandler(nil, erroringOpener{err: ErrLUKSTPMNoTransport})
+	h, err := NewLUKSTPMHandler(noTPM{}, xkmsLUKSConfig())
 	if err != nil {
 		t.Fatalf("construct handler: %v", err)
 	}
 	var _ LUKSTPMHandler = h
 }
 
-func TestLUKSTPMHandler_OpenFailure_Surfaces(t *testing.T) {
-	h, err := NewLUKSTPMHandler(nil, erroringOpener{err: ErrLUKSTPMNoTransport})
+func TestLUKSTPMHandler_Seal_HandleRefused(t *testing.T) {
+	h, err := NewLUKSTPMHandler(noTPM{}, xkmsLUKSConfig())
 	if err != nil {
 		t.Fatalf("construct handler: %v", err)
 	}
-	if _, _, err = h.Seal(context.Background(), "", []int32{7}); !errors.Is(err, ErrLUKSTPMNoTransport) {
-		t.Fatalf("expected ErrLUKSTPMNoTransport, got %v", err)
-	}
-}
-
-func TestLUKSTPMHandler_Seal_InvalidHandle(t *testing.T) {
-	h, err := NewLUKSTPMHandler(nil, erroringOpener{err: ErrLUKSTPMNoTransport})
-	if err != nil {
-		t.Fatalf("construct handler: %v", err)
-	}
-	if _, _, err = h.Seal(context.Background(), "not-a-number", nil); !errors.Is(err, ErrLUKSTPMInvalidHandle) {
-		t.Fatalf("expected ErrLUKSTPMInvalidHandle, got %v", err)
+	if _, _, err = h.Seal(context.Background(), "0x81000001", nil); !errors.Is(err, ErrLUKSTPMSealFailed) {
+		t.Fatalf("expected ErrLUKSTPMSealFailed, got %v", err)
 	}
 }
 
 func TestLUKSTPMHandler_Unseal_InvalidTokenJSON(t *testing.T) {
-	h, err := NewLUKSTPMHandler(nil, erroringOpener{err: ErrLUKSTPMNoTransport})
+	h, err := NewLUKSTPMHandler(noTPM{}, xkmsLUKSConfig())
 	if err != nil {
 		t.Fatalf("construct handler: %v", err)
 	}
@@ -72,13 +61,16 @@ func TestLUKSTPMHandler_Unseal_InvalidTokenJSON(t *testing.T) {
 	}
 }
 
-// erroringOpener is a TPMOpener stub that short-circuits with the configured
-// error. It lets us exercise the wiring's error surface without a TPM.
-type erroringOpener struct {
-	err error
+func TestDefaultLUKSTPMHandler_Unavailable(t *testing.T) {
+	if _, err := defaultLUKSTPMHandler(nil); !errors.Is(err, ErrLUKSHardwareUnavailable) {
+		t.Fatalf("expected ErrLUKSHardwareUnavailable, got %v", err)
+	}
 }
 
-// Open satisfies the TPMOpener contract.
-func (e erroringOpener) Open(context.Context) (transport.TPMCloser, error) {
-	return nil, e.err
+func xkmsLUKSConfig() luks.TPMSealerConfig { return luks.TPMSealerConfig{} }
+
+// noTPM is a TPMSealUnsealer whose every method panics: the tests above
+// never reach the TPM.
+type noTPM struct {
+	xkmssdk.TrustedPlatformModule
 }

@@ -363,9 +363,6 @@ func testKeyStatus(t *testing.T, ctx context.Context, cmd KMSCommands, prefix st
 
 	t.Run("DisableKey", func(t *testing.T) {
 		result, err := cmd.KeyStatus(testCtx, keyID, 0, false)
-		if requireKeyStatusSDKGap(t, cmd.Name(), err) {
-			return
-		}
 		require.NoError(t, err, "KeyStatus (disable) should succeed")
 		require.NotNil(t, result, "Result should not be nil")
 		assert.Contains(t, result.Status, "DISABLED", "Status should indicate disabled")
@@ -373,35 +370,10 @@ func testKeyStatus(t *testing.T, ctx context.Context, cmd KMSCommands, prefix st
 
 	t.Run("EnableKey", func(t *testing.T) {
 		result, err := cmd.KeyStatus(testCtx, keyID, 0, true)
-		if requireKeyStatusSDKGap(t, cmd.Name(), err) {
-			return
-		}
 		require.NoError(t, err, "KeyStatus (enable) should succeed")
 		require.NotNil(t, result, "Result should not be nil")
 		assert.Contains(t, result.Status, "ENABLED", "Status should indicate enabled")
 	})
-}
-
-// keyStatusSDKGapAdapters are the adapters whose key status update reaches
-// kms.Client.UpdateKeyStatus through the daemon's KMS adapter, which the
-// pinned SDK's embedded transport refuses (helpers.KMSKeyStatusSDKGap).
-var keyStatusSDKGapAdapters = map[string]bool{
-	"gRPC": true,
-	"QUIC": true,
-	"Unix": true,
-}
-
-// requireKeyStatusSDKGap asserts the typed SDK-gap refusal for the adapters in
-// keyStatusSDKGapAdapters and reports whether it did; other adapters return
-// false and keep their own assertions.
-func requireKeyStatusSDKGap(t *testing.T, adapter string, err error) bool {
-	t.Helper()
-	if !keyStatusSDKGapAdapters[adapter] {
-		return false
-	}
-	require.ErrorIs(t, helpers.CLIUpstreamGap("kms key status", helpers.KMSKeyStatusSDKGap, err),
-		helpers.ErrCLIUpstreamGap{}, "%s key status must answer the SDK refusal", adapter)
-	return true
 }
 
 func testKeyAlgorithms(t *testing.T, ctx context.Context, cmd KMSCommands, prefix string) {
@@ -1205,8 +1177,6 @@ func testSecretsRotate(t *testing.T, ctx context.Context, cmd KMSCommands, prefi
 	require.NoError(t, err, "Setup: SecretsStore should succeed")
 	originalVersion := storeResult.Version
 
-	// wantData is what SecretsGet must answer after the rotate: the new data,
-	// or the original data when the CLI's rotate is the declared SDK refusal.
 	wantData := []byte("new-rotated-secret-data")
 
 	t.Run("RotateSecret", func(t *testing.T) {
@@ -1217,14 +1187,6 @@ func testSecretsRotate(t *testing.T, ctx context.Context, cmd KMSCommands, prefi
 		}
 
 		result, err := cmd.SecretsRotate(testCtx, rotateOpts)
-		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
-			wantData = originalData
-			return
-		}
-		if cmd.Name() != "CLI" && helpers.KnownGap(t, cmd.Name(), helpers.MethodSecretsRotate, err) {
-			wantData = originalData
-			return
-		}
 		require.NoError(t, err, "SecretsRotate should succeed")
 		require.NotNil(t, result, "Result should not be nil")
 		assert.Equal(t, originalVersion, result.OldVersion, "OldVersion should match original")
@@ -1234,7 +1196,7 @@ func testSecretsRotate(t *testing.T, ctx context.Context, cmd KMSCommands, prefi
 	t.Run("VerifyRotatedSecret", func(t *testing.T) {
 		result, err := cmd.SecretsGet(testCtx, secretName)
 		require.NoError(t, err, "SecretsGet should succeed")
-		assert.True(t, bytes.Equal(wantData, result.Data), "Secret data should be rotated, or unchanged after a refused rotate")
+		assert.True(t, bytes.Equal(wantData, result.Data), "Secret data should be rotated")
 	})
 
 	t.Run("RotateNonexistentSecretFails", func(t *testing.T) {
@@ -1243,9 +1205,6 @@ func testSecretsRotate(t *testing.T, ctx context.Context, cmd KMSCommands, prefi
 			NewData: []byte("data"),
 		}
 		_, err := cmd.SecretsRotate(testCtx, rotateOpts)
-		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
-			return
-		}
 		require.Error(t, err, "SecretsRotate should fail for nonexistent secret")
 	})
 }
@@ -1263,10 +1222,6 @@ func testSecretsVersions(t *testing.T, ctx context.Context, cmd KMSCommands, pre
 	_, err := cmd.SecretsStore(testCtx, storeOpts)
 	require.NoError(t, err, "Setup: SecretsStore should succeed")
 
-	// rotated is false when the rotation known gap left only version 1;
-	// version 1 comes from the SecretsStore above, so its read always runs.
-	rotated := true
-
 	// Rotate a few times
 	for i := 2; i <= 3; i++ {
 		rotateOpts := SecretsRotateOptions{
@@ -1274,26 +1229,11 @@ func testSecretsVersions(t *testing.T, ctx context.Context, cmd KMSCommands, pre
 			NewData: []byte(fmt.Sprintf("version-%d-data", i)),
 		}
 		_, err := cmd.SecretsRotate(testCtx, rotateOpts)
-		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
-			continue
-		}
-		if cmd.Name() != "CLI" && helpers.KnownGap(t, cmd.Name(), helpers.MethodSecretsRotate, err) {
-			// The version list below needs the rotated versions this known
-			// gap could not create: stop rotating and skip that check only.
-			rotated = false
-			break
-		}
 		require.NoError(t, err, "Setup: SecretsRotate should succeed")
 	}
 
 	t.Run("ListSecretVersions", func(t *testing.T) {
-		if !rotated {
-			return
-		}
 		result, err := cmd.SecretsVersions(testCtx, secretName, SecretsVersionsOptions{Limit: 10})
-		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
-			return
-		}
 		require.NoError(t, err, "SecretsVersions should succeed")
 		require.NotNil(t, result, "Result should not be nil")
 		assert.GreaterOrEqual(t, len(result.Versions), 3, "Should have at least 3 versions")
@@ -1301,9 +1241,6 @@ func testSecretsVersions(t *testing.T, ctx context.Context, cmd KMSCommands, pre
 
 	t.Run("GetSpecificSecretVersion", func(t *testing.T) {
 		result, err := cmd.SecretsVersion(testCtx, secretName, 1)
-		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
-			return
-		}
 		require.NoError(t, err, "SecretsVersion should succeed")
 		require.NotNil(t, result, "Result should not be nil")
 		assert.Equal(t, uint64(1), result.Version, "Version should be 1")
@@ -1331,20 +1268,10 @@ func testSecretsRollback(t *testing.T, ctx context.Context, cmd KMSCommands, pre
 		NewData: []byte("rotated-data"),
 	}
 	_, err = cmd.SecretsRotate(testCtx, rotateOpts)
-	if !helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
-		if cmd.Name() != "CLI" && helpers.KnownGap(t, cmd.Name(), helpers.MethodSecretsRotate, err) {
-			// The rollback checks below need the rotated version this
-			// known gap could not create: stop the rollback group here.
-			return
-		}
-		require.NoError(t, err, "Setup: SecretsRotate should succeed")
-	}
+	require.NoError(t, err, "Setup: SecretsRotate should succeed")
 
 	t.Run("RollbackToVersion1", func(t *testing.T) {
 		result, err := cmd.SecretsRollback(testCtx, secretName, 1)
-		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
-			return
-		}
 		require.NoError(t, err, "SecretsRollback should succeed")
 		require.NotNil(t, result, "Result should not be nil")
 		assert.Greater(t, result.NewVersion, uint64(2), "NewVersion should be > 2 (creates new version)")
@@ -1404,12 +1331,6 @@ func testSecretsStatus(t *testing.T, ctx context.Context, cmd KMSCommands, prefi
 
 	t.Run("DisableSecret", func(t *testing.T) {
 		result, err := cmd.SecretsStatus(testCtx, secretName, false)
-		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
-			return
-		}
-		if cmd.Name() != "CLI" && helpers.KnownGap(t, cmd.Name(), helpers.MethodSecretsUpdateStatus, err) {
-			return
-		}
 		require.NoError(t, err, "SecretsStatus (disable) should succeed")
 		require.NotNil(t, result, "Result should not be nil")
 		assert.Contains(t, result.Status, "DISABLED", "Status should indicate disabled")
@@ -1418,12 +1339,6 @@ func testSecretsStatus(t *testing.T, ctx context.Context, cmd KMSCommands, prefi
 
 	t.Run("EnableSecret", func(t *testing.T) {
 		result, err := cmd.SecretsStatus(testCtx, secretName, true)
-		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
-			return
-		}
-		if cmd.Name() != "CLI" && helpers.KnownGap(t, cmd.Name(), helpers.MethodSecretsUpdateStatus, err) {
-			return
-		}
 		require.NoError(t, err, "SecretsStatus (enable) should succeed")
 		require.NotNil(t, result, "Result should not be nil")
 		assert.Contains(t, result.Status, "ENABLED", "Status should indicate enabled")
@@ -1431,9 +1346,6 @@ func testSecretsStatus(t *testing.T, ctx context.Context, cmd KMSCommands, prefi
 
 	t.Run("StatusNonexistentSecretFails", func(t *testing.T) {
 		_, err := cmd.SecretsStatus(testCtx, prefix+"-nonexistent-status", true)
-		if helpers.RequireCLIRefusal(t, cmd.Name(), err, helpers.ErrCLIUpstreamGap{}) {
-			return
-		}
 		require.Error(t, err, "SecretsStatus should fail for nonexistent secret")
 	})
 }

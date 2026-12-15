@@ -14,6 +14,8 @@
 package app
 
 import (
+	quicbaasauth "github.com/jeremyhahn/go-quicbaas/pkg/auth"
+
 	"context"
 	"crypto"
 	"io"
@@ -235,6 +237,13 @@ func (app *App) ProcessSecrets(ctx context.Context, cfg *SecretsConfig) (*quicba
 	logger := app.Logger.Slog()
 	logger.Info("processing secrets in configuration")
 
+	// Config secrets are resolved by the daemon for the platform, before any
+	// request carries a tenant. The KMS and credential services refuse a
+	// context with no tenant bound (go-quicbaas#1150: the system scope must
+	// be asked for), so bind the system context here; a tenant the caller
+	// already bound is kept.
+	ctx = quicbaasauth.NewSystemContext(ctx)
+
 	registry, err := app.SetupSecretResolvers(ctx, cfg)
 	if err != nil {
 		return nil, ErrSetupSecretResolvers{Cause: err}
@@ -272,8 +281,18 @@ func (app *App) ProcessSecrets(ctx context.Context, cfg *SecretsConfig) (*quicba
 
 // tpmDecrypter implements crypto.Decrypter using the TPM's RSADecrypt method.
 type tpmDecrypter struct {
-	tpm   xkmssdk.TrustedPlatformModule
-	attrs *xkmssdk.KeyAttributes
+	tpm     xkmssdk.TrustedPlatformModule
+	attrs   *xkmssdk.KeyAttributes
+	backend xkmssdk.TPMKeyBackend
+}
+
+// tpmKeyBackend answers the Platform KeyStore's TPM key backend, or nil when
+// the KeyStore is not open. go-xkms v0.49 loads TPM keys through it.
+func (app *App) tpmKeyBackend() xkmssdk.TPMKeyBackend {
+	if app.PlatformKS == nil {
+		return nil
+	}
+	return app.PlatformKS.Backend()
 }
 
 // Public returns the public key associated with the decrypter.
@@ -292,11 +311,7 @@ func (d *tpmDecrypter) Decrypt(_ io.Reader, ciphertext []byte, _ crypto.Decrypte
 	if d.attrs == nil || d.attrs.TPMAttributes == nil {
 		return nil, ErrIDevIDNotConfigured{}
 	}
-	return d.tpm.RSADecrypt(
-		d.attrs.TPMAttributes.Handle,
-		d.attrs.TPMAttributes.Name,
-		ciphertext,
-	)
+	return d.tpm.RSADecrypt(d.attrs, d.backend, ciphertext)
 }
 
 // getIDevIDDecrypter returns a crypto.Decrypter for the IDevID key if available.
@@ -319,8 +334,9 @@ func (app *App) getIDevIDDecrypter(_ context.Context) (crypto.Decrypter, error) 
 
 	// Create TPM-backed decrypter.
 	decrypter := &tpmDecrypter{
-		tpm:   app.TPM,
-		attrs: idevidAttrs,
+		tpm:     app.TPM,
+		attrs:   idevidAttrs,
+		backend: app.tpmKeyBackend(),
 	}
 
 	return decrypter, nil

@@ -34,10 +34,11 @@ import (
 )
 
 // TestAppServices_EmbeddedSDK calls the services over the embedded
-// transport. That transport has no Scheduler or Messaging handlers, and its
-// Cache handlers are keyed by method names the SDK's cache client does not
-// send, so every call answers SERVICE_NOT_CONFIGURED rather than an internal
-// error. ObjectStorage it serves.
+// transport. Since go-quicbaas v0.16.2 that transport dispatches Cache,
+// Scheduler and Messaging to the node's own services, so no call answers
+// SERVICE_NOT_CONFIGURED (Unavailable): each reaches its service, which
+// answers it or refuses the test's unknown job or channel. ObjectStorage
+// round-trips in TestObjectStorage_EmbeddedSDKRoundTrip.
 func TestAppServices_EmbeddedSDK(t *testing.T) {
 	servers := embeddedAppServiceServers(t)
 	for name, c := range appServiceCalls(servers) {
@@ -45,8 +46,7 @@ func TestAppServices_EmbeddedSDK(t *testing.T) {
 			continue // served: TestObjectStorage_EmbeddedSDKRoundTrip
 		}
 		st := status.Convert(c.call(context.Background()))
-		require.Equal(t, codes.Unavailable, st.Code(), "%s: %s", name, st.Message())
-		assert.Equal(t, c.service, notConfiguredServiceName(t, st), name)
+		assert.NotEqual(t, codes.Unavailable, st.Code(), "%s: %s", name, st.Message())
 	}
 }
 

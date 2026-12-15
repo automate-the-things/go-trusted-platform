@@ -98,6 +98,7 @@ func TestContainerAttestorAdapter_NilReceiver(t *testing.T) {
 }
 
 func TestEmbeddedServer_ContainerAttestor(t *testing.T) {
+	releaseSharedServer()
 	server, err := NewEmbeddedServer(TestConfig(t), logging.DefaultLogger())
 	require.NoError(t, err)
 
@@ -116,6 +117,7 @@ func TestEmbeddedServer_ContainerAttestorRegistered(t *testing.T) {
 	cfg := TestConfig(t)
 	logger := logging.DefaultLogger()
 
+	releaseSharedServer()
 	server, err := NewEmbeddedServer(cfg, logger)
 	require.NoError(t, err)
 

@@ -73,6 +73,21 @@ func (f *fakeSecretsClient) Get(_ context.Context, path string, opts ...secretsc
 	return f.secrets[path], nil
 }
 
+func (f *fakeSecretsClient) GetWithBytes(ctx context.Context, path, field string, fn func([]byte) error, opts ...secretsclient.GetOption) error {
+	s, err := f.Get(ctx, path, opts...)
+	if err != nil {
+		return err
+	}
+	if s == nil {
+		return errors.New("fake: secret not found")
+	}
+	v, ok := s.Data[field].(string)
+	if !ok {
+		return errors.New("fake: field not found")
+	}
+	return fn([]byte(v))
+}
+
 func (f *fakeSecretsClient) List(_ context.Context, prefix string) (*secretsclient.ListSecretsResponse, error) {
 	f.listPrefix = prefix
 	if f.err != nil {

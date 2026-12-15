@@ -1192,7 +1192,7 @@ func (c *CLIAdapter) SecretsStatus(ctx context.Context, name string, enabled boo
 	if err != nil {
 		return nil, err
 	}
-	return &SecretsStatusResult{SecretID: status.Name, Status: status.Status}, nil
+	return &SecretsStatusResult{SecretID: status.Name, Status: strings.ToUpper(status.Status)}, nil
 }
 
 // =============================================================================
