@@ -30,7 +30,7 @@ this template implements.
 plane on a host that already runs its own network: edge-01, the VLAN 405
 boot node (`bond0.405`, `192.0.2.1`), serves the rack Raspberry Pi workers
 until the CM4 control plane is proven. The bootstrap config that names it is
-`configs/bootstrap/edge-01-vlan405.example.yaml` (`templates.control-plane`).
+`configs/bootstrap/pi-netboot.example.yaml` (`templates.control-plane`).
 
 It is `default.yaml` made plan-free:
 

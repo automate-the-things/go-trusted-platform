@@ -124,11 +124,11 @@ func stopFabric(t *testing.T, rr *server.BgpServer, vteps ...*server.BgpServer) 
 func startRouteReflector(t *testing.T) (*server.BgpServer, int32) {
 	t.Helper()
 	port := freeLoopbackPort(t)
-	rr := startSpeaker(t, "10.255.0.1", port)
+	rr := startSpeaker(t, "203.0.113.1", port)
 	ctx := context.Background()
 	require.NoError(t, rr.AddPeerGroup(ctx, &api.AddPeerGroupRequest{PeerGroup: &api.PeerGroup{
 		Conf:           &api.PeerGroupConf{PeerGroupName: "fabric", PeerAsn: overlayASN},
-		RouteReflector: &api.RouteReflector{RouteReflectorClient: true, RouteReflectorClusterId: "10.255.0.1"},
+		RouteReflector: &api.RouteReflector{RouteReflectorClient: true, RouteReflectorClusterId: "203.0.113.1"},
 		AfiSafis:       evpnAndRTC(),
 	}}))
 	require.NoError(t, rr.AddDynamicNeighbor(ctx, &api.AddDynamicNeighborRequest{
@@ -311,9 +311,9 @@ func awaitVNI(t *testing.T, vnis <-chan uint32, want uint32, forbidden ...uint32
 //   - B then joins VNI 200 and receives it (RFC 4684 §6 re-evaluation).
 func TestRealGoBGP_RTConstrainFiltersEVPN(t *testing.T) {
 	rr, rrPort := startRouteReflector(t)
-	a := startVTEP(t, "10.0.0.2")
-	b := startVTEP(t, "10.0.0.3")
-	c := startVTEP(t, "10.0.0.4")
+	a := startVTEP(t, "198.51.100.2")
+	b := startVTEP(t, "198.51.100.3")
+	c := startVTEP(t, "198.51.100.4")
 	stopFabric(t, rr, a, b, c)
 
 	bVNIs := receivedVNIs(t, b)
@@ -363,7 +363,7 @@ func probeRR(t *testing.T, source string, rrPort int32) ([]byte, error) {
 // refuses a connection from outside the prefix.
 func TestRealGoBGP_DynamicNeighborsAdmitOnlyTheFabric(t *testing.T) {
 	rr, rrPort := startRouteReflector(t)
-	inside := startVTEP(t, "10.0.0.2")
+	inside := startVTEP(t, "198.51.100.2")
 	stopFabric(t, rr, inside)
 	rrVNIs := receivedVNIs(t, rr)
 

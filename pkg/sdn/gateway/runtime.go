@@ -18,9 +18,13 @@ import (
 	"fmt"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/fhrp"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/anycast"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/edge"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/hostfw"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/nat64"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 	"log/slog"
+	"net/netip"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ct"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/modes"
@@ -180,8 +184,48 @@ type HostRuntime struct {
 	// SPI and the SDK secret store). Nil means a service that references a secret
 	// cannot start.
 	SecretResolver bgp.SecretResolver
+	// AnycastVerdicts reads this gateway's own latest attestation verdict
+	// for the anycast: section (the daemon supplies the platformd SDK
+	// attestation client). Nil fails a transit service with an anycast:
+	// section with ErrRuntimeMissing: no prefix is originated unattested.
+	AnycastVerdicts anycast.VerdictReader
+	// AnycastPlatform is the platformd connection behind AnycastVerdicts;
+	// Close releases it.
+	AnycastPlatform interface{ Close() error }
+	// DHCPAllocator is the control plane's IPAM, reached through the SDK
+	// (the daemon supplies the SDK-backed allocator of the process hosting
+	// the dhcp: section). The dhcp section hands out only what it
+	// allocates: there is no gatewayd-local address store, so nil means
+	// the section cannot start (ErrRuntimeMissing).
+	DHCPAllocator ipam.Allocator
+	// DHCPServer builds the DHCP server the dhcp section runs; nil builds
+	// dhcp.NewCoreDHCPServer (tests inject a fake).
+	DHCPServer DHCPServerFactory
+	// PXEServer builds the boot server the pxe section runs; nil builds
+	// ipxe.NewServer (tests inject a fake).
+	PXEServer PXEServerFactory
+
+	// EdgeVerifier is the control plane's attestation verbs the edge
+	// section admits devices through. No production default: nil fails the
+	// section with ErrRuntimeMissing, since edge admits no device without
+	// the platform's verdict.
+	EdgeVerifier edge.Verifier
+	// InterfaceAddress returns the IPv4 address and prefix a provisioning
+	// section serves from on the named interface; nil reads the kernel's
+	// interface addresses.
+	InterfaceAddress func(name string) (netip.Prefix, error)
 	// Logger receives service lifecycle logs.
 	Logger *slog.Logger
+}
+
+// Close releases the connections the daemon opened for the host runtime.
+func (h *HostRuntime) Close() error {
+	if h == nil || h.AnycastPlatform == nil {
+		return nil
+	}
+	err := h.AnycastPlatform.Close()
+	h.AnycastPlatform = nil
+	return err
 }
 
 // FHRPStateDir is the datapath process's state directory under gatewayd's

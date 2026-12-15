@@ -176,6 +176,11 @@ func (r *ToolRegistry) registerDeviceToolsV2() {
 					"type":        "string",
 					"description": "Hex DICE device identifier (1 to 64 bytes) the registry resolves a DICE-attested node to",
 				},
+				"device_class": map[string]interface{}{
+					"type":        "string",
+					"enum":        []string{"avr", "rp2350", "esp32-c6", "nrf54l15", "stm32h5"},
+					"description": "MCU board family the device enrolls as; omit for a device that is not an MCU",
+				},
 				"golden_fw_hash": map[string]interface{}{
 					"type":        "string",
 					"description": "Hex expected firmware measurement (FWHash, 32 bytes) of the device bound to this profile",
@@ -301,6 +306,11 @@ func (r *ToolRegistry) registerDeviceToolsV2() {
 				"dice_device_id": map[string]interface{}{
 					"type":        "string",
 					"description": "New hex DICE device identifier (1 to 64 bytes); omitted or empty keeps the stored one",
+				},
+				"device_class": map[string]interface{}{
+					"type":        "string",
+					"enum":        []string{"avr", "rp2350", "esp32-c6", "nrf54l15", "stm32h5"},
+					"description": "New MCU board family (avr, rp2350, esp32-c6, nrf54l15, stm32h5); omitted or empty keeps the stored one",
 				},
 				"golden_fw_hash": map[string]interface{}{
 					"type":        "string",
