@@ -818,6 +818,14 @@ func (b *LUKSBackend) ChangePassphrase(ctx context.Context, req *daemon.LUKSChan
 		return err
 	}
 	defer unlock()
+	// go-luks2 ChangeKey keeps the slot's KDF, so under the FIPS keyslot
+	// policy a slot whose KDF or hash the policy refuses is not rotated: the
+	// rotation would write another such keyslot (#28).
+	if luksFIPSActive() {
+		if err := checkLUKSRotationKDF(req.Device, req.Slot); err != nil {
+			return err
+		}
+	}
 	return luks2.ChangeKey(
 		req.Device,
 		[]byte(req.OldPassphrase),

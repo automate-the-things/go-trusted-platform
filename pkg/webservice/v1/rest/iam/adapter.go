@@ -29,6 +29,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"gopkg.in/yaml.v3"
+
+	"github.com/jeremyhahn/go-trusted-platform/internal/iamtransport"
 )
 
 // maxRuleMergeDepth bounds how deep ruleFieldResolver follows nested merge
@@ -307,20 +309,22 @@ func parsePolicyRulesFromYAML(specYAML string) ([]iamsdk.Rule, error) {
 // delegation.
 type QuicBaaSIAMAdapter struct {
 	client iamsdk.Client
-	// support caches SupportsOperation's per-operation answers.
-	support sync.Map
+	// refused holds the operations the backend has refused with a typed
+	// unknown-method or Unimplemented answer (noteUnsupported); no other
+	// answer is cached.
+	refused sync.Map
 	// transport is what the adapter knows of its client's transport for
-	// the backend-dependent operations: set by WithEmbeddedTransport or
-	// read once from the SDK client at construction.
+	// the backend-dependent operations: stated by the daemon
+	// (iamtransport.State) or read once from the SDK client at construction.
 	transport transportSupport
 }
 
 // NewQuicBaaSIAMAdapter wraps the supplied SDK client. Callers should
 // pass quicbaassdk.IAMClient (which is a type alias for iamsdk.Client).
-func NewQuicBaaSIAMAdapter(client quicbaassdk.IAMClient, opts ...AdapterOption) *QuicBaaSIAMAdapter {
+func NewQuicBaaSIAMAdapter(client quicbaassdk.IAMClient) *QuicBaaSIAMAdapter {
 	a := &QuicBaaSIAMAdapter{client: client, transport: detectTransport(client)}
-	for _, opt := range opts {
-		opt(a)
+	if stated, ok := client.(iamtransport.Client); ok {
+		a.client = stated.IAMClient
 	}
 	return a
 }
@@ -695,7 +699,7 @@ func (a *QuicBaaSIAMAdapter) UpdatePolicy(ctx context.Context, tenantID, policyN
 	}
 	p, err := a.client.Policy().Update(ctx, tenantID, policyName, sdkReq)
 	if err != nil {
-		a.noteUnsupported(OpUpdatePolicy, err)
+		a.noteUnsupported(opUpdatePolicy, err)
 		// The pinned embedded transport does not dispatch policy update:
 		// refuse it as 501, never 500. Only a typed unknown-method or
 		// Unimplemented error maps to 501; the error text is never matched,
@@ -723,7 +727,7 @@ func (a *QuicBaaSIAMAdapter) ValidatePolicy(ctx context.Context, tenantID, specY
 	}
 	resp, err := a.client.Policy().Validate(ctx, tenantID, policy)
 	if err != nil {
-		a.noteUnsupported(OpValidatePolicy, err)
+		a.noteUnsupported(opValidatePolicy, err)
 		// The pinned embedded transport does not dispatch validation:
 		// refuse it as 501, never 500 (typed errors only, as in update).
 		if isUnknownMethod(err) || status.Code(err) == codes.Unimplemented {
@@ -770,7 +774,7 @@ func (a *QuicBaaSIAMAdapter) TestPolicy(ctx context.Context, tenantID string, re
 	}
 	resp, err := a.client.Policy().Test(ctx, tenantID, sdkReq)
 	if err != nil {
-		a.noteUnsupported(OpTestPolicy, err)
+		a.noteUnsupported(opTestPolicy, err)
 		return nil, err
 	}
 	return testPolicyResponseFromSDK(resp)
@@ -871,7 +875,7 @@ func (a *QuicBaaSIAMAdapter) UpdateApp(ctx context.Context, tenantID, clientID s
 	}
 	app, err := a.client.App().Update(ctx, tenantID, clientID, req)
 	if err != nil {
-		a.noteUnsupported(OpUpdateApp, err)
+		a.noteUnsupported(opUpdateApp, err)
 		return nil, appOperationUnsupported("app update", err)
 	}
 	return app, nil
@@ -893,7 +897,7 @@ func (a *QuicBaaSIAMAdapter) RotateAppSecret(ctx context.Context, tenantID, clie
 	}
 	resp, err := a.client.App().RotateSecret(ctx, tenantID, clientID)
 	if err != nil {
-		a.noteUnsupported(OpRotateAppSecret, err)
+		a.noteUnsupported(opRotateAppSecret, err)
 		return nil, appOperationUnsupported("app secret rotation", err)
 	}
 	return &RotateSecretResponse{
