@@ -87,6 +87,10 @@ type QEMUOrchestrator struct {
 	// readGPUROM reads a GPU's option ROM. Nil means through sysfs.
 	// Overridable seam for tests.
 	readGPUROM func(path string) ([]byte, error)
+
+	// openGPUConfig opens a GPU's configuration space for its DOE mailbox.
+	// Nil means through sysfs. Overridable seam for tests.
+	openGPUConfig func(path string) (pciConfigSpace, error)
 }
 
 // tpmEmulator is the software TPM a VM boots against; *swtpm.SWTPM
@@ -524,7 +528,7 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 	o.logger.Infof("Created VM instance: %s (profile: %s)", instanceID, profile.Name)
 
 	// The caller gets a copy: the stored instance is what GPU ownership
-	// (assignGPUs), Get and AttestVM read, and an edit to the result must
+	// (assignGPUs) and Get read, and an edit to the result must
 	// not reach it.
 	return cloneInstance(instance), nil
 }
