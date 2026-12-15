@@ -181,16 +181,22 @@ func (s *acSpeakerSlot) GetRIB(ctx context.Context, family bgp.AddressFamily, ri
 	return s.current().GetRIB(ctx, family, rib)
 }
 
-// acCountingRouter counts the owner's withdraws: the owner is the only
-// author of a withdraw, so a withdraw it did not issue shows here as zero.
+// acCountingRouter counts the owner's withdraws, and those the speaker
+// refused: the owner is the only author of a withdraw, so a withdraw it did
+// not issue shows here as zero.
 type acCountingRouter struct {
 	anycast.Router
-	withdraws atomic.Int32
+	withdraws       atomic.Int32
+	failedWithdraws atomic.Int32
 }
 
 func (r *acCountingRouter) Withdraw(ctx context.Context, prefix netip.Prefix) error {
 	r.withdraws.Add(1)
-	return r.Router.Withdraw(ctx, prefix)
+	err := r.Router.Withdraw(ctx, prefix)
+	if err != nil {
+		r.failedWithdraws.Add(1)
+	}
+	return err
 }
 
 // acGateway is one running gateway of the lab.
@@ -387,9 +393,39 @@ func acOriginatedByNeighbor(p *api.Path) bool {
 	return n == 1
 }
 
+// acSession is the upstream's session with one gateway: a session that
+// drops and comes back has a later uptime and one more flop.
+type acSession struct {
+	state  api.PeerState_SessionState
+	uptime time.Time
+	flops  uint32
+}
+
+func (l *acLab) upstreamSession(t *testing.T, g *acGateway) acSession {
+	t.Helper()
+	var got *acSession
+	require.NoError(t, l.upstream.ListPeer(context.Background(), &api.ListPeerRequest{Address: g.spec.address}, func(p *api.Peer) {
+		got = &acSession{
+			state:  p.GetState().GetSessionState(),
+			uptime: p.GetTimers().GetState().GetUptime().AsTime(),
+			flops:  p.GetState().GetFlops(),
+		}
+	}))
+	require.NotNil(t, got, "the upstream has no peer %s", g.spec.address)
+	return *got
+}
+
 // awaitAnnouncers waits up to bound until the upstream holds the prefix
 // from exactly the given gateways.
 func (l *acLab) awaitAnnouncers(t *testing.T, bound time.Duration, want ...*acGateway) {
+	t.Helper()
+	l.awaitAnnouncersWhile(t, bound, nil, want...)
+}
+
+// awaitAnnouncersWhile is awaitAnnouncers that also runs each on every
+// poll, so a condition that must hold while the upstream converges is
+// asserted throughout.
+func (l *acLab) awaitAnnouncersWhile(t *testing.T, bound time.Duration, each func(), want ...*acGateway) {
 	t.Helper()
 	wantSet := map[string]bool{}
 	for _, g := range want {
@@ -397,6 +433,9 @@ func (l *acLab) awaitAnnouncers(t *testing.T, bound time.Duration, want ...*acGa
 	}
 	deadline := time.Now().Add(bound)
 	for {
+		if each != nil {
+			each()
+		}
 		got := l.announcers(t)
 		if acSameSet(got, wantSet) {
 			return
@@ -463,9 +502,24 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 		notAfter := time.Now().Add(time.Second)
 		permits.set(acSignPermit(priv, notAfter))
 		lab.holdAnnouncers(t, time.Until(notAfter)-2*acInterval, lab.a)
-		lab.awaitAnnouncers(t, time.Until(notAfter)+acWithdrawBound, lab.b)
-		require.False(t, time.Now().Before(notAfter), "withdrawn before the permit expired")
-		require.Equal(t, "announce permit has expired", lab.a.owner.Status().LastReason)
+
+		// The route leaves the upstream by a's withdrawal, not by its
+		// session dropping: the session stays up throughout.
+		session := lab.upstreamSession(t, lab.a)
+		require.Equal(t, api.PeerState_SESSION_STATE_ESTABLISHED, session.state)
+		sessionKept := func() {
+			require.Equal(t, session, lab.upstreamSession(t, lab.a), "the upstream's session with gateway a dropped")
+		}
+		lab.awaitAnnouncersWhile(t, time.Until(notAfter)+acWithdrawBound, sessionKept, lab.b)
+		require.Eventually(t, func() bool { return !lab.a.owner.Status().Announced }, time.Second, acPoll,
+			"gateway a's owner still holds the prefix announced")
+		st := lab.a.owner.Status()
+		require.False(t, st.WithdrawnAt.Before(notAfter), "withdrawn before the permit expired")
+		require.Equal(t, "announce permit has expired", st.LastReason)
+		require.Equal(t, int32(1), lab.a.router.withdraws.Load(), "gateway a did not withdraw exactly once")
+		require.Zero(t, lab.a.router.failedWithdraws.Load(), "gateway a's withdrawal failed")
+		lab.holdAnnouncers(t, 5*acInterval, lab.b)
+		sessionKept()
 	})
 
 	t.Run("the last announcer keeps announcing", func(t *testing.T) {
