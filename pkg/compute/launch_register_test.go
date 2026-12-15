@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
@@ -89,7 +90,7 @@ func TestCreateWithSpec_NoGPUNoLaunchEvent(t *testing.T) {
 func TestCreateWithSpec_LaunchRegisterRefusalRefusesUnit(t *testing.T) {
 	orch := newGPUOrchestrator(t, gpuDevice("0000:01:00.0"))
 	register := &failingLaunchRegister{memoryLaunchRegister: newMemoryLaunchRegister()}
-	orch.SetLaunchRegister(register)
+	orch.launchRegister = register
 
 	inst, err := orch.CreateWithSpec(context.Background(), &entities.DeviceProfile{Name: "vm"}, VMSpec{GPUs: []string{"01:00.0"}})
 
@@ -99,10 +100,17 @@ func TestCreateWithSpec_LaunchRegisterRefusalRefusesUnit(t *testing.T) {
 	assert.Len(t, register.released, 1)
 }
 
+// TestLaunchRegister_NoPublicSetter proves the launch-register backend is
+// internal: the compute API has no method that replaces it.
+func TestLaunchRegister_NoPublicSetter(t *testing.T) {
+	_, ok := reflect.TypeOf(&QEMUOrchestrator{}).MethodByName("SetLaunchRegister")
+	assert.False(t, ok, "the launch-register backend is not replaceable through the compute API")
+}
+
 func TestLaunchRecord_ReleasedOnDelete(t *testing.T) {
 	orch := newGPUOrchestrator(t, gpuDevice("0000:01:00.0"))
 	register := newMemoryLaunchRegister()
-	orch.SetLaunchRegister(register)
+	orch.launchRegister = register
 	inst, err := orch.CreateWithSpec(context.Background(), &entities.DeviceProfile{Name: "vm"}, VMSpec{GPUs: []string{"01:00.0"}})
 	require.NoError(t, err)
 

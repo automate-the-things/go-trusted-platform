@@ -78,7 +78,7 @@ type QEMUOrchestrator struct {
 
 	// launchRegister records units' launch measurements (the GPU
 	// inventory). Defaults to the orchestrator's in-memory register.
-	launchRegister LaunchRegister
+	launchRegister launchRegisterBackend
 
 	// gpuSysfsRoot is where GPU inventories are read from. Empty means
 	// /sys. Overridable seam for tests.
