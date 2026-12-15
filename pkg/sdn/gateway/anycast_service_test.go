@@ -138,6 +138,25 @@ func TestGatewayConfig_AnycastNeedsBGP(t *testing.T) {
 	assert.Contains(t, invalid.Reason, "origin AS 64500")
 }
 
+
+func TestGatewayConfig_AnycastRefusesOverlappingStaticAnnounce(t *testing.T) {
+	cfg := &GatewayConfig{Enabled: true, ID: "gw", Anycast: validAnycast()}
+	prefix := netip.MustParsePrefix(cfg.Anycast.Prefix)
+	cfg.BGP = &bgp.BGPConfig{RouterID: netip.MustParseAddr("192.0.2.1"), ASN: 64500}
+
+	covering := netip.PrefixFrom(prefix.Addr(), prefix.Bits()-1).Masked().String()
+	moreSpecific := netip.PrefixFrom(prefix.Addr(), prefix.Bits()+1).String()
+	for _, static := range []string{prefix.String(), covering, moreSpecific} {
+		cfg.BGP.Announce = &bgp.AnnounceConfig{IPv4Prefixes: []string{"198.51.100.0/24", static}}
+		var invalid *ErrAnycastConfigInvalid
+		require.ErrorAs(t, cfg.Validate(), &invalid, "static %s", static)
+		assert.Contains(t, invalid.Reason, "overlaps the anycast prefix")
+	}
+
+	cfg.BGP.Announce = &bgp.AnnounceConfig{IPv4Prefixes: []string{"198.51.100.0/24"}}
+	require.NoError(t, cfg.Validate(), "a disjoint static prefix passes")
+}
+
 func TestBuildTransit_AnycastWithoutVerdictsRefused(t *testing.T) {
 	g := &Gateway{config: &GatewayConfig{BGP: &bgp.BGPConfig{}, Anycast: validAnycast()}}
 	_, err := buildTransit(g)

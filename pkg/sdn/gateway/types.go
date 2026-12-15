@@ -1632,6 +1632,9 @@ func (c *GatewayConfig) Validate() error {
 		if _, err := c.Anycast.originatorConfig(c.BGP.ASN); err != nil {
 			return err
 		}
+		if err := c.Anycast.checkStaticAnnounce(c.BGP.Announce); err != nil {
+			return err
+		}
 	}
 	if c.ManagementVPN != nil {
 		if err := c.ManagementVPN.Validate(); err != nil {

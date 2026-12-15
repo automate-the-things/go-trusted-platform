@@ -223,6 +223,34 @@ func (c *AnycastConfig) originASN(localASN uint32) uint32 {
 // roaAuthorizes reports whether the ROA roa over roaPrefix makes prefix
 // RPKI-valid from origin: it covers prefix, its max-length reaches prefix's
 // length and it names origin. A zero origin (no ASN known yet) matches any.
+// checkStaticAnnounce refuses a bgp: announce prefix that overlaps the
+// anycast prefix: the speaker originates its announce prefixes when it
+// starts, whatever the anycast owner's gates say, so an equal, covering or
+// more specific static prefix would keep the anycast route (or part of
+// it) in BGP while the owner withdraws it.
+func (c *AnycastConfig) checkStaticAnnounce(announce *bgp.AnnounceConfig) error {
+	if announce == nil {
+		return nil
+	}
+	prefix, err := netip.ParsePrefix(c.Prefix)
+	if err != nil {
+		return &ErrAnycastConfigInvalid{Reason: fmt.Sprintf("prefix %q: %v", c.Prefix, err)}
+	}
+	prefix = prefix.Masked()
+	for _, list := range [][]string{announce.IPv4Prefixes, announce.IPv6Prefixes} {
+		for _, p := range list {
+			static, err := netip.ParsePrefix(p)
+			if err != nil {
+				continue // the bgp: section's own validation reports it
+			}
+			if static.Overlaps(prefix) {
+				return &ErrAnycastConfigInvalid{Reason: fmt.Sprintf("bgp: announce prefix %s overlaps the anycast prefix %s; only the anycast owner may originate it", p, prefix)}
+			}
+		}
+	}
+	return nil
+}
+
 func roaAuthorizes(roaPrefix netip.Prefix, roa AnycastROAConfig, prefix netip.Prefix, origin uint32) bool {
 	if roaPrefix.Addr().Is4() != prefix.Addr().Is4() || roaPrefix.Bits() > prefix.Bits() || !roaPrefix.Contains(prefix.Addr()) {
 		return false
