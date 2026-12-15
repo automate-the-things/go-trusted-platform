@@ -32,6 +32,19 @@ for (const f of FORBIDDEN) {
   assert.ok(!port.includes(f), `device-idevid-port.spec.ts does not use ${f}`);
 }
 
+// #3099: the page's list-error toast is gone 5 s after it shows
+// (web/src/hooks/use-toast.ts), so the spec counts the toasts the page
+// renders instead of looking for one on screen after other awaits.
+assert.ok(
+  !/getByText\(\s*['"]Failed to fetch IDevID certificates/.test(port),
+  'device-idevid-port.spec.ts does not look for the transient list-error toast on screen',
+);
+assert.ok(port.includes('addInitScript('), 'device-idevid-port.spec.ts observes the list-error toasts the page renders');
+assert.ok(
+  port.includes('expect.poll(() => listErrorToasts(page)).toBeGreaterThan(toastsBefore)'),
+  'device-idevid-port.spec.ts asserts a failed list read rendered a new toast',
+);
+
 // Every test title of the mocked `Device IDevID` describe
 // (web/e2e/devices.spec.ts), once each.
 const MOCKED: string[] = [

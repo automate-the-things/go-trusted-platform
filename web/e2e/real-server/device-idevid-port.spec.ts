@@ -45,12 +45,54 @@ function rowsOf(answer: ListAnswer): number {
   return answer.ok && Array.isArray(answer.body?.idevids) ? (answer.body.idevids as unknown[]).length : 0;
 }
 
-/** Asserts what the page renders for the list answer the server gave. */
-async function expectListState(page: Page, answer: ListAnswer): Promise<void> {
+/** The toast the page shows when its list read fails. */
+const LIST_ERROR_TOAST = 'Failed to fetch IDevID certificates';
+
+const observed = new WeakSet<Page>();
+
+/**
+ * Counts, in the page, every toast it renders carrying LIST_ERROR_TOAST
+ * (#3099). The page dismisses a toast 5 s after it shows it
+ * (web/src/hooks/use-toast.ts), so a check that looks for the toast after
+ * other awaits misses it whenever the runner stalls past those 5 s: the
+ * merge-queue flake of "should validate subject is required". The observer
+ * records the toast when React mounts it, however late the check runs.
+ * Installed once per page; it runs again on every document the page loads,
+ * from a count of 0.
+ */
+async function observeListErrorToasts(page: Page): Promise<void> {
+  if (observed.has(page)) return;
+  observed.add(page);
+  await page.addInitScript((text: string) => {
+    const w = window as unknown as { __idevidListErrorToasts: number };
+    w.__idevidListErrorToasts = 0;
+    new MutationObserver((records) => {
+      for (const r of records) {
+        for (const n of Array.from(r.addedNodes)) {
+          if (n.textContent?.includes(text)) w.__idevidListErrorToasts += 1;
+        }
+      }
+    }).observe(document, { childList: true, subtree: true });
+  }, LIST_ERROR_TOAST);
+}
+
+/** How many list-error toasts the page has rendered since it loaded. */
+async function listErrorToasts(page: Page): Promise<number> {
+  return page.evaluate(
+    () => (window as unknown as { __idevidListErrorToasts?: number }).__idevidListErrorToasts ?? -1,
+  );
+}
+
+/**
+ * Asserts what the page renders for the list answer the server gave.
+ * `toastsBefore` is the list-error toast count before the read was sent.
+ */
+async function expectListState(page: Page, answer: ListAnswer, toastsBefore: number): Promise<void> {
   await expect(page.getByText('Loading certificates...')).toBeHidden();
   if (!answer.ok) {
-    // The page throws on !response.ok and toasts its own message.
-    await expect(page.getByText('Failed to fetch IDevID certificates').first()).toBeVisible();
+    // The page throws on !response.ok and toasts its own message: one more
+    // toast than before the read, whether or not it is still on screen.
+    await expect.poll(() => listErrorToasts(page)).toBeGreaterThan(toastsBefore);
   }
   const rows = rowsOf(answer);
   if (rows === 0) {
@@ -62,6 +104,7 @@ async function expectListState(page: Page, answer: ListAnswer): Promise<void> {
 
 /** Opens the IDevID page, reads the two answers the page got, asserts the state it renders. */
 async function openIDevID(page: Page): Promise<ListAnswer> {
+  await observeListErrorToasts(page);
   const listP = page.waitForResponse((r) => isGet(r, LIST_PATH));
   const expiringP = page.waitForResponse((r) => isGet(r, EXPIRING_PATH));
   await page.goto('/devices/idevid');
@@ -78,7 +121,8 @@ async function openIDevID(page: Page): Promise<ListAnswer> {
     await expect(banner).toBeHidden();
   }
 
-  await expectListState(page, answer);
+  // The document is new: its count started at 0.
+  await expectListState(page, answer, 0);
   return answer;
 }
 
@@ -140,11 +184,12 @@ test.describe('Device IDevID, real server', () => {
     test('should allow typing in search field', async ({ adminPage: page }) => {
       await openIDevID(page);
       // A filter change makes the page read the list again; it renders that answer.
+      const before = await listErrorToasts(page);
       const again = page.waitForResponse((r) => isGet(r, LIST_PATH));
       await page.getByPlaceholder('Search certificates...').fill('e2e-idev-search');
       const res = await again;
       await expect(page.getByPlaceholder('Search certificates...')).toHaveValue('e2e-idev-search');
-      await expectListState(page, { ok: res.ok(), status: res.status(), body: await jsonOf(res) });
+      await expectListState(page, { ok: res.ok(), status: res.status(), body: await jsonOf(res) }, before);
     });
 
     test('should open status filter dropdown', async ({ adminPage: page }) => {
@@ -166,11 +211,12 @@ test.describe('Device IDevID, real server', () => {
     test('should show clear filters button when filter is applied', async ({ adminPage: page }) => {
       await openIDevID(page);
       await expect(page.getByRole('button', { name: 'Clear filters' })).toHaveCount(0);
+      const before = await listErrorToasts(page);
       const again = page.waitForResponse((r) => isGet(r, LIST_PATH));
       await filterSelect(page, 'status').click();
       await page.getByRole('option', { name: 'Active', exact: true }).click();
       const res = await again;
-      await expectListState(page, { ok: res.ok(), status: res.status(), body: await jsonOf(res) });
+      await expectListState(page, { ok: res.ok(), status: res.status(), body: await jsonOf(res) }, before);
       await expect(filterSelect(page, 'status')).toHaveText(/Active/);
       await page.getByRole('button', { name: 'Clear filters' }).click();
       await expect(page.getByRole('button', { name: 'Clear filters' })).toHaveCount(0);
