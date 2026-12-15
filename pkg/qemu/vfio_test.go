@@ -23,15 +23,15 @@ import (
 )
 
 func TestNormalizePCIAddress(t *testing.T) {
-	for in, want := range map[string]string{
-		"0000:01:00.0":   "0000:01:00.0",
-		"01:00.0":        "0000:01:00.0",
-		"0000:3B:00.1":   "0000:3b:00.1",
-		" 0001:af:1f.7 ": "0001:af:1f.7",
+	for _, tc := range []struct{ in, want string }{
+		{in: "0000:01:00.0", want: "0000:01:00.0"},
+		{in: "01:00.0", want: "0000:01:00.0"},
+		{in: "0000:3B:00.1", want: "0000:3b:00.1"},
+		{in: " 0001:af:1f.7 ", want: "0001:af:1f.7"},
 	} {
-		got, err := NormalizePCIAddress(in)
-		require.NoError(t, err, in)
-		assert.Equal(t, want, got, in)
+		got, err := NormalizePCIAddress(tc.in)
+		require.NoError(t, err, tc.in)
+		assert.Equal(t, tc.want, got, tc.in)
 	}
 	for _, bad := range []string{"", "01:00", "0000:01:00.8", "zz:00.0", "0000:01:20.0", "/dev/vfio/1"} {
 		_, err := NormalizePCIAddress(bad)
