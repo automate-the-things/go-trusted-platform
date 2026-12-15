@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/fhrp"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/anycast"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/edge"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/hostfw"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/nat64"
@@ -183,6 +184,11 @@ type HostRuntime struct {
 	// SPI and the SDK secret store). Nil means a service that references a secret
 	// cannot start.
 	SecretResolver bgp.SecretResolver
+	// AnycastVerdicts reads this gateway's own latest attestation verdict
+	// for the anycast: section (the daemon supplies the platformd SDK
+	// attestation client). Nil fails a transit service with an anycast:
+	// section with ErrRuntimeMissing: no prefix is originated unattested.
+	AnycastVerdicts anycast.VerdictReader
 	// DHCPAllocator is the control plane's IPAM, reached through the SDK
 	// (the daemon supplies the SDK-backed allocator of the process hosting
 	// the dhcp: section). The dhcp section hands out only what it
