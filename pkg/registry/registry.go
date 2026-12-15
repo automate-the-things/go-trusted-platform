@@ -774,8 +774,9 @@ func (r *Registry) List(ctx context.Context, opts RegistryListOptions) ([]*Image
 }
 
 // VerifyClient verifies a client's attestation evidence: the quote's
-// signature under the AIK, its freshness (a nonce from IssueNonce, used once,
-// and QuoteMaxAge) and its PCRs (the digest the quote signs, then
+// signature under the AIK, its freshness (a nonce from IssueNonce that the
+// quote signs, used once, within challengeLifetime: the smaller of
+// NonceValidityDuration and QuoteMaxAge) and its PCRs (the digest the quote signs, then
 // RequiredPCRs). Any failure refuses; only a verified client gets a session.
 func (r *Registry) VerifyClient(ctx context.Context, attestation *AttestationEvidence) error {
 	if err := r.checkState(); err != nil {
@@ -827,11 +828,6 @@ func (r *Registry) VerifyClient(ctx context.Context, attestation *AttestationEvi
 	}
 	if err := vm.VerifyQuoteNonce(attestation.Quote, attestation.Nonce); err != nil {
 		return ErrInvalidQuote{Reason: "quote nonce", Cause: fmt.Errorf("client %s: quote nonce: %w", attestation.ClientID, err)}
-	}
-	if r.config.Attestation.QuoteMaxAge > 0 {
-		if r.now().Sub(attestation.Timestamp) > r.config.Attestation.QuoteMaxAge {
-			return ErrInvalidQuote{Reason: "quote has expired"}
-		}
 	}
 
 	// PCRs: every reported value has the SHA-256 bank's fixed width, so
@@ -889,8 +885,8 @@ func (r *Registry) VerifyClient(ctx context.Context, attestation *AttestationEvi
 }
 
 // IssueNonce returns a fresh random challenge for a client's TPM quote. The
-// nonce is valid for the configured NonceValidityDuration and is accepted by
-// VerifyClient once.
+// nonce is valid for challengeLifetime (NonceValidityDuration capped at
+// QuoteMaxAge) and is accepted by VerifyClient once.
 func (r *Registry) IssueNonce(ctx context.Context) ([]byte, error) {
 	if err := r.checkState(); err != nil {
 		return nil, err
@@ -910,8 +906,23 @@ func (r *Registry) IssueNonce(ctx context.Context) ([]byte, error) {
 			delete(r.nonces, k)
 		}
 	}
-	r.nonces[string(nonce)] = now.Add(r.config.Attestation.NonceValidityDuration)
+	r.nonces[string(nonce)] = now.Add(r.challengeLifetime())
 	return nonce, nil
+}
+
+
+// challengeLifetime is how long a nonce IssueNonce hands out stays
+// acceptable: NonceValidityDuration, capped at QuoteMaxAge. The quote signs
+// the nonce in its extraData and the registry records when it issued it, so
+// a quote accepted against an unexpired nonce is no older than this
+// lifetime. That is the quote-age bound; the evidence's own Timestamp is
+// unsigned and is not used for it.
+func (r *Registry) challengeLifetime() time.Duration {
+	lifetime := r.config.Attestation.NonceValidityDuration
+	if maxAge := r.config.Attestation.QuoteMaxAge; maxAge > 0 && maxAge < lifetime {
+		lifetime = maxAge
+	}
+	return lifetime
 }
 
 // consumeNonce accepts a nonce IssueNonce handed out that has not expired and

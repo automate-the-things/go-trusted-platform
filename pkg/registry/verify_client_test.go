@@ -207,9 +207,6 @@ func TestVerifyClientRefusals(t *testing.T) {
 			ev.Quote = testQuote(other, ev.PCRs)
 			ev.Signature = q.sign(t, ev.Quote)
 		}},
-		{name: "quote too old", spoil: func(_ *testing.T, reg *Registry, _ *testQuoter, ev *AttestationEvidence) {
-			ev.Timestamp = reg.now().Add(-time.Hour)
-		}},
 		{name: "reported PCRs differ from the quoted ones", spoil: func(_ *testing.T, _ *Registry, _ *testQuoter, ev *AttestationEvidence) {
 			ev.PCRs = map[int][]byte{7: otherPCR7[:]}
 		}},
@@ -335,6 +332,36 @@ func TestVerifyClientRefusesShiftedPCRBoundaries(t *testing.T) {
 				t.Fatal("refused client got a session")
 			}
 		})
+	}
+}
+
+
+// TestVerifyClientQuoteMaxAgeCapsTheChallenge: with nonce_validity_duration
+// above quote_max_age, a quote answered past quote_max_age is refused even
+// though the nonce alone would still be valid and the unsigned evidence
+// timestamp claims it is new (#3233).
+func TestVerifyClientQuoteMaxAgeCapsTheChallenge(t *testing.T) {
+	reg := attestingRegistry(t, nil)
+	reg.config.Attestation.NonceValidityDuration = 10 * time.Minute
+	reg.config.Attestation.QuoteMaxAge = time.Minute
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	current := start
+	reg.now = func() time.Time { return current }
+	q := newTestQuoter(t)
+	pcrs := map[int][]byte{7: testPCR7[:]}
+
+	ev := q.evidence(t, reg, "client-1", pcrs)
+	current = start.Add(2 * time.Minute)
+	ev.Timestamp = current
+	var target ErrInvalidQuote
+	if err := reg.VerifyClient(context.Background(), ev); !errors.As(err, &target) {
+		t.Fatalf("VerifyClient past quote_max_age = %v, want ErrInvalidQuote", err)
+	}
+
+	ev = q.evidence(t, reg, "client-1", pcrs)
+	current = current.Add(time.Minute)
+	if err := reg.VerifyClient(context.Background(), ev); err != nil {
+		t.Fatalf("VerifyClient at exactly quote_max_age: %v", err)
 	}
 }
 
