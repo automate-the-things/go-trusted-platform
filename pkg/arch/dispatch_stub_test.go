@@ -387,7 +387,6 @@ func TestStubExceptions_WellFormed(t *testing.T) {
 	}
 }
 
-
 // A binary built with -tags walks exactly that set; the Makefile is not read.
 func TestResolveServedTags_BinaryTags(t *testing.T) {
 	tags, err := resolveServedTags(
