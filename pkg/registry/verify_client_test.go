@@ -260,6 +260,51 @@ func TestVerifyClientRefusesAReplayedQuote(t *testing.T) {
 	}
 }
 
+
+// TestVerifyClientRejectedQuoteKeepsTheChallenge: evidence naming a nonce its
+// quote does not sign is refused without consuming that nonce, so the
+// legitimate answer to the challenge still verifies (#3233).
+func TestVerifyClientRejectedQuoteKeepsTheChallenge(t *testing.T) {
+	reg := attestingRegistry(t, nil)
+	q := newTestQuoter(t)
+	pcrs := map[int][]byte{7: testPCR7[:]}
+	legit := q.evidence(t, reg, "client-1", pcrs)
+
+	other, err := reg.IssueNonce(context.Background())
+	if err != nil {
+		t.Fatalf("IssueNonce: %v", err)
+	}
+	forged := *legit
+	forged.Quote = testQuote(other, pcrs)
+	forged.Signature = q.sign(t, forged.Quote)
+	var target ErrInvalidQuote
+	if err := reg.VerifyClient(context.Background(), &forged); !errors.As(err, &target) {
+		t.Fatalf("mismatched-nonce VerifyClient = %v, want ErrInvalidQuote", err)
+	}
+	if err := reg.VerifyClient(context.Background(), legit); err != nil {
+		t.Fatalf("legitimate VerifyClient after a rejected quote: %v", err)
+	}
+}
+
+// TestVerifyClientFailedCheckKeepsTheChallenge: a quote refused on its PCRs
+// leaves the challenge outstanding; the nonce is consumed only on success.
+func TestVerifyClientFailedCheckKeepsTheChallenge(t *testing.T) {
+	reg := attestingRegistry(t, nil)
+	q := newTestQuoter(t)
+	ev := q.evidence(t, reg, "client-1", map[int][]byte{7: testPCR7[:]})
+	ev.PCRs = map[int][]byte{7: otherPCR7[:]}
+	var target ErrInvalidQuote
+	if err := reg.VerifyClient(context.Background(), ev); !errors.As(err, &target) {
+		t.Fatalf("VerifyClient = %v, want ErrInvalidQuote", err)
+	}
+	reg.nonceMu.Lock()
+	_, outstanding := reg.nonces[string(ev.Nonce)]
+	reg.nonceMu.Unlock()
+	if !outstanding {
+		t.Fatal("a refused quote consumed its challenge")
+	}
+}
+
 func TestIssueNonceIsRandomAndRefusedAfterClose(t *testing.T) {
 	reg := attestingRegistry(t, nil)
 	a, err := reg.IssueNonce(context.Background())

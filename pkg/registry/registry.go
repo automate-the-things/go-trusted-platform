@@ -819,10 +819,11 @@ func (r *Registry) VerifyClient(ctx context.Context, attestation *AttestationEvi
 		return ErrInvalidQuote{Reason: "quote signature", Cause: fmt.Errorf("client %s: quote signature: %w", attestation.ClientID, err)}
 	}
 
-	// Freshness: the quote carries a nonce this registry issued, still
-	// unexpired and never used before, and is younger than QuoteMaxAge.
-	if err := r.consumeNonce(attestation.Nonce); err != nil {
-		return err
+	// Freshness: the signed quote's extraData is the evidence nonce. This is
+	// checked before the registry's challenge table is touched, so a quote
+	// that does not sign a challenge cannot consume it.
+	if len(attestation.Nonce) == 0 {
+		return ErrInvalidQuote{Reason: "evidence carries no nonce"}
 	}
 	if err := vm.VerifyQuoteNonce(attestation.Quote, attestation.Nonce); err != nil {
 		return ErrInvalidQuote{Reason: "quote nonce", Cause: fmt.Errorf("client %s: quote nonce: %w", attestation.ClientID, err)}
@@ -854,6 +855,13 @@ func (r *Registry) VerifyClient(ctx context.Context, attestation *AttestationEvi
 				Actual:   actualValue,
 			}
 		}
+	}
+
+	// Every evidence check passed: consume the challenge (issued by this
+	// registry, unexpired, never used before) atomically, then create the
+	// session. A concurrent verification of the same nonce loses here.
+	if err := r.consumeNonce(attestation.Nonce); err != nil {
+		return err
 	}
 
 	// Cache the session
