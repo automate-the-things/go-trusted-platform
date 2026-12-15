@@ -2,9 +2,12 @@ package backends
 
 import (
 	"context"
+	"crypto/fips140"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/google/go-tpm-tools/simulator"
@@ -216,6 +219,7 @@ func enrolRoundTrip(t *testing.T, ctx context.Context) *roundTripEnrolment {
 }
 
 func TestLUKSTPMBootRoundTrip_InitrdUnsealsWhatEnrolmentSealed(t *testing.T) {
+	skipIfFIPSOnlyXKMSUnsealSession(t)
 	ctx := context.Background()
 	e := enrolRoundTrip(t, ctx)
 	strategy, volume, header, raw := e.strategy, e.volume, e.header, e.raw
@@ -237,9 +241,53 @@ func TestLUKSTPMBootRoundTrip_InitrdUnsealsWhatEnrolmentSealed(t *testing.T) {
 	}
 }
 
+// skipIfFIPSOnlyXKMSUnsealSession skips the round-trip tests that unseal
+// (InitrdUnsealsWhatEnrolmentSealed, ChangedPCRRefusesTheUnseal,
+// StaleTokenSlotIsRefused) under GODEBUG=fips140=only. go-xkms TPMSealer.UnsealPassphrase authorizes Unseal
+// with an unsalted, unbound PCR policy session, so the session HMAC key is
+// zero bytes and crypto/hmac panics in FIPS-only mode (#1979, the cause
+// pkg/api/daemon skips ActivateCredential for). The session is opened inside
+// go-xkms; nothing in this repository can choose a salted one. The go-xkms
+// fix drops this skip.
+func skipIfFIPSOnlyXKMSUnsealSession(t *testing.T) {
+	t.Helper()
+	if fips140.Enforced() {
+		t.Skip("#1979: go-xkms UnsealPassphrase uses an unsalted policy session (zero-length HMAC key), which panics under fips140=only")
+	}
+}
+
+// TestLUKSTPMBootRoundTrip_ZeroKeyUnsealSessionPanicsUnderFIPSOnly pins the
+// cause of the #1979 skip above: under GODEBUG=fips140=only the initrd's
+// unseal of the token enrolment sealed panics in crypto/hmac. It runs only in
+// FIPS-only mode. When go-xkms salts its unseal session the unseal stops
+// panicking and this test fails, telling the reader to drop
+// skipIfFIPSOnlyXKMSUnsealSession and this test.
+func TestLUKSTPMBootRoundTrip_ZeroKeyUnsealSessionPanicsUnderFIPSOnly(t *testing.T) {
+	if !fips140.Enforced() {
+		t.Skip("#1979: the zero-length session HMAC key panics only under GODEBUG=fips140=only")
+	}
+	ctx := context.Background()
+	e := enrolRoundTrip(t, ctx)
+
+	recovered := func() (r any) {
+		defer func() { r = recover() }()
+		_ = e.strategy.Unlock(ctx, e.volume)
+		return nil
+	}()
+
+	if recovered == nil {
+		t.Fatal("#1979: the TPM token unseal no longer panics under fips140=only; go-xkms now salts its unseal session, " +
+			"so drop skipIfFIPSOnlyXKMSUnsealSession and this test")
+	}
+	if msg := fmt.Sprint(recovered); !strings.Contains(msg, "shorter than 112 bits") {
+		t.Fatalf("the panic is not crypto/hmac refusing the zero-length session key: %s", msg)
+	}
+}
+
 // TestLUKSTPMBootRoundTrip_ChangedPCRRefusesTheUnseal: once a sealed PCR
 // moves, the initrd cannot unseal the passphrase enrolment sealed.
 func TestLUKSTPMBootRoundTrip_ChangedPCRRefusesTheUnseal(t *testing.T) {
+	skipIfFIPSOnlyXKMSUnsealSession(t)
 	ctx := context.Background()
 	e := enrolRoundTrip(t, ctx)
 
@@ -267,6 +315,7 @@ func TestLUKSTPMBootRoundTrip_ChangedPCRRefusesTheUnseal(t *testing.T) {
 // other than the one enrolment sealed for is refused, although the unsealed
 // passphrase opens the volume through its own keyslot.
 func TestLUKSTPMBootRoundTrip_StaleTokenSlotIsRefused(t *testing.T) {
+	skipIfFIPSOnlyXKMSUnsealSession(t)
 	ctx := context.Background()
 	e := enrolRoundTrip(t, ctx)
 	if e.slot == 0 {
