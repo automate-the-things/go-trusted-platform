@@ -152,6 +152,13 @@ func (h *CryptsetupHandler) AddKey(ctx context.Context, devicePath string, exist
 
 // Open opens (unlocks) a LUKS volume
 func (h *CryptsetupHandler) Open(ctx context.Context, devicePath, mappingName string, password []byte, opts *OpenOptions) error {
+	// go-luks2 unlocks volume-wide; a named keyslot is enforced first, so a
+	// passphrase that opens only a different keyslot is refused.
+	if opts != nil && opts.KeySlot != nil {
+		if err := TestKeySlot(devicePath, password, *opts.KeySlot); err != nil {
+			return err
+		}
+	}
 	return goluks.Unlock(devicePath, password, mappingName)
 }
 
@@ -263,12 +270,10 @@ func (h *CryptsetupHandler) DumpHeader(ctx context.Context, devicePath string) (
 
 // TestKey tests if a password is valid for a LUKS volume
 func (h *CryptsetupHandler) TestKey(ctx context.Context, devicePath string, password []byte, slot *int) error {
-	tempName := "luks-test-verify"
-	err := goluks.Unlock(devicePath, password, tempName)
-	if err != nil {
-		return err
+	if slot != nil {
+		return TestKeySlot(devicePath, password, *slot)
 	}
-	return goluks.Lock(tempName)
+	return goluks.TestKey(devicePath, password)
 }
 
 // Resize resizes an open LUKS volume

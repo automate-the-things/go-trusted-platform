@@ -94,8 +94,13 @@ func (l *roundTripLUKS) Open(_ context.Context, device, _ string, password []byt
 		slot := *opts.KeySlot
 		l.openSlot = &slot
 	}
-	// The strategy wipes the buffer after Open, so test the key here.
-	l.openErr = luks2.TestKey(device, password)
+	// The strategy wipes the buffer after Open, so test the key here, on the
+	// keyslot the token names, as the production CryptsetupHandler.Open does.
+	if opts == nil || opts.KeySlot == nil {
+		l.openErr = errors.New("Open without a named keyslot")
+	} else {
+		l.openErr = luks.TestKeySlot(device, password, *opts.KeySlot)
+	}
 	l.opened = true
 	return l.openErr
 }
@@ -255,5 +260,32 @@ func TestLUKSTPMBootRoundTrip_ChangedPCRRefusesTheUnseal(t *testing.T) {
 	}
 	if e.header.opened {
 		t.Fatal("Unlock opened the volume after PCR 7 changed")
+	}
+}
+
+// TestLUKSTPMBootRoundTrip_StaleTokenSlotIsRefused: a token naming a keyslot
+// other than the one enrolment sealed for is refused, although the unsealed
+// passphrase opens the volume through its own keyslot.
+func TestLUKSTPMBootRoundTrip_StaleTokenSlotIsRefused(t *testing.T) {
+	ctx := context.Background()
+	e := enrolRoundTrip(t, ctx)
+	if e.slot == 0 {
+		t.Fatal("enrolment used keyslot 0, the passphrase keyslot this test points the token at")
+	}
+	for _, tok := range e.header.tokens {
+		tok.Keyslots = []string{"0"}
+	}
+
+	if !e.strategy.CanUnlock(ctx, e.volume) {
+		t.Fatalf("CanUnlock is false for the header token %s", e.raw)
+	}
+	if err := e.strategy.Unlock(ctx, e.volume); err == nil {
+		t.Fatal("Unlock succeeded through a keyslot the token does not name")
+	}
+	if !e.header.opened {
+		t.Fatal("Unlock never reached Open")
+	}
+	if !errors.Is(e.header.openErr, luks.ErrKeySlotRefused) {
+		t.Fatalf("Open error = %v, want ErrKeySlotRefused", e.header.openErr)
 	}
 }
