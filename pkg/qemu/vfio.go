@@ -50,8 +50,13 @@ func NormalizePCIAddress(address string) (string, error) {
 	return a, nil
 }
 
-// validateVFIODevices checks every device address and refuses a device
-// listed twice: a host device can be assigned to a guest only once.
+// vfioIDPattern is QEMU's identifier syntax (id_wellformed): a letter, then
+// letters, digits, '-', '.' or '_'. An id outside it is refused: QEMU's
+// option parser would split a ',' or '=' in it into further properties.
+var vfioIDPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]*$`)
+
+// validateVFIODevices checks every device address and id and refuses a
+// device listed twice: a host device can be assigned to a guest only once.
 func validateVFIODevices(devices []VFIODevice) error {
 	seen := make(map[string]bool, len(devices))
 	ids := make(map[string]bool, len(devices))
@@ -65,6 +70,9 @@ func validateVFIODevices(devices []VFIODevice) error {
 		}
 		seen[a] = true
 		id := vfioDeviceID(d, i)
+		if !vfioIDPattern.MatchString(id) {
+			return &SentinelCauseError{Sentinel: ErrInvalidConfiguration, Cause: &MessageError{Msg: fmt.Sprintf("VFIO device id %q is not a QEMU identifier", id)}}
+		}
 		if ids[id] {
 			return &SentinelCauseError{Sentinel: ErrInvalidConfiguration, Cause: &MessageError{Msg: "VFIO device id " + id + " is used twice"}}
 		}
