@@ -231,8 +231,10 @@ type acGateway struct {
 	owner     *anycast.Originator
 	stopOwner func()
 	mod       func(*anycast.Config, *anycast.Deps)
-	verdicts  *acVerdicts
-	check     *acCheck
+	// announcers is the view of the other announcers the owner reads.
+	announcers anycast.AnnouncerView
+	verdicts   *acVerdicts
+	check      *acCheck
 }
 
 type acLab struct {
@@ -340,9 +342,13 @@ func (p *acWireProxy) relay(peer net.Conn) {
 		_ = gateway.Close()
 		return
 	}
+	// The peer's side ending only half-closes the gateway's: closing both
+	// here could cut the gateway's side while the reader still has its
+	// last messages to read. The reader closes the session once the
+	// gateway's transport ends.
 	go func() {
 		_, _ = io.Copy(gateway, peer)
-		p.drop(peer, gateway)
+		acCloseWrite(gateway)
 	}()
 	p.open.Add(1)
 	go func() {
@@ -389,6 +395,16 @@ func (p *acWireProxy) relayFromGateway(peer, gateway net.Conn) {
 			}
 		}
 	}
+}
+
+// acCloseWrite half-closes a TCP connection: no more is sent on it, and
+// what the other end sends can still be read.
+func acCloseWrite(c net.Conn) {
+	if tcp, ok := c.(*net.TCPConn); ok {
+		_ = tcp.CloseWrite()
+		return
+	}
+	_ = c.Close()
 }
 
 // ended records how the gateway's side of a session ended: closed by the
@@ -588,6 +604,7 @@ func acStartRoutingChild(t *testing.T, g *acGateway) {
 	owner, err := anycast.NewOriginator(cfg, deps)
 	require.NoError(t, err)
 	g.owner = owner
+	g.announcers = deps.Announcers
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -744,6 +761,32 @@ func (l *acLab) upstreamSession(t *testing.T, g *acGateway) acSession {
 	return *got
 }
 
+// awaitSessionsEstablished waits up to bound until both of the gateway's
+// BGP sessions are ESTABLISHED: the upstream's with it and the other
+// gateway's over the mesh, each as its peer sees it. A read error fails.
+func (l *acLab) awaitSessionsEstablished(t *testing.T, bound time.Duration, g *acGateway) {
+	t.Helper()
+	state := func(srv bgp.BGPServerInterface) api.PeerState_SessionState {
+		got := api.PeerState_SESSION_STATE_UNSPECIFIED
+		require.NoError(t, srv.ListPeer(context.Background(), &api.ListPeerRequest{Address: g.spec.address}, func(p *api.Peer) {
+			got = p.GetState().GetSessionState()
+		}))
+		return got
+	}
+	deadline := time.Now().Add(bound)
+	for {
+		upstream, mesh := state(l.upstream), state(g.mesh.server)
+		if upstream == api.PeerState_SESSION_STATE_ESTABLISHED && mesh == api.PeerState_SESSION_STATE_ESTABLISHED {
+			return
+		}
+		if time.Now().After(deadline) {
+			require.FailNow(t, "the gateway's sessions did not establish",
+				"gateway %s after %s: upstream session %s, mesh session %s", g.spec.name, bound, upstream, mesh)
+		}
+		time.Sleep(acPoll)
+	}
+}
+
 // awaitAnnouncers waits up to bound until the upstream holds the prefix
 // from exactly the given gateways.
 func (l *acLab) awaitAnnouncers(t *testing.T, bound time.Duration, want ...*acGateway) {
@@ -810,6 +853,25 @@ func (l *acLab) ownerStatuses() string {
 		return fmt.Sprintf("%+v", g.owner.Status())
 	}
 	return fmt.Sprintf("owner a: %s, owner b: %s", describe(l.a), describe(l.b))
+}
+
+// awaitNoOtherAnnouncer waits up to bound until the gateway's owner, reading
+// its own RIB, sees no other announcer of the prefix. A read error fails.
+func (g *acGateway) awaitNoOtherAnnouncer(t *testing.T, bound time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(bound)
+	for {
+		got, err := g.announcers.Announcers(context.Background(), acPrefix)
+		require.NoError(t, err, "gateway %s could not list the announcers of %s", g.spec.name, acPrefix)
+		if len(got) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			require.FailNow(t, "the gateway still sees another announcer",
+				"gateway %s sees %+v for %s after %s", g.spec.name, got, acPrefix, bound)
+		}
+		time.Sleep(acPoll)
+	}
 }
 
 func acSameSet(a, b map[string]bool) bool {
@@ -885,6 +947,53 @@ func TestAnycastOrigination_AwaitUpstreamDeadline(t *testing.T) {
 	rec = run(200*time.Millisecond, 50*time.Millisecond)
 	require.True(t, rec.failed, "a match observed past the deadline was accepted")
 	require.Contains(t, rec.msg, "past the deadline")
+}
+
+// TestAnycastOrigination_WireProxyPeerLeavesFirst: a peer that goes away
+// first only half-closes the gateway's side, so the proxy still reads what
+// the gateway sends until the gateway's transport ends, and does not count
+// the session as cut.
+func TestAnycastOrigination_WireProxyPeerLeavesFirst(t *testing.T) {
+	listener, err := net.Listen("tcp", net.JoinHostPort(acGatewayA.address, "0"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		c, err := listener.Accept()
+		if err == nil {
+			accepted <- c
+		}
+	}()
+	proxy := acStartWireProxy(t, &acGateway{spec: acGatewayA, port: uint16(listener.Addr().(*net.TCPAddr).Port)})
+
+	peer, err := net.Dial("tcp", net.JoinHostPort(acGatewayA.address, strconv.Itoa(int(proxy.port))))
+	require.NoError(t, err)
+	var gateway net.Conn
+	select {
+	case gateway = <-accepted:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "the wire proxy did not dial the gateway")
+	}
+	t.Cleanup(func() { _ = gateway.Close() })
+	require.Eventually(t, func() bool { return proxy.open.Load() == 1 }, 5*time.Second, acPoll)
+
+	// The peer leaves: the gateway reads the end of the peer's stream.
+	require.NoError(t, peer.Close())
+	require.NoError(t, gateway.SetReadDeadline(time.Now().Add(5*time.Second)))
+	_, err = io.ReadAll(gateway)
+	require.NoError(t, err, "the gateway did not see the peer's stream end")
+
+	// What the gateway sends after that is still read, and its own close
+	// ends the session uncut.
+	keepalive := append(bytes.Repeat([]byte{0xff}, 16), 0, 19, 4)
+	_, err = gateway.Write(keepalive)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return proxy.messages.Load() == 1 }, 5*time.Second, acPoll,
+		"the wire proxy stopped reading the gateway once the peer left")
+	require.NoError(t, gateway.Close())
+	require.Eventually(t, func() bool { return proxy.open.Load() == 0 }, 5*time.Second, acPoll,
+		"the wire proxy did not see the gateway's transport end")
+	require.Zero(t, proxy.cut.Load(), "the wire proxy closed the gateway's side before its transport ended")
 }
 
 // holdAnnouncers asserts the upstream keeps holding the prefix from g for
@@ -975,8 +1084,12 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 			d.Verdicts.(*acVerdicts).now = clock.now
 		}})
 		// a is the last announcer, so only the stale verdict can withdraw it.
+		// The upstream can lose b's path before b's withdrawal reaches a over
+		// the mesh, and a applies the last-announcer floor from its own RIB:
+		// a must see no other announcer before its rounds are driven.
 		lab.b.verdicts.set(false)
 		lab.awaitAnnouncers(t, acWithdrawBound, lab.a)
+		lab.a.awaitNoOtherAnnouncer(t, acWithdrawBound)
 		// From here on the test runs a's rounds itself.
 		lab.a.stopOwner()
 
@@ -1015,8 +1128,12 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 	t.Run("a crashed routing child withdraws nothing by itself", func(t *testing.T) {
 		lab := newAnycastLab(t, acLabOptions{childA: true})
 		proxy := lab.a.proxy
-		require.NotZero(t, proxy.messages.Load(), "the wire proxy relayed nothing from gateway a")
+		// The upstream's announcements can arrive before b's mesh session
+		// with a is up: wait for both of a's BGP sessions, each relayed by
+		// the proxy, to be ESTABLISHED before the kill.
+		lab.awaitSessionsEstablished(t, acSessionBound, lab.a)
 		require.Equal(t, int32(2), proxy.open.Load(), "gateway a's upstream and mesh sessions do not both run through the wire proxy")
+		require.NotZero(t, proxy.messages.Load(), "the wire proxy relayed nothing from gateway a")
 
 		// SIGKILL a's routing child: the kernel closes its TCP connections.
 		// The proxy reads both sessions to the transport's end, so any
