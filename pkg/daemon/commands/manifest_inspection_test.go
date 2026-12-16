@@ -61,6 +61,7 @@ func TestWireQuarantineObserver_APassingInspectionLeavesAQuarantinedDeviceQuaran
 	})
 	require.NoError(t, err)
 	eng, err := policy.NewEngine(policy.Config{
+		Decider:        testPortDecider(t),
 		BridgeName:     "br-fabric",
 		FlowController: nullOVSPort{},
 		PortController: nullOVSPort{},
@@ -121,6 +122,7 @@ func TestWireQuarantineObserver_AStaleInspectionLeavesAnAuthorizedHostAuthorized
 	})
 	require.NoError(t, err)
 	eng, err := policy.NewEngine(policy.Config{
+		Decider:        testPortDecider(t),
 		BridgeName:     "br-fabric",
 		FlowController: nullOVSPort{},
 		PortController: nullOVSPort{},

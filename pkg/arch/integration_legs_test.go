@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -202,6 +203,77 @@ func TestIntegrationRunner_ISOVMTestsRunInTheirOwnTarget(t *testing.T) {
 	}
 }
 
+// TestIntegrationRunner_ComputeQEMUTestsRunInTheirOwnTargets pins the compute
+// split (#2896): the compute package's TestQEMUOrchestrator tests drive the
+// orchestrator directly, not platformd, and took 276 of compute's 467 s, so
+// they run as compute-vm and compute-vm-power in other legs, and compute
+// skips them. Every TestQEMUOrchestrator test is in exactly one of the two:
+// compute-vm runs the prefix less the three power-cycle tests, and
+// compute-vm-power runs those three.
+func TestIntegrationRunner_ComputeQEMUTestsRunInTheirOwnTargets(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), integrationRunnerPath))
+	require.NoError(t, err)
+	for _, target := range []string{"compute", "compute-vm", "compute-vm-power"} {
+		require.Equal(t, `"./test/integration/compute/..."`, runnerMapEntry(string(data), "TARGET_PACKAGES", target),
+			"%s runs the compute package", target)
+	}
+
+	const power = "^TestQEMUOrchestrator(Start|Stop|SuspendResumeReboot)$"
+	for _, c := range []struct {
+		target string
+		want   []string
+	}{
+		{"compute", []string{"-timeout", "30m", "-skip", "^TestQEMUOrchestrator"}},
+		{"compute-vm", []string{"-timeout", "30m", "-run", "^TestQEMUOrchestrator", "-skip", power}},
+		{"compute-vm-power", []string{"-timeout", "30m", "-run", power}},
+	} {
+		out, err := runIntegrationRunner(t, "go-test-args", c.target)
+		require.NoError(t, err, out)
+		require.Equal(t, c.want, strings.Fields(out), "go test arguments of %s", c.target)
+	}
+}
+
+// TestIntegrationRunner_PXERunsInALegOnItsOwnDaemon pins the pxe leg
+// (#1896): pxe is in ALL_TARGETS and in exactly one leg, a leg without tpm,
+// and it runs after the shared-daemon suites on a platformd restarted with
+// the pxe: overlay, never on the shared daemon, which carries no pxe: section.
+func TestIntegrationRunner_PXERunsInALegOnItsOwnDaemon(t *testing.T) {
+	listing, err := runIntegrationRunner(t, "legs")
+	require.NoError(t, err, listing)
+	lines := strings.Split(strings.TrimSpace(listing), "\n")
+	require.NotEmpty(t, lines)
+	all := strings.Fields(lines[0])
+	require.NotEmpty(t, all)
+	require.Equal(t, "all", all[0])
+	require.Contains(t, all[1:], "pxe", "pxe is in ALL_TARGETS")
+
+	var pxeLegs []string
+	for _, line := range lines[1:] {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || !slices.Contains(fields[1:], "pxe") {
+			continue
+		}
+		pxeLegs = append(pxeLegs, fields[0])
+		require.NotContains(t, fields[1:], "tpm", "%s runs pxe and tpm, which clears the daemon's swtpm", fields[0])
+	}
+	require.Len(t, pxeLegs, 1, "pxe is in exactly one leg")
+
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), integrationRunnerPath))
+	require.NoError(t, err)
+	script := string(data)
+	require.Equal(t, "1", runnerMapEntry(script, "TARGET_OWN_DAEMON", "pxe"),
+		"pxe is a TARGET_OWN_DAEMON suite, kept off the shared daemon")
+	require.Contains(t, script, `if [ -n "${TARGET_OWN_DAEMON[$target]:-}" ]; then`,
+		"the shared-daemon loop skips the TARGET_OWN_DAEMON suites")
+
+	_, block, found := strings.Cut(script, "\n    if [ \"$RUN_PXE\" = true ]; then\n")
+	require.True(t, found, "the runner has a RUN_PXE block")
+	block, _, _ = strings.Cut(block, "\n    fi\n")
+	for _, step := range []string{"stop_platformd", "prepare_pxe_config", `start_platformd "${PXE_PLATFORMD_CONFIG}"`, "run_test pxe", "record_result pxe"} {
+		require.Contains(t, block, step, "the RUN_PXE block runs %s", step)
+	}
+}
+
 func TestIntegrationLegFindingsAcceptAPartition(t *testing.T) {
 	listing := "all a b c compute\nleg-1 a c\nleg-2 b compute\n"
 	require.Empty(t, integrationLegFindings(listing, []int{1, 2}))
@@ -232,6 +304,90 @@ func TestIntegrationLegFindingsRejectEachInconsistency(t *testing.T) {
 				reasons = append(reasons, f.Error())
 			}
 			require.Contains(t, strings.Join(reasons, "\n"), tt.want)
+		})
+	}
+}
+
+// runOutsideLegs runs `outside-legs` on a copy of the runner whose text edit
+// turns into, beside the two scripts it sources, so a test can drive the
+// listing's refusals without touching the real runner.
+func runOutsideLegs(t *testing.T, edit func(string) string) (string, int) {
+	t.Helper()
+	src := filepath.Join(repoRoot(t), filepath.Dir(integrationRunnerPath))
+	dir := t.TempDir()
+	for _, name := range []string{"swtpm-provision.sh", "wait-for.sh"} {
+		data, err := os.ReadFile(filepath.Join(src, name))
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), data, 0o600))
+	}
+	data, err := os.ReadFile(filepath.Join(src, integrationRunner))
+	require.NoError(t, err)
+	edited := edit(string(data))
+	require.NotEqual(t, string(data), edited, "the edit must change the runner")
+	runner := filepath.Join(dir, integrationRunner)
+	require.NoError(t, os.WriteFile(runner, []byte(edited), 0o600))
+	bash, err := exec.LookPath("bash")
+	require.NoError(t, err)
+	out, err := exec.CommandContext(t.Context(), bash, runner, "outside-legs").CombinedOutput()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return string(out), exitErr.ExitCode()
+	}
+	require.NoError(t, err, string(out))
+	return string(out), 0
+}
+
+// TestIntegrationRunnerListsTheTargetsOutsideEveryLeg pins #3098: the targets
+// no CI leg runs are listed, each with its reason, and none of them is in a
+// leg.
+func TestIntegrationRunnerListsTheTargetsOutsideEveryLeg(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), integrationRunnerPath))
+	require.NoError(t, err)
+	require.NotEmpty(t, runnerMapEntry(string(data), "OUTSIDE_LEGS", "bmc"), "the runner records why bmc is in no leg")
+
+	listing, err := runIntegrationRunner(t, "legs")
+	require.NoError(t, err, listing)
+	inLeg := map[string]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(listing), "\n")[1:] {
+		for _, target := range strings.Fields(line)[1:] {
+			inLeg[target] = true
+		}
+	}
+
+	out, err := runIntegrationRunner(t, "outside-legs")
+	require.NoError(t, err, out)
+	var targets []string
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		target, reason, _ := strings.Cut(line, " ")
+		require.NotEmpty(t, reason, "%s carries no reason", target)
+		require.False(t, inLeg[target], "%s is listed outside every leg but a leg runs it", target)
+		targets = append(targets, target)
+	}
+	for _, want := range []string{"bmc", "secureboot", "netboot", "ipsec", "cold-start", "barrier-gate", "nat64"} {
+		require.Contains(t, targets, want)
+	}
+}
+
+func TestIntegrationRunnerOutsideLegsRefusesAnUnrecordedOrStaleTarget(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		edit func(string) string
+		want string
+	}{
+		{"target in no leg and not recorded", func(s string) string {
+			return strings.Replace(s, "    [bmc]=\"needs platformd started against the vBMC config\"\n", "", 1)
+		}, "bmc is in no leg and not in OUTSIDE_LEGS"},
+		{"recorded target a leg runs", func(s string) string {
+			return strings.Replace(s, "declare -A OUTSIDE_LEGS=(\n", "declare -A OUTSIDE_LEGS=(\n    [acme]=\"x\"\n", 1)
+		}, "OUTSIDE_LEGS names acme, which a leg runs"},
+		{"recorded key that is no target", func(s string) string {
+			return strings.Replace(s, "declare -A OUTSIDE_LEGS=(\n", "declare -A OUTSIDE_LEGS=(\n    [nosuch]=\"x\"\n", 1)
+		}, "OUTSIDE_LEGS names nosuch, which is no TARGET_PACKAGES key"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out, rc := runOutsideLegs(t, c.edit)
+			require.Equal(t, 1, rc, out)
+			require.Contains(t, out, c.want)
 		})
 	}
 }

@@ -95,7 +95,14 @@ a live backend. They are the fault-injection points:
 3. **A quote older than `quote_max_age` is rejected** even if its signature and
    PCRs are valid. Replay resistance comes from the nonce
    (`nonce_validity_duration`) and freshness comes from this bound; both must
-   hold.
+   hold. `VerifyClient` checks, in order, and refuses on the first failure
+   (`ErrInvalidQuote` or `ErrPCRMismatch`, no session created): the quote's
+   signature under the evidence's AIK with the scheme its
+   `signature_algorithm` names (an empty or unknown scheme is refused); the
+   nonce, which must be one `IssueNonce` handed out, unexpired, and is
+   accepted once, so a replayed quote is refused; the quote's `extraData`
+   equals that nonce; the quote's age; the reported PCRs hash to the digest
+   the quote signs; and each of `required_pcrs` matches.
 4. **Digests are verified on the way in and on the way out.** A blob whose
    computed digest does not match its descriptor produces `ErrDigestMismatch`
    and is never written to storage nor returned to a client.

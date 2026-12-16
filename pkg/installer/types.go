@@ -640,7 +640,8 @@ type Config struct {
 	Boot *BootConfig `yaml:"boot,omitempty" json:"boot,omitempty"`
 
 	// Environment specifies the platform environment (dev, preprod, prod, test)
-	// When set to "test", platformd skips external service checks like public IP detection
+	// It does not gate the public address lookup: platformd asks an outside
+	// service only when the platform public-ip-lookup key is true.
 	Environment string `yaml:"environment,omitempty" json:"environment,omitempty"`
 
 	// HardwareManufacturer is the Redfish System.Manufacturer string for the
@@ -844,7 +845,7 @@ type DNSConfig struct {
 	Options []string `yaml:"options,omitempty" json:"options,omitempty" mapstructure:"options"`
 
 	// UpstreamDNS specifies a DNS server with non-standard port for dnsmasq forwarding.
-	// Format: "ip#port" (e.g., "10.99.99.2#8053")
+	// Format: "ip#port" (e.g., "192.0.2.53#8053")
 	// When set, dnsmasq is installed and configured to forward to this server,
 	// and resolv.conf points to localhost.
 	UpstreamDNS string `yaml:"upstream-dns,omitempty" json:"upstream_dns,omitempty" mapstructure:"upstream-dns"`
@@ -883,7 +884,7 @@ type InterfaceConfig struct {
 	// Interface type: dhcp, static, manual, disabled
 	Type InterfaceType `yaml:"type" json:"type" mapstructure:"type"`
 
-	// IPv4 address with CIDR notation (e.g., "192.168.1.10/24")
+	// IPv4 address with CIDR notation (e.g., "198.51.100.10/24")
 	// For backwards compatibility, can also be just IP and use Netmask
 	IPv4Address string `yaml:"ipv4-address,omitempty" json:"ipv4_address,omitempty" mapstructure:"ipv4-address"`
 
@@ -920,7 +921,7 @@ type InterfaceConfig struct {
 
 // RouteConfig defines a static route
 type RouteConfig struct {
-	// Destination network (e.g., "10.0.0.0/8")
+	// Destination network (e.g., "198.18.0.0/15")
 	Destination string `yaml:"destination" json:"destination" mapstructure:"destination"`
 
 	// Gateway address

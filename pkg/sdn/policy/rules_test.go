@@ -176,12 +176,12 @@ func TestRuleGenerator_BuildMatch(t *testing.T) {
 		{
 			name: "IP addresses",
 			match: FlowMatch{
-				IPv4Src: "10.0.0.1/24",
-				IPv4Dst: "192.168.1.0/24",
+				IPv4Src: "198.51.100.1/24",
+				IPv4Dst: "192.0.2.0/24",
 			},
 			expected: []string{
-				"nw_src=10.0.0.1/24",
-				"nw_dst=192.168.1.0/24",
+				"nw_src=198.51.100.1/24",
+				"nw_dst=192.0.2.0/24",
 			},
 		},
 		{
@@ -213,8 +213,8 @@ func TestRuleGenerator_BuildMatch(t *testing.T) {
 				EthType: 0x0800,
 				VLANVid: 100,
 				IPProto: 6,
-				IPv4Src: "10.0.0.1",
-				IPv4Dst: "10.0.0.2",
+				IPv4Src: "198.51.100.1",
+				IPv4Dst: "198.51.100.2",
 				TCPSrc:  8080,
 				TCPDst:  443,
 			},
@@ -223,8 +223,8 @@ func TestRuleGenerator_BuildMatch(t *testing.T) {
 				"dl_type=0x0800",
 				"dl_vlan=100",
 				"nw_proto=6",
-				"nw_src=10.0.0.1",
-				"nw_dst=10.0.0.2",
+				"nw_src=198.51.100.1",
+				"nw_dst=198.51.100.2",
 				"tp_src=8080",
 				"tp_dst=443",
 			},
@@ -275,8 +275,8 @@ func TestRuleGenerator_BuildMatchPrerequisites(t *testing.T) {
 		},
 		{
 			name:      "IPv4 address carries dl_type",
-			match:     FlowMatch{IPv4Src: "10.0.0.0/8"},
-			expected:  []string{"dl_type=0x0800", "nw_src=10.0.0.0/8"},
+			match:     FlowMatch{IPv4Src: "198.51.100.0/24"},
+			expected:  []string{"dl_type=0x0800", "nw_src=198.51.100.0/24"},
 			forbidden: []string{"nw_proto="},
 			dlTypes:   1,
 		},
@@ -375,9 +375,9 @@ func TestRuleGenerator_ACLDualStack(t *testing.T) {
 		},
 		{
 			name:     "IPv4 address keeps one flow",
-			match:    FlowMatch{IPv4Dst: "10.0.0.0/8", TCPDst: 22},
+			match:    FlowMatch{IPv4Dst: "198.51.100.0/24", TCPDst: 22},
 			dlTypes:  []string{"dl_type=0x0800"},
-			expected: []string{"nw_dst=10.0.0.0/8", "tp_dst=22"},
+			expected: []string{"nw_dst=198.51.100.0/24", "tp_dst=22"},
 		},
 		{
 			name:     "IPv6 address keeps one flow",

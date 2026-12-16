@@ -405,7 +405,7 @@ func TestUpdatePeerRouteCountErrors(t *testing.T) {
 	})
 
 	t.Run("non-existent peer", func(t *testing.T) {
-		err := pm.UpdatePeerRouteCount(netip.MustParseAddr("192.168.1.100"), 10, 5)
+		err := pm.UpdatePeerRouteCount(netip.MustParseAddr("192.0.2.100"), 10, 5)
 		if err == nil {
 			t.Error("expected error for non-existent peer")
 		}
@@ -430,7 +430,7 @@ func TestSetPeerErrorErrors(t *testing.T) {
 	})
 
 	t.Run("non-existent peer", func(t *testing.T) {
-		err := pm.SetPeerError(netip.MustParseAddr("192.168.1.100"), "error message")
+		err := pm.SetPeerError(netip.MustParseAddr("192.0.2.100"), "error message")
 		if err == nil {
 			t.Error("expected error for non-existent peer")
 		}
@@ -455,7 +455,7 @@ func TestClearPeerFailuresErrors(t *testing.T) {
 	})
 
 	t.Run("non-existent peer", func(t *testing.T) {
-		err := pm.ClearPeerFailures(netip.MustParseAddr("192.168.1.100"))
+		err := pm.ClearPeerFailures(netip.MustParseAddr("192.0.2.100"))
 		if err == nil {
 			t.Error("expected error for non-existent peer")
 		}
@@ -554,7 +554,7 @@ func TestPeerNeighborConfigValidation(t *testing.T) {
 
 	t.Run("valid iBGP config", func(t *testing.T) {
 		cfg := &PeerNeighborConfig{
-			Address:  netip.MustParseAddr("192.168.1.1"),
+			Address:  netip.MustParseAddr("192.0.2.1"),
 			RemoteAS: 65000,
 			LocalAS:  65000,
 			Type:     PeerTypeIBGP,
@@ -567,7 +567,7 @@ func TestPeerNeighborConfigValidation(t *testing.T) {
 
 	t.Run("valid eBGP config", func(t *testing.T) {
 		cfg := &PeerNeighborConfig{
-			Address:  netip.MustParseAddr("192.168.1.1"),
+			Address:  netip.MustParseAddr("192.0.2.1"),
 			RemoteAS: 65001,
 			LocalAS:  65000,
 			Type:     PeerTypeEBGP,
@@ -592,7 +592,7 @@ func TestPeerNeighborConfigValidation(t *testing.T) {
 
 	t.Run("zero remote AS", func(t *testing.T) {
 		cfg := &PeerNeighborConfig{
-			Address:  netip.MustParseAddr("192.168.1.1"),
+			Address:  netip.MustParseAddr("192.0.2.1"),
 			RemoteAS: 0,
 			Type:     PeerTypeEBGP,
 		}
@@ -604,7 +604,7 @@ func TestPeerNeighborConfigValidation(t *testing.T) {
 
 	t.Run("unknown peer type", func(t *testing.T) {
 		cfg := &PeerNeighborConfig{
-			Address:  netip.MustParseAddr("192.168.1.1"),
+			Address:  netip.MustParseAddr("192.0.2.1"),
 			RemoteAS: 65001,
 			Type:     PeerTypeUnknown,
 		}

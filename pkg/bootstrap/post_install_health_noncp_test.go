@@ -378,10 +378,10 @@ func TestErrNodesProvisionFailed_ErrorAndUnwrap(t *testing.T) {
 
 func TestHealthProbeFailures_ErrorAndUnwrap(t *testing.T) {
 	failures := HealthProbeFailures{
-		ErrHealthCheckFailed{Address: "10.0.0.1", Cause: context.Canceled},
-		ErrHealthCheckFailed{Address: "10.0.0.2"},
+		ErrHealthCheckFailed{Address: "192.0.2.1", Cause: context.Canceled},
+		ErrHealthCheckFailed{Address: "192.0.2.2"},
 	}
-	want := "bootstrap: health check failed for 10.0.0.1: context canceled; bootstrap: health check failed for 10.0.0.2"
+	want := "bootstrap: health check failed for 192.0.2.1: context canceled; bootstrap: health check failed for 192.0.2.2"
 	if failures.Error() != want {
 		t.Errorf("Error() = %q, want %q", failures.Error(), want)
 	}

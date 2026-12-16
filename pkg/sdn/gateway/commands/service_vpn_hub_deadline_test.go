@@ -32,10 +32,10 @@ func TestHubLeaseDeadline_AHostedPeerPastItsDeadlineLosesItsAccepts(t *testing.T
 	lease := hubLease("a", "10.99.0.7/32")
 	lease.ExpiresAt = time.Now().Add(time.Hour)
 	require.NoError(t, dp.InstallPeer(ctx, lease))
-	require.Equal(t, []string{"10.99.0.7->10.4.10.0"}, hubAccepts(conn.lastBatch()))
+	require.Equal(t, []string{"10.99.0.7->198.18.10.0"}, hubAccepts(conn.lastBatch()))
 
 	require.NoError(t, host.ExpirePeers(ctx, lease.ExpiresAt.Add(-time.Second)))
-	assert.Equal(t, []string{"10.99.0.7->10.4.10.0"}, hubAccepts(conn.lastBatch()))
+	assert.Equal(t, []string{"10.99.0.7->198.18.10.0"}, hubAccepts(conn.lastBatch()))
 
 	require.NoError(t, host.ExpirePeers(ctx, lease.ExpiresAt))
 	assert.Empty(t, hubAccepts(conn.lastBatch()))
