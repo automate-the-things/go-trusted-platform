@@ -244,7 +244,12 @@ What differs from the x10 gateway:
 | Key | x10 | rpi4 | Why |
 |---|---|---|---|
 | `network.bonds` | `bond0`: `eth6`, `eth7`, `balance-tcp`, LACP | `bond0`: `eth0` only, `type: ovs`, `bridge: br-fabric`, `active-backup` | The built-in port is the trunk. A one-member `ovs` bond on an `ovs` bridge validates as a trunk port (`pkg/installer/types.go`), and platformd adds it to `br-fabric` as a plain port (`createOVSBond`, `pkg/app/sdn.go`; OVS refuses a bond of one). The zone ports are still created from the bond's `vlans` (the x10 gateway's six zones, port class `gateway`), each tagged with its zone's VLAN. So the firewall, zone-matrix and NAT64 pipelines see tagged traffic on `br-fabric`, as on the x10. |
-| WAN uplinks | `eth0`, `eth1` (one per ISP) | `eth1` (the USB adapter) | One uplink. `gatewayd.yaml` is the x10 file reduced to it: one routing table (`isp-a`), one tunnel (`gre-relay-ispa`), one relay session, and one host-filter GRE allowance. In `gateway.yaml`'s own `gateway:` block, `uplinks`, the BGP peers and the tunnels are reduced the same way. |
+| WAN uplinks | `eth0`, `eth1` (one per ISP) | `eth1` (the USB adapter) | One uplink. `gatewayd.yaml` is the x10 file reduced to it: one routing table (`isp-a`), one tunnel (`gre-relay-ispa`), one authenticated relay session, one host-filter GRE allowance, and host-filter `extra` entries that admit platformd's public webservice (`:80`, `:443`) on `eth1`. |
+| `gateway:` / `control-plane:` in `gateway.yaml` | the x10's own block (`gateway-standalone`) | `gatewayd.yaml`'s, value for value (`edge-01-gateway`) | Firstboot renders `/etc/gatewayd/config.yaml` from `gateway.yaml`, so this block is what gatewayd runs: it carries the host filter and BGP authentication by reference. `TestRaspberryPiGatewayTemplate_ProjectsTheGatewaydTemplate` holds the two files equal. |
+| `bmc`, `trust.bmc` | an IPMI BMC, `tofu` among the strategies | absent | The Pi has no BMC; a `tofu` first contact would pin whatever answered. |
+| `dns.resolver.fallback` | `1.1.1.1`, `8.8.8.8` | absent | Internal names never go to a public resolver when the control plane's is down. |
+| public webservice SANs | `gw.example.com`, `*.example.com` | `gw.example.com` | The certificate is issued over `http-01`, which ACME refuses for a wildcard. |
+| key-level `debug` | `true` | `false` | The node faces the WAN. |
 | `os.packages` NAT64 | `jool-modules-lts` | `jool-modules-rpi` | `GatewaydPackagesFor("linux-rpi")` (`pkg/config/gateway_role.go`): Alpine 3.22 builds `jool-modules-rpi` for one exact `linux-rpi`. |
 | `os.kernel-modules` | `igb`, `ixgbe`, `e1000e`, `i40e`, `ice` | `r8152`, `ax88179_178a` | The USB 3 adapter's drivers. `openvswitch` and `vxlan` stay. |
 
@@ -254,6 +259,11 @@ described in [docs/gateway/user.md](../../../../../docs/gateway/user.md).
 Everything else (`network.role: gateway`, the zone addresses `.2`, the
 `platform-vrf` address, the SDN, ACME and control-plane reporter sections) is
 the x10 gateway unchanged. There has been no hardware run yet.
+
+Reflashing: the image sets `factory-reset-on-firstboot: true`, and on an SD
+card image the trigger is the image, not the board. Flashing it onto a Pi that
+was already provisioned clears that Pi's TPM on its next first boot, so
+re-flash only a Pi that is meant to be wiped.
 
 ## Control plane
 
