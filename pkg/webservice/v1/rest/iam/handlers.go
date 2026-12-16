@@ -30,6 +30,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	iammw "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
@@ -763,14 +764,34 @@ const (
 )
 
 // membersUnavailableReason answers why a group's members could not be
-// listed: a fixed reason per class of err (its gRPC code, or a context
-// deadline or cancellation), never err's own text.
+// listed: a fixed reason per class of err (an unknown method, its SDK
+// code, its gRPC code, or a context deadline or cancellation), never err's
+// own text.
 func membersUnavailableReason(err error) string {
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+	switch {
+	// The pinned embedded transport does not route IAM.Group/ListMembers:
+	// its UnknownMethodError carries no gRPC status.
+	case isUnknownMethod(err):
+		return MembersNotListedReason
+	// Only a deadline's expiry is a timeout: a cancellation, which can come
+	// while the deadline is still ahead, is the generic failure.
+	case errors.Is(err, context.DeadlineExceeded), sdkerrors.IsTimeout(err):
 		return MembersLookupTimedOutReason
+	case errors.Is(err, context.Canceled), sdkerrors.IsCanceled(err):
+		return MembersLookupFailedReason
+	// An SDK-native error carries its category in its own code, which can
+	// differ from any gRPC status it wraps.
+	case sdkerrors.IsNotFound(err):
+		return MembersLookupNotFoundReason
+	case sdkerrors.IsForbidden(err), sdkerrors.IsUnauthorized(err):
+		return MembersLookupRefusedReason
+	case sdkerrors.IsUnavailable(err):
+		return MembersBackendUnavailableReason
+	case sdkerrors.Code(err) != sdkerrors.CodeUnknown:
+		return MembersLookupFailedReason
 	}
 	switch status.Code(err) {
-	case codes.DeadlineExceeded, codes.Canceled:
+	case codes.DeadlineExceeded:
 		return MembersLookupTimedOutReason
 	case codes.Unimplemented:
 		return MembersNotListedReason
@@ -818,7 +839,9 @@ func (h *IAMHandlers) groupMembers(ctx context.Context, tenantID, groupID string
 
 // GroupMemberIDs answers the user IDs of a group's members, or, when they
 // cannot be listed, why: a fixed reason for the client, and the lookup's
-// error as cause for the caller to log (it never goes to the client). \1
+// error as cause for the caller to log (it never goes to the client).
+// REST and gRPC GetGroup both answer membership through it, so the two
+// transports agree on the same group.
 func GroupMemberIDs(ctx context.Context, list GroupMemberLister, tenantID, groupID string) (ids []string, unavailable string, cause error) {
 	members, err := list(ctx, tenantID, groupID)
 	if err != nil {

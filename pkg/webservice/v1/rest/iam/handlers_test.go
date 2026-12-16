@@ -41,6 +41,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
@@ -2574,6 +2575,61 @@ func TestGetGroup_MembersError(t *testing.T) {
 			wantReason: MembersLookupTimedOutReason,
 		},
 		{
+			name:       "context canceled",
+			membersErr: fmt.Errorf("dial qrdb-7.internal:7443: %w", context.Canceled),
+			wantReason: MembersLookupFailedReason,
+		},
+		{
+			name:       "grpc canceled",
+			membersErr: status.Error(codes.Canceled, "qrdb-7.internal:7443 member scan canceled"),
+			wantReason: MembersLookupFailedReason,
+		},
+		{
+			name:       "embedded unknown method",
+			membersErr: embedded.NewUnknownMethodError("IAM.Group", "ListMembers"),
+			wantReason: MembersNotListedReason,
+		},
+		{
+			name:       "sdk timeout",
+			membersErr: sdkerrors.NewTimeout("iam.ListMembers", "qrdb-7.internal:7443 member scan timed out"),
+			wantReason: MembersLookupTimedOutReason,
+		},
+		{
+			name:       "sdk canceled",
+			membersErr: sdkerrors.NewCanceled("iam.ListMembers", "qrdb-7.internal:7443 member scan canceled"),
+			wantReason: MembersLookupFailedReason,
+		},
+		{
+			name:       "sdk not found over an internal status",
+			membersErr: sdkerrors.Wrap(status.Error(codes.Internal, "qrdb-7.internal row missing"), sdkerrors.CodeNotFound, "iam.ListMembers", "no member list"),
+			wantReason: MembersLookupNotFoundReason,
+		},
+		{
+			name:       "sdk forbidden",
+			membersErr: sdkerrors.NewForbidden("iam.ListMembers", "principal svc-qrdb-7.internal lacks group:read"),
+			wantReason: MembersLookupRefusedReason,
+		},
+		{
+			name:       "sdk unauthorized",
+			membersErr: sdkerrors.NewUnauthorized("iam.ListMembers", "token for qrdb-7.internal expired"),
+			wantReason: MembersLookupRefusedReason,
+		},
+		{
+			name:       "sdk unavailable over an unknown status",
+			membersErr: sdkerrors.Wrap(status.Error(codes.Unknown, "qrdb-7.internal:7443"), sdkerrors.CodeUnavailable, "iam.ListMembers", "backend down"),
+			wantReason: MembersBackendUnavailableReason,
+		},
+		{
+			name:       "sdk unimplemented",
+			membersErr: sdkerrors.NewUnimplemented("iam.ListMembers", "not served by qrdb-7.internal"),
+			wantReason: MembersNotListedReason,
+		},
+		{
+			name:       "sdk internal over an unavailable status",
+			membersErr: sdkerrors.Wrap(status.Error(codes.Unavailable, "qrdb-7.internal:7443"), sdkerrors.CodeInternal, "iam.ListMembers", "scan failed"),
+			wantReason: MembersLookupFailedReason,
+		},
+		{
 			name:       "refused",
 			membersErr: status.Error(codes.PermissionDenied, "principal svc-qrdb-7.internal lacks group:read"),
 			wantReason: MembersLookupRefusedReason,
@@ -2624,6 +2680,7 @@ func TestGetGroup_MembersError(t *testing.T) {
 			assert.Equal(t, tc.wantReason, got.MembersUnavailable)
 			// The backend's error text never reaches the client.
 			assert.NotContains(t, string(body), "qrdb-7.internal")
+			assert.NotContains(t, string(body), tc.membersErr.Error())
 		})
 	}
 }
