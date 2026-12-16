@@ -324,18 +324,30 @@ func (c *RegistryAttestationConfig) Validate() error {
 // as the 32-character prefix) would load and then refuse every client, so
 // it fails construction and names the field and the re-enrollment.
 func validateAllowedAIKs(aiks []string) error {
+	_, err := normalizeAIKFingerprints("attestation.allowed_aiks", aiks)
+	return err
+}
+
+// normalizeAIKFingerprints returns the enrolled AIK fingerprints trimmed and
+// lowercased, the form aikFingerprint produces, or an ErrInvalidConfig
+// naming field when an entry is not 64 hex characters. The error gives the
+// entry's index and length, never its text: a PEM or secret pasted into the
+// field by mistake stays out of the logs.
+func normalizeAIKFingerprints(field string, aiks []string) ([]string, error) {
+	normalized := make([]string, 0, len(aiks))
 	for i, aik := range aiks {
-		entry := strings.TrimSpace(aik)
+		entry := strings.ToLower(strings.TrimSpace(aik))
 		if _, err := hex.DecodeString(entry); err != nil || len(entry) != 2*sha256.Size {
-			return ErrInvalidConfig{
-				Field: "attestation.allowed_aiks",
-				Reason: fmt.Sprintf("entry %d (%q) is not a SHA-256 AIK fingerprint (64 hex characters): "+
+			return nil, ErrInvalidConfig{
+				Field: field,
+				Reason: fmt.Sprintf("entry %d (%d characters) is not a SHA-256 AIK fingerprint (64 hex characters): "+
 					"re-enroll it from the trusted AIK public key "+
-					"(openssl pkey -pubin -in aik.pem -outform DER | sha256sum)", i, aik),
+					"(openssl pkey -pubin -in aik.pem -outform DER | sha256sum)", i, len(aik)),
 			}
 		}
+		normalized = append(normalized, entry)
 	}
-	return nil
+	return normalized, nil
 }
 
 // Validate checks if the storage configuration is valid
