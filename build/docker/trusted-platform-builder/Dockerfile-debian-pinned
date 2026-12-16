@@ -23,7 +23,12 @@ SHELL ["/bin/bash", "-c"]
 
 WORKDIR $BUILD_DIR
 
-RUN apt-get update && \
+# APT_PROXY: the apt cache (an apt-cacher-ng URL) the apt-get RUNs below go
+# through when it is set: each RUN writes it to an apt.conf.d file and removes
+# it again, so the image keeps no proxy (#2859).
+ARG APT_PROXY
+RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    apt-get update && \
     apt-get upgrade -y && \
     apt-get install -y \
         --no-install-recommends \
@@ -81,7 +86,8 @@ RUN apt-get update && \
         yubikey-manager \
         libu2f-udev && \
     rm -rf /var/cache/apt/archives /var/lib/apt/lists/* && \
-    echo "*\t-\tmemlock\tunlimited" > /etc/security/limits.conf
+    echo "*\t-\tmemlock\tunlimited" > /etc/security/limits.conf \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
 # RUN git clone --depth=1 --branch $OPENSSL https://github.com/openssl/openssl.git && \
 #     openssl && \
