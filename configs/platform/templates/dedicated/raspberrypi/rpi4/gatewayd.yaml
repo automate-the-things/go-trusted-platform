@@ -3,7 +3,9 @@
 # This is the EDGE daemon's own configuration (`gatewayd serve --config
 # /etc/gatewayd/config.yaml`). It is not `gateway.yaml`: that one is the
 # platformd config for a gateway-role node, whose `gateway:` block platformd
-# does not decode. gatewayd reads the sections in
+# does not decode. Firstboot renders /etc/gatewayd/config.yaml from
+# gateway.yaml, so its `gateway:` and `control-plane:` sections are this
+# file's, value for value (TestRaspberryPiGatewayTemplate_ProjectsTheGatewaydTemplate). gatewayd reads the sections in
 # pkg/sdn/gateway/commands/assembly.go LoadServeConfig — `gateway:`, `sdn:`,
 # `control-plane:`, `proxy:`, `trust:` — and nothing else.
 #
@@ -70,11 +72,8 @@ gateway:
       tunnel-ipv6: "2001:db8:0:1::/127"
 
   # The BGP speaker runs under the transit service; `enabledServices` starts
-  # it whenever a `bgp:` section exists, and the speaker installs its policy
-  # set during Start.
-  transit:
-    enabled: true
-
+  # it whenever a `bgp:` section exists (no `transit:` key is needed), and the
+  # speaker installs its policy set during Start.
   bgp:
     asn: 64512
     router-id: 203.0.113.4
@@ -182,6 +181,12 @@ gateway:
   hostfw:
     enabled: true
     base-ruleset-path: /etc/nftables.d/tp-host.nft
+    # platformd's public webservice (rpi4/gateway.yaml webservices: public,
+    # port 80 and tls-port 443) is the one platformd listener the WAN link
+    # serves: ACME http-01, its cross-sign and the edge console.
+    extra:
+      - {interface: eth1, protocol: tcp, port: 80, comment: platformd public webservice (http-01)}
+      - {interface: eth1, protocol: tcp, port: 443, comment: platformd public webservice (tls)}
     peers:
       # GRE (proto 47) only from the relay, only on the WAN link.
       - interface: eth1

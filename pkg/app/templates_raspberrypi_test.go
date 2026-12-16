@@ -15,12 +15,15 @@ package app
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 // raspberryPiTemplate names a template `diskimage create --model <model>
@@ -137,4 +140,83 @@ func TestRaspberryPiGatewayTemplate_ZonePortsOnTheTrunk(t *testing.T) {
 		got[za.vlan] = za.addr
 	}
 	assert.Equal(t, want, got)
+}
+
+
+// TestRaspberryPiGatewayTemplate_WANFacingDefaults pins what the Pi gateway,
+// a node with a public WAN port, does not carry: a BMC section or a BMC trust
+// policy (the board has no BMC, and tofu would pin whatever answered), a
+// public DNS fallback that would carry internal names off the node, a
+// wildcard SAN on a certificate issued over http-01 (ACME refuses it), and a
+// key config with debug on.
+func TestRaspberryPiGatewayTemplate_WANFacingDefaults(t *testing.T) {
+	a := loadTemplate(t, raspberryPiTemplate{"rpi4", "gateway"}.path())
+	assert.Nil(t, a.BMCConfig, "a Raspberry Pi 4 has no BMC")
+
+	raw, err := os.ReadFile(raspberryPiTemplate{"rpi4", "gateway"}.path())
+	require.NoError(t, err)
+	var doc map[string]any
+	require.NoError(t, yaml.Unmarshal(raw, &doc))
+
+	assert.NotContains(t, doc, "bmc", "no bmc: section")
+	if trustSection, ok := doc["trust"].(map[string]any); ok {
+		assert.NotContains(t, trustSection, "bmc", "no BMC verification policy (tofu would pin the first answer)")
+	}
+
+	dns, ok := doc["dns"].(map[string]any)
+	require.True(t, ok, "the gateway names the control plane's resolver")
+	resolver, ok := dns["resolver"].(map[string]any)
+	require.True(t, ok)
+	assert.NotEmpty(t, resolver["servers"])
+	assert.Empty(t, resolver["fallback"], "internal names never go to a public resolver")
+
+	webservices, ok := doc["webservices"].([]any)
+	require.True(t, ok)
+	http01 := 0
+	for _, w := range webservices {
+		ws := w.(map[string]any)
+		cert, _ := ws["certificate"].(map[string]any)
+		acme, _ := cert["acme"].(map[string]any)
+		if !usesHTTP01(acme) {
+			continue
+		}
+		http01++
+		sans, _ := cert["sans"].(map[string]any)
+		dnsNames, _ := sans["dns"].([]any)
+		for _, n := range dnsNames {
+			assert.False(t, strings.HasPrefix(n.(string), "*."),
+				"%s: ACME issues no wildcard over http-01: %s", ws["name"], n)
+		}
+	}
+	assert.Equal(t, 1, http01, "the public webservice is the http-01 certificate")
+
+	var debugOn []string
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		switch n := v.(type) {
+		case map[string]any:
+			for k, child := range n {
+				if k == "debug" && child == true {
+					debugOn = append(debugOn, path)
+				}
+				walk(path+"."+k, child)
+			}
+		case []any:
+			for _, child := range n {
+				walk(path+"[]", child)
+			}
+		}
+	}
+	walk("", doc)
+	assert.Empty(t, debugOn, "debug is off on every key config")
+}
+
+// usesHTTP01 reports whether a certificate's acme: section, or its
+// cross-sign, answers http-01.
+func usesHTTP01(acme map[string]any) bool {
+	if acme["challenge"] == "http-01" {
+		return true
+	}
+	cross, _ := acme["cross-sign"].(map[string]any)
+	return cross["challenge"] == "http-01"
 }

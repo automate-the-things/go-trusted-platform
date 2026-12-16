@@ -337,6 +337,59 @@ func TestLoadServeConfig_RaspberryPiGatewaydTemplate(t *testing.T) {
 	require.NoError(t, svc.Validate())
 }
 
+
+// TestRaspberryPiGatewayTemplate_ProjectsTheGatewaydTemplate: firstboot
+// renders /etc/gatewayd/config.yaml from rpi4/gateway.yaml, so that projection
+// is what gatewayd runs on a Pi gateway. It must be rpi4/gatewayd.yaml's
+// gateway: and control-plane: sections value for value: the host packet
+// filter on the WAN port, BGP authentication by reference, the gateway id
+// the control plane binds the client certificate to, and the tunnel sourced
+// from the uplink's own address.
+func TestRaspberryPiGatewayTemplate_ProjectsTheGatewaydTemplate(t *testing.T) {
+	dir := filepath.Join("..", "..", "..", "..", "configs", "platform", "templates",
+		"dedicated", "raspberrypi", "rpi4")
+	projected := loadProjectedServeConfig(t, projectGatewaydSections(t, filepath.Join(dir, "gateway.yaml")))
+	raw, err := os.ReadFile(filepath.Join(dir, "gatewayd.yaml"))
+	require.NoError(t, err)
+	standalone := loadProjectedServeConfig(t, raw)
+
+	require.NotNil(t, projected.Gateway)
+	require.NotNil(t, standalone.Gateway)
+	assert.Equal(t, standalone.Gateway, projected.Gateway,
+		"gateway.yaml's gateway: block is the one gatewayd runs; it must be gatewayd.yaml's")
+	assert.Equal(t, standalone.ControlPlane, projected.ControlPlane)
+
+	g := projected.Gateway
+	require.NotNil(t, projected.ControlPlane)
+	assert.Equal(t, g.ID, projected.ControlPlane.GatewayID, "the control plane binds the client CN to the gateway id")
+
+	require.NotNil(t, g.HostFW, "the WAN port is filtered")
+	assert.True(t, g.HostFW.Enabled)
+	require.Len(t, g.HostFW.Peers, 1)
+	assert.Equal(t, "eth1", g.HostFW.Peers[0].Interface)
+	extra := map[uint16]string{}
+	for _, l := range g.HostFW.Extra {
+		extra[l.Port] = l.Interface
+	}
+	assert.Equal(t, map[uint16]string{80: "eth1", 443: "eth1"}, extra,
+		"the public webservice is the one platformd listener admitted on the WAN port")
+
+	require.NotNil(t, g.BGP)
+	require.NotEmpty(t, g.BGP.Neighbors)
+	for _, n := range g.BGP.Neighbors {
+		assert.NotEmpty(t, n.AuthType, "%s: the session is authenticated", n.Name)
+		assert.Regexp(t, `^(kms|secret)://`, n.AuthKeyRef, "%s: by reference", n.Name)
+	}
+
+	require.Len(t, g.Uplinks, 1)
+	require.Len(t, g.Uplinks[0].IPAddresses, 1)
+	require.Len(t, g.Tunnels, 1)
+	assert.Equal(t, strings.Split(g.Uplinks[0].IPAddresses[0], "/")[0], g.Tunnels[0].Local,
+		"the tunnel is sourced from the WAN uplink, not a zone address")
+
+	assert.Nil(t, projected.Trust, "no BMC, so no BMC trust policy")
+}
+
 // uncommentNAT64Example strips one comment level ("  # ") from the
 // template's `  # nat64:` line and from every line indented under it, and
 // reports how many lines it uncommented.
