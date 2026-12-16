@@ -16,7 +16,7 @@
 #   - Stateful firewall
 #   - BGP routing and GRE tunnels
 #   - NAT, load balancer
-#   - DHCP/PXE on the provisioning VLAN (405)
+#   - DHCP/PXE on the provisioning VLAN (1805)
 #   - Virtual host routing
 #
 # TRUST MODEL: The platform CA bundle is baked into the install ISO and
@@ -26,8 +26,8 @@
 #   trust store established at install time.
 #
 # DEPLOYER: Before using this template, update the following for your environment:
-#   - IP addresses (10.4.x.x: the block-4 example of the reference network
-#     design, 10.4.0.0/16 with VLANs 400-408; also PREFERRED_IP)
+#   - IP addresses (198.18.x.x: the block-18 example of the reference network
+#     design, 198.18.0.0/16 with VLANs 1800-1808; also PREFERRED_IP)
 #   - Domain names (gw.example.com, example.internal)
 #   - TPM serial number (idevid.serial)
 #   - ACME directory URL
@@ -154,8 +154,8 @@ network:
   dnsmasq:
     enabled: true
     upstream-servers:
-      - "/example.internal/10.4.6.10#9053"
-      - "10.4.6.10#8053"
+      - "/example.internal/198.18.6.10#9053"
+      - "198.18.6.10#8053"
     local-domain: example.internal
   # Host addressing by role (reference network, "Host addressing"): a
   # gateway routes and NATs by role, so it is exempt from the forwarding
@@ -166,7 +166,7 @@ network:
   role: gateway
   ip-forward: true
   platform-vrf:
-    address: 10.4.144.2/32
+    address: 198.18.144.2/32
   bridges:
     # br-fabric carries the physical trunk. The host's zone addresses are
     # OVS internal ports on it; the VLANs it only passes through to guests
@@ -191,26 +191,26 @@ network:
         - eth6
         - eth7
       # Port class gateway (reference switch port model): the switch trunk
-      # carries 400, 401, 404-406 and 408, tagged only, MTU 9216. It is the
+      # carries 1800, 1801, 1804-1806 and 1808, tagged only, MTU 9216. It is the
       # only class that carries transit.
       vlans:
         - zone: transit
-          ipv4-address: 10.4.0.2/24
+          ipv4-address: 198.18.0.2/24
           auto-start: true
         - zone: fabric
-          ipv4-address: 10.4.1.2/24
+          ipv4-address: 198.18.1.2/24
           auto-start: true
         - zone: quarantine
-          ipv4-address: 10.4.4.2/24
+          ipv4-address: 198.18.4.2/24
           auto-start: true
         - zone: provisioning
           ipv4-address: 192.0.2.2/24
           auto-start: true
         - zone: control-plane
-          ipv4-address: 10.4.6.2/24
+          ipv4-address: 198.18.6.2/24
           auto-start: true
         - zone: backup
-          ipv4-address: 10.4.8.2/24
+          ipv4-address: 198.18.8.2/24
           auto-start: true
       auto-start: true
   # The two 1G ports are the WAN uplinks (one per ISP); gatewayd owns their
@@ -277,7 +277,7 @@ fido2:
 dns:
   resolver:
     servers:
-      - address: "10.4.6.10"
+      - address: "198.18.6.10"
         port: 8053
     search-domains:
       - example.internal
@@ -431,14 +431,14 @@ trust:
     # the fingerprint out of band.
     strategies: [dane, spki, tofu, ca-file]
     dane:
-      dns-server: "10.4.6.10:8053"   # CP public DNS
+      dns-server: "198.18.6.10:8053"   # CP public DNS
 
 # =============================================================================
 # DATASTORE CONFIGURATION
 # =============================================================================
 
 bmc:
-  address: 198.51.100.150  # management (VLAN 402) carries BMCs only
+  address: 198.51.100.150  # management (VLAN 1802) carries BMCs only
   port: 623
   username: admin
   password: "kms://bmc/password?ensure=true&len=16&enc=base64"
@@ -472,13 +472,14 @@ sdn:
   enabled: true
   controller: false
   # The environment numbers every zone (docs/architecture/reference-network.md):
-  # the zone at offset n is VLAN E*100+n with IPv4 10.E.n.0/24 and IPv6
+  # the zone at offset n is VLAN E*100+n with IPv4 <base>.E.n.0/24 and IPv6
   # <ula>:<VLAN digits>::/64, and overlay network n is VNI E*100000+n.
-  # Block 4 is the reference example. A non-reference site overrides single
+  # Environment 18 on 198.0.0.0/8 is a documentation example (RFC 2544);
+  # a site sets its own. A site overrides single
   # zones under `overrides:` (vlan, subnet, subnet6) instead of renumbering.
   environment:
-    id: 4
-    base: 10.0.0.0/8
+    id: 18
+    base: 198.0.0.0/8
     # The deployment's RFC 4193 ULA /48. Generate your own random global
     # ID; this one is the reference document's example.
     ula: fd12:3456:789a::/48
@@ -516,12 +517,12 @@ sdn:
   overlay:
     enabled: true
     vxlan-port: 4789
-    # The VTEP sits on the fabric zone (VLAN 401): its host address is the
-    # zone401 internal port platformd creates on br-fabric for the bond0
+    # The VTEP sits on the fabric zone (VLAN 1801): its host address is the
+    # zone1801 internal port platformd creates on br-fabric for the bond0
     # fabric entry above. Without IPsec both keys are required; an overlay
     # missing either refuses to start (#93).
-    underlay-interface: zone401
-    vtep-address: 10.4.1.2
+    underlay-interface: zone1801
+    vtep-address: 198.18.1.2
   gateway:
     enabled: true
 
@@ -717,7 +718,7 @@ gateway:
   min-uptime-pct: 95.0
   # The control-plane zone's gateway address (.1); a second gateway (#596)
   # makes it a VRRP address shared by the pair.
-  anycast-ip: "10.4.6.1"
+  anycast-ip: "198.18.6.1"
   # The two 1G WAN ports, one per ISP. The 10G ports are the bonded data
   # trunk on br-fabric (network.bonds).
   uplinks:
@@ -734,11 +735,11 @@ gateway:
   # BGP routing (placeholder ASN and peers)
   bgp:
     asn: 64512
-    router-id: 10.4.6.2
+    router-id: 198.18.6.2
     listen-port: 179
     peers:
       - name: relay-ispa
-        address: 10.4.128.3
+        address: 198.18.128.3
         asn: 64512
         families:
           - ipv4-unicast
@@ -749,7 +750,7 @@ gateway:
         #   auth-type: md5
         #   auth-key-ref: kms://platform/gateway/bgp/relay-ispa
       - name: relay-ispb
-        address: 10.4.128.5
+        address: 198.18.128.5
         asn: 64512
         families:
           - ipv4-unicast
@@ -771,7 +772,7 @@ gateway:
 
   # Tunnels to the transit relays (placeholder endpoints). Inner addresses
   # are /31s from the environment's tunnel point-to-point range
-  # (10.4.128.0/22; 10.4.128.0/31 is the reserved gateway HA sync link).
+  # (198.18.128.0/22; 198.18.128.0/31 is the reserved gateway HA sync link).
   # transport is
   # gre (plain), ipsec (the same carrier wrapped in ESP) or wireguard (not
   # available in FIPS builds). An ipsec or wireguard tunnel names its keys
@@ -784,12 +785,12 @@ gateway:
       type: gre
       local: 192.0.2.1
       remote: 198.51.100.1
-      tunnel-ip: 10.4.128.2/31
+      tunnel-ip: 198.18.128.2/31
     - name: gre-backup
       type: gre
       local: 192.0.2.2
       remote: 203.0.113.1
-      tunnel-ip: 10.4.128.4/31
+      tunnel-ip: 198.18.128.4/31
     # The same carrier under ESP. The two SA keys are 36 bytes each
     # (AES-256-GCM key plus its 4-byte salt), stored base64 and decoded on
     # the way out of the store.
@@ -798,22 +799,22 @@ gateway:
     #   transport: ipsec
     #   local: 192.0.2.1
     #   remote: 198.51.100.1
-    #   tunnel-ip: 10.4.128.6/31
+    #   tunnel-ip: 198.18.128.6/31
     #   ipsec:
     #     key-ref: kms://platform/gateway/tunnel/primary/out?enc=base64
     #     peer-key-ref: kms://platform/gateway/tunnel/primary/in?enc=base64
     #     spi-out: 0x1001
     #     spi-in: 0x1002
 
-  # DHCP on the provisioning zone (VLAN 405): the gateway is the host
-  # addressed there. zone405 is the OVS internal port platformd creates on
+  # DHCP on the provisioning zone (VLAN 1805): the gateway is the host
+  # addressed there. zone1805 is the OVS internal port platformd creates on
   # br-fabric for the provisioning address; the pool is the zone's derived
   # IPAM pool (.50-.254). Off: gatewayd has no DHCP or PXE service builder yet
   # (it refuses to start a section it cannot run), so bootstrap installs PXE
   # from the bootstrap container.
   dhcp:
     enabled: false
-    interface: zone405
+    interface: zone1805
     zone: provisioning
 
   # PXE boot server (off for the same reason as DHCP)
