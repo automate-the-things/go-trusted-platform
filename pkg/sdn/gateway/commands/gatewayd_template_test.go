@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/hostfw"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 )
 
 // TestLoadServeConfig_ShippedGatewaydTemplateDecodes reads the reference
@@ -157,6 +158,14 @@ func TestLoadServeConfig_ShippedGatewaydTemplateDecodes(t *testing.T) {
 	require.NoError(t, cfg.SDN.Validate(), "the sdn section validates and derives the plan")
 	require.NotNil(t, cfg.SDN.Plan())
 	assert.Equal(t, uint16(18), cfg.SDN.Plan().Environment().ID, "the template's example environment")
+	// The effective base, not the literal: without `base:` netplan falls back
+	// to 10.0.0.0/8 and gatewayd would derive zones beside the 198.18 settings.
+	assert.Equal(t, "198.0.0.0/8", cfg.SDN.Plan().Environment().Base.String(),
+		"the template numbers on the 198.0.0.0/8 base (RFC 2544 198.18/16)")
+	cp, ok := cfg.SDN.Plan().Zone(zone.ZoneControlPlane)
+	require.True(t, ok, "the plan derives the control-plane zone")
+	assert.Equal(t, netip.MustParsePrefix("198.18.6.0/24"), cp.Subnet4, "the derived control-plane subnet")
+	assert.Equal(t, g.AnycastIP, cp.Gateway.String(), "the anycast address is the derived control-plane gateway")
 
 	require.NotNil(t, cfg.ControlPlane, "control-plane section")
 	assert.True(t, cfg.ControlPlane.Enabled)
