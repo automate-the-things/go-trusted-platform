@@ -2348,7 +2348,7 @@ docker-build-toolchain:
 	  if [ -n "$${RUNNER_ENVIRONMENT:-}" ] && [ "$$RUNNER_ENVIRONMENT" != github-hosted ]; then \
 	    echo "docker-build-toolchain: no $(TOOLS_IMAGE) on this pool runner; it never downloads trivy or govulncheck (pull it: scripts/ci-image-cache.sh pull tools)" >&2; exit 1; \
 	  fi; \
-	  $(MAKE) --no-print-directory docker-build-tools; \
+	  $(TOOLS_BUILD); \
 	fi; \
 	c=$$(docker create $(TOOLS_IMAGE) /none); \
 	if ! docker cp "$$c:/out" "$$ctx/"; then docker rm -f "$$c" >/dev/null 2>&1 || true; exit 1; fi; \
@@ -2360,7 +2360,13 @@ docker-build-toolchain:
 ## The one target that downloads trivy from github.com; CI pulls the image.
 docker-build-tools: APT_REFRESH := unused
 docker-build-tools:
-	$(DEVCONTAINER_BUILD) $(DEVCONTAINER_BUILD_ARGS) --target tools-bin -t $(TOOLS_IMAGE) .
+	$(TOOLS_BUILD)
+
+# The tools image's build command, for docker-build-tools and inline in
+# docker-build-toolchain (no recursive make there, so `make -n
+# docker-build-toolchain` prints the recipe and runs nothing). The tools stage
+# takes no apt refresh key: APT_REFRESH is passed as unused.
+TOOLS_BUILD = $(DEVCONTAINER_BUILD) $(patsubst APT_REFRESH=%,APT_REFRESH=unused,$(DEVCONTAINER_BUILD_ARGS)) --target tools-bin -t $(TOOLS_IMAGE) .
 
 ## docker-build-modcache: Build the module cache image as $(MODCACHE_IMAGE)
 docker-build-modcache: APT_REFRESH := unused
