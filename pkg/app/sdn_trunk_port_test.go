@@ -31,10 +31,11 @@ import (
 // OVS. Any other method panics on the nil embedded interface.
 type fakeTrunkOVSClient struct {
 	ovs.ClientInterface
-	portBridge    map[string]string // port name -> bridge holding it
-	bridges       map[string]bool   // bridges that exist
-	created       []string          // bridges created
-	ports         []string          // "<bridge> <port>" added
+	portBridge    map[string]string            // port name -> bridge holding it
+	bridges       map[string]bool              // bridges that exist
+	created       []string                     // bridges created
+	createOpts    map[string]ovs.BridgeOptions // options each bridge was created with
+	ports         []string                     // "<bridge> <port>" added
 	bonds         []string
 	types         map[string]string
 	tags          map[string]int64
@@ -46,6 +47,7 @@ type fakeTrunkOVSClient struct {
 func newFakeTrunkOVS(bridges ...string) *fakeTrunkOVSClient {
 	f := &fakeTrunkOVSClient{
 		portBridge: map[string]string{},
+		createOpts: map[string]ovs.BridgeOptions{},
 		bridges:    map[string]bool{},
 		types:      map[string]string{},
 		tags:       map[string]int64{},
@@ -101,7 +103,7 @@ func (f *fakeTrunkOVSClient) GetBridge(_ context.Context, name string) (*ovs.Bri
 	return b, nil
 }
 
-func (f *fakeTrunkOVSClient) CreateBridgeWithOptions(_ context.Context, name string, _ *ovs.BridgeOptions) (*ovs.Bridge, error) {
+func (f *fakeTrunkOVSClient) CreateBridgeWithOptions(_ context.Context, name string, opts *ovs.BridgeOptions) (*ovs.Bridge, error) {
 	if f.createErr != nil {
 		return nil, f.createErr
 	}
@@ -110,6 +112,9 @@ func (f *fakeTrunkOVSClient) CreateBridgeWithOptions(_ context.Context, name str
 	}
 	f.bridges[name] = true
 	f.created = append(f.created, name)
+	if opts != nil {
+		f.createOpts[name] = *opts
+	}
 	return &ovs.Bridge{Name: name}, nil
 }
 
@@ -243,6 +248,8 @@ func TestInitOVSBonds_OneMemberTrunkUp(t *testing.T) {
 // the trunk is added; sdn.ovs.bridge itself is left to initOVSBridge.
 func TestInitOVSBonds_CreatesADeclaredBridge(t *testing.T) {
 	a := zoneAddressApp(t)
+	a.SDNConfig.OVS.Datapath = "netdev"
+	a.SDNConfig.OVS.Protocols = []string{"OpenFlow13", "OpenFlow15"}
 	client := newFakeTrunkOVS("br-fabric")
 	a.ovsClient = client
 	a.NetworkConfig = &installer.NetworkConfig{
@@ -255,6 +262,11 @@ func TestInitOVSBonds_CreatesADeclaredBridge(t *testing.T) {
 	require.NoError(t, a.initOVSBonds(context.Background()))
 	assert.Equal(t, []string{"br-lan"}, client.created)
 	assert.Equal(t, []string{"br-lan eth0", "br-fabric eth1"}, client.ports)
+	// The secondary bridge gets the datapath and protocols of sdn.ovs, so
+	// a netdev host does not end up with a kernel-datapath bridge.
+	assert.Equal(t, map[string]ovs.BridgeOptions{
+		"br-lan": {DatapathType: "netdev", Protocols: []string{"OpenFlow13", "OpenFlow15"}},
+	}, client.createOpts)
 
 	// A bridge that cannot be created fails its bond, not silently.
 	failing := newFakeTrunkOVS("br-fabric")
@@ -266,6 +278,56 @@ func TestInitOVSBonds_CreatesADeclaredBridge(t *testing.T) {
 	assert.Equal(t, []string{"br-fabric eth1"}, failing.ports)
 }
 
+// TestInitOVSBonds_UndeclaredBridgeNotCreated: startup creates a missing
+// bond bridge only when network.bridges declares it as ovs. A misspelled
+// target, or one declared as a Linux bridge, fails its bond with no switch
+// created and no NIC attached; an existing OVS bridge is used as it is.
+func TestInitOVSBonds_UndeclaredBridgeNotCreated(t *testing.T) {
+	cases := []struct {
+		name     string
+		bridges  []installer.BridgeConfig
+		wantType installer.BridgeType
+	}{
+		{name: "not declared", bridges: []installer.BridgeConfig{{Name: "br-lan", Type: installer.BridgeTypeOVS}}},
+		{name: "declared linux", bridges: []installer.BridgeConfig{{Name: "br-lnx", Type: installer.BridgeTypeLinux}}, wantType: installer.BridgeTypeLinux},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := zoneAddressApp(t)
+			client := newFakeTrunkOVS("br-fabric")
+			a.ovsClient = client
+			a.NetworkConfig = &installer.NetworkConfig{
+				Bridges: tc.bridges,
+				Bonds: []installer.BondConfig{
+					{Name: "bond0", Type: installer.BondTypeOVS, Bridge: "br-lnx", Interfaces: []string{"eth0", "eth1"}},
+					{Name: "bond1", Type: installer.BondTypeOVS, Bridge: "br-fabric", Interfaces: []string{"eth2", "eth3"}},
+				},
+			}
+			err := a.initOVSBonds(context.Background())
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "bond0")
+			var target ErrSDNBondBridgeUndeclared
+			require.ErrorAs(t, err, &target)
+			assert.Equal(t, ErrSDNBondBridgeUndeclared{Bridge: "br-lnx", Type: tc.wantType}, target)
+			assert.Empty(t, client.created)
+			assert.Equal(t, []string{"bond1"}, client.bonds, "only the bond on the existing bridge comes up")
+		})
+	}
+
+	// A bridge OVS already holds is accepted with no declaration.
+	a := zoneAddressApp(t)
+	client := newFakeTrunkOVS("br-fabric", "br-old")
+	a.ovsClient = client
+	a.NetworkConfig = &installer.NetworkConfig{
+		Bonds: []installer.BondConfig{
+			{Name: "bond0", Type: installer.BondTypeOVS, Bridge: "br-old", Interfaces: []string{"eth0", "eth1"}},
+		},
+	}
+	require.NoError(t, a.initOVSBonds(context.Background()))
+	assert.Empty(t, client.created)
+	assert.Equal(t, []string{"bond0"}, client.bonds)
+}
+
 // TestInitSDNLinks_TrunkCarriesTaggedZonePorts (#3270, docs/plans/2614.md
 // slice 2 acceptance): link setup of a gateway-style one-member trunk with
 // zone entries puts the physical uplink and one internal port per zone,
@@ -273,6 +335,8 @@ func TestInitOVSBonds_CreatesADeclaredBridge(t *testing.T) {
 // startup creates because it is not sdn.ovs.bridge.
 func TestInitSDNLinks_TrunkCarriesTaggedZonePorts(t *testing.T) {
 	a := zoneAddressApp(t)
+	a.SDNConfig.OVS.Datapath = "netdev"
+	a.SDNConfig.OVS.Protocols = []string{"OpenFlow13"}
 	client := newFakeTrunkOVS()
 	original := initOVSBridgeFn
 	initOVSBridgeFn = func(app *App, _ context.Context) error {
@@ -296,9 +360,73 @@ func TestInitSDNLinks_TrunkCarriesTaggedZonePorts(t *testing.T) {
 	sort.Strings(got)
 	assert.Equal(t, []string{"br-lan eth0", "br-lan zone401", "br-lan zone406"}, got)
 	assert.Equal(t, []string{"br-lan"}, client.created)
+	assert.Equal(t, ovs.BridgeOptions{DatapathType: "netdev", Protocols: []string{"OpenFlow13"}}, client.createOpts["br-lan"])
 	assert.Equal(t, map[string]int64{"zone401": 401, "zone406": 406}, client.tags)
 	assert.Equal(t, map[string]string{"zone401": "internal", "zone406": "internal"}, client.types)
 	_, tagged := client.tags["eth0"]
 	assert.False(t, tagged, "the physical uplink is a trunk, untagged")
 	assert.Equal(t, []string{"zone401 10.4.1.10/24", "zone406 10.4.6.10/24"}, *assigned)
+}
+
+// TestInitSDNLinks_ZonePortOnOldBridgeRefused: when the trunk moves to a new
+// bridge and a zone port is left on the old one, startup does not retag or
+// address it there (the address would have no path through the new uplink)
+// and the links are not reported up.
+func TestInitSDNLinks_ZonePortOnOldBridgeRefused(t *testing.T) {
+	a := zoneAddressApp(t)
+	client := newFakeTrunkOVS()
+	original := initOVSBridgeFn
+	initOVSBridgeFn = func(app *App, _ context.Context) error {
+		client.bridges[app.SDNConfig.OVS.Bridge] = true
+		app.ovsClient = client
+		return nil
+	}
+	t.Cleanup(func() { initOVSBridgeFn = original })
+	assigned := stubBridgeNetlink(t)
+	stubProbe(t, func(context.Context, string, net.IP) error { return nil })
+
+	// zone401 is left on br-fabric from before the trunk moved to br-lan.
+	client.portBridge["zone401"] = "br-fabric"
+	a.NetworkConfig.Bridges = []installer.BridgeConfig{{Name: "br-lan", Type: installer.BridgeTypeOVS}}
+	a.NetworkConfig.Bonds[0].Bridge = "br-lan"
+	a.NetworkConfig.Bonds[0].Interfaces = []string{"eth0"}
+
+	err := a.initSDNLinks(context.Background())
+	require.Error(t, err)
+	var target ErrSDNZonePortElsewhere
+	require.ErrorAs(t, err, &target)
+	assert.Equal(t, ErrSDNZonePortElsewhere{Port: "zone401", Bridge: "br-lan"}, target)
+	assert.False(t, a.sdnLinksUp)
+
+	assert.Equal(t, "br-fabric", client.portBridge["zone401"])
+	_, tagged := client.tags["zone401"]
+	assert.False(t, tagged, "the port on the old bridge is not retagged")
+	_, typed := client.types["zone401"]
+	assert.False(t, typed)
+	assert.Equal(t, []string{"zone406 10.4.6.10/24"}, *assigned)
+}
+
+// TestEnsureZonePort_OnAnotherBridge: a zone port found on another bridge,
+// by GetPort or after AddPort reports ErrPortExists, is refused untouched;
+// one already on its bridge is retagged in place.
+func TestEnsureZonePort_OnAnotherBridge(t *testing.T) {
+	za := zoneAddress{bridge: "br-lan", port: "zone401", vlan: 401, addr: "10.4.1.10/24"}
+
+	for _, misses := range []int{0, 1} {
+		client := newFakeTrunkOVS("br-lan", "br-fabric")
+		client.portBridge["zone401"] = "br-fabric"
+		client.getPortMisses = misses
+		err := ensureZonePort(context.Background(), client, za)
+		var target ErrSDNZonePortElsewhere
+		require.ErrorAs(t, err, &target, "misses=%d", misses)
+		assert.Equal(t, ErrSDNZonePortElsewhere{Port: "zone401", Bridge: "br-lan"}, target)
+		assert.Empty(t, client.tags)
+		assert.Empty(t, client.types)
+	}
+
+	client := newFakeTrunkOVS("br-lan")
+	client.portBridge["zone401"] = "br-lan"
+	require.NoError(t, ensureZonePort(context.Background(), client, za))
+	assert.Equal(t, map[string]int64{"zone401": 401}, client.tags)
+	assert.Empty(t, client.ports, "the existing port is reused, not added again")
 }
