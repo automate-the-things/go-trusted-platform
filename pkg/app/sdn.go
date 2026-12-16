@@ -841,6 +841,15 @@ func (app *App) initOVSBonds(ctx context.Context) error {
 			continue
 		}
 
+		if err := app.ensureOVSBondBridge(ctx, bridge); err != nil {
+			app.Logger.Warn("SDN: failed to create the OVS bridge of a bond",
+				slog.String("bond", bond.Name),
+				slog.String("bridge", bridge),
+				slog.String("error", err.Error()))
+			errs = errors.Join(errs, fmt.Errorf("bond %s: %w", bond.Name, err))
+			continue
+		}
+
 		if err := app.createOVSBond(ctx, bridge, &bond); err != nil {
 			app.Logger.Warn("SDN: failed to create OVS bond",
 				slog.String("bond", bond.Name),
@@ -858,6 +867,30 @@ func (app *App) initOVSBonds(ctx context.Context) error {
 			slog.Any("members", bond.Interfaces))
 	}
 	return errs
+}
+
+// ensureOVSBondBridge creates the OVS bridge a bond names when it is not
+// sdn.ovs.bridge (initOVSBridge creates that one). The installer writes only
+// a comment for a bridge declared in network.bridges with type ovs, so on a
+// fresh install platformd is the one that creates it, with the datapath and
+// protocols of sdn.ovs. Idempotent: an existing bridge is kept as it is.
+func (app *App) ensureOVSBondBridge(ctx context.Context, bridge string) error {
+	opts := &ovs.BridgeOptions{}
+	if app.SDNConfig != nil && app.SDNConfig.OVS != nil {
+		if bridge == app.SDNConfig.OVS.Bridge {
+			return nil
+		}
+		opts.DatapathType = app.SDNConfig.OVS.Datapath
+		opts.Protocols = app.SDNConfig.OVS.Protocols
+	}
+	if existing, err := app.ovsClient.GetBridge(ctx, bridge); err == nil && existing != nil {
+		return nil
+	}
+	if _, err := app.ovsClient.CreateBridgeWithOptions(ctx, bridge, opts); err != nil && !errors.Is(err, ovs.ErrBridgeExists) {
+		return &WrappedError{Msg: fmt.Sprintf("ovs CreateBridge %s", bridge), Err: err}
+	}
+	app.Logger.Info("SDN: created the OVS bridge of a bond", slog.String("bridge", bridge))
+	return nil
 }
 
 // createOVSBond issues an OVSDB Transact to create the bond port

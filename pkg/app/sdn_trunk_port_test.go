@@ -234,3 +234,32 @@ func TestInitOVSBonds_OneMemberTrunkUp(t *testing.T) {
 	assert.Empty(t, client.bonds)
 	assert.Empty(t, client.created, "an existing bridge is kept")
 }
+
+// TestInitOVSBonds_CreatesADeclaredBridge (#3270): a bond on a bridge other
+// than sdn.ovs.bridge (one declared in network.bridges, for which the
+// installer writes only a comment) gets its bridge created at startup before
+// the trunk is added; sdn.ovs.bridge itself is left to initOVSBridge.
+func TestInitOVSBonds_CreatesADeclaredBridge(t *testing.T) {
+	a := zoneAddressApp(t)
+	client := newFakeTrunkOVS("br-fabric")
+	a.ovsClient = client
+	a.NetworkConfig = &installer.NetworkConfig{
+		Bridges: []installer.BridgeConfig{{Name: "br-lan", Type: installer.BridgeTypeOVS}},
+		Bonds: []installer.BondConfig{
+			{Name: "bond0", Type: installer.BondTypeOVS, Bridge: "br-lan", Interfaces: []string{"eth0"}},
+			{Name: "bond1", Type: installer.BondTypeOVS, Bridge: "br-fabric", Interfaces: []string{"eth1"}},
+		},
+	}
+	require.NoError(t, a.initOVSBonds(context.Background()))
+	assert.Equal(t, []string{"br-lan"}, client.created)
+	assert.Equal(t, []string{"br-lan eth0", "br-fabric eth1"}, client.ports)
+
+	// A bridge that cannot be created fails its bond, not silently.
+	failing := newFakeTrunkOVS("br-fabric")
+	failing.createErr = errors.New("ovsdb down")
+	a.ovsClient = failing
+	err := a.initOVSBonds(context.Background())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "bond0")
+	assert.Equal(t, []string{"br-fabric eth1"}, failing.ports)
+}
