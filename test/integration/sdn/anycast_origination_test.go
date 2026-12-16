@@ -287,6 +287,7 @@ type acWireProxy struct {
 	target        string
 	mu            sync.Mutex
 	conns         map[net.Conn]struct{}
+	relays        map[*acRelay]struct{}
 	down          bool
 	messages      atomic.Int32
 	notifications atomic.Int32
@@ -295,6 +296,18 @@ type acWireProxy struct {
 	// cut counts those the proxy closed before the gateway's side ended.
 	open atomic.Int32
 	cut  atomic.Int32
+}
+
+// acRelay is one session through the wire proxy: what the gateway sent on
+// it alone, so a check on the sessions that matter is not swayed by an
+// earlier connection attempt's messages. done closes once the gateway's
+// side has been read to its end.
+type acRelay struct {
+	messages      atomic.Int32
+	notifications atomic.Int32
+	withdrawals   atomic.Int32
+	cut           atomic.Bool
+	done          chan struct{}
 }
 
 // BGP message and path attribute types (RFC 4271, RFC 4760).
@@ -312,6 +325,7 @@ func acStartWireProxy(t *testing.T, g *acGateway) *acWireProxy {
 		port:   uint16(listener.Addr().(*net.TCPAddr).Port),
 		target: net.JoinHostPort(g.spec.address, strconv.Itoa(int(g.port))),
 		conns:  map[net.Conn]struct{}{},
+		relays: map[*acRelay]struct{}{},
 	}
 	go func() {
 		for {
@@ -337,7 +351,8 @@ func (p *acWireProxy) relay(peer net.Conn) {
 		_ = peer.Close()
 		return
 	}
-	if !p.track(peer, gateway) {
+	r := &acRelay{done: make(chan struct{})}
+	if !p.track(r, peer, gateway) {
 		_ = peer.Close()
 		_ = gateway.Close()
 		return
@@ -350,22 +365,21 @@ func (p *acWireProxy) relay(peer net.Conn) {
 		_, _ = io.Copy(gateway, peer)
 		acCloseWrite(gateway)
 	}()
-	p.open.Add(1)
 	go func() {
-		defer p.open.Add(-1)
-		p.relayFromGateway(peer, gateway)
-		p.drop(peer, gateway)
+		defer close(r.done)
+		p.relayFromGateway(r, peer, gateway)
+		p.drop(r, peer, gateway)
 	}()
 }
 
 // relayFromGateway forwards the gateway's messages one at a time,
 // counting them.
-func (p *acWireProxy) relayFromGateway(peer, gateway net.Conn) {
+func (p *acWireProxy) relayFromGateway(r *acRelay, peer, gateway net.Conn) {
 	header := make([]byte, 19)
 	forward := true
 	for {
 		if _, err := io.ReadFull(gateway, header); err != nil {
-			p.ended(err)
+			p.ended(r, err)
 			return
 		}
 		length := int(binary.BigEndian.Uint16(header[16:18]))
@@ -375,16 +389,19 @@ func (p *acWireProxy) relayFromGateway(peer, gateway net.Conn) {
 		msg := make([]byte, length)
 		copy(msg, header)
 		if _, err := io.ReadFull(gateway, msg[len(header):]); err != nil {
-			p.ended(err)
+			p.ended(r, err)
 			return
 		}
 		p.messages.Add(1)
+		r.messages.Add(1)
 		switch header[18] {
 		case acBGPNotification:
 			p.notifications.Add(1)
+			r.notifications.Add(1)
 		case acBGPUpdate:
 			if acWithdraws(msg[len(header):]) {
 				p.withdrawals.Add(1)
+				r.withdrawals.Add(1)
 			}
 		}
 		// A peer that is gone stops the forwarding, not the reading: what
@@ -409,9 +426,10 @@ func acCloseWrite(c net.Conn) {
 
 // ended records how the gateway's side of a session ended: closed by the
 // proxy, not by the gateway's transport, counts as cut.
-func (p *acWireProxy) ended(err error) {
+func (p *acWireProxy) ended(r *acRelay, err error) {
 	if errors.Is(err, net.ErrClosed) {
 		p.cut.Add(1)
+		r.cut.Store(true)
 	}
 }
 
@@ -453,7 +471,7 @@ func acWithdraws(body []byte) bool {
 	return false
 }
 
-func (p *acWireProxy) track(conns ...net.Conn) bool {
+func (p *acWireProxy) track(r *acRelay, conns ...net.Conn) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.down {
@@ -462,16 +480,33 @@ func (p *acWireProxy) track(conns ...net.Conn) bool {
 	for _, c := range conns {
 		p.conns[c] = struct{}{}
 	}
+	// The relay counts as open from here until drop, under the same lock
+	// as the set live reads, so open always equals the relays live lists.
+	p.relays[r] = struct{}{}
+	p.open.Add(1)
 	return true
 }
 
-func (p *acWireProxy) drop(conns ...net.Conn) {
+func (p *acWireProxy) drop(r *acRelay, conns ...net.Conn) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, c := range conns {
 		_ = c.Close()
 		delete(p.conns, c)
 	}
+	delete(p.relays, r)
+	p.open.Add(-1)
+}
+
+// live lists the sessions whose gateway side is still being read.
+func (p *acWireProxy) live() []*acRelay {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]*acRelay, 0, len(p.relays))
+	for r := range p.relays {
+		out = append(out, r)
+	}
+	return out
 }
 
 // sever closes every relayed connection and refuses new ones.
@@ -884,20 +919,26 @@ func (g *acGateway) awaitNoOtherAnnouncer(t *testing.T, bound time.Duration) {
 	}
 }
 
-// awaitOtherAnnouncer waits up to bound until the gateway's owner, reading
-// its own RIB, sees another announcer of the prefix. A read error fails.
-func (g *acGateway) awaitOtherAnnouncer(t *testing.T, bound time.Duration) {
+// awaitAnnouncerFrom waits up to bound until the gateway's owner, reading its
+// own RIB, holds the prefix learned directly from gateway from: a path whose
+// source is from's mesh neighbor address and whose origin is from's ASN. The
+// same route relayed by the upstream does not count. A read error fails.
+func (g *acGateway) awaitAnnouncerFrom(t *testing.T, bound time.Duration, from *acGateway) {
 	t.Helper()
+	source := netip.MustParseAddr(from.spec.address)
 	deadline := time.Now().Add(bound)
 	for {
 		got, err := g.announcers.Announcers(context.Background(), acPrefix)
 		require.NoError(t, err, "gateway %s could not list the announcers of %s", g.spec.name, acPrefix)
-		if len(got) > 0 {
-			return
+		for _, a := range got {
+			if a.Source == source && a.OriginASN == from.spec.asn {
+				return
+			}
 		}
 		if time.Now().After(deadline) {
-			require.FailNow(t, "the gateway sees no other announcer",
-				"gateway %s sees no other announcer of %s after %s", g.spec.name, acPrefix, bound)
+			require.FailNow(t, "the gateway has no path from the other gateway",
+				"gateway %s sees %+v for %s after %s, none learned from gateway %s at %s",
+				g.spec.name, got, acPrefix, bound, from.spec.name, source)
 		}
 		time.Sleep(acPoll)
 	}
@@ -1025,6 +1066,69 @@ func TestAnycastOrigination_WireProxyPeerLeavesFirst(t *testing.T) {
 	require.Zero(t, proxy.cut.Load(), "the wire proxy closed the gateway's side before its transport ended")
 }
 
+// TestAnycastOrigination_WireProxyCountsPerRelay: an earlier connection
+// attempt that sent a NOTIFICATION before closing shows in the proxy-wide
+// counters but not in the counters of the session that is still live.
+func TestAnycastOrigination_WireProxyCountsPerRelay(t *testing.T) {
+	listener, err := net.Listen("tcp", net.JoinHostPort(acGatewayA.address, "0"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	accepted := make(chan net.Conn, 2)
+	go func() {
+		for {
+			c, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			accepted <- c
+		}
+	}()
+	proxy := acStartWireProxy(t, &acGateway{spec: acGatewayA, port: uint16(listener.Addr().(*net.TCPAddr).Port)})
+	dial := func() net.Conn {
+		t.Helper()
+		peer, err := net.Dial("tcp", net.JoinHostPort(acGatewayA.address, strconv.Itoa(int(proxy.port))))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = peer.Close() })
+		select {
+		case gateway := <-accepted:
+			t.Cleanup(func() { _ = gateway.Close() })
+			return gateway
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "the wire proxy did not dial the gateway")
+			return nil
+		}
+	}
+
+	// The first attempt: the gateway sends a NOTIFICATION and closes.
+	first := dial()
+	require.Eventually(t, func() bool { return len(proxy.live()) == 1 }, 5*time.Second, acPoll)
+	attempt := proxy.live()[0]
+	notification := append(bytes.Repeat([]byte{0xff}, 16), 0, 21, acBGPNotification, 6, 0)
+	_, err = first.Write(notification)
+	require.NoError(t, err)
+	require.NoError(t, first.Close())
+	select {
+	case <-attempt.done:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "the wire proxy did not see the first attempt end")
+	}
+	require.Equal(t, int32(1), attempt.notifications.Load())
+
+	// The second session sends only a KEEPALIVE.
+	second := dial()
+	require.Eventually(t, func() bool { return len(proxy.live()) == 1 }, 5*time.Second, acPoll)
+	session := proxy.live()[0]
+	require.NotSame(t, attempt, session)
+	keepalive := append(bytes.Repeat([]byte{0xff}, 16), 0, 19, 4)
+	_, err = second.Write(keepalive)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return session.messages.Load() == 1 }, 5*time.Second, acPoll)
+
+	require.Equal(t, int32(1), proxy.notifications.Load(), "the proxy-wide counter lost the first attempt's NOTIFICATION")
+	require.Zero(t, session.notifications.Load(), "the live session counts the first attempt's NOTIFICATION")
+	require.Equal(t, int32(1), proxy.open.Load())
+}
+
 // holdAnnouncers asserts the upstream keeps holding the prefix from g for
 // the whole window.
 func (l *acLab) holdAnnouncers(t *testing.T, window time.Duration, g *acGateway) {
@@ -1117,9 +1221,11 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 		// the mesh, and a applies the last-announcer floor from its own RIB:
 		// a must see no other announcer before its rounds are driven. b's
 		// announcement can still be in flight to a when the upstream holds
-		// both paths: a sees b's route first, so the empty RIB below is b's
-		// withdrawal and not an announcement yet to arrive.
-		lab.a.awaitOtherAnnouncer(t, acSessionBound)
+		// both paths, and a can first hold b's route relayed by the upstream:
+		// a holds b's route from b's mesh address first, so the empty RIB
+		// below is b's withdrawal over the mesh and not a direct announcement
+		// yet to arrive.
+		lab.a.awaitAnnouncerFrom(t, acSessionBound, lab.b)
 		lab.b.verdicts.set(false)
 		lab.awaitAnnouncers(t, acWithdrawBound, lab.a)
 		lab.a.awaitNoOtherAnnouncer(t, acWithdrawBound)
@@ -1165,20 +1271,30 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 		// with a is up: wait for both of a's BGP sessions, each relayed by
 		// the proxy, to be ESTABLISHED before the kill, and for the proxy to
 		// relay only those two (an earlier attempt's reader has ended).
+		// The checks below read those two relays' own counters: an earlier
+		// attempt that sent a NOTIFICATION before closing is not the crash.
 		lab.awaitSessionsEstablished(t, acSessionBound, lab.a)
-		require.Equal(t, int32(2), proxy.open.Load(), "gateway a's upstream and mesh sessions do not both run through the wire proxy")
-		require.NotZero(t, proxy.messages.Load(), "the wire proxy relayed nothing from gateway a")
+		killed := proxy.live()
+		require.Len(t, killed, 2, "gateway a's upstream and mesh sessions do not both run through the wire proxy")
+		for _, r := range killed {
+			require.NotZero(t, r.messages.Load(), "the wire proxy relayed nothing on one of gateway a's sessions")
+		}
 
 		// SIGKILL a's routing child: the kernel closes its TCP connections.
 		// The proxy reads both sessions to the transport's end, so any
-		// withdrawal UPDATE or NOTIFICATION the child sent shows.
+		// withdrawal UPDATE or NOTIFICATION the child sent on them shows.
 		require.NoError(t, lab.a.child.Process.Kill())
 		_ = lab.a.child.Wait()
-		require.Eventually(t, func() bool { return proxy.open.Load() == 0 }, acSessionBound, acPoll,
-			"the wire proxy did not see gateway a's sessions end")
-		require.Zero(t, proxy.cut.Load(), "a session was closed before the crashed gateway's transport ended")
-		require.Zero(t, proxy.withdrawals.Load(), "the crashed gateway sent a withdrawal UPDATE")
-		require.Zero(t, proxy.notifications.Load(), "the crashed gateway sent a NOTIFICATION")
+		for _, r := range killed {
+			select {
+			case <-r.done:
+			case <-time.After(acSessionBound):
+				require.FailNow(t, "the wire proxy did not see a session of gateway a end")
+			}
+			require.False(t, r.cut.Load(), "a session was closed before the crashed gateway's transport ended")
+			require.Zero(t, r.withdrawals.Load(), "the crashed gateway sent a withdrawal UPDATE")
+			require.Zero(t, r.notifications.Load(), "the crashed gateway sent a NOTIFICATION")
+		}
 
 		// The upstream loses a's route by the session dropping alone.
 		lab.awaitAnnouncers(t, acSessionBound, lab.b)
@@ -1192,8 +1308,13 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 		lab.awaitAnnouncers(t, acSessionBound, lab.a, lab.b)
 		require.Zero(t, lab.a.router.withdraws.Load(), "the restarted gateway's owner withdrew")
 		require.Zero(t, lab.b.router.withdraws.Load(), "the other gateway withdrew")
-		require.Zero(t, proxy.withdrawals.Load(), "gateway a sent a withdrawal UPDATE")
-		require.Zero(t, proxy.notifications.Load(), "gateway a sent a NOTIFICATION")
+		// The restarted gateway's sessions, not its connection attempts on
+		// the way up, are the ones that must carry no withdrawal.
+		lab.awaitSessionsEstablished(t, acSessionBound, lab.a)
+		for _, r := range proxy.live() {
+			require.Zero(t, r.withdrawals.Load(), "gateway a sent a withdrawal UPDATE")
+			require.Zero(t, r.notifications.Load(), "gateway a sent a NOTIFICATION")
+		}
 	})
 }
 
