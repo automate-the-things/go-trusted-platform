@@ -83,8 +83,11 @@ func gateFieldsIn(t reflect.Type, seen map[reflect.Type]bool) []string {
 
 // TestGatewayStatusCarriesNoReputationOnAnyTransport: the status a gateway
 // reports has no self-reported reputation on gRPC (the generated message and
-// its descriptor), REST, the QUIC and MCP wire type, or the gateway's own
-// types, and the gateway config has no reputation, age or uptime gate.
+// its descriptor), REST, the QUIC wire types, or the gateway's own types, and
+// the gateway config has no reputation, age or uptime gate. The MCP tools
+// serialize the daemon's own status view, an unexported type: its JSON keys
+// are checked in pkg/api/daemon
+// (TestGatewayStatusTools_SerializedResultCarriesNoRemovedGate).
 func TestGatewayStatusCarriesNoReputationOnAnyTransport(t *testing.T) {
 	desc := (&gen.GatewayStatus{}).ProtoReflect().Descriptor()
 	assert.Nil(t, desc.Fields().ByName("reputation"), "gRPC GatewayStatus still has a reputation field")
@@ -94,8 +97,8 @@ func TestGatewayStatusCarriesNoReputationOnAnyTransport(t *testing.T) {
 	for name, typ := range map[string]reflect.Type{
 		"gRPC gen.GatewayStatus":               reflect.TypeOf(gen.GatewayStatus{}),
 		"REST rest.GatewayStatusResponse":      reflect.TypeOf(rest.GatewayStatusResponse{}),
-		"QUIC/MCP quicwire.GatewayStatusInfo":  reflect.TypeOf(quicwire.GatewayStatusInfo{}),
-		"QUIC/MCP quicwire.GatewayStatusReply": reflect.TypeOf(quicwire.GatewayStatusResponse{}),
+		"QUIC quicwire.GatewayStatusInfo":      reflect.TypeOf(quicwire.GatewayStatusInfo{}),
+		"QUIC quicwire.GatewayStatusResponse":  reflect.TypeOf(quicwire.GatewayStatusResponse{}),
 		"gateway.GatewayStatus":                reflect.TypeOf(gateway.GatewayStatus{}),
 		"gateway.GatewayNode":                  reflect.TypeOf(gateway.GatewayNode{}),
 		"gateway.GatewayConfig":                reflect.TypeOf(gateway.GatewayConfig{}),
@@ -109,6 +112,35 @@ func TestGatewayStatusCarriesNoReputationOnAnyTransport(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &fields))
 	assert.Contains(t, fields, "uptime_seconds")
 	assert.NotContains(t, fields, "reputation")
+}
+
+// TestGatewayNodeCarriesNoSelfReportedAgeOrUptime: the node's former Age and
+// Uptime fields, which the MinAgeDays and MinUptimePct gate read, are gone
+// under every name. The check is scoped to GatewayNode: the elapsed uptime a
+// running gateway reports, GatewayStatus.Uptime, is legitimate and stays.
+func TestGatewayNodeCarriesNoSelfReportedAgeOrUptime(t *testing.T) {
+	node := reflect.TypeOf(gateway.GatewayNode{})
+	for i := 0; i < node.NumField(); i++ {
+		f := node.Field(i)
+		names := []string{strings.ToLower(f.Name)}
+		for _, key := range []string{"json", "yaml", "codec"} {
+			name, _, _ := strings.Cut(f.Tag.Get(key), ",")
+			names = append(names, strings.ToLower(name))
+		}
+		for _, n := range names {
+			assert.NotContains(t, []string{"age", "uptime"}, n,
+				"gateway.GatewayNode.%s brings back the self-reported %s", f.Name, n)
+		}
+	}
+	_, hasAge := node.FieldByName("Age")
+	assert.False(t, hasAge, "gateway.GatewayNode still has Age")
+	_, hasUptime := node.FieldByName("Uptime")
+	assert.False(t, hasUptime, "gateway.GatewayNode still has Uptime")
+
+	status := reflect.TypeOf(gateway.GatewayStatus{})
+	uptime, ok := status.FieldByName("Uptime")
+	require.True(t, ok, "gateway.GatewayStatus keeps the elapsed uptime of a running gateway")
+	assert.Equal(t, reflect.TypeOf(time.Duration(0)), uptime.Type)
 }
 
 // TestGatewayStartsWithoutSelfReportedMetrics: a gateway starts with no
