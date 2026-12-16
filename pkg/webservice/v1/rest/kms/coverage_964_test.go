@@ -572,6 +572,16 @@ func TestCoverage964_CryptoHandlersForwardKeyAndHash(t *testing.T) {
 	if len(random.Bytes) != 16 || f.crypto.random.NumBytes != 16 {
 		t.Fatalf("random = %d bytes, request = %+v", len(random.Bytes), f.crypto.random)
 	}
+
+	// The route keeps its contract: every positive count goes to the crypto
+	// client. The console's 1..1024 limit is the console's own (#2849
+	// Codex P1), so a direct caller's 4096-byte draw is served.
+	w = covServe(h.GenerateRandom, covRequest(http.MethodPost, "/", `{"num_bytes":4096}`, nil))
+	covStatus(t, w, http.StatusOK)
+	decodeEnvelope(t, w, &random)
+	if f.crypto.random.NumBytes != 4096 || len(random.Bytes) != 4096 {
+		t.Fatalf("random = %d bytes, request = %+v, want 4096", len(random.Bytes), f.crypto.random)
+	}
 }
 
 func TestCoverage964_CreateDEKPrefersSDKVersion(t *testing.T) {
