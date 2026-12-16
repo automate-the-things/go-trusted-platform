@@ -41,7 +41,7 @@ prerequisites (SLB9670 TPM HAT, serial console) are those of
 | `os.kernel-modules` | `igb`, `ixgbe`, `e1000e`, `i40e`, … | `8021q`, `openvswitch`, `vxlan` | GENET is built in, no PCIe NICs; `8021q` carries the zone VLANs |
 | `network.interfaces` | the bond members | `eth0`, type `manual` | the one port is the switch trunk (port class `hypervisor`) |
 | `network.bonds` | `bond0`, zone ports on `br-fabric` | `[]` | a bond needs two members |
-| `network.vlans` | none | `zone401` fabric, `zone403` hypervisor, `zone407` storage on `eth0` | the host's zone addresses (`10.4.{1,3,7}.20/24`) as Linux 802.1Q interfaces |
+| `network.vlans` | none | `zone1801` fabric, `zone1803` hypervisor, `zone1807` storage on `eth0` | the host's zone addresses (`198.18.{1,3,7}.20/24`) as Linux 802.1Q interfaces |
 | `uki.kernel-path` / `initramfs-path` | `-lts` | `/boot/vmlinuz-rpi` / `/boot/initramfs-rpi` | the `linux-rpi` file names |
 | `install-target`, `boot.firmware` | unset (ISO install, UEFI) | `image`, `uboot` | Phase A runs on the build host; U-Boot carries the Secure Boot keys |
 | `hardware-manufacturer` / `hardware-model` | unset | `Raspberry Pi` / `Raspberry Pi 4 Model B` | the `pkg/quirks` console line |
@@ -51,7 +51,7 @@ prerequisites (SLB9670 TPM HAT, serial console) are those of
 
 Everything else — `network.role: compute`, `ip-forward: false`, the
 `platform-vrf` address, `trust.bmc`, NTS from the control plane, ACME
-`enroll-01` and the listener's `device-attest-01`, SDN environment 4 — is the
+`enroll-01` and the listener's `device-attest-01`, SDN environment 18 — is the
 x10 compute role unchanged. The `bmc` block is kept as the single-node rpi4
 template keeps it; the Pi has no BMC.
 
@@ -66,17 +66,17 @@ list and an override replaces it whole, so it repeats all three entries:
 overrides:
   network:
     platform-vrf:
-      address: 10.4.144.21/32
+      address: 198.18.144.21/32
     vlans:
-      - {name: zone401, zone: fabric, parent: eth0, ipv4-address: 10.4.1.21/24, auto-start: true}
-      - {name: zone403, zone: hypervisor, parent: eth0, ipv4-address: 10.4.3.21/24, auto-start: true}
-      - {name: zone407, zone: storage, parent: eth0, ipv4-address: 10.4.7.21/24, auto-start: true}
+      - {name: zone1801, zone: fabric, parent: eth0, ipv4-address: 198.18.1.21/24, auto-start: true}
+      - {name: zone1803, zone: hypervisor, parent: eth0, ipv4-address: 198.18.3.21/24, auto-start: true}
+      - {name: zone1807, zone: storage, parent: eth0, ipv4-address: 198.18.7.21/24, auto-start: true}
 ```
 
 A Pi netbooted diskless (`boot_model: diskless` or `diskless-nbd`) also needs
 `install-target: disk`: its installer runs on the Pi, and bootstrap refuses
 the template's `image`. `eth0` stays `manual` for a diskless Pi too; the
-compute role holds no provisioning (VLAN 405) address. The
+compute role holds no provisioning (VLAN 1805) address. The
 [edge-01 example](../../../../bootstrap/pi-netboot.example.yaml) does both
 for three Pis.
 
@@ -112,7 +112,7 @@ The template file is not changed. The override is
 `pkg/cli/commands/diskimage/testdata/rpi4-flat-dhcp.yaml`. Its test
 (`flat_dhcp_test.go`) loads the merged result through the host-network check
 platformd runs at startup, then renders `iface eth0 inet dhcp` with no 802.1Q
-or VRF device and no `10.4.x` address.
+or VRF device and no `198.18.x` address.
 
 `role: null` is what lets platformd load it. A compute role permits only
 static addresses in its zones (`pkg/installer/network_role.go`), so with the
@@ -214,7 +214,7 @@ The node boots from its SD card: Pi firmware → U-Boot → signed UKI →
 diskless NBD root (#689). When the installer target `nbd` lands, a diskless
 Pi compute node keeps this template's role, network and identity and changes
 only its root: `boot_model: diskless-nbd` in `bootstrap.yaml`, the export on
-the provisioning segment (VLAN 405), LUKS + TPM on the NBD device instead of
+the provisioning segment (VLAN 1805), LUKS + TPM on the NBD device instead of
 `/dev/mmcblk0`. That model is specified in
 [docs/installer/architecture.md, "Diskless over NBD"](../../../../../docs/installer/architecture.md)
 and its node-side status in
@@ -248,7 +248,7 @@ for a Pi 4 Model B, and `rpi5/control-plane.yaml` for a Pi 5
 | `disk.device` / `partition-table` | `""` / `gpt` | `/dev/mmcblk0` / `mbr` |
 | `os.architecture` / `kernel-package` | `x86_64` / unset (`linux-lts`) | `aarch64` / `linux-rpi` |
 | `network.interfaces` / `bonds` | the bond members / `bond0` | `eth0`, type `manual` (the trunk) / `[]` |
-| zone addresses | `10.4.1.10/24` fabric, `10.4.6.10/24` control-plane on the bond | the same two as 802.1Q interfaces `zone401`, `zone406` on `eth0` |
+| zone addresses | `198.18.1.10/24` fabric, `198.18.6.10/24` control-plane on the bond | the same two as 802.1Q interfaces `zone1801`, `zone1806` on `eth0` |
 | `uki` paths, `install-target`, `boot.firmware` | `-lts`, ISO install, UEFI | `-rpi`, `image`, `uboot` |
 | `hardware-manufacturer` / `hardware-model` | unset | `Raspberry Pi` / `Raspberry Pi Compute Module 4` or `Raspberry Pi 4 Model B` |
 | `seal-pcrs` | `[7, 9]` | `[0, 4, 7, 9]` |
@@ -279,11 +279,11 @@ Prerequisites:
 ### On the rack and on the desk
 
 As shipped, the template is the rack form: `eth0` is a switch trunk carrying
-the fabric (401) and control-plane (406) zones, and the gateway owns each
+the fabric (1801) and control-plane (1806) zones, and the gateway owns each
 zone's `.1` ([docs/architecture/deployment-reference.md](../../../../../docs/architecture/deployment-reference.md)).
 
 The desk form is [`cm4/desk-overrides.yaml`](./cm4/desk-overrides.yaml): one
-static address, `192.0.2.10/24` on the provisioning segment (VLAN 405), on an
+static address, `192.0.2.10/24` on the provisioning segment (VLAN 1805), on an
 untagged `eth0`, with no router and no default gateway.
 
 ```sh
@@ -313,7 +313,7 @@ What the desk control plane does without a gateway (lines of
   `cp.example.internal` (:581); the QuicBaaS store (:690).
 - **Lost — the route out:** the public DNS forwarders `1.1.1.1` and `8.8.8.8`
   (:363-364) and the resolver fallback (:314-315); the preferred NTP upstream
-  `10.4.6.1` (:510), which is the gateway's control-plane address and is not on
+  `198.18.6.1` (:510), which is the gateway's control-plane address and is not on
   the desk; `pool.ntp.org` (:516); the BMC at `198.51.100.148` (:677).
 - **NTP warns and carries on:** the startup gate blocks for 120 s (:523-524),
   then `on-timeout: warn-and-continue` (:528) boots the node flagged
