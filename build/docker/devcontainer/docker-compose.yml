@@ -29,10 +29,12 @@ services:
       - SETFCAP           # Set file capabilities
       - IPC_LOCK          # Lock memory for TPM operations
 
-    # Device access for KVM and network virtualization
+    # Device access for network virtualization. No /dev/kvm mapping: Docker
+    # refuses to create a container whose mapped device the host lacks, and a
+    # privileged container already sees the host's /dev/kvm when there is one
+    # (QEMU falls back to software emulation without it).
     devices:
       - /dev/net/tun:/dev/net/tun     # TUN/TAP networking
-      - /dev/kvm:/dev/kvm             # KVM acceleration (if available)
 
     # Volume mounts
     volumes:
@@ -54,17 +56,8 @@ services:
       - ../../../../go-luks2:/sources/go-luks2:cached
       - ../../../../go-signal:/sources/go-signal:cached
 
-      # Go module cache for faster builds
-      - trusted-platform-go-mod-cache:/go/pkg/mod
-
       # Go build cache
       - trusted-platform-go-build-cache:/root/.cache/go-build
-
-      # Node module cache for faster npm installs
-      - trusted-platform-node-modules-cache:/workspace/web/node_modules
-
-      # Playwright browsers cache
-      - trusted-platform-playwright-browsers:/ms-playwright
 
       # OVS persistent data (optional)
       - trusted-platform-ovs-db:/etc/openvswitch
@@ -85,7 +78,8 @@ services:
       # Go environment
       GOPATH: /go
       GOCACHE: /root/.cache/go-build
-      GOMODCACHE: /go/pkg/mod
+      # No GOMODCACHE: the image's verified module cache (/gomodcache) is
+      # the only one, and GOPROXY=off refuses a fetch into an empty one.
       CGO_ENABLED: "1"
 
       # Networking configuration
@@ -98,19 +92,8 @@ services:
       PLATFORM_MCP_PORT: "9445"
       PLATFORM_SOCKET_PATH: "/run/platformd.sock"
 
-      # Frontend configuration
-      NEXT_PUBLIC_API_URL: "https://localhost:8443"
-      NEXT_PUBLIC_GRPC_URL: "https://localhost:10443"
-      NEXT_PUBLIC_QUIC_URL: "https://localhost:9444"
-      NEXT_PUBLIC_MCP_URL: "https://localhost:9445"
-
-      # Playwright configuration
-      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
-      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "0"
-
       # Development settings
       ENV: dev
-      NODE_ENV: development
 
     # Resource limits
     ulimits:
@@ -126,7 +109,6 @@ services:
 
     # Port mappings for multi-protocol API access
     ports:
-      - "3000:3000"       # Next.js dev server
       - "8443:8443"       # REST/HTTPS
       - "10443:10443"     # gRPC TCP
       - "9444:9444/udp"   # QUIC (UDP)
@@ -196,15 +178,14 @@ services:
       - SYS_MODULE
       - IPC_LOCK
 
+    # No /dev/kvm mapping (see devcontainer): privileged, it sees the host's.
     devices:
       - /dev/net/tun:/dev/net/tun
-      - /dev/kvm:/dev/kvm
 
     volumes:
       - ../../../:/workspace:cached
       - trusted-platform-qemu-images:/var/lib/qemu
       - trusted-platform-swtpm-coord-data:/var/lib/swtpm
-      - trusted-platform-go-mod-cache:/go/pkg/mod
 
     working_dir: /workspace
 
@@ -283,15 +264,7 @@ services:
 # Named volumes for persistent data (all prefixed with trusted-platform-)
 volumes:
   # Go caches (shared across services)
-  trusted-platform-go-mod-cache:
-    driver: local
   trusted-platform-go-build-cache:
-    driver: local
-
-  # Node.js and frontend caches
-  trusted-platform-node-modules-cache:
-    driver: local
-  trusted-platform-playwright-browsers:
     driver: local
 
   # OVS data for main devcontainer
@@ -325,5 +298,5 @@ networks:
     ipam:
       driver: default
       config:
-        - subnet: 172.28.0.0/16
-          gateway: 172.28.0.1
+        - subnet: 198.18.28.0/24
+          gateway: 198.18.28.1

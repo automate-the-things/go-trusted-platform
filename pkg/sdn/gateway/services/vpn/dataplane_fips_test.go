@@ -51,7 +51,7 @@ func TestMASQUEPlaneIsTheFIPSPlane(t *testing.T) {
 	plane, err := NewMASQUEPlane(MASQUEConfig{
 		Template: "https://localhost:4433/.well-known/masque/ip/",
 		TLS:      pki.serverTLS(),
-		Routes:   []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")},
+		Routes:   []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")},
 	}, newFakeDevice(), nil)
 	require.NoError(t, err)
 	assert.Equal(t, DataPlaneMASQUE, plane.Kind())
@@ -113,7 +113,7 @@ wireguard:
 	cfg.WireGuard = WireGuardSettings{KeyRef: "secret://vpn/hub-key"}
 	assertInvalidField(t, cfg.Validate(), "wireguard.key-ref")
 
-	cfg.WireGuard = WireGuardSettings{Address: netip.MustParsePrefix("10.99.0.1/24")}
+	cfg.WireGuard = WireGuardSettings{Address: netip.MustParsePrefix("203.0.113.1/24")}
 	assertInvalidField(t, cfg.Validate(), "wireguard.address")
 
 	cfg.WireGuard = WireGuardSettings{}

@@ -83,7 +83,7 @@ func TestCompileMatrixRules_Terminal(t *testing.T) {
 	matrix := zone.CompileMatrix(defaults)
 	nets := map[zone.Zone]zoneflows.NetworkSummary{}
 	for _, z := range defaults {
-		nets[z.Name] = zoneflows.NetworkSummary{VLAN: 200, Subnet: "10.4.6.0/24"}
+		nets[z.Name] = zoneflows.NetworkSummary{VLAN: 200, Subnet: "203.0.113.0/24"}
 	}
 	flows := zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
 		Matrix: matrix, Zones: defaults, NetworksByZone: nets, Terminal: zoneflows.TerminalGatewayPipeline,

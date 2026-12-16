@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
 	ipcv1 "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc/gen"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	"golang.org/x/sys/unix"
 )
 
@@ -184,6 +185,75 @@ type Supervisor struct {
 	// reconciles a section of it and is started after that apply is given
 	// it at launch.
 	desired *gwstate.DesiredConfig
+
+	// peersMu serialises every SetPeers push: each takes its snapshot of
+	// the live children and sends it while holding peersMu, so an older
+	// registration never lands after a newer one.
+	peersMu sync.Mutex
+}
+
+// identifiedChild is a Child that carries its pidfs identity: the one its
+// peers admit it by (docs/gateway/supervisor.md (f), "Caller identity").
+type identifiedChild interface {
+	Identity() peercred.PidfdIdentity
+}
+
+// peersOfLocked returns the services proc admits by registered identity:
+// the live processes that follow it, by their children's pidfs identity.
+// s.mu must be held.
+func (s *Supervisor) peersOfLocked(proc *supervised) map[string]peercred.PidfdIdentity {
+	peers := make(map[string]peercred.PidfdIdentity)
+	for _, other := range s.processes {
+		if other.def.Follows != proc.def.Name || other.child == nil {
+			continue
+		}
+		ic, ok := other.child.(identifiedChild)
+		if !ok {
+			continue
+		}
+		if id := ic.Identity(); !id.IsZero() {
+			peers[other.def.Name] = id
+		}
+	}
+	return peers
+}
+
+// pushPeers sends proc's current child its peers, returning the client it
+// sent to (nil when proc has no client).
+func (s *Supervisor) pushPeers(ctx context.Context, proc *supervised) (*ipc.Client, error) {
+	s.peersMu.Lock()
+	defer s.peersMu.Unlock()
+	s.mu.Lock()
+	client := proc.client
+	peers := s.peersOfLocked(proc)
+	s.mu.Unlock()
+	if client == nil {
+		return nil, nil
+	}
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), statusTimeout)
+	defer cancel()
+	err := client.SetPeers(pctx, peers)
+	return client, err
+}
+
+// pushAllPeers sends every live child its peers, after a child was
+// launched or reaped. A failed push is logged: a child that misses one
+// refuses the changed peer (fail closed) until the next push.
+func (s *Supervisor) pushAllPeers(ctx context.Context) {
+	s.mu.Lock()
+	procs := make([]*supervised, 0, len(s.processes))
+	for _, proc := range s.processes {
+		if proc.client != nil {
+			procs = append(procs, proc)
+		}
+	}
+	s.mu.Unlock()
+	for _, proc := range procs {
+		if _, err := s.pushPeers(ctx, proc); err != nil {
+			s.cfg.Logger.Warn("gatewayd supervisor: registering peers",
+				slog.String("process", proc.def.Name), slog.Any("error", err))
+		}
+	}
 }
 
 // supervised is one child process the supervisor owns.
@@ -213,6 +283,13 @@ type supervised struct {
 	startedAt time.Time
 	// restarts are the crash times inside the current window.
 	restarts []time.Time
+	// lastExit is the cause of the last unrequested exit (noteRestart);
+	// nil while there has been none. It survives a relaunch: it is the
+	// operator's answer to "why did it restart".
+	lastExit error
+	// lastStatus is the last STATUS= text the current child sent over its
+	// notify socket; cleared when a new child is published.
+	lastStatus string
 	// backoff is the current restart delay.
 	backoff time.Duration
 	// stopping is set while stopProcess is tearing the process down. The
@@ -517,7 +594,7 @@ func (s *Supervisor) abandonLaunch(ctx context.Context, proc *supervised, child 
 // every unprivileged child binds its own control socket AFTER dropping to the
 // service uid, and creating an entry in a directory needs write on the
 // directory. At mode 0750 — the directory still owned by the root supervisor,
-// with only the group changed — routing, proxy, provisioning and vpn all get
+// with only the group changed — routing, proxy, edge, dhcp, pxe and vpn all get
 // EACCES from bind and time out in readiness, which reads as a broken child
 // rather than as a directory permission.
 //
@@ -803,6 +880,8 @@ func (s *Supervisor) launch(ctx context.Context, proc *supervised) error {
 	proc.cancel = cancel
 	proc.startedAt = s.cfg.Clock.Now()
 	proc.failure = nil
+	// STATUS= is the current child's; a new child has said nothing yet.
+	proc.lastStatus = ""
 	proc.done = make(chan struct{})
 	done := proc.done
 	s.mu.Unlock()
@@ -817,6 +896,9 @@ func (s *Supervisor) launch(ctx context.Context, proc *supervised) error {
 	if wd != nil {
 		go s.watchdog(runCtx, proc, child, wd, ready, gone)
 	}
+	// The new child is a peer of the process it follows, and admits its
+	// own followers: every child is told at once.
+	s.pushAllPeers(ctx)
 
 	s.cfg.Logger.Info("gatewayd supervisor: process started",
 		slog.String("process", proc.def.Name),
@@ -842,10 +924,24 @@ func (s *Supervisor) awaitService(ctx context.Context, proc *supervised, service
 	var lastErr error
 	var detail string
 	var seen chan struct{}
+	// pushedTo is the client this wait last registered peers with: a child
+	// is not up until it knows who it admits (fail closed).
+	var pushedTo *ipc.Client
 	for {
 		s.mu.Lock()
 		client, failure, restoring, ready := proc.client, proc.failure, proc.restoring, proc.ready
 		s.mu.Unlock()
+		if client != nil && client != pushedTo {
+			sent, err := s.pushPeers(ctx, proc)
+			if err != nil {
+				lastErr = err
+			} else if sent == client {
+				pushedTo = client
+			}
+		}
+		if client != pushedTo {
+			client = nil
+		}
 		if ready == seen {
 			// Already woken by this child's READY=1: a closed channel in
 			// the select would spin the loop.
@@ -1019,6 +1115,8 @@ func (s *Supervisor) watch(ctx context.Context, proc *supervised, child Child, n
 		proc.missed, proc.missedChild = nil, nil
 		s.closeClientLocked(proc)
 		s.mu.Unlock()
+		// The reaped child is no one's peer any more.
+		s.pushAllPeers(ctx)
 		return
 	}
 	proc.child = nil
@@ -1037,6 +1135,8 @@ func (s *Supervisor) watch(ctx context.Context, proc *supervised, child Child, n
 	// after this child only, never over a replacement claimed since.
 	gen := proc.launchGen
 	s.mu.Unlock()
+	// The reaped child is no one's peer any more.
+	s.pushAllPeers(ctx)
 
 	s.runExitHook(ctx, proc, gen)
 	s.restartLoop(ctx, proc, gen, failure, cause)
@@ -1580,6 +1680,7 @@ func (s *Supervisor) noteRestart(ctx context.Context, proc *supervised, gen uint
 	// then cannot be relaunched clear its own history on every pass, so the
 	// budget would never be reached and the loop would retry forever.
 	proc.startedAt = time.Time{}
+	proc.lastExit = cause
 	proc.restarts = append(withinWindow(proc.restarts, now, s.cfg.RestartWindow), now)
 	if len(proc.restarts) > s.cfg.RestartBudget {
 		proc.failure = &ErrRestartBudgetExhausted{
@@ -1868,6 +1969,9 @@ func (s *Supervisor) readNotify(process string, notify *NotifySocket, ready chan
 			s.cfg.Logger.Warn("gatewayd supervisor: unparsable notify datagram",
 				slog.String("process", process), slog.Any("error", err))
 			continue
+		}
+		if msg.HasStatus {
+			s.recordStatus(process, notify, msg.Status)
 		}
 		if msg.Status != "" {
 			s.cfg.Logger.Debug("gatewayd supervisor: process status",
@@ -2188,6 +2292,80 @@ func (s *Supervisor) ServiceHealth(service string) error {
 	return nil
 }
 
+// recordStatus keeps a STATUS= text as the process's last status, only
+// while notify is still the current child's socket: a datagram read off a
+// replaced child's socket is not the current child's status.
+func (s *Supervisor) recordStatus(process string, notify *NotifySocket, status string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if proc, ok := s.processes[process]; ok && proc.notify == notify {
+		proc.lastStatus = status
+	}
+}
+
+// ServiceProcessView implements gateway.ProcessViewer: the supervisor's
+// own view of the process that places service, read from its records and
+// the cgroup leaf, never from the child, so it answers while the child is
+// down. The error is only for a service no process places.
+func (s *Supervisor) ServiceProcessView(service string) (gateway.ProcessView, error) {
+	def, err := DefinitionForService(service)
+	if err != nil {
+		return gateway.ProcessView{}, err
+	}
+	view := gateway.ProcessView{Process: def.Name, State: gateway.ProcessStopped}
+
+	s.mu.Lock()
+	if proc, ok := s.processes[def.Name]; ok {
+		now := s.cfg.Clock.Now()
+		view.RestartsInWindow = len(withinWindow(proc.restarts, now, s.cfg.RestartWindow))
+		view.Backoff = proc.backoff
+		view.LastExit = proc.lastExit
+		view.LastStatus = proc.lastStatus
+		if proc.child != nil {
+			view.PID = proc.child.PID()
+		}
+		view.State = processState(proc)
+	}
+	s.mu.Unlock()
+
+	if s.cfg.Cgroups.Enabled() {
+		usage, err := s.cfg.Cgroups.Memory(def.Name)
+		if err != nil {
+			view.MemoryError = err
+		} else {
+			view.Memory = &gateway.ProcessMemory{
+				Current: usage.Current,
+				Peak:    usage.Peak,
+				HasPeak: usage.HasPeak,
+				Max:     usage.Max,
+				OOM:     usage.OOM,
+				OOMKill: usage.OOMKill,
+			}
+		}
+	}
+	return view, nil
+}
+
+// processState places a supervised process in the report's states. The
+// caller holds s.mu.
+func processState(proc *supervised) gateway.ProcessState {
+	var exhausted *ErrRestartBudgetExhausted
+	switch {
+	case errors.As(proc.failure, &exhausted):
+		return gateway.ProcessExhausted
+	case proc.launching || proc.restoring:
+		return gateway.ProcessStarting
+	case proc.child != nil:
+		return gateway.ProcessRunning
+	case len(proc.wanted) > 0 && proc.failure != nil:
+		return gateway.ProcessBackoff
+	case len(proc.wanted) > 0:
+		return gateway.ProcessStarting
+	default:
+		return gateway.ProcessStopped
+	}
+}
+
 // serviceView is one service's line out of a child's Status response.
 type serviceView struct {
 	found       bool
@@ -2316,9 +2494,9 @@ func (s *Supervisor) kernelProcessLocked(serving bool) (*supervised, error) {
 	var datapath *supervised
 	var names []string
 	for _, proc := range s.processes {
-		// The wireguard row is kernel-class too, but it hosts the VPN
-		// planes, not the datapath.
-		if proc.def.Class != ClassKernel || proc.def.Name == WireGuardProcess || (serving && proc.client == nil) {
+		// The wireguard and hostfw rows are kernel-class too, but they
+		// take no desired document: the one that does is the datapath.
+		if proc.def.Class != ClassKernel || !proc.def.ReconcilesDesired || (serving && proc.client == nil) {
 			continue
 		}
 		names = append(names, proc.def.Name)
@@ -2484,3 +2662,5 @@ func (s *Supervisor) Shutdown(ctx context.Context) error {
 
 // Supervisor implements the gateway's supervisor seam.
 var _ gateway.ServiceSupervisor = (*Supervisor)(nil)
+
+var _ gateway.ProcessViewer = (*Supervisor)(nil)

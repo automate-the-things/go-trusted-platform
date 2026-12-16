@@ -20,6 +20,7 @@ package ipxe
 import (
 	"context"
 	"net"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -100,7 +101,7 @@ func TestTestEnvConfig_Validate(t *testing.T) {
 		{
 			name: "server IP outside subnet",
 			setup: func(c *TestEnvConfig) {
-				c.ServerIP = net.ParseIP("192.168.1.1")
+				c.ServerIP = net.ParseIP("192.0.2.1")
 			},
 			wantErr: true,
 			errType: ErrInvalidConfig,
@@ -108,7 +109,7 @@ func TestTestEnvConfig_Validate(t *testing.T) {
 		{
 			name: "DHCP start IP outside subnet",
 			setup: func(c *TestEnvConfig) {
-				c.DHCPStart = net.ParseIP("192.168.1.100")
+				c.DHCPStart = net.ParseIP("192.0.2.100")
 			},
 			wantErr: true,
 			errType: ErrInvalidConfig,
@@ -279,6 +280,13 @@ func TestTestEnv_Lifecycle(t *testing.T) {
 	cfg := DefaultTestEnvConfig()
 	cfg.BridgeName = "test-pxe-br"
 	cfg.TapName = "test-pxe-tap"
+	// Fixture firmware for every startup binary, so Start never downloads
+	// (#3121).
+	firmwareDir := writeStartupFirmware(t, nil)
+	cfg.FirmwareOverrides = make(map[string]string, len(startupFirmware))
+	for _, name := range startupFirmware {
+		cfg.FirmwareOverrides[name] = filepath.Join(firmwareDir, name)
+	}
 	cfg.BootEntries = []BootEntry{
 		{
 			Name:        "test-alpine",

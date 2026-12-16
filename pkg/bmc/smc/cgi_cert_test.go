@@ -33,7 +33,6 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
 // fakeATEN models an X10 ATEN BMC CGI endpoint set. Configurable
@@ -348,7 +347,7 @@ func TestReplace_HappyPath_CookieAuth(t *testing.T) {
 	m := newFastCertManager(t, f.cfg())
 	defer m.Close()
 
-	key := memguard.NewMemoryEnclave([]byte(genTestKeyPEM()))
+	key := bmc.NewSecret([]byte(genTestKeyPEM()))
 	defer key.Destroy()
 	cert := []byte("-----BEGIN CERTIFICATE-----\ndef\n-----END CERTIFICATE-----\n")
 
@@ -404,7 +403,7 @@ func TestReplace_HappyPath_BodySID(t *testing.T) {
 	f.useCookieHeader = false
 	m := newFastCertManager(t, f.cfg())
 	defer m.Close()
-	key := memguard.NewMemoryEnclave([]byte("k"))
+	key := bmc.NewSecret([]byte("k"))
 	defer key.Destroy()
 	if err := m.ReplaceWebCertificate(context.Background(), []byte("c"), key); err != nil {
 		t.Fatalf("ReplaceWebCertificate: %v", err)
@@ -418,7 +417,7 @@ func TestReplace_EmptyCert(t *testing.T) {
 	defer f.close()
 	m := newFastCertManager(t, f.cfg())
 	defer m.Close()
-	key := memguard.NewMemoryEnclave([]byte("k"))
+	key := bmc.NewSecret([]byte("k"))
 	defer key.Destroy()
 	err := m.ReplaceWebCertificate(context.Background(), nil, key)
 	var want ErrInvalidInput
@@ -444,7 +443,7 @@ func TestReplace_EmptyKey(t *testing.T) {
 	defer f.close()
 	m := newFastCertManager(t, f.cfg())
 	defer m.Close()
-	empty := memguard.NewMemoryEnclave(nil)
+	empty := bmc.NewSecret(nil)
 	defer empty.Destroy()
 	err := m.ReplaceWebCertificate(context.Background(), []byte("c"), empty)
 	var want ErrInvalidInput
@@ -459,7 +458,7 @@ func TestReplace_LoginFails(t *testing.T) {
 	f.failLogin = http.StatusUnauthorized
 	m := newFastCertManager(t, f.cfg())
 	defer m.Close()
-	key := memguard.NewMemoryEnclave([]byte("k"))
+	key := bmc.NewSecret([]byte("k"))
 	defer key.Destroy()
 	err := m.ReplaceWebCertificate(context.Background(), []byte("c"), key)
 	var want ErrLoginFailed
@@ -474,7 +473,7 @@ func TestReplace_NoSIDReturned(t *testing.T) {
 	f.omitSIDOnLogin = true
 	m := newFastCertManager(t, f.cfg())
 	defer m.Close()
-	key := memguard.NewMemoryEnclave([]byte("k"))
+	key := bmc.NewSecret([]byte("k"))
 	defer key.Destroy()
 	err := m.ReplaceWebCertificate(context.Background(), []byte("c"), key)
 	var want ErrNoSessionCookie
@@ -489,7 +488,7 @@ func TestReplace_UploadHTTPError(t *testing.T) {
 	f.failUpload = http.StatusInternalServerError
 	m := newFastCertManager(t, f.cfg())
 	defer m.Close()
-	key := memguard.NewMemoryEnclave([]byte("k"))
+	key := bmc.NewSecret([]byte("k"))
 	defer key.Destroy()
 	err := m.ReplaceWebCertificate(context.Background(), []byte("c"), key)
 	var want ErrUploadFailed
@@ -504,7 +503,7 @@ func TestReplace_UploadBodyError(t *testing.T) {
 	f.uploadBodyError = true
 	m := newFastCertManager(t, f.cfg())
 	defer m.Close()
-	key := memguard.NewMemoryEnclave([]byte("k"))
+	key := bmc.NewSecret([]byte("k"))
 	defer key.Destroy()
 	err := m.ReplaceWebCertificate(context.Background(), []byte("c"), key)
 	var want ErrUploadFailed
@@ -519,7 +518,7 @@ func TestReplace_ValidateFails(t *testing.T) {
 	f.failValidate = http.StatusInternalServerError
 	m := newFastCertManager(t, f.cfg())
 	defer m.Close()
-	key := memguard.NewMemoryEnclave([]byte("k"))
+	key := bmc.NewSecret([]byte("k"))
 	defer key.Destroy()
 	err := m.ReplaceWebCertificate(context.Background(), []byte("c"), key)
 	var want ErrValidateFailed
@@ -534,7 +533,7 @@ func TestReplace_ValidateNotImplemented_404Tolerated(t *testing.T) {
 	f.failValidate = http.StatusNotFound
 	m := newFastCertManager(t, f.cfg())
 	defer m.Close()
-	key := memguard.NewMemoryEnclave([]byte("k"))
+	key := bmc.NewSecret([]byte("k"))
 	defer key.Destroy()
 	if err := m.ReplaceWebCertificate(context.Background(), []byte("c"), key); err != nil {
 		t.Errorf("404 on validate should be tolerated; got %v", err)
@@ -550,7 +549,7 @@ func TestReplace_ValidateBodyRejected(t *testing.T) {
 	f.validateBody = `{"result":"failure"}`
 	m := newFastCertManager(t, f.cfg())
 	defer m.Close()
-	key := memguard.NewMemoryEnclave([]byte("k"))
+	key := bmc.NewSecret([]byte("k"))
 	defer key.Destroy()
 	err := m.ReplaceWebCertificate(context.Background(), []byte("c"), key)
 	var want ErrValidateFailed
@@ -565,7 +564,7 @@ func TestReplace_ResetFails(t *testing.T) {
 	f.failReset = http.StatusInternalServerError
 	m := newFastCertManager(t, f.cfg())
 	defer m.Close()
-	key := memguard.NewMemoryEnclave([]byte("k"))
+	key := bmc.NewSecret([]byte("k"))
 	defer key.Destroy()
 	err := m.ReplaceWebCertificate(context.Background(), []byte("c"), key)
 	var want ErrResetFailed
@@ -583,7 +582,7 @@ func TestReplace_WaitTimeout(t *testing.T) {
 	// can't connect. Simplest: shut down right away — discovery/login
 	// will fail with a dial error that still surfaces to the caller.
 	f.close()
-	key := memguard.NewMemoryEnclave([]byte("k"))
+	key := bmc.NewSecret([]byte("k"))
 	defer key.Destroy()
 	err := m.ReplaceWebCertificate(context.Background(), []byte("c"), key)
 	if err == nil {
@@ -599,7 +598,7 @@ func TestReplace_ContextCancel(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	key := memguard.NewMemoryEnclave([]byte("k"))
+	key := bmc.NewSecret([]byte("k"))
 	defer key.Destroy()
 	if err := m.ReplaceWebCertificate(ctx, []byte("c"), key); err == nil {
 		t.Error("expected error from canceled context")
@@ -855,7 +854,7 @@ func TestUploadSSL_BadURL(t *testing.T) {
 		cfg:        &bmc.Config{Address: "\x00invalid", Port: 443},
 		httpClient: &http.Client{},
 	}
-	key := memguard.NewMemoryEnclave([]byte("k"))
+	key := bmc.NewSecret([]byte("k"))
 	defer key.Destroy()
 	err := m.uploadSSL(context.Background(), "sid", []byte("c"), key)
 	var want ErrTransport
@@ -892,7 +891,7 @@ func TestLogin_BadURL(t *testing.T) {
 	m := &CertManager{
 		cfg:        &bmc.Config{Address: "\x00", Port: 443},
 		username:   "u",
-		password:   memguard.NewMemoryEnclave([]byte("p")),
+		password:   bmc.NewSecret([]byte("p")),
 		httpClient: &http.Client{},
 	}
 	defer m.Close()
