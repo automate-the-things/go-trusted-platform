@@ -1,6 +1,7 @@
 package arch
 
 import (
+	"fmt"
 	"io/fs"
 	"net"
 	"net/netip"
@@ -74,17 +75,22 @@ func scanDeviceExampleFiles(root string, files []string) ([]string, error) {
 // TestDeviceExampleGuardRefusesRoutableAddresses pins the guard through the
 // scan the device test runs, on a temporary Go fixture: a globally routable
 // address and a non-contiguous mask are findings; documentation addresses,
-// loopback and netmasks are not (#3231, #3245).
+// loopback and netmasks are not; a mask-shaped gateway on the line of a
+// netmask field is a finding, the netmask field's value is not (#3231,
+// #3245, #3260).
 func TestDeviceExampleGuardRefusesRoutableAddresses(t *testing.T) {
 	routable := netip.AddrFrom4([4]byte{8, 8, 8, 8})
 	broken := netip.AddrFrom4([4]byte{255, 0, 255, 0})
+	short := netip.AddrFrom4([4]byte{254, 0, 0, 0})
 	data := strings.Join([]string{
 		"package fixture",
 		"",
 		"const dst = \"" + routable.String() + "\"",
 		"const mask = \"" + broken.String() + "\"",
 		"const dns = \"192.0.2.53 198.51.100.2 203.0.113.2 198.18.0.1\"",
-		"const lo = \"127.0.0.1\" // mask 255.255.255.0 255.255.255.255 255.0.0.0",
+		"const lo = \"127.0.0.1\" // mask 255.255.255.0, netmask 255.255.255.255, mask=255.0.0.0 // netmask (e.g., \"255.255.0.0\")",
+		"var nic = Config{IPv4Netmask: \"255.255.255.0\", IPv4Gateway: \"" + short.String() + "\"}",
+		"var lan = Config{IPv4Gateway: \"" + short.String() + "\", IPv4Netmask: \"" + short.String() + "\"}",
 	}, "\n")
 	root := t.TempDir()
 	name := "pkg/fixture/fixture.go"
@@ -96,6 +102,8 @@ func TestDeviceExampleGuardRefusesRoutableAddresses(t *testing.T) {
 	require.Equal(t, []string{
 		name + ":3: " + routable.String() + " is outside the documentation ranges",
 		name + ":4: " + broken.String() + " is outside the documentation ranges",
+		name + ":7: " + short.String() + " is outside the documentation ranges",
+		name + ":8: " + short.String() + " is outside the documentation ranges",
 	}, findings)
 }
 
@@ -118,17 +126,33 @@ func TestDeviceExampleGuardAcceptsShortContiguousNetmasks(t *testing.T) {
 	}, deviceExampleFindings("fixture.go", data))
 }
 
-// netmaskField matches a line that names a netmask field ("netmask",
-// "Netmask:", "mask"): only there is a dotted mask a mask and not a host.
-var netmaskField = regexp.MustCompile(`(?i)mask`)
+// netmaskFieldValue matches the text before an IPv4 literal when that
+// literal is the value of a netmask field: the field name ("netmask",
+// "Netmask:", "IPv4Netmask", "mask"), an optional quote, ":", "=" or a
+// comment's "(e.g.,", and an optional opening quote end right where the
+// literal starts. Only there is a
+// dotted mask a mask and not a host; another address on the same line keeps
+// the host rule (#3260).
+var netmaskFieldValue = regexp.MustCompile(`(?i)mask["']?\s*(?:[:=]|\(e\.g\.,?)?\s*["']?$`)
 
 // deviceExampleFindings is the device and installer example rule: the IPAM
-// rule of addressPlanFindings, plus a dotted netmask in a netmask field,
-// which names no host (#3245).
+// rule of addressPlanFindings, plus a dotted netmask as the value of a
+// netmask field, which names no host (#3245, #3260).
 func deviceExampleFindings(name, data string) []string {
-	return literalFindings(name, data, func(line string, addr netip.Addr) bool {
-		return allowedExampleAddress(addr) || netmaskField.MatchString(line) && isNetmask(addr)
-	})
+	var findings []string
+	for i, line := range strings.Split(data, "\n") {
+		for _, loc := range ipv4Literal.FindAllStringIndex(line, -1) {
+			addr, err := netip.ParseAddr(line[loc[0]:loc[1]])
+			if err != nil || !addr.Is4() || allowedExampleAddress(addr) {
+				continue
+			}
+			if isNetmask(addr) && netmaskFieldValue.MatchString(line[:loc[0]]) {
+				continue
+			}
+			findings = append(findings, fmt.Sprintf("%s:%d: %s is outside the documentation ranges", name, i+1, addr))
+		}
+	}
+	return findings
 }
 
 // isNetmask reports whether addr is a contiguous IPv4 netmask of any length,
