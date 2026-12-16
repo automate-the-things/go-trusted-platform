@@ -211,7 +211,7 @@ they are the contract, not the Go field names.
 | `tls.min_version`, `tls.cipher_suites` | uint16 / []uint16 | Constrained by FIPS mode when enabled |
 | `attestation.require_attestation` | bool | **The gate.** False disables the feature's whole premise; only ever set it false in a development sandbox |
 | `attestation.required_pcrs` | map[int][]byte | Golden PCR policy a client must match |
-| `attestation.allowed_aiks` | []string | Enrolled AIKs, each the hex SHA-256 of its canonical PKIX public key (`AIKFingerprint`); a quote verifies only under an enrolled AIK, so empty refuses every client |
+| `attestation.allowed_aiks` | []string | Enrolled AIKs, each the hex SHA-256 of its canonical PKIX public key, derived from the trusted public key with `openssl pkey -pubin -in aik.pem -outform DER \| sha256sum`; a quote verifies only under an enrolled AIK, so empty refuses every client. An entry that is not 64 hex characters (such as the earlier 32-character prefix) fails registry construction: re-enroll it from the trusted public key. The HTTP auth handler's `WithAllowedAIKs` takes the same form and refuses the same entries |
 | `attestation.attestation_policy` | path | OPA policy evaluated for the attestation decision |
 | `attestation.nonce_validity_duration` | duration | Replay window for the challenge nonce; capped at `quote_max_age` |
 | `attestation.quote_max_age` | duration | Freshness bound on the TPM quote: no nonce is accepted longer than this after it was issued |

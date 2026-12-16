@@ -806,12 +806,12 @@ func (r *Registry) VerifyClient(ctx context.Context, attestation *AttestationEvi
 	// enrolled in AllowedAIKs, matched by the SHA-256 fingerprint of its
 	// canonical public key. A key the evidence merely carries proves
 	// nothing about the TPM, so no enrolled AIK refuses every client.
-	aikFingerprint, err := AIKFingerprint(attestation.AIK)
+	fingerprint, err := aikFingerprint(attestation.AIK)
 	if err != nil {
 		return ErrInvalidQuote{Reason: "AIK", Cause: fmt.Errorf("client %s: %w", attestation.ClientID, err)}
 	}
-	if !r.aikEnrolled(aikFingerprint) {
-		return ErrAIKNotAllowed{AIK: aikFingerprint}
+	if !r.aikEnrolled(fingerprint) {
+		return ErrAIKNotAllowed{AIK: fingerprint}
 	}
 
 	// Signature: the quote verifies under the AIK with the scheme the
@@ -1105,20 +1105,22 @@ func validateImageRef(ref string) error {
 
 // aikToString converts an AIK byte slice to a string representation
 func aikToString(aik []byte) string {
-	fingerprint, err := AIKFingerprint(aik)
+	fingerprint, err := aikFingerprint(aik)
 	if err != nil {
 		return ""
 	}
 	return fingerprint
 }
 
-// AIKFingerprint is the enrollment identity of an attestation key: the
+// aikFingerprint is the enrollment identity of an attestation key: the
 // lowercase hex SHA-256 of its canonical PKIX (SubjectPublicKeyInfo) DER
 // encoding. The key may be given as PKIX DER, PEM or PKCS#1 RSA DER, the
 // forms the quote-signature check accepts; every encoding of one key has
 // the same fingerprint and distinct keys have distinct ones. An operator
-// enrolls an AIK by listing this value in attestation.allowed_aiks.
-func AIKFingerprint(aik []byte) (string, error) {
+// enrolls an AIK by listing this value in attestation.allowed_aiks,
+// derived from the trusted public key with
+// `openssl pkey -pubin -in aik.pem -outform DER | sha256sum`.
+func aikFingerprint(aik []byte) (string, error) {
 	if len(aik) == 0 {
 		return "", errors.New("registry: AIK is empty")
 	}

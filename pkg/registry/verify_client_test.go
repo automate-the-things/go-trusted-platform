@@ -37,6 +37,11 @@ type testQuoter struct {
 	aik []byte
 }
 
+// legacyAIKPrefixLen is the length of the raw key-encoding prefix the old
+// allowlist form matched on. Every PKIX key of one type and size shares it,
+// which is why the tests show it neither enrolls nor tells keys apart.
+const legacyAIKPrefixLen = 16
+
 func newTestQuoter(t *testing.T) *testQuoter {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -94,9 +99,9 @@ func (q *testQuoter) sign(t *testing.T, quote []byte) []byte {
 // enroll lists q's AIK in reg's allowed_aiks, as an operator enrolls a TPM.
 func (q *testQuoter) enroll(t *testing.T, reg *Registry) {
 	t.Helper()
-	fingerprint, err := AIKFingerprint(q.aik)
+	fingerprint, err := aikFingerprint(q.aik)
 	if err != nil {
-		t.Fatalf("AIKFingerprint: %v", err)
+		t.Fatalf("aikFingerprint: %v", err)
 	}
 	reg.config.Attestation.AllowedAIKs = append(reg.config.Attestation.AllowedAIKs, fingerprint)
 }
@@ -323,6 +328,32 @@ func TestVerifyClientFailedCheckKeepsTheChallenge(t *testing.T) {
 	}
 }
 
+// TestVerifyClientPCRPolicyMismatchKeepsTheChallenge: a quote whose signed
+// digest is valid but whose PCRs miss the required_pcrs policy is refused
+// with ErrPCRMismatch and leaves its challenge outstanding, so the nonce is
+// consumed only after the policy check (#3248).
+func TestVerifyClientPCRPolicyMismatchKeepsTheChallenge(t *testing.T) {
+	reg := attestingRegistry(t, map[int][]byte{7: testPCR7[:]})
+	q := newTestQuoter(t)
+	ev := q.evidence(t, reg, "client-1", map[int][]byte{7: otherPCR7[:]})
+	var target ErrPCRMismatch
+	if err := reg.VerifyClient(context.Background(), ev); !errors.As(err, &target) {
+		t.Fatalf("VerifyClient = %v, want ErrPCRMismatch", err)
+	}
+	if target.PCRIndex != 7 {
+		t.Errorf("ErrPCRMismatch.PCRIndex = %d, want 7", target.PCRIndex)
+	}
+	reg.nonceMu.Lock()
+	_, outstanding := reg.nonces[string(ev.Nonce)]
+	reg.nonceMu.Unlock()
+	if !outstanding {
+		t.Fatal("a quote the PCR policy refused consumed its challenge")
+	}
+	if _, ok := reg.GetSession("client-1"); ok {
+		t.Fatal("refused client got a session")
+	}
+}
+
 // TestVerifyClientRefusesShiftedPCRBoundaries: two PCRs whose reported
 // values concatenate to the quoted bytes but split them at another boundary
 // hash to the signed digest; the fixed SHA-256 width refuses them (#3233).
@@ -386,9 +417,9 @@ func TestVerifyClientQuoteMaxAgeCapsTheChallenge(t *testing.T) {
 
 func mustAIKFingerprint(t *testing.T, aik []byte) string {
 	t.Helper()
-	fingerprint, err := AIKFingerprint(aik)
+	fingerprint, err := aikFingerprint(aik)
 	if err != nil {
-		t.Fatalf("AIKFingerprint: %v", err)
+		t.Fatalf("aikFingerprint: %v", err)
 	}
 	return fingerprint
 }
@@ -412,7 +443,7 @@ func TestVerifyClientRequiresAnEnrolledAIK(t *testing.T) {
 		{name: "old 16-byte prefix fingerprint enrolled", enroll: func(_ *testing.T, reg *Registry, q *testQuoter) {
 			// Every P-256 PKIX key shares its first 16 bytes; the old
 			// prefix fingerprint named them all.
-			reg.config.Attestation.AllowedAIKs = []string{hex.EncodeToString(q.aik[:16])}
+			reg.config.Attestation.AllowedAIKs = []string{hex.EncodeToString(q.aik[:legacyAIKPrefixLen])}
 		}},
 	}
 	for _, tt := range tests {
@@ -432,6 +463,48 @@ func TestVerifyClientRequiresAnEnrolledAIK(t *testing.T) {
 	}
 }
 
+// TestNewRegistryRefusesLegacyAllowedAIKs: an allowed_aiks entry VerifyClient
+// can never match (the old 32-character prefix, a non-hex string) fails
+// construction with an error naming allowed_aiks and the re-enrollment,
+// rather than a registry that refuses every client; a fingerprint loads,
+// upper-cased and padded, and verifies its client (#3248).
+func TestNewRegistryRefusesLegacyAllowedAIKs(t *testing.T) {
+	q := newTestQuoter(t)
+	for name, entry := range map[string]string{
+		"old 16-byte prefix": hex.EncodeToString(q.aik[:legacyAIKPrefixLen]),
+		"not hex":            strings.Repeat("z", 64),
+		"empty":              "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := validTestConfig()
+			cfg.Attestation.RequireAttestation = true
+			cfg.Attestation.AllowedAIKs = []string{mustAIKFingerprint(t, q.aik), entry}
+			_, err := NewRegistry(cfg, testLogger())
+			var invalid ErrInvalidConfig
+			if !errors.As(err, &invalid) {
+				t.Fatalf("NewRegistry = %v, want ErrInvalidConfig", err)
+			}
+			if invalid.Field != "attestation.allowed_aiks" || !strings.Contains(invalid.Reason, "re-enroll") {
+				t.Fatalf("error %v does not name allowed_aiks and the re-enrollment", err)
+			}
+		})
+	}
+
+	cfg := validTestConfig()
+	cfg.Attestation.RequireAttestation = true
+	cfg.Attestation.AllowedAIKs = []string{" " + strings.ToUpper(mustAIKFingerprint(t, q.aik)) + " "}
+	reg, err := NewRegistry(cfg, testLogger())
+	if err != nil {
+		t.Fatalf("NewRegistry with an enrolled fingerprint: %v", err)
+	}
+	defer func() { _ = reg.Close() }()
+	// The upper-cased, padded entry that loaded also matches: VerifyClient
+	// accepts the enrolled AIK's quote.
+	if err := reg.VerifyClient(context.Background(), q.evidence(t, reg, "client-1", map[int][]byte{7: testPCR7[:]})); err != nil {
+		t.Fatalf("VerifyClient under the upper-cased, padded enrollment: %v", err)
+	}
+}
+
 // TestAIKFingerprintIsCanonical: DER and PEM encodings of one key share a
 // fingerprint, the full SHA-256 of the PKIX encoding; keys with a common
 // encoding prefix do not; garbage is refused.
@@ -443,17 +516,17 @@ func TestAIKFingerprintIsCanonical(t *testing.T) {
 	if der != pemFP || der != hex.EncodeToString(sum[:]) {
 		t.Fatalf("fingerprints differ: der %s pem %s", der, pemFP)
 	}
-	if string(a.aik[:16]) != string(b.aik[:16]) {
+	if string(a.aik[:legacyAIKPrefixLen]) != string(b.aik[:legacyAIKPrefixLen]) {
 		t.Fatal("test keys do not share an encoding prefix")
 	}
 	if der == mustAIKFingerprint(t, b.aik) {
 		t.Fatal("distinct keys share a fingerprint")
 	}
-	if _, err := AIKFingerprint([]byte("not a key")); err == nil {
-		t.Fatal("AIKFingerprint accepted garbage")
+	if _, err := aikFingerprint([]byte("not a key")); err == nil {
+		t.Fatal("aikFingerprint accepted garbage")
 	}
-	if _, err := AIKFingerprint(nil); err == nil {
-		t.Fatal("AIKFingerprint accepted an empty AIK")
+	if _, err := aikFingerprint(nil); err == nil {
+		t.Fatal("aikFingerprint accepted an empty AIK")
 	}
 }
 
