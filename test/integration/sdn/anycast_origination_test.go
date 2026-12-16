@@ -874,6 +874,25 @@ func (g *acGateway) awaitNoOtherAnnouncer(t *testing.T, bound time.Duration) {
 	}
 }
 
+// awaitOtherAnnouncer waits up to bound until the gateway's owner, reading
+// its own RIB, sees another announcer of the prefix. A read error fails.
+func (g *acGateway) awaitOtherAnnouncer(t *testing.T, bound time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(bound)
+	for {
+		got, err := g.announcers.Announcers(context.Background(), acPrefix)
+		require.NoError(t, err, "gateway %s could not list the announcers of %s", g.spec.name, acPrefix)
+		if len(got) > 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			require.FailNow(t, "the gateway sees no other announcer",
+				"gateway %s sees no other announcer of %s after %s", g.spec.name, acPrefix, bound)
+		}
+		time.Sleep(acPoll)
+	}
+}
+
 func acSameSet(a, b map[string]bool) bool {
 	if len(a) != len(b) {
 		return false
@@ -1086,7 +1105,11 @@ func TestAnycastOrigination_TwoGatewayLab(t *testing.T) {
 		// a is the last announcer, so only the stale verdict can withdraw it.
 		// The upstream can lose b's path before b's withdrawal reaches a over
 		// the mesh, and a applies the last-announcer floor from its own RIB:
-		// a must see no other announcer before its rounds are driven.
+		// a must see no other announcer before its rounds are driven. b's
+		// announcement can still be in flight to a when the upstream holds
+		// both paths: a sees b's route first, so the empty RIB below is b's
+		// withdrawal and not an announcement yet to arrive.
+		lab.a.awaitOtherAnnouncer(t, acSessionBound)
 		lab.b.verdicts.set(false)
 		lab.awaitAnnouncers(t, acWithdrawBound, lab.a)
 		lab.a.awaitNoOtherAnnouncer(t, acWithdrawBound)
