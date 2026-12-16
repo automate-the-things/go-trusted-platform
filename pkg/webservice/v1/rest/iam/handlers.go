@@ -756,11 +756,11 @@ func (h *IAMHandlers) ListGroups(w http.ResponseWriter, r *http.Request) {
 // failure. The client sees only these; the backend's own error text, which
 // can name internal services, hosts or records, is logged server-side.
 const (
-	MembersLookupTimedOutReason     = "the member lookup timed out"
-	MembersLookupRefusedReason      = "the IAM backend refused the member lookup"
-	MembersLookupNotFoundReason     = "the IAM backend has no member list for the group"
-	MembersBackendUnavailableReason = "the IAM backend is unavailable"
-	MembersLookupFailedReason       = "the member lookup failed"
+	membersLookupTimedOutReason     = "the member lookup timed out"
+	membersLookupRefusedReason      = "the IAM backend refused the member lookup"
+	membersLookupNotFoundReason     = "the IAM backend has no member list for the group"
+	membersBackendUnavailableReason = "the IAM backend is unavailable"
+	membersLookupFailedReason       = "the member lookup failed"
 )
 
 // membersUnavailableReason answers why a group's members could not be
@@ -776,33 +776,33 @@ func membersUnavailableReason(err error) string {
 	// Only a deadline's expiry is a timeout: a cancellation, which can come
 	// while the deadline is still ahead, is the generic failure.
 	case errors.Is(err, context.DeadlineExceeded), sdkerrors.IsTimeout(err):
-		return MembersLookupTimedOutReason
+		return membersLookupTimedOutReason
 	case errors.Is(err, context.Canceled), sdkerrors.IsCanceled(err):
-		return MembersLookupFailedReason
+		return membersLookupFailedReason
 	// An SDK-native error carries its category in its own code, which can
 	// differ from any gRPC status it wraps.
 	case sdkerrors.IsNotFound(err):
-		return MembersLookupNotFoundReason
+		return membersLookupNotFoundReason
 	case sdkerrors.IsForbidden(err), sdkerrors.IsUnauthorized(err):
-		return MembersLookupRefusedReason
+		return membersLookupRefusedReason
 	case sdkerrors.IsUnavailable(err):
-		return MembersBackendUnavailableReason
+		return membersBackendUnavailableReason
 	case sdkerrors.Code(err) != sdkerrors.CodeUnknown:
-		return MembersLookupFailedReason
+		return membersLookupFailedReason
 	}
 	switch status.Code(err) {
 	case codes.DeadlineExceeded:
-		return MembersLookupTimedOutReason
+		return membersLookupTimedOutReason
 	case codes.Unimplemented:
 		return MembersNotListedReason
 	case codes.NotFound:
-		return MembersLookupNotFoundReason
+		return membersLookupNotFoundReason
 	case codes.PermissionDenied, codes.Unauthenticated:
-		return MembersLookupRefusedReason
+		return membersLookupRefusedReason
 	case codes.Unavailable:
-		return MembersBackendUnavailableReason
+		return membersBackendUnavailableReason
 	default:
-		return MembersLookupFailedReason
+		return membersLookupFailedReason
 	}
 }
 

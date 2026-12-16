@@ -2557,7 +2557,7 @@ func TestGetGroup_MembersError(t *testing.T) {
 		{
 			name:       "not found",
 			membersErr: status.Error(codes.NotFound, "group members not found at qrdb-7.internal:7443"),
-			wantReason: MembersLookupNotFoundReason,
+			wantReason: membersLookupNotFoundReason,
 		},
 		{
 			name:       "unimplemented",
@@ -2567,22 +2567,22 @@ func TestGetGroup_MembersError(t *testing.T) {
 		{
 			name:       "timeout",
 			membersErr: status.Error(codes.DeadlineExceeded, "qrdb-7.internal:7443 member scan timed out"),
-			wantReason: MembersLookupTimedOutReason,
+			wantReason: membersLookupTimedOutReason,
 		},
 		{
 			name:       "context deadline",
 			membersErr: fmt.Errorf("dial qrdb-7.internal:7443: %w", context.DeadlineExceeded),
-			wantReason: MembersLookupTimedOutReason,
+			wantReason: membersLookupTimedOutReason,
 		},
 		{
 			name:       "context canceled",
 			membersErr: fmt.Errorf("dial qrdb-7.internal:7443: %w", context.Canceled),
-			wantReason: MembersLookupFailedReason,
+			wantReason: membersLookupFailedReason,
 		},
 		{
 			name:       "grpc canceled",
 			membersErr: status.Error(codes.Canceled, "qrdb-7.internal:7443 member scan canceled"),
-			wantReason: MembersLookupFailedReason,
+			wantReason: membersLookupFailedReason,
 		},
 		{
 			name:       "embedded unknown method",
@@ -2592,32 +2592,32 @@ func TestGetGroup_MembersError(t *testing.T) {
 		{
 			name:       "sdk timeout",
 			membersErr: sdkerrors.NewTimeout("iam.ListMembers", "qrdb-7.internal:7443 member scan timed out"),
-			wantReason: MembersLookupTimedOutReason,
+			wantReason: membersLookupTimedOutReason,
 		},
 		{
 			name:       "sdk canceled",
 			membersErr: sdkerrors.NewCanceled("iam.ListMembers", "qrdb-7.internal:7443 member scan canceled"),
-			wantReason: MembersLookupFailedReason,
+			wantReason: membersLookupFailedReason,
 		},
 		{
 			name:       "sdk not found over an internal status",
 			membersErr: sdkerrors.Wrap(status.Error(codes.Internal, "qrdb-7.internal row missing"), sdkerrors.CodeNotFound, "iam.ListMembers", "no member list"),
-			wantReason: MembersLookupNotFoundReason,
+			wantReason: membersLookupNotFoundReason,
 		},
 		{
 			name:       "sdk forbidden",
 			membersErr: sdkerrors.NewForbidden("iam.ListMembers", "principal svc-qrdb-7.internal lacks group:read"),
-			wantReason: MembersLookupRefusedReason,
+			wantReason: membersLookupRefusedReason,
 		},
 		{
 			name:       "sdk unauthorized",
 			membersErr: sdkerrors.NewUnauthorized("iam.ListMembers", "token for qrdb-7.internal expired"),
-			wantReason: MembersLookupRefusedReason,
+			wantReason: membersLookupRefusedReason,
 		},
 		{
 			name:       "sdk unavailable over an unknown status",
 			membersErr: sdkerrors.Wrap(status.Error(codes.Unknown, "qrdb-7.internal:7443"), sdkerrors.CodeUnavailable, "iam.ListMembers", "backend down"),
-			wantReason: MembersBackendUnavailableReason,
+			wantReason: membersBackendUnavailableReason,
 		},
 		{
 			name:       "sdk unimplemented",
@@ -2627,22 +2627,22 @@ func TestGetGroup_MembersError(t *testing.T) {
 		{
 			name:       "sdk internal over an unavailable status",
 			membersErr: sdkerrors.Wrap(status.Error(codes.Unavailable, "qrdb-7.internal:7443"), sdkerrors.CodeInternal, "iam.ListMembers", "scan failed"),
-			wantReason: MembersLookupFailedReason,
+			wantReason: membersLookupFailedReason,
 		},
 		{
 			name:       "refused",
 			membersErr: status.Error(codes.PermissionDenied, "principal svc-qrdb-7.internal lacks group:read"),
-			wantReason: MembersLookupRefusedReason,
+			wantReason: membersLookupRefusedReason,
 		},
 		{
 			name:       "unavailable",
 			membersErr: status.Error(codes.Unavailable, "connection to qrdb-7.internal:7443 refused"),
-			wantReason: MembersBackendUnavailableReason,
+			wantReason: membersBackendUnavailableReason,
 		},
 		{
 			name:       "untyped",
 			membersErr: errors.New("pq: relation qrdb-7.internal.group_members does not exist"),
-			wantReason: MembersLookupFailedReason,
+			wantReason: membersLookupFailedReason,
 		},
 	}
 	for _, tc := range tests {
