@@ -760,7 +760,6 @@ func TestNetworkConfig_Validate_BondInterfaces(t *testing.T) {
 	})
 }
 
-
 // TestNetworkConfig_OneMemberOVSBondIsATrunk: a bond of one member is a trunk
 // port only with type ovs set explicitly and a bridge naming a declared OVS
 // bridge (row #2614 slice 2); every other one-member bond, and a bond with no
