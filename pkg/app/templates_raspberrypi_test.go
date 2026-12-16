@@ -142,7 +142,6 @@ func TestRaspberryPiGatewayTemplate_ZonePortsOnTheTrunk(t *testing.T) {
 	assert.Equal(t, want, got)
 }
 
-
 // TestRaspberryPiGatewayTemplate_WANFacingDefaults pins what the Pi gateway,
 // a node with a public WAN port, does not carry: a BMC section or a BMC trust
 // policy (the board has no BMC, and tofu would pin whatever answered), a

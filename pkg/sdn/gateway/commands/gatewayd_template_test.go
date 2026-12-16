@@ -337,7 +337,6 @@ func TestLoadServeConfig_RaspberryPiGatewaydTemplate(t *testing.T) {
 	require.NoError(t, svc.Validate())
 }
 
-
 // TestRaspberryPiGatewayTemplate_ProjectsTheGatewaydTemplate: firstboot
 // renders /etc/gatewayd/config.yaml from rpi4/gateway.yaml, so that projection
 // is what gatewayd runs on a Pi gateway. It must be rpi4/gatewayd.yaml's
