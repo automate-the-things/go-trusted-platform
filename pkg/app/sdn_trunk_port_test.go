@@ -455,3 +455,30 @@ func TestEnsureZonePort_OnAnotherBridge(t *testing.T) {
 	assert.Equal(t, map[string]int64{"zone401": 401}, client.tags)
 	assert.Empty(t, client.ports, "the existing port is reused, not added again")
 }
+
+// TestEnsureZonePort_DestinationBridgeMissing: a zone port found on another
+// bridge while the bond's bridge does not exist (startup refused to create
+// an undeclared one) is refused with ErrSDNZonePortElsewhere, untouched; a
+// failed OVSDB read of the bridge is returned as such.
+func TestEnsureZonePort_DestinationBridgeMissing(t *testing.T) {
+	za := zoneAddress{bridge: "br-lan", port: "zone401", vlan: 401, addr: "10.4.1.10/24"}
+
+	client := newFakeTrunkOVS("br-fabric")
+	client.portBridge["zone401"] = "br-fabric"
+	err := ensureZonePort(context.Background(), client, za)
+	var target ErrSDNZonePortElsewhere
+	require.ErrorAs(t, err, &target)
+	assert.Equal(t, ErrSDNZonePortElsewhere{Port: "zone401", Bridge: "br-lan"}, target)
+	assert.Equal(t, "br-fabric", client.portBridge["zone401"])
+	assert.Empty(t, client.tags)
+	assert.Empty(t, client.types)
+
+	readErr := errors.New("ovsdb read timed out")
+	failing := newFakeTrunkOVS("br-lan")
+	failing.portBridge["zone401"] = "br-lan"
+	failing.getBridgeErr = readErr
+	err = ensureZonePort(context.Background(), failing, za)
+	require.ErrorIs(t, err, readErr)
+	assert.False(t, errors.As(err, &target))
+	assert.Empty(t, failing.tags)
+}

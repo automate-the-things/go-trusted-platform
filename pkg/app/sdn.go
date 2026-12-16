@@ -1195,7 +1195,7 @@ func ensureZonePort(ctx context.Context, client zonePortClient, za zoneAddress) 
 	// the bond's uplink, so it is refused before anything is changed.
 	if existing != nil {
 		br, err := client.GetBridge(ctx, za.bridge)
-		if err != nil {
+		if err != nil && !errors.Is(err, ovs.ErrBridgeNotFound) {
 			return &WrappedError{Msg: fmt.Sprintf("ovs GetBridge %s", za.bridge), Err: err}
 		}
 		if br == nil || existing.UUID == "" || !slices.Contains(br.Ports, existing.UUID) {
