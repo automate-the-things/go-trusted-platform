@@ -301,13 +301,16 @@ type acWireProxy struct {
 // acRelay is one session through the wire proxy: what the gateway sent on
 // it alone, so a check on the sessions that matter is not swayed by an
 // earlier connection attempt's messages. done closes once the gateway's
-// side has been read to its end.
+// side has been read to its end; peerDone closes once the peer's side has
+// ended, which can be long before done: the gateway's side is still read
+// after the peer has gone.
 type acRelay struct {
 	messages      atomic.Int32
 	notifications atomic.Int32
 	withdrawals   atomic.Int32
 	cut           atomic.Bool
 	done          chan struct{}
+	peerDone      chan struct{}
 	// peer is the address the peer dialed from: which neighbor's session
 	// the relay carries.
 	peer string
@@ -354,7 +357,7 @@ func (p *acWireProxy) relay(peer net.Conn) {
 		_ = peer.Close()
 		return
 	}
-	r := &acRelay{peer: from.String(), done: make(chan struct{})}
+	r := &acRelay{peer: from.String(), done: make(chan struct{}), peerDone: make(chan struct{})}
 	if !p.track(r, peer, gateway) {
 		_ = peer.Close()
 		_ = gateway.Close()
@@ -366,6 +369,9 @@ func (p *acWireProxy) relay(peer net.Conn) {
 	// gateway's transport ends.
 	go func() {
 		_, _ = io.Copy(gateway, peer)
+		// Closed before the gateway sees the half-close, so a gateway that
+		// has read the peer's end always finds peerDone closed.
+		close(r.peerDone)
 		acCloseWrite(gateway)
 	}()
 	go func() {
@@ -888,8 +894,8 @@ func (l *acLab) sampleSessions(t *testing.T, g *acGateway) (acEstablished, bool,
 		return got, false, "a session changed while its relay was read"
 	}
 	if g.proxy != nil {
-		if !acSameRelays(g.proxy.live(), live) {
-			return got, false, "the relayed sessions changed while the sessions were read"
+		if why := acRelaysIntact(g.proxy.live(), live); why != "" {
+			return got, false, "while the sessions were read, " + why
 		}
 	}
 	return got, true, ""
@@ -906,14 +912,36 @@ func (l *acLab) requireSessionsUnchanged(t *testing.T, g *acGateway, est acEstab
 	if g.proxy == nil {
 		return
 	}
-	require.True(t, acSameRelays(g.proxy.live(), est.relays()), "the wire proxy no longer relays exactly gateway %s's established sessions", g.spec.name)
-	for _, r := range est.relays() {
+	// Checked after the session states are read: a peer that closed its
+	// session after its state was read shows here, even while the relay is
+	// still live and draining the gateway's side.
+	if why := acRelaysIntact(g.proxy.live(), est.relays()); why != "" {
+		require.FailNow(t, "an established session of gateway "+g.spec.name+" is no longer intact", why)
+	}
+}
+
+// acRelaysIntact says why the relays est are not still carrying the
+// sessions they carried, or "" if they are: live must hold exactly est, and
+// neither side of any of them may have ended. A relay stays live, with done
+// open, while the gateway's side drains after the peer has gone, so the
+// peer's side is checked on its own.
+func acRelaysIntact(live, est []*acRelay) string {
+	if !acSameRelays(live, est) {
+		return "the wire proxy no longer relays exactly the established sessions"
+	}
+	for _, r := range est {
 		select {
 		case <-r.done:
-			require.FailNow(t, "a relay of an established session ended", "gateway %s, session from %s", g.spec.name, r.peer)
+			return fmt.Sprintf("the relay of the session from %s ended", r.peer)
+		default:
+		}
+		select {
+		case <-r.peerDone:
+			return fmt.Sprintf("the peer %s closed its side of the session", r.peer)
 		default:
 		}
 	}
+	return ""
 }
 
 // acSameRelays reports whether a and b list the same relays.
@@ -1167,6 +1195,68 @@ func TestAnycastOrigination_WireProxyPeerLeavesFirst(t *testing.T) {
 	require.Zero(t, proxy.cut.Load(), "the wire proxy closed the gateway's side before its transport ended")
 }
 
+// TestAnycastOrigination_WireProxyPeerClosesWhileDraining: a peer that
+// closes its session after the session was sampled fails the pre-kill
+// guard, though its relay is still live with done open while the gateway's
+// side drains.
+func TestAnycastOrigination_WireProxyPeerClosesWhileDraining(t *testing.T) {
+	listener, err := net.Listen("tcp", net.JoinHostPort(acGatewayA.address, "0"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		c, err := listener.Accept()
+		if err == nil {
+			accepted <- c
+		}
+	}()
+	proxy := acStartWireProxy(t, &acGateway{spec: acGatewayA, port: uint16(listener.Addr().(*net.TCPAddr).Port)})
+
+	peer, err := net.Dial("tcp", net.JoinHostPort(acGatewayA.address, strconv.Itoa(int(proxy.port))))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = peer.Close() })
+	var gateway net.Conn
+	select {
+	case gateway = <-accepted:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "the wire proxy did not dial the gateway")
+	}
+	t.Cleanup(func() { _ = gateway.Close() })
+	require.Eventually(t, func() bool { return len(proxy.live()) == 1 }, 5*time.Second, acPoll)
+
+	// The session is sampled while both sides are up.
+	sampled := proxy.live()
+	require.Empty(t, acRelaysIntact(proxy.live(), sampled), "a session with both sides up is not intact")
+
+	// The peer closes: the gateway reads the end of the peer's stream, and
+	// its own side stays open, so the relay keeps draining it.
+	require.NoError(t, peer.Close())
+	require.NoError(t, gateway.SetReadDeadline(time.Now().Add(5*time.Second)))
+	_, err = io.ReadAll(gateway)
+	require.NoError(t, err, "the gateway did not see the peer's stream end")
+
+	// What the guard once checked alone still holds: the relay is live and
+	// its gateway side is still being read.
+	require.True(t, acSameRelays(proxy.live(), sampled), "the relay left the live set before the gateway's side ended")
+	select {
+	case <-sampled[0].done:
+		require.FailNow(t, "the relay ended before the gateway's side did")
+	default:
+	}
+	// The guard sees the peer gone all the same.
+	require.Contains(t, acRelaysIntact(proxy.live(), sampled), "closed its side",
+		"the guard accepts a session whose peer closed it after it was sampled")
+
+	// The gateway's side ending ends the relay.
+	require.NoError(t, gateway.Close())
+	select {
+	case <-sampled[0].done:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "the wire proxy did not see the gateway's transport end")
+	}
+	require.Contains(t, acRelaysIntact(proxy.live(), sampled), "no longer relays")
+}
+
 // TestAnycastOrigination_WireProxyCountsPerRelay: an earlier connection
 // attempt that sent a NOTIFICATION before closing shows in the proxy-wide
 // counters but not in the counters of the session that is still live.
@@ -1185,7 +1275,7 @@ func TestAnycastOrigination_WireProxyCountsPerRelay(t *testing.T) {
 		}
 	}()
 	proxy := acStartWireProxy(t, &acGateway{spec: acGatewayA, port: uint16(listener.Addr().(*net.TCPAddr).Port)})
-	dial := func() net.Conn {
+	dial := func() (net.Conn, net.Conn) {
 		t.Helper()
 		peer, err := net.Dial("tcp", net.JoinHostPort(acGatewayA.address, strconv.Itoa(int(proxy.port))))
 		require.NoError(t, err)
@@ -1193,15 +1283,15 @@ func TestAnycastOrigination_WireProxyCountsPerRelay(t *testing.T) {
 		select {
 		case gateway := <-accepted:
 			t.Cleanup(func() { _ = gateway.Close() })
-			return gateway
+			return peer, gateway
 		case <-time.After(5 * time.Second):
 			require.FailNow(t, "the wire proxy did not dial the gateway")
-			return nil
+			return nil, nil
 		}
 	}
 
 	// The first attempt: the gateway sends a NOTIFICATION and closes.
-	first := dial()
+	_, first := dial()
 	require.Eventually(t, func() bool { return len(proxy.live()) == 1 }, 5*time.Second, acPoll)
 	attempt := proxy.live()[0]
 	notification := append(bytes.Repeat([]byte{0xff}, 16), 0, 21, acBGPNotification, 6, 0)
@@ -1216,14 +1306,25 @@ func TestAnycastOrigination_WireProxyCountsPerRelay(t *testing.T) {
 	require.Equal(t, int32(1), attempt.notifications.Load())
 
 	// The second session sends only a KEEPALIVE.
-	second := dial()
+	peer, second := dial()
 	require.Eventually(t, func() bool { return len(proxy.live()) == 1 }, 5*time.Second, acPoll)
 	session := proxy.live()[0]
 	require.NotSame(t, attempt, session)
 	keepalive := append(bytes.Repeat([]byte{0xff}, 16), 0, 19, 4)
 	_, err = second.Write(keepalive)
 	require.NoError(t, err)
-	require.Eventually(t, func() bool { return session.messages.Load() == 1 }, 5*time.Second, acPoll)
+	// The relay forwards a message only once it has counted and classified
+	// it: the peer reading it means the counters are final for it.
+	receive := func(want []byte) {
+		t.Helper()
+		got := make([]byte, len(want))
+		require.NoError(t, peer.SetReadDeadline(time.Now().Add(5*time.Second)))
+		_, err := io.ReadFull(peer, got)
+		require.NoError(t, err, "the peer did not receive the forwarded message")
+		require.Equal(t, want, got)
+	}
+	receive(keepalive)
+	require.Equal(t, int32(1), session.messages.Load())
 
 	require.Equal(t, int32(1), proxy.notifications.Load(), "the proxy-wide counter lost the first attempt's NOTIFICATION")
 	require.Zero(t, session.notifications.Load(), "the live session counts the first attempt's NOTIFICATION")
@@ -1234,7 +1335,8 @@ func TestAnycastOrigination_WireProxyCountsPerRelay(t *testing.T) {
 	withdrawal := append(bytes.Repeat([]byte{0xff}, 16), 0, 27, acBGPUpdate, 0, 4, 24, 192, 0, 2, 0, 0)
 	_, err = second.Write(withdrawal)
 	require.NoError(t, err)
-	require.Eventually(t, func() bool { return session.messages.Load() == 2 }, 5*time.Second, acPoll)
+	receive(withdrawal)
+	require.Equal(t, int32(2), session.messages.Load())
 	require.Equal(t, int32(1), session.withdrawals.Load(), "the relay that carried the withdrawal UPDATE did not count it")
 	require.Zero(t, attempt.withdrawals.Load(), "the other relay counts a withdrawal it never carried")
 	require.Equal(t, int32(1), proxy.withdrawals.Load(), "the proxy-wide counter lost the withdrawal UPDATE")
