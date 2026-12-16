@@ -323,6 +323,33 @@ func TestVerifyClientFailedCheckKeepsTheChallenge(t *testing.T) {
 	}
 }
 
+
+// TestVerifyClientPCRPolicyMismatchKeepsTheChallenge: a quote whose signed
+// digest is valid but whose PCRs miss the required_pcrs policy is refused
+// with ErrPCRMismatch and leaves its challenge outstanding, so the nonce is
+// consumed only after the policy check (#3248).
+func TestVerifyClientPCRPolicyMismatchKeepsTheChallenge(t *testing.T) {
+	reg := attestingRegistry(t, map[int][]byte{7: testPCR7[:]})
+	q := newTestQuoter(t)
+	ev := q.evidence(t, reg, "client-1", map[int][]byte{7: otherPCR7[:]})
+	var target ErrPCRMismatch
+	if err := reg.VerifyClient(context.Background(), ev); !errors.As(err, &target) {
+		t.Fatalf("VerifyClient = %v, want ErrPCRMismatch", err)
+	}
+	if target.PCRIndex != 7 {
+		t.Errorf("ErrPCRMismatch.PCRIndex = %d, want 7", target.PCRIndex)
+	}
+	reg.nonceMu.Lock()
+	_, outstanding := reg.nonces[string(ev.Nonce)]
+	reg.nonceMu.Unlock()
+	if !outstanding {
+		t.Fatal("a quote the PCR policy refused consumed its challenge")
+	}
+	if _, ok := reg.GetSession("client-1"); ok {
+		t.Fatal("refused client got a session")
+	}
+}
+
 // TestVerifyClientRefusesShiftedPCRBoundaries: two PCRs whose reported
 // values concatenate to the quoted bytes but split them at another boundary
 // hash to the signed digest; the fixed SHA-256 width refuses them (#3233).
