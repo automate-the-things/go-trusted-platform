@@ -31,18 +31,19 @@ import (
 // Acquire::http::Proxy into aptProxyConf inside that same RUN, then removes
 // the file, so the image keeps no proxy. Every RUN that runs `npm ci` or
 // `npm install` takes ARG NPM_CONFIG_REGISTRY, which npm reads from its
-// environment. The Makefile passes both build arguments when they are set.
+// environment. No Dockerfile runs npm since the web console left this
+// repository, so the Makefile passes APT_PROXY alone, and only when it is set.
 const (
 	aptProxyConf   = "/etc/apt/apt.conf.d/00apt-proxy"
 	aptProxyGuard  = `[ -n "${APT_PROXY:-}" ]`
 	aptProxyArg    = "APT_PROXY"
 	npmRegistryArg = "NPM_CONFIG_REGISTRY"
 
-	// minAptDockerfiles and minNpmDockerfiles are the Dockerfiles that run
-	// apt-get and npm today (Infra's count in #2859); fewer means the walk
-	// missed them.
+	// minAptDockerfiles is the Dockerfiles that run apt-get today (Infra's
+	// count in #2859); fewer means the walk missed them. There is no npm
+	// floor: the Dockerfiles that ran npm were the web console's, deleted
+	// with it, and any Dockerfile that runs npm still has to take the registry.
 	minAptDockerfiles = 12
-	minNpmDockerfiles = 4
 )
 
 var (
@@ -175,7 +176,7 @@ func TestDockerfilesTakeTheAptAndNpmCaches(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, aptFiles, minAptDockerfiles, "too few Dockerfiles run apt-get")
-	require.GreaterOrEqual(t, npmFiles, minNpmDockerfiles, "too few Dockerfiles run npm")
+	t.Logf("%d Dockerfiles run apt-get, %d run npm", aptFiles, npmFiles)
 }
 
 func TestDockerfileCacheFindingsRefuseAnUnwiredRun(t *testing.T) {
@@ -231,8 +232,9 @@ RUN npm ci
 }
 
 // TestMakefilePassesTheCacheBuildArgs drives the Makefile's image builds with
-// make -n: APT_PROXY and NPM_CONFIG_REGISTRY reach docker build as build
-// arguments when they are set, and nothing is passed when they are empty.
+// make -n: APT_PROXY reaches docker build as a build argument when it is set,
+// nothing is passed when it is empty, and no build takes NPM_CONFIG_REGISTRY
+// (no image runs npm), even with it in the environment.
 func TestMakefilePassesTheCacheBuildArgs(t *testing.T) {
 	if _, err := exec.LookPath("make"); err != nil {
 		t.Skip("make is not installed")
@@ -252,9 +254,7 @@ func TestMakefilePassesTheCacheBuildArgs(t *testing.T) {
 		t.Run(target, func(t *testing.T) {
 			set := dryRun(t, target, "APT_PROXY="+proxy, "NPM_CONFIG_REGISTRY="+registry)
 			require.Contains(t, set, `--build-arg "APT_PROXY=`+proxy+`"`)
-			if strings.HasPrefix(target, "docker-builder-") {
-				require.Contains(t, set, `--build-arg "NPM_CONFIG_REGISTRY=`+registry+`"`)
-			}
+			require.NotContains(t, set, "NPM_CONFIG_REGISTRY")
 			unset := dryRun(t, target)
 			require.NotContains(t, unset, "APT_PROXY")
 			require.NotContains(t, unset, "NPM_CONFIG_REGISTRY")
