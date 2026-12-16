@@ -885,8 +885,14 @@ func (app *App) ensureOVSBondBridge(ctx context.Context, bridge string) error {
 		opts.DatapathType = app.SDNConfig.OVS.Datapath
 		opts.Protocols = app.SDNConfig.OVS.Protocols
 	}
-	if existing, err := app.ovsClient.GetBridge(ctx, bridge); err == nil && existing != nil {
+	existing, err := app.ovsClient.GetBridge(ctx, bridge)
+	switch {
+	case err == nil && existing != nil:
 		return nil
+	case err != nil && !errors.Is(err, ovs.ErrBridgeNotFound):
+		// Only a confirmed miss goes on to the declaration check: a failed
+		// read says nothing about whether the bridge exists.
+		return &WrappedError{Msg: fmt.Sprintf("ovs GetBridge %s", bridge), Err: err}
 	}
 	if declared, ok := app.declaredBridgeType(bridge); !ok || declared != installer.BridgeTypeOVS {
 		return ErrSDNBondBridgeUndeclared{Bridge: bridge, Type: declared}

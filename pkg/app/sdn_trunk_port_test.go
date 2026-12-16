@@ -41,6 +41,7 @@ type fakeTrunkOVSClient struct {
 	tags          map[string]int64
 	addPortErr    error
 	createErr     error
+	getBridgeErr  error // GetBridge fails with this (a failed OVSDB read)
 	getPortMisses int // GetPort reports not-found this many times first
 }
 
@@ -91,6 +92,9 @@ func (f *fakeTrunkOVSClient) AddBond(_ context.Context, bridge, bondName string,
 }
 
 func (f *fakeTrunkOVSClient) GetBridge(_ context.Context, name string) (*ovs.Bridge, error) {
+	if f.getBridgeErr != nil {
+		return nil, f.getBridgeErr
+	}
 	if !f.bridges[name] {
 		return nil, ovs.ErrBridgeNotFound
 	}
@@ -276,6 +280,27 @@ func TestInitOVSBonds_CreatesADeclaredBridge(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "bond0")
 	assert.Equal(t, []string{"br-fabric eth1"}, failing.ports)
+}
+
+// TestEnsureOVSBondBridge_LookupFailureKept: only a confirmed miss
+// (ovs.ErrBridgeNotFound) goes on to the declaration check. A failed OVSDB
+// read is returned as such: an undeclared bridge is not reported as
+// undeclared, and a declared one is not created on an unconfirmed miss.
+func TestEnsureOVSBondBridge_LookupFailureKept(t *testing.T) {
+	readErr := errors.New("ovsdb read timed out")
+	for _, bridges := range [][]installer.BridgeConfig{nil, {{Name: "br-lan", Type: installer.BridgeTypeOVS}}} {
+		a := zoneAddressApp(t)
+		client := newFakeTrunkOVS("br-lan")
+		client.getBridgeErr = readErr
+		a.ovsClient = client
+		a.NetworkConfig = &installer.NetworkConfig{Bridges: bridges}
+
+		err := a.ensureOVSBondBridge(context.Background(), "br-lan")
+		require.ErrorIs(t, err, readErr, "declared=%v", bridges != nil)
+		var undeclared ErrSDNBondBridgeUndeclared
+		assert.False(t, errors.As(err, &undeclared), "a failed read is not a missing bridge")
+		assert.Empty(t, client.created)
+	}
 }
 
 // TestInitOVSBonds_UndeclaredBridgeNotCreated: startup creates a missing
