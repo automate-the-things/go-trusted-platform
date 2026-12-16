@@ -60,7 +60,7 @@ session state; do not widen it to return the session itself.
 | `NewImageEncryptor(kms KMSClient, opts ...EncryptorOption) (*ImageEncryptor, error)` | `encryption.go` | Per-layer DEK envelope encryption |
 | `NewQuicBaaSStorage(client QuicBaaSStorageClient, opts ...StorageOption) (*QuicBaaSStorage, error)` | `storage.go` | The production blob backend |
 | `NewFileStorageClient(root string) (*FileStorageClient, error)` | `file_storage.go` | Local filesystem backend for development and tests |
-| `NewLocalKMSClient(root string) (*LocalKMSClient, error)` | `local_kms.go` | Single-node KMS for layer encryption only. **Reached by the shipped daemon** — see the correction below |
+| `NewLocalKMSClient(root string) (*LocalKMSClient, error)` | `local_kms.go` | Single-node KMS for layer encryption only, in tests. **Not wired by the daemon**, which holds no registry key on disk (row `registry`) |
 | `NewSDKSigner(keys SDKKeyReader, crypto SDKSignClient) (*SDKSigner, error)` | `sdk_signer.go` | Manifest signer on the SDK KMS (`Security().KMS()`, `Security().Crypto()`); never creates a key |
 | `NewGRPCAdapter(r *Registry) *GRPCAdapter` | `grpc_adapter.go` | Bridges `*Registry` to the generated `RegistryService` server |
 
@@ -284,16 +284,16 @@ trouble or corruption. It now names the version instead.
 `TestDecodeEncryptedLayer_RejectsRetiredVersion` pins that, and is a diagnosis
 path rather than a migration.
 
-**Correction (#209): "not supported" is not the same as "not
-reached", and this section previously implied it was.** `LocalKMSClient` is
-wired by `pkg/daemon/commands/registry_init.go` (`registryDistBackend`, called
-from `serve.go`), so the shipped daemon does construct it: it backs the
-image-encryption pipeline with keys under `<PlatformDir>/registry/keys`, which
-operators are told to back up. Until the XKMS-backed `KMSClient` lands it is
-what actually wraps per-layer DEKs on a running node.
+**The daemon no longer reaches it (row `registry`).** `LocalKMSClient` was
+wired by `pkg/daemon/commands/registry_init.go`, with keys under
+`<PlatformDir>/registry/keys`. The daemon now wires no `LocalKMSClient` and no
+encryptor, so it keeps no registry key on disk; a push or pull that asks the
+registry to encrypt or decrypt is refused with `ErrEncryptionNotConfigured`.
+Layer keys live only in go-xkms, and images arrive encrypted in the ocicrypt
+encrypted-layer format.
 
-The distinction matters for triage. A defect in `LocalKMSClient` is a defect an
-operator can hit, not a test-only concern — #209 found its AES-GCM broken under
+When the daemon still wired it, a defect in `LocalKMSClient` was one an
+operator could hit, not a test-only concern — #209 found its AES-GCM broken under
 `GODEBUG=fips140=only` with **no test covering it at all**, so the FIPS nightly
 showed five red packages while this one failed silently.
 

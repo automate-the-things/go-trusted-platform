@@ -41,7 +41,8 @@ type fakeTrunkOVSClient struct {
 	tags          map[string]int64
 	addPortErr    error
 	createErr     error
-	getPortMisses int // GetPort reports not-found this many times first
+	getBridgeErr  error // GetBridge fails with this (a failed OVSDB read)
+	getPortMisses int   // GetPort reports not-found this many times first
 }
 
 func newFakeTrunkOVS(bridges ...string) *fakeTrunkOVSClient {
@@ -91,6 +92,9 @@ func (f *fakeTrunkOVSClient) AddBond(_ context.Context, bridge, bondName string,
 }
 
 func (f *fakeTrunkOVSClient) GetBridge(_ context.Context, name string) (*ovs.Bridge, error) {
+	if f.getBridgeErr != nil {
+		return nil, f.getBridgeErr
+	}
 	if !f.bridges[name] {
 		return nil, ovs.ErrBridgeNotFound
 	}
@@ -278,6 +282,47 @@ func TestInitOVSBonds_CreatesADeclaredBridge(t *testing.T) {
 	assert.Equal(t, []string{"br-fabric eth1"}, failing.ports)
 }
 
+// TestInitOVSBonds_CreatesADeclaredBridgeWithNoType: a bridge declared in
+// network.bridges with no type is an ovs bridge (the installer's default and
+// leaves its creation to platformd), so startup creates it and attaches the
+// bond to it.
+func TestInitOVSBonds_CreatesADeclaredBridgeWithNoType(t *testing.T) {
+	a := zoneAddressApp(t)
+	client := newFakeTrunkOVS("br-fabric")
+	a.ovsClient = client
+	a.NetworkConfig = &installer.NetworkConfig{
+		Bridges: []installer.BridgeConfig{{Name: "br-lan"}},
+		Bonds: []installer.BondConfig{
+			{Name: "bond0", Type: installer.BondTypeOVS, Bridge: "br-lan", Interfaces: []string{"eth0", "eth1"}},
+		},
+	}
+	require.NoError(t, a.initOVSBonds(context.Background()))
+	assert.Equal(t, []string{"br-lan"}, client.created)
+	assert.Equal(t, []string{"bond0"}, client.bonds)
+	assert.Equal(t, "br-lan", client.portBridge["bond0"], "the bond sits on the created bridge")
+}
+
+// TestEnsureOVSBondBridge_LookupFailureKept: only a confirmed miss
+// (ovs.ErrBridgeNotFound) goes on to the declaration check. A failed OVSDB
+// read is returned as such: an undeclared bridge is not reported as
+// undeclared, and a declared one is not created on an unconfirmed miss.
+func TestEnsureOVSBondBridge_LookupFailureKept(t *testing.T) {
+	readErr := errors.New("ovsdb read timed out")
+	for _, bridges := range [][]installer.BridgeConfig{nil, {{Name: "br-lan", Type: installer.BridgeTypeOVS}}} {
+		a := zoneAddressApp(t)
+		client := newFakeTrunkOVS("br-lan")
+		client.getBridgeErr = readErr
+		a.ovsClient = client
+		a.NetworkConfig = &installer.NetworkConfig{Bridges: bridges}
+
+		err := a.ensureOVSBondBridge(context.Background(), "br-lan")
+		require.ErrorIs(t, err, readErr, "declared=%v", bridges != nil)
+		var undeclared ErrSDNBondBridgeUndeclared
+		assert.False(t, errors.As(err, &undeclared), "a failed read is not a missing bridge")
+		assert.Empty(t, client.created)
+	}
+}
+
 // TestInitOVSBonds_UndeclaredBridgeNotCreated: startup creates a missing
 // bond bridge only when network.bridges declares it as ovs. A misspelled
 // target, or one declared as a Linux bridge, fails its bond with no switch
@@ -429,4 +474,31 @@ func TestEnsureZonePort_OnAnotherBridge(t *testing.T) {
 	require.NoError(t, ensureZonePort(context.Background(), client, za))
 	assert.Equal(t, map[string]int64{"zone401": 401}, client.tags)
 	assert.Empty(t, client.ports, "the existing port is reused, not added again")
+}
+
+// TestEnsureZonePort_DestinationBridgeMissing: a zone port found on another
+// bridge while the bond's bridge does not exist (startup refused to create
+// an undeclared one) is refused with ErrSDNZonePortElsewhere, untouched; a
+// failed OVSDB read of the bridge is returned as such.
+func TestEnsureZonePort_DestinationBridgeMissing(t *testing.T) {
+	za := zoneAddress{bridge: "br-lan", port: "zone401", vlan: 401, addr: "10.4.1.10/24"}
+
+	client := newFakeTrunkOVS("br-fabric")
+	client.portBridge["zone401"] = "br-fabric"
+	err := ensureZonePort(context.Background(), client, za)
+	var target ErrSDNZonePortElsewhere
+	require.ErrorAs(t, err, &target)
+	assert.Equal(t, ErrSDNZonePortElsewhere{Port: "zone401", Bridge: "br-lan"}, target)
+	assert.Equal(t, "br-fabric", client.portBridge["zone401"])
+	assert.Empty(t, client.tags)
+	assert.Empty(t, client.types)
+
+	readErr := errors.New("ovsdb read timed out")
+	failing := newFakeTrunkOVS("br-lan")
+	failing.portBridge["zone401"] = "br-lan"
+	failing.getBridgeErr = readErr
+	err = ensureZonePort(context.Background(), failing, za)
+	require.ErrorIs(t, err, readErr)
+	assert.False(t, errors.As(err, &target))
+	assert.Empty(t, failing.tags)
 }
