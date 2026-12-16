@@ -42,7 +42,7 @@ type fakeTrunkOVSClient struct {
 	addPortErr    error
 	createErr     error
 	getBridgeErr  error // GetBridge fails with this (a failed OVSDB read)
-	getPortMisses int // GetPort reports not-found this many times first
+	getPortMisses int   // GetPort reports not-found this many times first
 }
 
 func newFakeTrunkOVS(bridges ...string) *fakeTrunkOVSClient {
