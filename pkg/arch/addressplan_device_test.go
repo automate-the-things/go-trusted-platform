@@ -188,7 +188,7 @@ var netmaskFieldNames = map[string]bool{
 // quad, so "254.0.0.0/32" stays a host (#3275).
 func netmaskValueAt(line string, start, end int) bool {
 	m := netmaskFieldValue.FindStringSubmatch(line[:start])
-	if m == nil || !netmaskFieldNames[strings.ToLower(m[1])] {
+	if len(m) < 3 || !netmaskFieldNames[strings.ToLower(m[1])] {
 		return false
 	}
 	return m[2] == "" || strings.HasPrefix(line[end:], m[2])
