@@ -818,7 +818,10 @@ func membersSDKReason(code sdkerrors.ErrorCode) string {
 		return membersLookupNotFoundReason
 	case sdkerrors.CodeForbidden, sdkerrors.CodeUnauthorized:
 		return membersLookupRefusedReason
-	case sdkerrors.CodeUnavailable:
+	// The codes errclass classes as Unavailable: a connection, transport
+	// or sealed backend is unavailable, as the gRPC status it wraps says.
+	case sdkerrors.CodeUnavailable, sdkerrors.CodeConnection,
+		sdkerrors.CodeTransport, sdkerrors.CodeSealed:
 		return membersBackendUnavailableReason
 	default:
 		return membersLookupFailedReason

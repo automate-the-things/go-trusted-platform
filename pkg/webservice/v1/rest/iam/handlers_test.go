@@ -2630,6 +2630,21 @@ func TestGetGroup_MembersError(t *testing.T) {
 			wantReason: membersBackendUnavailableReason,
 		},
 		{
+			name:       "sdk connection over an unavailable status",
+			membersErr: sdkerrors.Wrap(status.Error(codes.Unavailable, "qrdb-7.internal:7443"), sdkerrors.CodeConnection, "iam.ListMembers", "connection refused"),
+			wantReason: membersBackendUnavailableReason,
+		},
+		{
+			name:       "sdk transport",
+			membersErr: sdkerrors.NewTransport("iam.ListMembers", "stream to qrdb-7.internal:7443 reset"),
+			wantReason: membersBackendUnavailableReason,
+		},
+		{
+			name:       "sdk sealed",
+			membersErr: sdkerrors.NewSealed("iam.ListMembers", "qrdb-7.internal keystore sealed"),
+			wantReason: membersBackendUnavailableReason,
+		},
+		{
 			name:       "sdk unimplemented",
 			membersErr: sdkerrors.NewUnimplemented("iam.ListMembers", "not served by qrdb-7.internal"),
 			wantReason: MembersNotListedReason,
