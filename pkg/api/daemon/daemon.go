@@ -18,6 +18,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -482,6 +483,13 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			sdnOpts = append(sdnOpts, WithSDNPolicyStore(filepath.Join(config.App.PlatformDir, "sdn", "policies.json")))
 		}
 		sdnService, sdnErr = NewSDNService(config.OVSSocketPath, sdnOpts...)
+		if errors.Is(sdnErr, ErrSDNPolicyStore) {
+			// The stub would leave every policy's flows on the switch with
+			// no record to manage them: refuse to start, naming the store.
+			// Recovery: fix the file's owner or mode, or move it aside
+			// (the flows it recorded then need removing by hand).
+			return nil, fmt.Errorf("SDN policy store: %w", sdnErr)
+		}
 		if sdnErr != nil {
 			logger.Warn("SDN service creation failed; falling back to zone-only stub", "error", sdnErr)
 			sdnService = &SDNService{}
