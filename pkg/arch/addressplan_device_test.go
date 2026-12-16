@@ -99,7 +99,6 @@ func TestDeviceExampleGuardRefusesRoutableAddresses(t *testing.T) {
 	}, findings)
 }
 
-
 // TestDeviceExampleGuardAcceptsShortContiguousNetmasks pins the netmask
 // check: in a netmask field a contiguous mask shorter than /8 (254.0.0.0,
 // /7, which firstbootStaticAddress accepts) is not a finding, a
