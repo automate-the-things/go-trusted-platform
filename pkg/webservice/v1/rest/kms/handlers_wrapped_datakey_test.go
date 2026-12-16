@@ -42,7 +42,7 @@ func kekFor(name string) cipher.AEAD {
 	if err != nil {
 		panic(err)
 	}
-	aead, err := cipher.NewGCM(block)
+	aead, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		panic(err)
 	}
@@ -55,23 +55,18 @@ func (keyedWrapCrypto) GenerateWrappedDataKey(_ context.Context, req *cryptoclie
 		return nil, err
 	}
 	aead := kekFor(req.KeyID)
-	nonce := make([]byte, aead.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
-	}
 	return &cryptoclient.GenerateWrappedDataKeyResponse{
 		KeyID:          req.KeyID,
-		CiphertextBlob: aead.Seal(nonce, nonce, dataKey, nil),
+		CiphertextBlob: aead.Seal(nil, nil, dataKey, nil),
 	}, nil
 }
 
 func (keyedWrapCrypto) Decrypt(_ context.Context, req *cryptoclient.DecryptRequest) (*cryptoclient.DecryptResponse, error) {
 	aead := kekFor(req.KeyID)
-	if len(req.Ciphertext) < aead.NonceSize() {
+	if len(req.Ciphertext) < aead.Overhead() {
 		return nil, errInvalidCiphertext
 	}
-	nonce, sealed := req.Ciphertext[:aead.NonceSize()], req.Ciphertext[aead.NonceSize():]
-	plain, err := aead.Open(nil, nonce, sealed, nil)
+	plain, err := aead.Open(nil, nil, req.Ciphertext, nil)
 	if err != nil {
 		return nil, errInvalidCiphertext
 	}
