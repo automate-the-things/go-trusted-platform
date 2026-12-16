@@ -94,7 +94,7 @@ func TestProfileServiceAdapter_GetBySerial_Success(t *testing.T) {
 			entities.DefaultPostEnrollmentNetwork: {
 				VLAN: 200,
 				DHCP: true,
-				DNS:  []string{"10.100.1.2"},
+				DNS:  []string{"198.51.100.2"},
 			},
 		},
 	}
@@ -433,9 +433,9 @@ func TestProfileServiceAdapter_GetBySerial_WithStaticIP(t *testing.T) {
 			entities.DefaultPostEnrollmentNetwork: {
 				VLAN:     250,
 				DHCP:     false,
-				StaticIP: "10.200.50.100",
-				Gateway:  "10.200.50.1",
-				DNS:      []string{"10.200.50.2", "8.8.8.8"},
+				StaticIP: "203.0.113.100",
+				Gateway:  "203.0.113.1",
+				DNS:      []string{"203.0.113.2", "192.0.2.53"},
 			},
 		},
 	}
@@ -462,9 +462,9 @@ func TestProfileServiceAdapter_GetBySerial_WithStaticIP(t *testing.T) {
 	assert.Equal(t, "DEVICE-STATIC", result.SerialNumber)
 	assert.Equal(t, uint16(250), result.AdmittedNetwork.VLAN)
 	assert.False(t, result.AdmittedNetwork.UseDHCP)
-	assert.Equal(t, "10.200.50.100", result.AdmittedNetwork.StaticIP)
-	assert.Equal(t, "10.200.50.1", result.AdmittedNetwork.Gateway)
-	assert.Equal(t, []string{"10.200.50.2", "8.8.8.8"}, result.AdmittedNetwork.DNS)
+	assert.Equal(t, "203.0.113.100", result.AdmittedNetwork.StaticIP)
+	assert.Equal(t, "203.0.113.1", result.AdmittedNetwork.Gateway)
+	assert.Equal(t, []string{"203.0.113.2", "192.0.2.53"}, result.AdmittedNetwork.DNS)
 
 	mockDeviceService.AssertExpectations(t)
 	mockProfileService.AssertExpectations(t)
