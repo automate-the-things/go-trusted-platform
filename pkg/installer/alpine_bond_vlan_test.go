@@ -32,7 +32,7 @@ func TestAlpineInstaller_GenerateBondConfig_Interfaces(t *testing.T) {
 		Type:        BondTypeLinux,
 		Mode:        "802.3ad",
 		Interfaces:  []string{"eth0", "eth1"},
-		IPv4Address: "10.99.99.1/24",
+		IPv4Address: "198.51.100.1/24",
 		AutoStart:   true,
 		MIIMon:      100,
 	}
@@ -49,7 +49,7 @@ func TestAlpineInstaller_GenerateBondConfig_Interfaces(t *testing.T) {
 	// Bond itself
 	assert.Contains(t, result, "auto bond0")
 	assert.Contains(t, result, "iface bond0 inet static")
-	assert.Contains(t, result, "address 10.99.99.1/24")
+	assert.Contains(t, result, "address 198.51.100.1/24")
 	assert.Contains(t, result, "bond-slaves eth0 eth1")
 	assert.Contains(t, result, "bond-mode 802.3ad")
 	assert.Contains(t, result, "bond-miimon 100")
@@ -68,7 +68,7 @@ func TestAlpineInstaller_GenerateBondConfig_OVSDefault(t *testing.T) {
 		Name:        "bond0",
 		Mode:        "802.3ad",
 		Interfaces:  []string{"eth0", "eth1"},
-		IPv4Address: "10.99.99.1/24",
+		IPv4Address: "198.51.100.1/24",
 		AutoStart:   true,
 		MIIMon:      100,
 	}
