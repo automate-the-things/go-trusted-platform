@@ -13,7 +13,8 @@
 #                runs the suites in ALL_TARGETS on one shared platformd; every
 #                other key runs one suite. `leg-<n>` runs leg n of
 #                INTEGRATION_LEGS the way `all` runs everything, and `legs`
-#                prints the legs and exits.
+#                prints the legs and exits. `outside-legs` prints the
+#                targets no leg runs, with the reason, and exits (#3098).
 #                If the first argument is not a known target, it is treated
 #                as BUILD_TAGS (backward-compatible with the prior 1-arg form).
 #                Default: all
@@ -32,6 +33,7 @@
 #   run-integration-tests.sh all
 #   run-integration-tests.sh leg-2
 #   run-integration-tests.sh legs
+#   run-integration-tests.sh outside-legs
 #   run-integration-tests.sh ceremony
 #   run-integration-tests.sh luks "integration $(make -s print-build-tags)"
 #   run-integration-tests.sh "integration $(make -s print-build-tags)"  # legacy form
@@ -288,6 +290,28 @@ INTEGRATION_LEGS=(
     "helpers ipxe installer e2e p2p-legacy-removal root attestation fido2 iam kms luks ntp objectstorage sdn-stress"
 )
 
+# The targets no leg runs, each with the reason (#3098: tests that run in no
+# CI job). `outside-legs` prints them and exits; it fails when a
+# TARGET_PACKAGES key outside `all`'s set is not here, or a key here is in a
+# leg or is no target, so a suite cannot drop out of CI unrecorded. lb,
+# testenv-enrollment and ipxe-dhcp are not here: they are -run slices of
+# packages a leg runs whole (sdn, root, ipxe).
+declare -A OUTSIDE_LEGS=(
+    [bmc]="needs platformd started against the vBMC config"
+    [secureboot]="needs a prebuilt FIPS kernel, modules and signing key"
+    [cold-start]="needs the shared platformd not running"
+    [barrier-gate]="needs the shared platformd not running"
+    [diskimage]="needs inputs only its make target builds on the host"
+    [diskimage-userspace]="runs through its own make target"
+    [netboot]="needs inputs only its make target builds on the host"
+    [nat64]="needs inputs only its make target builds on the host"
+    [ipsec]="needs inputs only its make target builds on the host"
+    [sdn-topology]="runs through its own make target"
+)
+
+# TARGET_SLICES are the -run slices of a package a leg runs whole.
+TARGET_SLICES=(lb testenv-enrollment ipxe-dhcp)
+
 RUN_TARGET="all"
 ARG1="${1:-}"
 ARG2="${2:-}"
@@ -323,6 +347,42 @@ if [ "$ARG1" = "legs" ]; then
     echo "all ${ALL_TARGETS[*]} compute"
     for i in "${!INTEGRATION_LEGS[@]}"; do
         echo "leg-$((i + 1)) ${INTEGRATION_LEGS[$i]}"
+    done
+    exit 0
+fi
+
+# `outside-legs` prints each OUTSIDE_LEGS target and its reason, one per line
+# in key order, and exits before anything starts. It exits 1 when a target
+# outside every leg is not in OUTSIDE_LEGS, or an OUTSIDE_LEGS key is in a leg
+# or is no TARGET_PACKAGES key.
+if [ "$ARG1" = "outside-legs" ]; then
+    declare -A IN_A_LEG=([all]=1)
+    for leg in "${INTEGRATION_LEGS[@]}" "${TARGET_SLICES[*]}"; do
+        for target in $leg; do
+            IN_A_LEG[$target]=1
+        done
+    done
+    outside_rc=0
+    for target in "${!TARGET_PACKAGES[@]}"; do
+        if [ -z "${IN_A_LEG[$target]:-}" ] && [ -z "${OUTSIDE_LEGS[$target]+set}" ]; then
+            echo "FATAL: ${target} is in no leg and not in OUTSIDE_LEGS; add it to a leg or record why in OUTSIDE_LEGS" >&2
+            outside_rc=1
+        fi
+    done
+    for target in "${!OUTSIDE_LEGS[@]}"; do
+        if [ -z "${TARGET_PACKAGES[$target]+set}" ]; then
+            echo "FATAL: OUTSIDE_LEGS names ${target}, which is no TARGET_PACKAGES key" >&2
+            outside_rc=1
+        elif [ -n "${IN_A_LEG[$target]:-}" ]; then
+            echo "FATAL: OUTSIDE_LEGS names ${target}, which a leg runs; drop it from OUTSIDE_LEGS" >&2
+            outside_rc=1
+        fi
+    done
+    if [ "$outside_rc" -ne 0 ]; then
+        exit "$outside_rc"
+    fi
+    for target in $(printf '%s\n' "${!OUTSIDE_LEGS[@]}" | LC_ALL=C sort); do
+        echo "${target} ${OUTSIDE_LEGS[$target]}"
     done
     exit 0
 fi
