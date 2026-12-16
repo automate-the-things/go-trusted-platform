@@ -323,7 +323,6 @@ func TestVerifyClientFailedCheckKeepsTheChallenge(t *testing.T) {
 	}
 }
 
-
 // TestVerifyClientPCRPolicyMismatchKeepsTheChallenge: a quote whose signed
 // digest is valid but whose PCRs miss the required_pcrs policy is refused
 // with ErrPCRMismatch and leaves its challenge outstanding, so the nonce is
