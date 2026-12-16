@@ -16,6 +16,8 @@ package app
 import (
 	"context"
 	"errors"
+	"net"
+	"sort"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
@@ -262,4 +264,41 @@ func TestInitOVSBonds_CreatesADeclaredBridge(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "bond0")
 	assert.Equal(t, []string{"br-fabric eth1"}, failing.ports)
+}
+
+// TestInitSDNLinks_TrunkCarriesTaggedZonePorts (#3270, docs/plans/2614.md
+// slice 2 acceptance): link setup of a gateway-style one-member trunk with
+// zone entries puts the physical uplink and one internal port per zone,
+// tagged with the plan's VLAN of that zone, on the same bridge — a bridge
+// startup creates because it is not sdn.ovs.bridge.
+func TestInitSDNLinks_TrunkCarriesTaggedZonePorts(t *testing.T) {
+	a := zoneAddressApp(t)
+	client := newFakeTrunkOVS()
+	original := initOVSBridgeFn
+	initOVSBridgeFn = func(app *App, _ context.Context) error {
+		client.bridges[app.SDNConfig.OVS.Bridge] = true
+		app.ovsClient = client
+		return nil
+	}
+	t.Cleanup(func() { initOVSBridgeFn = original })
+	assigned := stubBridgeNetlink(t)
+	stubProbe(t, func(context.Context, string, net.IP) error { return nil })
+
+	a.NetworkConfig.Bridges = []installer.BridgeConfig{{Name: "br-lan", Type: installer.BridgeTypeOVS}}
+	a.NetworkConfig.Bonds[0].Bridge = "br-lan"
+	a.NetworkConfig.Bonds[0].Interfaces = []string{"eth0"}
+
+	require.NoError(t, a.initSDNLinks(context.Background()))
+	assert.True(t, a.sdnLinksUp)
+
+	// Environment 4: fabric is VLAN 401, control-plane VLAN 406.
+	got := append([]string(nil), client.ports...)
+	sort.Strings(got)
+	assert.Equal(t, []string{"br-lan eth0", "br-lan zone401", "br-lan zone406"}, got)
+	assert.Equal(t, []string{"br-lan"}, client.created)
+	assert.Equal(t, map[string]int64{"zone401": 401, "zone406": 406}, client.tags)
+	assert.Equal(t, map[string]string{"zone401": "internal", "zone406": "internal"}, client.types)
+	_, tagged := client.tags["eth0"]
+	assert.False(t, tagged, "the physical uplink is a trunk, untagged")
+	assert.Equal(t, []string{"zone401 10.4.1.10/24", "zone406 10.4.6.10/24"}, *assigned)
 }
