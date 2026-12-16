@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -2554,13 +2555,38 @@ func TestGetGroup_MembersError(t *testing.T) {
 	}{
 		{
 			name:       "not found",
-			membersErr: status.Error(codes.NotFound, "group members not found"),
-			wantReason: "group members not found",
+			membersErr: status.Error(codes.NotFound, "group members not found at qrdb-7.internal:7443"),
+			wantReason: MembersLookupNotFoundReason,
 		},
 		{
 			name:       "unimplemented",
-			membersErr: status.Error(codes.Unimplemented, "IAM.Group/ListMembers is not served"),
-			wantReason: "IAM.Group/ListMembers is not served",
+			membersErr: status.Error(codes.Unimplemented, "IAM.Group/ListMembers is not served by node qrdb-7.internal"),
+			wantReason: MembersNotListedReason,
+		},
+		{
+			name:       "timeout",
+			membersErr: status.Error(codes.DeadlineExceeded, "qrdb-7.internal:7443 member scan timed out"),
+			wantReason: MembersLookupTimedOutReason,
+		},
+		{
+			name:       "context deadline",
+			membersErr: fmt.Errorf("dial qrdb-7.internal:7443: %w", context.DeadlineExceeded),
+			wantReason: MembersLookupTimedOutReason,
+		},
+		{
+			name:       "refused",
+			membersErr: status.Error(codes.PermissionDenied, "principal svc-qrdb-7.internal lacks group:read"),
+			wantReason: MembersLookupRefusedReason,
+		},
+		{
+			name:       "unavailable",
+			membersErr: status.Error(codes.Unavailable, "connection to qrdb-7.internal:7443 refused"),
+			wantReason: MembersBackendUnavailableReason,
+		},
+		{
+			name:       "untyped",
+			membersErr: errors.New("pq: relation qrdb-7.internal.group_members does not exist"),
+			wantReason: MembersLookupFailedReason,
 		},
 	}
 	for _, tc := range tests {
@@ -2596,6 +2622,8 @@ func TestGetGroup_MembersError(t *testing.T) {
 			assert.Equal(t, "Engineering", got.Name)
 			assert.Empty(t, got.Members)
 			assert.Equal(t, tc.wantReason, got.MembersUnavailable)
+			// The backend's error text never reaches the client.
+			assert.NotContains(t, string(body), "qrdb-7.internal")
 		})
 	}
 }
