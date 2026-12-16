@@ -37,6 +37,11 @@ type testQuoter struct {
 	aik []byte
 }
 
+// legacyAIKPrefixLen is the length of the raw key-encoding prefix the old
+// allowlist form matched on. Every PKIX key of one type and size shares it,
+// which is why the tests show it neither enrolls nor tells keys apart.
+const legacyAIKPrefixLen = 16
+
 func newTestQuoter(t *testing.T) *testQuoter {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -438,7 +443,7 @@ func TestVerifyClientRequiresAnEnrolledAIK(t *testing.T) {
 		{name: "old 16-byte prefix fingerprint enrolled", enroll: func(_ *testing.T, reg *Registry, q *testQuoter) {
 			// Every P-256 PKIX key shares its first 16 bytes; the old
 			// prefix fingerprint named them all.
-			reg.config.Attestation.AllowedAIKs = []string{hex.EncodeToString(q.aik[:16])}
+			reg.config.Attestation.AllowedAIKs = []string{hex.EncodeToString(q.aik[:legacyAIKPrefixLen])}
 		}},
 	}
 	for _, tt := range tests {
@@ -466,7 +471,7 @@ func TestVerifyClientRequiresAnEnrolledAIK(t *testing.T) {
 func TestNewRegistryRefusesLegacyAllowedAIKs(t *testing.T) {
 	q := newTestQuoter(t)
 	for name, entry := range map[string]string{
-		"old 16-byte prefix": hex.EncodeToString(q.aik[:16]),
+		"old 16-byte prefix": hex.EncodeToString(q.aik[:legacyAIKPrefixLen]),
 		"not hex":            strings.Repeat("z", 64),
 		"empty":              "",
 	} {
@@ -511,7 +516,7 @@ func TestAIKFingerprintIsCanonical(t *testing.T) {
 	if der != pemFP || der != hex.EncodeToString(sum[:]) {
 		t.Fatalf("fingerprints differ: der %s pem %s", der, pemFP)
 	}
-	if string(a.aik[:16]) != string(b.aik[:16]) {
+	if string(a.aik[:legacyAIKPrefixLen]) != string(b.aik[:legacyAIKPrefixLen]) {
 		t.Fatal("test keys do not share an encoding prefix")
 	}
 	if der == mustAIKFingerprint(t, b.aik) {

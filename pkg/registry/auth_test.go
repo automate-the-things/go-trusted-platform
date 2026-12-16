@@ -273,7 +273,7 @@ func TestAuthenticate_Success(t *testing.T) {
 // fingerprint.
 func TestAuthenticate_AllowedAIKsMatchCanonicalFingerprint(t *testing.T) {
 	enrolled, other := newTestQuoter(t), newTestQuoter(t)
-	if !bytes.Equal(enrolled.aik[:16], other.aik[:16]) {
+	if !bytes.Equal(enrolled.aik[:legacyAIKPrefixLen], other.aik[:legacyAIKPrefixLen]) {
 		t.Fatal("test keys do not share their first 16 bytes")
 	}
 	handler, err := NewRegistryAuthHandler(&mockAttestor{}, &mockPolicyEngine{}, newMockQuicBaaSClient(),
@@ -335,7 +335,7 @@ func TestAuthenticate_AllowedAIKsRefuseUnparsableAIK(t *testing.T) {
 func TestNewRegistryAuthHandler_RefusesLegacyAllowedAIKs(t *testing.T) {
 	q := newTestQuoter(t)
 	for name, entry := range map[string]string{
-		"old 16-byte prefix": hex.EncodeToString(q.aik[:16]),
+		"old 16-byte prefix": hex.EncodeToString(q.aik[:legacyAIKPrefixLen]),
 		"not hex":            "pasted-secret-value-" + strings.Repeat("z", 44),
 		"empty":              "",
 	} {
