@@ -1228,6 +1228,17 @@ func TestAnycastOrigination_WireProxyCountsPerRelay(t *testing.T) {
 	require.Equal(t, int32(1), proxy.notifications.Load(), "the proxy-wide counter lost the first attempt's NOTIFICATION")
 	require.Zero(t, session.notifications.Load(), "the live session counts the first attempt's NOTIFICATION")
 	require.Equal(t, int32(1), proxy.open.Load())
+
+	// A withdrawal UPDATE on the second session counts on its relay alone:
+	// Withdrawn Routes of length 4 carrying 192.0.2.0/24, no attributes.
+	withdrawal := append(bytes.Repeat([]byte{0xff}, 16), 0, 27, acBGPUpdate, 0, 4, 24, 192, 0, 2, 0, 0)
+	_, err = second.Write(withdrawal)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return session.messages.Load() == 2 }, 5*time.Second, acPoll)
+	require.Equal(t, int32(1), session.withdrawals.Load(), "the relay that carried the withdrawal UPDATE did not count it")
+	require.Zero(t, attempt.withdrawals.Load(), "the other relay counts a withdrawal it never carried")
+	require.Equal(t, int32(1), proxy.withdrawals.Load(), "the proxy-wide counter lost the withdrawal UPDATE")
+	require.Zero(t, session.notifications.Load(), "a withdrawal UPDATE counts as a NOTIFICATION")
 }
 
 // holdAnnouncers asserts the upstream keeps holding the prefix from g for
