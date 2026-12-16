@@ -303,7 +303,6 @@ func (r *runner) authorizeCommand() *cobra.Command {
 	return cmd
 }
 
-
 // enrolledRefusalPrefix starts the daemon's FailedPrecondition message when
 // Authorize refuses a device because it is enrolled, not yet authorizing
 // (pkg/api/daemon mapPXEError for pxe.ErrInvalidStateTransition). Every

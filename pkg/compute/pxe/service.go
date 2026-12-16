@@ -550,7 +550,6 @@ func (s *service) RegisterDevice(ctx context.Context, macAddress, portID string)
 	return device, nil
 }
 
-
 // portFlowRemover is implemented by VLAN integrations that can remove every
 // flow of a port (the package's wrapper does, through BlockPort).
 type portFlowRemover interface {
@@ -752,7 +751,6 @@ func (s *service) UpdateDeviceState(ctx context.Context, deviceID string, state 
 
 	return nil
 }
-
 
 // recordRefusedTransition keeps, in the device's event history, a state
 // change the service refused because no VLAN integration can isolate the
