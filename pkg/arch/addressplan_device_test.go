@@ -125,6 +125,8 @@ func TestDeviceExampleGuardAcceptsRawStringAndShortDeclaredNetmasks(t *testing.T
 		"var nic = Config{IPv4Netmask: `255.255.255.0`, IPv4Gateway: `" + gateway.String() + "`}",
 		"func f() { mask := \"255.255.255.0\"; gw := \"" + gateway.String() + "\"; _, _ = mask, gw }",
 		"func g() { netmask := `255.255.0.0`; _ = netmask }",
+		"func h() { lastHostForMask := \"" + gateway.String() + "\"; _ = lastHostForMask }",
+		"var wan = Config{IPv4Netmask: \"" + gateway.String() + "\"}",
 	}, "\n")
 	root := t.TempDir()
 	name := "pkg/fixture/fixture.go"
@@ -136,6 +138,7 @@ func TestDeviceExampleGuardAcceptsRawStringAndShortDeclaredNetmasks(t *testing.T
 	require.Equal(t, []string{
 		name + ":3: " + gateway.String() + " is outside the documentation ranges",
 		name + ":4: " + gateway.String() + " is outside the documentation ranges",
+		name + ":6: " + gateway.String() + " is outside the documentation ranges",
 	}, findings)
 }
 
@@ -154,13 +157,38 @@ func TestDeviceExampleGuardAcceptsShortContiguousNetmasks(t *testing.T) {
 }
 
 // netmaskFieldValue matches the text before an IPv4 literal when that
-// literal is the value of a netmask field: the field name ("netmask",
-// "Netmask:", "IPv4Netmask", "mask"), an optional quote, ":", "=", Go's
-// ":=" or a comment's "(e.g.,", and an optional opening quote (double,
-// single or a raw string's backtick) end right where the literal starts.
-// Only there is a dotted mask a mask and not a host; another address on the
-// same line keeps the host rule (#3260, #3269).
-var netmaskFieldValue = regexp.MustCompile(`(?i)mask["'` + "`" + `]?\s*(?::=|[:=]|\(e\.g\.,?)?\s*["'` + "`" + `]?$`)
+// literal is the value of a netmask field: the field name, an optional
+// quote, ":", "=", Go's ":=" or a comment's "(e.g.,", and an optional
+// opening quote (double, single or a raw string's backtick) end right where
+// the literal starts. Group 1 is the whole identifier, which must be one of
+// netmaskFieldNames, so a host variable whose name only ends in "mask"
+// (lastHostForMask) keeps the host rule (#3275). Only there is a dotted mask
+// a mask and not a host; another address on the same line keeps the host
+// rule (#3260, #3269).
+var netmaskFieldValue = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])([A-Za-z0-9_]*(?i:mask))["'` + "`" + `]?\s*(?::=|[:=]|\(e\.g\.,?)?\s*(["'` + "`" + `]?)$`)
+
+// netmaskFieldNames are the netmask field and variable names, lower-cased,
+// whose dotted value is a mask: the installer's IPv4Netmask, a YAML or JSON
+// "netmask" key, and the short "mask" of a Go declaration or a comment.
+var netmaskFieldNames = map[string]bool{
+	"mask":         true,
+	"netmask":      true,
+	"ipv4netmask":  true,
+	"ipv4_netmask": true,
+	"subnetmask":   true,
+	"subnet_mask":  true,
+}
+
+// netmaskValueAt reports whether the IPv4 literal at line[start:end] is the
+// whole value of a netmask field: the identifier before it is a netmask
+// name, so lastHostForMask stays a host (#3275).
+func netmaskValueAt(line string, start, _ int) bool {
+	m := netmaskFieldValue.FindStringSubmatch(line[:start])
+	if m == nil || !netmaskFieldNames[strings.ToLower(m[1])] {
+		return false
+	}
+	return true
+}
 
 // deviceExampleFindings is the device and installer example rule: the IPAM
 // rule of addressPlanFindings, plus a dotted netmask as the value of a
@@ -173,7 +201,7 @@ func deviceExampleFindings(name, data string) []string {
 			if err != nil || !addr.Is4() || allowedExampleAddress(addr) {
 				continue
 			}
-			if isNetmask(addr) && netmaskFieldValue.MatchString(line[:loc[0]]) {
+			if isNetmask(addr) && netmaskValueAt(line, loc[0], loc[1]) {
 				continue
 			}
 			findings = append(findings, fmt.Sprintf("%s:%d: %s is outside the documentation ranges", name, i+1, addr))
